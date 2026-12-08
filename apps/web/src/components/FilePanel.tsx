@@ -1,8 +1,16 @@
 import clsx from 'clsx';
 import { parsePatch } from 'diff';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { MAX_FILE_BYTES, NiniApiError, fileTooLargeHint, isAbortError } from '../lib/api';
+import {
+  applySaveOutcome,
+  fileTooLarge,
+  hasUnsavedChanges,
+  unsavedDiffEntry,
+  type EditorState,
+  type SaveOutcome,
+} from '../lib/editorDiff';
 import { errorText } from '../lib/format';
 import { t } from '../lib/i18n';
 import {
@@ -82,6 +90,18 @@ function FileEditor({
   const [diff, setDiff] = useState('');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
+  // The local (draft vs disk) diff is computed in the browser and rendered by
+  // the same `<DiffView>`; it never travels through the transport.
+  const [showUnsaved, setShowUnsaved] = useState(false);
+  const unsaved = useMemo(() => unsavedDiffEntry(path, content, draft), [path, content, draft]);
+  const dirty = hasUnsavedChanges(content, draft);
+  const unsavedOpen = showUnsaved && unsaved !== null;
+
+  // A save (or a reload) clears the dirty flag; the expanded local diff goes
+  // with it instead of lingering over fresh content.
+  useEffect(() => {
+    if (!dirty) setShowUnsaved(false);
+  }, [dirty]);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -91,7 +111,7 @@ function FileEditor({
       try {
         const file = await fetchFileContent(transport, { root, path, signal });
         const bytes = new TextEncoder().encode(file.content).length;
-        if (bytes > MAX_FILE_BYTES) {
+        if (fileTooLarge(bytes, MAX_FILE_BYTES)) {
           throw new NiniApiError(
             413,
             'file_too_large',
@@ -134,6 +154,16 @@ function FileEditor({
 
   const save = async () => {
     if (!transport) return;
+    // One reducer owns the state transition; a conflict returns every field
+    // unchanged, so the draft survives the 409 instead of being replaced by the
+    // server's copy.
+    const currentState: EditorState = { content, draft, hash, notice: null };
+    const settle = (outcome: SaveOutcome) => {
+      const next = applySaveOutcome(currentState, outcome);
+      setContent(next.content);
+      setDraft(next.draft);
+      setHash(next.hash);
+    };
     try {
       const result = await writeFileContent(transport, {
         root,
@@ -141,19 +171,18 @@ function FileEditor({
         content: draft,
         expected_hash: hash || undefined,
       });
-      setContent(draft);
-      if (result.hash) setHash(result.hash);
+      settle({ ok: true, hash: result.hash });
       setNotice({ kind: 'ok', text: t('files.saved') });
     } catch (error) {
       if (error instanceof NiniApiError && error.status === 409) {
+        settle({ ok: false, conflict: true });
         setNotice({ kind: 'err', text: t('files.saveConflict') });
       } else {
+        settle({ ok: false });
         setNotice({ kind: 'err', text: t('file.saveFailed', { message: errorText(error) }) });
       }
     }
   };
-
-  const dirty = content !== null && draft !== content;
 
   return (
     <div className="file-editor">
@@ -164,6 +193,19 @@ function FileEditor({
         <span className="file-path" title={path}>
           {path}
         </span>
+        <span className="spacer" />
+        {mode === 'edit' && unsaved && (
+          <button
+            type="button"
+            className={clsx('btn small', unsavedOpen && 'is-active')}
+            aria-pressed={unsavedOpen}
+            title={t(unsaved.hintKey)}
+            onClick={() => setShowUnsaved((open) => !open)}
+          >
+            {t(unsaved.labelKey)}
+            {unsaved.badge && <span className="diff-badge">{unsaved.badge}</span>}
+          </button>
+        )}
       </div>
 
       <div className="file-tabs">
@@ -172,13 +214,17 @@ function FileEditor({
             key={item}
             type="button"
             className={clsx('tab', mode === item && 'is-active')}
-            onClick={() => (item === 'diff' ? void openDiff() : setMode(item))}
+            onClick={() => {
+              setShowUnsaved(false);
+              if (item === 'diff') void openDiff();
+              else setMode(item);
+            }}
           >
             {item === 'preview'
               ? t('file.tabs.preview')
               : item === 'edit'
                 ? t('file.tabs.edit')
-                : 'Diff'}
+                : t('file.tabs.diff')}
           </button>
         ))}
         <span className="spacer" />
@@ -205,7 +251,13 @@ function FileEditor({
       <div className="file-body">
         {loading && <p className="muted small">{t('file.loading')}</p>}
         {!loading && mode === 'preview' && <pre className="file-preview">{content ?? ''}</pre>}
-        {!loading && mode === 'edit' && (
+        {!loading && mode === 'edit' && unsavedOpen && unsaved && !unsaved.timedOut && (
+          <DiffView patch={unsaved.patch} />
+        )}
+        {!loading && mode === 'edit' && unsavedOpen && unsaved?.timedOut && (
+          <p className="muted small">{t('file.unsavedTooLarge')}</p>
+        )}
+        {!loading && mode === 'edit' && !unsavedOpen && (
           <textarea
             className="file-textarea"
             value={draft}
@@ -282,7 +334,13 @@ function TreeEntry({
       {expanded && children && children.length > 0 && (
         <ul className="tree">
           {children.map((child) => (
-            <TreeEntry key={child.path} node={child} depth={depth + 1} root={root} onOpen={onOpen} />
+            <TreeEntry
+              key={child.path}
+              node={child}
+              depth={depth + 1}
+              root={root}
+              onOpen={onOpen}
+            />
           ))}
         </ul>
       )}

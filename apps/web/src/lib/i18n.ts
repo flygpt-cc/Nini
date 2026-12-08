@@ -604,8 +604,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Files',
   },
   'files.previewHint': {
-    zh: '点击文件打开只读预览；编辑页支持 hash 校验保存与未提交 diff。',
-    en: 'Click a file for a read-only preview; the editor saves with a hash check and shows the uncommitted diff.',
+    zh: '点击文件打开只读预览；编辑页支持 hash 校验保存，并可对照「未保存改动」与「工作区 diff」。',
+    en: 'Click a file for a read-only preview; the editor saves with a hash check and compares unsaved changes against the workspace diff.',
   },
   'files.saveConflict': {
     zh: '文件已在别处修改，未保存。',
@@ -2165,6 +2165,22 @@ export const MESSAGES: Record<string, Entry> = {
   'file.tabs.edit': {
     zh: '编辑',
     en: 'Edit',
+  },
+  'file.tabs.diff': {
+    zh: '工作区 diff',
+    en: 'Workspace diff',
+  },
+  'file.unsaved': {
+    zh: '未保存改动',
+    en: 'Unsaved changes',
+  },
+  'file.unsavedHint': {
+    zh: '查看编辑器里尚未保存的改动',
+    en: 'Show the changes the editor has not saved yet',
+  },
+  'file.unsavedTooLarge': {
+    zh: '改动太大，浏览器里没有生成逐行 diff。保存后可以看「工作区 diff」。',
+    en: 'These changes are too large to diff line by line here. Save, then check the workspace diff.',
   },
   'file.reload': {
     zh: '重新加载',
