@@ -1,13 +1,13 @@
 /**
  * Phase 4 — 「Agent 历史」: browse the sessions an agent kept for itself and
- * import one into this console.
+ * continue one of them here (adopt — the agent's own thread, never a copy).
  *
  * The entry renders only when `/api/info.capabilities` advertises
  * `agents.history` *and* `/api/agents` resolved a catalogue (see
  * `agentHistory.ts#agentHistoryVisible`), so a single-agent daemon or a build
  * with `?mock=1&agentHistory=off` keeps the sidebar unchanged.
  *
- * The panel is a dialog, not a route: importing must land in the chat with the
+ * The panel is a dialog, not a route: adopting must land in the chat with the
  * mock query string intact, and there is no URL shape in the contract for an
  * agent's private log. All wire shapes are parsed in `lib/agentHistory.ts`;
  * this file only owns effects, paging and the two click paths.
@@ -70,7 +70,7 @@ export function AgentHistoryDialog({ onClose }: { onClose: () => void }) {
   const selection = useStore((state) => state.agentSelection);
   const transport = useStore((state) => state.transport);
   const isMock = useStore((state) => state.mode === 'mock');
-  const importAgentHistory = useStore((state) => state.importAgentHistory);
+  const adoptAgentHistory = useStore((state) => state.adoptAgentHistory);
 
   const [agentId, setAgentId] = useState(
     () => selection ?? defaultAgentId(catalogue) ?? catalogue?.items[0]?.id ?? '',
@@ -83,8 +83,8 @@ export function AgentHistoryDialog({ onClose }: { onClose: () => void }) {
   const [reloadToken, setReloadToken] = useState(0);
   const [failureDetail, setFailureDetail] = useState('');
   const [pageError, setPageError] = useState<string | null>(null);
-  const [importingId, setImportingId] = useState<string | null>(null);
-  const [importError, setImportError] = useState<string | null>(null);
+  const [adoptingId, setAdoptingId] = useState<string | null>(null);
+  const [adoptError, setAdoptError] = useState<string | null>(null);
   /** Guards `loadMore` against a late response after an agent switch. */
   const agentIdRef = useRef(agentId);
   agentIdRef.current = agentId;
@@ -103,7 +103,7 @@ export function AgentHistoryDialog({ onClose }: { onClose: () => void }) {
     setHasMore(false);
     setNextBefore(null);
     setPageError(null);
-    setImportError(null);
+    setAdoptError(null);
     void (async () => {
       try {
         const page = await listAgentHistory(transport, agentId, {
@@ -155,21 +155,21 @@ export function AgentHistoryDialog({ onClose }: { onClose: () => void }) {
     void loadMore();
   };
 
-  /* ------------------------------------------------------------- import */
+  /* -------------------------------------------------------------- adopt */
 
   const openItem = async (item: AgentHistoryItem) => {
-    if (importingId) return;
-    setImportingId(item.id);
-    setImportError(null);
-    const outcome = await importAgentHistory(agentId, { id: item.id, title: item.title });
-    setImportingId(null);
+    if (adoptingId) return;
+    setAdoptingId(item.id);
+    setAdoptError(null);
+    const outcome = await adoptAgentHistory(agentId, { id: item.id, title: item.title });
+    setAdoptingId(null);
     if (!outcome.ok) {
-      setImportError(
-        t('agentHistory.importFailed', { message: outcome.message || outcome.code || '' }),
+      setAdoptError(
+        t('agentHistory.adoptFailed', { message: outcome.message || outcome.code || '' }),
       );
       return;
     }
-    // Either a fresh import or an `already:true` reply lands on the same row.
+    // Either a fresh adopt or an `already:true` reply lands on the same row.
     onClose();
     navigate(isMock ? '/?mock=1' : '/');
   };
@@ -285,13 +285,16 @@ export function AgentHistoryDialog({ onClose }: { onClose: () => void }) {
                 <li key={item.id}>
                   <button
                     type="button"
-                    className={clsx('agent-history-row', importingId === item.id && 'is-importing')}
+                    className={clsx('agent-history-row', adoptingId === item.id && 'is-adopting')}
                     title={item.title}
                     data-testid={`agent-history-row-${item.id}`}
-                    disabled={importingId !== null}
+                    disabled={adoptingId !== null}
                     onClick={() => void openItem(item)}
                   >
-                    <span className="agent-history-row-title">{item.title}</span>
+                    <span className="agent-history-row-head">
+                      <span className="agent-history-row-title">{item.title}</span>
+                      <span className="agent-history-row-action">{t('agentHistory.adopt')}</span>
+                    </span>
                     <span className="agent-history-row-meta">
                       {item.cwd && (
                         <span className="agent-history-row-cwd" title={item.cwd}>
@@ -308,9 +311,9 @@ export function AgentHistoryDialog({ onClose }: { onClose: () => void }) {
                           {t('agentHistory.messages', { n: item.messages })}
                         </span>
                       )}
-                      {importingId === item.id && (
-                        <span className="agent-history-row-importing">
-                          {t('agentHistory.importing')}
+                      {adoptingId === item.id && (
+                        <span className="agent-history-row-adopting">
+                          {t('agentHistory.adopting')}
                         </span>
                       )}
                     </span>
@@ -345,13 +348,13 @@ export function AgentHistoryDialog({ onClose }: { onClose: () => void }) {
           )}
         </div>
 
-        {importError && (
+        {adoptError && (
           <p
-            className="agent-history-import-error"
+            className="agent-history-adopt-error"
             role="alert"
-            data-testid="agent-history-import-error"
+            data-testid="agent-history-adopt-error"
           >
-            {importError}
+            {adoptError}
           </p>
         )}
       </div>

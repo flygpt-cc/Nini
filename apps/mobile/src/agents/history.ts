@@ -3,8 +3,11 @@
  *
  * A daemon that advertises `agents.history` exposes two endpoints:
  *
- *   GET  /api/agents/{id}/sessions?limit=50&before=…   → one page
- *   POST /api/agents/{id}/sessions/import {id,title?}  → {session, already}
+ *   GET  /api/agents/{id}/sessions?limit=50&before=…  → one page
+ *   POST /api/agents/{id}/sessions/adopt {id,title?}  → {session, already}
+ *
+ * Adopting *continues* the agent's own thread (the id is reused verbatim and
+ * later prompts go to the agent over ACP) — it is not a copy.
  *
  * A daemon that does not advertise the bit (or answers 501
  * `agent_history_unsupported`) must look exactly like the old app: no toolbar
@@ -14,7 +17,7 @@
  *   - parsing degrades junk (`{}`, a bare array, bad rows) to a safe page;
  *   - paging is append-only, de-duplicated, and stops on a missing cursor;
  *   - a row that is already in `state.sessions` opens straight away, anything
- *     else imports first (`already` still opens the returned session);
+ *     else is adopted first (`already` still opens the returned session);
  *   - a 501 is a distinct, terminal copy — never "load failed, retry".
  *
  * Dependency-free (no React, no `react-native`, no `i18n`) so node's type
@@ -51,15 +54,15 @@ export interface MergedHistoryPage extends HistoryPage {
   added: HistorySession[];
 }
 
-/** Outcome of `POST …/import`; both branches end on the session screen. */
-export interface ImportedHistorySession {
+/** Outcome of `POST …/adopt`; both branches end on the session screen. */
+export interface AdoptedHistorySession {
   sessionId: string;
-  /** True when the session was already imported by an earlier tap/client. */
+  /** True when the session was already adopted by an earlier tap/client. */
   already: boolean;
 }
 
-/** What a tap should do: open an imported row, or import first. */
-export type HistoryOpenPlan = 'open' | 'import';
+/** What a tap should do: open an adopted row, or adopt it first. */
+export type HistoryOpenPlan = 'open' | 'adopt';
 
 function rec(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -168,21 +171,21 @@ export function historyPath(agentId: string, before?: string | null): string {
   return before ? `${base}&before=${encodeURIComponent(before)}` : base;
 }
 
-/** `POST /api/agents/{id}/sessions/import`. */
-export function historyImportPath(agentId: string): string {
-  return `/api/agents/${encodeURIComponent(agentId)}/sessions/import`;
+/** `POST /api/agents/{id}/sessions/adopt` (canonical; `/import` is the alias). */
+export function historyAdoptPath(agentId: string): string {
+  return `/api/agents/${encodeURIComponent(agentId)}/sessions/adopt`;
 }
 
 /**
- * Tapping a row: an id already present in the local session list is imported,
- * so it opens directly (`already`); anything else imports first.
+ * Tapping a row: an id already present in the local session list was adopted
+ * before, so it opens directly; anything else is adopted first.
  */
 export function planHistoryOpen(itemId: string, knownSessionIds: Iterable<string>): HistoryOpenPlan {
-  if (!itemId) return 'import';
+  if (!itemId) return 'adopt';
   for (const id of knownSessionIds) {
     if (id === itemId) return 'open';
   }
-  return 'import';
+  return 'adopt';
 }
 
 /**
@@ -190,9 +193,9 @@ export function planHistoryOpen(itemId: string, knownSessionIds: Iterable<string
  *
  * `already` may sit next to `session` on the envelope or on the session row
  * itself; anything without an id is "no answer" so the caller can show the
- * import failure instead of navigating to `undefined`.
+ * adopt failure instead of navigating to `undefined`.
  */
-export function parseImportResult(raw: unknown): ImportedHistorySession | null {
+export function parseAdoptResult(raw: unknown): AdoptedHistorySession | null {
   const envelope = rec(raw);
   const candidate = envelope.session ?? raw;
   const session = rec(candidate);

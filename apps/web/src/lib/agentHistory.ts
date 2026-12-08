@@ -1,11 +1,13 @@
 /**
- * Agent history (contract: `GET /api/agents/{id}/sessions`, `…/import`).
+ * Agent history (contract: `GET /api/agents/{id}/sessions`, `…/adopt`).
  *
  * An agent keeps its own session log («这个 agent 自己保存的会话»), separate from
  * the console's session list. The console only offers the entry when
  * `/api/info.capabilities` carries `agents.history` *and* `/api/agents` resolved
  * at least one agent; everything in this module is dependency-free so the node
- * test can pin parsing, paging, formatting and the import decision.
+ * test can pin parsing, paging, formatting and the adopt decision.
+ *
+ * Adopting continues the agent's own thread — nothing is copied.
  *
  * Tolerance rules (same posture as `parse.ts` / `agents.ts`):
  *   - a missing/partial payload degrades to "no rows", never throws;
@@ -40,8 +42,8 @@ export interface AgentHistoryPage {
   nextBefore: string | null;
 }
 
-/** Where an import response sends the console. */
-export type AgentHistoryImportDecision =
+/** Where an adopt response sends the console. */
+export type AgentHistoryAdoptDecision =
   { kind: 'navigate'; sessionId: string; already: boolean } | { kind: 'invalid' };
 
 /** Why the history panel cannot show rows; drives the two non-retry states. */
@@ -157,13 +159,13 @@ export function formatHistoryTime(iso: string, now: Date = new Date()): string {
 }
 
 /**
- * `POST /api/agents/{id}/sessions/import` → where to go next.
+ * `POST /api/agents/{id}/sessions/adopt` → where to go next.
  *
- * The console opens the returned Nini session, whether the agent imported it
- * now (`already:false`) or had imported it before (`already:true`). A response
+ * The console opens the returned Nini session, whether the agent adopted it
+ * now (`already:false`) or had adopted it before (`already:true`). A response
  * without `session.id` is invalid and must not navigate anywhere.
  */
-export function importDecision(raw: unknown): AgentHistoryImportDecision {
+export function adoptDecision(raw: unknown): AgentHistoryAdoptDecision {
   const sessionId = str(rec(rec(raw).session).id).trim();
   if (!sessionId) return { kind: 'invalid' };
   return { kind: 'navigate', sessionId, already: rec(raw).already === true };
@@ -182,7 +184,7 @@ export function agentHistoryPath(agentId: string): string {
   return `/api/agents/${encodeURIComponent(agentId)}/sessions`;
 }
 
-/** `POST /api/agents/{id}/sessions/import`. */
-export function agentHistoryImportPath(agentId: string): string {
-  return `${agentHistoryPath(agentId)}/import`;
+/** `POST /api/agents/{id}/sessions/adopt` (canonical; `/import` is the alias). */
+export function agentHistoryAdoptPath(agentId: string): string {
+  return `${agentHistoryPath(agentId)}/adopt`;
 }

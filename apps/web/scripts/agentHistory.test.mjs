@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Phase 4 「Agent 历史」 — pure parsing / paging / formatting / import rules.
+ * Phase 4 「Agent 历史」 — pure parsing / paging / formatting / adopt rules.
  *
  *   node apps/web/scripts/agentHistory.test.mjs
  *
@@ -13,7 +13,7 @@
  *   4. the entry is gated on the capability bit **and** a non-empty catalogue;
  *   5. 501 / `agent_history_unsupported` maps to the dedicated copy, anything
  *      else to the retryable error state;
- *   6. an import response without `session.id` must not navigate; `already`
+ *   6. an adopt response without `session.id` must not navigate; `already`
  *      is carried so the panel can jump straight to the existing row;
  *   7. every `agentHistory.*` copy key exists in both languages.
  */
@@ -30,14 +30,14 @@ const build = await compileForNode(
 );
 const {
   AGENT_HISTORY_CAPABILITY,
-  agentHistoryImportPath,
+  agentHistoryAdoptPath,
   agentHistoryPath,
   agentHistoryVisible,
   formatHistoryTime,
   hasAgentHistoryCapability,
   historyCwdTail,
   historyFailure,
-  importDecision,
+  adoptDecision,
   mergeAgentHistory,
   parseAgentHistoryItem,
   parseAgentHistoryPage,
@@ -133,20 +133,20 @@ test('501 maps to the unsupported copy, everything else stays retryable', () => 
   assert.ok(MESSAGES['agentHistory.state.error'].en.trim());
 });
 
-test('an import response navigates to session.id or is rejected', () => {
-  assert.deepEqual(importDecision({ session: { id: 'ses_imported' }, already: false }), {
+test('an adopt response navigates to session.id or is rejected', () => {
+  assert.deepEqual(adoptDecision({ session: { id: 'ses_adopted' }, already: false }), {
     kind: 'navigate',
-    sessionId: 'ses_imported',
+    sessionId: 'ses_adopted',
     already: false,
   });
-  assert.deepEqual(importDecision({ session: { id: 'ses_imported' }, already: true }), {
+  assert.deepEqual(adoptDecision({ session: { id: 'ses_adopted' }, already: true }), {
     kind: 'navigate',
-    sessionId: 'ses_imported',
+    sessionId: 'ses_adopted',
     already: true,
   });
-  assert.deepEqual(importDecision({ session: {} }), { kind: 'invalid' });
-  assert.deepEqual(importDecision({}), { kind: 'invalid' });
-  assert.deepEqual(importDecision(null), { kind: 'invalid' });
+  assert.deepEqual(adoptDecision({ session: {} }), { kind: 'invalid' });
+  assert.deepEqual(adoptDecision({}), { kind: 'invalid' });
+  assert.deepEqual(adoptDecision(null), { kind: 'invalid' });
 });
 
 test('cwd tail and time formatting are display-safe', () => {
@@ -164,7 +164,29 @@ test('cwd tail and time formatting are display-safe', () => {
 
 test('paths encode the agent id', () => {
   assert.equal(agentHistoryPath('a b/c'), '/api/agents/a%20b%2Fc/sessions');
-  assert.equal(agentHistoryImportPath('alpha'), '/api/agents/alpha/sessions/import');
+  assert.equal(agentHistoryAdoptPath('alpha'), '/api/agents/alpha/sessions/adopt');
+});
+
+test('the row action says 继续对话 / Continue, never 导入 / Import', () => {
+  assert.equal(MESSAGES['agentHistory.adopt'].zh, '继续对话');
+  assert.equal(MESSAGES['agentHistory.adopt'].en, 'Continue');
+  // The copy must not promise a copy: adopting continues the agent's own thread.
+  const zh = Object.entries(MESSAGES)
+    .filter(([key]) => key.startsWith('agentHistory.'))
+    .map(([, copy]) => copy.zh)
+    .join('\n');
+  const en = Object.entries(MESSAGES)
+    .filter(([key]) => key.startsWith('agentHistory.'))
+    .map(([, copy]) => copy.en)
+    .join('\n');
+  assert.doesNotMatch(zh, /导入/, 'agentHistory copy still says 导入');
+  assert.doesNotMatch(en, /\bimport/i, 'agentHistory copy still says import');
+});
+
+test('the sub-copy says the session is not copied', () => {
+  assert.match(MESSAGES['agentHistory.hint'].zh, /不会复制/);
+  assert.match(MESSAGES['agentHistory.hint'].en, /nothing is copied/i);
+  assert.match(MESSAGES['agentHistory.hint'].zh, /接续这个 agent 的会话/);
 });
 
 test('every agentHistory.* key has both languages', () => {

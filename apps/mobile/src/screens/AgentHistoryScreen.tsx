@@ -1,9 +1,10 @@
 /**
  * Phase 4 — "Agent 历史" panel (mobile).
  *
- * Lists the sessions an agent already has on disk and lets the user import one
- * into nini. The toolbar entry exists only when `/api/info` advertises
- * `agents.history`; a daemon without the bit never mounts this screen.
+ * Lists the sessions an agent already has on disk and lets the user continue
+ * one here (adopt — the agent's own thread, nothing is copied). The toolbar
+ * entry exists only when `/api/info` advertises `agents.history`; a daemon
+ * without the bit never mounts this screen.
  *
  * Four states, exactly one visible at a time:
  *
@@ -32,11 +33,11 @@ import { defaultAgentId, agentLabel } from '../agents/agents';
 import {
   hasAgentHistory,
   historyErrorCopy,
-  historyImportPath,
+  historyAdoptPath,
   historyPath,
   mergeHistoryItems,
   parseHistoryPage,
-  parseImportResult,
+  parseAdoptResult,
   planHistoryOpen,
   type HistoryErrorCopy,
   type HistorySession,
@@ -48,7 +49,7 @@ import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '
 
 export interface AgentHistoryScreenProps {
   onBack(): void;
-  /** Open the imported (or already-present) session in the normal chat route. */
+  /** Open the adopted (or already-present) session in the normal chat route. */
   onOpenSession(sessionId: string): void;
 }
 
@@ -74,7 +75,7 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<HistoryErrorCopy | null>(null);
   const [moreError, setMoreError] = useState<string | null>(null);
-  const [importing, setImporting] = useState<string | null>(null);
+  const [adopting, setAdopting] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   /** Only the latest agent's request may paint (switching agents drops stale pages). */
@@ -163,34 +164,34 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
 
   const openRow = useCallback(
     async (item: HistorySession) => {
-      if (importing) return;
+      if (adopting) return;
       setActionError(null);
-      // Already in the list (imported by this or another client) → straight in.
+      // Already in the list (adopted by this or another client) → straight in.
       if (planHistoryOpen(item.id, knownIds) === 'open') {
         onOpenSession(item.id);
         return;
       }
       if (!api || !agentId) return;
-      setImporting(item.id);
+      setAdopting(item.id);
       try {
         const body: Record<string, unknown> = { id: item.id };
         if (item.title && item.title !== item.id) body.title = item.title;
         const raw = await api.transport.request<unknown>(
           'POST',
-          historyImportPath(agentId),
+          historyAdoptPath(agentId),
           body,
         );
-        const result = parseImportResult(raw);
-        if (!result) throw new Error(t('agents.history.importFailed'));
+        const result = parseAdoptResult(raw);
+        if (!result) throw new Error(t('agents.history.adoptFailed'));
         // `already` still opens the returned session — no extra request needed.
         onOpenSession(result.sessionId);
       } catch (cause) {
         setActionError(copyDetail(historyErrorCopy(cause)));
       } finally {
-        setImporting(null);
+        setAdopting(null);
       }
     },
-    [agentId, api, importing, knownIds, onOpenSession],
+    [agentId, api, adopting, knownIds, onOpenSession],
   );
 
   const retry = () => {
@@ -237,20 +238,20 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
       <FlatList
         data={items}
         keyExtractor={(item) => item.id}
-        extraData={importing}
+        extraData={adopting}
         style={styles.flex}
         contentContainerStyle={styles.listContent}
         renderItem={({ item }) => (
           <Pressable
             onPress={() => void openRow(item)}
-            disabled={importing !== null}
+            disabled={adopting !== null}
             accessibilityRole="button"
             accessibilityLabel={item.title}
             testID={`agent-history-row-${item.id}`}
             style={({ pressed }) => [
               styles.row,
               pressed ? styles.pressed : null,
-              importing === item.id ? styles.rowBusy : null,
+              adopting === item.id ? styles.rowBusy : null,
             ]}
           >
             <View style={styles.rowMain}>
@@ -268,9 +269,9 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
               </Text>
             </View>
             {knownIds.has(item.id) ? (
-              <Text style={styles.imported}>{t('agents.history.imported')}</Text>
+              <Text style={styles.adopted}>{t('agents.history.adopted')}</Text>
             ) : null}
-            {importing === item.id ? (
+            {adopting === item.id ? (
               <ActivityIndicator color={colors.muted} size="small" />
             ) : (
               <Text style={styles.rowCaret} aria-hidden>
@@ -372,7 +373,7 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
 
       {actionError ? (
         <Text style={styles.actionError} testID="agent-history-action-error">
-          {t('agents.history.importFailed')}: {actionError}
+          {t('agents.history.adoptFailed')}: {actionError}
         </Text>
       ) : null}
 
@@ -502,7 +503,7 @@ const makeStyles = (colors: Palette) =>
     rowTitle: { fontSize: 14, color: colors.text },
     rowMeta: { fontFamily: mono, fontSize: 10, color: colors.faint, marginTop: 2 },
     rowCaret: { fontSize: 18, color: colors.faint },
-    imported: {
+    adopted: {
       fontSize: 10,
       color: colors.indigoText,
       borderWidth: StyleSheet.hairlineWidth,

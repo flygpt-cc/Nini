@@ -206,7 +206,7 @@ export class MockTransport implements Transport {
   /** agentId → its own session log (60 rows, served in two pages). */
   private readonly agentHistorySeeds = new Map<string, MockAgentHistorySeed[]>();
   /** `agentId:historySessionId` → imported Nini session id. */
-  private readonly importedHistory = new Map<string, string>();
+  private readonly adoptedHistory = new Map<string, string>();
 
   constructor(options: { agents?: boolean; agentHistory?: boolean } = {}) {
     this.multiAgents = options.agents !== false;
@@ -985,8 +985,10 @@ export class MockTransport implements Transport {
       }
       return ok(this.removeAgentRow(decodeURIComponent(agentDeleteMatch[1] ?? '')));
     }
-    /* phase 4: one agent's own session log + import */
-    const historyMatch = /^\/api\/agents\/([^/]+)\/sessions(?:\/import)?$/.exec(pathname);
+    /* phase 4: one agent's own session log + adopt (`/import` is the alias) */
+    const historyMatch = /^\/api\/agents\/([^/]+)\/sessions(?:\/(?:adopt|import))?$/.exec(
+      pathname,
+    );
     if (historyMatch) {
       if (!this.multiAgents || !this.withAgentHistory) {
         throw new NiniApiError(
@@ -1000,8 +1002,8 @@ export class MockTransport implements Transport {
         throw new NiniApiError(404, 'agent_not_found', `unknown agent ${agentId}`);
       }
       const seeds = this.historySeeds(agentId);
-      if (method === 'POST' && pathname.endsWith('/import')) {
-        return ok(this.importHistorySession(agentId, seeds, payload));
+      if (method === 'POST' && (pathname.endsWith('/adopt') || pathname.endsWith('/import'))) {
+        return ok(this.adoptHistorySession(agentId, seeds, payload));
       }
       if (method === 'GET') {
         const limit = Math.max(1, Math.min(200, Number(query.get('limit') ?? '50') || 50));
@@ -1405,11 +1407,12 @@ export class MockTransport implements Transport {
   }
 
   /**
-   * Import one agent row. The first call creates a real Nini session (with one
-   * seeded exchange so the chat is not blank); a repeat call answers the same
-   * session with `already:true`, which is what the panel uses to jump directly.
+   * Adopt one agent row (continue it here — nothing is copied). The first call
+   * creates a real Nini session (with one seeded exchange so the chat is not
+   * blank); a repeat call answers the same session with `already:true`, which is
+   * what the panel uses to jump directly.
    */
-  private importHistorySession(
+  private adoptHistorySession(
     agentId: string,
     seeds: MockAgentHistorySeed[],
     payload: Record<string, unknown>,
@@ -1418,7 +1421,7 @@ export class MockTransport implements Transport {
     const seed = seeds.find((row) => row.id === historyId);
     if (!seed) throw new NiniApiError(404, 'not_found', '未知的 agent 历史会话');
     const key = `${agentId}:${historyId}`;
-    const existingId = this.importedHistory.get(key);
+    const existingId = this.adoptedHistory.get(key);
     const existing = existingId ? this.sessions.get(existingId) : undefined;
     if (existing) return { session: existing, already: true };
 
@@ -1435,9 +1438,9 @@ export class MockTransport implements Transport {
       ...(this.multiAgents ? { agent: agentId } : {}),
     };
     this.sessions.set(session.id, session);
-    this.importedHistory.set(key, session.id);
+    this.adoptedHistory.set(key, session.id);
     this.seedExchange(session.id, seed.title, [
-      { type: 'text', text: `这是从 ${agentId} 导入的历史会话（mock 数据）。` },
+      { type: 'text', text: `这是从 ${agentId} 接入的历史会话（mock 数据）。` },
     ]);
     this.emit('session.created', session.id, { session });
     return { session, already: false };

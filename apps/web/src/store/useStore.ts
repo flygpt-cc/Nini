@@ -11,10 +11,10 @@ import { create } from 'zustand';
 import {
   NiniApiError,
   NiniClient,
+  adoptAgentHistorySession,
   clearClientToken,
   createClient,
   createSessionForAgent,
-  importAgentHistorySession,
   isAbortError,
   listAgents,
   requestStats,
@@ -36,7 +36,7 @@ import {
   type AgentPresetCatalogue,
   type AgentRemoveOutcome,
 } from '../lib/agentAdd';
-import { importDecision, hasAgentHistoryCapability } from '../lib/agentHistory';
+import { adoptDecision, hasAgentHistoryCapability } from '../lib/agentHistory';
 import {
   authUrlFromError,
   defaultAgentId,
@@ -167,12 +167,12 @@ export interface SessionModelOutcome {
   message?: string;
 }
 
-/** `POST /api/agents/{id}/sessions/import` result (phase 4 history panel). */
-export interface ImportAgentHistoryOutcome {
+/** `POST /api/agents/{id}/sessions/adopt` result (phase 4 history panel). */
+export interface AdoptAgentHistoryOutcome {
   ok: boolean;
   /** The Nini session id the console should open. */
   sessionId?: string;
-  /** `true` when the agent had already imported this session. */
+  /** `true` when the agent had already adopted this session. */
   already?: boolean;
   code?: string;
   message?: string;
@@ -365,14 +365,15 @@ export interface WebStore extends DataState {
   reconnectAfterAgentAdd(): Promise<void>;
   selectAgent(id: string): void;
   /**
-   * Phase 4: import one of an agent's own sessions (`POST …/sessions/import`)
-   * and open it. Merged into the session list/order, then `selectSession`
-   * hydrates it like any other row so the chat view needs no special case.
+   * Phase 4: adopt one of an agent's own sessions (`POST …/sessions/adopt`)
+   * and open it — continuing that agent's thread, not copying it. Merged into
+   * the session list/order, then `selectSession` hydrates it like any other row
+   * so the chat view needs no special case.
    */
-  importAgentHistory(
+  adoptAgentHistory(
     agentId: string,
     item: { id: string; title?: string },
-  ): Promise<ImportAgentHistoryOutcome>;
+  ): Promise<AdoptAgentHistoryOutcome>;
 
   selectSession(id: string): Promise<void>;
   /**
@@ -1780,17 +1781,17 @@ export const useStore = create<WebStore>()((set, get) => {
       ]);
     },
 
-    importAgentHistory: async (agentId, item) => {
+    adoptAgentHistory: async (agentId, item) => {
       const transport = get().transport;
       if (!transport) return { ok: false, code: 'offline', message: '未连接' };
       try {
         const raw = await requests.run((signal) =>
-          importAgentHistorySession(transport, agentId, item, signal),
+          adoptAgentHistorySession(transport, agentId, item, signal),
         );
-        const decision = importDecision(raw);
+        const decision = adoptDecision(raw);
         const session = parseSession(rec(rec(raw).session));
         if (decision.kind !== 'navigate' || !session) {
-          return { ok: false, code: 'invalid_response', message: '导入响应缺少会话' };
+          return { ok: false, code: 'invalid_response', message: '接入响应缺少会话' };
         }
         set((state) => ({
           sessions: { ...state.sessions, [session.id]: session },

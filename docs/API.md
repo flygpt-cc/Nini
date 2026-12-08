@@ -1200,11 +1200,12 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7654/api/agents
   额外带 `"agent": "<id>"`。
 - 单 agent daemon 只认它自己那一个 id（旧 adapter 是 `"default"`），其它 id 一律 422。
 
-### 16.4 agent 自己的历史：浏览与导入
+### 16.4 agent 自己的历史：浏览与接入（adopt）
 
 某个 agent 本来就有自己的历史（本机所有 `opencode` CLI 会话、某个聊天 App 的旧线程）。
 Nini 的会话列表只含 Nini 创建的会话（否则点开是「还没有消息」），这些历史通过下面两个
-端点单独提供：**先浏览，再导入**。导入后就是一个普通 Nini 会话。
+端点单独提供：**先浏览，再接入**。接入后它就是一个普通 Nini 会话 —— 但**不是复制**：
+会话 id 原样复用、归属仍是这个 agent，后续对话直接在这个 agent 的线程上继续。
 
 前提：该 agent 的适配器实现了 `sessions.remote` / `sessions.adopt`（`docs/ADAPTER.md` §3），
 `GET /api/info.capabilities` 才会出现 `agents.history`。
@@ -1233,7 +1234,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/agents/opencode/sessions?scope=all" | jq
 ```
 
-- `items` 是 **agent 自己的**会话，不含 Nini 创建的、也不含已导入的；`messages` 是条数，
+- `items` 是 **agent 自己的**会话，不含 Nini 创建的、也不含已接入的；`messages` 是条数，
   agent 知道才带（缺省就没有这个键）。
 - **`scope` 默认 `workspace`（隐私）**：只返回 `cwd` 等于 daemon workspace 或在其下的会话
   （`realpath` 前缀比较，没有 `cwd` 字段的行不返回）。agent 的历史是整个机器范围的
@@ -1247,28 +1248,38 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 - 未知 agent → `404 {"code":"unknown_agent"}`；agent 不支持 → `501
   {"code":"agent_history_unsupported"}`。**不需要**先绑定会话——这是列表场景。
 
-#### 导入：`POST /api/agents/{id}/sessions/import`
+#### 接入：`POST /api/agents/{id}/sessions/adopt`
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"id":"ses_own_2","title":"导入的历史"}' \
-  "$BASE/api/agents/opencode/sessions/import" | jq
-# → {"session":{"id":"ses_own_2","title":"导入的历史","cwd":"/Users/me/proj/nini-app",
+  -d '{"id":"ses_own_2","title":"接续的会话"}' \
+  "$BASE/api/agents/opencode/sessions/adopt" | jq
+# → {"session":{"id":"ses_own_2","title":"接续的会话","cwd":"/Users/me/proj/nini-app",
 #               "agent":"opencode","status":"idle","created_at":"…","updated_at":"…"},
 #    "already":false}
 
-# 重试 / 重复点「导入」：同一个 id 不再新建
+# 重试 / 重复点「继续对话」：同一个 id 不再新建
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"id":"ses_own_2"}' "$BASE/api/agents/opencode/sessions/import" | jq .already
+  -d '{"id":"ses_own_2"}' "$BASE/api/agents/opencode/sessions/adopt" | jq .already
 # → true
 ```
 
+- **这是「接入（adopt）/ 继续对话」，不是「复制」**：会话还是这个 agent 的，Nini 只是把它
+  登记成一个可以在这里打开的会话。**不会把历史复制成一份新会话**。
 - **Nini 会话 id 就是 agent 的会话 id**（原样复用），所以重试指向同一行；
   响应再带 `"agent": "<id>"`，后续 `prompt`/`messages`/`snapshot` 按绑定路由回该 agent。
+- **历史与对话都在 agent 那边**：第一次读历史时，ACP 桥接器用 `session/load` 把 agent 的
+  记录回放一次，只落到本地缓存用于渲染；之后的每次 `prompt` 都由 Nini 通过 ACP 发给
+  agent 本身，继续的就是这条原生线程。
 - `title` 可选；缺省沿用 agent 那边的标题。
 - 去重判据只有一个：**agent 自己那份会话表**（ACP 桥接器是 `sessions.json`），
-  `already:true` 表示早就导入过，本次没有新建任何东西。host 不新增表。
-- 导入后行为：
+  `already:true` 表示早就接入过，本次没有新建任何东西。host 不新增表。
+- `/import` 是本端点的**弃用别名**（`deprecated alias of /adopt`）：语义同样是 adopt 而不是
+  copy，实现与响应逐字段相同，只为老客户端保留，新客户端请用 `/adopt`。
+- 与 `nini import opencode`（`docs/IMPORT_OPENCODE.md`）的区别：那条命令是**迁移**
+  —— 把 opencode 的历史复制成 Nini 自己的新会话（id 变成 `oc_*`）；本端点不做迁移，
+  也不复制任何东西。
+- 接入后行为：
   - 立刻出现在 `GET /api/sessions`；
   - `GET /api/sessions/{id}/messages` 按正常首次加载逻辑读历史（ACP 桥接器在这里
     `session/load` 一次，落 sqlite 后再分页）；
@@ -1276,8 +1287,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
     清掉即可。
   - **`DELETE /api/sessions/{id}` 只删 Nini 侧记录**（本地索引 + 转录），不会调用 agent 的
     删除：adopt 的会话在 Nini 侧删除**不影响 agent 原生历史**，删完还能在
-    `GET /api/agents/{id}/sessions` 里看到并再次导入。
-- 错误：未知 agent → `404 unknown_agent`；agent 不支持 → `501
+    `GET /api/agents/{id}/sessions` 里看到并再次接入。
+- 错误：未知 agent → `404 unknown_agent`；agent 不支持（没有 `sessions.adopt`）→ `501
   agent_history_unsupported`；agent 不认识这个会话 id → `404 not_found`。
 
 ---
