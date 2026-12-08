@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.13] - 2026-12-09
+
+### Added
+
+- `[service] port` / `[service] host` in `config.toml` pin the machine's daemon
+  address: `nini serve`, the `nini restart` fallback, the default `service_url`
+  and `nini status` all read the same value, so a restart can no longer drift to
+  whatever `--port` was typed last time. Precedence: flags > `[service]` > the
+  live `service.json` record > 4096
+
+### Fixed
+
+- `?agent=<id>` wakes that agent before listing: after a restart the first
+  filtered read used to answer an empty page (phase 2 only lists running agents),
+  which made the sidebar look like an agent's history had vanished
+- a fresh `nini restart --port 4179` no longer prints "falling back to port 4096"
+  while starting on 4179, and the default-port copy now names the port it really
+  uses
+- an ACP agent that is not running reads as 「按需启动」 (`Starts on demand`)
+  instead of a red 「未运行」 warning: being idle-reaped is normal, only a failed
+  start is an error. Web + phone
+- the session snapshot carries the same `compaction` block as the session detail,
+  so a cold start can draw the `/compact` divider without a second request
+
 ## [0.4.12] - 2026-12-08
 
 ### Added

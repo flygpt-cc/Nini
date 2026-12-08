@@ -18,10 +18,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from nini_cli import config
 from nini_cli.app import app
 from nini_cli.commands import restart as restart_mod
 from nini_cli.commands import status as status_cmd
-from nini_cli import config
 from nini_cli.config import (
     DEFAULT_SERVICE_URL,
     load_config,
