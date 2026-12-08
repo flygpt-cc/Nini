@@ -36,6 +36,7 @@ import {
   abortWithCleared,
   draftAccepted,
   fetchQueue,
+  isQueueItemGone,
   promoteQueueItem,
   removeQueueItem,
   sendPromptWithQueue,
@@ -57,7 +58,7 @@ import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/
 import { DemoTransport } from '../demo/DemoTransport';
 import { t } from '../i18n';
 import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runtime';
-import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
+import { QUEUE_MAX_ITEMS, queueNeedsReconcile, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import {
   canStartRestart,
@@ -418,6 +419,23 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const apiRef = useRef<NiniClient | null>(null);
   const streamRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
+  /**
+   * `server.hello` also arrives on the very first handshake of a connection;
+   * only a later one is a **reconnect** — the moment a restarted daemon (empty
+   * in-memory §28 FIFO) has to be reconciled with the rows painted here.
+   */
+  const helloSeenRef = useRef(false);
+  /**
+   * Steer rows whose `turn.steer_dropped{outcome:"queued"}` notice already fired.
+   * A reconnect replays the frame; the toast must not repeat.
+   */
+  const steerDropToastedRef = useRef(new Set<string>());
+  /**
+   * §28 reconciler, filled once its `useCallback` is declared below. The event
+   * stream is started earlier in render order, so it reads the ref at hello time
+   * instead of depending on a `const` that is not initialized yet.
+   */
+  const reconcileQueueRef = useRef<(sessionId: string | null | undefined) => void>(() => {});
   /** Relay route → address-book resync, wired by `connect` and cleared on teardown. */
   const pairingSyncRef = useRef<(() => void) | null>(null);
   /** Conversation currently on screen (refreshed on foreground). */
@@ -508,6 +526,34 @@ export function StoreProvider({ children }: PropsWithChildren) {
               : null;
         if (sessionId !== null && sessionId === openSessionRef.current) void loadJobs(sessionId);
       }
+      // ADR-0007 §4.3: a steer only lands at a step boundary, and a pure-text
+      // turn has none — the service turns it into a queued prompt. The chip
+      // changes, but nothing else tells the user their 插话 did not land. One
+      // toast per message id (a reconnect replays the same frame); `discarded`
+      // is a withdrawal the user asked for, so it stays silent.
+      if (event.type === 'turn.steer_dropped') {
+        const data = (event.data ?? {}) as {
+          message_id?: unknown;
+          outcome?: unknown;
+          position?: unknown;
+        };
+        const messageId = typeof data.message_id === 'string' ? data.message_id : '';
+        const queued = data.outcome !== 'discarded';
+        if (messageId && queued && !steerDropToastedRef.current.has(messageId)) {
+          steerDropToastedRef.current.add(messageId);
+          if (steerDropToastedRef.current.size > 200) steerDropToastedRef.current.clear();
+          const position =
+            typeof data.position === 'number' && data.position >= 1 ? data.position : null;
+          dispatch({
+            type: 'notice',
+            text:
+              position === null
+                ? t('mobile.steer.droppedQueuedAny')
+                : t('mobile.steer.droppedQueued', { position }),
+            reason: 'steer_queued',
+          });
+        }
+      }
     },
     [loadJobs],
   );
@@ -525,6 +571,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
       const iterable = client.events(seqRef.current, {
         signal: controller.signal,
         onStatus: (status, detail) => handlePhase(mapPhase(status), detail ?? ''),
+        onHello: () => {
+          if (!helloSeenRef.current) {
+            helloSeenRef.current = true;
+            return;
+          }
+          // Reconnect: a daemon may have restarted between the two handshakes,
+          // and its §28 FIFO is memory-only. Re-read the open conversation's
+          // queue so ghost rows cannot survive the reconnect.
+          reconcileQueueRef.current(openSessionRef.current);
+        },
         onError: (error) => reportError('socket', error),
         onMachine: () => pairingSyncRef.current?.(),
         onFatal: (message) => {
@@ -588,6 +644,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setSelectedAgent(null);
     seqRef.current = 0;
     openSessionRef.current = null;
+    // A new connection starts a new stream: its first `server.hello` is not a
+    // reconnect and must not trigger a queue reconcile of the old daemon's rows.
+    helloSeenRef.current = false;
     setSessionHasMore(false);
     setSessionLoadingMore(false);
     setSessionLoadMoreError(null);
@@ -1258,6 +1317,28 @@ export function StoreProvider({ children }: PropsWithChildren) {
     }
   }, []);
 
+  /**
+   * §28 reconciliation for the two triggers a replayed event stream cannot cover
+   * (foreground resume, socket reconnect): the daemon keeps the FIFO in memory,
+   * so after a restart this app can hold rows the service already forgot.
+   *
+   * Gated by `queueNeedsReconcile` — ghost rows here, or a `queue_len` the session
+   * row reports — so an idle app adds no request to the resume.
+   */
+  const reconcileQueue = useCallback(
+    (sessionId: string | null | undefined) => {
+      if (!sessionId) return;
+      const rows = stateRef.current.queues[sessionId] ?? [];
+      const session = stateRef.current.sessions[sessionId];
+      const queueLen = (session as { queue_len?: unknown } | undefined)?.queue_len;
+      const reported = typeof queueLen === 'number' && queueLen > 0 ? queueLen : 0;
+      if (!queueNeedsReconcile(rows.length, reported)) return;
+      void refreshQueue(sessionId);
+    },
+    [refreshQueue],
+  );
+  reconcileQueueRef.current = reconcileQueue;
+
   const openSession = useCallback(
     async (sessionId: string, options?: { fresh?: boolean }) => {
       const http = apiRef.current;
@@ -1306,7 +1387,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
           // tail. Both are `fresh`: a 3 s-old cache hit is not a refresh.
           await refreshSessions({ fresh: true });
           const open = openSessionRef.current;
-          if (open && canRequest()) await openSession(open, { fresh: true });
+          if (!open || !canRequest()) return;
+          // §28: the FIFO is daemon memory, so this app can still hold the rows a
+          // restarted service forgot. Re-read before the snapshot — the merge in
+          // the transport collapses it with the read `openSession` issues.
+          reconcileQueue(open);
+          await openSession(open, { fresh: true });
         },
         onForeground: () => {
           const pending = stateRef.current.permissions.length;
@@ -1323,7 +1409,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       AppState,
     );
     return () => bridge.dispose();
-  }, [openSession, pauseForBackground, refreshSessions, resumeFromBackground]);
+  }, [openSession, pauseForBackground, reconcileQueue, refreshSessions, resumeFromBackground]);
 
   /** Paging guard: one in-flight request per session, keyed by id. */
   const pagingRef = useRef<Set<string>>(new Set());
@@ -1542,7 +1628,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
         await removeQueueItem(http, sessionId, queueId);
         void refreshQueue(sessionId);
         return true;
-      } catch {
+      } catch (error) {
+        // Already gone: the daemon holds the FIFO in memory, so a restart (or
+        // another client) can drop the row first. The optimistic removal above
+        // is the whole outcome — no `queue.failed` notice.
+        if (isQueueItemGone(error)) return true;
         dispatch({
           type: 'notice',
           text: t('mobile.queue.failed'),

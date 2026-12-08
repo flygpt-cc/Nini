@@ -123,6 +123,21 @@ export function queueErrorCode(error: unknown): 'queue_full' | 'session_busy' | 
   return null;
 }
 
+/**
+ * `DELETE /sessions/{id}/queue/{id}` answered "no such row" — which is success.
+ *
+ * The FIFO is daemon **memory** (`runtime._prompt_queues`): a restart empties it
+ * while this app still holds the optimistic row, so the next `×` answers
+ * `404 queue_item_not_found` (`unknown queue item q_…`). Painting that as a
+ * failure would report a state the user already asked for.
+ *
+ * A transport failure (`status 0`, `rpc_*`) is not proof the row is gone and
+ * stays an error — only the service saying "I don't have it" counts.
+ */
+export function isQueueItemGone(error: unknown): boolean {
+  return statusOf(error) === 404 && queueErrorCode(error) === 'not_found';
+}
+
 function classify(response: PromptResponse | null | undefined): PromptOutcome {
   const record = response && typeof response === 'object' ? response : {};
   // §36 break is the only outcome keyed on `aborted`; `queued_next` splits the

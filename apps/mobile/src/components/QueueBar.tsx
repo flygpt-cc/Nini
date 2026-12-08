@@ -71,16 +71,30 @@ export function QueueBar({ items, onPromote, onRemove, maxHeight, rowsHeight, wi
               <Text style={styles.text} numberOfLines={1} ellipsizeMode="tail">
                 {preview}
               </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('mobile.queue.promote', { position })}
-                testID={`composer-queue-promote-${position}`}
-                hitSlop={8}
-                onPress={() => onPromote(item.queue_id)}
-                style={({ pressed }) => [styles.action, pressed ? styles.pressed : null]}
-              >
-                <Text style={styles.promoteIcon}>↑</Text>
-              </Pressable>
+              {position <= 1 ? (
+                // Already first: there is nothing to promote, so this is a
+                // *label* (no Pressable, no press feedback) — a dimmed button
+                // would still invite a tap that does nothing.
+                <Text
+                  style={styles.headLabel}
+                  testID={`composer-queue-head-label-${position}`}
+                  accessibilityLabel={t('mobile.queue.atHead')}
+                  numberOfLines={1}
+                >
+                  {t('mobile.queue.atHead')}
+                </Text>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('mobile.queue.promote', { position })}
+                  testID={`composer-queue-promote-${position}`}
+                  hitSlop={8}
+                  onPress={() => onPromote(item.queue_id)}
+                  style={({ pressed }) => [styles.action, pressed ? styles.pressed : null]}
+                >
+                  <Text style={styles.promoteIcon}>↑</Text>
+                </Pressable>
+              )}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t('mobile.queue.remove', { position })}
@@ -158,6 +172,17 @@ const makeStyles = (colors: Palette) =>
       alignItems: 'center',
       justifyContent: 'center',
       borderRadius: radius.sm,
+    },
+    /**
+     * Slot of the `↑` it replaces (30pt, same height), so the row's rhythm and
+     * the 390pt width budget (`queue-layout.test.mjs`) are unchanged — but
+     * nothing here reacts to a touch: it is a state label, not a control.
+     */
+    headLabel: {
+      width: 30,
+      fontSize: 9,
+      textAlign: 'center',
+      color: colors.faint,
     },
     pressed: {
       backgroundColor: colors.selected,

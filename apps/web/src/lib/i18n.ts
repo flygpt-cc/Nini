@@ -1332,6 +1332,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '⏎ 插话',
     en: '⏎ steer',
   },
+  'context.steerUnavailable': {
+    zh: '该 agent 不支持运行中插话 · 回车将排队',
+    en: 'This agent cannot be steered mid-turn · Enter queues',
+  },
   'session.search.placeholder': {
     zh: '搜索会话',
     en: 'Search sessions',
@@ -3770,6 +3774,18 @@ export const MESSAGES: Record<string, Entry> = {
   'steer.hint.switchSteered': {
     zh: '已取回排队消息：按 Enter 改为插话，或 ctrl+Enter 重新排队',
     en: 'Took the queued message back: press Enter to steer, or ctrl+Enter to queue again',
+  },
+  'steer.accepted': {
+    zh: '已插话，将在下一步生效',
+    en: 'Steer accepted — it lands at the next step',
+  },
+  'steer.dropped.queued': {
+    zh: '插话未能在中途送达，已转为排队 · 第 {position} 位',
+    en: 'Steer could not land mid-turn — queued at position {position}',
+  },
+  'steer.dropped.queuedAny': {
+    zh: '插话未能在中途送达，已转为排队',
+    en: 'Steer could not land mid-turn — it is queued',
   },
 
   /* -------------------------------------------------- remote restart (daemon) */

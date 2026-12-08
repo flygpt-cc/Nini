@@ -79,6 +79,13 @@ class FakeQueueService {
     this.promotes = [];
     this.deletes = [];
     this.aborts = 0;
+    /**
+     * Steer scenario: the multi-agent daemon (`agents.multi` + `prompt.steer`)
+     * and the agent this session is bound to. `null` = the plain single-agent
+     * daemon every other scenario runs against, byte for byte.
+     */
+    this.steerAgentScenario = false;
+    this.sessionAgent = null;
   }
 
   async handle(req, res, url) {
@@ -93,7 +100,9 @@ class FakeQueueService {
         version: '0.1.0-queue',
         protocol: 1,
         workspace: '/tmp/nini-queue',
-        capabilities: ['files'],
+        capabilities: this.steerAgentScenario
+          ? ['files', 'agents.multi', 'prompt.steer', 'prompt.queue']
+          : ['files'],
         model: 'deepseek-flash',
         model_source: 'file',
         provider_id: 'deepseek-mainland',
@@ -108,13 +117,37 @@ class FakeQueueService {
       this.json(res, 200, []);
       return true;
     }
+    if (req.method === 'GET' && pathname === '/api/agents') {
+      // ADR-0006: `prompt.steer` is per agent. `opencode` is the agent that
+      // cannot be steered mid-turn (the case the composer must explain).
+      this.json(res, 200, {
+        default: 'nini',
+        items: [
+          {
+            id: 'nini',
+            name: 'nini',
+            default: true,
+            running: true,
+            capabilities: { 'prompt.steer': true, 'prompt.queue': true },
+          },
+          {
+            id: 'opencode',
+            name: 'opencode',
+            default: false,
+            running: true,
+            capabilities: { 'prompt.steer': false, 'prompt.queue': true },
+          },
+        ],
+      });
+      return true;
+    }
     if (req.method === 'GET' && pathname === '/api/sessions') {
-      this.json(res, 200, { items: [{ ...SESSION, queue_len: this.items.length }] });
+      this.json(res, 200, { items: [this.sessionRow()] });
       return true;
     }
     if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/snapshot`) {
       this.json(res, 200, {
-        session: { ...SESSION, queue_len: this.items.length },
+        session: { ...this.sessionRow() },
         messages: [],
         parts: [],
         last_seq: this.seq,
@@ -159,18 +192,26 @@ class FakeQueueService {
       const queueId = decodeURIComponent(remove[1]);
       this.deletes.push(queueId);
       const removed = this.items.find((entry) => entry.queue_id === queueId);
+      if (!removed) {
+        // The real service (§28.4 / `routes.py`) answers a gone row with
+        // `404 queue_item_not_found` — the exact answer a restarted daemon gives
+        // a row the client still shows.
+        this.json(res, 404, {
+          code: 'queue_item_not_found',
+          message: `unknown queue item ${queueId}`,
+        });
+        return true;
+      }
       this.items = this.items.filter((entry) => entry.queue_id !== queueId);
       this.renumber();
       // The real service also broadcasts `queue.cleared` for the removed id
       // (seq-ordered over the WS, so a late `queue.reordered` cannot resurrect
       // it). The client still filters locally for an instant response.
-      if (removed) {
-        this.emit('queue.cleared', {
-          reason: 'user',
-          items: [{ queue_id: removed.queue_id, text: removed.text }],
-        });
-      }
-      this.json(res, 200, { removed: Boolean(removed) });
+      this.emit('queue.cleared', {
+        reason: 'user',
+        items: [{ queue_id: removed.queue_id, text: removed.text }],
+      });
+      this.json(res, 200, { removed: true });
       return true;
     }
 
@@ -227,6 +268,15 @@ class FakeQueueService {
 
     this.json(res, 404, { code: 'not_found', message: `no route for ${req.method} ${pathname}` });
     return true;
+  }
+
+  /** One session row, carrying the agent it is bound to (ADR-0006). */
+  sessionRow() {
+    return {
+      ...SESSION,
+      queue_len: this.items.length,
+      ...(this.sessionAgent ? { agent: this.sessionAgent } : {}),
+    };
   }
 
   attachWebSocket(server) {
@@ -368,6 +418,23 @@ async function runScenario({ runner, page, service }) {
     service.prompts.length >= 2 && service.prompts.every((body) => body.queue === true),
     JSON.stringify(service.prompts.map((body) => ({ queue: body.queue }))),
   );
+  runner.check(
+    '队首行是「已在队首」静态标签，不再给一个装了可点的 ↑',
+    (await evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll('.queue-row'));
+      const head = rows.find((el) => el.dataset.position === '1');
+      if (!head) return false;
+      return !head.querySelector('.queue-promote') && !!head.querySelector('.queue-at-head');
+    })()`)) === true,
+  );
+  runner.check(
+    '非队首行仍有「↑ 插队」按钮',
+    (await evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll('.queue-row'));
+      const tail = rows.find((el) => el.dataset.position === '2');
+      return Boolean(tail && tail.querySelector('button.queue-promote'));
+    })()`)) === true,
+  );
   await shoot(page, 'queue-web.png');
 
   // --- 2. promote the second row to the head -----------------------------
@@ -454,6 +521,76 @@ async function runScenario({ runner, page, service }) {
     '页面上没有裸露的 HTTP 409',
     !String(await evaluate(`document.body.textContent || ''`)).includes('HTTP 409'),
   );
+  // --- 8. daemon restart: 404 removal is silent, resume clears the ghosts --
+  service.mode = 'queue';
+  await typeDraft(evaluate, '幽灵一');
+  await evaluate(clickExpression('.composer-actions .btn.primary'));
+  await must('幽灵一入队', `${ROW_COUNT} === 1`, 10000);
+  await typeDraft(evaluate, '幽灵二');
+  await evaluate(clickExpression('.composer-actions .btn.primary'));
+  await must('幽灵二入队', `${ROW_COUNT} === 2`, 10000);
+
+  // A restart empties the daemon's in-memory FIFO *without* an event: the tab
+  // still shows two rows the service no longer has (§28 keeps this in memory).
+  service.items = [];
+  runner.check(
+    '重启后服务端队列已空（客户端仍显示 2 行）',
+    (await evaluate(ROW_COUNT)) === 2 && service.items.length === 0,
+  );
+
+  // The `×` on a gone row is 404 `queue_item_not_found` → treated as done:
+  // the row goes and no `删除排队项失败` toast is painted.
+  const deletesBefore = service.deletes.length;
+  await evaluate(clickOnRow('幽灵一', '.queue-remove'));
+  await must('404 删除后该行消失', `${ROW_COUNT} === 1`, 10000);
+  await sleep(300);
+  runner.check(
+    '404 删除不弹「删除排队项失败」',
+    (await evaluate(`!(document.querySelector('.toasts')?.textContent || '').includes('删除排队项失败')`)) === true,
+    String(await evaluate(`document.querySelector('.toasts')?.textContent || ''`)),
+  );
+  runner.check(
+    '404 删除确实打到了服务端',
+    service.deletes.length === deletesBefore + 1,
+    JSON.stringify(service.deletes),
+  );
+
+  // Foreground resume is the reconciliation trigger: the remaining ghost must
+  // disappear with no click at all.
+  const queueGetsBefore = service.calls.filter(
+    (call) => call === `GET /api/sessions/${SESSION_ID}/queue`,
+  ).length;
+  await evaluate(`(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return true;
+  })()`);
+  await sleep(200);
+  await evaluate(`(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return true;
+  })()`);
+  await must('回前台后幽灵行自动消失（无需手动删）', `${ROW_COUNT} === 0`, 10000);
+  let refetchedQueue = false;
+  {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const now = service.calls.filter(
+        (call) => call === `GET /api/sessions/${SESSION_ID}/queue`,
+      ).length;
+      if (now > queueGetsBefore) {
+        refetchedQueue = true;
+        break;
+      }
+      await sleep(100);
+    }
+  }
+  runner.check('回前台重新对账队列（GET /queue）', refetchedQueue, `queueGets≥${queueGetsBefore + 1}`);
+  await evaluate(`(() => {
+    delete document.visibilityState;
+    return true;
+  })()`);
 }
 
 /** 390px: open a fresh page at phone width and prove the strip does not overflow. */
@@ -543,6 +680,73 @@ async function runNarrowScenario({ runner, cdp, base, service }) {
   await shoot(page, 'queue-web-dark.png');
 }
 
+/**
+ * Agent that cannot be steered (opencode): the composer must say *why* Enter
+ * queues instead of leaving the send looking dead. A nini session is opened the
+ * same way to prove the line is not shown there (steer works).
+ */
+async function runSteerHintScenario({ runner, cdp, base, service }) {
+  const openConsole = async (agent) => {
+    service.steerAgentScenario = true;
+    service.sessionAgent = agent;
+    const page = await openPage(cdp, 'about:blank');
+    await page.send('Page.navigate', { url: `${base}/connect` });
+    const { evaluate, waitFor } = page;
+    const check = makeMust(runner, waitFor);
+    await check('steer 场景：连接页渲染', `!!document.querySelector('.mode-switch')`, 20000);
+    await evaluate(setterExpression('input[name="baseUrl"]', ''));
+    await evaluate(setterExpression('input[name="token"]', TOKEN));
+    await evaluate(clickExpression('button[type="submit"]'));
+    await check('steer 场景：进入控制台', `!!document.querySelector('.topbar')`, 20000);
+    await check('steer 场景：会话加载', `document.body.textContent.includes('Queue session')`, 15000);
+    return { page, evaluate, waitFor, check };
+  };
+
+  // --- opencode: the explanation line, for the whole running turn ----------
+  {
+    const { page, evaluate, check } = await openConsole('opencode');
+    await check(
+      'opencode 会话：输入框说明「该 agent 不支持运行中插话」',
+      `(() => {
+        const hint = document.querySelector('[data-composer-steer-hint="unavailable"]');
+        return Boolean(hint) && (hint.textContent || '').includes('该 agent 不支持运行中插话');
+      })()`,
+      10000,
+    );
+    await check(
+      '同一条写明回车会排队',
+      `(document.querySelector('[data-composer-steer-hint="unavailable"]')?.textContent || '').includes('回车将排队')`,
+    );
+    runner.check(
+      'opencode 会话不再显示旧的「⏎ 插话」提示',
+      (await evaluate(`!document.querySelector('[data-composer-steer-hint="1"]')`)) === true,
+    );
+    await typeDraft(evaluate, '这条会排队');
+    await sleep(200);
+    runner.check(
+      '有草稿时也不会误报「插话」',
+      (await evaluate(`!document.querySelector('[data-composer-steer-hint="1"]')`)) === true,
+      String(await evaluate(`document.querySelector('[data-composer-steer-hint]')?.textContent || ''`)),
+    );
+    await shoot(page, 'queue-web-steer-unavailable.png');
+  }
+
+  // --- nini: steer works, so that line must NOT appear --------------------
+  {
+    const { page, evaluate, check } = await openConsole('nini');
+    runner.check(
+      'nini 会话不显示「该 agent 不支持插话」',
+      (await evaluate(`!document.querySelector('[data-composer-steer-hint="unavailable"]')`)) === true,
+    );
+    await typeDraft(evaluate, '这条会插话');
+    await check(
+      'nini 会话仍然是「⏎ 插话 · 排队」提示',
+      `(document.querySelector('[data-composer-steer-hint="1"]')?.textContent || '').includes('插话')`,
+      10000,
+    );
+  }
+}
+
 async function main() {
   const runner = createRunner();
   const state = { service: null, staticServer: null, chrome: null, cdp: null };
@@ -585,6 +789,12 @@ async function main() {
     try {
       await runScenario({ runner, page, service: state.service });
       await runNarrowScenario({
+        runner,
+        cdp: state.cdp,
+        base: webBase,
+        service: state.service,
+      });
+      await runSteerHintScenario({
         runner,
         cdp: state.cdp,
         base: webBase,

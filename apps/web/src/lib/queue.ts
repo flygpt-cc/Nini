@@ -156,6 +156,42 @@ export function isQueueFull(status?: number, code?: string): boolean {
   return status === 429 || code === 'queue_full';
 }
 
+/**
+ * `DELETE …/queue/{id}` answered "there is no such row" — which is *success*.
+ *
+ * The FIFO is daemon **memory** (`runtime._prompt_queues`), so a restart empties
+ * it while this tab still holds the optimistic rows. The next `×` then answers
+ * `404 queue_item_not_found` (`unknown queue item q_…`), and painting that as a
+ * failure would keep a row nobody owns on screen forever. A transport failure
+ * (`status 0`) is *not* proof the row is gone, so it stays an error.
+ */
+export function isQueueItemGone(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { status?: unknown; code?: unknown; message?: unknown };
+  // Only a real HTTP 404 counts: `status 0` / `rpc_*` are the socket, not the row.
+  if (record.status !== 404) return false;
+  const code = typeof record.code === 'string' ? record.code : '';
+  const message = typeof record.message === 'string' ? record.message : '';
+  return (
+    code === 'queue_item_not_found' ||
+    code === 'not_found' ||
+    /unknown queue item/i.test(message)
+  );
+}
+
+/**
+ * Is there anything to reconcile with `GET /queue`?
+ *
+ * §28 keeps the FIFO in daemon memory and ships `queue_len` on the session row.
+ * A reconnect / foreground / resync only needs the read when **either** side
+ * still believes there is a queue: the client holds rows (ghosts after a
+ * restart) or the service reports `queue_len > 0` (rows another client added).
+ * An idle conversation therefore keeps its existing read count.
+ */
+export function queueNeedsReconcile(localRows: number, queueLen: number): boolean {
+  return localRows > 0 || queueLen > 0;
+}
+
 /** First `max` grapheme-ish characters + `…`; never splits a surrogate pair. */
 export function truncateQueueText(text: string, max = QUEUE_TEXT_LIMIT): string {
   const chars = Array.from(text);

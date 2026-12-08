@@ -87,9 +87,11 @@ import {
   applyQueueOrder,
   insertQueueItem,
   isQueueFull,
+  isQueueItemGone,
   normalizeQueue,
   parsePromptResponse,
   parseQueueItems,
+  queueNeedsReconcile,
   QUEUE_MAX,
 } from '../lib/queue';
 import type { PromptAttachment } from '../lib/upload';
@@ -777,6 +779,19 @@ export const useStore = create<WebStore>()((set, get) => {
   /** Last `turn.finished` seq that refreshed jobs, so a replay cannot refetch. */
   const jobTurnSeen = new Map<string, number>();
   /**
+   * Steer rows whose `turn.steer_dropped{outcome:"queued"}` was already
+   * announced. A reconnect replays the frame; the toast must not repeat.
+   */
+  const steerDropToasted = new Set<string>();
+  /**
+   * §28 reconciliation triggers overlap: a foreground resume rebuilds the stream
+   * (`server.hello` follows) *and* asks for the queue itself. One read per second
+   * per session keeps the pair collapsed while a later reconnect still refetches.
+   */
+  const queueReconciledAt = new Map<string, number>();
+  /** How long two reconciliation triggers on one session count as the same read. */
+  const QUEUE_RECONCILE_COALESCE_MS = 1_000;
+  /**
    * `POST /api/sessions` answered `501 projects_unsupported` on **this**
    * connection: the `project` field is dropped until the next connect (a
    * reconnect may reach a service that supports it). The scope itself is left
@@ -849,6 +864,32 @@ export const useStore = create<WebStore>()((set, get) => {
       forgetProject(project);
       return await listSessionsFor(transport, { ...query, project: null });
     }
+  };
+
+  /**
+   * §28 reconciliation: the prompt FIFO lives in the daemon's **memory**
+   * (`runtime._prompt_queues`), so a restart empties it while this tab still
+   * holds the optimistic rows. Every reconnect / foreground / resync re-reads
+   * the open conversation once — but only when either side still believes there
+   * is a queue (`queueNeedsReconcile`: ghost rows here, or `queue_len` there),
+   * which leaves an idle conversation's read count exactly where it was.
+   *
+   * Returns the in-flight `GET /queue` (resolved when nothing needed it) so a
+   * caller awaiting a refresh set can include it. Overlapping triggers collapse
+   * on `queueReconciledAt`.
+   */
+  const reconcileOpenQueue = (sessionId?: string | null): Promise<void> => {
+    const state = get();
+    const id = sessionId ?? state.activeSessionId;
+    if (!id || !state.transport || !state.visible) return Promise.resolve();
+    const localRows = state.queues[id]?.length ?? 0;
+    if (!queueNeedsReconcile(localRows, queueLenOf(state.sessions[id]))) return Promise.resolve();
+    const now = Date.now();
+    if (now - (queueReconciledAt.get(id) ?? 0) < QUEUE_RECONCILE_COALESCE_MS) {
+      return Promise.resolve();
+    }
+    queueReconciledAt.set(id, now);
+    return get().loadQueue(id);
   };
 
   /** The 409 classifier for a caught send failure (`null` for other errors). */
@@ -1079,6 +1120,11 @@ export const useStore = create<WebStore>()((set, get) => {
           ...(result.turn_id ? { steer_of: result.turn_id } : {}),
           steer_state: 'pending',
         });
+        // 「点了没反应」: the chip alone is easy to miss, so say out loud that
+        // the steer is accepted and takes effect at the next step. A later
+        // `turn.steer_dropped{outcome:"queued"}` (no tool boundary in this turn)
+        // is announced separately by `handleEvent`.
+        get().notify(t('steer.accepted'), 'info');
         return 'sent';
       }
       // `delivered:"turn"` (idle-race degradation) or a legacy 200: a normal
@@ -1247,6 +1293,9 @@ export const useStore = create<WebStore>()((set, get) => {
     // A new connection is a new service: the 501 answer from the previous one
     // must not suppress `project` here.
     createProjectUnsupported = false;
+    // A new service means a new FIFO: a coalescing stamp from the last one must
+    // not swallow the first reconnect/foreground reconcile of this one.
+    queueReconciledAt.clear();
     streamHooks = hooks;
     set({
       transport,
@@ -1425,7 +1474,15 @@ export const useStore = create<WebStore>()((set, get) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
       // connect would open a second stream and duplicate every event.
       if (get().status === 'connecting') return;
+      // `server.hello` arrives after **every** handshake, including the first.
+      // Only a later one is a reconnect — and that is the moment a restarted
+      // daemon (empty in-memory FIFO) has to be reconciled with this tab's rows.
+      let hellos = 0;
       const hooks: StreamHooks = {
+        onHello: () => {
+          hellos += 1;
+          if (hellos > 1) void reconcileOpenQueue();
+        },
         onMachine: (machine) => set({ relayMachine: machine }),
         onFatal: (message) => {
           const state = get();
@@ -1579,13 +1636,12 @@ export const useStore = create<WebStore>()((set, get) => {
         });
       }
       // Two visible areas, two refreshes: the session list and the open
-      // conversation's tail. A queue restore piggybacks only when the session
-      // says it has waiting prompts (keeps the resume at exactly 2 reads).
+      // conversation's tail. A queue reconcile piggybacks on the same trigger —
+      // the daemon's FIFO is memory-only, so a restart while hidden leaves ghost
+      // rows; when nothing claims a queue the read is skipped and the resume
+      // stays at exactly 2 reads.
       const activeId = get().activeSessionId;
-      const queueRestore =
-        activeId && queueLenOf(get().sessions[activeId]) > 0
-          ? get().loadQueue(activeId)
-          : Promise.resolve();
+      const queueRestore = activeId ? reconcileOpenQueue(activeId) : Promise.resolve();
       // §5.1: a job may have started/finished while the page was hidden; the
       // pull is part of the same foreground refresh set (capability-gated).
       const jobsRestore = activeId ? get().loadJobs(activeId, { force: true }) : Promise.resolve();
@@ -2536,12 +2592,8 @@ export const useStore = create<WebStore>()((set, get) => {
     removeQueueItem: async (sessionId, queueId) => {
       const transport = get().transport;
       if (!transport) return;
-      try {
-        await transport.transport.request<void>(
-          'DELETE',
-          `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
-        );
-        if (get().transport !== transport) return;
+      /** Drop the optimistic row (the service said yes, or said it was gone). */
+      const dropLocalRow = (): void =>
         set((state) => ({
           queues: {
             ...state.queues,
@@ -2550,8 +2602,24 @@ export const useStore = create<WebStore>()((set, get) => {
             ),
           },
         }));
+      try {
+        await transport.transport.request<void>(
+          'DELETE',
+          `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+        );
+        if (get().transport !== transport) return;
+        dropLocalRow();
       } catch (error) {
         if (isAbortError(error)) return;
+        // A 404 means the row is **already gone**: the daemon keeps the FIFO in
+        // memory and a restart emptied it, so this tab was holding a ghost.
+        // Dropping it locally and staying silent is the correct outcome —
+        // `queue.removeFailed` would report a state the user already wanted.
+        if (isQueueItemGone(error)) {
+          if (get().transport !== transport) return;
+          dropLocalRow();
+          return;
+        }
         get().notify(t('queue.removeFailed', { message: errorMessage(error) }), 'error');
       }
     },
@@ -2729,6 +2797,33 @@ export const useStore = create<WebStore>()((set, get) => {
           void get().loadJobs(event.session, { force: true });
         }
       }
+      // ADR-0007 §4.3: a steer can only land at a step boundary. A pure-text
+      // turn has none, so the service turns it into a queued prompt — the chip
+      // changes, but a user watching the transcript sees "nothing happened".
+      // Say it once per message id (a reconnect replays the same frame).
+      // `discarded` is a **withdrawal** the user asked for: no toast.
+      if (event.type === 'turn.steer_dropped') {
+        const data = (event.data ?? {}) as {
+          message_id?: unknown;
+          outcome?: unknown;
+          position?: unknown;
+        };
+        const messageId = typeof data.message_id === 'string' ? data.message_id : '';
+        const queued = data.outcome !== 'discarded';
+        if (messageId && queued && !steerDropToasted.has(messageId)) {
+          steerDropToasted.add(messageId);
+          // Bound the memory to this session's lifetime of steers.
+          if (steerDropToasted.size > 200) steerDropToasted.clear();
+          const position =
+            typeof data.position === 'number' && data.position >= 1 ? data.position : null;
+          get().notify(
+            position === null
+              ? t('steer.dropped.queuedAny')
+              : t('steer.dropped.queued', { position }),
+            'info',
+          );
+        }
+      }
       // Never write the store once per event: a hot stream would interleave
       // store writes with React's commit/passive phases and trip React #185.
       // Buffer and fold into a single `set` (see `EVENT_FLUSH_MS` above).
@@ -2842,7 +2937,10 @@ export const useStore = create<WebStore>()((set, get) => {
           lastSeq: since,
           historyLoaded,
         });
-        if (active && queueLenOf(get().sessions[active]) > 0) void get().loadQueue(active);
+        // The rebuild dropped every local row (a snapshot cannot carry the FIFO),
+        // and the daemon's memory may have been emptied by a restart: re-read
+        // once so the bar can never show a ghost after `resync.required`.
+        if (active) void get().loadQueue(active);
       } catch (error) {
         if (isAbortError(error)) return;
         const message = errorMessage(error);

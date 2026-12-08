@@ -726,9 +726,22 @@ export function ChatScreen({
     steer: canSteer,
   };
   const visual = composerVisual(composerInput);
+  /**
+   * ADR-0006: the daemon steers (`canSteerDaemon`) but this agent does not, so a
+   * tap queues instead. Say it before the tap — with a draft the existing hint
+   * would otherwise promise a steer that can never land.
+   */
+  const steerUnavailable = canSteerDaemon && !canSteer && canQueue;
   // The only standing key hint left: mid-turn steer/queue, and only with a
   // draft. It is painted at the tail of the context row, never as its own line.
-  const steerHint = running && hasDraft ? composerHintKey(composerInput) : null;
+  // The "this agent cannot steer" line is shown for the whole running turn,
+  // because its job is to explain the send *before* the user taps it.
+  const steerHint =
+    running && hasDraft
+      ? composerHintKey({ ...composerInput, steerUnavailable })
+      : running && steerUnavailable
+        ? 'mobile.steer.unavailableHint'
+        : null;
 
   // Reduce-motion is an OS setting, read once and followed live.
   useEffect(() => {

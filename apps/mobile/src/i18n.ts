@@ -2927,6 +2927,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '队列操作失败，请重试',
     en: 'Queue action failed — try again',
   },
+  /** Position 1: nothing to promote, so the row shows a label, not an action. */
+  'mobile.queue.atHead': {
+    zh: '队首',
+    en: 'Head',
+  },
   // --- mid-turn delivery (ADR-0007 §4.3 / §8). Chip copy is verbatim. -------
   'mobile.steer.pending': {
     zh: '已受理 · 等待投递点',
@@ -2943,6 +2948,27 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.steer.discarded': {
     zh: '未送达 · 已撤回',
     en: 'Not delivered · withdrawn',
+  },
+  /**
+   * Notice after `turn.steer_dropped{outcome:"queued"}`: a pure-text turn has no
+   * step boundary, so the steer becomes a queued prompt. The chip alone is easy
+   * to miss, hence one toast.
+   */
+  'mobile.steer.droppedQueued': {
+    zh: '插话未能在中途送达，已转为排队 · 第 {position} 位',
+    en: 'Steer could not land mid-turn — queued at position {position}',
+  },
+  'mobile.steer.droppedQueuedAny': {
+    zh: '插话未能在中途送达，已转为排队',
+    en: 'Steer could not land mid-turn — it is queued',
+  },
+  /**
+   * Composer hint when the daemon can steer but this session's agent cannot
+   * (opencode / workbuddy): the send will queue, not steer.
+   */
+  'mobile.steer.unavailableHint': {
+    zh: '该 agent 不支持运行中插话 · 发送将排队',
+    en: 'This agent cannot be steered mid-turn · sending queues',
   },
   'mobile.steer.brokenKept': {
     zh: '已打断 · 保留已完成的工作',
