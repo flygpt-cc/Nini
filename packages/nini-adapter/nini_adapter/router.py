@@ -1153,13 +1153,16 @@ class AgentRouter:
         limit: int = 50,
         before: str | None = None,
         cwd: str | None = None,
+        scope: str = "workspace",
         include_subagents: bool = False,
     ) -> dict[str, Any]:
         """The agent's own sessions (`sessions.remote`), routed by agent id.
 
-        ``cwd`` is the daemon workspace for the default (scoped) browse; passing
-        ``None`` is the explicit ``scope=all`` superset. ``include_subagents`` is
-        a debug opt-in forwarded to an agent that hides its child sessions.
+        ``scope`` is ``workspace`` (default: ``cwd``, the daemon workspace) or
+        ``all`` (no cwd filtering — the explicit browse-everything opt-in).
+        ``include_subagents`` is a debug opt-in forwarded to an agent that hides
+        its child sessions. Both are forwarded only to a runtime whose hook
+        declares them, so an older agent answers as before instead of raising.
         """
         runtime = await self._history_runtime(agent_id)
         try:
@@ -1168,11 +1171,13 @@ class AgentRouter:
                 raise NotImplementedError(
                     f"agent {agent_id!r} cannot list its own sessions (no `sessions.remote`)"
                 )
-            if "include_subagents" in _hook_params(hook):
-                return await hook(
-                    limit, before=before, cwd=cwd, include_subagents=include_subagents
-                )
-            return await hook(limit, before=before, cwd=cwd)
+            accepted = _hook_params(hook)
+            options: dict[str, Any] = {"before": before, "cwd": cwd}
+            if "scope" in accepted:
+                options["scope"] = scope
+            if "include_subagents" in accepted:
+                options["include_subagents"] = include_subagents
+            return await hook(limit, **options)
         finally:
             self.registry.release(runtime.agent_id)
 

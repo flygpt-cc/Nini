@@ -1033,13 +1033,15 @@ async def agent_remote_sessions(
     ``scope`` is ``workspace`` (default) or ``all``. An agent's history is
     machine-wide, so the default only offers sessions whose own ``cwd`` sits in
     the daemon workspace — the user's other projects are not one click away from
-    a "from this agent" tab. ``all`` is the explicit, visible opt-in.
+    a "from this agent" tab. ``all`` is the explicit, visible opt-in and means
+    "do not filter by directory at all".
 
     ``include_subagents`` (default **false**) mirrors the same-named
     ``sessions.remote`` parameter: an agent that delegates (opencode) lists every
     child session in its own history, and those belong to a parent turn, not to
     the user's session list — so they are hidden unless a debugging caller asks
-    for them explicitly. It is forwarded only to an agent that accepts it.
+    for them explicitly. Both switches are forwarded only to an agent that
+    accepts them (an older bridge ignores them and answers its default page).
     """
     runtime = runtime_of(request)
     _require_known_agent(runtime, agent_id)
@@ -1051,7 +1053,12 @@ async def agent_remote_sessions(
         raise bad_request("scope must be 'workspace' or 'all'", code="invalid_scope")
     cwd = str(request.app.state.settings.workspace) if chosen == "workspace" else None
     size = max(1, min(int(limit), AGENT_HISTORY_MAX_LIMIT))
+    # `cwd=None` on its own is *not* "everything" (an omitted argument is not an
+    # opt-out), so `scope` travels with it: the agent is the one that may drop
+    # the filter, and it only does so when it is told to.
     kwargs: dict[str, Any] = {"before": before, "cwd": cwd}
+    if _hook_accepts(hook, "scope"):
+        kwargs["scope"] = chosen
     if include_subagents:
         if _hook_accepts(hook, "include_subagents"):
             kwargs["include_subagents"] = True

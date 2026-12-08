@@ -309,18 +309,24 @@ def test_a_single_adapter_daemon_routes_by_its_own_id(tmp_path: Path) -> None:
 pytestmark = pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 
 
-# --------------------------------------------------------------- subagent rows
-#: opencode tags a delegated child session with this meta key; the bridge hides
-#: those by default. The daemon's job is only to *forward* the switch, so these
-#: tests inject a runtime that answers both ways (no agent subprocess needed).
-_CHILD_ROWS = [
-    {"id": "ses_child_1", "title": "task 1", "cwd": "/tmp/ws", "updated_at": "2026-12-09"},
+# -------------------------------------------------- subagent rows / scopes
+#: A runtime that answers the two switches the ACP bridge mints: ``scope``
+#: (``workspace`` / ``all``) and ``include_subagents``. The daemon's job is only
+#: to *forward* them, so these tests inject it instead of spawning an agent.
+_WORKSPACE_ROWS = [
     {"id": "ses_top_1", "title": "mine", "cwd": "/tmp/ws", "updated_at": "2026-12-08"},
+    {"id": "ses_child_1", "title": "task 1", "cwd": "/tmp/ws", "updated_at": "2026-12-09"},
 ]
+_FOREIGN_ROW = {
+    "id": "ses_foreign_1",
+    "title": "another project",
+    "cwd": "/tmp/other",
+    "updated_at": "2026-12-10",
+}
 
 
 class _HistoryRuntime(MemoryRuntime):
-    """A one-agent runtime whose ``remote_sessions`` honours ``include_subagents``."""
+    """A one-agent runtime that honours ``scope`` and ``include_subagents``."""
 
     agent_id = "opencode"
     capabilities = {"sessions.remote": True}
@@ -329,19 +335,34 @@ class _HistoryRuntime(MemoryRuntime):
         super().__init__(workspace, echo=False)
         self.accepts_switch = accepts_switch
         self.calls: list[bool] = []
+        self.scope_calls: list[str] = []
+        self.cwd_calls: list[str | None] = []
 
-    async def remote_sessions(self, limit=50, before=None, cwd=None, include_subagents=False):
+    async def remote_sessions(
+        self,
+        limit=50,
+        before=None,
+        cwd=None,
+        scope="workspace",
+        include_subagents=False,
+    ):
         self.calls.append(include_subagents)
-        rows = _CHILD_ROWS if include_subagents else _CHILD_ROWS[1:]
-        return {"items": rows, "has_more": False, "next_before": None}
+        self.scope_calls.append(scope)
+        self.cwd_calls.append(cwd)
+        rows = [*_WORKSPACE_ROWS, _FOREIGN_ROW] if scope == "all" else list(_WORKSPACE_ROWS)
+        if not include_subagents:
+            rows = [row for row in rows if row["id"] != "ses_child_1"]
+        return {"items": rows[:limit], "has_more": False, "next_before": None}
 
 
 class _PreSwitchRuntime(_HistoryRuntime):
-    """An agent whose ``sessions.remote`` predates ``include_subagents``."""
+    """An agent whose ``sessions.remote`` predates ``scope``/``include_subagents``."""
 
     async def remote_sessions(self, limit=50, before=None, cwd=None):
         self.calls.append(False)
-        return {"items": _CHILD_ROWS[1:], "has_more": False, "next_before": None}
+        self.scope_calls.append("workspace")
+        self.cwd_calls.append(cwd)
+        return {"items": [_WORKSPACE_ROWS[0]], "has_more": False, "next_before": None}
 
 
 def _app_with_runtime(tmp_path: Path, runtime: _HistoryRuntime):
@@ -367,7 +388,7 @@ def test_subagent_rows_are_hidden_by_default_and_opt_in_by_query(tmp_path: Path)
         shown = client.get(
             "/api/agents/opencode/sessions", params={"include_subagents": "true"}
         ).json()
-        assert [item["id"] for item in shown["items"]] == ["ses_child_1", "ses_top_1"]
+        assert [item["id"] for item in shown["items"]] == ["ses_top_1", "ses_child_1"]
         assert runtime.calls == [False, True]
 
         # An explicit `false` is the documented default, not a third state.
@@ -386,3 +407,44 @@ def test_an_agent_without_the_switch_still_answers_its_default_page(tmp_path: Pa
         assert page.status_code == 200
         assert [item["id"] for item in page.json()["items"]] == ["ses_top_1"]
         assert runtime.calls == [False]
+
+
+def test_scope_all_is_forwarded_instead_of_being_only_a_missing_cwd(tmp_path: Path) -> None:
+    """``?scope=all`` must reach the agent as ``scope``, not as ``cwd=None``.
+
+    ``cwd=None`` used to be the whole signal, and the bridge read it as "not
+    given" (workspace). The scope travels separately now, and the agent is the
+    one that drops the directory filter.
+    """
+    runtime, app = _app_with_runtime(tmp_path, _HistoryRuntime(tmp_path / "workspace"))
+    with _client(app) as client:
+        scoped = client.get("/api/agents/opencode/sessions").json()
+        assert [item["id"] for item in scoped["items"]] == ["ses_top_1"]
+        assert runtime.scope_calls == ["workspace"]
+        assert runtime.cwd_calls == [str(tmp_path / "workspace")]
+
+        everywhere = client.get("/api/agents/opencode/sessions", params={"scope": "all"}).json()
+        # The other project's session is back: the filter really was dropped.
+        assert [item["id"] for item in everywhere["items"]] == ["ses_top_1", "ses_foreign_1"]
+        assert runtime.scope_calls == ["workspace", "all"]
+        assert runtime.cwd_calls == [str(tmp_path / "workspace"), None]
+
+        # A typo stays a documented 400 (regression: the old guard is untouched).
+        bogus = client.get("/api/agents/opencode/sessions", params={"scope": "bogus"})
+        assert bogus.status_code == 400
+        assert bogus.json()["code"] == "invalid_scope"
+        assert runtime.scope_calls == ["workspace", "all"]
+
+
+def test_an_agent_that_predates_scope_still_answers_its_default_page(tmp_path: Path) -> None:
+    """No ``scope`` parameter on the hook: degrade to the old call, never 500."""
+    runtime, app = _app_with_runtime(tmp_path, _PreSwitchRuntime(tmp_path / "workspace"))
+    with _client(app) as client:
+        page = client.get(
+            "/api/agents/opencode/sessions",
+            params={"scope": "all", "include_subagents": "true"},
+        )
+        assert page.status_code == 200
+        # Its own default page, and neither switch was smuggled in as a kwarg.
+        assert [item["id"] for item in page.json()["items"]] == ["ses_top_1"]
+        assert runtime.scope_calls == ["workspace"]

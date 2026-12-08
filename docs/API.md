@@ -1239,11 +1239,17 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   （`realpath` 前缀比较，没有 `cwd` 字段的行不返回）。agent 的历史是整个机器范围的
   —— 本机所有 `opencode` 会话、其他项目的线程都在里面 —— 默认把它们挡在外面，
   免得「来自该 agent」的标签页一点就翻到别人的项目。
-  `?scope=all` 才返回全部；其它值 → `400 invalid_scope`。
+  `?scope=all` 是**显式的「不做目录过滤」**：不再按 cwd 裁剪，返回该 agent 的全部原生会话
+  （`cwd` 参数此时被忽略）；其它值 → `400 invalid_scope`。
   注意：`scope` 只是**产品默认值**，不是 ACL —— 持有 token 的客户端仍然可以显式
   `scope=all` 看到该 agent 的全部原生会话，按用户/工作区隔离需要后续的鉴权层。
+- **`include_subagents` 默认 `false`**：agent 会把自己的会话和**子代理会话**（用户在某个
+  回合里派出去的子任务）列在同一份历史里——opencode 上实测 84/100 行是子代理。它们不属于
+  用户的会话列表，默认隐藏；`?include_subagents=true` 才放出来（排障用）。
+  子代理会话的 id 仍然可以直接导入（`POST …/sessions/import`），不受该默认值影响。
 - 分页与 `GET /api/sessions` 同一个信封：`limit` + 不透明 `before` → `has_more` /
-  `next_before`；`before` 也可以用上一页最后一行的 `id`。
+  `next_before`；`before` 也可以用上一页最后一行的 `id`。计数是**过滤之后**的行数
+  （`scope=workspace` 的分页不会因为机器上还有别的项目而偏短）。
 - 未知 agent → `404 {"code":"unknown_agent"}`；agent 不支持 → `501
   {"code":"agent_history_unsupported"}`。**不需要**先绑定会话——这是列表场景。
 

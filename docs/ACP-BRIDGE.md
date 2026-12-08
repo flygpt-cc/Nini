@@ -391,7 +391,7 @@ loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启
 
 | 方法 | 参数 | 返回 | 语义 |
 |---|---|---|---|
-| `sessions.remote` | `{limit?,before?,cwd?,include_subagents?}` | `{items,has_more,next_before}` | `session/list` 减去 `sessions.json` 里的一切（Nini 创建的 + 已 adopt 的）**再减去子代理会话**，`updated_at desc, id desc`，游标与 `sessions.list` 同一套；`cwd` 给出时只保留该目录（含子目录）下的行；`include_subagents` 默认 `false`，置 `true` 才把子代理会话放回来 |
+| `sessions.remote` | `{limit?,before?,cwd?,scope?,include_subagents?}` | `{items,has_more,next_before}` | `session/list` 减去 `sessions.json` 里的一切（Nini 创建的 + 已 adopt 的）**再减去子代理会话**，`updated_at desc, id desc`，游标与 `sessions.list` 同一套；`scope` 默认 `workspace`（按 `cwd`/桥接器 workspace 过滤），`scope=all` **不做任何目录过滤**；`include_subagents` 默认 `false`，置 `true` 才把子代理会话放回来 |
 | `sessions.adopt` | `{id,title?,cwd?}` | `{session,already}` | 把某个 ACP `sessionId` 写进 `sessions.json`（`"adopted": true`），返回 Nini `Session`；id 原样复用 |
 
 能力位：只有 agent 同时声明 ACP `session/list` 和 `loadSession` 时，握手才带
@@ -401,12 +401,19 @@ loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启
 行形状：`{id, title, cwd, created_at, updated_at, messages?}`；`messages` 是 ACP 行里
 给了（数字）才原样带出，没有就不出现这个键。
 
-**按 workspace 过滤（默认）**：`cwd` 参数比较的是 `realpath` 前缀 —— 行的 cwd 等于它
-或在其下才返回（macOS 上 `/tmp` 与 `/private/tmp` 视为同一处）；**没有 `cwd` 字段的行
-一律不返回**，不会拿桥接器自身的 workspace 去猜。agent 的历史是整个机器范围的（例如
-本机全部 `opencode` 会话），不传 `cwd` 就等于把用户其他项目也暴露出来；host 的
-`GET /api/agents/{id}/sessions` 默认传 daemon workspace，只有显式 `?scope=all` 才不传。
-桥接器自己的 workspace（`--cwd`）是 `cwd` 缺省时的兜底；两者都没有时不过滤。
+**按 workspace 过滤（默认）**：`scope=workspace`（默认）下比较的是 `realpath` 前缀 ——
+行的 cwd 等于 `cwd` 或在其下才返回（macOS 上 `/tmp` 与 `/private/tmp` 视为同一处）；
+**没有 `cwd` 字段的行一律不返回**，不会拿桥接器自身的 workspace 去猜。`cwd` 没给时用
+桥接器自己的 `--cwd`（workspace）当根；workspace 也没配时不过滤。
+
+`scope=all` 是**唯一**的「不要过滤」表达：`scope_root` 直接为 `None`，`cwd` 被忽略。
+之所以要单独一个参数，是因为「没传 cwd」和「明确不限范围」在同一个 `None` 上无法区分——
+早先只把 `cwd=None` 当信号，host 传 `?scope=all` 时桥接器读成「没传」，又退回 workspace，
+于是 `scope=all` 与默认页完全一样。`scope` 取其它值（或非字符串）→ `-32602`，不静默回退。
+
+agent 的历史是整个机器范围的（例如本机全部 `opencode` 会话），所以默认仍然挡在 workspace
+里；host 的 `GET /api/agents/{id}/sessions` 默认传 `scope=workspace` + daemon workspace，
+只有显式 `?scope=all` 才真正放开。
 
 **子代理会话默认隐藏**：`opencode` 的全局 `session/list` 把「用户派出去的子任务」也列成
 普通会话——本机实测 100 行里有 84 行是子代理（只有 16 行是用户自己开的对话），每行带
@@ -427,10 +434,12 @@ loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启
 `--list-remote` 调试合并）与 `sessions.adopt`（按 id 导入，用户已经知道这个 id）**都不过滤**，
 子代理的 id 依然可以被 adopt 后正常读历史。
 
-host 侧对应 `GET /api/agents/{id}/sessions`：**默认过滤**（默认值 `include_subagents=false`），
-排障时加 `?include_subagents=true` 放行。daemon 只把这个参数转发给声明接受它的 runtime
-（`sessions.remote` 的钩子带 `include_subagents` 形参才会传，adapter 代理与 router 原样透传），
-旧 agent 拿不到该参数时仍按自己的默认值回答，不会 500。
+host 侧对应 `GET /api/agents/{id}/sessions`：`scope` 与 `include_subagents` 都按原样往下传
+（默认 `scope=workspace`、`include_subagents=false`），排障时加 `?scope=all` /
+`?include_subagents=true`。daemon 只把参数转发给**声明接受它**的 runtime（`sessions.remote`
+的钩子带同名形参才会传，adapter 代理与 router 也是同一套白名单），旧 agent 拿不到该参数时
+仍按自己的默认值回答，不会 500 —— 但也就意味着**旧桥接器上的 `?scope=all` 仍等价于
+workspace**（它没有 `scope` 概念），升级桥接器后才会真正放开。
 
 去重只有一条判据 —— **`sessions.json`**：
 

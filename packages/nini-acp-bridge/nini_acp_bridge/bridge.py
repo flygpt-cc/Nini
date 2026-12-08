@@ -1029,18 +1029,28 @@ class AcpBridge(AdapterServer):
         *,
         before: str | None = None,
         cwd: str | None = None,
+        scope: str = "workspace",
         include_subagents: bool = False,
     ) -> Mapping[str, Any]:
         """``sessions.remote``: the agent's own sessions, minus the ones Nini owns.
 
-        ``cwd`` scopes the list to sessions whose **own** working directory is
-        that path or below it (``realpath`` prefix, so ``/tmp`` vs ``/private/tmp``
-        does not split a workspace). The host passes the daemon workspace by
-        default: an agent's history is machine-wide (every ``opencode`` session),
-        and browsing someone's unrelated project by accident is a privacy bug.
-        ``cwd=None`` returns everything (the explicit ``scope=all`` path).
-        A row without a ``cwd`` never matches a scope: guessing it from
-        ``self.workspace`` would let someone else's session slip through.
+        ``scope`` decides whether the cwd filter runs at all:
+
+        * ``"workspace"`` (default) — keep only sessions whose **own** working
+          directory is ``cwd`` (or, when ``cwd`` is omitted, this bridge's
+          workspace) or below it. ``realpath`` prefix, so ``/tmp`` vs
+          ``/private/tmp`` does not split a workspace. The host passes its daemon
+          workspace by default: an agent's history is machine-wide (every
+          ``opencode`` session), and browsing someone's unrelated project by
+          accident is a privacy bug.
+        * ``"all"`` — **no** cwd filtering: the whole machine-wide history, the
+          explicit opt-in behind ``?scope=all``. ``cwd`` is ignored, because a
+          caller that asked for "all" did not ask for a directory.
+
+        ``cwd=None`` alone never means "everything": an omitted argument is not
+        an opt-out, and guessing a row's cwd from ``self.workspace`` would let
+        someone else's session slip through. A row without a ``cwd`` never
+        matches a workspace scope (it does show up under ``scope="all"``).
 
         ``include_subagents`` (default **False**) hides the agent's delegated
         child sessions, which opencode returns in the same global ``session/list``
@@ -1055,7 +1065,14 @@ class AcpBridge(AdapterServer):
                 "this agent cannot list its own sessions (needs ACP session/list + loadSession)",
                 code=METHOD_NOT_FOUND,
             )
-        scope_root = cwd or self.workspace
+        # An empty/omitted value is the default, not an error (the host does the
+        # same); only a *word* that means neither mode is a parameter error.
+        mode = (scope or "").strip().lower() or "workspace"
+        if mode not in ("workspace", "all"):
+            raise AdapterError("scope must be 'workspace' or 'all'", code=INVALID_PARAMS)
+        # "no cwd given" and "no cwd filter" are different facts; `scope` is the
+        # one that can say the second, so `None` here is only ever "not given".
+        scope_root = None if mode == "all" else (cwd or self.workspace)
         # `sessions.json` is the only rule for "Nini already has this": created
         # rows and adopted rows are both owned, and an owned row must never come
         # back through the remote list (it would show up twice).
@@ -1119,42 +1136,6 @@ class AcpBridge(AdapterServer):
         if isinstance(count, int) and not isinstance(count, bool):
             item["messages"] = count
         return item
-
-    async def _rpc_sessions_remote(self, params: dict[str, Any]) -> dict[str, Any]:
-        """``sessions.remote`` with the bridge-only ``include_subagents`` switch.
-
-        The base handler is the contract's shape (``limit``/``before``/``cwd``);
-        this switch is an additive debug parameter the bridge mints itself, so it
-        is parsed here instead of being taught to every adapter. Default
-        ``false`` → the base handler answers exactly as before (child sessions
-        hidden by :meth:`remote_sessions`).
-        """
-        raw = params.get("include_subagents")
-        if raw is None:
-            return await super()._rpc_sessions_remote(params)
-        if not isinstance(raw, bool):
-            raise AdapterError("include_subagents must be a boolean", code=INVALID_PARAMS)
-        if not raw:
-            return await super()._rpc_sessions_remote(params)
-        limit = optional_int(params, "limit", DEFAULT_SESSION_PAGE) or DEFAULT_SESSION_PAGE
-        before = params.get("before")
-        if before is not None and not isinstance(before, str):
-            raise AdapterError("before must be a string cursor", code=INVALID_PARAMS)
-        raw_cwd = params.get("cwd")
-        if raw_cwd is not None and not isinstance(raw_cwd, str):
-            raise AdapterError("cwd must be a string path", code=INVALID_PARAMS)
-        payload = await self.remote_sessions(
-            limit,
-            before=before,
-            cwd=(raw_cwd or "").strip() or None,
-            include_subagents=True,
-        )
-        body = dict(payload) if isinstance(payload, Mapping) else {}
-        return {
-            "items": [dict(item) for item in body.get("items") or () if isinstance(item, Mapping)],
-            "has_more": bool(body.get("has_more", False)),
-            "next_before": body.get("next_before"),
-        }
 
     async def adopt_session(
         self, session_id: str, *, title: str | None = None, cwd: str | None = None
