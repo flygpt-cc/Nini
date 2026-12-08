@@ -1315,7 +1315,9 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "tui.cmd.loop": ("托管模式（目标 + 工具放行）", "Managed loop (goal + tool approvals)"),
     "tui.loop.risk": (
-        "托管期间该会话所有工具自动放行、没有确认框，可能删除工作区外文件、覆盖未提交工作或外发数据。\n目标：{goal}\n确认请输入 yes（其它任何输入都会取消）。",
+        "托管期间该会话所有工具自动放行、没有确认框，"
+        "可能删除工作区外文件、覆盖未提交工作或外发数据。\n"
+        "目标：{goal}\n确认请输入 yes（其它任何输入都会取消）。",
         "While the loop runs every tool call in this session is auto-approved with no prompt — "
         "it may delete files outside the workspace, overwrite uncommitted work, or send data out.\n"
         "Goal: {goal}\nType yes to confirm (anything else cancels).",
@@ -1326,10 +1328,19 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "This daemon has no managed loop; sent as a normal message",
     ),
     "tui.loop.cancelled": ("已取消托管", "Loop cancelled"),
-    "tui.loop.started": ("托管已开始 · 所有工具自动放行", "Loop started · every tool call is auto-approved"),
-    "tui.loop.stopConfirm": ("停止托管后该会话恢复逐次确认。再次输入 yes 确认。", "Stopping restores per-call approvals. Type yes again to confirm."),
+    "tui.loop.started": (
+        "托管已开始 · 所有工具自动放行",
+        "Loop started · every tool call is auto-approved",
+    ),
+    "tui.loop.stopConfirm": (
+        "停止托管后该会话恢复逐次确认。再次输入 yes 确认。",
+        "Stopping restores per-call approvals. Type yes again to confirm.",
+    ),
     "tui.loop.stopped": ("托管已停止", "Loop stopped"),
-    "tui.loop.paused": ("已暂停 · /loop resume 继续 · /loop stop 结束", "Paused · /loop resume to continue · /loop stop to end"),
+    "tui.loop.paused": (
+        "已暂停 · /loop resume 继续 · /loop stop 结束",
+        "Paused · /loop resume to continue · /loop stop to end",
+    ),
     "tui.loop.resumed": ("已继续", "Resumed"),
     "tui.loop.done": ("已标记完成", "Marked done"),
     "tui.loop.none": ("当前会话没有托管运行", "No loop is running in this session"),
