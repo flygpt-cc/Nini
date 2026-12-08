@@ -128,6 +128,11 @@ def service_url_from_state(home: Path | None = None) -> str | None:
 @dataclass(slots=True)
 class Config:
     service_url: str = DEFAULT_SERVICE_URL
+    #: Fixed daemon port/host (`[service] port`/`host`). `nini serve` and the
+    #: `nini restart` fallback both use these, so a machine keeps **one** port
+    #: instead of drifting to whatever `--port` was typed last time.
+    service_port: int = 4096
+    service_host: str = "127.0.0.1"
     default_model: str | None = None
     #: Explicit relay URL only (`relay_url` in the file or `NINI_RELAY_URL`);
     #: `None` means "use ``DEFAULT_RELAY_URL`` unless ``relay_source == 'off'``".
@@ -208,6 +213,39 @@ def _bool(data: dict[str, object], key: str, source: Path, default: bool) -> boo
     return value
 
 
+def _service_section(data: dict[str, object], source: Path, config: Config) -> None:
+    """Read ``[service] port`` / ``[service] host`` tolerantly.
+
+    The port is what makes a machine's daemon address **stable**: without it the
+    only record of the port is `service.json`, which is gone the moment the file
+    is cleared or the daemon was started by hand.
+    """
+    section = data.get("service")
+    if section is None:
+        return
+    if not isinstance(section, dict):
+        config.warnings.append(f"{source}: `service` must be a table — using defaults")
+        return
+    port = section.get("port")
+    if port is not None:
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            config.warnings.append(
+                f"{source}: `service.port` must be an integer 1–65535 — using "
+                f"{config.service_port}"
+            )
+        else:
+            config.service_port = port
+    host = section.get("host")
+    if host is not None:
+        if not isinstance(host, str) or not host.strip():
+            config.warnings.append(
+                f"{source}: `service.host` must be a non-empty string — using "
+                f"{config.service_host}"
+            )
+        else:
+            config.service_host = host.strip()
+
+
 def _appearance(data: dict[str, object], source: Path, config: Config) -> None:
     """Read ``[appearance]`` tolerantly (a typo must not kill the TUI)."""
 
@@ -286,6 +324,7 @@ def load_config(path: str | Path | None = None) -> Config:
         if theme:
             config.theme = theme
         config.auto_start = _bool(raw, "auto_start", resolved, config.auto_start)
+        _service_section(raw, resolved, config)
         _appearance(raw, resolved, config)
 
     env_url = os.environ.get("NINI_SERVICE_URL") or os.environ.get("NINI_URL")
@@ -306,6 +345,9 @@ def load_config(path: str | Path | None = None) -> Config:
     # next to the config file (`<home>/service.json`), so an explicit config path
     # keeps the lookup isolated to that directory.
     if not config.service_url_explicit:
+        # `[service] port` is the machine's fixed address; the recorded daemon
+        # (while alive) wins because it is the one actually listening.
+        config.service_url = f"http://{_dial_host(config.service_host)}:{config.service_port}"
         recorded_url = service_url_from_state(resolved.parent)
         if recorded_url:
             config.service_url = recorded_url

@@ -3314,8 +3314,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Running',
   },
   'agents.state.stopped': {
-    zh: '未运行',
-    en: 'Not running',
+    zh: '按需启动',
+    en: 'Starts on demand',
   },
   'agents.state.error': {
     zh: '启动失败',

@@ -79,6 +79,9 @@ test('the default is declared → flagged → first, ignoring a stale id', () =>
 test('badge state: error beats running, missing running is usable', () => {
   assert.equal(agentState(parseAgent(row('a'))), 'running');
   assert.equal(agentState(parseAgent(row('b', { running: false }))), 'stopped');
+  // Not running is normal for an ACP agent (it starts on demand): the copy must
+  // say so instead of reading like a failure.
+  assert.equal(MESSAGES['agents.state.stopped']?.zh, '按需启动');
   const broken = parseAgent(row('c', { running: true, error: 'ws refused' }));
   assert.equal(agentState(broken), 'error');
   assert.equal(agentTooltip(broken, 'Failed to start'), 'C · stdio · Failed to start · ws refused');

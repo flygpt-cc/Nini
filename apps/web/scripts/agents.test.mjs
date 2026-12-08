@@ -88,6 +88,11 @@ test('a missing running flag is usable, an error string wins over running', () =
 
   const stopped = parseAgent(row('b', { running: false }));
   assert.equal(agentState(stopped), 'stopped');
+  // Not running is normal for an ACP agent (it starts on demand).
+  assert.equal(
+    MESSAGES['agents.state.stopped']?.zh ?? MESSAGES.find?.((entry) => entry.key === 'agents.state.stopped')?.zh,
+    '按需启动',
+  );
 
   const broken = parseAgent(row('c', { running: true, error: 'ws refused' }));
   assert.equal(agentState(broken), 'error');

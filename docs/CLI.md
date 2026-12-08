@@ -59,6 +59,21 @@
   自动启动的 `--workspace` 是当前目录（与手动 `nini serve --detach` 相同）；工作区模式下
   `NINI_HOME` 指向当前工作区目录（与 `nini workspace use --restart` 一致），不会写到根目录。
 
+### 固定端口（`[service]`）
+
+- `~/.nini/config.toml` 可以钉死这台机器的 daemon 地址：
+
+  ```toml
+  [service]
+  port = 4096
+  host = "127.0.0.1"
+  ```
+
+- 优先级：命令行 `--port` / `--host` > `[service]` > `service.json` 里活着的记录 > 内置默认 4096。
+- `nini serve --detach`、`nini restart` 的兜底、以及 `service_url` 的默认值都读同一份配置，所以
+  「重启后端口变了」不会再发生；`nini status` 显示的 `endpoint` 也以它为准。
+- 端口非法（非整数 / 越界 / 字符串）只在 `nini status` 里给一条 warning，回退 4096，不阻断任何命令。
+
 ### 重启与升级（restart / upgrade）
 
 - `nini serve --detach` 成功后额外写 `<NINI_HOME>/service.json`（0600，临时文件 + `os.replace` 原子写）：

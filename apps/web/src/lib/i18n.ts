@@ -3835,8 +3835,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Running',
   },
   'agents.state.stopped': {
-    zh: '未运行',
-    en: 'Not running',
+    zh: '按需启动',
+    en: 'Starts on demand',
   },
   'agents.state.error': {
     zh: '启动失败',
@@ -3845,6 +3845,10 @@ export const MESSAGES: Record<string, Entry> = {
   'agents.errorHint': {
     zh: '发送消息会由后端报错，仍可继续编辑会话。',
     en: 'Sending still goes through the daemon, which will report the error.',
+  },
+  'agents.idleHint': {
+    zh: '不在后台常驻，打开它的会话或发送消息时自动启动。',
+    en: 'Not kept warm: it starts when you open its sessions or send a message.',
   },
   'agents.auth.required': {
     zh: '需要登录',

@@ -231,14 +231,15 @@ export function AgentBadge({ session }: { session: Session }) {
   const name = agentLabel(agent);
   const title = [
     agentTooltip(agent, t(agentStateKey(agent))),
-    state !== 'running' ? t('agents.errorHint') : '',
+    state === 'error' ? t('agents.errorHint') : '',
+    state === 'stopped' ? t('agents.idleHint') : '',
   ]
     .filter(Boolean)
     .join(' · ');
 
   return (
     <span
-      className={clsx('agent-badge', state !== 'running' && 'is-warn')}
+      className={clsx('agent-badge', state === 'error' && 'is-warn')}
       data-agent={agent.id}
       data-agent-state={state}
       title={title}

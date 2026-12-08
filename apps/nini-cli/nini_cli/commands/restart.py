@@ -219,11 +219,25 @@ def resolve_state(
 
     return ServiceState(
         host=host or "127.0.0.1",
-        port=port if port is not None else DEFAULT_PORT,
+        port=port if port is not None else _config_default_port(),
         workspace=workspace if workspace is not None else Path.cwd(),
         source="default",
         pid=pid,
     )
+
+
+def _config_default_port() -> int:
+    """`[service] port` when configured, else the documented 4096.
+
+    A restart that loses `service.json` (a fresh install, a hand-started daemon)
+    must come back on the same port the machine is configured for.
+    """
+    try:
+        from nini_cli.config import load_config
+
+        return int(load_config().service_port)
+    except Exception:  # noqa: BLE001 - a bad config must not block a restart
+        return DEFAULT_PORT
 
 
 def _int_or_none(value: object) -> int | None:

@@ -21,6 +21,7 @@ import pytest
 from nini_cli.app import app
 from nini_cli.commands import restart as restart_mod
 from nini_cli.commands import status as status_cmd
+from nini_cli import config
 from nini_cli.config import (
     DEFAULT_SERVICE_URL,
     load_config,
@@ -324,3 +325,46 @@ def test_status_follows_the_live_recorded_address(
     assert "http://127.0.0.1:4517" in output
     assert t("error.unauthorized.body") not in output
     assert "Token 无效或已被轮换" not in output
+
+
+def test_service_section_pins_the_port_and_host(tmp_path: Path) -> None:
+    """`[service] port` is the machine's fixed address, not a per-start guess."""
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[service]\nport = 4555\nhost = \"0.0.0.0\"\n", encoding="utf-8")
+    loaded = config.load_config(cfg)
+    assert loaded.service_port == 4555
+    assert loaded.service_host == "0.0.0.0"
+    # A bind-all host is dialed on loopback, and the default URL follows it.
+    assert loaded.service_url == "http://127.0.0.1:4555"
+    assert loaded.service_url_explicit is False
+
+
+def test_a_bad_service_port_warns_and_keeps_4096(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[service]\nport = \"nope\"\n", encoding="utf-8")
+    loaded = config.load_config(cfg)
+    assert loaded.service_port == 4096
+    assert any("service.port" in warning for warning in loaded.warnings)
+
+
+def test_an_explicit_service_url_still_beats_the_pinned_port(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        "service_url = \"http://127.0.0.1:9999\"\n[service]\nport = 4555\n",
+        encoding="utf-8",
+    )
+    loaded = config.load_config(cfg)
+    assert loaded.service_url == "http://127.0.0.1:9999"
+    assert loaded.service_url_explicit is True
+
+
+def test_restart_falls_back_to_the_configured_port(tmp_path: Path) -> None:
+    """No service.json + no ps: the restart uses `[service] port`, not 4096."""
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[service]\nport = 4555\n", encoding="utf-8")
+    monkey = pytest.MonkeyPatch()
+    try:
+        monkey.setattr(config, "config_path", lambda: cfg)
+        assert restart_mod._config_default_port() == 4555
+    finally:
+        monkey.undo()

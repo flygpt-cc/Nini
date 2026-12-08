@@ -55,7 +55,9 @@ export function AgentSheet({ visible, onClose, catalogue, selected, onSelect }: 
             items.map((agent) => {
               const current = agent.id === selected;
               const state = agentState(agent);
-              const warn = state !== 'running';
+              // A stopped ACP agent is the normal state: it starts on demand,
+              // so only a real start failure is worth a warning colour.
+              const warn = state === 'error';
               return (
                 <Pressable
                   key={agent.id}
