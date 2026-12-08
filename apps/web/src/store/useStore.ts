@@ -290,8 +290,19 @@ export interface WebStore extends DataState {
    * `local_only`, the daemon's own 4xx message, or one generic line) and the
    * caller's dialog stays open. Success toasts 「已添加项目 {name}」 here, so the
    * dialog itself carries no copy.
+   *
+   * `select: false` registers and lists the row **without** re-scoping the
+   * session list. The composer's context bar needs that: a brand-new project
+   * owns zero sessions, so selecting it would drop the open conversation (and
+   * the composer that asked for the dialog) out from under the user. Omitted
+   * ⇒ `true`, the sidebar's behaviour, unchanged.
    */
-  addProject(input: { path: string; name?: string }): Promise<ProjectAddOutcome>;
+  addProject(input: {
+    path: string;
+    name?: string;
+    /** Default `true`: select the new project and re-scope the list. */
+    select?: boolean;
+  }): Promise<ProjectAddOutcome>;
   /**
    * Scope the session list to one project (or 全部项目 with `null`).
    *
@@ -2415,7 +2426,9 @@ export const useStore = create<WebStore>()((set, get) => {
         (root?.path ? projects.find((project) => project.path === root.path) : undefined) ??
         (root?.name ? projects.find((project) => project.name === root.name) : undefined) ??
         undefined;
-      if (match) await get().selectProject(match.id);
+      // `select: false` (the composer) only grows the list: re-scoping here would
+      // deselect the open session, because a new project starts with none.
+      if (match && input.select !== false) await get().selectProject(match.id);
       const name = match?.name ?? root?.name ?? t('project.add.untitled');
       get().notify(addedProjectToast(name), 'info');
       return {
