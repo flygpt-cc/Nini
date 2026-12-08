@@ -12,7 +12,9 @@ Responsibilities:
 * answer agent→client requests (``session/request_permission``, ``fs/*``) through
   :attr:`on_request`, returning either a result or a JSON-RPC error;
 * a per-request timeout (30s by default);
-* a polite shutdown: close stdin → 2s → terminate → 2s → kill.
+* a shutdown that leaves nothing behind: close stdin, then SIGTERM the child's
+  **whole process group** (the agent may have spawned helpers), wait up to
+  ``close_grace`` (3s), then SIGKILL the group.
 
 Nothing here knows about Nini; see :mod:`nini_acp_bridge.mapping` and
 :mod:`nini_acp_bridge.bridge` for the translation.
@@ -26,6 +28,7 @@ import json
 import logging
 import os
 import shlex
+import signal
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
@@ -38,7 +41,8 @@ PROTOCOL_VERSION = 1
 
 DEFAULT_REQUEST_TIMEOUT = 30.0
 STDERR_TAIL = 100
-CLOSE_GRACE = 2.0
+CLOSE_GRACE = 3.0
+"""SIGTERM → SIGKILL budget for the agent's process group on shutdown."""
 MAX_LINE = 8 * 1024 * 1024
 
 JsonObject = dict[str, Any]
@@ -92,6 +96,17 @@ async def _maybe_await(value: Any) -> Any:
     return value
 
 
+def _group_exists(pgid: int) -> bool:
+    """True while the process group still has at least one member."""
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 class AcpTransport:
     """One ACP agent child process, spoken to over stdin/stdout NDJSON."""
 
@@ -124,6 +139,8 @@ class AcpTransport:
         self._stderr_task: asyncio.Task[None] | None = None
         self._closing = False
         self._exit_reason: str | None = None
+        self._pgid: int | None = None
+        """Process group of the child (equals its pid: ``start_new_session=True``)."""
 
     # ------------------------------------------------------------------ state
     @property
@@ -171,11 +188,21 @@ class AcpTransport:
             )
         except OSError as exc:
             raise AcpUnavailable(f"cannot start ACP agent {self.commandline!r}: {exc}") from None
+        # `start_new_session=True` put the child in its own session and group, so
+        # `pid` is also the pgid every descendant inherits.
+        self._pgid = self._proc.pid
         self._reader_task = asyncio.create_task(self._read_loop(), name="acp-reader")
         self._stderr_task = asyncio.create_task(self._drain_stderr(), name="acp-stderr")
 
     async def close(self) -> None:
-        """close stdin → grace → terminate → grace → kill; never raises."""
+        """close stdin → SIGTERM the group → grace → SIGKILL; never raises.
+
+        The agent is spawned with ``start_new_session=True``, so it is the leader
+        of its own process group and ``killpg`` reaches everything it forked (a
+        WorkBuddy login helper, an opencode subagent). Terminating only the direct
+        child is what used to leave ``codebuddy --acp`` running with ``PPID=1``
+        after the bridge exited — and each of those orphans re-initiated a login.
+        """
         proc = self._proc
         if proc is None:
             return
@@ -183,20 +210,22 @@ class AcpTransport:
         if proc.stdin is not None and not proc.stdin.is_closing():
             with contextlib.suppress(Exception):
                 proc.stdin.close()
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(proc.stdin.wait_closed(), self.close_grace)
+        # SIGTERM the group *now*: a well-behaved agent exits on stdin EOF, but a
+        # stuck one must not be able to keep the bridge (or the next run) waiting.
+        self._signal_group(signal.SIGTERM)
         with contextlib.suppress(Exception):
             await asyncio.wait_for(proc.wait(), self.close_grace)
         if proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                proc.terminate()
+            log.warning(
+                "ACP agent %s ignored SIGTERM for %.1fs; sending SIGKILL",
+                self.commandline,
+                self.close_grace,
+            )
+            self._signal_group(signal.SIGKILL)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(proc.wait(), self.close_grace)
-        if proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            with contextlib.suppress(Exception):
-                await proc.wait()
+        # The direct child may be gone while something it spawned is not.
+        self._signal_group(signal.SIGKILL, only_if_present=True)
         for task in (self._reader_task, self._stderr_task):
             if task is not None and not task.done():
                 task.cancel()
@@ -206,6 +235,34 @@ class AcpTransport:
         self._stderr_task = None
         self._fail_pending("ACP transport closed")
         self._proc = None
+        self._pgid = None
+
+    def _signal_group(self, sig: int, *, only_if_present: bool = False) -> None:
+        """Signal the child's process group; fall back to the direct child.
+
+        ``pgid`` is remembered from ``start()`` (``start_new_session=True`` makes
+        the child its own group leader), so reaping still works after the direct
+        child was reaped: anything it forked is in that group and nothing else is.
+        """
+        proc = self._proc
+        if proc is None or proc.pid is None:
+            return
+        pgid = self._pgid
+        if pgid is None:
+            try:
+                pgid = os.getpgid(proc.pid)
+            except (ProcessLookupError, PermissionError):
+                pgid = None
+        if pgid is not None and pgid != os.getpgrp():
+            if only_if_present and not _group_exists(pgid):
+                return
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pgid, sig)
+            return
+        if only_if_present:
+            return
+        with contextlib.suppress(Exception):
+            proc.send_signal(sig)
 
     # ------------------------------------------------------------------ calls
     def _new_id(self) -> int:
