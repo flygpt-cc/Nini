@@ -295,7 +295,47 @@ async def _take_down(
     force_cancel: Callable[[str], Awaitable[None]],
     timeout: float,
 ) -> None:
-    """Best-effort child teardown; never raises into the parent's cancel path."""
+    """Best-effort child teardown; never raises into the parent's cancel path.
+
+    The teardown runs in a task of its own on purpose. Its caller is, in the case
+    that matters, the parent turn that is *already* being cancelled (ADR-0021
+    §3), and the cancellation requests queued on that task are delivered at
+    whatever await comes next — including the one used to wait for the child.
+    An ``anyio`` shield does not stop those raw ``Task.cancel()`` requests, so an
+    in-place wait is abandoned halfway: ``Agent.abort`` sees the cancellation as
+    "the wait is over", reports a confirmation, and the parent returns while the
+    child is still `running`.
+
+    A separate task holds none of the caller's cancellation state, and
+    ``asyncio.wait`` — unlike ``wait_for`` — never cancels what it waits on, so
+    each interruption simply re-enters the loop. The teardown is therefore seen
+    through to the child's terminal state, which is what makes the abort
+    *confirmed* rather than merely requested.
+    """
+
+    work = asyncio.ensure_future(_tear_down_now(child_id, abort_child, force_cancel, timeout))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 2.0 * timeout + 1.0
+    while not work.done():
+        remaining = deadline - loop.time()
+        if remaining <= 0:  # pragma: no cover - a child that ignores every cancel
+            work.cancel()
+            return
+        try:
+            await asyncio.wait({work}, timeout=remaining)
+        except asyncio.CancelledError:
+            # Our caller is being cancelled. That must not abandon the teardown;
+            # the caller re-raises its own cancellation once this returns.
+            continue
+
+
+async def _tear_down_now(
+    child_id: str,
+    abort_child: Callable[[str], Awaitable[bool]],
+    force_cancel: Callable[[str], Awaitable[None]],
+    timeout: float,
+) -> None:
+    """Ask, then force: the ADR-0021 §3 sequence, run where nothing interrupts it."""
 
     confirmed = False
     try:
