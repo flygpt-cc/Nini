@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import inspect
 import json
 import logging
@@ -51,6 +52,7 @@ from .context import (
     assemble_context,
     context_payload,
     empty_stats,
+    message_chars,
     resolve_trigger,
 )
 from .errors import AgentFailure, SessionBusy, SessionNotFound
@@ -107,6 +109,10 @@ IMAGE_MIME_EXT: dict[str, str] = {
 
 _HEX64_RE = re.compile(r"[0-9a-f]{64}")
 _ID_SUFFIX_RE = re.compile(r"[a-z0-9]{1,64}")
+
+#: `/consolelog` dev window (2026-12-08): how many model calls are kept per
+#: session. A ring, never persisted — a daemon restart loses it on purpose.
+CONSOLE_LOG_LIMIT = 50
 
 
 DEFAULT_MAX_ITERATIONS = 32
@@ -558,6 +564,14 @@ class Agent:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._scopes: dict[str, anyio.CancelScope] = {}
         self._state: dict[str, dict[str, Any]] = {}
+        # `/consolelog` (2026-12-08): one bounded, process-local record per model
+        # call, per session. Deliberately not persisted: the window is a debugging
+        # aid, and copying full transcripts / tool arguments would leak the very
+        # payloads the daemon otherwise keeps out of memory. See `console_log()`.
+        self._console_log: dict[str, list[dict[str, Any]]] = {}
+        # Last finished call's prefix snapshot per session, so the next call can
+        # say *why* the cached prefix broke (model/system/tools/message diff).
+        self._console_prefix: dict[str, dict[str, Any]] = {}
         # Wall clock start of the current turn, for `409 session_busy` bodies.
         self._turn_started: dict[str, float] = {}
         # Contract §23: the turn id scopes `turn` approvals; dropped when the
@@ -787,6 +801,271 @@ class Agent:
         summary = self._last_turns.get(session_id)
         return dict(summary) if summary is not None else None
 
+    # -- `/consolelog` (2026-12-08) ----------------------------------------
+    def console_log(self, session_id: str, limit: int = CONSOLE_LOG_LIMIT) -> list[dict[str, Any]]:
+        """The newest model-call records of *session_id*, newest first.
+
+        Read-only and process-local (a daemon restart starts empty). A record is
+        inserted when the request goes out (``status="running"``) and completed
+        when the provider finishes, so a live call is visible before its usage
+        exists. Each record carries *counts*, provider usage and the prefix
+        fingerprint (hashes only) — never the messages or a response preview;
+        the window joins `turn` against the transcript for the text.
+        """
+        ring = self._console_log.get(session_id) or []
+        size = max(1, min(int(limit), CONSOLE_LOG_LIMIT))
+        ordered = sorted(ring, key=lambda item: str(item.get("started_at") or ""), reverse=True)
+        return [self._public_record(item) for item in ordered[:size]]
+
+    @staticmethod
+    def _public_record(record: dict[str, Any]) -> dict[str, Any]:
+        """A record without the internal-only keys (`_ids`/`_hashes`/`_provider`)."""
+        return {key: value for key, value in record.items() if not key.startswith("_")}
+
+    @staticmethod
+    def _console_hash(value: Any) -> str:
+        """`sha256(canonical JSON)[:12]` — content never leaves this function."""
+        if isinstance(value, str):
+            payload = value
+        else:
+            payload = json.dumps(
+                value,
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+    def _console_request_stats(
+        self, transcript: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Cheap request summary: counts and character size, never the payload."""
+        roles: dict[str, int] = {"system": 0, "user": 0, "assistant": 0}
+        chars = 0
+        for message in transcript:
+            role = str(message.get("role") or "user")
+            roles[role] = roles.get(role, 0) + 1
+            chars += message_chars(message)
+        return {
+            "messages": len(transcript),
+            "chars": chars,
+            "tools": len(tools),
+            "roles": roles,
+        }
+
+    def _console_prefix_snapshot(
+        self,
+        session_id: str,
+        transcript: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        model: str | None,
+        provider: Any,
+    ) -> dict[str, Any]:
+        """Hashes of the request's three prefix-defining inputs.
+
+        A prefix cache matches the *longest identical prefix*, so only these can
+        invalidate it: the system prompt, the tool specs, and the ordered kept
+        messages. We store hashes (12 hex chars each), never the text.
+        """
+        system = ""
+        if transcript and str(transcript[0].get("role") or "") == "system":
+            system = str(transcript[0].get("content") or "")
+        units = (self._turn_ctx.get(session_id) or {}).get("console_units") or []
+        provider_key = str(
+            getattr(provider, "provider_id", None)
+            or getattr(provider, "name", None)
+            or type(provider).__name__
+        )
+        return {
+            "model": str(model or ""),
+            "provider": provider_key,
+            "system_hash": self._console_hash(system),
+            "tools_hash": self._console_hash(tools),
+            "ids": [str(unit.get("id") or "") for unit in units],
+            "hashes": [str(unit.get("hash") or "") for unit in units],
+        }
+
+    @staticmethod
+    def _console_reason(
+        previous: dict[str, Any] | None,
+        current: dict[str, Any],
+        cache_hit_rate: float | None,
+    ) -> tuple[int | None, int | None, str]:
+        """Why the cached prefix (if any) broke — first match wins, in order.
+
+        1. no previous call → ``first_call``;
+        2. model changed → ``model_changed`` (cache is per model);
+        3. provider changed → ``provider_changed`` (per endpoint/node);
+        4. ``system_hash`` changed → ``system_changed``;
+        5. ``tools_hash`` changed → ``tools_changed``;
+        6. the prefix diverges at ``diverged_at``:
+           - a *new* id at that position → ``message_inserted``;
+           - an id that used to be there is *gone* → ``history_trimmed``;
+        7. identical prefix but the hit rate fell > 10 points → ``provider_cache_miss``;
+        8. otherwise ``none``.
+        """
+        cur_hashes = current["hashes"]
+        cur_ids = current["ids"]
+        if previous is None:
+            return None, None, "first_call"
+        prev_hashes = previous["hashes"]
+        prev_ids = previous["ids"]
+        common = 0
+        for left, right in zip(prev_hashes, cur_hashes, strict=False):
+            if left != right:
+                break
+            common += 1
+        diverged_at = common if common < max(len(prev_hashes), len(cur_hashes)) else None
+
+        if current["model"] != previous["model"]:
+            reason = "model_changed"
+        elif current["provider"] != previous["provider"]:
+            reason = "provider_changed"
+        elif current["system_hash"] != previous["system_hash"]:
+            reason = "system_changed"
+        elif current["tools_hash"] != previous["tools_hash"]:
+            reason = "tools_changed"
+        elif diverged_at is not None:
+            index = diverged_at
+            current_id = cur_ids[index] if index < len(cur_ids) else None
+            previous_id = prev_ids[index] if index < len(prev_ids) else None
+            if current_id is not None and current_id not in prev_ids:
+                reason = "message_inserted"
+            elif previous_id is not None and previous_id not in cur_ids:
+                reason = "history_trimmed"
+            elif len(cur_ids) > len(prev_ids):
+                reason = "message_inserted"
+            else:
+                reason = "history_trimmed" if len(prev_ids) > len(cur_ids) else "message_inserted"
+        elif (
+            previous.get("cache_hit_rate") is not None
+            and cache_hit_rate is not None
+            and float(previous["cache_hit_rate"]) - cache_hit_rate > 0.10
+        ):
+            reason = "provider_cache_miss"
+        else:
+            reason = "none"
+        return common, diverged_at, reason
+
+    @staticmethod
+    def _trim_prefix(values: list[str], head: int, tail: int) -> list[str]:
+        return values[:head] + values[-tail:] if len(values) > head + tail else list(values)
+
+    def _public_prefix(self, prefix: dict[str, Any]) -> dict[str, Any]:
+        """The compact form carried in events: no ids/hashes arrays."""
+        return {
+            "system_hash": prefix["system_hash"],
+            "tools_hash": prefix["tools_hash"],
+            "common_prefix": prefix["common_prefix"],
+            "diverged_at": prefix["diverged_at"],
+            "reason": prefix["reason"],
+        }
+
+    def _start_console_call(
+        self,
+        session_id: str,
+        *,
+        turn_id: str,
+        model: str | None,
+        request: dict[str, Any],
+        prefix: dict[str, Any],
+        started_at: str,
+    ) -> dict[str, Any]:
+        """Insert the placeholder record and publish `console.call.started`."""
+        # Globally unique, not a per-session counter: `console_calls.call_id` is
+        # the primary key, so two sessions (or a restart) must never mint the
+        # same id — `INSERT OR REPLACE` would overwrite the other call's row.
+        public_prefix = self._public_prefix(prefix)
+        record: dict[str, Any] = {
+            "id": new_id("call"),
+            "at": started_at,
+            "started_at": started_at,
+            "turn": turn_id,
+            "model": model,
+            "status": "running",
+            "request": request,
+            "prefix": public_prefix,
+            "response": {"text_chars": 0, "tool_calls": 0},
+            "usage": {"input": 0, "output": 0, "cached": 0, "reasoning": 0},
+            "cache_hit_rate": None,
+            "duration_ms": 0,
+            # Internal (dropped on finish / filtered from the public record):
+            # the full id/hash sequences drive the next call's comparison.
+            "_ids": list(prefix.get("ids") or []),
+            "_hashes": list(prefix.get("hashes") or []),
+            "_provider": str(prefix.get("provider") or ""),
+            "_model": str(prefix.get("model") or ""),
+        }
+        ring = self._console_log.setdefault(session_id, [])
+        ring.append(record)
+        if len(ring) > CONSOLE_LOG_LIMIT:
+            del ring[:-CONSOLE_LOG_LIMIT]
+        return record
+
+    def _finish_console_call(
+        self,
+        session_id: str,
+        record: dict[str, Any],
+        *,
+        text: str,
+        usage: Usage,
+        tool_calls: list[ToolCall],
+        duration_ms: int,
+        error: str | None,
+    ) -> None:
+        """Complete the placeholder in place (the ring holds the same dict)."""
+        tokens_in = int(getattr(usage, "input_tokens", 0) or 0)
+        cached = int(getattr(usage, "cached_tokens", 0) or 0)
+        rate = (cached / tokens_in) if tokens_in else None
+        current = {
+            "model": str(record.get("model") or ""),
+            "provider": record.get("_provider", ""),
+            "system_hash": record["prefix"]["system_hash"],
+            "tools_hash": record["prefix"]["tools_hash"],
+            "ids": record.get("_ids", []),
+            "hashes": record.get("_hashes", []),
+        }
+        previous = self._console_prefix.get(session_id)
+        common, diverged_at, reason = self._console_reason(previous, current, rate)
+        record["prefix"] = {
+            "system_hash": current["system_hash"],
+            "tools_hash": current["tools_hash"],
+            "message_ids": self._trim_prefix(current["ids"], 10, 10),
+            "message_hashes": self._trim_prefix(current["hashes"], 40, 20),
+            "common_prefix": common,
+            "diverged_at": diverged_at,
+            "reason": reason,
+        }
+        record["status"] = "done"
+        record["duration_ms"] = max(0, int(duration_ms))
+        # Counts only: the response text lives in `messages`/`parts` and is
+        # joined by `turn` — the console log must not keep a second copy.
+        record["response"] = {
+            "text_chars": len(text),
+            "tool_calls": len(tool_calls),
+        }
+        record["usage"] = {
+            "input": tokens_in,
+            "output": int(getattr(usage, "output_tokens", 0) or 0),
+            "cached": cached,
+            "reasoning": int(getattr(usage, "reasoning_tokens", 0) or 0),
+        }
+        record["cache_hit_rate"] = rate
+        if error:
+            record["error"] = str(error)
+        else:
+            record.pop("error", None)
+        self._console_prefix[session_id] = {
+            **current,
+            "cache_hit_rate": rate,
+        }
+        # Internal-only keys are not part of the public record.
+        record.pop("_ids", None)
+        record.pop("_hashes", None)
+        record.pop("_provider", None)
+        record.pop("_model", None)
+
     def forget_session(self, session_id: str) -> None:
         """Drop every process-local trace of a deleted session (contract §30).
 
@@ -801,6 +1080,8 @@ class Agent:
         self._last_turns.pop(session_id, None)
         self._last_window_start.pop(session_id, None)
         self._state.pop(session_id, None)
+        self._console_log.pop(session_id, None)
+        self._console_prefix.pop(session_id, None)
         self._turn_system.pop(session_id, None)
         self._turn_readable.pop(session_id, None)
         self._turn_directive.pop(session_id, None)
@@ -1775,7 +2056,9 @@ class Agent:
             transcript, context_stats = await self._transcript(session_id)
             # Design §4.2 write point 1: a model request is about to go out.
             self._phase[session_id] = "streaming"
-            assistant = await self._create_message(session_id, "assistant")
+            assistant = await self._create_message(
+                session_id, "assistant", data={"turn": turn["id"]}
+            )
             self._state[session_id] = {
                 "message_id": assistant["id"],
                 "text_part_id": None,
@@ -1952,7 +2235,7 @@ class Agent:
         """
         self.set_turn_directive(session_id, WRAPUP_DIRECTIVE)
         turn["steps"] = int(turn.get("steps") or 0) + 1
-        assistant = await self._create_message(session_id, "assistant")
+        assistant = await self._create_message(session_id, "assistant", data={"turn": turn["id"]})
         self._state[session_id] = {
             "message_id": assistant["id"],
             "text_part_id": None,
@@ -2074,87 +2357,208 @@ class Agent:
         # announcing before the call would be reversed by a 400 (T2 queue_only).
         confirmed = False
         turn_id = str(turn.get("id") or "")
+        tools = self.tools.specs()
+        model_ref = model or getattr(provider, "model", None) or self.model
+        request_stats = self._console_request_stats(transcript, tools)
+        # Prefix fingerprint (hashes only) — see `_console_prefix_snapshot`.
+        prefix_snapshot = self._console_prefix_snapshot(
+            session_id, transcript, tools, model_ref, provider
+        )
+        common, diverged, reason = self._console_reason(
+            self._console_prefix.get(session_id), prefix_snapshot, None
+        )
+        prefix_snapshot.update({"common_prefix": common, "diverged_at": diverged, "reason": reason})
+        started_at = iso_now()
+        started = time.monotonic()
+        record = self._start_console_call(
+            session_id,
+            turn_id=turn_id,
+            model=model_ref,
+            request=request_stats,
+            prefix=prefix_snapshot,
+            started_at=started_at,
+        )
+        error_code: str | None = None
+        # Live window: announce the request *before* it goes out, so a client can
+        # show "生成中…" and the prefix attribution while the model streams. An
+        # observability publish must never fail the turn.
+        try:
+            await self.bus.publish(
+                "console.call.started",
+                session_id,
+                {
+                    "call_id": record["id"],
+                    "session": session_id,
+                    "turn": turn_id,
+                    "model": model_ref,
+                    "request": request_stats,
+                    "prefix": self._public_prefix(prefix_snapshot),
+                    "started_at": started_at,
+                },
+            )
+        except Exception:  # noqa: BLE001 - a dev-window event is not the turn
+            log.exception("could not publish console.call.started for %s", session_id)
 
-        async for event in provider.stream(transcript, self.tools.specs(), model=model):
-            if not confirmed and isinstance(
-                event, (TextDelta, ReasoningDelta, ToolCallDelta, Done)
-            ):
-                confirmed = True
-                await self._settle_steers(
-                    session_id,
-                    "delivered",
-                    turn_id=turn_id or None,
-                    step=int(turn.get("steps") or 0),
-                )
-            if isinstance(event, TextDelta):
-                if not event.text:
+        try:
+            async for event in provider.stream(transcript, tools, model=model):
+                if not confirmed and isinstance(
+                    event, (TextDelta, ReasoningDelta, ToolCallDelta, Done)
+                ):
+                    confirmed = True
+                    await self._settle_steers(
+                        session_id,
+                        "delivered",
+                        turn_id=turn_id or None,
+                        step=int(turn.get("steps") or 0),
+                    )
+                if isinstance(event, TextDelta):
+                    if not event.text:
+                        continue
+                    part_id = await self._ensure_text_part(session_id, assistant["id"])
+                    chunks.append(event.text)
+                    self._state[session_id]["text"].append(event.text)
+                    await self.bus.publish(
+                        "part.delta",
+                        session_id,
+                        {
+                            "message_id": assistant["id"],
+                            "part_id": part_id,
+                            "delta": event.text,
+                        },
+                    )
+                elif isinstance(event, ReasoningDelta):
+                    if not event.text:
+                        continue
+                    part_id = await self._ensure_reasoning_part(session_id, assistant["id"])
+                    self._state[session_id]["reasoning"].append(event.text)
+                    await self.bus.publish(
+                        "part.delta",
+                        session_id,
+                        {
+                            "message_id": assistant["id"],
+                            "part_id": part_id,
+                            "delta": event.text,
+                        },
+                    )
+                elif isinstance(event, ToolCallDelta):
+                    slot = fragments.setdefault(
+                        event.index, {"id": None, "name": None, "arguments": ""}
+                    )
+                    if event.id:
+                        slot["id"] = event.id
+                    if event.name:
+                        slot["name"] = event.name
+                    if event.arguments_delta:
+                        slot["arguments"] += event.arguments_delta
+                elif isinstance(event, Retried):
+                    # The provider restarted a stream that died before the first
+                    # delta. Nothing was emitted yet, so this is pure observability:
+                    # it tells a later reader why the same request appears twice in
+                    # the gateway log (2026-12-07 proxy-chain incident).
+                    await self.bus.publish(
+                        "provider.retried",
+                        session_id,
+                        {"attempt": int(event.attempt), "reason": str(event.reason)},
+                    )
+                elif isinstance(event, ErrorEvent):
+                    raise AgentFailure(
+                        event.message or "provider error",
+                        code=event.code,
+                        detail=event.detail,
+                        partial=event.partial,
+                    )
+                elif isinstance(event, Done):
+                    usage = event.usage
+                    tool_calls = list(event.tool_calls)
+                    if not tool_calls and fragments:
+                        tool_calls = [
+                            self._assemble_fragment(index, slot)
+                            for index, slot in sorted(fragments.items())
+                        ]
+                else:  # pragma: no cover - future event types
                     continue
-                part_id = await self._ensure_text_part(session_id, assistant["id"])
-                chunks.append(event.text)
-                self._state[session_id]["text"].append(event.text)
+        except AgentFailure as exc:
+            # A failed request is the one a debugging window matters most, so it
+            # is recorded too (`response.text_chars=0`, code on `error`) before
+            # the turn loop turns it into an `error` message.
+            error_code = str(exc.code or "agent_failure")
+            raise
+        except BaseException as exc:  # noqa: BLE001 - aborts/cancellation are recorded too
+            error_code = error_code or type(exc).__name__
+            raise
+        finally:
+            duration_ms = max(0, int((time.monotonic() - started) * 1000))
+            self._finish_console_call(
+                session_id,
+                record,
+                text="".join(chunks),
+                usage=usage,
+                tool_calls=tool_calls,
+                duration_ms=duration_ms,
+                error=error_code,
+            )
+            public = self._public_record(record)
+            # History survives a restart (v9 `console_calls`): only finished
+            # calls are written, `INSERT OR REPLACE` keeps a retry idempotent and
+            # the store prunes the session to 500 rows in the same transaction.
+            await self._persist_console_call(session_id, public)
+            try:
                 await self.bus.publish(
-                    "part.delta",
+                    "console.call.finished",
                     session_id,
                     {
-                        "message_id": assistant["id"],
-                        "part_id": part_id,
-                        "delta": event.text,
+                        "call_id": public["id"],
+                        "usage": public["usage"],
+                        "cache_hit_rate": public["cache_hit_rate"],
+                        "duration_ms": public["duration_ms"],
+                        "response": {
+                            "text_chars": public["response"]["text_chars"],
+                            "tool_calls": public["response"]["tool_calls"],
+                        },
+                        "error": public.get("error"),
+                        # Additive: the final attribution can differ from the
+                        # provisional one (a provider-side cache miss is only
+                        # knowable once the usage arrives).
+                        "prefix": {
+                            key: public["prefix"].get(key)
+                            for key in (
+                                "system_hash",
+                                "tools_hash",
+                                "common_prefix",
+                                "diverged_at",
+                                "reason",
+                            )
+                        },
                     },
                 )
-            elif isinstance(event, ReasoningDelta):
-                if not event.text:
-                    continue
-                part_id = await self._ensure_reasoning_part(session_id, assistant["id"])
-                self._state[session_id]["reasoning"].append(event.text)
-                await self.bus.publish(
-                    "part.delta",
-                    session_id,
-                    {
-                        "message_id": assistant["id"],
-                        "part_id": part_id,
-                        "delta": event.text,
-                    },
-                )
-            elif isinstance(event, ToolCallDelta):
-                slot = fragments.setdefault(
-                    event.index, {"id": None, "name": None, "arguments": ""}
-                )
-                if event.id:
-                    slot["id"] = event.id
-                if event.name:
-                    slot["name"] = event.name
-                if event.arguments_delta:
-                    slot["arguments"] += event.arguments_delta
-            elif isinstance(event, Retried):
-                # The provider restarted a stream that died before the first
-                # delta. Nothing was emitted yet, so this is pure observability:
-                # it tells a later reader why the same request appears twice in
-                # the gateway log (2026-12-07 proxy-chain incident).
-                await self.bus.publish(
-                    "provider.retried",
-                    session_id,
-                    {"attempt": int(event.attempt), "reason": str(event.reason)},
-                )
-            elif isinstance(event, ErrorEvent):
-                raise AgentFailure(
-                    event.message or "provider error",
-                    code=event.code,
-                    detail=event.detail,
-                    partial=event.partial,
-                )
-            elif isinstance(event, Done):
-                usage = event.usage
-                tool_calls = list(event.tool_calls)
-                if not tool_calls and fragments:
-                    tool_calls = [
-                        self._assemble_fragment(index, slot)
-                        for index, slot in sorted(fragments.items())
-                    ]
-            else:  # pragma: no cover - future event types
-                continue
+            except BaseException:  # noqa: BLE001 - a dev-window event is not the turn
+                log.debug("could not publish console.call.finished for %s", session_id)
 
         self._state[session_id]["tool_calls"] = len(tool_calls)
         return "".join(chunks), usage, tool_calls
+
+    async def _persist_console_call(self, session_id: str, record: dict[str, Any]) -> None:
+        """Write one finished call to the store; a debug log must never kill a turn."""
+        save = getattr(self.store, "save_console_call", None)
+        if not callable(save):
+            return
+        row = {
+            "id": record["id"],
+            "session": session_id,
+            "turn": record.get("turn"),
+            "model": record.get("model"),
+            "started_at": record.get("started_at"),
+            "finished_at": iso_now(),
+            "request": record.get("request") or {},
+            "prefix": record.get("prefix") or {},
+            "usage": record.get("usage") or {},
+            "response": record.get("response") or {},
+            "error": record.get("error"),
+        }
+        try:
+            await save(row)
+        except Exception:  # noqa: BLE001 - history is best-effort, the turn is not
+            log.exception("could not persist console call %s", record.get("id"))
 
     @staticmethod
     def _assemble_fragment(index: int, slot: dict[str, Any]) -> ToolCall:
@@ -2291,14 +2695,19 @@ class Agent:
 
     # -- messages ----------------------------------------------------------
     async def _create_message(
-        self, session_id: str, role: str, content: str = ""
+        self,
+        session_id: str,
+        role: str,
+        content: str = "",
+        *,
+        data: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         message = {
             "id": new_id("msg"),
             "session": session_id,
             "role": role,
             "content": content,
-            "data": {},
+            "data": dict(data or {}),
             "created_at": iso_now(),
         }
         await self.store.insert_message(message)
@@ -2772,6 +3181,20 @@ class Agent:
         messages, stats = assemble_context(
             units, budget=budget, system_prompt=self._effective_system(session_id)
         )
+        # `/consolelog` prefix fingerprint: the ids + content hashes of the units
+        # this request *actually* sends (what `assemble_context` kept). Computed
+        # here — the only place that knows the kept units — and read by
+        # `_stream_assistant` when it builds the per-call record. Never sent to
+        # the provider and never persisted: hashes only, no message text.
+        kept_units = stats.pop("_kept_units", None)
+        if turn is not None and kept_units is not None:
+            turn["console_units"] = [
+                {
+                    "id": str(unit.source_id or unit.message_id or ""),
+                    "hash": self._console_hash(unit.messages),
+                }
+                for unit in kept_units
+            ]
         # Design §7.6 ⑤: each steer that slid out of the window is logged once (the
         # context module has no session/step), and the count is accumulated so
         # `turn.finished.steers_evicted` carries the truth. `steer_state` is never

@@ -726,6 +726,7 @@ def _assemble_legacy(
         "opening_user_stubbed": False,
         "budget_exceeded": chars > budget.chars,
         "_first_unit_id": kept[0].source_id if kept else None,
+        "_kept_units": kept,
     }
     return wire, stats
 
@@ -941,6 +942,7 @@ def assemble_context(
         "opening_user_stubbed": opening_user_stubbed,
         "budget_exceeded": budget_exceeded,
         "_first_unit_id": prepared[kept_indices[0]].source_id if kept_indices else None,
+        "_kept_units": [prepared[index] for index in kept_indices],
         "_steer_evicted_ids": evicted_ids,
     }
     return wire, stats

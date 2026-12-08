@@ -33,6 +33,18 @@
         "session": {
           "title": "Session",
           "type": "string"
+        },
+        "turn": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Turn"
         }
       },
       "required": [

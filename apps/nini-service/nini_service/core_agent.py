@@ -26,6 +26,7 @@ from typing import Any
 
 from nini_adapter.config import AgentSpec
 from nini_adapter.errors import (
+    ConsoleLogUnsupported,
     CwdUnsupported,
     DeliveryUnsupported,
     LoopUnsupported,
@@ -99,6 +100,8 @@ def _runtime_capabilities(runtime: Any) -> dict[str, Any]:
         caps.setdefault("sessions.subagents", True)
     if _steer_on(runtime):
         caps.setdefault("prompt.steer", True)
+    if callable(getattr(runtime, "console_log", None)):
+        caps.setdefault("console.log", True)
     return caps
 
 
@@ -448,6 +451,36 @@ class CoreAgentRuntime:
         if not callable(hook):
             return {"total": 0, "running": 0, "descendants": 0, "children": []}
         return dict(await hook(parent_id))
+
+    async def console_log(self, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Forward `/consolelog`'s in-memory per-call ring (2026-12-08).
+
+        An older core without the hook answers the documented
+        ``console_log_unsupported`` (501) instead of an ``AttributeError`` 500,
+        so the router's ``console_log_supported`` probe and the per-session
+        refusal never disagree.
+        """
+        hook = getattr(self.runtime, "console_log", None)
+        if not callable(hook):
+            raise ConsoleLogUnsupported(
+                "the built-in runtime keeps no `/consolelog` record (no `console_log`)"
+            )
+        result = hook(session_id, limit=limit)
+        if inspect.isawaitable(result):
+            result = await result
+        return [dict(item) for item in result]
+
+    async def console_log_page(
+        self, session_id: str, limit: int = 50, before: str | None = None
+    ) -> dict[str, Any]:
+        """Forward the paged history read to the built-in runtime (v9)."""
+        hook = getattr(self.runtime, "console_log_page", None)
+        if not callable(hook):
+            raise ConsoleLogUnsupported(
+                "the built-in runtime keeps no `/consolelog` history (no `console_log_page`)"
+            )
+        page = await hook(session_id, limit=limit, before=before)
+        return dict(page)
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[Any]:
         return await self.runtime.list_messages(session_id, limit)

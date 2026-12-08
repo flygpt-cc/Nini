@@ -1,0 +1,22 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "preview": {
+      "default": "",
+      "title": "Preview",
+      "type": "string"
+    },
+    "text_chars": {
+      "default": 0,
+      "title": "Text Chars",
+      "type": "integer"
+    },
+    "tool_calls": {
+      "default": 0,
+      "title": "Tool Calls",
+      "type": "integer"
+    }
+  },
+  "title": "ConsoleCallResponseData",
+  "type": "object"
+}

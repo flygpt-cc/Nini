@@ -1,0 +1,140 @@
+{
+  "$defs": {
+    "ConsoleCallRequestData": {
+      "additionalProperties": true,
+      "description": "Request summary of one model call — counts only, no message content.",
+      "properties": {
+        "chars": {
+          "default": 0,
+          "title": "Chars",
+          "type": "integer"
+        },
+        "messages": {
+          "default": 0,
+          "title": "Messages",
+          "type": "integer"
+        },
+        "roles": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Roles",
+          "type": "object"
+        },
+        "tools": {
+          "default": 0,
+          "title": "Tools",
+          "type": "integer"
+        }
+      },
+      "title": "ConsoleCallRequestData",
+      "type": "object"
+    },
+    "ConsolePrefixData": {
+      "additionalProperties": true,
+      "description": "Why the cached prefix may have broken (hashes only, never the text).",
+      "properties": {
+        "common_prefix": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Common Prefix"
+        },
+        "diverged_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diverged At"
+        },
+        "reason": {
+          "default": "first_call",
+          "title": "Reason",
+          "type": "string"
+        },
+        "system_hash": {
+          "default": "",
+          "title": "System Hash",
+          "type": "string"
+        },
+        "tools_hash": {
+          "default": "",
+          "title": "Tools Hash",
+          "type": "string"
+        }
+      },
+      "title": "ConsolePrefixData",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``console.call.started`` — one model request is about to go out.",
+  "properties": {
+    "call_id": {
+      "title": "Call Id",
+      "type": "string"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model"
+    },
+    "prefix": {
+      "$ref": "#/$defs/ConsolePrefixData"
+    },
+    "request": {
+      "$ref": "#/$defs/ConsoleCallRequestData"
+    },
+    "session": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session"
+    },
+    "started_at": {
+      "title": "Started At",
+      "type": "string"
+    },
+    "turn": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Turn"
+    }
+  },
+  "required": [
+    "call_id"
+  ],
+  "title": "ConsoleCallStartedData",
+  "type": "object"
+}

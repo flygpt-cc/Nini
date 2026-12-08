@@ -1,7 +1,13 @@
 {
-  "count": 52,
+  "count": 58,
   "models": {
     "Attachment": "attachment.json",
+    "ConsoleCallFinishedData": "console_call_finished_data.json",
+    "ConsoleCallRequestData": "console_call_request_data.json",
+    "ConsoleCallResponseData": "console_call_response_data.json",
+    "ConsoleCallStartedData": "console_call_started_data.json",
+    "ConsoleCallUsageData": "console_call_usage_data.json",
+    "ConsolePrefixData": "console_prefix_data.json",
     "CreateSessionInput": "create_session_input.json",
     "ErrorData": "error_data.json",
     "Event": "event.json",

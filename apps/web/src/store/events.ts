@@ -18,6 +18,13 @@ import {
   toolNameFrom,
 } from '../lib/parse';
 import { permissionRecordText } from '../lib/permission';
+import {
+  EMPTY_CONSOLE_LOG,
+  applyDelta,
+  applyFinished,
+  applyStarted,
+  type ConsoleLogLiveState,
+} from '../lib/consoleLog';
 import { appendCheckpoint, type CheckpointEntry, type CheckpointPause } from '../lib/checkpoint';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
@@ -216,6 +223,14 @@ export interface DataState {
   jobs: Record<string, ShellJobLike[]>;
   /** Sessions whose jobs request already finished (dedupes repeat triggers). */
   jobsLoaded: Record<string, boolean>;
+  /**
+   * `/consolelog` live follow (2026-12-08). Only maintained while the window is
+   * open (`consoleLive`); closing it stops the subscription by ignoring every
+   * console frame. `calls` is keyed by `call_id` so a duplicate/replayed frame
+   * updates instead of inserting.
+   */
+  consoleLog?: ConsoleLogLiveState;
+  consoleLive?: boolean;
 }
 
 /**
@@ -641,6 +656,20 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
   };
 }
 
+/** Append a text delta to the running `/consolelog` card (window open only). */
+function withConsoleDelta(
+  state: DataState,
+  patch: Partial<DataState>,
+  session: string | undefined,
+  delta: string,
+): Partial<DataState> {
+  if (!state.consoleLive) return patch;
+  return {
+    ...patch,
+    consoleLog: applyDelta(state.consoleLog ?? EMPTY_CONSOLE_LOG, session, delta),
+  };
+}
+
 export function applyEvent(state: DataState, event: NiniEvent): Partial<DataState> | null {
   const data = rec(event.data);
   const sessionId = event.session ?? undefined;
@@ -724,6 +753,20 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       return patchSession(state, parentId, {
         subagent_summary: total > 0 ? summary : null,
       });
+    }
+
+    case 'console.call.started': {
+      if (!state.consoleLive) return null;
+      return {
+        consoleLog: applyStarted(state.consoleLog ?? EMPTY_CONSOLE_LOG, data),
+      };
+    }
+
+    case 'console.call.finished': {
+      if (!state.consoleLive) return null;
+      return {
+        consoleLog: applyFinished(state.consoleLog ?? EMPTY_CONSOLE_LOG, data),
+      };
     }
 
     case 'turn.started': {
@@ -996,7 +1039,12 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const existing = state.partById[partId];
       if (!existing) {
         const part: TextPart = { id: partId, message_id: messageId, type: 'text', text: delta };
-        return withPhase(state, sessionId, 'generating', upsertPart(state, part));
+        return withConsoleDelta(
+          state,
+          withPhase(state, sessionId, 'generating', upsertPart(state, part)),
+          sessionId,
+          delta,
+        );
       }
       if (existing.type !== 'text' && existing.type !== 'reasoning') return null;
       // Deltas accumulate per (message_id, part_id). A part id reused by another
@@ -1006,7 +1054,12 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const patch: Partial<DataState> = {
         partById: { ...state.partById, [partId]: { ...existing, text: existing.text + delta } },
       };
-      return existing.type === 'text' ? withPhase(state, sessionId, 'generating', patch) : patch;
+      return withConsoleDelta(
+        state,
+        existing.type === 'text' ? withPhase(state, sessionId, 'generating', patch) : patch,
+        sessionId,
+        delta,
+      );
     }
 
     case 'tool.call': {

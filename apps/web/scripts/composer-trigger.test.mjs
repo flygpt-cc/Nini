@@ -90,7 +90,7 @@ test('fileInsertion: files get a space, directories keep the menu open', () => {
 test('command catalogue is the product set and fuzzy filtering is stable', () => {
   assert.deepEqual(
     COMMANDS.map((command) => command.id),
-    ['new', 'sessions', 'model', 'files', 'terminal', 'mcp', 'import', 'theme', 'clear', 'help'],
+    ['new', 'sessions', 'model', 'files', 'terminal', 'mcp', 'import', 'theme', 'clear', 'consolelog', 'help'],
   );
   assert.equal(findCommand('/model')?.id, 'model');
   assert.equal(findCommand('nope'), undefined);

@@ -1,0 +1,30 @@
+{
+  "additionalProperties": true,
+  "description": "Request summary of one model call — counts only, no message content.",
+  "properties": {
+    "chars": {
+      "default": 0,
+      "title": "Chars",
+      "type": "integer"
+    },
+    "messages": {
+      "default": 0,
+      "title": "Messages",
+      "type": "integer"
+    },
+    "roles": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Roles",
+      "type": "object"
+    },
+    "tools": {
+      "default": 0,
+      "title": "Tools",
+      "type": "integer"
+    }
+  },
+  "title": "ConsoleCallRequestData",
+  "type": "object"
+}

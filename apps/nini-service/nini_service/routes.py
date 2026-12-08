@@ -480,6 +480,25 @@ def _supports_turn_checkpoint(runtime: Any, runtime_info: Mapping[str, Any]) -> 
     return "turn.checkpoint" in (runtime_info.get("capabilities") or [])
 
 
+def _supports_console_log(runtime: Any) -> bool:
+    """True when the live runtime keeps the `/consolelog` per-call ring.
+
+    Mirrors :func:`_supports_subagents`: the multi-agent router answers
+    ``console_log_supported`` from its connected agents (the router always owns
+    the delegate, so a ``hasattr`` on it would lie); only without such a hook
+    does a callable ``console_log`` count, which is how the single-core runtime
+    advertises the bit. A stub / pure-ACP daemon must not offer a window that
+    answers 501 on open.
+    """
+    probe = getattr(runtime, "console_log_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return callable(getattr(runtime, "console_log", None))
+
+
 def _supports_subagents(runtime: Any) -> bool:
     """True when the live runtime can answer the read-only §33 subagent reads.
 
@@ -878,6 +897,11 @@ async def info(request: Request) -> dict[str, Any]:
     # agents, because it owns the delegate whether or not an agent can serve it.
     if _supports_subagents(runtime):
         capabilities.append("sessions.subagents")
+    # `/consolelog` (2026-12-08): the per-call ring is a core feature. Advertised
+    # only when the live runtime (or a connected agent behind the router) keeps
+    # it, so a pure-ACP daemon never renders a window that answers 501.
+    if _supports_console_log(runtime):
+        capabilities.append("console.log")
     # Supervised loop mode (``/loop``): a session-wide unconditional tool bypass.
     # Advertised only when a connected agent can really serve it (core is in);
     # a pure-ACP daemon must not offer an entry that answers 501 on click, and a
@@ -1952,6 +1976,47 @@ async def loop_audit(
     hook = _loop_hook_of(runtime, "loop_audit")
     items = await _loop_call(hook, session_id, last=last, round=round)
     return {"items": list(items or [])}
+
+
+@router.get("/sessions/{session_id}/console-log")
+async def console_log(
+    request: Request, session_id: str, limit: int = 50, before: str | None = None
+) -> dict[str, Any]:
+    """One page of model-call history (`/consolelog`, 2026-12-08).
+
+    → ``{"items": [...], "has_more": bool, "next_before": str|null,
+    "source": "db"|"memory"}``, newest first.
+
+    Finished calls come from the v9 ``console_calls`` table (they survive a
+    daemon restart), a call still streaming is prepended from the in-memory
+    ring. A record is a *summary*: message/tool counts, provider usage, a
+    200-char preview and the prefix fingerprint (hashes only) — never the
+    transcript or tool arguments.
+
+    ``limit`` defaults to 50 and is capped at 200. ``before`` is the opaque
+    ``call_id`` of the last row the client already has (exclusive, keyset on
+    ``(started_at, rowid)`` so same-millisecond calls cannot be skipped).
+    A runtime with no such hook (an ACP agent behind the router) answers
+    ``501 console_log_unsupported``.
+    """
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    hook = getattr(runtime, "console_log_page", None)
+    if callable(hook):
+        page = await hook(session_id, limit=limit, before=before)
+        return dict(page)
+    legacy = getattr(runtime, "console_log", None)
+    if not callable(legacy):
+        raise ApiError(
+            501,
+            "console_log_unsupported",
+            "this runtime keeps no model-call log (no `console_log`)",
+        )
+    result = legacy(session_id, limit=limit)
+    if inspect.isawaitable(result):
+        result = await result
+    items = [dict(item) for item in (result or [])]
+    return {"items": items, "has_more": False, "next_before": None, "source": "memory"}
 
 
 @router.get("/sessions/{session_id}/messages")
