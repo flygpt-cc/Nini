@@ -71,9 +71,32 @@ EOF
   exit 1
 fi
 
-# The CLI reads its product identity from here. The whole file is one document,
-# so it goes into the variable verbatim (command substitution keeps it intact).
-ACC_PRODUCT_CONFIG_V3="$(cat "${PRODUCT_JSON}")"
+# The CLI reads its product identity from here.
+#
+# One field must be rewritten: `authentication.attributes.platform` is
+# `workbuddy` in the app's own product.json, which makes the login page hand the
+# finished session to the *desktop app* (`workbuddy://` deep link). The app is
+# not signed in, so that hand-off opens another login page — an endless tab loop,
+# and the CLI never receives the callback. `platform: "CLI"` keeps the same CN
+# endpoint (www.workbuddy.cn) but points the callback at the CLI's own loopback
+# listener, which is what actually persists `.credentials.json`.
+#
+# The whole document goes into the variable: it is a single config object and
+# the CLI parses it as one value.
+ACC_PRODUCT_CONFIG_V3="$("${WORKBUDDY_PYTHON:-python3}" - "${PRODUCT_JSON}" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    product = json.load(handle)
+
+auth = product.setdefault("authentication", {})
+attributes = auth.setdefault("attributes", {})
+attributes["platform"] = "CLI"
+
+print(json.dumps(product, ensure_ascii=False))
+PY
+)"
 export ACC_PRODUCT_CONFIG_V3
 
 exec "${CLI}" "$@"
