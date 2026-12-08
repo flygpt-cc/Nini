@@ -1,56 +1,69 @@
-"""A sleeping agent's sessions stay listed — and stay usable — across a restart.
+"""Agent mode v2: the local file keeps **UI metadata**, never the session row.
 
-The bug: `AgentRouter._sessions` was memory only, so a daemon restart emptied it
-and every session of an agent that was not currently up disappeared from
-``GET /api/sessions``. The user's history looked deleted until something woke
-the agent (one ``GET /api/agents/<id>/sessions`` was enough to bring it back).
+The agent is the source of truth for its own sessions (the bridge's ACP
+``session/list`` / ``--session-db`` index). ``agent_sessions.json`` therefore
+only keeps what an agent has no concept of:
 
-The fix under test is a **row cache on disk** (``<home>/agent_sessions.json``)
-with three promises:
+* ``pinned_at``      — contract §32 pin;
+* ``title_override`` — a user rename (§35, a string or ``null``);
+* ``model``          — the last effective model (§35.5);
+* ``agent``          — the id that claimed the session (routing recovery).
 
-* a sleeping agent's rows are listed without cold-starting it;
-* a live agent's rows always win over the cache;
-* a cached row can still be opened and prompted — ``_use`` warms its agent.
-
-Everything here uses duck-typed runtimes (not child processes) so "was the agent
-started?" is an exact number, not an inference from timing.
+Every test here uses duck-typed in-process runtimes, so "the agent answered"
+is an exact number, not a timing inference.
 """
 
 from __future__ import annotations
 
 import json
-import logging
 from typing import Any
 
 import pytest
 from nini_adapter.config import AgentSpec
 from nini_adapter.registry import AgentRegistry
 from nini_adapter.router import AgentRouter, SessionBindings
-from nini_adapter.session_cache import LIMIT, SessionRowCache
+from nini_adapter.session_cache import LIMIT, SessionMetaCache
 from nini_protocol import Session
 
+META_KEYS = {"id", "agent", "pinned_at", "title_override", "model"}
 
-class _SleepyAgent:
-    """In-process agent: rows in a dict, and every lifecycle call counted.
 
-    ``started`` / ``starts`` are shared through the factory so the test can say
-    "listing this row started the agent zero times" as a number.
-    """
+def _stamp(index: int) -> str:
+    """A fixed, increasing ISO-8601 instant (the wire format sorts as a string)."""
+    return f"2026-01-{index // 24 + 1:02d}T{index % 24:02d}:00:00.000Z"
+
+
+def _row(session_id: str, *, title: str, stamp: int = 1, agent: str | None = None) -> dict:
+    row = {
+        "id": session_id,
+        "title": title,
+        "status": "idle",
+        "updated_at": _stamp(stamp),
+        "created_at": _stamp(stamp),
+    }
+    if agent is not None:
+        row["agent"] = agent
+    return row
+
+
+class _Agent:
+    """Duck-typed in-process agent; ``fail_list`` models a dead bridge."""
 
     connected = True
     pid = None
-    capabilities: dict[str, Any] = {}
     runtime_error = None
+    capabilities: dict[str, Any] = {"sessions.model": True}
 
     def __init__(self, agent_id: str, rows: dict[str, dict[str, Any]] | None = None) -> None:
         self.agent_id = agent_id
         self.rows: dict[str, Session] = {
             key: Session.model_validate(value) for key, value in (rows or {}).items()
         }
+        self.fail_list = False
         self.starts = 0
-        self.gets: list[str] = []
-        self.prompts: list[tuple[str, str]] = []
-        self.listed = 0
+        self.pin_calls: list[tuple[str, bool]] = []
+        self.rename_calls: list[tuple[str, str]] = []
+        self.model_calls: list[tuple[str, str]] = []
 
     async def start(self) -> None:
         self.starts += 1
@@ -59,14 +72,13 @@ class _SleepyAgent:
         return None
 
     async def list_sessions(self, limit: int = 50) -> list[Session]:
-        self.listed += 1
-        return list(self.rows.values())[:limit]
+        if self.fail_list:
+            raise RuntimeError("bridge is down")
+        return sorted(self.rows.values(), key=lambda row: row.updated_at, reverse=True)[:limit]
 
     async def create_session(
         self, *, title: str | None = None, cwd: str | None = None, model: str | None = None
     ) -> Session:
-        # A deterministic clock: rows need a stable `updated_at` for the tests
-        # that check ordering/eviction.
         row = Session(
             id=f"ses_{self.agent_id}_{len(self.rows)}",
             title=title or f"{self.agent_id} session",
@@ -78,7 +90,6 @@ class _SleepyAgent:
         return row
 
     async def get_session(self, session_id: str) -> Session:
-        self.gets.append(session_id)
         row = self.rows.get(session_id)
         if row is None:
             raise KeyError(session_id)
@@ -86,23 +97,23 @@ class _SleepyAgent:
 
     async def delete_session(self, session_id: str) -> None:
         await self.get_session(session_id)
-        self.rows.pop(session_id)
+        self.rows.pop(session_id, None)
 
-    async def prompt(
-        self,
-        session_id: str,
-        text: str,
-        *,
-        client_request_id: str | None = None,
-        attachments: list[Any] | None = None,
-    ) -> str:
-        self.prompts.append((session_id, text))
-        return f"m_{session_id}"
+    async def rename_session(self, session_id: str, title: str) -> Session:
+        self.rename_calls.append((session_id, title))
+        row = self.rows[session_id].model_copy(update={"title": title})
+        self.rows[session_id] = row
+        return row
 
+    async def set_session_model(self, session_id: str, ref: str) -> Session:
+        self.model_calls.append((session_id, ref))
+        row = self.rows[session_id].model_copy(update={"model": ref})
+        self.rows[session_id] = row
+        return row
 
-def _stamp(index: int) -> str:
-    """A fixed, increasing ISO-8601 instant (the wire format sorts as a string)."""
-    return f"2026-01-{index // 24 + 1:02d}T{index % 24:02d}:00:00.000Z"
+    async def pin_session(self, session_id: str, pinned: bool = True) -> Session:
+        self.pin_calls.append((session_id, pinned))
+        return self.rows[session_id]
 
 
 class _Harness:
@@ -110,22 +121,17 @@ class _Harness:
 
     def __init__(self, home: Any) -> None:
         self.home = home
-        self.agents: dict[str, _SleepyAgent] = {}
-        self.rows: dict[str, dict[str, dict[str, Any]]] = {}
-        self.boots = 0
-        self.registries: list[AgentRegistry] = []
+        self.agent_rows: dict[str, dict[str, dict[str, Any]]] = {}
+        self.agents: dict[str, _Agent] = {}
 
     def feed(self, agent_id: str, rows: dict[str, dict[str, Any]]) -> None:
-        """What the *agent's own store* holds on the next boot."""
-        self.rows[agent_id] = rows
+        self.agent_rows[agent_id] = rows
 
-    def make(self, *agent_ids: str) -> tuple[AgentRouter, list[_SleepyAgent]]:
-        """Boot a new router over the same ``$NINI_HOME`` (a daemon restart)."""
-        self.boots += 1
-        created: list[_SleepyAgent] = []
+    def make(self, *agent_ids: str) -> tuple[AgentRouter, list[_Agent]]:
+        created: list[_Agent] = []
 
-        def factory(spec: AgentSpec) -> _SleepyAgent:
-            agent = _SleepyAgent(spec.id, self.rows.get(spec.id))
+        def factory(spec: AgentSpec) -> _Agent:
+            agent = _Agent(spec.id, self.agent_rows.get(spec.id))
             self.agents[spec.id] = agent
             created.append(agent)
             return agent
@@ -135,7 +141,6 @@ class _Harness:
             for index, agent_id in enumerate(agent_ids)
         ]
         registry = AgentRegistry(specs, factory=factory)
-        self.registries.append(registry)
         router = AgentRouter(registry, bindings=SessionBindings(self.home / "agents.json"))
         return router, created
 
@@ -151,293 +156,268 @@ def harness(tmp_path: Any) -> _Harness:
     return _Harness(tmp_path)
 
 
-def _row(session_id: str, *, title: str, agent: str | None = None, stamp: int = 1) -> dict:
-    row = {
-        "id": session_id,
-        "title": title,
-        "status": "idle",
-        "updated_at": _stamp(stamp),
-    }
-    if agent is not None:
-        row["agent"] = agent
-    return row
-
-
 # ---------------------------------------------------------------------------
-# 1. survive a restart without waking the agent
+# 1. a list writes only UI metadata, never the agent's row facts
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_a_sleeping_agents_sessions_survive_a_router_restart(harness: _Harness) -> None:
-    first, agents = harness.make("opencode")
-    try:
-        await first.start()
-        one = await first.create_session(title="first", agent="opencode")
-        two = await first.create_session(title="second", agent="opencode")
-    finally:
-        await first.stop()
-
-    assert harness.cache_file().exists()
-
-    # A fresh daemon over the same home: nothing is running yet.
-    second, created = harness.make("opencode")
-    try:
-        assert second.registry.running() == []
-        rows = await second.list_sessions()
-        assert {row.id for row in rows} == {one.id, two.id}
-        assert {row.title for row in rows} == {"first", "second"}
-        # The whole point: listing did not cold-start the agent to do it.
-        assert created == []  # the factory was never even asked for a runtime
-        assert second.registry.running() == []
-    finally:
-        await second.stop()
-
-
-# ---------------------------------------------------------------------------
-# 2. the live agent is the source of truth
-# ---------------------------------------------------------------------------
-@pytest.mark.asyncio
-async def test_a_live_agents_rows_override_the_cache(harness: _Harness) -> None:
-    first, _agents = harness.make("opencode")
-    try:
-        await first.start()
-        await first.create_session(title="stale title", agent="opencode")
-        session_id = next(iter(first._sessions))
-    finally:
-        await first.stop()
-
-    # On the next boot the agent reports the same id with a newer title (a rename
-    # made while the daemon was down, say).
-    harness.feed("opencode", {session_id: _row(session_id, title="fresh title", stamp=9)})
-    second, created = harness.make("opencode")
-    try:
-        await second.registry.acquire("opencode")  # the agent is up again
-        second.registry.release("opencode")
-        rows = await second.list_sessions()
-        assert [(row.id, row.title) for row in rows] == [(session_id, "fresh title")]
-        # And the cache converged on the live row for the next restart.
-        assert harness.cache()["sessions"][session_id]["title"] == "fresh title"
-        assert created and created[0].listed == 1
-    finally:
-        await second.stop()
-
-
-# ---------------------------------------------------------------------------
-# 3. deletion is durable
-# ---------------------------------------------------------------------------
-@pytest.mark.asyncio
-async def test_deleting_a_session_drops_its_cached_row(harness: _Harness) -> None:
-    first, _agents = harness.make("opencode")
-    try:
-        await first.start()
-        keep = await first.create_session(title="keep", agent="opencode")
-        gone = await first.create_session(title="gone", agent="opencode")
-        await first.delete_session(gone.id)
-
-        cached = harness.cache()["sessions"]
-        assert gone.id not in cached
-        assert keep.id in cached
-        assert first.bindings.get(gone.id) is None
-    finally:
-        await first.stop()
-
-    second, _created = harness.make("opencode")
-    try:
-        assert [row.id for row in await second.list_sessions()] == [keep.id]
-        assert gone.id not in harness.cache()["sessions"]
-    finally:
-        await second.stop()
-
-
-# ---------------------------------------------------------------------------
-# 4. the cap
-# ---------------------------------------------------------------------------
-@pytest.mark.asyncio
-async def test_the_cache_is_capped_at_500_by_updated_at(tmp_path: Any) -> None:
-    cache = SessionRowCache(tmp_path / "agent_sessions.json")
-    total = LIMIT + 20
-    for index in range(total):
-        cache.put(Session(id=f"ses_{index:04d}", title=f"t{index}", updated_at=_stamp(index)))
-
-    assert len(cache) == LIMIT
-    kept = json.loads((tmp_path / "agent_sessions.json").read_text(encoding="utf-8"))["sessions"]
-    assert len(kept) == LIMIT
-    # The 20 oldest instants were evicted, the newest row survived.
-    assert f"ses_{total - 1:04d}" in kept
-    assert f"ses_{total - LIMIT - 1:04d}" not in kept
-    assert f"ses_{total - LIMIT:04d}" in kept
-
-    # A reboot keeps the same window instead of resurrecting the evicted rows.
-    again = SessionRowCache(tmp_path / "agent_sessions.json")
-    assert len(again) == LIMIT
-    assert f"ses_{total - LIMIT - 1:04d}" not in again
-
-
-# ---------------------------------------------------------------------------
-# 5. a corrupt file is not a boot failure
-# ---------------------------------------------------------------------------
-@pytest.mark.asyncio
-async def test_a_corrupt_cache_file_is_ignored_with_a_warning(
-    harness: _Harness, caplog: pytest.LogCaptureFixture
-) -> None:
-    harness.home.mkdir(parents=True, exist_ok=True)
-    harness.cache_file().write_text("{not json at all", encoding="utf-8")
-
-    with caplog.at_level(logging.WARNING, logger="nini_adapter.session_cache"):
-        router, created = harness.make("opencode")
-        try:
-            assert await router.list_sessions() == []
-            assert router._sessions == {}  # nothing half-loaded
-            assert created == []
-        finally:
-            await router.stop()
-
-    assert any("ignoring unreadable session cache" in record.message for record in caplog.records)
-
-    # A structurally wrong file is ignored the same way.
-    harness.cache_file().write_text(json.dumps({"sessions": ["nope"]}), encoding="utf-8")
-    router, _created = harness.make("opencode")
-    try:
-        assert await router.list_sessions() == []
-    finally:
-        await router.stop()
-
-    # ... and the daemon keeps working: a new session is remembered again.
-    router, _created = harness.make("opencode")
+async def test_a_list_writes_only_ui_metadata(harness: _Harness) -> None:
+    router, _agents = harness.make("opencode")
     try:
         await router.start()
-        fresh = await router.create_session(title="after corruption", agent="opencode")
-        assert [row.id for row in await router.list_sessions()] == [fresh.id]
-        assert fresh.id in harness.cache()["sessions"]
+        session = await router.create_session(title="hello", agent="opencode")
+        await router.list_sessions()
+    finally:
+        await router.stop()
+
+    stored = harness.cache()["sessions"][session.id]
+    assert set(stored) <= META_KEYS
+    assert stored["agent"] == "opencode"
+    raw = harness.cache_file().read_text(encoding="utf-8")
+    for forbidden in ('"title"', '"cwd"', '"status"', '"updated_at"', '"path"', '"project_id"'):
+        assert forbidden not in raw
+
+
+# ---------------------------------------------------------------------------
+# 2. a pin survives a daemon restart
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_pin_survives_a_new_router_on_the_same_file(harness: _Harness) -> None:
+    first, _agents = harness.make("opencode")
+    try:
+        await first.start()
+        session = await first.create_session(title="pin me", agent="opencode")
+        pinned = await first.pin_session(session.id, pinned=True)
+        assert pinned.pinned_at is not None
+    finally:
+        await first.stop()
+
+    harness.feed("opencode", {session.id: _row(session.id, title="pin me")})
+    second, _agents = harness.make("opencode")
+    try:
+        await second.registry.acquire("opencode")
+        second.registry.release("opencode")
+        block = await second.list_pinned_sessions()
+        assert [row.id for row in block] == [session.id]
+        assert block[0].pinned_at is not None
+    finally:
+        await second.stop()
+
+
+# ---------------------------------------------------------------------------
+# 3. a user rename is persisted and overrides the agent's title
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_rename_is_persisted_and_overrides_the_agents_title(harness: _Harness) -> None:
+    router, _agents = harness.make("opencode")
+    try:
+        await router.start()
+        session = await router.create_session(title="agent title", agent="opencode")
+
+        renamed = await router.rename_session(session.id, "my title")
+
+        assert renamed.title == "my title"
+        assert harness.cache()["sessions"][session.id]["title_override"] == "my title"
+        listing = await router.list_sessions()
+        assert [(row.id, row.title) for row in listing] == [(session.id, "my title")]
     finally:
         await router.stop()
 
 
 # ---------------------------------------------------------------------------
-# 6. a cached row can be opened (the agent is warmed for it)
+# 4. a later agent title loses to the user's rename
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_get_session_on_a_cached_row_warms_its_agent_and_forwards(
-    harness: _Harness,
-) -> None:
-    first, _agents = harness.make("opencode")
-    try:
-        await first.start()
-        row = await first.create_session(title="reopen me", agent="opencode")
-    finally:
-        await first.stop()
-
-    harness.feed("opencode", {row.id: _row(row.id, title="reopen me", stamp=1)})
-    second, created = harness.make("opencode")
-    try:
-        assert await second.list_sessions()  # listed from the cache, agent asleep
-        assert created == []
-
-        fresh = await second.get_session(row.id)  # now it must warm the agent
-        assert fresh.id == row.id and fresh.agent == "opencode"
-        assert len(created) == 1
-        assert created[0].starts == 1  # exactly one cold start for the route
-        assert created[0].gets == [row.id]  # and the read was forwarded to it
-    finally:
-        await second.stop()
-
-
-# ---------------------------------------------------------------------------
-# 7. a cached row can be prompted
-# ---------------------------------------------------------------------------
-@pytest.mark.asyncio
-async def test_prompt_on_a_cached_row_is_routed_to_the_owning_agent(
-    harness: _Harness,
-) -> None:
-    first, _agents = harness.make("opencode", "other")
-    try:
-        await first.start()
-        row = await first.create_session(title="continue me", agent="opencode")
-    finally:
-        await first.stop()
-
-    harness.feed("opencode", {row.id: _row(row.id, title="continue me", stamp=1)})
-    second, created = harness.make("opencode", "other")
-    try:
-        await second.list_sessions()
-        await second.prompt(row.id, "still here")
-        assert [(agent.agent_id, agent.prompts) for agent in created] == [
-            ("opencode", [(row.id, "still here")])
-        ]
-        # The default agent was not started just because it is the default.
-        assert second.registry.running() == ["opencode"]
-    finally:
-        await second.stop()
-
-
-# ---------------------------------------------------------------------------
-# 8. the index carries no conversation
-# ---------------------------------------------------------------------------
-@pytest.mark.asyncio
-async def test_the_cache_never_stores_message_bodies(harness: _Harness) -> None:
+async def test_a_later_agent_title_does_not_win_over_the_users_rename(harness: _Harness) -> None:
     router, agents = harness.make("opencode")
     try:
         await router.start()
-        row = await router.create_session(title="secret chat", agent="opencode")
-        await router.prompt(row.id, "the api key is hunter2")
-        await router.get_session(row.id)
-        assert agents[0].prompts == [(row.id, "the api key is hunter2")]
-        assert agents[0].gets == [row.id]
+        session = await router.create_session(title="first", agent="opencode")
+        await router.rename_session(session.id, "mine")
+
+        # The agent renames the session itself afterwards (a new turn, say).
+        agents[0].rows[session.id] = (
+            agents[0].rows[session.id].model_copy(update={"title": "agent rename"})
+        )
+
+        listing = await router.list_sessions()
+        assert [row.title for row in listing] == ["mine"]
     finally:
         await router.stop()
 
-    raw = harness.cache_file().read_text(encoding="utf-8")
-    assert "hunter2" not in raw
-    for forbidden in ("content", "parts", "attachments", "messages", "text"):
-        assert f'"{forbidden}"' not in raw
-    # Exactly the list fields, nothing else.
-    stored = json.loads(raw)["sessions"][row.id]
-    assert set(stored) <= {
-        "id",
-        "title",
-        "status",
-        "updated_at",
-        "agent",
-        "cwd",
-        "project_id",
-        "path",
-        "pinned_at",
-    }
-    assert stored["agent"] == "opencode"
-
 
 # ---------------------------------------------------------------------------
-# 9. cache and bindings disagree (extra guard, the question the bug left open)
+# 5. an unavailable agent contributes no rows; its pin metadata stays
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_a_cached_row_without_a_binding_still_routes_to_its_cached_agent(
+async def test_an_unavailable_agent_contributes_no_rows_and_keeps_its_pin(
     harness: _Harness,
 ) -> None:
-    """Belt and braces: ``agents.json`` lost the key, the row cache still knows.
-
-    The row's ``agent`` was stamped by the router when that agent claimed it, so
-    routing by it is a fact recovery — never "whichever profile is default now".
-    """
-    first, _agents = harness.make("opencode", "other")
+    first, _agents = harness.make("opencode")
     try:
         await first.start()
-        row = await first.create_session(title="orphan", agent="opencode")
+        session = await first.create_session(title="was here", agent="opencode")
+        await first.pin_session(session.id, pinned=True)
     finally:
         await first.stop()
 
-    # Simulate a truncated/lost routing map: the row survives, the binding does not.
-    (harness.home / "agents.json").write_text("{}", encoding="utf-8")
-    harness.feed("opencode", {row.id: _row(row.id, title="orphan", stamp=1)})
-
-    second, created = harness.make("opencode", "other")
+    harness.feed("opencode", {session.id: _row(session.id, title="was here")})
+    second, agents = harness.make("opencode")
     try:
-        assert [item.id for item in await second.list_sessions()] == [row.id]
-        assert second.bindings.get(row.id) is None  # listing binds nothing
+        await second.registry.acquire("opencode")
+        second.registry.release("opencode")
+        agents[0].fail_list = True  # the bridge now errors on every list
 
-        await second.prompt(row.id, "reconnected")
-        assert [(agent.agent_id, agent.prompts) for agent in created] == [
-            ("opencode", [(row.id, "reconnected")])
-        ]
-        assert second.bindings.get(row.id) == "opencode"  # the route re-materialised it
-        assert json.loads((harness.home / "agents.json").read_text()) == {row.id: "opencode"}
+        assert await second.list_sessions() == []
+        assert await second.list_pinned_sessions() == []
+        # The pin record is not deleted: it just cannot produce a row while the
+        # agent is unavailable.
+        stored = harness.cache()["sessions"][session.id]
+        assert stored["pinned_at"] is not None
     finally:
         await second.stop()
+
+
+# ---------------------------------------------------------------------------
+# 6. a pin hides while the agent does not list the session, and returns
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_pin_hides_while_unlisted_and_returns_when_listed_again(harness: _Harness) -> None:
+    router, agents = harness.make("opencode")
+    try:
+        await router.start()
+        session = await router.create_session(title="keep", agent="opencode")
+        await router.pin_session(session.id, pinned=True)
+        assert [row.id for row in await router.list_pinned_sessions()] == [session.id]
+
+        # The agent forgets the session (deleted there, not through the host) and
+        # announces it on the event stream.
+        deleted = agents[0].rows.pop(session.id)
+        router._track(
+            {
+                "type": "session.deleted",
+                "session": session.id,
+                "agent": "opencode",
+                "data": {"session_id": session.id},
+            }
+        )
+        assert await router.list_pinned_sessions() == []
+        assert session.id not in {row.id for row in await router.list_sessions()}
+        assert harness.cache()["sessions"][session.id]["pinned_at"] is not None
+
+        # It comes back: the pin is still there and lifts it out of `items`.
+        agents[0].rows[session.id] = deleted
+        block = await router.list_pinned_sessions()
+        assert [row.id for row in block] == [session.id]
+        assert session.id not in {row.id for row in await router.list_sessions()}
+    finally:
+        await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# 7. a session-level model is cached and wins on the list row
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_session_model_is_cached_and_used_by_the_list_row(harness: _Harness) -> None:
+    router, _agents = harness.make("opencode")
+    try:
+        await router.start()
+        session = await router.create_session(title="model", agent="opencode")
+        switched = await router.set_session_model(session.id, "deepseek-mainland/deepseek-flash")
+        assert switched.model == "deepseek-mainland/deepseek-flash"
+        assert (
+            harness.cache()["sessions"][session.id]["model"] == "deepseek-mainland/deepseek-flash"
+        )
+    finally:
+        await router.stop()
+
+    # A fresh daemon over the same home still shows the cached choice, even
+    # before the agent re-reports it.
+    harness.feed("opencode", {session.id: _row(session.id, title="model")})
+    second, _agents = harness.make("opencode")
+    try:
+        await second.registry.acquire("opencode")
+        second.registry.release("opencode")
+        listing = await second.list_sessions()
+        assert listing[0].model == "deepseek-mainland/deepseek-flash"
+    finally:
+        await second.stop()
+
+
+# ---------------------------------------------------------------------------
+# 8. a legacy v1 file is read and normalised on the next write
+# ---------------------------------------------------------------------------
+def test_a_legacy_v1_file_is_read_without_error_and_rewritten(tmp_path: Any) -> None:
+    path = tmp_path / "agent_sessions.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "sessions": {
+                    "ses_old": {
+                        "id": "ses_old",
+                        "title": "old title",
+                        "status": "idle",
+                        "updated_at": "2026-01-01T00:00:00.000Z",
+                        "agent": "opencode",
+                        "cwd": "/tmp/old",
+                        "project_id": "p1",
+                        "path": "src",
+                        "pinned_at": "2026-01-02T00:00:00.000Z",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cache = SessionMetaCache(path)  # must not raise
+
+    meta = cache.get("ses_old")
+    assert meta is not None
+    assert meta.agent == "opencode"
+    assert meta.pinned_at == "2026-01-02T00:00:00.000Z"
+    assert meta.title_override is None  # the old `title` was the agent's, not a rename
+
+    cache.set_pin("ses_old", pinned_at="2026-01-03T00:00:00.000Z")
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["version"] == 2
+    assert set(written["sessions"]["ses_old"]) <= META_KEYS
+    for extra in ("title", "status", "updated_at", "cwd", "project_id", "path"):
+        assert extra not in written["sessions"]["ses_old"]
+
+
+# ---------------------------------------------------------------------------
+# 9. capacity: pins are never evicted, only old non-pinned metadata is trimmed
+# ---------------------------------------------------------------------------
+def test_pins_are_kept_and_only_old_unpinned_metadata_is_trimmed(tmp_path: Any) -> None:
+    cache = SessionMetaCache(tmp_path / "agent_sessions.json", limit=3)
+    cache.touch("ses_0", agent="a")
+    cache.set_pin("ses_0", pinned_at="2026-01-01T00:00:00.000Z")
+    for index in range(1, 6):
+        cache.touch(f"ses_{index}", agent="a")
+
+    # 1 pin + the 3 most recently written non-pinned rows.
+    assert "ses_0" in cache
+    assert len(cache) == 4
+    assert "ses_1" not in cache  # oldest non-pinned
+    assert "ses_5" in cache
+
+    again = SessionMetaCache(tmp_path / "agent_sessions.json", limit=3)
+    assert "ses_0" in again
+    assert len(again) == 4
+
+
+# ---------------------------------------------------------------------------
+# 10. the cache itself never stores the agent's row facts (whitelist)
+# ---------------------------------------------------------------------------
+def test_the_file_is_a_metadata_whitelist(tmp_path: Any) -> None:
+    cache = SessionMetaCache(tmp_path / "agent_sessions.json")
+    cache.touch("ses_a", agent="opencode")
+    cache.set_pin("ses_a", pinned_at="2026-01-01T00:00:00.000Z")
+    cache.set_title_override("ses_a", "my name")
+    cache.set_model("ses_a", "provider/model")
+
+    stored = json.loads((tmp_path / "agent_sessions.json").read_text(encoding="utf-8"))
+    assert stored["version"] == 2
+    assert set(stored["sessions"]["ses_a"]) <= META_KEYS
+    assert LIMIT == 500

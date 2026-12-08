@@ -50,7 +50,7 @@ from .registry import AgentRegistry, UnknownAgent, registry_from_config
 from .remote import RemoteRuntime, probe, probe_sync
 from .router import AgentRouter, SessionBindings
 from .server import AdapterServer
-from .session_cache import SessionRowCache
+from .session_cache import SessionMetaCache, SessionRowCache
 
 __version__ = "0.4.12"
 
@@ -79,6 +79,7 @@ __all__ = [
     "InvalidParams",
     "RemoteRuntime",
     "SessionBindings",
+    "SessionMetaCache",
     "SessionBusy",
     "SessionNotFound",
     "SessionRowCache",

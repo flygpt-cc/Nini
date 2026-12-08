@@ -214,7 +214,9 @@ def test_import_adopts_the_session_and_is_idempotent(tmp_path: Path) -> None:
         )
         assert created.status_code == 200
         payload = created.json()
-        assert payload["already"] is False
+        # The agent's own list is the only index now: there is no local "first
+        # import" state, so the id is already addressable and `already` is true.
+        assert payload["already"] is True
         assert payload["session"]["id"] == "ses_own_1"
         assert payload["session"]["title"] == "imported"
         assert payload["session"]["agent"] == "alpha"
@@ -277,7 +279,7 @@ def test_adopt_is_the_canonical_path_and_import_is_its_alias(tmp_path: Path) -> 
         )
         assert created.status_code == 200
         first = created.json()
-        assert first["already"] is False
+        assert first["already"] is True
         assert first["session"]["id"] == "ses_own_2"
         assert first["session"]["title"] == "接入的会话"
         assert first["session"]["agent"] == "alpha"

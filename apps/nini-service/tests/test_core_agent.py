@@ -269,16 +269,19 @@ def test_pinned_sessions_survive_the_multi_agent_switch(
         assert client.get("/api/sessions").json()["pinned"] == []
 
 
-def test_external_agent_pin_is_501_in_multi_agent_mode(
+def test_external_agent_pin_is_local_metadata_in_multi_agent_mode(
     tmp_path: Path, offline_provider: None
 ) -> None:
-    """A core profile unlocks the capability; an echo agent still answers 501."""
+    """Pins are adapter-local UI metadata: an echo agent needs no pin hook."""
     app = _app(tmp_path, _multi_config())
     with _client(app) as client:
         session = client.post("/api/sessions", json={"agent": "echo", "title": "echo"}).json()
         response = client.post(f"/api/sessions/{session['id']}/pin")
-        assert response.status_code == 501, response.text
-        assert response.json()["code"] == "pin_unsupported"
+        assert response.status_code == 200, response.text
+        assert response.json()["session"]["pinned_at"] is not None
+        # The pinned block is served by the adapter, not by the agent.
+        pinned = {item["id"] for item in client.get("/api/sessions").json()["pinned"]}
+        assert session["id"] in pinned
 
 
 def test_a_session_from_before_the_switch_is_adopted_by_core(

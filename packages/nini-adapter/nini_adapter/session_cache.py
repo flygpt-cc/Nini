@@ -1,30 +1,41 @@
-"""Last-known session rows, persisted next to ``agents.json`` (ADR-0006).
+"""UI metadata for sessions the **agent** owns (ADR-0006, agent mode v2).
 
-Listing must never cold-start an agent, so a session of a sleeping agent is
-listed from the row the daemon last saw. In memory that is
-``AgentRouter._sessions``; this file is the same cache across a restart. Without
-it a daemon restart leaves that dict empty and every session of an agent that is
-not currently up vanishes from ``GET /api/sessions`` — the user's whole history
-disappears until something happens to wake each agent (the bug this module
-exists to fix).
+The agent is the source of truth for its own sessions. ``sessions.list`` (the
+bridge's ACP ``session/list``, or ``--session-db`` index) decides *which*
+sessions exist, and every row fact — ``title``, ``cwd``, ``status``,
+``updated_at``, ``project_id``, ``path`` — comes from that live row. This file
+only keeps the things an agent has no concept of:
 
-Two files, two different facts:
+* ``pinned_at``      — contract §32 pin (the agent neither knows nor is told);
+* ``title_override`` — a **user** rename (§35), a string or ``null``; ``null``
+                       means "use the agent's own title";
+* ``model``          — the last model ACP reported as effective (§35.5);
+* ``agent``          — the id that claimed the session, so an id whose routing
+                       entry was lost can be re-bound to the right agent.
 
-* ``agents.json`` (:class:`~nini_adapter.router.SessionBindings`) — the
-  ``session id → agent id`` routing key;
-* ``agent_sessions.json`` (this module) — the *row* behind that key.
+``cwd`` / ``status`` / ``updated_at`` / ``project_id`` / ``path`` are **not**
+written and never read any more: they are the agent's to report. An old file
+(``version: 1``) is still *read* — only the keys above are taken from it — and
+the next write normalises it to the current shape, dropping the extras.
 
-What is stored is exactly what a **list** needs — ``id, title, status,
-updated_at, agent, cwd, project_id, path, pinned_at`` — and *never* message
-content: the agent's own store remains the single source of truth for a
-conversation, and a list is an index fact. ``created_at`` is not kept either; it
-is refreshed with the rest of the row by the first call that actually reaches
-the agent.
+A session that the agent no longer lists is simply absent from the list; its
+metadata row survives (so a pin comes back if the agent lists the id again), but
+it does **not** keep the session alive. A corrupt or unreadable file is ignored
+with a warning: a cache must never keep the daemon from booting.
 
-The file is written atomically (tmp + ``os.replace``) with mode ``0600`` (session
-titles are user content), capped at :data:`LIMIT` rows evicted by ``updated_at``,
-and a corrupt file is ignored with a warning — a cache must never keep the
-daemon from booting.
+Storage is one JSON file, written atomically (``tmp`` + ``os.replace``) with
+mode ``0600`` (a user title is user content)::
+
+    {"version": 2,
+     "sessions": {
+       "ses_…": {"id": "ses_…", "agent": "opencode",
+                  "pinned_at": "…", "title_override": "my name", "model": "…"}
+     }}
+
+Capacity: every pinned row is always kept, plus the most recently written
+non-pinned rows up to :data:`LIMIT`. Recency is the insertion order of the file's
+``sessions`` map (an update moves an id to the end), so no extra ``updated_at``
+field is needed — that field no longer means anything here.
 """
 
 from __future__ import annotations
@@ -33,85 +44,106 @@ import json
 import logging
 import os
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-from nini_protocol import Session as WireSession
-
-from .protocol import session_from_wire
 
 log = logging.getLogger("nini_adapter.session_cache")
 
 FILE_NAME = "agent_sessions.json"
 """The cache file, in the same directory as ``agents.json``."""
 
-FORMAT_VERSION = 1
-"""Bumped only for a breaking shape change; an unknown version is ignored."""
+FORMAT_VERSION = 2
+"""Current shape: a map of ``session id → UI metadata``."""
+
+LEGACY_FORMAT_VERSION = 1
+"""Pre-agent-mode shape (full list rows). Read once, then rewritten as v2."""
 
 LIMIT = 500
-"""Rows kept on disk. Older rows are evicted by ``updated_at``.
+"""Non-pinned metadata rows kept on disk.
 
-A session list is a *recent history* index: 500 rows is years of a normal
-user's conversations, and an unbounded file would grow with every agent in a
-long-lived home. An evicted row is not lost data — its agent still owns the
-conversation, and it reappears the moment that agent is listed.
+A session list is a *recent history* index, and pinned rows are always kept, so
+500 non-pinned rows is years of a normal user's pins/renames. An evicted row is
+not lost data — its agent still owns the conversation and the row reappears with
+the agent's own facts; only the local pin/rename/model override for an old,
+unpinned session is dropped.
 """
 
-ROW_FIELDS: tuple[str, ...] = (
-    "id",
-    "title",
-    "status",
-    "updated_at",
-    "agent",
-    "cwd",
-    "project_id",
-    "path",
-    "pinned_at",
-)
-"""The only fields written to disk (a whitelist, so a message body can never
-leak into a list index). ``project_id`` / ``path`` are protocol *extra* fields
-core stamps on a row; pydantic keeps them on the model, so they round-trip."""
+UI_FIELDS: tuple[str, ...] = ("id", "agent", "pinned_at", "title_override", "model")
+"""The only fields written to disk (a whitelist, so a message body — or an
+agent-owned fact we no longer own — can never leak into the cache)."""
 
 
-def row_of(session: Any) -> dict[str, Any]:
-    """The persisted shape of one session row (list fields only, ``None`` dropped)."""
-    dumped = session.model_dump(mode="json") if hasattr(session, "model_dump") else dict(session)
-    return {
-        field: dumped[field]
-        for field in ROW_FIELDS
-        if field in dumped and dumped[field] is not None
-    }
+class _Unset:
+    """Sentinel distinguishing "clear this field" from "leave it alone"."""
+
+    def __repr__(self) -> str:  # pragma: no cover - debug only
+        return "<unset>"
 
 
-def _updated_key(row: Mapping[str, Any]) -> str:
-    """``updated_at`` as a sort key.
-
-    Timestamps are ISO-8601 with a ``Z`` suffix and fixed precision (the wire
-    format), so they sort correctly as strings — no clock or timezone parsing.
-    """
-    return str(row.get("updated_at") or "")
+_UNSET = _Unset()
 
 
-class SessionRowCache:
-    """``session id → last known row``, optionally persisted as one JSON file."""
+@dataclass(frozen=True)
+class SessionMeta:
+    """One session's adapter-local UI metadata (agent-owned facts excluded)."""
+
+    id: str
+    agent: str | None = None
+    pinned_at: str | None = None
+    title_override: str | None = None
+    model: str | None = None
+
+    def to_row(self) -> dict[str, Any]:
+        row: dict[str, Any] = {"id": self.id}
+        if self.agent:
+            row["agent"] = self.agent
+        if self.pinned_at is not None:
+            row["pinned_at"] = self.pinned_at
+        if self.title_override is not None:
+            row["title_override"] = self.title_override
+        if self.model is not None:
+            row["model"] = self.model
+        return row
+
+    @classmethod
+    def from_row(cls, raw: Mapping[str, Any]) -> SessionMeta | None:
+        """Take the known keys from one stored row; ignore every other key."""
+        session_id = raw.get("id")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return None
+
+        def _text(key: str) -> str | None:
+            value = raw.get(key)
+            return value if isinstance(value, str) and value else None
+
+        return cls(
+            id=session_id,
+            agent=_text("agent"),
+            pinned_at=_text("pinned_at"),
+            title_override=_text("title_override"),
+            model=_text("model"),
+        )
+
+
+class SessionMetaCache:
+    """``session id → UI metadata``, optionally persisted as one JSON file."""
 
     def __init__(self, path: str | Path | None = None, *, limit: int = LIMIT) -> None:
         self.path = Path(path).expanduser() if path is not None else None
         self.limit = max(int(limit), 1)
-        self._rows: dict[str, dict[str, Any]] = {}
-        #: Last payload written, so a repeated ``put`` of an identical row (every
-        #: ``get_session`` remembers the row again) costs no disk write.
+        self._rows: dict[str, SessionMeta] = {}
+        #: Last payload written, so a repeated no-op write costs no disk I/O.
         self._written: str | None = None
         if self.path is not None:
             self._load()
 
     @classmethod
-    def beside(cls, bindings_path: str | Path | None) -> SessionRowCache:
+    def beside(cls, bindings_path: str | Path | None) -> SessionMetaCache:
         """The cache that belongs to a bindings file (``<home>/agent_sessions.json``).
 
-        No bindings path means no home to persist to: the cache then lives for
-        the lifetime of the router only, which is what every in-memory test
-        constructs.
+        No bindings path means no home to persist to: the cache then lives for the
+        lifetime of the router only.
         """
         if bindings_path is None:
             return cls(None)
@@ -124,34 +156,93 @@ class SessionRowCache:
     def __contains__(self, session_id: object) -> bool:
         return session_id in self._rows
 
-    def get(self, session_id: str) -> WireSession | None:
-        row = self._rows.get(session_id)
-        if row is None:
-            return None
-        try:
-            return session_from_wire(row)
-        except Exception:  # noqa: BLE001 - one junk row must not blind the cache
-            return None
+    def get(self, session_id: str) -> SessionMeta | None:
+        return self._rows.get(session_id)
 
-    def rows(self) -> dict[str, WireSession]:
-        """Every cached row, parsed — the seed for ``AgentRouter._sessions``."""
-        out: dict[str, WireSession] = {}
-        for session_id, row in self._rows.items():
-            try:
-                out[session_id] = session_from_wire(row)
-            except Exception as exc:  # noqa: BLE001 - skip, never fail the boot
-                log.warning("ignoring unparsable cached session %s: %s", session_id, exc)
-        return out
+    def agent_of(self, session_id: str) -> str | None:
+        meta = self._rows.get(session_id)
+        return meta.agent if meta is not None else None
 
-    def put(self, session: Any) -> None:
-        """Remember one row; a row that did not change is not rewritten."""
-        row = row_of(session)
-        session_id = row.get("id")
-        if not isinstance(session_id, str) or not session_id:
+    def pinned(self, limit: int = 50) -> list[SessionMeta]:
+        """Pinned metadata rows, newest pin first (the pin block's candidate set)."""
+        rows = [meta for meta in self._rows.values() if meta.pinned_at is not None]
+        rows.sort(key=lambda meta: (str(meta.pinned_at), meta.id), reverse=True)
+        return rows[: max(int(limit), 1)]
+
+    def pinned_ids(self) -> set[str]:
+        return {meta.id for meta in self._rows.values() if meta.pinned_at is not None}
+
+    def all(self) -> dict[str, SessionMeta]:
+        return dict(self._rows)
+
+    # -------------------------------------------------------------- writers
+    def touch(self, session_id: str, *, agent: str | None = None) -> None:
+        """Remember that *session_id* exists (and which agent claimed it).
+
+        Called for every row a live list reports: the ``agent`` mapping is the
+        only fact kept for a plain session. Nothing else about the row is
+        written; a no-op costs no disk write.
+        """
+        if not session_id:
             return
-        if self._rows.get(session_id) == row:
+        changed = False
+        meta = self._rows.get(session_id)
+        if meta is None:
+            self._rows.pop(session_id, None)  # re-insert to mark it most recent
+            self._rows[session_id] = SessionMeta(id=session_id, agent=agent)
+            changed = True
+        elif agent and meta.agent != agent:
+            self._replace(meta, agent=agent)
+            changed = True
+        if changed:
+            self._trim()
+            self.flush()
+
+    def set_pin(self, session_id: str, *, pinned_at: str | None) -> None:
+        """Persist (or clear) a pin instant. The agent is never told."""
+        self.set_fields(session_id, pinned_at=pinned_at)
+
+    def set_title_override(self, session_id: str, title: str | None) -> None:
+        """Persist a user rename (``None`` clears it back to the agent's title)."""
+        self.set_fields(session_id, title_override=title)
+
+    def set_model(self, session_id: str, model: str | None) -> None:
+        """Persist the last model the agent reported as effective."""
+        self.set_fields(session_id, model=model)
+
+    def set_fields(
+        self,
+        session_id: str,
+        *,
+        agent: str | None = None,
+        pinned_at: Any = _UNSET,
+        title_override: Any = _UNSET,
+        model: Any = _UNSET,
+    ) -> None:
+        """Update the named metadata keys and persist (an update means recent)."""
+        if not session_id:
             return
-        self._rows[session_id] = row
+        meta = self._rows.get(session_id) or SessionMeta(id=session_id)
+        changes: dict[str, Any] = {}
+        if agent is not None:
+            changes["agent"] = agent
+        if pinned_at is not _UNSET:
+            changes["pinned_at"] = pinned_at or None
+        if title_override is not _UNSET:
+            clean = title_override.strip() if isinstance(title_override, str) else None
+            changes["title_override"] = clean or None
+        if model is not _UNSET:
+            changes["model"] = model or None
+        candidate = SessionMeta(
+            id=meta.id,
+            agent=changes.get("agent", meta.agent),
+            pinned_at=changes.get("pinned_at", meta.pinned_at),
+            title_override=changes.get("title_override", meta.title_override),
+            model=changes.get("model", meta.model),
+        )
+        if candidate == meta and session_id in self._rows:
+            return
+        self._replace(candidate)
         self._trim()
         self.flush()
 
@@ -176,27 +267,44 @@ class SessionRowCache:
             os.replace(tmp, self.path)  # atomic: a crash never leaves half a file
             self._written = payload
         except Exception as exc:  # pragma: no cover - disk full / read-only home
-            log.warning("could not persist session rows to %s: %s", self.path, exc)
+            log.warning("could not persist session metadata to %s: %s", self.path, exc)
 
     # ------------------------------------------------------------ internals
+    def _replace(self, meta: SessionMeta, **changes: Any) -> SessionMeta:
+        """Update one row and move it to the end (most recently written)."""
+        values = {
+            "id": meta.id,
+            "agent": meta.agent,
+            "pinned_at": meta.pinned_at,
+            "title_override": meta.title_override,
+            "model": meta.model,
+        }
+        values.update(changes)
+        updated = SessionMeta(**values)
+        self._rows.pop(updated.id, None)
+        self._rows[updated.id] = updated
+        return updated
+
     def _payload(self) -> str:
         return json.dumps(
-            {"version": FORMAT_VERSION, "sessions": self._rows},
+            {
+                "version": FORMAT_VERSION,
+                "sessions": {session_id: meta.to_row() for session_id, meta in self._rows.items()},
+            },
             ensure_ascii=False,
             indent=2,
-            sort_keys=True,
+            sort_keys=False,
         )
 
     def _trim(self) -> int:
-        """Evict the oldest rows beyond :attr:`limit`; returns how many went."""
-        excess = len(self._rows) - self.limit
+        """Drop the oldest non-pinned rows beyond :attr:`limit`; pinned always stay."""
+        non_pinned = [sid for sid, meta in self._rows.items() if meta.pinned_at is None]
+        excess = len(non_pinned) - self.limit
         if excess <= 0:
             return 0
-        ordered = sorted(self._rows.items(), key=lambda item: _updated_key(item[1]), reverse=True)
-        kept = dict(ordered[: self.limit])
-        dropped = len(self._rows) - len(kept)
-        self._rows = kept
-        return dropped
+        for session_id in non_pinned[:excess]:
+            self._rows.pop(session_id, None)
+        return excess
 
     def _load(self) -> None:
         assert self.path is not None
@@ -207,8 +315,12 @@ class SessionRowCache:
         except Exception as exc:  # a corrupt cache must not stop the daemon booting
             log.warning("ignoring unreadable session cache %s: %s", self.path, exc)
             return
-        if not isinstance(raw, Mapping) or raw.get("version") != FORMAT_VERSION:
+        if not isinstance(raw, Mapping):
             log.warning("ignoring session cache %s with an unknown shape", self.path)
+            return
+        version = raw.get("version")
+        if version not in (FORMAT_VERSION, LEGACY_FORMAT_VERSION):
+            log.warning("ignoring session cache %s with an unknown version %r", self.path, version)
             return
         sessions = raw.get("sessions")
         if not isinstance(sessions, Mapping):
@@ -219,21 +331,34 @@ class SessionRowCache:
             if not isinstance(key, str) or not isinstance(value, Mapping):
                 skipped += 1
                 continue
-            if value.get("id") != key:
+            # A legacy row used `id` too; accept either the map key or the row.
+            row = dict(value)
+            row.setdefault("id", key)
+            meta = SessionMeta.from_row(row)
+            if meta is None or meta.id != key:
                 skipped += 1
                 continue
-            try:
-                session = session_from_wire(value)
-            except Exception:  # noqa: BLE001 - one junk row is not a boot failure
-                skipped += 1
-                continue
-            self._rows[session.id] = row_of(session)
+            self._rows[meta.id] = meta
         if skipped:
-            log.warning("ignored %d malformed session row(s) in %s", skipped, self.path)
+            log.warning("ignored %d malformed session metadata row(s) in %s", skipped, self.path)
+        # A legacy file has extra keys and no guarantee about recency; mark the
+        # file stale so the next flush rewrites it in the current shape.
+        self._written = None if version == LEGACY_FORMAT_VERSION else self._payload()
         if self._trim():
-            self._written = None  # the file is stale now; the next flush rewrites it
-        else:
-            self._written = self._payload()
+            self._written = None
 
 
-__all__ = ["FILE_NAME", "FORMAT_VERSION", "LIMIT", "ROW_FIELDS", "SessionRowCache", "row_of"]
+#: Backwards-compatible name: the class no longer stores list *rows*, only UI
+#: metadata, but an older import path keeps working.
+SessionRowCache = SessionMetaCache
+
+__all__ = [
+    "FILE_NAME",
+    "FORMAT_VERSION",
+    "LEGACY_FORMAT_VERSION",
+    "LIMIT",
+    "SessionMeta",
+    "SessionMetaCache",
+    "SessionRowCache",
+    "UI_FIELDS",
+]
