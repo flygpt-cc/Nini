@@ -4475,6 +4475,20 @@ textarea {
   white-space: nowrap;
 }
 
+/* The local (unsaved) diff toggle sits at the far right of the file toolbar. */
+.file-toolbar .btn.is-active {
+  background: var(--bg-selected);
+  border-color: var(--text-faint);
+}
+
+.diff-badge {
+  margin-left: 6px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
 .file-tabs {
   display: flex;
   align-items: center;
