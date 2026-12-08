@@ -243,6 +243,31 @@ globalThis.window = {
 globalThis.fetch = fakeFetch;
 globalThis.WebSocket = FakeWebSocket;
 
+/**
+ * Pin the copy layer before anything asserts on it.
+ *
+ * This file installs a fake `document`, so `resolveLang()` would take the
+ * browser branch and read `navigator.language` — i.e. the *runner's* `LANG`
+ * (GitHub Actions is `en`, a zh machine is `zh`). Tests must not depend on the
+ * environment: `setLang` writes the module's `active` language, which every
+ * later `t()` reads, so `zh` is guaranteed here. Wording is additionally pinned
+ * in **both** locales by `copyIn()` below.
+ */
+const { setLang, t } = await import(
+  pathToFileURL(path.join(buildDir, 'apps/web/src/lib/i18n.js')).href
+);
+setLang('zh');
+
+/** The expected copy in one explicit language (never the runner's). */
+function copyIn(lang, key, params) {
+  setLang(lang);
+  try {
+    return t(key, params);
+  } finally {
+    setLang('zh');
+  }
+}
+
 const { useStore } = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/store/useStore.js')).href
 );
@@ -339,7 +364,9 @@ test('other errors still show queue.removeFailed', async () => {
   const toasts = useStore.getState().toasts;
   assert.equal(toasts.length, 1, 'one toast');
   assert.equal(toasts[0].kind, 'error');
-  assert.match(toasts[0].text, /删除排队项失败/);
+  // The whole sentence comes from `queue.removeFailed` + the server message:
+  // compare against the key instead of a literal (the locale is pinned above).
+  assert.equal(toasts[0].text, t('queue.removeFailed', { message: 'boom（HTTP 500）' }));
   assert.match(toasts[0].text, /boom/);
   assert.match(toasts[0].text, /HTTP 500/);
   assert.deepEqual(
@@ -517,7 +544,10 @@ test('steer accepted shows the "next step" toast', async () => {
   const toasts = useStore.getState().toasts;
   assert.equal(toasts.length, 1, `one toast, got ${JSON.stringify(toasts)}`);
   assert.equal(toasts[0].kind, 'info');
-  assert.match(toasts[0].text, /下一步/, 'the copy promises the next step, not delivery now');
+  // Exactly the product copy — and the wording says "next step", not "sent".
+  assert.equal(toasts[0].text, t('steer.accepted'));
+  assert.match(copyIn('zh', 'steer.accepted'), /下一步/, 'the copy promises the next step');
+  assert.match(copyIn('en', 'steer.accepted'), /next step/i);
   // The chip still starts at `pending` — the toast does not fake `consumed`.
   const row = useStore.getState().messageById['msg_steer_1'];
   assert.equal(row?.data?.steer_state, 'pending');
@@ -543,8 +573,10 @@ test('steer_dropped queued shows a toast with the queue position', async () => {
 
   const toasts = useStore.getState().toasts;
   assert.equal(toasts.length, 1);
-  assert.match(toasts[0].text, /插话未能在中途送达/);
-  assert.match(toasts[0].text, /第 2 位/, 'the position comes from the event');
+  // The position is interpolated from the event, in the active language.
+  assert.equal(toasts[0].text, t('steer.dropped.queued', { position: 2 }));
+  assert.match(copyIn('zh', 'steer.dropped.queued', { position: 2 }), /第 2 位/);
+  assert.match(copyIn('en', 'steer.dropped.queued', { position: 2 }), /position 2\b/i);
 
   // A replay of the same frame (reconnect) must not toast twice.
   socket.deliver({
@@ -607,10 +639,12 @@ test('the promote control at position 1 is a label, not a disabled button', () =
 });
 
 test('an agent session without prompt.steer explains that Enter queues', async () => {
-  const { t } = await import(pathToFileURL(path.join(webDir, 'src/lib/i18n.ts')).href);
-  const copy = t('context.steerUnavailable');
-  assert.match(copy, /该 agent 不支持运行中插话/);
-  assert.match(copy, /回车将排队/);
+  // Both locales are pinned explicitly, so the wording is checked without
+  // caring which one the runner happens to be on.
+  assert.match(copyIn('zh', 'context.steerUnavailable'), /该 agent 不支持运行中插话/);
+  assert.match(copyIn('zh', 'context.steerUnavailable'), /回车将排队/);
+  assert.match(copyIn('en', 'context.steerUnavailable'), /cannot be steered/i);
+  assert.match(copyIn('en', 'context.steerUnavailable'), /enter queues/i);
 
   // ADR-0006: the capability is per agent, not per daemon.
   const catalogue = {
