@@ -117,6 +117,7 @@ import type { SubagentChild } from '../sessions/subagents';
 import { capsForAgent, hasCap, sessionAgent as agentOfSession } from '../sessions/agentCaps';
 import { countsForSummary } from '../sessions/running';
 import { sessionProjectId } from '../sessions/projects';
+import { runSessionMove } from '../sessions/context-bar';
 import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
 import { toTranscriptMessage } from '../transcript/entries';
 import {
@@ -215,7 +216,9 @@ export function ChatScreen({
     agents: agentCatalogue,
     projects,
     selectedProjectId,
-    moveSessionToProject,
+    moveSessionToCwd,
+    ensureWorkspaceRoots,
+    registerProjectRoot,
   } = useStore();
   const session = getSession(state, sessionId);
   // ADR-0006: the daemon union is not this conversation's agent. Every feature
@@ -283,14 +286,11 @@ export function ChatScreen({
    * `running`，都为 0 时组件不渲染。子代理数取会话行上已推送的 summary（实时、
    * 无额外请求），任务数取 store 拉回的 `state.jobs`。
    */
-  const runningCounts = useMemo(
-    () => {
-      const counts = countsForSummary(subagentSummaryOf(session), jobs);
-      // ADR-0006: an agent without `sessions.subagents` has no ⇉ segment.
-      return agentSupportsSubagents ? counts : { ...counts, subagents: 0 };
-    },
-    [agentSupportsSubagents, session, jobs],
-  );
+  const runningCounts = useMemo(() => {
+    const counts = countsForSummary(subagentSummaryOf(session), jobs);
+    // ADR-0006: an agent without `sessions.subagents` has no ⇉ segment.
+    return agentSupportsSubagents ? counts : { ...counts, subagents: 0 };
+  }, [agentSupportsSubagents, session, jobs]);
   /**
    * 390 pt 的头部装不下四段（状态字 + 收纳 + 两个工具标签 + Stop）：
    * 收纳图标可见时工具按钮只保留字形（文案仍是 accessibilityLabel），
@@ -1143,28 +1143,46 @@ export function ChatScreen({
       if (!session || !pickedId || pickedId === sessionProjectId(session)) return;
       const target = projects.find((project) => project.id === pickedId);
       if (!target) return;
-      Alert.alert(
-        t('mobile.context.move.title'),
-        t('mobile.context.move.message', { project: target.name }),
-        [
-          { text: t('action.cancel'), style: 'cancel' },
-          {
-            text: t('mobile.context.move.confirm'),
-            onPress: () => {
-              void (async () => {
-                const outcome = await moveSessionToProject(session.id, target);
-                if (!outcome.ok) {
-                  setComposerNotice(outcome.error ?? t('mobile.context.move.failed'));
-                  return;
-                }
-                setComposerNotice(t('mobile.context.move.done', { project: target.name }));
-              })();
-            },
-          },
-        ],
-      );
+      void (async () => {
+        const outcome = await runSessionMove({
+          sessionId: session.id,
+          session,
+          project: target,
+          capabilities,
+          connectionMode: transport,
+          loadRoots: ensureWorkspaceRoots,
+          confirm: (message) =>
+            new Promise<boolean>((resolve) => {
+              Alert.alert(
+                t('mobile.context.move.title'),
+                message,
+                [
+                  { text: t('action.cancel'), style: 'cancel', onPress: () => resolve(false) },
+                  { text: t('mobile.context.move.confirm'), onPress: () => resolve(true) },
+                ],
+                { cancelable: true, onDismiss: () => resolve(false) },
+              );
+            }),
+          move: moveSessionToCwd,
+          register: registerProjectRoot,
+        });
+        if (outcome.status === 'cancelled' || outcome.status === 'same') return;
+        if (outcome.status !== 'moved') {
+          setComposerNotice(outcome.message ?? t('mobile.context.move.failed'));
+          return;
+        }
+        setComposerNotice(t('mobile.context.move.done', { project: target.name }));
+      })();
     },
-    [moveSessionToProject, projects, session],
+    [
+      capabilities,
+      ensureWorkspaceRoots,
+      moveSessionToCwd,
+      projects,
+      registerProjectRoot,
+      session,
+      transport,
+    ],
   );
   const showAgentHint = useCallback(() => {
     Alert.alert(t('mobile.context.agent.title'), t('mobile.context.agent.body'));

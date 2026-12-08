@@ -25,6 +25,7 @@
 
 import { t } from '../i18n';
 import { shortModelLabel } from '../layout/details';
+import { canAddProject } from './add-project';
 import { hasModelCapability } from './model';
 import {
   hasProjectsCapability,
@@ -180,6 +181,8 @@ export function applyMovedSession(current: SessionRowLike, raw: unknown): Sessio
 
 export interface SessionMoveOutcome {
   ok: boolean;
+  /** The machine code (`root_not_allowed`, `not_found`, …) — drives the recovery. */
+  code?: string;
   /** Readable sentence when `ok` is false. */
   error?: string;
   /** The replacement row when `ok` is true. */
@@ -206,8 +209,19 @@ export async function moveSessionOnServer(
     if (!row) return { ok: false, error: t('mobile.context.move.failed') };
     return { ok: true, row };
   } catch (error) {
-    return { ok: false, error: moveFailureMessage(error) };
+    return { ok: false, code: moveErrorCode(error), error: moveFailureMessage(error) };
   }
+}
+
+function moveErrorCode(error: unknown): string {
+  const record =
+    typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : null;
+  if (typeof record?.code === 'string' && record.code) return record.code;
+  const body =
+    record && typeof record.body === 'object' && record.body !== null
+      ? (record.body as Record<string, unknown>)
+      : null;
+  return typeof body?.code === 'string' ? body.code : '';
 }
 
 /** Never a bare `HTTP 403`: each refusal gets the sentence that unblocks it. */
@@ -226,4 +240,191 @@ export function moveFailureMessage(error: unknown): string {
   }
   const message = typeof record?.message === 'string' && record.message ? record.message : '';
   return message || t('mobile.context.move.failed');
+}
+
+/* ------------------------------------------- writable roots + move recovery */
+
+/**
+ * `GET /api/workspaces` → the directories a session may actually move into:
+ * the daemon workspace ∪ the registered project roots. **Not** the
+ * `GET /api/projects` rows, which may be *backfilled* from old sessions' cwd and
+ * never registered as writable roots (the dead end this module fixes).
+ */
+export interface WorkspaceRoots {
+  workspace: string;
+  roots: readonly string[];
+}
+
+function normalizePath(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().replace(/\\/g, '/');
+  if (!trimmed) return null;
+  const collapsed = trimmed.replace(/\/{2,}/g, '/');
+  return collapsed.length > 1 && collapsed.endsWith('/')
+    ? collapsed.replace(/\/+$/, '')
+    : collapsed;
+}
+
+function isInside(root: string | null, target: string | null): boolean {
+  if (!root || !target) return false;
+  if (target === root) return true;
+  const base = root === '/' ? '/' : `${root}/`;
+  return target.startsWith(base);
+}
+
+/** Parse `GET /api/workspaces` (`{workspace, roots:[{path},…]}`); `null` when empty. */
+export function parseWorkspaceRoots(raw: unknown): WorkspaceRoots | null {
+  const body = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const workspace = typeof body.workspace === 'string' ? body.workspace : '';
+  const rows = Array.isArray(body.roots) ? body.roots : [];
+  const roots: string[] = [];
+  for (const row of rows) {
+    const value = typeof row === 'string' ? row : (row as { path?: unknown } | null)?.path;
+    if (typeof value === 'string' && value.trim()) roots.push(value);
+  }
+  if (!workspace && roots.length === 0) return null;
+  return { workspace, roots };
+}
+
+/** Whether `target` is the workspace or under one of the registered roots. */
+export function isWritableRoot(
+  roots: WorkspaceRoots | null | undefined,
+  target: string | null | undefined,
+): boolean {
+  if (!roots) return false;
+  const normalized = normalizePath(target);
+  if (!normalized) return false;
+  const candidates = [roots.workspace, ...roots.roots]
+    .map((value) => normalizePath(value))
+    .filter((value): value is string => Boolean(value));
+  return candidates.some((root) => isInside(root, normalized));
+}
+
+/**
+ * Whether the register-then-retry recovery may run. `workspaces` advertised
+ * **and** not a relay connection (a relay peer is never on the daemon's
+ * machine, so `POST /api/workspaces` would always answer `403 local_only`).
+ */
+export function canRegisterRoot(input: {
+  capabilities?: unknown;
+  connectionMode?: string | null;
+}): boolean {
+  return canAddProject({
+    capabilities: input.capabilities,
+    connectionMode: input.connectionMode,
+  });
+}
+
+function isRootNotAllowed(outcome: SessionMoveOutcome): boolean {
+  return outcome.code === 'root_not_allowed' || outcome.code === 'cwd_not_allowed';
+}
+
+export interface SessionMoveInput {
+  sessionId: string;
+  session: SessionRowLike;
+  project: ProjectInfo;
+  /** `/api/info.capabilities` — gates the registration recovery. */
+  capabilities?: unknown;
+  /** `direct` / `relay` / `mock` — registration is loopback only. */
+  connectionMode?: string | null;
+  /** Cached `GET /api/workspaces`; used as-is when present. */
+  roots?: WorkspaceRoots | null;
+  /** Read `GET /api/workspaces` **once** when no cache exists. */
+  loadRoots?: () => Promise<WorkspaceRoots | null>;
+  /** Ask the user; resolves `true` only when they confirm. */
+  confirm: (message: string) => Promise<boolean>;
+  /** The store write (`PATCH … {cwd}`). */
+  move: (sessionId: string, cwd: string) => Promise<SessionMoveOutcome>;
+  /** `POST /api/workspaces` — the store's register logic, never a new request. */
+  register?: (path: string, name: string) => Promise<{ ok: boolean; error?: string }>;
+}
+
+export type SessionMoveStatus = 'moved' | 'cancelled' | 'same' | 'blocked' | 'failed';
+
+/**
+ * Mobile twin of the web `runProjectMove`: a pick confirms, then (when the
+ * target is not a writable root) registers the directory before moving — the
+ * same fix for 「项目可选但不可移动」. A `root_not_allowed` after registration is
+ * retried once; the second failure explains that the root exists but the move
+ * did not land. Without the recovery (old daemon / relay) this is exactly the
+ * pre-fix confirm → PATCH.
+ */
+export async function runSessionMove(
+  input: SessionMoveInput,
+): Promise<{ status: SessionMoveStatus; message?: string; row?: SessionRowLike }> {
+  const project = input.project;
+  const cwd = typeof project?.path === 'string' ? project.path.trim() : '';
+  if (!cwd) return { status: 'blocked', message: t('mobile.context.move.invalid') };
+  if (input.session?.project_id === project.id) return { status: 'same' };
+
+  const name = project.name || project.id;
+  const register = canRegisterRoot(input) ? input.register : undefined;
+
+  // No recovery: the pre-fix behaviour, byte for byte.
+  if (!register) {
+    const ok = await input.confirm(t('mobile.context.move.message', { project: name }));
+    if (!ok) return { status: 'cancelled' };
+    const outcome = await input.move(input.sessionId, cwd);
+    if (outcome.ok) return { status: 'moved', row: outcome.row };
+    return { status: 'failed', message: outcome.error || t('mobile.context.move.failed') };
+  }
+
+  const roots = await resolveRoots(input);
+  const writable = isWritableRoot(roots, cwd);
+  const question = writable
+    ? t('mobile.context.move.message', { project: name })
+    : t('mobile.context.move.registerMessage', { project: name });
+  const confirmed = await input.confirm(question);
+  if (!confirmed) return { status: 'cancelled' };
+
+  // Already writable: one PATCH; a `root_not_allowed` means the cached root was
+  // stale — register and retry exactly once.
+  if (writable) {
+    const outcome = await input.move(input.sessionId, cwd);
+    if (outcome.ok) return { status: 'moved', row: outcome.row };
+    if (!isRootNotAllowed(outcome)) {
+      return { status: 'failed', message: outcome.error || t('mobile.context.move.failed') };
+    }
+    const registered = await register(cwd, name);
+    if (!registered.ok) {
+      return { status: 'failed', message: registered.error || t('mobile.projects.add.failed') };
+    }
+    const retry = await input.move(input.sessionId, cwd);
+    if (retry.ok) return { status: 'moved', row: retry.row };
+    return {
+      status: 'failed',
+      message: t('mobile.context.move.registeredButMoveFailed', {
+        message: retry.error || t('mobile.context.move.failed'),
+      }),
+    };
+  }
+
+  // Not writable yet: register first, and **only** on success move.
+  const registered = await register(cwd, name);
+  if (!registered.ok) {
+    return { status: 'failed', message: registered.error || t('mobile.projects.add.failed') };
+  }
+  const outcome = await input.move(input.sessionId, cwd);
+  if (outcome.ok) return { status: 'moved', row: outcome.row };
+  if (!isRootNotAllowed(outcome)) {
+    return { status: 'failed', message: outcome.error || t('mobile.context.move.failed') };
+  }
+  const retry = await input.move(input.sessionId, cwd);
+  if (retry.ok) return { status: 'moved', row: retry.row };
+  return {
+    status: 'failed',
+    message: t('mobile.context.move.registeredButMoveFailed', {
+      message: retry.error || t('mobile.context.move.failed'),
+    }),
+  };
+}
+
+async function resolveRoots(input: SessionMoveInput): Promise<WorkspaceRoots | null> {
+  if (input.roots) return input.roots;
+  if (!input.loadRoots) return null;
+  try {
+    return await input.loadRoots();
+  } catch {
+    return null;
+  }
 }
