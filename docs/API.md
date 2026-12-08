@@ -2206,3 +2206,133 @@ CREATE INDEX IF NOT EXISTS idx_console_calls_session
 - 每会话最多 **500** 条，写入时在同一事务里删最旧：
   `DELETE … WHERE session=? AND rowid NOT IN (SELECT rowid … ORDER BY started_at DESC, rowid DESC LIMIT 500)`。
 - v9 只新增表；`PRAGMA user_version` 由 8 升到 9，重复打开幂等。
+
+## 24. 上下文压缩 `/compact`（2026-12-08）
+
+把**较早的一段转录**交给模型压成一份结构化摘要，之后每次请求用「摘要 + 最近 N 条」
+代替完整历史。**手动触发**、**只改请求窗口，不删消息**：原始消息全部留在库里，
+用户随时还能往上翻（`GET …/messages` 一条不少）。压缩本身**不占回合 token 预算**，
+用量单独在响应和事件里上报。
+
+### 24.1 能力位
+
+`GET /api/info` 的 `capabilities` 里有 `context.compact` 才画输入框/命令面板里的入口。
+**只有 core 运行时才宣告**：多 agent 路由下由 `compact_supported()` 探测「已连接的
+agent 里有没有 `compact`」；纯 ACP daemon 不宣告，因为那边点下去必然是 501。
+
+### 24.2 `POST /api/sessions/{id}/compact`
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"keep": 6}' "$BASE/api/sessions/ses_…/compact" | jq
+# → {"session":"ses_…","floor":"msg_…","count":1,
+#    "summary_chars":1234,"dropped_messages":14,"kept_messages":6,
+#    "before_chars":123456,"after_chars":23456,
+#    "usage":{"input":8123,"output":934,"cached":4096,"reasoning":0}}
+```
+
+请求体可省略。`keep` = 保留最近多少个**请求单元**原文（默认 6），服务端夹到
+`2..40`：`0` → 2（不会「全压」），`999` → 40（不会花了调用却什么都没压）。
+
+语义：
+
+- 请求单元（unit）= 一次请求里的一条消息；assistant 消息和它产出的 tool result 属于
+  同一个 unit（复用 `Agent._transcript_units`，即请求真正使用的切分路径，含 steer
+  可见性与图片策略）。
+- `dropped = units[:-keep]`（**第二次压缩**从上次的 `floor` 起算，只压「新的一段」），
+  `kept = units[-keep:]`；`len(dropped) < 2` → `400 nothing_to_compact`。
+- `floor` = `kept[0]` 的 message id。之后构造请求时，`floor` 之前的单元全部不进请求
+  （`floor` 那条保留）；它与每回合的条数窗口（`turn.history_floor`）**各自独立**，
+  两者取更靠后的那个。
+- 摘要调用：`provider.stream([{system: 固定提示词}, {user: 渲染段}], tools=[], model=<会话模型>)`。
+  提示词固定五段式：目标 / 已做决定 / 改动过的文件 / 未解决的问题 / 下一步，
+  并要求「不超过 1200 tokens，不要客套」。
+- 渲染规则（同一份日志两次压缩得到同一份输入）：用户/assistant 文本取前 800 字；工具调用
+  只写 `[tool] name(参数前 120 字)`；工具结果只写 `[tool result] ok|error: 前 200 字`。
+  渲染后总长超过 60k 字符时**从最旧**开始丢（引擎日志记 `compaction input … dropped
+  the N oldest rendered line(s)`）。
+- **第二次压缩**的 user 内容 = `## 已有摘要` + 旧摘要 + `## 新增对话` + 新的一段；
+  新摘要**替换**旧摘要，`count += 1`。
+- 全有或全无：只有拿到非空摘要才写 `metadata` 和事件；失败时库里的状态一点没变。
+
+### 24.3 摘要怎么进请求
+
+`_effective_system()` 在「会话 role」之后、turn 级 system 之前插入：
+
+```text
+## Session summary (earlier messages were compacted)
+
+{summary}
+```
+
+系统提示词、role、turn system、指令的顺序其余不变，所以压缩后第一次请求只会
+在摘要位置产生一次前缀变化（和换回合同性质的一次 cache miss）。
+
+### 24.4 会话 JSON 的 `compaction`（可选字段）
+
+```json
+{"id":"ses_…", "…": "…",
+ "compaction":{"count":1,"at":"2026-12-08T10:00:03.412Z",
+               "floor":"msg_…","summary_chars":1234}}
+```
+
+从未压缩过的会话**没有这个键**（老客户端读到的一直是原来的形状）。摘要正文不上会话
+JSON（可能上万字，列表页会白扛带宽）：模型从 system 里读，客户端只用 `floor` 画
+「以上为摘要」分隔线、用 `summary_chars` 估算折叠块高度。
+
+### 24.5 事件 `context.compacted`
+
+```text
+context.compacted {
+  session, floor, count, summary_chars,
+  dropped_messages, kept_messages,
+  before_chars, after_chars,
+  usage {input, output, cached, reasoning}
+}
+```
+
+已登记进 `nini-protocol`（`EventType` / `KNOWN_EVENT_TYPES` / `EVENT_DATA_MODELS` +
+`ContextCompactedData`）；老客户端忽略即可。**转录里不会插入任何消息**——可见性完全靠
+这条事件 + `floor`。摘要先落库、再发事件，所以错过事件的客户端在下次请求/详情读里
+依然看得到 `compaction`。
+
+### 24.6 `before_chars` / `after_chars` 的口径（估算）
+
+都是**字符数**，不是 token，专门用来回答「这次压缩省了多少」：
+
+- `before_chars` = `len(render(dropped))` + `len(render(kept))`
+  ——「若立刻发请求，被折叠段 + 保留段占多少字符」；
+- `after_chars` = `len(summary)` + `len(render(kept))`
+  ——「压缩后同一份请求占多少字符」。
+
+`render()` 与摘要输入同一套规则（文本 800 / 参数 120 / 结果 200 截断），因此这是
+**下界估算**：真实请求还带 tool 输出的 4000 字预算、图片等，字符数也不等于 token。
+压缩本身的那次模型调用（提示词 + 渲染段）不计入这两个数。
+
+### 24.7 错误码
+
+| 状态 | `code` | 含义 | 会话是否被改 |
+|---|---|---|---|
+| 200 | — | 成功 | 写入摘要 + floor |
+| 400 | `nothing_to_compact` | 可折叠单元不足 2 个 | 否 |
+| 404 | `not_found` | 会话不存在 | 否 |
+| 409 | `turn_running` | 该会话有回合在跑（转录还在长），响应带 `running_ms` | 否 |
+| 409 | `compact_running` | 同一会话已有一次压缩在进行 | 否 |
+| 501 | `compact_unsupported` | 会话归属的 agent 自己管上下文（ACP：opencode / workbuddy），我们不假装能压 | 否 |
+| 502 | `compact_failed` | 摘要调用失败 / 空摘要 | 否 |
+
+`turn_running` 与 `prompt` 撞车时的 `session_busy` 是**不同**的 code：前者语义是
+「等这一回合结束再压」，客户端按 `running_ms` 显示倒计时即可。
+
+### 24.8 持久化
+
+摘要与 floor 存在会话行的 `metadata`（JSON 文本列，无需新表/迁移）：
+
+```json
+{"compaction": {"summary": "…", "floor": "msg_…", "at": "…Z",
+                "count": 1, "dropped_messages": 14, "kept_messages": 6,
+                "usage": {"input":8123,"output":934,"cached":4096,"reasoning":0}}}
+```
+
+daemon 重启后照旧生效（引擎在每回合开始时从库里读一次）。`floor` 指向的消息如果
+被删除了：**忽略 floor**（摘要照旧注入，日志里 `log.warning` 一次），不回退成崩。

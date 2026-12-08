@@ -15,8 +15,11 @@ from .bus import EventBus, Subscription
 from .context import ContextBudget
 from .errors import (
     AgentFailure,
+    CompactFailed,
+    CompactRunning,
     MessageNotFound,
     NiniError,
+    NothingToCompact,
     PathEscape,
     PermissionNotFound,
     ProviderFailure,
@@ -79,6 +82,8 @@ from .tools import (
 __all__ = [
     "__version__",
     "AgentFailure",
+    "CompactFailed",
+    "CompactRunning",
     "ContextBudget",
     "DEFAULT_SCOPE",
     "Done",
@@ -93,6 +98,7 @@ __all__ = [
     "McpManager",
     "MessageNotFound",
     "NiniError",
+    "NothingToCompact",
     "OpenAICompatProvider",
     "PROTOCOL_VERSION",
     "PathEscape",

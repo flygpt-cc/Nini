@@ -26,6 +26,7 @@ from typing import Any
 
 from nini_adapter.config import AgentSpec
 from nini_adapter.errors import (
+    CompactUnsupported,
     ConsoleLogUnsupported,
     CwdUnsupported,
     DeliveryUnsupported,
@@ -102,6 +103,8 @@ def _runtime_capabilities(runtime: Any) -> dict[str, Any]:
         caps.setdefault("prompt.steer", True)
     if callable(getattr(runtime, "console_log", None)):
         caps.setdefault("console.log", True)
+    if callable(getattr(runtime, "compact", None)):
+        caps.setdefault("context.compact", True)
     return caps
 
 
@@ -481,6 +484,23 @@ class CoreAgentRuntime:
             )
         page = await hook(session_id, limit=limit, before=before)
         return dict(page)
+
+    async def compact(self, session_id: str, keep: int = 6) -> dict[str, Any]:
+        """Forward `/compact` to the built-in engine (2026-12-08).
+
+        The engine owns the stored transcript (and its typed refusals:
+        ``SessionBusy`` → 409 ``turn_running`` by the route, ``CompactRunning``,
+        ``NothingToCompact``, ``CompactFailed``), so this is a thin forward. An
+        older core without the hook answers ``compact_unsupported`` (501) instead
+        of an ``AttributeError`` 500, so `compact_supported` and the per-session
+        refusal never disagree.
+        """
+        hook = getattr(self.runtime, "compact", None)
+        if not callable(hook):
+            raise CompactUnsupported(
+                "the built-in runtime cannot compact its context (no `compact`)"
+            )
+        return dict(await hook(session_id, keep=keep))
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[Any]:
         return await self.runtime.list_messages(session_id, limit)

@@ -15,12 +15,14 @@ from nini_protocol import (
     PROTOCOL_VERSION,
     Attachment,
     ClientKind,
+    CompactionUsageData,
     ConsoleCallFinishedData,
     ConsoleCallRequestData,
     ConsoleCallResponseData,
     ConsoleCallStartedData,
     ConsoleCallUsageData,
     ConsolePrefixData,
+    ContextCompactedData,
     CreateSessionInput,
     DecidedBy,
     ErrorData,
@@ -58,6 +60,7 @@ from nini_protocol import (
     ServerHelloData,
     ServerInfo,
     Session,
+    SessionCompaction,
     SessionCreatedData,
     SessionDeletedData,
     SessionItems,
@@ -116,6 +119,7 @@ def test_event_catalogue_covers_every_contract_type() -> None:
         "turn.finished",
         "console.call.started",
         "console.call.finished",
+        "context.compacted",
         "error",
         "resync.required",
     }
@@ -650,6 +654,9 @@ def _samples() -> dict[str, BaseModel]:
     request = PermissionRequest(id="per_1", session="ses_1", message_id="msg_1", tool="bash")
     return {
         "Session": session,
+        "SessionCompaction": SessionCompaction(
+            count=1, at="2026-12-08T10:00:03.000Z", floor="msg_1", summary_chars=1234
+        ),
         "Message": message,
         "Part": part,
         "Attachment": Attachment(name="a", mime="text/plain"),
@@ -715,6 +722,18 @@ def _samples() -> dict[str, BaseModel]:
         ),
         "ConsoleCallFinishedData": ConsoleCallFinishedData(
             call_id="call_1", cache_hit_rate=0.8, duration_ms=12
+        ),
+        "CompactionUsageData": CompactionUsageData(input=10, output=2, cached=8),
+        "ContextCompactedData": ContextCompactedData(
+            session="ses_1",
+            floor="msg_1",
+            count=1,
+            summary_chars=1234,
+            dropped_messages=14,
+            kept_messages=6,
+            before_chars=9000,
+            after_chars=2000,
+            usage=CompactionUsageData(input=10, output=2, cached=8),
         ),
         "ErrorData": ErrorData(code="e", message="m"),
         "ResyncRequiredData": ResyncRequiredData(since=1, latest=2),

@@ -199,6 +199,25 @@ class ConsoleLogUnsupported(AdapterFailed):
     http_status = 501
 
 
+class CompactUnsupported(AdapterFailed):
+    """The agent a session was routed to cannot compact its own context.
+
+    `/compact` folds the *stored transcript* into a summary and pins a floor for
+    later requests — a fact only the engine that owns the transcript knows
+    (``nini_core.agent.Agent.compact``). An ACP agent (opencode, workbuddy) keeps
+    its context on its own side and has no such hook: its transcript here is a
+    read-only mirror, so summarising it would produce a summary that the agent
+    it belongs to never reads. `AgentRouter` probes the owning runtime and
+    refuses here instead of letting ``AttributeError`` surface as a 500;
+    `nini-service` maps this to ``501 {"code": "compact_unsupported"}`` — the
+    same "unsupported optional capability is always 501 + <name>_unsupported"
+    rule as every other capability.
+    """
+
+    code = "compact_unsupported"
+    http_status = 501
+
+
 class CwdUnsupported(AdapterFailed):
     """The agent a session was routed to cannot **move** it to another directory (R2).
 
@@ -292,6 +311,7 @@ __all__ = [
     "AdapterSessionMissing",
     "AdapterTimeout",
     "AdapterUnavailable",
+    "CompactUnsupported",
     "CwdUnsupported",
     "DeliveryUnsupported",
     "LoopUnsupported",

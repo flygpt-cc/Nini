@@ -19,6 +19,7 @@ is ``{"v", "seq", "ts", "type", "session", "data"}``.
 from __future__ import annotations
 
 import importlib
+import json
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -307,9 +308,43 @@ def build_session(row: dict[str, Any]) -> BaseModel:
             "kind": row.get("kind") or "root",
             "label": row.get("label"),
             "agent": row.get("agent"),
+            "compaction": _compaction_view(row),
         },
         context="session",
     )
+
+
+def _compaction_view(row: dict[str, Any]) -> dict[str, Any] | None:
+    """`/compact` state of a session row as the optional ``Session.compaction``.
+
+    Read from ``metadata.compaction`` (JSON text, see ``store._metadata_text``).
+    Only the *shape* clients need: when it happened, how many times, where the
+    verbatim tail starts and how long the summary is. The summary text itself is
+    never on the session object — it is injected into the model's system prompt
+    and would otherwise ship kilobytes on every session list read. A session
+    that was never compacted has no key at all, so the pre-`/compact` wire shape
+    is unchanged.
+    """
+    raw = row.get("metadata")
+    metadata: dict[str, Any] = {}
+    if isinstance(raw, dict):
+        metadata = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            metadata = parsed
+    state = metadata.get("compaction")
+    if not isinstance(state, dict) or not state.get("summary"):
+        return None
+    return {
+        "count": int(state.get("count") or 0),
+        "at": state.get("at"),
+        "floor": state.get("floor"),
+        "summary_chars": len(str(state.get("summary") or "")),
+    }
 
 
 def build_message(row: dict[str, Any], *, parts: list[dict[str, Any]] | None = None) -> BaseModel:
