@@ -37,12 +37,7 @@ import {
   type AgentRemoveOutcome,
 } from '../lib/agentAdd';
 import { adoptDecision, hasAgentHistoryCapability } from '../lib/agentHistory';
-import {
-  authUrlFromError,
-  defaultAgentId,
-  isMultiAgent,
-  type AgentCatalogue,
-} from '../lib/agents';
+import { authUrlFromError, defaultAgentId, isMultiAgent, type AgentCatalogue } from '../lib/agents';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
@@ -79,7 +74,12 @@ import {
 import { mergeModels } from '../lib/providerSetup';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
-import { moveFailureMessage, moveSessionOnServer } from '../lib/contextBar';
+import {
+  moveFailureMessage,
+  moveSessionOnServer,
+  parseWorkspaceRoots,
+  type WorkspaceRoots,
+} from '../lib/contextBar';
 import {
   modelSwitchFailureMessage,
   normalizeModelRef,
@@ -243,6 +243,26 @@ export interface WebStore extends DataState {
   projects: ProjectEntry[] | null;
   /** Why `/api/projects` failed (silent: a missing picker is not an error). */
   projectsError?: string;
+  /**
+   * `GET /api/workspaces` — the **writable** roots (workspace ∪ registered
+   * project roots). `null` until first read. Distinct from {@link projects}:
+   * a backfilled project row is selectable but not a writable root, and a move
+   * into one must register it first (see `runProjectMove`).
+   */
+  workspaceRoots: WorkspaceRoots | null;
+  /** Read `GET /api/workspaces` (capability-gated; never throws). */
+  loadWorkspaceRoots(): Promise<void>;
+  /** The cached roots, or one read when the cache is empty (`null` on failure). */
+  ensureWorkspaceRoots(): Promise<WorkspaceRoots | null>;
+  /**
+   * Register a directory as a writable root *for a session move* — the same
+   * `POST /api/workspaces` as {@link addProject}, but it neither selects nor
+   * toasts (the move owns the copy). Never throws.
+   */
+  registerProjectRoot(input: {
+    path: string;
+    name?: string;
+  }): Promise<{ ok: boolean; error?: string }>;
   /**
    * The picked project id (`null` ⇒ 全部项目). Persisted in
    * `localStorage['nini.web.project']` and re-read on every connect, so a reload
@@ -1417,6 +1437,7 @@ export const useStore = create<WebStore>()((set, get) => {
       sessionLoadError: null,
       projects: null,
       projectsError: undefined,
+      workspaceRoots: null,
       // A reload lands on the same scope: the pick is a local preference that
       // survives reconnects (still gated by `projects.list` before it is sent).
       selectedProject: readSelectedProject(),
@@ -1525,6 +1546,44 @@ export const useStore = create<WebStore>()((set, get) => {
     }
   };
 
+  /**
+   * `POST /api/workspaces {path, name?}` — the one write both 「新建项目」 and the
+   * session-move recovery send. Capability-gated (no request without the bit),
+   * blank-path guarded, and never throws: a refusal is one readable line.
+   *
+   * Keeping it in one place is what makes "register a root" identical whether the
+   * user opened the picker's 「＋ 新建项目…」 or moved a session into an
+   * unregistered project (`runProjectMove`).
+   */
+  const postWorkspace = async (input: {
+    path: string;
+    name?: string;
+  }): Promise<{
+    ok: boolean;
+    root?: { id: string; path: string; name: string };
+    error?: string;
+    field?: 'path' | null;
+  }> => {
+    const transport = get().transport;
+    // No transport or no `workspaces` bit: the entry is not even rendered, so
+    // this is a stale caller — one generic line, never a request.
+    if (!transport || !hasWorkspacesCapability(get().server?.capabilities)) {
+      return { ok: false, error: t('project.add.failed'), field: null };
+    }
+    const body = workspaceRequestBody(input);
+    // Blank path: no request at all; the caller marks the input.
+    if (!body) return { ok: false, error: t('project.add.required'), field: 'path' };
+    try {
+      const raw = await transport.transport.request<unknown>('POST', '/api/workspaces', body);
+      if (get().transport !== transport) return { ok: false };
+      return { ok: true, root: parseRegisteredRoot(raw) ?? undefined };
+    } catch (error) {
+      if (isAbortError(error)) return { ok: false };
+      const failure = addProjectFailure(error);
+      return { ok: false, error: failure.message, field: failure.field };
+    }
+  };
+
   return {
     ...emptyData,
     lastSeq: 0,
@@ -1543,6 +1602,7 @@ export const useStore = create<WebStore>()((set, get) => {
     sessionLoadError: null,
     projects: null,
     projectsError: undefined,
+    workspaceRoots: null,
     selectedProject: readSelectedProject(),
     draftRefill: null,
     providers: null,
@@ -1660,6 +1720,7 @@ export const useStore = create<WebStore>()((set, get) => {
         agentPresetsError: undefined,
         projects: null,
         projectsError: undefined,
+        workspaceRoots: null,
         sessionHasMore: false,
         sessionCursor: null,
         loadingMoreSessions: false,
@@ -2208,41 +2269,69 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     addProject: async (input) => {
+      const result = await postWorkspace(input);
+      if (!result.ok) return { ok: false, error: result.error, field: result.field ?? null };
       const transport = get().transport;
-      // No transport or no `workspaces` bit: the entry is not even rendered,
-      // so this is a stale caller — one generic line, never a request.
-      if (!transport || !hasWorkspacesCapability(get().server?.capabilities)) {
-        return { ok: false, error: t('project.add.failed'), field: null };
+      if (!transport) return { ok: false };
+      const root = result.root;
+      // The switcher shows the row the user is about to be dropped into:
+      // re-read the list **before** selecting, never after.
+      await get().loadProjects();
+      if (get().transport !== transport) return { ok: false };
+      const projects = get().projects ?? [];
+      const match =
+        (root?.id ? projects.find((project) => project.id === root.id) : undefined) ??
+        (root?.path ? projects.find((project) => project.path === root.path) : undefined) ??
+        (root?.name ? projects.find((project) => project.name === root.name) : undefined) ??
+        undefined;
+      if (match) await get().selectProject(match.id);
+      const name = match?.name ?? root?.name ?? t('project.add.untitled');
+      get().notify(addedProjectToast(name), 'info');
+      return {
+        ok: true,
+        project: match ? { id: match.id, path: match.path, name: match.name } : (root ?? undefined),
+      };
+    },
+
+    /* ------------------------------------------------------ writable roots */
+
+    loadWorkspaceRoots: async () => {
+      const transport = get().transport;
+      if (!transport) return;
+      // No `workspaces` bit ⇒ no read at all (an older daemon must not see one
+      // line of traffic this feature added).
+      if (!hasWorkspacesCapability(get().server?.capabilities)) {
+        set({ workspaceRoots: null });
+        return;
       }
-      const body = workspaceRequestBody(input);
-      // Blank path: no request at all; the dialog marks the input.
-      if (!body) return { ok: false, error: t('project.add.required'), field: 'path' };
       try {
-        const raw = await transport.transport.request<unknown>('POST', '/api/workspaces', body);
-        if (get().transport !== transport) return { ok: false };
-        const root = parseRegisteredRoot(raw);
-        // The switcher shows the row the user is about to be dropped into:
-        // re-read the list **before** selecting, never after.
-        await get().loadProjects();
-        if (get().transport !== transport) return { ok: false };
-        const projects = get().projects ?? [];
-        const match =
-          (root?.id ? projects.find((project) => project.id === root.id) : undefined) ??
-          (root?.path ? projects.find((project) => project.path === root.path) : undefined) ??
-          (root?.name ? projects.find((project) => project.name === root.name) : undefined) ??
-          undefined;
-        if (match) await get().selectProject(match.id);
-        const name = match?.name ?? root?.name ?? t('project.add.untitled');
-        get().notify(addedProjectToast(name), 'info');
-        return {
-          ok: true,
-          project: match ? { id: match.id, path: match.path, name: match.name } : (root ?? undefined),
-        };
+        const raw = await transport.transport.request<unknown>('GET', '/api/workspaces');
+        if (get().transport !== transport) return;
+        set({ workspaceRoots: parseWorkspaceRoots(raw) });
       } catch (error) {
-        if (isAbortError(error)) return { ok: false };
-        const failure = addProjectFailure(error);
-        return { ok: false, error: failure.message, field: failure.field };
+        if (isAbortError(error)) return;
+        // Silent: the move falls back to "not sure ⇒ register first", which the
+        // idempotent POST handles; a failed read is not a screen.
+        set({ workspaceRoots: null });
       }
+    },
+
+    ensureWorkspaceRoots: async () => {
+      const cached = get().workspaceRoots;
+      if (cached) return cached;
+      await get().loadWorkspaceRoots();
+      return get().workspaceRoots;
+    },
+
+    registerProjectRoot: async (input) => {
+      const result = await postWorkspace(input);
+      if (!result.ok) return { ok: false, error: result.error };
+      // Keep the caches honest for the *next* move: the root just became
+      // writable, and `GET /api/projects` now lists the row. Neither is awaited
+      // — the move's PATCH is the source of truth and must not wait on a read.
+      void get().loadWorkspaceRoots();
+      void get().loadProjects();
+      return { ok: true };
     },
 
     selectProject: async (id) => {

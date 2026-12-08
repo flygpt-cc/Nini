@@ -60,6 +60,13 @@ export function ContextBar({
   const agents = useStore((state) => state.agents);
   const notify = useStore((state) => state.notify);
   const moveSessionToProject = useStore((state) => state.moveSessionToProject);
+  // Writable roots (workspace ∪ registered project roots) decide whether a move
+  // can run directly or must register the directory first (§「项目可选但不可
+  // 移动」). Read lazily: the move asks for it only when it might register.
+  const connectionMode = useStore((state) => state.connectionMode);
+  const roots = useStore((state) => state.workspaceRoots);
+  const ensureWorkspaceRoots = useStore((state) => state.ensureWorkspaceRoots);
+  const registerProjectRoot = useStore((state) => state.registerProjectRoot);
 
   // Derived from the store row, so a PATCH acknowledgement that replaces the
   // row (`project_id` / `path` / `cwd`) re-renders the chip immediately.
@@ -201,8 +208,13 @@ export function ContextBar({
           sessionId: session.id,
           session,
           project: target,
+          capabilities,
+          connectionMode,
+          roots,
+          loadRoots: ensureWorkspaceRoots,
           confirm: ask,
           move: moveSessionToProject,
+          register: registerProjectRoot,
         });
       } catch (error) {
         // Transport-level surprise: same readable line the store would produce.
@@ -217,7 +229,18 @@ export function ContextBar({
         notify(result.message || t('context.project.moveFailedFallback'), 'error');
       }
     },
-    [ask, moveSessionToProject, notify, projects, session],
+    [
+      ask,
+      moveSessionToProject,
+      notify,
+      projects,
+      session,
+      capabilities,
+      connectionMode,
+      roots,
+      ensureWorkspaceRoots,
+      registerProjectRoot,
+    ],
   );
 
   return (

@@ -75,7 +75,9 @@ import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete'
 import {
   applyMovedSession,
   moveSessionOnServer,
+  parseWorkspaceRoots,
   type SessionMoveOutcome,
+  type WorkspaceRoots,
 } from '../sessions/context-bar';
 import {
   applyModelSwitch,
@@ -90,6 +92,7 @@ import { createSessionForProject } from '../sessions/create';
 import { createJobsController, hasJobsCapability, type JobsController } from '../sessions/jobs';
 import {
   addProject as addProjectWith,
+  addProjectFailureCopy,
   canAddProject as canAddProjectNow,
 } from '../sessions/add-project';
 import { mergeSessionPage } from '../sessions/paging';
@@ -347,6 +350,12 @@ export interface StoreValue {
    * returns a readable sentence for the composer notice.
    */
   moveSessionToProject(sessionId: string, project: ProjectInfo): Promise<SessionMoveOutcome>;
+  /** `PATCH … {cwd}` by a literal path (the move's recovery retries with it). */
+  moveSessionToCwd(sessionId: string, cwd: string): Promise<SessionMoveOutcome>;
+  /** Cached `GET /api/workspaces` (workspace ∪ registered roots); `null` off-loopback. */
+  ensureWorkspaceRoots(): Promise<WorkspaceRoots | null>;
+  /** `POST /api/workspaces {path, name}` for a move — no select, no toast. */
+  registerProjectRoot(path: string, name: string): Promise<{ ok: boolean; error?: string }>;
   /** v1.1: cold start = one snapshot call, then WS resumes from `last_seq`. */
   openSession(sessionId: string, options?: { fresh?: boolean }): Promise<boolean>;
   /** Pull the page before what is loaded (the inverted list's top). */
@@ -502,6 +511,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
    */
   const capabilitiesRef = useRef<string[] | null>(null);
   capabilitiesRef.current = capabilities;
+  // `GET /api/workspaces` cache — the writable roots a session may move into.
+  // Invalidated on register and on a new connection.
+  const workspaceRootsRef = useRef<WorkspaceRoots | null>(null);
   const jobsRef = useRef<JobsController | null>(null);
   if (jobsRef.current === null) {
     jobsRef.current = createJobsController({
@@ -779,6 +791,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // from state *after* this render — stamp it now so `start()` below
         // already sees the new daemon's bits (and drops a stale project=).
         capabilitiesRef.current = capabilities;
+        // A new daemon has a fresh root set — drop the previous connection's cache.
+        workspaceRootsRef.current = null;
         // ADR-0006: only a daemon with the bit has a catalogue to render.
         if (isMultiAgent(capabilities)) void loadAgents();
         // `projects.list`: restore the persisted pick and pull the projects,
@@ -1382,21 +1396,87 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * dump replaces the cached row so `project_id` / `path` — and therefore the
    * context strip — change together. A refusal dispatches nothing.
    */
-  const moveSessionToProject = useCallback(
-    async (sessionId: string, project: ProjectInfo): Promise<SessionMoveOutcome> => {
+  /**
+   * `PATCH /api/sessions/{id}` `{"cwd": cwd}` — the row write both the plain
+   * move and the register-then-retry recovery use. The service dump replaces the
+   * cached row so `project_id` / `path` / the context strip change together.
+   */
+  const moveSessionToCwd = useCallback(
+    async (sessionId: string, cwd: string): Promise<SessionMoveOutcome> => {
       const http = apiRef.current;
-      if (!http) return { ok: false, error: t('mobile.error.notConnected.move') };
+      if (!http) return { ok: false, code: 'offline', error: t('mobile.error.notConnected.move') };
       const current = stateRef.current.sessions[sessionId];
-      if (!current) return { ok: false, error: t('mobile.context.move.notFound') };
-      const outcome = await moveSessionOnServer(http, sessionId, project);
+      if (!current)
+        return { ok: false, code: 'not_found', error: t('mobile.context.move.notFound') };
+      const outcome = await moveSessionOnServer(http, sessionId, { path: cwd });
       if (!outcome.ok) return outcome;
       if (apiRef.current !== http) {
-        return { ok: false, error: t('mobile.context.move.failed') };
+        return { ok: false, code: 'stale', error: t('mobile.context.move.failed') };
       }
       const row = applyMovedSession(current, outcome.row);
-      if (!row) return { ok: false, error: t('mobile.context.move.failed') };
+      if (!row) return { ok: false, code: 'apply_failed', error: t('mobile.context.move.failed') };
       dispatch({ type: 'session', session: row as Session });
       return { ok: true, row };
+    },
+    [],
+  );
+
+  const moveSessionToProject = useCallback(
+    async (sessionId: string, project: ProjectInfo): Promise<SessionMoveOutcome> => {
+      const cwd = typeof project?.path === 'string' ? project.path.trim() : '';
+      return moveSessionToCwd(sessionId, cwd);
+    },
+    [moveSessionToCwd],
+  );
+
+  /**
+   * `GET /api/workspaces` → the writable roots (workspace ∪ registered project
+   * roots), cached per connection. Gated on 「`workspaces` + direct」 — a relay
+   * peer has no loopback write path, so it reads nothing and the move keeps the
+   * pre-fix behaviour.
+   */
+  const ensureWorkspaceRoots = useCallback(async (): Promise<WorkspaceRoots | null> => {
+    const http = apiRef.current;
+    if (!http || !canRequest()) return null;
+    if (!canAddProjectNow({ capabilities: capabilitiesRef.current, connectionMode: http.kind })) {
+      return null;
+    }
+    if (workspaceRootsRef.current) return workspaceRootsRef.current;
+    try {
+      const raw = await http.transport.request<unknown>('GET', '/api/workspaces');
+      if (apiRef.current !== http) return null;
+      workspaceRootsRef.current = parseWorkspaceRoots(raw);
+      return workspaceRootsRef.current;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  /**
+   * `POST /api/workspaces {path, name}` — register a directory *for a move*
+   * (the same request as `addProject`, but it neither selects nor toasts; the
+   * move owns the copy). Never throws.
+   */
+  const registerProjectRoot = useCallback(
+    async (path: string, name: string): Promise<{ ok: boolean; error?: string }> => {
+      const http = apiRef.current;
+      if (!http || !canRequest()) return { ok: false, error: t('mobile.projects.add.failed') };
+      if (!canAddProjectNow({ capabilities: capabilitiesRef.current, connectionMode: http.kind })) {
+        return { ok: false, error: t('mobile.projects.add.localOnly') };
+      }
+      try {
+        await http.transport.request<unknown>(
+          'POST',
+          '/api/workspaces',
+          name ? { path, name } : { path },
+        );
+        // The root just became writable; drop the cache and refresh the picker.
+        workspaceRootsRef.current = null;
+        void projectScopeRef.current?.reloadProjects();
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: addProjectFailureCopy(error) };
+      }
     },
     [],
   );
@@ -1999,6 +2079,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setPinned,
       renameSession,
       moveSessionToProject,
+      moveSessionToCwd,
+      ensureWorkspaceRoots,
+      registerProjectRoot,
       openSession,
       loadOlder,
       sendPrompt,
@@ -2058,6 +2141,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setPinned,
       renameSession,
       moveSessionToProject,
+      moveSessionToCwd,
+      ensureWorkspaceRoots,
+      registerProjectRoot,
       openSession,
       loadOlder,
       sendPrompt,

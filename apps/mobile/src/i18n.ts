@@ -1845,6 +1845,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '把这条会话移动到「{project}」？后续回合将从该目录运行。',
     en: 'Move this session to “{project}”? Later turns will run from that directory.',
   },
+  'mobile.context.move.registerMessage': {
+    zh: '该目录还不是可写项目根。确认后会先登记它，再把会话移过去。',
+    en: 'That directory is not a writable project root yet. If you continue, it is registered first, then the session moves there.',
+  },
+  'mobile.context.move.registeredButMoveFailed': {
+    zh: '已登记为项目根，但会话移动失败：{message}',
+    en: 'Registered it as a project root, but the session could not move: {message}',
+  },
   'mobile.context.move.confirm': {
     zh: '移动',
     en: 'Move',

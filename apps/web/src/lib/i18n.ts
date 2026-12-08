@@ -1352,6 +1352,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '移动失败，会话没有变化，请稍后重试。',
     en: 'The move failed and the session is unchanged. Try again.',
   },
+  'context.project.registerAndMoveConfirm': {
+    zh: '该目录还不是可写项目根。确认后会先登记它，再把会话移过去。',
+    en: 'That directory is not a writable project root yet. If you continue, it is registered first, then the session moves there.',
+  },
+  'context.project.registeredButMoveFailed': {
+    zh: '已登记为项目根，但会话移动失败：{message}',
+    en: 'Registered it as a project root, but the session could not move: {message}',
+  },
   'context.agent.title': {
     zh: '会话绑定的 agent（只读）',
     en: 'The agent bound to this session (read-only)',

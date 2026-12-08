@@ -74,11 +74,14 @@ const {
   applyMovedSession,
   contextBarChips,
   contextProjectLabel,
+  isWritableRoot,
   moveFailureMessage,
   moveSessionOnServer,
   movedSessionRow,
+  parseWorkspaceRoots,
   planSessionMove,
   projectMoveTarget,
+  runSessionMove,
 } = await import(pathToFileURL(path.join(outDir, 'sessions', 'context-bar.js')).href);
 const { MODEL_CAPABILITY, planModelSwitch } = await import(
   pathToFileURL(path.join(outDir, 'sessions', 'model.js')).href
@@ -394,4 +397,105 @@ test('move copy: exact question in zh and en', () => {
   );
   assert.equal(t('mobile.context.move.confirm'), 'Move');
   setLang('zh');
+});
+
+/* ------------------------------ 11. moving into a not-yet-registered root */
+
+const WORKSPACE_CAPS = ['projects.list', 'workspaces', 'sessions.model'];
+
+test('11. 已登记根直接 PATCH；未登记根先 POST /api/workspaces 再 PATCH', async () => {
+  setLang('zh');
+  // Parse + containment: workspace ∪ registered roots, not the project list.
+  const parsed = parseWorkspaceRoots({
+    workspace: '/w/ws',
+    roots: [{ path: '/w/registered' }],
+  });
+  assert.deepEqual(parsed, { workspace: '/w/ws', roots: ['/w/registered'] });
+  assert.equal(isWritableRoot(parsed, '/w/registered'), true);
+  assert.equal(isWritableRoot(parsed, '/w/registered/pkg'), true);
+  assert.equal(isWritableRoot(parsed, '/w/backfilled'), false);
+
+  // (a) In a registered root: one PATCH, no registration, no roots read.
+  const writes = [];
+  let registered = false;
+  const direct = await runSessionMove({
+    sessionId: 'ses_1',
+    session: session(),
+    project: PROJECTS[1], // '/Users/me/beta'
+    capabilities: WORKSPACE_CAPS,
+    connectionMode: 'direct',
+    roots: { workspace: '/w/ws', roots: ['/Users/me'] },
+    confirm: async () => true,
+    move: async (id, cwd) => {
+      writes.push(['PATCH', id, cwd]);
+      return { ok: true, row: session({ project_id: 'p2', path: '', cwd }) };
+    },
+    register: async (p, name) => {
+      registered = true;
+      writes.push(['POST', p, name]);
+      return { ok: true };
+    },
+  });
+  assert.equal(direct.status, 'moved');
+  assert.deepEqual(writes, [['PATCH', 'ses_1', '/Users/me/beta']]);
+  assert.equal(registered, false, '已登记根不登记');
+
+  // (b) Not in any root: confirm says so, then POST precedes the PATCH.
+  writes.length = 0;
+  registered = false;
+  const asked = [];
+  const moved = await runSessionMove({
+    sessionId: 'ses_1',
+    session: session(),
+    project: PROJECTS[1],
+    capabilities: WORKSPACE_CAPS,
+    connectionMode: 'direct',
+    roots: { workspace: '/w/ws', roots: [] },
+    confirm: async (message) => {
+      asked.push(message);
+      return true;
+    },
+    move: async (id, cwd) => {
+      writes.push(['PATCH', id, cwd]);
+      return { ok: true, row: session({ project_id: 'p2', path: '', cwd }) };
+    },
+    register: async (p, name) => {
+      registered = true;
+      writes.push(['POST', p, name]);
+      return { ok: true };
+    },
+  });
+  assert.equal(moved.status, 'moved');
+  assert.match(asked[0], /还不是可写项目根/);
+  assert.deepEqual(writes, [
+    ['POST', '/Users/me/beta', 'beta'],
+    ['PATCH', 'ses_1', '/Users/me/beta'],
+  ]);
+  assert.equal(registered, true);
+});
+
+test('12. 远程连接（relay）→ 不提供登记路径，保持原 rootNotAllowed 文案', async () => {
+  setLang('zh');
+  let posted = false;
+  const outcome = await runSessionMove({
+    sessionId: 'ses_1',
+    session: session(),
+    project: PROJECTS[1],
+    capabilities: WORKSPACE_CAPS,
+    connectionMode: 'relay',
+    roots: { workspace: '/w/ws', roots: [] },
+    confirm: async () => true,
+    move: async () => ({
+      ok: false,
+      code: 'root_not_allowed',
+      error: moveFailureMessage(apiError(403, 'root_not_allowed')),
+    }),
+    register: async () => {
+      posted = true;
+      return { ok: true };
+    },
+  });
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.message, /允许/, '保留原 403 文案');
+  assert.equal(posted, false, 'relay 不登记');
 });

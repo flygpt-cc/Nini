@@ -32,6 +32,7 @@
 import type { AgentCatalogue } from './agents';
 import { agentById, agentLabel, agentStateKey, agentTooltip } from './agents';
 import { t } from './i18n';
+import { hasWorkspacesCapability } from './projectAdd';
 import {
   hasProjectsCapability,
   projectOfSession,
@@ -39,6 +40,7 @@ import {
   type ProjectEntry,
 } from './projects';
 import { projectNameOf } from './sessionGroups';
+import { deepestRoot } from './sessionPath';
 import {
   hasSessionModelCapability,
   sessionFromModelResponse,
@@ -135,27 +137,131 @@ export function projectMovePlan(
 
 export interface ProjectMoveOutcome {
   ok: boolean;
+  /** The machine code (`root_not_allowed`, `not_found`, …) — drives the recovery. */
+  code?: string;
   message?: string;
+}
+
+/** One registration attempt (`POST /api/workspaces`) — the store's `addProject`. */
+export interface ProjectRegisterOutcome {
+  ok: boolean;
+  /** Readable refusal, rendered verbatim. */
+  error?: string;
+}
+
+/**
+ * `GET /api/workspaces` → the directories a session may actually move into:
+ * the daemon workspace ∪ the registered project roots.
+ *
+ * **Not** the `GET /api/projects` rows: those may be *backfilled* from old
+ * sessions' cwd and never registered as writable roots, so a project can be
+ * selectable yet unable to receive a move (the dead end this module fixes).
+ */
+export interface WorkspaceRoots {
+  /** `GET /api/workspaces.workspace` (the daemon's own home). */
+  workspace: string;
+  /** `GET /api/workspaces.roots[].path` — the registered project roots. */
+  roots: readonly string[];
+}
+
+function rec(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** Parse `GET /api/workspaces` (`{workspace, roots:[{path},…]}`); `null` when empty. */
+export function parseWorkspaceRoots(raw: unknown): WorkspaceRoots | null {
+  const body = rec(raw);
+  const workspace = typeof body.workspace === 'string' ? body.workspace : '';
+  const rows = Array.isArray(body.roots) ? body.roots : [];
+  const roots = rows
+    .map((row) => (typeof row === 'string' ? row : rec(row).path))
+    .filter((path): path is string => typeof path === 'string' && path.trim() !== '');
+  if (!workspace && roots.length === 0) return null;
+  return { workspace, roots };
+}
+
+/** Whether `target` is the workspace or under one of the registered roots. */
+export function isWritableRoot(
+  roots: WorkspaceRoots | null | undefined,
+  target: string | null | undefined,
+): boolean {
+  if (!roots || typeof target !== 'string' || !target.trim()) return false;
+  return deepestRoot([roots.workspace, ...roots.roots], target) !== null;
+}
+
+/**
+ * Whether the register-then-retry recovery may run.
+ *
+ * Registration is **loopback only** (`POST /api/workspaces` → `403 local_only`
+ * otherwise), so it needs the `workspaces` capability and a non-relay
+ * connection. A relay peer is never on the daemon's machine — the recovery must
+ * not appear there, and the original 403 copy stands.
+ */
+export function canRegisterRoot(input: {
+  capabilities?: unknown;
+  connectionMode?: string | null;
+}): boolean {
+  if (!hasWorkspacesCapability(input.capabilities)) return false;
+  const mode = (input.connectionMode ?? '').trim();
+  return mode !== 'relay';
 }
 
 export interface ProjectMoveInput {
   sessionId: string;
   session: { project_id?: unknown; [key: string]: unknown } | undefined;
   project: ContextProject;
+  /** `/api/info.capabilities` — gates the registration recovery. */
+  capabilities?: unknown;
+  /** `direct` (loopback) / `relay` (another machine) / `null` (mock). */
+  connectionMode?: string | null;
+  /** Cached `GET /api/workspaces`; used as-is when present. */
+  roots?: WorkspaceRoots | null;
+  /** Read `GET /api/workspaces` **once** when no cache exists. */
+  loadRoots?: () => Promise<WorkspaceRoots | null>;
   /** Ask the user; resolves `true` only when they confirm the move. */
   confirm: (question: string) => Promise<boolean>;
   /** The store write (`PATCH … {cwd}`); the bar never calls it on cancel. */
   move: (sessionId: string, cwd: string) => Promise<ProjectMoveOutcome>;
+  /** `POST /api/workspaces` through the store's `addProject`/register logic. */
+  register?: (input: { path: string; name?: string }) => Promise<ProjectRegisterOutcome>;
 }
 
 export type ProjectMoveStatus = 'moved' | 'cancelled' | 'same' | 'blocked' | 'failed';
 
+function isRootNotAllowed(outcome: ProjectMoveOutcome): boolean {
+  return outcome.code === 'root_not_allowed' || outcome.code === 'cwd_not_allowed';
+}
+
+function moveFailureText(outcome: ProjectMoveOutcome): string {
+  return outcome.message || t('context.project.moveFailedFallback');
+}
+
 /**
- * One 选项目 → 二次确认 → PATCH, with the copy and the branches in one place.
+ * One 选项目 → 二次确认 →（必要时先登记根）→ PATCH，文案与分支都集中在这里。
  *
- * The component supplies `confirm` (the dialog) and `move` (the store action);
- * a node test drives the same function with a recorded confirm, which is how
- * "confirm ⇒ exactly one PATCH" and "cancel ⇒ no request" are parsed.
+ * The component supplies `confirm` (the dialog), `move` (the store PATCH) and —
+ * when registration is possible — `roots`/`loadRoots` and `register`; a node
+ * test drives the same function with recorded fakes, which is how "confirm ⇒
+ * exactly one PATCH", "cancel ⇒ no request" and "register before move" are read.
+ *
+ * Three rules this function keeps in one place:
+ *
+ *   1. **A writable root moves directly.** Already the workspace or a
+ *      registered root ⇒ the familiar confirm + one `PATCH`, no registration.
+ *   2. **An unregistered project registers first.** Otherwise it is a dead end
+ *      (`403 root_not_allowed` with nothing the user can do): the confirm says
+ *      so, then `POST /api/workspaces {path, name}` runs and only on success
+ *      does the `PATCH` follow.
+ *   3. **A `root_not_allowed` is recoverable.** If the root vanished between the
+ *      read and the write (or a registration raced a permission change), the
+ *      move registers and retries once instead of showing the dead-end copy;
+ *      a second failure explains that the root *was* registered but the move
+ *      did not land.
+ *
+ * When registration is unavailable (old daemon / relay) the function is exactly
+ * the pre-fix `confirm → PATCH`: no extra read, no register step.
  */
 export async function runProjectMove(
   input: ProjectMoveInput,
@@ -163,11 +269,76 @@ export async function runProjectMove(
   const plan = projectMovePlan(input.session, input.project);
   if (plan.kind === 'same') return { status: 'same' };
   if (plan.kind === 'blocked') return { status: 'blocked', message: plan.message };
-  const confirmed = await input.confirm(plan.question);
+
+  const name = input.project.name || input.project.id;
+  const register = canRegisterRoot(input) ? input.register : undefined;
+
+  // No recovery path: behave exactly like the pre-fix console.
+  if (!register) {
+    const confirmed = await input.confirm(plan.question);
+    if (!confirmed) return { status: 'cancelled' };
+    const outcome = await input.move(input.sessionId, plan.cwd);
+    if (outcome.ok) return { status: 'moved' };
+    return { status: 'failed', message: moveFailureText(outcome) };
+  }
+
+  const roots = await resolveRoots(input);
+  const writable = isWritableRoot(roots, plan.cwd);
+  const question = writable
+    ? plan.question
+    : t('context.project.registerAndMoveConfirm', { project: name });
+
+  const confirmed = await input.confirm(question);
   if (!confirmed) return { status: 'cancelled' };
+
+  // A registered root: one PATCH; a `root_not_allowed` means the cached root
+  // was stale — register and retry exactly once.
+  if (writable) {
+    const outcome = await input.move(input.sessionId, plan.cwd);
+    if (outcome.ok) return { status: 'moved' };
+    if (!isRootNotAllowed(outcome)) return { status: 'failed', message: moveFailureText(outcome) };
+    const registered = await register({ path: plan.cwd, name });
+    if (!registered.ok) {
+      return { status: 'failed', message: registered.error || t('project.add.failed') };
+    }
+    const retry = await input.move(input.sessionId, plan.cwd);
+    if (retry.ok) return { status: 'moved' };
+    return {
+      status: 'failed',
+      message: t('context.project.registeredButMoveFailed', { message: moveFailureText(retry) }),
+    };
+  }
+
+  // Not writable yet: register first, and **only** on success move.
+  const registered = await register({ path: plan.cwd, name });
+  if (!registered.ok) {
+    // Registration itself refused (path gone, `/`, remote) — no PATCH.
+    return { status: 'failed', message: registered.error || t('project.add.failed') };
+  }
+
   const outcome = await input.move(input.sessionId, plan.cwd);
   if (outcome.ok) return { status: 'moved' };
-  return { status: 'failed', message: outcome.message || t('context.project.moveFailedFallback') };
+  if (!isRootNotAllowed(outcome)) return { status: 'failed', message: moveFailureText(outcome) };
+
+  // Registered, but the first PATCH still said no (a permission race): retry it
+  // once, then explain that the root now exists but the move did not land.
+  const retry = await input.move(input.sessionId, plan.cwd);
+  if (retry.ok) return { status: 'moved' };
+  return {
+    status: 'failed',
+    message: t('context.project.registeredButMoveFailed', { message: moveFailureText(retry) }),
+  };
+}
+
+/** Cached roots when the store has them; otherwise one `GET /api/workspaces`. */
+async function resolveRoots(input: ProjectMoveInput): Promise<WorkspaceRoots | null> {
+  if (input.roots) return input.roots;
+  if (!input.loadRoots) return null;
+  try {
+    return await input.loadRoots();
+  } catch {
+    return null;
+  }
 }
 
 /* ------------------------------------------------------------------- wire */
