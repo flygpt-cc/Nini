@@ -26,7 +26,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 import { hasSessionAgentCap } from '../lib/agentCaps';
 import { COMMANDS, commandSearchText, type CommandId } from '../lib/composerCommands';
-import { composerVisual, showSteerHint } from '../lib/composerState';
+import { composerVisual, showQueueFallbackHint, showSteerHint } from '../lib/composerState';
 import {
   applyCompletion,
   fileInsertion,
@@ -197,7 +197,9 @@ export function Composer() {
    * `queue` are re-read **per session** from `/api/agents` (unknown ⇒ on).
    */
   const agents = useStore((state) => state.agents);
-  const steerOn = supportsSteer(capabilities) && hasSessionAgentCap(agents, session, 'prompt.steer');
+  /** The daemon can steer at all (older daemons cannot, and their Enter is a send). */
+  const daemonSteer = supportsSteer(capabilities);
+  const steerOn = daemonSteer && hasSessionAgentCap(agents, session, 'prompt.steer');
   const queueOn = hasSessionAgentCap(agents, session, 'prompt.queue');
   /** Menu copy (group titles, hints) is `t()`-built inside a memo: re-render
    *  and re-compute when the language flips. */
@@ -1047,6 +1049,14 @@ export function Composer() {
   // 出现 `⏎ 插话 · ⌘/Ctrl+Enter 排队`；`esc 中断` 只在运行中贴在 Stop 旁边。
   // 该 agent 没有 `prompt.queue` 时只留 `⏎ 插话`（不承诺一个不存在的选项）。
   const steerHint = showSteerHint({ running, hasDraft, steer: steerOn });
+  // `opencode` / `workbuddy`: the daemon steers, this agent does not, so Enter
+  // queues. Say it plainly rather than letting the send look broken.
+  const steerUnavailable = showQueueFallbackHint({
+    running,
+    daemonSteer,
+    steer: steerOn,
+    queue: queueOn,
+  });
 
   return (
     <div
@@ -1321,7 +1331,11 @@ export function Composer() {
       {/* 项目 · 路径 / agent / 模型 —— 同一张悬浮卡的下沿（2026-12-07）：
        * 一行弱化文字，用 1px 内分隔与输入区分开，不再是自己一块的兄弟条。
        * `steerHint`：仅「运行中 && 有草稿」时在行尾补一句插话/排队快捷键。 */}
-      <ContextBar steerHint={steerHint} steerQueue={queueOn} />
+      <ContextBar
+        steerHint={steerHint}
+        steerQueue={queueOn}
+        steerUnavailable={steerUnavailable}
+      />
     </div>
   );
 }

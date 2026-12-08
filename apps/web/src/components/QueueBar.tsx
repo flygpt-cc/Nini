@@ -52,17 +52,23 @@ export function QueueBar() {
               <span className="queue-text" title={item.text}>
                 {preview}
               </span>
-              <button
-                type="button"
-                className="queue-btn queue-promote"
-                // Already first: promoting again is a no-op, so say so instead
-                // of leaving a button that appears to do nothing.
-                disabled={item.position <= 1}
-                title={item.position <= 1 ? t('queue.atHead') : t('queue.promote')}
-                onClick={() => void promoteQueueItem(sessionId, item.queue_id)}
-              >
-                {t('queue.promote')}
-              </button>
+              {item.position <= 1 ? (
+                // Already first: there is nothing to promote, so this is a
+                // *label*, not a disabled button — a greyed-out control still
+                // reads as "clickable, maybe I should try again".
+                <span className="queue-at-head" data-queue-head="1">
+                  {t('queue.atHead')}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="queue-btn queue-promote"
+                  title={t('queue.promote')}
+                  onClick={() => void promoteQueueItem(sessionId, item.queue_id)}
+                >
+                  {t('queue.promote')}
+                </button>
+              )}
               <button
                 type="button"
                 className="queue-btn queue-remove"

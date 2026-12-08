@@ -74,6 +74,12 @@ const { isQueueItemGone } = await import(
 
 const PROVIDER = readFileSync(path.join(srcDir, 'store', 'StoreProvider.tsx'), 'utf8');
 const LIFECYCLE = readFileSync(path.join(srcDir, 'store', 'lifecycle.ts'), 'utf8');
+const QUEUE_BAR = readFileSync(path.join(srcDir, 'components', 'QueueBar.tsx'), 'utf8');
+const CHAT_SCREEN = readFileSync(path.join(srcDir, 'screens', 'ChatScreen.tsx'), 'utf8');
+const { composerHintKey } = await import(
+  pathToFileURL(path.join(srcDir, 'composer', 'state.ts')).href
+);
+const { t } = await import(pathToFileURL(path.join(srcDir, 'i18n.ts')).href);
 
 /** The slice of `StoreProvider.tsx` between two markers (both must exist). */
 function segment(source, start, end, label) {
@@ -169,4 +175,77 @@ test('a reconnect refreshes the open conversation queue', () => {
   assert.match(PROVIDER, /helloSeenRef\.current = false;/);
   // The reconciler is the same one the foreground uses (one request path).
   assert.match(PROVIDER, /reconcileQueueRef\.current = reconcileQueue;/);
+});
+
+/* -------------------------------------------------------------------------- */
+/* 4–6: the same three UX answers on the phone                                */
+/* -------------------------------------------------------------------------- */
+
+test('steer_dropped queued shows a toast with the queue position', () => {
+  // The notice is raised inside `handleEvent` (the reducer cannot toast), and
+  // only for `queued` — a `discarded` row is the user's own withdrawal.
+  const branch = segment(
+    PROVIDER,
+    "if (event.type === 'turn.steer_dropped') {",
+    "reason: 'steer_queued',",
+    'steer_dropped',
+  );
+  assert.match(branch, /const queued = data\.outcome !== 'discarded';/);
+  assert.match(branch, /if \(messageId && queued && !steerDropToastedRef\.current\.has\(messageId\)\)/);
+  assert.match(branch, /typeof data\.position === 'number' && data\.position >= 1 \? data\.position : null/);
+  assert.match(branch, /t\('mobile\.steer\.droppedQueued', \{ position \}\)/);
+  assert.match(branch, /t\('mobile\.steer\.droppedQueuedAny'\)/);
+  assert.match(branch, /type: 'notice'/);
+  // A replay must not repeat it.
+  assert.match(PROVIDER, /steerDropToastedRef = useRef\(new Set<string>\(\)\)/);
+
+  const copy = t('mobile.steer.droppedQueued', { position: 2 });
+  assert.match(copy, /插话未能在中途送达/);
+  assert.match(copy, /第 2 位/);
+  assert.match(t('mobile.steer.droppedQueuedAny'), /已转为排队/);
+});
+
+test('the promote control at position 1 is a label, not a disabled button', () => {
+  const head = /position <= 1 \? \(([\s\S]*?)\) : \(/.exec(QUEUE_BAR);
+  assert.ok(head, 'the head branch exists');
+  assert.equal(/<Pressable/.test(head[1]), false, 'the head renders no pressable');
+  assert.equal(/onPress/.test(head[1]), false, 'nothing to tap at the head');
+  assert.match(head[1], /composer-queue-head-label-/);
+  assert.match(head[1], /t\('mobile\.queue\.atHead'\)/);
+  // The `↑` pressable is now the `else` branch only, and the label keeps its
+  // 30pt slot so the 390pt row budget is unchanged.
+  assert.match(QUEUE_BAR, /composer-queue-promote-\$\{position\}/);
+  const style = /headLabel: \{([\s\S]*?)\}/.exec(QUEUE_BAR);
+  assert.ok(style, '.queue head label has a style');
+  assert.match(style[1], /width: 30/);
+  assert.match(style[1], /textAlign: 'center'/);
+  assert.equal(String(t('mobile.queue.atHead')), '队首');
+});
+
+test('an agent session without prompt.steer explains that Enter queues', () => {
+  // The pure hint ladder: `steerUnavailable` wins over the old steer/stop copy.
+  assert.equal(
+    composerHintKey({ running: true, hasText: true, steer: false, steerUnavailable: true }),
+    'mobile.steer.unavailableHint',
+  );
+  // nini (steerable) keeps the steer hint, never the explanation.
+  assert.equal(
+    composerHintKey({ running: true, hasText: true, steer: true, steerUnavailable: false }),
+    'mobile.steer.hint',
+  );
+  // Idle: nothing.
+  assert.equal(composerHintKey({ running: false, steerUnavailable: true }), null);
+
+  const copy = t('mobile.steer.unavailableHint');
+  assert.match(copy, /该 agent 不支持运行中插话/);
+  assert.match(copy, /排队/);
+
+  // The screen decides per session (daemon steers, agent does not, queue is on)
+  // and shows the line for the whole running turn — before the tap.
+  assert.match(
+    CHAT_SCREEN,
+    /const steerUnavailable = canSteerDaemon && !canSteer && canQueue;/,
+  );
+  assert.match(CHAT_SCREEN, /running && hasDraft\s*\n\s*\? composerHintKey\(\{ \.\.\.composerInput, steerUnavailable \}\)/);
+  assert.match(CHAT_SCREEN, /: running && steerUnavailable\s*\n\s*\? 'mobile\.steer\.unavailableHint'/);
 });

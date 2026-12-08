@@ -47,6 +47,12 @@ export interface ComposerInput {
    * keeps the `■`. Absent/false = today's ladder, byte for byte.
    */
   steer?: boolean;
+  /**
+   * The daemon can steer, but **this session's agent** cannot (opencode /
+   * workbuddy, ADR-0006). The send then queues, so the hint has to say that
+   * instead of promising a steer that will never land.
+   */
+  steerUnavailable?: boolean;
 }
 
 export interface ComposerVisual {
@@ -117,6 +123,9 @@ export function composerVisual(input: ComposerInput): ComposerVisual {
  */
 export function composerHintKey(input: ComposerInput): string | null {
   if (composerState(input) !== 'running') return null;
+  // An agent that cannot be steered: say *why* the send will queue, before the
+  // user taps it (the missing steer otherwise reads as a dead button).
+  if (input.steerUnavailable) return 'mobile.steer.unavailableHint';
   return input.steer && input.hasText ? 'mobile.steer.hint' : 'mobile.composer.hint.stop';
 }
 

@@ -71,6 +71,8 @@ writeFileSync(
         path.join(webDir, 'src/store/useStore.ts'),
         path.join(webDir, 'src/store/events.ts'),
         path.join(webDir, 'src/lib/queue.ts'),
+        path.join(webDir, 'src/lib/composerState.ts'),
+        path.join(webDir, 'src/lib/agentCaps.ts'),
         path.join(webDir, 'src/lib/diff.d.ts'),
       ],
     },
@@ -161,6 +163,8 @@ function jsonResponse(value, status = 200) {
 let serviceQueue = [];
 /** `DELETE …/queue/{id}` answers per id: `{status, code, message}`. */
 let deleteAnswers = new Map();
+/** `POST …/prompt` answer override (a steer receipt, a plain 200, …). */
+let promptAnswer = null;
 
 const calls = [];
 
@@ -189,6 +193,10 @@ async function fakeFetch(url, init) {
   }
   if (/^\/api\/sessions\/[^/]+\/messages$/.test(pathname)) {
     return jsonResponse({ items: [], has_more: false, oldest_seq: null });
+  }
+  if (/^\/api\/sessions\/[^/]+\/prompt$/.test(pathname) && method === 'POST') {
+    return jsonResponse(promptAnswer?.body ?? { session: SESSION_A, message_id: 'msg_1' },
+      promptAnswer?.status ?? 200);
   }
   const remove = /^\/api\/sessions\/([^/]+)\/queue\/([^/]+)$/.exec(pathname);
   if (remove && method === 'DELETE') {
@@ -241,6 +249,16 @@ const { useStore } = await import(
 const { isQueueItemGone, queueNeedsReconcile } = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/lib/queue.js')).href
 );
+const { showQueueFallbackHint } = await import(
+  pathToFileURL(path.join(buildDir, 'apps/web/src/lib/composerState.js')).href
+);
+const { hasSessionAgentCap } = await import(
+  pathToFileURL(path.join(buildDir, 'apps/web/src/lib/agentCaps.js')).href
+);
+const QUEUE_BAR_SRC = readFileSync(
+  path.join(webDir, 'src/components/QueueBar.tsx'),
+  'utf8',
+);
 const sdk = await import(
   pathToFileURL(path.join(buildDir, 'packages/nini-sdk-ts/src/index.js')).href
 );
@@ -265,6 +283,7 @@ function reset() {
   calls.length = 0;
   serviceQueue = [];
   deleteAnswers = new Map();
+  promptAnswer = null;
   FakeWebSocket.instances = [];
   sdk.resetRequestStats();
   useStore.setState({ toasts: [] });
@@ -468,4 +487,175 @@ test('isQueueItemGone only treats a real 404 as "already gone"', () => {
   assert.equal(queueNeedsReconcile(1, 0), true, 'ghost rows alone are enough');
   assert.equal(queueNeedsReconcile(0, 2), true, 'a service-side queue is enough');
   assert.equal(queueNeedsReconcile(0, 0), false, 'nothing claimed a queue');
+});
+
+/* -------------------------------------------------------------------------- */
+/* 7–8: a steer that never lands mid-turn must say so                          */
+/* -------------------------------------------------------------------------- */
+
+test('steer accepted shows the "next step" toast', async () => {
+  reset();
+  await connect();
+  await flush();
+  promptAnswer = {
+    status: 200,
+    body: {
+      delivered: 'steer',
+      delivery_state: 'accepted',
+      message_id: 'msg_steer_1',
+      turn_id: 'turn_1',
+    },
+  };
+  useStore.setState({ toasts: [] });
+
+  const outcome = await useStore
+    .getState()
+    .sendPrompt('在吗，插一句', undefined, { delivery: 'steer' });
+  await flush();
+
+  assert.equal(outcome, 'sent');
+  const toasts = useStore.getState().toasts;
+  assert.equal(toasts.length, 1, `one toast, got ${JSON.stringify(toasts)}`);
+  assert.equal(toasts[0].kind, 'info');
+  assert.match(toasts[0].text, /下一步/, 'the copy promises the next step, not delivery now');
+  // The chip still starts at `pending` — the toast does not fake `consumed`.
+  const row = useStore.getState().messageById['msg_steer_1'];
+  assert.equal(row?.data?.steer_state, 'pending');
+});
+
+test('steer_dropped queued shows a toast with the queue position', async () => {
+  reset();
+  await connect();
+  await flush();
+  const session = useStore.getState().activeSessionId;
+  useStore.setState({ toasts: [] });
+  const socket = FakeWebSocket.instances[0];
+
+  socket.deliver({
+    v: 1,
+    seq: 30,
+    ts: '2026-12-02T00:00:30.000Z',
+    type: 'turn.steer_dropped',
+    session,
+    data: { message_id: 'msg_steer_1', outcome: 'queued', position: 2, reason: 'no_boundary' },
+  });
+  await waitFor(() => useStore.getState().toasts.length > 0, 'the steer_dropped toast');
+
+  const toasts = useStore.getState().toasts;
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0].text, /插话未能在中途送达/);
+  assert.match(toasts[0].text, /第 2 位/, 'the position comes from the event');
+
+  // A replay of the same frame (reconnect) must not toast twice.
+  socket.deliver({
+    v: 1,
+    seq: 31,
+    ts: '2026-12-02T00:00:31.000Z',
+    type: 'turn.steer_dropped',
+    session,
+    data: { message_id: 'msg_steer_1', outcome: 'queued', position: 2, reason: 'no_boundary' },
+  });
+  await flush(60);
+  assert.equal(useStore.getState().toasts.length, 1, 'same message id, one toast');
+});
+
+test('steer_dropped discarded shows no toast', async () => {
+  reset();
+  await connect();
+  await flush();
+  const session = useStore.getState().activeSessionId;
+  useStore.setState({ toasts: [] });
+
+  FakeWebSocket.instances[0].deliver({
+    v: 1,
+    seq: 40,
+    ts: '2026-12-02T00:00:40.000Z',
+    type: 'turn.steer_dropped',
+    session,
+    data: { message_id: 'msg_steer_2', outcome: 'discarded', position: null, reason: 'withdrawn' },
+  });
+  await flush(80);
+
+  assert.deepEqual(useStore.getState().toasts, [], 'a withdrawal the user asked for is not news');
+});
+
+/* -------------------------------------------------------------------------- */
+/* 9–10: the queue head is a label; a non-steerable agent explains Enter      */
+/* -------------------------------------------------------------------------- */
+
+test('the promote control at position 1 is a label, not a disabled button', () => {
+  // No disabled control at the head: a greyed button still reads as "try again".
+  assert.equal(
+    /disabled=\{item\.position <= 1\}/.test(QUEUE_BAR_SRC),
+    false,
+    'the old disabled promote button must be gone',
+  );
+  assert.match(QUEUE_BAR_SRC, /className="queue-at-head"/);
+  assert.match(QUEUE_BAR_SRC, /data-queue-head="1"/);
+  assert.match(QUEUE_BAR_SRC, /\{t\('queue\.atHead'\)\}/);
+  // …and it is not wrapped in a button: the label branch is the alternative of
+  // the position-1 test, so no `onClick`/`disabled` can hang off it.
+  const head = /item\.position <= 1 \? \(([\s\S]*?)\) : \(/.exec(QUEUE_BAR_SRC);
+  assert.ok(head, 'the head branch exists');
+  assert.equal(/<button/.test(head[1]), false, 'the head renders no button');
+  assert.equal(/onClick/.test(head[1]), false, 'nothing clickable at the head');
+  // The label really is a label in the stylesheet too: no pointer cursor.
+  const css = readFileSync(path.join(webDir, 'src/index.css'), 'utf8');
+  const rule = /\.queue-at-head \{([\s\S]*?)\}/.exec(css);
+  assert.ok(rule, '.queue-at-head has a rule');
+  assert.match(rule[1], /pointer-events: none/);
+});
+
+test('an agent session without prompt.steer explains that Enter queues', async () => {
+  const { t } = await import(pathToFileURL(path.join(webDir, 'src/lib/i18n.ts')).href);
+  const copy = t('context.steerUnavailable');
+  assert.match(copy, /该 agent 不支持运行中插话/);
+  assert.match(copy, /回车将排队/);
+
+  // ADR-0006: the capability is per agent, not per daemon.
+  const catalogue = {
+    default: 'nini',
+    items: [
+      { id: 'nini', name: 'nini', capabilities: { 'prompt.steer': true, 'prompt.queue': true } },
+      { id: 'opencode', name: 'opencode', capabilities: { 'prompt.steer': false, 'prompt.queue': true } },
+    ],
+  };
+  const nini = { agent: 'nini' };
+  const opencode = { agent: 'opencode' };
+  assert.equal(hasSessionAgentCap(catalogue, nini, 'prompt.steer'), true);
+  assert.equal(hasSessionAgentCap(catalogue, opencode, 'prompt.steer'), false);
+
+  // nini steers → the old hint, never this line.
+  assert.equal(
+    showQueueFallbackHint({
+      running: true,
+      daemonSteer: true,
+      steer: hasSessionAgentCap(catalogue, nini, 'prompt.steer'),
+      queue: hasSessionAgentCap(catalogue, nini, 'prompt.queue'),
+    }),
+    false,
+  );
+  // opencode: daemon steers, this agent does not, Enter queues → explain it.
+  assert.equal(
+    showQueueFallbackHint({
+      running: true,
+      daemonSteer: true,
+      steer: hasSessionAgentCap(catalogue, opencode, 'prompt.steer'),
+      queue: hasSessionAgentCap(catalogue, opencode, 'prompt.queue'),
+    }),
+    true,
+  );
+  // Idle, or no queue to fall back to, or an old daemon: say nothing.
+  assert.equal(
+    showQueueFallbackHint({ running: false, daemonSteer: true, steer: false, queue: true }),
+    false,
+  );
+  assert.equal(
+    showQueueFallbackHint({ running: true, daemonSteer: true, steer: false, queue: false }),
+    false,
+  );
+  assert.equal(
+    showQueueFallbackHint({ running: true, daemonSteer: false, steer: false, queue: true }),
+    false,
+  );
 });

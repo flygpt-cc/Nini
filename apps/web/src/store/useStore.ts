@@ -779,6 +779,11 @@ export const useStore = create<WebStore>()((set, get) => {
   /** Last `turn.finished` seq that refreshed jobs, so a replay cannot refetch. */
   const jobTurnSeen = new Map<string, number>();
   /**
+   * Steer rows whose `turn.steer_dropped{outcome:"queued"}` was already
+   * announced. A reconnect replays the frame; the toast must not repeat.
+   */
+  const steerDropToasted = new Set<string>();
+  /**
    * §28 reconciliation triggers overlap: a foreground resume rebuilds the stream
    * (`server.hello` follows) *and* asks for the queue itself. One read per second
    * per session keeps the pair collapsed while a later reconnect still refetches.
@@ -1115,6 +1120,11 @@ export const useStore = create<WebStore>()((set, get) => {
           ...(result.turn_id ? { steer_of: result.turn_id } : {}),
           steer_state: 'pending',
         });
+        // 「点了没反应」: the chip alone is easy to miss, so say out loud that
+        // the steer is accepted and takes effect at the next step. A later
+        // `turn.steer_dropped{outcome:"queued"}` (no tool boundary in this turn)
+        // is announced separately by `handleEvent`.
+        get().notify(t('steer.accepted'), 'info');
         return 'sent';
       }
       // `delivered:"turn"` (idle-race degradation) or a legacy 200: a normal
@@ -2785,6 +2795,33 @@ export const useStore = create<WebStore>()((set, get) => {
         if (event.seq > seen) {
           jobTurnSeen.set(event.session, event.seq);
           void get().loadJobs(event.session, { force: true });
+        }
+      }
+      // ADR-0007 §4.3: a steer can only land at a step boundary. A pure-text
+      // turn has none, so the service turns it into a queued prompt — the chip
+      // changes, but a user watching the transcript sees "nothing happened".
+      // Say it once per message id (a reconnect replays the same frame).
+      // `discarded` is a **withdrawal** the user asked for: no toast.
+      if (event.type === 'turn.steer_dropped') {
+        const data = (event.data ?? {}) as {
+          message_id?: unknown;
+          outcome?: unknown;
+          position?: unknown;
+        };
+        const messageId = typeof data.message_id === 'string' ? data.message_id : '';
+        const queued = data.outcome !== 'discarded';
+        if (messageId && queued && !steerDropToasted.has(messageId)) {
+          steerDropToasted.add(messageId);
+          // Bound the memory to this session's lifetime of steers.
+          if (steerDropToasted.size > 200) steerDropToasted.clear();
+          const position =
+            typeof data.position === 'number' && data.position >= 1 ? data.position : null;
+          get().notify(
+            position === null
+              ? t('steer.dropped.queuedAny')
+              : t('steer.dropped.queued', { position }),
+            'info',
+          );
         }
       }
       // Never write the store once per event: a hot stream would interleave

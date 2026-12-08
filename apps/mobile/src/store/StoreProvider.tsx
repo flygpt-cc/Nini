@@ -426,6 +426,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
    */
   const helloSeenRef = useRef(false);
   /**
+   * Steer rows whose `turn.steer_dropped{outcome:"queued"}` notice already fired.
+   * A reconnect replays the frame; the toast must not repeat.
+   */
+  const steerDropToastedRef = useRef(new Set<string>());
+  /**
    * §28 reconciler, filled once its `useCallback` is declared below. The event
    * stream is started earlier in render order, so it reads the ref at hello time
    * instead of depending on a `const` that is not initialized yet.
@@ -520,6 +525,34 @@ export function StoreProvider({ children }: PropsWithChildren) {
               ? data.session_id
               : null;
         if (sessionId !== null && sessionId === openSessionRef.current) void loadJobs(sessionId);
+      }
+      // ADR-0007 §4.3: a steer only lands at a step boundary, and a pure-text
+      // turn has none — the service turns it into a queued prompt. The chip
+      // changes, but nothing else tells the user their 插话 did not land. One
+      // toast per message id (a reconnect replays the same frame); `discarded`
+      // is a withdrawal the user asked for, so it stays silent.
+      if (event.type === 'turn.steer_dropped') {
+        const data = (event.data ?? {}) as {
+          message_id?: unknown;
+          outcome?: unknown;
+          position?: unknown;
+        };
+        const messageId = typeof data.message_id === 'string' ? data.message_id : '';
+        const queued = data.outcome !== 'discarded';
+        if (messageId && queued && !steerDropToastedRef.current.has(messageId)) {
+          steerDropToastedRef.current.add(messageId);
+          if (steerDropToastedRef.current.size > 200) steerDropToastedRef.current.clear();
+          const position =
+            typeof data.position === 'number' && data.position >= 1 ? data.position : null;
+          dispatch({
+            type: 'notice',
+            text:
+              position === null
+                ? t('mobile.steer.droppedQueuedAny')
+                : t('mobile.steer.droppedQueued', { position }),
+            reason: 'steer_queued',
+          });
+        }
       }
     },
     [loadJobs],

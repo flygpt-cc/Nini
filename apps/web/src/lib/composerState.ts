@@ -80,3 +80,28 @@ export interface SteerHintInput {
 export function showSteerHint(input: SteerHintInput): boolean {
   return input.running && input.hasDraft && input.steer;
 }
+
+export interface QueueFallbackHintInput {
+  /** A turn is running on this session. */
+  running: boolean;
+  /** The daemon advertises `prompt.steer` at all. */
+  daemonSteer: boolean;
+  /** …and this conversation's agent supports it (`steerOn`). */
+  steer: boolean;
+  /** Enter queues on this session (`prompt.queue`), so the hint's promise is true. */
+  queue: boolean;
+}
+
+/**
+ * Should the context row explain *why* Enter queues instead of steering?
+ *
+ * `opencode` / `workbuddy` advertise the daemon capability but not the agent
+ * one, so Enter queues and nothing visibly "steers". Without a line saying so,
+ * the user reads the missing steer as a broken button. Shown for the whole
+ * running turn (not just with a draft): the point is to say it **before** they
+ * press Enter. A daemon that has no `prompt.steer` at all is not this case (its
+ * Enter is an ordinary send, which already answers with the busy banner).
+ */
+export function showQueueFallbackHint(input: QueueFallbackHintInput): boolean {
+  return input.running && input.daemonSteer && !input.steer && input.queue;
+}

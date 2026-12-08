@@ -404,10 +404,15 @@ test('the steer hint only appears while a turn runs with a draft', () => {
 
   const chat = source(CHAT_SRC);
   // The screen gates it on `running && hasDraft`, then feeds the context row.
+  // 2026-12-08: an agent that cannot steer (opencode / workbuddy) gets the
+  // 「该 agent 不支持运行中插话 · 发送将排队」line for the whole running turn —
+  // no draft needed, because it explains the *tap* before it happens.
   assert.match(
     chat,
-    /const steerHint = running && hasDraft \? composerHintKey\(composerInput\) : null;/,
+    /const steerHint =\s*\n\s*running && hasDraft\s*\n\s*\? composerHintKey\(\{ \.\.\.composerInput, steerUnavailable \}\)/,
   );
+  assert.match(chat, /: running && steerUnavailable\s*\n\s*\? 'mobile\.steer\.unavailableHint'/);
+  assert.match(chat, /const steerUnavailable = canSteerDaemon && !canSteer && canQueue;/);
   assert.match(chat, /hint=\{steerHint \? t\(steerHint\) : null\}/);
   // Rendered at the tail of the context row, after the scrollable chips.
   const bar = source(BAR_SRC);

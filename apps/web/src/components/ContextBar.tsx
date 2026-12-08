@@ -46,7 +46,8 @@ import { ProjectMenu } from './ProjectSwitcher';
 export function ContextBar({
   steerHint = false,
   steerQueue = true,
-}: { steerHint?: boolean; steerQueue?: boolean } = {}) {
+  steerUnavailable = false,
+}: { steerHint?: boolean; steerQueue?: boolean; steerUnavailable?: boolean } = {}) {
   // Every label here is copy (`agent 在创建会话时确定…`), so a language flip
   // must re-render the whole bar.
   useLang();
@@ -292,11 +293,20 @@ export function ContextBar({
         )}
 
         {/* 唯一保留的键盘提示：运行中 + 有草稿才出现，行尾弱化一句。 */}
-        {steerHint && (
+        {steerUnavailable ? (
+          // 该 agent 不支持插话（opencode / workbuddy）：回车会排队，先说清楚。
+          <span
+            className="context-steer-hint"
+            data-composer-steer-hint="unavailable"
+            title={t('context.steerUnavailable')}
+          >
+            {t('context.steerUnavailable')}
+          </span>
+        ) : steerHint ? (
           <span className="context-steer-hint" data-composer-steer-hint="1">
             {steerQueue ? t('context.steerHint') : t('context.steerHint.noQueue')}
           </span>
-        )}
+        ) : null}
       </div>
 
       {dialog && (

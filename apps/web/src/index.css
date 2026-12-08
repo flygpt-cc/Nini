@@ -6033,6 +6033,20 @@ html.nini-bg *::after {
   color: var(--indigo-soft);
 }
 
+/*
+ * Position 1 has nothing to promote, so it renders this *static* label instead
+ * of a disabled button: no border, no hover, no pointer — nothing that reads as
+ * "clickable, try again". It keeps the row's rhythm (same font size + padding).
+ */
+.queue-at-head {
+  flex: none;
+  padding: 2px 7px;
+  color: var(--text-faint);
+  font-size: 11px;
+  pointer-events: none;
+  user-select: none;
+}
+
 .queue-remove {
   color: var(--text-muted);
 }

@@ -429,9 +429,19 @@ test('14. 只有「运行中 && 有草稿 && 支持 steer」才在上下文行�
 
   // 组件接线：Composer 计算 boolean → ContextBar 只在 true 时渲染。
   assert.match(COMPOSER, /const steerHint = showSteerHint\(\{ running, hasDraft, steer: steerOn \}\)/);
-  assert.match(COMPOSER, /<ContextBar steerHint=\{steerHint\} steerQueue=\{queueOn\} \/>/);
-  assert.match(CONTEXT_BAR, /\{steerHint && \(/);
+  // 2026-12-08：同一行还要传「该 agent 不支持运行中插话」的解释位
+  // （opencode / workbuddy：daemon 支持、agent 不支持 → 回车排队）。
+  assert.match(
+    COMPOSER,
+    /const steerUnavailable = showQueueFallbackHint\(\{/,
+  );
+  assert.match(COMPOSER, /steerQueue=\{queueOn\}/);
+  assert.match(COMPOSER, /steerUnavailable=\{steerUnavailable\}/);
+  // 行尾提示仍然只在判据为 true 时渲染（现在是「解释位 / 插话提示 / 无」三选一）。
+  assert.match(CONTEXT_BAR, /\{steerUnavailable \? \(/);
+  assert.match(CONTEXT_BAR, /: steerHint \? \(/);
   assert.match(CONTEXT_BAR, /data-composer-steer-hint="1"/);
+  assert.match(CONTEXT_BAR, /data-composer-steer-hint="unavailable"/);
   // 行尾一句 11px 弱化文案。
   assert.match(norm(ruleBody(CSS, '.context-steer-hint', 0, { topLevel: true })), /font-size: 11px/);
   assert.match(norm(ruleBody(CSS, '.context-steer-hint', 0, { topLevel: true })), /margin-left: auto/);

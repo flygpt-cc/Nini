@@ -79,6 +79,13 @@ class FakeQueueService {
     this.promotes = [];
     this.deletes = [];
     this.aborts = 0;
+    /**
+     * Steer scenario: the multi-agent daemon (`agents.multi` + `prompt.steer`)
+     * and the agent this session is bound to. `null` = the plain single-agent
+     * daemon every other scenario runs against, byte for byte.
+     */
+    this.steerAgentScenario = false;
+    this.sessionAgent = null;
   }
 
   async handle(req, res, url) {
@@ -93,7 +100,9 @@ class FakeQueueService {
         version: '0.1.0-queue',
         protocol: 1,
         workspace: '/tmp/nini-queue',
-        capabilities: ['files'],
+        capabilities: this.steerAgentScenario
+          ? ['files', 'agents.multi', 'prompt.steer', 'prompt.queue']
+          : ['files'],
         model: 'deepseek-flash',
         model_source: 'file',
         provider_id: 'deepseek-mainland',
@@ -108,13 +117,37 @@ class FakeQueueService {
       this.json(res, 200, []);
       return true;
     }
+    if (req.method === 'GET' && pathname === '/api/agents') {
+      // ADR-0006: `prompt.steer` is per agent. `opencode` is the agent that
+      // cannot be steered mid-turn (the case the composer must explain).
+      this.json(res, 200, {
+        default: 'nini',
+        items: [
+          {
+            id: 'nini',
+            name: 'nini',
+            default: true,
+            running: true,
+            capabilities: { 'prompt.steer': true, 'prompt.queue': true },
+          },
+          {
+            id: 'opencode',
+            name: 'opencode',
+            default: false,
+            running: true,
+            capabilities: { 'prompt.steer': false, 'prompt.queue': true },
+          },
+        ],
+      });
+      return true;
+    }
     if (req.method === 'GET' && pathname === '/api/sessions') {
-      this.json(res, 200, { items: [{ ...SESSION, queue_len: this.items.length }] });
+      this.json(res, 200, { items: [this.sessionRow()] });
       return true;
     }
     if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/snapshot`) {
       this.json(res, 200, {
-        session: { ...SESSION, queue_len: this.items.length },
+        session: { ...this.sessionRow() },
         messages: [],
         parts: [],
         last_seq: this.seq,
@@ -235,6 +268,15 @@ class FakeQueueService {
 
     this.json(res, 404, { code: 'not_found', message: `no route for ${req.method} ${pathname}` });
     return true;
+  }
+
+  /** One session row, carrying the agent it is bound to (ADR-0006). */
+  sessionRow() {
+    return {
+      ...SESSION,
+      queue_len: this.items.length,
+      ...(this.sessionAgent ? { agent: this.sessionAgent } : {}),
+    };
   }
 
   attachWebSocket(server) {
@@ -375,6 +417,23 @@ async function runScenario({ runner, page, service }) {
     'prompt 体带 queue:true',
     service.prompts.length >= 2 && service.prompts.every((body) => body.queue === true),
     JSON.stringify(service.prompts.map((body) => ({ queue: body.queue }))),
+  );
+  runner.check(
+    '队首行是「已在队首」静态标签，不再给一个装了可点的 ↑',
+    (await evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll('.queue-row'));
+      const head = rows.find((el) => el.dataset.position === '1');
+      if (!head) return false;
+      return !head.querySelector('.queue-promote') && !!head.querySelector('.queue-at-head');
+    })()`)) === true,
+  );
+  runner.check(
+    '非队首行仍有「↑ 插队」按钮',
+    (await evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll('.queue-row'));
+      const tail = rows.find((el) => el.dataset.position === '2');
+      return Boolean(tail && tail.querySelector('button.queue-promote'));
+    })()`)) === true,
   );
   await shoot(page, 'queue-web.png');
 
@@ -621,6 +680,73 @@ async function runNarrowScenario({ runner, cdp, base, service }) {
   await shoot(page, 'queue-web-dark.png');
 }
 
+/**
+ * Agent that cannot be steered (opencode): the composer must say *why* Enter
+ * queues instead of leaving the send looking dead. A nini session is opened the
+ * same way to prove the line is not shown there (steer works).
+ */
+async function runSteerHintScenario({ runner, cdp, base, service }) {
+  const openConsole = async (agent) => {
+    service.steerAgentScenario = true;
+    service.sessionAgent = agent;
+    const page = await openPage(cdp, 'about:blank');
+    await page.send('Page.navigate', { url: `${base}/connect` });
+    const { evaluate, waitFor } = page;
+    const check = makeMust(runner, waitFor);
+    await check('steer 场景：连接页渲染', `!!document.querySelector('.mode-switch')`, 20000);
+    await evaluate(setterExpression('input[name="baseUrl"]', ''));
+    await evaluate(setterExpression('input[name="token"]', TOKEN));
+    await evaluate(clickExpression('button[type="submit"]'));
+    await check('steer 场景：进入控制台', `!!document.querySelector('.topbar')`, 20000);
+    await check('steer 场景：会话加载', `document.body.textContent.includes('Queue session')`, 15000);
+    return { page, evaluate, waitFor, check };
+  };
+
+  // --- opencode: the explanation line, for the whole running turn ----------
+  {
+    const { page, evaluate, check } = await openConsole('opencode');
+    await check(
+      'opencode 会话：输入框说明「该 agent 不支持运行中插话」',
+      `(() => {
+        const hint = document.querySelector('[data-composer-steer-hint="unavailable"]');
+        return Boolean(hint) && (hint.textContent || '').includes('该 agent 不支持运行中插话');
+      })()`,
+      10000,
+    );
+    await check(
+      '同一条写明回车会排队',
+      `(document.querySelector('[data-composer-steer-hint="unavailable"]')?.textContent || '').includes('回车将排队')`,
+    );
+    runner.check(
+      'opencode 会话不再显示旧的「⏎ 插话」提示',
+      (await evaluate(`!document.querySelector('[data-composer-steer-hint="1"]')`)) === true,
+    );
+    await typeDraft(evaluate, '这条会排队');
+    await sleep(200);
+    runner.check(
+      '有草稿时也不会误报「插话」',
+      (await evaluate(`!document.querySelector('[data-composer-steer-hint="1"]')`)) === true,
+      String(await evaluate(`document.querySelector('[data-composer-steer-hint]')?.textContent || ''`)),
+    );
+    await shoot(page, 'queue-web-steer-unavailable.png');
+  }
+
+  // --- nini: steer works, so that line must NOT appear --------------------
+  {
+    const { page, evaluate, check } = await openConsole('nini');
+    runner.check(
+      'nini 会话不显示「该 agent 不支持插话」',
+      (await evaluate(`!document.querySelector('[data-composer-steer-hint="unavailable"]')`)) === true,
+    );
+    await typeDraft(evaluate, '这条会插话');
+    await check(
+      'nini 会话仍然是「⏎ 插话 · 排队」提示',
+      `(document.querySelector('[data-composer-steer-hint="1"]')?.textContent || '').includes('插话')`,
+      10000,
+    );
+  }
+}
+
 async function main() {
   const runner = createRunner();
   const state = { service: null, staticServer: null, chrome: null, cdp: null };
@@ -663,6 +789,12 @@ async function main() {
     try {
       await runScenario({ runner, page, service: state.service });
       await runNarrowScenario({
+        runner,
+        cdp: state.cdp,
+        base: webBase,
+        service: state.service,
+      });
+      await runSteerHintScenario({
         runner,
         cdp: state.cdp,
         base: webBase,
