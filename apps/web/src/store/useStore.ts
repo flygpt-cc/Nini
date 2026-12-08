@@ -110,6 +110,14 @@ import {
   QUEUE_MAX,
 } from '../lib/queue';
 import { EMPTY_CONSOLE_LOG, mergeItems, type ConsoleLogRecord } from '../lib/consoleLog';
+import {
+  compactPath,
+  compactRequestBody,
+  parseCompaction,
+  parseCompactResult,
+  preserveCompaction,
+  type CompactResult,
+} from '../lib/compact';
 import type { PromptAttachment } from '../lib/upload';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from '../lib/pendingTurn';
 import { buildPromptBody, type Delivery } from '../lib/steer';
@@ -531,6 +539,25 @@ export interface WebStore extends DataState {
    * queue-clearing semantics are identical (`/stop` shows its own copy).
    */
   abort(options?: { silent?: boolean }): Promise<void>;
+  /**
+   * `/compact` (API §24): `POST /api/sessions/{id}/compact` with `{keep}`.
+   *
+   * Only the request + tolerant parse live here; the *decision* (is a turn
+   * running? does the daemon advertise `context.compact`?) and every word of
+   * copy live in `lib/compact.ts`. The typed refusals (`turn_running`,
+   * `compact_running`, `nothing_to_compact`, `compact_unsupported`) reject with
+   * their `code`/`status` so the caller can name them instead of guessing.
+   */
+  compactSession(sessionId: string, keep: number): Promise<CompactResult>;
+  /**
+   * Re-read one session's snapshot (the composer's `/compact` follow-up).
+   *
+   * `droppedMessages` is attached to the refreshed `session.compaction` — the
+   * session row does not carry it, but a live compaction knows how many
+   * messages it folded, and the divider states that number only when it is
+   * really known. A failed refresh is silent: the compaction already happened.
+   */
+  refreshSessionSnapshot(sessionId: string, options?: { droppedMessages?: number }): Promise<void>;
   /**
    * ADR-0007 stage 3: take a steer chip back into the composer.
    *
@@ -1464,7 +1491,15 @@ export const useStore = create<WebStore>()((set, get) => {
         throw new NiniApiError(500, 'bad_payload', 'service 返回了无法解析的快照');
       return {
         ...mergeHistory(get(), id, page.snapshot.messages, page.snapshot.parts),
-        sessions: { ...get().sessions, [page.snapshot.session.id]: page.snapshot.session },
+        sessions: {
+          ...get().sessions,
+          // A snapshot row has no `compaction` (the list/detail do); keep the
+          // one the row already carries so `/compact`'s divider survives.
+          [page.snapshot.session.id]: preserveCompaction(
+            page.snapshot.session,
+            get().sessions[page.snapshot.session.id],
+          ),
+        },
         historyLoaded: { ...get().historyLoaded, [id]: true },
         history: { ...get().history, [id]: page.history },
       };
@@ -1625,7 +1660,16 @@ export const useStore = create<WebStore>()((set, get) => {
           since = snapshot.last_seq;
           set((state) => ({
             ...mergeHistory(state, activeSessionId, snapshot.messages, snapshot.parts),
-            sessions: { ...state.sessions, [snapshot.session.id]: snapshot.session },
+            // A snapshot row has no `compaction` (the list/detail do): keep the
+            // one the first session page already carried, or the `/compact`
+            // divider would vanish the moment the console connects.
+            sessions: {
+              ...state.sessions,
+              [snapshot.session.id]: preserveCompaction(
+                snapshot.session,
+                state.sessions[snapshot.session.id],
+              ),
+            },
             lastSeq: snapshot.last_seq,
             historyLoaded: { ...state.historyLoaded, [activeSessionId]: true },
             history: { ...state.history, [activeSessionId]: page.history },
@@ -3140,6 +3184,53 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!options?.silent) get().notify('已请求中断当前回合', 'info');
       // §28.5: abort clears the FIFO. The service broadcasts
       // `queue.cleared{reason:"abort"}` (seq-ordered), which empties the strip.
+    },
+
+    compactSession: async (sessionId, keep) => {
+      const transport = get().transport;
+      if (!transport) throw new NiniApiError(0, 'offline', '还没有连接到 service');
+      const raw = await transport.transport.request<unknown>(
+        'POST',
+        compactPath(sessionId),
+        compactRequestBody(keep),
+      );
+      const result = parseCompactResult(raw);
+      if (!result) throw new NiniApiError(500, 'bad_payload', 'service 返回了无法解析的压缩结果');
+      return result;
+    },
+
+    refreshSessionSnapshot: async (sessionId, options) => {
+      const transport = get().transport;
+      if (!transport) return;
+      try {
+        const page = await requests.run((signal) =>
+          fetchSnapshotPage(transport, sessionId, INITIAL_PAGE, { signal, cache: false }),
+        );
+        if (get().transport !== transport || !page.snapshot) return;
+        const snapshot = page.snapshot;
+        // A snapshot row omits `compaction`; keep the row's known one (list /
+        // detail / `context.compacted`) instead of erasing the divider.
+        const next = preserveCompaction(snapshot.session, get().sessions[sessionId]);
+        // A live `/compact` knows how many messages it folded; the session row
+        // does not (API §24.4). Keep that number attached to the refreshed
+        // `compaction` so the transcript divider can state it until the page is
+        // reloaded — never turn `count` (compaction runs) into a message count.
+        const dropped = options?.droppedMessages ?? 0;
+        const compaction = parseCompaction(next.compaction);
+        const session =
+          compaction && dropped > 0
+            ? { ...next, compaction: { ...compaction, dropped_messages: dropped } }
+            : next;
+        set({
+          ...mergeHistory(get(), sessionId, snapshot.messages, snapshot.parts),
+          sessions: { ...get().sessions, [session.id]: session },
+          history: { ...get().history, [sessionId]: page.history },
+        });
+      } catch {
+        // Silent: the compaction already succeeded, and the next event / reopen
+        // reads the same state. A failed refresh must not undo the toast.
+        return;
+      }
     },
 
     resolvePermission: async (id, decision, options) => {

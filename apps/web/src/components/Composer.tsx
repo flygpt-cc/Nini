@@ -25,6 +25,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react';
 
 import { hasSessionAgentCap } from '../lib/agentCaps';
+import {
+  COMPACT_CAPABILITY,
+  COMPACT_COMMAND,
+  COMPACT_RUNNING_KEY,
+  isCompactCommand,
+  runCompactCommand,
+} from '../lib/compact';
 import { COMMANDS, commandSearchText, type CommandId } from '../lib/composerCommands';
 import { handleConsoleLogSubmit } from '../lib/consoleLog';
 import { composerVisual, showQueueFallbackHint, showSteerHint } from '../lib/composerState';
@@ -202,6 +209,8 @@ export function Composer() {
   const newSession = useStore((state) => state.newSession);
   const notify = useStore((state) => state.notify);
   const abort = useStore((state) => state.abort);
+  const compactSession = useStore((state) => state.compactSession);
+  const refreshSessionSnapshot = useStore((state) => state.refreshSessionSnapshot);
   /** `prompt.steer` gates every new key/Stop/break behaviour (§5). */
   const capabilities = useStore((state) => state.server?.capabilities);
   /**
@@ -213,11 +222,23 @@ export function Composer() {
   const daemonSteer = supportsSteer(capabilities);
   const steerOn = daemonSteer && hasSessionAgentCap(agents, session, 'prompt.steer');
   const queueOn = hasSessionAgentCap(agents, session, 'prompt.queue');
+  /**
+   * `/compact` (API §24): the daemon advertises `context.compact` only when an
+   * engine that owns its stored transcript is connected. A missing bit is an
+   * older daemon — the command answers "not supported" without a request.
+   */
+  const compactSupported = Array.isArray(capabilities) && capabilities.includes(COMPACT_CAPABILITY);
   /** Menu copy (group titles, hints) is `t()`-built inside a memo: re-render
    *  and re-compute when the language flips. */
   const lang = useLang();
 
   const [text, setText] = useState('');
+  /**
+   * `/compact` 在跑（模型调用 + 快照刷新期间）。与回合运行态共用同一套 running
+   * 视觉（呼吸的 indigo 边），只是不出现 Stop 按钮 —— 这里没有一个回合可停。
+   */
+  const [compacting, setCompacting] = useState(false);
+  const compactingRef = useRef(false);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [active, setActive] = useState(0);
   /** Which page of the skills list is on screen; reset when the query changes. */
@@ -305,6 +326,7 @@ export function Composer() {
     connected &&
     !sending &&
     !uploadingAttachment &&
+    !compacting &&
     canSendPrompt(text, readyAttachments);
 
   // One weight ladder for all three clients (`docs/brand/COMPOSER.md`).
@@ -312,13 +334,15 @@ export function Composer() {
   const offline = !session || !connected;
   const visual = composerVisual({
     offline,
-    running,
+    // `/compact` reuses the running weight (breathing indigo edge) instead of
+    // inventing a second busy look; only the Stop square is withheld below.
+    running: running || compacting,
     hasText: hasDraft,
     focused,
     sendable: canSend,
   });
   /** A turn in flight offers stop; a draft offers send. Never two filled squares. */
-  const showStop = visual.primary === 'stop';
+  const showStop = visual.primary === 'stop' && !compacting;
 
   // ---------------------------------------------------------------- triggers
   const syncTrigger = useCallback((value: string, caret: number) => {
@@ -665,6 +689,12 @@ export function Composer() {
           notify: (_notice, key) => notify(t(key), 'info'),
         });
         break;
+      case 'compact':
+        // Palette pick == typing it: the same guarded path, no prompt send.
+        // The draft may still be the half-typed trigger (`/com`) — a palette
+        // pick means "run the command", so fall back to the bare `/compact`.
+        void submitCompact(isCompactCommand(text) ? text : COMPACT_COMMAND);
+        break;
       case 'files':
         window.dispatchEvent(new CustomEvent('nini:open-panel', { detail: 'files' }));
         break;
@@ -936,7 +966,51 @@ export function Composer() {
     [],
   );
 
+  /**
+   * `/compact` (API §24): clear the draft first (the field then shows 「压缩中…」
+   * for the length of the model call), run the command, and only put the text
+   * back when the argument was malformed — a usage line must never eat what the
+   * user typed. Never a `POST /prompt`: the only write is `POST …/compact`.
+   */
+  const submitCompact = async (command: string = text) => {
+    if (compactingRef.current) return;
+    const draft = command;
+    const target = session?.id ?? null;
+    setText('');
+    setTrigger(null);
+    setMenuSuppressed(true);
+    focusEnd();
+    const outcome = await runCompactCommand({
+      text: draft,
+      sessionId: target,
+      running,
+      supported: compactSupported,
+      compact: async (id, keep) => {
+        compactingRef.current = true;
+        setCompacting(true);
+        try {
+          return await compactSession(id, keep);
+        } finally {
+          compactingRef.current = false;
+          setCompacting(false);
+        }
+      },
+      notify: ({ key, params, level }) => notify(t(key, params), level),
+      refresh: (result) => {
+        if (!target) return;
+        return refreshSessionSnapshot(target, { droppedMessages: result.dropped_messages });
+      },
+    });
+    if (outcome.kind === 'bad-arg') {
+      setText(draft);
+      focusEnd(draft.length);
+    }
+  };
+
   const submit = async (options?: { priority?: boolean; delivery?: Delivery }) => {
+    // A compaction holds the transcript the daemon would summarise, and this
+    // composer must not fire a second one: repeat Enter is a no-op, not a toast.
+    if (compactingRef.current) return;
     // `/stop` is a **local** command: it ends the running turn and never reaches
     // `sendPrompt`. The check sits before every other branch so a closed `/`
     // menu (Esc) followed by Enter cannot turn `/stop` into a prompt either.
@@ -951,6 +1025,14 @@ export function Composer() {
       setTrigger(null);
       setMenuSuppressed(true);
       focusEnd();
+      return;
+    }
+    // `/compact` is a **local** command too: the service folds the older
+    // transcript into a summary (`POST …/compact`) and this composer never sends
+    // `POST /prompt` for it. Same layer as `/stop` and `/consolelog`, and before
+    // `canSend` so a `/` menu closed with Esc cannot leak the word as a prompt.
+    if (isCompactCommand(text)) {
+      void submitCompact();
       return;
     }
     if (!canSend) return;
@@ -1158,11 +1240,13 @@ export function Composer() {
     }
   };
 
-  const placeholder = session
-    ? connected
-      ? t('composer.placeholder')
-      : t('status.offlineComposer')
-    : t('composer.placeholder.noSession');
+  const placeholder = compacting
+    ? t(COMPACT_RUNNING_KEY)
+    : session
+      ? connected
+        ? t('composer.placeholder')
+        : t('status.offlineComposer')
+      : t('composer.placeholder.noSession');
 
   // 2026-12-07：常驻的键盘提示/`输入`标签整行删掉（用户反馈「输入框无用的文案也
   // 去掉」）。键盘只在**真的有用**时说一次：回合运行中且有草稿，会在上下文行尾部
@@ -1185,6 +1269,8 @@ export function Composer() {
       role="group"
       aria-label={t('composer.aria')}
       data-state={visual.state}
+      data-compacting={compacting ? '1' : undefined}
+      aria-busy={compacting || undefined}
       onFocus={() => setFocused(true)}
       onBlur={(event) => {
         // Focus moving between the textarea and the send/attach buttons stays

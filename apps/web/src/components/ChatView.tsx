@@ -22,6 +22,7 @@ import {
 } from '../lib/checkpoint';
 import { errorCopyText, messageCopyAction } from '../lib/copySource';
 import { hasSessionAgentCap } from '../lib/agentCaps';
+import { compactionAnchorKey, compactionDivider, parseCompaction } from '../lib/compact';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
@@ -704,6 +705,25 @@ export function ChatView({
   const loopFinish = useMemo(() => loopFinishDivider(loopState), [loopState]);
 
   /**
+   * `/compact` 转录分隔（API §24.4）：会话行带 `{count, at, floor, summary_chars}`，
+   * 分隔线只锚在 `floor` 那条消息所在的块上 —— 定位不到（比已加载窗口更早、
+   * 或被隐藏）就什么都不画，绝不猜一个位置。
+   *
+   * 文案里的「折叠 N 条」只来自**本次** `/compact` 的 `dropped_messages`；
+   * 冷启动读到的会话行没有这个数，就用无数字的通用文案（`count` 是压缩了几次，
+   * 不是几条，绝不拿来充数）。
+   */
+  const compaction = parseCompaction(session?.compaction);
+  const compactionFloor = compaction?.floor ?? null;
+  const compactionAnchor = useMemo(
+    () => compactionAnchorKey(blocks, compactionFloor),
+    [blocks, compactionFloor],
+  );
+  const compactionText = compaction
+    ? t(compactionDivider(compaction).key, compactionDivider(compaction).params)
+    : null;
+
+  /**
    * Part id → 推理步序（数据仍带步号，界面只显示 `▸ 推理`），以 prop 传给每条消息里的推理块。
    * 跟 `blocks` 一样只依赖**结构**：delta 不重建这张表，收起态的标记因此是一行
    * 不会跳的常量文本。`partById` 只用来读 `type`（part 创建时确定、永不变化），
@@ -1174,6 +1194,15 @@ export function ChatView({
             return (
               <Fragment key={block.key}>
                 {loopDivider && <LoopDivider text={loopDivider} />}
+                {compactionText && block.key === compactionAnchor && (
+                  <div
+                    className="compact-divider"
+                    data-testid="compact-divider"
+                    role="separator"
+                  >
+                    <span>{compactionText}</span>
+                  </div>
+                )}
                 {block.kind === 'message' ? (
                   <MessageRow id={block.id} steps={reasoningSteps} />
                 ) : block.kind === 'system' ? (

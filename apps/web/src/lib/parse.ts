@@ -25,6 +25,7 @@ import type {
 } from './types';
 import type { AttachmentState } from './upload';
 import type { SteerState } from './steer';
+import { parseCompaction } from './compact';
 
 export function rec(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -68,7 +69,7 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
   if (!id) return null;
   const status = str(r.status, 'idle') as SessionStatus;
   const queueLen = num(r.queue_len, 0);
-  return {
+  const session: Session = {
     id,
     title: str(r.title, '未命名会话'),
     cwd: typeof r.cwd === 'string' ? r.cwd : null,
@@ -103,6 +104,12 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
         ? (r.subagent_summary as Record<string, unknown>)
         : null,
   };
+  // `/compact` (API §24.4): the optional block a compacted session carries —
+  // `{count, at, floor, summary_chars}`. Attached only when it has a `floor`, so
+  // a never-compacted row keeps exactly the pre-feature shape (no `null` key).
+  const compaction = parseCompaction(r.compaction);
+  if (compaction) session.compaction = compaction;
+  return session;
 }
 
 export function parseMessage(raw: unknown, fallbackSession = ''): Message | null {

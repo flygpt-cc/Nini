@@ -26,6 +26,7 @@ import {
   type ConsoleLogLiveState,
 } from '../lib/consoleLog';
 import { appendCheckpoint, type CheckpointEntry, type CheckpointPause } from '../lib/checkpoint';
+import { parseCompaction, preserveCompaction } from '../lib/compact';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
@@ -713,8 +714,10 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
 
     case 'session.created':
     case 'session.updated': {
-      const session = parseSession(data.session, sessionId ?? '');
-      if (!session) return null;
+      const parsed = parseSession(data.session, sessionId ?? '');
+      if (!parsed) return null;
+      // `session.updated` may not carry `compaction`; keep the known one.
+      const session = preserveCompaction(parsed, state.sessions[parsed.id]);
       const sessions = { ...state.sessions, [session.id]: session };
       // Contract §32: a pinned session stays in the pin block and out of the
       // timeline; unpinning must put it back where `updated_at` earns it.
@@ -753,6 +756,25 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       return patchSession(state, parentId, {
         subagent_summary: total > 0 ? summary : null,
       });
+    }
+
+    case 'context.compacted': {
+      // `/compact` (API §24.5): the session row now carries `compaction`, and
+      // the transcript divider anchors on its `floor`. The event also says how
+      // many messages *this* call folded — keep it (the session row never has
+      // it) so the divider can state the real number instead of `count`
+      // (compaction runs). An unknown session is ignored, like every event.
+      const id = str(data.session, sessionId ?? '');
+      const compaction = parseCompaction({
+        count: data.count,
+        at: data.at,
+        floor: data.floor,
+        summary_chars: data.summary_chars,
+        dropped_messages: data.dropped_messages,
+      });
+      if (!id || !compaction) return null;
+      if (!state.sessions[id]) return null;
+      return patchSession(state, id, { compaction });
     }
 
     case 'console.call.started': {
