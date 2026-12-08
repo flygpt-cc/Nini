@@ -330,7 +330,7 @@ def test_status_follows_the_live_recorded_address(
 def test_service_section_pins_the_port_and_host(tmp_path: Path) -> None:
     """`[service] port` is the machine's fixed address, not a per-start guess."""
     cfg = tmp_path / "config.toml"
-    cfg.write_text("[service]\nport = 4555\nhost = \"0.0.0.0\"\n", encoding="utf-8")
+    cfg.write_text('[service]\nport = 4555\nhost = "0.0.0.0"\n', encoding="utf-8")
     loaded = config.load_config(cfg)
     assert loaded.service_port == 4555
     assert loaded.service_host == "0.0.0.0"
@@ -341,7 +341,7 @@ def test_service_section_pins_the_port_and_host(tmp_path: Path) -> None:
 
 def test_a_bad_service_port_warns_and_keeps_4096(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
-    cfg.write_text("[service]\nport = \"nope\"\n", encoding="utf-8")
+    cfg.write_text('[service]\nport = "nope"\n', encoding="utf-8")
     loaded = config.load_config(cfg)
     assert loaded.service_port == 4096
     assert any("service.port" in warning for warning in loaded.warnings)
@@ -350,7 +350,7 @@ def test_a_bad_service_port_warns_and_keeps_4096(tmp_path: Path) -> None:
 def test_an_explicit_service_url_still_beats_the_pinned_port(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     cfg.write_text(
-        "service_url = \"http://127.0.0.1:9999\"\n[service]\nport = 4555\n",
+        'service_url = "http://127.0.0.1:9999"\n[service]\nport = 4555\n',
         encoding="utf-8",
     )
     loaded = config.load_config(cfg)

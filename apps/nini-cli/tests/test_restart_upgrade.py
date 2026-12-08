@@ -171,9 +171,7 @@ def test_restart_falls_back_to_defaults_with_a_hint_when_ps_fails(
     )
     assert result is None
     assert any("4096" in message for message in messages)
-    assert (
-        t("cli.restart.stateDefault", port=4096, workspace=str(Path.cwd())) in messages
-    )
+    assert t("cli.restart.stateDefault", port=4096, workspace=str(Path.cwd())) in messages
 
 
 def test_an_explicit_port_is_not_reported_as_a_fallback_to_4096(
@@ -190,9 +188,9 @@ def test_an_explicit_port_is_not_reported_as_a_fallback_to_4096(
     )
     assert result is None
     assert not any("4096" in message for message in messages), messages
-    assert t(
-        "cli.restart.stateExplicit", port=4177, workspace=str(isolated_home / "proj")
-    ) in messages
+    assert (
+        t("cli.restart.stateExplicit", port=4177, workspace=str(isolated_home / "proj")) in messages
+    )
 
 
 # ------------------------------------------------------------ 4/5. stop & start

@@ -230,8 +230,7 @@ def _service_section(data: dict[str, object], source: Path, config: Config) -> N
     if port is not None:
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             config.warnings.append(
-                f"{source}: `service.port` must be an integer 1–65535 — using "
-                f"{config.service_port}"
+                f"{source}: `service.port` must be an integer 1–65535 — using {config.service_port}"
             )
         else:
             config.service_port = port
@@ -239,8 +238,7 @@ def _service_section(data: dict[str, object], source: Path, config: Config) -> N
     if host is not None:
         if not isinstance(host, str) or not host.strip():
             config.warnings.append(
-                f"{source}: `service.host` must be a non-empty string — using "
-                f"{config.service_host}"
+                f"{source}: `service.host` must be a non-empty string — using {config.service_host}"
             )
         else:
             config.service_host = host.strip()
