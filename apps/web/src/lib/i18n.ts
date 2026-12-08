@@ -727,6 +727,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '队列已满（{n} 条）',
     en: 'The queue is full ({n})',
   },
+  'queue.promoteGone': {
+    zh: '这条已不在队列中',
+    en: 'That prompt is no longer in the queue',
+  },
   'queue.promoteFailed': {
     zh: '插队失败：{message}',
     en: 'Could not jump the queue: {message}',
