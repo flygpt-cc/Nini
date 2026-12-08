@@ -164,6 +164,12 @@ def test_compact_returns_the_documented_body(workspace: Path, tmp_path: Path):
             detail = await api.get(f"/api/sessions/{sid}")
             assert detail.status_code == 200, detail.text
             compaction = detail.json()["compaction"]
+            # The snapshot carries the same `compaction` block: a cold start
+            # must be able to draw the divider without a second request.
+            snapshot = await api.get(f"/api/sessions/{sid}/snapshot", params={"limit": 50})
+            assert snapshot.status_code == 200, snapshot.text
+            snap_row = snapshot.json()["session"]
+            assert snap_row.get("compaction") == compaction, snap_row
             assert compaction["count"] == 1
             assert compaction["floor"] == "msg_hist_0014"
             assert compaction["summary_chars"] == len("SUMMARY-ALPHA")

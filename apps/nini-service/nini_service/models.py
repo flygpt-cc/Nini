@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from nini_protocol import SessionCompaction
 from pydantic import BaseModel, Field, field_serializer
 
 Role = Literal["user", "assistant", "system"]
@@ -80,6 +81,12 @@ class Session(BaseModel):
     # ADR-0006: the configured agent that owns this session. Host-owned and
     # additive — absent for single-agent installs, so their payload is unchanged.
     agent: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # `/compact` state (count / at / floor / summary_chars). Additive and
+    # optional: a session that was never compacted has no key at all, and the
+    # snapshot has to carry it too — a cold start draws the divider from here.
+    compaction: SessionCompaction | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
 

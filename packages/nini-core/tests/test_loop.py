@@ -57,6 +57,23 @@ async def wait_event_count(runtime, kind: str, count: int, timeout: float = 10.0
     raise AssertionError(f"{kind!r} never reached {count} events")
 
 
+async def wait_round(runtime, session_id: str, expected: int, timeout: float = 10.0) -> dict:
+    """Poll ``loop_status`` until the scheduler has opened round *expected*.
+
+    ``turn.started`` for a round is published just before the status row is
+    advanced, so asserting `round` right after that event is a race (it went red
+    once on CI at 3 == 3 + 1). Waiting for the value is what the caller means.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        status = await runtime.loop_status(session_id)
+        if status["round"] == expected:
+            return status
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"round never reached {expected}")
+
+
 def events_of(events, kind: str):
     return [item for item in events if event_type(item) == kind]
 
@@ -415,9 +432,8 @@ async def test_resume_restarts_a_paused_run_and_restores_the_bypass(tmp_path):
         assert second.permissions.in_bypass(session.id) is True
         events = await wait_event_count(second, "turn.started", 1)
         assert events_of(events, "loop.round")
-        status = await second.loop_status(session.id)
+        status = await wait_round(second, session.id, paused_round + 1)
         assert status["status"] == "running"
-        assert status["round"] == paused_round + 1
         await second.stop_loop(session.id)
         assert second.permissions.in_bypass(session.id) is False
     finally:
