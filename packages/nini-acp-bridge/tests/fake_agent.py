@@ -20,6 +20,8 @@ Flags
 ``--no-list``         do not advertise/implement ``session/list``
 ``--own-sessions N``  pre-seed N sessions that belong to the agent's own history
                       (what ``session/list`` returns before Nini creates any)
+``--child-sessions N`` pre-seed N *subagent* sessions, tagged the way opencode
+                      tags them (``_meta["opencode/child-session"]``)
 ``--history N``       keep one archived session (``ses_hist_1``) with N messages;
                       ``session/load`` replays them as ``session/update`` frames
 ``--no-load``         do not advertise ``loadSession`` / answer ``session/load``
@@ -82,6 +84,24 @@ class FakeAcpAgent:
                 "title": f"another project {index + 1}",
                 "cwd": "/tmp/other",
                 "updatedAt": f"2026-12-09T00:00:0{index}.000Z",
+            }
+        # opencode's global ``session/list`` also carries every *delegated child*
+        # session (a subagent's task): tagged ``_meta["opencode/child-session"]``
+        # and newer than the user's own chats, so they dominate the raw list.
+        for index in range(max(0, int(args.child_sessions))):
+            session_id = f"ses_child_{index + 1}"
+            self.sessions[session_id] = {
+                "sessionId": session_id,
+                "title": f"subagent task {index + 1}",
+                "cwd": own_cwd,
+                "updatedAt": f"2026-12-1{index}T00:00:00.000Z",
+                "_meta": {
+                    "opencode/child-session": {
+                        "id": session_id,
+                        "parentID": "ses_parent",
+                        "title": f"subagent task {index + 1}",
+                    }
+                },
             }
         for index in range(max(0, int(args.no_cwd))):
             session_id = f"ses_nocwd_{index + 1}"
@@ -532,6 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-list", action="store_true")
     parser.add_argument("--own-sessions", type=int, default=0)
     parser.add_argument("--own-cwd", default="/tmp/agent-history")
+    parser.add_argument("--child-sessions", type=int, default=0)
     parser.add_argument("--foreign-sessions", type=int, default=0)
     parser.add_argument("--no-cwd", type=int, default=0)
     parser.add_argument("--history", type=int, default=0)

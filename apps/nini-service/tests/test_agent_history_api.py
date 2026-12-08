@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 from nini_service.app import create_app
 from nini_service.config import Settings
+from nini_service.runtime_stub import MemoryRuntime
 
 AGENT_HEAD = r"""
 import asyncio, os, sys
@@ -373,3 +374,82 @@ def test_a_single_adapter_daemon_routes_by_its_own_id(tmp_path: Path) -> None:
 
 
 pytestmark = pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+
+
+# --------------------------------------------------------------- subagent rows
+#: opencode tags a delegated child session with this meta key; the bridge hides
+#: those by default. The daemon's job is only to *forward* the switch, so these
+#: tests inject a runtime that answers both ways (no agent subprocess needed).
+_CHILD_ROWS = [
+    {"id": "ses_child_1", "title": "task 1", "cwd": "/tmp/ws", "updated_at": "2026-12-09"},
+    {"id": "ses_top_1", "title": "mine", "cwd": "/tmp/ws", "updated_at": "2026-12-08"},
+]
+
+
+class _HistoryRuntime(MemoryRuntime):
+    """A one-agent runtime whose ``remote_sessions`` honours ``include_subagents``."""
+
+    agent_id = "opencode"
+    capabilities = {"sessions.remote": True}
+
+    def __init__(self, workspace: str | Path, *, accepts_switch: bool = True) -> None:
+        super().__init__(workspace, echo=False)
+        self.accepts_switch = accepts_switch
+        self.calls: list[bool] = []
+
+    async def remote_sessions(self, limit=50, before=None, cwd=None, include_subagents=False):
+        self.calls.append(include_subagents)
+        rows = _CHILD_ROWS if include_subagents else _CHILD_ROWS[1:]
+        return {"items": rows, "has_more": False, "next_before": None}
+
+
+class _PreSwitchRuntime(_HistoryRuntime):
+    """An agent whose ``sessions.remote`` predates ``include_subagents``."""
+
+    async def remote_sessions(self, limit=50, before=None, cwd=None):
+        self.calls.append(False)
+        return {"items": _CHILD_ROWS[1:], "has_more": False, "next_before": None}
+
+
+def _app_with_runtime(tmp_path: Path, runtime: _HistoryRuntime):
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    runtime.workspace = str(workspace)
+    return runtime, create_app(
+        settings=Settings(home=home, workspace=workspace, watch_files=False, e2e="off"),
+        runtime=runtime,
+    )
+
+
+def test_subagent_rows_are_hidden_by_default_and_opt_in_by_query(tmp_path: Path) -> None:
+    """``?include_subagents`` is off unless asked for, and then really forwarded."""
+    runtime, app = _app_with_runtime(tmp_path, _HistoryRuntime(tmp_path / "workspace"))
+    with _client(app) as client:
+        page = client.get("/api/agents/opencode/sessions").json()
+        assert [item["id"] for item in page["items"]] == ["ses_top_1"]
+        assert runtime.calls == [False]
+
+        shown = client.get(
+            "/api/agents/opencode/sessions", params={"include_subagents": "true"}
+        ).json()
+        assert [item["id"] for item in shown["items"]] == ["ses_child_1", "ses_top_1"]
+        assert runtime.calls == [False, True]
+
+        # An explicit `false` is the documented default, not a third state.
+        again = client.get(
+            "/api/agents/opencode/sessions", params={"include_subagents": "false"}
+        ).json()
+        assert [item["id"] for item in again["items"]] == ["ses_top_1"]
+        assert runtime.calls == [False, True, False]
+
+
+def test_an_agent_without_the_switch_still_answers_its_default_page(tmp_path: Path) -> None:
+    """A debug flag must never turn a browse into a 500 on an older agent."""
+    runtime, app = _app_with_runtime(tmp_path, _PreSwitchRuntime(tmp_path / "workspace"))
+    with _client(app) as client:
+        page = client.get("/api/agents/opencode/sessions", params={"include_subagents": "true"})
+        assert page.status_code == 200
+        assert [item["id"] for item in page.json()["items"]] == ["ses_top_1"]
+        assert runtime.calls == [False]

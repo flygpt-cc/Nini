@@ -281,7 +281,7 @@ session/prompt → 正常返回文本（已 authenticate）
 | `sessions.rename` | **无 ACP 调用**（§35） | 改标题。**标题是桥接器本地元数据**（`sessions.json` 的 `title`），agent 侧不感知；只改 `title`，`updated_at`/`pinned_at`/`status` 逐字节不变，真正变化时才推一条 `session.updated`。 |
 | `sessions.pin` / `sessions.pinned` | **无 ACP 调用**（§32） | 置顶/取消置顶 + `pinned` 块。**pin 存在 bridge 的 `sessions.json`（`pinned_at`），agent 本身不知道**；首次 pin 的时间胜出（幂等），`pinned_at DESC, updated_at DESC, id DESC`，最多 50 条；`sessions.list` 的 `items` 不含这 50 条。 |
 | `sessions.model` | `session/set_config_option {sessionId, configId:"model", value}`（§35.5） | 换已有会话的模型。返回的 `configOptions` 经 `mapping.current_model()` 得到**实际生效**的 model 写回本地行；agent 没有 model 配置项时**不声明**该能力位、调用回 `-32601`（host 侧 `501 model_switch_unsupported`），绝不伪造成功。 |
-| `sessions.remote` | `session/list` | **可选扩展**。列 agent 自己的会话（`session/list` 去掉 `sessions.json` 里的 id），按 `updated_at desc, id desc` 用与 `sessions.list` 相同的游标分页。`cwd` 参数按 workspace 过滤（`realpath` 前缀，无 `cwd` 字段的行不返回）。仅当 agent 同时声明 `session/list` 与 `loadSession` 时才在握手能力里出现；行形状 `{id,title,cwd,created_at,updated_at,messages?}`。 |
+| `sessions.remote` | `session/list` | **可选扩展**。列 agent 自己的会话（`session/list` 去掉 `sessions.json` 里的 id，**再去掉子代理会话**——见 §3.3），按 `updated_at desc, id desc` 用与 `sessions.list` 相同的游标分页。`cwd` 参数按 workspace 过滤（`realpath` 前缀，无 `cwd` 字段的行不返回）；`include_subagents:true`（默认 false）是调试开关，把子代理会话放回来。仅当 agent 同时声明 `session/list` 与 `loadSession` 时才在握手能力里出现；行形状 `{id,title,cwd,created_at,updated_at,messages?}`。 |
 | `sessions.adopt` | `session/list`（校验 id） | **可选扩展**。把 agent 的一个 id 写进 `sessions.json`（`adopted:true`）成为 Nini 会话，id 原样复用；已在索引里 → `already:true` 幂等返回，不重建。见 §3.3。 |
 | `messages.list` | 本地 sqlite（首次读时 `session/load`） | 分页：`limit` 默认 200、上限 1000，`before` 接受 1-based 序号或 message id；返回 `items` / `has_more` / `oldest_seq` + 附加的 `history` 标记。未知会话返回**空页**，不报 500。 |
 | `snapshot` | 本地 sqlite（首次读时 `session/load`） | 返回会话元数据 + **最新** `limit` 条（默认 200、上限 1000）；未知会话返回合成的空 `Session`，仍带 `last_seq`。 |
@@ -391,7 +391,7 @@ loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启
 
 | 方法 | 参数 | 返回 | 语义 |
 |---|---|---|---|
-| `sessions.remote` | `{limit?,before?,cwd?}` | `{items,has_more,next_before}` | `session/list` 减去 `sessions.json` 里的一切（Nini 创建的 + 已 adopt 的），`updated_at desc, id desc`，游标与 `sessions.list` 同一套；`cwd` 给出时只保留该目录（含子目录）下的行 |
+| `sessions.remote` | `{limit?,before?,cwd?,include_subagents?}` | `{items,has_more,next_before}` | `session/list` 减去 `sessions.json` 里的一切（Nini 创建的 + 已 adopt 的）**再减去子代理会话**，`updated_at desc, id desc`，游标与 `sessions.list` 同一套；`cwd` 给出时只保留该目录（含子目录）下的行；`include_subagents` 默认 `false`，置 `true` 才把子代理会话放回来 |
 | `sessions.adopt` | `{id,title?,cwd?}` | `{session,already}` | 把某个 ACP `sessionId` 写进 `sessions.json`（`"adopted": true`），返回 Nini `Session`；id 原样复用 |
 
 能力位：只有 agent 同时声明 ACP `session/list` 和 `loadSession` 时，握手才带
@@ -407,6 +407,30 @@ loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启
 本机全部 `opencode` 会话），不传 `cwd` 就等于把用户其他项目也暴露出来；host 的
 `GET /api/agents/{id}/sessions` 默认传 daemon workspace，只有显式 `?scope=all` 才不传。
 桥接器自己的 workspace（`--cwd`）是 `cwd` 缺省时的兜底；两者都没有时不过滤。
+
+**子代理会话默认隐藏**：`opencode` 的全局 `session/list` 把「用户派出去的子任务」也列成
+普通会话——本机实测 100 行里有 84 行是子代理（只有 16 行是用户自己开的对话），每行带
+`_meta: {"opencode/child-session": {id, parentID, title}}`。这些不是用户开的会话，混在
+「agent 的历史」里会把真正的会话挤到第 2 页，所以 `sessions.remote` **默认跳过**它们，
+判据（任一命中即视为子代理，故意放宽，防止键名一变就全部漏回来）：
+
+1. `_meta` 里有 `child-session` 或以 `/child-session` 结尾的键（例如 `opencode/child-session`）；
+2. 行本身或 `_meta` 里有非空的 `parentID` / `parentId` / `parent_id` / `parent`；
+3. `_meta` 里有其他名字含 `parent`、且值非空的键（结构变了、含义没变时的兜底）。
+
+`_meta` 里没有 parent 形态的键（如 `{"foo": 1}`、`{"opencode/model": …}`）的行**照常返回**；
+顶层的空父引用（`parentId: ""` / `null`）也不算子代理。开关是**显式**的：
+`sessions.remote {include_subagents: true}`（非布尔值 → `-32602`）——排障时能看到全量，
+默认行为不变。
+
+过滤只作用于 `sessions.remote` 这一条浏览路径：`sessions.list`（Nini 自己的列表，含
+`--list-remote` 调试合并）与 `sessions.adopt`（按 id 导入，用户已经知道这个 id）**都不过滤**，
+子代理的 id 依然可以被 adopt 后正常读历史。
+
+host 侧对应 `GET /api/agents/{id}/sessions`：**默认过滤**（默认值 `include_subagents=false`），
+排障时加 `?include_subagents=true` 放行。daemon 只把这个参数转发给声明接受它的 runtime
+（`sessions.remote` 的钩子带 `include_subagents` 形参才会传，adapter 代理与 router 原样透传），
+旧 agent 拿不到该参数时仍按自己的默认值回答，不会 500。
 
 去重只有一条判据 —— **`sessions.json`**：
 

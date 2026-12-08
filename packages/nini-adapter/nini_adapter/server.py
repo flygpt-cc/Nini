@@ -481,6 +481,10 @@ class AdapterServer(ABC):
         ``cwd`` scopes the list to sessions under that directory. A hook that
         predates the parameter still works: the page is filtered here as well
         (the same defensive rule :func:`_scope_items` applies to §33).
+
+        ``include_subagents`` is the bridge's debug switch (child sessions hidden
+        by default): a hook that does not declare it simply never sees it and
+        keeps its own default, so an older adapter answers as before.
         """
         limit = optional_int(params, "limit", 50) or 50
         before = params.get("before")
@@ -489,12 +493,19 @@ class AdapterServer(ABC):
         raw_cwd = params.get("cwd")
         if raw_cwd is not None and not isinstance(raw_cwd, str):
             raise AdapterError("cwd must be a string path", code=INVALID_PARAMS)
+        raw_subagents = params.get("include_subagents")
+        if raw_subagents is not None and not isinstance(raw_subagents, bool):
+            raise AdapterError("include_subagents must be a boolean", code=INVALID_PARAMS)
         cwd = (raw_cwd or "").strip() or None
-        if "cwd" in _param_names(type(self).remote_sessions):
-            result = await self.remote_sessions(limit, before=before, cwd=cwd)
-        else:
+        accepted = _param_names(type(self).remote_sessions)
+        options: dict[str, Any] = {"before": before}
+        if "cwd" in accepted:
+            options["cwd"] = cwd
+        if raw_subagents is not None and "include_subagents" in accepted:
+            options["include_subagents"] = raw_subagents
+        if "cwd" not in accepted:
             log.debug("remote_sessions does not accept cwd; filtering the page here")
-            result = await self.remote_sessions(limit, before=before)
+        result = await self.remote_sessions(limit, **options)
         payload = dict(result) if isinstance(result, Mapping) else {}
         items = [dict(item) for item in payload.get("items") or () if isinstance(item, Mapping)]
         if cwd is not None:

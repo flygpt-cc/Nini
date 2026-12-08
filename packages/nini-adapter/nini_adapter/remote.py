@@ -946,22 +946,30 @@ class RemoteRuntime:
 
     # ------------------------------------------------ agent history (optional)
     async def _remote_sessions(
-        self, limit: int = 50, before: str | None = None, cwd: str | None = None
+        self,
+        limit: int = 50,
+        before: str | None = None,
+        cwd: str | None = None,
+        include_subagents: bool = False,
     ) -> dict[str, Any]:
         """The agent's own sessions (``sessions.remote``), newest first, paged.
 
         ``cwd`` scopes the list to that directory (the daemon workspace by
-        default); ``None`` asks for everything (``scope=all``). Rows are passed
-        through as the agent reported them — they are *not* Nini sessions yet
-        (no binding, no transcript), so they must not enter the session cache
-        the way ``list_sessions`` rows do. ``adopt_session`` turns one into a
-        Nini session.
+        default); ``None`` asks for everything (``scope=all``). ``include_subagents``
+        is forwarded to an agent that filters its child sessions (the ACP bridge
+        hides them by default); a plain adapter simply never sees the key. Rows
+        are passed through as the agent reported them — they are *not* Nini
+        sessions yet (no binding, no transcript), so they must not enter the
+        session cache the way ``list_sessions`` rows do. ``adopt_session`` turns
+        one into a Nini session.
         """
         params: dict[str, Any] = {"limit": max(int(limit), 1)}
         if before:
             params["before"] = before
         if cwd:
             params["cwd"] = cwd
+        if include_subagents:
+            params["include_subagents"] = True
         payload = await self._rpc("sessions.remote", params)
         result = payload if isinstance(payload, Mapping) else {}
         items = [dict(item) for item in result.get("items") or () if isinstance(item, Mapping)]

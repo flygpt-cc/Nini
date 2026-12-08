@@ -291,6 +291,40 @@ async def test_history_remote_rejects_a_non_string_cwd() -> None:
     assert (await harness.error("sessions.remote", {"cwd": 7}))["code"] == -32602
 
 
+class _SwitchHistoryAgent(_HistoryAgent):
+    """Accepts ``include_subagents`` too, and records what reached the hook."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.subagent_calls: list[bool] = []
+
+    async def remote_sessions(
+        self,
+        limit: int = 50,
+        *,
+        before: str | None = None,
+        cwd: str | None = None,
+        include_subagents: bool = False,
+    ):
+        self.subagent_calls.append(include_subagents)
+        return await super().remote_sessions(limit, before=before)
+
+
+async def test_history_remote_forwards_include_subagents_only_when_asked() -> None:
+    agent = _SwitchHistoryAgent()
+    harness = Harness(agent)
+    await harness.result("sessions.remote", {"limit": 10})
+    await harness.result("sessions.remote", {"limit": 10, "include_subagents": True})
+    assert agent.subagent_calls == [False, True]
+
+    # A hook that predates the switch never sees it (and never gets a TypeError).
+    legacy = Harness(_HistoryAgent())
+    listed = await legacy.result("sessions.remote", {"limit": 10, "include_subagents": True})
+    assert [item["id"] for item in listed["items"]][0] == "ses_own_3"
+
+    assert (await harness.error("sessions.remote", {"include_subagents": "yes"}))["code"] == -32602
+
+
 async def test_history_adopt_requires_an_id() -> None:
     harness = Harness(_HistoryAgent())
     assert (await harness.error("sessions.adopt", {"title": "no id"}))["code"] == -32602

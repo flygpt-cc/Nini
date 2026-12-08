@@ -66,6 +66,15 @@ def _iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _hook_params(fn: Any) -> frozenset[str]:
+    """The keyword names a runtime hook really accepts (empty when unknown)."""
+    inner = getattr(fn, "__func__", fn)
+    try:
+        return frozenset(inspect.signature(inner).parameters)
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return frozenset()
+
+
 def _prompt_params(runtime: Any) -> frozenset[str]:
     """The keyword names a runtime's ``prompt`` really accepts.
 
@@ -73,13 +82,7 @@ def _prompt_params(runtime: Any) -> frozenset[str]:
     that never declared §36 answers a plain "no" instead of a `hasattr` guess.
     """
     fn = getattr(runtime, "prompt", None)
-    if fn is None:
-        return frozenset()
-    inner = getattr(fn, "__func__", fn)
-    try:
-        return frozenset(inspect.signature(inner).parameters)
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return frozenset()
+    return frozenset() if fn is None else _hook_params(fn)
 
 
 def _declares(runtime: Any, bit: str) -> bool:
@@ -1150,11 +1153,13 @@ class AgentRouter:
         limit: int = 50,
         before: str | None = None,
         cwd: str | None = None,
+        include_subagents: bool = False,
     ) -> dict[str, Any]:
         """The agent's own sessions (`sessions.remote`), routed by agent id.
 
         ``cwd`` is the daemon workspace for the default (scoped) browse; passing
-        ``None`` is the explicit ``scope=all`` superset.
+        ``None`` is the explicit ``scope=all`` superset. ``include_subagents`` is
+        a debug opt-in forwarded to an agent that hides its child sessions.
         """
         runtime = await self._history_runtime(agent_id)
         try:
@@ -1162,6 +1167,10 @@ class AgentRouter:
             if not callable(hook):
                 raise NotImplementedError(
                     f"agent {agent_id!r} cannot list its own sessions (no `sessions.remote`)"
+                )
+            if "include_subagents" in _hook_params(hook):
+                return await hook(
+                    limit, before=before, cwd=cwd, include_subagents=include_subagents
                 )
             return await hook(limit, before=before, cwd=cwd)
         finally:
