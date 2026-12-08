@@ -23,6 +23,7 @@ def fake_command(
     no_list: bool = False,
     own_sessions: int = 0,
     own_cwd: str | None = None,
+    child_sessions: int = 0,
     foreign_sessions: int = 0,
     no_cwd: int = 0,
     history: int = 0,
@@ -46,6 +47,8 @@ def fake_command(
         command.extend(["--own-sessions", str(own_sessions)])
     if own_cwd:
         command.extend(["--own-cwd", own_cwd])
+    if child_sessions:
+        command.extend(["--child-sessions", str(child_sessions)])
     if foreign_sessions:
         command.extend(["--foreign-sessions", str(foreign_sessions)])
     if no_cwd:

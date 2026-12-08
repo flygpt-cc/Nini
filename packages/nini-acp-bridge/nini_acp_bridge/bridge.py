@@ -35,6 +35,14 @@ verbatim, idempotent). An adopted session is a Nini session like any other: it
 shows up in ``sessions.list``, and its first ``messages.list`` replays
 ``session/load`` into ``transcripts.db`` (see below).
 
+``session/list`` is also *wider* than "the user's conversations": an agent that
+delegates (opencode) reports every subagent session there — 84 of 100 rows on a
+working machine, each tagged ``_meta["opencode/child-session"]``. Those belong
+to a parent turn, not to the user's list, so ``sessions.remote`` skips them by
+default (``{include_subagents: true}`` opts back in). The filter is scoped to
+that one list: ``sessions.list`` and ``sessions.adopt`` are untouched, so a
+child id can still be imported on purpose.
+
 ``messages.list`` / ``snapshot`` answer from ``transcripts.db`` (sqlite under
 ``--state-dir``). The first read of a session this bridge has no messages for
 replays ACP ``session/load`` **once** — persisting frame by frame, so a 5 000
@@ -1021,6 +1029,7 @@ class AcpBridge(AdapterServer):
         *,
         before: str | None = None,
         cwd: str | None = None,
+        include_subagents: bool = False,
     ) -> Mapping[str, Any]:
         """``sessions.remote``: the agent's own sessions, minus the ones Nini owns.
 
@@ -1032,6 +1041,13 @@ class AcpBridge(AdapterServer):
         ``cwd=None`` returns everything (the explicit ``scope=all`` path).
         A row without a ``cwd`` never matches a scope: guessing it from
         ``self.workspace`` would let someone else's session slip through.
+
+        ``include_subagents`` (default **False**) hides the agent's delegated
+        child sessions, which opencode returns in the same global ``session/list``
+        as the user's own chats (84 of 100 rows on a working machine are
+        subagents). Only this list is filtered — ``sessions.list`` (Nini's own)
+        and ``sessions.adopt`` (one explicit id) are untouched, so a child id a
+        caller already knows can still be adopted and read.
         """
         await self._ensure_agent()
         if not self.capabilities.get("sessions.remote"):
@@ -1046,8 +1062,15 @@ class AcpBridge(AdapterServer):
         owned = {session.id for session in self.index.sessions()}
         owned.update(self._created)
         rows: list[tuple[Session, Mapping[str, Any]]] = []
+        hidden = 0
         for raw in await self._acp_session_rows():
             if scope_root is not None and not _under(_row_cwd(raw), scope_root):
+                continue
+            if not include_subagents and _is_subagent_row(raw):
+                # The user's "agent history" means their own chats; opencode
+                # also lists every delegated child session here. Counting them
+                # keeps one debug line, so "why is my count lower" is answerable.
+                hidden += 1
                 continue
             session = mapping.session_from_acp(raw, cwd=self.workspace)
             if not session.id or session.id in owned:
@@ -1056,6 +1079,10 @@ class AcpBridge(AdapterServer):
             if known is not None:
                 session.model = session.model or known.session.model
             rows.append((session, raw))
+        if hidden:
+            log.debug(
+                "sessions.remote: hid %d subagent session(s) (include_subagents=false)", hidden
+            )
         rows.sort(
             key=lambda row: paging.sort_key(row[0].updated_at, row[0].id),
             reverse=True,
@@ -1092,6 +1119,42 @@ class AcpBridge(AdapterServer):
         if isinstance(count, int) and not isinstance(count, bool):
             item["messages"] = count
         return item
+
+    async def _rpc_sessions_remote(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``sessions.remote`` with the bridge-only ``include_subagents`` switch.
+
+        The base handler is the contract's shape (``limit``/``before``/``cwd``);
+        this switch is an additive debug parameter the bridge mints itself, so it
+        is parsed here instead of being taught to every adapter. Default
+        ``false`` → the base handler answers exactly as before (child sessions
+        hidden by :meth:`remote_sessions`).
+        """
+        raw = params.get("include_subagents")
+        if raw is None:
+            return await super()._rpc_sessions_remote(params)
+        if not isinstance(raw, bool):
+            raise AdapterError("include_subagents must be a boolean", code=INVALID_PARAMS)
+        if not raw:
+            return await super()._rpc_sessions_remote(params)
+        limit = optional_int(params, "limit", DEFAULT_SESSION_PAGE) or DEFAULT_SESSION_PAGE
+        before = params.get("before")
+        if before is not None and not isinstance(before, str):
+            raise AdapterError("before must be a string cursor", code=INVALID_PARAMS)
+        raw_cwd = params.get("cwd")
+        if raw_cwd is not None and not isinstance(raw_cwd, str):
+            raise AdapterError("cwd must be a string path", code=INVALID_PARAMS)
+        payload = await self.remote_sessions(
+            limit,
+            before=before,
+            cwd=(raw_cwd or "").strip() or None,
+            include_subagents=True,
+        )
+        body = dict(payload) if isinstance(payload, Mapping) else {}
+        return {
+            "items": [dict(item) for item in body.get("items") or () if isinstance(item, Mapping)],
+            "has_more": bool(body.get("has_more", False)),
+            "next_before": body.get("next_before"),
+        }
 
     async def adopt_session(
         self, session_id: str, *, title: str | None = None, cwd: str | None = None
@@ -1998,6 +2061,65 @@ def _string(value: Any) -> str | None:
 def _row_cwd(raw: Mapping[str, Any]) -> str | None:
     """The ACP row's own ``cwd`` — never a fallback (see ``remote_sessions``)."""
     return _string(raw.get("cwd"))
+
+
+#: Keys other agents use for "this row has a parent session".
+_PARENT_KEYS = ("parentID", "parentId", "parent_id", "parent")
+
+
+def _parent_marker(value: Any) -> bool:
+    """A usable parent reference: an id, mapping or list that is not empty.
+
+    ``None`` / ``False`` / ``""`` / ``{}`` / ``[]`` are "no parent" — several
+    agents spell "none" that way instead of omitting the key.
+    """
+    if value is None or value is False:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (Mapping, Sequence, int, float)):
+        return bool(value)
+    return True
+
+
+def _names_child_session(key: Any) -> bool:
+    """``"child-session"`` or any ``"<vendor>/child-session"`` meta key."""
+    return isinstance(key, str) and (key == "child-session" or key.endswith("/child-session"))
+
+
+def _is_subagent_row(raw: Mapping[str, Any]) -> bool:
+    """True when one ``session/list`` row is a subagent (delegated child) session.
+
+    ``opencode`` returns its child sessions in the same global ``session/list`` as
+    the user's own chats and tags each one with
+    ``_meta["opencode/child-session"] = {id, parentID, title}``. Those are tasks a
+    user delegated inside a turn, not conversations they started, so the bridge
+    keeps them out of the browse list by default (``sessions.remote
+    {include_subagents: true}`` opts back in).
+
+    The test is intentionally lenient — an agent that renames the meta key must
+    not silently un-hide dozens of child rows:
+
+    * any ``child-session`` / ``*/child-session`` key in ``_meta``;
+    * ``parentID`` / ``parentId`` / ``parent_id`` / ``parent`` with a non-empty
+      value, in the row itself or in its ``_meta``;
+    * any other ``_meta`` key whose name contains ``parent`` and whose value is
+      non-empty (the "shape changed, meaning did not" net).
+
+    A row whose ``_meta`` says nothing parent-shaped (``{"foo": 1}``) is kept.
+    """
+    for key in _PARENT_KEYS:
+        if _parent_marker(raw.get(key)):
+            return True
+    meta = raw.get("_meta")
+    if not isinstance(meta, Mapping):
+        return False
+    for key, value in meta.items():
+        if _names_child_session(key):
+            return True
+        if isinstance(key, str) and "parent" in key.lower() and _parent_marker(value):
+            return True
+    return False
 
 
 def _under(path: str | None, root: str | None) -> bool:

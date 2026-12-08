@@ -216,11 +216,17 @@ def claimed_ids(client: Any, agent_id: str, *, limit: int = PAGE_LIMIT) -> set[s
     ``sessions.remote`` is filtered by the agent to ids Nini does **not** own yet,
     which is exactly the question here: "would this agent still recognise this
     id". A 404/501 answers the same question with "no".
+
+    ``include_subagents=true`` is required, not optional: a bound id may be a
+    *child* (subagent) session — one the user imported on purpose — and the
+    default browse list hides those. Asking without it would read "the agent no
+    longer knows this id" and drop a perfectly good binding. An agent that
+    predates the switch ignores it, which is the old behaviour.
     """
     ids: set[str] = set()
     before: str | None = None
     for _ in range(MAX_CLAIM_PAGES):
-        params: dict[str, Any] = {"limit": limit, "scope": "all"}
+        params: dict[str, Any] = {"limit": limit, "scope": "all", "include_subagents": "true"}
         if before:
             params["before"] = before
         response = client.get(f"/api/agents/{agent_id}/sessions", params=params)

@@ -206,6 +206,8 @@ def test_claimed_ids_walks_every_page() -> None:
     assert claimed_ids(_Client(), "opencode") == {"a", "b"}
     assert calls[1]["before"] == "c1"
     assert calls[0]["scope"] == "all"
+    # A bound id may be a subagent session: the claim oracle must see those too.
+    assert all(call["include_subagents"] == "true" for call in calls)
 
 
 @pytest.mark.parametrize("status", [404, 501])

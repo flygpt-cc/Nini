@@ -340,6 +340,22 @@ def _accepts_priority(func: Any) -> bool:
         return False
 
 
+def _hook_accepts(func: Any, name: str) -> bool:
+    """True when *func* takes *name* (``**kwargs`` counts), never cached.
+
+    ``func`` is the hook itself, not a class method: an adapter proxy hands out a
+    fresh bound method per request (a capability descriptor), so caching by
+    callable would grow without bound — this check is one ``signature`` call.
+    """
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return False
+    if name in params:
+        return True
+    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
 def _accepts_delivery(runtime: Any) -> bool:
     """True when *runtime* really serves contract §36's `delivery` dimension.
 
@@ -1005,6 +1021,7 @@ async def agent_remote_sessions(
     limit: int = AGENT_HISTORY_DEFAULT_LIMIT,
     before: str | None = None,
     scope: str = "workspace",
+    include_subagents: bool = False,
 ) -> dict[str, Any]:
     """The sessions an external agent keeps on its own (not Nini-created).
 
@@ -1017,6 +1034,12 @@ async def agent_remote_sessions(
     machine-wide, so the default only offers sessions whose own ``cwd`` sits in
     the daemon workspace — the user's other projects are not one click away from
     a "from this agent" tab. ``all`` is the explicit, visible opt-in.
+
+    ``include_subagents`` (default **false**) mirrors the same-named
+    ``sessions.remote`` parameter: an agent that delegates (opencode) lists every
+    child session in its own history, and those belong to a parent turn, not to
+    the user's session list — so they are hidden unless a debugging caller asks
+    for them explicitly. It is forwarded only to an agent that accepts it.
     """
     runtime = runtime_of(request)
     _require_known_agent(runtime, agent_id)
@@ -1028,11 +1051,22 @@ async def agent_remote_sessions(
         raise bad_request("scope must be 'workspace' or 'all'", code="invalid_scope")
     cwd = str(request.app.state.settings.workspace) if chosen == "workspace" else None
     size = max(1, min(int(limit), AGENT_HISTORY_MAX_LIMIT))
+    kwargs: dict[str, Any] = {"before": before, "cwd": cwd}
+    if include_subagents:
+        if _hook_accepts(hook, "include_subagents"):
+            kwargs["include_subagents"] = True
+        else:
+            # An agent whose `sessions.remote` predates the switch keeps its own
+            # default (child sessions hidden): never silently invent a filter
+            # here, and never fail a browse over a debug flag.
+            log.info(
+                "agent %s cannot forward include_subagents; answering the default page", agent_id
+            )
     try:
         if getattr(runtime, "registry", None) is not None:
-            result = await hook(agent_id, size, before=before, cwd=cwd)
+            result = await hook(agent_id, size, **kwargs)
         else:
-            result = await hook(size, before=before, cwd=cwd)
+            result = await hook(size, **kwargs)
     except NotImplementedError:
         raise _agent_history_unsupported(agent_id) from None
     payload = dict(result) if isinstance(result, dict) else {}
