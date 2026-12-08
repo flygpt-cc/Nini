@@ -11,6 +11,8 @@ Modes
 ``cancel``      prompt waits for ``session/cancel``, then answers ``cancelled``
 ``permission``  prompt asks the client for permission, then answers ``end_turn``
 ``fail``        prompt answers ``-32000 Authentication required``
+``not_found``   prompt answers ``-32602 Invalid params: session not found: <id>``
+                (what opencode answers for an id its process does not hold)
 ``silent``      prompt (and unknown methods) never answer — for timeout tests
 ``exit``        the process exits immediately after spawn
 
@@ -25,6 +27,10 @@ Flags
 ``--history N``       keep one archived session (``ses_hist_1``) with N messages;
                       ``session/load`` replays them as ``session/update`` frames
 ``--no-load``         do not advertise ``loadSession`` / answer ``session/load``
+``--load-any``        ``session/load`` succeeds for *any* session id (opencode
+                     accepts its own ids after a restart)
+``--load-frames N``   with ``--load-any``: replay N agent chunks on load, so a
+                     test can assert a load that writes nothing
 ``--fail-new``        answer ``session/new`` with ``-32000`` (create must 502)
 ``--die-once FILE``   exit(3) on the first launch, create FILE, succeed on retry
 
@@ -144,7 +150,11 @@ class FakeAcpAgent:
         self.send({"jsonrpc": "2.0", "id": request_id, "error": error})
 
     def notify(self, method: str, params: Mapping[str, Any]) -> None:
-        self.send({"jsonrpc": "2.0", "method": method, "params": dict(params)})
+        frame = {"jsonrpc": "2.0", "method": method, "params": dict(params)}
+        self.send(frame)
+        # `--log` records what we send too (`kind == "sent"`), so a test can prove
+        # a replay reached us without instrumenting the bridge.
+        self.log("sent", frame)
 
     def update(self, session_id: str, update: Mapping[str, Any]) -> None:
         self.notify("session/update", {"sessionId": session_id, "update": dict(update)})
@@ -314,12 +324,28 @@ class FakeAcpAgent:
         if self.args.no_load:
             self.error(request_id, -32601, "method not found: session/load")
             return
-        if session_id != HISTORY_SESSION or not self.args.history:
-            self.error(request_id, -32602, f"unknown session {session_id!r}")
+        if session_id == HISTORY_SESSION and self.args.history:
+            for update in self.history_updates():
+                self.update(HISTORY_SESSION, update)
+            self.result(request_id, {"configOptions": self.model_options("default/model")})
             return
-        for update in self.history_updates():
-            self.update(HISTORY_SESSION, update)
-        self.result(request_id, {"configOptions": self.model_options("default/model")})
+        # Any id the agent itself holds (its own history, or one `session/new`
+        # made) can be loaded; the replay is what makes it promptable again.
+        known = isinstance(session_id, str) and (self.args.load_any or session_id in self.sessions)
+        if known:
+            for index in range(max(0, int(self.args.load_frames))):
+                self.update(
+                    session_id,
+                    {
+                        "sessionUpdate": "agent_message_chunk",
+                        "messageId": f"msg_replay_{index}",
+                        "content": {"type": "text", "text": f"replayed {index}"},
+                    },
+                )
+            self.result(request_id, {"configOptions": self.model_options()})
+            return
+        # opencode's exact wording for an id this process does not hold.
+        self.error(request_id, -32602, f"Invalid params: session not found: {session_id}")
 
     def history_updates(self) -> list[dict[str, Any]]:
         """``--history N`` messages: user/assistant alternating, chunk-per-message."""
@@ -361,6 +387,10 @@ class FakeAcpAgent:
         if self.prompts_rejected < max(0, int(self.args.reject_prompts)):
             self.prompts_rejected += 1
             self.reject_auth(request_id)
+            return
+        if mode == "not_found":
+            # opencode's exact shape after a restart / an agent-side delete.
+            self.error(request_id, -32602, f"Invalid params: session not found: {session_id}")
             return
         if mode == "fail":
             self.error(
@@ -546,7 +576,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         default="normal",
-        choices=["normal", "cancel", "permission", "fail", "silent", "exit", "reasoning"],
+        choices=[
+            "normal",
+            "cancel",
+            "permission",
+            "fail",
+            "silent",
+            "exit",
+            "reasoning",
+            "not_found",
+        ],
     )
     parser.add_argument("--log", default=None)
     parser.add_argument("--no-list", action="store_true")
@@ -557,6 +596,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-cwd", type=int, default=0)
     parser.add_argument("--history", type=int, default=0)
     parser.add_argument("--no-load", action="store_true")
+    parser.add_argument("--load-any", action="store_true")
+    parser.add_argument("--load-frames", type=int, default=0)
     parser.add_argument("--no-model-config", action="store_true")
     parser.add_argument("--fail-new", action="store_true")
     parser.add_argument("--die-once", default=None)

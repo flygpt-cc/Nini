@@ -27,6 +27,7 @@ from .errors import (
     AdapterFailed,
     AdapterProtocolError,
     AdapterSessionBusy,
+    AdapterSessionMissing,
     AdapterTimeout,
     AdapterUnavailable,
 )
@@ -71,6 +72,7 @@ __all__ = [
     "AdapterProtocolError",
     "AdapterServer",
     "AdapterSessionBusy",
+    "AdapterSessionMissing",
     "AdapterSpec",
     "AdapterTimeout",
     "AdapterUnavailable",

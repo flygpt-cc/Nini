@@ -28,6 +28,8 @@ def fake_command(
     no_cwd: int = 0,
     history: int = 0,
     no_load: bool = False,
+    load_any: bool = False,
+    load_frames: int = 0,
     no_model_config: bool = False,
     fail_new: bool = False,
     die_once: Path | None = None,
@@ -57,6 +59,10 @@ def fake_command(
         command.extend(["--history", str(history)])
     if no_load:
         command.append("--no-load")
+    if load_any:
+        command.append("--load-any")
+    if load_frames:
+        command.extend(["--load-frames", str(load_frames)])
     if no_model_config:
         command.append("--no-model-config")
     if fail_new:

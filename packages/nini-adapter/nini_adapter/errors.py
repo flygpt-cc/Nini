@@ -81,6 +81,31 @@ class AdapterSessionBusy(AdapterFailed):
     http_status = 409
 
 
+class AdapterSessionMissing(AdapterFailed):
+    """The agent no longer has the session it was asked to run.
+
+    ACP sessions live in the agent process's memory. After a bridge/agent
+    restart, or when the user deletes the conversation on the agent side, the
+    agent answers ``-32602 Invalid params: session not found`` — which used to
+    reach the client as a generic ``acp_error`` (or, through this seam, a bare
+    ``502 adapter_failed``). It is neither: the Nini session row is fine, its
+    *agent-side* counterpart is gone, and only the user can decide what happens
+    next (start a new session, or re-import).
+
+    ``409`` for the same reason ``session_busy`` / ``loop_*`` are 409: a refusal
+    the client can act on, not an engine fault. The code — not the status — is
+    what clients switch on, and ``session_missing`` is distinct from
+    ``not_found`` (which means "Nini has no such row", a 404).
+    """
+
+    code = "session_missing"
+    http_status = 409
+
+    def __init__(self, message: str, *, data: Mapping[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.data: dict[str, Any] = dict(data or {})
+
+
 class AdapterTimeout(AdapterFailed, TimeoutError):
     """The adapter did not answer within the request timeout."""
 
@@ -264,6 +289,7 @@ __all__ = [
     "AdapterFailed",
     "AdapterProtocolError",
     "AdapterSessionBusy",
+    "AdapterSessionMissing",
     "AdapterTimeout",
     "AdapterUnavailable",
     "CwdUnsupported",
