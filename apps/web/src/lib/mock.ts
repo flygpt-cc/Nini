@@ -1518,8 +1518,11 @@ export class MockTransport implements Transport {
   }
 
   /**
-   * 60 deterministic agent-owned rows. The first page (`limit=50`) leaves 10
-   * for 「加载更多」, so `?mock=1` exercises the real cursor path.
+   * One agent's session log. Stage two: the bridge lists an agent's **own**
+   * sessions in `GET /api/sessions`, so the mock's live sessions for that agent
+   * come first (they open directly, like the real thing). The 60-row fixture
+   * behind them keeps 「加载更多」 and the "deleted while the panel was open" copy
+   * exercisable — `limit=50` leaves 10 for the cursor path.
    */
   private historySeeds(agentId: string): MockAgentHistorySeed[] {
     const cached = this.agentHistorySeeds.get(agentId);
@@ -1548,22 +1551,32 @@ export class MockTransport implements Transport {
       '/Users/example/demo/nini-app/packages/nini-sdk-ts',
     ];
     const base = Date.now() - 30 * 60_000;
-    const seeds: MockAgentHistorySeed[] = Array.from({ length: 60 }, (_, index) => ({
+    const owned: MockAgentHistorySeed[] = [...this.sessions.values()]
+      .filter((session) => session.agent === agentId)
+      .map((session) => ({
+        id: session.id,
+        title: session.title,
+        cwd: session.cwd ?? WORKSPACE,
+        updated_at: session.updated_at,
+        messages: 2,
+      }));
+    const known = new Set(owned.map((row) => row.id));
+    const synthetic = Array.from({ length: 60 }, (_, index) => ({
       id: `ses_hist_${agentId}_${String(index + 1).padStart(2, '0')}`,
       title: `${topics[index % topics.length]} · ${agentId} #${index + 1}`,
       cwd: cwds[index % cwds.length] ?? WORKSPACE,
       updated_at: new Date(base - index * 2_600_000).toISOString(),
       messages: 4 + ((index * 7) % 130),
-    }));
+    })).filter((row) => !known.has(row.id));
+    const seeds = [...owned, ...synthetic];
     this.agentHistorySeeds.set(agentId, seeds);
     return seeds;
   }
 
   /**
-   * Adopt one agent row (continue it here — nothing is copied). The first call
-   * creates a real Nini session (with one seeded exchange so the chat is not
-   * blank); a repeat call answers the same session with `already:true`, which is
-   * what the panel uses to jump directly.
+   * `POST …/sessions/adopt` — still served by the bridge, no longer called by
+   * any client (stage two opens the row directly). Kept as a faithful double:
+   * the first call creates a Nini session, a repeat answers `already:true`.
    */
   private adoptHistorySession(
     agentId: string,

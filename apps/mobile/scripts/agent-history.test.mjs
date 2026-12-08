@@ -11,7 +11,7 @@
  *   2. `{}`, a bare array and junk rows all degrade to a safe page;
  *   3. duplicate ids collapse, in one page and across pages, order preserved;
  *   4. `has_more` without a cursor (or with an empty page) stops paging;
- *   5. a known id opens directly, an unknown one adopts, `already` still opens;
+ *   5. a tap opens the row directly — no `…/sessions/adopt` path exists;
  *   6. a 501 gets its own copy — never the generic "load failed" wording;
  *   7. every `agents.history.*` key exists in both languages.
  */
@@ -29,14 +29,12 @@ const {
   AGENT_HISTORY_PAGE,
   hasAgentHistory,
   historyErrorCopy,
-  historyAdoptPath,
   historyPath,
   isHistoryUnsupported,
   mergeHistoryItems,
   parseHistoryPage,
   parseHistorySession,
-  parseAdoptResult,
-  planHistoryOpen,
+  openHistorySession,
 } = await import(pathToFileURL(path.join(srcDir, 'agents', 'history.ts')).href);
 const { MESSAGES, getLang } = await import(pathToFileURL(path.join(srcDir, 'i18n.ts')).href);
 
@@ -152,30 +150,35 @@ test('paging appends and de-duplicates across pages', () => {
   );
 });
 
-test('tap decision: known opens, unknown adopts', () => {
-  assert.equal(planHistoryOpen('a', ['a', 'b']), 'open');
-  assert.equal(planHistoryOpen('a', new Set()), 'adopt');
-  assert.equal(planHistoryOpen('a', []), 'adopt');
-  assert.equal(planHistoryOpen('', ['a']), 'adopt');
-});
-
-test('adopt result: `already` still yields a session id to open', () => {
-  assert.deepEqual(parseAdoptResult({ session: { id: 's1' }, already: true }), {
-    sessionId: 's1',
-    already: true,
+test('a tap opens the row directly, whatever the list knows', async () => {
+  const opened = [];
+  const plan = (known) => ({
+    isKnown: () => known,
+    open: (id) => {
+      opened.push(id);
+      return true;
+    },
   });
-  assert.deepEqual(parseAdoptResult({ session: { id: 's2' } }), {
-    sessionId: 's2',
-    already: false,
+  assert.deepEqual(await openHistorySession('ses_a', plan(true)), {
+    kind: 'opened',
+    known: true,
   });
-  // A bare session object (older double) still parses.
-  assert.deepEqual(parseAdoptResult({ id: 's3' }), { sessionId: 's3', already: false });
-  assert.deepEqual(parseAdoptResult({ session: { id: 's4', already: true } }), {
-    sessionId: 's4',
-    already: true,
+  assert.deepEqual(await openHistorySession('ses_b', plan(false)), {
+    kind: 'opened',
+    known: false,
   });
-  assert.equal(parseAdoptResult({ session: {} }), null);
-  assert.equal(parseAdoptResult(null), null);
+  assert.deepEqual(opened, ['ses_a', 'ses_b']);
+  // A gone session (snapshot 404) is reported, never replaced by a copy.
+  assert.deepEqual(
+    await openHistorySession('ses_gone', { isKnown: () => false, open: () => false }),
+    { kind: 'missing', known: false },
+  );
+  assert.deepEqual(await openHistorySession('', plan(true)), { kind: 'missing', known: false });
+  // The module no longer exports any adopt helper.
+  const history = await import(pathToFileURL(path.join(srcDir, 'agents', 'history.ts')).href);
+  assert.equal(history.historyAdoptPath, undefined);
+  assert.equal(history.parseAdoptResult, undefined);
+  assert.equal(history.planHistoryOpen, undefined);
 });
 
 test('paths match the frozen contract', () => {
@@ -185,10 +188,9 @@ test('paths match the frozen contract', () => {
     historyPath('a b', 'cur/1'),
     '/api/agents/a%20b/sessions?limit=50&before=cur%2F1',
   );
-  assert.equal(historyAdoptPath('x'), '/api/agents/x/sessions/adopt');
 });
 
-test('the panel reads 继续对话, not 导入', () => {
+test('the panel reads 打开 / directly, never 导入 / 继续对话', () => {
   const zh = Object.entries(MESSAGES)
     .filter(([key]) => key.startsWith('agents.history.'))
     .map(([, copy]) => copy.zh)
@@ -199,7 +201,8 @@ test('the panel reads 继续对话, not 导入', () => {
     .join('\n');
   assert.doesNotMatch(zh, /导入/);
   assert.doesNotMatch(en, /\bimport/i);
-  assert.match(MESSAGES['agents.history.title'].zh, /继续/);
+  assert.doesNotMatch(zh, /继续对话/);
+  assert.match(MESSAGES['agents.history.title'].zh, /直接打开/);
 });
 
 test('501 gets its own copy, not the generic load failure', () => {

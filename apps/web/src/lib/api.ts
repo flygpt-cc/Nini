@@ -13,7 +13,6 @@ import type {
 } from '@nini/sdk-ts';
 
 import {
-  agentHistoryAdoptPath,
   agentHistoryPath,
   parseAgentHistoryPage,
   type AgentHistoryPage,
@@ -129,26 +128,6 @@ export async function listAgentHistory(
     options.signal ? { signal: options.signal } : undefined,
   );
   return parseAgentHistoryPage(raw);
-}
-
-/**
- * `POST /api/agents/{id}/sessions/adopt` — adopt (continue) one agent session
- * in this console. Nothing is copied: the row keeps the agent's own id and
- * later prompts go back to the agent. Resolves the raw body; `adoptDecision`
- * owns the navigation rule so the store and the node test agree.
- */
-export async function adoptAgentHistorySession(
-  client: NiniClientType,
-  agentId: string,
-  input: { id: string; title?: string },
-  signal?: AbortSignal,
-): Promise<unknown> {
-  return client.transport.request<unknown>(
-    'POST',
-    agentHistoryAdoptPath(agentId),
-    { id: input.id, ...(input.title ? { title: input.title } : {}) },
-    signal ? { signal } : undefined,
-  );
 }
 
 export {

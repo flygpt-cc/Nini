@@ -1,10 +1,11 @@
 /**
- * Phase 4 — "Agent 历史" panel (mobile).
+ * Agent mode stage two — "Agent 历史" panel (mobile).
  *
- * Lists the sessions an agent already has on disk and lets the user continue
- * one here (adopt — the agent's own thread, nothing is copied). The toolbar
- * entry exists only when `/api/info` advertises `agents.history`; a daemon
- * without the bit never mounts this screen.
+ * Lists the sessions an agent already has on disk; tapping one opens it
+ * **directly** in the normal chat route (`openSession(id)`), because the bridge
+ * already serves those sessions through `GET /api/sessions`. Nothing is copied
+ * and nothing is adopted. The toolbar entry exists only when `/api/info`
+ * advertises `agents.history`; a daemon without the bit never mounts this screen.
  *
  * Four states, exactly one visible at a time:
  *
@@ -33,12 +34,10 @@ import { defaultAgentId, agentLabel } from '../agents/agents';
 import {
   hasAgentHistory,
   historyErrorCopy,
-  historyAdoptPath,
   historyPath,
   mergeHistoryItems,
+  openHistorySession,
   parseHistoryPage,
-  parseAdoptResult,
-  planHistoryOpen,
   type HistoryErrorCopy,
   type HistorySession,
 } from '../agents/history';
@@ -49,8 +48,11 @@ import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '
 
 export interface AgentHistoryScreenProps {
   onBack(): void;
-  /** Open the adopted (or already-present) session in the normal chat route. */
-  onOpenSession(sessionId: string): void;
+  /**
+   * Open the agent's own session in the normal chat route. Resolves `false`
+   * when the session is gone (snapshot 404), so the screen can say so.
+   */
+  onOpenSession(sessionId: string): Promise<boolean> | boolean;
 }
 
 /** One agent chip's visual box — the label is centred in it. */
@@ -90,7 +92,8 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<HistoryErrorCopy | null>(null);
   const [moreError, setMoreError] = useState<string | null>(null);
-  const [adopting, setAdopting] = useState<string | null>(null);
+  /** The row whose open is in flight (disables the list, no copy of its own). */
+  const [opening, setOpening] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   /** Only the latest agent's request may paint (switching agents drops stale pages). */
@@ -179,34 +182,21 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
 
   const openRow = useCallback(
     async (item: HistorySession) => {
-      if (adopting) return;
+      if (opening) return;
       setActionError(null);
-      // Already in the list (adopted by this or another client) → straight in.
-      if (planHistoryOpen(item.id, knownIds) === 'open') {
-        onOpenSession(item.id);
-        return;
-      }
-      if (!api || !agentId) return;
-      setAdopting(item.id);
+      setOpening(item.id);
       try {
-        const body: Record<string, unknown> = { id: item.id };
-        if (item.title && item.title !== item.id) body.title = item.title;
-        const raw = await api.transport.request<unknown>(
-          'POST',
-          historyAdoptPath(agentId),
-          body,
-        );
-        const result = parseAdoptResult(raw);
-        if (!result) throw new Error(t('agents.history.adoptFailed'));
-        // `already` still opens the returned session — no extra request needed.
-        onOpenSession(result.sessionId);
-      } catch (cause) {
-        setActionError(copyDetail(historyErrorCopy(cause)));
+        // No adopt: the row already carries the session id the chat route uses.
+        const outcome = await openHistorySession(item.id, {
+          isKnown: (id) => knownIds.has(id),
+          open: (id) => onOpenSession(id),
+        });
+        if (outcome.kind === 'missing') setActionError(t('agents.history.missing'));
       } finally {
-        setAdopting(null);
+        setOpening(null);
       }
     },
-    [agentId, api, adopting, knownIds, onOpenSession],
+    [knownIds, onOpenSession, opening],
   );
 
   const retry = () => {
@@ -253,20 +243,20 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
       <FlatList
         data={items}
         keyExtractor={(item) => item.id}
-        extraData={adopting}
+        extraData={opening}
         style={styles.flex}
         contentContainerStyle={styles.listContent}
         renderItem={({ item }) => (
           <Pressable
             onPress={() => void openRow(item)}
-            disabled={adopting !== null}
+            disabled={opening !== null}
             accessibilityRole="button"
             accessibilityLabel={item.title}
             testID={`agent-history-row-${item.id}`}
             style={({ pressed }) => [
               styles.row,
               pressed ? styles.pressed : null,
-              adopting === item.id ? styles.rowBusy : null,
+              opening === item.id ? styles.rowBusy : null,
             ]}
           >
             <View style={styles.rowMain}>
@@ -283,10 +273,7 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
                   .join(' · ')}
               </Text>
             </View>
-            {knownIds.has(item.id) ? (
-              <Text style={styles.adopted}>{t('agents.history.adopted')}</Text>
-            ) : null}
-            {adopting === item.id ? (
+            {opening === item.id ? (
               <ActivityIndicator color={colors.muted} size="small" />
             ) : (
               <Text style={styles.rowCaret} aria-hidden>
@@ -397,7 +384,7 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
 
       {actionError ? (
         <Text style={styles.actionError} testID="agent-history-action-error">
-          {t('agents.history.adoptFailed')}: {actionError}
+          {actionError}
         </Text>
       ) : null}
 
@@ -534,15 +521,6 @@ const makeStyles = (colors: Palette) =>
     rowTitle: { fontSize: 14, color: colors.text },
     rowMeta: { fontFamily: mono, fontSize: 10, color: colors.faint, marginTop: 2 },
     rowCaret: { fontSize: 18, color: colors.faint },
-    adopted: {
-      fontSize: 10,
-      color: colors.indigoText,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.lineStrong,
-      borderRadius: radius.pill,
-      paddingHorizontal: 6,
-      paddingVertical: 1,
-    },
     footer: {
       flexDirection: 'row',
       alignItems: 'center',

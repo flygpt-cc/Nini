@@ -3283,16 +3283,16 @@ export const MESSAGES: Record<string, Entry> = {
   },
   /* Phase 4 — an agent's own historical sessions (`agents.history`). */
   'agents.history.title': {
-    zh: '继续 agent 的会话',
-    en: "Continue an agent's session",
+    zh: 'Agent 历史（直接打开，不复制）',
+    en: 'Agent history (opened directly, nothing copied)',
   },
   'agents.history.open': {
     zh: '历史',
     en: 'History',
   },
   'agents.history.openAria': {
-    zh: '继续该 agent 的历史会话',
-    en: "Continue one of this agent's saved sessions",
+    zh: '打开该 agent 的历史会话',
+    en: "Open one of this agent's saved sessions",
   },
   'agents.history.agentLabel': {
     zh: 'Agent',
@@ -3307,8 +3307,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'No saved sessions',
   },
   'agents.history.empty.body': {
-    zh: '这个 agent 还没有在磁盘上留下可以接续的会话。',
-    en: 'This agent has no sessions on disk to continue yet.',
+    zh: '这个 agent 还没有在磁盘上留下会话。',
+    en: 'This agent has no sessions on disk yet.',
   },
   'agents.history.unsupported.title': {
     zh: '不支持历史会话',
@@ -3338,17 +3338,9 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '加载更多失败',
     en: "Couldn't load more",
   },
-  'agents.history.adopting': {
-    zh: '正在接入…',
-    en: 'Continuing…',
-  },
-  'agents.history.adoptFailed': {
-    zh: '继续对话失败',
-    en: 'Could not continue',
-  },
-  'agents.history.adopted': {
-    zh: '已接入',
-    en: 'Adopted',
+  'agents.history.missing': {
+    zh: '会话不在当前列表里，可能已被 agent 删除',
+    en: 'That session is not in the current list — the agent may have deleted it',
   },
   'agents.history.messages': {
     zh: '{n} 条消息',

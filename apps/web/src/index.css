@@ -8454,7 +8454,7 @@ html.nini-bg *::after {
   opacity: 0.65;
 }
 
-.agent-history-row.is-adopting {
+.agent-history-row.is-opening {
   opacity: 1;
   border-color: var(--indigo);
 }
@@ -8504,10 +8504,6 @@ html.nini-bg *::after {
   white-space: nowrap;
 }
 
-.agent-history-row-adopting {
-  color: var(--indigo);
-}
-
 .agent-history-more {
   display: flex;
   justify-content: center;
@@ -8515,7 +8511,7 @@ html.nini-bg *::after {
 }
 
 .agent-history-page-error,
-.agent-history-adopt-error {
+.agent-history-open-error {
   margin: 0;
   padding: 8px 10px;
   border: 1px solid var(--err-line);

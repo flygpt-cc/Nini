@@ -11,7 +11,6 @@ import { create } from 'zustand';
 import {
   NiniApiError,
   NiniClient,
-  adoptAgentHistorySession,
   clearClientToken,
   createClient,
   createSessionForAgent,
@@ -36,7 +35,7 @@ import {
   type AgentPresetCatalogue,
   type AgentRemoveOutcome,
 } from '../lib/agentAdd';
-import { adoptDecision, hasAgentHistoryCapability } from '../lib/agentHistory';
+import { hasAgentHistoryCapability } from '../lib/agentHistory';
 import { authUrlFromError, defaultAgentId, isMultiAgent, type AgentCatalogue } from '../lib/agents';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
@@ -181,17 +180,6 @@ export interface SessionRenameOutcome {
 /** Contract §35.5 model switch: the picker closes only on `ok`. */
 export interface SessionModelOutcome {
   ok: boolean;
-  code?: string;
-  message?: string;
-}
-
-/** `POST /api/agents/{id}/sessions/adopt` result (phase 4 history panel). */
-export interface AdoptAgentHistoryOutcome {
-  ok: boolean;
-  /** The Nini session id the console should open. */
-  sessionId?: string;
-  /** `true` when the agent had already adopted this session. */
-  already?: boolean;
   code?: string;
   message?: string;
 }
@@ -438,15 +426,16 @@ export interface WebStore extends DataState {
   reconnectAfterAgentAdd(): Promise<void>;
   selectAgent(id: string): void;
   /**
-   * Phase 4: adopt one of an agent's own sessions (`POST …/sessions/adopt`)
-   * and open it — continuing that agent's thread, not copying it. Merged into
-   * the session list/order, then `selectSession` hydrates it like any other row
-   * so the chat view needs no special case.
+   * Agent mode stage two: one agent's sessions are ordinary rows of
+   * `GET /api/sessions`, so opening one needs no `…/sessions/adopt` call.
+   *
+   * Re-read that agent's first page (scoped by `agent`, **without** changing
+   * the sidebar filter) and fold the rows into `state.sessions`; resolves
+   * `false` when the read failed or the connection changed under it. The
+   * history panel calls this only when the tapped row is not loaded yet — a
+   * still-missing id afterwards means the agent deleted that session.
    */
-  adoptAgentHistory(
-    agentId: string,
-    item: { id: string; title?: string },
-  ): Promise<AdoptAgentHistoryOutcome>;
+  reloadSessions(options: { agent: string }): Promise<boolean>;
 
   selectSession(id: string): Promise<void>;
   /**
@@ -2077,32 +2066,32 @@ export const useStore = create<WebStore>()((set, get) => {
       ]);
     },
 
-    adoptAgentHistory: async (agentId, item) => {
+    reloadSessions: async ({ agent }) => {
       const transport = get().transport;
-      if (!transport) return { ok: false, code: 'offline', message: '未连接' };
+      if (!transport || !agent) return false;
       try {
-        const raw = await requests.run((signal) =>
-          adoptAgentHistorySession(transport, agentId, item, signal),
+        // `agent` alone: the row may sit in another project (or under 所有项目),
+        // and this read must not touch the picked filter.
+        const page = await requests.run((signal) =>
+          listSessionsFor(transport, { limit: SESSION_PAGE, before: null, agent, signal }),
         );
-        const decision = adoptDecision(raw);
-        const session = parseSession(rec(rec(raw).session));
-        if (decision.kind !== 'navigate' || !session) {
-          return { ok: false, code: 'invalid_response', message: '接入响应缺少会话' };
-        }
-        set((state) => ({
-          sessions: { ...state.sessions, [session.id]: session },
-          sessionOrder: [
-            session.id,
-            ...state.sessionOrder.filter((existing) => existing !== session.id),
-          ],
-        }));
-        // Hydrate like any other row (snapshot + page); `selectSession` also
-        // sets `activeSessionId`, which is what the chat view reads.
-        await get().selectSession(session.id);
-        return { ok: true, sessionId: session.id, already: decision.already };
+        if (get().transport !== transport) return false;
+        const { sessions: rows } = indexSessions(page);
+        set((current) => {
+          const sessions = { ...current.sessions, ...rows };
+          const fresh = Object.keys(rows).filter((id) => !current.sessionOrder.includes(id));
+          const ordered = [...current.sessionOrder, ...fresh].filter((id) => sessions[id]);
+          return {
+            sessions,
+            sessionOrder: ordered,
+            // Never steal the open conversation: only fall back when none is open.
+            activeSessionId: current.activeSessionId ?? ordered[0],
+          };
+        });
+        return true;
       } catch (error) {
-        if (isAbortError(error)) return { ok: false, code: 'aborted', message: '' };
-        return { ok: false, code: errorCodeOf(error), message: errorMessage(error) };
+        if (isAbortError(error)) return false;
+        return false;
       }
     },
 

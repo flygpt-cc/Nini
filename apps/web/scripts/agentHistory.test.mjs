@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Phase 4 「Agent 历史」 — pure parsing / paging / formatting / adopt rules.
+ * 「Agent 历史」 — pure parsing / paging / formatting / direct-open rules.
  *
  *   node apps/web/scripts/agentHistory.test.mjs
  *
@@ -13,8 +13,8 @@
  *   4. the entry is gated on the capability bit **and** a non-empty catalogue;
  *   5. 501 / `agent_history_unsupported` maps to the dedicated copy, anything
  *      else to the retryable error state;
- *   6. an adopt response without `session.id` must not navigate; `already`
- *      is carried so the panel can jump straight to the existing row;
+ *   6. a tap opens the row directly and only reloads when the id is absent —
+ *      no `/sessions/adopt` request exists any more (stage two);
  *   7. every `agentHistory.*` copy key exists in both languages.
  */
 
@@ -30,15 +30,14 @@ const build = await compileForNode(
 );
 const {
   AGENT_HISTORY_CAPABILITY,
-  agentHistoryAdoptPath,
   agentHistoryPath,
   agentHistoryVisible,
   formatHistoryTime,
   hasAgentHistoryCapability,
   historyCwdTail,
   historyFailure,
-  adoptDecision,
   mergeAgentHistory,
+  openAgentHistoryItem,
   parseAgentHistoryItem,
   parseAgentHistoryPage,
 } = await build.load('agentHistory.js');
@@ -133,20 +132,29 @@ test('501 maps to the unsupported copy, everything else stays retryable', () => 
   assert.ok(MESSAGES['agentHistory.state.error'].en.trim());
 });
 
-test('an adopt response navigates to session.id or is rejected', () => {
-  assert.deepEqual(adoptDecision({ session: { id: 'ses_adopted' }, already: false }), {
-    kind: 'navigate',
-    sessionId: 'ses_adopted',
-    already: false,
+test('a tap opens a known row without a reload, or reports it missing', async () => {
+  const calls = [];
+  const plan = {
+    agentId: 'alpha',
+    isKnown: (id) => id === 'ses_known',
+    reload: async (agent) => {
+      calls.push(`reload:${agent}`);
+      return true;
+    },
+    open: (id) => {
+      calls.push(`open:${id}`);
+    },
+  };
+  assert.deepEqual(await openAgentHistoryItem('ses_known', plan), {
+    kind: 'opened',
+    reloaded: false,
   });
-  assert.deepEqual(adoptDecision({ session: { id: 'ses_adopted' }, already: true }), {
-    kind: 'navigate',
-    sessionId: 'ses_adopted',
-    already: true,
-  });
-  assert.deepEqual(adoptDecision({ session: {} }), { kind: 'invalid' });
-  assert.deepEqual(adoptDecision({}), { kind: 'invalid' });
-  assert.deepEqual(adoptDecision(null), { kind: 'invalid' });
+  assert.deepEqual(calls, ['open:ses_known'], 'no reload, no adopt');
+
+  calls.length = 0;
+  assert.deepEqual(await openAgentHistoryItem('ses_gone', plan), { kind: 'missing' });
+  assert.deepEqual(calls, ['reload:alpha'], 'one agent-scoped reload, then give up');
+  assert.deepEqual(await openAgentHistoryItem('', plan), { kind: 'missing' });
 });
 
 test('cwd tail and time formatting are display-safe', () => {
@@ -164,13 +172,12 @@ test('cwd tail and time formatting are display-safe', () => {
 
 test('paths encode the agent id', () => {
   assert.equal(agentHistoryPath('a b/c'), '/api/agents/a%20b%2Fc/sessions');
-  assert.equal(agentHistoryAdoptPath('alpha'), '/api/agents/alpha/sessions/adopt');
 });
 
-test('the row action says 继续对话 / Continue, never 导入 / Import', () => {
-  assert.equal(MESSAGES['agentHistory.adopt'].zh, '继续对话');
-  assert.equal(MESSAGES['agentHistory.adopt'].en, 'Continue');
-  // The copy must not promise a copy: adopting continues the agent's own thread.
+test('the row action says 打开 / Open, never 继续对话 / Continue / 导入', () => {
+  assert.equal(MESSAGES['agentHistory.open'].zh, '打开');
+  assert.equal(MESSAGES['agentHistory.open'].en, 'Open');
+  // Stage two: a row opens as-is; the copy must not promise a copy either.
   const zh = Object.entries(MESSAGES)
     .filter(([key]) => key.startsWith('agentHistory.'))
     .map(([, copy]) => copy.zh)
@@ -180,13 +187,16 @@ test('the row action says 继续对话 / Continue, never 导入 / Import', () =>
     .map(([, copy]) => copy.en)
     .join('\n');
   assert.doesNotMatch(zh, /导入/, 'agentHistory copy still says 导入');
+  assert.doesNotMatch(zh, /继续对话/, 'agentHistory copy still says 继续对话');
   assert.doesNotMatch(en, /\bimport/i, 'agentHistory copy still says import');
+  assert.doesNotMatch(en, /^Continue\$/m, 'agentHistory copy still says Continue');
 });
 
-test('the sub-copy says the session is not copied', () => {
-  assert.match(MESSAGES['agentHistory.hint'].zh, /不会复制/);
+test('the title / hint say the panel opens directly and copies nothing', () => {
+  assert.match(MESSAGES['agentHistory.title'].zh, /直接打开/);
+  assert.match(MESSAGES['agentHistory.title'].zh, /不复制/);
+  assert.match(MESSAGES['agentHistory.hint'].zh, /不复制/);
   assert.match(MESSAGES['agentHistory.hint'].en, /nothing is copied/i);
-  assert.match(MESSAGES['agentHistory.hint'].zh, /接续这个 agent 的会话/);
 });
 
 test('every agentHistory.* key has both languages', () => {
