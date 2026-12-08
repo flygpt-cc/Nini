@@ -9,7 +9,11 @@
  *
  *  - `skillQuery()`   — when the panel is "skills only" (`@sk`, `@skill:rel`);
  *  - `normalizeSkills()` — tolerant parse of the endpoint body;
- *  - `matchSkills()`  — filter + rank + the 8-row cap;
+ *  - `rankSkills()`   — filter + rank (no cap, the full list);
+ *  - `matchSkills()`  — rank + the page-size cap (a convenience for callers
+ *    that only want the first page);
+ *  - `pageSkills()`   — slice one page out of a ranked list, plus the
+ *    "more / remaining / total" footer numbers;
  *  - `skillInsertion()` — the exact text a pick inserts (`@skill:name `).
  *
  * Ranking mirrors the TUI picker (`tui/app.py::_match_skills`) so both
@@ -23,8 +27,17 @@
  * query again, so file completion for real paths keeps working.
  */
 
-/** At most eight rendered skill rows: a picker, not a page (TUI parity). */
-export const SKILL_LIMIT = 8;
+/**
+ * Skills rendered per page. The panel paints one page, and scrolling past the
+ * last row appends the next one (TUI parity: same size, same trigger).
+ */
+export const SKILL_PAGE = 10;
+
+/**
+ * @deprecated use `SKILL_PAGE`. Kept as an alias so the old name (and any
+ * `matchSkills(..., limit)` default) keeps resolving to the page size.
+ */
+export const SKILL_LIMIT = SKILL_PAGE;
 
 /** Longest description rendered on one line before an ellipsis. */
 export const SKILL_DETAIL_MAX = 80;
@@ -106,17 +119,14 @@ function sourceRank(skill: SkillHit): number {
 }
 
 /**
- * Skills that survive `needle`, ranked and capped.
+ * Skills that survive `needle`, in rank order — the **full** list, so the panel
+ * can page through it.
  *
  * A row matches when the name starts with the needle (rank 0) or when the
  * needle appears anywhere in `name description triggers` (rank 1). Ties break
  * on source, then on the lowercased name — a stable order while typing.
  */
-export function matchSkills(
-  skills: readonly SkillHit[],
-  needle: string,
-  limit: number = SKILL_LIMIT,
-): SkillHit[] {
+export function rankSkills(skills: readonly SkillHit[], needle: string): SkillHit[] {
   const query = needle.trim().toLowerCase();
   const ranked: Array<{ rank: [number, number, string]; skill: SkillHit }> = [];
   for (const skill of skills) {
@@ -132,10 +142,69 @@ export function matchSkills(
     ranked.push({ rank: [prefix ? 0 : 1, sourceRank(skill), name.toLowerCase()], skill });
   }
   ranked.sort(
-    (a, b) =>
-      a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2].localeCompare(b.rank[2]),
+    (a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2].localeCompare(b.rank[2]),
   );
-  return ranked.slice(0, Math.max(0, limit)).map((entry) => entry.skill);
+  return ranked.map((entry) => entry.skill);
+}
+
+/**
+ * The first `limit` ranked skills — the old "top N" convenience. The panel
+ * itself uses `rankSkills()` + `pageSkills()` so it can keep appending pages.
+ */
+export function matchSkills(
+  skills: readonly SkillHit[],
+  needle: string,
+  limit: number = SKILL_PAGE,
+): SkillHit[] {
+  return rankSkills(skills, needle).slice(0, Math.max(0, limit));
+}
+
+/** One page of a ranked list, plus the numbers the footer line needs. */
+export interface SkillPage {
+  /** Zero-based page actually returned (a negative / NaN page clamps to 0). */
+  page: number;
+  /** Rows per page after clamping `size` to ≥ 1. */
+  size: number;
+  /** Rows in the whole ranked list. */
+  total: number;
+  /** Index of the first row on this page (`page * size`). */
+  offset: number;
+  /** The rows on this page (may be shorter than `size` on the last page). */
+  items: SkillHit[];
+  /** `true` while at least one ranked row is still off-screen. */
+  hasMore: boolean;
+  /** Rows not yet on screen — the `N` in `还有 N 个 · 继续滚动`. */
+  remaining: number;
+}
+
+/**
+ * Slice one page out of a ranked list.
+ *
+ * A page past the end is empty with `hasMore: false` (never a crash), and the
+ * footer numbers are always derived from `total` so the caller never has to
+ * add up offsets itself.
+ */
+export function pageSkills(
+  ranked: readonly SkillHit[],
+  page: number,
+  size: number = SKILL_PAGE,
+): SkillPage {
+  const total = ranked.length;
+  const step = Math.max(1, Math.floor(Number.isFinite(size) ? size : SKILL_PAGE));
+  const clamped = Math.max(0, Math.floor(Number.isFinite(page) ? page : 0));
+  const offset = clamped * step;
+  const items = ranked.slice(offset, offset + step);
+  const shown = offset + items.length;
+  const remaining = Math.max(0, total - shown);
+  return {
+    page: clamped,
+    size: step,
+    total,
+    offset,
+    items: [...items],
+    hasMore: remaining > 0,
+    remaining,
+  };
 }
 
 /**

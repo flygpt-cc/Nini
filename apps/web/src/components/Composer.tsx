@@ -22,7 +22,7 @@
 
 import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, UIEvent as ReactUIEvent } from 'react';
 
 import { hasSessionAgentCap } from '../lib/agentCaps';
 import { COMMANDS, commandSearchText, type CommandId } from '../lib/composerCommands';
@@ -54,8 +54,10 @@ import {
   type Delivery,
 } from '../lib/steer';
 import {
-  matchSkills,
+  SKILL_PAGE,
   normalizeSkills,
+  pageSkills,
+  rankSkills,
   skillDetail,
   skillInsertion,
   skillQuery,
@@ -218,6 +220,13 @@ export function Composer() {
   const [text, setText] = useState('');
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [active, setActive] = useState(0);
+  /** Which page of the skills list is on screen; reset when the query changes. */
+  const [skillPage, setSkillPage] = useState(0);
+  /** A wheel gesture fires many `scroll` events — load at most one page each. */
+  const scrollLoadRef = useRef(false);
+  /** Last observed menu scrollTop, to tell "wheel down" from "list shrank". */
+  const lastScrollTopRef = useRef(0);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   /** Esc closed the menu for this trigger run; typing re-arms it. */
   const [suppressed, setSuppressed] = useState(false);
   /** Same flag as a ref: `keyup` fires before React commits the state update. */
@@ -340,6 +349,22 @@ export function Composer() {
     syncTrigger(element.value, element.selectionStart ?? element.value.length);
   };
 
+  // Skills paging: rank the *whole* registry for the current needle, then paint
+  // every page loaded so far (`page` is how many pages have been appended). The
+  // footer numbers come from the single-page slice. `null` means "not a skills
+  // list" (loading / failed / empty) — the hint rows below answer those.
+  const skillPaging = useMemo(() => {
+    if (!trigger || trigger.kind !== 'at') return null;
+    if (skillsFailed || skills === null || skills.length === 0) return null;
+    const mode = skillQuery(trigger.query);
+    const ranked = rankSkills(skills, mode.needle);
+    const page = pageSkills(ranked, skillPage, SKILL_PAGE);
+    // Append semantics: rows appended stay on screen, so the list grows 10 at a
+    // time (never replaced), matching the "keep scrolling" footer.
+    const shown = ranked.slice(0, page.offset + page.items.length);
+    return { page, shown };
+  }, [trigger, skills, skillsFailed, skillPage]);
+
   // Menu rows: commands are filtered locally, files come from the service and
   // skills from the lazily-fetched registry. `@` renders them as titled groups.
   const sections = useMemo<MenuSection[]>(() => {
@@ -416,7 +441,7 @@ export function Composer() {
       if (skills.length === 0) {
         return [{ key: 'hint:skills-empty', kind: 'hint', label: t('composer.skills.empty') }];
       }
-      const matched = matchSkills(skills, mode.needle);
+      const matched = skillPaging?.shown ?? [];
       if (matched.length === 0) {
         return mode.skillsOnly
           ? [{ key: 'hint:skills-none', kind: 'hint', label: t('composer.skills.noMatch') }]
@@ -444,19 +469,69 @@ export function Composer() {
     return out.length < 2 && out[0]?.key === 'files'
       ? out.map((section) => ({ ...section, label: undefined }))
       : out;
-  }, [trigger, hits, searching, searchError, skills, skillsFailed, lang]);
+  }, [trigger, hits, searching, searchError, skills, skillsFailed, skillPaging, lang]);
 
   /** Flat, selectable-in-order view (group headers are not rows). */
   const rows = useMemo(() => sections.flatMap((section) => section.rows), [sections]);
 
-  // A new trigger (typing, or clicking into another `@`) restarts the cursor.
+  // A new trigger (typing, or clicking into another `@`) restarts the cursor
+  // and rewinds skills paging: `@` → `@sk` → `@skill:xxx` always starts at 1.
   useEffect(() => {
     setActive(0);
+    setSkillPage(0);
+    // A new query starts at the top of a fresh page (and stops a shrink from
+    // looking like "scrolled to the bottom" — see `onMenuScroll`).
+    if (menuRef.current) menuRef.current.scrollTop = 0;
+    lastScrollTopRef.current = 0;
   }, [trigger?.kind, trigger?.start, trigger?.query]);
 
   const menuOpen = trigger !== null && !suppressed && rows.length > 0;
   /** Rows can shrink under the cursor (typing); clamp instead of going blank. */
   const activeIndex = rows.length === 0 ? 0 : Math.min(active, rows.length - 1);
+
+  // Where the Skills group begins in the flat `rows` array. Appending a page
+  // leaves that start fixed, so the first new row is `start + shown`.
+  const skillSectionStart = useMemo(() => {
+    const index = sections.findIndex((section) => section.key === 'skills');
+    if (index < 0) return -1;
+    return sections.slice(0, index).reduce((total, section) => total + section.rows.length, 0);
+  }, [sections]);
+
+  /**
+   * Append the next skills page and move the highlight onto its first row.
+   * The keyboard (↓ on the last row) and the wheel (scrolled to the bottom)
+   * both call this — `skillPage` is the single source of truth for what is
+   * painted, so the two triggers can never double-append.
+   */
+  const loadMoreSkills = useCallback(() => {
+    if (!skillPaging?.page.hasMore) return;
+    const firstNew =
+      skillSectionStart >= 0 ? skillSectionStart + skillPaging.shown.length : rows.length;
+    setSkillPage((page) => page + 1);
+    setActive(firstNew);
+  }, [skillPaging, skillSectionStart, rows.length]);
+
+  /** Wheel / trackpad reached the bottom of the painted pages. */
+  const onMenuScroll = (event: ReactUIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    const previous = lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
+    // Scrolling *up* (or a shrinking list clamping scrollTop) is not a request
+    // for more rows — only a downward wheel that reaches the bottom is.
+    if (el.scrollTop < previous) return;
+    if (!skillPaging?.page.hasMore || scrollLoadRef.current) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 4) {
+      // The next append grows the list; ignore the rest of this gesture's
+      // scroll flood until React has re-rendered the new rows.
+      scrollLoadRef.current = true;
+      loadMoreSkills();
+    }
+  };
+
+  // Re-arm the wheel once the appended rows are on screen (`rows.length` grows).
+  useEffect(() => {
+    scrollLoadRef.current = false;
+  }, [rows.length]);
 
   // Skills: one lazy fetch the first time `@` opens the panel. A daemon that
   // predates `/api/skills` degrades to files only — no retry, no toast.
@@ -1030,9 +1105,15 @@ export function Composer() {
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        // Past the last row: append the next skills page (highlight its first
+        // row) instead of wrapping back to the top.
+        if (step === 1 && activeIndex === rows.length - 1 && skillPaging?.page.hasMore) {
+          loadMoreSkills();
+          return;
+        }
         setActive((current) => {
           const size = rows.length;
-          const step = event.key === 'ArrowDown' ? 1 : -1;
           return (current + step + size) % size;
         });
         return;
@@ -1124,11 +1205,13 @@ export function Composer() {
       {menuOpen && (
         <div
           className="composer-menu"
+          ref={menuRef}
           data-kind={trigger?.kind}
           role="listbox"
           aria-label={
             trigger?.kind === 'slash' ? t('composer.menu.commands') : t('composer.menu.mention')
           }
+          onScroll={onMenuScroll}
         >
           <div className="composer-menu-head">
             <span>
@@ -1198,6 +1281,18 @@ export function Composer() {
               </div>
             );
           })}
+          {skillPaging && skillPaging.page.total > 0 && (
+            <div
+              className="composer-menu-footer"
+              data-kind={skillPaging.page.hasMore ? 'more' : 'total'}
+              data-remaining={skillPaging.page.remaining}
+              aria-live="polite"
+            >
+              {skillPaging.page.hasMore
+                ? t('composer.skills.more', { n: skillPaging.page.remaining })
+                : t('composer.skills.total', { n: skillPaging.page.total })}
+            </div>
+          )}
         </div>
       )}
       {attachments.length > 0 && (
@@ -1369,11 +1464,7 @@ export function Composer() {
       {/* 项目 · 路径 / agent / 模型 —— 同一张悬浮卡的下沿（2026-12-07）：
        * 一行弱化文字，用 1px 内分隔与输入区分开，不再是自己一块的兄弟条。
        * `steerHint`：仅「运行中 && 有草稿」时在行尾补一句插话/排队快捷键。 */}
-      <ContextBar
-        steerHint={steerHint}
-        steerQueue={queueOn}
-        steerUnavailable={steerUnavailable}
-      />
+      <ContextBar steerHint={steerHint} steerQueue={queueOn} steerUnavailable={steerUnavailable} />
     </div>
   );
 }

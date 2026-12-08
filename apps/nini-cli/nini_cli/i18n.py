@@ -570,6 +570,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.complete.files": ("文件", "Files"),
     "tui.complete.skills": ("Skills", "Skills"),
     "tui.complete.empty": ("没有匹配项：{query}", "No matches for {query}"),
+    "tui.complete.more": ("还有 {n} 个 · 继续滚动", "{n} more · keep scrolling"),
+    "tui.complete.total": ("共 {n} 个", "{n} total"),
     "tui.complete.hint": (
         "↑↓ 选择 · tab/enter 接受 · esc 关闭",
         "↑↓ select · tab/enter accept · esc close",

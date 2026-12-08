@@ -60,6 +60,7 @@ class FakeClient:
         self.shells: list[tuple[str, str | None]] = []
         self.shell_error: Exception | None = None
         self.skill_calls = 0
+        self.skill_items: list[dict[str, Any]] | None = None
         self._seq = 1
 
     def push(self, *events: dict[str, Any]) -> None:
@@ -111,7 +112,8 @@ class FakeClient:
 
     async def skills(self) -> list[dict[str, Any]]:
         self.skill_calls += 1
-        return [dict(item) for item in SKILLS]
+        source = self.skill_items if self.skill_items is not None else SKILLS
+        return [dict(item) for item in source]
 
     async def run_shell(self, command: str, cwd: str | None = None) -> str:
         self.shells.append((command, cwd))
@@ -267,7 +269,8 @@ async def test_at_sk_shows_only_the_skills_group_and_enter_inserts_the_ref() -> 
         await pilot.press("@", "s", "k")
         await settle(pilot, 0.4)
         assert app.file_complete.visible
-        assert header_labels(app) == ["— Skills —"]
+        # Group headers only — the paging footer is a disabled row too.
+        assert [label for label in header_labels(app) if label.startswith("—")] == ["— Skills —"]
         labels = option_labels(app)
         assert any("skill-runner" in label for label in labels)
         assert not any("src" in label for label in labels)
@@ -439,3 +442,58 @@ async def test_leader_i_explains_the_import() -> None:
         await pilot.press("i")
         await settle(pilot, 0.3)
         assert "导入" in transcript_text(app)
+
+
+# ------------------------------------------------------------------ @ paging
+def _many_skills(count: int) -> list[dict[str, Any]]:
+    return [
+        {"name": f"skill-{index:02d}", "description": "", "source": "opencode"}
+        for index in range(count)
+    ]
+
+
+async def test_match_skills_pages_ten_at_a_time() -> None:
+    async with tui(FakeClient()) as (app, _pilot):
+        app._skills = _many_skills(25)
+
+        first = app._match_skills("", 0)
+        assert len(first) == 10, "a page is ten rows"
+        assert first[0]["name"] == "skill-00"
+
+        second = app._match_skills("", 1)
+        assert len(second) == 10
+        assert second[0]["name"] == "skill-10", "page 1 starts at row 11"
+
+        third = app._match_skills("", 2)
+        assert [row["name"] for row in third] == [f"skill-{i:02d}" for i in range(20, 25)]
+        assert app._match_skills("", 3) == [], "past the end is empty, not a crash"
+
+        assert app._skill_has_more("", 0) is True
+        assert app._skill_has_more("", 1) is True
+        assert app._skill_has_more("", 2) is False, "the last page has no more"
+
+
+async def test_scrolling_past_the_last_row_appends_the_next_skills_page() -> None:
+    fake = FakeClient()
+    fake.skill_items = _many_skills(25)
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        await pilot.press("@", "s", "k")
+        await settle(pilot, 0.4)
+        assert app.file_complete.visible
+
+        skill_labels = [label for label in option_labels(app) if "skill-" in label]
+        assert len(skill_labels) == 10, "first page renders ten skill rows"
+        assert any("还有 15 个" in label for label in header_labels(app))
+
+        # Nine ↓ reach the last row; the tenth is "past the last row" and must
+        # append page 2 (and land on its first skill) instead of wrapping.
+        for _ in range(10):
+            await pilot.press("down")
+            await pilot.pause()
+
+        skill_labels = [label for label in option_labels(app) if "skill-" in label]
+        assert len(skill_labels) == 20, "page 2 was appended"
+        highlighted = app.file_complete.highlighted()
+        assert highlighted is not None and highlighted["name"] == "skill-10"
+        assert any("还有 5 个" in label for label in header_labels(app))

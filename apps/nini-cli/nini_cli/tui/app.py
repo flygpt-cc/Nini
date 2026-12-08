@@ -101,6 +101,13 @@ from nini_cli.tui.widgets import (
 
 MAX_HISTORY = 100
 
+SKILL_PAGE = 10
+"""Skills rendered per page in the `@` list, matching the web panel.
+
+Scrolling past the last row (or pressing ↓ on it) appends the next page; the
+footer line reports how many are left.
+"""
+
 SESSION_LIST_LIMIT = 30
 """Sessions fetched at startup — the sidebar needs a screenful, not the archive.
 
@@ -441,6 +448,12 @@ class NiniTUIApp(App[None]):
         # stays at info + sessions, and a daemon without /api/skills costs one
         # failed request, not a broken picker.
         self._skills: list[dict[str, Any]] | None = None
+        # Paging: which skills page is painted, the file rows of the current
+        # query (kept so a page flip does not re-run the file search), and the
+        # `@` token the rows were built for (a new query rewinds the page).
+        self._skill_page = 0
+        self._completion_files: list[dict[str, Any]] = []
+        self._completion_token: tuple[int, str] | None = None
         self.ime_composing = False
 
     # ------------------------------------------------------------- bindings
@@ -3400,20 +3413,25 @@ class NiniTUIApp(App[None]):
                 files = []
         if self._skills is None:
             self._skills = await self._load_skills()
-        skills = self._match_skills(query)
         if at_token(self.prompt.text) != token:
             return
         if self._session_cwd() != root:
             # The user switched project while the search was in flight: rows for
             # the old root would insert paths that do not exist here.
             return
-        rows: list[dict[str, Any]] = []
+        # A new `@` query rewinds paging to page 0. A page flip within the same
+        # query keeps the cached file rows, so scrolling skills never costs a
+        # second file search.
+        if token != self._completion_token:
+            self._completion_token = token
+            self._skill_page = 0
+        self._completion_files = []
         for item in files:
             kind = str(item.get("kind") or "file")
             path = str(item.get("path") or "")
             if not path:
                 continue
-            rows.append(
+            self._completion_files.append(
                 {
                     **item,
                     "kind": kind,
@@ -3421,25 +3439,7 @@ class NiniTUIApp(App[None]):
                     "insert": f"@{path}" + ("/" if kind == "dir" else " "),
                 }
             )
-        for skill in skills:
-            rows.append(
-                {
-                    "kind": "skill",
-                    "name": skill["name"],
-                    "path": f"@skill:{skill['name']}",
-                    "description": skill.get("description") or "",
-                    "source": skill.get("source") or "",
-                    "insert": f"@skill:{skill['name']} ",
-                }
-            )
-        if not rows:
-            self.file_complete.hide()
-            self.prompt_notice.show(t("tui.complete.empty", query=f"@{query}"))
-            return
-        self.prompt_notice.clear()
-        # A query that only matches skills (`@sk`) shows the Skills group alone:
-        # drop the (empty) file group by not passing any path rows.
-        self.file_complete.show(rows, query)
+        self._render_completion(query)
 
     async def _load_skills(self) -> list[dict[str, Any]]:
         client = self._ensure_client()
@@ -3451,7 +3451,8 @@ class NiniTUIApp(App[None]):
             return []
         return [item for item in items if isinstance(item, dict) and item.get("name")]
 
-    def _match_skills(self, query: str) -> list[dict[str, Any]]:
+    def _skill_matches(self, query: str) -> list[dict[str, Any]]:
+        """Every skill that matches `query`, ranked — the *unpaged* list."""
         needle = query.strip().lower()
         ranked: list[tuple[int, int, str, dict[str, Any]]] = []
         for skill in self._skills or []:
@@ -3467,7 +3468,56 @@ class NiniTUIApp(App[None]):
             own = 0 if skill.get("source") == "nini" else 1
             ranked.append((0 if prefix else 1, own, name, skill))
         ranked.sort(key=lambda row: (row[0], row[1], row[2]))
-        return [row[3] for row in ranked[:8]]
+        return [row[3] for row in ranked]
+
+    def _match_skills(self, query: str, page: int = 0) -> list[dict[str, Any]]:
+        """One page (`page * SKILL_PAGE` onward) of the ranked skills."""
+        matched = self._skill_matches(query)
+        start = max(0, page) * SKILL_PAGE
+        return matched[start : start + SKILL_PAGE]
+
+    def _skill_has_more(self, query: str, page: int | None = None) -> bool:
+        """`true` while a page after `page` (default: the current one) exists."""
+        current = max(0, self._skill_page if page is None else page)
+        return (current + 1) * SKILL_PAGE < len(self._skill_matches(query))
+
+    def _render_completion(self, query: str) -> None:
+        """Paint the cached file rows + every skills page loaded so far + footer.
+
+        Skills *append*: reaching the bottom of page N appends page N+1, so the
+        list grows the same way the web panel grows (the OptionList scrolls).
+        """
+        matched = self._skill_matches(query)
+        shown_end = (max(0, self._skill_page) + 1) * SKILL_PAGE
+        shown_skills = matched[:shown_end]
+        rows = list(self._completion_files)
+        for skill in shown_skills:
+            rows.append(
+                {
+                    "kind": "skill",
+                    "name": skill["name"],
+                    "path": f"@skill:{skill['name']}",
+                    "description": skill.get("description") or "",
+                    "source": skill.get("source") or "",
+                    "insert": f"@skill:{skill['name']} ",
+                }
+            )
+        if not rows:
+            self.file_complete.hide()
+            self.prompt_notice.show(t("tui.complete.empty", query=f"@{query}"))
+            return
+        self.prompt_notice.clear()
+        footer: str | None = None
+        if matched:
+            remaining = len(matched) - len(shown_skills)
+            footer = (
+                t("tui.complete.more", n=remaining)
+                if remaining > 0
+                else t("tui.complete.total", n=len(matched))
+            )
+        # A query that only matches skills (`@sk`) shows the Skills group alone:
+        # drop the (empty) file group by not passing any path rows.
+        self.file_complete.show(rows, query, footer=footer)
 
     def completion_visible(self) -> bool:
         return self.file_complete.visible
@@ -3484,6 +3534,20 @@ class NiniTUIApp(App[None]):
             self.file_complete.move(-1)
             return True
         if key == "down":
+            token = at_token(self.prompt.text)
+            query = token[1] if token else ""
+            # On the last row, ↓ appends the next skills page (and lands on its
+            # first skill) instead of wrapping — the TUI's "keep scrolling".
+            if (
+                token is not None
+                and self.file_complete.at_last_selectable()
+                and self._skill_has_more(query)
+            ):
+                self._skill_page += 1
+                self._render_completion(query)
+                # Land on the first row of the page just appended.
+                self.file_complete.highlight_skill(self._skill_page * SKILL_PAGE)
+                return True
             self.file_complete.move(1)
             return True
         if key in {"tab", "enter"}:
