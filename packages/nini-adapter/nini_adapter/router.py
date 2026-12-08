@@ -982,6 +982,28 @@ class AgentRouter:
         finally:
             self.registry.release(agent_id)
 
+    async def ensure_agent(self, agent_id: str) -> None:
+        """Start *agent_id* before an explicit ``?agent=`` read lists it.
+
+        The merged list only shows agents that are **up** (the agent owns its
+        rows, so a sleeping agent contributes nothing). A client that filters by
+        one agent is asking for *that* agent, not for whatever happens to be
+        running — without this, the first `?agent=opencode` after a restart
+        answers an empty page and the sidebar looks like the history vanished.
+        """
+        if agent_id in self.registry.running():
+            return
+        runtime: RemoteRuntime | None = None
+        try:
+            runtime = await self.registry.acquire(agent_id)
+            self._ensure_pump(runtime.agent_id, runtime)
+        except Exception as exc:  # noqa: BLE001 - a broken agent is an empty list
+            log.warning("agent %s did not start for an explicit list: %s", agent_id, exc)
+        finally:
+            if runtime is not None:
+                # Warmed, not held: idle reaping keeps working.
+                self.registry.release(runtime.agent_id)
+
     async def page_sessions(
         self,
         limit: int = 50,

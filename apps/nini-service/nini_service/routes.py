@@ -1589,6 +1589,12 @@ async def list_sessions(
     # never a silently empty list (or, worse, an unfiltered one).
     if agent_filter is not None:
         _require_known_agent(runtime, agent_filter)
+        # An explicit `?agent=` read means "show me *that* agent's sessions":
+        # wake it first, or a sleeping agent would answer an empty page and the
+        # sidebar would look like its history disappeared.
+        ensurer = getattr(runtime, "ensure_agent", None)
+        if callable(ensurer):
+            await ensurer(agent_filter)
     # `parent_id` wins over `include` (a subagent list is already scoped); the
     # project filter is orthogonal and applies to both — a subagent never
     # crosses into another project.

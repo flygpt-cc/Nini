@@ -189,6 +189,24 @@ async def test_listing_spans_only_the_agents_that_are_up() -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_explicit_agent_read_wakes_that_agent() -> None:
+    """`?agent=alpha` means "alpha's sessions", so the read wakes alpha.
+
+    Listing on its own still never starts an agent (see the test above); this is
+    the explicit door the service knocks on when a filter names one agent.
+    """
+    router = router_for("alpha", "beta")
+    try:
+        assert router.registry.running() == []
+        await router.ensure_agent("alpha")
+        assert router.registry.running() == ["alpha"]
+        # Warmed, not held: the registry ref-count is back to zero.
+        assert router.registry._refs.get("alpha", 0) == 0
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
 async def test_session_id_collision_between_agents_keeps_the_first_binding() -> None:
     router = router_for("alpha", "beta")
     try:
