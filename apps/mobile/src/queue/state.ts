@@ -201,3 +201,16 @@ export function queueTextPreview(text: string, max = 50): string {
   if (points.length <= max) return flat;
   return `${points.slice(0, max).join('')}…`;
 }
+
+/**
+ * Is there anything to reconcile with `GET /sessions/{id}/queue`?
+ *
+ * §28 keeps the FIFO in **daemon memory**, so a restart empties it while this
+ * app still holds the optimistic rows — the "ghost row" the user then sees and
+ * cannot delete. A resume / reconnect only needs the read when either side still
+ * believes there is a queue: rows painted here, or a non-zero `queue_len` on the
+ * session row (prompts another client queued). An idle app sends nothing.
+ */
+export function queueNeedsReconcile(localRows: number, queueLen: number): boolean {
+  return localRows > 0 || queueLen > 0;
+}

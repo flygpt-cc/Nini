@@ -159,18 +159,26 @@ class FakeQueueService {
       const queueId = decodeURIComponent(remove[1]);
       this.deletes.push(queueId);
       const removed = this.items.find((entry) => entry.queue_id === queueId);
+      if (!removed) {
+        // The real service (§28.4 / `routes.py`) answers a gone row with
+        // `404 queue_item_not_found` — the exact answer a restarted daemon gives
+        // a row the client still shows.
+        this.json(res, 404, {
+          code: 'queue_item_not_found',
+          message: `unknown queue item ${queueId}`,
+        });
+        return true;
+      }
       this.items = this.items.filter((entry) => entry.queue_id !== queueId);
       this.renumber();
       // The real service also broadcasts `queue.cleared` for the removed id
       // (seq-ordered over the WS, so a late `queue.reordered` cannot resurrect
       // it). The client still filters locally for an instant response.
-      if (removed) {
-        this.emit('queue.cleared', {
-          reason: 'user',
-          items: [{ queue_id: removed.queue_id, text: removed.text }],
-        });
-      }
-      this.json(res, 200, { removed: Boolean(removed) });
+      this.emit('queue.cleared', {
+        reason: 'user',
+        items: [{ queue_id: removed.queue_id, text: removed.text }],
+      });
+      this.json(res, 200, { removed: true });
       return true;
     }
 
@@ -454,6 +462,76 @@ async function runScenario({ runner, page, service }) {
     '页面上没有裸露的 HTTP 409',
     !String(await evaluate(`document.body.textContent || ''`)).includes('HTTP 409'),
   );
+  // --- 8. daemon restart: 404 removal is silent, resume clears the ghosts --
+  service.mode = 'queue';
+  await typeDraft(evaluate, '幽灵一');
+  await evaluate(clickExpression('.composer-actions .btn.primary'));
+  await must('幽灵一入队', `${ROW_COUNT} === 1`, 10000);
+  await typeDraft(evaluate, '幽灵二');
+  await evaluate(clickExpression('.composer-actions .btn.primary'));
+  await must('幽灵二入队', `${ROW_COUNT} === 2`, 10000);
+
+  // A restart empties the daemon's in-memory FIFO *without* an event: the tab
+  // still shows two rows the service no longer has (§28 keeps this in memory).
+  service.items = [];
+  runner.check(
+    '重启后服务端队列已空（客户端仍显示 2 行）',
+    (await evaluate(ROW_COUNT)) === 2 && service.items.length === 0,
+  );
+
+  // The `×` on a gone row is 404 `queue_item_not_found` → treated as done:
+  // the row goes and no `删除排队项失败` toast is painted.
+  const deletesBefore = service.deletes.length;
+  await evaluate(clickOnRow('幽灵一', '.queue-remove'));
+  await must('404 删除后该行消失', `${ROW_COUNT} === 1`, 10000);
+  await sleep(300);
+  runner.check(
+    '404 删除不弹「删除排队项失败」',
+    (await evaluate(`!(document.querySelector('.toasts')?.textContent || '').includes('删除排队项失败')`)) === true,
+    String(await evaluate(`document.querySelector('.toasts')?.textContent || ''`)),
+  );
+  runner.check(
+    '404 删除确实打到了服务端',
+    service.deletes.length === deletesBefore + 1,
+    JSON.stringify(service.deletes),
+  );
+
+  // Foreground resume is the reconciliation trigger: the remaining ghost must
+  // disappear with no click at all.
+  const queueGetsBefore = service.calls.filter(
+    (call) => call === `GET /api/sessions/${SESSION_ID}/queue`,
+  ).length;
+  await evaluate(`(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return true;
+  })()`);
+  await sleep(200);
+  await evaluate(`(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return true;
+  })()`);
+  await must('回前台后幽灵行自动消失（无需手动删）', `${ROW_COUNT} === 0`, 10000);
+  let refetchedQueue = false;
+  {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const now = service.calls.filter(
+        (call) => call === `GET /api/sessions/${SESSION_ID}/queue`,
+      ).length;
+      if (now > queueGetsBefore) {
+        refetchedQueue = true;
+        break;
+      }
+      await sleep(100);
+    }
+  }
+  runner.check('回前台重新对账队列（GET /queue）', refetchedQueue, `queueGets≥${queueGetsBefore + 1}`);
+  await evaluate(`(() => {
+    delete document.visibilityState;
+    return true;
+  })()`);
 }
 
 /** 390px: open a fresh page at phone width and prove the strip does not overflow. */
