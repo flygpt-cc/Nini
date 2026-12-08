@@ -53,8 +53,15 @@ export interface AgentHistoryScreenProps {
   onOpenSession(sessionId: string): void;
 }
 
-/** One agent chip's visual box — also its tap target (32pt, centred text). */
+/** One agent chip's visual box — the label is centred in it. */
 const AGENT_CHIP_HEIGHT = 32;
+/**
+ * The chip's touch margin on every side. iOS asks for a 44pt target; the chip
+ * stays 32pt tall on screen (visual 32, touch 44) and the extra 12pt comes from
+ * `hitSlop` rather than padding, so the row keeps its fixed 40pt budget:
+ * 32 + 2 × 6 = 44. Never raise this without re-checking the row height.
+ */
+const AGENT_CHIP_HIT_SLOP = 6;
 /**
  * The chip scroller's own height: the 32pt chip plus the 8pt gutter under it.
  * Fixed, not `flex: 1` — the row is chrome above the list, not a pane.
@@ -365,6 +372,8 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
                   if (current) return;
                   setAgentId(agent.id);
                 }}
+                // Visual 32 (styles.chip), touch 44: 32 + 2 × 6 = 44.
+                hitSlop={AGENT_CHIP_HIT_SLOP}
                 accessibilityRole="button"
                 accessibilityState={{ selected: current }}
                 testID={`agent-history-agent-${agent.id}`}

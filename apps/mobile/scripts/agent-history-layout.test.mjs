@@ -18,6 +18,8 @@
  *   2. the content row is vertically centred and the chip's height is 28–36pt,
  *      with no `paddingVertical` stacking on top of it;
  *   3. the chip's own box centres its label (the tap target == the visual box);
+ *   3b. the Pressable adds `hitSlop` so the 32pt chip still has a 44pt touch
+ *      target (iOS minimum) without growing the visual box or the 40pt row;
  *   4. every horizontal scroller in `apps/mobile/src` is listed once, with its
  *      height evidence — a chip row with neither a height bound nor a
  *      non-stretch cross axis is exactly the bug above and must not come back;
@@ -143,6 +145,29 @@ function styleBody(src, name) {
 
 const HEIGHT_KEY = /(?:^|[\s{,;])(?:height|minHeight|maxHeight)\s*:/;
 const ALIGN_ITEMS = /(?:^|[\s{,;])alignItems\s*:\s*['"]([a-z-]+)['"]/;
+
+/**
+ * The open tag of the chip's `<Pressable>` — the one whose `testID` starts with
+ * `agent-history-agent-`. Scanned with brace depth so arrow handlers
+ * (`onPress={() => {` contains `>`) do not end the tag early.
+ */
+function chipPressableTag(src) {
+  const anchor = src.search(/testID=\{`agent-history-agent-/);
+  if (anchor < 0) return null;
+  const start = src.lastIndexOf('<Pressable', anchor);
+  if (start < 0) return null;
+  let i = start + '<Pressable'.length;
+  let depth = 0;
+  while (i < src.length) {
+    const char = src[i];
+    if (char === '{') depth += 1;
+    else if (char === '}') depth -= 1;
+    else if (char === '>' && depth === 0) return src.slice(start, i + 1);
+    i += 1;
+  }
+  return null;
+}
+
 
 /** Height evidence for one scroller: a bound on the box, or a pinned cross axis. */
 function inspect(scroller) {
@@ -277,6 +302,38 @@ test('chips are vertically centred and height-bounded', () => {
   // push the chip past its own row. Vertical padding is gone on purpose.
   assert.doesNotMatch(chip, /paddingVertical/, 'no vertical padding stacked on the fixed height');
   assert.match(chip, /paddingHorizontal:\s*spacing\.md/, 'horizontal padding is untouched');
+});
+
+/* ------------------------------ 2b. the chip's 44pt touch target (hitSlop) */
+
+test('the chip pressable gets a hitSlop that lifts 32pt to 44pt', () => {
+  // The visual box must stay 32; iOS wants a 44pt target, so the extra 12pt
+  // comes from `hitSlop` instead of padding (which would blow the 40pt row).
+  assert.match(
+    history,
+    /const AGENT_CHIP_HIT_SLOP = (\d+);/,
+    'the slop is a named constant, not a bare 6 in the JSX',
+  );
+  const slop = Number(/const AGENT_CHIP_HIT_SLOP = (\d+);/.exec(history)?.[1]);
+
+  // The chip Pressable (the one carrying `testID={\`agent-history-agent-…\`}`)
+  // must pass `hitSlop={AGENT_CHIP_HIT_SLOP}`.
+  const chipTag = chipPressableTag(history);
+  assert.ok(chipTag, 'the agent chip Pressable is still identifiable by its testID');
+  assert.match(
+    chipTag,
+    /hitSlop=\{AGENT_CHIP_HIT_SLOP\}/,
+    'the chip Pressable spreads its touch area beyond the 32pt visual box',
+  );
+
+  const height = Number(/const AGENT_CHIP_HEIGHT = (\d+);/.exec(history)?.[1]);
+  const effective = height + 2 * slop;
+  assert.ok(
+    Number.isFinite(effective) && effective >= 44,
+    `32 + 2*${slop} = ${effective} should reach the 44pt iOS minimum`,
+  );
+  assert.equal(height, 32, 'the visual height is untouched by the slop');
+  assert.equal(slop, 6, '6pt a side: the smallest slop that still adds up to 44');
 });
 
 /* ----------------------------------- 3. the pressable fills its own box */
