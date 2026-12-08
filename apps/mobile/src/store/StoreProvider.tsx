@@ -57,6 +57,7 @@ import { steerCapable } from '../composer/delivery';
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
 import { DemoTransport } from '../demo/DemoTransport';
 import { t } from '../i18n';
+import { opensTurn, PENDING_TURN_TIMEOUT_MS } from './pendingTurn';
 import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runtime';
 import { QUEUE_MAX_ITEMS, queueNeedsReconcile, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
@@ -112,6 +113,7 @@ import type { PromptAttachment } from '../uploads/attachment';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
+import { pendingTurnFor } from './selectors';
 import { chipAccepted, chipBroken } from './steers';
 
 /** Messages fetched per request: the newest page on open, one older page per pull. */
@@ -143,6 +145,18 @@ function errorRetryable(error: unknown): boolean {
     return (error as { retryable?: unknown }).retryable === true;
   }
   return false;
+}
+
+/**
+ * Abort answered 404 / 409: there is already no turn to cancel.
+ *
+ * 2026-12-08：停止按钮在「已提交、回合还没宣布开始」的窗口里也能点。这时后端
+ * 可能还没有可中止的回合 —— 对用户来说这就是「已停止」，不是一次失败。
+ */
+function alreadyStoppedError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const status = (error as { status?: unknown }).status;
+  return status === 404 || status === 409;
 }
 
 /** SDK wire phase -> mobile UI phase. */
@@ -469,6 +483,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const projectCreateUnsupportedRef = useRef(false);
   /** Backgrounded: no new request may start until the app is active again. */
   const pausedRef = useRef(false);
+  /**
+   * 回合态（2026-12-08）：提交成功后置 `pendingTurn`，等 `turn.started` 接手时
+   * 撤掉这个 10 s 兜底 —— agent 永不回包时停止按钮也不能卡死。
+   */
+  const pendingTurnTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   /** Requests started by the background guard (for diagnostics/tests). */
   const canRequest = () => !pausedRef.current;
 
@@ -529,6 +548,28 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // applies the same exclusion.
       if (typeof event.seq === 'number' && event.seq > 0 && !SEQ_SHARED_FRAMES.has(event.type)) {
         seqRef.current = Math.max(seqRef.current, event.seq);
+      }
+      // 2026-12-08：回合开始 / 结束是 `pendingTurn` 的交接点 —— 撤掉该会话的
+      // 10 s 兜底定时器（标记本身由 reducer 在同一个 dispatch 里清掉）。
+      if (
+        event.type === 'turn.started' ||
+        event.type === 'turn.finished' ||
+        event.type === 'error'
+      ) {
+        const data = (event.data ?? {}) as { session_id?: unknown };
+        const sessionId =
+          typeof event.session === 'string' && event.session
+            ? event.session
+            : typeof data.session_id === 'string'
+              ? data.session_id
+              : null;
+        if (sessionId !== null) {
+          const timer = pendingTurnTimersRef.current.get(sessionId);
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            pendingTurnTimersRef.current.delete(sessionId);
+          }
+        }
       }
       dispatch({ type: 'event', event });
       // Design §7: shell jobs have no event, and a job can appear or exit inside
@@ -1512,6 +1553,37 @@ export function StoreProvider({ children }: PropsWithChildren) {
     [reportError],
   );
 
+  /* --------------------------------------------------------------- 回合态 */
+
+  /**
+   * 提交成功且**预期开启回合**：置 `pendingTurn` 并挂 10 s 兜底（2026-12-08）。
+   *
+   * `sendPrompt` 一返回，屏幕的 `sending` 就置 false，而服务的 `turn.started`
+   * 还要晚到（agent 会话更久）——这段空窗靠这里兜着，停止按钮才不会消失。
+   */
+  const armPendingTurn = useCallback((sessionId: string) => {
+    const timers = pendingTurnTimersRef.current;
+    const existing = timers.get(sessionId);
+    if (existing !== undefined) clearTimeout(existing);
+    dispatch({ type: 'turn-pending', sessionId, pending: true });
+    const timer = setTimeout(() => {
+      timers.delete(sessionId);
+      dispatch({ type: 'turn-pending', sessionId, pending: false });
+    }, PENDING_TURN_TIMEOUT_MS);
+    timers.set(sessionId, timer);
+  }, []);
+
+  /** 回合开始 / 结束 / 失败 / 取消：撤掉兜底并清标记（幂等）。 */
+  const releasePendingTurn = useCallback((sessionId: string) => {
+    const timers = pendingTurnTimersRef.current;
+    const timer = timers.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.delete(sessionId);
+    }
+    dispatch({ type: 'turn-pending', sessionId, pending: false });
+  }, []);
+
   const sendPrompt = useCallback(
     async (
       sessionId: string,
@@ -1603,10 +1675,14 @@ export function StoreProvider({ children }: PropsWithChildren) {
           reportError('prompt', outcome.error);
           break;
       }
+      // 2026-12-08 回合态：只有**预期开启新回合**的投递才置 `pendingTurn` ——
+      // `202` 排队、§36 忙时插话（steer）、break 接管都不置（排队不该出现停止
+      // 按钮）。置上之后由 `turn.started` 接手，10 s 兜底兜底。
+      if (opensTurn(outcome.kind)) armPendingTurn(sessionId);
       // `true` = the composer may clear the draft (sent *or* queued).
       return draftAccepted(outcome);
     },
-    [refreshQueue, reportError],
+    [armPendingTurn, refreshQueue, reportError],
   );
 
   const abort = useCallback(
@@ -1616,6 +1692,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
         reportError('abort', new Error(t('mobile.error.notConnected.abort')));
         return false;
       }
+      // 2026-12-08：还没真正开回合（请求态 → 回合态的空窗）时点了停止。这一轮
+      // 不会有 `turn.finished` 到达，本地必须自己收尾，否则按钮卡在「■」。
+      const wasPending = pendingTurnFor(stateRef.current, sessionId);
       try {
         // §28: abort clears the queue too and reports what it dropped; the body
         // is the only place that count lives (`client.abort()` discards it).
@@ -1629,13 +1708,28 @@ export function StoreProvider({ children }: PropsWithChildren) {
             reason: 'queue_cleared',
           });
         }
+        releasePendingTurn(sessionId);
         return true;
       } catch (error) {
+        // 404 / 409：服务端此刻没有可中止的回合 —— 用户要的结果已经达成，
+        // 不弹「中断失败」（一次「提前停止」不该被报成错误）。
+        if (alreadyStoppedError(error)) {
+          dispatch({ type: 'session-status', sessionId, status: 'idle' });
+          releasePendingTurn(sessionId);
+          if (wasPending) {
+            dispatch({
+              type: 'notice',
+              text: t('mobile.turn.cancelled'),
+              reason: 'turn_cancelled',
+            });
+          }
+          return true;
+        }
         reportError('abort', error);
         return false;
       }
     },
-    [reportError],
+    [releasePendingTurn, reportError],
   );
 
   /** `↑` on a queue row: move it to the head, then reconcile. */

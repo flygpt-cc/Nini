@@ -118,6 +118,15 @@ export interface ChatState {
   /** Contract §28: prompts waiting behind the running turn, oldest first. */
   queues: Record<string, QueueItem[]>;
   /**
+   * 回合态（turn-level）运行标记，按会话。
+   *
+   * 2026-12-08：`sendPrompt` 一返回，屏幕上的 `sending` 就被置 false，而真正的
+   * 回合要等服务的 `turn.started`。这段空窗里停止按钮会消失。提交且**预期开启
+   * 回合**时置 true（`opensTurn`），`turn.started` / `turn.finished` / `error` /
+   * 请求失败 / 10 s 兜底清零。
+   */
+  pendingTurn: Record<string, boolean>;
+  /**
    * Contract §34: the last `turn.checkpoint` traces per session (max 20). The
    * marker under a message is derived from this, so an older service simply
    * leaves it empty and nothing renders.
@@ -162,6 +171,12 @@ export type ChatAction =
   | { type: 'history'; sessionId: string; hasMore: boolean; oldestSeq: number | null }
   | { type: 'history-loading'; sessionId: string; loading: boolean }
   | { type: 'session-status'; sessionId: string; status: SessionStatus }
+  /**
+   * 回合态（2026-12-08）：`pending` = 已提交、`turn.started` 还没到。停止按钮
+   * 跟它走，而不是跟「请求在飞」走。`turn.started`/`turn.finished`/`error` 由
+   * reducer 自己清零，这个 action 只负责提交成功后的「置位」与兜底清零。
+   */
+  | { type: 'turn-pending'; sessionId: string; pending: boolean }
   /**
    * Contract §32 optimistic pin/unpin: set (or clear) `pinned_at` without
    * touching `updated_at`, so a rollback is exactly the previous instant.
@@ -209,6 +224,7 @@ export const initialChatState: ChatState = {
   turnKey: {},
   policyCounts: {},
   queues: {},
+  pendingTurn: {},
   checkpoints: {},
   checkpointExhausted: {},
   steers: {},
@@ -236,6 +252,7 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     sessionId in state.sessions ||
     sessionId in state.messages ||
     sessionId in state.queues ||
+    sessionId in state.pendingTurn ||
     sessionId in state.history ||
     sessionId in state.checkpoints ||
     sessionId in state.checkpointExhausted ||
@@ -249,6 +266,8 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
   delete messages[sessionId];
   const queues = { ...state.queues };
   delete queues[sessionId];
+  const pendingTurn = { ...(state.pendingTurn ?? {}) };
+  delete pendingTurn[sessionId];
   const history = { ...state.history };
   delete history[sessionId];
   const turnKey = { ...state.turnKey };
@@ -278,6 +297,7 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     sessions,
     messages,
     queues,
+    pendingTurn,
     history,
     turnKey,
     checkpoints,
@@ -697,7 +717,17 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
         if (evicted > 0) steerEvicted[sessionId] = evicted;
         else delete steerEvicted[sessionId];
       }
-      return { ...base, checkpointExhausted, steerEvicted };
+      // 2026-12-08：回合态交接 —— 回合宣布开始 / 结束时 `pendingTurn` 收工。两层
+      // 来源（pending 与 status）在这里重叠一帧，按钮不会闪：`turn.started` 同时把
+      // 会话标成 running，`pendingTurn` 退场时 `status` 已经接手。
+      const pendingTurn = { ...(base.pendingTurn ?? {}) };
+      delete pendingTurn[sessionId];
+      const session = base.sessions[sessionId];
+      const sessions =
+        session && event.type === 'turn.started'
+          ? { ...base.sessions, [sessionId]: { ...session, status: 'running' as const } }
+          : base.sessions;
+      return { ...base, sessions, checkpointExhausted, steerEvicted, pendingTurn };
     }
     // Contract §28: the queue is authoritative on the wire, so every queue
     // event patches this session's list; an unknown `queue.*` name is ignored.
@@ -712,8 +742,14 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
     }
     case 'error': {
       const data = event.data as ErrorPayload;
+      // 2026-12-08：这一轮失败了，不会再有 `turn.started` 接手 —— `pendingTurn`
+      // 立刻收掉，否则停止按钮会卡在一个永远不开始的回合上。
+      const failedSession = typeof event.session === 'string' ? event.session : '';
+      const pendingTurn = { ...(base.pendingTurn ?? {}) };
+      if (failedSession) delete pendingTurn[failedSession];
       return {
         ...base,
+        pendingTurn,
         lastError: {
           code: typeof data.code === 'string' ? data.code : 'error',
           message: typeof data.message === 'string' ? data.message : t('mobile.error.unknown'),
@@ -841,6 +877,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const session = state.sessions[action.sessionId];
       if (!session) return state;
       return upsertSession(state, { ...session, status: action.status });
+    }
+    case 'turn-pending': {
+      // 回合态（2026-12-08）：置位 / 兜底清零。`turn.started` 等交接由
+      // `applyEvent` 自己完成，这条只覆盖「提交成功」与「10 s 超时」。
+      const pendingTurn = { ...(state.pendingTurn ?? {}) };
+      if (action.pending) pendingTurn[action.sessionId] = true;
+      else delete pendingTurn[action.sessionId];
+      return { ...state, pendingTurn };
     }
     case 'session-pinned': {
       const session = state.sessions[action.sessionId];

@@ -25,6 +25,7 @@ import { hasSessionAgentCap } from '../lib/agentCaps';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
+import { turnIsRunning } from '../lib/pendingTurn';
 import { growthAction, shouldStick } from '../lib/stableView';
 import { stepMapOf, type ReasoningPartLike, type ReasoningSource } from '../lib/reasoningPane';
 import {
@@ -583,6 +584,16 @@ export function ChatView({
     state.activeSessionId ? (state.evicted?.[state.activeSessionId] ?? 0) : 0,
   );
   const sendPrompt = useStore((state) => state.sendPrompt);
+  /**
+   * 回合态（2026-12-08）：头部那颗停止按钮也必须跟回合走 —— 提交后到
+   * `turn.started` 之间会话还是 `idle`，只看 `status` 会让按钮跟着「闪没」。
+   */
+  const pendingTurn = useStore((state) =>
+    state.activeSessionId ? state.pendingTurn[state.activeSessionId] === true : false,
+  );
+  const sending = useStore((state) =>
+    state.activeSessionId ? state.sending[state.activeSessionId] === true : false,
+  );
   const renameSession = useStore((state) => state.renameSession);
   const agents = useStore((state) => state.agents);
   /** Contract §35: `sessions.rename` gates the header entry (old daemon → hidden).
@@ -1004,6 +1015,8 @@ export function ChatView({
 
   /** The banner stays up until the user acts on it (or another turn starts). */
   const pauseRecord = paused && dismissedPauseAt !== paused.at ? paused : null;
+  /** 回合态运行判定：pending（已提交、回合未宣布）或服务宣布 running。 */
+  const turnRunning = turnIsRunning({ pendingTurn, sending, status: session.status });
 
   return (
     <section className="chat">
@@ -1037,8 +1050,9 @@ export function ChatView({
             which the user reported as crowded and out of place. */}
         <div className="chat-head-actions">
           {/* A turn started anywhere (CLI, phone) is visible and stoppable here,
-              not only from the composer's filled square. */}
-          {session.status === 'running' && (
+              not only from the composer's filled square. 2026-12-08：也覆盖
+              「已提交、回合还没宣布开始」的 pending 窗口。 */}
+          {turnRunning && (
             <button
               type="button"
               className="chat-stop-turn"

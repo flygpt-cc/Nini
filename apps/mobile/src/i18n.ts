@@ -2967,6 +2967,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已清空 {count} 条排队',
     en: 'Cleared {count} queued prompts',
   },
+  'mobile.turn.cancelled': {
+    zh: '已取消本轮请求',
+    en: 'Cancelled this request',
+  },
   'mobile.queue.failed': {
     zh: '队列操作失败，请重试',
     en: 'Queue action failed — try again',

@@ -106,10 +106,12 @@ import {
   getSession,
   jobsFor,
   messagesFor,
+  pendingTurnFor,
   permissionsFor,
   sessionStatusLabel,
 } from '../store/selectors';
 import { checkpointContinuePrompt } from '../store/checkpoints';
+import { turnIsRunning } from '../store/pendingTurn';
 import { subagentSummaryOf } from '../sessions/subagents';
 import type { SubagentChild } from '../sessions/subagents';
 import { capsForAgent, hasCap, sessionAgent as agentOfSession } from '../sessions/agentCaps';
@@ -537,7 +539,13 @@ export function ChatScreen({
     void loadOlder(sessionId);
   }, [loadOlder, sessionId]);
 
-  const running = session?.status === 'running';
+  /**
+   * 回合态（2026-12-08）：`sendPrompt` 一返回 `sending` 就置 false，而
+   * `turn.started` 还要晚到 —— 中间这段由 `pendingTurn` 接力，否则停止按钮会
+   * 「闪没」。停止按钮是**回合级**的，不是请求级的。
+   */
+  const pendingTurn = pendingTurnFor(state, sessionId);
+  const running = turnIsRunning({ pendingTurn, sending, status: session?.status });
   /**
    * Header turn-level state (2026-12-07): a streaming message is 模型输出中,
    * otherwise a running session is 回合进行中; idle keeps the session label.
@@ -600,7 +608,9 @@ export function ChatScreen({
    * same). Without the capability it is always the abort.
    */
   const stop = useCallback(async () => {
-    if (session?.status !== 'running') return;
+    // 回合态（2026-12-08）：pending（已提交、回合还没宣布）时也要能停 —— 还没
+    // turn 的时候就取消这次请求（后端 404/409 由 store 当「已停止」处理）。
+    if (!running) return;
     if (stopAction({ capable: canSteer, hasDraft: text.trim().length > 0 }) === 'break') {
       await send({ delivery: 'break' });
       return;
@@ -608,7 +618,7 @@ export function ChatScreen({
     setAborting(true);
     await abort(sessionId);
     setAborting(false);
-  }, [abort, canSteer, send, session?.status, sessionId, text]);
+  }, [abort, canSteer, running, send, sessionId, text]);
 
   /** One press of the send slot → the ADR-0007 action for the current state. */
   const runAction = useCallback(
