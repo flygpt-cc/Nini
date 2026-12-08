@@ -1121,7 +1121,6 @@ export function Composer() {
         addFiles(transferImages(event.dataTransfer));
       }}
     >
-      <span className="composer-rail" aria-hidden="true" />
       {menuOpen && (
         <div
           className="composer-menu"

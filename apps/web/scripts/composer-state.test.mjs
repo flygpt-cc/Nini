@@ -11,9 +11,10 @@
  *   2. an empty draft keeps Send dim, a draft fills it, a refused send stays
  *      dim even with text;
  *   3. while a turn runs the filled slot is `stop` (send steps back);
- *   4. `index.css` carries the anatomy the design froze — surface, rail
- *      grow (120ms scaleY), 1.2s pulse, 80ms badge fade, 36px square, no glow
- *      focus ring, and a reduced-motion escape hatch.
+ *   4. `index.css` carries the anatomy the design froze — surface, one closed
+ *      indigo edge (no left rail), a focus ring + halo, a 2.4s running breath,
+ *      80ms badge fade, 36px square, no glow on the textarea, and a
+ *      reduced-motion escape hatch.
  */
 
 import assert from 'node:assert/strict';
@@ -79,28 +80,73 @@ test('surface: raised-2 + sheen, one 1px closed border, 22px dock radius', () =>
   assert.match(composer, /box-shadow:\s*var\(--dock-shadow\)/);
 });
 
-test('rail: 2px, scaleY(0) → 1 in 120ms on focus, brand when lit', () => {
-  const rail = rule('.composer-rail');
-  assert.match(rail, /width:\s*2px/);
-  assert.match(rail, /transform:\s*scaleY\(0\)/);
-  assert.match(rail, /transform 120ms/);
-
-  const lit = css.match(
-    /\.composer:focus-within \.composer-rail,\s*\n\.composer\[data-state='has-text'\] \.composer-rail,\s*\n\.composer\[data-state='running'\] \.composer-rail \{([^}]*)\}/,
-  );
-  assert.ok(lit, 'focus / has-text / running must share the lit rail rule');
-  assert.match(lit[1], /transform:\s*scaleY\(1\)/);
-  assert.match(lit[1], /background:\s*var\(--indigo\)/);
+test('no left rail: neither the DOM span nor its CSS survives', () => {
+  const composer = readFileSync(path.join(webDir, 'src', 'components', 'Composer.tsx'), 'utf8');
+  // 2026-12-08：左侧竖线整条删掉，改成「一圈」边框。
+  assert.doesNotMatch(composer, /composer-rail/);
+  assert.doesNotMatch(css, /composer-rail/);
+  assert.doesNotMatch(css, /composer-rail-pulse/);
 });
 
-test('running rail pulses once per 1.2s and freezes under reduced motion', () => {
+test('one closed edge: idle border, indigo on focus / draft / running, line offline', () => {
+  assert.match(rule('.composer'), /border:\s*1px solid var\(--border\)/);
+  // 三条激活态共享同一条 1px indigo 边框（不再是只改底边）。
+  const lit = css.match(
+    /\.composer\[data-state='focus'\],\s*\n\.composer\[data-state='has-text'\],\s*\n\.composer\[data-state='running'\] \{([^}]*)\}/,
+  );
+  assert.ok(lit, 'focus / has-text / running must share the indigo edge rule');
+  assert.match(lit[1], /border-color:\s*var\(--indigo\)/);
+  assert.doesNotMatch(lit[1], /border-bottom-color/, '不能只改底边');
+  assert.match(
+    rule(".composer[data-state='offline']"),
+    /border-color:\s*var\(--line\)/,
+  );
+});
+
+test('focus adds the ring + halo without eating the dock shadow; draft only recolours', () => {
+  const focus = rule(".composer[data-state='focus']");
+  assert.match(focus, /0 0 0 2px var\(--indigo-dim\)/);
+  assert.match(focus, /0 0 22px -8px var\(--indigo\)/);
+  assert.match(focus, /var\(--dock-shadow\)/);
+  // 有草稿：只靠 indigo 边框那一条规则，不发光、不加动画。
+  const lit = css.match(
+    /\.composer\[data-state='focus'\],\s*\n\.composer\[data-state='has-text'\],\s*\n\.composer\[data-state='running'\] \{([^}]*)\}/,
+  );
+  assert.ok(lit, 'focus / has-text / running must share the indigo edge rule');
+  assert.doesNotMatch(lit[1], /box-shadow|animation/);
+  assert.doesNotMatch(css, /\.composer\[data-state='has-text'\] \{[^}]*box-shadow/);
+});
+
+test('running breathes the halo every 2.4s and freezes under reduced motion', () => {
   assert.match(
     css,
-    /\.composer\[data-state='running'\] \.composer-rail \{\s*animation: composer-rail-pulse 1\.2s/,
+    /\.composer\[data-state='running'\] \{\s*\n\s*animation:\s*composer-edge-breathe 2\.4s ease-in-out infinite/,
   );
-  const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
-  assert.match(reduced, /\.composer\[data-state='running'\] \.composer-rail \{[\s\S]*?animation:\s*none/);
-  assert.match(reduced, /opacity:\s*0\.7/);
+  // 新 keyframe：只动 box-shadow（边框颜色恒定），alpha 0.10 ↔ 0.24。
+  const at = css.indexOf('@keyframes composer-edge-breathe');
+  assert.ok(at > 0, '缺 composer-edge-breathe（必须是新名字，不复用 rail 的）');
+  const open = css.indexOf('{', at);
+  let depth = 0;
+  let end = open;
+  for (let i = open; i < css.length; i += 1) {
+    if (css[i] === '{') depth += 1;
+    else if (css[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  const body = css.slice(open + 1, end);
+  assert.match(body, /0 0 22px -8px color-mix\(in srgb, var\(--indigo\) 10%, transparent\)/);
+  assert.match(body, /0 0 26px -6px color-mix\(in srgb, var\(--indigo\) 24%, transparent\)/);
+  assert.doesNotMatch(body, /border|opacity|transform|background/, '呼吸只动 box-shadow');
+  assert.match(body, /var\(--dock-shadow\)/, '呼吸不能吃掉卡片阴影');
+
+  const reduced = css.slice(css.lastIndexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(reduced, /\.composer\[data-state='running'\] \{\s*animation:\s*none/);
+  assert.doesNotMatch(reduced, /composer-edge-breathe/, 'reduced motion 块里不能再引用该动画');
 });
 
 test('send is a 32px circle with a dim / filled / stop ladder, no glow', () => {

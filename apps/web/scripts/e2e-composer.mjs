@@ -7,15 +7,16 @@
  *
  * Pins the web half of `docs/brand/COMPOSER.md`:
  *
- *   1. idle  → one surface (raised-2), top+bottom hairline, 10px radius, rail
- *      hidden (scaleY 0), label `输入`, dim outline send with `↵`, disabled;
- *   2. focus → rail grows to full height in brand + label flips to `输入中`
- *      (two signals, not colour only); no glow/ring on the textarea;
- *   3. draft → send fills brand with an ink `↵` and becomes clickable;
+ *   1. idle  → one surface (raised-2), 1px `--border` closed edge, 22px radius,
+ *      no left rail, label `输入`, dim outline send with `↵`, disabled;
+ *   2. focus → the whole edge turns indigo + a 2px ring and a faint halo appear
+ *      (box-shadow, no layout shift); no glow/ring on the textarea;
+ *   3. draft → send fills brand with an ink `↵` and becomes clickable; the edge
+ *      stays indigo and does *not* glow;
  *   4. send  → the filled slot becomes `■` (err) that aborts; send steps back;
- *      the hint says `esc 中断`;
+ *      the hint says `esc 中断`; the halo breathes every 2.4s;
  *   5. abort → stop disappears, send returns;
- *   6. reduced motion → the running pulse is off (frozen);
+ *   6. reduced motion → the running breath is off (static ring);
  *   7. English copy flips in place (placeholder / label / hint);
  *   8. 390px  → no horizontal overflow, 44px touch targets, short hint.
  *
@@ -104,23 +105,14 @@ async function loadThemed(page, base, query, theme) {
   await sleep(400);
 }
 
-/** Focus the textarea the way a click would, then let the 120ms rail settle. */
+/** Focus the textarea the way a click would, then let the 160ms edge settle. */
 async function focusComposer(page) {
   await page.evaluate(`document.querySelector('.composer textarea').focus()`);
-  await sleep(220);
+  await sleep(260);
 }
 
 const styleOf = (selector, prop) =>
   `getComputedStyle(document.querySelector(${JSON.stringify(selector)})).getPropertyValue(${JSON.stringify(prop)})`;
-
-/** scaleY of a computed transform matrix: `matrix(1, 0, 0, 0.5, 0, 0)` → 0.5. */
-const scaleYOf = (selector) => `(() => {
-  const raw = getComputedStyle(document.querySelector(${JSON.stringify(selector)})).transform;
-  if (!raw || raw === 'none') return 1;
-  const parts = raw.match(/matrix\\(([^)]+)\\)/);
-  if (!parts) return 1;
-  return Number(parts[1].split(',')[3]);
-})()`;
 
 async function bootDark(page, base) {
   await loadThemed(page, base, '?mock=1&lang=zh', 'dark');
@@ -140,8 +132,17 @@ async function runStates({ runner, page }) {
     return el?.getAttribute('role') === 'group' && (el?.getAttribute('aria-label') || '').length > 0;
   })()`)) === true);
   runner.check(
-    '空态：rail 收起（scaleY 0）',
-    Math.abs(Number(await evaluate(scaleYOf('.composer-rail')))) < 0.01,
+    '空态：没有左侧竖线（rail 已删）',
+    (await evaluate(`!document.querySelector('.composer-rail')`)) === true,
+  );
+  runner.check(
+    '空态：整圈边框是 1px --border（暗色 rgb(26, 26, 26)）',
+    (await evaluate(`(() => {
+      const s = getComputedStyle(document.querySelector('.composer'));
+      return [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].join(',')
+        === '1px,1px,1px,1px' && s.borderTopColor === 'rgb(26, 26, 26)';
+    })()`)) === true,
+    await evaluate(styleOf('.composer', 'border-top-color')),
   );
   runner.check(
     '空态：卡片顶部没有空行占位（输入区距上沿 ≤ 22px）',
@@ -215,22 +216,18 @@ async function runStates({ runner, page }) {
   // --- 2. focus ----------------------------------------------------------
   await focusComposer(page);
   await must(
-    '聚焦：rail 长满（scaleY 1）',
-    `Math.abs((${scaleYOf('.composer-rail')}) - 1) < 0.02`,
+    '聚焦：整圈边框变 brand（四边同时）',
+    `(() => {
+      const s = getComputedStyle(document.querySelector('.composer'));
+      return [s.borderTopColor, s.borderRightColor, s.borderBottomColor, s.borderLeftColor]
+        .every((c) => c === 'rgb(91, 91, 245)');
+    })()`,
     3000,
   );
   runner.check(
-    '聚焦：rail 变 brand',
-    (await evaluate(styleOf('.composer-rail', 'background-color'))) === 'rgb(91, 91, 245)',
-  );
-  runner.check(
-    '聚焦：底边线变 brand',
-    (await evaluate(styleOf('.composer', 'border-bottom-color'))) === 'rgb(91, 91, 245)',
-  );
-  runner.check(
-    '聚焦：外环出现（不只靠颜色 —— 标签行已删）',
+    '聚焦：外环 0 0 0 2px + 淡光晕出现（不只靠颜色）',
     (await evaluate(`getComputedStyle(document.querySelector('.composer')).boxShadow`)).includes(
-      '91, 91, 245',
+      '0px 0px 0px 2px',
     ),
   );
   runner.check(
@@ -265,8 +262,16 @@ async function runStates({ runner, page }) {
     await evaluate(styleOf(`.composer-actions ${SEND}`, 'background-color')),
   );
   runner.check(
-    '有文字：rail 保持点亮',
-    Math.abs(Number(await evaluate(scaleYOf('.composer-rail'))) - 1) < 0.02,
+    '有文字：边框保持 brand，但不发光（草稿态只有蓝边）',
+    Boolean(
+      await page.waitFor(
+        `${styleOf('.composer', 'border-top-color')} === 'rgb(91, 91, 245)'`,
+        3000,
+      ),
+    ) &&
+      !(await evaluate(`getComputedStyle(document.querySelector('.composer')).boxShadow`)).includes(
+        '0px 0px 0px 2px',
+      ),
   );
   await shootComposer(page, 'composer-text.png');
 
@@ -303,8 +308,9 @@ async function runStates({ runner, page }) {
     )) === 'esc 中断',
   );
   runner.check(
-    '运行中：rail 在脉动（animation-name）',
-    (await evaluate(styleOf('.composer-rail', 'animation-name'))) === 'composer-rail-pulse',
+    '运行中：光晕在呼吸（animation-name = composer-edge-breathe, 2.4s）',
+    (await evaluate(styleOf('.composer', 'animation-name'))) === 'composer-edge-breathe' &&
+      (await evaluate(styleOf('.composer', 'animation-duration'))) === '2.4s',
   );
   await shootComposer(page, 'composer-running.png');
 
@@ -314,14 +320,16 @@ async function runStates({ runner, page }) {
   });
   await sleep(120);
   runner.check(
-    '减少动效：rail 停止脉动并冻结在 70%',
+    '减少动效：呼吸停掉，保留静态蓝边框 + 静态外环',
     (await evaluate(`(() => {
-      const s = getComputedStyle(document.querySelector('.composer-rail'));
-      return s.animationName === 'none' && Number(s.opacity) <= 0.75;
+      const s = getComputedStyle(document.querySelector('.composer'));
+      return s.animationName === 'none' &&
+        s.borderTopColor === 'rgb(91, 91, 245)' &&
+        s.boxShadow.includes('0px 0px 0px 2px');
     })()`)) === true,
     JSON.stringify({
-      animation: await evaluate(styleOf('.composer-rail', 'animation-name')),
-      opacity: await evaluate(styleOf('.composer-rail', 'opacity')),
+      animation: await evaluate(styleOf('.composer', 'animation-name')),
+      shadow: await evaluate(styleOf('.composer', 'box-shadow')),
     }),
   );
   await page.send('Emulation.setEmulatedMedia', {
@@ -412,9 +420,13 @@ async function runNarrow({ runner, cdp, base }) {
     JSON.stringify(metrics),
   );
   runner.check(
-    '390：有文字时底边线变 brand（不只靠 rail）',
-    (await page.evaluate(styleOf('.composer', 'border-bottom-color'))) === 'rgb(91, 91, 245)',
-    await page.evaluate(styleOf('.composer', 'border-bottom-color')),
+    '390：有文字时整圈边框变 brand（不只靠底边）',
+    (await page.evaluate(`(() => {
+      const s = getComputedStyle(document.querySelector('.composer'));
+      return [s.borderTopColor, s.borderRightColor, s.borderBottomColor, s.borderLeftColor]
+        .every((c) => c === 'rgb(91, 91, 245)');
+    })()`)) === true,
+    await page.evaluate(styleOf('.composer', 'border-top-color')),
   );
   await shoot(page, 'composer-390.png');
 }
