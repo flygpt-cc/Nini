@@ -203,14 +203,45 @@ export class MockTransport implements Transport {
   private readonly removedAgents = new Set<string>();
   /** Phase 4 demo: `agents.history` + two pages of agent-owned sessions. */
   private readonly withAgentHistory: boolean;
+  /**
+   * `?mock=1&projects=1`: advertise `projects.list` + `workspaces` and serve
+   * `GET /api/projects` / `POST /api/workspaces`, so the switcher (and
+   * 「＋ 新建项目…」) can be exercised without a daemon. Off by default: every
+   * other demo screenshot keeps the flat, project-less sidebar it had.
+   */
+  private readonly withProjects: boolean;
+  /** Demo project rows (`last_used DESC`), grown by `POST /api/workspaces`. */
+  private projectRows: Record<string, unknown>[] = [];
   /** agentId → its own session log (60 rows, served in two pages). */
   private readonly agentHistorySeeds = new Map<string, MockAgentHistorySeed[]>();
   /** `agentId:historySessionId` → imported Nini session id. */
   private readonly importedHistory = new Map<string, string>();
 
-  constructor(options: { agents?: boolean; agentHistory?: boolean } = {}) {
+  constructor(options: { agents?: boolean; agentHistory?: boolean; projects?: boolean } = {}) {
     this.multiAgents = options.agents !== false;
     this.withAgentHistory = options.agentHistory !== false;
+    this.withProjects = options.projects === true;
+    if (this.withProjects) {
+      const stamp = new Date().toISOString();
+      this.projectRows = [
+        {
+          id: 'prj_demo_auth',
+          path: WORKSPACE,
+          name: 'nini-app',
+          remote: 'github.com/example/nini-app',
+          last_used: stamp,
+          sessions: 1,
+        },
+        {
+          id: 'prj_demo_docs',
+          path: '/Users/example/demo/nini-docs',
+          name: 'nini-docs',
+          remote: null,
+          last_used: new Date(Date.now() - 86_400_000).toISOString(),
+          sessions: 0,
+        },
+      ];
+    }
     const sessionA: Session = {
       id: 'ses_demo_auth',
       title: '重构 app 路由分发',
@@ -949,6 +980,7 @@ export class MockTransport implements Transport {
           'sessions.subagents',
           'shell.background',
           'mock',
+          ...(this.withProjects ? ['projects.list', 'workspaces'] : []),
           ...(this.multiAgents ? ['agents.multi'] : []),
           ...(this.multiAgents && this.withAgentHistory ? ['agents.history'] : []),
           ...(this.multiAgents ? ['agents.manage'] : []),
@@ -1036,6 +1068,13 @@ export class MockTransport implements Transport {
     if (method === 'GET' && pathname === '/api/insights/delivery') {
       const days = Math.max(1, Math.min(365, Number(query.get('days') ?? '7') || 7));
       return ok(this.deliveryPayload(days));
+    }
+    /* `?mock=1&projects=1`: the project switcher + 「＋ 新建项目…」 demo. */
+    if (this.withProjects && method === 'GET' && pathname === '/api/projects') {
+      return ok({ items: this.projectRows.map((row) => ({ ...row })) });
+    }
+    if (this.withProjects && method === 'POST' && pathname === '/api/workspaces') {
+      return ok({ root: this.addProject(payload) });
     }
     if (pathname === '/api/sessions' && method === 'GET') {
       return ok({ items: [...this.sessions.values()] });
@@ -1350,6 +1389,36 @@ export class MockTransport implements Transport {
     this.removedAgents.delete(id);
     this.addedAgents.set(id, { id, name, auth: preset?.auth ?? null });
     return { agent: { id, name }, restarting: true };
+  }
+
+  /**
+   * `POST /api/workspaces` (demo): the same rules the daemon applies — blank
+   * path and a non-directory are refused, a repeat path only refreshes
+   * `last_used`, the row lands at the top of `GET /api/projects`.
+   */
+  private addProject(payload: Record<string, unknown>): Record<string, unknown> {
+    const raw = typeof payload.path === 'string' ? payload.path.trim() : '';
+    if (!raw) throw new NiniApiError(422, 'unprocessable', 'path: a directory is required');
+    if (!raw.startsWith('/')) {
+      throw new NiniApiError(422, 'unprocessable', `path ${raw} is not an existing directory`);
+    }
+    const path = raw.replace(/\/+$/, '') || raw;
+    const existing = this.projectRows.find((row) => row.path === path);
+    if (existing) {
+      existing.last_used = now();
+      return { ...existing };
+    }
+    const base = path.slice(path.lastIndexOf('/') + 1) || path;
+    const row: Record<string, unknown> = {
+      id: `prj_${hashOf(path)}`,
+      path,
+      name: base,
+      remote: null,
+      last_used: now(),
+      sessions: 0,
+    };
+    this.projectRows = [row, ...this.projectRows];
+    return { ...row };
   }
 
   /** `DELETE /api/agents/{id}`: removes a built-in or an added row. */

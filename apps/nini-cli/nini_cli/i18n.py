@@ -1352,6 +1352,25 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.project.switched": ("已筛选项目：{name}", "Filtering by project: {name}"),
     "tui.project.cleared": ("已显示全部项目的会话", "Showing sessions from every project"),
     "tui.project.failed": ("项目列表读取失败：{detail}", "Could not list projects: {detail}"),
+    # -------------------------------------- TUI: add a project (/project → ＋)
+    "tui.project.add": ("＋ 新建项目…", "+ New project…"),
+    "tui.project.addTitle": ("新建项目 / New project", "New project"),
+    "tui.project.addPlaceholder": ("/Users/me/code/foo", "/Users/me/code/foo"),
+    "tui.project.addHint": (
+        "必须是运行 daemon 的机器上已存在的目录 · enter 添加 · esc 取消",
+        "An existing directory on the daemon’s machine · enter add · esc cancel",
+    ),
+    "tui.project.addRequired": ("请输入项目路径", "Enter a project path"),
+    "tui.project.addLocalOnly": (
+        "远程连接不能添加项目，请在运行 daemon 的机器上操作",
+        "A remote connection cannot add a project — do it on the machine running the daemon",
+    ),
+    "tui.project.addFailed": ("添加项目失败：{detail}", "Could not add the project: {detail}"),
+    "tui.project.addUnsupported": ("该服务不支持添加项目", "This service cannot add a project"),
+    "tui.project.addNoRow": (
+        "项目已登记，但项目列表里没有它",
+        "The project was registered but is not in the project list",
+    ),
     # --------------------------------------------- TUI help: action groups
     "tui.group.app": ("应用", "App"),
     "tui.group.session": ("会话", "Sessions"),

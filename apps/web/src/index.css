@@ -1820,6 +1820,80 @@ textarea {
   color: var(--text-muted);
 }
 
+/* 「＋ 新建项目…」 — the last row of the switcher popover, above a hairline so
+   it never reads as one more project. Only rendered with `workspaces`. */
+.session-project-add {
+  flex: none;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px 8px 6px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.session-project-add:hover,
+.session-project-add:focus-visible {
+  outline: none;
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+/* 「新建项目」 dialog: two inputs + a hint, nothing else. */
+.project-add-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.project-add-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.project-add-input::placeholder {
+  color: var(--text-faint);
+}
+
+.project-add-input:focus {
+  outline: none;
+  border-color: var(--indigo);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.project-add-input.is-invalid {
+  border-color: var(--danger, var(--warn));
+}
+
+.project-add-form .modal-label {
+  margin-top: 10px;
+}
+
+.project-add-form .modal-label:first-child {
+  margin-top: 0;
+}
+
+.project-add-error {
+  margin: 10px 0 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .session-search {
   position: relative;
   flex: none;

@@ -472,6 +472,11 @@ export interface ProjectScope {
   select(projectId: string | null): Promise<boolean>;
   /** Re-read the first page in the current scope (pull-to-refresh / resync). */
   refresh(options?: { fresh?: boolean }): Promise<boolean>;
+  /**
+   * Re-read `GET /api/projects` (the sheet's rows) without touching the list.
+   * Used after a registration, before selecting the new project.
+   */
+  reloadProjects(): Promise<void>;
   /** The next page in the current scope; returns the rows received. */
   more(): Promise<number>;
   /** Drop the in-memory state (disconnect) — the persisted pick survives. */
@@ -658,6 +663,10 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
     async refresh(options) {
       await ensureStarted();
       return requestFirstPage(options?.fresh === true);
+    },
+
+    async reloadProjects() {
+      await loadProjectList();
     },
 
     async more() {

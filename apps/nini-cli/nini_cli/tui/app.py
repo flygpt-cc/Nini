@@ -76,6 +76,7 @@ from nini_cli.tui.widgets import (
     HistorySearchScreen,
     LoadEarlier,
     ModelsScreen,
+    ProjectAddScreen,
     ProjectsScreen,
     PromptArea,
     PromptNotice,
@@ -117,6 +118,30 @@ def _wire_sessions(value: Any) -> list[SessionData]:
     if not isinstance(value, list):
         return []
     return [SessionData.from_wire(item) for item in value if isinstance(item, dict)]
+
+
+def _project_add_error(exc: Exception) -> str:
+    """One registration refusal → the line the add panel shows.
+
+    * ``403 local_only`` — the daemon only accepts this over loopback, so the
+      TUI is talking to another machine (relay / remote). It says so instead of
+      printing the raw ``HTTP 403``.
+    * any other 4xx with a server message — the daemon explained itself (the
+      directory does not exist, ``/`` is too broad); shown verbatim.
+    * everything else — the generic line with the detail appended.
+    """
+
+    status = getattr(exc, "status_code", None)
+    code = getattr(exc, "code", None)
+    body = getattr(exc, "body", None)
+    message = ""
+    if isinstance(body, dict):
+        message = str(body.get("message") or body.get("detail") or "").strip()
+    if code == "local_only" or (status == 403 and not message):
+        return t("tui.project.addLocalOnly")
+    if isinstance(status, int) and 400 <= status < 500 and message:
+        return message
+    return t("tui.project.addFailed", detail=str(exc))
 
 
 def _match_project(rows: Sequence[dict[str, Any]], term: str) -> dict[str, Any] | None:
@@ -2175,13 +2200,75 @@ class NiniTUIApp(App[None]):
         if self._modal_open():
             return
         self.push_screen(
-            ProjectsScreen(projects, self.project_filter_id()),
+            ProjectsScreen(projects, self.project_filter_id(), can_add=self.project_add_capable()),
             self._project_result,
         )
+
+    def project_add_capable(self) -> bool:
+        """``workspaces`` advertised **and** the client can register one.
+
+        Same shape as :meth:`project_capable`: on a daemon older than R1 the
+        picker simply has no 「＋ 新建项目…」 row (the route would 404), and a
+        client without the seam would fail in the panel.
+        """
+
+        capabilities = set(self.capabilities)
+        server = self.store.server if isinstance(self.store.server, dict) else {}
+        advertised = server.get("capabilities")
+        if isinstance(advertised, list):
+            capabilities.update(str(item) for item in advertised if isinstance(item, str))
+        if "workspaces" not in capabilities:
+            return False
+        client = self._client
+        return client is not None and supports(client, "register_workspace")
+
+    async def _project_add(self, path: str) -> tuple[dict[str, Any] | None, str | None]:
+        """``POST /api/workspaces`` → ``(row, error)`` for the add panel.
+
+        Registration is idempotent on the daemon; the project list is re-read
+        afterwards so the picker's cache (and the row we return) is the one
+        ``GET /api/projects`` just answered — the panel selects **that** row.
+        """
+
+        client = self._ensure_client()
+        try:
+            raw = await client.register_workspace(path)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 — the panel renders the reason
+            return None, _project_add_error(exc)
+        root = raw.get("root") if isinstance(raw, dict) else None
+        row = dict(root) if isinstance(root, dict) else {}
+        try:
+            projects = await self._project_rows()
+        except Exception:  # noqa: BLE001 — the registration itself already landed
+            projects = self._project_cache
+        match = next(
+            (
+                item
+                for item in projects
+                if (row.get("id") and str(item.get("id")) == str(row.get("id")))
+                or (row.get("path") and str(item.get("path")) == str(row.get("path")))
+            ),
+            None,
+        )
+        resolved = dict(match) if isinstance(match, dict) else row
+        if not resolved.get("id") and not resolved.get("path"):
+            return None, t("tui.project.addNoRow")
+        return resolved, None
+
+    def _project_added(self, row: dict[str, Any] | None) -> None:
+        if not isinstance(row, dict):
+            self.prompt.focus()
+            return
+        self.run_worker(self._set_project_filter(row), name="project")
 
     def _project_result(self, project_id: str | None) -> None:
         if project_id is None:  # dismissed with esc / click-away
             self.prompt.focus()
+            return
+        if project_id == ProjectsScreen.NEW_ID:
+            # 「＋ 新建项目…」: a form on top of the picker's place. A refusal
+            # keeps the panel open (the form owns that line).
+            self.push_screen(ProjectAddScreen(self._project_add), self._project_added)
             return
         if not project_id:  # the 全部项目 row
             self.run_worker(self._set_project_filter(None), name="project")

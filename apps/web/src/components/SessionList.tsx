@@ -7,6 +7,7 @@ import { hasSessionAgentCap } from '../lib/agentCaps';
 import { t } from '../lib/i18n';
 import { hasInsightsCapability } from '../lib/insights';
 import { projectSwitcherModel } from '../lib/projects';
+import { canAddProject } from '../lib/projectAdd';
 import {
   filterSessions,
   groupSessionList,
@@ -371,7 +372,13 @@ export function SessionList({
           sidebar then renders exactly what it always did. The switcher groups
           the roots that own no sessions behind a collapsed disclosure so the
           two useful rows are not drowned by seventeen `(0)` lines. */}
-      {switcher && <ProjectSwitcher model={switcher} onSelect={(id) => void selectProject(id)} />}
+      {switcher && (
+        <ProjectSwitcher
+          model={switcher}
+          onSelect={(id) => void selectProject(id)}
+          canAddProject={canAddProject(server?.capabilities)}
+        />
+      )}
 
       <div className="session-search">
         <input

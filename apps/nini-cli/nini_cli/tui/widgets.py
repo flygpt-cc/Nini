@@ -11,7 +11,7 @@ import asyncio
 import os
 import time
 from bisect import bisect_right
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -4864,9 +4864,14 @@ class ProjectsScreen(KeymapDialog):
     its own, so TUI / Web / mobile agree on what "most recent" means.  The first
     row is ``全部项目`` (the unfiltered list); option ids are project ids so the
     app resolves the row *it* fetched, not whatever is highlighted.
+
+    The **last** row is 「＋ 新建项目…」 (``NEW_ID``) whenever the daemon
+    advertises ``workspaces``: it opens :class:`ProjectAddScreen` instead of
+    selecting anything, so adding a project lives where switching projects does.
     """
 
     ALL_ID = "__project_all__"
+    NEW_ID = "__project_new__"
 
     DEFAULT_CSS = """
     ProjectsScreen { align: center middle; background: $nini-scrim; }
@@ -4881,10 +4886,17 @@ class ProjectsScreen(KeymapDialog):
     #projects-list { height: auto; max-height: 18; }
     """
 
-    def __init__(self, projects: Sequence[dict[str, Any]], current_id: str | None) -> None:
+    def __init__(
+        self,
+        projects: Sequence[dict[str, Any]],
+        current_id: str | None,
+        *,
+        can_add: bool = False,
+    ) -> None:
         super().__init__()
         self._projects = [dict(item) for item in projects]
         self._current = current_id or ""
+        self._can_add = can_add
 
     def compose(self) -> ComposeResult:
         with Vertical(id="projects-box"):
@@ -4904,13 +4916,91 @@ class ProjectsScreen(KeymapDialog):
             options.add_option(Option(f"{mark} {label}", id=str(project.get("id") or "")))
             if mark == "●":
                 options.highlighted = index
+        if self._can_add:
+            # Last row, never highlighted by default: adding is not the action a
+            # user opened the picker for.
+            options.add_option(Option(t("tui.project.add"), id=self.NEW_ID))
         options.focus()
 
     def select(self, option_id: str | None) -> None:
         if option_id is None:
             self.finish(None)
             return
+        if option_id == self.NEW_ID:
+            self.finish(self.NEW_ID)
+            return
         self.finish("" if option_id == self.ALL_ID else option_id)
+
+
+class ProjectAddScreen(KeymapDialog):
+    """``/project`` → 「＋ 新建项目…」 — register a directory on the daemon.
+
+    One input, one ``POST /api/workspaces``. The handler is injected by the app
+    (``async (path) -> (row, error)``) so this dialog owns only the form:
+
+    * a blank path is refused locally, no request;
+    * a failure is written **inside the panel** (``#project-add-error``) and the
+      panel stays open — the directory is usually one typo away;
+    * success closes with the project row the service answered.
+    """
+
+    DEFAULT_CSS = """
+    ProjectAddScreen { align: center middle; background: $nini-scrim; }
+    #project-add-box {
+        width: 68;
+        height: auto;
+        max-height: 14;
+        background: $nini-overlay;
+        border: solid $nini-brand;
+        padding: 1 2;
+    }
+    #project-add-error { height: auto; color: $nini-warn; }
+    """
+
+    def __init__(
+        self,
+        submit: Callable[[str], Awaitable[tuple[dict[str, Any] | None, str | None]]] | None = None,
+    ) -> None:
+        super().__init__()
+        self._submit = submit
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="project-add-box"):
+            yield Static(Text(t("tui.project.addTitle"), style=f"bold {pal.BRAND}"))
+            yield Input(placeholder=t("tui.project.addPlaceholder"), id="project-add-input")
+            yield Static(Text(""), id="project-add-error")
+            yield Static(Text(t("tui.project.addHint"), style=pal.MUTED))
+
+    def on_dialog_mount(self) -> None:
+        self.query_one("#project-add-input", Input).focus()
+
+    def show_error(self, message: str) -> None:
+        self.query_one("#project-add-error", Static).update(Text(message, style=pal.WARN))
+
+    def action_dialog_accept(self) -> None:
+        value = self.query_one("#project-add-input", Input).value.strip()
+        if not value:
+            self.show_error(t("tui.project.addRequired"))
+            return
+        if not callable(self._submit):
+            self.show_error(t("tui.project.addUnsupported"))
+            return
+        self.show_error("")
+        self.run_worker(self._register(value), name="project-add", exclusive=True)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.action_dialog_accept()
+
+    async def _register(self, path: str) -> None:
+        try:
+            row, error = await self._submit(path)
+        except Exception as exc:  # noqa: BLE001 — a dead route is a line, not a crash
+            self.show_error(t("tui.project.addFailed", detail=exc))
+            return
+        if error:
+            self.show_error(error)
+            return
+        self.finish(row)
 
 
 def help_keys() -> tuple[tuple[str, str], ...]:
