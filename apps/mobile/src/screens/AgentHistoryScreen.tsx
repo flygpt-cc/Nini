@@ -53,6 +53,14 @@ export interface AgentHistoryScreenProps {
   onOpenSession(sessionId: string): void;
 }
 
+/** One agent chip's visual box — also its tap target (32pt, centred text). */
+const AGENT_CHIP_HEIGHT = 32;
+/**
+ * The chip scroller's own height: the 32pt chip plus the 8pt gutter under it.
+ * Fixed, not `flex: 1` — the row is chrome above the list, not a pane.
+ */
+const AGENT_CHIP_ROW_HEIGHT = AGENT_CHIP_HEIGHT + spacing.sm;
+
 /** The line under an error state: the daemon's message, else the localised body. */
 function copyDetail(copy: HistoryErrorCopy): string {
   return copy.detail || t(copy.bodyKey);
@@ -336,9 +344,16 @@ export function AgentHistoryScreen({ onBack, onOpenSession }: AgentHistoryScreen
       </View>
 
       {catalogue.length > 1 ? (
+        // A horizontal `ScrollView` carries React Native's `baseHorizontal`
+        // style (`flexGrow: 1`), so in this `flex: 1` column it split the free
+        // height with the `flex: 1` list (~400pt of chips on an 844pt phone)
+        // and the chips — the content container defaults to `stretch` — were
+        // painted as full-height bars. This row is chrome: pin it to one 32pt
+        // chip + 8pt gutter and leave the rest of the pane to the list.
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={styles.chipScroll}
           contentContainerStyle={styles.chipRow}
         >
           {catalogue.map((agent) => {
@@ -441,15 +456,22 @@ const makeStyles = (colors: Palette) =>
     headerMain: { flex: 1, minWidth: 0 },
     title: { fontSize: 20, fontWeight: '700', color: colors.text },
     subtitle: { fontSize: 11, color: colors.faint },
+    chipScroll: {
+      flexGrow: 0,
+      flexShrink: 0,
+      height: AGENT_CHIP_ROW_HEIGHT,
+    },
     chipRow: {
+      alignItems: 'center',
       gap: spacing.sm,
       paddingHorizontal: spacing.lg,
       paddingBottom: spacing.sm,
     },
     chip: {
       maxWidth: 160,
+      height: AGENT_CHIP_HEIGHT,
+      justifyContent: 'center',
       paddingHorizontal: spacing.md,
-      paddingVertical: 6,
       borderRadius: radius.md,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.line,
