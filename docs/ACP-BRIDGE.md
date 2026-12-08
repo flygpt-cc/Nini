@@ -69,8 +69,8 @@ cwd = "/path/to/project"          # 新会话默认 cwd（也会成为 title）
   `--acp-http` 二选一；不再有隐式默认值（两个都没给时 `argparse` 报用法错误）。
 - `--acp-http URL` / `--acp-connect PATH` / `--acp-header 'K: V'`：走 HTTP/SSE，见 §2.1。
 - `--model`：新会话默认模型，透传到 `session/set_config_option`。
-- `--state-dir`：`seq.json`、`sessions.json`（本地会话索引）与 `transcripts.db`（sqlite 历史）
-  落盘目录（默认 `~/.nini/acp-bridge`）。
+- `--state-dir`：`seq.json` 与 `sessions.json`（置顶 / 改名 / 模型等 **UI 元数据**）的落盘目录
+  （默认 `~/.nini/acp-bridge`）。**transcript 不落盘**：消息只存在进程内缓存里，见 §3.2。
 - `--request-timeout` / `--permission-timeout` / `--abort-timeout`：默认 30s / 120s / 10s。
 - `--acp-auth <methodId>`：`initialize` 之后立刻用这个 `authMethods[].id` 调 ACP
   `authenticate`（WorkBuddy 用 `internal`）。**默认不调用** —— 不传时行为与老版本
@@ -80,10 +80,8 @@ cwd = "/path/to/project"          # 新会话默认 cwd（也会成为 title）
   跑，见 §2.2）。
 - `--allow-fs`：是否向 agent 声明并服务 `fs/read_text_file` + `fs/write_text_file`
   （默认关闭；ACP agent 通常用自己的工具读写文件）。
-- `--list-remote`：**调试开关，默认关闭**。打开后 `sessions.list` 会额外合并 ACP
-  `session/list` 的结果 —— 那是 agent 的**全局历史**（例如本机所有 `opencode` CLI 会话，
-  包括 Nini 从未创建过的），这些会话在 Nini 里没有 transcript，点开会是「还没有消息」。
-  只在排查「Nini 列表 vs agent 历史」差异时临时使用。
+- `--list-remote`：**已废弃，保留兼容**。`sessions.list` 现在默认就合并 ACP
+  `session/list`（agent 是会话的唯一事实来源），这个开关不再改变任何行为。
 - `--max-restarts` / `--restart-window`：默认 3 次 / 300s，超出后桥接器拒绝重启并报错。
 
 不写 `[[runtime.agents]]` 时也可以临时用环境变量：
@@ -275,16 +273,16 @@ session/prompt → 正常返回文本（已 authenticate）
 |---|---|---|
 | `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true, pty:false, resume:<loadSession>, turn.events:true, sessions.rename:true, sessions.pin:true, sessions.model:<agent 有 model 配置项>, sessions.remote:<list∧load>, sessions.adopt:<list∧load>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）；只有显式给了 `--acp-auth` 才会在**后台**启动 ACP `authenticate`（握手不等登录，§2.2）。 |
 | `sessions.create` | `session/new {cwd, mcpServers:[]}`；再 `session/set_config_option {configId:"model", value}` | 会话 id **复用 ACP `sessionId`**；`title` 用参数或 cwd basename；`model` 缺省时读 `configOptions.currentValue`。 |
-| `sessions.list` | 桥接器本地索引（`sessions.json`） | **只列通过 Nini 创建的会话**，按 `updated_at desc, id desc` 分页：`limit`（默认 50，上限 = 索引容量 500）+ `before` 游标，返回 `items` / `pinned` / `has_more` / `next_before`。不合并 ACP `session/list`（那是 agent 的全局历史，会用「空消息」会话污染列表），仅 `--list-remote` 调试时合并。索引持久化在 `--state-dir`，重启后列表不丢（上限 500，按 `updated_at` 淘汰）。 |
+| `sessions.list` | ACP `session/list` + 本进程新建 + `sessions.json` 的 UI 元数据 | **agent 的会话直接出现在列表里，不需要先 adopt**。按 `updated_at desc, id desc` 分页：`limit`（默认 50，上限 500）+ `before` 游标，返回 `items` / `pinned` / `has_more` / `next_before`。字段以 agent 行为准；`sessions.json` 只覆盖置顶、用户改名（title override）与 model。agent 不再列出、也不是本进程创建的本地行会被**过滤掉**。 |
 | `sessions.get` | 本地索引，必要时刷新 `session/list` | 未知 → `-32010 session_not_found`。 |
-| `sessions.delete` | **无 ACP 调用** | 只删 Nini 侧记录：本地索引 + sqlite 历史，并推 `session.deleted`。**绝不调用 ACP `session/delete`**（即使 agent 声明了该能力）——adopt 的会话是 agent 自己的历史，Nini 侧删除不能把它销毁（ADR-0005「删除仅删 Nini 侧记录」）。置顶随行一起删除（pin 是本地元数据）。 |
+| `sessions.delete` | **无 ACP 调用** | 只删 Nini 侧记录：写一条本地**墓碑**（`sessions.json` 的 `hidden`）+ 丢掉内存缓存，并推 `session.deleted`。**绝不调用 ACP `session/delete`**——会话是 agent 自己的历史，Nini 侧删除不能把它销毁（ADR-0005）；墓碑让它从 `sessions.list` 消失，之后仍可从 `sessions.remote` 重新 adopt（会自动解除墓碑）。 |
 | `sessions.rename` | **无 ACP 调用**（§35） | 改标题。**标题是桥接器本地元数据**（`sessions.json` 的 `title`），agent 侧不感知；只改 `title`，`updated_at`/`pinned_at`/`status` 逐字节不变，真正变化时才推一条 `session.updated`。 |
 | `sessions.pin` / `sessions.pinned` | **无 ACP 调用**（§32） | 置顶/取消置顶 + `pinned` 块。**pin 存在 bridge 的 `sessions.json`（`pinned_at`），agent 本身不知道**；首次 pin 的时间胜出（幂等），`pinned_at DESC, updated_at DESC, id DESC`，最多 50 条；`sessions.list` 的 `items` 不含这 50 条。 |
 | `sessions.model` | `session/set_config_option {sessionId, configId:"model", value}`（§35.5） | 换已有会话的模型。返回的 `configOptions` 经 `mapping.current_model()` 得到**实际生效**的 model 写回本地行；agent 没有 model 配置项时**不声明**该能力位、调用回 `-32601`（host 侧 `501 model_switch_unsupported`），绝不伪造成功。 |
 | `sessions.remote` | `session/list` | **可选扩展**。列 agent 自己的会话（`session/list` 去掉 `sessions.json` 里的 id，**再去掉子代理会话**——见 §3.3），按 `updated_at desc, id desc` 用与 `sessions.list` 相同的游标分页。`cwd` 参数按 workspace 过滤（`realpath` 前缀，无 `cwd` 字段的行不返回）；`include_subagents:true`（默认 false）是调试开关，把子代理会话放回来。仅当 agent 同时声明 `session/list` 与 `loadSession` 时才在握手能力里出现；行形状 `{id,title,cwd,created_at,updated_at,messages?}`。 |
 | `sessions.adopt` | `session/list`（校验 id） | **可选扩展**。把 agent 的一个 id 写进 `sessions.json`（`adopted:true`）成为 Nini 会话，id 原样复用；已在索引里 → `already:true` 幂等返回，不重建。见 §3.3。 |
-| `messages.list` | 本地 sqlite（首次读时 `session/load`） | 分页：`limit` 默认 200、上限 1000，`before` 接受 1-based 序号或 message id；返回 `items` / `has_more` / `oldest_seq` + 附加的 `history` 标记。未知会话返回**空页**，不报 500。 |
-| `snapshot` | 本地 sqlite（首次读时 `session/load`） | 返回会话元数据 + **最新** `limit` 条（默认 200、上限 1000）；未知会话返回合成的空 `Session`，仍带 `last_seq`。 |
+| `messages.list` | **进程内缓存**（首次读时 `session/load`） | 分页：`limit` 默认 200、上限 1000，`before` 接受 1-based 序号或 message id；返回 `items` / `has_more` / `oldest_seq` + 附加的 `history` 标记。未知会话返回**空页**，不报 500。 |
+| `snapshot` | **进程内缓存**（首次读时 `session/load`） | 返回会话元数据 + **最新** `limit` 条（默认 200、上限 1000）；未知会话返回合成的空 `Session`，仍带 `last_seq`。 |
 | `prompt` | `session/prompt {sessionId, prompt:[{type:"text",text}]}` | **立即返回 user message id**；ACP `session/update` 在后台逐条翻译成 §25 事件。 |
 | `abort` | `session/cancel`（通知，不是请求） | 空闲时 `aborted:false` 且不发事件；运行中等待 ACP 回 `stopReason:"cancelled"`，超时则本地取消。 |
 | `permissions.resolve` | 应答 `session/request_permission` | `allow/deny` + `scope` → `optionId`：`allow_once` / `allow_always`（`scope=session` 时优先）/ `reject_once`；超时 120s 自动拒绝并回 `{"outcome":{"outcome":"cancelled"}}`。 |
@@ -342,52 +340,48 @@ host 的事件总线据此提供 `?since=` 重放（§9 completeness），所以
   `?before=<updated_at>`，同毫秒的行会被跳过而不是重复）。
 - 无法识别的 `before` 记一条 warning 并按第一页返回，不报错。
 
-### 3.2 历史按需加载（`session/load`）与分页
+### 3.2 历史按需加载（`session/load`）与内存缓存
 
 ACP 没有「给我整段 transcript」的调用：`session/load` 会把历史**逐条重放**成
-`session/update` 通知。所以桥接器：
+`session/update` 通知。**agent 是会话的唯一事实来源**，桥接器不再保留任何 transcript
+副本，所以：
 
-1. 第一次读某会话（`messages.list` / `snapshot`）且本地没有任何消息时，
+1. 第一次读某会话（`messages.list` / `snapshot`）且本进程缓存里没有该会话的消息时，
    若 agent 声明 `loadSession`，调用一次 `session/load {sessionId, cwd, mcpServers:[]}`；
 2. 重放期间**不**发 §25 事件（host 通过 `messages.list` / `snapshot` 读，双发会重复渲染），
-   而是把每一帧映射成 message / part 行写进 `transcripts.db`（单事务，边到边写，
-   不把整段历史放进 Python list）；
-3. 同会话并发打开只会有一次 load（按 session 的锁），第二次直接读库；
-4. 之后所有读都走 sqlite 的 keyset 分页：`limit` 默认 200、**上限 1000**，
+   而是把每一帧映射成 message / part 写进**进程内缓存**（`TranscriptCache`）；
+3. 同会话并发打开只会有一次 load（按 session 的锁），第二次直接读缓存；
+4. 之后所有读都走缓存的 keyset 分页：`limit` 默认 200、**上限 1000**，
    `before` 接受 1-based 序号或 message id，只物化这一页；
 5. 读结果多带一个 `history` 标记（additive）：
 
    | 值 | 含义 |
    |---|---|
-   | `loaded` | 历史来自 `session/load` 重放（已落库，重启后直接读库、不再 load） |
+   | `loaded` | 历史来自 `session/load` 重放（已进缓存；同一进程再读直接命中） |
    | `local` | 本桥接器已有该会话的消息（自己建的会话 / 已经参与过的轮次） |
    | `unsupported` | agent 没声明 `loadSession`：空页 + 该标记，不报 500 |
-   | `unknown` | 该 id 既不在 Nini 索引里，也不在 agent 的 `session/list` 里 |
+   | `unknown` | 该 id 既不在本地索引里，也不在 agent 的 `session/list` 里 |
    | `failed` | load 尝试失败（超时 / 进程退出等），空页 + 该标记 |
 
-落库位置 `<state-dir>/transcripts.db`（stdlib `sqlite3`，WAL）：
+**不落盘**。缓存上限：**200 个会话（LRU，最久未用的先淘汰）**、每会话 **2000 条消息**、
+每会话 **4000 个 part**；超限从最旧的丢，不报错。进程退出即丢。
 
-```sql
-sessions(id, title, cwd, updated_at)
-messages(id, session, role, created_at, seq)   -- seq 是会话内 1..N 的序号
-parts(id, message_id, idx, type, text, data)   -- data 是整个 Part 的 JSON
-loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启不再 load）
-```
+后果是**重启后第一次打开要回放**：同一个 `--state-dir` 起一个新桥接器，缓存是空的，
+第一次 `snapshot` / `messages.list` 会重新 `session/load`（耗时随历史长度线性增长，
+实测 3382 条约 1.2s）；再往后同一进程内直接命中缓存。这是「agent 是唯一事实来源」的
+直接代价，换来的是没有可能过期、也不会有两份互相打架的 transcript。
 
-写库全部走事务（重放用 `BEGIN IMMEDIATE … COMMIT`，失败整体回滚并下次重试；重放跑在
-**独立的 sqlite 连接** 上，这样回滚只影响这次重放，不会误伤同时进行的其它会话写入）。
-库文件损坏（截断 / 不是 sqlite）时改名成 `transcripts.db.corrupt` 后重建空库并打 warning，
-**不会阻塞启动**；代价是那些历史需要下一次打开时重新 load。
+重放写入走一个**暂存缓冲**（`TranscriptCache.writer()`）：只有 `session/load` 成功返回
+后才整体并入缓存，失败（超时 / 进程退出 / `-32602`）直接丢弃，不会留下半截历史。
 
-重新 load 的条件是「本地没有该会话的消息」——一旦本地有行（自己建的会话，或重启前
-参与过的轮次），就不会再 `session/load`，避免把 Nini 自己生成的 user 消息和 ACP 重放
-的同一条用户输入重复落库。
+老版本的 `<state-dir>/transcripts.db` **不再创建、也不再读取**。升级时留在原地的文件
+不会被迁移或删除（不擅自清理用户数据），可以直接忽略。
 
 ### 3.3 agent 自己的历史：`sessions.remote` / `sessions.adopt`
 
-`sessions.list` 只列 Nini 创建的会话是有意的（ACP `session/list` 是本机所有
-`opencode` 会话，混进来点开是「还没有消息」）。但这些历史不该只能靠调试开关
-`--list-remote` 偷看，所以它们是**单独一扇门**：
+`sessions.list` 现在直接包含 agent 自己的会话（agent 是事实来源），所以
+`sessions.remote` 不再是「看到它们」的唯一入口，而是保留为**浏览 / 导入**这扇门
+（host 用它区分「还没导入」）：
 
 | 方法 | 参数 | 返回 | 语义 |
 |---|---|---|---|
@@ -430,9 +424,9 @@ agent 的历史是整个机器范围的（例如本机全部 `opencode` 会话�
 `sessions.remote {include_subagents: true}`（非布尔值 → `-32602`）——排障时能看到全量，
 默认行为不变。
 
-过滤只作用于 `sessions.remote` 这一条浏览路径：`sessions.list`（Nini 自己的列表，含
-`--list-remote` 调试合并）与 `sessions.adopt`（按 id 导入，用户已经知道这个 id）**都不过滤**，
-子代理的 id 依然可以被 adopt 后正常读历史。
+过滤只作用于 `sessions.remote` 这一条浏览路径：`sessions.list`（agent 全量列表）与
+`sessions.adopt`（按 id 导入，用户已经知道这个 id）**都不过滤**，子代理的 id 依然可以
+被 adopt 后正常读历史。
 
 host 侧对应 `GET /api/agents/{id}/sessions`：`scope` 与 `include_subagents` 都按原样往下传
 （默认 `scope=workspace`、`include_subagents=false`），排障时加 `?scope=all` /
@@ -448,9 +442,10 @@ workspace**（它没有 `scope` 概念），升级桥接器后才会真正放开
 
 adopt 之后它就是普通 Nini 会话：
 
-1. 出现在 `sessions.list`（`sessions.json` 持久化，重启后仍在）；
+1. 出现在 `sessions.list`（它本来就在 agent 的列表里；adopt 之后 `sessions.json` 还记下
+   它「已导入」以及置顶 / 改名 / model 这些 UI 元数据，重启后仍在）；
 2. 第一次 `messages.list` / `snapshot` 走 §3.2 的冷加载：`session/load` 重放一次、
-   落 `transcripts.db`，之后按 sqlite 分页；**不**把它塞进「本进程创建」集合
+   进内存缓存，之后按缓存分页；**不**把它塞进「本进程创建」集合
    （那个集合的含义是「没有冷历史可加载」）；
 3. 每轮结束 `_finish_turn` 会重写这行，但 `adopted: true` 不会被抹掉；
 4. agent 那边删掉它之后，Nini 行仍在，历史读回 `unknown` / 空页 —— 是否
@@ -528,12 +523,12 @@ agent 不应调用；打开 `--allow-fs` 后才声明并实现，仍可被 ACP a
   `image/resource` 送给 agent；图片输入 v1 不支持。
 - **ACP 未暴露的能力不做**：`fork` / `resume` / `close` 未接线（`resume` 能力位按
   `loadSession` 上报，但桥接器不主动 replay 历史）；`session/load` 不用于冷启动取历史。
-- **transcript 持久化在 sqlite**：`messages.list` / `snapshot` 读 `transcripts.db`
-  （重启后仍在，见 §3.2）。只有「本桥接器从未见过」的会话才需要一次 `session/load`
-  冷加载；单次响应最多 1000 条，内存里只物化当前页。冷加载耗时随历史长度线性增长
-  （5 000 条约 1–2 秒，磁盘约数 MB），期间该会话的读取会被串行化。
-- **会话索引持久化、transcript 不持久化**：这句话已过时，见上一条 —— `sessions.json`
-  记元数据（`id/title/cwd/created_at/updated_at`），`transcripts.db` 记消息与 part。
+- **transcript 只存在内存里**：`messages.list` / `snapshot` 读进程内缓存（200 会话 LRU、
+  每会话 2000 条消息 / 4000 个 part，见 §3.2），**不落盘**。同一进程内第二次读直接命中；
+  桥接器重启后第一次打开要重新 `session/load`（冷加载耗时随历史长度线性增长，
+  3 400 条约 1.2 秒），期间该会话的读取会被串行化。
+- **`sessions.json` 只记 UI 元数据**：置顶、用户改名（title override）与最近一次生效的
+  model；`cwd` / `status` / `updated_at` 不再写入，也不再作为权威（从 agent 行读）。
 - **URL / HTTP transport**：已支持 streamable HTTP（`--acp-http`，JSON/SSE）。限制：每个
   JSON-RPC 消息独占一次 POST，**没有长连接多路复用**；SSE 流断开后不自动续传（下一次
   调用重新建流）；agent→client 请求（权限/fs）通过向同一端点再 POST 一个响应帧来回答，
@@ -748,7 +743,7 @@ silent / exit 六种模式，另加 `--own-sessions N` 伪造 agent 自有历史
 握手、`set_config_option` 断言、流式事件顺序与收尾、abort、权限允许/拒绝/超时、
 ACP 错误映射（-32000 → `adapter_failed` 带原文）、transport 超时/进程退出、
 supervisor 崩溃重启与重启预算；以及：
-`sessions.list` 只含 Nini 创建的会话 / 游标分页、损坏 `sessions.json` 回退空索引；
+`sessions.list` 含 agent 全部会话 / 游标分页、损坏 `sessions.json` 回退空索引（只丢 UI 元数据）；
 500 条历史只 `session/load` 一次、`limit`/`before` 翻页、`snapshot` 最新一页、
 重启后不重载、`--no-load` 返回空页 + `history:"unsupported"`。
 
@@ -799,8 +794,8 @@ session/load 期间的通知        → 168 条 session/update 在 result 之前
 **`session/load` 的 result 作为「重放结束」标记**，重放期间收到的帧直接落库，
 对 result 之后迟到的历史帧不补偿（opencode 实测只迟到一条可忽略的 commands 通知）。
 
-同一台机器上通过桥接器实测「首次打开 → 翻页 → 重启再打开」（`transcripts.db` 落在临时
-`--state-dir`）：
+同一台机器上通过桥接器实测「首次打开 → 翻页 → 重启再打开」（旧版把 transcript 落进
+`transcripts.db`；现在只进内存，同样的「首次打开」耗时就是下面的 session/load 列）：
 
 ```
  会话（本机 opencode 历史）        消息数   首次打开（session/load + 落库）   库大小
@@ -808,6 +803,7 @@ session/load 期间的通知        → 168 条 session/update 在 result 之前
  Nini 远程控制三端架构             3382          1214 ms
  更新最新代码                      1207           487 ms
  一键发布脚本 / 其它小会话           2–98         11–34 ms
-合计 4897 条消息 → transcripts.db 30.5 MB（≈6.5 KB/条，大头是工具输出原文）
-重启后（同一 --state-dir）：1 ms 读出同一页，session/load 调用次数 = 0
+合计 4897 条消息 → 旧版落盘约 30.5 MB（≈6.5 KB/条，大头是工具输出原文）
+旧版重启后：1 ms 读出同一页，session/load 调用次数 = 0
+新版重启后：缓存已丢，第一次打开重新 session/load；同一进程内再读才是 0 次
 ```

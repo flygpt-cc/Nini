@@ -1,39 +1,34 @@
-"""Durable transcript storage for the ACP bridge (stdlib ``sqlite3`` only).
+"""In-memory transcript cache for the ACP bridge — **nothing is written to disk**.
 
 ACP has no "give me the transcript" call: ``session/load`` **replays** the whole
-conversation as ``session/update`` notifications. Holding that in a Python list
-would put thousands of messages in memory for every session a user opens, and a
-bridge restart would lose them again.
+conversation as ``session/update`` notifications. The agent is the only source of
+truth for its sessions, so the bridge keeps no durable copy: what it has seen is
+held in :class:`TranscriptCache` and answered from there, and a bridge restart
+simply replays ``session/load`` again on the first read (a little slower, never
+wrong).
 
-So the bridge appends what it sees into one sqlite file under ``--state-dir``
-(``transcripts.db``) and answers ``messages.list`` / ``snapshot`` from it with
-SQL ``LIMIT``/``OFFSET``-style keyset paging: only the requested page (≤1000
-rows) is ever materialised. Layout::
+Bounds keep the footprint predictable, because a long-lived bridge can open a lot
+of sessions: 200 sessions (least-recently-used evicted first), 2000 messages and
+4000 parts per session. Going over drops the *oldest* rows and never raises —
+this is a cache, not a store.
 
-    sessions(id, title, cwd, updated_at)
-    messages(id, session, role, created_at, seq)      -- seq = 1..N per session
-    parts(id, message_id, idx, type, text, data)      -- data = full Part JSON
-    loaded_sessions(session, loaded_at, source)       -- "session/load" happened
+Page shape matches what the wire already speaks: ``messages.seq`` is the
+per-session ordinal (1-based), so ``before=<seq>`` is a plain comparison.
 
-``messages.seq`` is the per-session ordinal the wire already speaks
-(``oldest_seq`` is 1-based), which makes ``before=<seq>`` a plain ``seq <``
-comparison instead of an ``OFFSET`` scan.
-
-A corrupt file (truncated copy, wrong format) is renamed aside and replaced with
-an empty database: a broken cache must never stop the bridge from starting.
+The old ``<state-dir>/transcripts.db`` is **not read and not created** any more.
+An existing file from a previous version is left untouched (no migration, no
+cleanup): deleting user data is not a bridge's call to make.
 """
 
 from __future__ import annotations
 
-import json
+import contextlib
 import logging
-import os
-import sqlite3
+from collections import OrderedDict
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
-from nini_protocol import Message, MessageRole, Part, Session, utcnow
+from nini_protocol import Message, MessageRole, Part, Session
 
 from . import mapping
 
@@ -44,36 +39,12 @@ DEFAULT_MESSAGE_PAGE = 200
 MAX_MESSAGE_PAGE = 1000
 """Hard cap per response: a page is never allowed to grow to a whole history."""
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL DEFAULT '',
-    cwd TEXT,
-    updated_at TEXT
-);
-CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    session TEXT NOT NULL,
-    role TEXT NOT NULL,
-    created_at TEXT,
-    seq INTEGER NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS messages_session_seq ON messages(session, seq);
-CREATE TABLE IF NOT EXISTS parts (
-    id TEXT PRIMARY KEY,
-    message_id TEXT NOT NULL,
-    idx INTEGER NOT NULL,
-    type TEXT,
-    text TEXT,
-    data TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS parts_message ON parts(message_id, idx);
-CREATE TABLE IF NOT EXISTS loaded_sessions (
-    session TEXT PRIMARY KEY,
-    loaded_at TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT 'session/load'
-);
-"""
+MAX_SESSIONS = 200
+"""Sessions kept in memory; the least recently used one is evicted first."""
+MAX_MESSAGES_PER_SESSION = 2000
+"""Newest messages kept per session; older ones are dropped on insert."""
+MAX_PARTS_PER_SESSION = 4000
+"""Newest parts kept per session (tool output can be very large)."""
 
 
 def clamp_page(limit: Any, default: int = DEFAULT_MESSAGE_PAGE) -> int:
@@ -85,197 +56,139 @@ def clamp_page(limit: Any, default: int = DEFAULT_MESSAGE_PAGE) -> int:
     return max(1, min(value, MAX_MESSAGE_PAGE))
 
 
-class TranscriptDB:
-    """sqlite-backed transcript: sessions, messages and parts."""
+class _SessionRows:
+    """Everything cached for one session: metadata, message windows and parts."""
 
-    def __init__(self, path: str | Path | None = None) -> None:
-        self.path = Path(path).expanduser() if path is not None else None
-        self._conn: sqlite3.Connection | None = None
-        self._in_batch = False
-        if self.path is not None:
-            self._conn = self._open(self.path)
+    __slots__ = (
+        "session",
+        "loaded",
+        "next_seq",
+        "messages",
+        "seq_of",
+        "parts",
+        "part_ids",
+        "part_order",
+    )
+
+    def __init__(self) -> None:
+        self.session: Session | None = None
+        self.loaded = False
+        self.next_seq = 0
+        #: ``seq → Message`` in ascending seq order (dicts keep insertion order).
+        self.messages: dict[int, Message] = {}
+        #: ``message id → seq`` (idempotent inserts).
+        self.seq_of: dict[str, int] = {}
+        #: ``part id → Part`` for this session.
+        self.parts: dict[str, Part] = {}
+        #: ``message id → part ids`` in wire order (the old ``parts.idx``).
+        self.part_ids: dict[str, list[str]] = {}
+        #: Part ids in insertion order, oldest first (trimming order).
+        self.part_order: OrderedDict[str, None] = OrderedDict()
+
+
+class TranscriptCache:
+    """Bounded, process-local transcript: sessions, messages and parts.
+
+    Same surface as the sqlite store it replaces (``insert_message`` /
+    ``upsert_part`` / ``page_messages`` / ``latest`` / …), so the bridge code did
+    not have to learn a second API. :meth:`writer` hands out a staging buffer for
+    one replay, exactly like the old second sqlite connection did.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_sessions: int = MAX_SESSIONS,
+        max_messages_per_session: int = MAX_MESSAGES_PER_SESSION,
+        max_parts_per_session: int = MAX_PARTS_PER_SESSION,
+    ) -> None:
+        self.capacity = max(1, int(max_sessions))
+        self.max_messages = max(1, int(max_messages_per_session))
+        self.max_parts = max(1, int(max_parts_per_session))
+        self._rows: OrderedDict[str, _SessionRows] = OrderedDict()
+        #: ``message id → session id`` so a Part can find its window.
+        self._message_session: dict[str, str] = {}
+        #: ``part id → session id`` so ``part(id)`` is O(1).
+        self._part_session: dict[str, str] = {}
+
+    def __len__(self) -> int:
+        return len(self._rows)
 
     # ------------------------------------------------------------- lifecycle
-    def _open(self, path: Path) -> sqlite3.Connection:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(path), timeout=5.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.executescript(_SCHEMA)
-            conn.commit()
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            return conn
-        except sqlite3.DatabaseError as exc:
-            conn.close()
-            log.warning("transcripts.db is unusable (%s); rebuilding an empty one", exc)
-            self._quarantine(path)
-            conn = sqlite3.connect(str(path), timeout=5.0, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.executescript(_SCHEMA)
-            conn.commit()
-            return conn
-
-    @staticmethod
-    def _quarantine(path: Path) -> None:
-        target = path.with_name(path.name + ".corrupt")
-        try:
-            os.replace(path, target)
-        except OSError:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-
     def close(self) -> None:
-        if self._conn is not None:
-            try:
-                self._conn.close()
-            finally:
-                self._conn = None
+        """Drop everything: the cache is process-local by design."""
+        self.clear()
 
-    def _db(self) -> sqlite3.Connection:
-        if self._conn is None:
-            # In-memory fallback (tests / throwaway adapters).
-            self._conn = sqlite3.connect(":memory:", check_same_thread=False)
-            self._conn.row_factory = sqlite3.Row
-            self._conn.executescript(_SCHEMA)
-        return self._conn
+    def clear(self) -> None:
+        self._rows.clear()
+        self._message_session.clear()
+        self._part_session.clear()
 
     # --------------------------------------------------------------- batches
-    def writer(self) -> TranscriptDB:
-        """A second connection on the same file, for a long replay transaction.
+    def writer(self) -> TranscriptCache:
+        """A staging buffer for one replay (merged into this cache on commit).
 
-        The replay holds one write transaction for its whole duration; sharing the
-        main connection would mean a failed replay rolls back whatever a live turn
-        persisted in the meantime. A separate connection isolates them (WAL lets
-        readers through while the writer waits, ≤ the replay time).
+        A failed replay rolls back by discarding the buffer, so a half-loaded
+        transcript never replaces what a live turn already wrote.
         """
-        if self.path is None:
-            return self
-        return TranscriptDB(self.path)
+        return _StagingCache(self)
 
-    def begin(self) -> None:
-        """Open one transaction for a replay; :meth:`commit` ends it."""
-        if self._in_batch:
-            return
-        self._db().execute("BEGIN IMMEDIATE")
-        self._in_batch = True
+    def begin(self) -> None:  # noqa: D401 - staging begins at construction
+        """No-op: the staging buffer is already isolated."""
 
     def commit(self) -> None:
-        if not self._in_batch:
-            return
-        self._in_batch = False
-        self._db().commit()
+        """No-op on the main cache; :class:`_StagingCache` overrides it."""
 
     def rollback(self) -> None:
-        if not self._in_batch:
-            return
-        self._in_batch = False
-        try:
-            self._db().rollback()
-        except sqlite3.Error:
-            pass
+        """No-op on the main cache; :class:`_StagingCache` overrides it."""
 
     # --------------------------------------------------------------- sessions
     def upsert_session(self, session: Session) -> None:
-        self._db().execute(
-            "INSERT INTO sessions(id, title, cwd, updated_at) VALUES(?,?,?,?) "
-            "ON CONFLICT(id) DO UPDATE SET title=excluded.title, cwd=excluded.cwd, "
-            "updated_at=excluded.updated_at",
-            (session.id, session.title, session.cwd, _stamp(session.updated_at)),
-        )
-        if not self._in_batch:
-            self._db().commit()
+        self._write_row(session.id).session = session
 
     def session(self, session_id: str) -> Session | None:
-        row = (
-            self._db()
-            .execute("SELECT id, title, cwd, updated_at FROM sessions WHERE id=?", (session_id,))
-            .fetchone()
-        )
-        if row is None:
+        rows = self._rows.get(session_id)
+        self._touch(session_id)
+        if rows is None:
             return None
-        updated = mapping.parse_time(row["updated_at"])
-        return Session(
-            id=row["id"],
-            title=row["title"] or "New session",
-            cwd=row["cwd"],
-            updated_at=updated or utcnow(),
-            created_at=updated or utcnow(),
-        )
+        return rows.session
 
     def delete_session(self, session_id: str) -> None:
-        conn = self._db()
-        ids = [
-            row["id"]
-            for row in conn.execute("SELECT id FROM messages WHERE session=?", (session_id,))
-        ]
-        for message_id in ids:
-            conn.execute("DELETE FROM parts WHERE message_id=?", (message_id,))
-        conn.execute("DELETE FROM messages WHERE session=?", (session_id,))
-        conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
-        conn.execute("DELETE FROM loaded_sessions WHERE session=?", (session_id,))
-        if not self._in_batch:
-            conn.commit()
+        rows = self._rows.pop(session_id, None)
+        if rows is not None:
+            self._forget(rows)
 
     def is_loaded(self, session_id: str) -> bool:
-        row = (
-            self._db()
-            .execute("SELECT 1 FROM loaded_sessions WHERE session=?", (session_id,))
-            .fetchone()
-        )
-        return row is not None
+        rows = self._rows.get(session_id)
+        self._touch(session_id)
+        return bool(rows is not None and rows.loaded)
 
     def mark_loaded(self, session_id: str, *, source: str = "session/load") -> None:
-        self._db().execute(
-            "INSERT OR REPLACE INTO loaded_sessions(session, loaded_at, source) VALUES(?,?,?)",
-            (session_id, _stamp(utcnow()), source),
-        )
-        if not self._in_batch:
-            self._db().commit()
+        self._write_row(session_id).loaded = True
 
     # --------------------------------------------------------------- messages
     def has_messages(self, session_id: str) -> bool:
-        row = (
-            self._db()
-            .execute("SELECT 1 FROM messages WHERE session=? LIMIT 1", (session_id,))
-            .fetchone()
-        )
-        return row is not None
+        rows = self._rows.get(session_id)
+        self._touch(session_id)
+        return bool(rows is not None and rows.messages)
 
     def count_messages(self, session_id: str) -> int:
-        row = (
-            self._db()
-            .execute("SELECT COUNT(*) AS n FROM messages WHERE session=?", (session_id,))
-            .fetchone()
-        )
-        return int(row["n"]) if row else 0
+        rows = self._rows.get(session_id)
+        self._touch(session_id)
+        return 0 if rows is None else len(rows.messages)
 
     def insert_message(self, message: Message) -> int:
         """Append one message and return its 1-based ``seq`` (idempotent by id)."""
-        conn = self._db()
-        existing = conn.execute("SELECT seq FROM messages WHERE id=?", (message.id,)).fetchone()
+        rows = self._write_row(message.session)
+        existing = rows.seq_of.get(message.id)
         if existing is not None:
-            return int(existing["seq"])
-        seq = int(
-            conn.execute(
-                "SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM messages WHERE session=?",
-                (message.session,),
-            ).fetchone()["next"]
-        )
-        conn.execute(
-            "INSERT OR IGNORE INTO messages(id, session, role, created_at, seq) VALUES(?,?,?,?,?)",
-            (
-                message.id,
-                message.session,
-                str(message.role),
-                _stamp(message.created_at),
-                seq,
-            ),
-        )
-        if not self._in_batch:
-            conn.commit()
+            return existing
+        rows.next_seq += 1
+        seq = rows.next_seq
+        rows.messages[seq] = message
+        rows.seq_of[message.id] = seq
+        self._message_session[message.id] = message.session
+        self._trim_messages(rows)
         return seq
 
     def page_messages(
@@ -286,132 +199,185 @@ class TranscriptDB:
     ) -> tuple[list[Message], bool, int | None]:
         """One page ending *before* ``before`` (1-based seq or message id).
 
-        Mirrors the original in-memory window exactly: the page is the last
-        ``limit`` rows below ``before``, returned oldest-first, and ``has_more``
-        says whether older rows exist above it.
+        Mirrors the old store exactly: the page is the last ``limit`` rows below
+        ``before``, oldest-first, and ``has_more`` says whether older rows exist.
         """
         limit = clamp_page(limit)
-        conn = self._db()
-        max_seq = int(
-            conn.execute(
-                "SELECT COALESCE(MAX(seq), 0) AS n FROM messages WHERE session=?",
-                (session_id,),
-            ).fetchone()["n"]
-        )
-        end = max_seq + 1
+        rows = self._rows.get(session_id)
+        self._touch(session_id)
+        if rows is None or not rows.messages:
+            return [], False, None
+        end = rows.next_seq + 1
         token = str(before).strip() if before is not None else ""
         if token:
             if token.isdigit():
-                end = max(0, min(int(token), max_seq + 1))
+                end = max(0, min(int(token), rows.next_seq + 1))
             else:
-                found = conn.execute(
-                    "SELECT seq FROM messages WHERE id=? AND session=?", (token, session_id)
-                ).fetchone()
+                found = rows.seq_of.get(token)
                 if found is not None:
-                    end = int(found["seq"])
-        rows = conn.execute(
-            "SELECT id, session, role, created_at, seq FROM messages "
-            "WHERE session=? AND seq < ? ORDER BY seq DESC LIMIT ?",
-            (session_id, end, limit),
-        ).fetchall()
-        rows = list(reversed(rows))
-        items = [self._message_of(row) for row in rows]
-        oldest = int(rows[0]["seq"]) if rows else None
+                    end = found
+        selected = [(seq, message) for seq, message in rows.messages.items() if seq < end][-limit:]
+        items = [self._message_of(message) for _seq, message in selected]
+        oldest = selected[0][0] if selected else None
         has_more = bool(oldest is not None and oldest > 1)
         return items, has_more, oldest
 
     def latest(self, session_id: str, limit: int = DEFAULT_MESSAGE_PAGE) -> list[Message]:
         """The newest ``limit`` messages, oldest-first (``snapshot`` shape)."""
         limit = clamp_page(limit)
-        rows = (
-            self._db()
-            .execute(
-                "SELECT id, session, role, created_at, seq FROM messages "
-                "WHERE session=? ORDER BY seq DESC LIMIT ?",
-                (session_id, limit),
-            )
-            .fetchall()
-        )
-        return [self._message_of(row) for row in reversed(rows)]
+        rows = self._rows.get(session_id)
+        self._touch(session_id)
+        if rows is None or not rows.messages:
+            return []
+        selected = list(rows.messages.values())[-limit:]
+        return [self._message_of(message) for message in selected]
 
-    def _message_of(self, row: sqlite3.Row) -> Message:
+    def _message_of(self, message: Message) -> Message:
         return Message(
-            id=row["id"],
-            session=row["session"],
-            role=row["role"],
-            created_at=mapping.parse_time(row["created_at"]) or utcnow(),
-            parts=self.message_parts(row["id"]),
+            id=message.id,
+            session=message.session,
+            role=message.role,
+            created_at=message.created_at,
+            parts=self.message_parts(message.id),
         )
 
     def session_id_of(self, message_id: str) -> str | None:
-        row = (
-            self._db().execute("SELECT session FROM messages WHERE id=?", (message_id,)).fetchone()
-        )
-        return str(row["session"]) if row else None
+        return self._message_session.get(message_id)
 
     # ------------------------------------------------------------------ parts
     def upsert_part(self, part: Part) -> None:
-        conn = self._db()
-        existing = conn.execute("SELECT idx FROM parts WHERE id=?", (part.id,)).fetchone()
-        if existing is not None:
-            idx = int(existing["idx"])
-            conn.execute(
-                "UPDATE parts SET type=?, text=?, data=? WHERE id=?",
-                (str(part.type), part.text, part.model_dump_json(), part.id),
-            )
-        else:
-            idx = int(
-                conn.execute(
-                    "SELECT COALESCE(MAX(idx), -1) + 1 AS next FROM parts WHERE message_id=?",
-                    (part.message_id,),
-                ).fetchone()["next"]
-            )
-            conn.execute(
-                "INSERT INTO parts(id, message_id, idx, type, text, data) VALUES(?,?,?,?,?,?)",
-                (part.id, part.message_id, idx, str(part.type), part.text, part.model_dump_json()),
-            )
-        if not self._in_batch:
-            conn.commit()
+        session_id = self._message_session.get(part.message_id)
+        if session_id is None:
+            # A part whose message was never inserted (or was already evicted):
+            # nothing can read it back, so caching it would only waste memory.
+            log.debug("dropping part %s for unknown message %s", part.id, part.message_id)
+            return
+        rows = self._write_row(session_id)
+        if part.id in rows.parts:
+            rows.parts[part.id] = part  # in-place update keeps its wire position
+            return
+        rows.parts[part.id] = part
+        rows.part_ids.setdefault(part.message_id, []).append(part.id)
+        rows.part_order[part.id] = None
+        self._part_session[part.id] = session_id
+        self._trim_parts(rows)
 
     def message_parts(self, message_id: str) -> list[Part]:
-        rows = (
-            self._db()
-            .execute("SELECT data FROM parts WHERE message_id=? ORDER BY idx", (message_id,))
-            .fetchall()
-        )
-        parts: list[Part] = []
-        for row in rows:
-            try:
-                parts.append(Part.model_validate(json.loads(row["data"])))
-            except (ValueError, TypeError):
-                continue
-        return parts
+        session_id = self._message_session.get(message_id)
+        if session_id is None:
+            return []
+        rows = self._rows.get(session_id)
+        if rows is None:
+            return []
+        return [rows.parts[pid] for pid in rows.part_ids.get(message_id, []) if pid in rows.parts]
 
     def part(self, part_id: str) -> Part | None:
-        row = self._db().execute("SELECT data FROM parts WHERE id=?", (part_id,)).fetchone()
-        if row is None:
+        session_id = self._part_session.get(part_id)
+        if session_id is None:
             return None
-        try:
-            return Part.model_validate(json.loads(row["data"]))
-        except (ValueError, TypeError):
-            return None
+        rows = self._rows.get(session_id)
+        return None if rows is None else rows.parts.get(part_id)
+
+    # ---------------------------------------------------------------- internal
+    def _write_row(self, session_id: str) -> _SessionRows:
+        rows = self._rows.get(session_id)
+        if rows is None:
+            rows = _SessionRows()
+            self._rows[session_id] = rows
+            self._evict_sessions()
+        else:
+            self._rows.move_to_end(session_id)
+        return rows
+
+    def _touch(self, session_id: str) -> None:
+        if session_id in self._rows:
+            self._rows.move_to_end(session_id)
+
+    def _evict_sessions(self) -> None:
+        while len(self._rows) > self.capacity:
+            _session_id, rows = self._rows.popitem(last=False)
+            self._forget(rows)
+
+    def _forget(self, rows: _SessionRows) -> None:
+        for message_id in rows.seq_of:
+            self._message_session.pop(message_id, None)
+        for part_id in rows.part_order:
+            self._part_session.pop(part_id, None)
+        rows.messages.clear()
+        rows.seq_of.clear()
+        rows.parts.clear()
+        rows.part_ids.clear()
+        rows.part_order.clear()
+
+    def _trim_messages(self, rows: _SessionRows) -> None:
+        while len(rows.messages) > self.max_messages:
+            # Seqs are inserted in ascending order, so the first key is the oldest.
+            seq = next(iter(rows.messages))
+            message = rows.messages.pop(seq)
+            rows.seq_of.pop(message.id, None)
+            self._message_session.pop(message.id, None)
+            for part_id in rows.part_ids.pop(message.id, []):
+                rows.parts.pop(part_id, None)
+                rows.part_order.pop(part_id, None)
+                self._part_session.pop(part_id, None)
+
+    def _trim_parts(self, rows: _SessionRows) -> None:
+        while len(rows.part_order) > self.max_parts:
+            part_id, _ = rows.part_order.popitem(last=False)
+            part = rows.parts.pop(part_id, None)
+            self._part_session.pop(part_id, None)
+            if part is None:
+                continue
+            ids = rows.part_ids.get(part.message_id)
+            if ids:
+                with contextlib.suppress(ValueError):
+                    ids.remove(part_id)
+                if not ids:
+                    rows.part_ids.pop(part.message_id, None)
 
 
-def _stamp(value: Any) -> str:
-    """Timestamps go into sqlite as ISO strings (sortable, readable)."""
-    parsed = mapping.parse_time(value) or utcnow()
-    return parsed.isoformat()
+class _StagingCache(TranscriptCache):
+    """:meth:`TranscriptCache.writer`'s replay buffer."""
+
+    def __init__(self, parent: TranscriptCache) -> None:
+        super().__init__(
+            max_sessions=parent.capacity,
+            max_messages_per_session=parent.max_messages,
+            max_parts_per_session=parent.max_parts,
+        )
+        self._parent = parent
+
+    def close(self) -> None:  # never closes/drops the parent on shutdown
+        self.clear()
+
+    def commit(self) -> None:
+        parent = self._parent
+        for session_id in list(self._rows):
+            rows = self._rows[session_id]
+            old = parent._rows.pop(session_id, None)
+            if old is not None:
+                parent._forget(old)
+            parent._rows[session_id] = rows
+            for message_id in rows.seq_of:
+                parent._message_session[message_id] = session_id
+            for part_id in rows.part_order:
+                parent._part_session[part_id] = session_id
+        self.clear()
+        parent._evict_sessions()
+
+    def rollback(self) -> None:
+        self.clear()
 
 
 class ReplayRecorder:
-    """Turn ACP ``session/update`` replay frames into durable messages/parts.
+    """Turn ACP ``session/update`` replay frames into cached messages/parts.
 
     No events are emitted: the host reads history through ``messages.list`` /
     ``snapshot``, and streaming thousands of WS events for a cold history would
     double-render against that snapshot.
     """
 
-    def __init__(self, db: TranscriptDB, session_id: str) -> None:
+    def __init__(self, db: TranscriptCache, session_id: str) -> None:
         self.db = db
         self.session_id = session_id
         self._current: str | None = None
@@ -509,7 +475,10 @@ class ReplayRecorder:
 __all__ = [
     "DEFAULT_MESSAGE_PAGE",
     "MAX_MESSAGE_PAGE",
+    "MAX_MESSAGES_PER_SESSION",
+    "MAX_PARTS_PER_SESSION",
+    "MAX_SESSIONS",
     "ReplayRecorder",
-    "TranscriptDB",
+    "TranscriptCache",
     "clamp_page",
 ]

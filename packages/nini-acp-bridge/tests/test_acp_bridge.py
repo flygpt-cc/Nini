@@ -83,67 +83,92 @@ async def test_list_sessions_falls_back_to_the_local_index(tmp_path: Path, fake)
         assert first["id"] in ids and second["id"] in ids
 
 
-async def test_list_sessions_ignores_the_agents_own_history(tmp_path: Path, fake) -> None:
-    # opencode's global history: sessions Nini never created. They used to leak
-    # into GET /api/sessions and open onto "no messages".
+async def test_list_sessions_includes_the_agents_own_history(tmp_path: Path, fake) -> None:
+    # The agent is the source of truth: sessions it reports show up in the list
+    # even though Nini never created them (no adopt step required any more).
     command, log = fake(own_sessions=3)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         listed = await harness.result("sessions.list", {"limit": 50})
-        assert listed["items"] == []
-        # no --list-remote ⇒ ACP `session/list` is not even called
-        assert not any(row.get("method") == "session/list" for row in read_log(log))
+        assert [item["id"] for item in listed["items"]] == [
+            "ses_own_3",
+            "ses_own_2",
+            "ses_own_1",
+        ]
+        # the agent's own cwd/title come through untouched
+        assert listed["items"][0]["title"] == "agent own history 3"
+        assert listed["items"][0]["cwd"] == "/tmp/agent-history"
+        assert any(row.get("method") == "session/list" for row in read_log(log))
 
 
-async def test_list_sessions_only_returns_nini_created(tmp_path: Path, fake) -> None:
-    command, log = fake(own_sessions=3)
+async def test_list_sessions_includes_nini_created_alongside_agent_history(
+    tmp_path: Path, fake
+) -> None:
+    command, _log = fake(own_sessions=3)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         first = await _create(harness, tmp_path, title="first")
         second = await _create(harness, tmp_path, title="second")
         listed = await harness.result("sessions.list", {"limit": 50})
+        ids = {item["id"] for item in listed["items"]}
+        assert {first["id"], second["id"]} <= ids
+        assert {"ses_own_1", "ses_own_2", "ses_own_3"} <= ids
+        assert len(ids) == 5
+
+
+async def test_list_sessions_drops_rows_the_agent_no_longer_reports(tmp_path: Path, fake) -> None:
+    command, _log = fake(own_sessions=2)
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        first = await _create(harness, tmp_path, title="mine")
+
+    # Same --state-dir, fresh bridge: the fake agent forgets `ses_acp_1`, so the
+    # local index row is stale and must not resurrect it.
+    assert (tmp_path / "state" / "sessions.json").exists()
+    async with running_bridge(tmp_path, fake(own_sessions=2)[0]) as (bridge, harness):
+        listed = await harness.result("sessions.list", {"limit": 50})
         ids = [item["id"] for item in listed["items"]]
-        assert set(ids) == {first["id"], second["id"]}
-        assert len(ids) == 2
-        assert not any(item_id.startswith("ses_own_") for item_id in ids)
-        assert not any(row.get("method") == "session/list" for row in read_log(log))
+        assert first["id"] not in ids
+        assert ids == ["ses_own_2", "ses_own_1"]
+        assert bridge.index.get(first["id"]) is not None  # metadata kept, not listed
+        with pytest.raises(AssertionError):
+            await harness.result("sessions.get", {"id": first["id"]})
 
 
-async def test_list_sessions_survives_a_bridge_restart(tmp_path: Path, fake) -> None:
+async def test_list_sessions_carries_agent_rows_after_a_restart(tmp_path: Path, fake) -> None:
     command, _log = fake(own_sessions=3)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
-        first = await _create(harness, tmp_path, title="keep-one")
-        second = await _create(harness, tmp_path, title="keep-two")
+        adopted = await harness.result("sessions.adopt", {"id": "ses_own_2", "title": "keep-two"})
 
     index_file = tmp_path / "state" / "sessions.json"
     assert index_file.exists()
 
-    # Same --state-dir, fresh process: the list must come back from sessions.json.
+    # Same --state-dir, fresh process: rows come back from the agent, with the
+    # bridge-local UI metadata (the renamed title) overlaid.
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         listed = await harness.result("sessions.list", {"limit": 50})
         rows = {item["id"]: item for item in listed["items"]}
-        assert set(rows) == {first["id"], second["id"]}
-        assert rows[first["id"]]["title"] == "keep-one"
-        assert rows[first["id"]]["cwd"] == str(tmp_path)
+        assert set(rows) == {"ses_own_1", "ses_own_2", "ses_own_3"}
+        assert rows["ses_own_2"]["title"] == "keep-two"
 
-        got = await harness.result("sessions.get", {"id": first["id"]})
-        assert got["id"] == first["id"]
-        snap = await harness.result("snapshot", {"session": second["id"]})
-        assert snap["session"]["id"] == second["id"]
+        got = await harness.result("sessions.get", {"id": adopted["session"]["id"]})
+        assert got["id"] == "ses_own_2"
+        snap = await harness.result("snapshot", {"session": "ses_own_2"})
+        assert snap["session"]["id"] == "ses_own_2"
+        # No durable transcript: a restarted bridge has to replay to fill it.
         assert snap["messages"] == []
 
 
-async def test_list_remote_opts_back_into_the_agents_history(tmp_path: Path, fake) -> None:
+async def test_list_remote_flag_is_now_the_default(tmp_path: Path, fake) -> None:
+    # `--list-remote` used to be the only way to see agent history in
+    # `sessions.list`. That is now the normal behaviour, so the flag is a no-op.
     command, _log = fake(own_sessions=3)
     async with running_bridge(tmp_path, command, list_remote=True) as (_bridge, harness):
-        created = await _create(harness, tmp_path, title="mine")
-        listed = await harness.result("sessions.list", {"limit": 50})
-        ids = {item["id"] for item in listed["items"]}
-        assert {"ses_own_1", "ses_own_2", "ses_own_3"} <= ids
-        assert created["id"] in ids
-
-    # The debug merge is never written back: a later run without the flag is clean.
+        with_flag = [
+            item["id"] for item in (await harness.result("sessions.list", {"limit": 50}))["items"]
+        ]
     async with running_bridge(tmp_path, command) as (_bridge, harness):
-        listed = await harness.result("sessions.list", {"limit": 50})
-        assert [item["id"] for item in listed["items"]] == [created["id"]]
+        without_flag = [
+            item["id"] for item in (await harness.result("sessions.list", {"limit": 50}))["items"]
+        ]
+    assert with_flag == without_flag == ["ses_own_3", "ses_own_2", "ses_own_1"]
 
 
 async def test_corrupt_index_starts_empty_and_heals(tmp_path: Path, fake) -> None:
@@ -152,12 +177,15 @@ async def test_corrupt_index_starts_empty_and_heals(tmp_path: Path, fake) -> Non
     (state / "sessions.json").write_text("{not json at all", encoding="utf-8")
     command, _log = fake(own_sessions=3)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
+        # A corrupt UI-metadata file loses pins/renames, never the agent's rows.
         listed = await harness.result("sessions.list", {"limit": 50})
-        assert listed["items"] == []
-        # and the index heals on the next create
+        assert [item["id"] for item in listed["items"]] == [
+            "ses_own_3",
+            "ses_own_2",
+            "ses_own_1",
+        ]
+        # and the index heals on the next write
         created = await _create(harness, tmp_path, title="after-corruption")
-        listed = await harness.result("sessions.list", {"limit": 50})
-        assert [item["id"] for item in listed["items"]] == [created["id"]]
         assert created["id"] in (state / "sessions.json").read_text(encoding="utf-8")
 
 

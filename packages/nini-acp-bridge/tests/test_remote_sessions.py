@@ -67,9 +67,12 @@ async def test_remote_sessions_lists_only_the_agents_own_history(tmp_path: Path,
         assert row["cwd"] == "/tmp/agent-history"
         assert row["messages"] == OWN_SESSIONS * 2
 
-        # Browsing never leaks into the Nini list.
+        # Browsing never leaks into the Nini list — but the Nini list now shows the
+        # same agent sessions directly (no adopt needed), so both carry them.
         nini = await harness.result("sessions.list", {"limit": 50})
-        assert {item["id"] for item in nini["items"]} == {first["id"], second["id"]}
+        nini_ids = {item["id"] for item in nini["items"]}
+        assert {first["id"], second["id"]} <= nini_ids
+        assert {f"ses_own_{index}" for index in range(1, OWN_SESSIONS + 1)} <= nini_ids
 
 
 async def test_remote_sessions_pages_with_the_opaque_cursor(tmp_path: Path, fake) -> None:
@@ -110,9 +113,15 @@ async def test_adopt_registers_the_session_and_is_idempotent(tmp_path: Path, fak
         assert adopted["session"]["cwd"] == "/tmp/agent-history"
         assert "session.created" in harness.event_types()
 
-        # It is a Nini session now: listed, and gone from the remote list.
+        # It is a Nini session now: listed with the imported title, and gone from
+        # the remote (browse/import) list.
         listed = await harness.result("sessions.list", {"limit": 50})
-        assert [item["id"] for item in listed["items"]] == ["ses_own_2"]
+        listed_ids = [item["id"] for item in listed["items"]]
+        assert "ses_own_2" in listed_ids
+        assert (
+            next(item for item in listed["items"] if item["id"] == "ses_own_2")["title"]
+            == "imported"
+        )
         remote = await harness.result("sessions.remote", {"limit": 50})
         assert _ids(remote["items"]) == [
             "ses_own_5",
@@ -126,7 +135,7 @@ async def test_adopt_registers_the_session_and_is_idempotent(tmp_path: Path, fak
         assert again["already"] is True
         assert again["session"]["id"] == "ses_own_2"
         assert again["session"]["title"] == "imported"  # the stored title wins
-        assert len((await harness.result("sessions.list", {"limit": 50}))["items"]) == 1
+        assert len((await harness.result("sessions.list", {"limit": 50}))["items"]) == OWN_SESSIONS
 
         # sessions.json is the provenance record: `adopted: true` is persisted.
         index_file = tmp_path / "state" / "sessions.json"
@@ -143,7 +152,8 @@ async def test_adopted_session_survives_a_restart(tmp_path: Path, fake) -> None:
 
     async with running_bridge(tmp_path, command) as (bridge, harness):
         listed = await harness.result("sessions.list", {"limit": 50})
-        assert [item["id"] for item in listed["items"]] == ["ses_own_3"]
+        listed_ids = [item["id"] for item in listed["items"]]
+        assert "ses_own_3" in listed_ids
         assert bridge.index.is_adopted("ses_own_3") is True
 
 
@@ -177,7 +187,8 @@ async def test_adopting_an_unknown_session_is_not_found(tmp_path: Path, fake) ->
         error = await harness.error("sessions.adopt", {"id": "ses_missing"})
         assert error["code"] == -32010
         assert error["data"]["code"] == "session_not_found"
-        assert (await harness.result("sessions.list", {"limit": 50}))["items"] == []
+        listed = await harness.result("sessions.list", {"limit": 50})
+        assert [item["id"] for item in listed["items"]] == ["ses_own_2", "ses_own_1"]
 
 
 async def test_adopted_session_keeps_its_flag_when_a_turn_finishes(tmp_path: Path, fake) -> None:
@@ -214,10 +225,16 @@ async def test_deleting_an_adopted_session_keeps_the_agents_history(tmp_path: Pa
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         await harness.result("sessions.adopt", {"id": "ses_own_1"})
         listed = await harness.result("sessions.list", {"limit": 50})
-        assert [item["id"] for item in listed["items"]] == ["ses_own_1"]
+        assert [item["id"] for item in listed["items"]] == ["ses_own_2", "ses_own_1"]
 
         await harness.result("sessions.delete", {"id": "ses_own_1"})
-        assert (await harness.result("sessions.list", {"limit": 50}))["items"] == []
+        # Deleted in Nini (a local tombstone): hidden from the list while the
+        # agent keeps the conversation.
+        remaining = [
+            item["id"] for item in (await harness.result("sessions.list", {"limit": 50}))["items"]
+        ]
+        assert "ses_own_1" not in remaining
+        assert "ses_own_2" in remaining
         # The ACP agent was never asked to delete anything...
         assert _methods(log).count("session/delete") == 0
         # ...and its own list still has the session, so it can be re-imported.

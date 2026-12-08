@@ -93,23 +93,24 @@ async def test_snapshot_returns_the_latest_page(tmp_path: Path, fake) -> None:
         assert last_text == f"assistant message {HISTORY_MESSAGES - 1}"
 
 
-async def test_restart_pages_from_disk_without_reloading(tmp_path: Path, fake) -> None:
+async def test_restart_replays_again_because_nothing_is_persisted(tmp_path: Path, fake) -> None:
     command, log = fake(history=HISTORY_MESSAGES)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         first = await _page(harness, 20)
         assert first["history"] == "loaded"
         assert _load_calls(log) == 1
 
-    assert (tmp_path / "state" / "transcripts.db").exists()
+    # The transcript cache is process-local: no file is written...
+    assert not (tmp_path / "state" / "transcripts.db").exists()
 
-    # Same --state-dir, brand-new bridge process: no second session/load.
+    # ...so a fresh bridge replays `session/load` again instead of reading disk.
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         again = await _page(harness, 20)
         assert _ids(again["items"]) == _ids(first["items"])
         assert again["history"] == "loaded"
         snap = await harness.result("snapshot", {"session": HISTORY_SESSION, "limit": 10})
         assert len(snap["messages"]) == 10
-    assert _load_calls(log) == 1
+    assert _load_calls(log) == 2
 
 
 async def test_limit_is_capped_per_response(tmp_path: Path, fake) -> None:
@@ -137,15 +138,15 @@ async def test_agent_without_load_advertises_empty_history(tmp_path: Path, fake)
         assert snap["history"] == "unsupported"
 
 
-async def test_loaded_history_does_not_enter_the_nini_list(tmp_path: Path, fake) -> None:
-    # Task-1 invariant: only sessions created through Nini are listed, even
-    # after we loaded an agent-history transcript into sqlite.
+async def test_loaded_history_is_a_normal_list_row(tmp_path: Path, fake) -> None:
+    # The agent is the source of truth: a session it reports is listed even though
+    # Nini never created it, and even after we replayed its transcript.
     command, _log = fake(history=HISTORY_MESSAGES, own_sessions=2)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         page = await _page(harness, 20)
         assert page["history"] == "loaded"
         listed = await harness.result("sessions.list", {"limit": 50})
-        assert listed["items"] == []
+        assert _ids(listed["items"]) == [HISTORY_SESSION, "ses_own_2", "ses_own_1"]
 
 
 async def test_session_list_pages_with_an_opaque_cursor(tmp_path: Path, fake) -> None:

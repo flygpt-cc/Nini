@@ -30,3 +30,23 @@ command = ["nini-acp-bridge", "--acp-command", "opencode acp", "--model", "deeps
 ```
 
 Docs: [`docs/ACP-BRIDGE.md`](../../docs/ACP-BRIDGE.md). License: MIT.
+
+## Where sessions and transcripts live
+
+- **The agent is the only source of truth for sessions.** `sessions.list` is the
+  agent's own `session/list` (plus sessions this bridge process just created), so
+  an agent session shows up without an "import" step. A local row the agent no
+  longer reports is filtered out.
+- **Transcripts live in memory only.** The bridge keeps the last 200 sessions
+  (LRU), 2000 messages and 4000 parts per session in a process-local cache and
+  answers `messages.list` / `snapshot` from it. Nothing is written to disk, and
+  no `transcripts.db` is created or read.
+- `--state-dir` still holds `seq.json` and `sessions.json`. The latter is **UI
+  metadata only**: pins (`pinned_at`), a user title override, and the last model
+  the agent reported. A pin or a rename therefore survives a restart, while the
+  transcript does not.
+- **Restart cost:** the first open of a session after a bridge restart replays
+  ACP `session/load` again (a few hundred ms for a short chat, ~1s for thousands
+  of messages). After that, reads hit the cache.
+- An existing `transcripts.db` from an older version is left in place, untouched
+  and unused: the bridge neither migrates nor deletes it.

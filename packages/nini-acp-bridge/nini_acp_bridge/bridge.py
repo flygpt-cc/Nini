@@ -12,44 +12,46 @@ Nine methods map onto ACP (see ``docs/ACP-BRIDGE.md`` for the full table)::
 
     initialize            → ACP initialize
     sessions.create       → session/new (+ session/set_config_option for model)
-    sessions.list         → the bridge's own persisted index (Nini-created only, paged)
-    sessions.get          → local index / session/list
-    sessions.delete       → the local index + transcripts only (never ACP session/delete)
-    messages.list         → sqlite transcript, paged (session/load on first read)
-    snapshot              → sqlite transcript, latest page (session/load on first read)
+    sessions.list         → ACP session/list + local UI metadata (paged)
+    sessions.get          → the merged list above
+    sessions.delete       → a local tombstone only (never ACP session/delete)
+    messages.list         → in-memory transcript, paged (session/load on first read)
+    snapshot              → in-memory transcript, latest page (session/load on first read)
     prompt                → session/prompt; returns the user message id at once
     abort                 → session/cancel notification
     permissions.resolve   → answer to session/request_permission
 
-``sessions.list`` deliberately does **not** proxy ACP ``session/list``: that call
-returns the agent's *global* history (every ``opencode`` session on the machine,
-including ones Nini never created), and mixing it in produces list entries that
-open onto "no messages". Only sessions created through this bridge are listed;
-``--list-remote`` opts back into the merge for debugging.
+**The agent is the only source of truth for sessions.** ``sessions.list`` is the
+agent's own ``session/list`` (plus the sessions this process just created, plus
+the optional sqlite index another layer may supply), overlaid with the few things
+ACP has no concept of and the bridge therefore owns in ``sessions.json``: the pin
+(§32), a user title override (§35) and the last known model (§35.5). A session the
+agent no longer reports is simply gone from the list — there is no durable Nini
+copy to resurrect it from. Rows in ``sessions.json`` that are neither in the
+agent's list nor created by this process are filtered out (they used to open onto
+"no messages"). A local *tombstone* records "the user deleted this in Nini" so a
+deleted agent session stays hidden without touching the agent's history.
 
-The agent's own history is not hidden any more — it has its own door. The
-optional ``sessions.remote`` lists it (``session/list`` minus everything in
-``sessions.json``, paged with the same opaque cursor) and ``sessions.adopt``
-imports one of those ids into ``sessions.json`` (``adopted: true``, id reused
-verbatim, idempotent). An adopted session is a Nini session like any other: it
-shows up in ``sessions.list``, and its first ``messages.list`` replays
-``session/load`` into ``transcripts.db`` (see below).
+``sessions.remote`` is kept as the *browse / import* view (``session/list`` minus
+everything the bridge already owns). It is now redundant for browsing — those
+rows are visible in ``sessions.list`` any way — but hosts still use it to tell
+"not imported yet" apart, and ``sessions.adopt`` remains the explicit import.
 
-``session/list`` is also *wider* than "the user's conversations": an agent that
+``session/list`` is *wider* than "the user's conversations": an agent that
 delegates (opencode) reports every subagent session there — 84 of 100 rows on a
 working machine, each tagged ``_meta["opencode/child-session"]``. Those belong
 to a parent turn, not to the user's list, so ``sessions.remote`` skips them by
-default (``{include_subagents: true}`` opts back in). The filter is scoped to
-that one list: ``sessions.list`` and ``sessions.adopt`` are untouched, so a
-child id can still be imported on purpose.
+default (``{include_subagents: true}`` opts back in). ``sessions.list`` has no
+such filter: it shows exactly what the agent reports.
 
-``messages.list`` / ``snapshot`` answer from ``transcripts.db`` (sqlite under
-``--state-dir``). The first read of a session this bridge has no messages for
-replays ACP ``session/load`` **once** — persisting frame by frame, so a 5 000
-message history never sits in Python memory — and every later read pages that
-store (≤1000 rows per response). ``session/load`` makes the agent replay its
-whole transcript synchronously before answering, which is the only end-of-replay
-marker ACP gives us.
+``messages.list`` / ``snapshot`` answer from an **in-memory** transcript cache
+(see ``history.py``; 200 sessions LRU, 2000 messages / 4000 parts per session).
+Nothing is written to disk any more. The first read of a session this process has
+no messages for replays ACP ``session/load`` once and caches it; every later read
+pages that cache (≤1000 rows per response). A bridge restart drops the cache, so
+the first read after a restart replays again — slower, never stale.
+``session/load`` makes the agent replay its whole transcript synchronously before
+answering, which is the only end-of-replay marker ACP gives us.
 
 Deliberate non-goals: image parts, fork/resume, and any Nini business rule
 (queueing, budgets, approvals) — those stay in the host. Rename/pin (§32/§35)
@@ -86,7 +88,7 @@ from nini_adapter.server import PINNED_LIMIT, SESSION_TITLE_MAX, _scope_items, _
 from nini_protocol import Message, Part, Session, SessionStatus, TurnReason, utcnow
 
 from . import mapping, paging
-from .history import ReplayRecorder, TranscriptDB, clamp_page
+from .history import ReplayRecorder, TranscriptCache, clamp_page
 from .session_index import SESSION_INDEX_CAPACITY, SessionIndex
 from .supervisor import AcpSupervisor
 from .transcript import SessionState, TranscriptStore
@@ -264,6 +266,11 @@ class AcpBridge(AdapterServer):
         self.default_model = default_model
         self.allow_fs = bool(allow_fs)
         self.list_remote = bool(list_remote)
+        """Deprecated ``--list-remote``: kept so an old command line still parses.
+
+        Agent history is now always part of ``sessions.list`` (the agent is the
+        source of truth), so the flag no longer changes behaviour.
+        """
         self.auth_method = (auth_method or "").strip() or None
         """``--acp-auth``: the ACP ``authMethods[].id`` to authenticate with (or None)."""
         self.auth_timeout = float(auth_timeout)
@@ -295,9 +302,12 @@ class AcpBridge(AdapterServer):
         self.store = TranscriptStore(capacity=SESSION_INDEX_CAPACITY)
         self.index = SessionIndex(state / "sessions.json", capacity=SESSION_INDEX_CAPACITY)
         for restored in self.index.sessions():
-            # Metadata only: the transcript is rebuilt as turns stream in.
+            # UI metadata only (pin / title override / model): the transcript is
+            # rebuilt from the agent as turns stream in, or on the first read.
             self.store.put(SessionState(session=restored))
-        self.history = TranscriptDB(state / "transcripts.db")
+        # Process-local transcripts: nothing is written to disk. An old
+        # `transcripts.db` in this directory is left as-is and never read.
+        self.history = TranscriptCache()
         self._loading: dict[str, ReplayRecorder] = {}
         self._load_locks: dict[str, asyncio.Lock] = {}
         self._created: OrderedDict[str, None] = OrderedDict()
@@ -722,7 +732,9 @@ class AcpBridge(AdapterServer):
             updated_at=utcnow(),
         )
         self.store.put(SessionState(session=session))
-        self.index.upsert(session)
+        # A title given by the caller is a *user* title: keep it in the index as an
+        # override, because the agent may report a different (or no) title.
+        self.index.upsert(session, title_override=bool((title or "").strip()))
         self.history.upsert_session(session)
         self._created[session.id] = None
         self._created.move_to_end(session.id)
@@ -759,23 +771,17 @@ class AcpBridge(AdapterServer):
     async def _page_sessions(
         self, limit: int, *, before: str | None = None
     ) -> tuple[list[Session], bool, str | None]:
-        """One keyset page of Nini-created sessions (``updated_at DESC, id DESC``)."""
-        await self._ensure_agent()
-        # The persisted index is authoritative: it only holds sessions created
-        # through Nini. The in-memory store overlays fresher metadata (status /
-        # updated_at) for rows restored from disk.
-        rows: dict[str, Session] = {session.id: session for session in self.index.sessions()}
-        for state in self.store.values():
-            rows[state.session.id] = state.session
-        if self.list_remote:
-            # Debug only (``--list-remote``): ACP `session/list` is the agent's
-            # global history. Never persisted to sessions.json.
-            for session in await self._acp_list_sessions(cache=True):
-                rows[session.id] = session
+        """One keyset page of sessions (``updated_at DESC, id DESC``).
+
+        The rows are what the *agent* reports (``session/list``) plus whatever
+        this process created, overlaid with the bridge-local UI metadata in
+        ``sessions.json`` — see :meth:`_merged_rows`.
+        """
+        rows = await self._merged_rows()
         # Contract §32: the pinned block is *not* part of `items` (only the first
         # 50 pins are lifted out, exactly like core's `PINNED_LIMIT` window), so
         # a row never shows up twice in a client that renders both.
-        for pinned_session in self._pinned_rows(PINNED_LIMIT):
+        for pinned_session in self._pinned_rows(rows):
             rows.pop(pinned_session.id, None)
         ordered = sorted(
             rows.values(),
@@ -800,6 +806,54 @@ class AcpBridge(AdapterServer):
             paging.encode_cursor(page[-1].updated_at, page[-1].id) if has_more and page else None
         )
         return page, has_more, next_before
+
+    async def _merged_rows(self) -> dict[str, Session]:
+        """Every session that currently exists, in one dict (id → row).
+
+        Sources, in the order they are applied:
+
+        1. ACP ``session/list`` — the agent's own history, the authority for
+           *existence*, ``title``, ``cwd`` and ``updated_at``;
+        2. this process's own ``sessions.create`` results — the agent may not list
+           a brand-new session yet, and a local row is fresher for one we made;
+        3. ``sessions.json`` — **only** the pin, a user title override and the last
+           known model. ``cwd`` / ``status`` / ``updated_at`` there are not
+           authoritative and are ignored.
+
+        A local row the agent does not report and this process did not create is
+        dropped: the agent is the source of truth, so a session it forgot no
+        longer exists. A row deleted in Nini (local tombstone) stays hidden even
+        though the agent still has it.
+        """
+        await self._ensure_agent()
+        rows: dict[str, Session] = {}
+        for session in await self._acp_list_sessions():
+            if session.id:
+                rows[session.id] = session
+        for session_id in self._created:
+            state = self.store.peek(session_id)
+            if state is not None:
+                # Created here: local metadata wins, including a title the caller
+                # passed and the turn timestamps this process just wrote.
+                rows[session_id] = state.session
+        hidden = self.index.hidden_ids()
+        for session_id in list(rows):
+            if session_id in hidden:
+                rows.pop(session_id, None)
+                continue
+            row = rows[session_id]
+            local = self.index.get(session_id)
+            if local is not None:
+                row.pinned_at = local.pinned_at
+                if local.title and self.index.has_title_override(session_id):
+                    row.title = local.title
+                row.model = local.model or row.model
+            if session_id in self._created:
+                continue
+            state = self.store.peek(session_id)
+            if state is not None:
+                row.model = row.model or state.session.model
+        return rows
 
     def _session_cursor(self, token: str, ordered: Sequence[Session]) -> tuple[str, str] | None:
         """Resolve ``before``: opaque cursor, bare session id, or legacy timestamp."""
@@ -858,7 +912,7 @@ class AcpBridge(AdapterServer):
             return []
         return [item for item in raw if isinstance(item, Mapping)]
 
-    async def _acp_list_sessions(self, *, cache: bool = False) -> list[Session]:
+    async def _acp_list_sessions(self) -> list[Session]:
         sessions: list[Session] = []
         for item in await self._acp_session_rows():
             session = mapping.session_from_acp(item, cwd=self.workspace)
@@ -867,79 +921,76 @@ class AcpBridge(AdapterServer):
             known = self.store.peek(session.id)
             if known is not None:
                 session.model = session.model or known.session.model
-            if cache:
-                # Only `--list-remote` (and an explicit get) puts agent history
-                # into the in-memory store; otherwise it must not leak into the
-                # Nini list through the store overlay.
-                self.store.put(SessionState(session=session))
             sessions.append(session)
         return sessions
 
     async def get_session(self, session_id: str) -> Session:
-        state = self.store.get(session_id)
-        if state is None:
-            await self.list_sessions(self.store.capacity)
-            state = self.store.get(session_id)
-        if state is None:
+        session = (await self._merged_rows()).get(session_id)
+        if session is None:
             raise self.not_found(session_id)
-        return state.session
+        return session
 
     async def delete_session(self, session_id: str) -> None:
-        """Delete the Nini-side record only — the agent's own history is untouched.
+        """Hide a session in Nini — the agent's own history is untouched.
 
-        ADR-0005 makes the Nini host the single source of truth for *its* list:
-        deleting a session hides it from Nini and drops our transcripts, and
-        never calls ACP ``session/delete``. That matters most for an adopted
-        session: it is the agent's original conversation, so Nini deleting its
-        own row must not destroy the agent's history (the user can still re-open
-        it from ``sessions.remote``).
+        The agent is the source of truth for *its* sessions, so Nini cannot make
+        one disappear from ``session/list``. It records a local **tombstone**
+        (``sessions.json``) instead: ``sessions.list`` / ``sessions.get`` skip the
+        id while the agent still has it, and ``sessions.remote`` can import it
+        again later. ACP ``session/delete`` is never called (ADR-0005): the user's
+        conversation in the agent must survive a Nini-side delete.
         """
         task = self._tasks.pop(session_id, None)
         if task is not None:
             task.cancel()
         self._turns.pop(session_id, None)
         self.store.pop(session_id)
-        self.index.remove(session_id)
+        self._created.pop(session_id, None)
+        self.index.hide(session_id)
         self.history.delete_session(session_id)
         await self._event("session.deleted", session_id, {"session_id": session_id})
 
     # ------------------------------------- §35 rename / §35.5 model (local meta)
-    def _owned(self, session_id: str) -> Session:
-        """The Nini row for *session_id*, or ``-32010``.
+    async def _owned(self, session_id: str) -> Session:
+        """The current row for *session_id*, or ``-32010``.
 
-        Only sessions in ``sessions.json`` may be renamed/pinned/re-pointed: a
-        row that exists solely in the in-memory store is a `--list-remote` debug
-        view of the agent's own history, and there is no durable place to write
-        the edit. `store` metadata is fresher than the index, so it wins.
+        Rename / pin / model are edits to *bridge-local metadata* over a session
+        that the agent reports (or that this process just created). Any session in
+        ``sessions.list`` qualifies — there is no durable Nini row to require.
         """
-        if session_id not in self.index:
+        session = (await self._merged_rows()).get(session_id)
+        if session is None:
             raise self.not_found(session_id)
-        state = self.store.peek(session_id)
-        if state is not None:
-            return state.session
-        session = self.index.get(session_id)
-        assert session is not None  # membership was checked above
         return session
 
-    def _sync_session(self, session: Session) -> None:
-        """Write an edited row to the store, the index (durable) and sqlite."""
+    def _sync_session(self, session: Session, *, title_override: bool | None = None) -> None:
+        """Write edited UI metadata to the store, ``sessions.json`` and the cache.
+
+        ``title_override=None`` keeps the flag as it is: a pin or a model switch
+        must not turn the last *agent* title into a user override. A rename says
+        ``title_override=True`` because that is exactly what it created.
+        """
         state = self.store.peek(session.id)
         if state is not None and state.session is not session:
             state.session = session
-        self.index.upsert(session, adopted=self.index.is_adopted(session.id))
+        self.index.upsert(
+            session,
+            adopted=self.index.is_adopted(session.id),
+            title_override=title_override,
+        )
         self.history.upsert_session(session)
 
     async def rename_session(self, session_id: str, title: str) -> Session:
         """Rename a session (contract §35). **ACP has no title**, so this is local.
 
-        The new title lives in ``sessions.json`` (and the sqlite metadata row);
-        the agent is never told, and its own ``session/list`` title stays as it
-        was. Only ``title`` changes: ``updated_at`` / ``pinned_at`` / ``status``
+        The new title lives in ``sessions.json`` as a **title override**; the
+        agent is never told, and its own ``session/list`` title stays as it was.
+        Only ``title`` changes: ``updated_at`` / ``pinned_at`` / ``status``
         are left byte-identical so a rename never reorders the list, moves a pin
         or invalidates a paging cursor. One ``session.updated`` is emitted when
         the title actually changed.
         """
-        session = self._owned(session_id)
+        session = await self._owned(session_id)
         clean = (title or "").strip()
         if not 1 <= len(clean) <= SESSION_TITLE_MAX:
             raise AdapterError(
@@ -949,7 +1000,7 @@ class AcpBridge(AdapterServer):
         changed = session.title != clean
         if changed:
             session.title = clean
-            self._sync_session(session)
+            self._sync_session(session, title_override=True)
             await self._event("session.updated", session_id, {"session": session_to_wire(session)})
         return session
 
@@ -964,7 +1015,7 @@ class AcpBridge(AdapterServer):
         advertise ``sessions.model``). Only ``model`` changes; timestamps, pin and
         status stay as they were.
         """
-        session = self._owned(session_id)
+        session = await self._owned(session_id)
         clean = (ref or "").strip()
         if not clean:
             raise AdapterError("model must be a non-empty provider/model", code=INVALID_PARAMS)
@@ -983,11 +1034,8 @@ class AcpBridge(AdapterServer):
         return session
 
     # ----------------------------------------------------- §32 pinning (local)
-    def _pinned_rows(self, limit: int = PINNED_LIMIT) -> list[Session]:
-        """Bridge-side pinned rows: index metadata overlaid by the live store."""
-        rows: dict[str, Session] = {session.id: session for session in self.index.sessions()}
-        for state in self.store.values():
-            rows[state.session.id] = state.session
+    def _pinned_rows(self, rows: Mapping[str, Session], limit: int = PINNED_LIMIT) -> list[Session]:
+        """The pinned subset of *rows* (the merged list), newest pin first."""
         pinned = [session for session in rows.values() if session.pinned_at is not None]
         pinned.sort(
             key=lambda session: (session.pinned_at, session.updated_at, session.id),
@@ -999,10 +1047,12 @@ class AcpBridge(AdapterServer):
         """The `pinned` block (contract §32): newest pin first, at most 50.
 
         Pins are **bridge-local metadata in ``sessions.json``**; ACP has no pin
-        concept, so the agent neither knows nor is told. Order is
-        ``pinned_at DESC, updated_at DESC, id DESC`` (same as core).
+        concept, so the agent neither knows nor is told. A pin on a session the
+        agent no longer reports disappears with it (the agent is the source of
+        truth for existence). Order is ``pinned_at DESC, updated_at DESC, id DESC``
+        (same as core).
         """
-        return self._pinned_rows(limit)
+        return self._pinned_rows(await self._merged_rows(), limit)
 
     async def set_pin(self, session_id: str, *, pinned: bool = True) -> Session:
         """Pin/unpin one session (contract §32), idempotently.
@@ -1011,9 +1061,9 @@ class AcpBridge(AdapterServer):
         it; the change is persisted to ``sessions.json`` and broadcast as one
         ``session.updated`` **only when the stored state actually changed**.
         ``updated_at`` is deliberately untouched, so pinning never reorders the
-        list. Deleting the session drops the pin with its row.
+        list. Deleting the session leaves a tombstone without a pin.
         """
-        session = self._owned(session_id)
+        session = await self._owned(session_id)
         was_pinned = session.pinned_at is not None
         changed = was_pinned != bool(pinned)
         if changed:
@@ -1183,7 +1233,7 @@ class AcpBridge(AdapterServer):
             updated_at=meta.updated_at,
         )
         self.store.put(SessionState(session=session))
-        self.index.upsert(session, adopted=True)
+        self.index.upsert(session, adopted=True, title_override=bool((title or "").strip()))
         self.history.upsert_session(session)
         await self._event(
             "session.created",
@@ -1200,6 +1250,10 @@ class AcpBridge(AdapterServer):
         bridge already has messages), ``unsupported`` (agent cannot replay),
         ``unknown`` (id is not a session anyone knows) or ``failed`` (ACP error).
         """
+        if session_id in self.index.hidden_ids():
+            # Deleted in Nini: do not let a snapshot resurrect the transcript the
+            # list deliberately hides.
+            return LOAD_UNKNOWN
         if self.history.is_loaded(session_id):
             return "loaded"
         if self.history.has_messages(session_id):
@@ -1253,7 +1307,7 @@ class AcpBridge(AdapterServer):
         return None
 
     async def _load_history(self, session_id: str, meta: Session) -> str:
-        """Replay a cold ACP session into sqlite, one frame at a time."""
+        """Replay a cold ACP session into the memory cache, one frame at a time."""
         cwd = meta.cwd or self.workspace or os.getcwd()
         writer = self.history.writer()
         recorder = ReplayRecorder(writer, session_id)
@@ -1302,8 +1356,8 @@ class AcpBridge(AdapterServer):
         if known is not None:
             known.session.title = session.title or known.session.title
             known.session.model = session.model or known.session.model
-        # Otherwise the metadata stays in transcripts.db only: a loaded agent
-        # history session must not leak into sessions.list (Nini-created only).
+        # Otherwise the metadata lives in the cache only; the merged list takes
+        # this session's metadata from the agent's own row anyway.
         return "loaded"
 
     def _session_view(self, session_id: str) -> Session:
@@ -1368,9 +1422,12 @@ class AcpBridge(AdapterServer):
         client_request_id: str | None = None,
         attachments: list[Any] | None = None,
     ) -> str:
-        await self.get_session(session_id)  # raises -32010 for an unknown session
+        session = await self.get_session(session_id)  # raises -32010 when unknown
         state = self.store.get(session_id)
-        assert state is not None
+        if state is None:
+            # An agent session the user opened directly (no earlier turn here):
+            # give it an in-memory state so the turn can accumulate.
+            state = self.store.put(SessionState(session=session))
         if state.running or session_id in self._turns:
             raise SessionBusy(f"session {session_id} already has a turn running")
         key = (session_id, client_request_id or "")
@@ -1503,7 +1560,9 @@ class AcpBridge(AdapterServer):
             )
         state.running = False
         state.set_status(SessionStatus.IDLE)
-        self.index.upsert(state.session)  # keep updated_at durable across restarts
+        # No `sessions.json` write here: `updated_at` / `status` are no longer
+        # authoritative metadata (the agent's row and the live store have them),
+        # and rewriting the row would clobber a pin or a title override.
         self.history.upsert_session(state.session)
         await self._event(
             "session.updated", turn.session_id, {"session": session_to_wire(state.session)}
@@ -1519,11 +1578,10 @@ class AcpBridge(AdapterServer):
         await self._event("turn.finished", turn.session_id, payload)
 
     async def abort(self, session_id: str) -> bool:
+        session = await self.get_session(session_id)
         state = self.store.get(session_id)
         if state is None:
-            await self.get_session(session_id)
-            state = self.store.get(session_id)
-        assert state is not None
+            state = self.store.put(SessionState(session=session))
         task = self._tasks.get(session_id)
         turn = self._turns.get(session_id)
         if task is None or turn is None:
