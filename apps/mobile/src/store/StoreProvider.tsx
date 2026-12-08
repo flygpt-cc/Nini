@@ -87,6 +87,10 @@ import type { ModelSwitchOutcome } from '../sessions/model';
 import { applyPinPage, hasPinCapability, pinSessionOnServer } from '../sessions/pin';
 import { createSessionForProject } from '../sessions/create';
 import { createJobsController, hasJobsCapability, type JobsController } from '../sessions/jobs';
+import {
+  addProject as addProjectWith,
+  canAddProject as canAddProjectNow,
+} from '../sessions/add-project';
 import { mergeSessionPage } from '../sessions/paging';
 import {
   createProjectScope,
@@ -228,6 +232,21 @@ export interface StoreValue {
    * cursor and pulls the new scope's first page; the pick is persisted.
    */
   selectProject(projectId: string | null): Promise<boolean>;
+  /**
+   * `workspaces` advertised **and** a direct connection: 「＋ 新建项目…」 is
+   * offered in the filter sheet. A relay peer is never loopback, so adding a
+   * project there would only earn a `403 local_only`.
+   */
+  canAddProject: boolean;
+  /**
+   * `POST /api/workspaces {path}` on the daemon's machine, then re-read
+   * `GET /api/projects` and select the new project (`selectProject`).
+   *
+   * Never throws: `{ok: false, error}` carries a readable refusal (403
+   * `local_only`, the daemon's own 4xx message, or one generic line) and the
+   * form stays open. Success announces 「已添加项目 {name}」 as a notice.
+   */
+  addProject(input: { path: string }): Promise<{ ok: boolean; error?: string }>;
   /** One-shot line after `404 project_not_found` (the pick was dropped). */
   projectNotice: string | null;
   dismissProjectNotice(): void;
@@ -1081,6 +1100,45 @@ export function StoreProvider({ children }: PropsWithChildren) {
     return projectScopeRef.current?.select(projectId) ?? false;
   }, []);
 
+  /**
+   * `POST /api/workspaces` (#project-add): register a directory on the daemon's
+   * machine, re-read the project rows and select the new project.
+   *
+   * The entry is hidden unless the daemon advertises `workspaces` **and** this
+   * is a direct connection (a relay peer can never be loopback, so the service
+   * would answer `403 local_only`). The refusal is still mapped to a readable
+   * sentence if it happens (a direct connection to another machine).
+   */
+  const addProject = useCallback(
+    async (input: { path: string }) => {
+      const http = apiRef.current;
+      if (!http || !canRequest()) {
+        return { ok: false, error: t('mobile.projects.add.failed') };
+      }
+      const scope = projectScopeRef.current;
+      const outcome = await addProjectWith(
+        {
+          register: (path) => http.transport.request<unknown>('POST', '/api/workspaces', { path }),
+          reloadProjects: () => scope?.reloadProjects() ?? Promise.resolve(),
+          selectProject: (projectId) => selectProject(projectId),
+        },
+        input,
+      );
+      if (outcome.ok) {
+        // The POST's own row carries the name (the list re-read lands after
+        // this toast); fall back to the path it named.
+        const name = outcome.project?.name || outcome.project?.path || '';
+        dispatch({
+          type: 'notice',
+          text: t('mobile.projects.add.done', { name }),
+          reason: 'project_added',
+        });
+      }
+      return outcome;
+    },
+    [selectProject],
+  );
+
   const dismissProjectNotice = useCallback(() => setProjectNotice(null), []);
 
   const refreshSessions = useCallback(async (options?: { fresh?: boolean }) => {
@@ -1813,8 +1871,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
       startRestart,
       projects,
       projectFilterVisible: hasProjectsCapability(capabilities),
+      // `workspaces` **and** a direct connection: a relay peer is not on the
+      // daemon's machine, so 「＋ 新建项目…」 is not offered there at all.
+      canAddProject: canAddProjectNow({
+        capabilities,
+        connectionMode: config?.mode ?? null,
+      }),
       selectedProjectId,
       selectProject,
+      addProject,
       projectNotice,
       dismissProjectNotice,
       providers,
@@ -1874,6 +1939,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       selectedProjectId,
       projectNotice,
       selectProject,
+      addProject,
       dismissProjectNotice,
       providers,
       providersError,

@@ -1756,6 +1756,50 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '新建会话失败',
     en: 'Could not create a session',
   },
+  'mobile.projects.add.entry': {
+    zh: '＋ 新建项目…',
+    en: '+ New project…',
+  },
+  'mobile.projects.add.title': {
+    zh: '新建项目',
+    en: 'New project',
+  },
+  'mobile.projects.add.pathLabel': {
+    zh: '项目目录',
+    en: 'Project directory',
+  },
+  'mobile.projects.add.pathPlaceholder': {
+    zh: '/Users/me/code/foo',
+    en: '/Users/me/code/foo',
+  },
+  'mobile.projects.add.hint': {
+    zh: '必须是运行 daemon 的机器上已存在的目录',
+    en: 'Must be an existing directory on the machine running the daemon',
+  },
+  'mobile.projects.add.submit': {
+    zh: '添加项目',
+    en: 'Add project',
+  },
+  'mobile.projects.add.submitting': {
+    zh: '正在添加…',
+    en: 'Adding…',
+  },
+  'mobile.projects.add.required': {
+    zh: '请输入项目目录',
+    en: 'Enter a project directory',
+  },
+  'mobile.projects.add.done': {
+    zh: '已添加项目 {name}',
+    en: 'Added project {name}',
+  },
+  'mobile.projects.add.localOnly': {
+    zh: '远程连接不能添加项目，请在运行 daemon 的机器上操作',
+    en: 'A remote connection cannot add a project — do it on the machine running the daemon',
+  },
+  'mobile.projects.add.failed': {
+    zh: '添加项目失败，请稍后重试',
+    en: 'Could not add the project — try again',
+  },
   /* Composer context strip: 项目 · 路径 | agent | 模型. */
   'mobile.context.barAria': {
     zh: '会话上下文：项目、agent、模型',

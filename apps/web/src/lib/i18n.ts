@@ -1248,6 +1248,62 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '项目不存在或已被移除，未创建会话',
     en: 'The project no longer exists — nothing was created',
   },
+  'project.add.entry': {
+    zh: '＋ 新建项目…',
+    en: '+ New project…',
+  },
+  'project.add.title': {
+    zh: '新建项目',
+    en: 'New project',
+  },
+  'project.add.pathLabel': {
+    zh: '项目目录',
+    en: 'Project directory',
+  },
+  'project.add.pathPlaceholder': {
+    zh: '/Users/me/code/foo',
+    en: '/Users/me/code/foo',
+  },
+  'project.add.pathHint': {
+    zh: '必须是运行 daemon 的那台机器上已存在的目录',
+    en: 'Must be an existing directory on the machine running the daemon',
+  },
+  'project.add.nameLabel': {
+    zh: '名称（可选）',
+    en: 'Name (optional)',
+  },
+  'project.add.namePlaceholder': {
+    zh: '默认使用目录名',
+    en: 'Defaults to the folder name',
+  },
+  'project.add.submit': {
+    zh: '添加项目',
+    en: 'Add project',
+  },
+  'project.add.submitting': {
+    zh: '正在添加…',
+    en: 'Adding…',
+  },
+  'project.add.required': {
+    zh: '请输入项目目录',
+    en: 'Enter a project directory',
+  },
+  'project.add.done': {
+    zh: '已添加项目 {name}',
+    en: 'Added project {name}',
+  },
+  'project.add.localOnly': {
+    zh: '远程连接不能添加项目，请在运行 daemon 的机器上操作',
+    en: 'A remote connection cannot add a project — do it on the machine running the daemon',
+  },
+  'project.add.failed': {
+    zh: '添加项目失败，请稍后重试',
+    en: 'Could not add the project — try again',
+  },
+  'project.add.untitled': {
+    zh: '新项目',
+    en: 'New project',
+  },
   'context.bar': {
     zh: '会话上下文',
     en: 'Session context',

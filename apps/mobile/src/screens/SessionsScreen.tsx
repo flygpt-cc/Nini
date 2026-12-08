@@ -71,6 +71,8 @@ export function SessionsScreen({
     projectFilterVisible,
     selectedProjectId,
     selectProject,
+    canAddProject,
+    addProject,
     projectNotice,
     dismissProjectNotice,
   } = useStore();
@@ -273,6 +275,8 @@ export function SessionsScreen({
           projects={projects}
           selected={selectedProjectId}
           onSelect={(projectId) => void selectProject(projectId)}
+          canAddProject={canAddProject}
+          onAddProject={(path) => addProject({ path })}
         />
       ) : null}
       {multi ? (

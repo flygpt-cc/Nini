@@ -19,7 +19,7 @@
  */
 
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { t } from '../i18n';
 import {
@@ -27,7 +27,7 @@ import {
   type ProjectFilterOption,
   type ProjectInfo,
 } from '../sessions/projects';
-import { mono, radius, spacing, useThemedStyles, type Palette } from '../theme';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface ProjectFilterSheetProps {
   visible: boolean;
@@ -36,6 +36,14 @@ export interface ProjectFilterSheetProps {
   /** `null` = 全部项目. */
   selected: string | null;
   onSelect(projectId: string | null): void;
+  /** `workspaces` + a direct connection: the sheet grows 「＋ 新建项目…」. */
+  canAddProject?: boolean;
+  /**
+   * Register one directory on the daemon's machine (`POST /api/workspaces`).
+   * The store re-reads the project rows and selects the new project; the form
+   * only closes on success, and renders `error` verbatim otherwise.
+   */
+  onAddProject?(path: string): Promise<{ ok: boolean; error?: string }>;
 }
 
 export function ProjectFilterSheet({
@@ -44,10 +52,18 @@ export function ProjectFilterSheet({
   projects,
   selected,
   onSelect,
+  canAddProject = false,
+  onAddProject,
 }: ProjectFilterSheetProps) {
   const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
   /** 无会话 group unfolded? Memory only, collapsed by default. */
   const [showEmpty, setShowEmpty] = useState(false);
+  /** 「新建项目」 form open (in place of the rows, same sheet). */
+  const [adding, setAdding] = useState(false);
+  const [path, setPath] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const grouping = groupProjectFilterOptions(projects, selected);
   const { all, picked, shown, empty, foldable } = grouping;
   const emptyRows = foldable && !showEmpty ? [] : empty;
@@ -91,6 +107,27 @@ export function ProjectFilterSheet({
     );
   };
 
+  /** Submit the typed directory; the form stays open on any refusal. */
+  const submit = async () => {
+    if (busy || !onAddProject) return;
+    const value = path.trim();
+    if (!value) {
+      setError(t('mobile.projects.add.required'));
+      return;
+    }
+    setBusy(true);
+    setError('');
+    const outcome = await onAddProject(value);
+    setBusy(false);
+    if (outcome.ok) {
+      setAdding(false);
+      setPath('');
+      onClose();
+      return;
+    }
+    if (outcome.error) setError(outcome.error);
+  };
+
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable
@@ -111,37 +148,109 @@ export function ProjectFilterSheet({
           </Pressable>
         </View>
 
-        <ScrollView style={styles.body}>
-          {renderRow(all)}
-          {/* The picked project when it is empty: above the fold, still ticked. */}
-          {picked ? renderRow(picked) : null}
-          {/* The caption only earns its space when a disclosure follows it. */}
-          {foldable && shown.length > 0 ? (
-            <Text style={styles.groupLabel}>{t('mobile.projects.group.withSessions')}</Text>
-          ) : null}
-          {shown.map(renderRow)}
-          {foldable ? (
-            <Pressable
-              onPress={() => setShowEmpty((open) => !open)}
-              accessibilityRole="button"
-              accessibilityState={{ expanded: showEmpty }}
-              accessibilityLabel={t(
-                showEmpty
-                  ? 'mobile.projects.group.collapseAria'
-                  : 'mobile.projects.group.expandAria',
-                { count: empty.length },
-              )}
-              testID="project-group-empty-toggle"
-              style={({ pressed }) => [styles.disclosure, pressed ? styles.rowPressed : null]}
-            >
-              <Text style={[styles.check, styles.disclosureCaret]}>{showEmpty ? '▾' : '▸'}</Text>
-              <Text style={styles.disclosureTitle} numberOfLines={1}>
-                {t('mobile.projects.group.empty', { count: empty.length })}
+        {adding ? (
+          <View style={styles.addForm}>
+            <Text style={styles.addLabel}>{t('mobile.projects.add.pathLabel')}</Text>
+            <TextInput
+              value={path}
+              onChangeText={setPath}
+              placeholder={t('mobile.projects.add.pathPlaceholder')}
+              placeholderTextColor={colors.faint}
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!busy}
+              testID="project-add-path"
+              accessibilityLabel={t('mobile.projects.add.pathLabel')}
+              style={styles.addInput}
+              onSubmitEditing={() => void submit()}
+            />
+            <Text style={styles.addHint}>{t('mobile.projects.add.hint')}</Text>
+            {error ? (
+              <Text style={styles.addError} testID="project-add-error" accessibilityRole="alert">
+                {error}
               </Text>
-            </Pressable>
-          ) : null}
-          {emptyRows.map(renderRow)}
-        </ScrollView>
+            ) : null}
+            <View style={styles.addActions}>
+              <Pressable
+                onPress={() => {
+                  setAdding(false);
+                  setError('');
+                }}
+                disabled={busy}
+                accessibilityRole="button"
+                testID="project-add-cancel"
+                style={({ pressed }) => [styles.addButton, pressed ? styles.rowPressed : null]}
+              >
+                <Text style={styles.addButtonText}>{t('action.cancel')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => void submit()}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: busy }}
+                testID="project-add-submit"
+                style={({ pressed }) => [
+                  styles.addButton,
+                  styles.addButtonPrimary,
+                  pressed ? styles.rowPressed : null,
+                ]}
+              >
+                <Text style={[styles.addButtonText, styles.addButtonPrimaryText]}>
+                  {busy ? t('mobile.projects.add.submitting') : t('mobile.projects.add.submit')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : (
+          <ScrollView style={styles.body} keyboardShouldPersistTaps="handled">
+            {renderRow(all)}
+            {/* The picked project when it is empty: above the fold, still ticked. */}
+            {picked ? renderRow(picked) : null}
+            {/* The caption only earns its space when a disclosure follows it. */}
+            {foldable && shown.length > 0 ? (
+              <Text style={styles.groupLabel}>{t('mobile.projects.group.withSessions')}</Text>
+            ) : null}
+            {shown.map(renderRow)}
+            {foldable ? (
+              <Pressable
+                onPress={() => setShowEmpty((open) => !open)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showEmpty }}
+                accessibilityLabel={t(
+                  showEmpty
+                    ? 'mobile.projects.group.collapseAria'
+                    : 'mobile.projects.group.expandAria',
+                  { count: empty.length },
+                )}
+                testID="project-group-empty-toggle"
+                style={({ pressed }) => [styles.disclosure, pressed ? styles.rowPressed : null]}
+              >
+                <Text style={[styles.check, styles.disclosureCaret]}>{showEmpty ? '▾' : '▸'}</Text>
+                <Text style={styles.disclosureTitle} numberOfLines={1}>
+                  {t('mobile.projects.group.empty', { count: empty.length })}
+                </Text>
+              </Pressable>
+            ) : null}
+            {emptyRows.map(renderRow)}
+            {/* 「＋ 新建项目…」 — last row, above a hairline so it never reads as
+                one more project. Hidden on a relay connection (see
+                `canAddProject`) and when the daemon has no `workspaces` bit. */}
+            {canAddProject && onAddProject ? (
+              <Pressable
+                onPress={() => {
+                  setAdding(true);
+                  setError('');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={t('mobile.projects.add.entry')}
+                testID="project-add-entry"
+                style={({ pressed }) => [styles.addEntry, pressed ? styles.rowPressed : null]}
+              >
+                <Text style={styles.addEntryText}>{t('mobile.projects.add.entry')}</Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+        )}
       </View>
     </Modal>
   );
@@ -242,4 +351,61 @@ const makeStyles = (colors: Palette) =>
     rowName: { fontSize: 13, color: colors.text },
     rowPath: { fontFamily: mono, fontSize: 10, color: colors.faint },
     rowCount: { fontFamily: mono, fontSize: 11, color: colors.muted },
+    /* 「＋ 新建项目…」 — a separator, not a project row. */
+    addEntry: {
+      marginTop: spacing.md,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.md,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      borderRadius: radius.sm,
+    },
+    addEntryText: { fontSize: 13, color: colors.indigoText },
+    addForm: {
+      marginTop: spacing.md,
+      paddingHorizontal: spacing.lg,
+      paddingBottom: spacing.md,
+      gap: spacing.xs,
+    },
+    addLabel: {
+      fontFamily: mono,
+      fontSize: 10,
+      letterSpacing: 1.2,
+      color: colors.faint,
+    },
+    addInput: {
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      borderRadius: radius.sm,
+      backgroundColor: colors.bg,
+      color: colors.text,
+      fontFamily: mono,
+      fontSize: 13,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
+    },
+    addHint: { fontSize: 11, color: colors.muted },
+    addError: {
+      marginTop: spacing.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.sm,
+      backgroundColor: colors.selected,
+      color: colors.error,
+      fontSize: 12,
+    },
+    addActions: {
+      flexDirection: 'row',
+      justifyContent: 'flex-end',
+      gap: spacing.sm,
+      marginTop: spacing.sm,
+    },
+    addButton: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.sm,
+    },
+    addButtonPrimary: { backgroundColor: colors.primary },
+    addButtonText: { fontSize: 13, color: colors.text },
+    addButtonPrimaryText: { color: colors.onPrimary, fontWeight: '600' },
   });

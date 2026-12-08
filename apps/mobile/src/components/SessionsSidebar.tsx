@@ -70,6 +70,8 @@ export function SessionsSidebar({
     projectFilterVisible,
     selectedProjectId,
     selectProject,
+    canAddProject,
+    addProject,
     projectNotice,
     dismissProjectNotice,
   } = useStore();
@@ -253,6 +255,8 @@ export function SessionsSidebar({
           projects={projects}
           selected={selectedProjectId}
           onSelect={(projectId) => void selectProject(projectId)}
+          canAddProject={canAddProject}
+          onAddProject={(path) => addProject({ path })}
         />
       ) : null}
     </View>

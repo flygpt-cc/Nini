@@ -68,6 +68,14 @@ import {
   type ProjectEntry,
 } from '../lib/projects';
 import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
+import {
+  addedProjectToast,
+  addProjectFailure,
+  hasWorkspacesCapability,
+  parseRegisteredRoot,
+  workspaceRequestBody,
+  type ProjectAddOutcome,
+} from '../lib/projectAdd';
 import { mergeModels } from '../lib/providerSetup';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
@@ -243,6 +251,17 @@ export interface WebStore extends DataState {
   selectedProject: string | null;
   /** Read the project list (capability-gated; never throws). */
   loadProjects(): Promise<void>;
+  /**
+   * Register a directory as a project (`POST /api/workspaces`, `workspaces`
+   * capability, loopback only), then re-read `GET /api/projects` and **select
+   * the new project** so the switcher highlights it and the list filters by it.
+   *
+   * Never throws: a refusal comes back as `{ok: false, error}` (403
+   * `local_only`, the daemon's own 4xx message, or one generic line) and the
+   * caller's dialog stays open. Success toasts 「已添加项目 {name}」 here, so the
+   * dialog itself carries no copy.
+   */
+  addProject(input: { path: string; name?: string }): Promise<ProjectAddOutcome>;
   /**
    * Scope the session list to one project (or 全部项目 with `null`).
    *
@@ -1535,8 +1554,13 @@ export const useStore = create<WebStore>()((set, get) => {
       const agentHistory =
         !(typeof window !== 'undefined') ||
         new URLSearchParams(window.location.search).get('agentHistory') !== 'off';
+      // `?mock=1&projects=1` also advertises `projects.list` + `workspaces`, so
+      // the project switcher and 「＋ 新建项目…」 can be demoed without a daemon.
+      const projects =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('projects') === '1';
       const client = NiniClient.fromTransport(
-        new MockTransport({ agents: !single, agentHistory }),
+        new MockTransport({ agents: !single, agentHistory, projects }),
         'web',
       );
       await bootstrap(client, 'mock', null, {});
@@ -2116,6 +2140,44 @@ export const useStore = create<WebStore>()((set, get) => {
         // Silent: a missing project list is a degraded sidebar header, not a
         // failure the user must dismiss. `null` keeps the switcher absent.
         set({ projects: null, projectsError: errorMessage(error) });
+      }
+    },
+
+    addProject: async (input) => {
+      const transport = get().transport;
+      // No transport or no `workspaces` bit: the entry is not even rendered,
+      // so this is a stale caller — one generic line, never a request.
+      if (!transport || !hasWorkspacesCapability(get().server?.capabilities)) {
+        return { ok: false, error: t('project.add.failed'), field: null };
+      }
+      const body = workspaceRequestBody(input);
+      // Blank path: no request at all; the dialog marks the input.
+      if (!body) return { ok: false, error: t('project.add.required'), field: 'path' };
+      try {
+        const raw = await transport.transport.request<unknown>('POST', '/api/workspaces', body);
+        if (get().transport !== transport) return { ok: false };
+        const root = parseRegisteredRoot(raw);
+        // The switcher shows the row the user is about to be dropped into:
+        // re-read the list **before** selecting, never after.
+        await get().loadProjects();
+        if (get().transport !== transport) return { ok: false };
+        const projects = get().projects ?? [];
+        const match =
+          (root?.id ? projects.find((project) => project.id === root.id) : undefined) ??
+          (root?.path ? projects.find((project) => project.path === root.path) : undefined) ??
+          (root?.name ? projects.find((project) => project.name === root.name) : undefined) ??
+          undefined;
+        if (match) await get().selectProject(match.id);
+        const name = match?.name ?? root?.name ?? t('project.add.untitled');
+        get().notify(addedProjectToast(name), 'info');
+        return {
+          ok: true,
+          project: match ? { id: match.id, path: match.path, name: match.name } : (root ?? undefined),
+        };
+      } catch (error) {
+        if (isAbortError(error)) return { ok: false };
+        const failure = addProjectFailure(error);
+        return { ok: false, error: failure.message, field: failure.field };
       }
     },
 

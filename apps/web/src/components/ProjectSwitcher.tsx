@@ -29,6 +29,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { t } from '../lib/i18n';
 import { switcherOptions, type ProjectSwitcher as ProjectSwitcherModel } from '../lib/projects';
+import { ProjectAddDialog } from './ProjectAddDialog';
 
 /**
  * The popover body: 全部项目, the 有会话 block, then the 无会话 disclosure.
@@ -38,12 +39,19 @@ export function ProjectMenu({
   model,
   onSelect,
   onClose,
+  onAddProject,
 }: {
   model: ProjectSwitcherModel;
   /** `null` selects 全部项目. */
   onSelect: (project: string | null) => void;
   /** Escape: the caller closes its popover (focus restoration is its job). */
   onClose?: () => void;
+  /**
+   * 「＋ 新建项目…」 — only passed by the switcher, and only when the daemon
+   * advertises `workspaces` (the composer's context bar opens the same menu
+   * without it: adding a project is a switcher-level action).
+   */
+  onAddProject?: () => void;
 }) {
   /** Disclosure state: memory only (no `localStorage`), collapsed by default. */
   const [emptyOpen, setEmptyOpen] = useState(false);
@@ -113,6 +121,16 @@ export function ProjectMenu({
         </button>
       )}
       {emptyOpen && unfolded.map(renderOption)}
+      {onAddProject && (
+        <button
+          type="button"
+          className="session-project-add"
+          data-testid="project-add-entry"
+          onClick={() => onAddProject()}
+        >
+          {t('project.add.entry')}
+        </button>
+      )}
     </div>
   );
 }
@@ -120,12 +138,16 @@ export function ProjectMenu({
 export function ProjectSwitcher({
   model,
   onSelect,
+  canAddProject = false,
 }: {
   model: ProjectSwitcherModel;
   /** `null` selects 全部项目. */
   onSelect: (project: string | null) => void;
+  /** `workspaces` advertised: the menu grows 「＋ 新建项目…」 and its dialog. */
+  canAddProject?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -175,8 +197,34 @@ export function ProjectSwitcher({
           </span>
         </button>
 
-        {open && <ProjectMenu model={model} onSelect={pick} onClose={close} />}
+        {open && (
+          <ProjectMenu
+            model={model}
+            onSelect={pick}
+            onClose={close}
+            onAddProject={
+              canAddProject
+                ? () => {
+                    setOpen(false);
+                    setAdding(true);
+                  }
+                : undefined
+            }
+          />
+        )}
       </div>
+      {/* The dialog lives next to the switcher (not inside the popover) so the
+          popover's outside-click / Escape handlers cannot close it mid-submit.
+          On success the store re-reads the list and selects the new project;
+          the dialog only reports and closes. */}
+      {canAddProject && adding && (
+        <ProjectAddDialog
+          onClose={() => {
+            setAdding(false);
+            triggerRef.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }
