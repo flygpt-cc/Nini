@@ -37,6 +37,7 @@ import typer
 
 from nini_cli import ui
 from nini_cli.commands import serve as serve_cmd
+from nini_cli.config import service_address_from_record
 from nini_cli.i18n import t
 
 #: How long SIGTERM gets before SIGKILL (``--timeout``).
@@ -188,8 +189,12 @@ def resolve_state(
     without guessing.
     """
     record = serve_cmd.read_service_state(home)
-    host = _str_or_none(record.get("host"))
-    port = _int_or_none(record.get("port"))
+    # Shared parser (config) so `status` and `restart` never disagree about what
+    # a service.json address means. Liveness is checked by the caller/status, not
+    # here: a *stopped* daemon's last address is exactly what restart replays.
+    address = service_address_from_record(record)
+    host = address[0] if address else None
+    port = address[1] if address else None
     workspace = _path_or_none(record.get("workspace"))
 
     if host and port and workspace:
@@ -219,10 +224,6 @@ def resolve_state(
         source="default",
         pid=pid,
     )
-
-
-def _str_or_none(value: object) -> str | None:
-    return value if isinstance(value, str) and value.strip() else None
 
 
 def _int_or_none(value: object) -> int | None:

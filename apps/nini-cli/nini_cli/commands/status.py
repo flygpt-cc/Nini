@@ -47,6 +47,14 @@ def status() -> None:
     """Show daemon status (health + /api/info)."""
     cfg = load_cli_config()
     _resolve_project(cfg)
+    stopped = _stopped_record(cfg)
+    if stopped is not None:
+        # `nini serve --detach` recorded this daemon, but its pid is gone: report
+        # the stopped state instead of dialing a (possibly unrelated) default and
+        # blaming the token. `service.json` stays the source of truth here.
+        ui.error(t("cli.status.stoppedRecord", url=stopped))
+        ui.hint(t("cli.hint.startService"))
+        raise typer.Exit(1)
     try:
         code = asyncio.run(_status(cfg))
     except NiniConnectionError as exc:
@@ -224,6 +232,32 @@ def _resolve_project(cfg: Config) -> None:
     from nini_cli.service_boot import service_url_for
 
     cfg.service_url = service_url_for(cfg)
+
+
+def _stopped_record(cfg: Config) -> str | None:
+    """The address of a recorded daemon whose pid has exited, else ``None``.
+
+    Only for the single-host, non-explicit path: an explicit URL or a project
+    daemon owns the answer itself. A live record returns ``None`` so the normal
+    probe runs against it; a *stale* record is reported as "stopped" rather than
+    leaving `status` to dial the 4096 default and mis-read another daemon's 401.
+    """
+    if cfg.service_url_explicit:
+        return None
+    from nini_cli import projects
+    from nini_cli.config import (
+        read_service_record,
+        service_address_from_record,
+        service_url_from_state,
+    )
+
+    if projects.project_mode(cfg):
+        return None
+    address = service_address_from_record(read_service_record())
+    if address is None or service_url_from_state() is not None:
+        return None
+    host, port = address
+    return f"http://{host}:{port}"
 
 
 def _project_cell(cfg: Config | None = None) -> str | None:
