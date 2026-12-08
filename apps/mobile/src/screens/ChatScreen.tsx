@@ -90,6 +90,11 @@ import {
   type Trigger,
 } from '../composer/trigger';
 import { isStopCommand, runStopCommand } from '../composer/slashStop';
+import {
+  compactCapable,
+  isCompactCommand,
+  runCompactCommand,
+} from '../composer/slashCompact';
 import { t } from '../i18n';
 import { agentById, agentLabel, sessionAgentId } from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
@@ -393,6 +398,8 @@ export function ChatScreen({
   const [jumpVisible, setJumpVisibleState] = useState(false);
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
+  /** `/compact` in flight: the composer says so and refuses a second submit. */
+  const [compacting, setCompacting] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const { width: windowWidth } = useWindowDimensions();
   /**
@@ -582,6 +589,34 @@ export function ChatScreen({
   }, [abort, running, sessionId]);
 
   /**
+   * `/compact` — fold the older transcript into a summary. The one request is
+   * `POST …/compact`; on success the session snapshot is re-read so the header
+   * and the compaction count match the daemon. Nothing is ever deleted, so the
+   * transcript on screen stays as it was.
+   */
+  const compactCommand = useCallback(
+    async (value: string) => {
+      setCompacting(true);
+      // The one line in the composer area while the request is in flight.
+      setComposerNotice(t('mobile.compact.inProgress'));
+      try {
+        const outcome = await runCompactCommand({
+          text: value,
+          sessionId,
+          running,
+          capable: compactCapable(capabilities),
+          client: api,
+          notice: (_kind, key, params) => setComposerNotice(t(key, params)),
+        });
+        if (outcome === 'done') await openSession(sessionId, { fresh: true });
+      } finally {
+        setCompacting(false);
+      }
+    },
+    [api, capabilities, openSession, running, sessionId],
+  );
+
+  /**
    * Header turn-level state (2026-12-07): a streaming message is 模型输出中,
    * otherwise a running session is 回合进行中; idle keeps the session label.
    * The transcript no longer prints per-step progress at all.
@@ -602,6 +637,8 @@ export function ChatScreen({
     async (options: { priority?: boolean; delivery?: DeliveryMode } = {}) => {
       const value = text.trim();
       if (sending) return false;
+      // A compaction holds the transcript; a second submit would only race it.
+      if (compacting) return false;
       // An upload in flight must finish before the prompt goes out: sending a
       // half-prepared attachment set would silently lose the user's pick.
       if (uploads.busy) {
@@ -623,6 +660,16 @@ export function ChatScreen({
         await stopCommand();
         return false;
       }
+      // `/compact` is local too: it folds the transcript and never becomes a
+      // prompt, even when the `/` menu was dismissed.
+      if (isCompactCommand(value)) {
+        textRef.current = '';
+        setText('');
+        setTrigger(null);
+        setHits([]);
+        await compactCommand(value);
+        return false;
+      }
       setSending(true);
       const ok = await sendPrompt(sessionId, value, {
         priority: options.priority === true,
@@ -642,7 +689,7 @@ export function ChatScreen({
       }
       return ok;
     },
-    [sending, sendPrompt, sessionId, stopCommand, text, uploads],
+    [sending, compacting, sendPrompt, sessionId, stopCommand, compactCommand, text, uploads],
   );
 
   /**
@@ -1041,6 +1088,9 @@ export function ChatScreen({
         case 'stop':
           await stopCommand();
           break;
+        case 'compact':
+          await compactCommand('/compact');
+          break;
         case 'files':
           onOpenTool?.('files');
           break;
@@ -1056,7 +1106,7 @@ export function ChatScreen({
           setComposerNotice(t('mobile.composer.notice'));
       }
     },
-    [createSession, onBack, onOpenModel, onOpenSession, onOpenTool, stopCommand],
+    [createSession, onBack, onOpenModel, onOpenSession, onOpenTool, stopCommand, compactCommand],
   );
 
   const pickRow = useCallback(
@@ -1727,7 +1777,7 @@ export function ChatScreen({
                           delivery: canQueue && running ? 'queue' : undefined,
                         })
                       }
-                      disabled={!canSend || sending}
+                      disabled={!canSend || sending || compacting}
                       accessibilityRole="button"
                       accessibilityLabel={t('mobile.queue.prioritySend')}
                       accessibilityHint={t('mobile.queue.prioritySendHint')}
@@ -1772,7 +1822,7 @@ export function ChatScreen({
                       if (running) longPressBuzz();
                       runAction(action);
                     }}
-                    disabled={running ? aborting || sending : !canSend || sending}
+                    disabled={running ? aborting || sending : !canSend || sending || compacting}
                     accessibilityRole="button"
                     accessibilityLabel={t(
                       sendActionLabelKey({ capable: canSteer, running, hasDraft }),

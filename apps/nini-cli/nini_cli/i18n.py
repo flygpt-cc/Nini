@@ -1323,6 +1323,41 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "Switch the interface language (zh / en / auto)",
     ),
     "tui.cmd.loop": ("托管模式（目标 + 工具放行）", "Managed loop (goal + tool approvals)"),
+    "tui.cmd.compact": (
+        "压缩上下文（折叠较早的消息）",
+        "Compact context (fold older messages)",
+    ),
+    "tui.compact.done": (
+        "已压缩：折叠 {dropped} 条，摘要 {summary} 字",
+        "Compacted: folded {dropped} messages, {summary} chars of summary",
+    ),
+    "tui.compact.inProgress": ("压缩中…", "Compacting…"),
+    "tui.compact.running": (
+        "回合进行中，先 /stop 再压缩",
+        "A turn is running — /stop it before compacting",
+    ),
+    "tui.compact.busy": (
+        "压缩未进行：回合进行中或另一个压缩还在跑，先 /stop 或稍后再试",
+        "Not compacted: a turn or another compaction is running — /stop first or retry shortly",
+    ),
+    "tui.compact.unsupported": (
+        "这个 daemon 不支持上下文压缩",
+        "This daemon does not support context compaction",
+    ),
+    "tui.compact.unsupportedAgent": (
+        "该会话的 agent 不支持上下文压缩（ACP 自己管理上下文）",
+        "This session's agent does not support compaction (an ACP agent keeps its own context)",
+    ),
+    "tui.compact.nothing": (
+        "没有可压缩的内容（消息太少）",
+        "Nothing to compact yet (too few messages)",
+    ),
+    "tui.compact.usage": (
+        "用法：/compact 或 /compact <保留条数 2-40>",
+        "Usage: /compact or /compact <keep 2-40>",
+    ),
+    "tui.compact.needSession": ("先打开一个会话再压缩", "Open a session before compacting"),
+    "tui.compact.failed": ("压缩失败：{detail}", "Compaction failed: {detail}"),
     "tui.loop.risk": (
         "托管期间该会话所有工具自动放行、没有确认框，"
         "可能删除工作区外文件、覆盖未提交工作或外发数据。\n"

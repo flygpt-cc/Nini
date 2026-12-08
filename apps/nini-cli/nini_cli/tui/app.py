@@ -39,7 +39,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Input, Static
 
-from nini_cli import loop_ui
+from nini_cli import compact_ui, loop_ui
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash as motion
@@ -3980,6 +3980,9 @@ class NiniTUIApp(App[None]):
         if name == "stop":
             self._interrupt()
             return
+        if name == "compact":
+            await self._compact_session(argument)
+            return
         if name == "loop":
             self._run_loop_command(argument)
             return
@@ -3990,6 +3993,73 @@ class NiniTUIApp(App[None]):
             await self._notice(t("tui.importNotice"))
             return
         await self._notice(t("tui.commandNotImplemented", name=name))
+
+    # ------------------------------------------------------------- /compact
+    def compact_capable(self) -> bool:
+        """`/api/info.capabilities` advertises `context.compact` *and* the seam.
+
+        The bit is only set by a daemon whose engine owns the transcript (core,
+        or a router with a core agent connected). The method check keeps a
+        protocol double from pretending to compact.
+        """
+
+        capabilities = set(self.capabilities)
+        server = self.store.server if isinstance(self.store.server, dict) else {}
+        advertised = server.get("capabilities")
+        if isinstance(advertised, list):
+            capabilities.update(str(item) for item in advertised if isinstance(item, str))
+        if "context.compact" not in capabilities:
+            return False
+        client = self._client
+        return client is None or supports(client, "compact")
+
+    async def _compact_session(self, argument: str) -> None:
+        """`/compact [keep]` — fold the older transcript into a summary.
+
+        Runs in the prompt worker, so the keyboard stays live; the only feedback
+        is one line above the prompt (in flight) and one line in the transcript
+        (the numbers). No full-screen state, no confirmation.
+        """
+
+        keep = compact_ui.parse_keep(argument)
+        if keep is None:
+            await self._notice(t("tui.compact.usage"))
+            return
+        session = self.store.active
+        if session is None:
+            await self._notice(t("tui.compact.needSession"))
+            return
+        if self.store.turn_running:
+            await self._notice(t("tui.compact.running"))
+            return
+        if not self.compact_capable():
+            await self._notice(t("tui.compact.unsupported"))
+            return
+        client = self._ensure_client()
+        self.prompt_notice.show(t("tui.compact.inProgress"))
+        try:
+            payload = await client.compact(session.id, keep=keep)
+        except Exception as exc:  # noqa: BLE001 — a dead daemon lands here too
+            self.prompt_notice.clear()
+            await self._notice(self._compact_failure_text(exc))
+            return
+        self.prompt_notice.clear()
+        dropped, summary = compact_ui.summary_counts(payload)
+        await self._notice(t("tui.compact.done", dropped=dropped, summary=summary))
+
+    def _compact_failure_text(self, exc: Exception) -> str:
+        """409 / 400 / 501 → the sentence that unblocks the user."""
+
+        code = str(getattr(exc, "code", "") or "")
+        status = getattr(exc, "status_code", None)
+        if code in {"turn_running", "compact_running"} or status == 409:
+            return t("tui.compact.busy")
+        if code == "nothing_to_compact" or status == 400:
+            return t("tui.compact.nothing")
+        # The bit was on, but this session's agent keeps its own context (ACP).
+        if code == "compact_unsupported" or status == 501:
+            return t("tui.compact.unsupportedAgent")
+        return t("tui.compact.failed", detail=exc)
 
     # ---------------------------------------------------------------- /loop
     def loop_capable(self) -> bool:

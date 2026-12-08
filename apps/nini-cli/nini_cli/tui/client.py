@@ -87,6 +87,10 @@ class TuiClient(Protocol):
 
     async def abort(self, session_id: str) -> Any: ...
 
+    #: `/compact` (2026-12-08): fold the older transcript into a summary. Gated
+    #: on the ``context.compact`` bit — a daemon without it never gets the call.
+    async def compact(self, session_id: str, keep: int = 6) -> dict[str, Any]: ...
+
     async def resolve_permission(
         self, request_id: str, decision: str, *, scope: str = "once"
     ) -> None: ...
@@ -494,6 +498,23 @@ class NiniClientAdapter:
         self.requests.add("abort")
         data = await self._client._request(  # noqa: SLF001
             "POST", f"/api/sessions/{_seg(session_id)}/abort", json_body={}
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def compact(self, session_id: str, keep: int = 6) -> dict[str, Any]:
+        """``POST /api/sessions/{id}/compact {"keep": N}`` (2026-12-08).
+
+        The SDK has no typed ``compact`` yet, so the documented route is spoken
+        directly (same token and error handling as every other call). A refusal
+        raises ``NiniHTTPError``: 409 ``turn_running``/``compact_running``,
+        400 ``nothing_to_compact``, 501 ``compact_unsupported``.
+        """
+
+        self.requests.add("compact")
+        data = await self._client._request(  # noqa: SLF001
+            "POST",
+            f"/api/sessions/{_seg(session_id)}/compact",
+            json_body={"keep": int(keep)},
         )
         return data if isinstance(data, dict) else {}
 

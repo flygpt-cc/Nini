@@ -2244,8 +2244,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'dir',
   },
   'mobile.composer.help.body': {
-    zh: '/new 新建会话 · /model 切换模型 · /stop 停止 · /files 文件 · /clear 清空 · @ 引用文件',
-    en: '/new session · /model switch model · /stop stop · /files · /clear · @ to reference a file',
+    zh: '/new 新建会话 · /model 切换模型 · /stop 停止 · /compact 压缩上下文 · /files 文件 · /clear 清空 · @ 引用文件',
+    en: '/new session · /model switch model · /stop stop · /compact compact context · /files · /clear · @ to reference a file',
   },
   'mobile.stop.stopped': {
     zh: '已停止当前回合；排队消息同时清空',
@@ -2254,6 +2254,46 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.stop.noTurn': {
     zh: '没有正在进行的回合',
     en: 'No turn is running',
+  },
+  'mobile.compact.inProgress': {
+    zh: '压缩中…',
+    en: 'Compacting…',
+  },
+  'mobile.compact.done': {
+    zh: '已压缩：折叠 {dropped} 条，摘要 {summary} 字',
+    en: 'Compacted: folded {dropped} messages, {summary} chars of summary',
+  },
+  'mobile.compact.running': {
+    zh: '回合进行中，先 /stop 再压缩',
+    en: 'A turn is running — /stop it before compacting',
+  },
+  'mobile.compact.busy': {
+    zh: '压缩未进行：回合进行中或另一个压缩还在跑，先 /stop 或稍后再试',
+    en: 'Not compacted: a turn or another compaction is running — /stop first or retry shortly',
+  },
+  'mobile.compact.unsupported': {
+    zh: '这个 daemon 不支持上下文压缩',
+    en: 'This daemon does not support context compaction',
+  },
+  'mobile.compact.unsupportedAgent': {
+    zh: '该会话的 agent 不支持上下文压缩（ACP 自己管理上下文）',
+    en: "This session's agent does not support compaction (an ACP agent keeps its own context)",
+  },
+  'mobile.compact.nothing': {
+    zh: '没有可压缩的内容（消息太少）',
+    en: 'Nothing to compact yet (too few messages)',
+  },
+  'mobile.compact.invalid': {
+    zh: '用法：/compact 或 /compact <保留条数 2-40>',
+    en: 'Usage: /compact or /compact <keep 2-40>',
+  },
+  'mobile.compact.notConnected': {
+    zh: '未连接服务，无法压缩',
+    en: 'Not connected to the daemon — cannot compact',
+  },
+  'mobile.compact.failed': {
+    zh: '压缩失败，请重试',
+    en: 'Compaction failed — try again',
   },
   'mobile.composer.notice': {
     zh: '该命令请在 Web 或桌面端使用。',
@@ -2274,6 +2314,10 @@ export const MESSAGES: Record<string, Entry> = {
   'cmd.stop.desc': {
     zh: '停止当前回合',
     en: 'Stop the running turn',
+  },
+  'cmd.compact.desc': {
+    zh: '压缩上下文（折叠较早的消息）',
+    en: 'Compact context (fold older messages)',
   },
   'cmd.files.desc': {
     zh: '打开文件面板',
