@@ -482,7 +482,13 @@ def restart_service(
         # --workspace: those are the parameters, and the record was simply absent
         # (a fresh install).
         if port is None and workspace is None:
-            say(t("cli.restart.stateDefault", workspace=str(state.workspace)))
+            say(
+                t(
+                    "cli.restart.stateDefault",
+                    port=state.port,
+                    workspace=str(state.workspace),
+                )
+            )
         else:
             say(
                 t(

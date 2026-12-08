@@ -849,10 +849,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "no service.json on this install; port and workspace came from the process command line.",
     ),
     "cli.restart.stateDefault": (
-        "无法确定旧参数，回退默认：端口 4096、工作区 {workspace}"
-        "（如需更改请加 --port / --workspace）。",
-        "could not read the old parameters; falling back to port 4096 and workspace "
-        "{workspace} (pass --port / --workspace to change that).",
+        "无法确定旧参数，用默认地址：端口 {port}、工作区 {workspace}"
+        "（如需更改请加 --port / --workspace，或在 config.toml 写 [service] port）。",
+        "could not read the old parameters; using port {port} and workspace "
+        "{workspace} (pass --port / --workspace, or set [service] port in config.toml).",
     ),
     "cli.restart.stateExplicit": (
         "没有旧参数记录（全新安装），按命令行参数启动：端口 {port}、工作区 {workspace}。",

@@ -108,17 +108,6 @@ def serve(
     from nini_cli import projects as project_model
 
     home = project_model.host_home()
-    if port is None or host == "127.0.0.1":
-        # `[service] port`/`host` pin the machine's address; an explicit flag
-        # still wins. This is what keeps a fresh `nini restart` on the same port
-        # as the last one instead of drifting between hand-typed values.
-        from nini_cli.config import load_config
-
-        cfg = load_config()
-        if port is None:
-            port = cfg.service_port
-        if host == "127.0.0.1":  # the flag's default, not a user choice
-            host = cfg.service_host
     probe_host = _probe_host(host)
     workspace_path = Path(workspace).expanduser()
     requested_port = port
@@ -131,7 +120,15 @@ def serve(
             project = project_model.update_port(project, requested_port)
         port = requested_port if requested_port is not None else project.port
     elif port is None:
-        port = DEFAULT_PORT
+        # `[service] port` pins the machine's address; an explicit `--port`
+        # still wins, and project mode keeps its own per-project port.
+        from nini_cli.config import load_config
+
+        cfg = load_config()
+        port = cfg.service_port
+        if host == "127.0.0.1":  # the flag's default, not a user choice
+            host = cfg.service_host
+        probe_host = _probe_host(host)
 
     workspace_path = Path(workspace_path).expanduser().resolve()
     assert port is not None
