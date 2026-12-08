@@ -33,8 +33,6 @@ const {
   SKILL_PAGE,
   matchSkills,
   normalizeSkills,
-  pageSkills,
-  rankSkills,
   skillDetail,
   skillInsertion,
   skillQuery,
