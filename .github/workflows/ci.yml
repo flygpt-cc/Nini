@@ -49,6 +49,10 @@ concurrency:
 
 env:
   UV_HTTP_TIMEOUT: '120'
+  # `uv.toml` pins the TUNA mirror because pypi.org is unreachable from the
+  # maintainer's network. GitHub runners are the opposite: TUNA answers 403/slow
+  # from them, so CI overrides the default index (env wins over uv.toml).
+  UV_DEFAULT_INDEX: 'https://pypi.org/simple'
   NPM_REGISTRY: ${{ vars.NPM_REGISTRY }}
   CARGO_MIRROR: ${{ vars.CARGO_MIRROR }}
 
