@@ -1204,6 +1204,11 @@ SESSIONS_DEFAULT_LIMIT = 30
 SESSIONS_MAX_LIMIT = 200
 #: Contract §32: how many pinned sessions the `pinned` block may carry.
 PINNED_LIMIT = 50
+#: `?agent=` window for a runtime whose page has no cursor (the router union):
+#: it merges each agent's newest rows and truncates, so filtering that window
+#: afterwards would drop this agent's rows when another agent's are newer. Ask
+#: for the largest page the wire itself allows and filter inside it.
+AGENT_FILTER_WINDOW = SESSIONS_MAX_LIMIT
 
 
 def _queue_len_of(runtime: Any, session_id: Any) -> int:
@@ -1298,7 +1303,36 @@ def _sessions_limit(raw: str | None) -> int:
     return min(value, SESSIONS_MAX_LIMIT)
 
 
-async def _pinned_block(runtime: Any, project_id: str | None = None) -> list[dict[str, Any]] | None:
+def _agent_of(session: Any) -> str | None:
+    """The agent a session is bound to (`Session.agent`), or ``None``.
+
+    Tolerates both the protocol model and the plain mapping an adapter stub
+    hands back, so the two filter call sites (page rows, pin rows) share one
+    rule instead of each poking at the row shape.
+    """
+    value = session.get("agent") if isinstance(session, Mapping) else getattr(session, "agent", None)
+    return value if isinstance(value, str) and value else None
+
+
+def _belongs_to_agent(runtime: Any, session: Any, agent_id: str) -> bool:
+    """Whether *session* is one of *agent_id*'s sessions (`?agent=` filter).
+
+    A row that carries no `agent` cannot be *proven* to belong to the filter, so
+    it is not returned — with one exception: on a single-runtime daemon that
+    **is** one agent (`RemoteRuntime.agent_id`), every row is that agent's own,
+    so the runtime's own id matches.
+    """
+    own = _agent_of(session)
+    if own is not None:
+        return own == agent_id
+    return getattr(runtime, "agent_id", None) == agent_id
+
+
+async def _pinned_block(
+    runtime: Any,
+    project_id: str | None = None,
+    agent_id: str | None = None,
+) -> list[dict[str, Any]] | None:
     """Contract §32: the `pinned` array for a session-list response.
 
     Additive and optional: a runtime that predates §32 (adapter/proxy) simply
@@ -1306,7 +1340,9 @@ async def _pinned_block(runtime: Any, project_id: str | None = None) -> list[dic
 
     `project_id` is the filter `GET /api/sessions?project=` resolved: the pin
     block must live in the same project as `items`, or project A's view would
-    show project B's pins.
+    show project B's pins. `agent_id` (`?agent=`) narrows the block the same
+    way and for the same reason: a filter that applied to `items` only would
+    show another agent's pins above a list that excludes them.
 
     A *failure* is different from "there are no pins": returning `[]` for a
     transient error would make the client clear its pin block, so the failure
@@ -1322,6 +1358,10 @@ async def _pinned_block(runtime: Any, project_id: str | None = None) -> list[dic
             sessions = await lister(PINNED_LIMIT)
         else:
             sessions = await lister(PINNED_LIMIT, project_id=project_id)
+        if agent_id is not None:
+            sessions = [
+                session for session in sessions if _belongs_to_agent(runtime, session, agent_id)
+            ]
         # A pin is an explicit user decision taken before §33 folding existed, so a
         # pinned sub-session still has to come back in the pin block. Clients mark
         # those rows with a `↳` and keep folding only in the day timeline.
@@ -1430,6 +1470,7 @@ async def list_sessions(
     include: str | None = None,
     parent_id: str | None = None,
     project: str | None = None,
+    agent: str | None = None,
 ) -> dict[str, Any]:
     """One page of sessions, newest first (`updated_at DESC, id DESC`).
 
@@ -1445,6 +1486,12 @@ async def list_sessions(
       matches the `projects.path` row. An id or path that names no project is
       `404 project_not_found` (never "everything", which would look filtered).
       Omit it for the machine-wide list — that request is unchanged.
+    * `?agent=<id>` → only that agent's sessions (ADR-0006), in `items` **and**
+      in `pinned`, symmetric with `project`. Given together they intersect
+      (`project`'s rows, then `agent`'s). An id this daemon does not configure
+      is `404 unknown_agent` — the same rule `POST /api/sessions {agent}`
+      follows, never a silently empty (or unfiltered) list. Omit it and the
+      response is byte-for-byte the pre-`agent` payload.
 
     `has_more` says whether older sessions exist; `next_before` is the cursor to
     pass as `before` for the next page and `null` on the last page. The order is
@@ -1475,6 +1522,11 @@ async def list_sessions(
             ) from None
     runtime = runtime_of(request)
     project_filter = (project or "").strip() or None
+    agent_filter = (agent or "").strip() or None
+    # Validate before reading: an id this daemon does not configure is a 404,
+    # never a silently empty list (or, worse, an unfiltered one).
+    if agent_filter is not None:
+        _require_known_agent(runtime, agent_filter)
     # `parent_id` wins over `include` (a subagent list is already scoped); the
     # project filter is orthogonal and applies to both — a subagent never
     # crosses into another project.
@@ -1484,11 +1536,27 @@ async def list_sessions(
         else None
     )
     pager = getattr(runtime, "page_sessions", None)
+    widened = False
     if callable(pager):
         kwargs: dict[str, Any] = {"include_all": include_all, "parent_id": parent_filter}
         if project_id is not None:
             kwargs["project_id"] = project_id
-        sessions, has_more, next_cursor = await pager(size, bound, **kwargs)
+        # The cursor-less union (no `project`, first page) answers with the
+        # newest `limit` merged rows and no way to resume. Filtering that window
+        # after the fact must not hide this agent's older rows behind another
+        # agent's newer ones, so the window is widened to the wire maximum and
+        # the filter then takes a full page out of it. A keyset pager (project /
+        # single runtime) keeps its own page and cursor: it never skips a row,
+        # and its `has_more`/`next_before` stay truthful. Widening is therefore
+        # limited to the router union (`registry` = several agents, no cursor).
+        widened = (
+            agent_filter is not None
+            and project_id is None
+            and bound is None
+            and getattr(runtime, "registry", None) is not None
+        )
+        fetch = AGENT_FILTER_WINDOW if widened else size
+        sessions, has_more, next_cursor = await pager(fetch, bound, **kwargs)
     else:
         # A v1 runtime (adapter/proxy) has no keyset support. The first page still
         # works; asking to resume must fail loudly instead of replaying page one
@@ -1514,9 +1582,18 @@ async def list_sessions(
             )
         sessions = await runtime.list_sessions(limit=size)
         has_more, next_cursor = False, None
+    if agent_filter is not None:
+        matches = [
+            session for session in sessions if _belongs_to_agent(runtime, session, agent_filter)
+        ]
+        # The widened (cursor-less) window was fetched only to be filtered, so
+        # the reply is one full page of matches; the keyset page keeps its own
+        # rows and its cursor, which is what makes paging skip and repeat
+        # nothing inside the filter.
+        sessions = matches[:size] if widened else matches
     items = [_dump_session(runtime, session) for session in sessions]
     await _attach_summaries(runtime, items)
-    pinned = await _pinned_block(runtime, project_id)
+    pinned = await _pinned_block(runtime, project_id, agent_filter)
     await _attach_summaries(runtime, pinned)
     next_before = encode_session_cursor(*next_cursor) if has_more and next_cursor else None
     payload: dict[str, Any] = {"items": items}
