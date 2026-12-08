@@ -96,6 +96,46 @@ export const COMPOSER_FOCUS_RING = 2;
 export const COMPOSER_FOCUS_MS = 150;
 
 /**
+ * One border around the whole composer (2026-12-08 — replaces the left rail).
+ *
+ *   idle / offline → `colors.line` / `colors.faint` (a plain, dimmed edge)
+ *   focus / draft  → `colors.indigo`
+ *   running        → indigo **plus** a 2.4s breath: an indigo shadow on iOS
+ *                    (`shadowOpacity` 0.10 ↔ 0.24) and a border-alpha breath on
+ *                    Android (elevation cannot animate without a relayout).
+ *
+ * The border colour cross-fades over 160ms. A colour is neither a transform nor
+ * opacity, so that transition runs with `useNativeDriver: false`; under
+ * `reduceMotion` the border snaps and the breath is frozen — no frames at all.
+ */
+export const COMPOSER_BORDER_MS = 160;
+export const COMPOSER_BORDER_BREATH_MS = 2400;
+/** iOS glow: `shadowOpacity` trough / peak, and the static reduced-motion value. */
+export const COMPOSER_BORDER_GLOW = { min: 0.1, max: 0.24, rest: 0.17 } as const;
+/** How far the indigo glow spills beyond the 1px border (iOS shadow radius). */
+export const COMPOSER_BORDER_GLOW_RADIUS = 16;
+/** Android stand-in: the border itself breathes between these alphas. */
+export const COMPOSER_BORDER_ALPHA = { min: 0.72, max: 1 } as const;
+
+/**
+ * `#rrggbb` → `rgba(r,g,b,a)`: the Android border breath needs alpha on an
+ * indigo the palette owns, without adding a second colour literal.
+ */
+export function withAlpha(hex: string, alpha: number): string {
+  const value = hex.trim().replace('#', '');
+  const full =
+    value.length === 3
+      ? value
+          .split('')
+          .map((cell) => cell + cell)
+          .join('')
+      : value.padEnd(6, '0').slice(0, 6);
+  const channel = (start: number): number => Math.round(parseInt(full.slice(start, start + 2), 16));
+  const clamped = Math.min(1, Math.max(0, Number.isFinite(alpha) ? alpha : 1));
+  return `rgba(${channel(0)}, ${channel(2)}, ${channel(4)}, ${clamped})`;
+}
+
+/**
  * Two-layer floating shadow (the web/desktop rule, ported).
  *
  *   near  key light:   `0 10px 18px rgba(0,0,0,.25)` in dark, `.08` in light

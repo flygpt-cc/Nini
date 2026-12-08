@@ -123,11 +123,12 @@ test('one rounded card holds the input and the context row (no sibling strip)', 
   const bar = chat.indexOf('<ContextBar');
   assert.ok(dock > 0, 'the card has a stable testID');
   assert.ok(bar > dock, 'ContextBar renders inside the card, after its opening tag');
-  // ContextBar is the card's last child: `</ContextBar>` → card `</View>` →
-  // wrapper `</View>` → band `</View>`.
+  // ContextBar is the card's last child: `</ContextBar>` → card
+  // `</Animated.View>` (the dock is animated since the border colours
+  // cross-fade) → wrapper `</View>` → band `</View>`.
   assert.match(
     chat.slice(bar),
-    /<ContextBar[\s\S]*?\/>\s*<\/View>\s*<\/View>\s*<\/View>/,
+    /<ContextBar[\s\S]*?\/>\s*<\/Animated\.View>\s*<\/View>\s*<\/View>/,
     "ContextBar is the card's last child",
   );
   assert.ok(
