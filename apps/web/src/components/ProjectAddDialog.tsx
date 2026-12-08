@@ -1,10 +1,11 @@
 /**
  * 「新建项目」 弹窗 — `POST /api/workspaces` from the switcher.
  *
- * Only reachable when `/api/info.capabilities` carries `workspaces` (the entry
- * itself is gated in {@link ProjectSwitcher}); the wire call, the list refresh
- * and the auto-selection live in `useStore().addProject`, this file only owns
- * the form and the keyboard:
+ * Only reachable when `/api/info.capabilities` carries `workspaces` (each entry
+ * is gated by `canAddProject` at its caller: the sidebar's filter row and the
+ * composer's context bar); the wire call, the list refresh and the
+ * auto-selection live in `useStore().addProject`, this file only owns the form
+ * and the keyboard:
  *
  *  - **Esc** closes (ignored while the request is in flight);
  *  - **Tab / Shift+Tab** cycle inside the dialog (a modal must not leak focus);
@@ -13,8 +14,9 @@
  * A refusal never closes the dialog: `403 local_only` (a relay/worker peer)
  * says *why* in its own sentence, the daemon's 4xx message (path missing, `/`
  * too broad) is shown verbatim, and the input is marked when editing it is the
- * fix. Success closes and the store toasts 「已添加项目 {name}」 after it has
- * re-read `GET /api/projects` and selected the new row.
+ * fix. Success reports `onAdded(id)` (when a caller asked for it) and closes;
+ * the store has already toasted 「已添加项目 {name}」 after re-reading
+ * `GET /api/projects` and (unless `keepScope`) selecting the new row.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -26,7 +28,29 @@ import { useStore } from '../store/useStore';
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function ProjectAddDialog({ onClose }: { onClose: () => void }) {
+export function ProjectAddDialog({
+  onClose,
+  onAdded,
+  keepScope = false,
+}: {
+  /** Close (cancel, or after a success). Focus restoration is the caller's job. */
+  onClose: () => void;
+  /**
+   * Success only, called **before** `onClose`: the id of the row that is now in
+   * `projects` (`''` when the refreshed list could not be matched). Callers that
+   * want to react — e.g. the composer's context bar re-opens its picker so the
+   * new project can be clicked right away — pass it; omitting it keeps the old
+   * close-only behaviour, untouched for every existing caller.
+   */
+  onAdded?: (id: string) => void;
+  /**
+   * Register **without** re-scoping the session list (`addProject({select:false})`).
+   * The composer sets it: the dialog is opened from an open conversation, and a
+   * brand-new project has no sessions, so selecting it would close that very
+   * conversation. Default `false` = the sidebar's behaviour, unchanged.
+   */
+  keepScope?: boolean;
+}) {
   const addProject = useStore((state) => state.addProject);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pathRef = useRef<HTMLInputElement | null>(null);
@@ -49,9 +73,12 @@ export function ProjectAddDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError('');
     setField(null);
-    const outcome = await addProject({ path, name });
+    const outcome = await addProject({ path, name, select: !keepScope });
     setBusy(false);
     if (outcome.ok) {
+      // Report first: a caller that re-opens a picker must see the new row, and
+      // `onClose` (below) may reset the very state it just set.
+      onAdded?.(outcome.project?.id ?? '');
       onClose();
       return;
     }
@@ -62,7 +89,7 @@ export function ProjectAddDialog({ onClose }: { onClose: () => void }) {
       setField(outcome.field ?? null);
       if (outcome.field === 'path') pathRef.current?.focus();
     }
-  }, [addProject, busy, name, onClose, path]);
+  }, [addProject, busy, keepScope, name, onAdded, onClose, path]);
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {

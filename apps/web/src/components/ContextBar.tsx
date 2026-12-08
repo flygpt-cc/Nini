@@ -8,7 +8,10 @@
  * 规则与文案都在 `lib/contextBar.ts`，这里只负责渲染和交互：
  *
  *   - 项目 chip：点击打开**同一个**项目选择器（`ProjectMenu`，与侧栏共用一个
- *     分组模型），选中别的项目后二次确认，确认才 `PATCH … {cwd}`；
+ *     分组模型），选中别的项目后二次确认，确认才 `PATCH … {cwd}`；菜单底部
+ *     的「＋ 新建项目…」（daemon 有 `workspaces` 时才出现，与侧栏同一道门）
+ *     打开 `ProjectAddDialog`，注册成功后菜单原地重开一次，新项目就在列表里；
+ *     **不**自动把当前会话迁过去 —— 移动仍要用户自己点；
  *   - agent chip：只读，点击只弹一句说明（换 agent = 换一条会话）；
  *   - 模型 chip：能力位在时就是 ModelPicker 本身（`PATCH … {model}`），不在时是
  *     一行只读文本 —— 绝不在“切不了”的 daemon 上假装能切。
@@ -38,9 +41,11 @@ import {
   type ProjectMoveStatus,
 } from '../lib/contextBar';
 import { projectSwitcherModel } from '../lib/projects';
+import { canAddProject } from '../lib/projectAdd';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ModelPicker } from './ModelPicker';
+import { ProjectAddDialog } from './ProjectAddDialog';
 import { ProjectMenu } from './ProjectSwitcher';
 import { LoopChip } from './LoopChip';
 
@@ -103,6 +108,22 @@ export function ContextBar({
   const readonlyModel = modelChipLabel(session?.model ?? serverModel, t('model.none'));
 
   const [picking, setPicking] = useState(false);
+  /**
+   * The 「＋ 新建项目…」 dialog. Deliberately its **own** boolean: the picker
+   * closes when it opens, and the dialog must not be torn down by the popover's
+   * outside-click / Escape handlers (it is rendered next to the bar, not
+   * inside the popover).
+   */
+  const [adding, setAdding] = useState(false);
+  /**
+   * True only for the picker that re-opens **after** a successful registration:
+   * the new project has no sessions, so the menu must unfold 「▸ 无会话」 for the
+   * row to be clickable right away. Cleared whenever the picker closes, so the
+   * next manual open is the ordinary collapsed one.
+   */
+  const [revealNew, setRevealNew] = useState(false);
+  /** Same gate as the sidebar's filter row: no `workspaces` ⇒ no entry at all. */
+  const canAdd = canAddProject(capabilities);
   /** The confirm dialog's copy; `null` while it is closed. */
   const [dialog, setDialog] = useState<{ project: ContextProject; question: string } | null>(null);
   /** The pick being confirmed (read synchronously by `ask`). */
@@ -122,6 +143,12 @@ export function ContextBar({
     };
     window.addEventListener('pointerdown', onPointer);
     return () => window.removeEventListener('pointerdown', onPointer);
+  }, [picking]);
+
+  // A closed picker forgets 「show me the row that was just added」: the unfold is
+  // good for exactly one opening (the one right after a registration).
+  useEffect(() => {
+    if (!picking) setRevealNew(false);
   }, [picking]);
 
   // Clicking anywhere outside the confirm popover means "not now" — the same
@@ -278,8 +305,20 @@ export function ContextBar({
               <div className="context-pop">
                 <ProjectMenu
                   model={switcher}
+                  initialEmptyOpen={revealNew}
                   onSelect={(id) => void pickProject(id)}
                   onClose={() => setPicking(false)}
+                  onAddProject={
+                    canAdd
+                      ? () => {
+                          // The popover goes away first: its outside-click
+                          // listener must not race the dialog that replaces it.
+                          setRevealNew(false);
+                          setPicking(false);
+                          setAdding(true);
+                        }
+                      : undefined
+                  }
                 />
               </div>
             )}
@@ -361,6 +400,22 @@ export function ContextBar({
             </button>
           </div>
         </div>
+      )}
+      {/* Sibling of the bar (never inside `.context-pop`): the popover's
+          outside-click / Escape handlers can no longer close it mid-submit.
+          On success the picker re-opens **once** so the new row is one click
+          away; the session itself is not moved — that is still the user's pick. */}
+      {adding && (
+        <ProjectAddDialog
+          keepScope
+          onClose={() => setAdding(false)}
+          onAdded={() => {
+            // Unfold 「无会话」 once: the row that was just registered lives there.
+            setRevealNew(true);
+            setAdding(false);
+            setPicking(true);
+          }}
+        />
       )}
     </div>
   );

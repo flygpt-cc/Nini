@@ -48,6 +48,7 @@ export function ProjectMenu({
   onSelect,
   onClose,
   onAddProject,
+  initialEmptyOpen = false,
 }: {
   model: ProjectSwitcherModel;
   /** `null` selects 全部项目. */
@@ -55,14 +56,22 @@ export function ProjectMenu({
   /** Escape: the caller closes its popover (focus restoration is its job). */
   onClose?: () => void;
   /**
-   * 「＋ 新建项目…」 — only passed by the switcher, and only when the daemon
-   * advertises `workspaces` (the composer's context bar opens the same menu
-   * without it: adding a project is a switcher-level action).
+   * 「＋ 新建项目…」 — both callers pass it and both gate it on the same
+   * `canAddProject(capabilities)`: the sidebar's filter row and the composer's
+   * context bar. Adding a project must not depend on which picker was opened.
    */
   onAddProject?: () => void;
+  /**
+   * Start with the 无会话 disclosure unfolded. Only read on mount (the popover
+   * unmounts the menu, so a fresh mount always applies it). The context bar
+   * re-opens its picker after a registration with this on: a brand-new project
+   * has zero sessions, so otherwise the row the user just added would be the
+   * one thing hidden behind 「▸ 无会话」.
+   */
+  initialEmptyOpen?: boolean;
 }) {
   /** Disclosure state: memory only (no `localStorage`), collapsed by default. */
-  const [emptyOpen, setEmptyOpen] = useState(false);
+  const [emptyOpen, setEmptyOpen] = useState(initialEmptyOpen);
   // One row list for both disclosure states; the header + disclosure are
   // interleaved at fixed boundaries, so the rendered rows and the tested row
   // count can never disagree.
