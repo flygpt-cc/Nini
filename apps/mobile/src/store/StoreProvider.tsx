@@ -768,7 +768,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setSelectedProjectId(null);
     setProjectNotice(null);
     pausedRef.current = false;
-  }, []);
+  }, [setSessionAgentFilterValue]);
 
   /**
    * ADR-0006: fetch the agent catalogue. Only called after `/api/info` has

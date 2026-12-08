@@ -171,78 +171,74 @@ export function SessionFilters() {
           value={agentValue}
           align="end"
         >
-            {(close) => (
-              <div
-                className="session-project-pop is-end"
-                role="dialog"
-                aria-label={agentModel.label}
-                data-testid="agent-filter-menu"
-                onKeyDown={(event) => {
-                  if (event.key !== 'Escape') return;
-                  event.stopPropagation();
+          {(close) => (
+            <div
+              className="session-project-pop is-end"
+              role="dialog"
+              aria-label={agentModel.label}
+              data-testid="agent-filter-menu"
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return;
+                event.stopPropagation();
+                close();
+              }}
+            >
+              <button
+                type="button"
+                aria-current={agentModel.selected === '' ? 'true' : undefined}
+                className={clsx(
+                  'session-project-option',
+                  agentModel.selected === '' && 'is-current',
+                )}
+                data-testid="agent-option-all"
+                onClick={() => {
                   close();
+                  void selectAgentFilter(null);
                 }}
               >
+                <span className="session-project-option-name">{agentModel.all.label}</span>
+                {agentModel.selected === '' && (
+                  <span className="session-project-option-check" aria-hidden="true">
+                    ✓
+                  </span>
+                )}
+              </button>
+              {agentModel.options.map((option) => (
                 <button
                   type="button"
-                  aria-current={agentModel.selected === '' ? 'true' : undefined}
+                  key={option.value}
+                  aria-current={option.value === agentModel.selected ? 'true' : undefined}
                   className={clsx(
                     'session-project-option',
-                    agentModel.selected === '' && 'is-current',
+                    option.value === agentModel.selected && 'is-current',
                   )}
-                  data-testid="agent-option-all"
+                  data-testid={`agent-option-${option.value}`}
                   onClick={() => {
                     close();
-                    void selectAgentFilter(null);
+                    void selectAgentFilter(option.value);
                   }}
                 >
-                  <span className="session-project-option-name">{agentModel.all.label}</span>
-                  {agentModel.selected === '' && (
+                  <span className="session-project-option-name">{option.label}</span>
+                  {option.core && (
+                    <span className="session-filter-core" data-testid="agent-core-badge">
+                      {t('session.filter.core')}
+                    </span>
+                  )}
+                  {option.value === agentModel.selected && (
                     <span className="session-project-option-check" aria-hidden="true">
                       ✓
                     </span>
                   )}
                 </button>
-                {agentModel.options.map((option) => (
-                  <button
-                    type="button"
-                    key={option.value}
-                    aria-current={option.value === agentModel.selected ? 'true' : undefined}
-                    className={clsx(
-                      'session-project-option',
-                      option.value === agentModel.selected && 'is-current',
-                    )}
-                    data-testid={`agent-option-${option.value}`}
-                    onClick={() => {
-                      close();
-                      void selectAgentFilter(option.value);
-                    }}
-                  >
-                    <span className="session-project-option-name">{option.label}</span>
-                    {option.core && (
-                      <span className="session-filter-core" data-testid="agent-core-badge">
-                        {t('session.filter.core')}
-                      </span>
-                    )}
-                    {option.value === agentModel.selected && (
-                      <span className="session-project-option-check" aria-hidden="true">
-                        ✓
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
+              ))}
+            </div>
+          )}
         </Dropdown>
       )}
 
       {/* The dialog lives next to the row (not inside the popover) so the
           popover's outside-click / Escape handlers cannot close it mid-submit. */}
-      {adding && (
-        <ProjectAddDialog
-          onClose={() => setAdding(false)}
-        />
-      )}
+      {adding && <ProjectAddDialog onClose={() => setAdding(false)} />}
     </div>
   );
 }

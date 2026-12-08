@@ -311,9 +311,6 @@ globalThis.WebSocket = FakeWebSocket;
 const { useStore } = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/store/useStore.js')).href
 );
-const { SessionFilters } = await import(
-  pathToFileURL(path.join(buildDir, 'apps/web/src/components/SessionFilters.js')).href
-);
 const filters = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/lib/sessionAgentFilter.js')).href
 );
@@ -382,11 +379,7 @@ test('the filter row is built from the two models: 全部项目 + Nini, 主引�
   assert.match(bar, /data-testid="session-filters"/);
   assert.match(bar, /projectSwitcherModel\(/);
   assert.match(bar, /agentFilterModel\(agents, agentFilter\)/);
-  assert.equal(
-    (bar.match(/<Dropdown/g) ?? []).length,
-    2,
-    'exactly two dropdowns: 项目 + Agent',
-  );
+  assert.equal((bar.match(/<Dropdown/g) ?? []).length, 2, 'exactly two dropdowns: 项目 + Agent');
 
   const catalogue = filters.agentFilterModel(
     {

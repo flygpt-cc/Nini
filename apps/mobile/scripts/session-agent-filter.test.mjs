@@ -124,11 +124,13 @@ test('the scope carries the agent on the first page, after a switch and while pa
     loadPage: async (query) => {
       requests.push({ ...query });
       if (query.before) return { items: [], hasMore: false, nextBefore: null };
-      return pages[`${query.project ?? ''}|${query.agent ?? ''}`] ?? {
-        items: [],
-        hasMore: false,
-        nextBefore: null,
-      };
+      return (
+        pages[`${query.project ?? ''}|${query.agent ?? ''}`] ?? {
+          items: [],
+          hasMore: false,
+          nextBefore: null,
+        }
+      );
     },
     agentId: () => agent,
     onAgentSelection: (next) => {

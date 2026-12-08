@@ -139,9 +139,7 @@ export function isAgentGone(error: unknown): boolean {
   if (record.code === 'unknown_agent') return true;
   if (record.status !== 404) return false;
   const body =
-    record.body && typeof record.body === 'object'
-      ? (record.body as Record<string, unknown>)
-      : {};
+    record.body && typeof record.body === 'object' ? (record.body as Record<string, unknown>) : {};
   return body.code === 'unknown_agent';
 }
 

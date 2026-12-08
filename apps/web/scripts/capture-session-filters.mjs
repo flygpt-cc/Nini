@@ -200,7 +200,8 @@ async function seed(service, workspace) {
     ['core B', coreB],
     ['acp', acp],
   ]) {
-    if (response.status !== 201) throw new Error(`${label} 建会话失败: ${JSON.stringify(response)}`);
+    if (response.status !== 201)
+      throw new Error(`${label} 建会话失败: ${JSON.stringify(response)}`);
   }
   await service.api('POST', `/api/sessions/${coreA.body.id}/pin`);
   return { core: coreA.body.id, coreB: coreB.body.id, acp: acp.body.id };
@@ -243,11 +244,7 @@ async function shoot(page, lang, { agentMenu }) {
     lang === 'zh' ? triggers.project.includes('全部项目') : /all projects/i.test(triggers.project),
     triggers.project,
   );
-  server.runner.check(
-    `${label}: Agent 默认 Nini`,
-    triggers.agent === 'Nini',
-    triggers.agent,
-  );
+  server.runner.check(`${label}: Agent 默认 Nini`, triggers.agent === 'Nini', triggers.agent);
 
   // The list is already filtered by that default: Nini's two sessions only.
   const rows = await page.evaluate(
@@ -255,7 +252,9 @@ async function shoot(page, lang, { agentMenu }) {
   );
   server.runner.check(
     `${label}: 列表只剩 Nini 的会话`,
-    Array.isArray(rows) && rows.length === 2 && rows.some((row) => row.includes('重构 app 路由分发')),
+    Array.isArray(rows) &&
+      rows.length === 2 &&
+      rows.some((row) => row.includes('重构 app 路由分发')),
     JSON.stringify(rows),
   );
 
@@ -278,7 +277,9 @@ async function shoot(page, lang, { agentMenu }) {
     server.runner.check(
       `${label}: Agent 下拉 = 所有 agent + 每个 agent`,
       menu.rows.length === 3 &&
-        (lang === 'zh' ? menu.rows[0].includes('所有 agent') : menu.rows[0].includes('All agents')) &&
+        (lang === 'zh'
+          ? menu.rows[0].includes('所有 agent')
+          : menu.rows[0].includes('All agents')) &&
         menu.rows[1].includes('Nini') &&
         (lang === 'zh' ? /主引擎/.test(menu.rows[1]) : menu.rows[1].includes('Primary')) &&
         menu.rows[2].includes('OpenCode'),
@@ -306,10 +307,7 @@ async function shoot(page, lang, { agentMenu }) {
   }
 
   const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
-  const file = path.join(
-    OUT,
-    `session-filters${agentMenu ? '-agent' : ''}-${lang}.png`,
-  );
+  const file = path.join(OUT, `session-filters${agentMenu ? '-agent' : ''}-${lang}.png`);
   await writeFile(file, Buffer.from(data, 'base64'));
   const info = await stat(file);
   server.runner.check(`${label}: 截图已写出`, info.size > 10_000, `${info.size} bytes`);
@@ -331,7 +329,10 @@ async function pickOpenCode(page, lang) {
   const must = makeMust(server.runner, page.waitFor);
   const label = lang === 'zh' ? '中文' : 'English';
   await page.evaluate(clickExpression('[data-testid="agent-filter-trigger"]'));
-  await must(`${label}: Agent 下拉再开`, `!!document.querySelector('[data-testid="agent-filter-menu"]')`);
+  await must(
+    `${label}: Agent 下拉再开`,
+    `!!document.querySelector('[data-testid="agent-filter-menu"]')`,
+  );
   await page.evaluate(clickExpression('[data-testid="agent-option-opencode"]'));
   await must(
     `${label}: 切到 OpenCode 后只剩它的会话`,

@@ -255,11 +255,7 @@ export function ProjectFilterSheet({
                 <Text style={styles.groupLabel}>{t('mobile.agents.filter.label')}</Text>
                 {renderAgentRow(null, t('mobile.agents.filter.all'))}
                 {agents.map((agent) =>
-                  renderAgentRow(
-                    agent.id,
-                    agent.name || agent.id,
-                    agent.transport === 'core',
-                  ),
+                  renderAgentRow(agent.id, agent.name || agent.id, agent.transport === 'core'),
                 )}
                 <View style={styles.sectionRule} />
                 <Text style={styles.groupLabel}>{t('mobile.projects.filter.label')}</Text>
