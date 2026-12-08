@@ -3756,11 +3756,21 @@ textarea {
  *      of light can;
  *   3. shadow — two layers (`--dock-shadow`): a tight contact shadow + a wide
  *      ambient one. One big blur reads as a smudge, two read as elevation;
- *   4. focus — the indigo bottom border *plus* a 2px indigo ring outside the
- *      card, so focus reads as "active" without disturbing the shadow.
+ *   4. focus — the whole 1px edge turns indigo *plus* a 2px indigo ring outside
+ *      the card, so focus reads as "active" without disturbing the shadow.
  *
  * The card never touches a window edge: the page background shows under the
- * rounded corners and the bottom safe-area gap. */
+ * rounded corners and the bottom safe-area gap.
+ *
+ * 2026-12-08: the old 2px left rail is gone. One closed indigo border now
+ * carries every active state instead of a single lit edge:
+ *   - idle → 1px `--border`; offline → 1px `--line`;
+ *   - focus / draft / running → 1px `--indigo`;
+ *   - focus adds a 2px ring + a faint halo (box-shadow, stacked on the dock
+ *     shadow); a draft adds nothing but the colour;
+ *   - running breathes the halo (2.4s, indigo alpha 0.10 ↔ 0.24) while the
+ *     border colour stays flat. Only border-color / box-shadow animate, so no
+ *     state change can move the layout. */
 
 .composer {
   flex: none;
@@ -3780,71 +3790,49 @@ textarea {
   border-radius: var(--dock-radius);
   box-shadow: var(--dock-shadow);
   transition:
-    border-bottom-color 120ms ease,
-    box-shadow 150ms ease;
+    border-color 160ms ease,
+    box-shadow 200ms ease;
 }
 
-.composer:focus-within,
+/* Active edge: one closed 1px indigo border (not a single lit side). */
+.composer[data-state='focus'],
 .composer[data-state='has-text'],
 .composer[data-state='running'] {
-  /* Brand line on the bottom edge; the card shadow is untouched. */
-  border-bottom-color: var(--indigo);
+  border-color: var(--indigo);
 }
 
-/* Focus also lifts a 2px indigo ring *outside* the card. It is appended to the
- * base shadow instead of replacing it (a ring that ate the elevation would make
- * the card look flat exactly when the user is using it). */
-.composer:focus-within {
+.composer[data-state='offline'] {
+  border-color: var(--line);
+}
+
+/* Focus also lifts a 2px indigo ring *outside* the card plus a very faint halo.
+ * Both are appended to the base shadow instead of replacing it (a ring that ate
+ * the elevation would make the card look flat exactly when the user is using
+ * it). No keyframe: the same transition smooths the way in and out. */
+.composer[data-state='focus'] {
   box-shadow:
     0 0 0 2px var(--indigo-dim),
+    0 0 22px -8px var(--indigo),
     var(--dock-shadow);
 }
 
-/* Left rail: 2px. Sits in the card's 14px padding (4px in, aligned with the
- * input row now that the label row is gone), hidden at idle (scaleY 0), grows to
- * full height in 120ms on focus, stays while there is a draft, pulses slowly
- * (1.2s) while running. It frames the editable line only: `bottom` stops at the
- * context row (`--context-bar-h` + the row's 10px top margin + the card's 10px
- * bottom padding), so the rail never runs through the chips. */
-.composer-rail {
-  position: absolute;
-  left: 4px;
-  top: var(--dock-pad);
-  bottom: calc(var(--context-bar-h, calc(var(--context-row-h) + 7px)) + 20px);
-  width: 2px;
-  border-radius: 2px;
-  background: var(--border-strong);
-  transform: scaleY(0);
-  transform-origin: center;
-  transition:
-    transform 120ms ease-out,
-    background-color 120ms ease;
-  pointer-events: none;
+/* Running breathes the halo only — the border colour is flat `--indigo`, the
+ * alpha drifts 0.10 ↔ 0.24 so it reads as "alive", not as an alarm. */
+.composer[data-state='running'] {
+  animation: composer-edge-breathe 2.4s ease-in-out infinite;
 }
 
-.composer:focus-within .composer-rail,
-.composer[data-state='has-text'] .composer-rail,
-.composer[data-state='running'] .composer-rail {
-  transform: scaleY(1);
-  background: var(--indigo);
-}
-
-.composer[data-state='running'] .composer-rail {
-  animation: composer-rail-pulse 1.2s ease-in-out infinite;
-}
-
-.composer[data-state='offline'] .composer-rail {
-  transform: scaleY(1);
-  background: var(--line);
-}
-
-@keyframes composer-rail-pulse {
+@keyframes composer-edge-breathe {
   0%,
   100% {
-    opacity: 1;
+    box-shadow:
+      0 0 22px -8px color-mix(in srgb, var(--indigo) 10%, transparent),
+      var(--dock-shadow);
   }
   50% {
-    opacity: 0.45;
+    box-shadow:
+      0 0 26px -6px color-mix(in srgb, var(--indigo) 24%, transparent),
+      var(--dock-shadow);
   }
 }
 
@@ -5746,12 +5734,6 @@ kbd {
     margin: 0 auto max(12px, env(safe-area-inset-bottom, 0px) + 8px);
   }
 
-  .composer-rail {
-    left: 4px;
-    top: var(--dock-pad);
-    bottom: calc(var(--context-bar-h, calc(var(--context-row-h) + 7px)) + 20px);
-  }
-
   .queue-bar {
     width: calc(100% - 24px);
     margin: 0 auto 8px;
@@ -6008,21 +5990,20 @@ kbd {
     animation: none;
   }
 
-  /* Composer: no growth, no badge fade; running rail frozen at 70%. */
+  /* Composer: no growth, no badge fade; the running edge freezes flat. */
   .composer,
-  .composer-rail,
   .composer-send {
     transition: none;
   }
 
-  .composer:focus-within .composer-rail,
-  .composer[data-state='has-text'] .composer-rail {
-    transform: scaleY(1);
-  }
-
-  .composer[data-state='running'] .composer-rail {
+  /* Running still reads as "alive" through the blue edge + a static ring; only
+   * the breath stops. (No keyframe is referenced inside this block.) */
+  .composer[data-state='running'] {
     animation: none;
-    opacity: 0.7;
+    box-shadow:
+      0 0 0 2px var(--indigo-dim),
+      0 0 22px -8px color-mix(in srgb, var(--indigo) 12%, transparent),
+      var(--dock-shadow);
   }
 
   .composer-send[data-tone='filled'] .composer-send-glyph,

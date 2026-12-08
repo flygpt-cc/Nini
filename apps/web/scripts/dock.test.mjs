@@ -262,27 +262,30 @@ test('5. 表面是 raised-2 + 渐变，阴影两层（深色另有顶部内高�
 /* D. 焦点：indigo 下边框 + 外环；reduced-motion 有兜底                        */
 /* -------------------------------------------------------------------------- */
 
-test('6. focus-within 保留 indigo 下边框，另加外环，且不与阴影互相覆盖', () => {
-  // 既有品牌规则仍在（三条状态共享）。
+test('6. 激活态是整圈 indigo 边框；focus 另加外环 + 光晕，不与阴影互相覆盖', () => {
+  // 2026-12-08：左侧竖线删除后，三条状态共享同一条 1px indigo 边框（整圈）。
   assert.match(
     CSS,
-    /\.composer:focus-within,\s*\.composer\[data-state='has-text'\],\s*\.composer\[data-state='running'\] \{[\s\S]*?border-bottom-color: var\(--indigo\)/,
+    /\.composer\[data-state='focus'\],\s*\n\.composer\[data-state='has-text'\],\s*\n\.composer\[data-state='running'\] \{\s*\n\s*border-color: var\(--indigo\)/,
   );
-  // 外环：追加在 --dock-shadow 之前，不替换它。
-  const focus = norm(ruleBody(CSS, '.composer:focus-within', 0, { topLevel: true }));
-  assert.match(focus, /box-shadow: 0 0 0 2px var\(--indigo-dim\), var\(--dock-shadow\)/);
+  assert.doesNotMatch(CSS, /border-bottom-color: var\(--indigo\)/, '不再只点亮底边');
+  // 外环 + 光晕：追加在 --dock-shadow 之前，不替换它。
+  const focus = norm(ruleBody(CSS, ".composer[data-state='focus']", 0, { topLevel: true }));
+  assert.match(focus, /box-shadow: 0 0 0 2px var\(--indigo-dim\), 0 0 22px -8px/);
+  assert.match(focus, /var\(--dock-shadow\)/);
   assert.match(norm(ruleBody(CSS, ':root', 0, { topLevel: true })), /--indigo-dim: rgb\(91 91 245 \/ 45%\)/);
   // 过渡只动 border-color / box-shadow，不是全局 all。
   assert.match(
     norm(ruleBody(CSS, '.composer', 0, { topLevel: true })),
-    /transition: border-bottom-color 120ms ease, box-shadow 150ms ease/,
+    /transition: border-color 160ms ease, box-shadow 200ms ease/,
   );
 
-  // reduced-motion：卡片不再过渡，但外环规则本身还在（不是把焦点态删掉）。
-  const reduced = CSS.slice(CSS.indexOf('@media (prefers-reduced-motion: reduce)', CSS.lastIndexOf('composer-rail-pulse')));
-  assert.match(reduced, /\.composer,\s*\.composer-rail,\s*\.composer-send \{\s*transition: none/);
-  // 兜底：同一份 CSS 里外环规则存在。
-  assert.match(CSS, /\.composer:focus-within \{\s*box-shadow:/);
+  // reduced-motion：卡片不再过渡，但外环/呼吸的静态兜底还在（不是把状态删掉）。
+  const reduced = CSS.slice(CSS.lastIndexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(reduced, /\.composer,\s*\n\s*\.composer-send \{\s*transition: none/);
+  // 兜底：跑动呼吸停掉、保留静态外环。
+  assert.match(reduced, /\.composer\[data-state='running'\] \{\s*animation: none/);
+  assert.match(CSS, /\.composer\[data-state='focus'\] \{\s*box-shadow:/);
 });
 
 /* -------------------------------------------------------------------------- */
@@ -351,11 +354,11 @@ test('10. --context-bar-h 仍被手机端定位规则引用（降级路径）', 
   // 兜底表达式里还看得到它，保证 publish 顺序变化时不会跳成 0。
   assert.match(norm(ruleBody(narrow, '.modal-backdrop')), /--context-bar-h/);
   assert.match(norm(ruleBody(narrow, '.modal')), /--context-bar-h/);
-  // ContextBar 仍然发布它（卡片左轨也靠它收在分隔线之上）。
+  // ContextBar 仍然发布它（手机端弹层靠它算底栏兜底高度；左轨已删除）。
   assert.match(CONTEXT_BAR, /setProperty\(\s*'--context-bar-h'/);
   assert.match(
-    norm(ruleBody(CSS, '.composer-rail', 0, { topLevel: true })),
-    /bottom: calc\(var\(--context-bar-h,/,
+    norm(ruleBody(narrow, '.modal-backdrop')),
+    /var\(\s*--composer-dock-h, calc\(var\(--composer-h, 0px\) \+ var\(--context-bar-h, 0px\)\)\s*\)/,
   );
 });
 
