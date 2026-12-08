@@ -52,6 +52,7 @@ from .errors import (
 from .protocol import session_from_wire
 from .registry import AgentRegistry, UnknownAgent
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
+from .session_cache import SessionRowCache
 
 log = logging.getLogger("nini_adapter.router")
 
@@ -219,11 +220,19 @@ class AgentRouter:
         registry: AgentRegistry,
         *,
         bindings: SessionBindings | None = None,
+        sessions_cache: SessionRowCache | None = None,
         workspace: str | None = None,
         event_buffer: int = EVENT_BUFFER,
     ) -> None:
         self.registry = registry
         self.bindings = bindings if bindings is not None else SessionBindings()
+        #: The durable half of ``_sessions``: ``<home>/agent_sessions.json`` beside
+        #: the bindings file, so a row outlives the daemon that saw it.
+        self.sessions_cache = (
+            sessions_cache
+            if sessions_cache is not None
+            else SessionRowCache.beside(self.bindings.path)
+        )
         self.workspace = workspace or registry.workspace
         self.capabilities: dict[str, Any] = {"agents.multi": True, "agents.items": True}
         if registry.core_spec() is not None:
@@ -238,8 +247,10 @@ class AgentRouter:
         self._seq = 0
         self._pumps: dict[str, asyncio.Task[None]] = {}
         #: Last known session rows, so a session does not vanish from the list
-        #: when its agent is reaped for being idle.
-        self._sessions: dict[str, WireSession] = {}
+        #: when its agent is reaped for being idle — or when the *daemon* is
+        #: restarted (seeded from :attr:`sessions_cache`, and written back on every
+        #: remember). Memory alone is why sleeping agents lost their history.
+        self._sessions: dict[str, WireSession] = self.sessions_cache.rows()
         #: ``request_id → agent id``, learned from `permission.requested`.
         self._perm_agent: dict[str, str] = {}
         #: ``agent id → pending login``. Set by an `adapter.auth_required` event
@@ -472,8 +483,7 @@ class AgentRouter:
         elif type_ == "session.deleted":
             key = data.get("session_id") or session
             if isinstance(key, str):
-                self._sessions.pop(key, None)
-                self.bindings.drop(key)
+                self._forget(key)
         elif type_ == "permission.requested":
             request = data.get("request")
             if isinstance(request, Mapping):
@@ -528,7 +538,47 @@ class AgentRouter:
             session.agent = agent
             self.bindings.set(session.id, agent)
         self._sessions[session.id] = session
+        # Durable too: the row is what a list shows while its agent sleeps, and it
+        # has to survive the daemon being restarted (see `sessions_cache`).
+        self.sessions_cache.put(session)
         return session
+
+    def _forget(self, session_id: str) -> None:
+        """Drop a session everywhere: memory, disk cache and routing binding.
+
+        One helper because the three must agree — a cached row that outlives its
+        binding would be listed and then 404 on the first read, and a row left in
+        the file would come back after the next restart.
+        """
+        self._sessions.pop(session_id, None)
+        self.sessions_cache.drop(session_id)
+        self.bindings.drop(session_id)
+
+    def _cached_owner(self, session_id: str) -> str | None:
+        """The agent a cached row names, when that agent is still configured.
+
+        A cache row's ``agent`` was stamped by the router the moment the owning
+        agent claimed the session, so it is a recorded routing fact — not a guess
+        like "whichever profile is default now". It is consulted only when
+        ``agents.json`` has **no** binding for the id (a map lost, truncated or
+        written by a daemon that died between the two files): the session is then
+        still usable instead of 404ing while it sits in the list.
+
+        A binding always wins (it is the promise the last successful route made),
+        and an agent that is no longer configured is **not** invented: the row is
+        still listed, and the call stays a miss.
+        """
+        cached = self._sessions.get(session_id)
+        owner = cached.agent if cached is not None else None
+        if not isinstance(owner, str) or not owner:
+            return None
+        try:
+            self.registry.spec(owner)
+        except UnknownAgent:
+            return None
+        log.info("re-binding %s to %s from the session cache (no agent binding)", session_id, owner)
+        self.bindings.set(session_id, owner)
+        return owner
 
     def _claim(self, raw: Any, *, agent_id: str | None) -> WireSession | None:
         """Remember a row only if its id is not already another agent's session.
@@ -574,6 +624,11 @@ class AgentRouter:
         not own is exactly the bug this guard exists to stop.
         """
         agent_id = self.bindings.get(session_id)
+        if agent_id is None:
+            # Not a binding, but the router may still know whose row this is: a
+            # session listed from the cache after a restart routes back to the
+            # agent that claimed it (never to "whatever is default now").
+            agent_id = self._cached_owner(session_id)
         adopted = False
         if agent_id is None:
             core = self.registry.core_spec()
@@ -650,9 +705,16 @@ class AgentRouter:
 
         Listing never cold-starts an agent: a session of a sleeping agent keeps
         its last known row (title, status) and is refreshed on the first call
-        that actually needs that agent.
+        that actually needs that agent. The rows come from memory and, across a
+        daemon restart, from ``<home>/agent_sessions.json`` — that is what makes
+        "my history is gone after a restart" impossible for an agent that simply
+        is not up yet.
         """
         rows: dict[str, WireSession] = {}
+        #: Agents that answered this listing. A cached row whose owner is in here
+        #: was *not* reported by the agent that owns it, so it is gone there; only
+        #: a row of an agent that is not up falls back to the cache.
+        listed: set[str] = set()
         for agent_id in self.registry.running():
             runtime = self.registry.runtime(agent_id)
             try:
@@ -660,6 +722,7 @@ class AgentRouter:
             except Exception as exc:  # one broken agent must not blind the list
                 log.warning("agent %s did not list sessions: %s", agent_id, exc)
                 continue
+            listed.add(agent_id)
             # A row another agent's conversation was *imported* under (core
             # keeps `oc_*` copies of opencode sessions) is not this agent's own
             # session: listing it would bind it to core and hand it back as a
@@ -672,7 +735,17 @@ class AgentRouter:
                 if claimed is not None:
                     rows[claimed.id] = claimed
         for session_id, cached in self._sessions.items():
-            rows.setdefault(session_id, cached)
+            if session_id in rows:
+                continue
+            owner = cached.agent or self.bindings.get(session_id)
+            if owner is not None and owner in listed:
+                # Its agent is up and did not report it: the row was deleted there.
+                continue
+            rows[session_id] = cached
+        # Merge done: persist what was just learned (a row first seen through a
+        # live list, or one remembered by a detail read, must be on disk for the
+        # next boot). Cheap no-op when nothing changed.
+        self.sessions_cache.flush()
         # Contract §32: the first PINNED_LIMIT pins belong to the `pinned`
         # block, never to `items`. The cache above can hold a pinned row (a
         # detail/pin call remembered it), and core's own list already lifts its
@@ -1394,8 +1467,7 @@ class AgentRouter:
                 await runtime.delete_session(session_id)
         finally:
             # Gone either way: an agent that says "no such session" is right too.
-            self._sessions.pop(session_id, None)
-            self.bindings.drop(session_id)
+            self._forget(session_id)
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[WireMessage]:
         """Mirror `RemoteRuntime.list_messages`: adapter v1 has no `before` cursor."""
