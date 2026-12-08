@@ -745,7 +745,9 @@ async function runSteerHintScenario({ runner, cdp, base, service }) {
 
   // --- nini: steer works, so that line must NOT appear --------------------
   {
-    const { page, evaluate, check } = await openConsole('nini');
+    // No screenshot here: the assertion pair below is the whole point, and the
+    // opencode page above already carries the visual evidence.
+    const { evaluate, check } = await openConsole('nini');
     runner.check(
       'nini 会话不显示「该 agent 不支持插话」',
       (await evaluate(`!document.querySelector('[data-composer-steer-hint="unavailable"]')`)) === true,
