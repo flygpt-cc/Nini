@@ -698,6 +698,8 @@ def project_mode(config: Config | None = None) -> bool:
         return False
     if os.environ.get("NINI_SERVICE_URL", "").strip():
         return False
+    if os.environ.get("NINI_URL", "").strip():
+        return False
     if config is not None:
         return not getattr(config, "service_url_explicit", False)
     try:

@@ -30,6 +30,7 @@ import httpx
 import typer
 
 from nini_cli import __version__, ui
+from nini_cli.config import read_service_record
 from nini_cli.i18n import t
 
 
@@ -297,12 +298,12 @@ def write_service_state(home: Path, payload: dict[str, object] | None) -> None:
 
 
 def read_service_state(home: Path) -> dict[str, object]:
-    """The recorded start parameters, or ``{}`` on a pre-restart install."""
-    try:
-        payload = json.loads(service_state_path(home).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return payload if isinstance(payload, dict) else {}
+    """The recorded start parameters, or ``{}`` on a pre-restart install.
+
+    One reader for the whole CLI (``nini config``'s address resolution and
+    ``nini restart``'s replay both go through :func:`config.read_service_record`).
+    """
+    return read_service_record(home)
 
 
 def live_pid(home: Path) -> int | None:

@@ -6,6 +6,7 @@ single shell can point at a different daemon without editing the file.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -14,6 +15,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_SERVICE_URL = "http://127.0.0.1:4096"
+#: ``nini serve --detach`` records the daemon it started here (see
+#: :mod:`nini_cli.commands.serve`). When no explicit URL is configured, this
+#: record — while its pid is alive — is the authoritative address of the running
+#: daemon, so a `--port 4177` start is not mistaken for the 4096 default.
+SERVICE_STATE_NAME = "service.json"
 #: The relay every install uses unless configured otherwise (mirrors the
 #: daemon's `nini_service.relay.DEFAULT_RELAY_URL`). Client-side only: it is what
 #: `nini pair` hands to a pre-v1.2 daemon and what `status` / `doctor` label.
@@ -48,6 +54,75 @@ def nini_home() -> Path:
 
 def config_path() -> Path:
     return nini_home() / "config.toml"
+
+
+def _pid_alive(pid: int) -> bool:
+    """Same "is this process still there" test as ``serve._live_pid``."""
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _dial_host(host: str) -> str:
+    """The address a client dials for a bind host (``0.0.0.0`` → loopback)."""
+    return "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
+
+
+def read_service_record(home: Path | None = None) -> dict[str, object]:
+    """Parse ``<home>/service.json`` (the daemon start record) or ``{}``.
+
+    Missing, unreadable or non-object JSON is treated as "no record"; a broken
+    file must never raise here (``nini status`` on a half-written file still has
+    to work).
+    """
+    path = (home or nini_home()) / SERVICE_STATE_NAME
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def service_address_from_record(record: object) -> tuple[str, int] | None:
+    """Validated ``(host, port)`` from a service record, or ``None`` if broken.
+
+    ``bool`` is an ``int`` subclass and a string port is a hand-edit / partial
+    write, so both are rejected: the caller falls back to the documented default
+    rather than dialing a bogus endpoint. Liveness is *not* checked here — this
+    is the parser ``nini restart`` shares to replay the last address.
+    """
+    if not isinstance(record, dict):
+        return None
+    host = record.get("host")
+    if not isinstance(host, str) or not host.strip():
+        return None
+    port = record.get("port")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        return None
+    return host.strip(), port
+
+
+def service_url_from_state(home: Path | None = None) -> str | None:
+    """The URL of the daemon recorded in ``service.json`` **while it is alive**.
+
+    Client commands (`status`, `ls`, …) use this to follow ``nini serve
+    --detach --port 4177`` instead of the 4096 default on the same machine. A
+    record whose pid is gone (the daemon stopped) or whose host/port is invalid
+    yields ``None`` so the caller keeps its default — never a stale endpoint.
+    """
+    record = read_service_record(home)
+    address = service_address_from_record(record)
+    if address is None:
+        return None
+    pid = record.get("pid")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    if not _pid_alive(pid):
+        return None
+    host, port = address
+    return f"http://{_dial_host(host)}:{port}"
 
 
 @dataclass(slots=True)
@@ -213,7 +288,7 @@ def load_config(path: str | Path | None = None) -> Config:
         config.auto_start = _bool(raw, "auto_start", resolved, config.auto_start)
         _appearance(raw, resolved, config)
 
-    env_url = os.environ.get("NINI_SERVICE_URL")
+    env_url = os.environ.get("NINI_SERVICE_URL") or os.environ.get("NINI_URL")
     if env_url:
         config.service_url = env_url
         config.service_url_explicit = True
@@ -223,6 +298,17 @@ def load_config(path: str | Path | None = None) -> Config:
     env_relay = os.environ.get("NINI_RELAY_URL")
     if env_relay is not None:
         _apply_relay(config, env_relay, "env")
+
+    # An explicitly configured URL (file/env) is a contract and always wins.
+    # Otherwise the daemon that `nini serve --detach` recorded in service.json
+    # — while its pid is alive — is the authoritative address, so a non-default
+    # `--port 4177` start is not missed by `status`/`ls`/etc. The record lives
+    # next to the config file (`<home>/service.json`), so an explicit config path
+    # keeps the lookup isolated to that directory.
+    if not config.service_url_explicit:
+        recorded_url = service_url_from_state(resolved.parent)
+        if recorded_url:
+            config.service_url = recorded_url
 
     config.service_url = config.service_url.rstrip("/")
     return config
@@ -346,6 +432,7 @@ __all__ = [
     "LANGUAGE_MODES",
     "RELAY_OFF_VALUES",
     "SCROLLBAR_MODES",
+    "SERVICE_STATE_NAME",
     "SPLASH_MS_DEFAULT",
     "SPLASH_MS_MAX",
     "SPLASH_MS_MIN",
@@ -354,6 +441,9 @@ __all__ = [
     "config_path",
     "load_config",
     "nini_home",
+    "read_service_record",
     "relay_off",
+    "service_address_from_record",
+    "service_url_from_state",
     "set_appearance_language",
 ]

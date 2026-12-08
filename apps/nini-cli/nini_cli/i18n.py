@@ -940,8 +940,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "nini-cli was upgraded, but the restart failed: {detail} (retry with `nini restart`)",
     ),
     "cli.hint.startService": (
-        "先启动一个：`nini serve`，或设置 NINI_SERVICE_URL",
-        "start one with `nini serve`, or set NINI_SERVICE_URL",
+        "还没有正在运行的 daemon：先 `nini serve --detach --workspace <项目>`"
+        "（0.4.12+ 也可 `nini restart`），或设置 NINI_SERVICE_URL",
+        "no daemon is running: start one with "
+        "`nini serve --detach --workspace <project>` (0.4.12+ also `nini restart`), "
+        "or set NINI_SERVICE_URL",
     ),
     # Delayed stderr line (`nini_cli.progress`) while a command waits on the
     # daemon; stdout is never touched, so `--json` stays parseable.
@@ -1027,6 +1030,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.status.relayWaiting": ("已启用，未连接", "enabled, not connected"),
     "cli.status.relayConnectedShort": ("已连接", "connected"),
     "cli.status.relayWaitingShort": ("已启用，未连接", "enabled, not connected"),
+    "cli.status.stoppedRecord": (
+        "daemon 未运行（上次 `nini serve` 记录的 {url} 已停止，pid 已退出）",
+        "daemon not running (the last `nini serve` recorded {url}; its pid has exited)",
+    ),
     "cli.status.tokenMissing": ("缺失（运行 `nini serve` 生成）", "missing (run `nini serve`)"),
     "cli.status.tokenMode": ("权限 {mode} —— 应为 600", "mode {mode} — should be 600"),
     "cli.status.pidStale": ("{pid}（过期 pid 文件 {path}）", "{pid} (stale pid file {path})"),
