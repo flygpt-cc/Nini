@@ -595,6 +595,10 @@ class Agent:
         # Last finished turn per session, for `GET /api/sessions/{id}.last_turn`
         # (cold start shows "完成 · N 步" without replaying the whole event log).
         self._last_turns: dict[str, dict[str, Any]] = {}
+        # `/loop` round of the turn that is running, so `loop.auto_approved` can
+        # carry the round it belongs to (design §3.2: the audit joins rounds).
+        # Written by `start_round`, never persisted: the round is loop state.
+        self._loop_rounds: dict[str, int] = {}
         # -- mid-turn delivery (contract §36, design v1.5) ------------------
         # The turn phase the `auto` delivery decision reads (design §4.2):
         # ``idle`` is implicit (nothing in the map), the rest is written by the
@@ -859,6 +863,8 @@ class Agent:
         """
         message_id = message_id or new_id("msg")
         await self._insert_user_message(session_id, text, [], message_id, extra_data=extra_data)
+        if extra_data and isinstance(extra_data.get("loop_round"), int):
+            self._loop_rounds[session_id] = extra_data["loop_round"]
         self.start(session_id, message_id=message_id)
         return message_id
 
@@ -2933,6 +2939,10 @@ class Agent:
                     "tool": call.name,
                     "argv_digest": argv_digest(call.arguments),
                     "at": iso_now(),
+                    # The round the call belongs to (design §3.2: audit joins the
+                    # round ledger). Absent for a subagent session, whose id is the
+                    # one recorded — never the root's round by proxy.
+                    "round": self._loop_rounds.get(session_id),
                 },
             )
         if not outcome.allowed:

@@ -1467,6 +1467,30 @@ class AgentRouter:
             hook = self._loop_hook(runtime, "resume_loop")
             return await hook(session_id)
 
+    async def pause_loop(self, session_id: str) -> dict[str, Any]:
+        """Pause on the owning agent (keeps the grant; pause is not a stop)."""
+        async with self._use(session_id) as runtime:
+            hook = self._loop_hook(runtime, "pause_loop")
+            return await hook(session_id)
+
+    async def done_loop(self, session_id: str) -> dict[str, Any]:
+        """User-forced completion on the owning agent (clears the bypass)."""
+        async with self._use(session_id) as runtime:
+            hook = self._loop_hook(runtime, "done_loop")
+            return await hook(session_id)
+
+    async def loop_audit(
+        self, session_id: str, *, last: int = 50, round: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Audit rows from the owning agent's event log.
+
+        Read-only and session-scoped: an ACP agent answers ``501`` like every
+        other loop hook, because its event log is on the far side.
+        """
+        async with self._use(session_id) as runtime:
+            hook = self._loop_hook(runtime, "loop_audit")
+            return await hook(session_id, last=last, round=round)
+
     async def loop_status(self, session_id: str) -> dict[str, Any] | None:
         """The run's state from the owning agent, or ``None`` when there is none."""
         async with self._use(session_id) as runtime:

@@ -148,6 +148,17 @@ class StopLoopIn(BaseModel):
     reason: str | None = Field(default=None, max_length=200)
 
 
+class PatchLoopIn(BaseModel):
+    """Body of ``PATCH /api/sessions/{session_id}/loop``.
+
+    ``action`` is a plain string on purpose: an unknown value must answer the
+    documented ``422 bad_request`` from the route, not pydantic's generic
+    ``validation_error`` (the client switches on ``code``).
+    """
+
+    action: str = ""
+
+
 class ShellJobIn(BaseModel):
     """Body of ``POST /api/shell/jobs`` — a background command.
 
@@ -502,10 +513,16 @@ LOOP_ERROR_STATUS: dict[str, int] = {
     "loop_not_acknowledged": 409,
     "loop_already_running": 409,
     "loop_not_paused": 409,
+    "loop_not_running": 409,
     "loop_not_found": 404,
     "loop_unsupported": 501,
     "bad_request": 422,
 }
+
+#: What ``PATCH /loop`` accepts. ``resume`` shares the engine hook with
+#: ``POST .../loop/resume`` (same semantics, two doors) so a client that models
+#: the run as one resource does not need a second endpoint.
+LOOP_PATCH_ACTIONS = frozenset(("pause", "resume", "done"))
 
 
 def _supports_loop(runtime: Any) -> bool:
@@ -582,6 +599,23 @@ def _loop_hook_of(runtime: Any, name: str) -> Any:
             "this runtime cannot serve loop mode (no core loop support)",
         )
     return hook
+
+
+def _supports_loop_audit(runtime: Any) -> bool:
+    """True when the live runtime can answer ``GET .../loop/audit``.
+
+    The bit is never inferred from the route existing: a runtime that cannot
+    read the audit log would advertise an endpoint that answers 501 on click.
+    """
+    if not _supports_loop(runtime):
+        return False
+    probe = getattr(runtime, "loop_audit_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return callable(getattr(runtime, "loop_audit", None))
 
 
 @functools.cache
@@ -850,6 +884,12 @@ async def info(request: Request) -> dict[str, Any]:
     # per-session refusal stays possible even when the bit is on.
     if _supports_loop(runtime):
         capabilities.append("loop")
+    # The audit read (`GET .../loop/audit`) is a separate bit: a client may show
+    # the run chip without offering the audit trail, and only a runtime that can
+    # really answer it may advertise it. `loop.checks` is deliberately **not**
+    # advertised: verification commands are not implemented yet (docs/API.md §21).
+    if _supports_loop_audit(runtime):
+        capabilities.append("loop.audit")
     # Insights board: `GET /api/insights/context` reads the persisted event log.
     # Declared only when the events are on this machine (never in adapter mode,
     # where the numbers would describe someone else's log).
@@ -1857,6 +1897,61 @@ async def resume_loop(request: Request, session_id: str) -> dict[str, Any]:
     await _session_or_404(runtime, session_id)
     hook = _loop_hook_of(runtime, "resume_loop")
     return {"loop": await _loop_call(hook, session_id)}
+
+
+@router.patch("/sessions/{session_id}/loop")
+async def patch_loop(request: Request, session_id: str, body: PatchLoopIn) -> dict[str, Any]:
+    """One resource, three verbs (design §6.2):
+
+    * ``{"action": "pause"}`` → ``200``, ``status == "paused"``. Stops opening
+      rounds but **keeps the tool grant** (design §3.4: pause is not a stop), so
+      ``resume`` continues without a new acknowledgement. Pausing a paused run is
+      a 200 no-op; pausing a stopped/done run is ``409 loop_not_running``.
+    * ``{"action": "resume"}`` → the same engine call as ``POST .../loop/resume``
+      (``409 loop_not_paused`` when the run is not paused).
+    * ``{"action": "done"}`` → the user judges the run complete: ``status ==
+      "done"``, ``last_reason == "user_done"``, and the bypass is **cleared**.
+      Idempotent for an already-done run.
+
+    An unknown action is ``422 bad_request`` and changes nothing.
+    """
+    action = str(body.action or "").strip().lower()
+    if action not in LOOP_PATCH_ACTIONS:
+        raise ApiError(
+            422,
+            "bad_request",
+            f"unknown loop action {body.action!r} "
+            f"(allowed: {', '.join(sorted(LOOP_PATCH_ACTIONS))})",
+        )
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    hook_name = {"pause": "pause_loop", "resume": "resume_loop", "done": "done_loop"}[action]
+    hook = _loop_hook_of(runtime, hook_name)
+    return {"loop": await _loop_call(hook, session_id)}
+
+
+@router.get("/sessions/{session_id}/loop/audit")
+async def loop_audit(
+    request: Request,
+    session_id: str,
+    last: int = 50,
+    round: int | None = None,
+) -> dict[str, Any]:
+    """The newest ``loop.auto_approved`` calls of this session (read-only).
+
+    → ``{"items": [{"tool", "argv_digest", "at", "round"}, …]}``, oldest-first.
+    ``last`` defaults to 50 and is clamped to ``1..200``; ``round`` narrows to
+    one round. A session that never looped answers an empty list — auditing is a
+    read, not a resource that has to exist.
+
+    Only the digest is returned (``sha256(json(argv))[:16]``): argv may hold
+    secrets, so the audit trail is a one-way fingerprint, never the command.
+    """
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    hook = _loop_hook_of(runtime, "loop_audit")
+    items = await _loop_call(hook, session_id, last=last, round=round)
+    return {"items": list(items or [])}
 
 
 @router.get("/sessions/{session_id}/messages")

@@ -410,6 +410,20 @@ class CoreAgentRuntime:
         hook = self._loop_hook("resume_loop")
         return await hook(session_id)
 
+    async def pause_loop(self, session_id: str) -> dict[str, Any]:
+        hook = self._loop_hook("pause_loop")
+        return await hook(session_id)
+
+    async def done_loop(self, session_id: str) -> dict[str, Any]:
+        hook = self._loop_hook("done_loop")
+        return await hook(session_id)
+
+    async def loop_audit(
+        self, session_id: str, *, last: int = 50, round: int | None = None
+    ) -> list[dict[str, Any]]:
+        hook = self._loop_hook("loop_audit")
+        return await hook(session_id, last=last, round=round)
+
     async def loop_status(self, session_id: str) -> dict[str, Any] | None:
         hook = self._loop_hook("loop_status")
         return await hook(session_id)

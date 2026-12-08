@@ -1609,7 +1609,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/
 
 ---
 
-## 21. 托管循环 `/loop`（`POST/GET/DELETE /api/sessions/{id}/loop`）
+## 21. 托管循环 `/loop`（`POST/GET/PATCH/DELETE /api/sessions/{id}/loop`）
 
 `/loop` 是**受监督的自动循环**：给一个目标，服务端按「普通回合」一轮轮跑下去，直到预算用完、
 连续几轮没有进展、或者人按下停止。它不是新的执行模型——每一轮都是普通 `prompt` 回合（§28 队列、
@@ -1631,14 +1631,16 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/
 > 客户端在调用 `POST` 之前**必须**向用户明确展示上面这段，并且只有用户点了「我明白」才带
 > `acknowledged: true`；**不要**为了「少一次点击」默认带上它。
 
-### 21.1 四个端点
+### 21.1 端点
 
 | 方法 | 路径 | 语义 | 成功 |
 |---|---|---|---|
 | `POST` | `/api/sessions/{id}/loop` | 开启一轮循环 | `201 {"loop": <state>}` |
-| `GET` | `/api/sessions/{id}/loop` | 查询当前状态 | `200 {"loop": <state>}` / `{"loop": null}` |
+| `GET` | `/api/sessions/{id}/loop` | 查询当前状态（含 `rounds`/`spent`/`checks`） | `200 {"loop": <state>}` / `{"loop": null}` |
+| `PATCH` | `/api/sessions/{id}/loop` | `{"action": "pause" \| "resume" \| "done"}` | `200 {"loop": <state>}` |
 | `DELETE` | `/api/sessions/{id}/loop` | 停止（幂等） | `200 {"loop": <state>}` / `{"loop": null}` |
-| `POST` | `/api/sessions/{id}/loop/resume` | 继续一个 `paused` 的循环 | `200 {"loop": <state>}` |
+| `POST` | `/api/sessions/{id}/loop/resume` | 继续一个 `paused` 的循环（等价 `PATCH resume`） | `200 {"loop": <state>}` |
+| `GET` | `/api/sessions/{id}/loop/audit` | 审计：最近的自动放行记录 | `200 {"items": [...]}` |
 
 **没有循环不是错误**：`GET` 答 200 + `{"loop": null}`，客户端轮询时不把 404 当失败处理。
 `DELETE` 同样幂等——对一个从没开过循环（或已经 `stopped`/`done`）的会话调用也是 200。
@@ -1672,6 +1674,11 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/
       "force_converge_round": 12
     },
     "spent": {"rounds": 1, "no_progress": 0, "elapsed_ms": 0},
+    "rounds": [
+      {"round": 1, "phase": "explore", "reason": null, "steps": 0,
+       "started_at": "2026-12-07T14:05:31.51+00:00", "finished_at": null}
+    ],
+    "checks": [],
     "last_reason": null,
     "last_summary": ""
   }
@@ -1707,18 +1714,74 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/
 | `status` | `running` \| `paused` \| `stopped` \| `done` |
 | `budgets` | 本次生效的预算（含被覆盖的值与默认值） |
 | `spent` | `{"rounds": 已跑轮数, "no_progress": 连续无进展轮数, "elapsed_ms": 已用毫秒}` |
-| `last_reason` | 上一轮结束原因 / 停止原因（`stopped`、`budget_rounds`、`budget_wall`、`no_progress`、`error` …） |
+| `rounds` | 轮次账本，见下表；没有任何轮次记录时是 `[]`（**不编造**） |
+| `checks` | **恒为 `[]`**：验收命令（design §1.4 的机械层）尚未实现，字段先占位，客户端不要据此显示「x/y 通过」 |
+| `last_reason` | 上一轮结束原因 / 停止原因（`stopped`、`budget_rounds`、`budget_wall`、`no_progress`、`error`、`user_done` …） |
 | `last_summary` | 上一轮的机械摘要（原因 · 步数 · 有无工具成功 · 耗时），**不是模型写的散文** |
+
+`rounds[]` 的每一项：
+
+| 字段 | 说明 |
+|---|---|
+| `round` | 轮号（从 1 连续递增） |
+| `phase` | 该轮的阶段（`explore` / `converge`） |
+| `reason` | 该轮结束原因（回合 `turn.finished.reason`），未结束为 `null` |
+| `steps` | 该轮的步数（来自机械摘要，取不到就是 `0`） |
+| `started_at` / `finished_at` | 该轮开始 / 结束时间（ISO-8601，UTC）；未结束为 `null` |
+
+`rounds` 最多保留最近 200 条（防止 `sessions.metadata` 无限增长），默认 30 轮预算下不会触顶。
 
 `status` 的含义：
 
 - `running`：正在跑（可能正在执行某一轮，也可能在两轮之间）；
-- `paused`：**重启后从磁盘读回来的状态**。放行集合已随进程消失，所以它一定不是 `running`；
-  只有 `POST .../resume` 能让它继续；
+- `paused`：**重启后从磁盘读回来的状态**，或用户 `PATCH pause` 的结果。放行集合在进程内仍然有效
+  （`pause` 不摘授权），但**不会再开下一轮**；只有 `PATCH resume` / `POST .../resume` 能让它继续；
 - `stopped`：被 `DELETE`（或回合 `aborted`/`error`）终止；
-- `done`：预算用完（`budget_rounds` / `budget_wall` / `no_progress`）。
+- `done`：预算用完（`budget_rounds` / `budget_wall` / `no_progress`）或用户 `PATCH done`（`last_reason == "user_done"`）。
 
-### 21.3 停止：`DELETE /api/sessions/{id}/loop`
+### 21.3 暂停 / 继续 / 完成：`PATCH /api/sessions/{id}/loop`
+
+```bash
+curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"action": "pause"}' http://127.0.0.1:7654/api/sessions/ses_abc/loop | jq
+# {"loop": {"status": "paused", ...}}
+```
+
+| `action` | 语义 | 结果 |
+|---|---|---|
+| `pause` | 停止开下一轮；**不摘工具授权**（设计 §3.4：暂停 ≠ 停止，`resume` 无需重新确认）。已经在跑的那一轮允许跑完 | `200`，`status == "paused"` |
+| `resume` | 与 `POST .../loop/resume` 完全等价（同一个引擎调用） | `200`，`status == "running"`，轮号 +1 |
+| `done` | 用户**强制判完成**：状态置 `done`、`last_reason == "user_done"`，**先摘授权再中止当前回合**（同 `DELETE` 的顺序） | `200`，`status == "done"` |
+
+幂等性：
+
+- `pause` 对已 `paused` 的循环 = 200，不重复发事件；对 `stopped` / `done` → `409 loop_not_running`
+  （生命周期已经结束，暂停没有意义）。
+- `done` 对已 `done` 的循环 = 200（状态与 `last_reason` 不变，不会再中止一次）。
+- `resume` 对非 `paused` → `409 loop_not_paused`（与 `POST .../resume` 一致）。
+- 未知 `action`（含空串）→ `422 bad_request`，**什么都没变**。
+
+> **暂停不清授权，停止/完成才清**：`pause` 特意不调用 `end_bypass`，这样 `resume` 上来就能继续
+> （设计 §3.4「暂停不等于停止授权」）；`done` / `DELETE` 才是「结束」，先摘放行再 abort。
+
+### 21.4 审计：`GET /api/sessions/{id}/loop/audit?last=50&round=3`
+
+```json
+{"items": [
+  {"tool": "bash",  "argv_digest": "cbd58faf921eae91", "at": "2026-12-08T02:11:07.31+00:00", "round": 2},
+  {"tool": "write", "argv_digest": "0123456789abcdef", "at": "2026-12-08T02:11:09.02+00:00", "round": 2}
+]}
+```
+
+- 数据源是**事件日志**里的 `loop.auto_approved`（不是内存、不是新表），只读。
+- `last` 默认 `50`，按 `1..200` **夹取**（`0` → 1，`9999` → 200），不报错。
+- `round=<n>` 只看某一轮；此时窗口取最近 200 条再按 `round` 过滤，再取 `last` 条。
+- 按 `seq` 升序（旧 → 新），可直接追加渲染。
+- 只有 `argv_digest`（`sha256(json(argv))[:16]`），**没有 argv 原文**——参数里可能带密钥。
+- 从没 loop 过的会话 → `200 {"items": []}`（审计是读，不是必须存在的资源）。
+- 子代理会话的放行记录挂在**子会话 id** 下（设计 §3.2），不在 root 的列表里。
+
+### 21.5 停止：`DELETE /api/sessions/{id}/loop`
 
 body 可选：`{"reason": "user"}`（不传就是 `"stopped"`）。返回最终状态：
 
@@ -1729,29 +1792,46 @@ body 可选：`{"reason": "user"}`（不传就是 `"stopped"`）。返回最终�
 停止的语义是**先摘放行、再中止回合**：正在执行的工具不会在 abort 收尾期间再被自动放行一次。
 再次 `DELETE` 仍返回 200（幂等）；对一个从没开过循环的会话，返回 `{"loop": null}`。
 
-### 21.4 继续：`POST /api/sessions/{id}/loop/resume`
+### 21.6 继续：`POST /api/sessions/{id}/loop/resume`
 
 只对 `paused` 有效：→ `200 {"loop": state}`，`status == "running"`，轮号 +1。
 对 `running` / `stopped` / `done` 调用 → `409 loop_not_paused`（已经结束的循环必须**重新开启**
 并重新确认，不能"续跑"）。恢复时如果墙钟/轮数预算已耗尽，会直接结束并返回 `done` 状态。
 
-### 21.5 错误码
+与 `PATCH {"action":"resume"}` 完全等价（两条门、一个引擎调用），保留旧路径是为了不破坏已上线的客户端。
+
+### 21.7 错误码
 
 | 端点 | 条件 | `code` | HTTP |
 |---|---|---|---|
 | 全部 | 会话不存在 | `not_found` | 404 |
 | `POST` | `goal` 为空/空白、`budgets` 不是对象、未知键、非数字 | `bad_request` | 422 |
+| `PATCH` | `action` 不是 `pause` / `resume` / `done`（含缺失、空串） | `bad_request` | 422 |
 | `POST` | `acknowledged` 缺失或不是 `true` | `loop_not_acknowledged` | 409 |
 | `POST` | 该会话已经有一个 `running` 的循环 | `loop_already_running` | 409 |
-| `POST` / `DELETE` / `GET` / `resume` | 会话归属的 agent 不支持 `/loop`（opencode / ACP） | `loop_unsupported` | 501 |
-| `resume` | 当前不是 `paused` | `loop_not_paused` | 409 |
-| `resume` | 该会话从来没有循环 | `loop_not_found` | 404 |
+| `POST` / `PATCH` / `DELETE` / `GET` / `resume` / `audit` | 会话归属的 agent 不支持 `/loop`（opencode / ACP） | `loop_unsupported` | 501 |
+| `resume` / `PATCH resume` | 当前不是 `paused` | `loop_not_paused` | 409 |
+| `PATCH pause` | 当前不是 `running`（已 `stopped` / `done`） | `loop_not_running` | 409 |
+| `PATCH done` | 当前是 `stopped`（已结束的生命周期不能再判完成） | `loop_not_running` | 409 |
+| `resume` / `PATCH` / `DELETE` / `audit` | 该会话从来没有循环 | `loop_not_found` | 404（`audit` 答 `{"items": []}`，不报错） |
 | `POST` | 该会话有回合正在跑（不是循环引起的，例如用户自己的提问） | `session_busy` | 409 |
 
-`loop_not_acknowledged` / `loop_already_running` / `loop_not_paused` 都是 **409 而不是 500**：
-它们是"客户端可以处理的拒绝"，不是引擎故障。
+`loop_not_acknowledged` / `loop_already_running` / `loop_not_paused` / `loop_not_running` 都是
+**409 而不是 500**：它们是"客户端可以处理的拒绝"，不是引擎故障。
 
-### 21.6 多 agent：一个会话能不能 loop，看它归属谁
+### 21.8 能力位
+
+`GET /api/info.capabilities` 里与 `/loop` 有关的只有两位：
+
+| 位 | 何时出现 | 含义 |
+|---|---|---|
+| `loop` | 有一个**能服务它**的在线 agent（core） | 可以开循环；ACP 会话仍然 501 |
+| `loop.audit` | 同上，且运行时能读审计日志 | 可以调 `GET .../loop/audit` |
+
+**没有 `loop.checks`**：验收命令（`--check`、机械层 `done` 判定）还没实现，`state.checks` 恒为 `[]`；
+一个点了就 501 / 永远空的入口等于撒谎，所以不宣告。等验收层落地再补这位。
+
+### 21.9 多 agent：一个会话能不能 loop，看它归属谁
 
 `/loop` 需要引擎（`nini_core`）的回合调度器与权限管理器，所以**只有 core 会话能 loop**。
 `GET /api/info.capabilities` 含 `loop` 只说明"这个 daemon 里至少有一个 agent 能服务它"：
@@ -1760,16 +1840,21 @@ body 可选：`{"reason": "user"}`（不传就是 `"stopped"`）。返回最终�
 - 纯 ACP daemon（没有 `transport = "core"` 的配置）→ 位不在，客户端不要画入口；
 - **opencode / ACP 会话即使位在也调不通**：`POST .../loop` → `501 loop_unsupported`。
   放行是按会话（含子代理树）授予的，一个 opencode 会话不能因为隔壁 nini 支持就被允许 `/loop`。
-  `GET` / `DELETE` / `resume` 对这类会话同样是 501（服务端没法回答"它有没有循环"）。
+  `GET` / `PATCH` / `DELETE` / `resume` / `audit` 对这类会话同样是 501。
 
-### 21.7 事件
+### 21.10 事件
+
+只列**现在真的会发**的事件；设计文档里的 `loop.phase` / `loop.checks.verified` / `loop.ack` /
+`loop.blocked` / `loop.budget` 属于后续阶段，服务端尚未发布，客户端不要订阅期待值。
 
 | 事件 | 时机 | `data` |
 |---|---|---|
 | `loop.started` | 状态与放行建立之后、第一轮开始之前 | `{goal, phase, budgets}` |
 | `loop.round` | 每一轮开始，**先于**该轮的 `turn.started` | `{round, phase}` |
-| `loop.auto_approved` | 每次工具被放行 | `{message_id, tool, argv_digest, at}`（只有 argv 的指纹） |
-| `loop.finished` | 结束（停止/预算/无进展/错误） | `{reason, round, phase, elapsed_ms}` |
+| `loop.auto_approved` | 每次工具被放行 | `{message_id, tool, argv_digest, at, round}`（只有 argv 的指纹；子会话的 `round` 为 `null`） |
+| `loop.paused` | `PATCH pause` 生效 | `{round, phase}` |
+| `loop.resumed` | 从 `paused` 恢复、开下一轮之前 | `{round, phase}` |
+| `loop.finished` | 结束（停止/预算/无进展/错误/用户判完成） | `{reason, round, phase, elapsed_ms}`；用户 `done` 时另有 `by: "user"`，`reason` 仍是闭集里的 `done` |
 
 一轮的真实序列（`max_rounds=1` 的 echo 回合，从集成测试抓取）：
 
@@ -1784,16 +1869,29 @@ seq=66  loop.finished   {"reason": "budget_rounds", "round": 1, "phase": "explor
 有工具被放行时，`loop.auto_approved` 会出现在 `turn.started` 与 `turn.finished` 之间：
 
 ```text
-loop.auto_approved {"tool": "bash", "argv_digest": "cbd58faf921eae91", "message_id": "msg_…"}
+loop.auto_approved {"tool": "bash", "argv_digest": "cbd58faf921eae91", "round": 2, "message_id": "msg_…"}
 ```
 
-### 21.8 客户端接线
+### 21.11 状态落点（当前，后续迁移）
+
+**现在**：loop 状态与轮次账本写在 `sessions.metadata.loop`（临时落点）。审计记录不在这里，
+在 `events` 表（`loop.auto_approved`）。这是为了让接口先跑通，代价是：没法按 `status` 扫表恢复、
+和 `sessions.metadata` 作为 import 留证的语义混在一起。
+
+**后续**：迁到独立的三张表（`loop_runs` / `loop_rounds` / `loop_checks`，schema v9，见设计文档 §1.2）。
+迁移是单独任务，**不改本节的 HTTP 形状**——客户端不应依赖落点。
+
+### 21.12 客户端接线
 
 - 先看 `capabilities` 有没有 `loop`；没有就**完全不画**这个入口（不要靠 501 探测）。
 - 开启前弹出风险说明，用户确认后才发 `acknowledged: true`；收到 409 `loop_not_acknowledged`
   说明客户端漏了这个确认，**不要**自动重试成 `true`。
 - 展示状态用 `GET .../loop` 轮询 + 订阅 `loop.*` 事件（两者不冲突：事件只是实时推送）。
 - `status` 是 `paused` 的会话在重启后出现，界面上应是「已暂停，是否继续」而不是「正在运行」。
+- 「暂停」用 `PATCH pause`（授权还在，恢复不需要重新确认）；「停止」用 `DELETE`；
+  「我已经满意了」用 `PATCH done`（会清授权，之后要跑就是新的一轮 `/loop`）。
+- 审计面板调 `GET .../loop/audit?last=50`，只有 digest，不要指望显示命令原文。
+- `checks` 目前恒为 `[]`：**不要**画「x/y 通过」的进度；这是未实现，不是都通过。
 - 停止永远是 `DELETE .../loop`（用户随时可以按），并且可以重复按。
 
 ---
