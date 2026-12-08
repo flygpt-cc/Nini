@@ -104,6 +104,15 @@ from nini_adapter.server import PINNED_LIMIT, SESSION_TITLE_MAX, _scope_items, _
 from nini_protocol import Message, Part, Session, SessionStatus, TurnReason, utcnow
 
 from . import mapping, paging
+from .authstate import (
+    DEFAULT_AUTH_COOLDOWN,
+    AuthAttempt,
+    clear_auth_attempt,
+    cooldown_remaining,
+    read_auth_attempt,
+    record_auth_attempt,
+    remember_auth_url,
+)
 from .history import ReplayRecorder, TranscriptDB, clamp_page
 from .session_db import SessionDB
 from .session_index import SESSION_INDEX_CAPACITY, SessionIndex
@@ -188,6 +197,8 @@ class AcpAuthRequired(AdapterError):
         auth_url: str | None = None,
         acp_code: int | None = None,
         acp_message: str | None = None,
+        last_attempt: str | None = None,
+        retry_after: float | None = None,
     ) -> None:
         data: dict[str, Any] = {"code": AUTH_REQUIRED}
         if method is not None:
@@ -200,6 +211,12 @@ class AcpAuthRequired(AdapterError):
             data["acp_code"] = acp_code
         if acp_message:
             data["acp_message"] = acp_message
+        if last_attempt:
+            # Set when the cooldown (not a live login) is why nothing was started:
+            # the host can show "上次尝试 20:52" instead of a bare "failed".
+            data["last_attempt"] = last_attempt
+        if retry_after is not None:
+            data["retry_after"] = int(max(0.0, retry_after))
         super().__init__(message, data=data)
 
 
@@ -314,6 +331,7 @@ class AcpBridge(AdapterServer):
         auth_timeout: float = DEFAULT_AUTH_TIMEOUT,
         auth_retry_wait: float = DEFAULT_AUTH_RETRY_WAIT,
         session_new_auth_wait: float = DEFAULT_SESSION_NEW_AUTH_WAIT,
+        auth_cooldown: float = DEFAULT_AUTH_COOLDOWN,
         max_restarts: int = 3,
         restart_window: float = 300.0,
         backoff: Sequence[float] = (0.25, 0.5, 1.0),
@@ -350,6 +368,16 @@ class AcpBridge(AdapterServer):
         self.auth_retry_wait = float(auth_retry_wait)
         self.session_new_auth_wait = float(session_new_auth_wait)
         """`session/new`'s bounded login wait; a turn keeps ``auth_retry_wait``."""
+        self.auth_cooldown = max(0.0, float(auth_cooldown))
+        """Seconds one ``--acp-auth`` method may be attempted only once (10 min).
+
+        Recorded in ``<state-dir>/auth-attempt.json`` so the rule spans *processes*:
+        a bridge restarted two minutes after a login attempt must not make the
+        provider send the user another "本次登录请求来自 CodeBuddy CLI" mail.
+        """
+        self.state_dir = state
+        self._auth_defer_logged: float | None = None
+        """``epoch`` of the attempt whose "deferred (cooldown)" line was already logged."""
         self._auth_generation: int | None = None
         """``supervisor.generation`` of the agent process we authenticated against.
 
@@ -396,6 +424,7 @@ class AcpBridge(AdapterServer):
             command,
             cwd=cwd,
             env=env,
+            state_dir=state,
             http_url=http_url,
             http_connect=http_connect,
             http_headers=http_headers,
@@ -462,11 +491,15 @@ class AcpBridge(AdapterServer):
             return
         # A bad method id is a configuration error: fail here, loudly, forever.
         self._require_auth_method()
-        # Anything else about logging in may involve a human and a browser, so it
-        # runs in the background: `initialize` must answer in well under the
-        # host's handshake_timeout (60s) or the agent never comes up at all and
-        # the user never gets to see the login URL.
-        await self._start_auth_task()
+        # Deliberately **no** login here. `_ensure_agent` backs every RPC —
+        # `initialize`, `sessions.list`, `sessions.get`, `sessions.remote`,
+        # `snapshot`, `messages.list` — and none of them needs credentials: ACP
+        # `session/list` / `session/load` answer while logged out (measured on
+        # opencode and WorkBuddy). Starting `authenticate` from a passive call is
+        # what made the provider mail the user "本次登录请求来自 CodeBuddy CLI"
+        # every 2–4 minutes: a poll → a fresh bridge/agent process → a new login.
+        # A login now starts only from a user action: `_prime_auth` (prompt) or
+        # `_wait_for_auth` (the agent rejected that action as unauthenticated).
 
     # ------------------------------------------------------------------- auth
     def _require_auth_method(self) -> None:
@@ -485,13 +518,85 @@ class AcpBridge(AdapterServer):
             available=available,
         )
 
+    async def _prime_auth(self) -> AuthAttempt | None:
+        """Start the login for this process from a **prompt** (returns the blocker).
+
+        A prompt is the user asking for a turn, so answering "sign in" is right.
+        ``None`` means "nothing to report" (already logged in, a login is already
+        running, or one was just started). A returned :class:`AuthAttempt` means
+        the cooldown forbids a second login and the caller must raise
+        ``auth_required`` *before* sending anything to the agent.
+        """
+        if not self.auth_method:
+            return None
+        self._require_auth_method()
+        if self.supervisor.generation == self._auth_generation:
+            return None  # this agent process is already logged in
+        task = self._auth_task
+        if task is not None and not task.done():
+            return None  # a login is already running; the turn will wait for it
+        blocked = self._auth_cooldown_block()
+        if blocked is not None:
+            self._defer_auth(blocked)
+            return blocked
+        await self._start_auth_task()
+        return None
+
+    def _auth_cooldown_block(self) -> AuthAttempt | None:
+        """The previous attempt for this method while its cooldown is still running."""
+        if not self.auth_method or self.auth_cooldown <= 0:
+            return None
+        attempt = read_auth_attempt(self.state_dir)
+        if attempt is None or attempt.method != self.auth_method:
+            return None
+        if cooldown_remaining(attempt, cooldown=self.auth_cooldown) <= 0:
+            return None
+        return attempt
+
+    def _defer_auth(self, attempt: AuthAttempt) -> None:
+        """One ``auth deferred`` line per cooldown window — not one per request."""
+        if self._auth_defer_logged == attempt.epoch:
+            return
+        self._auth_defer_logged = attempt.epoch
+        log.info(
+            "auth deferred (cooldown): method=%s attempted %s (%ds ago, %ds left); "
+            "not calling ACP authenticate again",
+            attempt.method,
+            attempt.at,
+            int(attempt.age()),
+            int(cooldown_remaining(attempt, cooldown=self.auth_cooldown)),
+        )
+
+    def _cooldown_auth_required(self, attempt: AuthAttempt) -> AcpAuthRequired:
+        """``auth_required`` that explains the previous attempt instead of retrying."""
+        remaining = cooldown_remaining(attempt, cooldown=self.auth_cooldown)
+        where = f" at {attempt.url}" if attempt.url else ""
+        failure = f"; that attempt failed: {self._last_auth_error}" if self._last_auth_error else ""
+        return AcpAuthRequired(
+            f"ACP login for {attempt.method!r} was already attempted at {attempt.at} "
+            f"({int(attempt.age())}s ago); another login is deferred for {int(remaining)}s. "
+            f"Finish that sign-in{where} (or sign in manually in the agent) — a new "
+            f"login request would only mail the same prompt again{failure}.",
+            method=attempt.method,
+            available=self._auth_method_ids(),
+            auth_url=attempt.url or self._last_auth_url,
+            last_attempt=attempt.at,
+            retry_after=remaining,
+        )
+
     async def _start_auth_task(self, *, force: bool = False) -> asyncio.Task[None] | None:
         """Create (or keep) the background ``authenticate`` task for this process.
 
-        ``force`` (an actual auth rejection) always starts a fresh attempt. Without
-        it the task starts at most once per agent process: a login that already
-        failed for generation *N* is not retried by every unrelated RPC — that
-        would only hammer the agent's login endpoint between a user's turns.
+        Only two callers may start a login: :meth:`_prime_auth` (a prompt — the
+        user asked for a turn, so a browser login is a fair answer) and
+        :meth:`_wait_for_auth` (the agent itself rejected a user action —
+        ``session/prompt`` or ``session/new`` — as unauthenticated). A passive
+        RPC never gets here.
+
+        ``force`` bypasses the per-process rules (an actual auth rejection is new
+        information) but **never** the cross-process cooldown: the provider mails
+        the user for every ``authenticate``, so a "retry" 30s after the last
+        attempt is exactly the noise this is meant to stop.
         """
         if not self.auth_method:
             return None
@@ -505,8 +610,13 @@ class AcpBridge(AdapterServer):
                     return None  # this process is already authenticated
                 if generation == self._auth_failed_generation:
                     return None  # this process already failed; wait for a turn
+            blocked = self._auth_cooldown_block()
+            if blocked is not None:
+                self._defer_auth(blocked)
+                return None
             self._last_auth_error = None
             self._auth_failed_generation = None
+            record_auth_attempt(self.state_dir, self.auth_method, url=self._last_auth_url)
             task = asyncio.create_task(
                 self._authenticate_guarded(force=force), name="acp-authenticate"
             )
@@ -579,6 +689,9 @@ class AcpBridge(AdapterServer):
                     auth_url=self._last_auth_url,
                 ) from None
             self._auth_generation = self.supervisor.generation
+            # A finished login ends the cooldown: a later turn must be able to log
+            # in again if this credential expires.
+            clear_auth_attempt(self.state_dir, method=method)
             user = _authenticated_user(result)
             if user:
                 log.info("ACP authenticated as %s", user)
@@ -616,7 +729,19 @@ class AcpBridge(AdapterServer):
         available = self._auth_method_ids()
         budget = self.auth_retry_wait if limit is None else max(float(limit), 0.0)
         task = await self._start_auth_task(force=True)
-        assert task is not None
+        if task is None:
+            if self.supervisor.generation == self._auth_generation:
+                return
+            blocked = self._auth_cooldown_block()
+            if blocked is not None:
+                raise self._cooldown_auth_required(blocked)
+            raise AcpAuthRequired(
+                f"ACP authenticate {method!r} did not start: "
+                f"{self._last_auth_error or 'a previous attempt is still pending'}",
+                method=method,
+                available=available,
+                auth_url=self._last_auth_url,
+            )
         try:
             await asyncio.wait_for(asyncio.shield(task), timeout=budget)
         except TimeoutError:
@@ -643,15 +768,33 @@ class AcpBridge(AdapterServer):
         *,
         timeout: float | None = None,
         auth_wait: float | None = None,
+        allow_auth: bool = False,
     ) -> Any:
-        """``supervisor.call`` + one bounded login retry on an auth rejection."""
+        """``supervisor.call`` + at most one bounded login retry on an auth rejection.
+
+        ``allow_auth`` is the only way a *reactive* login can start, and only a
+        user action passes it (``session/prompt``, ``session/new``). Everything
+        else — the passive reads that back the UI — gets an ``auth_required`` that
+        says "send a message to sign in" instead of a login request nobody asked
+        for.
+        """
         try:
             return await self.supervisor.call(method, params, timeout=timeout)
         except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
             if not self.auth_method or not _is_auth_error(exc):
                 raise
+            if not allow_auth:
+                raise AcpAuthRequired(
+                    f"ACP {method} requires authentication; the bridge only starts a "
+                    "login on a prompt — send a message once to sign in",
+                    method=self.auth_method,
+                    available=self._auth_method_ids(),
+                    auth_url=self._last_auth_url,
+                    acp_code=getattr(exc, "code", None),
+                    acp_message=getattr(exc, "message", None),
+                ) from None
             log.info(
-                "ACP %s was rejected as unauthenticated; re-authenticating and retrying once",
+                "ACP %s was rejected as unauthenticated; authenticating and retrying once",
                 method,
             )
             await self._wait_for_auth(limit=auth_wait)
@@ -781,9 +924,14 @@ class AcpBridge(AdapterServer):
             result = await self._call(
                 "session/new",
                 {"cwd": target, "mcpServers": []},
-                # Fail fast: the client is waiting on "new session" and has no
-                # turn to keep alive. It gets the URL, not a 120s spinner.
+                # `session/new` is **not** passive: WorkBuddy answers it with
+                # `-32000 Authentication required` while logged out (measured, see
+                # `test_auth_quiet.py`), so "create" may *react* to that rejection
+                # with a login — otherwise "new chat" would deadlock (no login
+                # without a prompt, no prompt without a session). It never starts
+                # one proactively: a passive RPC must not mail the user a login.
                 auth_wait=self.session_new_auth_wait,
+                allow_auth=True,
             )
         except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
             raise self._failure("session/new", exc) from None
@@ -1593,6 +1741,13 @@ class AcpBridge(AdapterServer):
         if client_request_id and key in self._prompt_keys:
             return self._prompt_keys[key]
 
+        # The one place an automatic login may start. During the cooldown this
+        # raises before anything is sent to the agent: "another login is already
+        # pending / just happened" is the honest answer, and a silent retry is
+        # exactly what mails the user a second login request.
+        blocked = await self._prime_auth()
+        if blocked is not None:
+            raise self._cooldown_auth_required(blocked)
         # The agent must know the id *before* `session/prompt`: after a bridge or
         # agent restart it only exists in transcripts.db, and ACP answers -32602
         # for it. Loading first also keeps a failed load out of the transcript —
@@ -1648,6 +1803,7 @@ class AcpBridge(AdapterServer):
                     "sessionId": turn.session_id,
                     "prompt": [{"type": "text", "text": text}],
                 },
+                allow_auth=True,
             )
         except asyncio.CancelledError:
             await self._finish_turn(state, turn, reason=TurnReason.ABORTED, usage=None, error=None)
@@ -1941,6 +2097,10 @@ class AcpBridge(AdapterServer):
             return False
         provider = _string(payload.get("provider"))
         self._last_auth_url = url
+        if self.auth_method:
+            # Keep the URL next to the attempt record so a *later* bridge can hand
+            # the user the link during the cooldown instead of logging in again.
+            remember_auth_url(self.state_dir, url, pid=os.getpid())
         # stderr line: the bridge usually runs headless, and this is the only way
         # a login prompt found in a log can be explained after the fact.
         log.info(

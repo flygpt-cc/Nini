@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
+import os
+import signal
 import sys
 
 from . import __version__
@@ -91,9 +94,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="METHOD_ID",
         help=(
-            "ACP authMethods[].id to authenticate with right after initialize "
+            "ACP authMethods[].id to authenticate with when a turn needs it "
             "(e.g. 'internal' for WorkBuddy). Default: never call authenticate "
-            "(opencode acp behaviour)."
+            "(opencode acp behaviour). Passive calls (initialize, sessions.list, "
+            "snapshot, ...) never log in."
         ),
     )
     parser.add_argument(
@@ -154,6 +158,37 @@ def _parse_headers(values: list[str] | None) -> dict[str, str]:
     return headers
 
 
+async def _serve(bridge: AcpBridge) -> None:
+    """``run_stdio`` with a graceful SIGTERM/SIGINT.
+
+    Default signal handling kills the bridge without running ``on_shutdown``,
+    which is how ``codebuddy --acp`` children were left behind with ``PPID=1``
+    (and kept re-initiating their login). Cancelling the main task instead lets
+    ``run_stdio``'s ``finally`` → ``on_shutdown`` → ``supervisor.close()`` run:
+    the agent's process group gets SIGTERM, then SIGKILL.
+    """
+    loop = asyncio.get_running_loop()
+    main_task = asyncio.current_task()
+    assert main_task is not None
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+            loop.add_signal_handler(sig, main_task.cancel)
+    try:
+        await bridge.run_stdio()
+    except asyncio.CancelledError:
+        # `run_stdio`'s finally already awaited `on_shutdown`; nothing to add.
+        logging.getLogger("nini_acp_bridge").info("bridge stopped by signal; ACP child reaped")
+        # `run_stdio` reads stdin from a *daemon* thread that is still blocked in
+        # `readline()`; letting the interpreter finalize the stdio buffers on that
+        # path aborts the process (`Fatal Python error: _enter_buffered_busy …
+        # could not acquire lock … at interpreter shutdown` → SIGABRT). The bridge
+        # is done either way, so flush what is ours and leave with a clean 0.
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):
+                stream.flush()
+        os._exit(0)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -195,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         restart_window=args.restart_window,
     )
     try:
-        asyncio.run(bridge.run_stdio())
+        asyncio.run(_serve(bridge))
     except KeyboardInterrupt:  # pragma: no cover - operator Ctrl-C
         return 130
     return 0

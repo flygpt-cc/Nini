@@ -7,6 +7,13 @@ shapes: an immediate result (this machine already has a session) or an
 ``_codebuddy.ai/authUrl`` notification followed by a long block while a human
 finishes the browser login.
 
+Two rules are pinned here:
+
+* a **prompt** is the only RPC that may start a login (``initialize``,
+  ``sessions.list``, ``snapshot``, ... are passive and answer logged out);
+* one login per agent process, and never a second attempt inside the
+  cross-process cooldown (see ``test_auth_quiet.py``).
+
 These tests pin the adapter side of that contract against ``fake_agent.py``.
 """
 
@@ -64,18 +71,23 @@ async def test_no_auth_config_never_calls_authenticate(tmp_path: Path, fake) -> 
 
 
 # ---------------------------------------------------------------------------
-# 2. --acp-auth internal: initialize -> authenticate -> session/new
+# 2. --acp-auth internal: the *prompt* logs in, never the handshake
 # ---------------------------------------------------------------------------
 
 
-async def test_configured_auth_authenticates_before_session_new(tmp_path: Path, fake) -> None:
+async def test_configured_auth_logs_in_on_the_first_prompt(tmp_path: Path, fake) -> None:
     calls = tmp_path / "calls.txt"
     command, log = fake(advertise_auth="iOA,internal", record_calls=calls)
     async with running_bridge(tmp_path, command, auth_method="internal") as (_bridge, harness):
         await harness.result("initialize", {"protocol": 1})
-        await _create(harness, tmp_path)
+        session = await _create(harness, tmp_path)
+        # initialize + sessions.create are passive: no login yet.
+        assert read_calls(calls).count("authenticate") == 0
+        await _prompt_and_wait(harness, session["id"], "hi")
 
-    assert _order(read_calls(calls)) == ["initialize", "authenticate", "session/new"]
+    sequence = _order(read_calls(calls))
+    assert "authenticate" in sequence
+    assert sequence.index("authenticate") > sequence.index("session/new")
     auth = [row for row in read_log(log) if row.get("method") == "authenticate"]
     assert len(auth) == 1
     assert auth[0]["params"]["methodId"] == "internal"
@@ -147,9 +159,12 @@ async def test_auth_url_notification_is_forwarded(tmp_path: Path, fake, caplog) 
             harness,
         ):
             await harness.result("initialize", {"protocol": 1})
-            # The login runs in the background: wait for its notification instead
-            # of assuming it landed before `initialize` answered.
-            events = await harness.wait_type("adapter.auth_required", timeout=5.0)
+            session = await _create(harness, tmp_path)
+            start = len(harness.sent)
+            # The login only starts on a prompt; it runs in the background, so the
+            # notification lands after `prompt` already answered.
+            await harness.result("prompt", {"session": session["id"], "text": "hi"})
+            events = await harness.wait_type("adapter.auth_required", start=start, timeout=5.0)
 
     event = next(item for item in events if item["type"] == "adapter.auth_required")
     data = event["data"]
@@ -252,6 +267,8 @@ async def test_restart_re_authenticates(tmp_path: Path, fake) -> None:
     async with running_bridge(tmp_path, command, auth_method="internal") as (bridge, harness):
         await harness.result("initialize", {"protocol": 1})
         session = await _create(harness, tmp_path)
+        # The first prompt logs in (that is the only place a login starts).
+        await _prompt_and_wait(harness, session["id"], "Say ok")
         assert read_calls(calls).count("authenticate") == 1
         pid = bridge.supervisor.transport.pid
         assert pid is not None
@@ -267,16 +284,15 @@ async def test_restart_re_authenticates(tmp_path: Path, fake) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Non-blocking handshake: `initialize` never waits for a browser login
+# No login from the handshake: `initialize` is passive and always fast
 # ---------------------------------------------------------------------------
 
 
-async def test_initialize_is_not_blocked_by_a_pending_login(tmp_path: Path, fake) -> None:
-    """---[ regression: a blocked `initialize` means the agent never comes up ]---"""
+async def test_initialize_never_starts_a_login(tmp_path: Path, fake) -> None:
+    """---[ regression: a login per handshake = one mail per poll ]---"""
     calls = tmp_path / "calls.txt"
-    # authenticate sends the authUrl and then never answers (a human is somewhere
-    # in a browser); the host's handshake_timeout is 60s, so anything near that
-    # would mean "agent refuses to start".
+    # authenticate would send the authUrl and then never answer (a human is
+    # somewhere in a browser); the host's handshake_timeout is 60s.
     command, _log = fake(
         advertise_auth="internal", auth_url=True, auth_block=True, record_calls=calls
     )
@@ -287,12 +303,20 @@ async def test_initialize_is_not_blocked_by_a_pending_login(tmp_path: Path, fake
         started = time.monotonic()
         result = await harness.result("initialize", {"protocol": 1})
         elapsed = time.monotonic() - started
+        session = await _create(harness, tmp_path)
 
         assert elapsed < 2.0
         assert [item["id"] for item in result["auth_methods"]] == ["internal"]
         assert result["health"]["ready"] is True
-        # The login is still running in the background and its URL still arrives.
-        events = await harness.wait_type("adapter.auth_required", timeout=5.0)
+        # initialize + sessions.create are passive: no `authenticate` at all.
+        assert read_calls(calls).count("authenticate") == 0
+        assert bridge._auth_task is None
+
+        # The prompt is what starts the login; its URL still arrives, and the
+        # login is still running in the background when the turn gives up.
+        start = len(harness.sent)
+        await harness.result("prompt", {"session": session["id"], "text": "hi"})
+        events = await harness.wait_type("adapter.auth_required", start=start, timeout=5.0)
         payload = next(item for item in events if item["type"] == "adapter.auth_required")
         assert payload["data"]["url"].startswith("https://www.workbuddy.cn/login")
         assert read_calls(calls).count("authenticate") == 1
@@ -397,10 +421,13 @@ async def test_successful_authenticate_emits_auth_ok_once(tmp_path: Path, fake) 
     command, _log = fake(advertise_auth="internal", auth_url=True)
     async with running_bridge(tmp_path, command, auth_method="internal") as (_bridge, harness):
         await harness.result("initialize", {"protocol": 1})
-        events = await harness.wait_type("adapter.auth_ok", timeout=5.0)
+        session = await _create(harness, tmp_path)
+        start = len(harness.sent)
+        await harness.result("prompt", {"session": session["id"], "text": "hi"})
+        await harness.wait_type("adapter.auth_ok", start=start, timeout=5.0)
         # Give a wrong second emit a chance to land before counting.
         await asyncio.sleep(0.1)
-        events = harness.events()
+        events = harness.events(start)
 
     ok = [event for event in events if event["type"] == "adapter.auth_ok"]
     assert len(ok) == 1
@@ -410,39 +437,31 @@ async def test_successful_authenticate_emits_auth_ok_once(tmp_path: Path, fake) 
 
 
 # ---------------------------------------------------------------------------
-# 12. session/new fails fast (short wait) instead of holding the client 120s
+# 12. sessions.create reacts to a rejection (WorkBuddy needs auth for session/new)
 # ---------------------------------------------------------------------------
 
 
-async def test_session_new_fails_fast_when_login_is_pending(tmp_path: Path, fake) -> None:
-    command, _log = fake(
-        mode="fail",
-        advertise_auth="internal",
-        auth_url=True,
-        auth_block=True,
-        fail_new=True,
-    )
-    async with running_bridge(
-        tmp_path,
-        command,
-        auth_method="internal",
-        auth_timeout=60.0,
-        auth_retry_wait=5.0,
-        session_new_auth_wait=0.3,
-    ) as (bridge, harness):
+async def test_session_new_reacts_to_an_auth_rejection(tmp_path: Path, fake) -> None:
+    calls = tmp_path / "calls.txt"
+    command, _log = fake(advertise_auth="internal", fail_new=True, record_calls=calls)
+    async with running_bridge(tmp_path, command, auth_method="internal", auth_retry_wait=5.0) as (
+        bridge,
+        harness,
+    ):
         await harness.result("initialize", {"protocol": 1})
-        await harness.wait_type("adapter.auth_required", timeout=5.0)
+        # Creating a session is not a poll: no login happens up front ...
+        assert read_calls(calls).count("authenticate") == 0
         started = time.monotonic()
         with pytest.raises(AcpAuthRequired) as info:
             await bridge.create_session()
         elapsed = time.monotonic() - started
-        # The background login keeps running for the browser to finish.
-        assert bridge._auth_task is not None and not bridge._auth_task.done()
+        # ... but the agent *asked* for credentials, so exactly one login runs and
+        # the still-refused call reports auth_required instead of looping.
+        assert read_calls(calls).count("authenticate") == 1
 
-    assert elapsed < 1.5  # ~session_new_auth_wait, nowhere near auth_retry_wait
+    assert elapsed < 2.0
     assert info.value.data["code"] == "auth_required"
-    assert info.value.data["auth_url"].startswith("https://www.workbuddy.cn/login")
-    # The default really is the 10s the requirement asks for.
+    # Kept for compatibility with hosts that read the knob from `initialize`.
     assert DEFAULT_SESSION_NEW_AUTH_WAIT == 10.0
 
 
@@ -453,8 +472,8 @@ async def test_session_new_fails_fast_when_login_is_pending(tmp_path: Path, fake
 
 async def test_session_prompt_still_waits_the_full_retry_budget(tmp_path: Path, fake) -> None:
     command, _log = fake(
-        mode="fail",
         advertise_auth="internal",
+        require_auth=True,
         auth_url=True,
         auth_block=True,
     )
@@ -465,12 +484,11 @@ async def test_session_prompt_still_waits_the_full_retry_budget(tmp_path: Path, 
         auth_timeout=60.0,
         auth_retry_wait=0.8,
         session_new_auth_wait=0.2,
-    ) as (bridge, harness):
+    ) as (_bridge, harness):
         await harness.result("initialize", {"protocol": 1})
-        await harness.wait_type("adapter.auth_required", timeout=5.0)
+        session = await _create(harness, tmp_path)
         started = time.monotonic()
-        with pytest.raises(AcpAuthRequired):
-            await bridge._call("session/prompt", {"sessionId": "ses_x", "prompt": []})
+        await _prompt_and_wait(harness, session["id"], "Say ok")
         elapsed = time.monotonic() - started
 
     assert elapsed >= 0.6  # bounded by auth_retry_wait, not by session_new_auth_wait

@@ -35,8 +35,17 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+from .childproc import (
+    clear_child_pid,
+    kill_stale_child,
+    process_alive,
+    process_command,
+    terminate_group,
+    write_child_pid,
+)
 from .http_transport import DEFAULT_HTTP_PATH, AcpHttpTransport
 from .transport import (
     PROTOCOL_VERSION,
@@ -84,6 +93,7 @@ class AcpSupervisor:
         *,
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
+        state_dir: str | Path | None = None,
         http_url: str | None = None,
         http_path: str = DEFAULT_HTTP_PATH,
         http_connect: str | None = None,
@@ -105,6 +115,8 @@ class AcpSupervisor:
         self.command = command
         self.cwd = cwd
         self.env = dict(env or {})
+        self.state_dir = Path(state_dir).expanduser() if state_dir is not None else None
+        """Where ``child.pid`` lives — the orphan check needs a directory to look in."""
         self.http_url = http_url
         self.http_path = http_path
         self.http_connect = http_connect
@@ -196,6 +208,8 @@ class AcpSupervisor:
             if transport is not None:
                 with contextlib.suppress(Exception):
                     await transport.close()
+            if self.state_dir is not None:
+                clear_child_pid(self.state_dir)
 
     # ------------------------------------------------------------------ calls
     async def call(
@@ -241,6 +255,7 @@ class AcpSupervisor:
             )
         else:
             assert self.command is not None
+            self._reap_stale_child()
             transport = self._factory(
                 self.command,
                 cwd=self.cwd,
@@ -271,6 +286,13 @@ class AcpSupervisor:
         self.transport = transport
         self.init_result = dict(result) if isinstance(result, Mapping) else {}
         self.generation += 1
+        if self.state_dir is not None and transport.pid is not None:
+            # Record the *observed* command line: a wrapper (`workbuddy-cli.sh`)
+            # exec's the real binary, so `ps` shows `codebuddy --acp` and the
+            # configured string would never match the orphan at the next start.
+            write_child_pid(
+                self.state_dir, transport.pid, process_command(transport.pid) or self._commandline()
+            )
         self.state.restarts = max(0, self.state.restarts)
         self.state.last_started_at = time.time()
         self.state.last_error = None
@@ -288,8 +310,15 @@ class AcpSupervisor:
             raise AcpUnavailable(self.state.last_error)
         transport, self.transport = self.transport, None
         if transport is not None:
+            pid = transport.pid
             with contextlib.suppress(Exception):
                 await transport.close()
+            # Confirm, don't assume: a child that survived close() would become an
+            # orphan (PPID=1) and, for a CLI agent, keep re-initiating its login.
+            if pid is not None and process_alive(pid):
+                log.warning("old ACP child pid=%s survived close(); killing its group", pid)
+                with contextlib.suppress(Exception):
+                    terminate_group(pid, grace=1.0)
         if delay > 0:
             await asyncio.sleep(delay)
         self._record_restart()
@@ -328,6 +357,23 @@ class AcpSupervisor:
             return self.http_url
         command = self.command if isinstance(self.command, str) else " ".join(self.command or [])
         return os.path.basename(command.split()[0]) if command else "acp-agent"
+
+    def _commandline(self) -> str:
+        if self.command is None:
+            return ""
+        return self.command if isinstance(self.command, str) else " ".join(self.command)
+
+    def _reap_stale_child(self) -> None:
+        """Kill the child a previous (crashed / SIGKILLed) bridge left behind.
+
+        ``child.pid`` names one pid *and* its command line, so a recycled pid that
+        is now somebody else's process is left alone (see
+        :func:`nini_acp_bridge.childproc.kill_stale_child`).
+        """
+        if self.state_dir is None:
+            return
+        with contextlib.suppress(Exception):  # reaping is best effort, never fatal
+            kill_stale_child(self.state_dir, self._commandline())
 
 
 __all__ = [
