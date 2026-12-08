@@ -1,13 +1,14 @@
 /**
  * Phase 4 — "Agent 历史" (an agent's own on-disk sessions) — the pure part.
  *
- * A daemon that advertises `agents.history` exposes two endpoints:
+ * A daemon that advertises `agents.history` exposes one endpoint:
  *
  *   GET  /api/agents/{id}/sessions?limit=50&before=…  → one page
- *   POST /api/agents/{id}/sessions/adopt {id,title?}  → {session, already}
  *
- * Adopting *continues* the agent's own thread (the id is reused verbatim and
- * later prompts go to the agent over ACP) — it is not a copy.
+ * Stage two: those sessions are the agent's ordinary rows in `GET /api/sessions`,
+ * so a tap opens one directly (`openSession(id)` + the chat route). The old
+ * `POST …/sessions/adopt` step is gone — it copied nothing, but it was a
+ * round-trip and a second way to enter the same conversation.
  *
  * A daemon that does not advertise the bit (or answers 501
  * `agent_history_unsupported`) must look exactly like the old app: no toolbar
@@ -16,8 +17,7 @@
  *
  *   - parsing degrades junk (`{}`, a bare array, bad rows) to a safe page;
  *   - paging is append-only, de-duplicated, and stops on a missing cursor;
- *   - a row that is already in `state.sessions` opens straight away, anything
- *     else is adopted first (`already` still opens the returned session);
+ *   - a tap opens the row directly, whether or not the list already has it;
  *   - a 501 is a distinct, terminal copy — never "load failed, retry".
  *
  * Dependency-free (no React, no `react-native`, no `i18n`) so node's type
@@ -54,15 +54,20 @@ export interface MergedHistoryPage extends HistoryPage {
   added: HistorySession[];
 }
 
-/** Outcome of `POST …/adopt`; both branches end on the session screen. */
-export interface AdoptedHistorySession {
-  sessionId: string;
-  /** True when the session was already adopted by an earlier tap/client. */
-  already: boolean;
+/** What a tap needs: the store's known ids and the chat route. */
+export interface HistoryOpenPlan {
+  /** Is the id already in `state.sessions`? Informational — it changes no request. */
+  isKnown(id: string): boolean;
+  /** The chat route; resolves `false` when the session is gone (snapshot 404). */
+  open(id: string): Promise<boolean> | boolean;
 }
 
-/** What a tap should do: open an adopted row, or adopt it first. */
-export type HistoryOpenPlan = 'open' | 'adopt';
+/** A tap either lands in the chat, or the agent has deleted that session. */
+export interface HistoryOpenOutcome {
+  kind: 'opened' | 'missing';
+  /** `true` when the row was already in `state.sessions` (no list round-trip). */
+  known: boolean;
+}
 
 function rec(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -171,40 +176,21 @@ export function historyPath(agentId: string, before?: string | null): string {
   return before ? `${base}&before=${encodeURIComponent(before)}` : base;
 }
 
-/** `POST /api/agents/{id}/sessions/adopt` (canonical; `/import` is the alias). */
-export function historyAdoptPath(agentId: string): string {
-  return `/api/agents/${encodeURIComponent(agentId)}/sessions/adopt`;
-}
-
 /**
- * Tapping a row: an id already present in the local session list was adopted
- * before, so it opens directly; anything else is adopted first.
+ * Tapping a row: open the agent's own session **directly** — the id is already
+ * the session id the chat route takes, so there is nothing to adopt and no
+ * second request. A `false` from `open` means the snapshot 404'd: the session
+ * is gone, and the screen shows 「会话不在当前列表里，可能已被 agent 删除」.
  */
-export function planHistoryOpen(itemId: string, knownSessionIds: Iterable<string>): HistoryOpenPlan {
-  if (!itemId) return 'adopt';
-  for (const id of knownSessionIds) {
-    if (id === itemId) return 'open';
-  }
-  return 'adopt';
-}
-
-/**
- * `{session, already}` (or a bare session object) → `{sessionId, already}`.
- *
- * `already` may sit next to `session` on the envelope or on the session row
- * itself; anything without an id is "no answer" so the caller can show the
- * adopt failure instead of navigating to `undefined`.
- */
-export function parseAdoptResult(raw: unknown): AdoptedHistorySession | null {
-  const envelope = rec(raw);
-  const candidate = envelope.session ?? raw;
-  const session = rec(candidate);
-  const sessionId = str(session.id).trim();
-  if (!sessionId) return null;
-  return {
-    sessionId,
-    already: envelope.already === true || session.already === true,
-  };
+export async function openHistorySession(
+  itemId: string,
+  plan: HistoryOpenPlan,
+): Promise<HistoryOpenOutcome> {
+  const id = String(itemId ?? '').trim();
+  if (!id) return { kind: 'missing', known: false };
+  const known = plan.isKnown(id);
+  const opened = await plan.open(id);
+  return opened === false ? { kind: 'missing', known } : { kind: 'opened', known };
 }
 
 /** The two copy blocks the 501 / error states need. */

@@ -126,6 +126,8 @@ function Shell() {
     disconnect,
     api,
     selectedProjectId,
+    /** The store's snapshot read; the local `openSession` below is the route. */
+    openSession: hydrateSession,
     canRestart,
     restart,
     startRestart,
@@ -518,7 +520,14 @@ function Shell() {
       return (
         <AgentHistoryScreen
           onBack={() => setScreen({ name: 'sessions' })}
-          onOpenSession={(sessionId) => openSession(sessionId)}
+          onOpenSession={async (sessionId) => {
+            // Stage two: the agent's session opens like any other row — hydrate
+            // it, then land on the chat route. A `false` (snapshot 404) keeps us
+            // on the panel so it can say the session was deleted.
+            const opened = await hydrateSession(sessionId);
+            if (opened) setScreen({ name: 'chat', sessionId });
+            return opened;
+          }}
         />
       );
     }

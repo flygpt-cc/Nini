@@ -1,13 +1,12 @@
 /**
- * Agent history (contract: `GET /api/agents/{id}/sessions`, `…/adopt`).
+ * Agent history (contract: `GET /api/agents/{id}/sessions`).
  *
- * An agent keeps its own session log («这个 agent 自己保存的会话»), separate from
- * the console's session list. The console only offers the entry when
- * `/api/info.capabilities` carries `agents.history` *and* `/api/agents` resolved
- * at least one agent; everything in this module is dependency-free so the node
- * test can pin parsing, paging, formatting and the adopt decision.
- *
- * Adopting continues the agent's own thread — nothing is copied.
+ * One agent's session log («这个 agent 自己保存的会话»). Since agent mode stage
+ * two the bridge lists those very sessions in `GET /api/sessions`, so a row is
+ * opened **directly** — there is nothing to adopt and nothing is copied. The
+ * panel survives for the rows the current filter hides (another project, or the
+ * 所有 agent view); everything in this module is dependency-free so the node
+ * test can pin parsing, paging, formatting and the open rules.
  *
  * Tolerance rules (same posture as `parse.ts` / `agents.ts`):
  *   - a missing/partial payload degrades to "no rows", never throws;
@@ -42,9 +41,25 @@ export interface AgentHistoryPage {
   nextBefore: string | null;
 }
 
-/** Where an adopt response sends the console. */
-export type AgentHistoryAdoptDecision =
-  { kind: 'navigate'; sessionId: string; already: boolean } | { kind: 'invalid' };
+/** What a tap did: opened a row, or the session is not on the daemon any more. */
+export type AgentHistoryOpenOutcome =
+  | { kind: 'opened'; reloaded: boolean }
+  | { kind: 'missing' };
+
+/** Everything a tap needs, injected so the rule is testable without React. */
+export interface AgentHistoryOpenPlan {
+  /** The agent whose log the row came from — the reload is scoped to it. */
+  agentId: string;
+  /** Is this id already one of the console's sessions? */
+  isKnown(id: string): boolean;
+  /**
+   * Re-read that agent's first session page and fold it into `state.sessions`.
+   * Resolves `false` when the read itself failed (offline / 5xx).
+   */
+  reload(agentId: string): Promise<boolean>;
+  /** `selectSession(id)` on the console (mobile: the chat route). */
+  open(id: string): void | Promise<void>;
+}
 
 /** Why the history panel cannot show rows; drives the two non-retry states. */
 export type AgentHistoryFailure = 'unsupported' | 'error';
@@ -159,16 +174,31 @@ export function formatHistoryTime(iso: string, now: Date = new Date()): string {
 }
 
 /**
- * `POST /api/agents/{id}/sessions/adopt` → where to go next.
+ * Stage two — tapping a row opens the agent's session **directly**.
  *
- * The console opens the returned Nini session, whether the agent adopted it
- * now (`already:false`) or had adopted it before (`already:true`). A response
- * without `session.id` is invalid and must not navigate anywhere.
+ * `GET /api/sessions` already carries the agent's own sessions, so the console
+ * only has to `selectSession` the row. A row that is not in `state.sessions`
+ * (the panel was opened before the list refreshed, or the filter hides it) gets
+ * exactly one agent-scoped reload; if it is still absent the session is gone
+ * (the agent deleted it) and the caller shows 「会话不在当前列表里」. No `/adopt`
+ * is ever issued: that endpoint copies nothing, but it no longer has a job.
  */
-export function adoptDecision(raw: unknown): AgentHistoryAdoptDecision {
-  const sessionId = str(rec(rec(raw).session).id).trim();
-  if (!sessionId) return { kind: 'invalid' };
-  return { kind: 'navigate', sessionId, already: rec(raw).already === true };
+export async function openAgentHistoryItem(
+  itemId: string,
+  plan: AgentHistoryOpenPlan,
+): Promise<AgentHistoryOpenOutcome> {
+  const id = String(itemId ?? '').trim();
+  if (!id) return { kind: 'missing' };
+  if (plan.isKnown(id)) {
+    await plan.open(id);
+    return { kind: 'opened', reloaded: false };
+  }
+  const reloaded = await plan.reload(plan.agentId);
+  if (reloaded && plan.isKnown(id)) {
+    await plan.open(id);
+    return { kind: 'opened', reloaded: true };
+  }
+  return { kind: 'missing' };
 }
 
 /** 501 / `agent_history_unsupported` → "this agent cannot browse history". */
@@ -182,9 +212,4 @@ export function historyFailure(error: unknown): AgentHistoryFailure {
 /** `GET /api/agents/{id}/sessions` (query is appended by the caller). */
 export function agentHistoryPath(agentId: string): string {
   return `/api/agents/${encodeURIComponent(agentId)}/sessions`;
-}
-
-/** `POST /api/agents/{id}/sessions/adopt` (canonical; `/import` is the alias). */
-export function agentHistoryAdoptPath(agentId: string): string {
-  return `${agentHistoryPath(agentId)}/adopt`;
 }

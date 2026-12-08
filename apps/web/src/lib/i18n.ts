@@ -3958,24 +3958,24 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Agent history',
   },
   'agentHistory.entryHint': {
-    zh: '继续这个 agent 自己保存的会话',
-    en: 'Continue a session this agent kept for itself',
+    zh: '浏览这个 agent 自己保存的会话，点开即可继续',
+    en: 'Browse the sessions this agent kept for itself — open one directly',
   },
   'agentHistory.eyebrow': {
     zh: 'Agent 历史',
     en: 'Agent history',
   },
   'agentHistory.title': {
-    zh: '继续 agent 的会话',
-    en: "Continue an agent's session",
+    zh: 'Agent 历史（直接打开，不复制）',
+    en: "Agent history (opened directly, nothing copied)",
   },
   'agentHistory.hint': {
-    zh: '选中一条会话，在 Nini 里接续这个 agent 的会话（不会复制）。之后的消息仍由这个 agent 继续回答。',
-    en: 'Pick a row to resume this agent’s session here — nothing is copied. Later messages are still answered by the agent.',
+    zh: '这里的会话已经在这个 agent 的会话列表里：选中一条就直接打开并接着用，不复制、不新建。',
+    en: 'These sessions already sit in this agent’s session list: picking one opens it as-is — nothing is copied or created.',
   },
-  'agentHistory.adopt': {
-    zh: '继续对话',
-    en: 'Continue',
+  'agentHistory.open': {
+    zh: '打开',
+    en: 'Open',
   },
   'agentHistory.agent': {
     zh: 'Agent',
@@ -4021,13 +4021,9 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{n} 条消息',
     en: '{n} messages',
   },
-  'agentHistory.adopting': {
-    zh: '正在接入…',
-    en: 'Continuing…',
-  },
-  'agentHistory.adoptFailed': {
-    zh: '继续对话失败：{message}',
-    en: 'Could not continue: {message}',
+  'agentHistory.missing': {
+    zh: '会话不在当前列表里，可能已被 agent 删除',
+    en: 'That session is not in the current list — the agent may have deleted it',
   },
   // ADR-0007 mid-turn delivery: the §8 chip copy, verbatim (TUI keeps the same
   // strings so all three clients read the same). `▸` is added by the view.
