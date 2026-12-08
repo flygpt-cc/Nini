@@ -386,10 +386,16 @@ def _assemble(
     body_style: str,
     tail: list[Text],
     width: int,
+    loop_chip: str = "",
 ) -> Text | None:
-    """Head + right-aligned tail, or ``None`` when it does not fit."""
+    """Head + right-aligned tail, or ``None`` when it does not fit.
 
-    head_width = 1 + 1 + cell_len(body)
+    ``loop_chip`` is the `/loop` prefix (``⏳ 托管 3/30 · 0→1``) — part of the
+    head, so the width budget and the drop order include it.
+    """
+
+    chip = loop_chip.strip()
+    head_width = (cell_len(chip) + 1 if chip else 0) + 1 + 1 + cell_len(body)
     tail_width = sum(_tail_width(item) for item in tail)
     tail_width += len(GAP) * max(0, len(tail) - 1)
 
@@ -397,6 +403,9 @@ def _assemble(
         if head_width > width:
             return None
         text = Text()
+        if chip:
+            text.append(chip, style=pal.DIM)
+            text.append(" ")
         text.append(glyph, style=glyph_style)
         text.append(" ")
         text.append(body, style=body_style)
@@ -407,6 +416,9 @@ def _assemble(
         return None
 
     text = Text()
+    if chip:
+        text.append(chip, style=pal.DIM)
+        text.append(" ")
     text.append(glyph, style=glyph_style)
     text.append(" ")
     text.append(body, style=body_style)
@@ -426,6 +438,7 @@ def _finished_line(
     body_style: str,
     width: int,
     tail: Text | None = None,
+    loop_chip: str = "",
 ) -> Text:
     """A finished turn: ``✓ 完成 · 18.4s · 5 步`` — no bar, no hints.
 
@@ -436,6 +449,10 @@ def _finished_line(
     """
 
     text = Text()
+    chip = loop_chip.strip()
+    if chip:
+        text.append(chip, style=pal.DIM)
+        text.append(" ")
     text.append(glyph, style=glyph_style)
     text.append(" ")
     text.append(body, style=body_style)
@@ -470,6 +487,7 @@ def compose_status_line(
     budget_hit: str = "",
     phase: str = "",
     animate: bool | None = None,
+    loop_chip: str = "",
 ) -> Text:
     """Build the one status row for ``state`` at ``width`` cells.
 
@@ -537,6 +555,7 @@ def compose_status_line(
             body_style=body_style,
             width=width,
             tail=tail,
+            loop_chip=loop_chip,
         )
 
     bar = _bar_text(progress_cells(steps=steps, max_iterations=max_iterations, frame=frame))
@@ -562,6 +581,7 @@ def compose_status_line(
                     body_style=body_style,
                     tail=tail,
                     width=width,
+                    loop_chip=loop_chip,
                 )
                 if line is not None:
                     return line
@@ -573,6 +593,7 @@ def compose_status_line(
         body=clip(body, max(1, width - 2)),
         body_style=body_style,
         width=width,
+        loop_chip=loop_chip,
     )
 
 

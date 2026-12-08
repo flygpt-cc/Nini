@@ -8776,3 +8776,78 @@ button.context-chip[aria-expanded='true'] {
     padding: 0 6px;
   }
 }
+
+/* ---------------------------------------------------------------- /loop */
+/* 行首托管 chip：与项目/agent/模型同一行、同一字体，活跃时用 brand 色区分
+   「这次会话有东西在替你做决定」，未开启时是一枚低调入口。 */
+.context-loop {
+  color: var(--text);
+}
+
+.context-loop.is-idle {
+  color: var(--text-muted);
+}
+
+.context-loop-sheet {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 8px;
+  z-index: 40;
+  width: min(360px, calc(100vw - 32px));
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated, var(--bg));
+  box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+}
+
+.context-loop-sheet h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.context-loop-sheet dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  margin: 8px 0;
+  font-size: 12px;
+}
+
+.context-loop-sheet dt {
+  color: var(--text-muted);
+}
+
+.context-loop-sheet dd {
+  margin: 0;
+}
+
+.loop-audit {
+  max-height: 160px;
+  margin: 8px 0 0;
+  padding: 0 0 0 16px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* 转录里的轮次分隔：一条细线 + 中间文字，绝不是用户气泡。 */
+.loop-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 6px;
+  color: var(--text-faint, var(--text-muted));
+  font-size: 11px;
+  font-family: var(--mono);
+  user-select: none;
+}
+
+.loop-divider::before,
+.loop-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}

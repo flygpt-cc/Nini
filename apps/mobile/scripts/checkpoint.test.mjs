@@ -377,7 +377,7 @@ test('继续 is offered by a button that calls sendPrompt — never auto-sent', 
   // needs the same repaint hook. The checkpoint part stays first and unchanged.
   assert.match(
     chat,
-    /extraData=\{`\$\{lang\}\|\$\{checkpointSignature\}\|\$\{steerSignature\}\|\$\{steerTick\}`\}/,
+    /extraData=\{`\$\{lang\}\|\$\{checkpointSignature\}\|\$\{steerSignature\}\|\$\{steerTick\}\|\$\{loopState\?\.round \?\? 0\}/,
   );
 
   const bar = readFileSync(path.join(srcDir, 'components', 'CheckpointBar.tsx'), 'utf8');

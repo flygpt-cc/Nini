@@ -3917,6 +3917,114 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '如果服务当前没有响应，请在机器上通过 SSH 执行：',
     en: 'If the service is not answering, run this on the machine over SSH:',
   },
+  'loop.entry': {
+    zh: '托管模式',
+    en: 'Managed loop',
+  },
+  'loop.entry.aria': {
+    zh: '开启托管模式：把目标与工具放行一起交给 agent',
+    en: 'Start managed mode: hand the goal and tool approvals to the agent',
+  },
+  'loop.start.title': {
+    zh: '托管模式',
+    en: 'Managed mode',
+  },
+  'loop.start.goal': {
+    zh: '目标（原样交给 agent，不解释不改写）',
+    en: 'Goal (handed to the agent verbatim)',
+  },
+  'loop.start.risk': {
+    zh: '托管期间该会话所有工具自动放行、没有确认框，可能删除工作区外文件、覆盖未提交工作或外发数据。',
+    en: 'While the loop runs every tool call in this session is auto-approved with no prompt — it may delete files outside the workspace, overwrite uncommitted work, or send data out.',
+  },
+  'loop.start.ack': {
+    zh: '我已理解风险，托管期间不再询问',
+    en: 'I understand the risk; do not ask again while it runs',
+  },
+  'loop.start.submit': {
+    zh: '开始托管',
+    en: 'Start',
+  },
+  'loop.start.needAck': {
+    zh: '请先勾选风险确认',
+    en: 'Tick the risk confirmation first',
+  },
+  'loop.start.needGoal': {
+    zh: '请填写目标',
+    en: 'Enter a goal first',
+  },
+  'loop.sheet.title': {
+    zh: '托管运行态',
+    en: 'Loop status',
+  },
+  'loop.sheet.round': {
+    zh: '第 {round}/{max} 轮',
+    en: 'Round {round}/{max}',
+  },
+  'loop.sheet.spent': {
+    zh: '已花 {rounds} 轮 · 无进展 {noProgress} · {elapsed}',
+    en: 'Spent {rounds} rounds · {noProgress} without progress · {elapsed}',
+  },
+  'loop.reason': {
+    zh: '最近一条原因',
+    en: 'Last reason',
+  },
+  'loop.sheet.checks': {
+    zh: '验收 {passed}/{total} 通过',
+    en: 'Checks {passed}/{total} passing',
+  },
+  'loop.sheet.noChecks': {
+    zh: '还没有验收项',
+    en: 'No checks yet',
+  },
+  'loop.action.pause': {
+    zh: '暂停',
+    en: 'Pause',
+  },
+  'loop.action.resume': {
+    zh: '继续',
+    en: 'Resume',
+  },
+  'loop.action.stop': {
+    zh: '停止托管',
+    en: 'Stop loop',
+  },
+  'loop.action.audit': {
+    zh: '看审计',
+    en: 'Audit',
+  },
+  'loop.stop.confirm': {
+    zh: '停止托管后该会话恢复逐次确认。确定停止？',
+    en: 'Stopping restores per-call approvals for this session. Stop the loop?',
+  },
+  'loop.stop.confirmAction': {
+    zh: '停止',
+    en: 'Stop',
+  },
+  'loop.notice.started': {
+    zh: '托管已开始 · 所有工具自动放行',
+    en: 'Loop started · every tool call is auto-approved',
+  },
+  'loop.notice.paused': {
+    zh: '已暂停',
+    en: 'Paused',
+  },
+  'loop.notice.resumed': {
+    zh: '已继续',
+    en: 'Resumed',
+  },
+  'loop.notice.stopped': {
+    zh: '托管已停止',
+    en: 'Loop stopped',
+  },
+  'loop.notice.failed': {
+    zh: '托管操作失败：{message}',
+    en: 'Loop action failed: {message}',
+  },
+  'loop.legacy': {
+    zh: 'daemon 不支持托管，已按普通消息发送',
+    en: 'This daemon has no managed loop; sent as a normal message',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */

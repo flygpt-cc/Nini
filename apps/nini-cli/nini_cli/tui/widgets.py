@@ -265,6 +265,10 @@ class StatusBar(Static):
         return self._plain
 
 
+class LoopChipClicked(Message):
+    """The `/loop` prefix chip was clicked: open `/loop status` (design §5)."""
+
+
 class TurnStatus(Static):
     """One animated row of turn state above the hint (contract §1.6 / §1.6.1).
 
@@ -308,6 +312,8 @@ class TurnStatus(Static):
         self._plain = ""
         self._params: dict[str, Any] = {}
         self._key: tuple[Any, ...] | None = None
+        self._loop_active = False
+        """True when the row carries a `/loop` chip, so a click can open status."""
         self.renders = 0
         """How many times the row was actually rebuilt (tests: 0 while idle)."""
 
@@ -338,6 +344,7 @@ class TurnStatus(Static):
         budget_hit: str = "",
         phase: str = "",
         animate: bool | None = None,
+        loop_chip: str = "",
     ) -> None:
         if state == "idle":
             self.clear()
@@ -363,7 +370,11 @@ class TurnStatus(Static):
             # ``animate`` is left ``None`` so the pure line asks the terminal.
             "phase": phase if phase in {"streaming", "running"} else "",
             "animate": animate,
+            # 设计 §5：`/loop` 运行态前缀 chip（`⏳ 托管 3/30 · 0→1`），与
+            # spinner/步数同一行；窄屏由调用方折叠成 `⏳ 3/30`。
+            "loop_chip": loop_chip or "",
         }
+        self._loop_active = bool((loop_chip or "").strip())
         self._repaint()
 
     # -- painting --------------------------------------------------------
@@ -400,6 +411,11 @@ class TurnStatus(Static):
         self.renders += 1
         self._plain = text.plain
         self.update(text)
+
+    def on_click(self) -> None:
+        # 设计 §5：点击 chip 打开 `/loop status` 面板。没有 chip 时点击无意义。
+        if self._loop_active:
+            self.post_message(LoopChipClicked())
 
     def on_resize(self) -> None:
         # A different width needs a different layout (the tail drops segments in
@@ -3321,6 +3337,7 @@ COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("mcp", "tui.cmd.mcp"),
     PaletteCommand("import", "tui.cmd.import"),
     PaletteCommand("stop", "tui.cmd.stop"),
+    PaletteCommand("loop", "tui.cmd.loop"),
     PaletteCommand("copy", "tui.cmd.copy"),
     PaletteCommand("clear", "tui.cmd.clear"),
     PaletteCommand("lang", "tui.cmd.lang"),

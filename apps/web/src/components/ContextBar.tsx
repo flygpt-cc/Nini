@@ -42,6 +42,7 @@ import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ModelPicker } from './ModelPicker';
 import { ProjectMenu } from './ProjectSwitcher';
+import { LoopChip } from './LoopChip';
 
 export function ContextBar({
   steerHint = false,
@@ -252,6 +253,9 @@ export function ContextBar({
         aria-busy={moving || undefined}
         data-testid="context-bar"
       >
+        {/* 设计 §5：托管 chip 在行首，与 项目/agent/模型 同排。能力位缺失时
+            `LoopChip` 自己返回 null（连入口都不渲染）。 */}
+        <LoopChip />
         {project && switcher && (
           <div className="context-item">
             <button
