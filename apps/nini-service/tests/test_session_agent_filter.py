@@ -255,9 +255,8 @@ def test_without_agent_the_payload_is_byte_identical_to_today(multi_agent) -> No
             assert list(body) == ["items", "pinned", "has_more", "next_before"]
             # Exactly the encoder's own output ⇒ the payload carries nothing the
             # pre-`agent` route did not produce.
-            assert (
-                raw
-                == json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            assert raw == json.dumps(
+                body, ensure_ascii=False, allow_nan=False, separators=(",", ":")
             )
             assert {item["id"] for item in body["items"]} == {core_id, acp_id}
             # Deterministic, and the explicit default page is the same bytes.
@@ -285,9 +284,7 @@ def test_agent_filter_keeps_a_full_page_when_the_other_agent_is_newer(multi_agen
             core_id, _acp_id = await _seed(api, workspace)
             # Three newer ACP rows: with `limit=2` a naive post-filter shows none.
             for title in ("acp newer 1", "acp newer 2", "acp newer 3"):
-                created = await api.post(
-                    "/api/sessions", json={"title": title, "agent": "acp"}
-                )
+                created = await api.post("/api/sessions", json={"title": title, "agent": "acp"})
                 assert created.status_code == 201, created.text
 
             page = await api.get("/api/sessions", params={"agent": "nini", "limit": 2})

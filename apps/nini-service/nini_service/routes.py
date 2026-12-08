@@ -1310,7 +1310,9 @@ def _agent_of(session: Any) -> str | None:
     hands back, so the two filter call sites (page rows, pin rows) share one
     rule instead of each poking at the row shape.
     """
-    value = session.get("agent") if isinstance(session, Mapping) else getattr(session, "agent", None)
+    value = (
+        session.get("agent") if isinstance(session, Mapping) else getattr(session, "agent", None)
+    )
     return value if isinstance(value, str) and value else None
 
 

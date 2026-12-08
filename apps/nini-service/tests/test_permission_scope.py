@@ -242,7 +242,17 @@ def test_max_iterations_is_reported_on_message_completed(core_live, monkeypatch)
                 f"/api/permissions/{pending[0]}",
                 json={"decision": "allow", "scope": "turn"},
             )
-            await _wait_for(lambda: _idle(api, session.id), timeout=30.0)
+
+            async def settled() -> bool:
+                # The session flips to idle the moment the last assistant message
+                # completes; `turn.finished` is published (and persisted for
+                # replay) right after. Waiting only on idle made this test fail
+                # on slow CI runners with an empty `finished` list.
+                if not await _idle(api, session.id):
+                    return False
+                return bool(await _replay(runtime, "turn.finished"))
+
+            await _wait_for(settled, timeout=30.0)
             events = await runtime.replay(0)
             completed = [e["data"] for e in events if e["type"] == "message.completed"]
             limits = [item for item in completed if item.get("error") == "checkpoint_exhausted"]
