@@ -8,7 +8,7 @@
  * A fake `nini-service` is served on the **same origin** as `dist`, so the
  * console runs its real store/transport (no stubs inside React). What is pinned:
  *
- *   1. typing `/` opens the command menu with the ten product commands;
+ *   1. typing `/` opens the command menu with the twelve product commands;
  *   2. fuzzy typing narrows it (`/mo` → `/model` first);
  *   3. Enter on `/new` really calls `POST /api/sessions` and activates the new
  *      session, then clears the draft;
@@ -325,8 +325,8 @@ async function main() {
     await must('输入 / 出现命令面板', `!!document.querySelector('.composer-menu[data-kind="slash"]')`, 5000);
     const commands = await page.evaluate(menuRows('slash'));
     runner.check(
-      '面板列出十条命令',
-      commands.length === 10,
+      '面板列出全部命令',
+      commands.length === 12,
       `got ${commands.length}: ${commands.join(' | ')}`,
     );
     const labels = commands.map((row) => row.split(/[\u4e00-\u9fff]/)[0].trim());
@@ -335,6 +335,7 @@ async function main() {
       labels.includes('/new') && labels.includes('/terminal'),
       labels.join(' | '),
     );
+    runner.check('面板包含 /stop', labels.includes('/stop'), labels.join(' | '));
 
     await page.evaluate(typeExpression('[data-composer-input]', '/mo'));
     await must('输入 /mo 过滤', `!!document.querySelector('.composer-menu[data-kind="slash"]')`, 3000);
@@ -345,6 +346,41 @@ async function main() {
       filtered.join(' | '),
     );
     runner.check('面板只有一个 /model 行', filtered.length >= 1);
+
+    // ---- 2b. `/stop` 空闲：中性提示，不发 prompt、不调 abort -----------------
+    // 回合没在跑时 `/stop` 必须是「什么都不做 + 说一句」，绝不能变成一句 prompt。
+    const promptsBeforeStop = fake.prompts.length;
+    const requestsBeforeStop = fake.requests.length;
+    await page.evaluate(typeExpression('[data-composer-input]', '/stop'));
+    await must(
+      '输入 /stop 出现命令面板',
+      `!!document.querySelector('.composer-menu[data-kind="slash"]')`,
+      3000,
+    );
+    await page.evaluate(pressExpression('Enter', `{ shiftKey: false }`));
+    await sleep(400);
+    const stopToasts = await page.evaluate(
+      `Array.from(document.querySelectorAll('.toast')).map((el) => el.textContent).join(' | ')`,
+    );
+    runner.check('/stop 空闲给中性提示', stopToasts.includes('没有正在进行的回合'), stopToasts);
+    const draftAfterStop = await page.evaluate(
+      `document.querySelector('[data-composer-input]').value`,
+    );
+    runner.check(
+      '/stop 清空输入框',
+      draftAfterStop === '',
+      `draft=${JSON.stringify(draftAfterStop)}`,
+    );
+    runner.check(
+      '/stop 空闲不发 POST /prompt',
+      fake.prompts.length === promptsBeforeStop,
+      JSON.stringify(fake.prompts),
+    );
+    runner.check(
+      '/stop 空闲不调 abort',
+      !fake.requests.slice(requestsBeforeStop).some((item) => String(item.path).endsWith('/abort')),
+      JSON.stringify(fake.requests.slice(requestsBeforeStop)),
+    );
 
     // ---- 3. `/new` really creates a session --------------------------------
     await page.evaluate(typeExpression('[data-composer-input]', '/new'));

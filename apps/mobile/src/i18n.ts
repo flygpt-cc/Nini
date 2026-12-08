@@ -2244,8 +2244,16 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'dir',
   },
   'mobile.composer.help.body': {
-    zh: '/new 新建会话 · /model 切换模型 · /files 文件 · /clear 清空 · @ 引用文件',
-    en: '/new session · /model switch model · /files · /clear · @ to reference a file',
+    zh: '/new 新建会话 · /model 切换模型 · /stop 停止 · /files 文件 · /clear 清空 · @ 引用文件',
+    en: '/new session · /model switch model · /stop stop · /files · /clear · @ to reference a file',
+  },
+  'mobile.stop.stopped': {
+    zh: '已停止当前回合；排队消息同时清空',
+    en: 'Stopped the running turn; queued messages were cleared too',
+  },
+  'mobile.stop.noTurn': {
+    zh: '没有正在进行的回合',
+    en: 'No turn is running',
   },
   'mobile.composer.notice': {
     zh: '该命令请在 Web 或桌面端使用。',
@@ -2262,6 +2270,10 @@ export const MESSAGES: Record<string, Entry> = {
   'cmd.model.desc': {
     zh: '切换模型',
     en: 'Switch model',
+  },
+  'cmd.stop.desc': {
+    zh: '停止当前回合',
+    en: 'Stop the running turn',
   },
   'cmd.files.desc': {
     zh: '打开文件面板',

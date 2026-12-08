@@ -85,6 +85,7 @@ import {
   findTrigger,
   type Trigger,
 } from '../composer/trigger';
+import { isStopCommand, runStopCommand } from '../composer/slashStop';
 import { t } from '../i18n';
 import { agentById, agentLabel, sessionAgentId } from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
@@ -553,6 +554,20 @@ export function ChatScreen({
    */
   const pendingTurn = pendingTurnFor(state, sessionId);
   const running = turnIsRunning({ pendingTurn, sending, status: session?.status });
+
+  /**
+   * `/stop` — the composer command's one implementation. A running turn goes
+   * through the store's existing `abort(sessionId)` (POST …/abort + §28 queue
+   * clear); an idle session only gets a neutral notice and issues no request.
+   */
+  const stopCommand = useCallback(async () => {
+    await runStopCommand({
+      running,
+      abort: () => abort(sessionId),
+      notice: (_notice, key) => setComposerNotice(t(key)),
+    });
+  }, [abort, running, sessionId]);
+
   /**
    * Header turn-level state (2026-12-07): a streaming message is 模型输出中,
    * otherwise a running session is 回合进行中; idle keeps the session label.
@@ -586,6 +601,15 @@ export function ChatScreen({
         setComposerNotice('');
         return false;
       }
+      // `/stop` is local: it ends the turn and never becomes a prompt, even
+      // when the `/` menu was dismissed and the text reaches this path.
+      if (isStopCommand(value)) {
+        textRef.current = '';
+        setText('');
+        setTrigger(null);
+        await stopCommand();
+        return false;
+      }
       setSending(true);
       const ok = await sendPrompt(sessionId, value, {
         priority: options.priority === true,
@@ -605,7 +629,7 @@ export function ChatScreen({
       }
       return ok;
     },
-    [sending, sendPrompt, sessionId, text, uploads],
+    [sending, sendPrompt, sessionId, stopCommand, text, uploads],
   );
 
   /**
@@ -983,6 +1007,9 @@ export function ChatScreen({
         case 'model':
           onOpenModel?.();
           break;
+        case 'stop':
+          await stopCommand();
+          break;
         case 'files':
           onOpenTool?.('files');
           break;
@@ -998,7 +1025,7 @@ export function ChatScreen({
           setComposerNotice(t('mobile.composer.notice'));
       }
     },
-    [createSession, onBack, onOpenModel, onOpenSession, onOpenTool],
+    [createSession, onBack, onOpenModel, onOpenSession, onOpenTool, stopCommand],
   );
 
   const pickRow = useCallback(

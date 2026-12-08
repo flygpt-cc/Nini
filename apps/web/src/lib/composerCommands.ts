@@ -12,6 +12,7 @@ export type CommandId =
   | 'new'
   | 'sessions'
   | 'model'
+  | 'stop'
   | 'files'
   | 'terminal'
   | 'mcp'
@@ -33,6 +34,7 @@ export const COMMANDS: ComposerCommand[] = [
   { id: 'new', insert: '/new', descriptionKey: 'cmd.new.desc' },
   { id: 'sessions', insert: '/sessions', descriptionKey: 'cmd.sessions.desc' },
   { id: 'model', insert: '/model', descriptionKey: 'cmd.model.desc' },
+  { id: 'stop', insert: '/stop', descriptionKey: 'cmd.stop.desc' },
   { id: 'files', insert: '/files', descriptionKey: 'cmd.files.desc' },
   { id: 'terminal', insert: '/terminal', descriptionKey: 'cmd.terminal.desc' },
   { id: 'mcp', insert: '/mcp', descriptionKey: 'cmd.mcp.desc' },

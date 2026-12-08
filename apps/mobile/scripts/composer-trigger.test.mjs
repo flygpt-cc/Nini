@@ -13,7 +13,7 @@
  *   3. a space closes the token, so `@src/ ` shows no menu;
  *   4. a later `@` owns the menu and replacement is caret-scoped;
  *   5. files insert `@path`, directories insert `@dir/` (the menu stays open);
- *   6. the command set matches the web console's nine ids, in order.
+ *   6. the command set matches the web console's ids, in order.
  */
 
 import assert from 'node:assert/strict';
@@ -90,7 +90,7 @@ test('fileInsertion: files close, directories drill down', () => {
 test('command set mirrors the web console', () => {
   assert.deepEqual(
     COMMANDS.map((command) => command.id),
-    ['new', 'sessions', 'model', 'files', 'terminal', 'mcp', 'import', 'clear', 'help'],
+    ['new', 'sessions', 'model', 'stop', 'files', 'terminal', 'mcp', 'import', 'clear', 'help'],
   );
   assert.equal(filterCommands('')[0].id, 'new');
   assert.equal(filterCommands('mod')[0].id, 'model');

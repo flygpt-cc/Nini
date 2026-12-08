@@ -15,7 +15,7 @@
  *   5. an e-mail address never triggers anything;
  *   6. inserting a file/dir produces `@path` / `@dir/` and the caret lands after
  *      the insertion, leaving the rest of the draft untouched;
- *   7. the command catalogue is exactly the product's nine commands and the
+ *   7. the command catalogue is exactly the product's commands and the
  *      fuzzy filter narrows it in a stable order.
  */
 
@@ -90,7 +90,7 @@ test('fileInsertion: files get a space, directories keep the menu open', () => {
 test('command catalogue is the product set and fuzzy filtering is stable', () => {
   assert.deepEqual(
     COMMANDS.map((command) => command.id),
-    ['new', 'sessions', 'model', 'files', 'terminal', 'mcp', 'import', 'theme', 'clear', 'consolelog', 'help'],
+    ['new', 'sessions', 'model', 'stop', 'files', 'terminal', 'mcp', 'import', 'theme', 'clear', 'consolelog', 'help'],
   );
   assert.equal(findCommand('/model')?.id, 'model');
   assert.equal(findCommand('nope'), undefined);
