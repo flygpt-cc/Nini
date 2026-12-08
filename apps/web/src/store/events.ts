@@ -151,6 +151,15 @@ export interface DataState {
    */
   queues: Record<string, QueueItem[]>;
   sending: Record<string, boolean>;
+  /**
+   * 回合态（turn-level）运行标记，按会话。
+   *
+   * 2026-12-08：`sending` 是**请求态** —— `POST …/prompt` 一返回就 false，而
+   * 真正的回合要等服务的 `turn.started`（agent 会话更久）。这段空窗里如果只看
+   * `sending`，停止按钮会「闪没」。提交且**预期开启回合**时置 true，
+   * `turn.started` / `turn.finished` / `error` / 请求失败 / 10 s 兜底清零。
+   */
+  pendingTurn: Record<string, boolean>;
   /** Set when a send was refused with `409 session_busy` (readable banner). */
   busyNotice: BusyNotice | null;
   /**
@@ -562,6 +571,8 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
   delete historyLoaded[id];
   const sending = { ...state.sending };
   delete sending[id];
+  const pendingTurn = { ...(state.pendingTurn ?? {}) };
+  delete pendingTurn[id];
   const turnPermissionCount = { ...state.turnPermissionCount };
   delete turnPermissionCount[id];
   const turnKey = { ...state.turnKey };
@@ -613,6 +624,7 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
     history,
     historyLoaded,
     sending,
+    pendingTurn,
     turnPermissionCount,
     turnKey,
     checkpoints,
@@ -724,6 +736,9 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         turnPhase: { ...(state.turnPhase ?? {}), [sessionId]: 'thinking' },
         // A new turn resets the previous turn's eviction line.
         evicted: { ...(state.evicted ?? {}), [sessionId]: 0 },
+        // 2026-12-08：回合正式宣布开始了 —— `pendingTurn` 的交接点。此刻
+        // `status` 已经切到 `running`，两来源重叠一帧，按钮不会闪。
+        pendingTurn: { ...(state.pendingTurn ?? {}), [sessionId]: false },
       };
     }
 
@@ -760,6 +775,8 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const patch: Partial<DataState> = {
         ...patchSession(state, sessionId, { status: 'idle' }),
         sending: { ...state.sending, [sessionId]: false },
+        // 2026-12-08：回合结束了，`pendingTurn` 已经没有下一来源可交接。
+        pendingTurn: { ...(state.pendingTurn ?? {}), [sessionId]: false },
       };
       if (str(data.reason) === 'checkpoint_exhausted') {
         // The engine stopped at the ceiling: the turn is over, but the user can
@@ -1164,6 +1181,8 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
           : {
               sending: { ...state.sending, [sessionId]: false },
               ...patchSession(state, sessionId, { status: 'idle' }),
+              // 这一轮失败了 —— 不会再有 `turn.started` 接手，`pendingTurn` 一起收。
+              pendingTurn: { ...(state.pendingTurn ?? {}), [sessionId]: false },
             };
       if (code !== 'aborted') {
         const detail = str(data.detail);

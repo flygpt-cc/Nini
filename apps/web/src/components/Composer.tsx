@@ -44,6 +44,7 @@ import {
   readImageFiles,
 } from '../lib/desktop';
 import { t } from '../lib/i18n';
+import { turnIsRunning } from '../lib/pendingTurn';
 import {
   resolveComposerEnter,
   resolveComposerStop,
@@ -180,6 +181,13 @@ export function Composer() {
   const sending = useStore((state) =>
     state.activeSessionId ? state.sending[state.activeSessionId] === true : false,
   );
+  /**
+   * 回合态（2026-12-08）：提交成功后 `sending` 立刻 false，而 `turn.started` 还要
+   * 晚到几百毫秒 —— 中间这段由 `pendingTurn` 接力，否则停止按钮会「闪没」。
+   */
+  const pendingTurn = useStore((state) =>
+    state.activeSessionId ? state.pendingTurn[state.activeSessionId] === true : false,
+  );
   const connected = useStore((state) => state.status === 'connected');
   const client = useStore((state) => state.transport);
   const mode = useStore((state) => state.mode);
@@ -273,7 +281,7 @@ export function Composer() {
     };
   }, []);
 
-  const running = sending || session?.status === 'running';
+  const running = turnIsRunning({ pendingTurn, sending, status: session?.status });
   const readyAttachments = attachments.flatMap((item) =>
     item.status === 'ready' && item.attachment ? [item.attachment] : [],
   );

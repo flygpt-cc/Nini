@@ -61,6 +61,17 @@ export function messagesFor(state: ChatState, sessionId: string | null): Message
   return state.messages[sessionId] ?? [];
 }
 
+/**
+ * 回合态（2026-12-08）：这次会话已提交、`turn.started` 还没到。
+ *
+ * 停止按钮跟它走（`turnIsRunning`），而不是跟「请求在飞」走 —— `sendPrompt`
+ * 一返回请求态就结束了，中间这段空窗里按钮不能消失。
+ */
+export function pendingTurnFor(state: ChatState, sessionId: string | null): boolean {
+  if (!sessionId) return false;
+  return state.pendingTurn?.[sessionId] === true;
+}
+
 export function permissionsFor(state: ChatState, sessionId: string | null): PermissionRequest[] {
   if (!sessionId) return state.permissions;
   return state.permissions.filter((item) => item.session === sessionId);

@@ -103,6 +103,7 @@ import {
   QUEUE_MAX,
 } from '../lib/queue';
 import type { PromptAttachment } from '../lib/upload';
+import { opensTurn, PENDING_TURN_TIMEOUT_MS } from '../lib/pendingTurn';
 import { buildPromptBody, type Delivery } from '../lib/steer';
 import type {
   ConnState,
@@ -593,6 +594,7 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   history: {},
   queues: {},
   sending: {},
+  pendingTurn: {},
   busyNotice: null,
   imageNotice: null,
   fileVersion: 0,
@@ -764,6 +766,7 @@ function dataStateOf(state: WebStore): DataState {
     history: state.history,
     queues: state.queues,
     sending: state.sending,
+    pendingTurn: state.pendingTurn,
     busyNotice: state.busyNotice,
     imageNotice: state.imageNotice,
     fileVersion: state.fileVersion,
@@ -1054,6 +1057,48 @@ export const useStore = create<WebStore>()((set, get) => {
     });
   };
 
+  /**
+   * 回合态（turn-level）的兜底定时器，按会话。
+   *
+   * 2026-12-08：提交成功后置 `pendingTurn[session]=true`，等服务的
+   * `turn.started` 接手。若 agent 永不回包（长排队 / ACP 半死），这个定时器是
+   * 唯一的出口 —— 10 s 后自动清零，避免停止按钮永远卡在「■」。
+   */
+  const pendingTurnTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /** 提交预期开启回合：记下 `pendingTurn` 并挂上 10 s 兜底。 */
+  const armPendingTurn = (sessionId: string): void => {
+    const existing = pendingTurnTimers.get(sessionId);
+    if (existing !== undefined) clearTimeout(existing);
+    set({ pendingTurn: { ...get().pendingTurn, [sessionId]: true } });
+    const timer = setTimeout(() => {
+      pendingTurnTimers.delete(sessionId);
+      // 期间若 `turn.started` / `turn.finished` / 失败已经接手，这里已是 false。
+      if (get().pendingTurn?.[sessionId] === true) {
+        set({ pendingTurn: { ...get().pendingTurn, [sessionId]: false } });
+      }
+    }, PENDING_TURN_TIMEOUT_MS);
+    pendingTurnTimers.set(sessionId, timer);
+  };
+
+  /** 回合开始 / 结束 / 失败：撤掉兜底并清标记（幂等，没有也安全）。 */
+  const releasePendingTurn = (sessionId: string): void => {
+    const timer = pendingTurnTimers.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      pendingTurnTimers.delete(sessionId);
+    }
+    if (get().pendingTurn?.[sessionId] === true) {
+      set({ pendingTurn: { ...get().pendingTurn, [sessionId]: false } });
+    }
+  };
+
+  /** 还没真正开回合时点了停止：404/409 说明已经没有可中止的回合，等同「已停止」。 */
+  const turnAlreadyStopped = (error: unknown): boolean => {
+    const status = (error as { status?: unknown } | null)?.status;
+    return status === 404 || status === 409;
+  };
+
   /** Optimistic status + one send + the queued / steer / break / busy paths. */
   const sendTo = async (
     sessionId: string,
@@ -1149,10 +1194,28 @@ export const useStore = create<WebStore>()((set, get) => {
       }
       // `delivered:"turn"` (idle-race degradation) or a legacy 200: a normal
       // turn; its `message.created` frames render it.
+      //
+      // 2026-12-08：请求态在这里结束，但回合态才刚开始 —— `sending` 马上变 false，
+      // 而 `turn.started` 还要晚到几百毫秒（agent 会话更久）。这一段由
+      // `pendingTurn` 兜着，停止按钮才不会被「闪没」。
+      // 只有**预期开启回合**的提交才置它：202 排队 / break 已在上面提前 return，
+      // 显式 `delivery:"queue"` / `delivered:"steer"`（忙时插话）也都不置
+      // （见 `opensTurn`）—— 排队不该出现停止按钮。
+      if (
+        opensTurn({
+          queued: delivery === 'queue',
+          broke: delivery === 'break',
+          steered: result.delivered === 'steer',
+        })
+      ) {
+        armPendingTurn(sessionId);
+      }
       return 'sent';
     } catch (error) {
       set({ sending: { ...get().sending, [sessionId]: false } });
       restoreStatus();
+      // 请求失败了，不会有回合来接 `pendingTurn`：立刻撤掉，按钮回到「发送」。
+      releasePendingTurn(sessionId);
       const busy = busyOf(error);
       if (busy) {
         // Readable banner + abort action; never `发送失败：<session>（HTTP 409）`.
@@ -2809,14 +2872,37 @@ export const useStore = create<WebStore>()((set, get) => {
       const id = get().activeSessionId;
       const transport = get().transport;
       if (!id || !transport) return;
+      // 还没真正开回合（请求态 → 回合态的空窗）时按了停止：不会有 `turn.finished`
+      // 到达，本地必须自己收尾，否则按钮卡在「■」。
+      const wasPending = get().pendingTurn?.[id] === true;
       try {
         await transport.abort(id);
-        get().notify('已请求中断当前回合', 'info');
-        // §28.5: abort clears the FIFO. The service broadcasts
-        // `queue.cleared{reason:"abort"}` (seq-ordered), which empties the strip.
       } catch (error) {
-        get().notify(`中断失败：${errorMessage(error)}`, 'error');
+        // 404 / 409：服务端此刻没有可中止的回合 —— 用户要的结果已经达成，
+        // 不弹「中断失败」（否则一次「提前停止」会被报成错误）。
+        if (!turnAlreadyStopped(error)) {
+          get().notify(`中断失败：${errorMessage(error)}`, 'error');
+          return;
+        }
       }
+      // 在 `await` 期间 `turn.started` 可能已经接手：只有**仍然**处于 pending
+      // 才说明这轮根本没跑起来，可以安全地把状态收回 idle。
+      if (wasPending && get().pendingTurn?.[id] === true) {
+        releasePendingTurn(id);
+        const current = get().sessions[id];
+        set({
+          // 请求态 / 回合态一起收：这轮从来没跑起来，不会有 `turn.finished`。
+          sending: { ...get().sending, [id]: false },
+          ...(current && current.status === 'running'
+            ? { sessions: { ...get().sessions, [id]: { ...current, status: 'idle' } } }
+            : {}),
+        });
+        get().notify('已取消本轮请求', 'info');
+        return;
+      }
+      get().notify('已请求中断当前回合', 'info');
+      // §28.5: abort clears the FIFO. The service broadcasts
+      // `queue.cleared{reason:"abort"}` (seq-ordered), which empties the strip.
     },
 
     resolvePermission: async (id, decision, options) => {
@@ -2849,6 +2935,20 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     handleEvent: (event) => {
+      // 2026-12-08：回合开始 / 结束是 `pendingTurn` 的交接点 —— 撤掉该会话的
+      // 10 s 兜底定时器（状态由 reducer 在同一个 flush 里清掉）。只动这两个
+      // 低频帧，绝不按事件写 store（React #185 的教训见 `EVENT_FLUSH_MS`）。
+      if (
+        (event.type === 'turn.started' || event.type === 'turn.finished') &&
+        typeof event.session === 'string' &&
+        event.session
+      ) {
+        const timer = pendingTurnTimers.get(event.session);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          pendingTurnTimers.delete(event.session);
+        }
+      }
       // §5.1: `turn.finished` is when a background job's status most likely
       // moved (a command started or exited inside the turn). There is no shell
       // job frame on the stream, so this is one forced pull — gated by the
@@ -2902,6 +3002,9 @@ export const useStore = create<WebStore>()((set, get) => {
       // Events buffered before the rebuild belong to the old cursor; the
       // snapshot cannot contain them, so drop them instead of applying twice.
       cancelFlush();
+      // 重建期间没有事件流，兜底定时器也不该继续跑：清掉，避免陈旧清零。
+      for (const timer of pendingTurnTimers.values()) clearTimeout(timer);
+      pendingTurnTimers.clear();
       get().notify('事件流缺口超出补发上限，正在用快照重建', 'info');
       // `close()` reports `disconnected` synchronously. Mark the rebuild as a
       // reconnect (not a fresh `connecting`): the shell must not treat it as a
@@ -2921,6 +3024,7 @@ export const useStore = create<WebStore>()((set, get) => {
         policyNotices: [],
         turnKey: {},
         queues: {},
+        pendingTurn: {},
         busyNotice: null,
         imageNotice: null,
         steerMeta: {},
