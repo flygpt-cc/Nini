@@ -20,15 +20,45 @@ AUTO_ALL = {"read", "grep", "glob", "write", "edit", "bash", "task"}
 
 
 async def make_runtime(tmp_path, script, **kwargs):
-    runtime = SqliteRuntime(
+    runtime = make_sqlite_runtime(tmp_path, EchoProvider(script), **kwargs)
+    await runtime.start()
+    return runtime
+
+
+def make_sqlite_runtime(tmp_path, provider, **kwargs):
+    """The same store/provider wiring as :func:`make_runtime`, without starting."""
+
+    return SqliteRuntime(
         tmp_path / "nini.db",
         workspace=tmp_path / "ws",
-        provider=EchoProvider(script),
+        provider=provider,
         auto_allow=AUTO_ALL,
         **kwargs,
     )
-    await runtime.start()
-    return runtime
+
+
+async def subagent_timeline(runtime, parent_id):
+    """Parent/child status timeline, printed only when a cascade assertion fails.
+
+    Built inside an assertion message, so a passing run never awaits it — those
+    awaits would let the very teardown under test advance before the assertion
+    reads the state.
+    """
+
+    parent_row = await runtime.store.get_session(parent_id) or {}
+    lines = [
+        f"parent {parent_id}: status={parent_row.get('status')!r}"
+        f" running={runtime.agent.is_running(parent_id)}"
+    ]
+    for row in await children_of(runtime, parent_id):
+        event = await runtime.store.last_event(row["id"], "turn.finished") or {}
+        reason = (event.get("data") or {}).get("reason")
+        lines.append(
+            f"child  {row['id']} ({row.get('label')}): status={row.get('status')!r}"
+            f" running={runtime.agent.is_running(row['id'])}"
+            f" last_turn={reason!r}"
+        )
+    return "\n".join(lines)
 
 
 async def wait_idle(runtime, session_id, timeout=15.0):
@@ -202,34 +232,99 @@ async def test_depth_cap_refuses_a_third_generation(tmp_path):
 
 
 async def test_aborting_the_parent_takes_the_child_down(tmp_path):
-    """ADR-0021: parent dies ⇒ child dies, in one cascade."""
+    """ADR-0021: parent dies ⇒ child dies, in one cascade.
 
-    runtime = await make_runtime(
-        tmp_path,
-        [
-            tool_turn(call("task", {"prompt": "slow work", "label": "slow"})),
-            text_turn("child"),
-            text_turn("parent"),
-        ],
+    The abort has to land while the child is *genuinely* mid-turn — a child that
+    already answered makes the cascade vacuous, which is how this test used to
+    pass locally while failing on CI: the provider answers in a fraction of a
+    millisecond, so only a slow, loaded runner caught the real window.
+    """
+
+    provider = GatedChildProvider(
+        [tool_turn(call("task", {"prompt": "slow work", "label": "slow"}), text="delegating")]
     )
+    runtime = make_sqlite_runtime(tmp_path, provider)
+    await runtime.start()
     parent = await runtime.create_session("root")
-    await runtime.prompt(parent.id, "start")
-    # Wait for the child to exist, then kill the parent mid-flight.
-    children = []
-    for _ in range(200):
+    try:
+        await runtime.prompt(parent.id, "start")
+        child = await wait_child(runtime, parent.id)
+        # A real signal, not a sleep: the child turn is live and blocked.
+        await wait_until(lambda: runtime.agent.is_running(child["id"]), timeout=10)
+
+        assert await runtime.abort(parent.id) is True
+
+        # No waiting after the abort: `abort(parent)` itself is the barrier.
+        running = runtime.agent.is_running(child["id"])
+        row = await runtime.store.get_session(child["id"])
+        assert not running, (
+            f"child turn still live right after abort(parent)\n"
+            f"{await subagent_timeline(runtime, parent.id)}"
+        )
+        assert row["status"] == "idle", (
+            f"child is {row['status']!r} right after abort(parent)\n"
+            f"{await subagent_timeline(runtime, parent.id)}"
+        )
+    finally:
+        await runtime.stop()
+
+
+async def test_abort_of_the_parent_leaves_every_child_terminal(tmp_path):
+    """A confirmed cascade, not a requested one (ADR-0021 §3).
+
+    `abort(parent)` was observed returning while a child was still `running`: the
+    parent's own cancellation reached the teardown's wait, `Agent.abort` read it
+    as "the wait is over" and reported a confirmation for a child that had not
+    unwound yet. Two children are mid-turn here, and the assertions run the
+    instant the abort returns — no `wait_idle`, no polling — because anything a
+    caller reads right after this call must already be the end state.
+    """
+
+    provider = GatedChildProvider(
+        [
+            tool_turn(
+                call(
+                    "task",
+                    {
+                        "tasks": [
+                            {"prompt": "slow a", "label": "a"},
+                            {"prompt": "slow b", "label": "b"},
+                        ]
+                    },
+                ),
+                text="delegating",
+            )
+        ]
+    )
+    runtime = make_sqlite_runtime(tmp_path, provider)
+    await runtime.start()
+    parent = await runtime.create_session("root")
+    try:
+        await runtime.prompt(parent.id, "start")
+        await wait_until(lambda: provider.children_started == 2, timeout=10)
         children = await children_of(runtime, parent.id)
-        if children:
-            break
-        await asyncio.sleep(0.01)
-    assert children
+        assert len(children) == 2
+        for child in children:
+            await wait_until(lambda cid=child["id"]: runtime.agent.is_running(cid), timeout=10)
 
-    await runtime.abort(parent.id)
-    await wait_idle(runtime, parent.id)
+        assert await runtime.abort(parent.id) is True
 
-    child_id = children[0]["id"]
-    row = await runtime.store.get_session(child_id)
-    assert row["status"] == "idle"
-    assert not runtime.agent.is_running(child_id)
+        # Read the live flag first: it is synchronous, so nothing can advance
+        # between the abort returning and this observation.
+        alive = {child["id"]: runtime.agent.is_running(child["id"]) for child in children}
+        rows = {child["id"]: await runtime.store.get_session(child["id"]) for child in children}
+        assert not any(alive.values()), (
+            f"child turns still live right after abort(parent): {alive}\n"
+            f"{await subagent_timeline(runtime, parent.id)}"
+        )
+        for child in children:
+            row = rows[child["id"]]
+            assert row["status"] == "idle", (
+                f"child {child['id']} is {row['status']!r} right after abort(parent)\n"
+                f"{await subagent_timeline(runtime, parent.id)}"
+            )
+    finally:
+        await runtime.stop()
 
 
 async def test_task_is_unavailable_without_an_orchestrator(tmp_path):
@@ -254,11 +349,15 @@ class GatedChildProvider(EchoProvider):
         self._parent_turns = list(parent_turns)
         self.child_started = asyncio.Event()
         self.release = asyncio.Event()
+        #: How many distinct child turns have started, so a fan-out test can wait
+        #: for both of them to be live before it aborts the parent.
+        self.children_started = 0
 
     async def stream(self, messages, tools=None, *, model=None):
         self.calls.append(list(messages))
         system = str(messages[0].get("content")) if messages else ""
         if "You are a subagent" in system:
+            self.children_started += 1
             self.child_started.set()
             await self.release.wait()
             for event in text_turn("child finished after all"):  # pragma: no cover
