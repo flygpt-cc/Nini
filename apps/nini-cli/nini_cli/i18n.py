@@ -854,6 +854,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "could not read the old parameters; falling back to port 4096 and workspace "
         "{workspace} (pass --port / --workspace to change that).",
     ),
+    "cli.restart.stateExplicit": (
+        "没有旧参数记录（全新安装），按命令行参数启动：端口 {port}、工作区 {workspace}。",
+        "no recorded parameters (fresh install); starting with the command-line "
+        "ones: port {port}, workspace {workspace}.",
+    ),
     "cli.restart.stopping": ("停止旧进程 pid {pid}…", "stopping the old process (pid {pid})…"),
     "cli.restart.killed": (
         "pid {pid} 未在 {seconds}s 内退出，已发送 SIGKILL。",

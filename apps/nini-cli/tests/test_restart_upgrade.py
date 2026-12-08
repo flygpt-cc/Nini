@@ -174,6 +174,25 @@ def test_restart_falls_back_to_defaults_with_a_hint_when_ps_fails(
     assert t("cli.restart.stateDefault", workspace=str(Path.cwd())) in messages
 
 
+def test_an_explicit_port_is_not_reported_as_a_fallback_to_4096(
+    isolated_home: Path,
+) -> None:
+    """A fresh install with `--port 4177` must not claim it fell back to 4096."""
+    messages: list[str] = []
+    result = restart_mod.restart_service(
+        port=4177,
+        workspace=isolated_home / "proj",
+        home=isolated_home,
+        announce=messages.append,
+        start_if_down=False,
+    )
+    assert result is None
+    assert not any("4096" in message for message in messages), messages
+    assert t(
+        "cli.restart.stateExplicit", port=4177, workspace=str(isolated_home / "proj")
+    ) in messages
+
+
 # ------------------------------------------------------------ 4/5. stop & start
 
 

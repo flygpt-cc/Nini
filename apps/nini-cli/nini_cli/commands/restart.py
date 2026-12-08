@@ -464,7 +464,19 @@ def restart_service(
     if state.source == "ps":
         say(t("cli.restart.stateFromPs"))
     elif state.source == "default":
-        say(t("cli.restart.stateDefault", workspace=str(state.workspace)))
+        # "Falling back to 4096" would be a lie when the caller passed --port /
+        # --workspace: those are the parameters, and the record was simply absent
+        # (a fresh install).
+        if port is None and workspace is None:
+            say(t("cli.restart.stateDefault", workspace=str(state.workspace)))
+        else:
+            say(
+                t(
+                    "cli.restart.stateExplicit",
+                    port=state.port,
+                    workspace=str(state.workspace),
+                )
+            )
 
     token = service_token(home_path)
     if pid is None:
