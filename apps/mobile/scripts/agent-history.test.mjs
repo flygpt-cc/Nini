@@ -11,7 +11,7 @@
  *   2. `{}`, a bare array and junk rows all degrade to a safe page;
  *   3. duplicate ids collapse, in one page and across pages, order preserved;
  *   4. `has_more` without a cursor (or with an empty page) stops paging;
- *   5. a known id opens directly, an unknown one imports, `already` still opens;
+ *   5. a known id opens directly, an unknown one adopts, `already` still opens;
  *   6. a 501 gets its own copy — never the generic "load failed" wording;
  *   7. every `agents.history.*` key exists in both languages.
  */
@@ -29,13 +29,13 @@ const {
   AGENT_HISTORY_PAGE,
   hasAgentHistory,
   historyErrorCopy,
-  historyImportPath,
+  historyAdoptPath,
   historyPath,
   isHistoryUnsupported,
   mergeHistoryItems,
   parseHistoryPage,
   parseHistorySession,
-  parseImportResult,
+  parseAdoptResult,
   planHistoryOpen,
 } = await import(pathToFileURL(path.join(srcDir, 'agents', 'history.ts')).href);
 const { MESSAGES, getLang } = await import(pathToFileURL(path.join(srcDir, 'i18n.ts')).href);
@@ -152,30 +152,30 @@ test('paging appends and de-duplicates across pages', () => {
   );
 });
 
-test('tap decision: known opens, unknown imports', () => {
+test('tap decision: known opens, unknown adopts', () => {
   assert.equal(planHistoryOpen('a', ['a', 'b']), 'open');
-  assert.equal(planHistoryOpen('a', new Set()), 'import');
-  assert.equal(planHistoryOpen('a', []), 'import');
-  assert.equal(planHistoryOpen('', ['a']), 'import');
+  assert.equal(planHistoryOpen('a', new Set()), 'adopt');
+  assert.equal(planHistoryOpen('a', []), 'adopt');
+  assert.equal(planHistoryOpen('', ['a']), 'adopt');
 });
 
-test('import result: `already` still yields a session id to open', () => {
-  assert.deepEqual(parseImportResult({ session: { id: 's1' }, already: true }), {
+test('adopt result: `already` still yields a session id to open', () => {
+  assert.deepEqual(parseAdoptResult({ session: { id: 's1' }, already: true }), {
     sessionId: 's1',
     already: true,
   });
-  assert.deepEqual(parseImportResult({ session: { id: 's2' } }), {
+  assert.deepEqual(parseAdoptResult({ session: { id: 's2' } }), {
     sessionId: 's2',
     already: false,
   });
   // A bare session object (older double) still parses.
-  assert.deepEqual(parseImportResult({ id: 's3' }), { sessionId: 's3', already: false });
-  assert.deepEqual(parseImportResult({ session: { id: 's4', already: true } }), {
+  assert.deepEqual(parseAdoptResult({ id: 's3' }), { sessionId: 's3', already: false });
+  assert.deepEqual(parseAdoptResult({ session: { id: 's4', already: true } }), {
     sessionId: 's4',
     already: true,
   });
-  assert.equal(parseImportResult({ session: {} }), null);
-  assert.equal(parseImportResult(null), null);
+  assert.equal(parseAdoptResult({ session: {} }), null);
+  assert.equal(parseAdoptResult(null), null);
 });
 
 test('paths match the frozen contract', () => {
@@ -185,7 +185,21 @@ test('paths match the frozen contract', () => {
     historyPath('a b', 'cur/1'),
     '/api/agents/a%20b/sessions?limit=50&before=cur%2F1',
   );
-  assert.equal(historyImportPath('x'), '/api/agents/x/sessions/import');
+  assert.equal(historyAdoptPath('x'), '/api/agents/x/sessions/adopt');
+});
+
+test('the panel reads 继续对话, not 导入', () => {
+  const zh = Object.entries(MESSAGES)
+    .filter(([key]) => key.startsWith('agents.history.'))
+    .map(([, copy]) => copy.zh)
+    .join('\n');
+  const en = Object.entries(MESSAGES)
+    .filter(([key]) => key.startsWith('agents.history.'))
+    .map(([, copy]) => copy.en)
+    .join('\n');
+  assert.doesNotMatch(zh, /导入/);
+  assert.doesNotMatch(en, /\bimport/i);
+  assert.match(MESSAGES['agents.history.title'].zh, /继续/);
 });
 
 test('501 gets its own copy, not the generic load failure', () => {

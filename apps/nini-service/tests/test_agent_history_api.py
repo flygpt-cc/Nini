@@ -262,6 +262,73 @@ def test_importing_an_unknown_session_is_404(tmp_path: Path) -> None:
         assert missing.json()["code"] == "not_found"
 
 
+def test_adopt_is_the_canonical_path_and_import_is_its_alias(tmp_path: Path) -> None:
+    """Both paths run the same code: the second call is the same session, byte for byte.
+
+    `/adopt` is the name that matches what happens (continue the agent's thread);
+    `/import` stays as a deprecated alias so old clients keep working. The
+    response body is unchanged — `{session, already}` with the agent's own id.
+    """
+    with _client(_app(tmp_path)) as client:
+        created = client.post(
+            "/api/agents/alpha/sessions/adopt",
+            json={"id": "ses_own_2", "title": "接入的会话"},
+        )
+        assert created.status_code == 200
+        first = created.json()
+        assert first["already"] is False
+        assert first["session"]["id"] == "ses_own_2"
+        assert first["session"]["title"] == "接入的会话"
+        assert first["session"]["agent"] == "alpha"
+
+        # The deprecated alias answers the very same row, and says so.
+        again = client.post("/api/agents/alpha/sessions/import", json={"id": "ses_own_2"})
+        assert again.status_code == 200
+        second = again.json()
+        assert second["already"] is True
+        assert second["session"] == first["session"]
+
+        # And the other way round: adopt after an import is also `already:true`.
+        other = client.post("/api/agents/alpha/sessions/adopt", json={"id": "ses_own_2"})
+        assert other.status_code == 200
+        assert other.json()["already"] is True
+        assert other.json()["session"] == first["session"]
+
+        # Nothing was copied: exactly one Nini session exists, still alpha's.
+        listed = {
+            item["id"]: item.get("agent") for item in client.get("/api/sessions").json()["items"]
+        }
+        assert listed == {"ses_own_2": "alpha"}
+
+
+def test_adopt_and_import_share_one_implementation() -> None:
+    """Source-grep gate: a single `adopt_session(` call site, two thin routes.
+
+    If someone ever re-implements the body for `/import`, this fails before the
+    two paths can drift (different dedupe, different error mapping, …).
+    """
+    source = (Path(__file__).parents[1] / "nini_service" / "routes.py").read_text(encoding="utf-8")
+    assert source.count("adopt_session(") == 1
+    assert source.count("_adopt_agent_session(") == 3  # definition + two routes
+    assert '@router.post("/agents/{agent_id}/sessions/adopt")' in source
+    assert '@router.post("/agents/{agent_id}/sessions/import")' in source
+
+
+def test_adopt_an_unknown_session_is_404(tmp_path: Path) -> None:
+    with _client(_app(tmp_path)) as client:
+        missing = client.post("/api/agents/alpha/sessions/adopt", json={"id": "ses_missing"})
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "not_found"
+
+
+def test_adopt_without_the_capability_is_501(tmp_path: Path) -> None:
+    """A stock agent never advertises `sessions.adopt`, so adopting is a 501."""
+    with _client(_app(tmp_path)) as client:
+        refused = client.post("/api/agents/beta/sessions/adopt", json={"id": "ses_own_1"})
+        assert refused.status_code == 501
+        assert refused.json()["code"] == "agent_history_unsupported"
+
+
 def test_info_omits_the_bit_when_no_agent_can_browse(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     config = (

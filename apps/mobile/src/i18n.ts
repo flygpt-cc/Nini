@@ -3233,16 +3233,16 @@ export const MESSAGES: Record<string, Entry> = {
   },
   /* Phase 4 — an agent's own historical sessions (`agents.history`). */
   'agents.history.title': {
-    zh: '历史会话',
-    en: 'Session history',
+    zh: '继续 agent 的会话',
+    en: "Continue an agent's session",
   },
   'agents.history.open': {
     zh: '历史',
     en: 'History',
   },
   'agents.history.openAria': {
-    zh: '浏览该 agent 的历史会话',
-    en: "Browse this agent's saved sessions",
+    zh: '继续该 agent 的历史会话',
+    en: "Continue one of this agent's saved sessions",
   },
   'agents.history.agentLabel': {
     zh: 'Agent',
@@ -3257,8 +3257,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'No saved sessions',
   },
   'agents.history.empty.body': {
-    zh: '这个 agent 还没有在磁盘上留下可导入的会话。',
-    en: 'This agent has no sessions on disk to import yet.',
+    zh: '这个 agent 还没有在磁盘上留下可以接续的会话。',
+    en: 'This agent has no sessions on disk to continue yet.',
   },
   'agents.history.unsupported.title': {
     zh: '不支持历史会话',
@@ -3288,17 +3288,17 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '加载更多失败',
     en: "Couldn't load more",
   },
-  'agents.history.importing': {
-    zh: '正在导入…',
-    en: 'Importing…',
+  'agents.history.adopting': {
+    zh: '正在接入…',
+    en: 'Continuing…',
   },
-  'agents.history.importFailed': {
-    zh: '导入失败',
-    en: 'Import failed',
+  'agents.history.adoptFailed': {
+    zh: '继续对话失败',
+    en: 'Could not continue',
   },
-  'agents.history.imported': {
-    zh: '已导入',
-    en: 'Imported',
+  'agents.history.adopted': {
+    zh: '已接入',
+    en: 'Adopted',
   },
   'agents.history.messages': {
     zh: '{n} 条消息',

@@ -176,10 +176,11 @@ class ImportIn(BaseModel):
 
 
 class AdoptSessionIn(BaseModel):
-    """Body of ``POST /api/agents/{id}/sessions/import``.
+    """Body of ``POST /api/agents/{id}/sessions/adopt`` (alias: ``…/import``).
 
     ``id`` is the agent's own session id (reused verbatim as the Nini id, so a
-    retry targets the same row); ``title`` optionally renames it on import.
+    retry targets the same row); ``title`` optionally renames it once adopted.
+    Adopting continues the agent's thread — nothing is copied.
     """
 
     id: str = Field(min_length=1)
@@ -1009,9 +1010,10 @@ async def agent_remote_sessions(
     """The sessions an external agent keeps on its own (not Nini-created).
 
     Rows carry ``id`` / ``title`` / ``cwd`` / ``updated_at`` and ``messages``
-    when the agent knows the count. Nothing is stored: importing one is
-    ``POST /api/agents/{id}/sessions/import``. Paged like ``/api/sessions``
-    (``limit`` + opaque ``before`` → ``has_more`` / ``next_before``).
+    when the agent knows the count. Nothing is stored: adopting one (continuing
+    its conversation in Nini) is ``POST /api/agents/{id}/sessions/adopt``. Paged
+    like ``/api/sessions`` (``limit`` + opaque ``before`` → ``has_more`` /
+    ``next_before``).
 
     ``scope`` is ``workspace`` (default) or ``all``. An agent's history is
     machine-wide, so the default only offers sessions whose own ``cwd`` sits in
@@ -1043,32 +1045,64 @@ async def agent_remote_sessions(
     }
 
 
-@router.post("/agents/{agent_id}/sessions/import")
-async def import_agent_session(
+async def _adopt_agent_session(
     request: Request, agent_id: str, body: AdoptSessionIn
 ) -> dict[str, Any]:
-    """Import one of an external agent's sessions into Nini (idempotent).
+    """The one implementation behind ``/adopt`` and its ``/import`` alias.
 
-    The Nini session id is the agent's own id, reused verbatim. A second call for
-    the same id answers ``already: true`` with the same row and creates nothing —
-    the dedupe judge is the agent's own store (the bridge's ``sessions.json``),
-    so the host has no table of its own to keep in sync.
+    This *adopts* a session, it does not copy one: the agent's own session id is
+    reused verbatim and the row stays the agent's. The first history read replays
+    the agent's transcript over ACP (``session/load``) into the local cache for
+    rendering; every later ``prompt`` goes over ACP to the agent itself. A second
+    call for the same id answers ``already: true`` with the same row and creates
+    nothing — the dedupe judge is the agent's own store (the bridge's
+    ``sessions.json``), so the host has no table of its own to keep in sync.
+
+    (Copying an agent's log is a different feature: ``nini import opencode``
+    migrates rows under new ``oc_*`` ids and is unrelated to this endpoint.)
     """
     runtime = runtime_of(request)
     _require_known_agent(runtime, agent_id)
-    hook = getattr(runtime, "adopt_session", None)
-    if not callable(hook):
+    adopt_session = getattr(runtime, "adopt_session", None)
+    if not callable(adopt_session):
         raise _agent_history_unsupported(agent_id)
+    # Router mode takes the agent id first; a single-adapter daemon addresses
+    # the one session directly. Exactly one call site, whichever shape is run.
+    router_mode = getattr(runtime, "registry", None) is not None
+    positional = (agent_id, body.id) if router_mode else (body.id,)
     try:
-        if getattr(runtime, "registry", None) is not None:
-            session, already = await hook(agent_id, body.id, title=body.title)
-        else:
-            session, already = await hook(body.id, title=body.title)
+        session, already = await adopt_session(*positional, title=body.title)
     except NotImplementedError:
         raise _agent_history_unsupported(agent_id) from None
     except LookupError:
         raise not_found(f"unknown session {body.id}") from None
     return {"session": _as_dict(session), "already": bool(already)}
+
+
+@router.post("/agents/{agent_id}/sessions/adopt")
+async def adopt_agent_session(
+    request: Request, agent_id: str, body: AdoptSessionIn
+) -> dict[str, Any]:
+    """Adopt («接入 / 继续对话») one of an external agent's sessions (idempotent).
+
+    Canonical path. The session keeps its id and its owner: Nini resumes the
+    agent's thread instead of copying it, and later prompts are sent to the agent
+    over ACP. Response is ``{session, already}`` — see ``_adopt_agent_session``.
+    """
+    return await _adopt_agent_session(request, agent_id, body)
+
+
+@router.post("/agents/{agent_id}/sessions/import")
+async def import_agent_session(
+    request: Request, agent_id: str, body: AdoptSessionIn
+) -> dict[str, Any]:
+    """Deprecated alias of ``/adopt`` — the semantics are adopt, not copy.
+
+    Kept so older clients keep working; it shares ``_adopt_agent_session`` byte
+    for byte with ``POST …/sessions/adopt``. Despite the name nothing is copied:
+    the agent's session id is reused verbatim and prompts continue on the agent.
+    """
+    return await _adopt_agent_session(request, agent_id, body)
 
 
 def _relay_info(request: Request) -> dict[str, Any] | None:

@@ -8382,16 +8382,31 @@ html.nini-bg *::after {
   opacity: 0.65;
 }
 
-.agent-history-row.is-importing {
+.agent-history-row.is-adopting {
   opacity: 1;
   border-color: var(--indigo);
 }
 
+.agent-history-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .agent-history-row-title {
+  min-width: 0;
   color: var(--text);
   font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-history-row-action {
+  flex: none;
+  font-size: 11px;
+  color: var(--indigo);
   white-space: nowrap;
 }
 
@@ -8417,7 +8432,7 @@ html.nini-bg *::after {
   white-space: nowrap;
 }
 
-.agent-history-row-importing {
+.agent-history-row-adopting {
   color: var(--indigo);
 }
 
@@ -8428,7 +8443,7 @@ html.nini-bg *::after {
 }
 
 .agent-history-page-error,
-.agent-history-import-error {
+.agent-history-adopt-error {
   margin: 0;
   padding: 8px 10px;
   border: 1px solid var(--err-line);
