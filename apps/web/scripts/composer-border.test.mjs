@@ -91,11 +91,25 @@ test('2. one closed edge: idle `--border`, focus / has-text / running `--indigo`
 
   assert.match(rule(".composer[data-state='offline']"), /border-color:\s*var\(--line\)/);
 
-  // focus 的外环 + 光晕叠在 dock shadow 之上，不吃掉体量感。
-  const focus = rule(".composer[data-state='focus']");
+  // 外环 + 光晕锚在 `:focus-within`（不是状态）：一开始打字 state 就变成
+  // has-text，若锚在 `[data-state='focus']` 上，光晕会在第一个字符时消失，
+  // 看起来像输入框失焦（2026-12-08 UX 修正）。offline 卡片不戴环。
+  const focus = rule(".composer:focus-within:not([data-state='offline'])");
   assert.match(focus, /0 0 0 2px var\(--indigo-dim\)/);
   assert.match(focus, /0 0 22px -8px var\(--indigo\)/);
   assert.match(focus, /var\(--dock-shadow\)/);
+  assert.match(
+    css,
+    /\.composer:focus-within:not\(\[data-state='offline'\]\) \{/,
+    '外环锚点必须是 :focus-within（不是状态）',
+  );
+  assert.doesNotMatch(
+    css,
+    /\.composer\[data-state='focus'\] \{\s*\n\s*box-shadow/,
+    '外环不能再只挂 [data-state=focus]',
+  );
+  // has-text 组本身仍然只改颜色，不声明 box-shadow。
+  assert.doesNotMatch(lit[1], /box-shadow/);
 });
 
 /* --------------------------------------------------------- 3. the transition */
@@ -118,10 +132,12 @@ test('4. running breathes a new keyframe that touches box-shadow only', () => {
   // 每一帧只声明 box-shadow（没有 border-color / opacity / transform）。
   const declarations = [...body.matchAll(/([a-zA-Z-]+):/g)].map((match) => match[1]);
   assert.deepEqual(declarations, ['box-shadow', 'box-shadow'], `实际声明：${declarations}`);
-  // alpha 在两帧之间小幅漂移（0.10 ↔ 0.24），且两帧都带 dock shadow。
+  // alpha 在两帧之间小幅漂移（0.10 ↔ 0.24），两帧都带 dock shadow，也都要带
+  // 外环 —— running 时焦点可能在别处，环只能由 keyframe 自己保证。
   assert.match(body, /color-mix\(in srgb, var\(--indigo\) 10%, transparent\)/);
   assert.match(body, /color-mix\(in srgb, var\(--indigo\) 24%, transparent\)/);
   assert.equal((body.match(/var\(--dock-shadow\)/g) ?? []).length, 2);
+  assert.equal((body.match(/0 0 0 2px var\(--indigo-dim\)/g) ?? []).length, 2);
 });
 
 /* ------------------------------------------------------ 5. reduced motion */

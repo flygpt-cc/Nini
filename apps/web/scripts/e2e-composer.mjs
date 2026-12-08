@@ -262,14 +262,14 @@ async function runStates({ runner, page }) {
     await evaluate(styleOf(`.composer-actions ${SEND}`, 'background-color')),
   );
   runner.check(
-    '有文字：边框保持 brand，但不发光（草稿态只有蓝边）',
+    '有文字：边框保持 brand，且聚焦期间外环仍在（打字不等于失焦）',
     Boolean(
       await page.waitFor(
         `${styleOf('.composer', 'border-top-color')} === 'rgb(91, 91, 245)'`,
         3000,
       ),
     ) &&
-      !(await evaluate(`getComputedStyle(document.querySelector('.composer')).boxShadow`)).includes(
+      (await evaluate(`getComputedStyle(document.querySelector('.composer')).boxShadow`)).includes(
         '0px 0px 0px 2px',
       ),
   );
@@ -419,13 +419,18 @@ async function runNarrow({ runner, cdp, base }) {
     metrics.hint === false && metrics.steerHint === false,
     JSON.stringify(metrics),
   );
-  runner.check(
-    '390：有文字时整圈边框变 brand（不只靠底边）',
-    (await page.evaluate(`(() => {
+  // 160ms 的边框过渡可能还没走完，等终态而不是抢跑读中间值。
+  const narrowBrand = await page.waitFor(
+    `(() => {
       const s = getComputedStyle(document.querySelector('.composer'));
       return [s.borderTopColor, s.borderRightColor, s.borderBottomColor, s.borderLeftColor]
         .every((c) => c === 'rgb(91, 91, 245)');
-    })()`)) === true,
+    })()`,
+    3000,
+  );
+  runner.check(
+    '390：有文字时整圈边框变 brand（不只靠底边）',
+    narrowBrand === true,
     await page.evaluate(styleOf('.composer', 'border-top-color')),
   );
   await shoot(page, 'composer-390.png');
