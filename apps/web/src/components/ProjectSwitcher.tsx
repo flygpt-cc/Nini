@@ -1,6 +1,13 @@
 /**
  * Project switcher — the dropdown above the session search.
  *
+ * **Moved (session filters):** the sidebar entry now lives in the filter row
+ * *under* the search box (`SessionFilters.tsx`, `project-filter-trigger`), and
+ * `SessionList` no longer renders this wrapper. `ProjectSwitcher` itself is kept
+ * for now because {@link ProjectMenu} — the grouping, the counts and
+ * 「＋ 新建项目…」 — is still shared by two callers (the filter row and the
+ * composer's context bar); delete or re-home the wrapper on request.
+ *
  * `GET /api/projects` deliberately answers **every** registered root: the
  * service must not guess what the UI wants to show. With 19 roots and two of
  * them carrying sessions, a flat `<select>` drowns the two useful rows in
@@ -20,8 +27,9 @@
  * component only renders the model from `lib/projects.ts`.
  *
  * {@link ProjectMenu} is exported on its own: the composer's context bar
- * (`ContextBar.tsx`) opens the *same* list from its project chip, so the two
- * entries can never disagree about grouping, counts or the disclosure state.
+ * (`ContextBar.tsx`) and the filter row (`SessionFilters.tsx`) open the *same*
+ * list from their own triggers, so the entries can never disagree about
+ * grouping, counts or the disclosure state.
  */
 
 import clsx from 'clsx';

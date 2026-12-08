@@ -51,7 +51,7 @@ import type {
   SessionSnapshot,
 } from '../api/types';
 import type { AgentCatalogue } from '../agents/agents';
-import { defaultAgentId, isMultiAgent, parseAgents } from '../agents/agents';
+import { coreAgentId, defaultAgentId, isMultiAgent, parseAgents } from '../agents/agents';
 import type { DeliveryMode } from '../composer/delivery';
 import { steerCapable } from '../composer/delivery';
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
@@ -292,6 +292,17 @@ export interface StoreValue {
   agentsError?: string;
   /** Agent the next `createSession()` binds to (defaults to the catalogue default). */
   selectedAgent: string | null;
+  /**
+   * The **session-list** agent filter (`GET /api/sessions?agent=`), `null` =
+   * 所有 agent. Defaults to the built-in engine (「Nini 主引擎」) once the
+   * catalogue answered; `null` on a daemon without `/api/agents` (no request
+   * carries an id it cannot resolve).
+   */
+  sessionAgentFilter: string | null;
+  /** The agent dropdown renders only when a catalogue exists. */
+  agentFilterVisible: boolean;
+  /** Pick 所有 agent (`null`) or one agent: resets the list, one first page. */
+  selectSessionAgentFilter(agentId: string | null): Promise<boolean>;
   loadAgents(): Promise<boolean>;
   selectAgent(id: string): void;
   connect(config: ConnectionConfig, options?: ConnectOptions): Promise<void>;
@@ -439,6 +450,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [agents, setAgents] = useState<AgentCatalogue | null>(null);
   const [agentsError, setAgentsError] = useState<string | undefined>(undefined);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
+  /**
+   * The **session-list** agent filter (`?agent=`), `null` = 所有 agent.
+   *
+   * Defaults to the built-in engine (「Nini 主引擎」) once `/api/agents`
+   * answered; a daemon without a catalogue keeps `null`, so no request ever
+   * carries an id it cannot resolve. Distinct from `selectedAgent`, which is
+   * what the next new session binds to.
+   */
+  const [sessionAgentFilter, setSessionAgentFilter] = useState<string | null>(null);
   // Bumped after a resync snapshot so open screens re-pull history.
   const [epoch, setEpoch] = useState(0);
   const [sessionHasMore, setSessionHasMore] = useState(false);
@@ -513,6 +533,18 @@ export function StoreProvider({ children }: PropsWithChildren) {
    */
   const capabilitiesRef = useRef<string[] | null>(null);
   capabilitiesRef.current = capabilities;
+  /**
+   * The session-list agent filter, mirrored in a ref: the project scope reads it
+   * on every page request (`agentId()`), and a state update alone would only be
+   * visible after the next render — a page asked for in the same tick would
+   * still carry the old scope.
+   */
+  const sessionAgentFilterRef = useRef<string | null>(null);
+  sessionAgentFilterRef.current = sessionAgentFilter;
+  const setSessionAgentFilterValue = useCallback((agentId: string | null) => {
+    sessionAgentFilterRef.current = agentId;
+    setSessionAgentFilter(agentId);
+  }, []);
   // `GET /api/workspaces` cache — the writable roots a session may move into.
   // Invalidated on register and on a new connection.
   const workspaceRootsRef = useRef<WorkspaceRoots | null>(null);
@@ -716,6 +748,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setAgents(null);
     setAgentsError(undefined);
     setSelectedAgent(null);
+    // A new connection starts from the built-in engine (the next `/api/agents`
+    // decides), never from the previous daemon's filter.
+    setSessionAgentFilterValue(null);
     seqRef.current = 0;
     openSessionRef.current = null;
     // A new connection starts a new stream: its first `server.hello` is not a
@@ -733,7 +768,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setSelectedProjectId(null);
     setProjectNotice(null);
     pausedRef.current = false;
-  }, []);
+  }, [setSessionAgentFilterValue]);
 
   /**
    * ADR-0006: fetch the agent catalogue. Only called after `/api/info` has
@@ -753,15 +788,22 @@ export function StoreProvider({ children }: PropsWithChildren) {
           ? current
           : defaultAgentId(catalogue),
       );
+      // The list filter lands on the built-in engine unless the pick is still
+      // in the catalogue (「Nini 主引擎」, or 所有 agent without a core row).
+      const current = sessionAgentFilterRef.current;
+      const keepFilter = current && catalogue.items.some((item) => item.id === current);
+      setSessionAgentFilterValue(keepFilter ? current : coreAgentId(catalogue));
       return true;
     } catch (error) {
       // Not fatal: no chip/badge, i.e. exactly the single-agent layout.
       setAgents(null);
       setAgentsError(errorMessage(error));
       setSelectedAgent(null);
+      // No catalogue ⇒ no `?agent=`; the list stays unfiltered.
+      setSessionAgentFilterValue(null);
       return false;
     }
-  }, []);
+  }, [setSessionAgentFilterValue]);
 
   const selectAgent = useCallback((id: string) => {
     if (id) setSelectedAgent(id);
@@ -795,8 +837,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
         capabilitiesRef.current = capabilities;
         // A new daemon has a fresh root set — drop the previous connection's cache.
         workspaceRootsRef.current = null;
-        // ADR-0006: only a daemon with the bit has a catalogue to render.
-        if (isMultiAgent(capabilities)) void loadAgents();
+        // ADR-0006: only a daemon with the bit has a catalogue to render. Read
+        // it *before* the first scoped page: the list filter defaults to the
+        // built-in engine, and that page should already carry `?agent=<core>`
+        // instead of being fetched unfiltered and immediately replaced.
+        if (isMultiAgent(capabilities)) await loadAgents();
         // `projects.list`: restore the persisted pick and pull the projects,
         // then the first page (the list screens join that in-flight page).
         void projectScopeRef.current?.start();
@@ -1126,6 +1171,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   if (projectScopeRef.current === null) {
     projectScopeRef.current = createProjectScope({
       isCapable: () => hasProjectsCapability(capabilitiesRef.current),
+      agentId: () => sessionAgentFilterRef.current,
       limit: SESSION_PAGE,
       storage: projectScopeStorage,
       loadProjects: () => {
@@ -1138,6 +1184,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       loadPage: (query) => loadSessionsPage(query),
       onProjects: (rows) => setProjects(rows),
       onSelection: (projectId) => setSelectedProjectId(projectId),
+      onAgentSelection: (agentId) => setSessionAgentFilterValue(agentId),
       // Every switch starts from an empty list: rows of the previous project
       // must never sit under the new scope while the first page is in flight.
       onReset: () => dispatch({ type: 'sessions-reset' }),
@@ -1156,6 +1203,25 @@ export function StoreProvider({ children }: PropsWithChildren) {
     if (!apiRef.current || !canRequest()) return false;
     return projectScopeRef.current?.select(projectId) ?? false;
   }, []);
+
+  /**
+   * Pick 所有 agent (`null`) or one agent in the filter sheet.
+   *
+   * Same rule as a project switch: the loaded rows + cursor belong to the old
+   * scope, so the list is cleared and exactly one new first page is pulled —
+   * carrying both `?project=` and `?agent=`. Without a catalogue the entry is
+   * not rendered; a stale id that left the catalogue falls back to 所有 agent.
+   */
+  const selectSessionAgentFilter = useCallback(
+    async (agentId: string | null) => {
+      if (!apiRef.current || !canRequest()) return false;
+      const catalogue = agents;
+      if (!catalogue) return false;
+      const next = agentId && catalogue.items.some((item) => item.id === agentId) ? agentId : null;
+      return projectScopeRef.current?.selectAgent(next) ?? false;
+    },
+    [agents],
+  );
 
   /**
    * `POST /api/workspaces` (#project-add): register a directory on the daemon's
@@ -2066,6 +2132,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       agents,
       agentsError,
       selectedAgent,
+      sessionAgentFilter,
+      agentFilterVisible: agents !== null,
+      selectSessionAgentFilter,
       loadAgents,
       selectAgent,
       connect,
@@ -2129,6 +2198,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       agents,
       agentsError,
       selectedAgent,
+      sessionAgentFilter,
+      selectSessionAgentFilter,
       loadAgents,
       selectAgent,
       connect,

@@ -6,8 +6,8 @@ import { formatClock } from '../lib/format';
 import { hasSessionAgentCap } from '../lib/agentCaps';
 import { t } from '../lib/i18n';
 import { hasInsightsCapability } from '../lib/insights';
-import { projectSwitcherModel } from '../lib/projects';
-import { canAddProject } from '../lib/projectAdd';
+import { hasProjectsCapability } from '../lib/projects';
+import { effectiveAgentFilter } from '../lib/sessionAgentFilter';
 import {
   filterSessions,
   groupSessionList,
@@ -32,8 +32,8 @@ import { useStore } from '../store/useStore';
 import { AgentSelect } from './AgentPicker';
 import { AgentHistoryDialog, AgentHistoryLink } from './AgentHistory';
 import { PinIcon } from './PinIcon';
-import { ProjectSwitcher } from './ProjectSwitcher';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
+import { SessionFilters } from './SessionFilters';
 import { SessionRenameDialog } from './SessionRenameDialog';
 import { SubagentSheet, useSubagentIndex } from './SubagentSheet';
 
@@ -97,16 +97,13 @@ export function SessionList({
   const server = useStore((state) => state.server);
   const agents = useStore((state) => state.agents);
   const connected = status === 'connected';
-  // Projects: `projects` is `null` on any daemon without `projects.list`, so the
-  // switcher below simply does not exist there (and no request is scoped).
-  const projects = useStore((state) => state.projects);
+  // Filters: both dropdowns live **under the search box** (`SessionFilters`).
+  // The empty state below needs to know whether something is filtering, so the
+  // copy can say 「该过滤条件下没有会话」 instead of 「还没有会话」.
   const selectedProject = useStore((state) => state.selectedProject);
   const selectProject = useStore((state) => state.selectProject);
-  const switcher = projectSwitcherModel({
-    capabilities: server?.capabilities,
-    projects,
-    selected: selectedProject,
-  });
+  const agentFilter = useStore((state) => state.agentFilter);
+  const selectAgentFilter = useStore((state) => state.selectAgentFilter);
   // Contract gate: a daemon without the capability never advertises the entry
   // (a direct `/insights` visit still renders the "unsupported" state).
   const canInsights = hasInsightsCapability(server?.capabilities);
@@ -211,6 +208,16 @@ export function SessionList({
     canRename && hasSessionAgentCap(agents, session, 'sessions.rename');
 
   const searching = query.trim().length > 0;
+  // "A filter is on" — the project pick is only a filter when the daemon can
+  // serve it (`projects.list`), and the agent pick only when the catalogue can
+  // vouch for the id; otherwise nothing was filtered and 「还没有会话」 is right.
+  const filtersActive =
+    (Boolean(selectedProject) && hasProjectsCapability(server?.capabilities)) ||
+    Boolean(effectiveAgentFilter(agents, agentFilter));
+  const clearFilters = async () => {
+    if (selectedProject) await selectProject(null);
+    if (effectiveAgentFilter(agents, agentFilter)) await selectAgentFilter(null);
+  };
   // Search filters both halves; the group builder then removes any id that the
   // service listed twice and lifts >50 overflow pins into the pin group.
   const shownPinned = filterSessions(pinnedRoots, query);
@@ -367,19 +374,6 @@ export function SessionList({
         </button>
       )}
 
-      {/* Projects: one daemon, many projects. Absent (`null`) on a daemon
-          without `projects.list`, which is every pre-project service — the
-          sidebar then renders exactly what it always did. The switcher groups
-          the roots that own no sessions behind a collapsed disclosure so the
-          two useful rows are not drowned by seventeen `(0)` lines. */}
-      {switcher && (
-        <ProjectSwitcher
-          model={switcher}
-          onSelect={(id) => void selectProject(id)}
-          canAddProject={canAddProject(server?.capabilities)}
-        />
-      )}
-
       <div className="session-search">
         <input
           type="text"
@@ -409,6 +403,11 @@ export function SessionList({
           </button>
         )}
       </div>
+
+      {/* Both filters (项目 / Agent) sit **under** the search box; the old
+          above-search project switcher is gone. Each dropdown is capability
+          gated inside, so an older daemon renders only what it can serve. */}
+      <SessionFilters />
 
       {searching && hasMore && (
         <p className="session-search-hint" data-testid="session-search-hint">
@@ -447,6 +446,23 @@ export function SessionList({
             <p className="session-search-empty" data-testid="session-search-empty">
               {t('session.search.empty')}
             </p>
+          ) : filtersActive ? (
+            // A filter is on and this page came back empty: say *that*, never
+            // 「还没有会话」 — the user has sessions, just not under this scope.
+            <div className="session-empty" data-testid="session-filter-empty">
+              <span className="session-empty-mark" aria-hidden="true">
+                n
+              </span>
+              <p>{t('session.filter.empty')}</p>
+              <button
+                type="button"
+                className="btn small ghost"
+                data-testid="session-filter-clear"
+                onClick={() => void clearFilters()}
+              >
+                {t('session.filter.clearAll')}
+              </button>
+            </div>
           ) : (
             <div className="session-empty" data-testid="session-empty">
               <span className="session-empty-mark" aria-hidden="true">

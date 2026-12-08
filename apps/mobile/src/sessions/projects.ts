@@ -309,20 +309,29 @@ export interface SessionPageQuery {
   before: string | null;
   /** `null` = 全部项目 (no `project=` in the URL). */
   project: string | null;
+  /** `null` = 所有 agent (no `agent=` in the URL); defaults to the core agent. */
+  agent?: string | null;
   /** Bypass the SDK's short GET cache (foreground resume). */
   fresh?: boolean;
 }
 
 /**
- * `GET /api/sessions` path with the optional project scope.
+ * `GET /api/sessions` path with the optional project + agent filters.
  *
- * Order and encoding are the SDK's (`limit` first, then `before`), so with
- * `project === null` this is the exact string the SDK has always requested.
+ * Order and encoding are the SDK's (`limit` first, then `before`, then
+ * `project`, then `agent`), so with both `null` this is the exact string the
+ * SDK has always requested.
  */
-export function sessionsPath(limit: number, before: string | null, project: string | null): string {
+export function sessionsPath(
+  limit: number,
+  before: string | null,
+  project: string | null,
+  agent: string | null = null,
+): string {
   const query = new URLSearchParams({ limit: String(limit) });
   if (before) query.set('before', before);
   if (project) query.set('project', project);
+  if (agent) query.set('agent', agent);
   return `/api/sessions?${query.toString()}`;
 }
 
@@ -383,13 +392,14 @@ export async function fetchSessionsPage<T extends { id: string }>(
   http: SessionsHttp,
   query: SessionPageQuery,
 ): Promise<SessionPage<T>> {
-  if (!query.project) {
+  const agent = query.agent ?? null;
+  if (!query.project && !agent) {
     const options = query.fresh ? { cache: false } : undefined;
     return fromSdkPage<T>(await http.listSessions(query.limit, query.before, options));
   }
   const body = await http.transport.request(
     'GET',
-    sessionsPath(query.limit, query.before, query.project),
+    sessionsPath(query.limit, query.before, query.project, agent),
     undefined,
     query.fresh ? { cache: false } : undefined,
   );
@@ -437,10 +447,26 @@ export interface ProjectScopeDeps {
   /** Rows per page (the store's `SESSION_PAGE`). */
   limit: number;
   storage?: ProjectScopeStorage | null;
+  /**
+   * The agent the next page is filtered by (`null` = 所有 agent).
+   *
+   * Read on every request so the sheet can change it without this module
+   * owning the catalogue: a daemon without `/api/agents` answers `null` and the
+   * request stays exactly the SDK's (no `?agent=`).
+   */
+  agentId?(): string | null;
   /** The (re)loaded project rows — the filter sheet's data. */
   onProjects?(projects: ProjectInfo[]): void;
   /** The effective scope changed (`null` = 全部项目). */
   onSelection?(projectId: string | null): void;
+  /**
+   * The agent filter was picked in the sheet (`null` = 所有 agent).
+   *
+   * The store owns the value (it knows the catalogue and the default), persists
+   * it and answers the next {@link ProjectScopeDeps.agentId}; the scope only
+   * asks for one new first page.
+   */
+  onAgentSelection?(agentId: string | null): void;
   /** Clear every loaded row + cursor (a project switch). */
   onReset?(): void;
   onPage?(
@@ -464,12 +490,16 @@ export interface ProjectScope {
   readonly selectedId: string | null;
   /** The scope the next request carries — `null` without `projects.list`. */
   readonly projectId: string | null;
+  /** The agent filter the next request carries (`null` = 所有 agent). */
+  readonly agentId: string | null;
   /** Render the filter bar/sheet? (capability only.) */
   readonly visible: boolean;
   /** Restore the pick + load the project rows, then the first page. */
   start(): Promise<boolean>;
   /** Pick 全部项目 (`null`) or one project: reset + exactly one new first page. */
   select(projectId: string | null): Promise<boolean>;
+  /** Pick 所有 agent (`null`) or one agent: reset + exactly one new first page. */
+  selectAgent(agentId: string | null): Promise<boolean>;
   /** Re-read the first page in the current scope (pull-to-refresh / resync). */
   refresh(options?: { fresh?: boolean }): Promise<boolean>;
   /**
@@ -510,6 +540,12 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
   const capable = (): boolean => deps.isCapable() === true;
   /** What a request may carry: nothing at all on a daemon without the bit. */
   const scopeId = (): string | null => (capable() ? picked : null);
+  /** The agent filter the wire may carry (`null` on a daemon without agents). */
+  const agentScope = (): string | null => deps.agentId?.() ?? null;
+  /** The rows belong to this (project, agent) pair. */
+  const keyOf = (project: string | null, agent: string | null): string =>
+    `${project ?? ''}|${agent ?? ''}`;
+  const scopeKey = (): string => keyOf(scopeId(), agentScope());
 
   async function readPicked(): Promise<string | null> {
     const storage = deps.storage;
@@ -577,7 +613,8 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
 
   async function requestFirstPage(fresh: boolean): Promise<boolean> {
     const project = scopeId();
-    const key = project ?? '';
+    const agent = agentScope();
+    const key = keyOf(project, agent);
     if (firstPage && firstPageKey === key) return firstPage;
     if (listsScope !== null && listsScope !== key) {
       // The rows on screen belong to another scope (a first launch restoring
@@ -596,6 +633,9 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
           limit: deps.limit,
           before: null,
           project,
+          // Only present when it filters: with no agent this is the query
+          // object the phone has always built (byte-identical request).
+          ...(agent ? { agent } : {}),
           fresh,
         });
         cursor = page.nextBefore;
@@ -640,6 +680,9 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
     get projectId() {
       return scopeId();
     },
+    get agentId() {
+      return agentScope();
+    },
     get visible() {
       return capable();
     },
@@ -660,6 +703,15 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
       return requestFirstPage(false);
     },
 
+    async selectAgent(agentId) {
+      await ensureStarted();
+      const next = agentId && agentId.length > 0 ? agentId : null;
+      if (next === agentScope()) return true;
+      deps.onAgentSelection?.(next);
+      // Same rule as a project switch: the old rows go away, one first page.
+      return requestFirstPage(false);
+    },
+
     async refresh(options) {
       await ensureStarted();
       return requestFirstPage(options?.fresh === true);
@@ -672,6 +724,8 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
     async more() {
       if (loadingMore || !hasMore || !cursor) return 0;
       const project = scopeId();
+      const agent = agentScope();
+      const key = keyOf(project, agent);
       loadingMore = true;
       deps.onLoadingMore?.(true);
       try {
@@ -679,10 +733,11 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
           limit: deps.limit,
           before: cursor,
           project,
+          ...(agent ? { agent } : {}),
         });
         // A switch landed while this page was in flight: drop the answer (the
-        // rows belong to the project the user just left).
-        if (scopeId() !== project) return 0;
+        // rows belong to the project/agent the user just left).
+        if (scopeKey() !== key) return 0;
         cursor = page.nextBefore;
         hasMore = page.hasMore;
         deps.onHasMore?.(hasMore);

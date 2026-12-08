@@ -71,6 +71,8 @@ export function SessionsScreen({
     projectFilterVisible,
     selectedProjectId,
     selectProject,
+    sessionAgentFilter,
+    selectSessionAgentFilter,
     canAddProject,
     addProject,
     projectNotice,
@@ -275,6 +277,9 @@ export function SessionsScreen({
           projects={projects}
           selected={selectedProjectId}
           onSelect={(projectId) => void selectProject(projectId)}
+          agents={agents?.items ?? []}
+          selectedAgent={sessionAgentFilter}
+          onSelectAgent={(agentId) => void selectSessionAgentFilter(agentId)}
           canAddProject={canAddProject}
           onAddProject={(path) => addProject({ path })}
         />

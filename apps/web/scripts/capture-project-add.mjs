@@ -9,8 +9,9 @@
  *   apps/web/screenshots/project-add-zh.png
  *   apps/web/screenshots/project-add-en.png
  *
- * The flow is the one a user takes: open the project switcher in the sidebar,
- * click 「＋ 新建项目…」 at the bottom of the menu, type a directory, and assert
+ * The flow is the one a user takes: open the project dropdown **under the search
+ * box** (it used to sit above it), click 「＋ 新建项目…」 at the bottom of the
+ * menu, type a directory, and assert
  * the dialog shows the path input, the "must exist on the daemon's machine"
  * hint and the two actions. `?mock=1&projects=1` serves `projects.list` +
  * `workspaces` and `GET /api/projects` / `POST /api/workspaces` from
@@ -65,13 +66,14 @@ async function shoot(page, lang, label) {
   const must = makeMust(runner, page.waitFor);
   await must(`${label}: 控制台渲染`, `!!document.querySelector('.topbar')`, 30000);
 
-  // The switcher only exists when `projects.list` is advertised (`?projects=1`).
+  // The dropdown only exists when `projects.list` is advertised (`?projects=1`),
+  // and it lives in the filter row under the search box now.
   await must(
-    `${label}: 项目切换器出现`,
-    `!!document.querySelector('[data-testid="project-switcher"]')`,
+    `${label}: 项目下拉出现`,
+    `!!document.querySelector('[data-testid="session-filters"] [data-testid="project-filter-trigger"]')`,
     15000,
   );
-  await page.evaluate(clickExpression('[data-testid="project-switcher"]'));
+  await page.evaluate(clickExpression('[data-testid="project-filter-trigger"]'));
   await must(
     `${label}: 菜单带「新建项目」`,
     `!!document.querySelector('[data-testid="project-add-entry"]')`,
@@ -137,7 +139,7 @@ async function shoot(page, lang, label) {
   await page.evaluate(clickExpression('[data-testid="project-add-submit"]'));
   const added = await page.waitFor(
     `!!document.querySelector('[data-testid="project-add-dialog"]') ? false :
-       (document.querySelector('.session-project-value')?.textContent || '')`,
+       (document.querySelector('[data-testid="project-filter-trigger"] .session-project-value')?.textContent || '')`,
     15000,
   );
   runner.check(

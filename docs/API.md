@@ -670,6 +670,33 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 语义：legacy 边界没有 id，**同一毫秒内、上一页没显示过的会话会被跳过**（不会重复）；
 要精确分页必须用 `next_before`。详见契约 §27.5。
 
+### 9.2 按 agent 过滤（`agent=<id>`）
+
+`GET /api/sessions?agent=<id>` 只回该 agent 的会话（ADR-0006），`items` 与 `pinned` 一起过滤，
+和 `?project=` 对称：
+
+```bash
+# 只看内置引擎（多 agent daemon 上 id 通常是 nini）
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?agent=nini" | jq -r '.items[].agent'
+# → 全是 nini
+
+# 项目 + agent 取交集：先按项目取行，再只留该 agent 的
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/sessions?project=<id>&agent=nini" | jq '{n:(.items|length), pinned:(.pinned|length)}'
+
+# 这个 daemon 没配置的 id → 404，不是空列表
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?agent=nope" | jq -r .code
+# → unknown_agent
+```
+
+- 未知 id → `404 {"code":"unknown_agent"}`，和 `POST /api/sessions {agent}` 同一条规则；
+  静默回空列表会让「过滤没生效」看起来像「一条都没有」。
+- **不传 `agent`** → 响应与加这个参数之前逐字节一致（`{items, pinned, has_more, next_before}`，
+  行内字段不变）；单 agent / 老 daemon 永远走这条。
+- 分页：`before` 只描述**过滤后**的列表（`?project=` 的游标在项目内翻页，`agent` 再筛），
+  不跳过也不重复。多 agent 合并列表（无游标）在没有 `project` 时是特例：服务端按
+  `limit` 上限取一个较宽的窗口再筛，因此能拿到该 agent 的一整页，`has_more` 仍为 `false`。
+
 ---
 
 ## 10. 提示队列（`queue=true`，契约 §28）

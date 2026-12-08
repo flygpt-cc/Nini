@@ -1679,6 +1679,62 @@ textarea {
   padding: 0 12px 8px;
 }
 
+/* 搜索框下方的一行过滤器：项目 + Agent（两个下拉并排，宽度均分）。 */
+.session-filters {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  flex: none;
+  padding: 0 12px 10px;
+}
+
+.session-filters .session-project-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 下拉标题（项目 / Agent）在下拉按钮上方：侧栏 258px，两列各 ~113px。 */
+.session-filter-key {
+  flex: none;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+/* 弹层按内容宽（两个下拉各自只有 ~165px，等宽会把「＋ 新建项目…」挤断行）。 */
+.session-filters .session-project-pop {
+  left: 0;
+  right: auto;
+  min-width: 220px;
+  width: max-content;
+  max-width: min(320px, 90vw);
+}
+
+/* 右列（Agent）的弹层向右对齐，避免在小宽度里被裁掉。 */
+.session-filters .session-project-pop.is-end {
+  left: auto;
+  right: 0;
+  min-width: 180px;
+  width: max-content;
+  max-width: min(320px, 90vw);
+}
+
+/* 「主引擎」徽标：内置 core profile。 */
+.session-filter-core {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 15px;
+  color: var(--text-faint);
+}
+
 .session-project-label {
   flex: none;
   font-size: 11.5px;
@@ -8223,7 +8279,6 @@ html.nini-bg *::after {
   color: var(--text-muted);
   font-size: 12px;
 }
-
 
 .toast-link {
   flex: none;
