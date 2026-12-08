@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.4.12] - 2026-12-08
+
+### Added
+
+- `/consolelog`: a draggable developer window over the current session's model
+  calls — usage, cache hit rate, and the reason the cached prefix broke
+  (`system_changed` / `tools_changed` / `history_trimmed` / `message_inserted` /
+  `model_changed` / `provider_cache_miss`), live-streamed per call and kept in
+  sqlite for 500 calls per session (`GET /api/sessions/{id}/console-log`)
+- `/stop` in the composer on web, phone and TUI: ends the running turn without
+  sending a prompt; an idle `/stop` says so instead of failing
+- `/compact`: `POST /api/sessions/{id}/compact` folds the older transcript into a
+  model-written summary (goal / decisions / files / open questions / next step),
+  keeps the last N units verbatim, injects the summary into the system prompt and
+  publishes `context.compacted`. Stored messages are never deleted; ACP sessions
+  answer `501 compact_unsupported`
+- session list filters under the search box: project and agent, defaulting to
+  every project and Nini's own sessions; unknown agents are a `404`, not an empty
+  list
+- "New project…" in the composer's project menu, and file editing shows the
+  unsaved diff next to the workspace diff (`+3 −1`, 409 keeps the draft)
+- the `@` menu pages skills ten at a time and loads more on scroll (web and TUI)
+- the ACP bridge can list an agent's history from its sqlite index
+  (`--session-db`), for agents that keep the index locally but cannot answer
+  `session/list` — WorkBuddy's 25 conversations become visible
+
+### Changed
+
+- the composer is one floating card with a single indigo edge: the left rail is
+  gone, the whole border turns indigo on focus/draft/running, focus adds a ring
+  and a glow, a running turn breathes the glow for 2.4 s, and reduced-motion
+  freezes it. The TUI prompt becomes the same floating rounded card; the phone
+  cross-fades its border in 160 ms
+- desktop links open in the system browser instead of navigating the webview
+
+### Fixed
+
+- the first prompt after a daemon restart no longer fails with
+  `acp_error: session not found`: the bridge loads the ACP session (with a
+  no-op recorder, so nothing is duplicated) before `session/prompt`, and a
+  really-missing session is a typed `409 session_missing`
+- WorkBuddy no longer re-authenticates on every passive call: only a prompt (or
+  a rejected `session/new`) may log in, attempts cool down for ten minutes
+  across processes, and the ACP child is reaped on exit so no orphan keeps
+  requesting logins
+- promoting a queue item that no longer exists reconciles the queue instead of
+  toasting `404`; the ghost row disappears
+- `nini status` reads the running daemon's address from `service.json`, so a
+  daemon started on a non-default port is found instead of reporting an invalid
+  token
+
 ## [0.4.11] - 2026-12-06
 
 ### Added
