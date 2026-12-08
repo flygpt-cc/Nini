@@ -7,8 +7,9 @@
  * Pins the app side of `docs/brand/COMPOSER.md`:
  *
  *   src/composer/state.ts       — idle → focus → has-text → running → offline:
- *                                 rail visible/lit/pulse/faint, bottom brand,
- *                                 send tone (dim / filled / stop), label copy
+ *                                 one border (edge / brand / faint) + the
+ *                                 running breath, send tone (dim / filled /
+ *                                 stop), label copy
  *   src/composer/row-layout.ts  — the 390pt one-row budget (label row included)
  *                                 and the `⏎ 发送` → `⏎` collapse on phones
  *   src/i18n.ts                 — every new composer key exists in zh + en
@@ -60,9 +61,9 @@ execFileSync(
 const {
   composerState,
   composerVisual,
+  composerBorderTone,
   composerHintKey,
-  railTarget,
-  REDUCED_MOTION_RAIL_OPACITY,
+  REDUCED_MOTION_OPACITY,
 } = await import(pathToFileURL(path.join(outDir, 'composer', 'state.js')).href);
 
 const {
@@ -70,7 +71,6 @@ const {
   COMPOSER_PAD_LEFT,
   COMPOSER_PAD_RIGHT,
   COMPOSER_PRIORITY_WIDTH,
-  COMPOSER_RAIL_WIDTH,
   COMPOSER_ROW_GAP,
   COMPOSER_SEND_SIZE,
   COMPOSER_INPUT_MIN_WIDTH,
@@ -84,68 +84,64 @@ const { setLang, t, MESSAGES } = await import(
 
 // ------------------------------------------------------------- state ladder
 
-test('idle: rail hidden, edge bottom, dim send, label 输入', () => {
+test('idle: quiet edge border, no breath, dim send, label 输入', () => {
   const input = { offline: false, running: false, hasText: false, focused: false };
   assert.equal(composerState(input), 'idle');
   const visual = composerVisual(input);
-  assert.equal(visual.railVisible, false);
-  assert.equal(visual.railActive, false);
-  assert.equal(visual.railPulse, false);
-  assert.equal(visual.railFaint, false);
-  assert.equal(visual.bottomBrand, false);
+  assert.equal(visual.border, 'edge');
+  assert.equal(visual.borderActive, false);
+  assert.equal(visual.borderBreathe, false);
   assert.equal(visual.tone, 'dim');
   assert.equal(visual.primary, 'send');
-  assert.equal(railTarget(input), 0);
+  assert.equal(composerBorderTone(input), 'edge');
 });
 
-test('focus: rail lit (but no pulse), brand bottom, label 输入中', () => {
+test('focus: the whole border turns brand (but no breath), label 输入中', () => {
   const input = { focused: true };
   assert.equal(composerState(input), 'focus');
   const visual = composerVisual(input);
-  assert.equal(visual.railVisible, true);
-  assert.equal(visual.railActive, true);
-  assert.equal(visual.railPulse, false);
-  assert.equal(visual.bottomBrand, true);
+  assert.equal(visual.border, 'brand');
+  assert.equal(visual.borderActive, true);
+  assert.equal(visual.borderBreathe, false);
   assert.equal(visual.tone, 'dim'); // empty draft keeps the outline
-  assert.equal(railTarget(input), 1);
+  assert.equal(composerBorderTone(input), 'brand');
 });
 
-test('has text: send becomes a filled brand badge, rail stays lit', () => {
+test('has text: send becomes a filled brand badge, border stays brand', () => {
   const input = { hasText: true, focused: true, sendable: true };
   assert.equal(composerState(input), 'has-text');
   const visual = composerVisual(input);
   assert.equal(visual.tone, 'filled');
   assert.equal(visual.primary, 'send');
-  assert.equal(visual.railActive, true);
+  assert.equal(visual.border, 'brand');
+  assert.equal(visual.borderActive, true);
   // A draft that cannot be sent keeps the dim outline: never a false promise.
   assert.equal(composerVisual({ hasText: true, sendable: false }).tone, 'dim');
 });
 
-test('running: send becomes the filled stop square, rail pulses 1.2s', () => {
+test('running: send becomes the filled stop square, border breathes 2.4s', () => {
   const input = { running: true, hasText: true, sendable: true };
   assert.equal(composerState(input), 'running');
   const visual = composerVisual(input);
   assert.equal(visual.tone, 'stop');
   assert.equal(visual.primary, 'stop');
-  assert.equal(visual.railPulse, true);
-  assert.equal(visual.railActive, true);
-  assert.equal(visual.bottomBrand, true);
+  assert.equal(visual.border, 'brand');
+  assert.equal(visual.borderActive, true);
+  assert.equal(visual.borderBreathe, true);
   // Running wins over a draft: one filled slot, and it is stop.
   assert.equal(composerVisual({ running: true, focused: true }).tone, 'stop');
 });
 
-test('offline: wins over everything, rail faint, no key hint', () => {
+test('offline: wins over everything, a faint border, no key hint', () => {
   const input = { offline: true, running: true, hasText: true, focused: true };
   assert.equal(composerState(input), 'offline');
   const visual = composerVisual(input);
-  assert.equal(visual.railVisible, true);
-  assert.equal(visual.railActive, false);
-  assert.equal(visual.railFaint, true);
-  assert.equal(visual.railPulse, false);
-  assert.equal(visual.bottomBrand, false);
+  assert.equal(visual.border, 'faint');
+  assert.equal(visual.borderActive, false);
+  assert.equal(visual.borderBreathe, false);
   assert.equal(visual.tone, 'dim');
   assert.equal(visual.disabled, true);
-  assert.equal(railTarget(input), 1); // stays on screen, just quiet
+  assert.equal(composerBorderTone(input), 'faint'); // dimmed edge, never an accent
   assert.equal(composerHintKey(input), null);
 });
 
@@ -164,7 +160,7 @@ test('the only hint is a mid-turn one: nothing idle, stop/steer while running', 
 });
 
 test('reduced motion keeps the doc 70% freeze point', () => {
-  assert.equal(REDUCED_MOTION_RAIL_OPACITY, 0.7);
+  assert.equal(REDUCED_MOTION_OPACITY, 0.7);
 });
 
 // ------------------------------------------------------------- row geometry
@@ -190,9 +186,9 @@ test('390pt phone: one row (attach + input + priority + send) fits the input flo
   );
   assert.ok(layout.inputWidth >= COMPOSER_INPUT_MIN_WIDTH, `input ${layout.inputWidth}`);
   assert.equal(layout.fits, true);
-  // The row is one measured line: the old label/hint row is gone.
+  // The row is one measured line: the old label/hint row is gone, and there is
+  // no rail left to reserve a column for.
   assert.equal('compactHint' in layout, false);
-  assert.equal(COMPOSER_RAIL_WIDTH, 3);
   assert.equal(COMPOSER_SEND_SIZE, 32);
 });
 

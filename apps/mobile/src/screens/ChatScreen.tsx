@@ -48,17 +48,20 @@ import {
   type DeliveryMode,
 } from '../composer/delivery';
 import { composerLayout, chromeMaxHeight, menuWidth } from '../composer/menu-layout';
-import { composerHintKey, composerVisual, REDUCED_MOTION_RAIL_OPACITY } from '../composer/state';
+import { composerHintKey, composerVisual } from '../composer/state';
 import {
   COMPOSER_PRIORITY_WIDTH,
-  COMPOSER_RAIL_INSET_Y,
-  COMPOSER_RAIL_WIDTH,
   COMPOSER_ROW_GAP,
   COMPOSER_SEND_SIZE,
 } from '../composer/row-layout';
 import {
   COMPOSER_ATTACH_HEIGHT,
   COMPOSER_ATTACH_HIT_SLOP,
+  COMPOSER_BORDER_ALPHA,
+  COMPOSER_BORDER_BREATH_MS,
+  COMPOSER_BORDER_GLOW,
+  COMPOSER_BORDER_GLOW_RADIUS,
+  COMPOSER_BORDER_MS,
   COMPOSER_CARD_BORDER,
   COMPOSER_CARD_PAD_H,
   COMPOSER_CARD_PAD_TOP,
@@ -77,6 +80,7 @@ import {
   composerShadow,
   overlayBottomInset,
   transcriptBottomInset,
+  withAlpha,
 } from '../composer/card-layout';
 import {
   applyCompletion,
@@ -391,10 +395,19 @@ export function ChatScreen({
   const [aborting, setAborting] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const { width: windowWidth } = useWindowDimensions();
-  /** OS "reduce motion": skip the 120ms rail grow and freeze the pulse at 70%. */
+  /**
+   * OS "reduce motion": snap the 160ms border swap and freeze the running
+   * breath — the card still changes colour, it just does not move.
+   */
   const [reduceMotion, setReduceMotion] = useState(false);
-  const railScale = useRef(new Animated.Value(0)).current;
-  const railOpacity = useRef(new Animated.Value(1)).current;
+  /**
+   * The one border around the card (2026-12-08, replaces the left rail).
+   * `borderTone` is the ladder index (edge / brand / faint) so a colour change
+   * can cross-fade; `borderGlow` drives the running breath (iOS shadowOpacity,
+   * Android border alpha). Neither touches a layout property, so no reflow.
+   */
+  const borderTone = useRef(new Animated.Value(0)).current;
+  const borderGlow = useRef(new Animated.Value(COMPOSER_BORDER_GLOW.rest)).current;
   // The card's focus halo: an absolute 2pt indigo ring whose opacity fades in
   // over 150ms. Under `reduceMotion` it snaps (no frames, same signal).
   const focusRing = useRef(new Animated.Value(0)).current;
@@ -817,50 +830,68 @@ export function ChatScreen({
     }).start();
   }, [inputFocused, reduceMotion, focusRing]);
 
-  // Rail `scaleY` 0 → 1 in 120ms on focus; reduced motion snaps instead.
-  const railOn = visual.railVisible;
+  // One border, four states (`docs/brand/COMPOSER.md` §States): the ladder index
+  // is 0 edge / 1 indigo / 2 faint. A colour is not a transform, so the 160ms
+  // cross-fade runs on the JS driver; reduced motion snaps instead.
+  const borderToneIndex = visual.border === 'brand' ? 1 : visual.border === 'faint' ? 2 : 0;
+  const borderColor = borderTone.interpolate({
+    inputRange: [0, 1, 2],
+    outputRange: [colors.line, colors.indigo, colors.faint],
+  });
   useEffect(() => {
-    const target = railOn ? 1 : 0;
     if (reduceMotion) {
-      railScale.setValue(target);
+      borderTone.setValue(borderToneIndex);
       return;
     }
-    Animated.timing(railScale, {
-      toValue: target,
-      duration: 120,
-      useNativeDriver: true,
+    Animated.timing(borderTone, {
+      toValue: borderToneIndex,
+      duration: COMPOSER_BORDER_MS,
+      useNativeDriver: false,
     }).start();
-  }, [railOn, reduceMotion, railScale]);
+  }, [borderToneIndex, reduceMotion, borderTone]);
 
-  // Running: slow 1.2s pulse on the rail only. Reduced motion freezes at 70%.
-  const railPulse = visual.railPulse;
+  // Android cannot animate `elevation` without a relayout, so it stands in for
+  // the iOS glow by breathing the border's own alpha (drawn as a colour anim).
+  const androidBorder = borderGlow.interpolate({
+    inputRange: [COMPOSER_BORDER_GLOW.min, COMPOSER_BORDER_GLOW.max],
+    outputRange: [
+      withAlpha(colors.indigo, COMPOSER_BORDER_ALPHA.min),
+      withAlpha(colors.indigo, COMPOSER_BORDER_ALPHA.max),
+    ],
+  });
+  const dockBorderColor =
+    Platform.OS === 'android' && visual.borderBreathe ? androidBorder : borderColor;
+
+  // Running: a 2.4s breath on the border. iOS rides it on `shadowOpacity`
+  // (0.10 ↔ 0.24); reduced motion parks both the border and the glow, static.
   useEffect(() => {
-    railOpacity.stopAnimation();
-    if (!railPulse) {
-      railOpacity.setValue(1);
+    borderGlow.stopAnimation();
+    if (!visual.borderBreathe) {
+      borderGlow.setValue(COMPOSER_BORDER_GLOW.rest);
       return;
     }
     if (reduceMotion) {
-      railOpacity.setValue(REDUCED_MOTION_RAIL_OPACITY);
+      borderGlow.setValue(COMPOSER_BORDER_GLOW.rest);
       return;
     }
+    const half = COMPOSER_BORDER_BREATH_MS / 2;
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(railOpacity, {
-          toValue: 0.45,
-          duration: 600,
-          useNativeDriver: true,
+        Animated.timing(borderGlow, {
+          toValue: COMPOSER_BORDER_GLOW.max,
+          duration: half,
+          useNativeDriver: false,
         }),
-        Animated.timing(railOpacity, {
-          toValue: 1,
-          duration: 600,
-          useNativeDriver: true,
+        Animated.timing(borderGlow, {
+          toValue: COMPOSER_BORDER_GLOW.min,
+          duration: half,
+          useNativeDriver: false,
         }),
       ]),
     );
     loop.start();
     return () => loop.stop();
-  }, [railPulse, reduceMotion, railOpacity]);
+  }, [visual.borderBreathe, reduceMotion, borderGlow]);
 
   // The shell's command palette / hardware shortcuts reach this composer
   // through the bus instead of lifting draft text into App state.
@@ -1585,7 +1616,28 @@ export function ChatScreen({
               pointerEvents="none"
               style={[styles.shadowLayer, composerShadow(resolved, 'far')]}
             />
-            <View
+            {/* Running glow: one border breathing at 2.4s. iOS gets an indigo
+                shadow (`shadowOpacity` 0.10 ↔ 0.24); Android animates the
+                border's alpha instead, because `elevation` cannot breathe
+                without a relayout. Hidden entirely at rest. */}
+            {visual.borderBreathe ? (
+              <Animated.View
+                pointerEvents="none"
+                testID="composer-glow"
+                style={[
+                  styles.shadowLayer,
+                  Platform.OS === 'ios'
+                    ? {
+                        shadowColor: colors.indigo,
+                        shadowOffset: { width: 0, height: 0 },
+                        shadowRadius: COMPOSER_BORDER_GLOW_RADIUS,
+                        shadowOpacity: borderGlow,
+                      }
+                    : null,
+                ]}
+              />
+            ) : null}
+            <Animated.View
               onLayout={onComposerLayout}
               accessibilityLabel={t('mobile.composer.aria')}
               testID="composer-dock"
@@ -1593,8 +1645,8 @@ export function ChatScreen({
                 styles.dock,
                 composerShadow(resolved),
                 {
-                  // The one hairline is `colors.line`; focus lights the bottom edge.
-                  borderBottomColor: visual.bottomBrand ? colors.indigo : colors.line,
+                  // One border, all four sides: edge / indigo / faint, 160ms.
+                  borderColor: dockBorderColor,
                 },
               ]}
             >
@@ -1614,20 +1666,6 @@ export function ChatScreen({
                 row below keeps its own 14pt insets so its divider lines up with
                 the input's text column. */}
               <View style={styles.inputBlock} testID="composer-input-block">
-                {/* 3px left rail: hidden at idle, grows in 120ms on focus, pulses
-                while a turn runs, faint when offline. */}
-                <Animated.View
-                  pointerEvents="none"
-                  testID="composer-rail"
-                  style={[
-                    styles.rail,
-                    {
-                      backgroundColor: visual.railFaint ? colors.line : colors.indigo,
-                      opacity: railOpacity,
-                      transform: [{ scaleY: railScale }],
-                    },
-                  ]}
-                />
                 {/* docs/UPLOADS.md: picked images sit as chips above the input, with
               the transport's limit (`4 × 10 MiB` / `2 × 1.5 MiB`) visible. */}
                 <AttachmentChips api={uploads} />
@@ -1794,7 +1832,7 @@ export function ChatScreen({
                 onAgentHint={showAgentHint}
                 hint={steerHint ? t(steerHint) : null}
               />
-            </View>
+            </Animated.View>
           </View>
         </View>
       )}
@@ -2139,7 +2177,8 @@ const makeStyles = (colors: Palette) =>
       backgroundColor: colors.surface,
     },
     dock: {
-      // One floating card: 22pt radius, 1px hairline (`colors.line`), 14/14/10
+      // One floating card: 22pt radius, one 1px border on **all four sides**
+      // (edge → indigo → faint, painted from the state ladder), 14/14/10
       // padding on the input block only (the context row keeps its own 14pt
       // insets). Centred by the wrapper's width, never touching a screen edge.
       borderRadius: COMPOSER_CARD_RADIUS,
@@ -2174,14 +2213,6 @@ const makeStyles = (colors: Palette) =>
       position: 'absolute',
       left: 0,
       right: 0,
-    },
-    rail: {
-      position: 'absolute',
-      left: COMPOSER_CARD_BORDER,
-      top: COMPOSER_RAIL_INSET_Y,
-      bottom: COMPOSER_RAIL_INSET_Y,
-      width: COMPOSER_RAIL_WIDTH,
-      borderRadius: 2,
     },
     attach: {
       width: COMPOSER_ATTACH_HEIGHT,

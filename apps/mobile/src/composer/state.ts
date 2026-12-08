@@ -6,14 +6,15 @@
  *
  *   idle  →  focus  →  has-text  →  running        (offline is a side exit)
  *
- *   rail      hidden → grows     → stays   → 1.2s pulse
- *   bottom    edge   → brand     → brand   → brand
- *   send      dim    → dim       → filled  → filled ■ (stop)
+ *   border    edge   → brand     → brand    → brand + 2.4s breath
+ *   send      dim    → dim       → filled   → filled ■ (stop)
  *   label     输入   → 输入中     → 输入中  → 输入
  *
- * The screen reads this and maps it onto `Animated` + `StyleSheet`; keeping the
- * decisions here means the ladder is unit-testable without a device and stays
- * byte-for-byte the same shape as web/TUI.
+ * 2026-12-08: the left rail is gone. The card now carries **one border around
+ * all four sides** (idle edge / active indigo / offline faint), the same
+ * semantics as Web and the TUI box. The screen maps this onto `Animated` +
+ * `StyleSheet`; keeping the decisions here means the ladder is unit-testable
+ * without a device and stays byte-for-byte the same shape as web/TUI.
  *
  * Pure module: no React, no `react-native` import.
  */
@@ -25,6 +26,12 @@ export type ComposerPrimary = 'send' | 'stop' | 'steer';
 
 /** `stop` is the filled error square; `dim` is the empty outline. */
 export type ComposerTone = 'dim' | 'filled' | 'stop';
+
+/**
+ * The whole card border: `edge` (idle hairline), `brand` (focus / draft /
+ * running) or `faint` (offline — a dimmed line, never an accent).
+ */
+export type ComposerBorderTone = 'edge' | 'brand' | 'faint';
 
 export interface ComposerInput {
   /** No session, or the socket is down. Wins over every other state. */
@@ -57,16 +64,12 @@ export interface ComposerInput {
 
 export interface ComposerVisual {
   state: ComposerState;
-  /** Rail lit: focus / draft / running. Offline is faint, not lit. */
-  railActive: boolean;
-  /** Rail painted at all (idle hides it with `scaleY: 0`). */
-  railVisible: boolean;
-  /** Slow 1.2s opacity pulse — only while a turn runs. */
-  railPulse: boolean;
-  /** Offline: rail stays full height but in the quiet `line` colour. */
-  railFaint: boolean;
-  /** Bottom hairline turns brand for focus / draft / running. */
-  bottomBrand: boolean;
+  /** The one border around the whole card: edge at idle, indigo when lit. */
+  border: ComposerBorderTone;
+  /** Border lit: focus / draft / running. */
+  borderActive: boolean;
+  /** Slow 2.4s glow breath — only while a turn runs (static under reduceMotion). */
+  borderBreathe: boolean;
   /** Empty outline, brand fill, or error `■`. */
   tone: ComposerTone;
   /** Which action the send slot performs. */
@@ -83,20 +86,24 @@ export function composerState(input: ComposerInput): ComposerState {
   return 'idle';
 }
 
+/** State → the one border tone: edge (idle) → brand (lit) → faint (offline). */
+export function composerBorderTone(input: ComposerInput): ComposerBorderTone {
+  return composerVisual(input).border;
+}
+
 export function composerVisual(input: ComposerInput): ComposerVisual {
   const state = composerState(input);
-  const railActive = state === 'focus' || state === 'has-text' || state === 'running';
+  const borderActive = state === 'focus' || state === 'has-text' || state === 'running';
   // ADR-0007 §8: with a draft and the capability, the running slot steers; the
   // header Stop (and this slot with nothing typed) is what breaks the turn.
   const steerSlot = state === 'running' && input.steer === true && input.hasText === true;
   const primary: ComposerPrimary = state === 'running' ? (steerSlot ? 'steer' : 'stop') : 'send';
   return {
     state,
-    railActive,
-    railVisible: railActive || state === 'offline',
-    railPulse: state === 'running',
-    railFaint: state === 'offline',
-    bottomBrand: railActive,
+    // One border for every state: never a second edge, never a left rail.
+    border: state === 'offline' ? 'faint' : borderActive ? 'brand' : 'edge',
+    borderActive,
+    borderBreathe: state === 'running',
     // While a turn runs the filled slot steps back to stop; only a real draft
     // with an allowed send turns the outline into a brand fill.
     tone:
@@ -130,13 +137,7 @@ export function composerHintKey(input: ComposerInput): string | null {
 }
 
 /**
- * Rail `scaleY` target: 1 when it should be on screen (lit or faint), 0 at
- * idle. Exposed so the screen can skip the 120ms grow when the OS asks for
- * reduced motion (it snaps instead of animating).
+ * Freeze point for `prefers-reduced-motion` (doc: 70%). Shared by the running
+ * mark's pulse and the composer border breath so both snap to the same value.
  */
-export function railTarget(input: ComposerInput): number {
-  return composerVisual(input).railVisible ? 1 : 0;
-}
-
-/** Pulse opacity frozen point for `prefers-reduced-motion` (doc: 70%). */
-export const REDUCED_MOTION_RAIL_OPACITY = 0.7;
+export const REDUCED_MOTION_OPACITY = 0.7;

@@ -165,10 +165,10 @@ test('reduce motion: both marks freeze, the colour and the word stay', () => {
   // The OS setting is read and followed live.
   assert.match(mark, /AccessibilityInfo\.isReduceMotionEnabled\(\)/);
   assert.match(mark, /'reduceMotionChanged'/);
-  // Dot: frozen at the reduced-motion rail opacity, no loop.
+  // Dot: frozen at the reduced-motion opacity, no loop.
   assert.match(
     mark,
-    /if \(reduceMotion\) \{[\s\S]{0,200}opacity\.setValue\(REDUCED_MOTION_RAIL_OPACITY\);/,
+    /if \(reduceMotion\) \{[\s\S]{0,200}opacity\.setValue\(REDUCED_MOTION_OPACITY\);/,
   );
   // Ring: parked at 0°, no loop.
   assert.match(mark, /if \(reduceMotion\) \{[\s\S]{0,120}spin\.setValue\(0\);/);

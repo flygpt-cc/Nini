@@ -1165,6 +1165,23 @@ class NiniTUIApp(App[None]):
             focus=self._focus_label(),
             queue=self.store.queue_count(),
         )
+        self._sync_prompt_chrome()
+
+    def _sync_prompt_chrome(self) -> None:
+        """One box around the prompt: brand while a turn runs, faint offline.
+
+        ``:focus`` in the widget's CSS already paints the active state; the two
+        classes here cover what CSS cannot see.  There is no transition in a
+        terminal — the box is simply one of three colours (docs/brand/COMPOSER.md).
+        """
+
+        try:
+            self.prompt.set_chrome(
+                running=self.store.turn_is_running(),
+                offline=self.connection == "disconnected",
+            )
+        except Exception:  # noqa: BLE001 — not mounted yet / teardown
+            return
 
     # ------------------------------------------------------------- focus / hover
     def _focus_label(self) -> str:

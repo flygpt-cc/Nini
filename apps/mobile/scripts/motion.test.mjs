@@ -103,17 +103,21 @@ test('the mark breathes for 1.2 s and stops dead under reduce motion', () => {
   // Animated path is guarded: reduced ⇒ frozen, no loop.
   assert.match(
     mark,
-    /if \(reduceMotion\) \{[\s\S]{0,200}opacity\.setValue\(REDUCED_MOTION_RAIL_OPACITY\);/,
+    /if \(reduceMotion\) \{[\s\S]{0,200}opacity\.setValue\(REDUCED_MOTION_OPACITY\);/,
   );
   assert.match(mark, /\}, \[reduceMotion, opacity, delayMs\]\);/);
   // Colour survives: the dot is painted in the palette's indigo either way.
   assert.match(mark, /color: color \?\? colors\.indigo/);
 });
 
-test('ChatScreen keeps its own reduce-motion gate for the composer rail', () => {
+test('ChatScreen keeps its own reduce-motion gate for the composer border', () => {
   const src = source('src/screens/ChatScreen.tsx');
   assert.match(src, /isReduceMotionEnabled/);
-  assert.match(src, /REDUCED_MOTION_RAIL_OPACITY/);
+  // Both halves snap: the colour swap and the running glow stop dead.
+  assert.match(
+    src,
+    /if \(reduceMotion\) \{\s*borderTone\.setValue\(borderToneIndex\);[\s\S]{0,1500}borderGlow\.setValue\(COMPOSER_BORDER_GLOW\.rest\);/,
+  );
 });
 
 /* ------------------------------------------------------------ 3. active tone */

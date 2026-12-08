@@ -41,7 +41,7 @@ import {
   type TextStyle,
 } from 'react-native';
 
-import { REDUCED_MOTION_RAIL_OPACITY } from '../composer/state';
+import { REDUCED_MOTION_OPACITY } from '../composer/state';
 import { useTheme, type Palette } from '../theme';
 import { RUNNING_RING_SPIN_MS } from '../transcript/turn-status';
 
@@ -118,7 +118,7 @@ export function RunningMark({
     opacity.stopAnimation();
     if (reduceMotion) {
       // Freeze, do not flash: the colour still says "running".
-      opacity.setValue(REDUCED_MOTION_RAIL_OPACITY);
+      opacity.setValue(REDUCED_MOTION_OPACITY);
       return;
     }
     const loop = Animated.loop(

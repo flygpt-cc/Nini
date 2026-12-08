@@ -1,8 +1,9 @@
 /**
  * Composer row geometry (pure, unit-tested).
  *
- * One row, no standing label/hint line (2026-12-07): the card is a 3px left
- * rail, `[＋] [input…] [↑] [↵]`, then the context row below it. The controls
+ * One row, no standing label/hint line (2026-12-07): the card is a single
+ * 1px border (no left rail since 2026-12-08), `[＋] [input…] [↑] [↵]`, then
+ * the context row below it. The controls
  * that used to live in the label row (attach, priority send) moved *into* the
  * input row, so the card loses one 20pt line and the input keeps its floor.
  *
@@ -30,8 +31,8 @@ import {
 } from './card-layout';
 
 /**
- * Left padding clears the 3px rail. Same 14pt as the right side: the spec's
- * `14pt` inline padding is measured from the border, and the rail sits in it.
+ * Left padding is measured from the 1px border, the same 14pt as the right
+ * side. (The old 3px rail that used to sit in this padding is gone.)
  */
 export const COMPOSER_PAD_LEFT = COMPOSER_CARD_PAD_H;
 
@@ -39,10 +40,6 @@ export const COMPOSER_PAD_LEFT = COMPOSER_CARD_PAD_H;
 export const COMPOSER_PAD_RIGHT = COMPOSER_CARD_PAD_H;
 
 export { COMPOSER_SEND_SIZE };
-
-/** The rail is 3px wide, inset 8pt from the card's top and bottom. */
-export const COMPOSER_RAIL_WIDTH = 3;
-export const COMPOSER_RAIL_INSET_Y = 8;
 
 /** The `＋` image affordance that leads the input row (hitSlop makes it 44). */
 export const COMPOSER_ATTACH_WIDTH = COMPOSER_ATTACH_HEIGHT;
