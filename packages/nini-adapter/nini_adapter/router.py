@@ -41,6 +41,7 @@ from nini_protocol import Message as WireMessage
 from nini_protocol import Session as WireSession
 
 from .errors import (
+    CwdUnsupported,
     DeliveryUnsupported,
     LoopUnsupported,
     ModelSwitchUnsupported,
@@ -1330,6 +1331,43 @@ class AgentRouter:
                 )
             renamed = await hook(session_id, title)
             return self._remember(renamed, agent_id=runtime.agent_id)
+
+    async def update_session(self, session_id: str, **fields: Any) -> WireSession:
+        """Apply ``PATCH /api/sessions/{id}``'s optional fields on the owning agent (R2).
+
+        Routed exactly like :meth:`rename_session`: the row lives with the agent
+        that owns the conversation, so a move goes through :meth:`_use` and never
+        to "whatever is configured now" — a cold-but-bound agent is started, and
+        an unknown id stays a miss (``KeyError`` → 404).
+
+        The keywords the route sends (``title=``, ``cwd=``) are forwarded
+        **verbatim**, so a field added to the patch later does not need a second
+        edit here. ``cwd`` is a core-store fact — the directory the next turn runs
+        in, plus the project row the session files under — and an agent without
+        the hook (an ACP bridge owns its own workspace) is refused with
+        :class:`CwdUnsupported` → ``501 cwd_unsupported``, never a 500 and never a
+        silent success.
+
+        A **title-only** patch keeps the pre-R2 behaviour on such an agent: it
+        falls back to ``rename_session`` (§35), so gaining this hook does not turn
+        a plain rename into a ``cwd_unsupported`` refusal.
+        """
+        async with self._use(session_id) as runtime:
+            hook = getattr(runtime, "update_session", None)
+            if callable(hook):
+                session = await hook(session_id, **fields)
+                return self._remember(session, agent_id=runtime.agent_id)
+            if fields.get("cwd") is None and fields.get("title") is not None:
+                renamer = getattr(runtime, "rename_session", None)
+                if not callable(renamer):
+                    raise RenameUnsupported(
+                        f"agent {runtime.agent_id!r} cannot rename sessions (no `sessions.rename`)"
+                    )
+                renamed = await renamer(session_id, fields["title"])
+                return self._remember(renamed, agent_id=runtime.agent_id)
+            raise CwdUnsupported(
+                f"agent {runtime.agent_id!r} cannot move a session (no `sessions.cwd`)"
+            )
 
     async def set_session_model(self, session_id: str, ref: str) -> WireSession:
         """Point an existing session's future turns at ``ref`` on its owning agent.

@@ -68,6 +68,14 @@ host 侧 `RemoteRuntime` / `AgentRouter` 在调用前用 `getattr` 探测可选 
 方法藏起来，调用方拿到 typed 错误；`rename` 曾经因为路由器无条件调用而变成
 `AttributeError` → HTTP 500，现在由 `RenameUnsupported`（`501 rename_unsupported`）兜底。
 
+host 侧可选 hook 清单（`PATCH /api/sessions/{id}` 会走到的那几个，调之前先 `getattr` 探测）：
+
+| hook | 谁实现 | 不支持时 |
+|---|---|---|
+| `rename_session(id, title)` | 声明了 `sessions.rename` 的 agent + core | `501 rename_unsupported` |
+| `set_session_model(id, ref)` | 声明了 `sessions.model` 的 agent + core | `501 model_switch_unsupported` |
+| `update_session(id, **fields)` | **仅 core**（`SqliteRuntime`，R2 的 `{title?,cwd?}` 合并更新）；ACP 代理自己管 workspace | 带 `cwd` → `501 cwd_unsupported`（`CwdUnsupported`）；只改 title → 退回上面的 `rename_session`，不误伤 §35 |
+
 ## 3. 方法表（§25 的 9 个必需方法 + 可选扩展）
 
 | 方法 | 参数 | 返回 | 说明 |

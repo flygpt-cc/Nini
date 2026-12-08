@@ -25,7 +25,12 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 from nini_adapter.config import AgentSpec
-from nini_adapter.errors import DeliveryUnsupported, LoopUnsupported, ModelSwitchUnsupported
+from nini_adapter.errors import (
+    CwdUnsupported,
+    DeliveryUnsupported,
+    LoopUnsupported,
+    ModelSwitchUnsupported,
+)
 
 
 def _params(func: Any) -> frozenset[str]:
@@ -327,6 +332,27 @@ class CoreAgentRuntime:
 
     async def rename_session(self, session_id: str, title: str) -> Any:
         return await self.runtime.rename_session(session_id, title)
+
+    async def update_session(self, session_id: str, **fields: Any) -> Any:
+        """Forward ``PATCH /api/sessions/{id}`` (title and/or cwd) to the core runtime.
+
+        R2 added ``SqliteRuntime.update_session``: one call that applies the
+        optional fields of the patch. The keywords are forwarded **verbatim** (the
+        route sends ``title=`` / ``cwd=``; a field added later must not need a
+        second edit here). Core's typed errors bubble unchanged — ``SessionNotFound``
+        (a ``LookupError`` → 404), ``RootNotAllowed`` (→ 403), a blank title
+        (``ValueError`` → 422) — exactly like the single-core daemon.
+
+        An older core without the combined hook keeps §35 behaviour for a
+        title-only patch and answers the documented ``cwd_unsupported`` (501) for a
+        move, instead of an ``AttributeError`` 500.
+        """
+        hook = getattr(self.runtime, "update_session", None)
+        if callable(hook):
+            return await hook(session_id, **fields)
+        if fields.get("cwd") is None and fields.get("title") is not None:
+            return await self.rename_session(session_id, fields["title"])
+        raise CwdUnsupported("the built-in runtime cannot move a session (no `sessions.cwd`)")
 
     async def set_session_model(self, session_id: str, ref: str) -> Any:
         """Forward §35.5 to the built-in runtime (contract §35.5).
