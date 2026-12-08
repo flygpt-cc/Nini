@@ -221,6 +221,14 @@ class LoopController:
         self._awaiting: set[str] = set()
         self._finishing: set[str] = set()
         self._tasks: set[asyncio.Task[Any]] = set()
+        # One lock per session, shared by `_begin_round` and `stop`: opening a
+        # round awaits (persist, publish, insert) and a `stop()` landing inside
+        # that window used to return first and let the resumed start open a turn
+        # on an already stopped run. The lock makes "start a round" and "stop the
+        # run" mutually exclusive, so `stop()` returns only after a scheduled
+        # start has settled (either it started a turn that `stop()` then aborts,
+        # or it saw the stopped state and gave up).
+        self._round_locks: dict[str, asyncio.Lock] = {}
         self._clock = clock or now
 
     # -- public API --------------------------------------------------------
@@ -285,7 +293,9 @@ class LoopController:
 
         The order matters: clearing the bypass before aborting means a tool that
         is about to be executed while the abort unwinds can never be
-        auto-approved one last time.
+        auto-approved one last time. The state flip happens under the round lock
+        (see ``__init__``), so a round start that was already scheduled by the
+        turn-end hook cannot open a turn *after* this call returned.
         """
         state = self._states.get(session_id) or await self._load(session_id)
         if state is None:
@@ -295,23 +305,24 @@ class LoopController:
             # bypass survives a second stop.
             self.permissions.end_bypass(session_id)
             return self._public(state)
-        self.permissions.end_bypass(session_id)
-        self._awaiting.discard(session_id)
-        state["status"] = STOPPED
-        state["last_reason"] = str(reason)
-        elapsed_ms = self._elapsed_ms(state)
-        state["spent"]["elapsed_ms"] = elapsed_ms
-        await self._persist(state)
-        await self._publish(
-            "loop.finished",
-            session_id,
-            {
-                "reason": str(reason),
-                "round": int(state["round"]),
-                "phase": state["phase"],
-                "elapsed_ms": elapsed_ms,
-            },
-        )
+        async with self._round_lock(session_id):
+            self.permissions.end_bypass(session_id)
+            self._awaiting.discard(session_id)
+            state["status"] = STOPPED
+            state["last_reason"] = str(reason)
+            elapsed_ms = self._elapsed_ms(state)
+            state["spent"]["elapsed_ms"] = elapsed_ms
+            await self._persist(state)
+            await self._publish(
+                "loop.finished",
+                session_id,
+                {
+                    "reason": str(reason),
+                    "round": int(state["round"]),
+                    "phase": state["phase"],
+                    "elapsed_ms": elapsed_ms,
+                },
+            )
         try:
             await self.agent.abort(session_id, wait=True)
         except Exception:  # noqa: BLE001 - stopping must never raise
@@ -398,6 +409,7 @@ class LoopController:
         self.permissions.end_bypass(session_id)
         self._states.pop(session_id, None)
         self._awaiting.discard(session_id)
+        self._round_locks.pop(session_id, None)
 
     def notify_turn_finished(self, session_id: str) -> None:
         """Sync hook for the agent's done-callback: schedule the decision task."""
@@ -429,29 +441,42 @@ class LoopController:
             log.exception("loop round decision failed for %s", session_id)
 
     # -- internals ---------------------------------------------------------
+    def _round_lock(self, session_id: str) -> asyncio.Lock:
+        lock = self._round_locks.get(session_id)
+        if lock is None:
+            lock = self._round_locks[session_id] = asyncio.Lock()
+        return lock
+
     async def _begin_round(self, state: dict[str, Any]) -> None:
         session_id = state["session"]
-        state["phase"] = compute_phase(int(state["round"]), state["budgets"])
-        state["spent"]["rounds"] = int(state["round"])
-        self._awaiting.add(session_id)
-        await self._persist(state)
-        # `loop.round` is awaited before the turn starts, so the event order is
-        # loop.started -> loop.round -> turn.started for every round.
-        await self._publish(
-            "loop.round", session_id, {"round": int(state["round"]), "phase": state["phase"]}
-        )
-        try:
-            await self.agent.start_round(
-                session_id,
-                render_round_prompt(state),
-                message_id=new_id("msg"),
-                extra_data={"loop_round": int(state["round"]), "loop_phase": state["phase"]},
+        async with self._round_lock(session_id):
+            # A `stop()` may have won the lock while this round was already
+            # scheduled (the turn-end hook decided before the stop landed). A
+            # stopped/done run must never open another turn.
+            if state.get("status") != RUNNING:
+                self._awaiting.discard(session_id)
+                return
+            state["phase"] = compute_phase(int(state["round"]), state["budgets"])
+            state["spent"]["rounds"] = int(state["round"])
+            self._awaiting.add(session_id)
+            await self._persist(state)
+            # `loop.round` is awaited before the turn starts, so the event order
+            # is loop.started -> loop.round -> turn.started for every round.
+            await self._publish(
+                "loop.round", session_id, {"round": int(state["round"]), "phase": state["phase"]}
             )
-        except Exception:
-            # Never leave a phantom round waiting for an `on_turn_finished` that
-            # cannot arrive (e.g. the user's prompt won the race for the session).
-            self._awaiting.discard(session_id)
-            raise
+            try:
+                await self.agent.start_round(
+                    session_id,
+                    render_round_prompt(state),
+                    message_id=new_id("msg"),
+                    extra_data={"loop_round": int(state["round"]), "loop_phase": state["phase"]},
+                )
+            except Exception:
+                # Never leave a phantom round waiting for an `on_turn_finished`
+                # that cannot arrive (e.g. the user's prompt won the race).
+                self._awaiting.discard(session_id)
+                raise
 
     async def _finish(self, state: dict[str, Any], reason: str) -> dict[str, Any]:
         session_id = state["session"]

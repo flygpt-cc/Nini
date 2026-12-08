@@ -14,7 +14,7 @@ import json
 import re
 
 import pytest
-from core_helpers import event_data, event_seq, event_type, types, wait_until
+from core_helpers import event_data, event_seq, event_session, event_type, types, wait_until
 from nini_core import EchoProvider, NiniError, SqliteRuntime, call, text_turn, tool_turn
 from nini_core.loop import argv_digest, compute_phase, render_round_prompt
 
@@ -59,6 +59,29 @@ async def wait_event_count(runtime, kind: str, count: int, timeout: float = 10.0
 
 def events_of(events, kind: str):
     return [item for item in events if event_type(item) == kind]
+
+
+def turn_started_timeline(events) -> str:
+    """Every ``turn.started`` with the loop round it belongs to, one per line.
+
+    A failed "a restart never resumes" check means a turn started that should
+    not exist, so the round / timestamp is the first thing to read next time.
+    """
+    round_of: dict[str | None, object] = {}
+    lines: list[str] = []
+    for item in events:
+        kind = event_type(item)
+        session = event_session(item)
+        if kind == "loop.round":
+            round_of[session] = event_data(item).get("round")
+        elif kind == "turn.started":
+            data = event_data(item)
+            lines.append(
+                f"  seq={event_seq(item)} session={session} round={round_of.get(session, '?')} "
+                f"ts={item.ts} message={data.get('message_id')} "
+                f"started_at={data.get('started_at')}"
+            )
+    return "\n".join(lines) if lines else "  (no turn.started at all)"
 
 
 # 1 ------------------------------------------------------------------------
@@ -232,13 +255,42 @@ async def test_phase_is_explore_for_two_rounds_then_converge_with_a_forced_ceili
 
 
 # 9 ------------------------------------------------------------------------
+class _HoldSecondTurnProvider:
+    """Round 1 answers at once; round 2 announces itself and then never ends.
+
+    Holding the *second* turn open is what makes the restart snapshot
+    deterministic. While a turn is in flight ``on_turn_finished`` cannot fire,
+    so the controller cannot open a third round. With a plain scripted
+    ``EchoProvider`` round 2 ends in a few ticks, the scheduler opens round 3
+    (budget ``max_rounds=5``, ``no_progress_rounds=3``) and that extra
+    ``turn.started`` raced the shutdown on a slow CI box -- ``3 != 2``.
+    A process that dies mid-round is also the realistic restart case.
+    """
+
+    name = "hold-second-turn"
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.second_running = asyncio.Event()
+        self.release = asyncio.Event()  # never set: the turn is still live at shutdown
+
+    async def stream(self, messages, tools=None, *, model=None):  # noqa: ANN001
+        self.calls += 1
+        if self.calls == 2:
+            self.second_running.set()
+            await self.release.wait()
+        for event in text_turn("one" if self.calls == 1 else "two"):
+            yield event
+
+
 async def test_a_restarted_process_reads_the_loop_back_as_paused_and_never_resumes(tmp_path):
     db_path = tmp_path / "nini.db"
     workspace = tmp_path / "ws"
+    provider = _HoldSecondTurnProvider()
     first = SqliteRuntime(
         db_path,
         workspace=workspace,
-        provider=EchoProvider([text_turn("one"), text_turn("two")]),
+        provider=provider,
         permission_timeout=0.05,
     )
     await first.start()
@@ -248,7 +300,17 @@ async def test_a_restarted_process_reads_the_loop_back_as_paused_and_never_resum
             session.id, "survive a restart", budgets={"max_rounds": 5}, acknowledged=True
         )
         await wait_event_count(first, "turn.started", 2)
+        # Determinism, not a sleep: round 2 is parked inside the provider, so the
+        # engine's own signals say "a turn is live" -> `on_turn_finished` has
+        # nothing to react to -> no third `turn.started` can appear between this
+        # snapshot and the shutdown below. (`turn.started` alone is *not* a
+        # quiescent point: it is published the moment a round opens.)
+        await provider.second_running.wait()
+        await wait_until(lambda: first.agent.is_running(session.id), timeout=10)
+        running = await first.loop_status(session.id)
+        assert running["status"] == "running" and running["round"] == 2
         turns_before = len(events_of(await first.replay(0), "turn.started"))
+        assert turns_before == 2
     finally:
         await first.stop()
 
@@ -268,9 +330,17 @@ async def test_a_restarted_process_reads_the_loop_back_as_paused_and_never_resum
         # A restart never resurrects the bypass and never schedules a round.
         assert second.permissions.bypass_sessions == set()
         assert second.agent.is_running(session.id) is False
+        # "No new turn" is a negative, so give a resurrection a bounded window to
+        # show up before counting (an observation window, not a synchronisation
+        # point: nothing is awaited on above).
         await asyncio.sleep(0.1)
-        turns_after = len(events_of(await second.replay(0), "turn.started"))
-        assert turns_after == turns_before
+        events = await second.replay(0)
+        assert second.agent.is_running(session.id) is False
+        turns_after = len(events_of(events, "turn.started"))
+        assert turns_after == turns_before, (
+            f"a restart must not resume the loop ({turns_before} -> {turns_after}):\n"
+            + turn_started_timeline(events)
+        )
     finally:
         await second.stop()
 
@@ -432,3 +502,101 @@ async def test_a_finished_loop_stays_done_after_a_restart(tmp_path):
         assert second.agent.is_running(session.id) is False
     finally:
         await second.stop()
+
+
+# 15 -----------------------------------------------------------------------
+async def test_stop_does_not_let_a_scheduled_round_start_open_a_turn(tmp_path, monkeypatch):
+    """`stop()` returns only once a scheduled round start has settled.
+
+    The turn-end hook decides "open round 2" and then awaits its own persistence
+    and publish before starting the turn. A `stop()` landing in that window used
+    to return first (`loop.finished`, status `stopped`) and the resumed start
+    then opened a turn on the stopped run -- a `turn.started` *after* `stop()`
+    had already returned. The round lock makes the two mutually exclusive; if
+    the start wins, its turn is the one `stop()` aborts, still before returning.
+    """
+    runtime = await make_runtime(tmp_path, [text_turn("one"), text_turn("two")])
+    try:
+        session_id = await new_session(runtime)
+        real_persist = runtime.loop._persist
+        gate = asyncio.Event()
+        entered = asyncio.Event()
+
+        async def gated_persist(state):
+            # Park the round-2 start inside its critical section, the exact
+            # point a real `stop()` can interleave at (it awaits the store).
+            if int(state["round"]) == 2 and not entered.is_set():
+                entered.set()
+                await gate.wait()
+            await real_persist(state)
+
+        monkeypatch.setattr(runtime.loop, "_persist", gated_persist)
+        await runtime.start_loop(
+            session_id, "stop race", budgets={"max_rounds": 5}, acknowledged=True
+        )
+        await wait_event_count(runtime, "turn.started", 1)
+        await wait_until(entered.is_set, timeout=10)
+
+        stopping = asyncio.ensure_future(runtime.stop_loop(session_id))
+        await asyncio.sleep(0)  # let `stop()` queue behind the round lock
+        gate.set()
+        await stopping
+
+        # `stop()` has returned. Settle on the terminal state of whatever the
+        # scheduled start did: the guarantee is that it does not *keep running*
+        # (the round it opened is the turn `stop()` aborts, never a self-running
+        # turn that completes on a stopped run).
+        deadline = asyncio.get_running_loop().time() + 10
+        events = await runtime.replay(0)
+        while asyncio.get_running_loop().time() < deadline:
+            events = await runtime.replay(0)
+            if len(events_of(events, "turn.started")) >= 2 and not runtime.agent.is_running(
+                session_id
+            ):
+                break
+            await asyncio.sleep(0.01)
+
+        assert runtime.agent.is_running(session_id) is False
+        turns = events_of(events, "turn.finished")
+        assert len(events_of(events, "turn.started")) == 2, turn_started_timeline(events)
+        assert event_data(turns[-1])["reason"] == "aborted", (
+            "stop() returned before the scheduled round start settled; that round then ran "
+            "to completion on a stopped run:\n" + turn_started_timeline(events)
+        )
+        status = await runtime.loop_status(session_id)
+        assert status["status"] == "stopped"
+    finally:
+        await runtime.stop()
+
+
+# 16 -----------------------------------------------------------------------
+async def test_repeated_start_stop_never_leaves_a_turn_running(tmp_path):
+    """Stress: start -> stop -> status in a tight loop keeps the stop contract.
+
+    Same guarantee as above, without an injected gate: 20 back-to-back runs on
+    fresh sessions must each end with no live turn and nothing new after the
+    last event seen when `stop()` returned.
+    """
+    runtime = await make_runtime(tmp_path, [])
+    try:
+        for _ in range(20):
+            session_id = await new_session(runtime)
+            await runtime.start_loop(
+                session_id, "race me", budgets={"max_rounds": 3}, acknowledged=True
+            )
+            await runtime.stop_loop(session_id)
+            mark = event_seq((await runtime.replay(0))[-1])
+            status = await runtime.loop_status(session_id)
+            assert status["status"] == "stopped"
+            await asyncio.sleep(0.01)
+            late = [
+                item
+                for item in events_of(await runtime.replay(0), "turn.started")
+                if event_seq(item) > mark
+            ]
+            assert late == [], "a stopped run opened a turn:\n" + turn_started_timeline(
+                await runtime.replay(0)
+            )
+            assert runtime.agent.is_running(session_id) is False
+    finally:
+        await runtime.stop()
