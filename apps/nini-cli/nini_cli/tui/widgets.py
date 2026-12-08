@@ -3700,15 +3700,17 @@ class CompletionPanel(Vertical):
     「文件」/「Skills」; ``@sk`` (a query no path matches) shows Skills alone.
     The prompt keeps focus, so refining the query types straight into it.
 
-    At most eight rendered rows (group headers included) — a picker, not a page.
+    Skills are paged in the app layer (ten rows a page, the next page appended
+    when the cursor walks past the last row). The list itself is a scrolling
+    ``OptionList``; a disabled footer line carries 「还有 N 个 · 继续滚动」.
     """
 
-    MAX_ROWS = 8
+    MAX_ROWS = 60
 
     DEFAULT_CSS = """
     CompletionPanel {
         height: auto;
-        max-height: 12;
+        max-height: 16;
         display: none;
         background: $nini-overlay;
         border: solid $nini-rule;
@@ -3717,7 +3719,7 @@ class CompletionPanel(Vertical):
     CompletionPanel.visible { display: block; }
     CompletionPanel #file-complete-list {
         height: auto;
-        max-height: 9;
+        max-height: 14;
         background: $nini-overlay;
     }
     """
@@ -3754,6 +3756,7 @@ class CompletionPanel(Vertical):
         *,
         mode: str = "file",
         title: str | None = None,
+        footer: str | None = None,
     ) -> None:
         self._mode = mode
         usable = [item for item in items if item.get("path") or item.get("name")]
@@ -3806,6 +3809,10 @@ class CompletionPanel(Vertical):
         selectable = [i for i, option in enumerate(options.options) if not option.disabled]
         options.highlighted = selectable[0] if selectable else None
         options.can_focus = False
+        # Paging hint sits under the rows: a disabled option, so ↑↓ / Enter skip
+        # it exactly like a group header.
+        if footer:
+            options.add_option(Option(Text(footer, style=pal.FAINT), disabled=True))
         self.add_class("visible")
 
     def _label(self, item: dict[str, Any]) -> Text:
@@ -3858,6 +3865,32 @@ class CompletionPanel(Vertical):
         current = options.highlighted
         position = selectable.index(current) if current in selectable else 0
         options.highlighted = selectable[(position + delta) % len(selectable)]
+
+    def at_last_selectable(self) -> bool:
+        """``true`` when the highlight sits on the last selectable row.
+
+        The app uses this as the "scrolled to the bottom" trigger: pressing ↓
+        there appends the next skills page instead of wrapping to the top.
+        """
+        if not self._items:
+            return False
+        options = self.query_one("#file-complete-list", OptionList)
+        selectable = [i for i, option in enumerate(options.options) if not option.disabled]
+        return bool(selectable) and options.highlighted == selectable[-1]
+
+    def highlight_skill(self, ordinal: int = 0) -> None:
+        """Move the highlight onto the ``ordinal``-th visible skill row."""
+        options = self.query_one("#file-complete-list", OptionList)
+        targets = [
+            index
+            for index, option in enumerate(options.options)
+            if not option.disabled
+            and option.id is not None
+            and 0 <= int(str(option.id)) < len(self._items)
+            and self._items[int(str(option.id))].get("kind") == "skill"
+        ]
+        if targets:
+            options.highlighted = targets[min(max(0, ordinal), len(targets) - 1)]
 
 
 # Kept as an alias: `apps/nini-cli/tests` and `scripts/tui_at_screenshot.py` import

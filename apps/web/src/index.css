@@ -3998,6 +3998,20 @@ textarea {
   letter-spacing: 0.06em;
 }
 
+/* Paging footer: a caption, never a row — no hover, no highlight, no click. */
+.composer-menu-footer {
+  margin-top: 4px;
+  padding: 6px 8px 4px;
+  border-top: 1px dashed var(--line);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-align: center;
+  user-select: none;
+  pointer-events: none;
+}
+
 /* Skill rows stack `◆ name` over a single truncated description line — the
  * inline `.composer-menu-detail` slot would squeeze the name at 390 px. */
 .composer-menu-item.is-skill {

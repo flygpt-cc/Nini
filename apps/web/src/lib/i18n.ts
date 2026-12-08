@@ -835,6 +835,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '无描述',
     en: 'No description',
   },
+  'composer.skills.more': {
+    zh: '还有 {n} 个 · 继续滚动',
+    en: '{n} more · keep scrolling',
+  },
+  'composer.skills.total': {
+    zh: '共 {n} 个',
+    en: '{n} total',
+  },
   'composer.help.body': {
     zh: '/new 新建会话 · /model 切换模型 · /stop 停止 · /theme 外观 · /files 文件 · /terminal 终端 · /clear 清空 · @ 引用文件',
     en: '/new session · /model switch model · /stop stop · /theme appearance · /files · /terminal · /clear · @ to reference a file',

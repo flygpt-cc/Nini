@@ -33,6 +33,73 @@ const WORKSPACE = '/Users/example/demo/nini-app';
 const MOCK_SERVER_ID = 'srv_mock_01';
 const FILE_PREVIEW_LIMIT = 8 * 1024 * 1024;
 
+/**
+ * `?mock=1` demos the `@` Skills panel without a daemon. 49 rows (the real
+ * registry's size) so paging — 10 at a time, scroll for more — is visible.
+ * Order is deliberate: `.nini` first, then opencode, names alphabetical inside
+ * each source, which is the same ranking the panel computes.
+ */
+const MOCK_SKILLS = [
+  { name: 'ai-daily-digest', description: 'Daily AI open-source digest', source: 'nini' },
+  { name: 'code-review', description: 'Review a diff before merging', source: 'nini' },
+  { name: 'decision-pipeline', description: 'Analysis → decision → plan cards', source: 'nini' },
+  { name: 'disk-cleanup', description: 'Free disk space, safely', source: 'nini' },
+  { name: 'last30days', description: 'Research the last 30 days across the web', source: 'nini' },
+  { name: 'logs-analysis', description: 'Read production logs for a request', source: 'nini' },
+  { name: 'long-term-memory', description: 'Query and write Mem0 memory', source: 'nini' },
+  { name: 'paper-translate', description: 'Translate a paper into Chinese', source: 'nini' },
+  { name: 'progress-audit', description: 'Audit what a session is doing', source: 'nini' },
+  { name: 'release-notes', description: 'Turn a git log into release notes', source: 'nini' },
+  { name: 'report', description: 'File an issue with diagnostics', source: 'nini' },
+  { name: 'sandbox-consulting', description: '30-day sandbox consulting workflow', source: 'nini' },
+  { name: 'task-management', description: 'Capture, plan and track tasks', source: 'nini' },
+  { name: 'app-store-compliance', description: 'Pre-submission store audit', source: 'opencode' },
+  { name: 'arkcli-agent', description: 'Manage ARK Managed Agents', source: 'opencode' },
+  { name: 'arkcli-auth', description: 'arkcli credential setup', source: 'opencode' },
+  { name: 'arkcli-billing', description: 'Query ARK billing detail', source: 'opencode' },
+  { name: 'arkcli-chat', description: 'Model API usage and chat', source: 'opencode' },
+  { name: 'arkcli-config', description: 'arkcli local config', source: 'opencode' },
+  { name: 'arkcli-connect', description: 'Install arkcli skills', source: 'opencode' },
+  { name: 'arkcli-custommodel', description: 'Custom model repository', source: 'opencode' },
+  { name: 'arkcli-datasets', description: 'Datasets lifecycle', source: 'opencode' },
+  { name: 'arkcli-deploy', description: 'Create an inference endpoint', source: 'opencode' },
+  { name: 'arkcli-docs', description: 'Read ARK docs', source: 'opencode' },
+  { name: 'arkcli-doctor', description: 'Health and error diagnosis', source: 'opencode' },
+  { name: 'arkcli-gen', description: 'Image/video/TTS generation', source: 'opencode' },
+  { name: 'arkcli-infer-endpoint', description: 'Endpoint CRUD and limits', source: 'opencode' },
+  { name: 'arkcli-models', description: 'List and activate models', source: 'opencode' },
+  { name: 'arkcli-onboard', description: 'Wire a model into an app', source: 'opencode' },
+  { name: 'arkcli-plans', description: 'Plan and seat management', source: 'opencode' },
+  { name: 'arkcli-pricing', description: 'Model and plan pricing', source: 'opencode' },
+  { name: 'arkcli-profile', description: 'Profile management', source: 'opencode' },
+  { name: 'arkcli-resources', description: 'Resolve ep-* to a model', source: 'opencode' },
+  { name: 'arkcli-shared', description: 'Shared execution protocol', source: 'opencode' },
+  { name: 'arkcli-train-finetune', description: 'Fine-tune and export', source: 'opencode' },
+  { name: 'arkcli-understand', description: 'Understand media and documents', source: 'opencode' },
+  { name: 'arkcli-usage', description: 'Token and request usage', source: 'opencode' },
+  { name: 'arkcli-vmp', description: 'Observability for endpoints', source: 'opencode' },
+  { name: 'arkcli-vmp-workflows', description: 'Observability workflows', source: 'opencode' },
+  { name: 'aitest', description: 'Mobile automation testing', source: 'opencode' },
+  { name: 'aitesting-skill', description: 'Run a cases directory', source: 'opencode' },
+  { name: 'arch-design', description: 'Architecture design workflow', source: 'opencode' },
+  { name: 'open-code', description: 'Everything about OpenCode', source: 'opencode' },
+  { name: 'opencode-usage', description: 'opencode token usage report', source: 'opencode' },
+  { name: 'find-skills', description: 'Discover installable skills', source: 'opencode' },
+  { name: 'kudos', description: 'Highlight review of a session', source: 'opencode' },
+  { name: 'loop', description: 'Goal loop executor', source: 'opencode' },
+  { name: 'model-diagnostics', description: 'Diagnose model behaviour', source: 'opencode' },
+  { name: 'punish', description: 'Read-only accountability pass', source: 'opencode' },
+];
+
+/** A handful of workspace paths for `@` file completion in the demo. */
+const MOCK_FILE_HITS = [
+  'src/app.ts',
+  'src/components',
+  'src/lib',
+  'docs/README.md',
+  'package.json',
+];
+
 let counter = 0;
 const uid = (prefix: string) => `${prefix}_${(counter += 1).toString(36)}`;
 const now = () => new Date().toISOString();
@@ -974,6 +1041,8 @@ export class MockTransport implements Transport {
         workspace: WORKSPACE,
         capabilities: [
           'files',
+          'files.search',
+          'skills',
           'pty',
           'permissions',
           'insights.context',
@@ -1018,9 +1087,7 @@ export class MockTransport implements Transport {
       return ok(this.removeAgentRow(decodeURIComponent(agentDeleteMatch[1] ?? '')));
     }
     /* phase 4: one agent's own session log + adopt (`/import` is the alias) */
-    const historyMatch = /^\/api\/agents\/([^/]+)\/sessions(?:\/(?:adopt|import))?$/.exec(
-      pathname,
-    );
+    const historyMatch = /^\/api\/agents\/([^/]+)\/sessions(?:\/(?:adopt|import))?$/.exec(pathname);
     if (historyMatch) {
       if (!this.multiAgents || !this.withAgentHistory) {
         throw new NiniApiError(
@@ -1182,6 +1249,23 @@ export class MockTransport implements Transport {
     if (method === 'GET' && pathname === '/api/files/diff') {
       const path = query.get('path') ?? '';
       return ok({ path, diff: this.fileDiff(path) });
+    }
+    /* `@` panel: the demo skills registry (49 rows) so paging is visible, and a
+     * small file index so the mixed `@` query still shows a Files group. */
+    if (method === 'GET' && pathname === '/api/skills') {
+      return ok({ items: MOCK_SKILLS, count: MOCK_SKILLS.length });
+    }
+    if (method === 'GET' && pathname === '/api/files/search') {
+      const needle = (query.get('q') ?? '').trim().toLowerCase();
+      const limit = Number(query.get('limit') ?? '20');
+      const items = MOCK_FILE_HITS.filter((item) => !needle || item.toLowerCase().includes(needle))
+        .slice(0, limit)
+        .map((item) => ({
+          path: item,
+          kind: item.includes('.') ? 'file' : 'dir',
+          size: 1024,
+        }));
+      return ok({ items });
     }
     if (method === 'POST' && pathname === '/api/pty') {
       return ok({
@@ -1708,13 +1792,12 @@ export class MockTransport implements Transport {
       if (parent) {
         this.sessions.set(parentId, {
           ...parent,
-          subagent_summary:
-            summaryFromChildren(updated) ?? {
-              total: 0,
-              running: 0,
-              descendants: 0,
-              children: [],
-            },
+          subagent_summary: summaryFromChildren(updated) ?? {
+            total: 0,
+            running: 0,
+            descendants: 0,
+            children: [],
+          },
         });
       }
       return;

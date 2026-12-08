@@ -30,8 +30,11 @@ const libDir = path.resolve(here, '..', 'src', 'lib');
 
 const {
   SKILL_LIMIT,
+  SKILL_PAGE,
   matchSkills,
   normalizeSkills,
+  pageSkills,
+  rankSkills,
   skillDetail,
   skillInsertion,
   skillQuery,
@@ -136,13 +139,14 @@ test('filtering is case-insensitive and covers description + triggers', () => {
   assert.deepEqual(matchSkills(SKILLS, 'zzz'), []);
 });
 
-test('at most eight rows, and an empty registry yields nothing', () => {
+test('at most one page of rows, and an empty registry yields nothing', () => {
   const many = Array.from({ length: 20 }, (_, index) => ({
     name: `skill-${String(index).padStart(2, '0')}`,
     source: 'opencode',
   }));
-  assert.equal(matchSkills(many, '').length, SKILL_LIMIT);
-  assert.equal(SKILL_LIMIT, 8);
+  assert.equal(matchSkills(many, '').length, SKILL_PAGE);
+  assert.equal(SKILL_PAGE, 10);
+  assert.equal(SKILL_LIMIT, SKILL_PAGE, 'the old name stays an alias');
   assert.deepEqual(matchSkills([], 'sk'), []);
   assert.deepEqual(matchSkills([], ''), []);
 });
