@@ -950,20 +950,23 @@ class RemoteRuntime:
         limit: int = 50,
         before: str | None = None,
         cwd: str | None = None,
+        scope: str = "workspace",
         include_subagents: bool = False,
     ) -> dict[str, Any]:
         """The agent's own sessions (``sessions.remote``), newest first, paged.
 
-        ``cwd`` scopes the list to that directory (the daemon workspace by
-        default); ``None`` asks for everything (``scope=all``). ``include_subagents``
-        is forwarded to an agent that filters its child sessions (the ACP bridge
+        ``scope`` is ``workspace`` (default: ``cwd``, i.e. the daemon workspace)
+        or ``all`` (no cwd filtering at all). ``cwd=None`` is *not* "everything":
+        an omitted argument is not an opt-out, so the explicit ``scope="all"`` is
+        the only way to ask for the machine-wide list. ``include_subagents`` is
+        forwarded to an agent that filters its child sessions (the ACP bridge
         hides them by default); a plain adapter simply never sees the key. Rows
         are passed through as the agent reported them — they are *not* Nini
         sessions yet (no binding, no transcript), so they must not enter the
         session cache the way ``list_sessions`` rows do. ``adopt_session`` turns
         one into a Nini session.
         """
-        params: dict[str, Any] = {"limit": max(int(limit), 1)}
+        params: dict[str, Any] = {"limit": max(int(limit), 1), "scope": scope}
         if before:
             params["before"] = before
         if cwd:

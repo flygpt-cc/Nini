@@ -384,3 +384,49 @@ async def test_events_emitted_before_the_transport_are_flushed() -> None:
 async def test_adapter_server_is_abstract_for_the_eight_hooks() -> None:
     with pytest.raises(TypeError):
         AdapterServer()  # type: ignore[abstract]
+
+
+class _ScopeHistoryAgent(_HistoryAgent):
+    """Accepts ``scope`` too, and records what reached the hook."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.scope_calls: list[str] = []
+
+    async def remote_sessions(
+        self,
+        limit: int = 50,
+        *,
+        before: str | None = None,
+        cwd: str | None = None,
+        scope: str = "workspace",
+    ):
+        self.scope_calls.append(scope)
+        return await super().remote_sessions(limit, before=before)
+
+
+async def test_history_remote_forwards_scope_only_when_the_hook_declares_it() -> None:
+    agent = _ScopeHistoryAgent()
+    harness = Harness(agent)
+    await harness.result("sessions.remote", {"limit": 10})
+    await harness.result("sessions.remote", {"limit": 10, "scope": "all"})
+    # Case/whitespace are forgiven; the default is `workspace`, not an error.
+    await harness.result("sessions.remote", {"limit": 10, "scope": " All "})
+    assert agent.scope_calls == ["workspace", "all", "all"]
+
+    # A hook that predates `scope` never sees it — and is never re-filtered:
+    # a caller asking for "all" must not get the defensive cwd net applied.
+    legacy = Harness(_HistoryAgent())
+    listed = await legacy.result(
+        "sessions.remote", {"limit": 10, "scope": "all", "cwd": "/tmp/agent-history"}
+    )
+    assert [item["id"] for item in listed["items"]] == [
+        "ses_own_3",
+        "ses_own_2",
+        "ses_own_1",
+        "ses_own_4",
+    ]
+
+    for bad in ("everything", 7, ["all"]):
+        error = await harness.error("sessions.remote", {"scope": bad})
+        assert error["code"] == -32602, bad

@@ -1505,3 +1505,47 @@ async def test_subagent_summaries_route_to_the_agent_that_owns_the_parent() -> N
         assert one["children"][0]["id"] == f"{core_session.id}_child"
     finally:
         await router.stop()
+
+
+class _ScopeHistoryAgent(_FakeHistoryAgent):
+    """Same rows, but the hook accepts ``scope`` and records it."""
+
+    def __init__(self, agent_id: str) -> None:
+        super().__init__(agent_id)
+        self.scope_calls: list[str] = []
+
+    async def remote_sessions(
+        self,
+        limit: int = 50,
+        before: str | None = None,
+        cwd: str | None = None,
+        scope: str = "workspace",
+    ) -> dict:
+        self.scope_calls.append(scope)
+        return await super().remote_sessions(limit, before=before, cwd=cwd)
+
+
+@pytest.mark.asyncio
+async def test_history_scope_is_routed_to_an_agent_that_accepts_it() -> None:
+    agent = _ScopeHistoryAgent("alpha")
+    specs = [AgentSpec(id="alpha", command=["true"], default=True, restart=False)]
+    registry = AgentRegistry(specs, factory=lambda spec: agent)
+    router = AgentRouter(registry, bindings=SessionBindings())
+    try:
+        await router.remote_sessions("alpha")
+        await router.remote_sessions("alpha", scope="all")
+        assert agent.scope_calls == ["workspace", "all"]
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_history_scope_is_not_smuggled_into_a_hook_without_it() -> None:
+    router, agents = history_router()
+    try:
+        await router.remote_sessions("alpha", scope="all")
+        # The duck-typed hook has no `scope`: it is called the old way, not with
+        # an unexpected kwarg (which would be a TypeError, not a 501).
+        assert agents["alpha"].remote_calls == [None]
+    finally:
+        await router.stop()

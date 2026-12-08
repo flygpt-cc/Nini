@@ -482,9 +482,15 @@ class AdapterServer(ABC):
         predates the parameter still works: the page is filtered here as well
         (the same defensive rule :func:`_scope_items` applies to §33).
 
-        ``include_subagents`` is the bridge's debug switch (child sessions hidden
-        by default): a hook that does not declare it simply never sees it and
-        keeps its own default, so an older adapter answers as before.
+        Two additive parameters are forwarded the same way — only to a hook that
+        declares them, so an older adapter keeps answering exactly as before:
+
+        * ``scope`` — ``"workspace"`` (default) or ``"all"``. ``"all"`` means
+          "do not filter by ``cwd`` at all"; that is the only way to say it,
+          because ``cwd=None`` alone means "not given" (an omitted argument is
+          not an opt-out). Anything else is ``-32602``.
+        * ``include_subagents`` — the ACP bridge's debug switch (its child
+          sessions are hidden by default).
         """
         limit = optional_int(params, "limit", 50) or 50
         before = params.get("before")
@@ -493,6 +499,12 @@ class AdapterServer(ABC):
         raw_cwd = params.get("cwd")
         if raw_cwd is not None and not isinstance(raw_cwd, str):
             raise AdapterError("cwd must be a string path", code=INVALID_PARAMS)
+        raw_scope = params.get("scope")
+        if raw_scope is not None and not isinstance(raw_scope, str):
+            raise AdapterError("scope must be 'workspace' or 'all'", code=INVALID_PARAMS)
+        scope = (raw_scope or "workspace").strip().lower()
+        if scope not in ("workspace", "all"):
+            raise AdapterError("scope must be 'workspace' or 'all'", code=INVALID_PARAMS)
         raw_subagents = params.get("include_subagents")
         if raw_subagents is not None and not isinstance(raw_subagents, bool):
             raise AdapterError("include_subagents must be a boolean", code=INVALID_PARAMS)
@@ -501,6 +513,8 @@ class AdapterServer(ABC):
         options: dict[str, Any] = {"before": before}
         if "cwd" in accepted:
             options["cwd"] = cwd
+        if "scope" in accepted:
+            options["scope"] = scope
         if raw_subagents is not None and "include_subagents" in accepted:
             options["include_subagents"] = raw_subagents
         if "cwd" not in accepted:
@@ -508,12 +522,13 @@ class AdapterServer(ABC):
         result = await self.remote_sessions(limit, **options)
         payload = dict(result) if isinstance(result, Mapping) else {}
         items = [dict(item) for item in payload.get("items") or () if isinstance(item, Mapping)]
-        if cwd is not None:
+        if cwd is not None and scope != "all":
             # Defensive net for a hook that predates `cwd`: it may have paged
             # without the scope, so this page can come back short (the rows it
             # dropped are out of scope anyway; the client's next page resumes
             # from the upstream cursor). An agent that honours `cwd` filters
-            # *before* paging and never hits this branch.
+            # *before* paging and never hits this branch — and a caller that
+            # asked for `scope="all"` is never re-filtered here.
             items = [item for item in items if _under_path(item.get("cwd"), cwd)]
         return {
             "items": items,

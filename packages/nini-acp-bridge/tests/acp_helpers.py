@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -80,6 +80,74 @@ def fake_command(
     if record_calls is not None:
         command.extend(["--record-calls", str(record_calls)])
     return command
+
+
+#: Marker ``cwd`` for a canned row: resolved to the bridge's own workspace, so a
+#: test can say "this row is in the workspace" without knowing ``tmp_path``.
+IN_WORKSPACE = "<bridge-workspace>"
+
+
+@asynccontextmanager
+async def bridge_with_rows(
+    tmp_path: Path,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    list_remote: bool = False,
+) -> AsyncIterator[tuple[AcpBridge, Harness]]:
+    """An ``AcpBridge`` whose ``session/list`` is *rows* — no agent process."""
+    # `IN_WORKSPACE` becomes this bridge's own workspace, so a test can say
+    # "this row is inside the workspace" without knowing ``tmp_path``.
+    resolved = [
+        {**row, "cwd": str(tmp_path) if row.get("cwd") == IN_WORKSPACE else row.get("cwd")}
+        for row in rows
+    ]
+
+    async def _ensure_agent() -> None:  # nothing to hand-shake
+        return None
+
+    async def _acp_session_rows() -> list[Mapping[str, Any]]:
+        return [dict(row) for row in resolved]
+
+    bridge = AcpBridge(
+        command=[sys.executable, "-c", "pass"],
+        state_dir=tmp_path / "state",
+        cwd=str(tmp_path),
+        list_remote=list_remote,
+    )
+    bridge._ensure_agent = _ensure_agent  # type: ignore[method-assign]
+    bridge._acp_session_rows = _acp_session_rows  # type: ignore[method-assign]
+    bridge.capabilities = {
+        **bridge.capabilities,
+        "sessions.remote": True,
+        "sessions.adopt": True,
+    }
+    harness = Harness(bridge)
+    try:
+        yield bridge, harness
+    finally:
+        await bridge.on_shutdown()
+
+
+def history_row(
+    session_id: str,
+    *,
+    updated_at: str,
+    cwd: str | None = IN_WORKSPACE,
+    **extra: Any,
+) -> dict[str, Any]:
+    """One ACP ``session/list`` row, in the shape ``opencode acp`` returns."""
+    row: dict[str, Any] = {
+        "sessionId": session_id,
+        "title": session_id,
+        "cwd": cwd,
+        "updatedAt": updated_at,
+    }
+    row.update(extra)
+    return row
+
+
+def item_ids(items: Sequence[Mapping[str, Any]]) -> list[str]:
+    return [str(item["id"]) for item in items]
 
 
 def read_calls(path: Path) -> list[str]:
@@ -192,4 +260,15 @@ async def running_bridge(
         await bridge.on_shutdown()
 
 
-__all__ = ["FAKE_AGENT", "Harness", "fake_command", "read_calls", "read_log", "running_bridge"]
+__all__ = [
+    "FAKE_AGENT",
+    "IN_WORKSPACE",
+    "Harness",
+    "bridge_with_rows",
+    "fake_command",
+    "history_row",
+    "item_ids",
+    "read_calls",
+    "read_log",
+    "running_bridge",
+]

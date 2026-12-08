@@ -91,7 +91,7 @@ host 侧 `RemoteRuntime` / `AgentRouter` 在调用前用 `getattr` 探测可选 
 | `sessions.pin` | `{id,pinned?}` | `{ok,session}` | `sessions.pin`（§32） | 覆盖 `set_pin` 才声明 |
 | `sessions.rename` | `{id,title}` | `{session}` | `sessions.rename`（§35） | 覆盖 `rename_session` 才声明；只改 title，`updated_at` 不动 |
 | `sessions.model` | `{id,model}` | `{session}` | `sessions.model`（§35.5） | 覆盖 `set_session_model` 才声明；只换后续回合的模型，时间戳/状态不动；不支持时 501 `model_switch_unsupported` |
-| `sessions.remote` | `{limit?,before?,cwd?}` | `{items,has_more,next_before}` | `sessions.remote` | 覆盖 `remote_sessions` 才声明；列 agent **自己**的会话（不是 Nini 创建的），`cwd` 给出时只留该目录（含子目录）下的行 |
+| `sessions.remote` | `{limit?,before?,cwd?,scope?,include_subagents?}` | `{items,has_more,next_before}` | `sessions.remote` | 覆盖 `remote_sessions` 才声明；列 agent **自己**的会话（不是 Nini 创建的）。`scope` 默认 `workspace`（按 `cwd`/workspace 过滤），`scope=all` 不做任何目录过滤；`include_subagents` 默认 `false`（ACP 桥接器据此隐藏子代理会话） |
 | `sessions.adopt` | `{id,title?,cwd?}` | `{session,already}` | `sessions.adopt` | 覆盖 `adopt_session` 才声明；把 agent 的一个会话登记成 Nini 会话（幂等） |
 | `agents.list` | `{}` | `{items,default}` | `agents.multi`（ADR-0006） | 覆盖 `agents_list` 才声明；单 agent 适配器不实现 |
 
@@ -100,13 +100,22 @@ host 侧 `RemoteRuntime` / `AgentRouter` 在调用前用 `getattr` 探测可选 
 不覆盖 hook 就返回 `-32601`、能力位不出现、host 的 `/api/info.capabilities` 也不会有
 `agents.history`。
 
-- `remote_sessions(limit=50, *, before=None, cwd=None)` 返回
-  `{"items": [{"id","title","cwd","updated_at","messages"?}], "has_more", "next_before"}`：
+- `remote_sessions(limit=50, *, before=None, cwd=None, scope="workspace", include_subagents=False)`
+  返回 `{"items": [{"id","title","cwd","updated_at","messages"?}], "has_more", "next_before"}`：
   `messages` 是条数，agent 知道才给；`before` 是 agent 自己签的游标，host 只原样回传。
-  `cwd` 是**范围过滤**：只返回自己的 cwd 等于它或在其下的行（`realpath` 前缀，
-  没有 cwd 的行不返回），要**在分页之前**过滤；`None` 表示不过滤（host 的显式
-  `scope=all`）。不接 `cwd` 的老 hook 仍能工作：base 类会在这一页上再过滤一次，
-  但那一页可能偏短（被丢掉的行本来也不在范围内）。
+  - `scope` 决定**要不要按目录过滤**：`"workspace"`（默认）只返回自己的 cwd 等于 `cwd`
+    或在其下的行（`realpath` 前缀，没有 cwd 的行不返回），要**在分页之前**过滤；`cwd`
+    没给就用该适配器自己的 workspace。`"all"` 表示**完全不做目录过滤**。
+  - **`cwd=None` 不等于「不过滤」**：没传参数就是没传，把它当 opt-out 会让调用方
+    意外拿到整台机器的历史。要「全部」只有一条路 —— `scope="all"`。两者同时给出时
+    `scope="all"` 胜出。
+  - `include_subagents`（默认 `false`）是 ACP 桥接器的调试开关：opencode 的全局
+    `session/list` 里大部分是用户派出去的子代理会话，默认隐藏。普通适配器不声明该参数
+    就永远看不到这个键。
+  - 不声明某个新参数的 hook 仍能工作：base 类只在 hook **形参里有** `cwd` / `scope` /
+    `include_subagents` 时才转发（`_param_names` 白名单），否则按老方式调用，并在这一页上
+    兜底过滤 —— 但那一页可能偏短（被丢掉的行本来也不在范围内）。`scope` 非
+    `"workspace"` / `"all"` → `-32602`，绝不静默回退到默认值。
 - `adopt_session(session_id, *, title=None, cwd=None)` 返回 `(session, already)`：
   **id 复用 agent 自己的 id**，`already=True` 表示这个 id 早就是 Nini 会话（重复导入幂等，
   不要新建）。去重判据只有一个 —— agent 自己的存储；host 不建表。

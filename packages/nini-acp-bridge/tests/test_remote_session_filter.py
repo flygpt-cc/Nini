@@ -17,77 +17,25 @@ What must stay true:
 
 from __future__ import annotations
 
-import sys
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
-from acp_helpers import Harness, fake_command, running_bridge
-from nini_acp_bridge.bridge import AcpBridge
+from acp_helpers import (
+    IN_WORKSPACE,
+    bridge_with_rows,
+    fake_command,
+    history_row,
+    item_ids,
+    running_bridge,
+)
 
 pytestmark = pytest.mark.asyncio
 
 
-WORKSPACE = "<workspace>"
-"""Marker cwd: :func:`_bridge_with_rows` resolves it to the bridge's workspace."""
-
-
 def _row(session_id: str, *, updated_at: str, **extra: Any) -> dict[str, Any]:
-    row: dict[str, Any] = {
-        "sessionId": session_id,
-        "title": session_id,
-        "cwd": WORKSPACE,
-        "updatedAt": updated_at,
-    }
-    row.update(extra)
-    return row
-
-
-@asynccontextmanager
-async def _bridge_with_rows(
-    tmp_path: Path,
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    list_remote: bool = False,
-) -> AsyncIterator[tuple[AcpBridge, Harness]]:
-    """An ``AcpBridge`` whose ``session/list`` is *rows* — no agent process."""
-    # Every row sits inside the bridge workspace, so the default (workspace)
-    # scope never decides these assertions — only the subagent filter does.
-    resolved = [
-        {**row, "cwd": str(tmp_path) if row.get("cwd") == WORKSPACE else row.get("cwd")}
-        for row in rows
-    ]
-    bridge = AcpBridge(
-        command=[sys.executable, "-c", "pass"],
-        state_dir=tmp_path / "state",
-        cwd=str(tmp_path),
-        list_remote=list_remote,
-    )
-
-    async def _ensure_agent() -> None:  # the fake has nothing to hand-shake
-        return None
-
-    async def _acp_session_rows() -> list[Mapping[str, Any]]:
-        return [dict(row) for row in resolved]
-
-    bridge._ensure_agent = _ensure_agent  # type: ignore[method-assign]
-    bridge._acp_session_rows = _acp_session_rows  # type: ignore[method-assign]
-    bridge.capabilities = {
-        **bridge.capabilities,
-        "sessions.remote": True,
-        "sessions.adopt": True,
-    }
-    harness = Harness(bridge)
-    try:
-        yield bridge, harness
-    finally:
-        await bridge.on_shutdown()
-
-
-def _ids(items: Sequence[Mapping[str, Any]]) -> list[str]:
-    return [str(item["id"]) for item in items]
+    """One top-level row inside the bridge workspace."""
+    return history_row(session_id, updated_at=updated_at, cwd=IN_WORKSPACE, **extra)
 
 
 def _child(session_id: str, *, updated_at: str) -> dict[str, Any]:
@@ -114,10 +62,10 @@ async def test_child_sessions_with_opencode_child_session_meta_are_hidden_by_def
         _child("ses_child_2", updated_at="2026-12-09T00:00:00.000Z"),
         _row("ses_top_2", updated_at="2026-12-04T00:00:00.000Z"),
     ]
-    async with _bridge_with_rows(tmp_path, rows) as (_bridge, harness):
+    async with bridge_with_rows(tmp_path, rows) as (_bridge, harness):
         page = await harness.result("sessions.remote", {"limit": 50})
         # Newest first; the two children (which are newer) are gone.
-        assert _ids(page["items"]) == ["ses_top_1", "ses_top_2"]
+        assert item_ids(page["items"]) == ["ses_top_1", "ses_top_2"]
         assert page["has_more"] is False
         assert page["next_before"] is None
 
@@ -142,9 +90,9 @@ async def test_a_row_with_parentid_in_meta_is_hidden(tmp_path: Path) -> None:
         ),
         _row("ses_plain", updated_at="2026-12-06T00:00:00.000Z"),
     ]
-    async with _bridge_with_rows(tmp_path, rows) as (_bridge, harness):
+    async with bridge_with_rows(tmp_path, rows) as (_bridge, harness):
         page = await harness.result("sessions.remote", {"limit": 50})
-        assert _ids(page["items"]) == ["ses_plain"]
+        assert item_ids(page["items"]) == ["ses_plain"]
 
 
 async def test_a_row_with_a_top_level_parentid_is_hidden(tmp_path: Path) -> None:
@@ -155,9 +103,9 @@ async def test_a_row_with_a_top_level_parentid_is_hidden(tmp_path: Path) -> None
         _row("ses_row_no_parent", updated_at="2026-12-07T00:00:00.000Z", parentId=""),
         _row("ses_plain", updated_at="2026-12-06T00:00:00.000Z"),
     ]
-    async with _bridge_with_rows(tmp_path, rows) as (_bridge, harness):
+    async with bridge_with_rows(tmp_path, rows) as (_bridge, harness):
         page = await harness.result("sessions.remote", {"limit": 50})
-        assert _ids(page["items"]) == ["ses_row_no_parent", "ses_plain"]
+        assert item_ids(page["items"]) == ["ses_row_no_parent", "ses_plain"]
 
 
 async def test_top_level_rows_are_all_returned(tmp_path: Path) -> None:
@@ -165,9 +113,9 @@ async def test_top_level_rows_are_all_returned(tmp_path: Path) -> None:
         _row(f"ses_top_{index}", updated_at=f"2026-12-0{index}T00:00:00.000Z")
         for index in range(5, 0, -1)
     ]
-    async with _bridge_with_rows(tmp_path, rows) as (_bridge, harness):
+    async with bridge_with_rows(tmp_path, rows) as (_bridge, harness):
         page = await harness.result("sessions.remote", {"limit": 50})
-        assert _ids(page["items"]) == [f"ses_top_{index}" for index in range(5, 0, -1)]
+        assert item_ids(page["items"]) == [f"ses_top_{index}" for index in range(5, 0, -1)]
         assert page["has_more"] is False
 
 
@@ -176,17 +124,17 @@ async def test_include_subagents_true_returns_them_again(tmp_path: Path) -> None
         _child("ses_child_1", updated_at="2026-12-10T00:00:00.000Z"),
         _row("ses_top_1", updated_at="2026-12-05T00:00:00.000Z"),
     ]
-    async with _bridge_with_rows(tmp_path, rows) as (bridge, harness):
+    async with bridge_with_rows(tmp_path, rows) as (bridge, harness):
         hidden = await harness.result("sessions.remote", {"limit": 50})
-        assert _ids(hidden["items"]) == ["ses_top_1"]
+        assert item_ids(hidden["items"]) == ["ses_top_1"]
 
         shown = await harness.result("sessions.remote", {"limit": 50, "include_subagents": True})
-        assert _ids(shown["items"]) == ["ses_child_1", "ses_top_1"]
+        assert item_ids(shown["items"]) == ["ses_child_1", "ses_top_1"]
         assert shown["has_more"] is False
 
         # The same switch exists on the hook, for a caller that skips the RPC.
         direct = await bridge.remote_sessions(50, include_subagents=True)
-        assert _ids(direct["items"]) == ["ses_child_1", "ses_top_1"]
+        assert item_ids(direct["items"]) == ["ses_child_1", "ses_top_1"]
 
         # Anything but a boolean is a parameter error, not a silent "false".
         error = await harness.error("sessions.remote", {"limit": 50, "include_subagents": "yes"})
@@ -209,9 +157,9 @@ async def test_the_filter_never_drops_a_row_that_only_has_unrelated_meta(
         ),
         _row("ses_no_meta", updated_at="2026-12-06T00:00:00.000Z"),
     ]
-    async with _bridge_with_rows(tmp_path, rows) as (_bridge, harness):
+    async with bridge_with_rows(tmp_path, rows) as (_bridge, harness):
         page = await harness.result("sessions.remote", {"limit": 50})
-        assert _ids(page["items"]) == [
+        assert item_ids(page["items"]) == [
             "ses_meta_foo",
             "ses_meta_vendor",
             "ses_meta_flag",
@@ -228,9 +176,9 @@ async def test_sessions_list_nini_s_own_list_is_unaffected_by_the_filter(
     ]
     # `list_remote=True` is the debug switch that merges ACP rows into
     # `sessions.list`; the subagent filter is about browsing, not about that view.
-    async with _bridge_with_rows(tmp_path, rows, list_remote=True) as (_bridge, harness):
+    async with bridge_with_rows(tmp_path, rows, list_remote=True) as (_bridge, harness):
         listed = await harness.result("sessions.list", {"limit": 50})
-        assert _ids(listed["items"]) == ["ses_child_1", "ses_top_1"]
+        assert item_ids(listed["items"]) == ["ses_child_1", "ses_top_1"]
 
         # Adopting a child id is explicit (one id, already known), so it works.
         adopted = await harness.result("sessions.adopt", {"id": "ses_child_1"})
@@ -239,9 +187,9 @@ async def test_sessions_list_nini_s_own_list_is_unaffected_by_the_filter(
 
         # Now it is a Nini session: in `sessions.list`, gone from the browse list.
         listed = await harness.result("sessions.list", {"limit": 50})
-        assert _ids(listed["items"]) == ["ses_child_1", "ses_top_1"]
+        assert item_ids(listed["items"]) == ["ses_child_1", "ses_top_1"]
         remote = await harness.result("sessions.remote", {"limit": 50})
-        assert _ids(remote["items"]) == ["ses_top_1"]
+        assert item_ids(remote["items"]) == ["ses_top_1"]
 
 
 async def test_child_sessions_from_a_real_acp_list_are_hidden(tmp_path: Path) -> None:
@@ -249,10 +197,10 @@ async def test_child_sessions_from_a_real_acp_list_are_hidden(tmp_path: Path) ->
     command = fake_command(tmp_path / "fake-log.jsonl", own_sessions=2, child_sessions=3)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         raw = await harness.result("sessions.remote", {"limit": 50})
-        assert _ids(raw["items"]) == ["ses_own_2", "ses_own_1"]
+        assert item_ids(raw["items"]) == ["ses_own_2", "ses_own_1"]
 
         shown = await harness.result("sessions.remote", {"limit": 50, "include_subagents": True})
-        assert _ids(shown["items"]) == [
+        assert item_ids(shown["items"]) == [
             "ses_child_3",
             "ses_child_2",
             "ses_child_1",
@@ -262,10 +210,10 @@ async def test_child_sessions_from_a_real_acp_list_are_hidden(tmp_path: Path) ->
 
         # Paging counts the filtered rows, not the raw ACP rows.
         first = await harness.result("sessions.remote", {"limit": 1})
-        assert _ids(first["items"]) == ["ses_own_2"]
+        assert item_ids(first["items"]) == ["ses_own_2"]
         assert first["has_more"] is True
         second = await harness.result(
             "sessions.remote", {"limit": 1, "before": first["next_before"]}
         )
-        assert _ids(second["items"]) == ["ses_own_1"]
+        assert item_ids(second["items"]) == ["ses_own_1"]
         assert second["has_more"] is False
