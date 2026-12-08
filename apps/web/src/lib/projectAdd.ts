@@ -72,7 +72,7 @@ export function projectNameValue(value: unknown): string {
 export interface AddProjectInput {
   /** Absolute path of an existing directory on the daemon's machine. */
   path: string;
-  /** Optional label. The service derives `name` from the directory today. */
+  /** Optional label. Omitted ⇒ the service derives/keeps its default name. */
   name?: string;
 }
 
@@ -82,8 +82,8 @@ export interface AddProjectInput {
  * `null` is the contract with the UI: **no request leaves the client** for an
  * empty input (the dialog keeps itself open and shows the required line). The
  * path is trimmed here, so a stray space never becomes a "directory not found".
- * `name` only travels when the user typed one; the service ignores it today
- * (it names a root after its directory), so omitting it keeps the body minimal.
+ * `name` only travels when the user typed one; a blank one is omitted so the
+ * service keeps deriving/keeping the default label (never an empty string).
  */
 export function workspaceRequestBody(
   input: AddProjectInput,

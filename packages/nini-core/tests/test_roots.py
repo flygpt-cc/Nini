@@ -172,3 +172,52 @@ async def test_sqlite_runtime_persists_registered_roots(tmp_path: Path) -> None:
     with pytest.raises(RootNotAllowed):
         await second.create_session("stray", cwd=str(stray))
     await second.stop()
+
+
+@pytest.mark.asyncio
+async def test_register_workspace_persists_the_optional_name(tmp_path: Path) -> None:
+    """`register_workspace(path, name="X")` survives a restart → `list_projects`."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    project = tmp_path / "other-repo"
+    project.mkdir()
+    db = tmp_path / "nini.db"
+
+    first = SqliteRuntime(db_path=db, workspace=workspace)
+    await first.start()
+    registered = await first.register_workspace(project, name="我的项目")
+    assert registered["name"] == "我的项目"
+    await first.stop()
+
+    second = SqliteRuntime(db_path=db, workspace=workspace)
+    await second.start()
+    rows = await second.list_projects()
+    assert [row["name"] for row in rows if row["path"] == str(project.resolve())] == ["我的项目"]
+    assert [row["name"] for row in await second.workspace_roots()] == ["我的项目"]
+    await second.stop()
+
+
+@pytest.mark.asyncio
+async def test_register_workspace_without_a_name_keeps_the_stored_one(tmp_path: Path) -> None:
+    """A repeat `register_workspace(path)` (name=None) never clears a chosen name."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    project = tmp_path / "other-repo"
+    project.mkdir()
+    db = tmp_path / "nini.db"
+
+    runtime = SqliteRuntime(db_path=db, workspace=workspace)
+    await runtime.start()
+    await runtime.register_workspace(project, name="前端")
+    again = await runtime.register_workspace(project)
+    assert again["name"] == "前端"
+    assert [row["name"] for row in await runtime.list_projects()] == ["前端"]
+
+    # …and through a restart, where the row is re-read from `projects`.
+    await runtime.stop()
+    second = SqliteRuntime(db_path=db, workspace=workspace)
+    await second.start()
+    kept = await second.register_workspace(project)
+    assert kept["name"] == "前端"
+    assert [row["name"] for row in await second.list_projects()] == ["前端"]
+    await second.stop()

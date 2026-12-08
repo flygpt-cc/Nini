@@ -216,7 +216,7 @@ class MemoryRuntime:
             reverse=True,
         )
 
-    async def register_workspace(self, path: str | Path) -> dict[str, Any]:
+    async def register_workspace(self, path: str | Path, name: str | None = None) -> dict[str, Any]:
         from nini_core.roots import project_row, real_path
 
         resolved = real_path(path)
@@ -227,6 +227,8 @@ class MemoryRuntime:
             row = project_row(resolved, created_at=stamp, last_used=stamp)
         else:
             row = {**row, "last_used": stamp}
+        if name:
+            row["name"] = name
         self._roots[key] = row
         return row
 

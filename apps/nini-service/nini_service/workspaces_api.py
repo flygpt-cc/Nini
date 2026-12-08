@@ -9,12 +9,12 @@ which the runtime builds into a :class:`nini_core.roots.RootSet`. This module is
 the HTTP/registry layer around it:
 
 * ``GET  /api/workspaces``            — the registered roots + the workspace
-* ``POST /api/workspaces {"path"}``   — register a directory (loopback only)
+* ``POST /api/workspaces {"path", "name"?}`` — register a directory (loopback only)
 
 Registration is deliberately local-only: an unauthenticated relay peer must not
 be able to widen what the daemon writes. It is idempotent — the same real path
 never forks a second ``projects`` row, a repeat POST only refreshes
-``last_used``.
+``last_used`` (and the display ``name`` when one is sent).
 
 The registry is also the PTY's root provider, so ``POST /api/pty {"cwd"}`` can
 open a shell in any registered project root while still refusing ``/``.
@@ -24,12 +24,13 @@ from __future__ import annotations
 
 import inspect
 import logging
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
 from nini_core.roots import RootSet, is_filesystem_root, project_row
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from nini_service.errors import ApiError, unprocessable
 from nini_service.models import iso, now
@@ -41,9 +42,44 @@ router = APIRouter(prefix="/api")
 #: Hosts that mean "this machine". A unix-socket peer has ``client=None``.
 LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
 
+#: Upper bound for the optional display name (characters, after trimming).
+WORKSPACE_NAME_MAX = 64
+
 
 class RegisterWorkspaceIn(BaseModel):
+    """``POST /api/workspaces`` body.
+
+    ``path`` is the only required field. ``name`` is the optional label the
+    client typed; it is trimmed, a blank one means "not provided" (the service
+    keeps/derives the default ``<basename>-<id[:8]>``) and a control character
+    is refused rather than stored (it would corrupt one-line surfaces: the
+    switcher, a `ps`-like listing, a log line).
+    """
+
     path: str
+    name: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if any(unicodedata.category(char) == "Cc" for char in cleaned):
+            raise ValueError("must not contain control characters")
+        if len(cleaned) > WORKSPACE_NAME_MAX:
+            raise ValueError(f"must be 1..{WORKSPACE_NAME_MAX} characters after trimming")
+        return cleaned
+
+
+def _params(func: Any) -> frozenset[str]:
+    """Keyword names *func* accepts (empty when it cannot be inspected)."""
+    try:
+        return frozenset(inspect.signature(func).parameters)
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return frozenset()
 
 
 def is_loopback(request: Request) -> bool:
@@ -91,7 +127,7 @@ class WorkspaceRegistry:
         return (await self.root_set()).resolve(cwd)
 
     # ----------------------------------------------------------------- writes
-    async def register(self, path: str | Path) -> dict[str, Any]:
+    async def register(self, path: str | Path, name: str | None = None) -> dict[str, Any]:
         resolved = Path(path).expanduser()
         try:
             resolved = resolved.resolve()
@@ -111,11 +147,16 @@ class WorkspaceRegistry:
             raise unprocessable(f"path {path!r} is not an existing directory")
         register = getattr(self.runtime, "register_workspace", None)
         if callable(register):
-            result = register(resolved)
+            # An older/adapter runtime may not accept `name` yet; the label is
+            # a display nicety, never a reason to fail a registration.
+            kwargs = {"name": name} if "name" in _params(register) else {}
+            result = register(resolved, **kwargs)
             row = await result if inspect.isawaitable(result) else result
             if isinstance(row, dict) and row.get("path"):
                 return row
-        row = self._fallback.get(str(resolved)) or project_row(resolved)
+        row = dict(self._fallback.get(str(resolved)) or project_row(resolved))
+        if name:
+            row["name"] = name
         row["last_used"] = _now()
         row.setdefault("created_at", row["last_used"])
         self._fallback[str(resolved)] = row
@@ -214,8 +255,9 @@ async def register_workspace(
     raw = (body.path if body else "").strip()
     if not raw:
         raise unprocessable("path: a directory is required")
+    name = body.name if body else None
     registry: WorkspaceRegistry = request.app.state.workspaces
-    return {"root": await registry.register(raw)}
+    return {"root": await registry.register(raw, name)}
 
 
 @router.delete("/workspaces")
@@ -242,4 +284,11 @@ async def unregister_workspace(
     return await registry.remove(raw, force=force)
 
 
-__all__ = ["LOCAL_HOSTS", "RegisterWorkspaceIn", "WorkspaceRegistry", "is_loopback", "router"]
+__all__ = [
+    "LOCAL_HOSTS",
+    "RegisterWorkspaceIn",
+    "WORKSPACE_NAME_MAX",
+    "WorkspaceRegistry",
+    "is_loopback",
+    "router",
+]
