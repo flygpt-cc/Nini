@@ -184,7 +184,9 @@ async def test_auth_url_notification_is_forwarded(tmp_path: Path, fake, caplog) 
 
 async def test_prompt_works_once_authenticated(tmp_path: Path, fake) -> None:
     calls = tmp_path / "calls.txt"
-    command, _log = fake(advertise_auth="internal", require_auth=True, record_calls=calls)
+    command, _log = fake(
+        advertise_auth="internal", require_auth=True, load_any=True, record_calls=calls
+    )
     async with running_bridge(tmp_path, command, auth_method="internal") as (_bridge, harness):
         await harness.result("initialize", {"protocol": 1})
         session = await _create(harness, tmp_path)
@@ -263,7 +265,12 @@ async def test_unknown_notification_is_logged_once(tmp_path: Path, fake, caplog)
 
 async def test_restart_re_authenticates(tmp_path: Path, fake) -> None:
     calls = tmp_path / "calls.txt"
-    command, _log = fake(advertise_auth="internal", require_auth=True, record_calls=calls)
+    # `load_any`: a real agent (opencode) keeps its sessions across a process
+    # restart, so the new process can replay this one — the bridge is the side
+    # that lost its memory, not the agent.
+    command, _log = fake(
+        advertise_auth="internal", require_auth=True, load_any=True, record_calls=calls
+    )
     async with running_bridge(tmp_path, command, auth_method="internal") as (bridge, harness):
         await harness.result("initialize", {"protocol": 1})
         session = await _create(harness, tmp_path)

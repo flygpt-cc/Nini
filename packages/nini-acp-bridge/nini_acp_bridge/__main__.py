@@ -68,7 +68,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--state-dir",
         default=None,
-        help="where seq.json lives (default: ~/.nini/acp-bridge)",
+        help=(
+            "where seq.json and sessions.json (pin / title override / model) live "
+            "(default: ~/.nini/acp-bridge); transcripts stay in memory"
+        ),
     )
     parser.add_argument("--seq-path", default=None, help="override the durable seq file")
     parser.add_argument(
@@ -127,8 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--list-remote",
         action="store_true",
         help=(
-            "debug only: merge ACP session/list (the agent's own global history) into "
-            "sessions.list (default: off; those sessions have no Nini transcript)"
+            "deprecated no-op: sessions.list now always includes the agent's own "
+            "sessions (the agent is the source of truth)"
         ),
     )
     parser.add_argument(

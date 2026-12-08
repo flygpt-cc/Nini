@@ -8,7 +8,7 @@ out and keeps an explicit ``include_subagents`` switch for debugging.
 
 What must stay true:
 
-* only ``sessions.remote`` filters — ``sessions.list`` (Nini's own) and
+* only ``sessions.remote`` filters — ``sessions.list`` (the agent's full list) and
   ``sessions.adopt`` (one explicit id) never lose a row because of it;
 * the judgement is lenient: any ``*/child-session`` meta key, a parent id in the
   row or in its ``_meta``, or a ``parent``-named meta key with a value;
@@ -174,9 +174,9 @@ async def test_sessions_list_nini_s_own_list_is_unaffected_by_the_filter(
         _child("ses_child_1", updated_at="2026-12-10T00:00:00.000Z"),
         _row("ses_top_1", updated_at="2026-12-05T00:00:00.000Z"),
     ]
-    # `list_remote=True` is the debug switch that merges ACP rows into
-    # `sessions.list`; the subagent filter is about browsing, not about that view.
-    async with bridge_with_rows(tmp_path, rows, list_remote=True) as (_bridge, harness):
+    # `sessions.list` shows every row the agent reports (children included); the
+    # subagent filter is about browsing (`sessions.remote`), not about that view.
+    async with bridge_with_rows(tmp_path, rows) as (_bridge, harness):
         listed = await harness.result("sessions.list", {"limit": 50})
         assert item_ids(listed["items"]) == ["ses_child_1", "ses_top_1"]
 

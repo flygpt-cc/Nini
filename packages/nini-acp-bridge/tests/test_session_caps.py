@@ -96,19 +96,35 @@ async def test_pin_lists_newest_first_and_caps_at_fifty(tmp_path: Path, fake, mo
         assert [row["id"] for row in listing["pinned"]] == [row["id"] for row in reversed(sessions)]
 
     # Cap: 55 pinned rows → only the newest 50 come back. Seeded straight into
-    # the durable index (no 55 ACP sessions needed); the ordering rule is the same.
+    # the durable index *and* faked into the agent's list: a row the agent does
+    # not report no longer makes it into any list.
     async with running_bridge(tmp_path, fake()[0]) as (bridge2, _harness):
+        agent_rows: list[dict] = []
         for index in range(55):
             stamp = UTC_BASE + timedelta(seconds=index)
+            session_id = f"ses_pin_{index:02d}"
             bridge2.index.upsert(
                 Session(
-                    id=f"ses_pin_{index:02d}",
+                    id=session_id,
                     title=f"pinned {index}",
                     pinned_at=stamp,
                     created_at=stamp,
                     updated_at=stamp,
                 )
             )
+            agent_rows.append(
+                {
+                    "sessionId": session_id,
+                    "title": f"pinned {index}",
+                    "cwd": str(tmp_path),
+                    "updatedAt": stamp.isoformat(),
+                }
+            )
+
+        async def _rows() -> list[dict]:
+            return agent_rows
+
+        bridge2._acp_session_rows = _rows  # type: ignore[method-assign]
         capped = await bridge2.list_pinned_sessions()
         assert len(capped) == 50
         assert capped[0].id == "ses_pin_54"
@@ -116,20 +132,21 @@ async def test_pin_lists_newest_first_and_caps_at_fifty(tmp_path: Path, fake, mo
 
 
 async def test_pins_survive_a_bridge_restart(tmp_path: Path, fake) -> None:
-    command, _log = fake()
+    command, _log = fake(own_sessions=1)
     async with running_bridge(tmp_path, command) as (bridge, harness):
-        session = await _create(harness, tmp_path)
-        pinned = await bridge.set_pin(session["id"], pinned=True)
+        adopted = await harness.result("sessions.adopt", {"id": "ses_own_1"})
+        pinned = await bridge.set_pin(adopted["session"]["id"], pinned=True)
         assert pinned.pinned_at is not None
         # `_iso` persists to the millisecond; compare at that precision.
         expected = pinned.pinned_at.replace(
             microsecond=(pinned.pinned_at.microsecond // 1000) * 1000
         )
 
-    # A brand-new bridge over the same --state-dir: pin is durable metadata.
+    # A brand-new bridge over the same --state-dir: the pin is durable metadata,
+    # and the row itself comes from the agent's own list.
     async with running_bridge(tmp_path, command) as (_bridge2, harness2):
         block = await harness2.result("sessions.pinned", {"limit": 10})
-        assert [row["id"] for row in block["items"]] == [session["id"]]
+        assert [row["id"] for row in block["items"]] == ["ses_own_1"]
         restored = datetime.fromisoformat(block["items"][0]["pinned_at"].replace("Z", "+00:00"))
         assert restored == expected
 
@@ -154,9 +171,10 @@ async def test_deleting_a_session_removes_its_pin(tmp_path: Path, fake) -> None:
 
 
 async def test_rename_changes_the_title_and_persists_across_restart(tmp_path: Path, fake) -> None:
-    command, _log = fake()
+    command, _log = fake(own_sessions=1)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
-        session = await _create(harness, tmp_path, title="before")
+        adopted = await harness.result("sessions.adopt", {"id": "ses_own_1"})
+        session = adopted["session"]
         renamed = await harness.result(
             "sessions.rename", {"id": session["id"], "title": "  after  "}
         )
@@ -165,7 +183,9 @@ async def test_rename_changes_the_title_and_persists_across_restart(tmp_path: Pa
         assert renamed["session"]["updated_at"] == session["updated_at"]
 
     async with running_bridge(tmp_path, command) as (_bridge2, harness2):
-        fetched = await harness2.result("sessions.get", {"id": session["id"]})
+        # The agent reports the session again; the user title override wins over
+        # the agent's own title, because `sessions.json` still has it.
+        fetched = await harness2.result("sessions.get", {"id": "ses_own_1"})
         assert fetched["title"] == "after"
 
 

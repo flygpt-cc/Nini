@@ -42,25 +42,27 @@ async def test_restart_then_first_prompt_loads_the_session_before_prompting(
     tmp_path: Path, fake
 ) -> None:
     calls = tmp_path / "calls.jsonl"
-    # Process 1: a session created here, one completed turn (user + assistant).
-    command, _log = fake(record_calls=calls)
+    # Process 1: an agent-owned session (the agent is the source of truth), one
+    # completed turn.
+    command, _log = fake(own_sessions=1, own_cwd=str(tmp_path), record_calls=calls)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
-        session = await _create(harness, tmp_path)
         start = len(harness.sent)
-        await harness.result("prompt", {"session": session["id"], "text": "hi"})
+        await harness.result("prompt", {"session": "ses_own_1", "text": "hi"})
         await harness.wait_type("turn.finished", start=start)
 
     # Process 2: same --state-dir, brand new agent process.
-    command, _log = fake(load_any=True, load_frames=1, record_calls=calls)
+    command, _log = fake(
+        own_sessions=1, own_cwd=str(tmp_path), load_any=True, load_frames=2, record_calls=calls
+    )
     async with running_bridge(tmp_path, command) as (bridge, harness):
         assert bridge._acp_loaded == set()
-        # The read path is unchanged: sqlite has the rows, so no replay happens.
-        snapshot = await harness.result("snapshot", {"session": session["id"]})
-        assert snapshot["history"] == "local"
-        assert [message["role"] for message in snapshot["messages"]] == ["user", "assistant"]
+        # Transcripts are per process now: the first read replays from the agent.
+        snapshot = await harness.result("snapshot", {"session": "ses_own_1"})
+        assert snapshot["history"] == "loaded"
+        assert len(snapshot["messages"]) >= 1
 
         start = len(harness.sent)
-        await harness.result("prompt", {"session": session["id"], "text": "again"})
+        await harness.result("prompt", {"session": "ses_own_1", "text": "again"})
         events = await harness.wait_type("turn.finished", start=start)
         assert events[-1]["data"]["reason"] == "completed"
 
@@ -71,18 +73,17 @@ async def test_restart_then_first_prompt_loads_the_session_before_prompting(
 
 async def test_same_process_second_prompt_loads_only_once(tmp_path: Path, fake) -> None:
     calls = tmp_path / "calls.jsonl"
-    command, _log = fake(record_calls=calls)
+    command, _log = fake(own_sessions=1, own_cwd=str(tmp_path), record_calls=calls)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
-        session = await _create(harness, tmp_path)
         start = len(harness.sent)
-        await harness.result("prompt", {"session": session["id"], "text": "one"})
+        await harness.result("prompt", {"session": "ses_own_1", "text": "one"})
         await harness.wait_type("turn.finished", start=start)
 
-    command, _log = fake(load_any=True, record_calls=calls)
+    command, _log = fake(own_sessions=1, own_cwd=str(tmp_path), load_any=True, record_calls=calls)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         for text in ("one", "two"):
             start = len(harness.sent)
-            await harness.result("prompt", {"session": session["id"], "text": text})
+            await harness.result("prompt", {"session": "ses_own_1", "text": text})
             await harness.wait_type("turn.finished", start=start)
 
     after = _since_last_initialize(read_calls(calls))
@@ -111,32 +112,25 @@ async def test_session_created_by_this_process_is_not_loaded_again(tmp_path: Pat
 # ---------------------------------------------------------------------------
 
 
-async def test_unknown_id_raises_session_missing_before_any_prompt(tmp_path: Path, fake) -> None:
+async def test_an_id_the_agent_no_longer_lists_is_a_typed_not_found(tmp_path: Path, fake) -> None:
+    """A row the agent forgot is dropped from the list, so a prompt on it is a
+    typed ``session_not_found`` (the client cannot even click it any more)."""
     calls = tmp_path / "calls.jsonl"
     command, _log = fake(record_calls=calls)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         session = await _create(harness, tmp_path)
 
-    # The new agent process does not know `ses_acp_1` (no --load-any): its
-    # `session/load` answers -32602, opencode's "session not found" family.
+    # The new agent process neither lists nor knows `ses_acp_1`.
     command, _log = fake(record_calls=calls)
     async with running_bridge(tmp_path, command) as (bridge, harness):
         error = await harness.error("prompt", {"session": session["id"], "text": "hi"})
 
-    assert error["code"] == -32012
-    assert error["data"]["code"] == "session_missing"
-    # A sentence with the agent's name, not just the raw -32602 text.
-    assert "Fake ACP" in error["message"]
-    assert "session not found" not in error["message"]
-    assert "session not found" in error["data"]["acp_message"]
-    assert error["data"]["acp_code"] == -32602
+    assert error["code"] == -32010
+    assert error["data"]["code"] == "session_not_found"
 
     after = _since_last_initialize(read_calls(calls))
-    assert "session/load" in after
     assert "session/prompt" not in after
-    # The failed turn left no user message behind for a message that was never sent.
     assert bridge.history.count_messages(session["id"]) == 0
-    assert bridge.store.peek(session["id"]).session.status == "idle"
 
 
 # ---------------------------------------------------------------------------
@@ -222,11 +216,11 @@ async def test_other_acp_errors_stay_acp_error(tmp_path: Path, fake) -> None:
 
 async def test_agent_without_load_session_prompts_without_a_load(tmp_path: Path, fake) -> None:
     calls = tmp_path / "calls.jsonl"
-    command, _log = fake(no_load=True, record_calls=calls)
+    command, _log = fake(no_load=True, own_sessions=1, own_cwd=str(tmp_path), record_calls=calls)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
-        session = await _create(harness, tmp_path)
+        session = {"id": "ses_own_1"}
 
-    command, _log = fake(no_load=True, record_calls=calls)
+    command, _log = fake(no_load=True, own_sessions=1, own_cwd=str(tmp_path), record_calls=calls)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         start = len(harness.sent)
         await harness.result("prompt", {"session": session["id"], "text": "hi"})

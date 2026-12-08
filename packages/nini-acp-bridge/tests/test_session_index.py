@@ -31,9 +31,40 @@ def test_upsert_and_reload_round_trip(tmp_path: Path) -> None:
     rows = reloaded.sessions()
     assert [row.id for row in rows] == [session.id]
     assert rows[0].title == session.title
-    assert rows[0].cwd == session.cwd
     assert rows[0].created_at == session.created_at
     assert rows[0].updated_at == session.updated_at
+    # `cwd` is the agent's fact now: it is not written to the metadata file.
+    assert rows[0].cwd is None
+
+
+def test_title_override_is_persisted_and_survives_a_refresh(tmp_path: Path) -> None:
+    path = tmp_path / "sessions.json"
+    index = SessionIndex(path)
+    session = _session(1)
+    index.upsert(session, title_override=True)
+    assert index.has_title_override(session.id) is True
+    # A later refresh (pin / model / a finished turn) keeps the flag.
+    index.upsert(_session(1))
+    assert SessionIndex(path).has_title_override(session.id) is True
+
+    plain = _session(2)
+    index.upsert(plain, title_override=False)
+    assert SessionIndex(path).has_title_override(plain.id) is False
+
+
+def test_hide_is_a_tombstone_that_a_re_adopt_clears(tmp_path: Path) -> None:
+    path = tmp_path / "sessions.json"
+    index = SessionIndex(path)
+    index.upsert(_session(1))
+    index.hide("ses_001")
+    assert "ses_001" not in index
+    assert index.hidden_ids() == {"ses_001"}
+    assert SessionIndex(path).hidden_ids() == {"ses_001"}
+
+    # An explicit re-import un-hides the id.
+    index.upsert(_session(1), adopted=True)
+    assert index.hidden_ids() == set()
+    assert SessionIndex(path).get("ses_001") is not None
 
 
 def test_remove_persists(tmp_path: Path) -> None:
