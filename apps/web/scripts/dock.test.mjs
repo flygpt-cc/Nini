@@ -270,7 +270,9 @@ test('6. 激活态是整圈 indigo 边框；focus 另加外环 + 光晕，不与
   );
   assert.doesNotMatch(CSS, /border-bottom-color: var\(--indigo\)/, '不再只点亮底边');
   // 外环 + 光晕：追加在 --dock-shadow 之前，不替换它。
-  const focus = norm(ruleBody(CSS, ".composer[data-state='focus']", 0, { topLevel: true }));
+  const focus = norm(
+    ruleBody(CSS, ".composer:focus-within:not([data-state='offline'])", 0, { topLevel: true }),
+  );
   assert.match(focus, /box-shadow: 0 0 0 2px var\(--indigo-dim\), 0 0 22px -8px/);
   assert.match(focus, /var\(--dock-shadow\)/);
   assert.match(norm(ruleBody(CSS, ':root', 0, { topLevel: true })), /--indigo-dim: rgb\(91 91 245 \/ 45%\)/);
@@ -285,7 +287,7 @@ test('6. 激活态是整圈 indigo 边框；focus 另加外环 + 光晕，不与
   assert.match(reduced, /\.composer,\s*\n\s*\.composer-send \{\s*transition: none/);
   // 兜底：跑动呼吸停掉、保留静态外环。
   assert.match(reduced, /\.composer\[data-state='running'\] \{\s*animation: none/);
-  assert.match(CSS, /\.composer\[data-state='focus'\] \{\s*box-shadow:/);
+  assert.match(CSS, /\.composer:focus-within:not\(\[data-state='offline'\]\) \{\s*box-shadow:/);
 });
 
 /* -------------------------------------------------------------------------- */

@@ -104,7 +104,7 @@ test('one closed edge: idle border, indigo on focus / draft / running, line offl
 });
 
 test('focus adds the ring + halo without eating the dock shadow; draft only recolours', () => {
-  const focus = rule(".composer[data-state='focus']");
+  const focus = rule(".composer:focus-within:not([data-state='offline'])");
   assert.match(focus, /0 0 0 2px var\(--indigo-dim\)/);
   assert.match(focus, /0 0 22px -8px var\(--indigo\)/);
   assert.match(focus, /var\(--dock-shadow\)/);

@@ -193,13 +193,37 @@ async function runStates(page, theme) {
     JSON.stringify({ state: draft?.state, edges: draft?.edges }),
   );
   runner.check(
-    `${theme} has-text：只有蓝边，没有外环、不发光`,
-    Boolean(draft) && !draft.shadow.includes('0px 0px 0px 2px') && draft.animation === 'none',
+    `${theme} has-text：聚焦期间外环 + 光晕仍在（打字不等于失焦）`,
+    Boolean(draft) &&
+      draft.shadow.includes('0px 0px 0px 2px') &&
+      draft.shadow.includes('0px 0px 22px -8px') &&
+      draft.animation === 'none',
     JSON.stringify({ shadow: draft?.shadow, animation: draft?.animation }),
   );
   shots['has-text'] = await shootComposer(page, `composer-border-has-text${suffix}.png`);
 
-  // --- running (mock: 置 data-state='running'，跳过真实回合) ------------
+  // --- has-text 但失焦：只剩蓝边，没有环 --------------------------------
+  await page.evaluate(`(() => {
+    document.querySelector('.composer textarea').blur();
+    return true;
+  })()`);
+  const blurred = await page.waitFor(
+    `document.querySelector('.composer').dataset.state === 'has-text'`,
+    5000,
+  );
+  await sleep(320); // 200ms 阴影过渡
+  const draftBlurred = await page.evaluate(READ);
+  runner.check(
+    `${theme} has-text 失焦：仍是 --indigo 边框，但没有外环`,
+    Boolean(blurred) &&
+      draftBlurred?.state === 'has-text' &&
+      allEdges(draftBlurred, want.indigo) &&
+      !draftBlurred.shadow.includes('0px 0px 0px 2px'),
+    JSON.stringify({ state: draftBlurred?.state, shadow: draftBlurred?.shadow }),
+  );
+
+  // --- running (mock: 置 data-state='running'，跳过真实回合；此处在失焦
+  //     状态下推 running，专门证明环由 keyframe 自己保证) ----------------
   await page.evaluate(`(() => {
     document.querySelector('.composer').dataset.state = 'running';
     return true;
@@ -212,9 +236,12 @@ async function runStates(page, theme) {
     JSON.stringify({ state: running?.state, edges: running?.edges }),
   );
   runner.check(
-    `${theme} running：光晕 2.4s 呼吸（composer-edge-breathe）`,
-    running?.animation === 'composer-edge-breathe' && running?.duration === '2.4s',
-    JSON.stringify({ animation: running?.animation, duration: running?.duration }),
+    `${theme} running：光晕 2.4s 呼吸（composer-edge-breathe）+ 环不丢`,
+    running?.animation === 'composer-edge-breathe' &&
+      running?.duration === '2.4s' &&
+      running.shadow.includes('0px 0px 0px 2px') &&
+      /0px 0px (22px -8px|26px -6px)/.test(running.shadow),
+    JSON.stringify({ animation: running?.animation, shadow: running?.shadow }),
   );
   shots.running = await shootComposer(page, `composer-border-running${suffix}.png`);
 

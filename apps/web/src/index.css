@@ -3766,11 +3766,14 @@ textarea {
  * carries every active state instead of a single lit edge:
  *   - idle → 1px `--border`; offline → 1px `--line`;
  *   - focus / draft / running → 1px `--indigo`;
- *   - focus adds a 2px ring + a faint halo (box-shadow, stacked on the dock
- *     shadow); a draft adds nothing but the colour;
+ *   - the ring + halo belong to *focus*, not to the ladder: they stay on for as
+ *     long as anything inside the card has focus, so drafting never looks like
+ *     the field lost focus (a draft alone adds nothing but the colour);
  *   - running breathes the halo (2.4s, indigo alpha 0.10 ↔ 0.24) while the
- *     border colour stays flat. Only border-color / box-shadow animate, so no
- *     state change can move the layout. */
+ *     border colour stays flat; the breath frames carry the ring too, so a
+ *     running turn keeps its ring even when focus is elsewhere. Only
+ *     border-color / box-shadow animate, so no state change can move the
+ *     layout. */
 
 .composer {
   flex: none;
@@ -3805,11 +3808,14 @@ textarea {
   border-color: var(--line);
 }
 
-/* Focus also lifts a 2px indigo ring *outside* the card plus a very faint halo.
- * Both are appended to the base shadow instead of replacing it (a ring that ate
- * the elevation would make the card look flat exactly when the user is using
- * it). No keyframe: the same transition smooths the way in and out. */
-.composer[data-state='focus'] {
+/* Focus lifts a 2px indigo ring *outside* the card plus a very faint halo. The
+ * anchor is `:focus-within`, not `[data-state='focus']`: the state ladder hands
+ * `has-text` to the draft as soon as the first character arrives, and keying the
+ * ring off the state made the field look unfocused mid-sentence. Offline cards
+ * never take a ring. Both shadows are appended to the base elevation instead of
+ * replacing it, and the same transition smooths the way in and out (no
+ * keyframe). */
+.composer:focus-within:not([data-state='offline']) {
   box-shadow:
     0 0 0 2px var(--indigo-dim),
     0 0 22px -8px var(--indigo),
@@ -3826,11 +3832,13 @@ textarea {
   0%,
   100% {
     box-shadow:
+      0 0 0 2px var(--indigo-dim),
       0 0 22px -8px color-mix(in srgb, var(--indigo) 10%, transparent),
       var(--dock-shadow);
   }
   50% {
     box-shadow:
+      0 0 0 2px var(--indigo-dim),
       0 0 26px -6px color-mix(in srgb, var(--indigo) 24%, transparent),
       var(--dock-shadow);
   }
