@@ -54,6 +54,47 @@ class SessionBusy(NiniError):
         self.running_ms = running_ms
 
 
+class CompactRunning(NiniError):
+    """A `/compact` is already summarising this session.
+
+    `Agent.compact` holds one lock per session: two clicks must not each spend a
+    model call on the same transcript (and the second result would overwrite the
+    first with a summary of a segment that is already summarised). The service
+    answers ``409 {"code": "compact_running"}``; nothing has changed on disk.
+    """
+
+    code = "compact_running"
+    http_status = 409
+
+
+class NothingToCompact(NiniError):
+    """Fewer than two request units would be folded into the summary.
+
+    Summarising one unit saves nothing and would replace a verbatim message with
+    a paraphrase of itself. The service answers ``400
+    {"code": "nothing_to_compact"}`` and keeps the session untouched.
+    """
+
+    code = "nothing_to_compact"
+    http_status = 400
+
+
+class CompactFailed(NiniError):
+    """The summarisation call failed or returned nothing usable.
+
+    Compaction is all-or-nothing: `Agent.compact` writes the new floor and
+    summary only after a non-empty answer came back, so this error means the
+    session is **exactly** as it was (service: ``502 compact_failed``).
+    """
+
+    code = "compact_failed"
+    http_status = 502
+
+    def __init__(self, message: str = "", *, detail: str = "") -> None:
+        super().__init__(message)
+        self.detail = detail
+
+
 class DuplicateEvent(NiniError):
     """The same ``seq`` was appended twice.
 

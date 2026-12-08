@@ -41,6 +41,7 @@ from nini_protocol import Message as WireMessage
 from nini_protocol import Session as WireSession
 
 from .errors import (
+    CompactUnsupported,
     ConsoleLogUnsupported,
     CwdUnsupported,
     DeliveryUnsupported,
@@ -1144,6 +1145,23 @@ class AgentRouter:
                 return True
         return False
 
+    def compact_supported(self) -> bool:
+        """True when a **connected** agent can compact its own context.
+
+        Probed like :meth:`console_log_supported`: only a core profile exposes
+        ``compact`` (the engine owns the stored transcript). An ACP bridge keeps
+        its context on its own side, so it must neither advertise the bit nor be
+        asked — the per-session refusal stays possible even when the bit is on.
+        """
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - reaped between list and lookup
+                continue
+            if callable(getattr(runtime, "compact", None)):
+                return True
+        return False
+
     def console_log_supported(self) -> bool:
         """True when a **connected** agent keeps the `/consolelog` per-call ring.
 
@@ -1260,6 +1278,23 @@ class AgentRouter:
                 )
             page = await hook(session_id, limit=limit, before=before)
             return dict(page)
+
+    async def compact(self, session_id: str, keep: int = 6) -> dict[str, Any]:
+        """`/compact` on the agent that owns *session_id* (2026-12-08).
+
+        Routed through :meth:`_use` so an unbound pre-switch row is adopted by
+        core and an unknown id stays a 404. An owner without the hook is refused
+        with :class:`CompactUnsupported` (→ ``501 compact_unsupported``): an ACP
+        agent's transcript here is a mirror of context it keeps itself, and
+        summarising the mirror would change nothing for the model that reads it.
+        """
+        async with self._use(session_id) as runtime:
+            hook = getattr(runtime, "compact", None)
+            if not callable(hook):
+                raise CompactUnsupported(
+                    f"agent {runtime.agent_id!r} cannot compact its context (no `compact`)"
+                )
+            return dict(await hook(session_id, keep=keep))
 
     async def _history_runtime(self, agent_id: str) -> RemoteRuntime:
         """The runtime for *agent_id*, acquired for one history call.

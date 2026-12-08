@@ -74,6 +74,18 @@ class PatchSessionIn(BaseModel):
     model: str | None = None
 
 
+class CompactIn(BaseModel):
+    """Body of ``POST /api/sessions/{id}/compact`` (2026-12-08).
+
+    ``keep`` = how many of the newest *request units* stay verbatim. It is
+    clamped to ``2..40`` by the route (a client asking for 0 would summarise the
+    whole transcript with no verbatim tail; 10 000 would spend a model call to
+    save nothing). ``None`` means the engine default (6).
+    """
+
+    keep: int | None = Field(default=None, ge=0)
+
+
 class PromptIn(BaseModel):
     text: str = Field(min_length=0)
     attachments: list[dict[str, Any]] | None = None
@@ -478,6 +490,25 @@ def _supports_turn_checkpoint(runtime: Any, runtime_info: Mapping[str, Any]) -> 
         except Exception:  # noqa: BLE001 - a capability probe must never 500
             return False
     return "turn.checkpoint" in (runtime_info.get("capabilities") or [])
+
+
+def _supports_compact(runtime: Any) -> bool:
+    """True when the live runtime can compact a session's own context.
+
+    `/compact` rewrites the request window of the engine that owns the stored
+    transcript; an ACP agent keeps its context on its own side, so the router
+    answers ``compact_supported`` from its connected agents (a ``hasattr`` on
+    the router itself proves nothing). Without such a probe a callable
+    ``compact`` decides — which is how the single core runtime advertises the
+    bit. A stub / pure-ACP daemon must not offer a button that answers 501.
+    """
+    probe = getattr(runtime, "compact_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return callable(getattr(runtime, "compact", None))
 
 
 def _supports_console_log(runtime: Any) -> bool:
@@ -902,6 +933,11 @@ async def info(request: Request) -> dict[str, Any]:
     # it, so a pure-ACP daemon never renders a window that answers 501.
     if _supports_console_log(runtime):
         capabilities.append("console.log")
+    # `/compact` (2026-12-08): folding the older transcript into a summary is a
+    # core-engine feature. Advertised only when a connected agent really has the
+    # hook, so a pure-ACP daemon never renders the entry (it would 501).
+    if _supports_compact(runtime):
+        capabilities.append("context.compact")
     # Supervised loop mode (``/loop``): a session-wide unconditional tool bypass.
     # Advertised only when a connected agent can really serve it (core is in);
     # a pure-ACP daemon must not offer an entry that answers 501 on click, and a
@@ -2096,6 +2132,80 @@ async def console_log(
         result = await result
     items = [dict(item) for item in (result or [])]
     return {"items": items, "has_more": False, "next_before": None, "source": "memory"}
+
+
+#: `/compact` (2026-12-08): how many newest request units may stay verbatim.
+#: Mirrors `nini_core.agent.COMPACT_KEEP_MIN/MAX` — duplicated here because the
+#: service maps the *request* onto a documented range before the engine sees it
+#: (a client asking for 999 gets 40, not a silent engine-side clamp it cannot
+#: predict). Also the engine clamps again, so a direct runtime caller is safe.
+COMPACT_KEEP_MIN = 2
+COMPACT_KEEP_MAX = 40
+
+
+def _compact_keep(raw: int | None) -> int:
+    """Clamp a client ``keep`` into ``2..40`` (``None`` = the engine default 6)."""
+    if raw is None:
+        return 6
+    return max(COMPACT_KEEP_MIN, min(COMPACT_KEEP_MAX, int(raw)))
+
+
+@router.post("/sessions/{session_id}/compact")
+async def compact_session(
+    request: Request, session_id: str, payload: CompactIn | None = None
+) -> dict[str, Any]:
+    """Fold the older transcript into a summary (`/compact`, 2026-12-08).
+
+    Manual and **lossless**: the summary changes the *request window* only — the
+    stored messages all stay readable through ``GET …/messages``. The body is
+    optional (``{"keep": 6}``); ``keep`` is clamped into ``2..40``.
+
+    → ``{"session", "floor", "count", "summary_chars", "dropped_messages",
+    "kept_messages", "before_chars", "after_chars", "usage": {...}}``.
+
+    ``before_chars`` / ``after_chars`` are **estimates** of what the next request
+    would carry, measured in characters: the rendered length of the folded
+    segment plus the kept tail, versus the summary plus that same tail (see
+    ``docs/API.md`` — not a token count, and images count as their text only).
+
+    Typed refusals, all leaving the session untouched:
+
+    * ``409 turn_running`` — a turn is live (the transcript it would summarise is
+      still growing);
+    * ``409 compact_running`` — another compaction holds this session;
+    * ``400 nothing_to_compact`` — fewer than two request units would be folded;
+    * ``502 compact_failed`` — the model call failed or returned nothing;
+    * ``501 compact_unsupported`` — the owning agent keeps its context on its own
+      side (an ACP agent behind the router).
+    """
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    hook = getattr(runtime, "compact", None)
+    if not callable(hook):
+        raise ApiError(
+            501,
+            "compact_unsupported",
+            "this runtime cannot compact a session's context (no `compact`)",
+        )
+    keep = _compact_keep(payload.keep if payload is not None else None)
+    try:
+        result = await hook(session_id, keep=keep)
+    except Exception as exc:  # noqa: BLE001 - only `session_busy` is renamed
+        if getattr(exc, "code", None) != "session_busy":
+            raise
+        # The client-facing contract calls *this* refusal `turn_running`: "a turn
+        # holds the transcript, retry after it finishes" — distinct from a plain
+        # prompt collision, and the body still carries `running_ms`.
+        running_ms = int(getattr(exc, "running_ms", 0) or 0)
+        raise ApiError(
+            409,
+            "turn_running",
+            f"a turn is still running for this session ({running_ms / 1000:.1f}s)"
+            if running_ms
+            else "a turn is still running for this session",
+            extra={"running_ms": running_ms},
+        ) from None
+    return dict(result)
 
 
 @router.get("/sessions/{session_id}/messages")

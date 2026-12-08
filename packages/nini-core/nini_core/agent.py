@@ -55,7 +55,14 @@ from .context import (
     message_chars,
     resolve_trigger,
 )
-from .errors import AgentFailure, SessionBusy, SessionNotFound
+from .errors import (
+    AgentFailure,
+    CompactFailed,
+    CompactRunning,
+    NothingToCompact,
+    SessionBusy,
+    SessionNotFound,
+)
 from .loop import argv_digest
 from .permission import (
     CLIENT_DECIDERS,
@@ -113,6 +120,101 @@ _ID_SUFFIX_RE = re.compile(r"[a-z0-9]{1,64}")
 #: `/consolelog` dev window (2026-12-08): how many model calls are kept per
 #: session. A ring, never persisted — a daemon restart loses it on purpose.
 CONSOLE_LOG_LIMIT = 50
+
+# -- `/compact` (2026-12-08) ------------------------------------------------
+#: How many of the newest request units are kept verbatim by default. The rest
+#: (``units[:-keep]``) is folded into one summary; ``keep`` is clamped to
+#: :data:`COMPACT_KEEP_MIN`..:data:`COMPACT_KEEP_MAX` by the service and again
+#: here, so a hand-rolled client cannot ask for "keep 0" (a summary of the whole
+#: session with no verbatim tail) or "keep 10 000" (a no-op that costs a call).
+COMPACT_KEEP_DEFAULT = 6
+COMPACT_KEEP_MIN = 2
+COMPACT_KEEP_MAX = 40
+#: Fewer than this many units would be summarised → :class:`NothingToCompact`.
+COMPACT_MIN_DROPPED = 2
+#: Per-message character caps of the summary *input* render (see `_render_units`).
+COMPACT_TEXT_CHARS = 800
+COMPACT_TOOL_ARGUMENTS_CHARS = 120
+COMPACT_TOOL_RESULT_CHARS = 200
+#: Hard cap on the rendered output segment. The oldest lines are dropped first:
+#: a summary is about "what happened and what is next", so losing the oldest
+#: lines is the least harmful way to stay inside one model call.
+COMPACT_MAX_INPUT_CHARS = 60_000
+
+COMPACTION_HEADER = "## Session summary (earlier messages were compacted)"
+"""System-prompt heading the summary is injected under (`_effective_system`)."""
+
+SUMMARY_SYSTEM = (
+    "You compress the earlier part of a long coding session into one hand-over "
+    "note for the same agent, which will continue the work with only this note "
+    "plus the most recent messages. Everything you leave out is lost to it.\n\n"
+    "Write exactly these five sections, in this order, with these headings:\n"
+    "## 目标\n"
+    "## 已做决定\n"
+    "## 改动过的文件\n"
+    "## 未解决的问题\n"
+    "## 下一步\n\n"
+    "Rules:\n"
+    "- Keep the whole note under 1200 tokens.\n"
+    "- No greetings, no apologies, no filler — facts only.\n"
+    "- Name files by their real paths; name commands and their outcomes.\n"
+    "- Prefer decided facts over narration ('we use sqlite' not 'we discussed it').\n"
+    "- Write in the language the conversation is in; keep code/paths verbatim."
+)
+"""Fixed prompt for the summarisation call (`/compact`)."""
+
+
+def _clamp_keep(keep: Any) -> int:
+    """``keep`` as an int inside ``COMPACT_KEEP_MIN..COMPACT_KEEP_MAX``."""
+    try:
+        value = int(keep)
+    except (TypeError, ValueError):
+        return COMPACT_KEEP_DEFAULT
+    return max(COMPACT_KEEP_MIN, min(COMPACT_KEEP_MAX, value))
+
+
+def _session_metadata(row: dict[str, Any] | None) -> dict[str, Any]:
+    """``sessions.metadata`` as a dict.
+
+    The column is JSON *text* (see `store._metadata_text`); a hand-built row in a
+    test may already carry a dict. Anything unusable is an empty mapping — a
+    broken blob must never make a session unreadable.
+    """
+    if not row:
+        return {}
+    raw = row.get("metadata")
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+    return {}
+
+
+def _clip(text: str, limit: int) -> str:
+    """Cut *text* to *limit* characters with a visible marker."""
+    value = str(text or "").strip()
+    if limit <= 0 or len(value) <= limit:
+        return value
+    return value[: max(0, limit - 3)] + "..."
+
+
+def _tool_result_status(message: dict[str, Any]) -> str:
+    """``ok`` / ``error`` for a rendered tool result.
+
+    The wire carries no status flag (a refused call is just a ``tool`` message
+    whose content says so), so the renderer reads the same markers the tool layer
+    writes — enough for a summary to tell "the tests passed" from "the tests
+    failed" without shipping the whole output.
+    """
+    head = str(message.get("content") or "").lstrip().lower()
+    for marker in ("permission denied", "tool failed", "error:", "traceback"):
+        if head.startswith(marker):
+            return "error"
+    return "ok"
 
 
 DEFAULT_MAX_ITERATIONS = 32
@@ -569,6 +671,18 @@ class Agent:
         # aid, and copying full transcripts / tool arguments would leak the very
         # payloads the daemon otherwise keeps out of memory. See `console_log()`.
         self._console_log: dict[str, list[dict[str, Any]]] = {}
+        # `/compact` (2026-12-08): the persisted compaction state of a session
+        # (`{summary, floor, at, count, …}` or ``None``), cached because
+        # `_effective_system` is synchronous and runs on every request. Loaded
+        # from `sessions.metadata` at the start of every turn and after every
+        # compaction, so a restart (or another daemon) is picked up as well.
+        self._compaction: dict[str, dict[str, Any] | None] = {}
+        # One lock per session: two `/compact` calls must not each spend a model
+        # call on the same transcript and then race to overwrite the floor.
+        self._compact_locks: dict[str, asyncio.Lock] = {}
+        # Sessions whose persisted floor was *deleted* and already logged once
+        # (see `_apply_compaction_floor`): warn once, never on every step.
+        self._compaction_floor_missing: set[str] = set()
         # Last finished call's prefix snapshot per session, so the next call can
         # say *why* the cached prefix broke (model/system/tools/message diff).
         self._console_prefix: dict[str, dict[str, Any]] = {}
@@ -747,11 +861,14 @@ class Agent:
 
     def _effective_system(self, session_id: str) -> str:
         parts = [self.system_prompt]
-        # Stable → specific: the session's role, then the turn's skill bodies,
-        # then the engine's continuation directive.
+        # Stable → specific: the session's role, then the compaction summary,
+        # then the turn's skill bodies, then the engine's continuation directive.
         role = self._session_system.get(session_id)
         if role:
             parts.append(role)
+        summary = self._compaction_summary(session_id)
+        if summary:
+            parts.append(f"{COMPACTION_HEADER}\n\n{summary}")
         extra = self._turn_system.get(session_id)
         if extra:
             parts.append(extra)
@@ -1082,6 +1199,9 @@ class Agent:
         self._state.pop(session_id, None)
         self._console_log.pop(session_id, None)
         self._console_prefix.pop(session_id, None)
+        self._compaction.pop(session_id, None)
+        self._compact_locks.pop(session_id, None)
+        self._compaction_floor_missing.discard(session_id)
         self._turn_system.pop(session_id, None)
         self._turn_readable.pop(session_id, None)
         self._turn_directive.pop(session_id, None)
@@ -1567,6 +1687,11 @@ class Agent:
         self._pending_user_message.clear()
         self._pending_enqueued_at.clear()
         self._phase.clear()
+        # `/compact` state is derived from the store, not owned by this process:
+        # dropping the cache is enough (a stopped runtime never serves again).
+        self._compaction.clear()
+        self._compact_locks.clear()
+        self._compaction_floor_missing.clear()
         # Design §6.4 rule 2: a stopping daemon settles every still-pending
         # steer as `discarded` (never delivered, never retried). The memory box
         # is dropped either way; only the projection is best-effort here.
@@ -1602,6 +1727,14 @@ class Agent:
         # window may slide again at the next turn boundary, the one unavoidable
         # cache miss.
         await self._pin_history_floor(session_id, turn)
+        # `/compact`: refresh the persisted summary/floor once per turn, from the
+        # row this turn already read. The cache is what the *synchronous*
+        # `_effective_system` and `_transcript` read, so a compaction done by
+        # another process (or before a restart) is picked up here.
+        try:
+            await self._load_compaction(session_id, session)
+        except Exception:  # noqa: BLE001 - a bad metadata blob must not fail a turn
+            log.debug("could not load compaction state for %s", session_id, exc_info=True)
         try:
             # Contract §29: turn.started comes after the user message and after
             # the session is visibly `running`, before the first model call.
@@ -3058,7 +3191,126 @@ class Agent:
                 if floor_index is not None:
                     messages_budget = len(rows) - floor_index
         budget = replace(self.budget, messages=max(messages_budget, 1))
+        # `/compact` (2026-12-08): build the request units exactly like a
+        # normal request, then drop whatever the persisted summary already
+        # replaced (see `_apply_compaction_floor`).
+        units = await self._transcript_units(rows, turn)
+        units = await self._apply_compaction_floor(
+            session_id,
+            units,
+            # `True` when `rows` is the whole history: only then does a
+            # missing floor mean the message was deleted rather than paged out.
+            history_complete=rows_fetched < limit or refetched,
+        )
 
+        messages, stats = assemble_context(
+            units, budget=budget, system_prompt=self._effective_system(session_id)
+        )
+        # `/consolelog` prefix fingerprint: the ids + content hashes of the units
+        # this request *actually* sends (what `assemble_context` kept). Computed
+        # here — the only place that knows the kept units — and read by
+        # `_stream_assistant` when it builds the per-call record. Never sent to
+        # the provider and never persisted: hashes only, no message text.
+        kept_units = stats.pop("_kept_units", None)
+        if turn is not None and kept_units is not None:
+            turn["console_units"] = [
+                {
+                    "id": str(unit.source_id or unit.message_id or ""),
+                    "hash": self._console_hash(unit.messages),
+                }
+                for unit in kept_units
+            ]
+        # Design §7.6 ⑤: each steer that slid out of the window is logged once (the
+        # context module has no session/step), and the count is accumulated so
+        # `turn.finished.steers_evicted` carries the truth. `steer_state` is never
+        # touched — the model *did* read those steers before they left the window.
+        evicted_ids = stats.pop("_steer_evicted_ids", [])
+        if evicted_ids:
+            step = self.current_step(session_id)
+            for message_id in evicted_ids:
+                log.info(
+                    "context.steer_evicted session=%s message=%s step=%s",
+                    session_id,
+                    message_id,
+                    step,
+                )
+            if turn is not None:
+                turn["steers_evicted"] = max(
+                    int(turn.get("steers_evicted") or 0), int(stats.get("steers_evicted") or 0)
+                )
+        # Prefix-cache signal, computed from what this request *actually* sends:
+        # the first stored message kept after the window/floor and char trims.
+        # `dropped_by_window > 0` only means "history was excluded by volume";
+        # it says nothing about whether the prefix changed, so it must not decide
+        # `trigger`. A moving first message is the only thing that can invalidate
+        # the provider's longest-identical-prefix cache.
+        first_unit_id = stats.pop("_first_unit_id", None)
+        previous_start = self._last_window_start.get(session_id)
+        window_moved = (
+            previous_start is not None
+            and first_unit_id is not None
+            and first_unit_id != previous_start
+        )
+        # A char trim dropped the oldest units from *this* request. Advance the
+        # turn's floor to the first unit actually sent; otherwise the next step
+        # rebuilds from the old floor, brings the dropped ~40k back, and trims
+        # the same block again — every step, which invalidates the prefix on
+        # every step. The floor is turn-scoped, so the next turn re-pins it.
+        if (
+            first_unit_id is not None
+            and turn is not None
+            and int(stats["dropped_by_chars"] or 0) > 0
+        ):
+            turn["history_floor"] = first_unit_id
+        if first_unit_id is not None:
+            self._last_window_start[session_id] = first_unit_id
+        stats["window_moved"] = window_moved
+        # Context-health telemetry (see docs/API.md §6.1). All four come from
+        # this call's real execution path, never from a post-hoc guess.
+        stats["floor_lost"] = floor_lost
+        stats["refetched"] = refetched
+        stats["rows_fetched"] = rows_fetched
+        stats["window_start"] = first_unit_id
+        # Override the trim-only bucket `assemble_context` produced: a pinned
+        # window that excludes the same 207 old messages on every step is
+        # `none`, not `message_count`.
+        stats["trigger"] = resolve_trigger(
+            window_moved=window_moved, by_chars=int(stats["dropped_by_chars"] or 0)
+        )
+        self._context_stats = stats
+        log.debug(
+            "context session=%s messages=%d chars=%d dropped_messages=%d dropped_chars=%d"
+            " window_moved=%s trigger=%s truncated_messages=%d limits=%s",
+            session_id,
+            stats["messages"],
+            stats["chars"],
+            stats["dropped_messages"],
+            stats["dropped_chars"],
+            stats["window_moved"],
+            stats["trigger"],
+            stats["truncated_messages"],
+            self.budget.as_dict(),
+        )
+        return messages, stats
+
+    async def _transcript_units(
+        self,
+        rows: list[dict[str, Any]],
+        turn: dict[str, Any] | None,
+    ) -> list[TranscriptUnit]:
+        """Turn stored message rows into the units a request is built from.
+
+        Extracted **verbatim** from :meth:`_transcript` (2026-12-08) so `/compact`
+        folds exactly the transcript a request would send — same steer visibility,
+        same "only the opening question re-sends its images" policy, same
+        assistant+tool-result grouping — instead of growing a second, subtly
+        different renderer. `turn` may be ``None`` (compaction is not inside a
+        turn): then no steer id is translated and no row is the "turn opener".
+
+        Steer rule (design §7.6 ②) and image rule are unchanged: a hidden steer
+        is skipped, and only the newest visible user of the newest turn's group
+        carries images.
+        """
         # Design §7.6 ②: a steer row's `data.steer_of` names the *turn* it joined.
         # 1a stamps it with the turn id (`turn_…`); the protected set groups on the
         # opening *message* id (`msg_…`), so translate the current turn's id to the
@@ -3177,96 +3429,312 @@ class Agent:
                     steer_of=unit_steer_of,
                 )
             )
+        return units
 
-        messages, stats = assemble_context(
-            units, budget=budget, system_prompt=self._effective_system(session_id)
-        )
-        # `/consolelog` prefix fingerprint: the ids + content hashes of the units
-        # this request *actually* sends (what `assemble_context` kept). Computed
-        # here — the only place that knows the kept units — and read by
-        # `_stream_assistant` when it builds the per-call record. Never sent to
-        # the provider and never persisted: hashes only, no message text.
-        kept_units = stats.pop("_kept_units", None)
-        if turn is not None and kept_units is not None:
-            turn["console_units"] = [
-                {
-                    "id": str(unit.source_id or unit.message_id or ""),
-                    "hash": self._console_hash(unit.messages),
-                }
-                for unit in kept_units
-            ]
-        # Design §7.6 ⑤: each steer that slid out of the window is logged once (the
-        # context module has no session/step), and the count is accumulated so
-        # `turn.finished.steers_evicted` carries the truth. `steer_state` is never
-        # touched — the model *did* read those steers before they left the window.
-        evicted_ids = stats.pop("_steer_evicted_ids", [])
-        if evicted_ids:
-            step = self.current_step(session_id)
-            for message_id in evicted_ids:
-                log.info(
-                    "context.steer_evicted session=%s message=%s step=%s",
-                    session_id,
-                    message_id,
-                    step,
-                )
-            if turn is not None:
-                turn["steers_evicted"] = max(
-                    int(turn.get("steers_evicted") or 0), int(stats.get("steers_evicted") or 0)
-                )
-        # Prefix-cache signal, computed from what this request *actually* sends:
-        # the first stored message kept after the window/floor and char trims.
-        # `dropped_by_window > 0` only means "history was excluded by volume";
-        # it says nothing about whether the prefix changed, so it must not decide
-        # `trigger`. A moving first message is the only thing that can invalidate
-        # the provider's longest-identical-prefix cache.
-        first_unit_id = stats.pop("_first_unit_id", None)
-        previous_start = self._last_window_start.get(session_id)
-        window_moved = (
-            previous_start is not None
-            and first_unit_id is not None
-            and first_unit_id != previous_start
-        )
-        # A char trim dropped the oldest units from *this* request. Advance the
-        # turn's floor to the first unit actually sent; otherwise the next step
-        # rebuilds from the old floor, brings the dropped ~40k back, and trims
-        # the same block again — every step, which invalidates the prefix on
-        # every step. The floor is turn-scoped, so the next turn re-pins it.
-        if (
-            first_unit_id is not None
-            and turn is not None
-            and int(stats["dropped_by_chars"] or 0) > 0
-        ):
-            turn["history_floor"] = first_unit_id
-        if first_unit_id is not None:
-            self._last_window_start[session_id] = first_unit_id
-        stats["window_moved"] = window_moved
-        # Context-health telemetry (see docs/API.md §6.1). All four come from
-        # this call's real execution path, never from a post-hoc guess.
-        stats["floor_lost"] = floor_lost
-        stats["refetched"] = refetched
-        stats["rows_fetched"] = rows_fetched
-        stats["window_start"] = first_unit_id
-        # Override the trim-only bucket `assemble_context` produced: a pinned
-        # window that excludes the same 207 old messages on every step is
-        # `none`, not `message_count`.
-        stats["trigger"] = resolve_trigger(
-            window_moved=window_moved, by_chars=int(stats["dropped_by_chars"] or 0)
-        )
-        self._context_stats = stats
-        log.debug(
-            "context session=%s messages=%d chars=%d dropped_messages=%d dropped_chars=%d"
-            " window_moved=%s trigger=%s truncated_messages=%d limits=%s",
-            session_id,
-            stats["messages"],
-            stats["chars"],
-            stats["dropped_messages"],
-            stats["dropped_chars"],
-            stats["window_moved"],
-            stats["trigger"],
-            stats["truncated_messages"],
-            self.budget.as_dict(),
-        )
-        return messages, stats
+    async def _apply_compaction_floor(
+        self,
+        session_id: str,
+        units: list[TranscriptUnit],
+        *,
+        history_complete: bool,
+    ) -> list[TranscriptUnit]:
+        """Drop every unit older than the persisted `/compact` floor.
+
+        ``floor`` is the id of the oldest message the summary does **not** stand
+        for, so the request keeps it verbatim. The per-turn count window
+        (`turn["history_floor"]`) still applies afterwards; the two are
+        independent and the later (newer) edge wins, because `assemble_context`
+        only ever drops from the front of what it is given.
+
+        A floor whose message no longer exists is *ignored* (the summary stays
+        injected — it still describes what happened): dropping a whole history
+        because one row was deleted would silently lose context, and raising
+        would make the session unusable. Warned once per session.
+
+        ``history_complete=False`` means the caller only fetched a page: a floor
+        that is not in it is simply older than the page, not deleted — every row
+        in hand is after it, so nothing is trimmed and nothing is logged.
+        """
+
+        state = await self._compaction_state(session_id)
+        floor = (state or {}).get("floor")
+        if not floor:
+            return units
+        for index, unit in enumerate(units):
+            if unit.message_id == floor:
+                return units[index:]
+        if not history_complete:
+            return units
+        if session_id not in self._compaction_floor_missing:
+            self._compaction_floor_missing.add(session_id)
+            log.warning(
+                "compaction floor %s no longer exists for %s; keeping the summary"
+                " and the sliding window",
+                floor,
+                session_id,
+            )
+        return units
+
+    async def _compaction_state(self, session_id: str) -> dict[str, Any] | None:
+        """The cached compaction state, loaded from the store on first use."""
+        if session_id in self._compaction:
+            return self._compaction[session_id]
+        return await self._load_compaction(session_id)
+
+    async def _load_compaction(
+        self, session_id: str, row: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """Read `sessions.metadata.compaction` into the cache (``None`` = none)."""
+        if row is None:
+            try:
+                row = await self.store.get_session(session_id)
+            except Exception:  # noqa: BLE001 - a read failure keeps the old cache
+                log.debug("could not read metadata for %s", session_id, exc_info=True)
+                return self._compaction.get(session_id)
+        raw = _session_metadata(row).get("compaction")
+        state = dict(raw) if isinstance(raw, dict) else None
+        if not (state and state.get("summary") and state.get("floor")):
+            state = None
+        self._compaction[session_id] = state
+        return state
+
+    def _compaction_summary(self, session_id: str) -> str | None:
+        """The summary text to inject into this session's system prompt."""
+        state = self._compaction.get(session_id)
+        summary = str((state or {}).get("summary") or "").strip()
+        return summary or None
+
+    def compaction_info(self, session_id: str) -> dict[str, Any] | None:
+        """Public view of the compaction state (no summary text).
+
+        ``{count, at, floor, summary_chars}`` — the same shape the protocol's
+        optional ``Session.compaction`` carries. ``None`` when the session was
+        never compacted (then the key is simply absent from the session JSON).
+        """
+        state = self._compaction.get(session_id)
+        if not state:
+            return None
+        summary = str(state.get("summary") or "")
+        return {
+            "count": int(state.get("count") or 0),
+            "at": state.get("at"),
+            "floor": state.get("floor"),
+            "summary_chars": len(summary),
+        }
+
+    # -- `/compact` (2026-12-08) -------------------------------------------
+    async def compact(self, session_id: str, keep: int = COMPACT_KEEP_DEFAULT) -> dict[str, Any]:
+        """Fold the older transcript into one summary; the rows all stay stored.
+
+        Semantics (deliberately narrow):
+
+        * **manual and lossless on disk** — only the *request window* changes.
+          Every stored message remains readable via ``GET …/messages``;
+        * the newest ``keep`` request units stay verbatim, everything before
+          them becomes the summary (fewer than two summarisable units is
+          :class:`NothingToCompact`);
+        * a second call folds the *new* segment into the previous summary (input:
+          ``## 已有摘要`` + the new segment) and increments ``count``;
+        * the compaction call is **not** part of any turn budget — its usage is
+          returned (and published) separately;
+        * all-or-nothing: the new floor and summary are written only after a
+          non-empty answer arrived, so a failure (``CompactFailed``) leaves the
+          session exactly as it was.
+
+        Raises :class:`SessionBusy` while a turn runs (the transcript it would
+        summarise is still growing), :class:`CompactRunning` while another
+        compaction holds this session's lock.
+        """
+
+        if self.is_running(session_id):
+            started = self._turn_started.get(session_id)
+            running_ms = max(0, int((time.monotonic() - started) * 1000)) if started else 0
+            raise SessionBusy(session_id, running_ms=running_ms)
+        lock = self._compact_locks.setdefault(session_id, asyncio.Lock())
+        if lock.locked():
+            raise CompactRunning(f"a compaction is already running for {session_id}")
+        async with lock:
+            return await self._compact_locked(session_id, _clamp_keep(keep))
+
+    async def _compact_locked(self, session_id: str, keep: int) -> dict[str, Any]:
+        """The body of :meth:`compact`; runs under the per-session lock."""
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        previous = await self._load_compaction(session_id, row)
+        units = await self._transcript_units(await self.store.list_all_messages(session_id), None)
+        # A second compaction summarises only what the previous summary does not
+        # already stand for: start at the old floor (when it still exists).
+        if previous is not None:
+            index = next(
+                (i for i, unit in enumerate(units) if unit.message_id == previous.get("floor")),
+                None,
+            )
+            if index is not None:
+                units = units[index:]
+        cut = max(0, len(units) - keep)
+        dropped = units[:cut]
+        kept = units[cut:]
+        if len(dropped) < COMPACT_MIN_DROPPED:
+            raise NothingToCompact(
+                f"only {len(dropped)} unit(s) would be summarised;"
+                f" at least {COMPACT_MIN_DROPPED} are needed"
+            )
+        floor = kept[0].message_id if kept else None
+        if not floor:  # pragma: no cover - every stored row has an id
+            raise CompactFailed("cannot compact a transcript without message ids")
+
+        segment, trimmed_lines = self._render_units_text(dropped)
+        if trimmed_lines:
+            log.info(
+                "compaction input for %s dropped the %d oldest rendered line(s)"
+                " to stay under %d chars",
+                session_id,
+                trimmed_lines,
+                COMPACT_MAX_INPUT_CHARS,
+            )
+        prompt = segment
+        if previous is not None:
+            prompt = f"## 已有摘要\n\n{previous.get('summary')}\n\n## 新增对话\n\n{segment}"
+        summary, usage = await self._summarize(session_id, row, prompt)
+
+        kept_chars = len(self._render_units_text(kept)[0])
+        before_chars = len(segment) + kept_chars
+        after_chars = len(summary) + kept_chars
+        now = iso_now()
+        count = int((previous or {}).get("count") or 0) + 1
+        usage_view = {
+            "input": int(usage.input_tokens),
+            "output": int(usage.output_tokens),
+            "cached": int(usage.cached_tokens),
+            "reasoning": int(usage.reasoning_tokens),
+        }
+        state = {
+            "summary": summary,
+            "floor": floor,
+            "at": now,
+            "count": count,
+            "dropped_messages": len(dropped),
+            "kept_messages": len(kept),
+            "usage": usage_view,
+        }
+        # Persist first: the summary is the durable fact, the event is a live
+        # notification. A reader that misses the event still sees the summary on
+        # the next request and on `GET /api/sessions/{id}`.
+        metadata = _session_metadata(row)
+        metadata["compaction"] = dict(state)
+        await self.store.update_session(session_id, metadata=metadata)
+        self._compaction[session_id] = dict(state)
+        self._compaction_floor_missing.discard(session_id)
+        result: dict[str, Any] = {
+            "session": session_id,
+            "floor": floor,
+            "count": count,
+            "summary_chars": len(summary),
+            "dropped_messages": len(dropped),
+            "kept_messages": len(kept),
+            "before_chars": before_chars,
+            "after_chars": after_chars,
+            "usage": usage_view,
+        }
+        try:
+            await self.bus.publish("context.compacted", session_id, dict(result))
+        except Exception:  # noqa: BLE001 - the compaction already happened
+            log.exception("could not publish context.compacted for %s", session_id)
+        return result
+
+    def _render_units(self, units: list[TranscriptUnit]) -> list[str]:
+        """One line per wire message, tab-free and short (the summary input).
+
+        Rendering rules (fixed, so two compactions of the same log produce the
+        same input): user / assistant text keeps its first
+        :data:`COMPACT_TEXT_CHARS` characters, a tool call becomes
+        ``[tool] name(第一 120 字参数)`` — never the full arguments JSON — and a
+        tool result becomes ``[tool result] ok|error: …`` with the first
+        :data:`COMPACT_TOOL_RESULT_CHARS` characters only. Tool output is the
+        biggest part of a real transcript (4k chars each), so this is what keeps
+        the summary request affordable.
+        """
+        lines: list[str] = []
+        for unit in units:
+            for message in unit.messages:
+                role = str(message.get("role") or unit.role or "user")
+                if role == "tool":
+                    status = _tool_result_status(message)
+                    body = _clip(self._as_text(message.get("content")), COMPACT_TOOL_RESULT_CHARS)
+                    lines.append(f"[tool result] {status}: {body}")
+                    continue
+                text = _clip(self._as_text(message.get("content")), COMPACT_TEXT_CHARS)
+                if text:
+                    lines.append(f"[{role}] {text}")
+                for call in message.get("tool_calls") or []:
+                    function = call.get("function") or {}
+                    arguments = _clip(
+                        str(function.get("arguments") or ""), COMPACT_TOOL_ARGUMENTS_CHARS
+                    )
+                    lines.append(f"[tool] {function.get('name') or 'unknown'}({arguments})")
+        return lines
+
+    def _render_units_text(self, units: list[TranscriptUnit]) -> tuple[str, int]:
+        """`render` + the 60k cap: oldest lines go first. Returns ``(text, dropped)``."""
+        lines = self._render_units(units)
+        total = len("\n".join(lines))
+        dropped = 0
+        while lines and total > COMPACT_MAX_INPUT_CHARS:
+            total -= len(lines[0]) + 1
+            lines.pop(0)
+            dropped += 1
+        return "\n".join(lines), dropped
+
+    async def _summarize(
+        self, session_id: str, row: dict[str, Any], prompt: str
+    ) -> tuple[str, Usage]:
+        """One summarisation call: returns ``(summary, usage)`` or raises.
+
+        The provider is the session's own (the stored model ref through the
+        provider router, falling back to the default), so a session on a
+        smaller/cheaper model compacts with that model, not a hard-coded one.
+        Empty text is a failure: an empty summary would silently erase the
+        entire early transcript from the model's view.
+        """
+
+        provider = self.provider
+        stored_model = row.get("model")
+        if self.provider_router is not None:
+            try:
+                routed = self.provider_router(stored_model)
+            except Exception:  # noqa: BLE001 - routing never fails a compaction call
+                routed = None
+            provider = routed or self.provider
+        model = stored_model or getattr(provider, "model", None) or self.model
+        messages = [
+            {"role": "system", "content": SUMMARY_SYSTEM},
+            {"role": "user", "content": prompt},
+        ]
+        chunks: list[str] = []
+        usage = Usage()
+        try:
+            async for event in provider.stream(messages, [], model=model):
+                if isinstance(event, TextDelta):
+                    chunks.append(event.text)
+                elif isinstance(event, Done):
+                    usage = _add_usage(usage, event.usage)
+                elif isinstance(event, ErrorEvent):
+                    raise CompactFailed(
+                        f"compaction failed: {event.code}: {event.message}".strip(": "),
+                        detail=str(event.detail or event.message or ""),
+                    )
+        except CompactFailed:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any transport failure is typed
+            log.warning("compaction call failed for %s: %s", session_id, exc)
+            raise CompactFailed(
+                f"compaction failed: {_error_summary(exc)}", detail=_error_summary(exc)
+            ) from exc
+        summary = "".join(chunks).strip()
+        if not summary:
+            raise CompactFailed("the model returned an empty summary")
+        return summary, usage
 
     # -- tools -------------------------------------------------------------
     def _approval_title(self, call: ToolCall) -> str:

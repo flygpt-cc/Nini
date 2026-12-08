@@ -16,6 +16,17 @@
           "default": null,
           "title": "Agent"
         },
+        "compaction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionCompaction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "created_at": {
           "title": "Created At",
           "type": "string"
@@ -117,6 +128,48 @@
         "id"
       ],
       "title": "Session",
+      "type": "object"
+    },
+    "SessionCompaction": {
+      "additionalProperties": true,
+      "description": "``compaction`` on a session: a hand-over summary is in effect (``/compact``).\n\nOptional and additive (contract §7): absent means the session was never\ncompacted, so the request window is the plain sliding window. ``floor`` is\nthe id of the oldest message the *next* request still sends verbatim —\neverything before it is represented by ``summary`` only. The summary text\nitself is never on this object (it can be thousands of chars); clients read\n``summary_chars`` to size the collapsed block and the model reads the text\nthrough the system prompt.",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        },
+        "count": {
+          "default": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "floor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Floor"
+        },
+        "summary_chars": {
+          "default": 0,
+          "title": "Summary Chars",
+          "type": "integer"
+        }
+      },
+      "title": "SessionCompaction",
       "type": "object"
     },
     "SessionKind": {

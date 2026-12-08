@@ -128,6 +128,10 @@ class EventType(StrEnum):
     # frames an older client ignores (`Event.known` covers them for new ones).
     CONSOLE_CALL_STARTED = "console.call.started"
     CONSOLE_CALL_FINISHED = "console.call.finished"
+    # `/compact` (2026-12-08): the older transcript was folded into a hand-over
+    # summary. Additive — a client that ignores it still gets a working session,
+    # it just cannot draw the "earlier messages were summarized" divider.
+    CONTEXT_COMPACTED = "context.compacted"
     ERROR = "error"
     RESYNC_REQUIRED = "resync.required"
 
@@ -241,6 +245,24 @@ class SubagentSummary(NiniModel):
     children: list[SubagentInfo] = Field(default_factory=list)
 
 
+class SessionCompaction(NiniModel):
+    """``compaction`` on a session: a hand-over summary is in effect (``/compact``).
+
+    Optional and additive (contract §7): absent means the session was never
+    compacted, so the request window is the plain sliding window. ``floor`` is
+    the id of the oldest message the *next* request still sends verbatim —
+    everything before it is represented by ``summary`` only. The summary text
+    itself is never on this object (it can be thousands of chars); clients read
+    ``summary_chars`` to size the collapsed block and the model reads the text
+    through the system prompt.
+    """
+
+    count: int = 0
+    at: Timestamp | None = None
+    floor: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    summary_chars: int = 0
+
+
 class Session(NiniModel):
     """``Session { id, title, cwd, model, status, pinned_at?, created_at, updated_at }``.
 
@@ -282,6 +304,10 @@ class Session(NiniModel):
     subagent_summary: SubagentSummary | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    compaction: SessionCompaction | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """`/compact` state: absent when the session was never compacted."""
     """Aggregate of the direct children (contract §33.1), parents only.
 
     Additive and optional: a session with no children never carries the key, so
@@ -766,6 +792,35 @@ class ConsoleCallFinishedData(NiniModel):
     prefix: ConsolePrefixData | None = None
 
 
+class CompactionUsageData(NiniModel):
+    """Token usage of the summarisation call itself (never part of a turn budget)."""
+
+    input: int = 0
+    output: int = 0
+    cached: int = 0
+    reasoning: int = 0
+
+
+class ContextCompactedData(NiniModel):
+    """``context.compacted`` — the older transcript became one summary.
+
+    ``before_chars`` / ``after_chars`` are the *estimate* of what the next
+    request would carry: the rendered length of everything that was folded in
+    plus the kept tail, versus the summary plus that same tail (see
+    ``docs/API.md`` — they are a rough character gauge, not token counts).
+    """
+
+    session: str | None = None
+    floor: str
+    count: int = 1
+    summary_chars: int = 0
+    dropped_messages: int = 0
+    kept_messages: int = 0
+    before_chars: int = 0
+    after_chars: int = 0
+    usage: CompactionUsageData = Field(default_factory=CompactionUsageData)
+
+
 class ToolCallData(NiniModel):
     message_id: str
     part_id: str
@@ -861,6 +916,7 @@ EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
     EventType.TURN_FINISHED: TurnFinishedData,
     EventType.CONSOLE_CALL_STARTED: ConsoleCallStartedData,
     EventType.CONSOLE_CALL_FINISHED: ConsoleCallFinishedData,
+    EventType.CONTEXT_COMPACTED: ContextCompactedData,
     EventType.ERROR: ErrorData,
     EventType.RESYNC_REQUIRED: ResyncRequiredData,
 }
@@ -948,6 +1004,7 @@ class Event(NiniModel):
 CORE_MODELS: tuple[type[NiniModel], ...] = (
     # core objects
     Session,
+    SessionCompaction,
     SubagentInfo,
     SubagentSummary,
     Part,
@@ -989,6 +1046,8 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     ConsoleCallResponseData,
     ConsoleCallUsageData,
     ConsolePrefixData,
+    CompactionUsageData,
+    ContextCompactedData,
     ErrorData,
     ResyncRequiredData,
     # REST shapes

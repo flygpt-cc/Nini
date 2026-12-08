@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "CompactionUsageData": {
+      "additionalProperties": true,
+      "description": "Token usage of the summarisation call itself (never part of a turn budget).",
+      "properties": {
+        "cached": {
+          "default": 0,
+          "title": "Cached",
+          "type": "integer"
+        },
+        "input": {
+          "default": 0,
+          "title": "Input",
+          "type": "integer"
+        },
+        "output": {
+          "default": 0,
+          "title": "Output",
+          "type": "integer"
+        },
+        "reasoning": {
+          "default": 0,
+          "title": "Reasoning",
+          "type": "integer"
+        }
+      },
+      "title": "CompactionUsageData",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``context.compacted`` — the older transcript became one summary.\n\n``before_chars`` / ``after_chars`` are the *estimate* of what the next\nrequest would carry: the rendered length of everything that was folded in\nplus the kept tail, versus the summary plus that same tail (see\n``docs/API.md`` — they are a rough character gauge, not token counts).",
+  "properties": {
+    "after_chars": {
+      "default": 0,
+      "title": "After Chars",
+      "type": "integer"
+    },
+    "before_chars": {
+      "default": 0,
+      "title": "Before Chars",
+      "type": "integer"
+    },
+    "count": {
+      "default": 1,
+      "title": "Count",
+      "type": "integer"
+    },
+    "dropped_messages": {
+      "default": 0,
+      "title": "Dropped Messages",
+      "type": "integer"
+    },
+    "floor": {
+      "title": "Floor",
+      "type": "string"
+    },
+    "kept_messages": {
+      "default": 0,
+      "title": "Kept Messages",
+      "type": "integer"
+    },
+    "session": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session"
+    },
+    "summary_chars": {
+      "default": 0,
+      "title": "Summary Chars",
+      "type": "integer"
+    },
+    "usage": {
+      "$ref": "#/$defs/CompactionUsageData"
+    }
+  },
+  "required": [
+    "floor"
+  ],
+  "title": "ContextCompactedData",
+  "type": "object"
+}

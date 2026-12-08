@@ -327,6 +327,10 @@ CAPABILITIES = [
     # (it ignores it), this string only lets a new client tell the daemon's
     # behaviour before the first long turn.
     "turn.checkpoint",
+    # `/compact` (2026-12-08): POST /api/sessions/{id}/compact + `context.compacted`.
+    # Only the built-in engine owns the transcript it would summarise — an ACP
+    # agent keeps its context on its own side (the router answers 501).
+    "context.compact",
 ]
 
 
@@ -1840,6 +1844,21 @@ class RuntimeBase:
         if await self.store.get_session(session_id) is None:
             raise SessionNotFound(session_id)
         return await self._messages_with_parts(session_id, limit)
+
+    async def compact(self, session_id: str, keep: int = 6) -> dict[str, Any]:
+        """`/compact`: fold the older transcript into one summary (2026-12-08).
+
+        Returns the public result the REST route answers and the
+        ``context.compacted`` event carries. All typed refusals come from the
+        engine: :class:`SessionBusy` (turn running → 409 ``turn_running``),
+        :class:`CompactRunning` (409 ``compact_running``),
+        :class:`NothingToCompact` (400), :class:`CompactFailed` (502).
+
+        The store owns the summary (``sessions.metadata.compaction``), so this
+        needs no runtime-level state of its own — which is what makes the floor
+        and summary survive a restart.
+        """
+        return await self.agent.compact(session_id, keep=keep)
 
     async def snapshot(self, session_id: str) -> dict[str, Any]:
         """Cold-start payload (contract v1.1 §11.2).
