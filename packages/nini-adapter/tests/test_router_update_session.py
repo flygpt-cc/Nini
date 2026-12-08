@@ -132,13 +132,14 @@ def _settled_router(tmp_path: Path) -> tuple[AgentRouter, list[_CoreDouble], _Ac
 
 
 async def test_core_session_move_is_forwarded_verbatim(tmp_path) -> None:
-    """The route's keywords reach the owning core unchanged — no field name is baked in."""
+    """Only `cwd` is the agent's; `title` is adapter-local UI metadata (§35)."""
     router, cores, _acp = _settled_router(tmp_path)
     try:
         router.bindings.set("ses_core", "nini")
         moved = await router.update_session("ses_core", title="改", cwd="/tmp/new")
         assert cores, "the core profile must be started for the move"
-        assert cores[0].moves == [("ses_core", {"title": "改", "cwd": "/tmp/new"})]
+        # The agent only hears about the move; the rename never leaves the daemon.
+        assert cores[0].moves == [("ses_core", {"cwd": "/tmp/new"})]
         assert (moved.id, moved.cwd, moved.title) == ("ses_core", "/tmp/new", "改")
         # The router's own row is refreshed, so the very next list shows the move.
         assert router._sessions["ses_core"].cwd == "/tmp/new"
@@ -173,8 +174,8 @@ async def test_unknown_session_is_a_miss_not_a_default_agent_move(tmp_path) -> N
         await router.stop()
 
 
-async def test_a_move_keeps_the_binding_and_updates_the_cached_row(tmp_path) -> None:
-    """Two files, two facts: `agents.json` routes, `agent_sessions.json` lists."""
+async def test_a_move_keeps_the_binding_and_writes_only_metadata(tmp_path) -> None:
+    """Two files, two facts: `agents.json` routes, `agent_sessions.json` is UI only."""
     router, _cores, _acp = _settled_router(tmp_path)
     path = tmp_path / "agents.json"
     try:
@@ -183,9 +184,13 @@ async def test_a_move_keeps_the_binding_and_updates_the_cached_row(tmp_path) -> 
 
         assert json.loads(path.read_text(encoding="utf-8")) == {"ses_core": "nini"}
         cache = json.loads((tmp_path / "agent_sessions.json").read_text(encoding="utf-8"))
-        assert cache["sessions"]["ses_core"]["cwd"] == "/tmp/new"
-        # And the in-memory row a list serves agrees.
-        assert router.sessions_cache.get("ses_core").cwd == "/tmp/new"
+        stored = cache["sessions"]["ses_core"]
+        # `cwd` belongs to the agent now: a move is not a local row snapshot.
+        assert "cwd" not in stored
+        assert set(stored) <= {"id", "agent", "pinned_at", "title_override", "model"}
+        assert stored["agent"] == "nini"
+        # And the in-memory row a list serves agrees with the move.
+        assert router._sessions["ses_core"].cwd == "/tmp/new"
     finally:
         await router.stop()
 

@@ -276,6 +276,3 @@ def test_every_acquire_path_starts_the_pump_before_its_first_rpc() -> None:
 
     summaries = inspect.getsource(AgentRouter.subagent_summaries)
     assert summaries.index("_ensure_pump") < summaries.index("await hook(ids)")
-
-    pins = inspect.getsource(AgentRouter.list_pinned_sessions)
-    assert pins.index("_ensure_pump") < pins.index("hook(size)")

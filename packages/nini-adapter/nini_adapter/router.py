@@ -47,14 +47,12 @@ from .errors import (
     LoopUnsupported,
     ModelSwitchUnsupported,
     PagingUnsupported,
-    PinUnsupported,
-    RenameUnsupported,
     SubagentsUnsupported,
 )
-from .protocol import session_from_wire
+from .protocol import session_from_wire, session_to_wire
 from .registry import AgentRegistry, UnknownAgent
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
-from .session_cache import SessionRowCache
+from .session_cache import SessionMetaCache
 
 log = logging.getLogger("nini_adapter.router")
 
@@ -65,8 +63,21 @@ ROUTER_VERSION = "0.1.0"
 _PINNED_LIMIT = 50
 
 
+#: Contract §35 title bound (same value as ``nini_adapter.server.SESSION_TITLE_MAX``).
+_TITLE_MAX = 200
+
+
 def _iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _parse_ts(value: str) -> datetime:
+    """Parse a stored UI-metadata instant into an aware UTC ``datetime``."""
+    text = value.strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _hook_params(fn: Any) -> frozenset[str]:
@@ -191,71 +202,49 @@ class SessionBindings:
             log.warning("could not persist agent bindings to %s: %s", self.path, exc)
 
 
-class _PinHook:
-    """``pin_session`` on the router: present only when some agent can pin.
-
-    The route feature-detects with ``getattr(runtime, "pin_session")``, so a
-    router whose every agent lacks the hook must not expose the writer — that
-    would show the pin entry and answer ``501 pin_unsupported`` on click. A core
-    profile always counts (it owns a pin store); an external agent counts once
-    its handshake declared ``sessions.pin`` (which is why the check is dynamic:
-    capabilities only exist after a handshake, and `start()` warms the default
-    agent before the first ``/api/info``). The per-session call still checks the
-    owner and raises :class:`PinUnsupported` for an agent that cannot pin.
-    """
-
-    def __get__(self, instance: Any, owner: type[Any] | None = None) -> Any:
-        if instance is None:
-            return self
-        if instance._pin_capable():
-            return instance._pin_session
-        raise AttributeError("pin_session")
-
-
 class AgentRouter:
     """A `Runtime` over `AgentRegistry`: every call is routed by session binding."""
 
     kind = "adapter"
-
-    #: Contract §32 writer, capability-gated (see :class:`_PinHook`).
-    pin_session = _PinHook()
 
     def __init__(
         self,
         registry: AgentRegistry,
         *,
         bindings: SessionBindings | None = None,
-        sessions_cache: SessionRowCache | None = None,
+        sessions_cache: SessionMetaCache | None = None,
         workspace: str | None = None,
         event_buffer: int = EVENT_BUFFER,
     ) -> None:
         self.registry = registry
         self.bindings = bindings if bindings is not None else SessionBindings()
-        #: The durable half of ``_sessions``: ``<home>/agent_sessions.json`` beside
-        #: the bindings file, so a row outlives the daemon that saw it.
+        #: Contract §32/§35 UI metadata (pin / user title / model), beside
+        #: ``agents.json``. It is **not** a list-row cache: the agent is the only
+        #: authority for which sessions exist and what their facts are.
         self.sessions_cache = (
             sessions_cache
             if sessions_cache is not None
-            else SessionRowCache.beside(self.bindings.path)
+            else SessionMetaCache.beside(self.bindings.path)
         )
         self.workspace = workspace or registry.workspace
-        self.capabilities: dict[str, Any] = {"agents.multi": True, "agents.items": True}
-        if registry.core_spec() is not None:
-            # Contract §32: the built-in runtime owns a pin store in the daemon,
-            # so a router with a core profile always serves both the `pinned`
-            # block and pin/unpin. External agents are checked per session
-            # (`pin_unsupported` when they cannot pin).
-            self.capabilities["sessions.pin"] = True
+        # Pin and rename are adapter-local UI metadata (the agent neither knows
+        # nor is told), so the router can always serve both — no per-agent 501.
+        self.capabilities: dict[str, Any] = {
+            "agents.multi": True,
+            "agents.items": True,
+            "sessions.pin": True,
+            "sessions.rename": True,
+        }
         self.runtime_error: str | None = None
         self._events: deque[dict[str, Any]] = deque(maxlen=event_buffer)
         self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
         self._seq = 0
         self._pumps: dict[str, asyncio.Task[None]] = {}
-        #: Last known session rows, so a session does not vanish from the list
-        #: when its agent is reaped for being idle — or when the *daemon* is
-        #: restarted (seeded from :attr:`sessions_cache`, and written back on every
-        #: remember). Memory alone is why sleeping agents lost their history.
-        self._sessions: dict[str, WireSession] = self.sessions_cache.rows()
+        #: Last **live** row seen for an id (agent list/get/event). It is a
+        #: short-lived response cache for rename/pin, never a list source: a row
+        #: here is gone from ``GET /api/sessions`` as soon as its agent stops
+        #: reporting it (or stops answering at all).
+        self._sessions: dict[str, WireSession] = {}
         #: ``request_id → agent id``, learned from `permission.requested`.
         self._perm_agent: dict[str, str] = {}
         #: ``agent id → pending login``. Set by an `adapter.auth_required` event
@@ -436,6 +425,17 @@ class AgentRouter:
     def _publish(self, agent_id: str, event: Mapping[str, Any]) -> dict[str, Any]:
         """Re-number one agent event into the router's stream and tag its agent."""
         data = event.get("data")
+        if event.get("type") in {"session.created", "session.updated"} and isinstance(
+            data, Mapping
+        ):
+            raw = data.get("session")
+            if isinstance(raw, Mapping):
+                # The agent's event carries its own title; the adapter's UI
+                # metadata (a user rename) is applied so a subscriber does not
+                # snap the row back to the agent's title.
+                with contextlib.suppress(Exception):
+                    data = dict(data)
+                    data["session"] = session_to_wire(self._overlay(session_from_wire(dict(raw))))
         payload = {
             "v": 1,
             "seq": self._reserve(),
@@ -488,7 +488,9 @@ class AgentRouter:
         elif type_ == "session.deleted":
             key = data.get("session_id") or session
             if isinstance(key, str):
-                self._forget(key)
+                # Agent-side deletion: the row leaves the list, but a pin/rename
+                # is UI metadata and must survive a later re-listing.
+                self._forget_live(key)
         elif type_ == "permission.requested":
             request = data.get("request")
             if isinstance(request, Mapping):
@@ -536,52 +538,106 @@ class AgentRouter:
 
     # -------------------------------------------------------------- sessions
     def _remember(self, raw: Any, *, agent_id: str | None = None) -> WireSession:
-        """Cache a session row and make sure its binding is right."""
+        """Remember one **live** row and make sure its binding is right.
+
+        Nothing about the row is persisted: only the adapter-local UI metadata
+        (pin/title/model) owns a file, and the ``agent`` mapping is the one fact
+        kept for a plain session (so an id can be re-bound if ``agents.json`` is
+        lost). The agent stays the authority for every row fact.
+        """
         session = raw if isinstance(raw, WireSession) else session_from_wire(raw)
-        agent = agent_id or self.bindings.get(session.id)
+        agent = (
+            agent_id or self.bindings.get(session.id) or self.sessions_cache.agent_of(session.id)
+        )
         if agent:
             session.agent = agent
             self.bindings.set(session.id, agent)
         self._sessions[session.id] = session
-        # Durable too: the row is what a list shows while its agent sleeps, and it
-        # has to survive the daemon being restarted (see `sessions_cache`).
-        self.sessions_cache.put(session)
+        if agent:
+            self.sessions_cache.touch(session.id, agent=agent)
         return session
 
     def _forget(self, session_id: str) -> None:
-        """Drop a session everywhere: memory, disk cache and routing binding.
+        """Drop a session everywhere: live row, UI metadata and routing binding.
 
-        One helper because the three must agree — a cached row that outlives its
-        binding would be listed and then 404 on the first read, and a row left in
-        the file would come back after the next restart.
+        Used for a session the **user** deleted (``DELETE /api/sessions/{id}``),
+        not for one an agent merely stopped listing: agent-side deletion leaves
+        the pin/rename metadata in place, so the pin comes back if it is listed
+        again.
         """
         self._sessions.pop(session_id, None)
         self.sessions_cache.drop(session_id)
         self.bindings.drop(session_id)
 
-    def _cached_owner(self, session_id: str) -> str | None:
-        """The agent a cached row names, when that agent is still configured.
+    def _forget_live(self, session_id: str) -> None:
+        """An **agent-side** deletion: forget the live row, keep UI metadata.
 
-        A cache row's ``agent`` was stamped by the router the moment the owning
-        agent claimed the session, so it is a recorded routing fact — not a guess
-        like "whichever profile is default now". It is consulted only when
+        The pin/rename stays on disk on purpose — the agent is the authority for
+        existence, so the row disappears now, but the pin comes back if that
+        agent lists the id again. (A *user* delete goes through :meth:`_forget`.)
+        """
+        self._sessions.pop(session_id, None)
+
+    def _overlay(self, session: WireSession) -> WireSession:
+        """Apply the adapter-local UI metadata over an agent's live row."""
+        meta = self.sessions_cache.get(session.id)
+        if meta is None:
+            return session
+        if meta.pinned_at is not None:
+            try:
+                session.pinned_at = _parse_ts(meta.pinned_at)
+            except ValueError:  # pragma: no cover - only a hand-edited file
+                log.warning(
+                    "ignoring unparsable pin instant for %s: %r", session.id, meta.pinned_at
+                )
+        if meta.title_override:
+            session.title = meta.title_override
+        if meta.model:
+            session.model = meta.model
+        return session
+
+    async def _metadata_row(self, session_id: str) -> WireSession:
+        """The live row a pin/rename applies to: from memory, else from its agent.
+
+        Only a **read** is made when the process has not seen the row yet (a pin
+        clicked right after a daemon restart). The rename/pin itself never
+        leaves the adapter: it is UI metadata, not the agent's store.
+        """
+        row = self._sessions.get(session_id)
+        if row is not None:
+            return row
+        async with self._use(session_id) as runtime:
+            fresh = await runtime.get_session(session_id)
+            return self._remember(fresh, agent_id=runtime.agent_id)
+
+    def _cached_owner(self, session_id: str) -> str | None:
+        """The agent the adapter's UI metadata (or last live row) names.
+
+        A ``agent`` entry was stamped by the router the moment the owning agent
+        claimed the session, so it is a recorded routing fact — not a guess like
+        "whichever profile is default now". It is consulted only when
         ``agents.json`` has **no** binding for the id (a map lost, truncated or
-        written by a daemon that died between the two files): the session is then
-        still usable instead of 404ing while it sits in the list.
+        written by a daemon that died between the two files).
 
         A binding always wins (it is the promise the last successful route made),
-        and an agent that is no longer configured is **not** invented: the row is
-        still listed, and the call stays a miss.
+        and an agent that is no longer configured is **not** invented: the call
+        stays a miss.
         """
-        cached = self._sessions.get(session_id)
-        owner = cached.agent if cached is not None else None
+        owner = self.sessions_cache.agent_of(session_id)
+        if owner is None:
+            cached = self._sessions.get(session_id)
+            owner = cached.agent if cached is not None else None
         if not isinstance(owner, str) or not owner:
             return None
         try:
             self.registry.spec(owner)
         except UnknownAgent:
             return None
-        log.info("re-binding %s to %s from the session cache (no agent binding)", session_id, owner)
+        log.info(
+            "re-binding %s to %s from the session metadata (no agent binding)",
+            session_id,
+            owner,
+        )
         self.bindings.set(session_id, owner)
         return owner
 
@@ -705,25 +761,22 @@ class AgentRouter:
         except LookupError:  # pragma: no cover - a store that cannot answer
             return set()
 
-    async def list_sessions(self, limit: int = 50) -> list[WireSession]:
-        """Union over the agents that are up, plus last-known rows of those that are not.
+    async def _live_rows(self, window: int) -> tuple[dict[str, WireSession], set[str]]:
+        """Agent-owned rows of the agents that are **up** right now.
 
-        Listing never cold-starts an agent: a session of a sleeping agent keeps
-        its last known row (title, status) and is refreshed on the first call
-        that actually needs that agent. The rows come from memory and, across a
-        daemon restart, from ``<home>/agent_sessions.json`` — that is what makes
-        "my history is gone after a restart" impossible for an agent that simply
-        is not up yet.
+        The agent is the only authority for existence and for every row fact; an
+        agent that is not running simply contributes no rows (its sessions are
+        absent from the list, never resurrected from a snapshot). ``listed`` is
+        the set of agents that answered, so a caller can ask one of them for a
+        single pinned row it did not fit into the window.
         """
+        size = max(int(window), 1)
         rows: dict[str, WireSession] = {}
-        #: Agents that answered this listing. A cached row whose owner is in here
-        #: was *not* reported by the agent that owns it, so it is gone there; only
-        #: a row of an agent that is not up falls back to the cache.
         listed: set[str] = set()
         for agent_id in self.registry.running():
-            runtime = self.registry.runtime(agent_id)
             try:
-                live = await runtime.list_sessions(limit)
+                runtime = self.registry.runtime(agent_id)
+                live = await runtime.list_sessions(size)
             except Exception as exc:  # one broken agent must not blind the list
                 log.warning("agent %s did not list sessions: %s", agent_id, exc)
                 continue
@@ -738,120 +791,120 @@ class AgentRouter:
                     continue
                 claimed = self._claim(session, agent_id=agent_id)
                 if claimed is not None:
-                    rows[claimed.id] = claimed
-        for session_id, cached in self._sessions.items():
-            if session_id in rows:
+                    rows[claimed.id] = self._overlay(claimed)
+        return rows, listed
+
+    async def _fetch_pinned_row(self, session_id: str, listed: set[str]) -> WireSession | None:
+        """A pinned row that fell outside the list window, read from its agent.
+
+        Only asked when that agent answered this listing, so a broken agent
+        still yields no rows. A ``get_session`` miss means the agent no longer
+        has the session: the pin metadata stays on disk, the row does not show.
+        """
+        owner = self.bindings.get(session_id) or self.sessions_cache.agent_of(session_id)
+        if owner is None or owner not in listed:
+            return None
+        try:
+            runtime = self.registry.runtime(owner)
+        except Exception:  # noqa: BLE001 - reaped between the list and this read
+            return None
+        try:
+            raw = await runtime.get_session(session_id)
+        except Exception:  # noqa: BLE001 - deleted / unreadable ⇒ no row
+            return None
+        claimed = self._claim(raw, agent_id=owner)
+        return self._overlay(claimed) if claimed is not None else None
+
+    async def _pins_from(
+        self, rows: Mapping[str, WireSession], listed: set[str], limit: int
+    ) -> list[WireSession]:
+        """Contract §32 block: cached pins **∩** rows the agents currently report."""
+        size = max(int(limit), 1)
+        pins: dict[str, WireSession] = {}
+        for meta in self.sessions_cache.pinned(size):
+            row = rows.get(meta.id)
+            if row is None:
+                row = await self._fetch_pinned_row(meta.id, listed)
+            if row is None or row.pinned_at is None:
                 continue
-            owner = cached.agent or self.bindings.get(session_id)
-            if owner is not None and owner in listed:
-                # Its agent is up and did not report it: the row was deleted there.
-                continue
-            rows[session_id] = cached
-        # Merge done: persist what was just learned (a row first seen through a
-        # live list, or one remembered by a detail read, must be on disk for the
-        # next boot). Cheap no-op when nothing changed.
-        self.sessions_cache.flush()
-        # Contract §32: the first PINNED_LIMIT pins belong to the `pinned`
-        # block, never to `items`. The cache above can hold a pinned row (a
-        # detail/pin call remembered it), and core's own list already lifts its
-        # pins, so only the cache needs filtering here. Rows pinned beyond the
-        # window stay in `items` (their `pinned_at` is intact), exactly like
-        # the single-runtime list.
-        pinned_ids = {row.id for row in await self.list_pinned_sessions(_PINNED_LIMIT)}
-        ordered = sorted(rows.values(), key=lambda row: str(row.updated_at), reverse=True)
-        return [row for row in ordered if row.id not in pinned_ids][: max(int(limit), 1)]
+            pins[meta.id] = row
+        ordered = sorted(pins.values(), key=lambda row: row.pinned_at, reverse=True)
+        return ordered[:size]
+
+    async def list_sessions(self, limit: int = 50) -> list[WireSession]:
+        """Union over the agents that are up, overlaid with adapter UI metadata.
+
+        Rows come **only** from the live agents. The local file keeps a pin, a
+        user rename and a session-level model choice (see
+        :mod:`nini_adapter.session_cache`), never the row itself: an agent that
+        is down contributes no sessions, because a stale snapshot pretending its
+        history still exists is exactly what this mode removes.
+        """
+        size = max(int(limit), 1)
+        rows, listed = await self._live_rows(size)
+        # §32: the first PINNED_LIMIT pins belong to the `pinned` block, never to
+        # `items`; pinned rows beyond the window stay in `items` with `pinned_at`
+        # intact, exactly like the single-runtime list.
+        pinned = await self._pins_from(rows, listed, _PINNED_LIMIT)
+        pinned_ids = {row.id for row in pinned}
+        ordered = sorted(rows.values(), key=lambda row: row.updated_at, reverse=True)
+        return [row for row in ordered if row.id not in pinned_ids][:size]
 
     async def list_pinned_sessions(
         self, limit: int = 50, *, project_id: str | None = None
     ) -> list[WireSession]:
-        """Contract §32: the union of every live agent's `pinned` block.
+        """Contract §32: cached pins intersected with the live list.
 
-        Pinning is per-agent state (`pinned_at` lives in the agent's own store),
-        so the router asks each running agent that can serve the block and
-        merges. The core profile is woken when it is configured but not running:
-        it is in-process (cheap, `start()` is idempotent) and it holds the pins
-        of every session that predates the multi-agent switch, which must not
-        disappear from the list just because its wrapper was never warmed.
+        Pins and renames are **adapter-local UI metadata** (the agent neither
+        knows nor is told), so the block is derived from the metadata file, not
+        from the agents' stores. A pin on a session the agent no longer lists
+        disappears from the block with it; the metadata row stays, so the pin
+        returns the moment the agent lists the id again.
 
         ``project_id`` narrows the block to one project, which only the core
         profile can answer: a project is a core concept and an ACP session
-        belongs to none, so the block is asked from core alone (an external
-        agent's pins are never mixed into a project view).
-
-        Order is `pinned_at` descending, exactly what core returns (pins are
-        newest-first); a duplicate id from two agents keeps the first binding,
-        the same rule `list_sessions` enforces.
+        belongs to none.
         """
         size = max(int(limit), 1)
         if project_id is not None:
             return await self._project_pins(size, project_id)
-        rows: dict[str, WireSession] = {}
-        candidates = list(self.registry.running())
-        core = self.registry.core_spec()
-        started_core = False
-        if core is not None and core.id not in candidates:
-            try:
-                core_runtime = await self.registry.acquire(core.id)
-            except Exception as exc:  # a broken core must not 500 the list
-                log.warning("could not start core profile %s for pins: %s", core.id, exc)
-            else:
-                self._ensure_pump(core.id, core_runtime)
-                started_core = True
-                candidates.append(core.id)
-        try:
-            for agent_id in candidates:
-                # Everything below can fail because this agent is *right now*
-                # being reaped or restarted: `runtime()` raises `AdapterFailed`
-                # once the entry is gone, and the hook itself may die mid-call.
-                # One vanishing agent must cost only its own pins — an exception
-                # escaping here would make the whole block look like "no pins".
-                try:
-                    runtime = self.registry.runtime(agent_id)
-                    hook = getattr(runtime, "list_pinned_sessions", None)
-                    if not callable(hook):
-                        continue
-                    live = await hook(size)
-                    for session in live:
-                        claimed = self._claim(session, agent_id=agent_id)
-                        if claimed is not None and claimed.pinned_at is not None:
-                            rows.setdefault(claimed.id, claimed)
-                except Exception as exc:  # one broken agent must not blind the block
-                    log.warning("agent %s did not list pinned sessions: %s", agent_id, exc)
-                    continue
-        finally:
-            if started_core:
-                self.registry.release(core.id)
-        ordered = sorted(rows.values(), key=lambda row: str(row.pinned_at), reverse=True)
-        return ordered[:size]
+        rows, listed = await self._live_rows(max(size, _PINNED_LIMIT))
+        return await self._pins_from(rows, listed, size)
 
     async def _project_pins(self, size: int, project_id: str) -> list[WireSession]:
-        """One project's pin block, asked from the core profile alone.
+        """One project's pin block: cached pins ∩ the core profile's live rows.
 
         A project is a core concept (an ACP session belongs to none), so an
-        external agent's pins are never mixed into a project view: that would
-        show a session under a project it was never filed in. Rows the core
+        external agent's rows are never mixed into a project view. Rows the core
         store merely *mirrors* from another agent are dropped for the same
-        reason :meth:`list_sessions` drops them — claiming one would bind a
-        foreign id to core.
+        reason :meth:`list_sessions` drops them.
         """
         acquired = await self._core_runtime()
         if acquired is None:
             return []
         agent_id, runtime = acquired
         try:
-            hook = getattr(runtime, "list_pinned_sessions", None)
-            if not callable(hook):
-                return []
-            live = await hook(size, project_id=project_id)
-            owned = await self._owned_ids(runtime, [session.id for session in live])
-            rows: list[WireSession] = []
-            for session in live:
+            window = max(int(size), _PINNED_LIMIT)
+            hook = getattr(runtime, "page_sessions", None)
+            if callable(hook):
+                page, _has_more, _cursor = await hook(
+                    window,
+                    None,
+                    include_all=False,
+                    parent_id=None,
+                    project_id=project_id,
+                )
+            else:  # pragma: no cover - core always has `page_sessions`
+                page = await runtime.list_sessions(window)
+            owned = await self._owned_ids(runtime, [session.id for session in page])
+            rows: dict[str, WireSession] = {}
+            for session in page:
                 if owned is not None and session.id not in owned:
                     continue
                 claimed = self._claim(session, agent_id=agent_id)
-                if claimed is not None and claimed.pinned_at is not None:
-                    rows.append(claimed)
-            return rows[:size]
+                if claimed is not None:
+                    rows[claimed.id] = self._overlay(claimed)
+            return await self._pins_from(rows, {agent_id}, size)
         finally:
             self.registry.release(agent_id)
 
@@ -984,7 +1037,7 @@ class AgentRouter:
                     if owned is not None and session.id not in owned:
                         continue
                     claimed = self._claim(session, agent_id=agent_id)
-                    tagged.append(claimed if claimed is not None else session)
+                    tagged.append(self._overlay(claimed if claimed is not None else session))
                 return tagged, has_more, cursor
             finally:
                 self.registry.release(agent_id)
@@ -1318,7 +1371,20 @@ class AgentRouter:
         title: str | None = None,
         cwd: str | None = None,
     ) -> tuple[WireSession, bool]:
-        """Import one of *agent_id*'s sessions and bind it to that agent."""
+        """Bind one of *agent_id*'s sessions and open it — no copy is made.
+
+        In agent mode the agent's own list is the only index, so there is nothing
+        to "import": the id already exists, the bridge already lists it, and the
+        first read replays its transcript. This call therefore only records the
+        routing binding (so the id is addressable through the host) and, when a
+        ``title`` was given, stores it as the adapter-local **title override** —
+        it never copies messages and never writes a session row locally.
+
+        ``already`` is always ``True``: a session the agent lists has been "ours"
+        from the moment the list included it; there is no separate local copy to
+        distinguish "first import" from "repeat". The endpoint is kept (and its
+        ``/import`` alias) because older clients still call it.
+        """
         runtime = await self._history_runtime(agent_id)
         try:
             hook = getattr(runtime, "adopt_session", None)
@@ -1326,11 +1392,19 @@ class AgentRouter:
                 raise NotImplementedError(
                     f"agent {agent_id!r} cannot adopt its own sessions (no `sessions.adopt`)"
                 )
-            session, already = await hook(session_id, title=title, cwd=cwd)
-            # The binding is the promise that this id now routes here: without
-            # it the imported session would 404 on its first messages.list.
-            claimed = self._claim(session, agent_id=runtime.agent_id)
-            return (claimed if claimed is not None else session), bool(already)
+            session, _already = await hook(session_id, title=None, cwd=cwd)
+            # The binding is the promise that this id routes here: without it the
+            # session would 404 on its first messages.list through the host.
+            agent = runtime.agent_id or agent_id
+            session.agent = agent
+            self.bindings.set(session.id, agent)
+            if title is not None:
+                clean = title.strip()
+                if clean:
+                    self.sessions_cache.set_title_override(session.id, clean)
+            session = self._overlay(session)
+            self._sessions[session.id] = session
+            return session, True
         finally:
             self.registry.release(runtime.agent_id)
 
@@ -1361,68 +1435,69 @@ class AgentRouter:
         # the *success* path clears; a failure must keep the login visible.
         self._clear_auth(agent_id)
         claimed = self._claim(session, agent_id=agent_id)
-        return claimed if claimed is not None else session
+        result = claimed if claimed is not None else session
+        if result.model:
+            # A new session's model is part of the adapter-local UI metadata from
+            # the start: a restart must not forget the user's choice before the
+            # agent re-reports it.
+            self.sessions_cache.set_model(result.id, result.model)
+        return result
 
     async def get_session(self, session_id: str) -> WireSession:
         async with self._use(session_id) as runtime:
             fresh = await runtime.get_session(session_id)
-            return self._remember(fresh, agent_id=runtime.agent_id)
+            return self._overlay(self._remember(fresh, agent_id=runtime.agent_id))
 
     async def rename_session(self, session_id: str, title: str) -> WireSession:
-        """Rename the session on the agent that owns it (contract §35).
+        """Rename a session (contract §35). **The agent is never told.**
 
-        The hook is probed exactly like :meth:`set_session_model` /
-        :meth:`_pin_session`: an agent that never declared ``sessions.rename``
-        (a stock adapter proxy) has no ``rename_session``, and calling the
-        attribute blindly is what made ``PATCH /api/sessions/{id}`` answer HTTP
-        **500** (``AttributeError``). The typed answer is
-        :class:`RenameUnsupported` → ``501 rename_unsupported``.
+        A rename is adapter-local UI metadata: it is stored as a
+        ``title_override`` and applied over the agent's own title when the row is
+        listed. An agent that would not accept ``sessions.rename`` therefore no
+        longer makes this a 501 — the rename simply cannot leak into the agent's
+        own store (and other clients of that agent keep seeing its title).
         """
-        async with self._use(session_id) as runtime:
-            hook = getattr(runtime, "rename_session", None)
-            if not callable(hook):
-                raise RenameUnsupported(
-                    f"agent {runtime.agent_id!r} cannot rename sessions (no `sessions.rename`)"
-                )
-            renamed = await hook(session_id, title)
-            return self._remember(renamed, agent_id=runtime.agent_id)
+        row = await self._metadata_row(session_id)
+        clean = (title or "").strip()
+        if not 1 <= len(clean) <= _TITLE_MAX:
+            raise ValueError(f"title must be 1..{_TITLE_MAX} characters after trimming")
+        self.sessions_cache.set_title_override(session_id, clean)
+        row.title = clean
+        self._sessions[session_id] = row
+        return row
 
     async def update_session(self, session_id: str, **fields: Any) -> WireSession:
-        """Apply ``PATCH /api/sessions/{id}``'s optional fields on the owning agent (R2).
+        """Apply ``PATCH /api/sessions/{id}``'s optional fields (R2).
 
-        Routed exactly like :meth:`rename_session`: the row lives with the agent
-        that owns the conversation, so a move goes through :meth:`_use` and never
-        to "whatever is configured now" — a cold-but-bound agent is started, and
-        an unknown id stays a miss (``KeyError`` → 404).
+        Two different ownerships, deliberately split:
 
-        The keywords the route sends (``title=``, ``cwd=``) are forwarded
-        **verbatim**, so a field added to the patch later does not need a second
-        edit here. ``cwd`` is a core-store fact — the directory the next turn runs
-        in, plus the project row the session files under — and an agent without
-        the hook (an ACP bridge owns its own workspace) is refused with
-        :class:`CwdUnsupported` → ``501 cwd_unsupported``, never a 500 and never a
-        silent success.
+        * ``cwd`` is a core-store fact (the directory the next turn runs in, plus
+          the project row the session files under). It is routed to the owning
+          agent through :meth:`_use`; an agent without the hook (an ACP bridge
+          owns its own workspace) is refused with :class:`CwdUnsupported` →
+          ``501 cwd_unsupported``, never a silent success.
+        * ``title`` is **adapter-local UI metadata** (§35 in agent mode): it goes
+          to :meth:`rename_session` and never to the agent's store.
 
-        A **title-only** patch keeps the pre-R2 behaviour on such an agent: it
-        falls back to ``rename_session`` (§35), so gaining this hook does not turn
-        a plain rename into a ``cwd_unsupported`` refusal.
+        An unknown id stays a miss (``KeyError`` → 404) in both paths.
         """
-        async with self._use(session_id) as runtime:
-            hook = getattr(runtime, "update_session", None)
-            if callable(hook):
-                session = await hook(session_id, **fields)
-                return self._remember(session, agent_id=runtime.agent_id)
-            if fields.get("cwd") is None and fields.get("title") is not None:
-                renamer = getattr(runtime, "rename_session", None)
-                if not callable(renamer):
-                    raise RenameUnsupported(
-                        f"agent {runtime.agent_id!r} cannot rename sessions (no `sessions.rename`)"
+        title = fields.get("title")
+        cwd = fields.get("cwd")
+        session: WireSession | None = None
+        if cwd is not None:
+            async with self._use(session_id) as runtime:
+                hook = getattr(runtime, "update_session", None)
+                if not callable(hook):
+                    raise CwdUnsupported(
+                        f"agent {runtime.agent_id!r} cannot move a session (no `sessions.cwd`)"
                     )
-                renamed = await renamer(session_id, fields["title"])
-                return self._remember(renamed, agent_id=runtime.agent_id)
-            raise CwdUnsupported(
-                f"agent {runtime.agent_id!r} cannot move a session (no `sessions.cwd`)"
-            )
+                moved = await hook(session_id, cwd=cwd)
+                session = self._remember(moved, agent_id=runtime.agent_id)
+        if title is not None:
+            session = await self.rename_session(session_id, str(title))
+        if session is None:  # pragma: no cover - the route guarantees one field
+            session = await self._metadata_row(session_id)
+        return session
 
     async def set_session_model(self, session_id: str, ref: str) -> WireSession:
         """Point an existing session's future turns at ``ref`` on its owning agent.
@@ -1449,7 +1524,13 @@ class AgentRouter:
                     "(no `sessions.model`)"
                 )
             session = await hook(session_id, ref)
-            return self._remember(session, agent_id=runtime.agent_id)
+            session = self._remember(session, agent_id=runtime.agent_id)
+            # The agent owns the switch; the cache keeps the model it reported as
+            # effective so a list (or a restart) shows the user's choice even
+            # before the agent re-reports it.
+            if session.model:
+                self.sessions_cache.set_model(session.id, session.model)
+            return self._overlay(session)
 
     # ------------------------------------------------------------- loop mode
     @property
@@ -1552,45 +1633,30 @@ class AgentRouter:
             hook = self._loop_hook(runtime, "loop_status")
             return await hook(session_id)
 
-    def _pin_capable(self) -> bool:
-        """True when at least one agent behind the router can pin (§32).
+    async def pin_session(self, session_id: str, pinned: bool = True) -> WireSession:
+        """Pin/unpin a session (contract §32) — **adapter-local metadata**.
 
-        Core owns a pin store; an external agent must have declared
-        ``sessions.pin`` in its handshake (or expose the hook). Answered from the
-        agents that are **up** — no cold-start guess — exactly like
-        :meth:`model_supported`; ``start()`` warms the default profile, so a
-        normally configured daemon reports the bit from the first ``/api/info``.
+        ACP has no pin concept, so the agent is never asked and never told: the
+        instant lives in ``agent_sessions.json`` and is applied over the agent's
+        row when the list is built. Idempotent: the first pin wins (re-pinning
+        keeps its instant), unpinning clears it, and ``updated_at`` is never
+        touched, so pinning cannot reorder the list.
+
+        The session must still be one the agent reports: a deleted session is a
+        404 (``_metadata_row`` forwards the read), while its stale pin metadata
+        simply stops producing a row.
         """
-        if self.registry.core_spec() is not None:
-            return True
-        for agent_id in self.registry.running():
-            try:
-                runtime = self.registry.runtime(agent_id)
-            except Exception:  # noqa: BLE001 - a capability probe must not raise
-                continue
-            if _declares(runtime, "sessions.pin"):
-                return True
-            if callable(getattr(runtime, "pin_session", None)):
-                return True
-        return False
-
-    async def _pin_session(self, session_id: str, pinned: bool = True) -> WireSession:
-        """Pin/unpin the session on the agent that owns it (contract §32).
-
-        Bound to the public name only when a core profile is configured (see
-        ``__init__``). ``_use`` finds the owner — an unbound session is adopted
-        by the core profile, so history from before the switch can be pinned
-        directly. Agents that never declared ``sessions.pin`` have no
-        ``pin_session`` and are refused with :class:`PinUnsupported` → 501.
-        """
-        async with self._use(session_id) as runtime:
-            hook = getattr(runtime, "pin_session", None)
-            if not callable(hook):
-                raise PinUnsupported(
-                    f"agent {runtime.agent_id!r} cannot pin sessions (no `sessions.pin`)"
-                )
-            session = await hook(session_id, pinned=pinned)
-            return self._remember(session, agent_id=runtime.agent_id)
+        row = await self._metadata_row(session_id)
+        if pinned:
+            if row.pinned_at is None:
+                stamp = _iso()
+                self.sessions_cache.set_pin(session_id, pinned_at=stamp)
+                row.pinned_at = _parse_ts(stamp)
+        else:
+            self.sessions_cache.set_pin(session_id, pinned_at=None)
+            row.pinned_at = None
+        self._sessions[session_id] = row
+        return row
 
     async def delete_session(self, session_id: str) -> None:
         try:

@@ -25,7 +25,6 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from nini_adapter.config import AgentSpec
 from nini_adapter.errors import AdapterFailed
 from nini_adapter.router import AgentRouter, SessionBindings
 from nini_protocol import Session as WireSession
@@ -93,7 +92,7 @@ def test_a_healthy_runtime_still_serves_the_pinned_block(workspace: Path, tmp_pa
 
 # ----------------------------------------------------------------- router (adapter)
 class FakeRegistry:
-    """Only the surface `AgentRouter.list_pinned_sessions` touches.
+    """Only the surface `AgentRouter` touches.
 
     A value in ``runtimes`` may be a runtime object or the exception that
     ``runtime()`` should raise — that is exactly the reap/restart race.
@@ -123,35 +122,29 @@ class FakeRegistry:
         self.released.append(agent_id)
 
 
-class CoreFakeRegistry(FakeRegistry):
-    """A registry whose core profile is configured but not yet running.
+class Rows:
+    """A minimal agent: its own rows, optionally a failing `sessions.list`."""
 
-    `list_pinned_sessions` cold-starts it via `acquire` and must `release` it in
-    a `finally` — even when every agent in the loop blows up.
-    """
+    agent_id = "beta"
+    connected = True
+    pid = None
+    runtime_error = None
+    capabilities: dict = {}
 
-    def __init__(self, runtimes: dict[str, Any], *, core_runtime: Any) -> None:
-        super().__init__(runtimes)
-        self.core = AgentSpec(id="nini", name="Nini", transport="core")
-        self._core_runtime = core_runtime
-
-    def core_spec(self) -> AgentSpec:
-        return self.core
-
-    async def acquire(self, agent_id: str) -> Any:
-        self._runtimes[agent_id] = self._core_runtime
-        return self._core_runtime
-
-
-class Pins:
     def __init__(self, rows: list[WireSession] | None = None, *, exc: Exception | None = None):
         self.rows = rows or []
         self.exc = exc
 
-    async def list_pinned_sessions(self, limit: int = 50) -> list[WireSession]:
+    async def list_sessions(self, limit: int = 50) -> list[WireSession]:
         if self.exc is not None:
             raise self.exc
         return self.rows[:limit]
+
+    async def get_session(self, session_id: str) -> WireSession:
+        for row in self.rows:
+            if row.id == session_id:
+                return row
+        raise KeyError(session_id)
 
 
 def pinned_row(session_id: str, seconds: float) -> WireSession:
@@ -166,50 +159,28 @@ async def test_router_survives_an_agent_that_vanished_mid_iteration(
     registry = FakeRegistry(
         {
             "alpha": AdapterFailed("agent 'alpha' is not running; acquire it first"),
-            "beta": Pins([pinned_row("ses_beta_pin", 10)]),
+            "beta": Rows([WireSession(id="ses_beta_pin", title="b")]),
         }
     )
     router = AgentRouter(registry, bindings=SessionBindings())
+    router.sessions_cache.set_pin("ses_beta_pin", pinned_at=stamp(10))
 
     rows = await router.list_pinned_sessions()
 
     assert [row.id for row in rows] == ["ses_beta_pin"]
     assert registry.released == []  # no core profile ⇒ nothing to release
-    assert "agent alpha did not list pinned sessions" in caplog.text
+    assert "agent alpha did not list sessions" in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_router_survives_a_hook_that_raises(
+async def test_router_survives_an_agent_list_that_raises(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A failing `hook(size)` skips one agent; the others' pins survive."""
-    registry = FakeRegistry(
-        {
-            "alpha": Pins(exc=RuntimeError("adapter died mid-call")),
-            "beta": Pins([pinned_row("ses_beta_pin", 10)]),
-        }
-    )
+    """A failing `sessions.list` yields no rows for that agent (the pin hides)."""
+    registry = FakeRegistry({"beta": Rows(exc=RuntimeError("adapter died mid-call"))})
     router = AgentRouter(registry, bindings=SessionBindings())
+    router.sessions_cache.set_pin("ses_beta_pin", pinned_at=stamp(10))
 
-    rows = await router.list_pinned_sessions()
-
-    assert [row.id for row in rows] == ["ses_beta_pin"]
-    assert "agent alpha did not list pinned sessions" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_the_temporary_core_is_released_even_when_every_agent_fails(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """The `finally` must still `release` the cold-started core profile."""
-    registry = CoreFakeRegistry(
-        {"alpha": Pins(exc=RuntimeError("alpha died"))},
-        core_runtime=Pins(exc=RuntimeError("core died too")),
-    )
-    router = AgentRouter(registry, bindings=SessionBindings())
-
-    rows = await router.list_pinned_sessions()
-
-    assert rows == []
-    assert registry.released == ["nini"]
-    assert "agent nini did not list pinned sessions" in caplog.text
+    assert await router.list_pinned_sessions() == []
+    assert await router.list_sessions() == []
+    assert "agent beta did not list sessions" in caplog.text

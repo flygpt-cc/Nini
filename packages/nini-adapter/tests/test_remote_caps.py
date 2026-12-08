@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 from nini_adapter.config import AgentSpec
-from nini_adapter.errors import RenameUnsupported
 from nini_adapter.registry import AgentRegistry
 from nini_adapter.remote import OPTIONAL_CAPABILITIES, RemoteRuntime, _CapabilityHook
 from nini_adapter.router import AgentRouter, SessionBindings
@@ -124,8 +123,8 @@ async def test_rename_session_exists_and_forwards_the_rpc() -> None:
     assert renamed.id == "ses_p1"
 
 
-async def test_router_rename_without_the_hook_is_a_typed_501() -> None:
-    """An old proxy has no `rename_session`: 501 rename_unsupported, never AttributeError."""
+async def test_router_rename_is_local_and_needs_no_agent_hook() -> None:
+    """An old proxy has no `sessions.rename`; the adapter still renames locally."""
     spec = AgentSpec(
         command=[sys.executable, "-c", OLD_ADAPTER],
         id="old",
@@ -136,12 +135,12 @@ async def test_router_rename_without_the_hook_is_a_typed_501() -> None:
     router = AgentRouter(AgentRegistry([spec]), bindings=SessionBindings())
     try:
         session = await router.create_session(title="x")
-        with pytest.raises(RenameUnsupported) as failure:
-            await router.rename_session(session.id, "new name")
-        assert failure.value.code == "rename_unsupported"
-        assert failure.value.http_status == 501
-        # The session row was not touched by the refused call.
-        assert (await router.get_session(session.id)).title == "x"
+        renamed = await router.rename_session(session.id, "new name")
+        assert renamed.title == "new name"
+        # The detail read applies the same title override as the list.
+        assert (await router.get_session(session.id)).title == "new name"
+        # The agent's own store was never told (it has no hook at all).
+        assert (await router.list_sessions())[0].title == "new name"
     finally:
         await router.stop()
 
@@ -215,21 +214,23 @@ async def test_opencode_style_handshake_keeps_the_writers_honest() -> None:
 
 
 class _PinAgent:
-    """An external agent that can pin but has no core profile behind the router.
+    """An external agent with one session; the *router* owns its pin.
 
-    This is the opencode-first daemon: the router used to bind `pin_session` only
-    when a `transport = "core"` profile existed, so `POST /api/sessions/{id}/pin`
-    was a 501 even though the agent could do it.
+    This is the opencode-first daemon: §32 in agent mode is adapter-local UI
+    metadata, so the agent neither declares nor receives a pin.
     """
 
     agent_id = "opencode"
     connected = True
     pid = None
     runtime_error = None
-    capabilities = {"sessions.pin": True}
+    capabilities: dict = {}
 
     def __init__(self) -> None:
+        from nini_protocol import Session
+
         self.pins: list[tuple[str, bool]] = []
+        self.rows = {"ses_oc": Session(id="ses_oc", title="t")}
 
     async def start(self) -> None:
         return None
@@ -241,33 +242,32 @@ class _PinAgent:
         return
         yield  # pragma: no cover - async generator that never emits
 
+    async def list_sessions(self, limit: int = 50):
+        return list(self.rows.values())[:limit]
+
+    async def get_session(self, session_id: str):
+        return self.rows[session_id]
+
     async def pin_session(self, session_id: str, pinned: bool = True):
-        from datetime import UTC, datetime
-
-        from nini_protocol import Session
-
         self.pins.append((session_id, pinned))
-        return Session(
-            id=session_id,
-            title="t",
-            pinned_at=datetime(2026, 12, 7, tzinfo=UTC) if pinned else None,
-        )
+        return self.rows[session_id]
 
 
-async def test_pin_works_for_an_external_agent_without_a_core_profile() -> None:
-    """§32 no longer requires a core profile: a capable agent's pin is enough."""
+async def test_pin_is_adapter_local_even_without_a_core_profile() -> None:
+    """§32 needs no agent hook any more: the pin is stored by the adapter."""
     spec = AgentSpec(id="opencode", name="OpenCode", default=True, command=["unused"])
     agent = _PinAgent()
     router = AgentRouter(
         AgentRegistry([spec], factory=lambda _spec: agent), bindings=SessionBindings()
     )
     try:
-        await router.start()  # warms the default agent → its caps are known
+        await router.start()  # warms the default agent
         router.bindings.set("ses_oc", "opencode")
         assert callable(getattr(router, "pin_session", None))
 
         pinned = await router.pin_session("ses_oc", pinned=True)
         assert pinned.pinned_at is not None
-        assert agent.pins == [("ses_oc", True)]
+        assert agent.pins == []  # the agent was never asked to pin
+        assert [row.id for row in await router.list_pinned_sessions()] == ["ses_oc"]
     finally:
         await router.stop()

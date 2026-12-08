@@ -697,6 +697,23 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?agent=nope" | jq -
   不跳过也不重复。多 agent 合并列表（无游标）在没有 `project` 时是特例：服务端按
   `limit` 上限取一个较宽的窗口再筛，因此能拿到该 agent 的一整页，`has_more` 仍为 `false`。
 
+### 9.3 agent 离线：该 agent 的行缺席，不是旧快照
+
+多 agent daemon（agent 模式）在 adapter 侧**只存 UI 元数据**：`agent_sessions.json` 里只有
+`id` / `agent` / `pinned_at`（置顶）/ `title_override`（用户改名）/ `model`（会话级模型）。
+会话事实 —— `title`、`cwd`、`status`、`updated_at`、`project_id`、`path` —— **全部来自 agent 的
+实时 `sessions.list`**；adapter 只把置顶、改名与 model 覆盖到 agent 的实时行上。
+
+因此 `GET /api/sessions` 在 agent 不可用时的语义是：
+
+- **该 agent 的行直接缺席**：`items` 与 `pinned` 里都不会出现它，客户端应显示「agent 未连接」，
+  而不是拿本地旧快照假装历史还在（这正是 agent 模式二期去掉的行为）；
+- 置顶 / 改名 / model 的**元数据记录仍保留在文件里**：该 agent 恢复并重新列出这条会话后，
+  置顶与用户改名自动回来；
+- agent 那边删掉的会话同样从列表、置顶块里消失，但 pin 记录不删除 —— 会话再次被列出时它仍置顶；
+- `POST/DELETE /api/sessions/{id}/pin` 与 `PATCH /api/sessions/{id}` 的 `title` **只改本地元数据**，
+  不会调用 agent 的置顶/改名；`cwd` 仍属于 agent（core）的会话事实。
+
 ---
 
 ## 10. 提示队列（`queue=true`，契约 §28）
@@ -1305,13 +1322,19 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
   "$BASE/api/agents/opencode/sessions/adopt" | jq
 # → {"session":{"id":"ses_own_2","title":"接续的会话","cwd":"/Users/me/proj/nini-app",
 #               "agent":"opencode","status":"idle","created_at":"…","updated_at":"…"},
-#    "already":false}
+#    "already":true}
 
-# 重试 / 重复点「继续对话」：同一个 id 不再新建
+# 重试 / 重复点「继续对话」：同一个 id 不会新建任何东西
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"id":"ses_own_2"}' "$BASE/api/agents/opencode/sessions/adopt" | jq .already
 # → true
 ```
+
+- **agent 模式下这是「绑定并打开」**：agent 自己的会话列表就是唯一索引，会话 id 本来就存在、
+  `sessions.list` 已经能看到它，第一次读历史直接 `session/load` 回放。所以端点不再复制任何东西，
+  也不再在本地写一条会话行；`title` 只作为本地 `title_override` 保存。
+- `already` **恒为 `true`**：本地没有「第一次导入」这个状态可以区分（没有本地副本），
+  保留这个字段只是让老客户端继续能读。
 
 - **这是「接入（adopt）/ 继续对话」，不是「复制」**：会话还是这个 agent 的，Nini 只是把它
   登记成一个可以在这里打开的会话。**不会把历史复制成一份新会话**。
@@ -1320,23 +1343,22 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 - **历史与对话都在 agent 那边**：第一次读历史时，ACP 桥接器用 `session/load` 把 agent 的
   记录回放一次，只落到本地缓存用于渲染；之后的每次 `prompt` 都由 Nini 通过 ACP 发给
   agent 本身，继续的就是这条原生线程。
-- `title` 可选；缺省沿用 agent 那边的标题。
-- 去重判据只有一个：**agent 自己那份会话表**（ACP 桥接器是 `sessions.json`），
-  `already:true` 表示早就接入过，本次没有新建任何东西。host 不新增表。
+- `title` 可选；缺省沿用 agent 那边的标题，给了就记成本地 `title_override`。
+- 去重判据只有一个：**agent 自己那份会话表**（ACP 桥接器是 `sessions.list`）；本地不保存会话行，
+  所以没有「是否已导入」的额外状态。
 - `/import` 是本端点的**弃用别名**（`deprecated alias of /adopt`）：语义同样是 adopt 而不是
   copy，实现与响应逐字段相同，只为老客户端保留，新客户端请用 `/adopt`。
 - 与 `nini import opencode`（`docs/IMPORT_OPENCODE.md`）的区别：那条命令是**迁移**
   —— 把 opencode 的历史复制成 Nini 自己的新会话（id 变成 `oc_*`）；本端点不做迁移，
   也不复制任何东西。
 - 接入后行为：
-  - 立刻出现在 `GET /api/sessions`；
+  - 立刻出现在 `GET /api/sessions`（行来自 agent 的实时列表）；
   - `GET /api/sessions/{id}/messages` 按正常首次加载逻辑读历史（ACP 桥接器在这里
     `session/load` 一次，落 sqlite 后再分页）；
-  - agent 那边把它删了以后，Nini 的行还在、历史读回空 → 用 `DELETE /api/sessions/{id}`
-    清掉即可。
-  - **`DELETE /api/sessions/{id}` 只删 Nini 侧记录**（本地索引 + 转录），不会调用 agent 的
-    删除：adopt 的会话在 Nini 侧删除**不影响 agent 原生历史**，删完还能在
-    `GET /api/agents/{id}/sessions` 里看到并再次接入。
+  - agent 那边把它删了以后，该行从 `GET /api/sessions` 消失（agent 是唯一事实来源）；
+    本地只有置顶/改名元数据，不会把旧行留下来。
+  - **`DELETE /api/sessions/{id}` 只删 Nini 侧绑定与 UI 元数据**，不调用 agent 的删除：
+    agent 的原生历史不受影响，删完还能在 `GET /api/agents/{id}/sessions` 里看到并再次接入。
 - 错误：未知 agent → `404 unknown_agent`；agent 不支持（没有 `sessions.adopt`）→ `501
   agent_history_unsupported`；agent 不认识这个会话 id → `404 not_found`。
 
