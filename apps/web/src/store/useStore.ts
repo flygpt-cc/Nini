@@ -74,6 +74,7 @@ import {
 import { mergeModels } from '../lib/providerSetup';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
+import { useLoopStore } from './loop';
 import {
   moveFailureMessage,
   moveSessionOnServer,
@@ -3024,6 +3025,9 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     handleEvent: (event) => {
+      // `/loop`（设计 §5）：运行态 chip 与转录分隔线的唯一来源。只合并
+      // `loop.*` 帧，其它事件原样穿过（这里绝不按事件写会话切片）。
+      useLoopStore.getState().applyEvent(event);
       // 2026-12-08：回合开始 / 结束是 `pendingTurn` 的交接点 —— 撤掉该会话的
       // 10 s 兜底定时器（状态由 reducer 在同一个 flush 里清掉）。只动这两个
       // 低频帧，绝不按事件写 store（React #185 的教训见 `EVENT_FLUSH_MS`）。

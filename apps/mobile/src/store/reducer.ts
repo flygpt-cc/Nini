@@ -49,6 +49,7 @@ import {
 } from './checkpoints';
 import { policyPermissionText, systemPermissionText } from './permission';
 import type { ShellJobLike } from '../transcript/blocks';
+import { applyLoopEvent, type LoopState } from '../sessions/loop';
 import type {
   ErrorPayload,
   HelloPayload,
@@ -155,6 +156,11 @@ export interface ChatState {
    * action), never by `applyEvent`.
    */
   jobs: Record<string, ShellJobLike[]>;
+  /**
+   * 设计 §5：`/loop` 运行态，按会话。事件（`loop.*`）与 `GET/POST/PATCH` 的
+   * 响应都写这里；chip 与转录分隔线读同一份，不能出现两个真相。
+   */
+  loops: Record<string, LoopState | null>;
 }
 
 export type ChatAction =
@@ -200,6 +206,8 @@ export type ChatAction =
   | { type: 'steer-retract'; sessionId: string; messageId: string }
   /** Replace one session's background shell jobs (pull result, `[]` = none). */
   | { type: 'jobs'; sessionId: string; items: ShellJobLike[] }
+  /** Replace one session's `/loop` state (GET / POST / PATCH response). */
+  | { type: 'loop'; sessionId: string; loop: LoopState | null }
   | { type: 'permission-resolved'; id: string }
   | { type: 'resync-done' }
   | { type: 'error'; code: string; message: string; retryable?: boolean }
@@ -231,6 +239,7 @@ export const initialChatState: ChatState = {
   steerRetracted: {},
   steerEvicted: {},
   jobs: {},
+  loops: {},
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -258,7 +267,8 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     sessionId in state.checkpointExhausted ||
     sessionId in state.steers ||
     sessionId in state.steerEvicted ||
-    sessionId in state.jobs;
+    sessionId in state.jobs ||
+    sessionId in state.loops;
   if (!known) return state;
   const sessions = { ...state.sessions };
   delete sessions[sessionId];
@@ -287,6 +297,9 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
   // §25: the tail `background` row dies with the session it describes.
   const jobs = { ...state.jobs };
   delete jobs[sessionId];
+  // `/loop`: the chip and the transcript dividers die with the session.
+  const loops = { ...state.loops };
+  delete loops[sessionId];
   // Policy-approval counters are folded under `session|turn|tool|scope`.
   const policyCounts: ChatState['policyCounts'] = {};
   for (const [key, count] of Object.entries(state.policyCounts)) {
@@ -306,6 +319,7 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     steerRetracted,
     steerEvicted,
     jobs,
+    loops,
     policyCounts,
     // §23: session scopes die with the session; its approval cards must too.
     permissions: state.permissions.filter((item) => item.session !== sessionId),
@@ -518,6 +532,12 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
   // Pointer frames carry the live max seq, so `seq <= lastSeq` is their normal
   // state, not evidence of a replay: neither drop them nor move the cursor.
   const shared = SEQ_SHARED_FRAMES.has(event.type);
+  if (event.type.startsWith('loop.')) {
+    const session = typeof event.session === 'string' ? event.session : '';
+    if (!session) return state;
+    const next = applyLoopEvent(state.loops[session] ?? null, event.type, event.data);
+    return { ...state, loops: { ...state.loops, [session]: next } };
+  }
   if (!shared && seq > 0 && seq <= state.lastSeq) {
     // already applied through `since=` replay
     return state;
@@ -940,6 +960,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
     case 'jobs':
       return { ...state, jobs: { ...state.jobs, [action.sessionId]: action.items } };
+    case 'loop':
+      return { ...state, loops: { ...state.loops, [action.sessionId]: action.loop } };
     case 'permission-resolved':
       return { ...state, permissions: state.permissions.filter((item) => item.id !== action.id) };
     case 'resync-done':

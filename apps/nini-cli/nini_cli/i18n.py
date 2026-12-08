@@ -1313,6 +1313,35 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "切换界面语言（zh / en / auto）",
         "Switch the interface language (zh / en / auto)",
     ),
+    "tui.cmd.loop": ("托管模式（目标 + 工具放行）", "Managed loop (goal + tool approvals)"),
+    "tui.loop.risk": (
+        "托管期间该会话所有工具自动放行、没有确认框，可能删除工作区外文件、覆盖未提交工作或外发数据。\n目标：{goal}\n确认请输入 yes（其它任何输入都会取消）。",
+        "While the loop runs every tool call in this session is auto-approved with no prompt — "
+        "it may delete files outside the workspace, overwrite uncommitted work, or send data out.\n"
+        "Goal: {goal}\nType yes to confirm (anything else cancels).",
+    ),
+    "tui.loop.needSession": ("先打开一个会话再开始托管", "Open a session before starting a loop"),
+    "tui.loop.unsupported": (
+        "daemon 不支持托管，已按普通消息发送",
+        "This daemon has no managed loop; sent as a normal message",
+    ),
+    "tui.loop.cancelled": ("已取消托管", "Loop cancelled"),
+    "tui.loop.started": ("托管已开始 · 所有工具自动放行", "Loop started · every tool call is auto-approved"),
+    "tui.loop.stopConfirm": ("停止托管后该会话恢复逐次确认。再次输入 yes 确认。", "Stopping restores per-call approvals. Type yes again to confirm."),
+    "tui.loop.stopped": ("托管已停止", "Loop stopped"),
+    "tui.loop.paused": ("已暂停 · /loop resume 继续 · /loop stop 结束", "Paused · /loop resume to continue · /loop stop to end"),
+    "tui.loop.resumed": ("已继续", "Resumed"),
+    "tui.loop.done": ("已标记完成", "Marked done"),
+    "tui.loop.none": ("当前会话没有托管运行", "No loop is running in this session"),
+    "tui.loop.failed": ("托管操作失败：{detail}", "Loop action failed: {detail}"),
+    "tui.loop.budgetUnsupported": (
+        "预算调整暂未开放（当前服务端契约只支持 pause / resume / done）",
+        "Budget changes are not exposed yet (the contract supports pause / resume / done)",
+    ),
+    "tui.loop.usage": (
+        "用法：/loop <目标> 起托管 · /loop status|pause|resume|stop|done|audit|budget",
+        "Usage: /loop <goal> to start · /loop status|pause|resume|stop|done|audit|budget",
+    ),
     "tui.lang.usage": (
         "当前语言：{active}。用法：/lang zh 中文 · /lang en English · /lang auto 跟随环境",
         "Current language: {active}. Usage: /lang zh 中文 · /lang en English · "

@@ -1155,6 +1155,29 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 未知命令：草稿**原样保留**，输入框上方一行红字（`PromptNotice`，`$nini-err`），下次输入自动清除；
 `enter` 不会把未知命令当消息发出去。
 
+#### `/loop` 托管模式
+
+`/loop <goal>` 起一次托管 run：**先显示风险确认，输入 `yes` 才发 `POST /api/sessions/{id}/loop`**
+（body `{goal, acknowledged: true}`）。托管期间该会话**所有工具自动放行、没有确认框**，可能删除
+工作区外文件，请确认后再输入 `yes`；输入其它任何内容即取消，且该文本照常按普通消息处理。
+
+| 命令 | 语义 |
+| --- | --- |
+| `/loop <goal>` | 起 run（同会话已有 `running` 时先 `/loop status`） |
+| `/loop status` | 阶段 / 第几轮 / 已花 / 最近原因 / 验收（面板） |
+| `/loop pause` / `resume` / `done` | `PATCH …/loop {action}` |
+| `/loop stop` | 二次确认（再输入 `yes`）后 `DELETE …/loop`，恰好一次 |
+| `/loop audit [N]` | `GET …/loop/audit?last=N`，最近 N 条自动放行记录 |
+| `/loop budget` | 预留：预算只允许上调一次 |
+
+运行态：`TurnStatus` 行首前缀 chip `⏳ 托管 3/30 · 0→1`；宽度小于 `72` 列时折成 `⏳ 3/30`
+（`loop_ui.NARROW_WIDTH`）。转录中每轮一条分隔线（`第 3 轮 · 0→1 · 12s`），**不加用户气泡**；
+`loop.finished` 后用 `已收工 · 7/7` / `已停 · …` 收尾。**Esc 在 loop 活跃时 = 暂停**，并提示
+`已暂停 · /loop resume 继续 · /loop stop 结束`。
+
+老 daemon（`/api/info.capabilities` 无 `loop` 位）：**不显示入口**；输入 `/loop <goal>` 时提示
+「daemon 不支持托管，已按普通消息发送」，并把 goal 原样作为普通 prompt 发出（诚实降级，不假装）。
+
 ### 4.1.3 `@` 两类候选
 
 - 「文件」：`GET /api/files/search?root=<session.cwd>`，与 web 端同规则；目录带「目录」标记，接受后插入 `@dir/` 继续下钻。

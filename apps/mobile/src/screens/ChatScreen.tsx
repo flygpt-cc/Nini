@@ -24,6 +24,7 @@ import { CheckpointBar } from '../components/CheckpointBar';
 import { CheckpointMarker } from '../components/CheckpointMarker';
 import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';
 import { ContextBar } from '../components/ContextBar';
+import { LoopChip } from '../components/LoopChip';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { ErrorRow } from '../components/ErrorRow';
 import { MessageBubble } from '../components/MessageBubble';
@@ -119,6 +120,7 @@ import { countsForSummary } from '../sessions/running';
 import { sessionProjectId } from '../sessions/projects';
 import { runSessionMove } from '../sessions/context-bar';
 import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
+import { injectLoopDividers, type LoopDividerBlock } from '../sessions/loop';
 import { toTranscriptMessage } from '../transcript/entries';
 import {
   FOLLOW_THRESHOLD,
@@ -219,8 +221,11 @@ export function ChatScreen({
     moveSessionToCwd,
     ensureWorkspaceRoots,
     registerProjectRoot,
+    setLoop,
   } = useStore();
   const session = getSession(state, sessionId);
+  /** 设计 §5：`/loop` 运行态（chip / sheet / 转录分隔线共用一个来源）。 */
+  const loopState = session ? (state.loops[session.id] ?? null) : null;
   // ADR-0006: the daemon union is not this conversation's agent. Every feature
   // below reads the per-agent map (`sessions/agentCaps.ts`); unknown ⇒ true.
   const agentCaps = useMemo(
@@ -328,7 +333,9 @@ export function ChatScreen({
    * `scrollToEnd` guesswork. `onEndReached` then means "scrolled to the top".
    * `reverseBlocks` returns a copy — the memoised block keys stay untouched.
    */
-  const newestFirst = useMemo(() => reverseBlocks(blocks), [blocks]);
+  /** `/loop` 分隔线：插在 owning block 前，结束行在尾部（不是用户消息）。 */
+  const rows = useMemo(() => injectLoopDividers(blocks, loopState), [blocks, loopState]);
+  const newestFirst = useMemo(() => reverseBlocks(rows), [rows]);
   /** `id → message` for the rows that own a bubble (message/system blocks). */
   const messageById = useMemo(() => {
     const map = new Map<string, MessageView>();
@@ -373,7 +380,7 @@ export function ChatScreen({
     for (const [messageId, count] of checkpointCounts) signature += `${messageId}:${count};`;
     return `${signature}|${checkpointStopped?.checkpoints ?? 0}`;
   }, [checkpointCounts, checkpointStopped]);
-  const listRef = useRef<FlatList<TranscriptBlock>>(null);
+  const listRef = useRef<FlatList<TranscriptBlock | LoopDividerBlock>>(null);
   const atBottomRef = useRef(true);
   const buttonShownRef = useRef(false);
   const jumpOpacity = useRef(new Animated.Value(0)).current;
@@ -1302,7 +1309,7 @@ export function ChatScreen({
         <FlatList
           ref={listRef}
           data={newestFirst}
-          extraData={`${lang}|${checkpointSignature}|${steerSignature}|${steerTick}`}
+          extraData={`${lang}|${checkpointSignature}|${steerSignature}|${steerTick}|${loopState?.round ?? 0}|${loopState?.status ?? ''}`}
           inverted
           // Design §6.2: the native side keeps the first visible cell pinned
           // while content grows above/below it (inverted ⇒ minIndex 0 is the
@@ -1311,6 +1318,16 @@ export function ChatScreen({
           maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 0 }}
           keyExtractor={(item) => item.key}
           renderItem={({ item }) => {
+            if (item.kind === 'loop-divider') {
+              const divider = item as LoopDividerBlock;
+              return (
+                <View style={styles.loopDivider} testID="loop-divider">
+                  <View style={styles.loopDividerLine} />
+                  <Text style={styles.loopDividerText}>{divider.text}</Text>
+                  <View style={styles.loopDividerLine} />
+                </View>
+              );
+            }
             // §2.2 `message` / `system`: one bubble each. ADR-0007: chips for the
             // steers this turn read (`data.steer_of` points here) plus a break
             // takeover's own chip.
@@ -1730,6 +1747,15 @@ export function ChatScreen({
                 squeezes. The transcript sits behind this band and never
                 measures it. */}
               <ContextBar
+                leading={
+                  <LoopChip
+                    capabilities={capabilities}
+                    sessionId={session?.id ?? ''}
+                    api={api}
+                    loop={loopState}
+                    onChange={(next) => session && setLoop(session.id, next)}
+                  />
+                }
                 capabilities={capabilities}
                 session={session}
                 projects={projects}
@@ -1938,6 +1964,26 @@ const makeStyles = (colors: Palette) =>
     },
     listWrap: {
       flex: 1,
+    },
+    // `/loop`: the round separator — a hairline with the round label, never a
+    // bubble (a synthetic prompt must not read as a user message).
+    loopDivider: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.lg,
+      marginTop: spacing.md,
+      marginBottom: spacing.xs,
+    },
+    loopDividerLine: {
+      flex: 1,
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: colors.line,
+    },
+    loopDividerText: {
+      color: colors.faint,
+      fontSize: 11,
+      fontFamily: mono,
     },
     listContainer: {
       // `paddingTop` (the visual bottom of an inverted list) is the measured

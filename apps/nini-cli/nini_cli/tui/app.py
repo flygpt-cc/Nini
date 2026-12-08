@@ -39,6 +39,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Input, Static
 
+from nini_cli import loop_ui
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash as motion
@@ -247,6 +248,19 @@ def _snippet(text: str, limit: int = 40) -> str:
     return flat if len(flat) <= limit else flat[:limit] + "…"
 
 
+def _loop_state_of(raw: object) -> dict[str, Any] | None:
+    """`{loop: state}` / a bare state → the cached dict (`None` = no run)."""
+
+    if not isinstance(raw, Mapping):
+        return None
+    loop = raw.get("loop")
+    if isinstance(loop, Mapping):
+        return dict(loop)
+    if "goal" in raw or "session" in raw or "status" in raw:
+        return dict(raw)
+    return None
+
+
 class NiniTUIApp(App[None]):
     """`nini` with no subcommand: pick a session, type, watch the agent work."""
 
@@ -344,6 +358,10 @@ class NiniTUIApp(App[None]):
         self._splash_screen: Any | None = None
 
         self.store = TuiStore()
+        #: `/loop`（设计 §5）：运行态存在 `store.loop_state`（事件 + 响应）；
+        #: 这里只放「待确认动作」—— 输入 `yes` 之前绝不发请求。
+        self._loop_session: str | None = None
+        self._loop_confirm: dict[str, str] | None = None
         # Contract §24: the daemon started from this environment honours
         # `NINI_MAX_ITERATIONS`; knowing it turns the progress bar determinate.
         # `server.hello` (or `turn.finished{iterations}`) can refine it later.
@@ -1557,6 +1575,8 @@ class NiniTUIApp(App[None]):
                 # streams, 「回合进行中」for the rest of the turn.  Never a step
                 # ordinal: tool-level detail belongs to the tool cards.
                 phase=store.turn_phase(),
+                # 设计 §5：`/loop` 前缀 chip（窄屏由 chip_prefix 折成 `⏳ N/M`）。
+                loop_chip=loop_ui.chip_prefix(self.store.loop_state, self.size.width or 0),
             )
         except Exception:  # noqa: BLE001 — not mounted yet / teardown
             return
@@ -2323,6 +2343,11 @@ class NiniTUIApp(App[None]):
         if self._modal_open():
             self.pop_screen()
             return
+        # 设计 §5：loop 活跃时 Esc 从「打断本轮」升级为「暂停托管」。
+        state = self.store.loop_state
+        if state and state.get("status") == "running" and self.loop_capable():
+            self.run_worker(self._loop_action("pause"), name="loop")
+            return
         if self.store.turn_running:
             # ADR-0007 §8: Esc on a running turn *breaks* it (queue takeover)
             # when the capability is present and the user has typed the message
@@ -2644,6 +2669,17 @@ class NiniTUIApp(App[None]):
                 self.run_worker(self._open_recent_session(), name="session")
             return
         self.file_complete.hide()
+        # 设计 §5：`/loop <goal>` / `/loop stop` 的确认输入。只有 `yes` 才会
+        # 发请求；输入别的内容既取消确认，又照常当作普通消息处理。
+        pending = self._loop_confirm
+        if pending is not None:
+            self._loop_confirm = None
+            if stripped.lower() in {"yes", "y"}:
+                self.prompt.clear()
+                self._remember(text)
+                self.run_worker(self._confirm_loop(pending), name="loop")
+                return
+            self.run_worker(self._notice(t("tui.loop.cancelled")), name="notice")
         # `!command` runs in the session's PTY; `#note` appends to MEMORY.md.
         if stripped.startswith("!"):
             command = stripped[1:].strip()
@@ -3863,6 +3899,9 @@ class NiniTUIApp(App[None]):
         if name == "stop":
             self._interrupt()
             return
+        if name == "loop":
+            self._run_loop_command(argument)
+            return
         if name == "lang":
             await self._set_interface_language(argument)
             return
@@ -3870,6 +3909,167 @@ class NiniTUIApp(App[None]):
             await self._notice(t("tui.importNotice"))
             return
         await self._notice(t("tui.commandNotImplemented", name=name))
+
+    # ---------------------------------------------------------------- /loop
+    def loop_capable(self) -> bool:
+        """`/api/info.capabilities` advertises `loop` *and* the seam knows it.
+
+        A daemon without the bit gets no entry at all (design §6.3); the method
+        check keeps a protocol double from pretending to support a run.
+        """
+
+        capabilities = set(self.capabilities)
+        server = self.store.server if isinstance(self.store.server, dict) else {}
+        capabilities |= loop_ui.normalize_capabilities(server)
+        if not loop_ui.loop_capable(capabilities):
+            return False
+        client = self._client
+        return client is None or supports(client, "loop_get")
+
+    def _loop_session_id(self) -> str:
+        session = self.store.active
+        return str(getattr(session, "id", "") or "")
+
+    def _loop_confirm_pending(self, kind: str) -> bool:
+        return bool(self._loop_confirm and self._loop_confirm.get("kind") == kind)
+
+    def _run_loop_command(self, argument: str) -> None:
+        """`/loop <goal>` asks for consent first; subcommands act directly."""
+
+        action, rest = loop_ui.parse_loop_args(argument)
+        if not self.loop_capable():
+            if rest:
+                # §6.3: honest degradation — the goal becomes a normal prompt.
+                self.run_worker(self._notice(t("tui.loop.unsupported")), name="notice")
+                self.run_worker(self._open_recent_then_send(rest), name="turn")
+            else:
+                self.run_worker(self._notice(t("tui.loop.unsupported")), name="notice")
+            return
+        if action == "start":
+            if not rest:
+                self.run_worker(self._notice(t("tui.loop.usage")), name="notice")
+                return
+            if not self._loop_session_id():
+                self.run_worker(self._notice(t("tui.loop.needSession")), name="notice")
+                return
+            # Design §5: the risk text *is* the confirmation. Nothing is sent
+            # until the user answers `yes` on the next submit.
+            self._loop_confirm = {"kind": "start", "goal": rest}
+            self.run_worker(self._notice(t("tui.loop.risk", goal=rest)), name="notice")
+            return
+        if action == "status":
+            self.run_worker(self._loop_status(), name="loop")
+            return
+        if action in {"pause", "resume", "done"}:
+            self.run_worker(self._loop_action(action), name="loop")
+            return
+        if action == "stop":
+            self._loop_confirm = {"kind": "stop"}
+            self.run_worker(self._notice(t("tui.loop.stopConfirm")), name="notice")
+            return
+        if action == "audit":
+            self.run_worker(self._loop_audit(rest), name="loop")
+            return
+        if action == "budget":
+            # 服务端契约目前只开放 pause/resume/done；预算只允许上调一次，
+            # 没有接口前不假装能改。
+            self.run_worker(self._notice(t("tui.loop.budgetUnsupported")), name="notice")
+            return
+        self.run_worker(self._notice(t("tui.loop.usage")), name="notice")
+
+    def on_loop_chip_clicked(self, _event: object) -> None:
+        """Clicking the chip opens the `/loop status` panel (design §5)."""
+
+        if not self.loop_capable():
+            return
+        self.run_worker(self._loop_status(), name="loop")
+
+    async def _confirm_loop(self, pending: Mapping[str, str]) -> None:
+        """The `yes` path: start (acknowledged:true) or stop (DELETE once)."""
+
+        session_id = self._loop_session_id()
+        client = self._ensure_client()
+        kind = pending.get("kind") or ""
+        try:
+            if kind == "start":
+                if not supports(client, "loop_start"):
+                    raise RuntimeError("unsupported")
+                raw = await client.loop_start(  # type: ignore[attr-defined]
+                    session_id, pending.get("goal", ""), acknowledged=True
+                )
+                self.store.loop_state = _loop_state_of(raw)
+                await self._notice(t("tui.loop.started"))
+            elif kind == "stop":
+                if not supports(client, "loop_stop"):
+                    raise RuntimeError("unsupported")
+                raw = await client.loop_stop(session_id)  # type: ignore[attr-defined]
+                self.store.loop_state = _loop_state_of(raw)
+                await self._notice(t("tui.loop.stopped"))
+        except Exception as exc:  # noqa: BLE001 — a dead daemon lands here too
+            await self._notice(t("tui.loop.failed", detail=exc))
+            return
+        self._sync_turn_status()
+
+    async def _loop_status(self) -> None:
+        session_id = self._loop_session_id()
+        if not session_id:
+            await self._notice(t("tui.loop.needSession"))
+            return
+        client = self._ensure_client()
+        try:
+            if not supports(client, "loop_get"):
+                raise RuntimeError("unsupported")
+            raw = await client.loop_get(session_id)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            await self._notice(t("tui.loop.failed", detail=exc))
+            return
+        self.store.loop_state = _loop_state_of(raw)
+        lines = loop_ui.status_lines(self.store.loop_state)
+        await self._notice("\n".join(lines))
+        self._sync_turn_status()
+
+    async def _loop_action(self, action: str) -> None:
+        session_id = self._loop_session_id()
+        if not session_id:
+            await self._notice(t("tui.loop.needSession"))
+            return
+        client = self._ensure_client()
+        try:
+            if not supports(client, "loop_action"):
+                raise RuntimeError("unsupported")
+            raw = await client.loop_action(session_id, action)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            await self._notice(t("tui.loop.failed", detail=exc))
+            return
+        self.store.loop_state = _loop_state_of(raw)
+        copy = {
+            "pause": t("tui.loop.paused"),
+            "resume": t("tui.loop.resumed"),
+            "done": t("tui.loop.done"),
+        }.get(action, t("tui.loop.paused"))
+        await self._notice(copy)
+        self._sync_turn_status()
+
+    async def _loop_audit(self, argument: str) -> None:
+        session_id = self._loop_session_id()
+        client = self._ensure_client()
+        last = 20
+        if argument.strip().isdigit():
+            last = max(1, int(argument.strip()))
+        try:
+            if not supports(client, "loop_audit"):
+                raise RuntimeError("unsupported")
+            items = await client.loop_audit(session_id, last=last)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            await self._notice(t("tui.loop.failed", detail=exc))
+            return
+        if not items:
+            await self._notice(t("tui.loop.none"))
+            return
+        lines = [
+            f"{item.get('tool', '?')} · {str(item.get('argv_digest', ''))[:8]}" for item in items
+        ]
+        await self._notice("\n".join(lines))
 
     async def _show_files(self, path: str) -> None:
         client = self._ensure_client()
@@ -3988,6 +4188,12 @@ class NiniTUIApp(App[None]):
                 pass
 
     def action_escape(self) -> None:
+        # 设计 §5 / §6.1：loop 活跃时 Esc 从「打断本轮」升级为「暂停托管」，
+        # 两者后果一致，暂停更符合意图；再按一次才打断本轮。
+        state = self.store.loop_state
+        if state and state.get("status") == "running" and self.loop_capable():
+            self.run_worker(self._loop_action("pause"), name="loop")
+            return
         self._act_session_interrupt("session.interrupt")
 
     # ---------------------------------------------------------- permissions

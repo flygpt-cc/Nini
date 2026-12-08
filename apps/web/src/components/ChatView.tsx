@@ -46,6 +46,8 @@ import type { FilePart, Message, Part, PolicyNotice, BreakLine } from '../lib/ty
 import { subagentSummaryOf } from '../lib/sessions';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
+import { loopFinishDivider, loopRoundDividers } from '../lib/loop';
+import { useLoopStore } from '../store/loop';
 import { useStore } from '../store/useStore';
 import { AgentLaunch } from './AgentPicker';
 import { Composer } from './Composer';
@@ -61,6 +63,7 @@ import { SessionRenameDialog } from './SessionRenameDialog';
 import { BreakMark, EvictedMark, SteerChipLine } from './SteerChip';
 import { ToolCard } from './ToolCard';
 import { TurnStatus } from './TurnStatus';
+import { LoopDivider } from './LoopChip';
 
 const EMPTY_IDS: string[] = [];
 /** A stable empty list when the open session has no background jobs. */
@@ -548,6 +551,11 @@ export function ChatView({
   const session = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
+  // `/loop` 运行态（设计 §5）：只用于转录里的轮次分隔线；chip 与 sheet 在
+  // `ContextBar` 里读同一个 store。没有 session 时是 `null`。
+  const loopState = useLoopStore((store) =>
+    session?.id ? (store.bySession[session.id] ?? null) : null,
+  );
   const messageIds = useStore((state) =>
     state.activeSessionId ? (state.messages[state.activeSessionId] ?? EMPTY_IDS) : EMPTY_IDS,
   );
@@ -680,6 +688,20 @@ export function ChatView({
     // `partById` is intentionally not a dependency: deltas rewrite it on every
     // token, and only the *structure* (`parts`) can change a block's kind.
   }, [messageIds, messageById, partsById, showSystem, steerRetracted, subagents, hasOlder, jobs]);
+
+  /**
+   * `/loop` 转录分隔（设计 §5）：`loop.round` 一条「第 N 轮 · 0→1 · 12s」，
+   * 锚在该轮最后一条 assistant 消息**之前**；结束一条「已收工/已停」放尾部。
+   * synthetic prompt 不产用户气泡 —— 这里只返回分隔文案，永远没有 role。
+   */
+  const loopDividers = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const divider of loopRoundDividers(loopState)) {
+      if (divider.messageId) map.set(divider.messageId, divider.text);
+    }
+    return map;
+  }, [loopState]);
+  const loopFinish = useMemo(() => loopFinishDivider(loopState), [loopState]);
 
   /**
    * Part id → 推理步序（数据仍带步号，界面只显示 `▸ 推理`），以 prop 传给每条消息里的推理块。
@@ -1122,6 +1144,14 @@ export function ChatView({
                   ? block.id
                   : null;
             const turn = tailId ? noticeAt.get(tailId) : undefined;
+            // `/loop`: 分隔线锚在该轮第一条消息之前（run 块用它的第一条 id）。
+            const headId =
+              block.kind === 'run'
+                ? block.ids[0]
+                : block.kind === 'message'
+                  ? block.id
+                  : null;
+            const loopDivider = headId ? loopDividers.get(headId) : undefined;
             // §34: a checkpoint marks the message it happened on. Inside a folded
             // tool run that message has no row of its own, so its mark follows
             // the run (still "after the message", without breaking the fold).
@@ -1141,6 +1171,7 @@ export function ChatView({
             }
             return (
               <Fragment key={block.key}>
+                {loopDivider && <LoopDivider text={loopDivider} />}
                 {block.kind === 'message' ? (
                   <MessageRow id={block.id} steps={reasoningSteps} />
                 ) : block.kind === 'system' ? (
@@ -1171,6 +1202,7 @@ export function ChatView({
         {unplacedBreak.map((info, index) => (
           <BreakMark key={`break-tail-${index}`} info={info} />
         ))}
+        {loopFinish && <LoopDivider text={loopFinish.text} />}
         {evictedCount > 0 && <EvictedMark count={evictedCount} />}
         {history?.loading && messageIds.length > 0 && (
           <div className="muted small chat-paging" aria-live="polite">

@@ -18,7 +18,7 @@
  * labels, so the row scrolls horizontally and every chip is one truncated line.
  */
 
-import { Fragment } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import {
@@ -42,6 +42,8 @@ export interface ContextBarProps extends Omit<ContextBarInput, 'session'> {
   onOpenModel?(): void;
   /** Where the “agent is fixed” hint goes (the native Alert). */
   onAgentHint?(): void;
+  /** Leading slot: the `/loop` chip/entry (design §5) sits before the chips. */
+  leading?: ReactNode;
   /**
    * Mid-turn steer copy (`⏎ 插话 · 长按 排队`), painted at the row's tail.
    * `null` the rest of the time: the input has no standing hint line any more.
@@ -59,6 +61,7 @@ export function ContextBar({
   onOpenProjects,
   onOpenModel,
   onAgentHint,
+  leading = null,
   hint = null,
 }: ContextBarProps) {
   const styles = useThemedStyles(makeStyles);
@@ -97,6 +100,7 @@ export function ContextBar({
           style={styles.scroller}
           contentContainerStyle={styles.chips}
         >
+          {leading}
           {chips.map((chip, index) => {
             const disabled = chip.kind === 'model' && !chip.interactive;
             return (

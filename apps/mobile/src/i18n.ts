@@ -3320,6 +3320,74 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '返回',
     en: 'Back',
   },
+  'mobile.loop.entry': {
+    zh: '托管模式',
+    en: 'Managed loop',
+  },
+  'mobile.loop.start.title': {
+    zh: '托管模式',
+    en: 'Managed mode',
+  },
+  'mobile.loop.start.goal': {
+    zh: '目标',
+    en: 'Goal',
+  },
+  'mobile.loop.start.risk': {
+    zh: '托管期间该会话所有工具自动放行、没有确认框，可能删除工作区外文件或覆盖未提交工作。',
+    en: 'Every tool call in this session is auto-approved with no prompt — it may delete files outside the workspace or overwrite uncommitted work.',
+  },
+  'mobile.loop.start.ack': {
+    zh: '我已理解风险',
+    en: 'I understand the risk',
+  },
+  'mobile.loop.start.submit': {
+    zh: '开始托管',
+    en: 'Start',
+  },
+  'mobile.loop.sheet.title': {
+    zh: '托管运行态',
+    en: 'Loop status',
+  },
+  'mobile.loop.sheet.round': {
+    zh: '第 {round}/{max} 轮',
+    en: 'Round {round}/{max}',
+  },
+  'mobile.loop.sheet.spent': {
+    zh: '已花 {rounds} 轮 · 无进展 {noProgress} · {elapsed}',
+    en: 'Spent {rounds} rounds · {noProgress} without progress · {elapsed}',
+  },
+  'mobile.loop.sheet.checks': {
+    zh: '验收 {passed}/{total} 通过',
+    en: 'Checks {passed}/{total} passing',
+  },
+  'mobile.loop.action.pause': {
+    zh: '暂停',
+    en: 'Pause',
+  },
+  'mobile.loop.action.resume': {
+    zh: '继续',
+    en: 'Resume',
+  },
+  'mobile.loop.action.stop': {
+    zh: '停止托管',
+    en: 'Stop loop',
+  },
+  'mobile.loop.stop.confirm': {
+    zh: '停止托管后该会话恢复逐次确认。',
+    en: 'Stopping restores per-call approvals for this session.',
+  },
+  'mobile.loop.notice.started': {
+    zh: '托管已开始 · 所有工具自动放行',
+    en: 'Loop started · every tool call is auto-approved',
+  },
+  'mobile.loop.notice.failed': {
+    zh: '托管操作失败',
+    en: 'Loop action failed',
+  },
+  'mobile.loop.legacy': {
+    zh: 'daemon 不支持托管，已按普通消息发送',
+    en: 'This daemon has no managed loop; sent as a normal message',
+  },
 };
 
 /**

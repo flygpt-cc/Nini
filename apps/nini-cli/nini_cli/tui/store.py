@@ -44,6 +44,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from nini_cli import loop_ui
 from nini_cli.i18n import error_title, t
 from nini_cli.tui.models import (
     TEXT_PART_TYPES,
@@ -287,6 +288,8 @@ class TuiStore:
         # -- turn status (§N95) -------------------------------------------
         #: ``idle | thinking | tool | generating | completed | aborted |
         #: error | max_iterations | empty``.
+        #: 设计 §5：`/loop` 当前会话的运行态（事件增量归并；HTTP 响应整份替换）。
+        self.loop_state: dict[str, Any] | None = None
         self.turn_state: str = "idle"
         #: §N98: True between the first ``part.delta`` of a message and that
         #: message's ``message.completed`` (a tool call also ends it).  The status
@@ -1237,6 +1240,8 @@ class TuiStore:
             and 0 < seq <= self.last_seq
         ):
             return Change()
+        if kind.startswith("loop."):
+            self.loop_state = loop_ui.apply_event(self.loop_state, kind, data)
         change = self._dispatch(kind, data, session_id, ts=_str(event.get("ts")))
         if not shared and isinstance(seq, int) and not isinstance(seq, bool):
             self.last_seq = max(self.last_seq, seq)

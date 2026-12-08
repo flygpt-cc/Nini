@@ -109,6 +109,22 @@ class TuiClient(Protocol):
         self, command: str, *, cwd: str | None = None, session: str | None = None
     ) -> dict[str, Any]: ...
 
+    # `/loop` (design §5 / §6.2). A daemon without the `loop` bit never gets
+    # these calls: the app gates on `loop_capable()` first.
+    async def loop_start(
+        self, session_id: str, goal: str, *, acknowledged: bool = True
+    ) -> dict[str, Any]: ...
+
+    async def loop_get(self, session_id: str) -> dict[str, Any]: ...
+
+    async def loop_action(self, session_id: str, action: str) -> dict[str, Any]: ...
+
+    async def loop_stop(self, session_id: str) -> dict[str, Any]: ...
+
+    async def loop_audit(
+        self, session_id: str, *, last: int = 20, round: int | None = None
+    ) -> list[dict[str, Any]]: ...
+
     def events(
         self, since: int = 0, *, reconnect: bool = True
     ) -> AsyncIterator[dict[str, Any]]: ...
@@ -412,6 +428,65 @@ class NiniClientAdapter:
             "DELETE", f"/api/sessions/{_seg(session_id)}/queue/{_seg(queue_id)}"
         )
         return data if isinstance(data, dict) else {}
+
+    async def loop_start(
+        self, session_id: str, goal: str, *, acknowledged: bool = True
+    ) -> dict[str, Any]:
+        """``POST /api/sessions/{id}/loop`` — start a managed run."""
+
+        self.requests.add("loop")
+        data = await self._client._request(  # noqa: SLF001
+            "POST",
+            f"/api/sessions/{_seg(session_id)}/loop",
+            json_body={"goal": goal, "acknowledged": bool(acknowledged)},
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def loop_get(self, session_id: str) -> dict[str, Any]:
+        """``GET /api/sessions/{id}/loop`` — `{"loop": state|null}`."""
+
+        self.requests.add("loop")
+        data = await self._client._request(  # noqa: SLF001
+            "GET", f"/api/sessions/{_seg(session_id)}/loop"
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def loop_action(self, session_id: str, action: str) -> dict[str, Any]:
+        """``PATCH /api/sessions/{id}/loop`` `{"action": pause|resume|done}`."""
+
+        self.requests.add("loop.action")
+        data = await self._client._request(  # noqa: SLF001
+            "PATCH",
+            f"/api/sessions/{_seg(session_id)}/loop",
+            json_body={"action": action},
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def loop_stop(self, session_id: str) -> dict[str, Any]:
+        """``DELETE /api/sessions/{id}/loop`` — end the run and clear approvals."""
+
+        self.requests.add("loop.stop")
+        data = await self._client._request(  # noqa: SLF001
+            "DELETE", f"/api/sessions/{_seg(session_id)}/loop"
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def loop_audit(
+        self, session_id: str, *, last: int = 20, round: int | None = None
+    ) -> list[dict[str, Any]]:
+        """``GET …/loop/audit?last=N&round=R`` — auto-approved tool calls."""
+
+        self.requests.add("loop.audit")
+        query = f"?last={int(last)}"
+        if round is not None:
+            query += f"&round={int(round)}"
+        data = await self._client._request(  # noqa: SLF001
+            "GET", f"/api/sessions/{_seg(session_id)}/loop/audit{query}"
+        )
+        items = data.get("items") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
 
     async def abort(self, session_id: str) -> dict[str, Any]:
         """``POST /abort`` — returns the body so the TUI can restore ``cleared``."""

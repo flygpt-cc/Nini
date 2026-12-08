@@ -396,6 +396,8 @@ export interface StoreValue {
    * refresh the row it is showing.
    */
   loadJobs(sessionId: string): Promise<boolean>;
+  /** Replace one session's `/loop` state (chip + transcript divider source). */
+  setLoop(sessionId: string, loop: import('../sessions/loop').LoopState | null): void;
   /** `↑` on a queue row (contract §28 promote). */
   promoteQueued(sessionId: string, queueId: string): Promise<boolean>;
   /** `×` on a queue row (contract §28 remove). */
@@ -2088,6 +2090,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       abort,
       refreshQueue,
       loadJobs,
+      setLoop: (sessionId, loop) => dispatch({ type: 'loop', sessionId, loop }),
       promoteQueued,
       removeQueued,
       withdrawSteer,
