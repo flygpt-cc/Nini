@@ -127,6 +127,17 @@ def build_parser() -> argparse.ArgumentParser:
             "sessions.list (default: off; those sessions have no Nini transcript)"
         ),
     )
+    parser.add_argument(
+        "--session-db",
+        default=None,
+        metavar="PATH",
+        help=(
+            "read-only sqlite index of the agent's own sessions, for an agent that "
+            "keeps history in sqlite but does not implement ACP session/list "
+            "(WorkBuddy: ~/.workbuddy/workbuddy.db). Enables sessions.remote / "
+            "sessions.adopt; the bridge only ever SELECTs from it"
+        ),
+    )
     parser.add_argument("--name", default="OpenCode (ACP)", help="adapter name reported to Nini")
     parser.add_argument("--version", dest="adapter_version", default=__version__)
     parser.add_argument("--verbose", "-v", action="store_true", help="debug logging on stderr")
@@ -177,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         default_model=args.model,
         allow_fs=args.allow_fs,
         list_remote=args.list_remote,
+        session_db=args.session_db,
         auth_method=args.acp_auth,
         auth_timeout=args.acp_auth_timeout,
         max_restarts=args.max_restarts,

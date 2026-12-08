@@ -30,3 +30,56 @@ command = ["nini-acp-bridge", "--acp-command", "opencode acp", "--model", "deeps
 ```
 
 Docs: [`docs/ACP-BRIDGE.md`](../../docs/ACP-BRIDGE.md). License: MIT.
+
+## Agents without `session/list`
+
+An agent may keep its history in a local sqlite file and still not implement ACP
+`session/list` — WorkBuddy (CodeBuddy CLI) answers `-32601 Method not found`
+there, so `initialize` advertises only `loadSession: true`. Without help the
+bridge computes `sessions.remote = false` and the host can only answer
+`GET /api/agents/workbuddy/sessions` with `501 agent_history_unsupported`, even
+though `session/load` accepts any id it is given.
+
+`--session-db PATH` closes that gap: the bridge reads the agent's own index
+read-only and treats its rows as `session/list` rows.
+
+```bash
+nini-acp-bridge \
+  --acp-command "$HOME/.nini/cli/bin/workbuddy-cli.sh --acp" \
+  --acp-auth internal \
+  --session-db "$HOME/.workbuddy/workbuddy.db" \
+  --cwd /path/to/project --name WorkBuddy
+```
+
+What it expects (fixed columns; a missing column only empties that field):
+
+```sql
+sessions(id, cwd, title, custom_title, status, created_at, updated_at, deleted_at)
+```
+
+* `deleted_at` — `NULL` **or a negative sentinel** means live; only a real
+  timestamp (`>= 0`) means deleted (`WHERE deleted_at IS NULL OR deleted_at < 0`).
+* `created_at` / `updated_at` — epoch **milliseconds**; emitted as ISO-8601 UTC.
+* title — `coalesce(nullif(custom_title, ''), title)`.
+* `cwd` — an empty string falls back to the bridge's workspace, otherwise the
+  default `scope=workspace` filter would drop the row.
+* `status` — the agent's own vocabulary never reaches the wire: `error` maps to
+  Nini's `error`, everything else is `idle`.
+
+Promises:
+
+1. **Read-only.** The URI is `file:…?mode=ro` and the SQL is a module constant —
+   the bridge only ever `SELECT`s, and no request string is spliced into it.
+2. **Never a 500.** The file is probed once at startup (exists + `sessions`
+   readable). A bad probe leaves `sessions.remote` at `-32601` with one warning;
+   a file deleted or locked later yields an **empty page** and one warning.
+
+Rows from sqlite are merged with real `session/list` rows (ACP wins on a shared
+id, sqlite only fills blanks) and then go through the existing ordering, cursor
+and `limit` code — so paging never repeats or drops a row. Resuming needs no new
+code: `sessions.adopt` already replays `session/load`, and any id in the list can
+be adopted.
+
+Note: `sessions.remote` still requires `loadSession` (list ∧ load); the sqlite
+index supplies *which* ids exist, never the ability to replay them.
+
