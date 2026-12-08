@@ -621,22 +621,44 @@ class LoopController:
             self._open_round(state)
             self._awaiting.add(session_id)
             await self._persist(state)
-            # `loop.round` is awaited before the turn starts, so the event order
-            # is loop.started -> loop.round -> turn.started for every round.
+            # The round's synthetic user message id is minted *here*, not inside
+            # `start_round`, so `loop.round` can carry it. The client anchors the
+            # transcript separator on that message, and the separator must exist
+            # before the event it belongs to. The same id then opens the turn, so
+            # `loop.round.message == turn.started.message_id` by construction.
+            #
+            # Event order stays `loop.round` -> `turn.started`: the publish is
+            # awaited before `start_round`, and `start_round` publishes nothing
+            # until it has persisted the message and started the turn.
+            message_id = new_id("msg")
             await self._publish(
-                "loop.round", session_id, {"round": int(state["round"]), "phase": state["phase"]}
+                "loop.round",
+                session_id,
+                {
+                    "round": int(state["round"]),
+                    "phase": state["phase"],
+                    "message": message_id,
+                },
             )
             try:
                 await self.agent.start_round(
                     session_id,
                     render_round_prompt(state),
-                    message_id=new_id("msg"),
+                    message_id=message_id,
                     extra_data={"loop_round": int(state["round"]), "loop_phase": state["phase"]},
                 )
             except Exception:
                 # Never leave a phantom round waiting for an `on_turn_finished`
-                # that cannot arrive (e.g. the user's prompt won the race).
+                # that cannot arrive (e.g. the user's prompt won the race). The
+                # anchor above already points at a message that will never
+                # exist, so say so instead of leaving the separator dangling:
+                # the client drops the line it drew for this round.
                 self._awaiting.discard(session_id)
+                await self._publish(
+                    "loop.round_failed",
+                    session_id,
+                    {"round": int(state["round"]), "message": message_id},
+                )
                 raise
 
     async def _finish(self, state: dict[str, Any], reason: str) -> dict[str, Any]:

@@ -1850,7 +1850,8 @@ body 可选：`{"reason": "user"}`（不传就是 `"stopped"`）。返回最终�
 | 事件 | 时机 | `data` |
 |---|---|---|
 | `loop.started` | 状态与放行建立之后、第一轮开始之前 | `{goal, phase, budgets}` |
-| `loop.round` | 每一轮开始，**先于**该轮的 `turn.started` | `{round, phase}` |
+| `loop.round` | 每一轮开始，**先于**该轮的 `turn.started` | `{round, phase, message}`：`message` 是该轮 synthetic 用户消息的 id，**与随后 `turn.started.message_id` 相同**；客户端靠它挂转录分隔线 |
+| `loop.round_failed` | `loop.round` 之后该轮没能开起来（竞态/启动异常） | `{round, message}`：同一个锚点 + 轮号，客户端据此**撤掉**那条分隔线 |
 | `loop.auto_approved` | 每次工具被放行 | `{message_id, tool, argv_digest, at, round}`（只有 argv 的指纹；子会话的 `round` 为 `null`） |
 | `loop.paused` | `PATCH pause` 生效 | `{round, phase}` |
 | `loop.resumed` | 从 `paused` 恢复、开下一轮之前 | `{round, phase}` |
@@ -1860,10 +1861,18 @@ body 可选：`{"reason": "user"}`（不传就是 `"stopped"`）。返回最终�
 
 ```text
 seq=2   loop.started    {"goal": "iterate until green", "phase": "explore", "budgets": {...}}
-seq=3   loop.round      {"round": 1, "phase": "explore"}
-seq=7   turn.started    {"message_id": "msg_…"}
+seq=3   loop.round      {"round": 1, "phase": "explore", "message": "msg_…"}
+seq=4   turn.started    {"message_id": "msg_…"}      ← 与上面 loop.round.message 完全相同
 seq=65  turn.finished   {"reason": "completed", "steps": 1, "model": "echo"}
 seq=66  loop.finished   {"reason": "budget_rounds", "round": 1, "phase": "explore", "elapsed_ms": 20}
+```
+
+该轮没能开起来时（`start_round` 抛异常，例如用户自己的提问抢到了会话）：
+
+```text
+loop.round        {"round": 3, "phase": "converge", "message": "msg_…"}
+loop.round_failed {"round": 3, "message": "msg_…"}   ← 同一个锚点，撤掉分隔线
+（没有 turn.started）
 ```
 
 有工具被放行时，`loop.auto_approved` 会出现在 `turn.started` 与 `turn.finished` 之间：
