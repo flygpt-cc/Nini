@@ -2996,9 +2996,12 @@ class ApprovalBar(Static):
 class PromptArea(TextArea):
     """Multi-line prompt; every key decision comes from :class:`Keymap`.
 
-    Chrome is a prompt glyph and one hairline under the input — no box.  The
-    line turns indigo on focus, which is the only "you are typing here" signal
-    the archive look allows.
+    Chrome is a **floating rounded card** (2026-12-08): page shows on all four
+    sides (2 columns, 1 row), the plate is ``$nini-overlay`` (lifted above the
+    page), and one ``round`` border carries the state — ``edge`` at rest,
+    ``brand`` on focus / while a turn runs, ``faint`` when the socket is down.
+    A terminal has no transition, so the three states are told apart by colour
+    alone; the left rail the card used to carry is gone.
     """
 
     GLYPH_WIDTH = 2
@@ -3008,18 +3011,27 @@ class PromptArea(TextArea):
     PromptArea {
         height: 3;
         max-height: 8;
-        border: none;
-        border-bottom: solid $nini-edge;
-        background: transparent;
+        border: round $nini-edge;
+        background: $nini-overlay;
         color: $nini-text;
-        padding: 0;
-        /* Two columns of paper each side + one blank row above: the input never
-           touches the terminal edge (docs/brand/COMPOSER.md, docs/TUI.md). */
-        margin: 1 2 0 2;
+        padding: 0 1;
+        /* A floating card: two columns of page each side + one row above and
+           below (docs/brand/COMPOSER.md, docs/TUI.md). */
+        margin: 1 2 1 2;
     }
     PromptArea:focus {
-        border: none;
-        border-bottom: solid $nini-brand;
+        border: round $nini-brand;
+    }
+    /* A live turn keeps the card lit even while the caret is elsewhere. */
+    PromptArea.running {
+        border: round $nini-brand;
+    }
+    /* Offline: a dimmed edge, never an accent — it wins over :focus below. */
+    PromptArea.offline {
+        border: round $nini-faint;
+    }
+    PromptArea.offline:focus {
+        border: round $nini-faint;
     }
     """
 
@@ -3037,7 +3049,7 @@ class PromptArea(TextArea):
         self.register_theme(
             TextAreaTheme(
                 name="nini-quiet",
-                base_style=Style(color=pal.TEXT, bgcolor=pal.INK),
+                base_style=Style(color=pal.TEXT, bgcolor=pal.OVERLAY),
                 cursor_style=Style(color=pal.INK, bgcolor=pal.BRAND),
                 # No "current line" plate: the caret is the only marker.
                 cursor_line_style=Style(),
@@ -3064,6 +3076,18 @@ class PromptArea(TextArea):
     def _app_theme_changed(self) -> None:
         self.theme = "nini-quiet"
 
+    def set_chrome(self, *, running: bool, offline: bool) -> None:
+        """Paint the whole-box border from live state (the TUI's only motion).
+
+        ``:focus`` already paints brand; these two classes cover what CSS cannot
+        see — a running turn while the caret is elsewhere, and a dropped socket
+        (which must outrank focus).  A terminal has no transition, so the box
+        simply *is* one of three colours; the old rail's pulse is not ported.
+        """
+
+        self.set_class(running and not offline, "running")
+        self.set_class(offline, "offline")
+
     # -- chrome ----------------------------------------------------------
     @property
     def gutter_width(self) -> int:
@@ -3081,7 +3105,9 @@ class PromptArea(TextArea):
 
         strip = super().render_line(y)
         first = int(self.scroll_offset.y) + y == 0
-        ink = Style(bgcolor=pal.INK)
+        # The card floats on a lifted plate: every cell (glyph, padding, text)
+        # carries the overlay colour, never the page colour underneath.
+        ink = Style(bgcolor=pal.OVERLAY)
         style = Style.parse(pal.BRAND if self.has_focus else pal.FAINT) + ink
         glyph = "› " if first else "  "
         inner_width = max(0, self.size.width - self.GLYPH_WIDTH)

@@ -14,26 +14,34 @@ column says what stands in for it.
 
 ## Layout & spacing (canonical)
 
-The card is inset from the window on **every** side. It never touches a window
-edge, never sits flush with the bottom, and never hugs the transcript. The
-breathing room is part of the design, not leftover space.
+The card is **one floating card** on all three clients: inset from the window
+on **every** side — 2 columns of page on each side, 1 row of page above and
+below in terminal cells (16px / max(12, safe + 8) in px on Web/App). It never
+touches a window edge, never sits flush with the bottom, and never hugs the
+transcript. The breathing room is part of the design, not leftover space.
 
 | Part | TUI | Web (incl. desktop shell) | App |
 | --- | --- | --- | --- |
 | Card max width | unbounded (terminal width) | 940px | 940pt |
-| Margin, inline | 0 | **16px**, `<768px` → **12px** | 16pt, compact width → 12pt |
-| Margin, bottom | 0 | **max(16px, env(safe-area-inset-bottom) + 8px)**; `<768px` → **max(12px, env(safe-area-inset-bottom) + 8px)** | **max(12pt, safeAreaBottom + 8pt)** |
+| Margin, inline | **2 columns of page each side** (`1 2 … 2`) | **16px**, `<768px` → **12px** | 16pt, compact width → 12pt |
+| Margin, top / bottom | **1 row of page above and below** (`1 2 1 2`) | bottom **max(16px, env(safe-area-inset-bottom) + 8px)**; `<768px` → **max(12px, … + 8px)** | **max(12pt, safeAreaBottom + 8pt)** |
 | Gap to transcript | 1 blank line | **12px** (`chat-scroll` bottom padding) | 12pt |
-| Card radius / border | 0 / 1px hairline | **22px** / 1px `--border` on **all four sides** | 10pt / hairline |
-| Card padding | 0 | **14px 14px 10px** (top / inline / bottom: `--dock-pad` / `--dock-pad-bottom`) | 8pt / 12pt |
+| Card radius / border | **round border**, 1 cell, all four sides | **22px** / 1px `--border` on **all four sides** | 22pt / 1px on all four sides |
+| Card padding | **1 column** inside the border (`0 1`) | **14px 14px 10px** (top / inline / bottom: `--dock-pad` / `--dock-pad-bottom`) | 14pt / 14pt / 10pt |
 | Label row (`输入` / `输入中` / hints) | 9pt, dim | **none resident** (removed 2026-12-07); only `esc 中断` next to Stop while running | 11pt, muted |
 | Send button | `↵` 2-cell badge | **32×32 circle** (`border-radius: 50%`), one slot for send/stop; `<768px` → 44×44 | 44×44 |
 | Image button | none (`@` in the draft) | **32px** high ghost (`--dock-radius-inner` = 14px), right of the send | 44×44 |
 | Attachment chip | — | height **56px**, radius **8px**, gap **8px** | 56pt, radius 8, gap 8 |
 | Queue strip | 1 line above the card | same width + same inline gutter as the card, **8px** above it | same |
 | Context row (项目 · agent · 模型) | status line above the card | **inside the card**: 10px under the input, above a 1px `--dock-divider`, no pill / no fill at rest | inside the card |
-| Surface & elevation | flat, no shadow | `--bg-raised-2` + 2–3% top sheen; **two-layer** `--dock-shadow` (contact + ambient); dark adds a 1px inset top highlight | one plain surface |
-| Focus | brand bottom line | 1px indigo bottom border **+ a 2px indigo ring outside** the card (`--indigo-dim`); the card shadow is kept | brand border |
+| Surface & elevation | **floating plate** `$nini-overlay` (a step above the page; `$nini-ink` sinks), round edge, no shadow | `--bg-raised-2` + 2–3% top sheen; **two-layer** `--dock-shadow` (contact + ambient); dark adds a 1px inset top highlight | one plain surface, 1px border, glow while running |
+| Focus | one box, brand on all four sides | 1px indigo border **+ a 2px indigo ring outside** the card (`--indigo-dim`); the card shadow is kept | one box, indigo on all four sides |
+
+Same shape on every client: a **floating card**, 2 columns of page on each side
+and 1 row above/below in terminal cells (16px gutter in px). The TUI renders it
+as a `round` border on the lifted `$nini-overlay` plate; Web/desktop use a 1px
+indigo-capable border + two-layer shadow; the App uses a 1px border + the
+running glow. Never a bottom rule glued to the page.
 
 How the inline margin is produced on Web (the formula, so nothing drifts):
 
@@ -113,12 +121,12 @@ the shared design does not apply to it yet.
 ## Anatomy
 
 ```
-┌─ 1px --border, all four sides, 22px radius ────────────────────────┐
-│▍  ›  问点什么…                                               [↵]   │
+┌─ 1px border, all four sides, 22px radius ──────────────────────────┐
+│   ›  问点什么…                                               [↵]   │
 │  ──────────────────────────────────────────────────────────────── │
 │  项目 · agent · 模型                                          esc  │
-└─ 1px brand line while focused (+ 2px ring outside the card) ───────┘
-   ↑ left rail: 1 column (TUI) / 2px (web, app)
+└─ one border: edge / brand / faint (+ 2px ring outside, web) ───────┘
+   ↑ the whole frame is the state signal: no left rail since 2026-12-08
 ```
 
 Web/App drop the resident `输入 / Enter 发送` label row (2026-12-07); the TUI
@@ -129,9 +137,9 @@ into the two trigger menus (`/` and `@`), so the empty state is one short line.
 
 | Part | TUI | Web | App |
 | --- | --- | --- | --- |
-| Surface | `#0D0D0D` / `#FBFBF8`, no radius | `--bg-raised-2` + sheen, **22px** radius, 1px `--border` closed on four sides, two-layer shadow | `surface`, 14px radius |
-| Top rule | 1px `#262626` / `#E4E4DC` | four-side 1px `--border` (no separate top rule) | hairline |
-| Left rail | 1 column, full input height | **2px**, 2px radius, inside the 14px padding | 3px, rounded |
+| Surface | `$nini-overlay` (`#12121A` / `#FFFFFF`), `round` border, floating | `--bg-raised-2` + sheen, **22px** radius, 1px `--border` closed on four sides, two-layer shadow | `surface`, 22pt radius, 1px border |
+| Top rule | the same `round` border on all four sides (no separate top rule) | four-side 1px `--border` (no separate top rule) | the same 1px border on all four sides |
+| **Border** (all four sides) | 1 cell `edge` → `brand` → `faint` | 1px `--border` → indigo → dimmed | 1px `border` → `palette.indigo` → dimmed (`palette.faint`) |
 | Label | `输入` 9pt, letter-spacing .08em | **—** (row removed; `esc 中断` only while running) | `输入` 11px uppercase |
 | Hint | `enter 发送` dim | **—** resident; `esc 中断` next to Stop while running | none on phone; `⏎` on iPad |
 | Send | `↵` 2-cell badge | **32px circle** (44px below 768px) | 44×44 button |
@@ -146,32 +154,37 @@ white `--bg-raised` in light, 1px `--line-strong`, 12px radius, ≤78%), an
 pill or a second box. The card itself is the only other surface on screen.
 
 The label and hint are **outside** the editable line where they still exist
-(TUI): they frame the composer without adding a second border. On Web/App the
-closed 1px `--border` + the rail + the in-card context divider is the whole
-frame; never a second border, never a four-sided *inner* outline.
+(TUI): they frame the composer without adding a second border. On every client
+the closed 1px border + the in-card context divider is the whole frame — the
+border itself is the state signal; never a second border, never a four-sided
+*inner* outline, and no left rail (removed 2026-12-08).
 
 ## States
 
-| State | Rail | Bottom edge | Send badge | Label |
-| --- | --- | --- | --- | --- |
-| Idle, empty | `#262626` / `#E4E4DC` | edge | dim outline | dim (TUI) |
-| Focused, empty | **brand**, 100% | **brand** (+ 2px outside ring on Web) | dim outline | brand `输入` (TUI) |
-| Has text | brand | brand | **filled brand, ink glyph** | brand (TUI) |
-| Running | brand (pulsing 1.2s) | brand | **filled warn/err, `■`** | `esc 中断` |
-| Disabled / offline | faint | edge | disabled | `离线` |
+| State | Border (all four sides) | Send badge | Label |
+| --- | --- | --- | --- |
+| Idle, empty | edge line | dim outline | dim (TUI) |
+| Focused, empty | **indigo** (+ 2px outside ring on Web) | dim outline | brand `输入` (TUI) |
+| Has text | indigo | **filled brand, ink glyph** | brand (TUI) |
+| Running | indigo + 2.4s glow breath | **filled warn/err, `■`** | `esc 中断` |
+| Disabled / offline | dimmed edge (faint) | disabled | `离线` |
 
-Weight ladder: idle is quiet, focus lights the rail, text lights the send
-badge, running turns send into stop. No state uses more than one accent.
+Weight ladder: idle is quiet, focus lights the whole border, text lights the
+send badge, running turns send into stop and the border breathes. No state uses
+more than one accent.
 
 ## Motion
 
-- Rail grows from 0 → full height in **120 ms** on focus (web: `transform:
-  scaleY`, app: `Animated`, TUI: one repaint; no loop).
+- The border colour cross-fades in **160 ms** when the state changes (web/app:
+  colour transition; TUI: one repaint — a terminal has no transition, so its
+  three states are told apart by colour alone).
 - Send badge fades in 80 ms when text becomes non-empty.
-- Running: a slow 1.2 s pulse on the rail only; **no sweeping gradient**, no
-  glow.
-- `prefers-reduced-motion` / `NINI_REDUCED_MOTION=1`: skip growth, pulse frozen
-  at 70 %.
+- Running: a **2.4 s breath** on the border — iOS rides it on `shadowOpacity`
+  0.10 ↔ 0.24, Android breathes the border's own alpha (elevation cannot animate
+  without a relayout); **no sweeping gradient**. The TUI's box simply stays
+  indigo (no animation).
+- `prefers-reduced-motion` / `NINI_REDUCED_MOTION=1`: the border snaps to its
+  colour and the breath is parked static — no frames at all.
 
 ## Copy
 
@@ -184,9 +197,9 @@ badge, running turns send into stop. No state uses more than one accent.
 
 ## Accessibility
 
-- Focus ring is the rail + bottom line *plus* a 2px indigo ring outside the card
-  on Web (so focus reads as active, not just coloured), and the label changes
-  from `输入` to `输入中` where the label row still exists (TUI).
+- Focus ring is the whole indigo border *plus* a 2px indigo ring outside the
+  card on Web (so focus reads as active, not just coloured), and the label
+  changes from `输入` to `输入中` where the label row still exists (TUI).
 - Contrast: placeholder ≥ 4.5:1 on the surface; label ≥ 4.5:1; brand on ink
   ≥ 4.5:1 (use `indigoText` for text).
 - Touch targets: **send and attach are ≥ 44 pt on phones**; on web the send slot
@@ -199,5 +212,5 @@ badge, running turns send into stop. No state uses more than one accent.
 
 - No model picker inside the composer (it lives in the top bar).
 - No character counter, no token meter, no emoji picker.
-- No four-sided card, shadow stack or gradient.
-- No fake progress; the rail pulse only means "a turn is running".
+- No gradient; the four-sided border is the one frame, never a second card.
+- No fake progress; the border breath only means "a turn is running".

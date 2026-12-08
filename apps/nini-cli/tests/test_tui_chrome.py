@@ -5,9 +5,11 @@ The contract this file pins down:
 * the bar is **1 column**, has no track of its own (it paints the page colour)
   and no arrow buttons; ``auto`` spends that column only while the content
   overflows, ``thin`` reserves it permanently, ``hidden`` paints nothing;
-* the prompt is a ``›`` glyph over **one** hairline (indigo while focused), not
-  a four-sided box; the sidebar, approval bar, status bar, tool cards and
-  code blocks have a single open edge at most — never a closed frame;
+* the prompt is **one four-sided box** (2026-12-08: ``edge`` at rest, ``brand``
+  on focus / while a turn runs, ``faint`` offline) with the ``›`` glyph inside
+  it — no left rail, no extra hairline; the sidebar, approval bar, status bar,
+  tool cards and code blocks have a single open edge at most — never a closed
+  frame;
 * both palettes carry the same structure, and the body colour still clears
   the 7:1 contrast gate on paper.
 
@@ -206,22 +208,36 @@ async def test_scrollbar_css_is_one_column_arrow_free_and_trackless() -> None:
     assert not re.search(r"scrollbar-(arrow|button)", css)
 
 
-async def test_no_chrome_widget_declares_a_closed_box() -> None:
+async def test_no_chrome_widget_declares_a_closed_box_except_the_prompt() -> None:
     chrome = [
         widgets.TranscriptView,
         widgets.SessionPanel,
         widgets.SessionList,
-        widgets.PromptArea,
         widgets.ApprovalBar,
         widgets.StatusBar,
     ]
     for widget in chrome:
         css = widget.DEFAULT_CSS
         assert not re.search(r"border:\s*(solid|tall|round|double|heavy)", css), widget.__name__
-    # No double / rounded borders anywhere in the TUI.
+    # The prompt is the one deliberate exception (2026-12-08): a floating
+    # rounded card on the lifted `$nini-overlay` plate, the TUI's replacement
+    # for the old bottom rule + left rail.  Pin its whole rule here; the shapes
+    # around it (`double` / `heavy` / `tall`) stay banned.
+    prompt_css = widgets.PromptArea.DEFAULT_CSS
+    for rule in (
+        "border: round $nini-edge",
+        "background: $nini-overlay",
+        "margin: 1 2 1 2",
+        "padding: 0 1",
+    ):
+        assert rule in prompt_css, rule
+    assert "border-bottom:" not in prompt_css
     all_css = _tui_css()
-    assert not re.search(r"border:\s*(round|double|heavy)", all_css)
+    assert not re.search(r"border:\s*(double|heavy)", all_css)
     assert "border: tall" not in all_css
+    # `round` is used by the composer only — never a second rounded frame.
+    for widget in chrome:
+        assert "border: round" not in widget.DEFAULT_CSS, widget.__name__
 
 
 # ------------------------------------------------------- composer margins
@@ -245,17 +261,19 @@ async def test_composer_keeps_two_columns_of_paper_on_each_side() -> None:
             # thought is a card *inside* the transcript now, so nothing sits in
             # between and the gap is a single blank row at every size.
             assert prompt.region.y - app.transcript.region.bottom == 1, size
-            # The frame spans the chat column minus the two margins, and the
-            # text column left inside it still takes a full prompt line on 80
-            # columns: 80 → 46 chat → 42 frame → 40 cells of editable text.
+            # The card spans the chat column minus the two margins; inside it
+            # the round border + 1 column of padding leaves a usable line on 80
+            # columns: 80 → 46 chat → 42 card → 38 content (36 of text + glyph).
             assert prompt.region.width == chat.region.width - 4, size
-            assert prompt.size.width >= 40, size
-            # Still one editable row + one hairline: nothing wrapped.
+            assert prompt.size.width >= 36, size
+            # One editable row + a border row above and below: 3 rows, so the
+            # rounded card never grows the composer just for chrome.
             assert prompt.region.height == 3, size
             assert "› " in prompt.render_line(0).text, size
-            # The composer block below the transcript is the blank + prompt +
-            # turn status + hint: six rows.
-            assert app.screen.size.height - app.transcript.region.bottom == 6, size
+            # The floating card adds a page row below (margin 1 2 1 2), so the
+            # block under the transcript is blank + card + turn status + hint:
+            # seven rows — the transcript loses exactly one row, nothing else.
+            assert app.screen.size.height - app.transcript.region.bottom == 7, size
 
 
 async def test_queue_rows_sit_inside_the_composer_indent() -> None:
@@ -346,47 +364,156 @@ async def test_thin_reserves_the_column_and_hidden_paints_nothing() -> None:
 
 
 # ------------------------------------------------------------------ prompt
-async def test_prompt_is_a_glyph_and_a_single_hairline() -> None:
+async def test_prompt_is_one_box_with_the_glyph_inside() -> None:
     async with _App(messages=_short_history()) as (app, pilot):
         prompt = app.prompt
-        # No top / left / right border: only the bottom hairline is a line.
-        assert prompt.styles.border_top[0] == ""
-        assert prompt.styles.border_left[0] == ""
-        assert prompt.styles.border_right[0] == ""
-        assert prompt.styles.border_bottom[0] == "solid"
+        # One floating card: the same rounded border on all four sides (never
+        # a bottom hairline, never a left rail column).
+        for side in ("border_top", "border_left", "border_right", "border_bottom"):
+            assert getattr(prompt.styles, side)[0] == "round", side
 
         prompt.load_text("hello ledger")
         await pilot.pause()
         first = prompt.render_line(0)
         assert first.text.startswith("› hello ledger"), repr(first.text)
 
-        # Focus turns the hairline indigo; blur returns it to the quiet rule.
+        # Focus paints the whole card indigo; blur returns it to the quiet edge.
         assert prompt.has_focus
-        assert prompt.styles.border_bottom[1].hex == pal.DARK.BRAND
+        for side in ("border_top", "border_left", "border_right", "border_bottom"):
+            assert getattr(prompt.styles, side)[1].hex == pal.DARK.BRAND, side
         app.transcript.focus()
         await pilot.pause()
         assert not prompt.has_focus
-        assert prompt.styles.border_bottom[1].hex == pal.DARK.EDGE
+        for side in ("border_top", "border_left", "border_right", "border_bottom"):
+            assert getattr(prompt.styles, side)[1].hex == pal.DARK.EDGE, side
+
+
+async def test_prompt_box_follows_running_and_offline_state() -> None:
+    """The two states CSS cannot see: a live turn, and a dropped socket."""
+
+    async with _App(messages=_short_history()) as (app, pilot):
+        prompt = app.prompt
+        # Move the caret off the prompt so only the classes decide the colour.
+        app.transcript.focus()
+        await pilot.pause()
+        assert not prompt.has_focus
+        # Off the caret, a running turn still keeps the card brand.
+        prompt.set_chrome(running=True, offline=False)
+        await pilot.pause()
+        assert prompt.has_class("running")
+        assert prompt.styles.border_left[1].hex == pal.DARK.BRAND
+        # Offline dims it to faint — and that outranks a live turn / focus.
+        prompt.set_chrome(running=True, offline=True)
+        await pilot.pause()
+        assert prompt.has_class("offline")
+        assert prompt.styles.border_left[1].hex == pal.DARK.FAINT
+        # Back to rest: no classes, the quiet edge.
+        prompt.set_chrome(running=False, offline=False)
+        await pilot.pause()
+        assert not prompt.has_class("running")
+        assert not prompt.has_class("offline")
+        assert prompt.styles.border_left[1].hex == pal.DARK.EDGE
+        # Focus alone lights the whole card brand.
+        prompt.focus()
+        await pilot.pause()
+        assert prompt.styles.border_left[1].hex == pal.DARK.BRAND
 
 
 async def test_prompt_has_no_plate_and_an_indigo_caret() -> None:
-    """The TextArea's built-in theme would paint a plate + a grey cursor line."""
+    """The TextArea's built-in theme would paint its own plate + grey cursor line."""
 
     async with _App(messages=_short_history()) as (app, pilot):
         prompt = app.prompt
         assert prompt.theme == "nini-quiet"
-        assert prompt.styles.background.hex == pal.DARK.INK
+        # The card plate is the lifted overlay colour, not the page colour.
+        assert prompt.styles.background.hex == pal.DARK.OVERLAY
         strip = prompt.render_line(0)
-        # Glyph, then the caret on the first cell (indigo), then page-coloured
+        # Glyph, then the caret on the first cell (indigo), then overlay-backed
         # text — no ``$panel`` strip from Textual's cursor-line theme.
         assert strip.text.startswith("› ")
-        ink = Color.parse(pal.DARK.INK)
+        plate = Color.parse(pal.DARK.OVERLAY)
         caret = Color.parse(pal.DARK.BRAND)
         brand = [segment for segment in strip if segment.style and segment.style.bgcolor == caret]
         assert brand, "the caret must be indigo"
         for segment in strip:
             assert segment.style is not None
-            assert segment.style.bgcolor in {ink, caret}
+            assert segment.style.bgcolor in {plate, caret}
+
+
+def _tcss_text() -> str:
+    return (Path(__file__).parents[1] / "nini_cli" / "tui" / "app.tcss").read_text(encoding="utf-8")
+
+
+async def test_prompt_card_css_is_a_floating_overlay_plate() -> None:
+    """The prompt is a card, not a bottom rule glued to the page (2026-12-08)."""
+
+    for css in (widgets.PromptArea.DEFAULT_CSS, _tcss_text()):
+        block = css[css.index("PromptArea {") : css.index("PromptArea:focus")]
+        assert "border: round $nini-edge;" in block
+        assert "background: $nini-overlay;" in block
+        assert "margin: 1 2 1 2;" in block
+        assert "padding: 0 1;" in block
+        # Height 3 = 1 border row + 1 text row + 1 border row; it still grows.
+        assert "height: 3;" in block
+        assert "max-height: 8;" in block
+
+
+async def test_prompt_old_bottom_rule_is_gone_in_both_sources() -> None:
+    for css in (widgets.PromptArea.DEFAULT_CSS, _tcss_text()):
+        assert "border-bottom: solid $nini-edge" not in css
+        assert "border-bottom: solid $nini-brand" not in css
+        assert "border-bottom:" not in css
+
+
+async def test_prompt_focus_is_a_round_brand_card() -> None:
+    for css in (widgets.PromptArea.DEFAULT_CSS, _tcss_text()):
+        assert re.search(r"PromptArea:focus \{\s*border: round \$nini-brand;\s*\}", css)
+        # Running is the same static card — no breathing / blinking border.
+        assert re.search(r"PromptArea\.running \{\s*border: round \$nini-brand;\s*\}", css)
+        assert not re.search(r"PromptArea[^{]*\{[^}]*animation", css)
+
+
+async def test_hint_padding_aligns_with_the_card_text() -> None:
+    tcss = _tcss_text()
+    hint = tcss[tcss.index("#hint {") : tcss.index("#hint {") + 220]
+    # margin 2 + border 1 = 3 columns; the card adds its own 1-column padding.
+    assert "padding: 0 3;" in hint
+    assert "height: 1;" in hint
+
+
+async def test_prompt_card_snapshot_dark_and_light(monkeypatch: Any) -> None:
+    """Both themes: the rounded card corners reach the screen, 3 rows tall."""
+
+    from nini_cli.tui.app import NiniTUIApp
+    from nini_cli.tui.keymap import Keymap
+    from test_tui_app import FakeClient
+
+    seen: dict[str, str] = {}
+    for theme in ("dark", "light"):
+        monkeypatch.setenv("NINI_THEME", theme)
+        pal.activate(theme)
+        app = NiniTUIApp(
+            client=FakeClient(messages=_short_history()),
+            config=_Config(theme=theme),
+            keymap=Keymap.default(),
+            reconnect_initial=0.05,
+            flush_interval=0.02,
+        )
+        async with app.run_test(size=(100, 30)) as pilot:
+            await app.wait_bootstrap()
+            await app.open_session("ses_1")
+            await app.wait_layout()
+            await pilot.pause()
+            prompt = app.prompt
+            assert prompt.region.height == 3, theme
+            assert prompt.styles.background.hex == getattr(pal, theme.upper()).OVERLAY
+            svg = app.export_screenshot()
+            # The rounded frame is really on screen (top-left + bottom-right).
+            assert "╭" in svg and "╯" in svg, theme
+            seen[theme] = prompt.styles.background.hex
+    assert seen["dark"] == pal.DARK.OVERLAY
+    assert seen["light"] == pal.LIGHT.OVERLAY
+    assert seen["dark"] != seen["light"]
 
 
 async def test_chrome_has_open_edges_and_dim_text() -> None:

@@ -215,11 +215,12 @@ async def test_app_pins_textual_light_and_light_chrome(monkeypatch: Any) -> None
         assert app.screen.styles.background.hex == pal.LIGHT.INK
         assert app.status_bar.styles.background.hex == pal.LIGHT.INK
         assert app.status_bar.styles.color.hex == pal.LIGHT.DIM
-        # The prompt is bare paper with one hairline underneath, not a plate.
-        assert app.prompt.styles.border_bottom[1].hex in {pal.LIGHT.EDGE, pal.LIGHT.BRAND}
-        assert app.prompt.styles.border_top[0] == ""
-        assert app.prompt.styles.border_left[0] == ""
-        assert app.prompt.styles.border_right[0] == ""
+        # The prompt is a floating card: a rounded border on all four sides over
+        # the lifted `$nini-overlay` plate (not the page colour).
+        for side in ("border_top", "border_left", "border_right", "border_bottom"):
+            assert getattr(app.prompt.styles, side)[0] == "round", side
+            assert getattr(app.prompt.styles, side)[1].hex in {pal.LIGHT.EDGE, pal.LIGHT.BRAND}
+        assert app.prompt.styles.background.hex == pal.LIGHT.OVERLAY
         first = list(app.transcript.render_line(0))[0]
         assert first.style is not None
         assert first.style.bgcolor == Color.parse(pal.LIGHT.INK)

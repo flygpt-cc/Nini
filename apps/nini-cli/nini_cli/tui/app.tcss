@@ -124,30 +124,48 @@ ApprovalBar {
     display: none;
 }
 
-/* Composer (docs/brand/COMPOSER.md): never touch the terminal edge. Two
-   columns of paper on each side and one blank row between the transcript and
-   the frame — the same "margin around the input" the web and app clients use. */
+/* Composer (docs/brand/COMPOSER.md): a **floating card**, never flush with the
+   terminal edge — two columns of page on each side, one row of page above and
+   below, the same shape the web and app draw. The lifted plate is
+   `$nini-overlay` (a step above `$nini-panel`, which is the page in light mode);
+   `$nini-ink` would sink into the background. The border is the state signal:
+   edge at rest, brand on focus / while a turn runs, faint when offline. */
 PromptArea {
     height: 3;
     max-height: 8;
-    border: none;
-    border-bottom: solid $nini-edge;
-    background: transparent;
+    border: round $nini-edge;
+    background: $nini-overlay;
     color: $nini-text;
-    padding: 0;
-    margin: 1 2 0 2;
+    padding: 0 1;
+    margin: 1 2 1 2;
 }
 
 PromptArea:focus {
-    border: none;
-    border-bottom: solid $nini-brand;
+    border: round $nini-brand;
 }
 
+/* A live turn keeps the card lit even while the caret is elsewhere (static:
+   terminals do not animate; the only motion is the turn-status marker). */
+PromptArea.running {
+    border: round $nini-brand;
+}
+
+/* Offline: a dimmed edge, never an accent — it wins over :focus below. */
+PromptArea.offline {
+    border: round $nini-faint;
+}
+
+PromptArea.offline:focus {
+    border: round $nini-faint;
+}
+
+/* The hint line sits under the card and lines up with the card text column:
+   margin 2 + border 1 = 3 columns (the card adds its own 1-column padding). */
 #hint {
     height: 1;
     background: $nini-ink;
     color: $nini-dim;
-    padding: 0 2;
+    padding: 0 3;
 }
 
 /* --- modal screens --------------------------------------------------- */
