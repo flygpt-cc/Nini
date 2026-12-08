@@ -11,8 +11,14 @@
  *   | state       | 判据                                              | 文案       | 指示器 |
  *   | ----------- | ------------------------------------------------- | ---------- | ------ |
  *   | `streaming` | 本会话还有消息 `status === 'streaming'`（模型在吐 token） | 模型输出中 | 双点   |
- *   | `running`   | `session.status === 'running'` 但没有 streaming 消息（工具 / 等子代理） | 回合进行中 | 旋转环 |
+ *   | `running`   | `running`（回合在跑：已提交等 `turn.started`、请求在飞、或服务宣布 running），但没有 streaming 消息 | 回合进行中 | 旋转环 |
  *   | `idle`      | 其余（idle / error）                               | 沿用 `status.session.*` | 静态点 |
+ *
+ * 2026-12-08 用户报告：「会话头部在回合运行时显示「空闲」」。根因是这里只认
+ * `session.status`，而提交后到 `turn.started` 之间（agent 会话几百毫秒到几秒）
+ * 服务还没宣布 running；客户端漏一次 `session.updated` 更会一直停 idle。
+ * 所以 `running` 由调用方用 `turnIsRunning({pendingTurn, sending, status})` 合成
+ * （与停止按钮**同一个布尔**），本模块只消费它。
  *
  * `turnPhase` 里的细分（`thinking` / `tools` / `generating`）**只**折叠成这两态，
  * 不再各自出文案。
@@ -31,12 +37,18 @@ export interface TurnRunInput {
   sessionStatus: string;
   /** Any message of *this* session still has `status === 'streaming'`. */
   streamingMessage: boolean;
+  /**
+   * 回合级运行态：`turnIsRunning({ pendingTurn, sending, status })`。
+   * 已包含 `sessionStatus === 'running'`，所以调用方传了它就不要再单独判状态。
+   * 省略时退化为旧的 `sessionStatus === 'running'`（老调用点行为不变）。
+   */
+  running?: boolean;
 }
 
 /** The single judgement: streaming wins over plain running, everything else idle. */
 export function resolveTurnState(input: TurnRunInput): TurnRunState {
   if (input.streamingMessage) return 'streaming';
-  if (input.sessionStatus === 'running') return 'running';
+  if (input.running ?? (input.sessionStatus === 'running')) return 'running';
   return 'idle';
 }
 

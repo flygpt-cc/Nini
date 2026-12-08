@@ -1,0 +1,229 @@
+#!/usr/bin/env node
+/**
+ * 头部回合状态跟随「回合」，不是最后一条 session 行（2026-12-08）。
+ *
+ *   node apps/web/scripts/head-turn-status.test.mjs
+ *
+ * 用户报告：「会话头部在回合运行时显示「空闲」」。
+ *
+ * 根因：`TurnStatus` 只按 `session.status` + `streamingMessage` 判文案。提交到
+ * 服务的 `turn.started` 之间（普通会话约 0.2 s，agent 会话要等 ACP，可到数秒）
+ * `status` 仍是 `idle`；客户端若漏一次 `session.updated`，`status` 会一直停在
+ * idle，而回合实际在跑。
+ *
+ * 修法：`TurnStatus` 增加**必填** `running`，由调用方用
+ * `turnIsRunning({ pendingTurn, sending, status })` 合成 —— 与头部「停止」按钮
+ * 是同一个布尔，所以标签和按钮不可能再各说各话。
+ *
+ * 这里钉住七件事（纯函数 + 源码断言，不启浏览器）：
+ *   1. idle + pendingTurn → 回合进行中（不是空闲）；
+ *   2. idle + sending → 同上；
+ *   3. status=running（无 pending）→ 回合进行中；
+ *   4. streaming 消息优先于 running → 模型输出中；
+ *   5. turn.finished（pending 撤掉、status 回 idle）→ 空闲；
+ *   6. 停止按钮与状态由同一个 `turnRunning` 驱动，pending 窗口可见、结束后消失；
+ *   7. 回归：渲染分支与 reduced-motion 规则不变（色块 + 文案）。
+ */
+
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { compileForNode } from './lib/compile-ts.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.resolve(here, '..');
+const read = (...segments) => readFileSync(path.join(webDir, 'src', ...segments), 'utf8');
+
+const SRC = path.join(webDir, 'src');
+const build = await compileForNode(
+  [path.join(SRC, 'lib/turnStatus.ts'), path.join(SRC, 'lib/pendingTurn.ts')],
+  'nini-head-turn-status-',
+);
+const { setLang, t } = await build.load('lib/i18n.js');
+const { turnStatusView } = await build.load('lib/turnStatus.js');
+const { turnIsRunning } = await build.load('lib/pendingTurn.js');
+
+const css = read('index.css');
+const chatView = read('components', 'ChatView.tsx');
+const component = read('components', 'TurnStatus.tsx');
+
+setLang('zh');
+
+/**
+ * 头部这一刻渲染成什么 —— 和 `ChatView` 完全相同的合成方式：
+ * `running` 由 `turnIsRunning` 给出，交给 `turnStatusView`。
+ */
+function headerAt({ status, pendingTurn = false, sending = false, streamingMessage = false }) {
+  const running = turnIsRunning({ pendingTurn, sending, status });
+  return { running, ...turnStatusView({ sessionStatus: status, streamingMessage, running }) };
+}
+
+const IDLE_TEXT = t('status.session.idle');
+const RUNNING_TEXT = t('chat.status.running');
+const STREAMING_TEXT = t('chat.status.streaming');
+
+assert.equal(IDLE_TEXT, '空闲', 'idle 文案前提');
+assert.equal(RUNNING_TEXT, '回合进行中', 'running 文案前提');
+assert.equal(STREAMING_TEXT, '模型输出中', 'streaming 文案前提');
+
+/* ------------------------------------------------- 1. pending 窗口不是空闲 */
+
+test('1. status=idle 但 pendingTurn=true（已提交、turn.started 未到）→ 回合进行中，不是空闲', () => {
+  const view = headerAt({ status: 'idle', pendingTurn: true });
+
+  assert.equal(view.running, true, 'pendingTurn 必须算回合在跑');
+  assert.equal(view.state, 'running');
+  assert.equal(view.text, RUNNING_TEXT);
+  assert.notEqual(view.text, IDLE_TEXT, '头部不能显示「空闲」');
+  assert.equal(view.indicator, 'ring');
+  assert.equal(view.animated, true);
+});
+
+/* ------------------------------------------------------ 2. 请求在飞同样不是空闲 */
+
+test('2. status=idle 但 sending=true（POST …/prompt 还在飞）→ 回合进行中，不是空闲', () => {
+  const view = headerAt({ status: 'idle', sending: true });
+
+  assert.equal(view.running, true, 'sending 必须算回合在跑');
+  assert.equal(view.state, 'running');
+  assert.equal(view.text, RUNNING_TEXT);
+  assert.notEqual(view.text, IDLE_TEXT);
+  assert.equal(view.indicator, 'ring');
+});
+
+/* ------------------------------------------ 3. 服务宣布 running，无 pending 也行 */
+
+test('3. status=running（没有 pendingTurn）→ 回合进行中 + 旋转环', () => {
+  const view = headerAt({ status: 'running' });
+
+  assert.equal(view.running, true);
+  assert.equal(view.state, 'running');
+  assert.equal(view.text, RUNNING_TEXT);
+  assert.equal(view.indicator, 'ring');
+  assert.equal(view.animated, true);
+
+  // 老调用点（只给 sessionStatus）退化为旧行为，不会因为新字段翻脸。
+  assert.equal(
+    turnStatusView({ sessionStatus: 'running', streamingMessage: false }).state,
+    'running',
+  );
+});
+
+/* ------------------------------------------------ 4. streaming 优先于 running */
+
+test('4. 有 streaming 消息 → 模型输出中（优先于 running）', () => {
+  const fromPending = headerAt({ status: 'idle', pendingTurn: true, streamingMessage: true });
+  assert.equal(fromPending.state, 'streaming');
+  assert.equal(fromPending.text, STREAMING_TEXT);
+  assert.equal(fromPending.indicator, 'dots');
+
+  const fromStatus = headerAt({ status: 'running', streamingMessage: true });
+  assert.equal(fromStatus.state, 'streaming');
+  assert.equal(fromStatus.text, STREAMING_TEXT);
+  assert.notEqual(fromStatus.text, RUNNING_TEXT, '同一时刻只报一态');
+});
+
+/* ---------------------------------------------------- 5. turn.finished 回空闲 */
+
+test('5. turn.finished 后（pendingTurn=false、status=idle）→ 空闲', () => {
+  const view = headerAt({ status: 'idle', pendingTurn: false, sending: false });
+
+  assert.equal(view.running, false);
+  assert.equal(view.state, 'idle');
+  assert.equal(view.text, IDLE_TEXT);
+  assert.equal(view.indicator, 'dot');
+  assert.equal(view.animated, false);
+});
+
+/* --------------------------------- 6. 停止按钮与状态同一个 turnRunning 驱动 */
+
+test('6. 头部「停止」在 pending 窗口可见、回合结束后消失（与状态同一个布尔）', () => {
+  // 源码：ChatView 只合成一次 turnRunning，状态标签和停止按钮都用它。
+  assert.match(
+    chatView,
+    /const turnRunning = turnIsRunning\(\{ pendingTurn, sending, status: session\.status \}\);/,
+    'turnRunning 必须是 turnIsRunning 的唯一合成点',
+  );
+  assert.match(
+    chatView,
+    /<TurnStatus sessionId=\{session\.id\} status=\{session\.status\} running=\{turnRunning\} \/>/,
+    '状态标签消费 turnRunning',
+  );
+  const stopAt = chatView.indexOf('data-chat-stop="1"');
+  assert.ok(stopAt > 0, '停止按钮还在头部');
+  const guard = chatView.slice(Math.max(0, stopAt - 600), stopAt);
+  assert.match(
+    guard,
+    /\{turnRunning && \(/,
+    "停止按钮由 turnRunning 守卫，不是 session.status === 'running'",
+  );
+  assert.doesNotMatch(guard, /session\.status === 'running'/, '停止按钮不能再直接看裸会话状态');
+
+  // 组件把 running 原样交给判定，不给默认值（漏传 = 编译错误）。
+  assert.match(component, /running: boolean;/, 'TurnStatus 的 running 必填');
+  assert.match(
+    component,
+    /turnStatusView\(\{ sessionStatus: status, streamingMessage, running \}\)/,
+  );
+
+  // 行为：三个来源覆盖「提交 → 回合结束」，按钮与标签同进同出。
+  const windowTimeline = [
+    headerAt({ status: 'idle', sending: true }), // 请求在飞
+    headerAt({ status: 'idle', pendingTurn: true }), // 等 turn.started
+    headerAt({ status: 'running', pendingTurn: true }), // 交接瞬间
+    headerAt({ status: 'running' }), // 回合在跑
+    headerAt({ status: 'idle' }), // 回合结束
+  ];
+  assert.deepEqual(
+    windowTimeline.map((view) => view.running),
+    [true, true, true, true, false],
+    '停止按钮可见性：端点前后都不闪',
+  );
+  assert.deepEqual(
+    windowTimeline.map((view) => view.text),
+    [RUNNING_TEXT, RUNNING_TEXT, RUNNING_TEXT, RUNNING_TEXT, IDLE_TEXT],
+  );
+});
+
+/* --------------------------------------- 7. 渲染分支 / reduced-motion 不变 */
+
+test('7. 回归：仍是一套色块 + 文案，reduced-motion 只关动效', () => {
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.tsx') || entry.name.endsWith('.ts')) files.push(full);
+    }
+  };
+  walk(SRC);
+  const callSites = files.filter((file) => readFileSync(file, 'utf8').includes('<TurnStatus '));
+  assert.deepEqual(
+    callSites.map((file) => path.relative(SRC, file)),
+    ['components/ChatView.tsx'],
+    'TurnStatus 只有头部一个渲染点，且已传 running',
+  );
+
+  // 三个指示器分支、一个根节点、文案来自 view.text —— 视觉结构没动。
+  assert.equal((component.match(/view\.indicator === '/g) ?? []).length, 3);
+  assert.match(component, /data-turn-status=\{view\.state\}/);
+  assert.match(component, /className=\{clsx\('dot', `dot-\$\{status\}`\)\}/);
+  assert.match(component, /<span className="turn-status-text">\{view\.text\}<\/span>/);
+  assert.match(component, /data-animated=\{view\.animated \? '1' : '0'\}/);
+
+  // reduced-motion 仍然只把动画/过渡关掉，颜色与文案不受影响。
+  const at = css.indexOf('@media (prefers-reduced-motion: reduce)', css.indexOf('.turn-status {'));
+  assert.ok(at > 0, 'reduced-motion block 必须在 .turn-status 之后');
+  const reduced = css.slice(at, css.indexOf('\n}\n', at) + 1);
+  assert.match(reduced, /\.turn-status,[\s\S]*?animation:\s*none/);
+  assert.match(reduced, /\.turn-status-ring\s*\{[\s\S]*?animation:\s*none/);
+  assert.doesNotMatch(reduced, /color:/, 'reduce 下不改颜色（色块仍是品牌色）');
+  assert.match(
+    css,
+    /\.turn-status\[data-animated='1'\] \.turn-status-text\s*\{[^}]*color:\s*var\(--accent-text\)/,
+    '两态的品牌色在 media query 之外',
+  );
+});
