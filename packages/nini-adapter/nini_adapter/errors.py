@@ -158,6 +158,26 @@ class RenameUnsupported(AdapterFailed):
     http_status = 501
 
 
+class CwdUnsupported(AdapterFailed):
+    """The agent a session was routed to cannot **move** it to another directory (R2).
+
+    `PATCH /api/sessions/{id} {"cwd": …}` is a core-store fact: the directory the
+    next turn runs in, and the project row the session files under. Core serves it
+    through ``update_session``; an ACP bridge (opencode, a stock adapter proxy)
+    owns its own workspace and has no such hook, so the move is refused here.
+
+    It subclasses :class:`AdapterFailed` (callers catching adapter errors still see
+    it) but carries ``501`` / ``cwd_unsupported`` — the exact code the single-core
+    route answers when the runtime has no ``update_session`` at all. The service's
+    ``NiniError`` handler maps ``http_status`` verbatim, so the multi-agent answer
+    reads the same as the single-agent one: an unsupported optional capability is
+    ``501 + <name>_unsupported``, never a 500 and never a silent success.
+    """
+
+    code = "cwd_unsupported"
+    http_status = 501
+
+
 class LoopUnsupported(AdapterFailed):
     """The agent a session was routed to cannot run loop mode (``/loop``).
 
@@ -230,6 +250,7 @@ __all__ = [
     "AdapterSessionBusy",
     "AdapterTimeout",
     "AdapterUnavailable",
+    "CwdUnsupported",
     "DeliveryUnsupported",
     "LoopUnsupported",
     "ModelSwitchUnsupported",
