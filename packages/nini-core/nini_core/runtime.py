@@ -1939,6 +1939,20 @@ class RuntimeBase:
         """Continue a paused run (a restart always restores it as paused)."""
         return await self.loop.resume(session_id)
 
+    async def pause_loop(self, session_id: str) -> dict[str, Any]:
+        """Stop opening rounds, keep the grant (design §3.4); pause ≠ stop."""
+        return await self.loop.pause(session_id)
+
+    async def done_loop(self, session_id: str) -> dict[str, Any]:
+        """The user judges the run complete: clears the bypass, then aborts."""
+        return await self.loop.done(session_id)
+
+    async def loop_audit(
+        self, session_id: str, *, last: int = 50, round: int | None = None
+    ) -> list[dict[str, Any]]:
+        """The newest auto-approvals of one session, read from the event log."""
+        return await self.loop.audit(session_id, last=last, round=round)
+
     async def loop_status(self, session_id: str) -> dict[str, Any] | None:
         """Current loop state, or ``None``; disk state comes back as ``paused``."""
         return await self.loop.status(session_id)

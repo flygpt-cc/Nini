@@ -637,6 +637,13 @@ class Store(Protocol):
     # to learn how a session's last turn ended.
     async def last_event(self, session_id: str, type: str) -> dict[str, Any] | None: ...
 
+    # Read model for `/loop` audit: the newest `limit` events of one session,
+    # optionally narrowed to one type, returned oldest-first so a client appends
+    # them in order. Same index as `last_event`, so no table scan.
+    async def events_for_session(
+        self, session_id: str, *, type: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]: ...
+
     async def count_since(self, since: int, until: int | None = None) -> int: ...
 
     # permissions
@@ -1504,6 +1511,30 @@ class SqliteStore:
         row = await cursor.fetchone()
         return self._event_row(row) if row else None
 
+    async def events_for_session(
+        self, session_id: str, *, type: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Newest ``limit`` events of one session, oldest-first.
+
+        The reverse of ``ORDER BY seq DESC`` is deliberate: an audit list reads
+        top-down in the order the calls happened, while "the last N" is still
+        answered by the index (``idx_events_session``) instead of a scan.
+        """
+        capped = max(int(limit), 0)
+        if type is None:
+            cursor = await self.db.execute(
+                "SELECT * FROM events WHERE session=? ORDER BY seq DESC LIMIT ?",
+                (session_id, capped),
+            )
+        else:
+            cursor = await self.db.execute(
+                "SELECT * FROM events WHERE session=? AND type=? ORDER BY seq DESC LIMIT ?",
+                (session_id, type, capped),
+            )
+        rows = [self._event_row(r) for r in await cursor.fetchall()]
+        rows.reverse()
+        return rows
+
     async def count_since(self, since: int, until: int | None = None) -> int:
         """How many rows have ``since < seq`` (and ``seq <= until`` if given).
 
@@ -2328,6 +2359,17 @@ class MemoryStore:
             if event.get("session") == session_id and event.get("type") == type:
                 return dict(event)
         return None
+
+    async def events_for_session(
+        self, session_id: str, *, type: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        rows = [
+            dict(event)
+            for event in self.events
+            if event.get("session") == session_id and (type is None or event.get("type") == type)
+        ]
+        capped = max(int(limit), 0)
+        return rows[-capped:] if capped else []
 
     async def count_since(self, since: int, until: int | None = None) -> int:
         since = int(since)

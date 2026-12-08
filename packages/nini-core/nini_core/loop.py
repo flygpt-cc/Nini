@@ -26,6 +26,15 @@ approval and it cannot outlive the process. ``stop_loop``, daemon exit and any
 restart clear it; a loop read back from ``sessions.metadata`` comes back as
 ``paused`` and never resumes by itself.
 
+Lifecycle verbs
+---------------
+``pause`` stops opening rounds but **keeps** the grant (design §3.4: pause is not
+a stop), so ``resume`` continues without a new acknowledgement; ``done`` (the
+user judges the run complete) and ``stop`` both clear it. ``audit`` reads the
+``loop.auto_approved`` events back from the log -- tool name and argv digest
+only. The round ledger (``rounds``) is what a client renders next to the state;
+verification commands are not implemented, so ``checks`` is always empty.
+
 Phases
 ------
 ``round <= explore_rounds`` (2 by default) is ``explore``; later rounds are
@@ -58,6 +67,18 @@ RUNNING = "running"
 PAUSED = "paused"
 STOPPED = "stopped"
 DONE = "done"
+
+#: How many round records are kept in the state row. The loop state lives in
+#: ``sessions.metadata`` (a temporary home, see ``docs/API.md`` §21.9), so the
+#: history has to stay bounded: a 30-round default never reaches the cap, and a
+#: run that overrides ``max_rounds`` only loses the oldest rows of a list the UI
+#: never scrolls that far back in.
+MAX_ROUND_RECORDS = 200
+
+#: Why a round ended, when a *user* forced the run to finish. It is the state's
+#: ``last_reason``; the ``loop.finished`` event keeps the closed ``done`` reason
+#: and adds ``by: "user"`` so a client's reason switch stays exhaustive.
+USER_DONE = "user_done"
 
 DEFAULT_LOOP_BUDGETS: dict[str, Any] = {
     "max_rounds": 30,
@@ -275,6 +296,7 @@ class LoopController:
             "spent": {"rounds": 1, "no_progress": 0, "elapsed_ms": 0},
             "last_reason": None,
             "last_summary": "",
+            "rounds": [],
         }
         state["phase"] = compute_phase(1, effective)
         self._states[session_id] = state
@@ -310,6 +332,7 @@ class LoopController:
             self._awaiting.discard(session_id)
             state["status"] = STOPPED
             state["last_reason"] = str(reason)
+            self._close_round(state, str(reason), state.get("last_summary") or "")
             elapsed_ms = self._elapsed_ms(state)
             state["spent"]["elapsed_ms"] = elapsed_ms
             await self._persist(state)
@@ -348,8 +371,132 @@ class LoopController:
         state["spent"]["no_progress"] = 0
         self.permissions.begin_bypass(session_id)
         state["round"] = int(state["round"]) + 1
+        await self._publish(
+            "loop.resumed", session_id, {"round": int(state["round"]), "phase": state["phase"]}
+        )
         await self._begin_round(state)
         return self._public(state)
+
+    async def pause(self, session_id: str) -> dict[str, Any]:
+        """Stop opening rounds without ending the run (``/loop pause``).
+
+        A pause is **not** a stop (design §3.4): the tool bypass is deliberately
+        left in place, so ``resume`` continues under the same grant and the
+        client does not have to ask for a new acknowledgement. The round in
+        flight, if any, is allowed to finish -- what stops is the *next* round:
+        the state flip happens under the round lock, the same lock
+        :meth:`_begin_round` holds while it checks ``status``, so a round that
+        was already scheduled cannot slip in after this call returned.
+
+        Idempotent for an already-paused run (200, no duplicate event); a
+        finished/stopped run is a different lifecycle and answers
+        ``409 loop_not_running``.
+        """
+        state = self._states.get(session_id) or await self._load(session_id)
+        if state is None:
+            raise NiniError("no loop for this session", code="loop_not_found")
+        if state.get("status") == PAUSED:
+            return self._public(state)
+        if state.get("status") != RUNNING:
+            raise NiniError("loop is not running", code="loop_not_running")
+        async with self._round_lock(session_id):
+            if state.get("status") == PAUSED:
+                return self._public(state)
+            if state.get("status") != RUNNING:
+                raise NiniError("loop is not running", code="loop_not_running")
+            # Note: `permissions.end_bypass` is intentionally NOT called here.
+            state["status"] = PAUSED
+            state["spent"]["elapsed_ms"] = self._elapsed_ms(state)
+            await self._persist(state)
+            await self._publish(
+                "loop.paused",
+                session_id,
+                {"round": int(state["round"]), "phase": state["phase"]},
+            )
+        return self._public(state)
+
+    async def done(self, session_id: str) -> dict[str, Any]:
+        """The user judges the run complete (``/loop done``), bypass included.
+
+        Unlike :meth:`pause`, finishing drops the grant: the bypass is cleared
+        *before* the live turn is aborted, exactly like :meth:`stop`. The state's
+        ``last_reason`` is ``user_done`` (the user, not a check, decided); the
+        ``loop.finished`` event keeps the closed reason ``done`` and marks
+        ``by: "user"``. Idempotent for a run that is already done; a stopped run
+        is ``409 loop_not_running``.
+        """
+        state = self._states.get(session_id) or await self._load(session_id)
+        if state is None:
+            raise NiniError("no loop for this session", code="loop_not_found")
+        if state.get("status") == DONE:
+            return self._public(state)
+        if state.get("status") == STOPPED:
+            raise NiniError("loop is not running", code="loop_not_running")
+        async with self._round_lock(session_id):
+            if state.get("status") == DONE:
+                return self._public(state)
+            self.permissions.end_bypass(session_id)
+            self._awaiting.discard(session_id)
+            state["status"] = DONE
+            state["last_reason"] = USER_DONE
+            self._close_round(state, USER_DONE, state.get("last_summary") or "")
+            elapsed_ms = self._elapsed_ms(state)
+            state["spent"]["elapsed_ms"] = elapsed_ms
+            await self._persist(state)
+            await self._publish(
+                "loop.finished",
+                session_id,
+                {
+                    "reason": "done",
+                    "by": "user",
+                    "round": int(state["round"]),
+                    "phase": state["phase"],
+                    "elapsed_ms": elapsed_ms,
+                },
+            )
+        try:
+            await self.agent.abort(session_id, wait=True)
+        except Exception:  # noqa: BLE001 - finishing must never raise
+            log.debug("could not abort %s while finishing its loop", session_id, exc_info=True)
+        return self._public(state)
+
+    async def audit(
+        self, session_id: str, *, last: int = 50, round: int | None = None
+    ) -> list[dict[str, Any]]:
+        """The newest ``loop.auto_approved`` calls of one session, oldest-first.
+
+        Read-only: it queries the event log, never the loop state, so auditing a
+        session that never looped is an empty list rather than an error. ``last``
+        is clamped to ``1..200``; ``round`` narrows to one round. An item carries
+        only what the design allows (design §3.2): the tool name, the argv
+        digest (never the argv), the timestamp and the round.
+        """
+        capped = min(200, max(1, int(last)))
+        want_round = None if round is None else int(round)
+        # With a round filter the window has to be wider than `last`: the last N
+        # *matching* rows are not the last N rows.
+        window = 200 if want_round is not None else capped
+        try:
+            events = await self.store.events_for_session(
+                session_id, type="loop.auto_approved", limit=window
+            )
+        except AttributeError:  # pragma: no cover - an older store port
+            return []
+        items: list[dict[str, Any]] = []
+        for event in events:
+            data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            event_round = data.get("round")
+            if want_round is not None and event_round != want_round:
+                continue
+            items.append(
+                {
+                    "tool": data.get("tool"),
+                    "argv_digest": data.get("argv_digest"),
+                    "at": data.get("at") or event.get("ts"),
+                    "round": event_round,
+                }
+            )
+        return items[-capped:]
 
     async def status(self, session_id: str) -> dict[str, Any] | None:
         """Current state, or ``None``; a state read back from disk is ``paused``."""
@@ -364,14 +511,18 @@ class LoopController:
     async def on_turn_finished(self, session_id: str, reason: str) -> dict[str, Any] | None:
         """Decide the next round after a round's turn ended.
 
-        A no-op unless this controller is ``running`` and the finished turn is
-        the one it scheduled. Budget order is explicit: rounds, wall clock,
-        no-progress -- so a single-round run always reports ``budget_rounds``
-        rather than whatever else happened to be true as well.
+        A no-op unless this controller scheduled the finished turn. Budget order
+        is explicit: rounds, wall clock, no-progress -- so a single-round run
+        always reports ``budget_rounds`` rather than whatever else happened to be
+        true as well.
+
+        A *paused* run still accounts for the turn it had in flight: the round
+        record is closed (its reason/steps are part of the audit trail), only the
+        next round is not opened.
         """
         state = self._states.get(session_id)
-        if state is None or state.get("status") != RUNNING:
-            return self._public(state) if state is not None else None
+        if state is None:
+            return None
         if session_id not in self._awaiting:
             return self._public(state)
         if self.agent.is_running(session_id):
@@ -383,6 +534,11 @@ class LoopController:
         tool_success = await self._turn_had_tool_success(summary)
         state["last_reason"] = turn_reason
         state["last_summary"] = _summarize_turn(summary, tool_success)
+        self._close_round(state, turn_reason, state["last_summary"])
+        if state.get("status") != RUNNING:
+            # Paused between rounds: record the round, open nothing.
+            await self._persist(state)
+            return self._public(state)
         if turn_reason == "aborted":
             return await self._finish(state, "stopped")
         if turn_reason == "error":
@@ -412,9 +568,13 @@ class LoopController:
         self._round_locks.pop(session_id, None)
 
     def notify_turn_finished(self, session_id: str) -> None:
-        """Sync hook for the agent's done-callback: schedule the decision task."""
+        """Sync hook for the agent's done-callback: schedule the decision task.
+
+        Scheduled for a ``paused`` run too: the turn it had in flight must be
+        accounted for (``on_turn_finished`` closes its round, opens nothing).
+        """
         state = self._states.get(session_id)
-        if state is None or state.get("status") != RUNNING:
+        if state is None or state.get("status") not in {RUNNING, PAUSED}:
             return
         if session_id in self._finishing:
             return
@@ -458,6 +618,7 @@ class LoopController:
                 return
             state["phase"] = compute_phase(int(state["round"]), state["budgets"])
             state["spent"]["rounds"] = int(state["round"])
+            self._open_round(state)
             self._awaiting.add(session_id)
             await self._persist(state)
             # `loop.round` is awaited before the turn starts, so the event order
@@ -484,6 +645,7 @@ class LoopController:
         self._awaiting.discard(session_id)
         state["status"] = STOPPED if reason in {"stopped", "error"} else DONE
         state["last_reason"] = reason
+        self._close_round(state, reason, state.get("last_summary") or "")
         elapsed_ms = self._elapsed_ms(state)
         state["spent"]["elapsed_ms"] = elapsed_ms
         await self._persist(state)
@@ -509,6 +671,51 @@ class LoopController:
             return 0
         return max(0, int((self._clock() - started).total_seconds() * 1000))
 
+    # -- round ledger (what `GET /loop` shows as `rounds`) ------------------
+    def _open_round(self, state: dict[str, Any]) -> None:
+        """Append the record of the round that is about to start.
+
+        Bounded at :data:`MAX_ROUND_RECORDS`: the state lives in
+        ``sessions.metadata`` and must not grow without a ceiling.
+        """
+        records = state.setdefault("rounds", [])
+        records.append(
+            {
+                "round": int(state["round"]),
+                "phase": state["phase"],
+                "reason": None,
+                "steps": 0,
+                "started_at": iso_now(),
+                "finished_at": None,
+            }
+        )
+        if len(records) > MAX_ROUND_RECORDS:
+            del records[: len(records) - MAX_ROUND_RECORDS]
+
+    def _close_round(self, state: dict[str, Any], reason: str, summary: str) -> None:
+        """Stamp the round still open (the last record) with how it ended.
+
+        Only the record whose ``round`` matches the state closes: a round that
+        never started is never invented. ``steps`` comes from the mechanical
+        summary (``"<reason> · <n> steps · ..."``), never from prose.
+        """
+        records = state.get("rounds") or []
+        if not records:
+            return
+        last = records[-1]
+        if last.get("finished_at") is not None:
+            return
+        if int(last.get("round") or 0) != int(state.get("round") or 0):
+            return
+        last["reason"] = str(reason)
+        last["finished_at"] = iso_now()
+        marker = summary.split("·")
+        if len(marker) > 1:
+            try:
+                last["steps"] = int(marker[1].strip().split(" ")[0])
+            except (TypeError, ValueError):
+                pass
+
     def _public(self, state: dict[str, Any]) -> dict[str, Any]:
         return {
             "session": state["session"],
@@ -521,6 +728,10 @@ class LoopController:
             "spent": dict(state["spent"]),
             "last_reason": state.get("last_reason"),
             "last_summary": state.get("last_summary") or "",
+            "rounds": [dict(row) for row in state.get("rounds") or []],
+            # Verification (`--check` commands) is not implemented yet: an empty
+            # list is the honest answer, never a fabricated check.
+            "checks": [],
         }
 
     async def _persist(self, state: dict[str, Any]) -> None:
@@ -541,6 +752,7 @@ class LoopController:
                 "spent": dict(state["spent"]),
                 "last_reason": state.get("last_reason"),
                 "last_summary": state.get("last_summary") or "",
+                "rounds": [dict(row) for row in state.get("rounds") or []],
             }
             await self.store.update_session(session_id, metadata=meta)
         except Exception:  # noqa: BLE001 - persistence must never break a round
@@ -573,6 +785,7 @@ class LoopController:
             "spent": dict(raw.get("spent") or {"rounds": 0, "no_progress": 0, "elapsed_ms": 0}),
             "last_reason": raw.get("last_reason"),
             "last_summary": raw.get("last_summary") or "",
+            "rounds": [dict(row) for row in raw.get("rounds") or [] if isinstance(row, dict)],
         }
         self._states[session_id] = state
         await self._persist(state)
@@ -591,9 +804,11 @@ __all__ = [
     "DONE",
     "EXPLORE",
     "LOOP_METADATA_KEY",
+    "MAX_ROUND_RECORDS",
     "PAUSED",
     "RUNNING",
     "STOPPED",
+    "USER_DONE",
     "LoopController",
     "argv_digest",
     "compute_phase",
