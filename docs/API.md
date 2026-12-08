@@ -1040,7 +1040,7 @@ GET  /api/workspaces
 → {"roots": [{"id","path","name","git_common_dir","remote","created_at","last_used"}], "workspace": "..."}
 
 POST /api/workspaces
-{"path": "/Users/jerry/my-other-repo"}
+{"path": "/Users/jerry/my-other-repo", "name": "我的项目"}   # name 可选
 → 200 {"root": {...}}
 ```
 
@@ -1051,6 +1051,22 @@ POST /api/workspaces
   行写进 `projects` 表（`id = sha256(realpath)[:12]`，`name = "<basename>-<id[:8]>"`，
   与 v5 导入口径一致），重启后依旧有效。
 - 能力位：`GET /api/info.capabilities` 含 `workspaces`。
+
+#### `name`：可选的项目显示名（新建弹窗的「名称」）
+
+| 输入 | 处理 | 结果 |
+| --- | --- | --- |
+| 未提供（缺键 / `null`） | 不碰现有名字：首次登记用默认名，重复登记**保留**已存的名字 | `200` |
+| `"我的项目"` | `strip()` 后写入 `projects.name`；重复登记同名路径 → **改名**（`id` / `created_at` 不变） | `200` |
+| `"   "`（strip 后为空） | 视为未提供 | `200`（默认名 / 原名） |
+| 长度 > 64（strip 后） | `422 {"code":"validation_error","message":"name: … 1..64 …"}` | 422 |
+| 含控制字符（`Cc`，如 `\n` `\t` `\x00` `\x7f`） | `422 {"code":"validation_error"}` | 422 |
+
+- 长度按**字符**计（`len()`，不是字节），区间 `1..64`。
+- 幂等语义一句话：**`name` 提供就覆盖，不提供就不动**——重复登记绝不会清空用户改过的名字。
+- 回读：`GET /api/projects` 与 `GET /api/workspaces` 的 `name` 都是这里设置的值；
+  `POST` 的响应 `{"root": {...}}` 也直接带回它，客户端不必再猜。
+- 老客户端只发 `{"path"}`：行为与之前完全一致（默认名），不需要升级。
 
 ### 15.2 取消登记（`DELETE /api/workspaces`，R4.1）
 

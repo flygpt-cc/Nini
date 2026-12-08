@@ -938,13 +938,18 @@ class RuntimeBase:
             reverse=True,
         )
 
-    async def register_workspace(self, path: str | Path) -> dict[str, Any]:
+    async def register_workspace(self, path: str | Path, name: str | None = None) -> dict[str, Any]:
         """Make ``path`` writable, idempotently (same path never forks a row).
 
         The base implementation keeps the row in memory; :class:`SqliteRuntime`
         persists it into ``projects`` so a restart keeps the root.
+
+        ``name`` is the optional display label a client typed. It is applied
+        when given (a repeat registration renames the row); ``None`` keeps
+        whatever name the row already has — the default ``<basename>-<id[:8]>``
+        on first sight, a user-chosen name afterwards. It is never cleared.
         """
-        return self._remember_root(path)
+        return self._remember_root(path, name=name)
 
     async def unregister_workspace(self, path: str | Path) -> bool:
         """Drop a registered root; ``False`` when it was not registered (R4.1).
@@ -965,7 +970,7 @@ class RuntimeBase:
         """
         return {"total": 0, "sessions": []}
 
-    def _remember_root(self, path: str | Path) -> dict[str, Any]:
+    def _remember_root(self, path: str | Path, *, name: str | None = None) -> dict[str, Any]:
         resolved = real_path(path)
         key = str(resolved)
         now = iso_now()
@@ -974,6 +979,8 @@ class RuntimeBase:
             row = project_row(resolved, created_at=now, last_used=now)
         else:
             row = {**row, "last_used": now}
+        if name:
+            row["name"] = name
         self._project_roots[key] = row
         return row
 
@@ -3207,8 +3214,16 @@ class SqliteRuntime(RuntimeBase):
         rows = await self.store.list_projects()
         self._project_roots = {str(row["path"]): row for row in rows if row.get("path")}
 
-    async def register_workspace(self, path: str | Path) -> dict[str, Any]:
-        row = self._remember_root(path)
+    async def register_workspace(self, path: str | Path, name: str | None = None) -> dict[str, Any]:
+        row = self._remember_root(path, name=name)
+        if name is None:
+            # A repeat POST without a name must not reset a user-chosen one:
+            # the default name `project_row` just filled in is only a *seed*,
+            # the stored row wins when it already has a label.
+            stored = await self.store.find_project(row["path"])
+            if stored and stored.get("name"):
+                row = {**row, "name": stored["name"]}
+                self._project_roots[str(real_path(path))] = row
         await self.store.upsert_project(row)
         return row
 

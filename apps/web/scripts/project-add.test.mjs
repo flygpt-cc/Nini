@@ -188,12 +188,19 @@ async function fakeFetch(url, init) {
     }
     const typed = String(body?.path ?? '');
     const rootPath = typed.replace(/\/+$/, '');
+    // The daemon honours the optional `name`: the row it writes carries the
+    // typed label, and the default (`<basename>-<id[:8]>` in production)
+    // stands in when none was sent.
+    const typedName = String(body?.name ?? '').trim();
     const existing = projectRows.find((row) => row.path === rootPath);
-    if (existing) return jsonResponse({ root: existing });
+    if (existing) {
+      if (typedName) existing.name = typedName;
+      return jsonResponse({ root: existing });
+    }
     const row = {
       id: `prj_${rootPath.slice(rootPath.lastIndexOf('/') + 1)}`,
       path: rootPath,
-      name: rootPath.slice(rootPath.lastIndexOf('/') + 1),
+      name: typedName || rootPath.slice(rootPath.lastIndexOf('/') + 1),
       remote: null,
       sessions: 0,
       last_used: '2026-12-08T00:00:00.000Z',
@@ -406,7 +413,48 @@ test('the path is trimmed, and a blank path sends no request', async () => {
 });
 
 /* -------------------------------------------------------------------------- */
-/* 7. the pure helpers                                                       */
+/* 7. the optional name rides along — or is omitted entirely                  */
+/* -------------------------------------------------------------------------- */
+
+test('a typed name is sent, a blank one is not even a key', async () => {
+  reset();
+  await connect();
+  await flush();
+  calls.length = 0;
+
+  const named = await useStore.getState().addProject({
+    path: '  /work/branded  ',
+    name: '  我的项目  ',
+  });
+  await flush();
+  const post = calls.find((call) => call.path === '/api/workspaces');
+  assert.deepEqual(
+    post?.body,
+    { path: '/work/branded', name: '我的项目' },
+    'the trimmed label travels with the path',
+  );
+  assert.equal(named.ok, true);
+  assert.equal(named.project?.name, '我的项目', 'the list answers with the typed name');
+
+  reset();
+  await connect();
+  await flush();
+  calls.length = 0;
+
+  const plain = await useStore.getState().addProject({ path: '/work/plain', name: '   ' });
+  await flush();
+  const without = calls.find((call) => call.path === '/api/workspaces');
+  assert.deepEqual(without?.body, { path: '/work/plain' }, 'a blank name is dropped');
+  assert.equal(
+    Object.hasOwn(without?.body ?? {}, 'name'),
+    false,
+    'not `name: ""` — the daemon must keep/derive its default',
+  );
+  assert.equal(plain.ok, true);
+});
+
+/* -------------------------------------------------------------------------- */
+/* 8. the pure helpers                                                       */
 /* -------------------------------------------------------------------------- */
 
 test('workspaceRequestBody / addProjectFailure classify the wire', () => {
