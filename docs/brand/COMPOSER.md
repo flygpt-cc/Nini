@@ -24,7 +24,8 @@ transcript. The breathing room is part of the design, not leftover space.
 | --- | --- | --- | --- |
 | Card max width | unbounded (terminal width) | 940px | 940pt |
 | Margin, inline | **2 columns of page each side** (`1 2 … 2`) | **16px**, `<768px` → **12px** | 16pt, compact width → 12pt |
-| Margin, top / bottom | **1 row of page above and below** (`1 2 1 2`) | bottom **max(16px, env(safe-area-inset-bottom) + 8px)**; `<768px` → **max(12px, … + 8px)** | **max(12pt, safeAreaBottom + 8pt)** |
+| Margin, top | **1 row of page above** (`1 2 1 2`) | **12px** under the queue strip | 12pt |
+| Margin, bottom | **1 row of page below** (`1 2 1 2`) | **max(16px, env(safe-area-inset-bottom) + 8px)**; `<768px` → **max(12px, env(safe-area-inset-bottom) + 8px)** | **max(12pt, safeAreaBottom + 8pt)** |
 | Gap to transcript | 1 blank line | **12px** (`chat-scroll` bottom padding) | 12pt |
 | Card radius / border | **round border**, 1 cell, all four sides | **22px** / 1px `--border` on **all four sides** | 22pt / 1px on all four sides |
 | Card padding | **1 column** inside the border (`0 1`) | **14px 14px 10px** (top / inline / bottom: `--dock-pad` / `--dock-pad-bottom`) | 14pt / 14pt / 10pt |
