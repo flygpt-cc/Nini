@@ -90,7 +90,19 @@ test('fileInsertion: files close, directories drill down', () => {
 test('command set mirrors the web console', () => {
   assert.deepEqual(
     COMMANDS.map((command) => command.id),
-    ['new', 'sessions', 'model', 'stop', 'files', 'terminal', 'mcp', 'import', 'clear', 'help'],
+    [
+      'new',
+      'sessions',
+      'model',
+      'stop',
+      'compact',
+      'files',
+      'terminal',
+      'mcp',
+      'import',
+      'clear',
+      'help',
+    ],
   );
   assert.equal(filterCommands('')[0].id, 'new');
   assert.equal(filterCommands('mod')[0].id, 'model');

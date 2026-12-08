@@ -124,15 +124,17 @@ test('/stop 在空闲时只给中性 notice，一条请求都不发', async () =
 /* 3. 命令表：/stop 存在，且 /sto 能搜到                                         */
 /* -------------------------------------------------------------------------- */
 
-test('手机命令表包含 /stop（model 之后、files 之前），/sto 能搜到', () => {
+test('手机命令表包含 /stop（model 之后、/compact 之前），/sto 能搜到', () => {
   const ids = COMMANDS.map((command) => command.id);
   assert.equal(ids.indexOf('stop'), ids.indexOf('model') + 1);
-  assert.equal(ids.indexOf('files'), ids.indexOf('stop') + 1);
+  assert.equal(ids.indexOf('compact'), ids.indexOf('stop') + 1);
+  assert.equal(ids.indexOf('files'), ids.indexOf('compact') + 1);
   assert.deepEqual(ids, [
     'new',
     'sessions',
     'model',
     'stop',
+    'compact',
     'files',
     'terminal',
     'mcp',

@@ -3363,6 +3363,7 @@ COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("mcp", "tui.cmd.mcp"),
     PaletteCommand("import", "tui.cmd.import"),
     PaletteCommand("stop", "tui.cmd.stop"),
+    PaletteCommand("compact", "tui.cmd.compact"),
     PaletteCommand("loop", "tui.cmd.loop"),
     PaletteCommand("copy", "tui.cmd.copy"),
     PaletteCommand("clear", "tui.cmd.clear"),

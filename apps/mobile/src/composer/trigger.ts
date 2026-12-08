@@ -106,6 +106,7 @@ export const COMMANDS: MobileCommand[] = [
   { id: 'sessions', insert: '/sessions', descriptionKey: 'cmd.sessions.desc' },
   { id: 'model', insert: '/model', descriptionKey: 'cmd.model.desc' },
   { id: 'stop', insert: '/stop', descriptionKey: 'cmd.stop.desc' },
+  { id: 'compact', insert: '/compact', descriptionKey: 'cmd.compact.desc' },
   { id: 'files', insert: '/files', descriptionKey: 'cmd.files.desc' },
   { id: 'terminal', insert: '/terminal', descriptionKey: 'cmd.terminal.desc' },
   { id: 'mcp', insert: '/mcp', descriptionKey: 'cmd.mcp.desc' },
