@@ -36,6 +36,7 @@ from .errors import (
     AdapterFailed,
     AdapterProtocolError,
     AdapterSessionBusy,
+    AdapterSessionMissing,
     AdapterTimeout,
     AdapterUnavailable,
     ModelSwitchUnsupported,
@@ -762,6 +763,12 @@ class RemoteRuntime:
                 acp_message=_str_or_none(exc.data.get("acp_message")),
                 data=dict(exc.data),
             )
+        # `session_missing` is the same kind of detail: the agent lost the
+        # session (restart / deleted on its side) while Nini still has the row,
+        # so it must not become a bare `adapter_failed` 502 — the client needs
+        # the code to offer "start a new session" instead of "retry".
+        if exc.data.get("code") == "session_missing":
+            return AdapterSessionMissing(exc.message, data=dict(exc.data))
         return AdapterFailed(f"[{exc.name}] {exc.message}")
 
     # -------------------------------------------------------------- Runtime API

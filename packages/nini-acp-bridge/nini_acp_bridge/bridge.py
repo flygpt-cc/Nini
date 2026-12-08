@@ -17,7 +17,7 @@ Nine methods map onto ACP (see ``docs/ACP-BRIDGE.md`` for the full table)::
     sessions.delete       → the local index + transcripts only (never ACP session/delete)
     messages.list         → sqlite transcript, paged (session/load on first read)
     snapshot              → sqlite transcript, latest page (session/load on first read)
-    prompt                → session/prompt; returns the user message id at once
+    prompt                → ACP session/load when the agent process lacks the id (+ session/prompt)
     abort                 → session/cancel notification
     permissions.resolve   → answer to session/request_permission
 
@@ -50,6 +50,15 @@ message history never sits in Python memory — and every later read pages that
 store (≤1000 rows per response). ``session/load`` makes the agent replay its
 whole transcript synchronously before answering, which is the only end-of-replay
 marker ACP gives us.
+
+Having the transcript is **not** the same as the agent having the session. ACP
+sessions live in the agent process's memory, so after a bridge (or agent) restart
+an id exists only in ``transcripts.db`` and ``session/prompt`` answers
+``-32602 session not found``. ``prompt`` therefore calls
+:meth:`AcpBridge._ensure_acp_loaded` first: one ``session/load`` per agent
+process with a **null recorder** (nothing is written, nothing is emitted — the
+rows are already here), and ``session_missing`` when the agent really no longer
+knows the id.
 
 Deliberate non-goals: image parts, fork/resume, and any Nini business rule
 (queueing, budgets, approvals) — those stay in the host. Rename/pin (§32/§35)
@@ -135,6 +144,18 @@ table is frozen, so the extra detail rides in ``data`` (``code`` is overridden b
 :class:`AcpAuthRequired`) together with ``method`` / ``available`` / ``auth_url``.
 """
 
+SESSION_MISSING = "session_missing"
+"""``error.data.code`` for "the agent no longer knows this session id".
+
+ACP keeps its sessions **in memory**: a bridge restart (or an agent restart)
+leaves the id only in ``transcripts.db``, so ``session/prompt`` for it answers
+``-32602 Invalid params: session not found``. The numeric code stays
+``adapter_failed`` (-32012) for the same reason as :data:`AUTH_REQUIRED`; hosts
+switch on ``data.code`` instead of re-reading that JSON-RPC text.
+"""
+
+_SESSION_MISSING_TEXT = "这条会话在 {agent} 里已不存在（可能已在 agent 侧被删除）"
+
 
 class AcpAuthRequired(AdapterError):
     """The agent refuses to work until ACP ``authenticate`` succeeds.
@@ -170,6 +191,34 @@ class AcpAuthRequired(AdapterError):
         if acp_message:
             data["acp_message"] = acp_message
         super().__init__(message, data=data)
+
+
+class SessionMissing(AdapterError):
+    """The agent does not know this session id any more.
+
+    Raised **before** a turn starts (from :meth:`AcpBridge._ensure_acp_loaded`),
+    so the client gets a synchronous, typed answer instead of a turn whose first
+    frame is a bare ``-32602``. The numeric code stays ``adapter_failed``
+    (-32012) — the adapter contract's error table is frozen — and the
+    machine-readable reason rides in ``error.data.code`` (``session_missing``),
+    together with the agent's own words in ``acp_code`` / ``acp_message``.
+    """
+
+    code = ADAPTER_FAILED
+
+    def __init__(
+        self,
+        agent: str,
+        *,
+        acp_code: int | None = None,
+        acp_message: str | None = None,
+    ) -> None:
+        data: dict[str, Any] = {"code": SESSION_MISSING}
+        if acp_code is not None:
+            data["acp_code"] = acp_code
+        if acp_message:
+            data["acp_message"] = acp_message
+        super().__init__(_SESSION_MISSING_TEXT.format(agent=agent), data=data)
 
 
 MODEL_PROBE_SESSION = "__nini_model_probe__"
@@ -209,6 +258,21 @@ class _PendingPermission:
     tool: str
     options: list[dict[str, Any]]
     future: asyncio.Future[dict[str, Any]]
+
+
+class _NullRecorder:
+    """A ``session/load`` recorder that persists nothing (and emits nothing).
+
+    ``_ensure_acp_loaded`` replays a transcript only to make the *agent* accept a
+    prompt for this id: the frames are already in ``transcripts.db`` (that is
+    exactly why nothing loaded the id in the first place), so writing them again
+    would duplicate every message, and emitting them would re-render a history
+    the client already has. ``_on_session_update`` prefers a registered recorder
+    over emitting events, so a null one is the "consume, do not record" switch.
+    """
+
+    def feed(self, update: Mapping[str, Any]) -> None:
+        return None
 
 
 class AcpBridge(AdapterServer):
@@ -302,6 +366,15 @@ class AcpBridge(AdapterServer):
         self._load_locks: dict[str, asyncio.Lock] = {}
         self._created: OrderedDict[str, None] = OrderedDict()
         """Sessions this process created: they have no cold ACP history to load."""
+        self._acp_loaded: set[str] = set()
+        """Ids the **live agent process** accepts a ``session/prompt`` for.
+
+        ACP sessions are in-memory on the agent side, so this is per (bridge,
+        agent) *process*, not per transcript: ``transcripts.db`` says "we have
+        the messages" and this set says "the agent has the session". A restart
+        clears it (a fresh set here, ``clear()`` in :meth:`_on_agent_exit`) and
+        the next prompt re-loads the id — see :meth:`_ensure_acp_loaded`.
+        """
 
         self.supervisor = AcpSupervisor(
             command,
@@ -728,6 +801,10 @@ class AcpBridge(AdapterServer):
         self._created.move_to_end(session.id)
         while len(self._created) > SESSION_INDEX_CAPACITY:
             self._created.popitem(last=False)
+        # `session/new` just put this id in the agent's memory: a prompt may use
+        # it without a re-load (and must not, `session/load` would replay a
+        # transcript the agent does not have yet).
+        self._acp_loaded.add(session.id)
         await self._event("session.created", session_id, {"session": session_to_wire(session)})
         return session
 
@@ -898,6 +975,7 @@ class AcpBridge(AdapterServer):
         if task is not None:
             task.cancel()
         self._turns.pop(session_id, None)
+        self._acp_loaded.discard(session_id)
         self.store.pop(session_id)
         self.index.remove(session_id)
         self.history.delete_session(session_id)
@@ -1294,6 +1372,8 @@ class AcpBridge(AdapterServer):
             writer.upsert_session(session)
             writer.mark_loaded(session_id)
             writer.commit()
+            # The agent just replayed this session, so it can take a prompt.
+            self._acp_loaded.add(session_id)
         finally:
             self._loading.pop(session_id, None)
             if writer is not self.history:
@@ -1305,6 +1385,69 @@ class AcpBridge(AdapterServer):
         # Otherwise the metadata stays in transcripts.db only: a loaded agent
         # history session must not leak into sessions.list (Nini-created only).
         return "loaded"
+
+    async def _ensure_acp_loaded(self, session_id: str) -> None:
+        """Make the live agent process accept ``session/prompt`` for *session_id*.
+
+        ACP keeps sessions in the agent's memory, so ``session/load`` is the only
+        way to hand it an id it did not create in *this* process. The read path
+        (``messages.list`` / ``snapshot``) is a different question: it answers
+        from ``transcripts.db`` and returns ``local`` as soon as rows exist —
+        which, after a bridge restart, is exactly why nothing ever loaded the id
+        and the first prompt died on ``-32602 session not found``.
+
+        So this is deliberately *not* part of :meth:`_ensure_history`: no
+        transcript is written (an empty recorder swallows the replay — the rows
+        are already here) and no ``message.created`` is emitted. It only asks
+        "does the agent know this id yet?" and answers by loading it once per
+        agent process.
+        """
+        if session_id in self._acp_loaded:
+            return
+        await self._ensure_agent()
+        if not self._load_supported():
+            # An agent that never advertised `loadSession` has only the prompt
+            # door itself: keep the pre-existing behaviour instead of inventing
+            # a method call it cannot answer.
+            return
+        meta = self._known_session(session_id)
+        cwd = (meta.cwd if meta is not None else None) or self.workspace or os.getcwd()
+        lock = self._load_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            if session_id in self._acp_loaded:
+                return
+            recorder = _NullRecorder()
+            self._loading[session_id] = recorder
+            try:
+                await self._call(
+                    "session/load",
+                    {"sessionId": session_id, "cwd": cwd, "mcpServers": []},
+                )
+            except AcpError as exc:
+                if exc.code == -32601:
+                    # Advertised `loadSession`, does not implement it: the prompt
+                    # is the only door, exactly as before this check existed.
+                    log.info("ACP cannot load %s (%s); prompting blind", session_id, exc)
+                    return
+                log.info("ACP has no session %s to load (%s)", session_id, exc)
+                raise SessionMissing(
+                    self._agent_label, acp_code=exc.code, acp_message=exc.message
+                ) from None
+            except (AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
+                # Not "the session is gone": the agent could not replay it. Keeping
+                # that distinction is what stops a transient failure from telling
+                # the user their conversation was deleted.
+                raise self._failure("session/load", exc) from None
+            finally:
+                if self._loading.get(session_id) is recorder:
+                    self._loading.pop(session_id, None)
+            self._acp_loaded.add(session_id)
+
+    @property
+    def _agent_label(self) -> str:
+        """What to call the agent in a user-facing sentence."""
+        name = self.agent_info.get("name")
+        return name if isinstance(name, str) and name.strip() else self.name
 
     def _session_view(self, session_id: str) -> Session:
         meta = self._known_session(session_id)
@@ -1377,6 +1520,12 @@ class AcpBridge(AdapterServer):
         if client_request_id and key in self._prompt_keys:
             return self._prompt_keys[key]
 
+        # The agent must know the id *before* `session/prompt`: after a bridge or
+        # agent restart it only exists in transcripts.db, and ACP answers -32602
+        # for it. Loading first also keeps a failed load out of the transcript —
+        # a user message that can never be sent would stay there forever.
+        await self._ensure_acp_loaded(session_id)
+
         user = Message(id=self.new_id("msg"), session=session_id, role="user")
         user.parts = [Part(id=self.new_id("prt"), message_id=user.id, type="text", text=text)]
         for item in attachments or []:
@@ -1446,7 +1595,25 @@ class AcpBridge(AdapterServer):
                 state, turn, reason=TurnReason.ERROR, usage=None, error=str(exc)
             )
         except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
-            await self._event("error", turn.session_id, {"code": "acp_error", "message": str(exc)})
+            # The agent dropping the session mid-flight (it restarted, or the user
+            # deleted the conversation on the agent side) is a *different* failure
+            # from a bad turn: name it, and forget the id so the next prompt
+            # re-loads it instead of failing the same way forever.
+            if _is_missing_session(exc):
+                self._acp_loaded.discard(turn.session_id)
+                await self._event(
+                    "error",
+                    turn.session_id,
+                    {
+                        "code": SESSION_MISSING,
+                        "message": _SESSION_MISSING_TEXT.format(agent=self._agent_label),
+                        "acp_message": str(exc),
+                    },
+                )
+            else:
+                await self._event(
+                    "error", turn.session_id, {"code": "acp_error", "message": str(exc)}
+                )
             await self._finish_turn(
                 state, turn, reason=TurnReason.ERROR, usage=None, error=str(exc)
             )
@@ -1679,6 +1846,9 @@ class AcpBridge(AdapterServer):
 
     async def _on_agent_exit(self, reason: str) -> None:
         log.warning("ACP agent exited: %s", reason)
+        # A new agent process knows none of the ids the old one had in memory: a
+        # session created here must be loaded again before it can be prompted.
+        self._acp_loaded.clear()
 
     # ---------------------------------------------------------------- updates
     async def _forward_auth_url(self, method: str, params: Mapping[str, Any]) -> bool:
@@ -1966,6 +2136,20 @@ class AcpBridge(AdapterServer):
 
 def _dump(part: Part) -> dict[str, Any]:
     return part.model_dump(mode="json")
+
+
+def _is_missing_session(exc: BaseException) -> bool:
+    """True for the agent's "I do not have this session any more" rejection.
+
+    opencode answers ``-32602 Invalid params: session not found: ses_…``, and
+    other agents say ``unknown session`` / ``session not found``. The text is
+    the only common marker (the numeric code is shared with every other
+    "invalid params"), so match on it — case-insensitively, and only for a real
+    ACP error object.
+    """
+    if not isinstance(exc, AcpError):
+        return False
+    return "session not found" in (exc.message or "").lower()
 
 
 def _is_auth_error(exc: BaseException) -> bool:
