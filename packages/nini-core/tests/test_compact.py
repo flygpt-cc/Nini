@@ -394,3 +394,30 @@ async def test_a_deleted_floor_is_ignored_and_the_summary_still_applies(tmp_path
         for record in caplog.records
     ), "a deleted floor is warned about once"
     await runtime.stop()
+
+
+async def test_a_huge_segment_is_trimmed_from_the_oldest_side(tmp_path, caplog):
+    """The summary request never exceeds 60k chars: the oldest lines go first."""
+    runtime, provider = await make_runtime(tmp_path)
+    session = await runtime.create_session("huge")
+    # One message renders at the 800-char cap, so 120 rows x ~806 chars is ~97k of
+    # rendered text — well over the 60k a single summary request may carry.
+    for index in range(120):
+        role = "user" if index % 2 == 0 else "assistant"
+        await store_message(
+            runtime.store, session.id, role, f"huge {index} " + "z" * 3000, index=index
+        )
+
+    caplog.set_level(logging.INFO, logger="nini_core.agent")
+    provider.queue(text_turn("SUMMARY-ALPHA"))
+    await runtime.compact(session.id, keep=6)
+
+    _, prompt = summary_input(provider)
+    assert len(prompt) <= 60_000, "the rendered segment is capped at 60k characters"
+    assert "huge 119" not in prompt, "the kept tail is not part of the segment"
+    assert "huge 113" in prompt, "the newest folded message stays in the segment"
+    assert "huge 0 " not in prompt, "the oldest lines were dropped first"
+    assert any("oldest rendered line(s)" in record.getMessage() for record in caplog.records), (
+        "the engine says how much of the segment it dropped"
+    )
+    await runtime.stop()
