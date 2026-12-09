@@ -712,10 +712,18 @@ const SESSION_PAGE = 30;
  * another page may exist (and the first empty page ends the list — see
  * `loadMoreSessions`, which never loops on a service that ignores `before`).
  */
-function sessionPageState(page: SessionsPage): { hasMore: boolean; cursor: string | null } {
+function sessionPageState(
+  page: SessionsPage,
+  limit: number = SESSION_PAGE,
+): { hasMore: boolean; cursor: string | null } {
   const last = page.length > 0 ? page[page.length - 1] : undefined;
+  // A service that answered with **more** rows than were asked for cannot page
+  // (`?agent=` returns the cursor-less union in one shot): the "full page may
+  // mean another page" heuristic would otherwise show a dead "load more" row
+  // and re-read the same list forever.
+  const oversized = page.length > limit;
   return {
-    hasMore: page.hasMore === true || page.length >= SESSION_PAGE,
+    hasMore: !oversized && (page.hasMore === true || page.length >= limit),
     cursor: page.nextBefore ?? last?.updated_at ?? null,
   };
 }

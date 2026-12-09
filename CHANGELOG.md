@@ -17,6 +17,8 @@
   no session yet. Before this, a non-git directory added via `POST
   /api/workspaces` never appeared in the switcher, so the list stayed on the old
   project
+- the session list no longer offers a dead "load more" row when the service
+  answers with more rows than were asked for (`?agent=`'s cursor-less union)
 - `?agent=` returns the agent's **whole** session list (the union has no cursor;
   the old `matches[:size]` slice made every session past page one unreachable)
 - a mid-turn message (插话) to an opencode session is **delivered** instead of
