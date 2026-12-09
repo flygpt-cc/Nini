@@ -9653,7 +9653,9 @@ button.context-chip[aria-expanded='true'] {
    the window is opened. */
 .git-fab {
   position: fixed;
-  z-index: 59;
+  /* Above the window (60): the ball must stay clickable to toggle it closed,
+     and its default corner is the same one the window opens in. */
+  z-index: 61;
   width: 44px;
   height: 44px;
   display: flex;
