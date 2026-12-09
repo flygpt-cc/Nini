@@ -45,6 +45,11 @@
 
 ### Fixed
 
+- opening a conversation no longer looks like it "lost" turns outside the first
+  page: the first snapshot carries 100 messages and the store backfills a few
+  older pages in the background (bounded), so an ordinary session is complete on
+  open (a 148-message session now shows its 08:30 「工程规范」 turns immediately)
+
 - a daemon restarted mid-turn no longer leaves the session stuck at **running**:
   boot resets every `status='running'` row to `idle` and labels the half-written
   assistant message `interrupted` (a partial answer that did stream is kept), so

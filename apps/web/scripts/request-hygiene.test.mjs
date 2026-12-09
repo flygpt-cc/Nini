@@ -242,6 +242,9 @@ test('StrictMode double effect: two concurrent connectLive → one of each reque
 
   const paths = calls.map((call) => call.path);
   assert.equal(paths.filter((p) => p === '/api/info').length, 1, 'info once');
+  // The first page is 100 messages; a longer session then backfills a few pages
+  // in the background (bounded), which is why older turns are present without a
+  // scroll — 用户反馈「几个回合看起来丢了」正是首屏 50 条之外的那几轮。
   assert.equal(paths.filter((p) => p === '/api/sessions').length, 1, 'sessions once');
   assert.equal(paths.filter((p) => p.endsWith('/snapshot')).length, 1, 'snapshot once');
   assert.equal(FakeWebSocket.instances.length, 1, 'exactly one WS');

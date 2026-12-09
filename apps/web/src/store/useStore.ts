@@ -770,7 +770,7 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
  * (`INITIAL_PAGE`) and scrolling up asks for the page before it (`OLDER_PAGE`), so
  * a 1000-message session never mounts 1000 rows.
  */
-const INITIAL_PAGE = 50;
+const INITIAL_PAGE = 100;
 const OLDER_PAGE = 50;
 /** Session list: 30 rows on first paint, 30 more per scroll-to-bottom. */
 const SESSION_PAGE = 30;
@@ -780,6 +780,28 @@ const SESSION_PAGE = 30;
  * a directory already known not to be a repository is not asked again.
  */
 const gitProbeCache = new Map<string, GitProbe | null>();
+/**
+ * Fill the older pages of one conversation without waiting for a scroll.
+ *
+ * Bounded (a few pages) and single-flight per session: a 5000-message session
+ * still opens fast, while an ordinary one is fully present after the first paint.
+ */
+async function backfillHistory(get: () => WebStore, sessionId: string): Promise<void> {
+  if (historyBackfill.has(sessionId)) return;
+  historyBackfill.add(sessionId);
+  try {
+    for (let page = 0; page < HISTORY_BACKFILL_PAGES; page += 1) {
+      const state = get();
+      if (state.activeSessionId !== sessionId) return;
+      if (!state.history[sessionId]?.hasMore) return;
+      const added = await get().loadOlder(sessionId);
+      if (added <= 0) return;
+    }
+  } finally {
+    historyBackfill.delete(sessionId);
+  }
+}
+
 /**
  * One write against the panel's repository, then a refresh. The daemon answers
  * git's own stderr (`422 git_failed`) — that text is the message the panel shows.
@@ -810,6 +832,17 @@ async function gitWrite(
 /** `root → last fetch (ms)`: auto-fetch at most once a minute per repository. */
 const gitFetchAt = new Map<string, number>();
 const GIT_FETCH_INTERVAL_MS = 60_000;
+/**
+ * Pages the store fills in after the first snapshot, in the background.
+ *
+ * 用户反馈（2026-12-09）：「有几条关于工程规范/代码规约的对话没有在置顶的会话
+ * 里，明明丢失了好几个回合」。一条 148 回合的会话首屏只读 100 条，更早的回合要
+ * 等用户滚到顶部才请求；落在窗口外的那几个回合看起来就像「丢了」。首屏之后连续
+ * 补几页（有上限），普通长度的会话一打开就是完整的。
+ */
+const HISTORY_BACKFILL_PAGES = 8;
+const historyBackfill = new Set<string>();
+
 
 /** In-flight probes by session id: two rapid switches share one request. */
 const gitProbePending = new Map<string, Promise<GitProbe | null>>();
@@ -2721,6 +2754,7 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!visible) return;
       try {
         set(await requests.run((signal) => hydrate(id, signal)));
+        void backfillHistory(get, id);
       } catch (error) {
         if (isAbortError(error)) return;
         set({ historyLoaded: { ...get().historyLoaded, [id]: false } });
