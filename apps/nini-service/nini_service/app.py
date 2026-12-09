@@ -108,7 +108,7 @@ def create_app(
     # `state.mcp.error` (surfaced via /api/info) and never blocks the daemon.
     app.state.mcp = McpFacade(config_path(settings), runtime=runtime)
     # One import at a time; the route holds a single-flight flag (409 otherwise).
-    app.state.importer = ImportManager(settings, runtime)
+    app.state.importer = ImportManager(settings, getattr(runtime, "core_runtime", runtime))
     app.state.started_at = None
     app.state.protocol_version = PROTOCOL_VERSION
     # The relay dials out (contract §14). Disabled unless a relay_url is configured.

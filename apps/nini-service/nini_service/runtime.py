@@ -264,6 +264,10 @@ def _multi_adapter(settings: Settings, specs: list[Any]) -> tuple[object, str]:
         bindings=SessionBindings(settings.home / "agents.json"),
         workspace=str(settings.workspace),
     )
+    # The importer writes to the core store; expose the raw runtime it wraps so
+    # `app.state.importer` can reach `.store` in adapter (multi-agent) mode too.
+    if core_runtime is not None:
+        router.core_runtime = core_runtime  # type: ignore[attr-defined]
     log.info(
         "using multi-agent router (%s; default %s)",
         ", ".join(spec.id for spec in specs),

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.22] - 2026-12-09
+
+### Fixed
+
+- the connectors **opencode import** now works in adapter (multi-agent) mode:
+  the importer targets the core runtime the router wraps, instead of rejecting
+  the adapter runtime as a stub
+- `/api/local-workspaces` reports a live daemon from `host`/`port` when
+  `service.json` has no `url` (it never wrote one)
+
 ## [0.4.21] - 2026-12-09
 
 ### Added
