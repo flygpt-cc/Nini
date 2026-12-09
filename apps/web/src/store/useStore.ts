@@ -842,6 +842,8 @@ const GIT_FETCH_INTERVAL_MS = 60_000;
  */
 const HISTORY_BACKFILL_PAGES = 8;
 const historyBackfill = new Set<string>();
+/** Sessions whose first page is being read right now (single-flight per id). */
+const historyHydrating = new Set<string>();
 
 
 /** In-flight probes by session id: two rapid switches share one request. */
@@ -2748,17 +2750,18 @@ export const useStore = create<WebStore>()((set, get) => {
       // §5.1: opening a conversation pulls its jobs once; the capability gate
       // and the hidden-page gate live inside `loadJobs`.
       void get().loadJobs(id);
-      if (historyLoaded[id]) return;
-      set({ historyLoaded: { ...get().historyLoaded, [id]: true } });
+      if (historyLoaded[id] || historyHydrating.has(id)) return;
       // Hidden page: remember the intent, fetch when the user can see it.
       if (!visible) return;
+      historyHydrating.add(id);
       try {
         set(await requests.run((signal) => hydrate(id, signal)));
         void backfillHistory(get, id);
       } catch (error) {
         if (isAbortError(error)) return;
-        set({ historyLoaded: { ...get().historyLoaded, [id]: false } });
         get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
+      } finally {
+        historyHydrating.delete(id);
       }
     },
 

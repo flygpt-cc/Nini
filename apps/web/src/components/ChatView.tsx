@@ -606,6 +606,11 @@ export function ChatView({
   const messageIds = useStore((state) =>
     state.activeSessionId ? (state.messages[state.activeSessionId] ?? EMPTY_IDS) : EMPTY_IDS,
   );
+  // 切会话时旧消息立刻消失、新消息还没到：这一段给一个明确的「加载中」行，
+  // 而不是让页面看起来像被截断/丢了几条（用户反馈：「顶上消息丢失」）。
+  const historyReady = useStore((state) =>
+    state.activeSessionId ? state.historyLoaded[state.activeSessionId] === true : false,
+  );
   const history = useStore((state) =>
     state.activeSessionId ? state.history[state.activeSessionId] : undefined,
   );
@@ -1189,6 +1194,9 @@ export function ChatView({
         </div>
       </header>
       <div
+        // 换会话时整块重建：旧对话的 DOM 不会在新会话里多留一帧
+        // （用户反馈：切换过程中会先看到上一个会话的消息）。
+        key={session?.id ?? 'no-session'}
         className="chat-scroll"
         ref={scrollerRef}
         onScroll={onScroll}
@@ -1196,7 +1204,11 @@ export function ChatView({
         data-has-more={history?.hasMore ? '1' : '0'}
         data-blocks={blocks.length}
       >
-        {messageIds.length === 0 ? (
+        {!historyReady && messageIds.length === 0 ? (
+          <div className="chat-loading" data-testid="chat-loading" role="status">
+            <p className="muted">{t('chat.loading')}</p>
+          </div>
+        ) : messageIds.length === 0 ? (
           <div className="empty">
             <p className="muted">{t('empty.messages')}</p>
           </div>

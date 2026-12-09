@@ -45,6 +45,11 @@
 
 ### Fixed
 
+- switching conversations no longer shows the previous one's messages: the
+  transcript is remounted per session and, until its first page arrives, shows a
+  「正在加载这段会话…」 row instead of a partial list (the old rows used to linger
+  for a frame, then a 1-row page flashed — read as "顶上消息丢了")
+
 - opening a conversation no longer looks like it "lost" turns outside the first
   page: the first snapshot carries 100 messages and the store backfills a few
   older pages in the background (bounded), so an ordinary session is complete on
