@@ -971,8 +971,31 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         reasoning_tokens: num(usage.reasoning_tokens),
         cached_tokens: num(usage.cached_tokens),
       };
+      // A failed turn arrives here too, and its *only* trace is the error code:
+      // the message has no parts, so dropping it leaves an empty bubble and the
+      // turn looks like it lost its history (user report: 「历史消息丢失」).
+      // Merge `data.error` exactly like the snapshot does, so a live failure and
+      // a reloaded one render the same ⚠ row.
+      const failure = typeof data.error === 'string' && data.error ? data.error : '';
+      const detail = typeof data.detail === 'string' ? data.detail : '';
+      const providerId = typeof data.provider_id === 'string' ? data.provider_id : '';
+      const model = typeof data.model === 'string' ? data.model : '';
+      const messageData = failure
+        ? {
+            ...(message.data ?? {}),
+            error: failure,
+            ...(detail ? { detail } : {}),
+            ...(providerId ? { provider_id: providerId } : {}),
+            ...(model ? { model } : {}),
+          }
+        : message.data;
       const patch: Partial<DataState> = {
-        ...upsertMessage(state, { ...message, status: 'completed', usage: usageValue }),
+        ...upsertMessage(state, {
+          ...message,
+          status: 'completed',
+          usage: usageValue,
+          ...(messageData ? { data: messageData } : {}),
+        }),
         sending: { ...state.sending, [message.session]: false },
       };
       Object.assign(

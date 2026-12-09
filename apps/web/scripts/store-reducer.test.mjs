@@ -444,3 +444,29 @@ test('an aggregate for an unloaded parent is ignored (never creates a stub row)'
   ]);
   assert.deepEqual(state.sessions, {});
 });
+
+test('a failed turn keeps its error so the row is not silently empty', () => {
+  // 用户反馈（2026-12-09）：「会话中历史消息丢失」——实际是 provider
+  // connect_error 的那一轮没有任何 part，实时事件又丢掉了 error，页面上只剩
+  // 一个空助手气泡；重载快照里却有 error（所以「刷新才看得到失败」）。
+  let { state } = apply(emptyState(), [
+    envelope(1, 'message.created', {
+      message: { id: MESSAGE, session: SESSION, role: 'assistant' },
+    }),
+  ]);
+  ({ state } = apply(state, [
+    envelope(2, 'message.completed', {
+      message_id: MESSAGE,
+      usage: { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cached_tokens: 0 },
+      error: 'connect_error',
+      detail: 'ConnectError: ',
+      provider_id: 'deepseek-mainland',
+      model: 'deepseek-flash',
+    }),
+  ]));
+  const data = state.messageById[MESSAGE]?.data ?? {};
+  assert.equal(data.error, 'connect_error', 'the failure survives the event');
+  assert.equal(data.provider_id, 'deepseek-mainland');
+  assert.equal(data.model, 'deepseek-flash');
+  assert.equal(state.messageById[MESSAGE]?.status, 'completed');
+});

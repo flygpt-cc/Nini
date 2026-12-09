@@ -45,6 +45,12 @@
 
 ### Fixed
 
+- a failed turn (provider `connect_error` and friends) no longer leaves a silently
+  empty assistant bubble in the live transcript: `message.completed` keeps the
+  error/provider/model, so the ⚠ row with the reason shows immediately instead of
+  only after a reload — the "missing history" a user reported was five
+  `connect_error` turns with no parts at all
+
 - switching the project now moves the **tools**, not just the chip: a turn runs in
   its session's `cwd` (already validated against workspace ∪ registered roots)
   instead of the daemon's own workspace, so `pwd`/writes land in the project the
