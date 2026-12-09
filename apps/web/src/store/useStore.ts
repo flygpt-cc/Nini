@@ -79,6 +79,12 @@ import {
 } from '../lib/projectAdd';
 import { mergeModels } from '../lib/providerSetup';
 import {
+  loadFavorites,
+  saveFavorites,
+  toggleFavorite as toggleFavoriteTurn,
+  type FavoriteTurn,
+} from '../lib/favorites';
+import {
   parseGitProbe,
   parseGitStatus,
   type GitProbe,
@@ -417,6 +423,16 @@ export interface WebStore extends DataState {
    * therefore never renders a button that would 404 at click time.
    */
   agentPresets: AgentPresetCatalogue | null;
+  /**
+   * Favorite turns (收藏) — one entry per message id, kept in localStorage so a
+   * turn survives its session being deleted. The message row and the favorites
+   * window read the same list.
+   */
+  favorites: FavoriteTurn[];
+  favoritesOpen: boolean;
+  toggleFavorite(turn: Omit<FavoriteTurn, 'savedAt'>): void;
+  removeFavorite(id: string): void;
+  setFavoritesOpen(open: boolean): void;
   /** Why the preset probe failed (tooltip only; the entry stays hidden). */
   agentPresetsError?: string;
   loadAgents(): Promise<void>;
@@ -461,6 +477,12 @@ export interface WebStore extends DataState {
   openGitPanel(): Promise<void>;
   closeGitPanel(): void;
   refreshGit(): Promise<void>;
+  /**
+   * `POST /api/git/fetch` — `git status` only reads local refs, so the remote
+   * ahead/behind is as old as the last fetch. The panel fetches on open (once per
+   * repo per minute) and on the manual button; a failure is reported, never fatal.
+   */
+  gitFetch(): Promise<string | null>;
   /**
    * A session switch replaces the git state: the panel belongs to one
    * conversation, so the old repo's rows must not survive the switch. Re-probes
@@ -784,6 +806,10 @@ async function gitWrite(
     return errorMessage(error);
   }
 }
+
+/** `root → last fetch (ms)`: auto-fetch at most once a minute per repository. */
+const gitFetchAt = new Map<string, number>();
+const GIT_FETCH_INTERVAL_MS = 60_000;
 
 /** In-flight probes by session id: two rapid switches share one request. */
 const gitProbePending = new Map<string, Promise<GitProbe | null>>();
@@ -1871,6 +1897,11 @@ export const useStore = create<WebStore>()((set, get) => {
     gitError: null,
     gitDiff: null,
     gitBusy: false,
+    favorites:
+      typeof window === 'undefined'
+        ? []
+        : loadFavorites(window.localStorage),
+    favoritesOpen: false,
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
@@ -2138,6 +2169,21 @@ export const useStore = create<WebStore>()((set, get) => {
       await reloadListForFilterChange();
     },
 
+    toggleFavorite: (turn) => {
+      const { items, added } = toggleFavoriteTurn(get().favorites, turn, new Date().toISOString());
+      set({ favorites: items });
+      if (typeof window !== 'undefined') saveFavorites(window.localStorage, items);
+      get().notify(t(added ? 'favorites.added' : 'favorites.removed'), 'success');
+    },
+
+    removeFavorite: (id) => {
+      const items = get().favorites.filter((item) => item.id !== id);
+      set({ favorites: items });
+      if (typeof window !== 'undefined') saveFavorites(window.localStorage, items);
+    },
+
+    setFavoritesOpen: (open) => set({ favoritesOpen: open }),
+
     probeGit: async (sessionId) => {
       const transport = get().transport;
       const target = (sessionId || '').trim();
@@ -2228,6 +2274,10 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!probe?.isRoot) return;
       set({ gitPanelOpen: true });
       await get().refreshGit();
+      // Local refs first (instant), then one throttled fetch so 「远程领先/落后」
+      // is not stale: `git status` never contacts the remote on its own.
+      const last = gitFetchAt.get(probe.root) ?? 0;
+      if (Date.now() - last > GIT_FETCH_INTERVAL_MS) void get().gitFetch();
     },
 
     closeGitPanel: () => set({ gitPanelOpen: false }),
@@ -2266,6 +2316,27 @@ export const useStore = create<WebStore>()((set, get) => {
       } catch (error) {
         if (isAbortError(error)) return;
         set({ gitLoading: false, gitError: errorMessage(error) });
+      }
+    },
+
+    gitFetch: async () => {
+      const transport = get().transport;
+      const probe = get().gitProbe;
+      const sessionId = get().activeSessionId;
+      if (!transport || !probe?.isRoot || !sessionId) return null;
+      gitFetchAt.set(probe.root, Date.now());
+      try {
+        await transport.transport.request<unknown>(
+          'POST',
+          `/api/git/fetch?session=${encodeURIComponent(sessionId)}`,
+          {},
+        );
+        if (get().transport !== transport) return null;
+        await get().refreshGit();
+        return null;
+      } catch (error) {
+        if (isAbortError(error)) return null;
+        return errorMessage(error);
       }
     },
 

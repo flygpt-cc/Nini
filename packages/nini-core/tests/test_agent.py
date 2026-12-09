@@ -213,10 +213,14 @@ async def test_list_messages_carries_parts_in_order(tmp_path):
 async def test_permission_denied_tool_is_not_executed(tmp_path):
     runtime, workspace = await make_runtime(
         tmp_path,
-        [tool_turn(call("write", {"path": "secret.txt", "content": "nope"})), text_turn("stopped")],
+        [
+            tool_turn(call("write", {"path": "../secret.txt", "content": "nope"})),
+            text_turn("stopped"),
+        ],
     )  # write requires approval by default
     session = await runtime.create_session()
     await runtime.prompt(session.id, "write it")
+    runtime.agent.PATH_WRITERS = frozenset()  # pin the dialog path
 
     await wait_for_event(runtime, "permission.requested")
     pending = await runtime.pending_permissions(session.id)
@@ -326,6 +330,7 @@ async def test_abort_while_waiting_for_permission(tmp_path):
     runtime, workspace = await make_runtime(
         tmp_path, [tool_turn(call("write", {"path": "late.txt", "content": "x"}))]
     )
+    runtime.agent.PATH_WRITERS = frozenset()  # pin the dialog path
     session = await runtime.create_session()
     await runtime.prompt(session.id, "write")
     await wait_for_event(runtime, "permission.requested")
@@ -458,6 +463,7 @@ async def test_turn_scope_stops_repeat_approvals_within_one_turn(tmp_path):
             text_turn("done"),
         ],
     )  # write requires approval by default
+    runtime.agent.PATH_WRITERS = frozenset()  # pin the dialog path
     session = await runtime.create_session()
     await runtime.prompt(session.id, "write three files")
 
@@ -500,6 +506,7 @@ async def test_timeout_denial_records_system_and_reason(tmp_path):
         tmp_path,
         [tool_turn(call("write", {"path": "a.txt", "content": "x"})), text_turn("ok")],
     )
+    runtime.agent.PATH_WRITERS = frozenset()  # pin the dialog path
     try:
         # Shrink the window so the test does not wait the 120s default.
         runtime.permissions.timeout = 0.05
@@ -741,4 +748,42 @@ async def test_a_session_runs_its_tools_in_its_own_cwd(tmp_path):
         if event_type(event) == "tool.result"
     ]
     assert any(str(project.resolve()) in output for output in outputs)
+    await runtime.stop()
+
+
+async def test_file_writes_inside_the_project_do_not_ask(tmp_path):
+    """用户要求：绑定项目路径下的文件操作直接放行，不问。
+
+    `write`/`edit` inside the session's own cwd (the project it is bound to) are
+    routine; outside the project and every `bash` still ask.
+    """
+    runtime, workspace = await make_runtime(
+        tmp_path,
+        [
+            tool_turn(call("write", {"path": "inside.txt", "content": "x"})),
+            tool_turn(call("write", {"path": "../outside.txt", "content": "x"})),
+            text_turn("done"),
+        ],
+        auto_allow={"read", "grep", "glob", "task", "bash"},
+        # The outside write must not wait 120 s for a dialog nobody answers.
+        permission_timeout=0.2,
+    )
+    session = await runtime.create_session("project")
+    await runtime.prompt(session.id, "write two files")
+    await wait_idle(runtime, session.id)
+
+    # The in-project write ran without a dialog; the outside one asked and, with
+    # nobody to answer (0.2 s), was denied — so it never reached the disk.
+    assert (workspace / "inside.txt").read_text() == "x"
+    assert not (tmp_path / "outside.txt").exists()
+    events = await runtime.replay(0)
+    asked = [
+        event_data(event)["request"]
+        for event in events
+        if event_type(event) == "permission.requested"
+    ]
+    assert [item.get("tool") for item in asked] == ["write"], "only the outside write asks"
+    assert "outside.txt" in str(asked[0])
+    resolved = [event_data(event) for event in events if event_type(event) == "permission.resolved"]
+    assert any(item.get("scope") == "workspace" for item in resolved)
     await runtime.stop()

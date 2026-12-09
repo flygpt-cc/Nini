@@ -63,7 +63,7 @@ test('the desktop ball opens the same window and reads nothing itself', () => {
   assert.match(fab, /if \(!probe\?\.isRoot\) return null;/, 'no ball outside a repo root');
   assert.match(fab, /void openGitPanel\(\)/, 'a click opens the window');
   assert.match(fab, /closeGitPanel\(\)/, 'a second click closes it');
-  assert.match(fab, /moved <= DRAG_THRESHOLD/, 'dragging is not a click');
+  assert.match(fab, /movedRef\.current > DRAG_THRESHOLD/, 'dragging is not a click');
   assert.match(fab, /window\.addEventListener\('pointermove'/, 'drag tracks on window (WKWebView)');
   assert.doesNotMatch(fab, /api\/git/, 'the ball never fetches: status stays lazy');
   assert.match(layout, /<GitFab \/>/, 'mounted once with the panel');

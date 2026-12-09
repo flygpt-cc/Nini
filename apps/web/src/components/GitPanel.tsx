@@ -63,6 +63,7 @@ export function GitPanel() {
   const error = useStore((state) => state.gitError);
   const close = useStore((state) => state.closeGitPanel);
   const refresh = useStore((state) => state.refreshGit);
+  const fetchRemote = useStore((state) => state.gitFetch);
   const loadDiff = useStore((state) => state.loadGitDiff);
   const clearDiff = useStore((state) => state.clearGitDiff);
   const stage = useStore((state) => state.gitStage);
@@ -219,6 +220,21 @@ export function GitPanel() {
             {t('git.sync.summary', { ahead: status.ahead, behind: status.behind })}
           </span>
         )}
+        <button
+          type="button"
+          className="icon-btn git-fetch"
+          onClick={() => {
+            void fetchRemote().then((failure) => {
+              if (failure) notify(t('git.action.failed', { message: failure }), 'error');
+            });
+          }}
+          disabled={loading || busy}
+          aria-label={t('git.action.fetch')}
+          title={t('git.action.fetch')}
+          data-testid="git-fetch"
+        >
+          ⇣
+        </button>
         <button
           type="button"
           className="icon-btn git-refresh"

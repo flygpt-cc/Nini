@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import { FilePreviewDialog } from './FilePreviewDialog';
 import { parsePatch } from 'diff';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -384,6 +385,18 @@ export function FilePanel() {
   const [nodes, setNodes] = useState<FileNode[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  /**
+   * The centered preview (用户要求：文件点击预览走居中弹窗). A tree click fills
+   * this instead of replacing the tree with the inline editor; the editor is one
+   * button away inside the dialog.
+   */
+  const [preview, setPreview] = useState<{
+    path: string;
+    text: string;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
+  const previewSeq = useRef(0);
   const [reload, setReload] = useState(0);
   // The absolute directory currently requested as `?root=`. Navigation (the
   // breadcrumb / 上一级) above the session cwd moves it, but never past
@@ -437,6 +450,21 @@ export function FilePanel() {
       controller.abort();
     };
   }, [transport, fileVersion, reload, dir]);
+
+  const openPreview = (path: string) => {
+    if (!transport) return;
+    const sequence = ++previewSeq.current;
+    setPreview({ path, text: '', loading: true, error: null });
+    fetchFileContent(transport, { root: dir, session: activeSessionId ?? null, path })
+      .then((file) => {
+        if (sequence !== previewSeq.current) return;
+        setPreview({ path, text: file.content ?? '', loading: false, error: null });
+      })
+      .catch((cause: unknown) => {
+        if (sequence !== previewSeq.current) return;
+        setPreview({ path, text: '', loading: false, error: errorText(cause) });
+      });
+  };
 
   if (selected) {
     return <FileEditor root={dir} session={activeSessionId ?? null} path={selected} onClose={() => setSelected(null)} />;
@@ -508,11 +536,29 @@ export function FilePanel() {
       {nodes !== null && nodes.length > 0 && (
         <ul className="tree root">
           {nodes.map((node) => (
-            <TreeEntry key={node.path} node={node} depth={0} root={dir} session={activeSessionId ?? null} onOpen={setSelected} />
+            <TreeEntry key={node.path} node={node} depth={0} root={dir} session={activeSessionId ?? null} onOpen={openPreview} />
           ))}
         </ul>
       )}
       <p className="panel-foot muted small">{t('files.previewHint')}</p>
+      {preview && (
+        <FilePreviewDialog
+          path={preview.path}
+          text={preview.text}
+          loading={preview.loading}
+          error={preview.error}
+          onClose={() => {
+            previewSeq.current += 1;
+            setPreview(null);
+          }}
+          onEdit={() => {
+            const target = preview.path;
+            previewSeq.current += 1;
+            setPreview(null);
+            setSelected(target);
+          }}
+        />
+      )}
     </div>
   );
 }

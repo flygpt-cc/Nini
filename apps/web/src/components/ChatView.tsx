@@ -54,6 +54,7 @@ import { AgentLaunch } from './AgentPicker';
 import { Composer } from './Composer';
 import { ComposerDock } from './ComposerDock';
 import { CopyButton } from './CopyButton';
+import { downloadTurn, messageTurnDocument } from '../lib/messageExport';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { PolicySummary } from './PolicySummary';
@@ -365,6 +366,13 @@ const MessageRow = memo(function MessageRow({
    * A string selector, so a token delta elsewhere does not re-render the header;
    * `null` for a tool-only / reasoning-only message, and then no button renders.
    */
+  const favorites = useStore((state) => state.favorites);
+  const toggleFavorite = useStore((state) => state.toggleFavorite);
+  const notify = useStore((state) => state.notify);
+  const sessionId = useStore((state) => state.activeSessionId);
+  const session = useStore((state) =>
+    state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
+  );
   const copyText = useStore((state) => {
     const ids = state.parts[id] ?? EMPTY_IDS;
     return messageCopyAction(ids.map((partId) => state.partById[partId]));
@@ -395,6 +403,44 @@ const MessageRow = memo(function MessageRow({
             </span>
           )}
           {copyText && <CopyButton text={copyText} className="msg-copy" />}
+          {copyText && (
+            <MessageTurnActions
+              text={copyText}
+              role={message.role}
+              model={session?.model ?? null}
+              createdAt={message.created_at}
+              title={session?.title ?? null}
+              sessionId={sessionId ?? null}
+              favorite={favorites.some((item) => item.id === message.id)}
+              onToggleFavorite={() =>
+                toggleFavorite({
+                  id: message.id,
+                  sessionId: sessionId ?? null,
+                  sessionTitle: session?.title ?? null,
+                  role: message.role,
+                  text: copyText,
+                  model: session?.model ?? null,
+                  at: message.created_at,
+                })
+              }
+              onDownload={() => {
+                const ok = downloadTurn(
+                  messageTurnDocument({
+                    text: copyText,
+                    role: message.role,
+                    model: session?.model ?? null,
+                    createdAt: message.created_at,
+                    title: session?.title ?? null,
+                    sessionId,
+                  }),
+                );
+                notify(
+                  t(ok ? 'favorites.downloaded' : 'favorites.downloadFailed'),
+                  ok ? 'success' : 'error',
+                );
+              }}
+            />
+          )}
         </header>
         <div className="msg-body">
           {message.role === 'user' && message.data?.steer_of && (
@@ -1322,5 +1368,55 @@ export function ChatView({
         />
       )}
     </section>
+  );
+}
+
+/**
+ * 收藏 / 下载 md 两个动作（每个回合的文本结果）。
+ *
+ * 收藏按消息 id 去重，正文取转录里的 `text` parts 原文；下载在本地生成 Markdown，
+ * 不经过服务端。两者都只在有文本的回合出现（工具/推理-only 的回合没有按钮）。
+ */
+function MessageTurnActions({
+  favorite,
+  onToggleFavorite,
+  onDownload,
+}: {
+  text: string;
+  role: string;
+  model: string | null;
+  createdAt: string;
+  title: string | null;
+  sessionId: string | null;
+  favorite: boolean;
+  onToggleFavorite: () => void;
+  onDownload: () => void;
+}) {
+  useLang();
+  const starLabel = t(favorite ? 'favorites.unstar' : 'favorites.star');
+  return (
+    <span className="msg-turn-actions">
+      <button
+        type="button"
+        className={favorite ? 'icon-btn msg-star is-on' : 'icon-btn msg-star'}
+        onClick={onToggleFavorite}
+        aria-pressed={favorite}
+        aria-label={starLabel}
+        title={starLabel}
+        data-testid="msg-favorite"
+      >
+        {favorite ? '★' : '☆'}
+      </button>
+      <button
+        type="button"
+        className="icon-btn msg-download"
+        onClick={onDownload}
+        aria-label={t('favorites.download')}
+        title={t('favorites.download')}
+        data-testid="msg-download"
+      >
+        ⤓
+      </button>
+    </span>
   );
 }

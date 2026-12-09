@@ -4,6 +4,20 @@
 
 ### Added
 
+- each turn with text now has a ☆ **save** and a ⤓ **download** action: saving keeps
+  the turn (原文 + session/model/time) in a local list reachable from the top bar's
+  ★ 收藏, where a row can be re-downloaded or removed; the download is a plain
+  Markdown file named after the session, and no server round-trip is involved
+- clicking a file in the file panel opens a **centered preview dialog** (copy /
+  edit in the panel / close) instead of the side pane; the side panel itself is
+  now **resizable** by dragging its left edge (width remembered)
+- the git panel fetches the remote on open (at most once a minute per repo) and
+  has a ⇣ button, so 「远程领先/落后」 is not stale — `git status` alone never
+  contacts the remote
+- writing or editing a file **inside the session's own project tree** no longer
+  asks for approval (`by: policy, scope: workspace`); outside the project, and
+  every `bash`, still ask
+
 - the git panel now **acts** on what it lists, through a **floating action entry**:
   clicking a change opens a small menu at the cursor (查看 diff / 暂存 / 取消暂存 /
   丢弃，破坏性操作在同一菜单里二次确认) instead of expanding inside the window;

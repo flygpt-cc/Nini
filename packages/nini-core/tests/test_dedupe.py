@@ -105,7 +105,9 @@ async def test_five_concurrent_identical_prompts_create_one_message_and_one_turn
 
 
 async def test_retry_does_not_restart_a_running_turn(tmp_path):
-    runtime = await make_runtime(tmp_path, [tool_turn(call("write", {"path": "a.txt"}))])
+    # Outside the project tree: only then does the write still ask for approval.
+    runtime = await make_runtime(tmp_path, [tool_turn(call("write", {"path": "../a.txt"}))])
+    runtime.agent.PATH_WRITERS = frozenset()  # pin the dialog path
     session = await runtime.create_session("idem")
     first = await runtime.prompt(session.id, "write it", client_request_id="k")
     # The turn is parked on the approval dialog; a retry must not raise
@@ -453,7 +455,9 @@ async def test_abort_without_a_turn_is_silent_and_idempotent(tmp_path):
 
 
 async def test_abort_cancels_once_and_later_aborts_are_silent(tmp_path):
-    runtime = await make_runtime(tmp_path, [tool_turn(call("write", {"path": "a.txt"}))])
+    # Outside the project tree: only then does the write still ask for approval.
+    runtime = await make_runtime(tmp_path, [tool_turn(call("write", {"path": "../a.txt"}))])
+    runtime.agent.PATH_WRITERS = frozenset()  # pin the dialog path
     session = await runtime.create_session("abort")
     await runtime.prompt(session.id, "write")
     # The turn is parked on the approval dialog: a real in-flight turn.

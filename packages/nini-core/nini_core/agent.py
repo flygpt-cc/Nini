@@ -72,6 +72,7 @@ from .permission import (
     LOOP_SCOPE,
     UNATTENDED_REASON,
     PermissionManager,
+    PermissionOutcome,
 )
 from .provider.base import (
     Done,
@@ -3759,6 +3760,45 @@ class Agent:
         return summary, usage
 
     # -- tools -------------------------------------------------------------
+    #: Tools whose target path decides whether a human must answer.
+    PATH_WRITERS = frozenset({"write", "edit"})
+
+    def _inside_project_outcome(
+        self, session_id: str, call: ToolCall, ctx: ToolContext
+    ) -> PermissionOutcome | None:
+        """Auto-allow a **file write inside this session's own project tree**.
+
+        用户要求（2026-12-09）：绑定项目路径下的文件操作不需要审批，直接放行。
+        `read/grep/glob` already are free; a `write`/`edit` whose path resolves
+        inside the turn's workspace (the session's cwd, i.e. the project it is
+        bound to) is the same kind of routine work, so it does not open a dialog.
+        Everything else keeps the old rule: outside the project asks, `bash` asks,
+        and a subagent still cannot widen its own scope.
+        """
+        if call.name not in self.PATH_WRITERS:
+            return None
+        raw = call.arguments.get("path")
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        candidate = Path(raw)
+        try:
+            resolved = (
+                candidate if candidate.is_absolute() else ctx.workspace / candidate
+            ).resolve()
+            root = ctx.workspace.resolve()
+        except OSError:
+            return None
+        if resolved != root and root not in resolved.parents:
+            return None
+        return PermissionOutcome(
+            request_id=None,
+            decision="allow",
+            by="policy",
+            auto=True,
+            scope="workspace",
+            tool=call.name,
+        )
+
     def _approval_title(self, call: ToolCall) -> str:
         """Permission dialog title; tools may override it (e.g. MCP connectors)."""
         tool = self.tools.get(call.name)
@@ -3832,14 +3872,30 @@ class Agent:
             },
         )
 
-        outcome = await self.permissions.request(
-            session=session_id,
-            tool=call.name,
-            title=self._approval_title(call),
-            payload=call.arguments,
-            message_id=message_id,
-            turn=self._turns.get(session_id),
-        )
+        outcome = self._inside_project_outcome(session_id, call, ctx)
+        if outcome is not None:
+            # Announce *why* no dialog appeared, exactly like a standing grant.
+            if self.permissions.publish is not None:
+                await self.permissions.publish(
+                    "permission.resolved",
+                    session_id,
+                    {
+                        "request_id": None,
+                        "decision": "allow",
+                        "by": "policy",
+                        "scope": "workspace",
+                        "tool": call.name,
+                    },
+                )
+        else:
+            outcome = await self.permissions.request(
+                session=session_id,
+                tool=call.name,
+                title=self._approval_title(call),
+                payload=call.arguments,
+                message_id=message_id,
+                turn=self._turns.get(session_id),
+            )
         if outcome.allowed and outcome.by == "policy" and outcome.scope == LOOP_SCOPE:
             # `/loop` audit (design §3.4): every auto-approved call leaves one
             # digest, never the argv itself. Published before execution so a tool

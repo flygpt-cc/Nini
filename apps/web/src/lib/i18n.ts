@@ -1632,6 +1632,82 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'Git：{root}（点击打开改动/分支浮窗）',
     en: 'Git: {root} (open the changes/branches window)',
   },
+  'favorites.title': {
+    zh: '收藏的回合',
+    en: 'Saved turns',
+  },
+  'favorites.short': {
+    zh: '收藏',
+    en: 'Saved',
+  },
+  'favorites.count': {
+    zh: '{n} / {max}',
+    en: '{n} / {max}',
+  },
+  'favorites.empty': {
+    zh: '还没有收藏。回合右上角的 ☆ 可以收藏，★ 可以取消。',
+    en: 'Nothing saved yet — the ☆ on a turn saves it, ★ removes it.',
+  },
+  'favorites.star': {
+    zh: '收藏这个回合',
+    en: 'Save this turn',
+  },
+  'favorites.unstar': {
+    zh: '取消收藏',
+    en: 'Remove from saved',
+  },
+  'favorites.download': {
+    zh: '下载 Markdown',
+    en: 'Download Markdown',
+  },
+  'favorites.remove': {
+    zh: '删除',
+    en: 'Delete',
+  },
+  'favorites.added': {
+    zh: '已收藏这个回合',
+    en: 'Turn saved',
+  },
+  'favorites.removed': {
+    zh: '已取消收藏',
+    en: 'Removed from saved',
+  },
+  'favorites.downloaded': {
+    zh: '已下载 Markdown',
+    en: 'Markdown downloaded',
+  },
+  'favorites.downloadFailed': {
+    zh: '下载失败：当前环境不支持保存文件',
+    en: 'Download failed: this environment cannot save files',
+  },
+  'file.preview.title': {
+    zh: '预览 {path}',
+    en: 'Preview {path}',
+  },
+  'file.preview.loading': {
+    zh: '读取中…',
+    en: 'Loading…',
+  },
+  'file.preview.meta': {
+    zh: '{lines} 行 · {bytes} 字节',
+    en: '{lines} lines · {bytes} bytes',
+  },
+  'file.preview.edit': {
+    zh: '在文件面板中编辑',
+    en: 'Edit in the file panel',
+  },
+  'file.preview.failed': {
+    zh: '无法读取文件：{message}',
+    en: 'Could not read the file: {message}',
+  },
+  'app.resizePanel': {
+    zh: '拖动调整文件/终端面板宽度',
+    en: 'Drag to resize the files/terminal panel',
+  },
+  'git.action.fetch': {
+    zh: '拉取远程（更新领先/落后）',
+    en: 'Fetch remote (refresh ahead/behind)',
+  },
   'git.action.viewDiff': {
     zh: '查看改动 diff',
     en: 'View diff',

@@ -241,3 +241,43 @@ def test_write_ops_refuse_paths_outside_the_repository(client: TestClient, repo:
     )
     assert escape.status_code == 422
     assert escape.json()["code"] in {"unprocessable", "validation_error"}
+
+
+def test_fetch_updates_the_remote_tracking_branch(client: TestClient, workspace: Path) -> None:
+    """`git status` never contacts the remote; the fetch route is what refreshes it."""
+    upstream = workspace / "upstream2"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "--bare")
+
+    work = workspace / "work2"
+    subprocess.run(  # noqa: S603 - tests only
+        ["git", "clone", "-q", str(upstream), str(work)], check=True, capture_output=True
+    )
+    _git(work, "config", "user.email", "t@example.com")
+    _git(work, "config", "user.name", "T")
+    (work / "a.txt").write_text("one\n")
+    _git(work, "add", "a.txt")
+    _git(work, "commit", "-q", "-m", "base")
+    _git(work, "push", "-q", "-u", "origin", "HEAD")
+
+    other = workspace / "other2"
+    subprocess.run(  # noqa: S603 - tests only
+        ["git", "clone", "-q", str(upstream), str(other)], check=True, capture_output=True
+    )
+    _git(other, "config", "user.email", "t@example.com")
+    _git(other, "config", "user.name", "T")
+    (other / "b.txt").write_text("x\n")
+    _git(other, "add", "b.txt")
+    _git(other, "commit", "-q", "-m", "remote ahead")
+    _git(other, "push", "-q", "origin", "HEAD")
+
+    # Without a fetch the local view still says "in sync"...
+    before = client.get("/api/git/status", params={"root": str(work)}).json()
+    assert before["behind"] == 0
+
+    # ...and the fetch route is what makes it true.
+    fetched = client.post("/api/git/fetch", params={"root": str(work)})
+    assert fetched.status_code == 200, fetched.text
+    after = client.get("/api/git/status", params={"root": str(work)}).json()
+    assert after["behind"] == 1
+    assert [commit["subject"] for commit in after["behind_commits"]] == ["remote ahead"]

@@ -43,6 +43,8 @@ router = APIRouter(prefix="/api/git")
 #: `git` on a cold cache is fast, but a huge monorepo can take a moment; the
 #: panel is interactive, so a hang is worse than a "could not read" line.
 STATUS_TIMEOUT = 10.0
+#: A fetch talks to the network; still bounded so the panel never hangs.
+FETCH_TIMEOUT = 20.0
 BRANCH_TIMEOUT = 6.0
 LOG_TIMEOUT = 6.0
 #: One page of branches/commits is plenty for a floating panel.
@@ -417,6 +419,26 @@ class GitNewBranchIn(BaseModel):
 class GitDiscardIn(BaseModel):
     paths: list[str]
     untracked: bool = False
+
+
+@router.post("/fetch")
+async def git_fetch(
+    request: Request, root: str | None = None, session: str | None = None
+) -> dict[str, Any]:
+    """更新远端跟踪分支（`git fetch --prune`），让 ahead/behind 反映真实远端。
+
+    `git status` 只读本地引用；不 fetch 的话「远程领先/落后」停留在上一次抓取的
+    状态。面板打开时按仓库节流自动调一次，也允许手动触发。
+    """
+    directory = await _root(request, root, session)
+    git = _git() or ""
+    top = _repo_root(git, directory)
+    if top is None:
+        raise ApiError(422, "not_a_repository", f"{directory} is not inside a git repository")
+    code, out, err = _run([git, "fetch", "--prune", "--quiet"], timeout=FETCH_TIMEOUT, cwd=top)
+    if code != 0:
+        raise ApiError(422, "git_failed", (err or out or "git fetch failed").strip())
+    return {"ok": True, "root": str(top), "output": (out or err).strip()}
 
 
 @router.get("/diff")

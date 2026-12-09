@@ -11,6 +11,7 @@ import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
 import { ConsoleLogWindow } from './ConsoleLogWindow';
+import { FavoritesWindow } from './FavoritesWindow';
 import { GitDiffWindow } from './GitDiffWindow';
 import { GitFab } from './GitFab';
 import { GitPanel } from './GitPanel';
@@ -143,6 +144,17 @@ function TopbarMoreMenu({
   );
 }
 
+const RIGHT_WIDTH_KEY = 'nini.web.rightWidth';
+const RIGHT_WIDTH_DEFAULT = 400;
+const RIGHT_WIDTH_MIN = 300;
+
+/** Keep the panel usable: at least the min, at most ~55% of the window. */
+function clampRightWidth(width: number): number {
+  const max =
+    typeof window === 'undefined' ? 760 : Math.max(RIGHT_WIDTH_MIN, Math.min(760, window.innerWidth * 0.55));
+  return Math.min(Math.max(Math.round(width), RIGHT_WIDTH_MIN), max);
+}
+
 export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}) {
   const navigate = useNavigate();
   // The layout itself owns plenty of `t()` copy (top bar, tabs, toasts); the
@@ -171,6 +183,16 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
         : 'files',
   );
   const [closing, setClosing] = useState(false);
+  /**
+   * The right panel's width. Dragged from its left edge on a desk layout and
+   * remembered; clamped so neither the conversation nor the panel can vanish.
+   */
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return RIGHT_WIDTH_DEFAULT;
+    const saved = Number(window.localStorage.getItem(RIGHT_WIDTH_KEY));
+    return clampRightWidth(Number.isFinite(saved) && saved > 0 ? saved : RIGHT_WIDTH_DEFAULT);
+  });
+  const rightDrag = useRef<{ pointer: number; x: number; width: number } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   /** Terminal is mounted on first open and kept (see the right-body comment). */
   const [terminalMounted, setTerminalMounted] = useState(false);
@@ -186,6 +208,45 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
   /** 「远程机器」: the way back to an already-paired/open remote. */
   const [machinesOpen, setMachinesOpen] = useState(false);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
+  const favoritesCount = useStore((state) => state.favorites.length);
+  const setFavoritesOpen = useStore((state) => state.setFavoritesOpen);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setRightWidth((current) => clampRightWidth(current));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  /** Drag the divider on the panel's left edge (desktop only, in flow). */
+  const beginRightResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    rightDrag.current = { pointer: event.pointerId, x: event.clientX, width: rightWidth };
+    const move = (moveEvent: PointerEvent) => {
+      const drag = rightDrag.current;
+      if (!drag || drag.pointer !== moveEvent.pointerId) return;
+      // Dragging left grows the panel (the divider is on its left edge).
+      setRightWidth(clampRightWidth(drag.width - (moveEvent.clientX - drag.x)));
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      rightDrag.current = null;
+      setRightWidth((current) => {
+        try {
+          window.localStorage.setItem(RIGHT_WIDTH_KEY, String(current));
+        } catch {
+          /* a full quota must not break dragging */
+        }
+        return current;
+      });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  };
 
   // The tray's 「连接远程…」 lands here when a host window is open.
   useEffect(() => {
@@ -412,6 +473,16 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
           </button>
           <button
             type="button"
+            className="btn small ghost topbar-favorites"
+            data-testid="favorites-open"
+            title={t('favorites.title')}
+            onClick={() => setFavoritesOpen(true)}
+          >
+            ★ {t('favorites.short')}
+            {favoritesCount > 0 && <span className="topbar-badge">{favoritesCount}</span>}
+          </button>
+          <button
+            type="button"
             className="btn small ghost topbar-connectors"
             data-testid="connectors-open"
             title={t('connectors.short')}
@@ -470,8 +541,17 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
             <div className="sheet-scrim" aria-hidden="true" onClick={closePanel} />
             <aside
               className={clsx('right-panel', closing && 'is-closing')}
+              style={{ width: rightWidth }}
               aria-label={t('app.filesTerminal')}
             >
+              <div
+                className="right-resize"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t('app.resizePanel')}
+                onPointerDown={beginRightResize}
+                data-testid="right-resize"
+              />
               <div className="sheet-grab" aria-hidden="true">
                 <span className="sheet-grab-bar" />
               </div>
@@ -526,6 +606,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
       <GitPanel />
       <GitFab />
       <GitDiffWindow />
+      <FavoritesWindow />
       <Toasts />
       <MachineSwitcher
         open={machinesOpen}
