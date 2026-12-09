@@ -5,7 +5,6 @@ import { ErrorBanner } from '../components/ErrorBanner';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
 import { AgentSheet } from '../components/AgentSheet';
 import { agentById, agentLabel, agentState, isMultiAgent } from '../agents/agents';
-import { hasAgentHistory } from '../agents/history';
 import { RenameSessionSheet } from '../components/RenameSessionSheet';
 import { ProjectFilterSheet } from '../components/ProjectFilterSheet';
 import { Toast } from '../components/Toast';
@@ -27,8 +26,6 @@ export interface SessionsScreenProps {
   /** iPad `⌘K` chip; the phone toolbar only carries the new-session action. */
   onOpenPalette?(): void;
   paletteLabel?: string;
-  /** Phase 4: browse the agent's own sessions (`agents.history`). */
-  onOpenHistory?(): void;
 }
 
 /**
@@ -47,7 +44,6 @@ export function SessionsScreen({
   onViewAllSubagents,
   onOpenPalette,
   paletteLabel,
-  onOpenHistory,
 }: SessionsScreenProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -65,7 +61,6 @@ export function SessionsScreen({
     clearError,
     capabilities,
     agents,
-    selectedAgent,
     selectAgent,
     projects,
     projectFilterVisible,
@@ -123,11 +118,11 @@ export function SessionsScreen({
   const empty = sessionEmptyCopy(writable);
   // ADR-0006: the chip (and the sheet) exist only on a multi-agent daemon.
   const multi = isMultiAgent(capabilities) && (agents?.items.length ?? 0) > 0;
-  const picked = agentById(agents, selectedAgent ?? agents?.default ?? null);
-  const pickedWarn = multi && agentState(picked) !== 'running';
-  // Phase 4: the history entry is gated by `agents.history` alone, so a
-  // single-agent daemon still gets it when the endpoint exists.
-  const history = hasAgentHistory(capabilities) && onOpenHistory !== undefined;
+  // The chip mirrors the **session-list scope** (`?agent=`), not a separate
+  // "new session" pick: picking an agent here filters the list, exactly like the
+  // desktop console and the iPad sidebar.
+  const picked = agentById(agents, sessionAgentFilter);
+  const pickedWarn = multi && picked !== null && agentState(picked) !== 'running';
 
   return (
     <View style={styles.flex}>
@@ -154,25 +149,11 @@ export function SessionsScreen({
               </Text>
             </Pressable>
           ) : null}
-          {history ? (
-            <Pressable
-              onPress={onOpenHistory}
-              accessibilityRole="button"
-              accessibilityLabel={t('agents.history.openAria')}
-              testID="agent-history-chip"
-              style={({ pressed }) => [
-                styles.toolButton,
-                pressed ? styles.toolButtonPressed : null,
-              ]}
-            >
-              <Text style={styles.toolButtonText}>{t('agents.history.open')}</Text>
-            </Pressable>
-          ) : null}
           {multi ? (
             <Pressable
               onPress={() => setAgentSheet(true)}
               accessibilityRole="button"
-              accessibilityLabel={t('agents.choose')}
+              accessibilityLabel={t('agents.filterSessions')}
               testID="agent-chip"
               style={({ pressed }) => [
                 styles.agentChip,
@@ -184,7 +165,7 @@ export function SessionsScreen({
                 style={[styles.agentChipText, pickedWarn ? styles.agentChipTextWarn : null]}
                 numberOfLines={1}
               >
-                {agentLabel(picked) || t('agents.choose')}
+                {picked ? agentLabel(picked) : t('mobile.agents.filter.all')}
               </Text>
               <Text style={styles.scopeChipCaret} aria-hidden>
                 ▾
@@ -289,8 +270,13 @@ export function SessionsScreen({
           visible={agentSheet}
           onClose={() => setAgentSheet(false)}
           catalogue={agents}
-          selected={selectedAgent}
-          onSelect={selectAgent}
+          selected={sessionAgentFilter}
+          onSelect={(id) => {
+            // New sessions follow the filtered agent so the row a create returns
+            // stays in view; "all agents" only clears the scope.
+            if (id) selectAgent(id);
+            void selectSessionAgentFilter(id);
+          }}
         />
       ) : null}
     </View>

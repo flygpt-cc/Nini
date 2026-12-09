@@ -3305,6 +3305,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '选择 Agent',
     en: 'Choose an agent',
   },
+  'agents.filterSessions': {
+    zh: '按 Agent 筛选会话',
+    en: 'Filter sessions by agent',
+  },
   'agents.sheetClose': {
     zh: '关闭',
     en: 'Close',

@@ -31,7 +31,6 @@ import { resolveLayout } from './src/layout/breakpoints';
 import type { ChatTool } from './src/layout/chat-tools';
 import { EntryOverlay } from './src/launch/EntryOverlay';
 import { ChatScreen } from './src/screens/ChatScreen';
-import { AgentHistoryScreen } from './src/screens/AgentHistoryScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
@@ -83,8 +82,7 @@ type Screen =
   | { name: 'sessions' }
   | { name: 'chat'; sessionId: string; readOnly?: ReadOnlyCrumb }
   | { name: 'files'; backTo: ScreenBack }
-  | { name: 'terminal'; backTo: ScreenBack }
-  | { name: 'agentHistory' };
+  | { name: 'terminal'; backTo: ScreenBack };
 
 /**
  * Shell layout.
@@ -126,8 +124,6 @@ function Shell() {
     disconnect,
     api,
     selectedProjectId,
-    /** The store's snapshot read; the local `openSession` below is the route. */
-    openSession: hydrateSession,
     canRestart,
     restart,
     startRestart,
@@ -331,17 +327,13 @@ function Shell() {
   const goBack = useCallback(() => {
     setScreen((current) => {
       if (current.name === 'chat') return { name: 'sessions' };
-      if (current.name === 'agentHistory') return { name: 'sessions' };
       if (current.name === 'files' || current.name === 'terminal') return current.backTo;
       return current;
     });
   }, []);
 
   const canGoBack =
-    screen.name === 'chat' ||
-    screen.name === 'files' ||
-    screen.name === 'terminal' ||
-    screen.name === 'agentHistory';
+    screen.name === 'chat' || screen.name === 'files' || screen.name === 'terminal';
 
   // Android hardware back: pop the same screens the swipe pops; on the session
   // list return `false` so the OS closes the app normally.
@@ -516,21 +508,6 @@ function Shell() {
     if (screen.name === 'terminal') {
       return <TerminalScreen onBack={() => setScreen(screen.backTo)} />;
     }
-    if (screen.name === 'agentHistory') {
-      return (
-        <AgentHistoryScreen
-          onBack={() => setScreen({ name: 'sessions' })}
-          onOpenSession={async (sessionId) => {
-            // Stage two: the agent's session opens like any other row — hydrate
-            // it, then land on the chat route. A `false` (snapshot 404) keeps us
-            // on the panel so it can say the session was deleted.
-            const opened = await hydrateSession(sessionId);
-            if (opened) setScreen({ name: 'chat', sessionId });
-            return opened;
-          }}
-        />
-      );
-    }
     if (screen.name === 'chat') {
       return (
         <ChatScreen
@@ -552,7 +529,6 @@ function Shell() {
         onOpenSession={openSession}
         onOpenSubagent={openSubagent}
         onViewAllSubagents={viewAllSubagents}
-        onOpenHistory={() => setScreen({ name: 'agentHistory' })}
       />
     );
   };

@@ -1,11 +1,12 @@
 /**
- * ADR-0006 bottom sheet: which agent a **new** session runs on.
+ * ADR-0006 bottom sheet: which agent the **session list** is scoped to.
  *
- * The sheet is only opened from a chip that is itself rendered only when
+ * The desktop console filters the list with an agent selector; this is the
+ * phone's equivalent. Picking a row changes `sessionAgentFilter` (the `?agent=`
+ * scope) and, for a concrete agent, the next session's binding. The "all agents"
+ * row clears the scope. The sheet only opens from a chip rendered when
  * `/api/info` advertises `agents.multi`, so a single-agent daemon never mounts
- * it. Picking a row changes the store's `selectedAgent`; the next
- * `createSession()` sends that id. An open session keeps its own binding — the
- * sheet never re-binds an existing conversation.
+ * it and keeps the list unfiltered.
  */
 
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -19,13 +20,20 @@ export interface AgentSheetProps {
   visible: boolean;
   onClose: () => void;
   catalogue: AgentCatalogue | null;
+  /** Current list scope; `null` = all agents. */
   selected: string | null;
-  onSelect(id: string): void;
+  onSelect(id: string | null): void;
 }
 
 export function AgentSheet({ visible, onClose, catalogue, selected, onSelect }: AgentSheetProps) {
   const styles = useThemedStyles(makeStyles);
   const items = catalogue?.items ?? [];
+  const allSelected = selected === null;
+
+  const pick = (id: string | null) => {
+    onSelect(id);
+    onClose();
+  };
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -39,7 +47,7 @@ export function AgentSheet({ visible, onClose, catalogue, selected, onSelect }: 
         <View style={styles.head}>
           <Text style={styles.title}>{t('agents.sheetTitle')}</Text>
           <Text style={styles.subtitle} numberOfLines={1}>
-            {t('agents.newSession')}
+            {t('agents.filterSessions')}
           </Text>
           <Pressable onPress={onClose} hitSlop={12} accessibilityLabel={t('agents.sheetClose')}>
             <Text style={styles.close}>×</Text>
@@ -52,53 +60,76 @@ export function AgentSheet({ visible, onClose, catalogue, selected, onSelect }: 
               <Text style={styles.emptyText}>{t('model.loading')}</Text>
             </View>
           ) : (
-            items.map((agent) => {
-              const current = agent.id === selected;
-              const state = agentState(agent);
-              // A stopped ACP agent is the normal state: it starts on demand,
-              // so only a real start failure is worth a warning colour.
-              const warn = state === 'error';
-              return (
-                <Pressable
-                  key={agent.id}
-                  onPress={() => {
-                    onSelect(agent.id);
-                    onClose();
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('agents.badgeAria', { name: agentLabel(agent) })}
-                  accessibilityState={{ selected: current }}
-                  testID={`agent-row-${agent.id}`}
-                  style={({ pressed }) => [
-                    styles.row,
-                    current ? styles.rowCurrent : null,
-                    pressed ? styles.rowPressed : null,
-                  ]}
-                >
-                  <Text style={[styles.check, current ? styles.checkOn : null]}>
-                    {current ? '✓' : ''}
+            <>
+              <Pressable
+                onPress={() => pick(null)}
+                accessibilityRole="button"
+                accessibilityLabel={t('mobile.agents.filter.all')}
+                accessibilityState={{ selected: allSelected }}
+                testID="agent-row-all"
+                style={({ pressed }) => [
+                  styles.row,
+                  allSelected ? styles.rowCurrent : null,
+                  pressed ? styles.rowPressed : null,
+                ]}
+              >
+                <Text style={[styles.check, allSelected ? styles.checkOn : null]}>
+                  {allSelected ? '✓' : ''}
+                </Text>
+                <View style={styles.rowMain}>
+                  <Text style={styles.rowName} numberOfLines={1}>
+                    {t('mobile.agents.filter.all')}
                   </Text>
-                  <View style={styles.rowMain}>
-                    <Text style={styles.rowName} numberOfLines={1}>
-                      {agentLabel(agent)}
-                      {agent.default ? ` (${t('agents.defaultTag')})` : ''}
-                    </Text>
-                    <Text style={[styles.rowMeta, warn ? styles.rowWarn : null]} numberOfLines={1}>
-                      {[agent.transport, t(agentStateKey(agent)), agent.error]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </Text>
-                  </View>
-                  <Text
-                    style={styles.rowId}
-                    numberOfLines={1}
-                    accessibilityLabel={agentTooltip(agent, t(agentStateKey(agent)))}
+                </View>
+              </Pressable>
+              {items.map((agent) => {
+                const current = agent.id === selected;
+                const state = agentState(agent);
+                // A stopped ACP agent is the normal state: it starts on demand,
+                // so only a real start failure is worth a warning colour.
+                const warn = state === 'error';
+                return (
+                  <Pressable
+                    key={agent.id}
+                    onPress={() => pick(agent.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('agents.badgeAria', { name: agentLabel(agent) })}
+                    accessibilityState={{ selected: current }}
+                    testID={`agent-row-${agent.id}`}
+                    style={({ pressed }) => [
+                      styles.row,
+                      current ? styles.rowCurrent : null,
+                      pressed ? styles.rowPressed : null,
+                    ]}
                   >
-                    {agent.id}
-                  </Text>
-                </Pressable>
-              );
-            })
+                    <Text style={[styles.check, current ? styles.checkOn : null]}>
+                      {current ? '✓' : ''}
+                    </Text>
+                    <View style={styles.rowMain}>
+                      <Text style={styles.rowName} numberOfLines={1}>
+                        {agentLabel(agent)}
+                        {agent.default ? ` (${t('agents.defaultTag')})` : ''}
+                      </Text>
+                      <Text
+                        style={[styles.rowMeta, warn ? styles.rowWarn : null]}
+                        numberOfLines={1}
+                      >
+                        {[agent.transport, t(agentStateKey(agent)), agent.error]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </Text>
+                    </View>
+                    <Text
+                      style={styles.rowId}
+                      numberOfLines={1}
+                      accessibilityLabel={agentTooltip(agent, t(agentStateKey(agent)))}
+                    >
+                      {agent.id}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </>
           )}
         </ScrollView>
       </View>

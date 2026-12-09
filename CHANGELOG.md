@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.16] - 2026-12-09
+
+### Changed
+
+- The phone session list drops the separate 「历史」 entry and its page. The
+  agent chip now scopes the list itself (`GET /api/sessions?agent=`), exactly
+  like the desktop console and the iPad sidebar: pick an agent to see only its
+  sessions, 「所有 agent」 to clear the scope. A concrete pick also becomes the
+  next session's agent, so a created session stays in the filtered view
+- the web/desktop sidebar drops its duplicate history entry for the same
+  reason — the agent filter under the search box already does this
+
 ## [0.4.15] - 2026-12-09
 
 ### Fixed
