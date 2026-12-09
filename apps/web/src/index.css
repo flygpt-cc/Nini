@@ -9867,3 +9867,71 @@ button.context-chip[aria-expanded='true'] {
   color: var(--text-muted);
   white-space: pre;
 }
+
+/* The floating action entry a row opens (never an inline expansion). */
+.git-menu {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel-2);
+  box-shadow: 0 12px 30px rgb(0 0 0 / 28%);
+  animation: git-menu-in 90ms ease-out;
+}
+@keyframes git-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.git-menu-title {
+  margin: 2px 6px 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.git-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.git-menu-item:hover:not(:disabled) {
+  background: var(--bg-selected);
+}
+.git-menu-item:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+.git-menu-item.is-danger {
+  color: var(--err);
+}
+.git-menu-item.is-muted {
+  color: var(--text-muted);
+}
+.git-diff-window .git-diff-body {
+  flex: 1;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  background: var(--bg-sunken);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  white-space: pre;
+}

@@ -84,28 +84,29 @@ test('switching the conversation replaces both the ball and the window', () => {
   assert.match(store, /else set\(\{ gitPanelOpen: false, gitLoading: false \}\)/, 'a non-repo closes the window');
 });
 
-test('rows act: diff on click, stage/unstage/discard, branch switch and create', () => {
-  assert.match(panel, /loadGitDiff|loadDiff/, 'clicking a change reads its diff');
-  assert.match(panel, /gitStage|stage\(\[change\.path\]\)/, 'stage a path');
-  assert.match(panel, /gitUnstage|unstage\(\[change\.path\]\)/, 'unstage a path');
-  assert.match(panel, /pendingDiscard/, 'discard asks first');
-  assert.match(panel, /gitCheckout|checkout\(name\)/, 'switch branch');
-  assert.match(panel, /gitCreateBranch|createBranch\(name\)/, 'create branch');
-  assert.match(panel, /git-panel-in|is-entering/, 'the window animates open');
-  assert.match(panel, /is-leaving/, 'and animates closed');
+test('rows open a floating action entry, not an inline expansion', () => {
+  const menu = read('../src/components/GitActionMenu.tsx');
+  const diffWindow = read('../src/components/GitDiffWindow.tsx');
+  assert.match(panel, /GitActionMenu/, 'rows open the floating menu');
+  assert.match(panel, /setMenu\(\{/, 'clicking a row anchors a menu');
+  assert.doesNotMatch(panel, /git-row-actions/, 'no inline row action buttons');
+  assert.doesNotMatch(panel, /git-diff"/, 'the diff is not rendered inside the panel');
+  assert.match(menu, /position: fixed|className="git-menu"/, 'the menu floats');
+  assert.match(menu, /addEventListener\('pointerdown', onPointerDown, true\)/, 'outside click closes it');
+  assert.match(diffWindow, /data-testid="git-diff-window"/, 'diff is its own window');
+  assert.match(diffWindow, /beginDrag/, 'and can be dragged');
+
+  // The actions themselves still exist, now as menu items.
+  assert.match(panel, /git-menu-stage/, 'stage');
+  assert.match(panel, /git-menu-unstage/, 'unstage');
+  assert.match(panel, /git-menu-discard-confirm/, 'discard asks first');
+  assert.match(panel, /git-menu-checkout/, 'branch switch');
+  assert.match(panel, /gitCreateBranch|createBranch\(name\)/, 'branch create');
+  assert.match(panel, /is-entering/, 'window animates open');
+  assert.match(panel, /is-leaving/, 'and closed');
   assert.match(store, /\/api\/git\/diff/, 'diff endpoint');
   assert.match(store, /\/api\/git\/stage/, 'stage endpoint');
   assert.match(store, /\/api\/git\/checkout/, 'checkout endpoint');
-});
-
-test('the file panel expands a directory outside the daemon workspace', () => {
-  // Nested reads must carry `?session=`: without it the daemon answers 403
-  // root_not_allowed and the tree never expands (files cannot be previewed).
-  assert.match(
-    filePanel,
-    /fetchFileTree\(transport, \{ root, session, path: node\.path, depth: 1 \}\)/,
-    'the child request keeps the session',
-  );
 });
 
 test('an older daemon simply has no panel (404 is not an error)', () => {

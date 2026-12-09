@@ -263,10 +263,13 @@ export function resizeGitBox(box: GitBox, dx: number, dy: number): GitBox {
   };
 }
 
-export function loadGitBox(storage: Pick<Storage, 'getItem'> | null): GitBox | null {
+export function loadGitBox(
+  storage: Pick<Storage, 'getItem'> | null,
+  key: string = GIT_BOX_KEY,
+): GitBox | null {
   if (!storage) return null;
   try {
-    const raw = storage.getItem(GIT_BOX_KEY);
+    const raw = storage.getItem(key);
     if (!raw) return null;
     const data = asRecord(JSON.parse(raw));
     const box = {
@@ -282,10 +285,14 @@ export function loadGitBox(storage: Pick<Storage, 'getItem'> | null): GitBox | n
   }
 }
 
-export function saveGitBox(storage: Pick<Storage, 'setItem'> | null, box: GitBox): void {
+export function saveGitBox(
+  storage: Pick<Storage, 'setItem'> | null,
+  box: GitBox,
+  key: string = GIT_BOX_KEY,
+): void {
   if (!storage) return;
   try {
-    storage.setItem(GIT_BOX_KEY, JSON.stringify(box));
+    storage.setItem(key, JSON.stringify(box));
   } catch {
     /* a full quota must not break dragging */
   }

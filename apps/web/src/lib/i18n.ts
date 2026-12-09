@@ -1632,6 +1632,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'Git：{root}（点击打开改动/分支浮窗）',
     en: 'Git: {root} (open the changes/branches window)',
   },
+  'git.action.viewDiff': {
+    zh: '查看改动 diff',
+    en: 'View diff',
+  },
+  'git.diff.title': {
+    zh: '文件改动',
+    en: 'File diff',
+  },
   'git.action.stage': {
     zh: '暂存',
     en: 'Stage',

@@ -16,6 +16,7 @@ import clsx from 'clsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
+import { GitActionMenu } from './GitActionMenu';
 import { t } from '../lib/i18n';
 import {
   branchTrackingLabel,
@@ -57,7 +58,6 @@ export function GitPanel() {
   useLang();
   const open = useStore((state) => state.gitPanelOpen);
   const status = useStore((state) => state.gitStatus);
-  const diff = useStore((state) => state.gitDiff);
   const loading = useStore((state) => state.gitLoading);
   const busy = useStore((state) => state.gitBusy);
   const error = useStore((state) => state.gitError);
@@ -74,8 +74,13 @@ export function GitPanel() {
 
   const [tab, setTab] = useState<Tab>('changes');
   const [leaving, setLeaving] = useState(false);
-  const [pendingBranch, setPendingBranch] = useState<string | null>(null);
-  const [pendingDiscard, setPendingDiscard] = useState<GitChange | null>(null);
+  // The floating action entry a row opens (anchor = viewport coordinates).
+  const [menu, setMenu] = useState<
+    | { kind: 'change'; change: GitChange; x: number; y: number }
+    | { kind: 'branch'; branch: string; x: number; y: number }
+    | { kind: 'discard'; change: GitChange; x: number; y: number }
+    | null
+  >(null);
   const [newBranch, setNewBranch] = useState('');
   const [box, setBox] = useState<GitBox>(() => {
     const saved = typeof window === 'undefined' ? null : loadGitBox(window.localStorage);
@@ -121,8 +126,7 @@ export function GitPanel() {
     window.setTimeout(() => {
       setLeaving(false);
       clearDiff();
-      setPendingBranch(null);
-      setPendingDiscard(null);
+      setMenu(null);
       close();
     }, CLOSE_MS);
   };
@@ -272,17 +276,19 @@ export function GitPanel() {
                 <h4>{t(GROUP_LABEL[group], { n: buckets[group].length })}</h4>
                 <ul>
                   {buckets[group].map((change) => (
-                    <li
-                      key={`${group}:${change.path}`}
-                      className={clsx(diff?.path === change.path && 'is-selected')}
-                    >
+                    <li key={`${group}:${change.path}`}>
                       <button
                         type="button"
                         className="git-change-open"
                         title={change.renameFrom ?? change.path}
                         data-testid="git-change"
-                        onClick={() =>
-                          void loadDiff(change.path, change.staged, change.untracked)
+                        onClick={(event) =>
+                          setMenu({
+                            kind: 'change',
+                            change,
+                            x: event.clientX,
+                            y: event.clientY,
+                          })
                         }
                       >
                         <span className="git-change-path">{change.path}</span>
@@ -290,44 +296,6 @@ export function GitPanel() {
                           {changeBadge(change)}
                         </span>
                       </button>
-                      <span className="git-row-actions">
-                        {change.staged ? (
-                          <button
-                            type="button"
-                            className="git-mini"
-                            title={t('git.action.unstage')}
-                            disabled={busy}
-                            onClick={() =>
-                              void runWrite(unstage([change.path]), t('git.toast.unstaged'))
-                            }
-                          >
-                            −
-                          </button>
-                        ) : (
-                          !change.untracked && (
-                            <button
-                              type="button"
-                              className="git-mini"
-                              title={t('git.action.stage')}
-                              disabled={busy}
-                              onClick={() =>
-                                void runWrite(stage([change.path]), t('git.toast.staged'))
-                              }
-                            >
-                              ＋
-                            </button>
-                          )
-                        )}
-                        <button
-                          type="button"
-                          className="git-mini is-danger"
-                          title={t('git.action.discard')}
-                          disabled={busy}
-                          onClick={() => setPendingDiscard(change)}
-                        >
-                          ↺
-                        </button>
-                      </span>
                     </li>
                   ))}
                 </ul>
@@ -404,27 +372,6 @@ export function GitPanel() {
               </button>
             </div>
 
-            {pendingBranch && (
-              <div className="git-confirm" role="alert">
-                <span>{t('git.branch.confirm', { name: pendingBranch })}</span>
-                <button
-                  type="button"
-                  className="btn small primary"
-                  disabled={busy}
-                  onClick={() => {
-                    const name = pendingBranch;
-                    setPendingBranch(null);
-                    void runWrite(checkout(name), t('git.toast.branchSwitched', { name }));
-                  }}
-                >
-                  {t('git.action.confirm')}
-                </button>
-                <button type="button" className="btn small ghost" onClick={() => setPendingBranch(null)}>
-                  {t('action.cancel')}
-                </button>
-              </div>
-            )}
-
             {branches.length === 0 ? (
               <p className="git-muted">{t('git.empty.branches')}</p>
             ) : (
@@ -437,7 +384,14 @@ export function GitPanel() {
                       data-testid="git-branch"
                       title={branch.current ? t('git.branch.current') : t('git.branch.switch')}
                       disabled={branch.current || busy}
-                      onClick={() => setPendingBranch(branch.name)}
+                      onClick={(event) =>
+                        setMenu({
+                          kind: 'branch',
+                          branch: branch.name,
+                          x: event.clientX,
+                          y: event.clientY,
+                        })
+                      }
                     >
                       <span className="git-branch-name">{branch.name}</span>
                       {branch.current && (
@@ -453,54 +407,95 @@ export function GitPanel() {
           </>
         )}
 
-        {pendingDiscard && (
-          <div className="git-confirm is-danger" role="alert">
-            <span>
-              {pendingDiscard.untracked
-                ? t('git.discard.confirmUntracked', { path: pendingDiscard.path })
-                : t('git.discard.confirm', { path: pendingDiscard.path })}
-            </span>
-            <button
-              type="button"
-              className="btn small danger"
-              disabled={busy}
-              onClick={() => {
-                const target = pendingDiscard;
-                setPendingDiscard(null);
-                void runWrite(
-                  discard([target.path], target.untracked),
-                  t('git.toast.discarded'),
-                );
-              }}
-            >
-              {t('git.action.discard')}
-            </button>
-            <button
-              type="button"
-              className="btn small ghost"
-              onClick={() => setPendingDiscard(null)}
-            >
-              {t('action.cancel')}
-            </button>
-          </div>
-        )}
-
-        {diff && (
-          <div className="git-diff" data-testid="git-diff">
-            <div className="git-diff-head">
-              <span>{diff.path}</span>
-              {diff.staged && <span className="git-badge is-staged">{t('git.diff.staged')}</span>}
-              {diff.untracked && (
-                <span className="git-badge is-untracked">{t('git.diff.untracked')}</span>
-              )}
-              <button type="button" className="icon-btn" onClick={clearDiff} aria-label={t('action.close')}>
-                ×
-              </button>
-            </div>
-            <pre>{diff.diff || t('git.diff.empty')}</pre>
-          </div>
-        )}
       </div>
+
+      {menu && menu.kind === 'change' && (
+        <GitActionMenu
+          x={menu.x}
+          y={menu.y}
+          title={menu.change.path}
+          onClose={() => setMenu(null)}
+          items={[
+            {
+              label: t('git.action.viewDiff'),
+              testId: 'git-menu-diff',
+              onSelect: () =>
+                void loadDiff(menu.change.path, menu.change.staged, menu.change.untracked),
+            },
+            ...(menu.change.staged
+              ? [
+                  {
+                    label: t('git.action.unstage'),
+                    testId: 'git-menu-unstage',
+                    onSelect: () =>
+                      void runWrite(unstage([menu.change.path]), t('git.toast.unstaged')),
+                  },
+                ]
+              : menu.change.untracked
+                ? []
+                : [
+                    {
+                      label: t('git.action.stage'),
+                      testId: 'git-menu-stage',
+                      onSelect: () =>
+                        void runWrite(stage([menu.change.path]), t('git.toast.staged')),
+                    },
+                  ]),
+            {
+              label: t('git.action.discard'),
+              danger: true,
+              testId: 'git-menu-discard',
+              onSelect: () =>
+                setMenu({ kind: 'discard', change: menu.change, x: menu.x, y: menu.y }),
+            },
+          ]}
+        />
+      )}
+
+      {menu && menu.kind === 'branch' && (
+        <GitActionMenu
+          x={menu.x}
+          y={menu.y}
+          title={menu.branch}
+          onClose={() => setMenu(null)}
+          items={[
+            {
+              label: t('git.branch.switch'),
+              testId: 'git-menu-checkout',
+              onSelect: () =>
+                void runWrite(
+                  checkout(menu.branch),
+                  t('git.toast.branchSwitched', { name: menu.branch }),
+                ),
+            },
+          ]}
+        />
+      )}
+
+      {menu && menu.kind === 'discard' && (
+        <GitActionMenu
+          x={menu.x}
+          y={menu.y}
+          title={
+            menu.change.untracked
+              ? t('git.discard.confirmUntracked', { path: menu.change.path })
+              : t('git.discard.confirm', { path: menu.change.path })
+          }
+          onClose={() => setMenu(null)}
+          items={[
+            {
+              label: t('git.action.discard'),
+              danger: true,
+              testId: 'git-menu-discard-confirm',
+              onSelect: () =>
+                void runWrite(
+                  discard([menu.change.path], menu.change.untracked),
+                  t('git.toast.discarded'),
+                ),
+            },
+          ]}
+        />
+      )}
 
       <div className="git-resize" onPointerDown={beginResize} role="separator" aria-label={t('git.action.resize')} />
     </section>

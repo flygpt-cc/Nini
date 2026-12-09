@@ -79,6 +79,7 @@ export function GitFab() {
     return stored.current ? clampPos(stored.current) : defaultPos();
   });
   const [placed, setPlaced] = useState(() => stored.current !== null);
+  const movedRef = useRef(0);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -123,15 +124,15 @@ export function GitFab() {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
+      // Remember the position (a click persists too — harmless), and record
+      // whether this gesture was a drag: the `click` handler below decides
+      // whether to toggle, so keyboard activation works as well.
+      movedRef.current = moved;
       setPlaced(true);
       setPos((current) => {
         remember(current);
         return current;
       });
-      if (moved <= DRAG_THRESHOLD) {
-        if (open) closeGitPanel();
-        else void openGitPanel();
-      }
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -152,6 +153,14 @@ export function GitFab() {
       aria-label={t('git.fab.title', { branch: probe.branch || probe.sha })}
       aria-expanded={open}
       onPointerDown={beginDrag}
+      onClick={() => {
+        if (movedRef.current > DRAG_THRESHOLD) {
+          movedRef.current = 0;
+          return;
+        }
+        if (open) closeGitPanel();
+        else void openGitPanel();
+      }}
     >
       <span className="git-fab-glyph" aria-hidden="true">
         ⑂

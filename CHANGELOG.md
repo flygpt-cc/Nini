@@ -4,9 +4,11 @@
 
 ### Added
 
-- the git panel now **acts** on what it lists: clicking a change shows its unified
-  diff, rows carry 暂存 / 取消暂存 / 丢弃（未跟踪则删除，均二次确认）; the branches
-  tab can switch branches and create one (`GET /api/git/diff`,
+- the git panel now **acts** on what it lists, through a **floating action entry**:
+  clicking a change opens a small menu at the cursor (查看 diff / 暂存 / 取消暂存 /
+  丢弃，破坏性操作在同一菜单里二次确认) instead of expanding inside the window;
+  the diff opens in its own draggable window. The branches tab switches branches
+  from the same kind of menu and creates one from the field above the list (`GET /api/git/diff`,
   `POST /api/git/{stage,unstage,discard,checkout,branch}`)
 - the ball **expands into** the window and collapses back into the ball (150 ms
   scale/fade), instead of two widgets appearing side by side
