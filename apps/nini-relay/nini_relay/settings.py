@@ -39,11 +39,15 @@ class Settings:
     # arrived for `pong_timeout` seconds.
     ping_interval: float = 25.0
     pong_timeout: float = 60.0
-    # Pairing codes.
+    # Pairing codes. The code itself stays short-lived (5 min) on purpose: it is
+    # the thing a human types, so a leaked code must die quickly.
     pairing_ttl: float = 300.0
     max_pairing_ttl: float = 3600.0
-    # Reconnect tokens minted on the first successful code route (7 days).
-    client_token_ttl: float = 7 * 24 * 3600.0
+    # Reconnect tokens minted on the first successful code route. `<= 0` means
+    # the token never expires: once a phone/laptop has paired it should not have
+    # to walk back to the machine for a new code. It is still revoked when the
+    # machine key rotates or the machine is dropped.
+    client_token_ttl: float = 0.0
     # Registry backend (contract §20): memory (single process) or redis (shared
     # machine keys + code hashes). `env` is the redis key namespace: nini:{env}:
     backend: str = "memory"

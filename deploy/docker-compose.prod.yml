@@ -50,6 +50,9 @@ services:
       NINI_RELAY_PONG_TIMEOUT: ${NINI_RELAY_PONG_TIMEOUT:-60}
       NINI_RELAY_PAIRING_TTL: ${NINI_RELAY_PAIRING_TTL:-300}
       NINI_RELAY_MAX_PAIRING_TTL: ${NINI_RELAY_MAX_PAIRING_TTL:-3600}
+      # 0 = the reconnect token never expires (a paired phone/laptop stays paired
+      # until the machine key rotates or the machine is dropped).
+      NINI_RELAY_CLIENT_TOKEN_TTL: ${NINI_RELAY_CLIENT_TOKEN_TTL:-0}
       NINI_RELAY_MAX_PAYLOAD: ${NINI_RELAY_MAX_PAYLOAD:-8388608}
       NINI_RELAY_RATE_LIMIT_PER_MIN: ${NINI_RELAY_RATE_LIMIT_PER_MIN:-120}
       NINI_RELAY_TRUST_PROXY: '1' # Caddy is the only ingress and sets X-Forwarded-For

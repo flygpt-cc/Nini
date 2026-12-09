@@ -17,7 +17,7 @@ import {
   type PairingStore,
 } from './store';
 
-export { ACTIVE_PAIRING_STORAGE_KEY, PAIRINGS_STORAGE_KEY, PAIRING_TTL_MS } from './store';
+export { ACTIVE_PAIRING_STORAGE_KEY, PAIRINGS_STORAGE_KEY, NEVER_EXPIRES } from './store';
 export type {
   Pairing,
   PairingState,

@@ -33,6 +33,12 @@ Env overrides: `NINI_RELAY_HOST`, `NINI_RELAY_PORT`, `NINI_RELAY_LOG_LEVEL`,
 `NINI_RELAY_RATE_LIMIT_WINDOW`, `NINI_RELAY_TRUST_PROXY`, `NINI_RELAY_ACCESS_LOG`,
 `NINI_RELAY_SHARE_PEER`, `NINI_RELAY_ADMIN_TOKEN`.
 
+`NINI_RELAY_PAIRING_TTL` keeps the typed pairing code short-lived (300 s). The
+**reconnect token** minted after a successful pairing uses
+`NINI_RELAY_CLIENT_TOKEN_TTL`, whose default is `0` = never expires: a phone or
+laptop pairs once and stays paired until the machine key rotates or the machine
+is dropped. Set a positive number of seconds to cap it.
+
 Registry backend (contract §20):
 
 | env                      | default                      | meaning                                                 |

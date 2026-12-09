@@ -78,9 +78,11 @@ RELAY_MAX_MESSAGE = 8 * 1024 * 1024
 # A client may open with {"type":"resume","since":n}; give it a moment to arrive
 # before replaying from 0, and never longer than this.
 DEFAULT_RESUME_GRACE = 0.1
-# §17 key material survives as long as a reconnect token can (relay TTL 7 days),
-# so `?ct=` reconnects still derive the same AES key. Bounded on purpose.
-CODE_RETENTION_S = 7 * 24 * 3600
+# §17 key material must survive as long as a reconnect token can. The relay now
+# mints non-expiring tokens by default (`client_token_ttl <= 0`), so digests are
+# kept until the count cap evicts them (`MAX_ENTRIES`) instead of being pruned by
+# time. `None` = never expire.
+CODE_RETENTION_S: float | None = None
 MAX_REMEMBERED_CODES = 64
 
 

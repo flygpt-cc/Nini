@@ -4,10 +4,11 @@
  * A pairing is one *machine* reached through one relay, persisted under
  * `nini.app.pairings` with the last used id under `nini.app.pairing.active`.
  * The list exists so a phone can reconnect to several computers without
- * typing a pairing code again: the relay mints a 7-day `clientToken` on the
- * first successful code route, and that token replaces re-typing the code. The
- * canonical code is still stored next to it because §17 derives the E2E key
- * from the code on every handshake (web/desktop do the same).
+ * typing a pairing code again: the relay mints a `clientToken` on the first
+ * successful code route, and that token replaces re-typing the code. The token
+ * does not expire, so neither does the record. The canonical code is still
+ * stored next to it because §17 derives the E2E key from the code on every
+ * handshake (web/desktop do the same).
  *
  * Identity rules (these are the bug fixes, not decoration):
  *
@@ -30,8 +31,8 @@
 export const PAIRINGS_STORAGE_KEY = 'nini.app.pairings';
 export const ACTIVE_PAIRING_STORAGE_KEY = 'nini.app.pairing.active';
 
-/** The relay mints 7-day client tokens (`NINI_RELAY_CLIENT_TOKEN_TTL`). */
-export const PAIRING_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** A pairing with an empty `expiresAt` never expires (the relay token has no TTL). */
+export const NEVER_EXPIRES = '';
 
 export interface Pairing {
   /** `pair_` + 8 lowercase hex chars. */
@@ -51,6 +52,7 @@ export interface Pairing {
   /** Reconnect credential (never rendered in full). */
   clientToken: string;
   pairedAt: string;
+  /** `''` = never expires. A legacy 7-day date is still honoured if present. */
   expiresAt: string;
   lastUsedAt: string;
 }
@@ -150,9 +152,12 @@ export function maskClientToken(token: string): string {
 }
 
 export function isPairingExpired(pairing: Pick<Pairing, 'expiresAt'>, nowMs = Date.now()): boolean {
-  const deadline = Date.parse(pairing.expiresAt);
-  // An unreadable expiry cannot be trusted: treat it as expired (the user can
-  // re-pair; the record is still listed).
+  const raw = (pairing.expiresAt ?? '').trim();
+  // Empty means "never expires": the relay mints non-expiring tokens, so a
+  // paired phone/laptop should not be told to walk back for a new code.
+  if (!raw) return false;
+  const deadline = Date.parse(raw);
+  // An unreadable *non-empty* expiry cannot be trusted: treat it as expired.
   if (!Number.isFinite(deadline)) return true;
   return deadline <= nowMs;
 }
@@ -172,9 +177,10 @@ function dateOf(iso: string): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-function expiresFrom(now: string): string {
-  const base = Date.parse(now);
-  return new Date((Number.isFinite(base) ? base : Date.now()) + PAIRING_TTL_MS).toISOString();
+function expiresFrom(_now: string): string {
+  // Pairings no longer expire: the relay's reconnect token has no TTL, so the
+  // address-book row stays valid until the user removes it.
+  return NEVER_EXPIRES;
 }
 
 function cleanRelayUrl(url: string): string {

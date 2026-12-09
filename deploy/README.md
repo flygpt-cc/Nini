@@ -52,6 +52,7 @@ location / {
 | `NINI_RELAY_PONG_TIMEOUT`       | `60`         | 无 pong 多久踢掉机器（秒）                   |
 | `NINI_RELAY_PAIRING_TTL`        | `300`        | 配对码默认有效期（秒）                       |
 | `NINI_RELAY_MAX_PAIRING_TTL`    | `3600`       | 配对码有效期上限（秒）                       |
+| `NINI_RELAY_CLIENT_TOKEN_TTL`   | `0`          | 重连令牌有效期；`0` = 永不过期（配对一次长期有效） |
 | `NINI_RELAY_MAX_PAYLOAD`        | `8388608`    | 单个桥接帧**解码后**上限（8 MiB）            |
 | `NINI_RELAY_MAX_MESSAGE_BYTES`  | 由上一项推导 | 原始 JSON 文本帧上限（base64 + 信封）        |
 | `NINI_RELAY_RATE_LIMIT_PER_MIN` | `60`         | 每 IP 每分钟连接/配对次数                    |

@@ -131,7 +131,9 @@ export function PairingSheet({
                 {' · '}
                 {expired
                   ? t('mobile.pairings.expired')
-                  : t('mobile.pairings.validUntil', { time: formatStamp(pairing.expiresAt) })}
+                  : pairing.expiresAt
+                    ? t('mobile.pairings.validUntil', { time: formatStamp(pairing.expiresAt) })
+                    : t('mobile.pairings.neverExpires')}
               </Text>
               <Text style={styles.relay} numberOfLines={1} ellipsizeMode="middle">
                 {pairing.relayUrl}

@@ -80,12 +80,16 @@ Code: `apps/nini-service/nini_service/relay.py` (`request_pair(..., single_use: 
 Code: `apps/nini-relay/nini_relay/app.py`, `registry.register_client_token`.
 
 - On the first route the relay mints a `client_token`, stores only
-  `sha256(token)`, and returns it in the route. Default TTL **7 days**
-  (`settings.client_token_ttl = 7 * 24 * 3600`).
+  `sha256(token)`, and returns it in the route. **Default: no expiry**
+  (`settings.client_token_ttl = 0`, `<= 0` meaning "never"): once a phone or
+  laptop has paired it must not walk back to the machine for a new code. It is
+  still revoked by `machine_key` rotation (§5) or when the machine is dropped.
+  Set `NINI_RELAY_CLIENT_TOKEN_TTL=<seconds>` to cap it.
 - Clients reconnect with `?ct=<token>`, so a consumed single-use code does not
   lock an auto-reconnecting client out.
 - The service keeps `~/.nini/pairing.json` (mode 0600) with the code hash for
-  restart reconnect.
+  restart reconnect; `CODE_RETENTION_S = None` keeps those digests until the
+  count cap (`MAX_ENTRIES = 64`) evicts them, matching the non-expiring token.
 
 ### 5. `machine_key` rotation (§19)
 
@@ -166,7 +170,9 @@ not a bug. The relay operator, and anyone who compromises the relay, can see
 **only** ciphertext, code hashes and connection metadata (sizes, timing, channel
 ids), and cannot read prompts, tool output, file contents or tokens. Compromise
 of an endpoint's memory, or of a code/token in transit to a legitimate client,
-is outside what E2E protects.
+is outside what E2E protects. Because a `client_token` no longer expires on a
+timer, the revocation path is explicit: rotate the machine key (§5) or drop the
+machine; a stolen token otherwise stays usable.
 
 ## Consequences
 

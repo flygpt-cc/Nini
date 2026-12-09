@@ -1490,6 +1490,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '有效期至 {time}',
     en: 'Valid until {time}',
   },
+  'mobile.pairings.neverExpires': {
+    zh: '长期有效，不会过期',
+    en: 'Never expires',
+  },
   'mobile.pairings.nameLabel': {
     zh: '显示名称',
     en: 'Display name',

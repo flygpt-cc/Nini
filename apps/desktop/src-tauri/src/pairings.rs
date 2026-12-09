@@ -4,11 +4,11 @@
 //! and `lang::write_lang`, which preserves unknown keys). The file is the one the
 //! user asked for: `~/.nini/desktop.json`, owner-only (0600).
 //!
-//! A pairing is the **7-day `client_token`** the relay mints on the first route
-//! (`packages/nini-sdk-ts` §22), so a remembered remote reconnects without a new
-//! pairing code. That token is a credential: it is read/written here and returned
-//! to the web console, but it must never be logged or shown in a menu label —
-//! [`Pairing::token_hint`] is the only display form (`••••1234`).
+//! A pairing is the **non-expiring `client_token`** the relay mints on the first
+//! route (`packages/nini-sdk-ts` §22), so a remembered remote reconnects without
+//! a new pairing code. That token is a credential: it is read/written here and
+//! returned to the web console, but it must never be logged or shown in a menu
+//! label — [`Pairing::token_hint`] is the only display form (`••••1234`).
 //!
 //! Everything here is pure except [`PairingBook::load`] / [`PairingBook::save`],
 //! so upsert / expiry / ordering are unit-testable without a GUI.
@@ -21,8 +21,6 @@ use serde_json::{Map, Value};
 /// `desktop.json` — shared with the `lang` key (`lang::DESKTOP_FILE`).
 pub const PAIRING_FILE: &str = "desktop.json";
 pub const PAIRINGS_KEY: &str = "pairings";
-/// The relay's reconnect credential lives 7 days (contract §22).
-pub const PAIRING_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// One remembered relay pairing. Field names are the wire contract (`camelCase`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +41,7 @@ pub struct Pairing {
     /// §22 credential. A credential — never log it, never render it whole.
     pub client_token: String,
     pub paired_at: String,
+    /// `''` = never expires (the current relay token has no TTL).
     pub expires_at: String,
     pub last_used_at: String,
 }
@@ -65,9 +64,13 @@ impl Pairing {
         format!("••••{tail}")
     }
 
-    /// True when `expiresAt` is at/before `now` (an unparsable date counts as
-    /// expired: we cannot prove it is still valid, so do not silently reconnect).
+    /// True when `expiresAt` is at/before `now`. An empty `expiresAt` means the
+    /// pairing never expires (the relay mints non-expiring tokens); an unparsable
+    /// *non-empty* date counts as expired (we cannot prove it is valid).
     pub fn expired_at(&self, now: u64) -> bool {
+        if self.expires_at.trim().is_empty() {
+            return false;
+        }
         match parse_iso_secs(&self.expires_at) {
             Some(expires) => expires <= now,
             None => true,
@@ -198,7 +201,9 @@ impl PairingBook {
             .iter()
             .position(|entry| entry.machine_id == machine_id && entry.relay_url.trim() == relay);
         let now_text = iso_secs(now);
-        let expires = iso_secs(now.saturating_add(PAIRING_TTL_SECS));
+        // Pairings do not expire: the relay's reconnect token has no TTL, so the
+        // row stays valid until the user removes it.
+        let expires = String::new();
         let pairing = match existing {
             Some(index) => {
                 let entry = &mut self.pairings[index];
@@ -396,7 +401,7 @@ mod tests {
             .upsert("mac-1", "mac-mini", "wss://relay.example", "ABCDE-FGHJK", "token-one", 1_000)
             .unwrap();
         assert_eq!(book.pairings.len(), 1);
-        assert_eq!(first.expires_at, iso_secs(1_000 + PAIRING_TTL_SECS));
+        assert_eq!(first.expires_at, "", "a pairing never expires now");
 
         let second = book
             .upsert("mac-1", "Mac Mini Home", "wss://relay.example", "", "token-two", 2_000)
@@ -408,7 +413,7 @@ mod tests {
         assert_eq!(second.machine, "mac-mini", "a re-pair does not undo a rename");
         assert_eq!(second.paired_at, iso_secs(1_000), "pairedAt keeps the first pairing");
         assert_eq!(second.last_used_at, iso_secs(2_000));
-        assert_eq!(second.expires_at, iso_secs(2_000 + PAIRING_TTL_SECS));
+        assert_eq!(second.expires_at, "");
     }
 
     #[test]
@@ -457,9 +462,18 @@ mod tests {
     }
 
     #[test]
-    fn expiry_is_inclusive_and_junk_counts_as_expired() {
-        let mut book = book();
-        let mut entry = book.upsert("mac-1", "mac-mini", "wss://r", "CODE1", "tok", 1_000).unwrap();
+    fn legacy_dates_expire_inclusively_but_empty_means_never() {
+        let mut entry = Pairing {
+            id: "pair_00000001".into(),
+            machine_id: "mac-1".into(),
+            machine: "mac-mini".into(),
+            relay_url: "wss://r".into(),
+            code: "CODE1".into(),
+            client_token: "tok".into(),
+            paired_at: iso_secs(1_000),
+            expires_at: iso_secs(1_060),
+            last_used_at: iso_secs(1_000),
+        };
         let expires = parse_iso_secs(&entry.expires_at).unwrap();
         assert!(!entry.expired_at(expires - 1));
         assert!(entry.expired_at(expires));
@@ -467,10 +481,17 @@ mod tests {
         entry.expires_at = "garbage".into();
         assert!(entry.expired_at(1), "an unreadable date is not silently trusted");
         assert_eq!(entry.label(Lang::Zh, 1), "mac-mini · 已过期");
-        let fresh = book.upsert("mac-1", "mac-mini", "wss://r", "CODE1", "tok2", 2_000).unwrap();
-        assert!(!fresh.expired_at(2_001));
-        assert_eq!(fresh.label(Lang::Zh, 2_001), "mac-mini · 已配对");
-        assert_eq!(fresh.label(Lang::En, 2_001), "mac-mini · Paired");
+
+        // A fresh pairing is stored with no expiry at all and stays "paired"
+        // for the whole u64 clock range.
+        let mut book = book();
+        let fresh = book
+            .upsert("mac-1", "mac-mini", "wss://r", "CODE1", "tok2", 2_000)
+            .unwrap();
+        assert_eq!(fresh.expires_at, "");
+        assert!(!fresh.expired_at(u64::MAX));
+        assert_eq!(fresh.label(Lang::Zh, u64::MAX), "mac-mini · 已配对");
+        assert_eq!(fresh.label(Lang::En, u64::MAX), "mac-mini · Paired");
     }
 
     #[test]

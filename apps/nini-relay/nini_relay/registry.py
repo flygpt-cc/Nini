@@ -23,6 +23,7 @@ from __future__ import annotations
 import abc
 import asyncio
 import json
+import math
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -44,9 +45,11 @@ class CodeEntry:
     machine_id: str
     single_use: bool = True
     # `deadline` (monotonic) drives in-memory expiry, immune to wall-clock jumps;
-    # `expires_at` is what the API returns to the service.
-    deadline: float = 0.0
-    expires_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # `expires_at` is what the API returns to the service. `math.inf` / `None`
+    # means "no expiry" (`ttl <= 0`): the code lives until it is superseded,
+    # consumed, or the machine is dropped.
+    deadline: float = math.inf
+    expires_at: datetime | None = None
     legacy: bool = False
 
     def expired(self, now: float | None = None) -> bool:
@@ -58,13 +61,15 @@ class ClientToken:
     """A reconnect credential: the relay stores `sha256(token)` only.
 
     Minted on the first successful code route so an auto-reconnecting client does
-    not have to burn another single-use pairing code.
+    not have to burn another single-use pairing code. `deadline = inf` /
+    `expires_at = None` means it never expires; it is still revoked by a machine
+    key rotation or `drop_machine`.
     """
 
     token_hash: str
     machine_id: str
-    deadline: float = 0.0
-    expires_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    deadline: float = math.inf
+    expires_at: datetime | None = None
 
     def expired(self, now: float | None = None) -> bool:
         return self.deadline <= (time.monotonic() if now is None else now)
@@ -325,8 +330,8 @@ class InMemoryRegistry(_LocalSockets, Registry):
             code_hash=code_hash,
             machine_id=machine_id,
             single_use=single_use,
-            deadline=now + ttl,
-            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+            deadline=now + ttl if ttl > 0 else math.inf,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl) if ttl > 0 else None,
             legacy=legacy,
         )
         self._codes[code_hash] = entry
@@ -374,8 +379,8 @@ class InMemoryRegistry(_LocalSockets, Registry):
         token = ClientToken(
             token_hash=token_hash,
             machine_id=machine_id,
-            deadline=now + ttl,
-            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+            deadline=now + ttl if ttl > 0 else math.inf,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl) if ttl > 0 else None,
         )
         self._tokens[token_hash] = token
         return token
@@ -500,7 +505,6 @@ class RedisRegistry(_LocalSockets, Registry):
 
         await self._revoke_machine_codes(machine_id)
 
-        millis = max(1, int(round(ttl * 1000)))
         value = json.dumps(
             {
                 "machine": machine_id,
@@ -509,16 +513,22 @@ class RedisRegistry(_LocalSockets, Registry):
             }
         )
         pipe = self.client.pipeline()
-        pipe.set(key, value, px=millis)
+        if ttl > 0:
+            millis = max(1, int(round(ttl * 1000)))
+            pipe.set(key, value, px=millis)
+        else:  # no expiry: only revocation / machine drop removes it
+            millis = 0
+            pipe.set(key, value)
         pipe.sadd(self._k(f"mcode:{machine_id}"), code_hash)
-        pipe.pexpire(self._k(f"mcode:{machine_id}"), millis)
+        if millis:
+            pipe.pexpire(self._k(f"mcode:{machine_id}"), millis)
         await pipe.execute()
         return CodeEntry(
             code_hash=code_hash,
             machine_id=machine_id,
             single_use=single_use,
-            deadline=time.monotonic() + ttl,
-            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+            deadline=time.monotonic() + ttl if ttl > 0 else math.inf,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl) if ttl > 0 else None,
             legacy=legacy,
         )
 
@@ -532,13 +542,19 @@ class RedisRegistry(_LocalSockets, Registry):
         except ValueError:  # pragma: no cover - corrupt code entry
             return None
         ttl_ms = await self.client.pttl(key)
-        ttl = max(0.0, ttl_ms / 1000.0) if ttl_ms and ttl_ms > 0 else 0.0
+        if ttl_ms == -1:  # key exists with no expiry
+            deadline = math.inf
+            expires_at = None
+        else:
+            ttl = max(0.0, ttl_ms / 1000.0) if ttl_ms and ttl_ms > 0 else 0.0
+            deadline = time.monotonic() + ttl
+            expires_at = datetime.now(UTC) + timedelta(seconds=ttl)
         return CodeEntry(
             code_hash=code_hash,
             machine_id=str(value.get("machine") or ""),
             single_use=bool(value.get("single_use", True)),
-            deadline=time.monotonic() + ttl,
-            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+            deadline=deadline,
+            expires_at=expires_at,
             legacy=bool(value.get("legacy", False)),
         )
 
@@ -566,18 +582,21 @@ class RedisRegistry(_LocalSockets, Registry):
     async def register_client_token(
         self, machine_id: str, token_hash: str, *, ttl: float
     ) -> ClientToken:
-        millis = max(1, int(round(ttl * 1000)))
         key = self._k(f"ct:{token_hash}")
         pipe = self.client.pipeline()
-        pipe.set(key, machine_id, px=millis)
+        if ttl > 0:
+            millis = max(1, int(round(ttl * 1000)))
+            pipe.set(key, machine_id, px=millis)
+        else:  # no expiry: revoked only by a key rotation / machine drop
+            pipe.set(key, machine_id)
         # The index outlives individual tokens; revocation prunes dead hashes.
         pipe.sadd(self._k(f"mct:{machine_id}"), token_hash)
         await pipe.execute()
         return ClientToken(
             token_hash=token_hash,
             machine_id=machine_id,
-            deadline=time.monotonic() + ttl,
-            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+            deadline=time.monotonic() + ttl if ttl > 0 else math.inf,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl) if ttl > 0 else None,
         )
 
     async def resolve_client_token(self, token_hash: str) -> str | None:
@@ -628,7 +647,7 @@ def code_entry_json(entry: CodeEntry) -> str:
             "code_hash": entry.code_hash,
             "machine_id": entry.machine_id,
             "single_use": entry.single_use,
-            "expires_at": entry.expires_at.isoformat(),
+            "expires_at": entry.expires_at.isoformat() if entry.expires_at else None,
             "legacy": entry.legacy,
         }
     )

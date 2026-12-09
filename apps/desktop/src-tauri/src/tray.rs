@@ -853,7 +853,7 @@ pub fn notify_error(app: &AppHandle, title: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pairings::{iso_secs, Pairing, PAIRING_TTL_SECS};
+    use crate::pairings::{iso_secs, Pairing};
 
     fn pairing(machine_id: &str, machine: &str, relay: &str, now: u64) -> Pairing {
         Pairing {
@@ -864,7 +864,7 @@ mod tests {
             code: format!("CODE-{machine_id}"),
             client_token: format!("token-{machine_id}-1234"),
             paired_at: iso_secs(now),
-            expires_at: iso_secs(now + PAIRING_TTL_SECS),
+            expires_at: String::new(), // pairings never expire now
             last_used_at: iso_secs(now),
         }
     }
@@ -889,7 +889,11 @@ mod tests {
         assert_eq!(rows[0].label, "mac-mini · 已配对");
         assert!(!rows[0].label.contains("token"), "never leak the token: {rows:?}");
 
-        let expired = pairing_menu_rows(Lang::En, &[pairing("mac-1", "mac-mini", "wss://r", 1_000)], 1_000 + PAIRING_TTL_SECS + 1);
+        // A legacy record that carried a date still labels itself Expired once
+        // that date passed; current records have no date and never do.
+        let mut legacy = pairing("mac-1", "mac-mini", "wss://r", 1_000);
+        legacy.expires_at = iso_secs(1_060);
+        let expired = pairing_menu_rows(Lang::En, &[legacy], 1_061);
         assert_eq!(expired[0].label, "mac-mini · Expired");
     }
 

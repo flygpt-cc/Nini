@@ -64,7 +64,7 @@ const {
   serializePairings,
   sortPairings,
   upsertPairing,
-  PAIRING_TTL_MS,
+  NEVER_EXPIRES,
 } = await import(pathToFileURL(path.join(outDir, 'pairings', 'store.js')).href);
 const { MESSAGES } = await import(pathToFileURL(path.join(appRoot, 'src/i18n.ts')).href);
 
@@ -145,7 +145,7 @@ test('hydrate with nothing seeds an empty address book (no record until pairing)
   assert.equal(h.raw, '[]');
 });
 
-test('one successful pairing records a machine, token, 7-day expiry and active id', async () => {
+test('one successful pairing records a machine, token, no expiry and active id', async () => {
   const h = harness();
   await h.hydrate();
   const result = pairA(h);
@@ -157,7 +157,7 @@ test('one successful pairing records a machine, token, 7-day expiry and active i
   assert.equal(pairing.clientToken, 'token-aaaa-1111');
   assert.equal(pairing.code, 'H0B4H3B17Z', 'the §17 E2E code is kept with the token');
   assert.equal(pairing.pairedAt, h.now());
-  assert.equal(pairing.expiresAt, iso(BASE + PAIRING_TTL_MS));
+  assert.equal(pairing.expiresAt, NEVER_EXPIRES);
   assert.equal(h.store.getState().activeId, pairing.id);
   assert.equal(h.active, pairing.id);
 });
@@ -203,7 +203,7 @@ test('the same machine paired again updates its row (token + times), never dupli
   assert.equal(again.clientToken, 'token-aaaa-9999');
   assert.equal(again.pairedAt, first.pairedAt, 'first pairing instant is kept');
   assert.equal(again.lastUsedAt, iso(BASE + 3 * DAY));
-  assert.equal(again.expiresAt, iso(BASE + 3 * DAY + PAIRING_TTL_MS));
+  assert.equal(again.expiresAt, NEVER_EXPIRES);
   assert.equal(again.machine, first.machine);
 });
 
@@ -376,7 +376,7 @@ test('sort is lastUsedAt DESC with a stable tie-break', () => {
     code: 'H0B4H3B17Z',
     clientToken: 't',
     pairedAt: iso(BASE),
-    expiresAt: iso(BASE + PAIRING_TTL_MS),
+    expiresAt: NEVER_EXPIRES,
     lastUsedAt: iso(last),
   });
   const sorted = sortPairings([at('pair_a', BASE), at('pair_c', BASE + DAY), at('pair_b', BASE)]);
@@ -415,11 +415,14 @@ test('delete removes only the target row and moves the active id', async () => {
 
 /* ---------------------------------------------------------------- expiry */
 
-test('expiry is local and inclusive: the token is dead from expiresAt on', () => {
-  const pairing = { expiresAt: iso(BASE + PAIRING_TTL_MS) };
-  assert.equal(isPairingExpired(pairing, BASE), false);
-  assert.equal(isPairingExpired(pairing, BASE + PAIRING_TTL_MS - 1), false);
-  assert.equal(isPairingExpired(pairing, BASE + PAIRING_TTL_MS), true);
+test('a pairing with no expiry never reads as expired; a legacy date still does', () => {
+  // New records store no date at all: they stay valid forever.
+  assert.equal(isPairingExpired({ expiresAt: NEVER_EXPIRES }, BASE), false);
+  assert.equal(isPairingExpired({ expiresAt: '' }, BASE + 365 * DAY), false);
+  // A legacy 7-day record is still honoured (inclusive at the deadline).
+  const legacy = { expiresAt: iso(BASE + DAY) };
+  assert.equal(isPairingExpired(legacy, BASE + DAY - 1), false);
+  assert.equal(isPairingExpired(legacy, BASE + DAY), true);
   assert.equal(isPairingExpired({ expiresAt: 'not-a-date' }), true);
 });
 
@@ -491,7 +494,7 @@ test('legacy rows keyed by the relay domain are discarded, not migrated', async 
       relayUrl: 'wss://relay.flygpt.cc',
       clientToken: 'legacy-token',
       pairedAt: iso(BASE),
-      expiresAt: iso(BASE + PAIRING_TTL_MS),
+      expiresAt: NEVER_EXPIRES,
       lastUsedAt: iso(BASE),
     },
   ]);
@@ -511,7 +514,7 @@ test('records without a pairing code cannot do §17 E2E and are discarded', asyn
       relayUrl: 'wss://relay.flygpt.cc',
       clientToken: 'token',
       pairedAt: iso(BASE),
-      expiresAt: iso(BASE + PAIRING_TTL_MS),
+      expiresAt: NEVER_EXPIRES,
       lastUsedAt: iso(BASE),
     },
   ]);
@@ -530,7 +533,7 @@ test('persisted duplicates on the same identity collapse to the newest', () => {
     code: 'H0B4H3B17Z',
     clientToken,
     pairedAt: iso(BASE),
-    expiresAt: iso(BASE + PAIRING_TTL_MS),
+    expiresAt: NEVER_EXPIRES,
     lastUsedAt,
   });
   const parsed = parsePairings(

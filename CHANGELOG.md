@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.4.14] - 2026-12-09
+
+### Changed
+
+- **A successful pairing no longer expires.** The relay's reconnect token
+  (`NINI_RELAY_CLIENT_TOKEN_TTL`) now defaults to `0` = never expire, and the
+  phone / desktop / web address books store the row with no expiry. Pair once and
+  stay paired until the machine key is rotated or the machine is dropped; a
+  positive `NINI_RELAY_CLIENT_TOKEN_TTL=<seconds>` restores a finite cap. The
+  *pairing code* itself is still short-lived (5 min) — that is the thing a human
+  types, so a leaked code must die quickly
+- the daemon's §17 key material (`~/.nini/pairing.json`) is kept until the
+  64-entry cap evicts it instead of being pruned after 7 days, so a non-expiring
+  token can still derive the AES key after a restart
+- the mobile address book shows 「长期有效，不会过期」 (`Never expires`) instead
+  of a date; legacy dated rows are still honoured and still read as expired once
+  their date passes
+
 ## [0.4.13] - 2026-12-09
 
 ### Added
