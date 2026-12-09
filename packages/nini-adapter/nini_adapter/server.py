@@ -613,11 +613,21 @@ class AdapterServer(ABC):
         text = params.get("text")
         if not isinstance(text, str):
             raise AdapterError("text must be a string", code=INVALID_PARAMS)
+        # §36: an adapter that declared the capability and accepts the kwarg
+        # gets the same values core gets, verbatim. A stock adapter (no such
+        # parameter) is never handed kwargs it cannot take — the daemon's
+        # `_accepts_delivery` already refused the call before it reached here.
+        accepts = _param_names(self.prompt)
+        extra: dict[str, Any] = {}
+        for name in ("delivery", "queue", "priority"):
+            if name in params and name in accepts:
+                extra[name] = params[name]
         raw = await self.prompt(
             session_id,
             text,
             client_request_id=optional_str(params, "client_request_id"),
             attachments=optional_list(params, "attachments"),
+            **extra,
         )
         if isinstance(raw, Mapping):
             message_id = raw.get("message_id")

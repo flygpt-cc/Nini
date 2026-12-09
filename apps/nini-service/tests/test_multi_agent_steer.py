@@ -202,8 +202,8 @@ def test_steer_on_a_core_session_is_forwarded_and_accepted(multi_agent) -> None:
     asyncio.run(scenario())
 
 
-def test_steer_on_an_acp_session_is_delivered(multi_agent) -> None:
-    """Agents differ on steer: deliver the message, let the agent handle it."""
+def test_steer_on_an_acp_session_is_a_409_delivery_unsupported(multi_agent) -> None:
+    """Per-session honesty: the global bit must not promise what ACP cannot do."""
     server = multi_agent
 
     async def scenario() -> None:
@@ -220,10 +220,13 @@ def test_steer_on_an_acp_session_is_delivered(multi_agent) -> None:
                 f"/api/sessions/{sid}/prompt",
                 json={"text": "stop, do this instead", "delivery": "steer"},
             )
-            assert steer.status_code == 200, steer.text
+            assert steer.status_code == 409, steer.text
+            body = steer.json()
+            assert body["code"] == "delivery_unsupported"
+            # Nothing was delivered, and nothing was silently queued either.
             listed = await api.get(f"/api/sessions/{sid}/messages")
             assert listed.status_code == 200
-            assert "stop, do this instead" in json.dumps(listed.json()["items"])
+            assert listed.json()["items"] == []
 
     asyncio.run(scenario())
 

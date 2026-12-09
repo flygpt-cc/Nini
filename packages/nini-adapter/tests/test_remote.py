@@ -514,12 +514,31 @@ async def test_agents_list_is_exposed_only_when_the_adapter_declares_it() -> Non
         await proxy.stop()
 
 
-def test_remote_prompt_accepts_the_mid_turn_delivery_spelling() -> None:
-    """A mid-turn message is delivered, not refused: the agent decides how."""
+async def test_remote_prompt_forwards_delivery_only_when_declared() -> None:
+    """§36: the handshake decides; a silent adapter gets DeliveryUnsupported."""
 
-    import inspect
-
+    import pytest
+    from nini_adapter.errors import DeliveryUnsupported
     from nini_adapter.remote import RemoteRuntime
 
-    params = set(inspect.signature(RemoteRuntime.prompt).parameters)
-    assert {"delivery", "queue", "priority"} <= params
+    sent: list[dict] = []
+
+    def make(capabilities: dict) -> RemoteRuntime:
+        runtime = RemoteRuntime(AdapterSpec(command=["true"]), capabilities=capabilities)
+
+        async def fake_rpc(method: str, params: dict) -> dict:
+            sent.append({"method": method, "params": params})
+            return {"message_id": "msg_1"}
+
+        runtime._rpc = fake_rpc  # type: ignore[method-assign]
+        return runtime
+
+    silent = make({"tools": True})
+    assert silent.delivery_supported is False
+    with pytest.raises(DeliveryUnsupported):
+        await silent.prompt("ses_1", "hi", delivery="steer")
+
+    declaring = make({"tools": True, "prompt.delivery": True, "prompt.queue": True})
+    assert declaring.delivery_supported is True
+    await declaring.prompt("ses_1", "hi", delivery="steer")
+    assert sent[-1]["params"]["delivery"] == "steer"

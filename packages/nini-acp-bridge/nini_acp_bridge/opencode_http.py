@@ -51,6 +51,11 @@ CAPABILITIES: dict[str, Any] = {
     "sessions.rename": True,
     "sessions.model": True,
     "permissions": True,
+    # §36: opencode accepts a prompt while a turn is running (it queues it), so
+    # this adapter takes the standard's `delivery`/`queue` values verbatim and
+    # says so in the handshake — the daemon never has to guess for it.
+    "prompt.delivery": True,
+    "prompt.queue": True,
 }
 
 REQUEST_TIMEOUT = 30.0
@@ -321,7 +326,14 @@ class OpenCodeHttpAdapter(AdapterServer):
         *,
         client_request_id: str | None = None,
         attachments: Any = None,
+        delivery: str | None = None,
+        queue: bool = False,
+        priority: bool = False,
     ) -> str:
+        # `delivery`/`queue`/`priority` are the same §36 values core takes. The
+        # opencode HTTP API has one way to accept a mid-turn prompt (the service
+        # queues it), so the values are accepted and the service decides; no
+        # steer receipt is invented for the client.
         raw = await self._request("POST", f"/api/session/{session_id}/prompt", {"text": text})
         payload = (
             raw.get("data")

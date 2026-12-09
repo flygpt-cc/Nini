@@ -39,6 +39,7 @@ from .errors import (
     AdapterSessionMissing,
     AdapterTimeout,
     AdapterUnavailable,
+    DeliveryUnsupported,
     ModelSwitchUnsupported,
     PinUnsupported,
     RenameUnsupported,
@@ -393,6 +394,19 @@ class RemoteRuntime:
     def supports_pty(self) -> bool:
         """``capabilities.pty``: ``False`` means the daemon serves PTY itself."""
         return bool(self.capabilities.get("pty", False))
+
+    @property
+    def delivery_supported(self) -> bool:
+        """§36: True only when the handshake declared ``prompt.delivery``."""
+        return bool(self.capabilities.get("prompt.delivery"))
+
+    def _require_delivery(self) -> None:
+        if not self.delivery_supported:
+            self._require("prompt.delivery")
+
+    def _require_queue(self) -> None:
+        if not self.capabilities.get("prompt.queue"):
+            self._require("prompt.queue")
 
     @property
     def restarts(self) -> int:
@@ -800,6 +814,8 @@ class RemoteRuntime:
             "sessions.pin": PinUnsupported,
             "sessions.rename": RenameUnsupported,
             "sessions.model": ModelSwitchUnsupported,
+            "prompt.delivery": DeliveryUnsupported,
+            "prompt.queue": DeliveryUnsupported,
         }
         error = errors.get(capability)
         if error is None:  # pragma: no cover - only the three writers use this
@@ -1046,12 +1062,13 @@ class RemoteRuntime:
         queue: bool = False,
         priority: bool = False,
     ) -> str:
-        """Deliver the prompt; a mid-turn one is just a message to the agent.
+        """Deliver a prompt, forwarding §36 values **only** when declared.
 
-        ACP agents differ in what "steer" means, and the adapter contract has no
-        per-agent steer semantics. Accept the §36 spelling so the multi-agent
-        router forwards instead of answering 409, then deliver: opencode (and a
-        bridge that queues) decides how a message sent during a turn is handled.
+        The standard is the core engine's: an agent that can take a mid-turn
+        message says so in its handshake (``prompt.delivery`` + ``prompt.queue``)
+        and then receives the same kwargs core gets. A bridge that declares
+        neither is told the truth (``DeliveryUnsupported`` → 409
+        `delivery_unsupported`); the daemon never invents steer semantics for it.
         """
         params: dict[str, Any] = {"session": session_id, "text": text}
         if client_request_id:
@@ -1059,8 +1076,10 @@ class RemoteRuntime:
         if attachments:
             params["attachments"] = attachments
         if delivery is not None:
+            self._require_delivery()
             params["delivery"] = delivery
         if queue:
+            self._require_queue()
             params["queue"] = True
         if priority:
             params["priority"] = True
