@@ -23,8 +23,11 @@ from nini_service.agents_api import router as agents_router
 from nini_service.config import Settings, TokenStore
 from nini_service.errors import install_error_handlers
 from nini_service.files import FileService
+from nini_service.identity_api import router as identity_router
 from nini_service.imports import ImportManager
 from nini_service.insights_api import router as insights_router
+from nini_service.local_workspaces_api import router as local_workspaces_router
+from nini_service.logs_api import router as logs_router
 from nini_service.mcp_api import McpFacade, config_path
 from nini_service.mcp_api import router as mcp_router
 from nini_service.providers_api import router as providers_router
@@ -133,6 +136,9 @@ def create_app(
     app.include_router(workspaces_router)
     app.include_router(providers_router)
     app.include_router(mcp_router)
+    app.include_router(identity_router)
+    app.include_router(logs_router)
+    app.include_router(local_workspaces_router)
     app.include_router(skills_router)
     app.include_router(uploads_router)
     app.include_router(ws_router)

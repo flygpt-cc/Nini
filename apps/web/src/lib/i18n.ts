@@ -4429,6 +4429,62 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '消息',
     en: 'Messages',
   },
+  'connectors.tab.identity': {
+    zh: '身份',
+    en: 'Identity',
+  },
+  'connectors.identity.body': {
+    zh: '编辑 daemon 工作区里的身份文件（{home}）。桌面和浏览器读写同一份。',
+    en: 'Edit the identity files in the daemon workspace ({home}). Desktop and browser share the same files.',
+  },
+  'connectors.identity.saved': {
+    zh: '身份文件已保存',
+    en: 'Identity file saved',
+  },
+  'connectors.tab.service': {
+    zh: '服务',
+    en: 'Service',
+  },
+  'connectors.service.logName': {
+    zh: '{name} 日志',
+    en: '{name} log',
+  },
+  'connectors.service.noLogs': {
+    zh: '暂无日志',
+    en: 'No logs yet',
+  },
+  'connectors.service.restart': {
+    zh: '重启 daemon',
+    en: 'Restart daemon',
+  },
+  'connectors.service.restartConfirm': {
+    zh: '重启 daemon 会短暂断开当前连接，继续？',
+    en: 'Restarting the daemon briefly drops this connection. Continue?',
+  },
+  'connectors.service.restarting': {
+    zh: '已请求重启，稍等后会自动重连',
+    en: 'Restart requested; the connection will return shortly',
+  },
+  'connectors.service.workspaces': {
+    zh: '本地工作区',
+    en: 'Local workspaces',
+  },
+  'connectors.service.noWorkspaces': {
+    zh: '没有其它工作区',
+    en: 'No other workspaces',
+  },
+  'connectors.service.active': {
+    zh: '当前',
+    en: 'current',
+  },
+  'connectors.service.running': {
+    zh: '运行中',
+    en: 'running',
+  },
+  'connectors.service.stopped': {
+    zh: '未运行',
+    en: 'stopped',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */

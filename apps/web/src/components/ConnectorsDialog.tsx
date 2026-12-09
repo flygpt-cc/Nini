@@ -12,7 +12,7 @@ import { t } from '../lib/i18n';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 
-type Tab = 'mcp' | 'import';
+type Tab = 'mcp' | 'import' | 'identity' | 'service';
 
 interface McpServer {
   name: string;
@@ -49,6 +49,14 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<ImportStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [identityFiles, setIdentityFiles] = useState<Record<string, string>>({});
+  const [identityFile, setIdentityFile] = useState('SOUL.md');
+  const [identityDraft, setIdentityDraft] = useState('');
+  const [identityHome, setIdentityHome] = useState('');
+  const [logName, setLogName] = useState<'service' | 'restart'>('service');
+  const [localWorkspaces, setLocalWorkspaces] = useState<
+    { name: string; url?: string | null; running?: boolean; active?: boolean }[]
+  >([]);
   const pollRef = useRef<number | null>(null);
 
   const request = useCallback(
@@ -75,6 +83,33 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
     setWarnings(raw.warnings ?? []);
   }, [request]);
 
+  const loadIdentity = useCallback(async () => {
+    const raw = (await request('GET', '/api/identity')) as {
+      files?: Record<string, string>;
+      home?: string;
+    };
+    const files = raw.files ?? {};
+    setIdentityFiles(files);
+    setIdentityHome(raw.home ?? '');
+    setIdentityDraft(files[identityFile] ?? '');
+  }, [request, identityFile]);
+
+  const loadLogs = useCallback(
+    async (name: 'service' | 'restart') => {
+      const raw = (await request('GET', `/api/logs?name=${name}&tail=200`)) as { lines?: string[] };
+      setLogName(name);
+      setLogs(raw.lines ?? []);
+    },
+    [request],
+  );
+
+  const loadWorkspaces = useCallback(async () => {
+    const raw = (await request('GET', '/api/local-workspaces')) as {
+      items?: { name: string; url?: string | null; running?: boolean; active?: boolean }[];
+    };
+    setLocalWorkspaces(raw.items ?? []);
+  }, [request]);
+
   const loadStatus = useCallback(async () => {
     const raw = (await request('GET', '/api/import/opencode/status')) as ImportStatus;
     setStatus(raw);
@@ -85,7 +120,10 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
     void loadServers().catch(() => undefined);
     void loadConfig().catch(() => undefined);
     void loadStatus().catch(() => undefined);
-  }, [loadServers, loadConfig, loadStatus]);
+    void loadIdentity().catch(() => undefined);
+    void loadLogs('service').catch(() => undefined);
+    void loadWorkspaces().catch(() => undefined);
+  }, [loadServers, loadConfig, loadStatus, loadIdentity, loadLogs, loadWorkspaces]);
 
   useEffect(
     () => () => {
@@ -201,6 +239,26 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
             data-testid="connectors-tab-import"
           >
             {t('connectors.tab.import')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'identity'}
+            className={tab === 'identity' ? 'is-current' : ''}
+            onClick={() => setTab('identity')}
+            data-testid="connectors-tab-identity"
+          >
+            {t('connectors.tab.identity')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'service'}
+            className={tab === 'service' ? 'is-current' : ''}
+            onClick={() => setTab('service')}
+            data-testid="connectors-tab-service"
+          >
+            {t('connectors.tab.service')}
           </button>
         </div>
 
@@ -319,6 +377,110 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
               <dt>{t('connectors.import.messages')}</dt>
               <dd>{status?.processed_messages ?? status?.counts?.messages ?? 0}</dd>
             </dl>
+          </div>
+        )}
+
+        {tab === 'identity' && (
+          <div className="connectors-body">
+            <p className="muted small">
+              {t('connectors.identity.body', { home: identityHome })}
+            </p>
+            <div className="connectors-tabs">
+              {['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md'].map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  className={identityFile === name ? 'is-current' : ''}
+                  onClick={() => {
+                    setIdentityFile(name);
+                    setIdentityDraft(identityFiles[name] ?? '');
+                  }}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            <textarea
+              className="connectors-config-raw"
+              value={identityDraft}
+              spellCheck={false}
+              onChange={(event) => setIdentityDraft(event.target.value)}
+              data-testid="identity-editor"
+            />
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn small primary"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await request('PUT', '/api/identity', {
+                      file: identityFile,
+                      content: identityDraft,
+                    });
+                    setIdentityFiles((current) => ({ ...current, [identityFile]: identityDraft }));
+                    setNotice({ ok: true, text: t('connectors.identity.saved') });
+                  })
+                }
+              >
+                {t('action.save')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'service' && (
+          <div className="connectors-body">
+            <div className="connectors-tabs">
+              {(['service', 'restart'] as const).map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  className={logName === name ? 'is-current' : ''}
+                  onClick={() => void run(async () => { await loadLogs(name); })}
+                >
+                  {t('connectors.service.logName', { name })}
+                </button>
+              ))}
+              <button type="button" className="btn small ghost" disabled={busy} onClick={() => void run(async () => { await loadLogs(logName); })}>
+                {t('connectors.refresh')}
+              </button>
+            </div>
+            <pre className="connectors-logs" data-testid="service-logs">
+              {logs.join('\n') || t('connectors.service.noLogs')}
+            </pre>
+            <h3>{t('connectors.service.workspaces')}</h3>
+            {localWorkspaces.length === 0 ? (
+              <p className="muted small">{t('connectors.service.noWorkspaces')}</p>
+            ) : (
+              <ul className="connectors-tools">
+                {localWorkspaces.map((workspace) => (
+                  <li key={workspace.name}>
+                    <code>{workspace.name}</code>
+                    {workspace.active ? ` · ${t('connectors.service.active')}` : ''}
+                    {` · ${workspace.running ? t('connectors.service.running') : t('connectors.service.stopped')}`}
+                    {workspace.url ? ` · ${workspace.url}` : ''}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn small ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (window.confirm(t('connectors.service.restartConfirm'))) {
+                    void run(async () => {
+                      await request('POST', '/api/service/restart', { wait: false });
+                      setNotice({ ok: true, text: t('connectors.service.restarting') });
+                    });
+                  }
+                }}
+              >
+                {t('connectors.service.restart')}
+              </button>
+            </div>
           </div>
         )}
       </div>
