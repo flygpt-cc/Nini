@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.21] - 2026-12-09
+
+### Added
+
+- **web connectors dialog**: the browser now covers the desktop's MCP servers
+  (list/start/stop/restart, tools, logs, validated config editor), the opencode
+  importer (dry-run scan + live status), the identity editor
+  (`IDENTITY.md`/`SOUL.md`/`USER.md`/`MEMORY.md`), daemon logs with a restart
+  action, and the local `NINI_HOME` workspace list. Opened from the topbar
+  (◇ Connectors)
+- service routes behind those tabs: `/api/identity` (GET/PUT, atomic, 0600),
+  `/api/logs` (tail `service.log` / `restart.log`) and
+  `/api/local-workspaces` (read-only siblings + running daemon URL)
+
 ## [0.4.20] - 2026-12-09
 
 ### Added
