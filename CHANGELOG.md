@@ -16,11 +16,17 @@
   output, which is why the reverse direction used to wait for the turn to start)
 
 - a published tag now **deploys the relay**: `release.yml` gains a `deploy-relay`
-  job that syncs the tag's source to the VPS, rebuilds the image natively and
-  recreates the container, then fails unless `/health` reports `FileRegistry`. It
-  does not depend on `relay-image` (that GHCR push is only for self-hosters), so a
-  registry hiccup can no longer skip a deploy. `deploy-relay.yml` is the manual
-  switch (`gh workflow run deploy-relay -f ref=vX.Y.Z`)
+  job that ships the tag's source to the VPS, rebuilds the container natively and
+  recreates it, then fails unless `/health` reports `FileRegistry`.
+  `deploy-relay.yml` is the manual switch (`gh workflow run deploy-relay -f
+  ref=vX.Y.Z`). The relay image is no longer pushed to GHCR: nothing pulled it
+  (the package is private), and the host build is the only path that ships
+
+### Removed
+
+- the `relay-image` release job (and the one-off `relay-public` workflow): a GHCR
+  image that no deployment consumed and that self-hosters could not pull
+  anonymously. Self-hosting builds `deploy/relay.Dockerfile` from the tag
 
 ### Fixed
 

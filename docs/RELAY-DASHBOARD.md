@@ -46,7 +46,7 @@ the test suite parses both packs and asserts identical key sets, no CJK in
 | **桌面 · Windows** | `Nini_0.1.0_x64-setup.exe`（另有 `.msi`，未签名） | 同上 | 已上线 |
 | **iOS / iPadOS** | App Store，暂无公开链接 | 「连接」页有「直连 / 中继」两个 tab | 待上架 |
 | **Android** | Google Play，暂无公开链接；APK 旁载随 Release | 同上 | 待上架 |
-| **自建中继** | `docker run -d -p 4097:4097 ghcr.io/flygpt-cc/nini-relay:0.1.0` | `curl -s localhost:4097/health` | 已上线 |
+| **自建中继** | `docker build -f deploy/relay.Dockerfile -t nini-relay . && docker run -d -p 4097:4097 nini-relay` | `curl -s localhost:4097/health` | 已上线 |
 
 版本取 `latest.json` 发布的 `0.1.0`。**状态标签的含义**：
 

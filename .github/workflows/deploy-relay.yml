@@ -2,9 +2,9 @@ name: deploy-relay
 
 # Manually deploy the relay that runs on the public VPS.
 #
-# The image is built and pushed to GHCR by `release.yml` (`relay-image`), and a
-# release also deploys it — see the `deploy-relay` job there. This workflow is the
-# manual switch, for a hotfix or a re-deploy of an older tag.
+# A release also deploys the relay — see the `deploy-relay` job in `release.yml`.
+# This workflow is the manual switch, for a hotfix or a re-deploy of an older tag.
+# There is no published image: the host builds `deploy/relay.Dockerfile` natively.
 #
 # `release: published` is deliberately *not* a trigger here: a release created by
 # the release workflow's own GITHUB_TOKEN does not start other workflows, so that

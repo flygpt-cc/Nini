@@ -6,7 +6,7 @@
 #   version-check  scripts/bump-version.py --check --expect <tag>  (tag == pyproject)
 #   python-dist    scripts/publish-pypi.sh --build-only           -> PyPI-ready wheels
 #   web-dist       vite build                                     -> nini-web-<tag>.tar.gz
-#   relay-image    relay Dockerfile                               -> ghcr.io/<owner>/<repo>/relay:<tag>
+#   deploy-relay   relay on the VPS: git archive -> docker compose build -> /health
 #   desktop-dmg    Tauri macOS universal bundle                   -> Nini_<tag>_universal.dmg
 #   desktop-windows Tauri Windows installers                      -> .exe / .msi
 #   publish-pypi   pypa/gh-action-pypi-publish (OIDC, opt-in)      -> pypi.org
@@ -226,70 +226,12 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  relay-image:
-    name: relay image (GHCR)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Compute lowercase image name
-        id: image
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/relay" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/relay.Dockerfile
-          push: true
-          tags: |
-            ${{ steps.image.outputs.name }}:${{ github.ref_name }}
-            ${{ steps.image.outputs.name }}:latest
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.version=${{ github.ref_name }}
-          # Hosts that cannot reach pypi.org can set the repo variable
-          # `PIP_INDEX_URL` (e.g. https://pypi.tuna.tsinghua.edu.cn/simple).
-          build-args: |
-            PIP_INDEX_URL=${{ vars.PIP_INDEX_URL }}
-          cache-from: type=gha,scope=relay
-          cache-to: type=gha,mode=max,scope=relay
-
-      # Self-hosters pull this image without a GitHub account, so the package must
-      # be public. GHCR packages default to private even when the repo is public.
-      # Idempotent; never fails the release (an org may forbid public packages,
-      # in which case `docker login ghcr.io` is the documented fallback).
-      - name: Make the package publicly pullable
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api --method PATCH \
-            "/orgs/${{ github.repository_owner }}/packages/container/nini%2Frelay" \
-            -f visibility=public --jq '.visibility'
-
-  # Deploying is a separate step from publishing the image: the host rebuilds
-  # natively, so a release cannot fail because the GHCR package is private. This
-  # also gets the compose file onto the on-disk registry (idempotent patch), so a
-  # relay restart no longer unpairs every client.
+  # The relay ships as a native build on the host: no image registry, no
+  # credentials, no private-package problem. It also switches the compose file to
+  # the on-disk registry (idempotent patch), so a relay restart no longer unpairs
+  # every client.
   deploy-relay:
     name: deploy relay (VPS)
-    # Not `needs: relay-image`: the host builds natively, so the GHCR push is a
-    # convenience for self-hosters, never a prerequisite. Gating the deploy on it
-    # meant a registry hiccup silently skipped the deployment.
     needs: version-check
     if: needs.version-check.result == 'success'
     runs-on: ubuntu-latest
@@ -511,7 +453,7 @@ jobs:
 
   github-release:
     name: GitHub release
-    needs: [version-check, python-dist, web-dist, relay-image, desktop-dmg, desktop-windows]
+    needs: [version-check, python-dist, web-dist, desktop-dmg, desktop-windows]
     # A failed desktop/web build must not swallow the python release: publish
     # whatever did build, and let the missing artifacts show up in the notes.
     if: always() && needs.version-check.result == 'success' && needs.python-dist.result == 'success'

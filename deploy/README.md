@@ -4,11 +4,7 @@
 PTY，不适合默认塞进容器；它的守护方式见 `docs/OPERATIONS.md`。
 
 ```bash
-# A) 直接拉预构建镜像（每个 release tag 都会推一个）
-RELAY_IMAGE=ghcr.io/flygpt-cc/nini/relay:v0.4.24 \
-  docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d relay
-
-# B) 从仓库根自己构建
+# 从仓库根构建（没有预构建镜像，release 也是 VPS 上原生构建）
 docker build -f deploy/relay.Dockerfile -t nini-relay:0.1.0 .
 
 # 或者用最小 compose（在 deploy/ 下）
@@ -106,10 +102,10 @@ uv run python -m nini_service --port 4096
 ```bash
 cp deploy/prod.env.example deploy/prod.env
 chmod 600 deploy/prod.env
-$EDITOR deploy/prod.env        # RELAY_DOMAIN / ACME_EMAIL / RELAY_IMAGE
+$EDITOR deploy/prod.env        # RELAY_DOMAIN / ACME_EMAIL
 
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env config
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d --build
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env ps
 curl -sS "https://${RELAY_DOMAIN}/health"
 ```
@@ -136,13 +132,13 @@ Caddy 会自动转发 `Upgrade`/`Connection`；**不要**给 WebSocket 加小于
 ## 升级 / 回滚
 
 ```bash
-# 升级：固定 tag，不用 latest
-$EDITOR deploy/prod.env        # RELAY_IMAGE=ghcr.io/flygpt-cc/nini/relay:0.4.24
-docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env pull relay
+# 升级：checkout 新 tag，重新构建镜像
+git fetch --tags && git checkout v0.4.24
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env build relay
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d relay
 curl -sS https://relay.example.com/health
 
-# 回滚：RELAY_IMAGE 改回旧 tag，重复上面两步
+# 回滚：checkout 旧 tag，重复上面两步
 ```
 
 relay 的连接/channel 是进程内状态，不做迁移；文件注册表（机器键、配对码哈希、

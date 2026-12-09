@@ -2,7 +2,7 @@
 #
 #   cp deploy/prod.env.example deploy/prod.env
 #   chmod 600 deploy/prod.env
-#   $EDITOR deploy/prod.env      # RELAY_DOMAIN, ACME_EMAIL, RELAY_IMAGE
+#   $EDITOR deploy/prod.env      # RELAY_DOMAIN, ACME_EMAIL
 #   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d
 #   docker compose -f deploy/docker-compose.prod.yml ps
 #   curl -sS https://relay.example.com/health
@@ -29,9 +29,13 @@ name: nini-prod
 
 services:
   relay:
-    # Prebuilt image from the release pipeline. Pin a tag in production
-    # (`ghcr.io/flygpt-cc/nini/relay:0.4.24`); `latest` tracks the newest release.
-    image: ${RELAY_IMAGE:-ghcr.io/flygpt-cc/nini/relay:latest}
+    # Built from this checkout: there is no published relay image. A release
+    # deploys a native build on the host; self-hosters build the same Dockerfile
+    # (`docker compose -f deploy/docker-compose.prod.yml build relay`).
+    build:
+      context: ..
+      dockerfile: deploy/relay.Dockerfile
+    image: nini-relay:prod
     container_name: nini-relay
     restart: unless-stopped
     init: true

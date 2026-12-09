@@ -4,10 +4,10 @@
 #   HOST=120.27.195.16 ./scripts/deploy-relay.sh
 #   HOST=… DEPLOY_USER=deploy SSH_KEY_FILE=~/.ssh/id_ed25519 PORT=22 ./scripts/deploy-relay.sh
 #
-# Why this exists: `release.yml` already builds and pushes the relay image to
-# GHCR, but nothing deployed it. Rebuilding on the host is deliberate — the VPS
-# is amd64 and does not need registry credentials, so a release cannot fail just
-# because a GHCR package is private (it is) or the mirror is down.
+# Why this exists: `release.yml` used to publish a relay image and nothing
+# deployed it. Building on the host is deliberate — the VPS is amd64, needs no
+# registry credentials, and the release keeps working when an image registry is
+# unavailable. There is no published image any more.
 #
 # What it does, in order:
 #   1. `git archive` the committed tree to $REMOTE_DIR (the build context;
