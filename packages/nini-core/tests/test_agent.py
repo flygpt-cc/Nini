@@ -705,3 +705,40 @@ async def test_an_unattended_external_path_names_the_real_reason(tmp_path):
         assert runtime.permissions.pending_count == 0
     finally:
         await runtime.stop()
+
+
+async def test_a_session_runs_its_tools_in_its_own_cwd(tmp_path):
+    """Picking another project must move the tools, not just the chip.
+
+    用户反馈（2026-12-09）：「项目选择了新的目录，但是会话还是停留在旧的目录上」。
+    `sessions.cwd` used to be pure metadata: tools always ran in the daemon
+    workspace, so `pwd` answered the old directory after a project switch.
+    """
+    runtime, workspace = await make_runtime(
+        tmp_path,
+        [
+            tool_turn(call("write", {"path": "here.txt", "content": "hi"})),
+            tool_turn(call("bash", {"command": "pwd"})),
+            text_turn("done"),
+        ],
+        auto_allow=AUTO_ALL,
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+    await runtime.register_workspace(project)
+
+    session = await runtime.create_session("moved", cwd=str(project))
+    await runtime.prompt(session.id, "write a file here")
+    await wait_idle(runtime, session.id)
+
+    assert (project / "here.txt").read_text() == "hi"
+    assert not (workspace / "here.txt").exists()
+
+    events = await runtime.replay(0)
+    outputs = [
+        str(event_data(event).get("output"))
+        for event in events
+        if event_type(event) == "tool.result"
+    ]
+    assert any(str(project.resolve()) in output for output in outputs)
+    await runtime.stop()

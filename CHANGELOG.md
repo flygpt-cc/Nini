@@ -19,6 +19,10 @@
 
 ### Fixed
 
+- switching the project now moves the **tools**, not just the chip: a turn runs in
+  its session's `cwd` (already validated against workspace ∪ registered roots)
+  instead of the daemon's own workspace, so `pwd`/writes land in the project the
+  session belongs to
 - editing a provider's API key now takes effect on the **next turn**: a provider
   PATCH hot-swaps the runtime that owns `providers.json` (the built-in engine),
   not the multi-agent router, which has no such hook — the old instance kept its

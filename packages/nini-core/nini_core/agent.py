@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -2096,6 +2097,26 @@ class Agent:
                 return row.get("id")
         return None
 
+    def session_workspace(self, session: Mapping[str, Any] | None) -> Path:
+        """The directory this session's tools run in.
+
+        `sessions.cwd` used to be pure metadata: a session moved to another
+        project kept running every tool in the daemon's own workspace, so the
+        project chip and the shell disagreed. A registered, existing cwd *is* the
+        turn's workspace (the daemon already refuses any cwd outside
+        workspace ∪ project roots); anything missing or unreadable falls back to
+        the daemon workspace rather than failing a turn.
+        """
+        raw = (session or {}).get("cwd")
+        if isinstance(raw, str) and raw.strip():
+            try:
+                resolved = Path(raw).expanduser().resolve()
+            except OSError:
+                return self.workspace
+            if resolved.is_dir():
+                return resolved
+        return self.workspace
+
     async def _run(
         self, session_id: str, turn: dict[str, Any], *, session: dict | None = None
     ) -> None:
@@ -2132,7 +2153,7 @@ class Agent:
                 payload={
                     "path": str(resolved),
                     "argument": raw,
-                    "workspace": str(self.workspace),
+                    "workspace": str(workspace),
                 },
                 turn=self._turns.get(session_id),
             )
@@ -2142,8 +2163,9 @@ class Agent:
                 refusals.append((outcome.by, outcome.reason))
             return outcome.allowed
 
+        workspace = self.session_workspace(session)
         ctx = ToolContext(
-            workspace=self.workspace,
+            workspace=workspace,
             bash_timeout=self.bash_timeout,
             max_output=self.max_output,
             env=self.env,
