@@ -62,7 +62,7 @@ CHANGELOG 顶部没有 `## [X.Y.Z]`、PyPI 上已有 `nini==X.Y.Z`、ssh 不可�
 | `python-dist` / `publish-pypi` | 10 个包发到 PyPI |
 | `cli-install-channel` | `latest.json` / `install.sh` / `dl/<version>/` 推到静态站并 `--verify` |
 | `relay-image` | `ghcr.io/<repo>/relay:vX.Y.Z` 与 `:latest` |
-| `deploy-relay` | 把该 tag 的源码 rsync 到 VPS，`docker compose build relay` + 重启，并断言 `/health` 的 `backend` 是 `FileRegistry` |
+| `deploy-relay` | 把该 tag 的源码同步到 VPS，`docker compose build relay` + 重启，并断言 `/health` 的 `backend` 是 `FileRegistry`（不依赖 `relay-image`，镜像只是给自建部署用） |
 
 `deploy-relay` 用与 `deploy-web` 相同的三个 secret；没有 secret 的 fork 跳过并打 notice。
 单独重发某个版本用 `gh workflow run deploy-relay -f ref=vX.Y.Z`（`release: published`

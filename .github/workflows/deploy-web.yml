@@ -318,9 +318,10 @@ jobs:
           # check above still passes against the previous build (that is exactly
           # what happened when the root was /var/www/nini after the move to
           # Caddy). Compare the entry asset with the one just built.
-          if ls dist/nini-web-*.tar.gz >/dev/null 2>&1; then
+          tarball="$(ls -1 dist/nini-web-*.tar.gz 2>/dev/null | head -n 1 || true)"
+          if [ -n "$tarball" ]; then
             built="$(mktemp -d)"
-            tar -xzf dist/nini-web-*.tar.gz -C "$built"
+            tar -xzf "$tarball" -C "$built"
             want="$(grep -oE '/assets/[A-Za-z0-9._~-]+\.js' "$built/index.html" | head -n 1)"
             if [ -n "$want" ] && [ "$want" != "$entry" ]; then
               echo "smoke: live serves $entry but this build is $want — wrong deploy root?"

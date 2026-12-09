@@ -48,6 +48,17 @@
 | `NINI_RELAY_REDIS_URL` | `redis://127.0.0.1:6379/0` | — | `backend=redis` 时生效 |
 | `NINI_RELAY_ENV` | `dev` | `prod` | Redis key 前缀 `nini:{env}:` |
 
+预构建镜像（可选）：每个 tag 会推 `ghcr.io/<owner>/<repo>/relay:<tag>` 与 `:latest`，
+自建部署可以不装 Dockerfile 直接拉：
+
+```bash
+RELAY_IMAGE=ghcr.io/flygpt-cc/nini/relay:v0.4.24 \
+  docker compose -f deploy/docker-compose.prod.yml up -d relay
+```
+
+GHCR 包默认是私有的：先在包的设置里改成 public，或 `docker login ghcr.io` 后用带
+`read:packages` 的 token 拉。官方生产不依赖它——VPS 上直接按 tag 原生构建。
+
 ### 1.2 nini-service（守护进程）
 
 | 变量 | 默认 | 说明 |

@@ -274,8 +274,11 @@ jobs:
   # relay restart no longer unpairs every client.
   deploy-relay:
     name: deploy relay (VPS)
-    needs: relay-image
-    if: needs.relay-image.result == 'success'
+    # Not `needs: relay-image`: the host builds natively, so the GHCR push is a
+    # convenience for self-hosters, never a prerequisite. Gating the deploy on it
+    # meant a registry hiccup silently skipped the deployment.
+    needs: version-check
+    if: needs.version-check.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
