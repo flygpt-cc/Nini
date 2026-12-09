@@ -19,7 +19,9 @@ import { t } from '../lib/i18n';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 
-const FAB_KEY = 'nini.web.gitFab';
+// v2: the first build could persist an unclamped (left-edge) position; a new
+// key gives every install the intended bottom-right default once.
+const FAB_KEY = 'nini.web.gitFab.v2';
 const FAB_SIZE = 44;
 const DRAG_THRESHOLD = 4;
 
