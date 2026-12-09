@@ -43,7 +43,8 @@
 | `NINI_RELAY_MAX_PAYLOAD` | `8388608` | 默认 | 单个桥接帧解码后上限（8 MiB） |
 | `NINI_RELAY_RATE_LIMIT_PER_MIN` | `60` | `120` | 每 IP 每分钟连接/配对次数 |
 | `NINI_RELAY_TRUST_PROXY` | `0` | `1`（仅当 Caddy/nginx 是唯一入口） | 信任 `X-Forwarded-For`；直接暴露时**必须为 0** |
-| `NINI_RELAY_BACKEND` | `memory` | `memory`（单实例） | `redis` 仅在多实例共享注册表时需要 |
+| `NINI_RELAY_BACKEND` | `memory` | `file`（单容器；重启不掉配对） | `memory` 重启即丢；`file` 落一个 SQLite 文件；`redis` 仅在多实例共享注册表时需要 |
+| `NINI_RELAY_REGISTRY_PATH` | `~/.nini/relay/registry.db` | `/data/registry.db`（配合卷） | `backend=file` 时的落盘路径 |
 | `NINI_RELAY_REDIS_URL` | `redis://127.0.0.1:6379/0` | — | `backend=redis` 时生效 |
 | `NINI_RELAY_ENV` | `dev` | `prod` | Redis key 前缀 `nini:{env}:` |
 
@@ -79,14 +80,17 @@ pnpm -C apps/web build               # 输出 apps/web/dist
 tar -czf nini-web-$(cat package.json | jq -r .version).tar.gz -C apps/web/dist .
 ```
 
-服务器上：
+服务器上（本仓库生产用 Caddy，静态根是 `/opt/nini/web`，由
+`/opt/nini/docker-compose.yml` 挂进 caddy 容器的 `/srv/nini`；若用 nginx，把下面的
+root 换成你的目录并配上 `deploy/nginx-web.conf`）：
 
 ```bash
-sudo mkdir -p /var/www/nini
-sudo tar -xzf nini-web-0.2.0.tar.gz -C /var/www/nini
-sudo cp deploy/nginx-web.conf /etc/nginx/conf.d/nini-web.conf
-sudo $EDITOR /etc/nginx/conf.d/nini-web.conf   # 域名、证书、root
-sudo nginx -t && sudo systemctl reload nginx
+sudo mkdir -p /opt/nini/web
+sudo tar -xzf nini-web-0.2.0.tar.gz -C /opt/nini/web
+# nginx 部署才需要：
+# sudo cp deploy/nginx-web.conf /etc/nginx/conf.d/nini-web.conf
+# sudo $EDITOR /etc/nginx/conf.d/nini-web.conf   # 域名、证书、root
+# sudo nginx -t && sudo systemctl reload nginx
 ```
 
 要点（`deploy/nginx-web.conf` 已实现）：
@@ -97,7 +101,7 @@ sudo nginx -t && sudo systemctl reload nginx
   `Referrer-Policy`、`Permissions-Policy`；CSP 默认注释掉，先用 report-only 观察
   `connect-src`（需放行 `wss://relay.example.com` 与 service 地址）。
 
-**回滚**：解压上一个版本的 tarball 覆盖 `/var/www/nini` 即可（`index.html` 不缓存，
+**回滚**：解压上一个版本的 tarball 覆盖 `/opt/nini/web` 即可（`index.html` 不缓存，
 用户刷新即生效；旧 `/assets` 可保留一两个版本便于回滚）。
 
 ### 2.1 自动部署（GitHub Actions）
@@ -117,10 +121,10 @@ sudo nginx -t && sudo systemctl reload nginx
 
 | 名称 | 必填 | 说明 |
 | --- | --- | --- |
-| `WEB_DEPLOY_HOST` | 是 | 跑 nginx 的服务器主机名 / IP |
+| `WEB_DEPLOY_HOST` | 是 | 跑静态站的服务器主机名 / IP（生产是 Caddy） |
 | `WEB_DEPLOY_USER` | 是 | SSH 用户；建议专用 `deploy` 用户，不要用 root（见下方安全提示） |
 | `WEB_DEPLOY_SSH_KEY` | 是 | 该用户私钥（PEM 全文，可多行） |
-| `WEB_DEPLOY_PATH` | 否 | 静态根目录，默认 `/var/www/nini` |
+| `WEB_DEPLOY_PATH` | 否 | 静态根目录，默认 `/opt/nini/web`（Caddy 的 `/srv/nini` 来源）。早期 nginx 时代的 `/var/www/nini` 已不再对外服务 |
 | `WEB_DEPLOY_PORT` | 否 | SSH 端口，默认 `22` |
 
 还有一个**变量**（Variables，不是 Secret）：`WEB_DEPLOY_URL`，冒烟测试访问的公网
@@ -134,7 +138,7 @@ gh secret set WEB_DEPLOY_SSH_KEY < ~/.ssh/nini_deploy_ed25519
 
 gh secret set WEB_DEPLOY_HOST --body deploy.example.com
 gh secret set WEB_DEPLOY_USER --body deploy
-gh secret set WEB_DEPLOY_PATH --body /var/www/nini
+gh secret set WEB_DEPLOY_PATH --body /opt/nini/web
 gh secret set WEB_DEPLOY_PORT --body 2222            # 可选，默认 22
 gh variable set WEB_DEPLOY_URL --body https://web.example.com   # 可选
 
@@ -168,20 +172,20 @@ CI 不重新实现安装逻辑：它把 `scripts/deploy-web.sh` 和 tarball scp 
 目录（`/tmp/nini-web-<run_id>/`），然后调用
 
 ```bash
-bash deploy-web.sh <tarball> /var/www/nini
+bash deploy-web.sh <tarball> /opt/nini/web
 # 或
-bash deploy-web.sh --rollback /var/www/nini
+bash deploy-web.sh --rollback /opt/nini/web
 ```
 
 所以「备份 → 解包 → 权限归位 → 校验 `index.html` 引用 `/assets/`」在 CI 和手工
 部署里是同一份代码。手工部署也建议直接用它，别再手敲 `tar -xzf`：
 
 ```bash
-bash scripts/deploy-web.sh nini-web-0.4.11.tar.gz /var/www/nini
+bash scripts/deploy-web.sh nini-web-0.4.11.tar.gz /opt/nini/web
 ```
 
-脚本会先把现有目录复制成 `/var/www/nini.bak-YYYYmmdd-HHMMSS`，保留最近 5 份，
-并在 `/var/www/nini.deploy-last` 记录最近一次部署的 tarball 与备份路径。
+脚本会先把现有目录复制成 `/opt/nini/web.bak-YYYYmmdd-HHMMSS`，保留最近 5 份，
+并在 `/opt/nini/web.deploy-last` 记录最近一次部署的 tarball 与备份路径。
 
 **部署流程与失败行为**
 

@@ -39,7 +39,7 @@
 #   WEB_DEPLOY_HOST          server hostname/IP that runs nginx
 #   WEB_DEPLOY_USER          ssh user (a dedicated deploy user is recommended)
 #   WEB_DEPLOY_SSH_KEY       private key, PEM, newline-safe
-#   WEB_DEPLOY_PATH          static root, default /var/www/nini
+#   WEB_DEPLOY_PATH          static root, default /opt/nini/web (Caddy's /srv/nini)
 #   WEB_DEPLOY_PORT          optional, default 22
 # Optional repo variable (not a secret):
 #   WEB_DEPLOY_URL           public URL to smoke test, default https://nini.flygpt.cc
@@ -238,7 +238,7 @@ jobs:
         # passwordless sudo; otherwise fail with an actionable message.
         uses: appleboy/ssh-action@v1.2.0
         env:
-          DEPLOY_ROOT: ${{ secrets.WEB_DEPLOY_PATH || '/var/www/nini' }}
+          DEPLOY_ROOT: ${{ secrets.WEB_DEPLOY_PATH || '/opt/nini/web' }}
           DEPLOY_DIR: ${{ steps.stage.outputs.target }}
           DEPLOY_MODE: ${{ steps.stage.outputs.mode }}
           TARBALL_NAME: ${{ steps.stage.outputs.tarball }}
@@ -312,6 +312,22 @@ jobs:
           [ "$code" = "200" ] || { echo "smoke: $entry returned HTTP $code"; exit 1; }
           echo "smoke: $base/ serves the new index.html"
           echo "smoke: $entry -> HTTP 200"
+
+          # A green deploy only proves the files landed *somewhere*; a wrong
+          # DEPLOY_ROOT lands them in a directory nothing serves and every
+          # check above still passes against the previous build (that is exactly
+          # what happened when the root was /var/www/nini after the move to
+          # Caddy). Compare the entry asset with the one just built.
+          if ls dist/nini-web-*.tar.gz >/dev/null 2>&1; then
+            built="$(mktemp -d)"
+            tar -xzf dist/nini-web-*.tar.gz -C "$built"
+            want="$(grep -oE '/assets/[A-Za-z0-9._~-]+\.js' "$built/index.html" | head -n 1)"
+            if [ -n "$want" ] && [ "$want" != "$entry" ]; then
+              echo "smoke: live serves $entry but this build is $want — wrong deploy root?"
+              exit 1
+            fi
+            echo "smoke: live entry matches the build ($entry)"
+          fi
 
       - name: Failure summary (backup + rollback command)
         if: failure()

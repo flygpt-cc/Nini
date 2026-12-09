@@ -167,7 +167,7 @@ jobs:
           USER_: ${{ secrets.WEB_DEPLOY_USER }}
           KEY: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
           PORT: ${{ secrets.WEB_DEPLOY_PORT || 22 }}
-          ROOT: ${{ secrets.WEB_DEPLOY_PATH || '/var/www/nini' }}
+          ROOT: ${{ secrets.WEB_DEPLOY_PATH || '/opt/nini/web' }}
         run: |
           set -euo pipefail
           mkdir -p ~/.ssh
@@ -267,6 +267,55 @@ jobs:
             PIP_INDEX_URL=${{ vars.PIP_INDEX_URL }}
           cache-from: type=gha,scope=relay
           cache-to: type=gha,mode=max,scope=relay
+
+  # Deploying is a separate step from publishing the image: the host rebuilds
+  # natively, so a release cannot fail because the GHCR package is private. This
+  # also gets the compose file onto the on-disk registry (idempotent patch), so a
+  # relay restart no longer unpairs every client.
+  deploy-relay:
+    name: deploy relay (VPS)
+    needs: relay-image
+    if: needs.relay-image.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Are the deploy secrets configured?
+        id: preflight
+        env:
+          KEY: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+        run: |
+          if [ -n "${KEY:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WEB_DEPLOY_SSH_KEY is not set — skipping the relay deploy"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.preflight.outputs.enabled == 'true'
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Rebuild and restart
+        if: steps.preflight.outputs.enabled == 'true'
+        env:
+          HOST: ${{ secrets.WEB_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.WEB_DEPLOY_USER }}
+          KEY: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+          PORT: ${{ secrets.WEB_DEPLOY_PORT || 22 }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/deploy_key"
+          chmod 600 "$RUNNER_TEMP/deploy_key"
+          SSH_KEY_FILE="$RUNNER_TEMP/deploy_key" ./scripts/deploy-relay.sh
+
+      - name: Verify the public endpoint
+        if: steps.preflight.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          body="$(curl -fsS --retry 5 --retry-delay 3 https://relay.flygpt.cc/health)"
+          echo "$body"
+          python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert d.get('ok') is True; assert 'FileRegistry' in str(d.get('backend','')), d" "$body"
 
   desktop-dmg:
     name: desktop dmg (macOS)

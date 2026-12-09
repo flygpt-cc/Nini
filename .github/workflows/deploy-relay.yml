@@ -1,0 +1,71 @@
+name: deploy-relay
+
+# Manually deploy the relay that runs on the public VPS.
+#
+# The image is built and pushed to GHCR by `release.yml` (`relay-image`), and a
+# release also deploys it — see the `deploy-relay` job there. This workflow is the
+# manual switch, for a hotfix or a re-deploy of an older tag.
+#
+# `release: published` is deliberately *not* a trigger here: a release created by
+# the release workflow's own GITHUB_TOKEN does not start other workflows, so that
+# trigger would silently never run. The job in `release.yml` is the automatic path.
+#
+# Secrets (same ones `deploy-web` uses):
+#   WEB_DEPLOY_HOST, WEB_DEPLOY_USER, WEB_DEPLOY_SSH_KEY, WEB_DEPLOY_PORT
+# A fork without them skips with a notice instead of failing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'tag / branch / sha to deploy (e.g. v0.4.24)'
+        required: true
+        default: main
+
+concurrency:
+  group: deploy-relay
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: rebuild + restart the relay on the VPS
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Are the deploy secrets configured?
+        id: preflight
+        env:
+          KEY: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+        run: |
+          if [ -n "${KEY:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WEB_DEPLOY_SSH_KEY is not set — skipping the relay deploy"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.preflight.outputs.enabled == 'true'
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Rebuild and restart
+        if: steps.preflight.outputs.enabled == 'true'
+        env:
+          HOST: ${{ secrets.WEB_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.WEB_DEPLOY_USER }}
+          KEY: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+          PORT: ${{ secrets.WEB_DEPLOY_PORT || 22 }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/deploy_key"
+          chmod 600 "$RUNNER_TEMP/deploy_key"
+          SSH_KEY_FILE="$RUNNER_TEMP/deploy_key" ./scripts/deploy-relay.sh
+
+      - name: Verify the public endpoint
+        if: steps.preflight.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          body="$(curl -fsS --retry 5 --retry-delay 3 https://relay.flygpt.cc/health)"
+          echo "$body"
+          python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert d.get('ok') is True; assert 'FileRegistry' in str(d.get('backend','')), d" "$body"

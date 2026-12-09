@@ -15,6 +15,12 @@
   conversations a client has opened (the SSE stream carries only assistant
   output, which is why the reverse direction used to wait for the turn to start)
 
+- a published tag now **deploys the relay**: `release.yml` gains a `deploy-relay`
+  job (needs `relay-image`) that syncs the tag's source to the VPS, rebuilds the
+  image natively and recreates the container, then fails unless `/health` reports
+  `FileRegistry`. `deploy-relay.yml` stays as the manual switch
+  (`gh workflow run deploy-relay -f ref=vX.Y.Z`)
+
 ### Fixed
 
 - every tag now publishes the **CLI install channel** (`latest.json` / `install.sh`

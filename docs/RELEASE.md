@@ -53,6 +53,21 @@ CHANGELOG 顶部没有 `## [X.Y.Z]`、PyPI 上已有 `nini==X.Y.Z`、ssh 不可�
 失败时脚本打印「停在哪一步、已完成哪些步骤、回滚提示」后以非 0 退出。**脚本不做**
 这些事：写 CHANGELOG（必须人写，预检只检查）、yank 旧版本、签名 / 公证。
 
+### 推送 tag 之后 GitHub Actions 会做什么
+
+`release-all.sh` 推 `vX.Y.Z` 后，`.github/workflows/release.yml` 自动跑：
+
+| job | 产物 |
+| --- | --- |
+| `python-dist` / `publish-pypi` | 10 个包发到 PyPI |
+| `cli-install-channel` | `latest.json` / `install.sh` / `dl/<version>/` 推到静态站并 `--verify` |
+| `relay-image` | `ghcr.io/<repo>/relay:vX.Y.Z` 与 `:latest` |
+| `deploy-relay` | 把该 tag 的源码 rsync 到 VPS，`docker compose build relay` + 重启，并断言 `/health` 的 `backend` 是 `FileRegistry` |
+
+`deploy-relay` 用与 `deploy-web` 相同的三个 secret；没有 secret 的 fork 跳过并打 notice。
+单独重发某个版本用 `gh workflow run deploy-relay -f ref=vX.Y.Z`（`release: published`
+不会触发它：由 `GITHUB_TOKEN` 发布的 release 不启动其他 workflow）。
+
 ---
 
 ## 1. 版本号只有一个来源

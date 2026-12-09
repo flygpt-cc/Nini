@@ -5,8 +5,10 @@
 #
 #   docker build -f deploy/relay.Dockerfile -t nini-relay:0.1.0 .
 #
-# The relay holds no state, needs no volume and never reads a payload, so the
-# image is deliberately tiny: no workspace mount, no sqlite, no user data.
+# The relay never reads a payload and needs no workspace. It is stateless in
+# memory mode; with `NINI_RELAY_BACKEND=file` it keeps only the registry
+# (machine keys, pairing-code hashes, reconnect tokens) in one SQLite file, so
+# mount a volume at /data to survive a container recreation.
 
 FROM python:3.12-slim AS runtime
 
@@ -41,6 +43,11 @@ RUN if [ -n "$PIP_INDEX_URL" ]; then \
 
 # Run unprivileged; the container filesystem is expected to be read-only.
 RUN useradd --system --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin nini
+
+# The file registry writes here. Creating it in the image means a fresh named
+# volume inherits uid 10001, so the container can write /data while the rest of
+# the filesystem stays read-only.
+RUN mkdir -p /data && chown nini:nini /data
 
 USER nini
 

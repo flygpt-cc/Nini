@@ -1,0 +1,27 @@
+# Build contexts only need source. Everything below is generated, vendored, or
+# produced by another release step. Without this file the relay build copied the
+# whole checkout (~800 MB, mostly mobile build artefacts) into the builder for
+# every build, which is why the context was so slow.
+.git
+.venv
+.scratch
+artifacts
+**/node_modules
+**/__pycache__
+**/*.egg-info
+**/dist
+dist
+**/target
+**/Pods
+**/.gradle
+**/.cxx
+**/.expo
+**/.next
+**/.turbo
+**/coverage
+apps/mobile/ios/build
+apps/mobile/android/app/build
+apps/mobile/screenshots
+apps/desktop/screenshots
+*.dmg
+*.app

@@ -43,10 +43,17 @@ Registry backend (contract §20):
 
 | env                      | default                      | meaning                                                 |
 | ------------------------ | ---------------------------- | ------------------------------------------------------- |
-| `NINI_RELAY_BACKEND`     | `memory`                     | `memory` (single process) or `redis` (shared state)     |
+| `NINI_RELAY_BACKEND`     | `memory`                     | `memory` (single process), `file` (SQLite on disk) or `redis` (shared state) |
+| `NINI_RELAY_REGISTRY_PATH` | `~/.nini/relay/registry.db` | only read when `backend=file`                            |
 | `NINI_RELAY_REDIS_URL`   | `redis://127.0.0.1:6379/0`   | only read when `backend=redis`                           |
 | `NINI_RELAY_ENV`         | `dev`                        | redis key prefix: `nini:{env}:`                          |
 | `NINI_RELAY_CLIENT_TOKEN_TTL` | `604800` (7 days)       | reconnect-token lifetime                                 |
+
+`file` is what a single-container deployment wants: machine keys, pairing-code
+hashes and reconnect tokens live in one SQLite file, so recreating the container
+no longer unpairs every client. Live sockets and channels stay in-process either
+way. The image creates `/data` owned by the unprivileged user; mount a volume
+there (`deploy/docker-compose.prod.yml` does).
 
 Frame cap knobs:
 
