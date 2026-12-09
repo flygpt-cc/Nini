@@ -2,6 +2,13 @@
 
 ## [0.4.23] - 2026-12-09
 
+### Added
+
+- "add project" now offers a **directory picker** (a folder modal backed by the
+  new `GET /api/browse`) instead of requiring a typed absolute path; it works in
+  a browser (where a native dialog cannot hand over a path) and in the desktop
+  shell. The text field stays editable
+
 ### Fixed
 
 - adding a project and then selecting it now updates the session list:

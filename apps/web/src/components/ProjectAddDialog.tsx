@@ -21,6 +21,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { FolderPicker } from './FolderPicker';
 import { t } from '../lib/i18n';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
@@ -59,6 +60,7 @@ export function ProjectAddDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [field, setField] = useState<'path' | null>(null);
+  const [picking, setPicking] = useState(false);
   // Labels and placeholders are copy: a language switch must re-render them.
   useLang();
 
@@ -153,21 +155,32 @@ export function ProjectAddDialog({
           <label className="modal-label" htmlFor="project-add-path">
             {t('project.add.pathLabel')}
           </label>
-          <input
-            id="project-add-path"
-            ref={pathRef}
-            className={field === 'path' ? 'project-add-input is-invalid' : 'project-add-input'}
-            type="text"
-            value={path}
-            placeholder={t('project.add.pathPlaceholder')}
-            spellCheck={false}
-            autoComplete="off"
-            disabled={busy}
-            aria-invalid={field === 'path' || undefined}
-            aria-describedby="project-add-path-hint"
-            data-testid="project-add-path"
-            onChange={(event) => setPath(event.target.value)}
-          />
+          <div className="project-add-path-row">
+            <input
+              id="project-add-path"
+              ref={pathRef}
+              className={field === 'path' ? 'project-add-input is-invalid' : 'project-add-input'}
+              type="text"
+              value={path}
+              placeholder={t('project.add.pathPlaceholder')}
+              spellCheck={false}
+              autoComplete="off"
+              disabled={busy}
+              aria-invalid={field === 'path' || undefined}
+              aria-describedby="project-add-path-hint"
+              data-testid="project-add-path"
+              onChange={(event) => setPath(event.target.value)}
+            />
+            <button
+              type="button"
+              className="btn small ghost project-add-browse"
+              data-testid="project-add-browse"
+              disabled={busy}
+              onClick={() => setPicking(true)}
+            >
+              {t('project.add.browse')}
+            </button>
+          </div>
           <p className="modal-hint" id="project-add-path-hint">
             {t('project.add.pathHint')}
           </p>
@@ -212,6 +225,20 @@ export function ProjectAddDialog({
             </button>
           </div>
         </form>
+        {picking && (
+          <FolderPicker
+            initial={path}
+            onPick={(picked) => {
+              setPath(picked);
+              setPicking(false);
+              pathRef.current?.focus();
+            }}
+            onClose={() => {
+              setPicking(false);
+              pathRef.current?.focus();
+            }}
+          />
+        )}
       </div>
     </div>
   );

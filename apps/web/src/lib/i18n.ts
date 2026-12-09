@@ -1512,6 +1512,38 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '/Users/me/code/foo',
     en: '/Users/me/code/foo',
   },
+  'project.add.browse': {
+    zh: '浏览…',
+    en: 'Browse…',
+  },
+  'project.browse.title': {
+    zh: '选择项目目录',
+    en: 'Choose a project directory',
+  },
+  'project.browse.up': {
+    zh: '上一级',
+    en: 'Up',
+  },
+  'project.browse.home': {
+    zh: '主目录',
+    en: 'Home',
+  },
+  'project.browse.pick': {
+    zh: '选择此目录',
+    en: 'Use this folder',
+  },
+  'project.browse.loading': {
+    zh: '加载中…',
+    en: 'Loading…',
+  },
+  'project.browse.empty': {
+    zh: '这里没有子目录',
+    en: 'No subdirectories here',
+  },
+  'project.browse.failed': {
+    zh: '无法读取目录：{message}',
+    en: 'Could not read the directory: {message}',
+  },
   'project.add.pathHint': {
     zh: '必须是运行 daemon 的那台机器上已存在的目录',
     en: 'Must be an existing directory on the machine running the daemon',

@@ -20,6 +20,7 @@ from nini_protocol import PROTOCOL_VERSION
 
 from nini_service import __version__
 from nini_service.agents_api import router as agents_router
+from nini_service.browse_api import router as browse_router
 from nini_service.config import Settings, TokenStore
 from nini_service.errors import install_error_handlers
 from nini_service.files import FileService
@@ -139,6 +140,7 @@ def create_app(
     app.include_router(identity_router)
     app.include_router(logs_router)
     app.include_router(local_workspaces_router)
+    app.include_router(browse_router)
     app.include_router(skills_router)
     app.include_router(uploads_router)
     app.include_router(ws_router)
