@@ -197,6 +197,9 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
   /** Terminal is mounted on first open and kept (see the right-body comment). */
   const [terminalMounted, setTerminalMounted] = useState(false);
   const isPhone = useMediaQuery(PHONE_QUERY);
+  // The dragged width only applies to the desk layout: below 1024px the panel is
+  // a sheet/overlay with its own width, and an inline width would break it.
+  const isDesk = useMediaQuery('(min-width: 1024px)');
   const closeTimer = useRef<number | null>(null);
   // `本机 | 远程` and the remote sheet. The switch never changes this window's
   // role (`docs/DESKTOP-MODES.md`); it opens the other window.
@@ -541,7 +544,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
             <div className="sheet-scrim" aria-hidden="true" onClick={closePanel} />
             <aside
               className={clsx('right-panel', closing && 'is-closing')}
-              style={{ width: rightWidth }}
+              style={isDesk ? { width: rightWidth } : undefined}
               aria-label={t('app.filesTerminal')}
             >
               <div
