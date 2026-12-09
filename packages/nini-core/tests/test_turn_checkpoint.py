@@ -196,7 +196,7 @@ async def test_silent_wrap_up_still_leaves_a_visible_line(tmp_path):
     assert "本回合共 2 步" in text
     assert "自动继续" not in text
     assert "继续" in text
-    assert (last.model_extra.get("data") or {}).get("notice") == "checkpoint_exhausted"
+    assert (last.data or {}).get("notice") == "checkpoint_exhausted"
     await runtime.stop()
 
 

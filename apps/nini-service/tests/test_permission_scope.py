@@ -25,6 +25,17 @@ async def _wait_for(condition, timeout: float = 10.0) -> None:
     raise AssertionError("condition never became true")
 
 
+def _pin_dialog_path(runtime) -> None:
+    """These tests pin the **dialog** half of §23.
+
+    Writing inside the session's own project tree is auto-allowed since
+    2026-12-09 (by=policy, scope=workspace), so a scripted `write` would never
+    ask; the approval flow is exercised with that policy switched off, exactly
+    like a write outside the project.
+    """
+    runtime.agent.PATH_WRITERS = frozenset()
+
+
 async def _replay(runtime, kind: str) -> list[dict]:
     events = await runtime.replay(0)
     return [item["data"] for item in events if item.get("type") == kind]
@@ -161,6 +172,7 @@ async def _idle(api: httpx.AsyncClient, session_id: str) -> bool:
 def test_turn_scope_stops_repeat_dialogs_in_one_turn(workspace, core_live) -> None:
     """The reported defect: three writes used to mean three (or more) dialogs."""
     core_live.app.state.runtime.agent.provider = EchoProvider(_script_writes(3))
+    _pin_dialog_path(core_live.app.state.runtime)
 
     result = asyncio.run(_drive_writes(core_live, answers=[{"decision": "allow", "scope": "turn"}]))
 
@@ -175,6 +187,7 @@ def test_turn_scope_stops_repeat_dialogs_in_one_turn(workspace, core_live) -> No
 def test_session_scope_survives_the_next_turn(workspace, core_live) -> None:
     """`session` means the whole session: a *new* prompt must not ask again."""
     runtime = core_live.app.state.runtime
+    _pin_dialog_path(runtime)
     runtime.agent.provider = EchoProvider(_script_writes(1) + _script_writes(1))
 
     first = asyncio.run(
@@ -199,6 +212,7 @@ def test_session_scope_survives_the_next_turn(workspace, core_live) -> None:
 
 def test_turn_scope_does_not_leak_into_the_next_turn(workspace, core_live) -> None:
     runtime = core_live.app.state.runtime
+    _pin_dialog_path(runtime)
     runtime.agent.provider = EchoProvider(_script_writes(1) + _script_writes(1))
 
     first = asyncio.run(_drive_writes(core_live, answers=[{"decision": "allow", "scope": "turn"}]))
@@ -225,6 +239,7 @@ def test_turn_scope_does_not_leak_into_the_next_turn(workspace, core_live) -> No
 def test_max_iterations_is_reported_on_message_completed(core_live, monkeypatch) -> None:
     """§24: the budget is reported, not turned into a bare `error` event."""
     runtime = core_live.app.state.runtime
+    _pin_dialog_path(runtime)
     session = asyncio.run(runtime.create_session(title="limit"))
     # §34: the interval only becomes the end of the turn once auto-continue is off.
     runtime.agent.max_iterations = 2

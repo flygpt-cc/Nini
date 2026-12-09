@@ -45,6 +45,11 @@
 
 ### Fixed
 
+- the **snapshot** keeps a message's `data` (and `content`): the restart path
+  re-validates every message into the protocol `Message`, which had no such field,
+  so `data.error` was stripped and a failed turn reloaded as an empty bubble —
+  while `GET /messages` still showed it (the two routes disagreed). Both the
+  protocol model and the service's copy now declare them (omitted when empty)
 - a failed turn (provider `connect_error` and friends) no longer leaves a silently
   empty assistant bubble in the live transcript: `message.completed` keeps the
   error/provider/model, so the ⚠ row with the reason shows immediately instead of

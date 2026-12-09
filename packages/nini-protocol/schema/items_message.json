@@ -4,9 +4,19 @@
       "additionalProperties": true,
       "description": "``Message { id, session, role, created_at, parts? }``.\n\nContract v1.1 §11.1:\n\n* WS events carry a bare ``Message`` and stream content via ``part.updated``;\n* REST responses carry ``parts`` in part order — the only reliable cold-start\n  source for web/mobile.\n\n``parts`` is therefore omitted from the wire when unset (``exclude_if``), exactly\nlike :attr:`Event.id`, so an WS event never grows an empty ``\"parts\": null``.",
       "properties": {
+        "content": {
+          "default": "",
+          "title": "Content",
+          "type": "string"
+        },
         "created_at": {
           "title": "Created At",
           "type": "string"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
         },
         "id": {
           "title": "Id",

@@ -56,6 +56,14 @@ class Message(BaseModel):
     # Additive: the turn that produced this assistant message (id only), so the
     # `/consolelog` window can join call metrics to the transcript text.
     turn: str | None = None
+    # Additive (2026-12-09): what the row carries beyond its parts — `turn`,
+    # `usage`, and, for a turn that died before producing prose, `error` /
+    # `provider_id` / `detail`. The snapshot re-validates every message into this
+    # model, so a field missing here is dropped on reload and a failed turn comes
+    # back as an empty assistant bubble (用户反馈：「会话中历史消息丢失」).
+    # Omitted when empty: an ordinary message keeps the byte-identical shape.
+    content: str = Field(default="", exclude_if=lambda value: not value)
+    data: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
     @field_serializer("created_at")
     def _ts(self, value: datetime) -> str:

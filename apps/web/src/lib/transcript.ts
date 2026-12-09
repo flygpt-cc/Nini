@@ -244,7 +244,9 @@ export function group(
     // 失败的一轮自己成行：provider 报错时消息没有任何 part（既无正文也无工具），
     // 旧逻辑把它当「空消息」丢掉，页面上就只剩上一条的工具计数，看不出失败。
     // 它同时打断工具段——段里的调用属于已经结束的那一轮。
-    if (message.error) {
+    // Only a turn that produced **no prose** becomes the error row: a reply that
+    // streamed text and then failed keeps its text (the error is secondary).
+    if (message.error && !hasBodyText(message.parts)) {
       blocks.push({
         kind: 'error',
         key: `error:${message.id}`,

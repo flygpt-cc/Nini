@@ -169,7 +169,7 @@ async def test_empty_response_is_visible_and_turn_ends_idle(tmp_path):
     text = "".join(part.text or "" for part in assistant.parts if str(part.type) == "text")
     assert text == EMPTY_ZH, "the empty answer must be visible, not silent"
     assert assistant.parts, "an assistant message with the notice is not empty"
-    assert (assistant.model_extra.get("data") or {}).get("notice") == "empty"
+    assert (assistant.data or {}).get("notice") == "empty"
 
     assert str((await runtime.get_session(session.id)).status) == "idle"
     assert runtime.agent.is_running(session.id) is False
@@ -229,7 +229,7 @@ async def test_tools_only_turn_is_completed_with_a_hint(tmp_path):
     assistant = assistant_messages(messages)[-1]
     text = "".join(part.text or "" for part in assistant.parts if str(part.type) == "text")
     assert text == TOOLS_ONLY_ZH
-    assert (assistant.model_extra.get("data") or {}).get("notice") == "tools_only"
+    assert (assistant.data or {}).get("notice") == "tools_only"
     assert (tmp_path / "ws" / "x.txt").read_text() == "x"
     await runtime.stop()
 

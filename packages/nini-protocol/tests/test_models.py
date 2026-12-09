@@ -838,3 +838,41 @@ def test_committed_schema_files_are_in_sync() -> None:
     )
     for name, schema in expected.items():
         assert on_disk[name] == schema, f"stale schema: {name}"
+
+
+def test_a_failed_turns_data_survives_the_snapshot_round_trip() -> None:
+    """`data.error` must not be dropped when a snapshot re-validates a message.
+
+    用户反馈（2026-12-09）：「会话中历史消息丢失」。provider 报错的那一轮没有
+    任何 part，错误只在 `message.data.error`；快照把消息重新校验成协议 `Message`
+    时如果这个字段不存在，就会被静默丢弃，重载后只剩一个空助手气泡。
+    """
+    from nini_protocol import Message
+
+    message = Message.model_validate(
+        {
+            "id": "msg_1",
+            "session": "ses_1",
+            "role": "assistant",
+            "created_at": "2026-12-09T07:58:09.353Z",
+            "parts": [],
+            "turn": "turn_1",
+            "data": {
+                "turn": "turn_1",
+                "error": "connect_error",
+                "provider_id": "deepseek-mainland",
+                "model": "deepseek-flash",
+                "detail": "ConnectError: ",
+            },
+        }
+    )
+    payload = message.model_dump(mode="json")
+    assert payload["data"]["error"] == "connect_error"
+    assert payload["data"]["provider_id"] == "deepseek-mainland"
+
+    # An ordinary message keeps the old, byte-identical shape (no empty fields).
+    plain = Message.model_validate({"id": "msg_2", "session": "ses_1", "role": "user"}).model_dump(
+        mode="json"
+    )
+    assert "data" not in plain
+    assert "content" not in plain

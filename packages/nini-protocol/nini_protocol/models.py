@@ -362,6 +362,15 @@ class Message(NiniModel):
     # a call record (which carries `turn`) to the transcript. Omitted when the
     # row predates the column, so an old shape stays byte-identical.
     turn: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Additive (2026-12-09): the row's metadata — `turn`, `usage`, and, for a turn
+    # that died before producing prose, `error` / `provider_id` / `detail`.
+    #
+    # The snapshot path re-validates each message into *this* model, so a field
+    # missing here is silently dropped on reload: the failed turn came back as an
+    # empty assistant bubble and the transcript looked like it had lost history.
+    # Omitted when empty, so an ordinary message keeps the byte-identical shape.
+    content: str = Field(default="", exclude_if=lambda value: not value)
+    data: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
 class Attachment(NiniModel):

@@ -208,3 +208,45 @@ test('run 摘要由 block.partIds 派生（calls==0 时为 []，collapsed=false�
   assert.equal(projected.collapsed, false);
   assert.deepStrictEqual(projected.partIds, ['p2']);
 });
+
+test('失败的一轮（无 part）渲染为 error 块，而不是消失', () => {
+  // 用户反馈（2026-12-09）：「会话中历史消息丢失」。provider connect_error 的那一轮
+  // 没有任何 part，错误只在 `message.data.error` 上；分组必须把它变成一个
+  // kind=error 的块（ChatView 用 `.turn-error` 渲染），否则页面只剩空回复。
+  const blocks = group(
+    [
+      toEntry({ id: 'u1', role: 'user', parts: [{ id: 'p1', type: 'text', text: '分析工程' }] }),
+      toEntry({
+        id: 'a1',
+        role: 'assistant',
+        parts: [],
+        data: {
+          error: 'connect_error',
+          provider_id: 'deepseek-mainland',
+          model: 'deepseek-flash',
+        },
+      }),
+    ],
+    { showSystem: false },
+  );
+  const err = blocks.find((block) => block.kind === 'error');
+  assert.ok(err, '失败的一轮必须保留为 error 块');
+  assert.equal(err.code, 'connect_error');
+  assert.equal(err.role, 'assistant');
+
+  // 已经流出了正文再失败的一轮保留正文，不被 error 行顶掉。
+  const withText = group(
+    [
+      toEntry({ id: 'u2', role: 'user', parts: [{ id: 'p2', type: 'text', text: '问题' }] }),
+      toEntry({
+        id: 'a2',
+        role: 'assistant',
+        parts: [{ id: 'p3', type: 'text', text: '部分回答' }],
+        data: { error: 'http_error' },
+      }),
+    ],
+    { showSystem: false },
+  );
+  assert.equal(withText.filter((block) => block.kind === 'error').length, 0);
+  assert.ok(withText.some((block) => block.kind === 'message' && block.id === 'a2'));
+});
