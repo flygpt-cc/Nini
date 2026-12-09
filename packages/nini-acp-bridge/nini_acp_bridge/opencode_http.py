@@ -299,6 +299,21 @@ class OpenCodeHttpAdapter(AdapterServer):
         if not isinstance(message_id, str) or not message_id:
             raise RuntimeError("opencode prompt returned no message id")
         self._prompted.add(session_id)
+        # opencode's `/api/event` stream never carries the user's prompt, and the
+        # assistant's reasoning can arrive before any history refresh. Emit the
+        # user message from the prompt result so it is on screen *before* the
+        # stream starts (no "reasoning first, sent message later" gap).
+        user_part = Part(id=f"{message_id}:text:0", message_id=message_id, type="text", text=text)
+        await self.emit(
+            "message.created",
+            session_id,
+            {"message": {"id": message_id, "session": session_id, "role": "user"}},
+        )
+        await self.emit(
+            "part.updated",
+            session_id,
+            {"message_id": message_id, "part": user_part.model_dump(mode="json")},
+        )
         await self.emit("turn.started", session_id, {"message_id": message_id})
         return message_id
 

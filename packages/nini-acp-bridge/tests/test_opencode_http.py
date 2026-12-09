@@ -113,3 +113,24 @@ def test_adapter_reads_the_http_api() -> None:
         await adapter._client.aclose() if adapter._client else None
 
     asyncio.run(scenario())
+
+
+def test_prompt_emits_the_user_message_before_the_turn() -> None:
+    """The SSE never carries the prompt; it must be emitted from the result."""
+
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"), auto_approve=True)
+    sent: list[str] = []
+
+    async def fake_request(_method: str, _path: str, _body: Any = None) -> Any:
+        return {"data": {"id": "msg_user", "sessionID": "ses_1", "type": "user"}}
+
+    async def fake_emit(type_: str, _session: str | None = None, _data: Any = None) -> int:
+        sent.append(type_)
+        return len(sent)
+
+    adapter._request = fake_request  # type: ignore[method-assign]
+    adapter.emit = fake_emit  # type: ignore[method-assign]
+
+    message_id = asyncio.run(adapter.prompt("ses_1", "你好"))
+    assert message_id == "msg_user"
+    assert sent == ["message.created", "part.updated", "turn.started"]
