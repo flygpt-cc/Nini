@@ -525,6 +525,14 @@ export interface WebStore extends DataState {
    * interrupt the user or touch the row they can already see.
    */
   refreshSessions(options?: { cache?: boolean; silent?: boolean }): Promise<void>;
+  /**
+   * Make sure a conversation's first page is loaded (idempotent).
+   *
+   * A session opened while the page was hidden skips the read (`visible` gate) and
+   * would otherwise stay empty forever: resume / re-render calls this instead of
+   * waiting for another click. 用户反馈：「点击会话不是新的 / 看不到」。
+   */
+  ensureHistory(sessionId: string): Promise<void>;
   /** Next page of the session list (30 at a time, cursor = oldest `updated_at`). */
   loadMoreSessions(): Promise<void>;
   /** `agent` is the ADR-0006 binding; omitted on a single-agent daemon. */
@@ -2136,6 +2144,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // Returning to the foreground is also the moment to finish a history
       // backfill a background open could not complete (the visible gate).
       const openId = get().activeSessionId;
+      if (openId && !get().historyLoaded[openId]) await get().ensureHistory(openId);
       if (openId && get().history[openId]?.hasMore) void backfillHistory(get, openId);
     },
 
@@ -2717,6 +2726,22 @@ export const useStore = create<WebStore>()((set, get) => {
         // No optimistic write happened: the cached row (old project, old path)
         // stands, and the caller shows this line.
         return { ok: false, code: errorCodeOf(error), message: moveFailureMessage(error) };
+      }
+    },
+
+    ensureHistory: async (id) => {
+      const state = get();
+      if (!state.transport || state.historyLoaded[id] || historyHydrating.has(id)) return;
+      if (!state.visible) return;
+      historyHydrating.add(id);
+      try {
+        set(await requests.run((signal) => hydrate(id, signal)));
+        void backfillHistory(get, id);
+      } catch (error) {
+        if (isAbortError(error)) return;
+        get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
+      } finally {
+        historyHydrating.delete(id);
       }
     },
 

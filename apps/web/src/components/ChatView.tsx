@@ -611,6 +611,17 @@ export function ChatView({
   const historyReady = useStore((state) =>
     state.activeSessionId ? state.historyLoaded[state.activeSessionId] === true : false,
   );
+  // Safety net: a conversation opened while the page was hidden never read its
+  // first page, and nothing else would retry — ask for it as soon as we can see.
+  const visibleNow = useStore((state) => state.visible);
+  const ensureHistory = useStore((state) => state.ensureHistory);
+  useEffect(() => {
+    const id = session?.id;
+    if (!id || !visibleNow) return;
+    if (useStore.getState().historyLoaded[id]) return;
+    void ensureHistory(id);
+  }, [session?.id, visibleNow, ensureHistory, historyReady]);
+
   const history = useStore((state) =>
     state.activeSessionId ? state.history[state.activeSessionId] : undefined,
   );

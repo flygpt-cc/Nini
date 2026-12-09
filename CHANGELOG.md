@@ -45,6 +45,12 @@
 
 ### Fixed
 
+- a conversation opened while the page was hidden stayed **empty** after returning
+  to the foreground (nothing hydrated it: the snapshot ran only while visible and
+  the resume path refreshed only already-loaded sessions). `ensureHistory()` now
+  runs on resume and on render, so the transcript appears the moment the page is
+  visible again
+
 - the history backfill no longer depends on the page being **visible**: an app
   opened while the screen was locked skipped it and then showed only the newest
   100 messages (the 08:30 turns looked lost). A forced read covers opening and
