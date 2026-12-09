@@ -12,7 +12,7 @@
  * * 不读任何数据：状态仍然只在浮窗打开时读（懒加载不变）。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
 import { t } from '../lib/i18n';
@@ -48,16 +48,17 @@ function clampPos(pos: FabPos): FabPos {
   };
 }
 
-function loadPos(): FabPos {
-  if (typeof window === 'undefined') return defaultPos();
+/** The remembered position, or `null` when the user never dragged the ball. */
+function loadPos(): FabPos | null {
+  if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(FAB_KEY);
-    if (!raw) return defaultPos();
+    if (!raw) return null;
     const data = JSON.parse(raw) as Partial<FabPos>;
-    if (typeof data.x !== 'number' || typeof data.y !== 'number') return defaultPos();
-    return clampPos({ x: data.x, y: data.y });
+    if (typeof data.x !== 'number' || typeof data.y !== 'number') return null;
+    return { x: data.x, y: data.y };
   } catch {
-    return defaultPos();
+    return null;
   }
 }
 
@@ -69,18 +70,26 @@ export function GitFab() {
   const openGitPanel = useStore((state) => state.openGitPanel);
   const closeGitPanel = useStore((state) => state.closeGitPanel);
 
-  // Clamped at mount: the first render can happen before the webview reports
-  // its real width, and an unclamped default would park the ball off-screen
-  // (the user then sees it stuck in a corner).
-  const [pos, setPos] = useState<FabPos>(() => clampPos(loadPos()));
+  // The first render can happen before the webview reports its real width, so
+  // the *default* corner is computed after layout (below); a remembered position
+  // is used as-is (clamped) because the user chose it.
+  const stored = useRef<FabPos | null>(null);
+  const [pos, setPos] = useState<FabPos>(() => {
+    stored.current = loadPos();
+    return stored.current ? clampPos(stored.current) : defaultPos();
+  });
+  const [placed, setPlaced] = useState(() => stored.current !== null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    setPos((current) => clampPos(current));
+    // Until the user drags it, the ball belongs to the bottom-right corner; this
+    // runs after layout, when `innerWidth/innerHeight` are real (a first paint
+    // inside a webview can report 0 and would otherwise clamp it to the left).
+    if (!placed) setPos(clampPos(defaultPos()));
     const onResize = () => setPos((current) => clampPos(current));
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [placed]);
 
   const remember = useCallback((next: FabPos) => {
     setPos(next);
@@ -114,6 +123,7 @@ export function GitFab() {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
+      setPlaced(true);
       setPos((current) => {
         remember(current);
         return current;
