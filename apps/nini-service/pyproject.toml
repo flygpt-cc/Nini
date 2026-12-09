@@ -1,6 +1,6 @@
 [project]
 name = "nini-service"
-version = "0.4.21"
+version = "0.4.22"
 description = "Nini daemon: the single source of truth for sessions, events and tools"
 readme = "README.pypi.md"
 license = { text = "MIT" }
