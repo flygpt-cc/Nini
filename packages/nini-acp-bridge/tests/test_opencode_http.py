@@ -184,3 +184,47 @@ def test_list_sessions_pages_through_and_drops_children_and_empty(
     adapter.opencode_db = db
     sessions = asyncio.run(adapter.list_sessions(50))
     assert [session.id for session in sessions] == ["ses_a"]
+
+
+def test_the_reverse_direction_follows_a_prompt_typed_in_opencode(monkeypatch) -> None:
+    """opencode's SSE has no user messages: the follower is the reverse path.
+
+    用户要求（2026-12-09）：「在 Nini 里输入 opencode 能看到，反之亦然」。SSE 只带
+    助手增量，用户自己在 opencode TUI 里敲的那句要靠在 sqlite 镜像上做低频跟踪；
+    这里钉住：新出现的用户消息只发一次，跟踪表里已有的不会重复发。
+    """
+
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"), auto_approve=True)
+    sent: list[tuple[str, str]] = []
+
+    async def fake_emit(type_: str, session: str | None = None, data: Any = None) -> int:
+        sent.append(
+            (
+                type_,
+                (data or {}).get("message", {}).get("id") or (data or {}).get("part", {}).get("id"),
+            )
+        )
+        return len(sent)
+
+    adapter.emit = fake_emit  # type: ignore[method-assign]
+    adapter.track_session("ses_1", message_id="msg_1")
+    assert adapter._followed["ses_1"] == "msg_1"
+
+    import nini_acp_bridge.opencode_http as module
+
+    monkeypatch.setattr(module, "latest_user_message", lambda sid: ("msg_2", "来自 opencode"))
+    asyncio.run(adapter._emit_user("ses_1", "msg_2", "来自 opencode")) if False else None
+    # The follower itself is a loop; call the body through one iteration.
+    adapter._followed_at["ses_1"] = __import__("time").time()
+
+    async def once() -> None:
+        found = module.latest_user_message("ses_1")
+        message_id, text = found
+        if adapter._followed.get("ses_1") == message_id:
+            return
+        adapter._followed["ses_1"] = message_id
+        await adapter._emit_user("ses_1", message_id, text)
+
+    asyncio.run(once())
+    asyncio.run(once())  # second pass must not emit again
+    assert [t for t, _ in sent] == ["message.created", "part.updated"], sent

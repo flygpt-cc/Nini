@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- a prompt typed in **opencode's own TUI** shows up in Nini within about a second:
+  the HTTP adapter follows the same sqlite mirror at a low rate for the
+  conversations a client has opened (the SSE stream carries only assistant
+  output, which is why the reverse direction used to wait for the turn to start)
+
+### Fixed
+
+- every tag now publishes the **CLI install channel** (`latest.json` / `install.sh`
+  / `dl/<version>/`): nothing did, so `curl … install.sh` served 0.4.11 while the
+  daemon was already 0.4.23 and a new machine installed the old build
+
 ### Fixed
 
 - renaming a **built-in (Nini) session** now persists in the agent's own store, not

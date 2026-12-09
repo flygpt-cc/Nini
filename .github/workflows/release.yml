@@ -112,6 +112,78 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # The CLI one-liner (`curl .../install.sh | bash -s -- --from-url <base>`) reads
+  # `<base>/latest.json`. Nothing published it on a release before 0.4.24, so the
+  # channel sat at 0.4.11 while the daemon was already 0.4.23 — a new machine
+  # installed the old build. Build the release dir here and push it with the same
+  # deploy secrets the web job uses; a fork without them skips (notice, green).
+  cli-install-channel:
+    name: cli install channel (static)
+    needs: [version-check, python-dist]
+    if: needs.version-check.result == 'success' && needs.python-dist.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      STATIC_BASE: https://nini.flygpt.cc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      # `release-cli.sh --version` wants `0.4.23`; the tag is `v0.4.23`.
+      - name: Resolve the version
+        id: v
+        run: echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Are the deploy secrets configured?
+        id: preflight
+        env:
+          KEY: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+        run: |
+          if [ -n "${KEY:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WEB_DEPLOY_SSH_KEY is not set — skipping the CLI channel"
+          fi
+
+      - name: Install uv
+        if: steps.preflight.outputs.enabled == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.9.x'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          python-version: '3.12'
+
+      - name: Build the release directory
+        if: steps.preflight.outputs.enabled == 'true'
+        run: ./scripts/release-cli.sh --version "${{ steps.v.outputs.version }}" --base-url "$STATIC_BASE"
+
+      - name: Publish it
+        if: steps.preflight.outputs.enabled == 'true'
+        env:
+          HOST: ${{ secrets.WEB_DEPLOY_HOST }}
+          USER_: ${{ secrets.WEB_DEPLOY_USER }}
+          KEY: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+          PORT: ${{ secrets.WEB_DEPLOY_PORT || 22 }}
+          ROOT: ${{ secrets.WEB_DEPLOY_PATH || '/var/www/nini' }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          SSH="ssh -i ~/.ssh/deploy_key -p $PORT -o StrictHostKeyChecking=no"
+          RSYNC="rsync -a -e \"$SSH\""
+          VERSION="${{ steps.v.outputs.version }}"
+          $RSYNC --delete "dist/release/$VERSION/" "$USER_@$HOST:$ROOT/dl/$VERSION/"
+          $RSYNC "dist/release/$VERSION/latest.json" "$USER_@$HOST:$ROOT/latest.json"
+          $RSYNC "dist/release/$VERSION/install.sh" "$USER_@$HOST:$ROOT/install.sh"
+
+      - name: Verify what is live
+        if: steps.preflight.outputs.enabled == 'true'
+        run: ./scripts/release-cli.sh --verify --version "${{ steps.v.outputs.version }}" --base-url "$STATIC_BASE"
+
   web-dist:
     name: web static bundle
     runs-on: ubuntu-latest

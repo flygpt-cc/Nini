@@ -19,7 +19,9 @@ Auth: HTTP Basic `opencode:<password>`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -196,6 +198,12 @@ class OpenCodeHttpAdapter(AdapterServer):
         self._seq = 0
         #: Override for tests; production reads `live.db_path()`.
         self.opencode_db: Path | None = None
+        #: ``session id → last user message id already emitted``. opencode's SSE
+        #: never carries the prompt a human typed in its own TUI, so the reverse
+        #: direction (opencode → Nini) is read from the same sqlite mirror; a
+        #: low-rate follower keeps that under a second without replaying history.
+        self._followed: dict[str, str] = {}
+        self._followed_at: dict[str, float] = {}
 
     # ------------------------------------------------------------------ HTTP
     def _http(self) -> httpx.AsyncClient:
@@ -359,6 +367,7 @@ class OpenCodeHttpAdapter(AdapterServer):
             session_id,
             {"message_id": message_id, "part": user_part.model_dump(mode="json")},
         )
+        self.track_session(session_id, message_id=message_id)
         await self.emit("turn.started", session_id, {"message_id": message_id})
         return message_id
 
@@ -386,18 +395,83 @@ class OpenCodeHttpAdapter(AdapterServer):
         return {"ok": True}
 
     # -------------------------------------------------------------------- SSE
+    #: How often the reverse direction is polled (opencode TUI → Nini).
+    FOLLOW_INTERVAL = 1.0
+    #: Only the conversations a client actually opened are followed, and only for
+    #: this long after the last touch — polling hundreds of sessions would hammer
+    #: opencode's sqlite for no one's benefit.
+    FOLLOW_TTL = 900.0
+    FOLLOW_MAX = 8
+
+    def track_session(self, session_id: str, *, message_id: str | None = None) -> None:
+        """Start (or refresh) following one conversation for the reverse direction."""
+        if not isinstance(session_id, str) or not session_id:
+            return
+        self._followed_at[session_id] = time.time()
+        if session_id not in self._followed:
+            found = latest_user_message(session_id)
+            self._followed[session_id] = found[0] if found else (message_id or "")
+        if len(self._followed_at) > self.FOLLOW_MAX:
+            oldest = min(self._followed_at, key=self._followed_at.get)
+            self._followed_at.pop(oldest, None)
+            self._followed.pop(oldest, None)
+
+    async def follow_user_input(self) -> None:
+        """Report a prompt typed in opencode's own TUI within ~1 s.
+
+        The SSE feed has no user messages, and the turn-start mirror only fires
+        once the turn actually starts (opencode can sit on a queued prompt), so a
+        short poll of the sqlite mirror is what makes the conversation
+        bidirectional in real time. Only tracked sessions are read.
+        """
+        while True:
+            await asyncio.sleep(self.FOLLOW_INTERVAL)
+            now = time.time()
+            for session_id in list(self._followed):
+                if now - self._followed_at.get(session_id, 0) > self.FOLLOW_TTL:
+                    self._followed.pop(session_id, None)
+                    self._followed_at.pop(session_id, None)
+                    continue
+                found = latest_user_message(session_id)
+                if found is None:
+                    continue
+                message_id, text = found
+                if self._followed.get(session_id) == message_id:
+                    continue
+                self._followed[session_id] = message_id
+                await self._emit_user(session_id, message_id, text)
+
+    async def _emit_user(self, session_id: str, message_id: str, text: str) -> None:
+        part = Part(id=f"{message_id}:text:0", message_id=message_id, type="text", text=text)
+        await self.emit(
+            "message.created",
+            session_id,
+            {"message": {"id": message_id, "session": session_id, "role": "user"}},
+        )
+        await self.emit(
+            "part.updated",
+            session_id,
+            {"message_id": message_id, "part": part.model_dump(mode="json")},
+        )
+
     async def run_events(self) -> None:
         """Subscribe to the service's `/api/event` and translate to Nini frames."""
         if self.service is None:
             return
         log.info("opencode-http: mirroring %s", self.service.url)
-        async for event in EventStream(self.service).events():
-            try:
-                await self.on_event(event)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - one bad frame never kills the link
-                log.debug("opencode-http event failed", exc_info=True)
+        follower = asyncio.create_task(self.follow_user_input())
+        try:
+            async for event in EventStream(self.service).events():
+                try:
+                    await self.on_event(event)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - one bad frame never kills the link
+                    log.debug("opencode-http event failed", exc_info=True)
+        finally:
+            follower.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await follower
 
     async def on_event(self, event: Mapping[str, Any]) -> None:
         kind = event.get("type")
@@ -466,17 +540,8 @@ class OpenCodeHttpAdapter(AdapterServer):
         if found is None:
             return
         message_id, text = found
-        part = Part(id=f"{message_id}:text:0", message_id=message_id, type="text", text=text)
-        await self.emit(
-            "message.created",
-            session_id,
-            {"message": {"id": message_id, "session": session_id, "role": "user"}},
-        )
-        await self.emit(
-            "part.updated",
-            session_id,
-            {"message_id": message_id, "part": part.model_dump(mode="json")},
-        )
+        self._followed[session_id] = message_id
+        await self._emit_user(session_id, message_id, text)
 
     async def _permission(self, session_id: str, data: Mapping[str, Any]) -> None:
         request_id = data.get("id") or data.get("requestID")
