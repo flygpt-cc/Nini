@@ -47,7 +47,9 @@ test('the Markdown keeps the text verbatim and adds the turn header', () => {
   assert.match(exporter, /时间：/, 'timestamp line');
   assert.match(exporter, /模型：/, 'model line when present');
   assert.match(exporter, /doc\.text\.trim\(\)/, 'body is the original text');
-  assert.match(exporter, /replace\(\/\[\\\\\/:\*\?"<>\|/, 'file name is sanitised');
+  // The sanitiser strips filesystem-hostile characters by code point (a regex
+  // with a control-character range trips `no-control-regex`).
+  assert.match(exporter, /'\\\\\/:\*\?"<>\|'\.includes\(char\)/, 'file name is sanitised');
   assert.match(exporter, /text\/markdown/, 'served as markdown');
 });
 

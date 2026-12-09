@@ -677,6 +677,9 @@ async def run(harness: Harness, steps_total: int) -> None:
                 # which is exactly the "no client crypto" fixture switch (§17).
                 # The sealed path is proven separately by scripts/e2e_e2e_crypto.py.
                 "NINI_E2E": "off",
+                # This scenario *is* the approval handshake: a write must ask, so
+                # the in-project auto-allow (default on) is switched off here.
+                "NINI_PROJECT_WRITES": "ask",
                 "NINI_BASE_URL": model.base_url,
                 "NINI_MODEL": "nini-e2e",
                 "NINI_API_KEY": "e2e",

@@ -692,6 +692,11 @@ class Agent:
         self._turn_started: dict[str, float] = {}
         # Contract §23: the turn id scopes `turn` approvals; dropped when the
         # turn ends (idle *or* abort).
+        #: 绑定项目内的写文件默认直接放行（2026-12-09 用户要求）；`ask` 逐次询问，
+        #: 供 /e2e 的审批场景和「我要每次确认」的部署使用。
+        self.project_writes_auto = (
+            os.environ.get("NINI_PROJECT_WRITES", "").strip().lower() != "ask"
+        )
         self._turns: dict[str, str] = {}
         # Turn-scoped system append (expanded `@skill:` references). Set by the
         # runtime right before `start()`, consumed by every `_transcript()` call
@@ -3775,6 +3780,8 @@ class Agent:
         Everything else keeps the old rule: outside the project asks, `bash` asks,
         and a subagent still cannot widen its own scope.
         """
+        if not self.project_writes_auto:
+            return None
         if call.name not in self.PATH_WRITERS:
             return None
         raw = call.arguments.get("path")

@@ -281,4 +281,3 @@ def test_fetch_updates_the_remote_tracking_branch(client: TestClient, workspace:
     after = client.get("/api/git/status", params={"root": str(work)}).json()
     assert after["behind"] == 1
     assert [commit["subject"] for commit in after["behind_commits"]] == ["remote ahead"]
-

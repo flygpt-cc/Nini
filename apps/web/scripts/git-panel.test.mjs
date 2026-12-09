@@ -32,7 +32,6 @@ const lib = read('../src/lib/gitPanel.ts');
 const contextBar = read('../src/components/ContextBar.tsx');
 const layout = read('../src/components/AppLayout.tsx');
 const fab = read('../src/components/GitFab.tsx');
-const filePanel = read('../src/components/FilePanel.tsx');
 
 test('the chip only exists when the directory is the repository root', () => {
   assert.match(chip, /if \(!probe\?\.isRoot\) return null;/, 'no chip outside a repo root');

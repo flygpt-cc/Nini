@@ -34,8 +34,14 @@ export function stamp(iso: string | null | undefined): string {
 
 /** A file name that survives every OS: no slashes, no control characters. */
 export function markdownFileName(doc: TurnDocument): string {
-  const base = (doc.title || doc.sessionId || 'nini')
-    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-')
+  const base = [...(doc.title || doc.sessionId || 'nini')]
+    // Characters a filesystem rejects *and* control characters (stripped by code
+    // point so the rule never trips `no-control-regex`).
+    .map((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      return code < 0x20 || '\\/:*?"<>|'.includes(char) ? '-' : char;
+    })
+    .join('')
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')

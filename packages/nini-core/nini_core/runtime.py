@@ -859,8 +859,7 @@ class RuntimeBase:
                 continue
             parts = await self.store.list_parts(row["id"])
             if any(
-                (part.get("type") == "text") and (part.get("text") or "").strip()
-                for part in parts
+                (part.get("type") == "text") and (part.get("text") or "").strip() for part in parts
             ):
                 continue
             data = dict(row.get("data") or {})
