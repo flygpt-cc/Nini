@@ -17,7 +17,6 @@ import { GitFab } from './GitFab';
 import { GitPanel } from './GitPanel';
 import { FilePanel } from './FilePanel';
 import { InsightsPage } from './InsightsPage';
-import { LangToggle } from './LangToggle';
 import { MachineSwitcher, ModeBadge, type RemotePrefill } from './ModeBadge';
 import { ModeSwitch } from './ModeSwitch';
 import { PermissionModal } from './PermissionModal';
@@ -25,8 +24,7 @@ import { RemoteSheet } from './RemoteSheet';
 import { SessionList } from './SessionList';
 import { StatusPill } from './StatusPill';
 import { TerminalPanel } from './TerminalPanel';
-import { ConnectorsDialog } from './ConnectorsDialog';
-import { ThemeToggle } from './ThemeToggle';
+import { SettingsDialog } from './SettingsDialog';
 import { Toasts } from './Toasts';
 
 type Panel = PanelKind;
@@ -107,14 +105,6 @@ function TopbarMoreMenu({
             onClick={() => setOpen(false)}
           />
           <div className="more-menu" role="menu" aria-label={t('app.more')}>
-            <div className="more-item more-item-mid more-row" role="none">
-              <span className="more-row-label">{t('app.moreTheme')}</span>
-              <ThemeToggle />
-            </div>
-            <div className="more-item more-item-mid more-row" role="none">
-              <span className="more-row-label">{t('lang.group')}</span>
-              <LangToggle />
-            </div>
             <button
               type="button"
               role="menuitem"
@@ -210,7 +200,14 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
   const [remotePrefill, setRemotePrefill] = useState<RemotePrefill | null>(null);
   /** 「远程机器」: the way back to an already-paired/open remote. */
   const [machinesOpen, setMachinesOpen] = useState(false);
-  const [connectorsOpen, setConnectorsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // The composer's `/theme` command has no top-bar control to open any more:
+  // it opens Settings on the appearance tab instead.
+  useEffect(() => {
+    const open = () => setSettingsOpen(true);
+    window.addEventListener('nini:open-appearance', open);
+    return () => window.removeEventListener('nini:open-appearance', open);
+  }, []);
   const favoritesCount = useStore((state) => state.favorites.length);
   const setFavoritesOpen = useStore((state) => state.setFavoritesOpen);
 
@@ -461,12 +458,6 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
 
         {/* actions */}
         <div className="topbar-group topbar-actions">
-          <div className="topbar-action topbar-action-theme">
-            <ThemeToggle />
-          </div>
-          <div className="topbar-action topbar-action-lang">
-            <LangToggle />
-          </div>
           <button
             type="button"
             className="btn small ghost topbar-disconnect"
@@ -486,12 +477,12 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
           </button>
           <button
             type="button"
-            className="btn small ghost topbar-connectors"
-            data-testid="connectors-open"
-            title={t('connectors.short')}
-            onClick={() => setConnectorsOpen(true)}
+            className="btn small ghost topbar-settings"
+            data-testid="settings-open"
+            title={t('settings.short')}
+            onClick={() => setSettingsOpen(true)}
           >
-            ◇ {t('connectors.short')}
+            ⚙ {t('settings.short')}
           </button>
           <TopbarMoreMenu
             onDisconnect={disconnectNow}
@@ -617,7 +608,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
         onOpenPairing={openPairingForm}
       />
       <RemoteSheet open={remoteOpen} onClose={closeRemoteSheet} prefill={remotePrefill} />
-      {connectorsOpen && <ConnectorsDialog onClose={() => setConnectorsOpen(false)} />}
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

@@ -11,8 +11,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../lib/i18n';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
+import { LangToggle } from './LangToggle';
+import { ThemeToggle } from './ThemeToggle';
 
-type Tab = 'mcp' | 'import' | 'identity' | 'service';
+type Tab = 'appearance' | 'mcp' | 'import' | 'identity' | 'service';
 
 interface McpServer {
   name: string;
@@ -35,10 +37,10 @@ interface ImportStatus {
   processed_messages?: number;
 }
 
-export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
+export function SettingsDialog({ onClose }: { onClose: () => void }) {
   useLang();
   const transport = useStore((state) => state.transport);
-  const [tab, setTab] = useState<Tab>('mcp');
+  const [tab, setTab] = useState<Tab>('appearance');
   const [servers, setServers] = useState<McpServer[]>([]);
   const [configPath, setConfigPath] = useState('');
   const [configRaw, setConfigRaw] = useState('');
@@ -215,17 +217,27 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
         className="modal connectors"
         role="dialog"
         aria-modal="true"
-        aria-label={t('connectors.title')}
+        aria-label={t('settings.title')}
         onMouseDown={(event) => event.stopPropagation()}
-        data-testid="connectors-dialog"
+        data-testid="settings-dialog"
       >
         <div className="connectors-head">
-          <h2>{t('connectors.title')}</h2>
+          <h2>{t('settings.title')}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label={t('action.close')}>
             ×
           </button>
         </div>
         <div className="connectors-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'appearance'}
+            className={tab === 'appearance' ? 'is-current' : ''}
+            onClick={() => setTab('appearance')}
+            data-testid="settings-tab-appearance"
+          >
+            {t('settings.tab.appearance')}
+          </button>
           <button
             type="button"
             role="tab"
@@ -272,6 +284,25 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
           <p className={notice.ok ? 'connectors-notice is-ok' : 'connectors-notice is-error'}>
             {notice.text}
           </p>
+        )}
+
+        {tab === 'appearance' && (
+          <div className="connectors-body">
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <span className="settings-row-label">{t('settings.appearance.theme')}</span>
+                <span className="muted small">{t('settings.appearance.themeHint')}</span>
+              </div>
+              <ThemeToggle />
+            </div>
+            <div className="settings-row">
+              <div className="settings-row-text">
+                <span className="settings-row-label">{t('settings.appearance.language')}</span>
+                <span className="muted small">{t('settings.appearance.languageHint')}</span>
+              </div>
+              <LangToggle />
+            </div>
+          </div>
         )}
 
         {tab === 'mcp' && (

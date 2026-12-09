@@ -4609,6 +4609,34 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'daemon 不支持托管，已按普通消息发送',
     en: 'This daemon has no managed loop; sent as a normal message',
   },
+  'settings.short': {
+    zh: '设置',
+    en: 'Settings',
+  },
+  'settings.title': {
+    zh: '设置',
+    en: 'Settings',
+  },
+  'settings.tab.appearance': {
+    zh: '外观',
+    en: 'Appearance',
+  },
+  'settings.appearance.theme': {
+    zh: '主题',
+    en: 'Theme',
+  },
+  'settings.appearance.themeHint': {
+    zh: '跟随系统 / 浅色 / 深色',
+    en: 'System / light / dark',
+  },
+  'settings.appearance.language': {
+    zh: '语言',
+    en: 'Language',
+  },
+  'settings.appearance.languageHint': {
+    zh: '界面语言，立即生效',
+    en: 'UI language, applied immediately',
+  },
   'connectors.short': {
     zh: '连接器',
     en: 'Connectors',

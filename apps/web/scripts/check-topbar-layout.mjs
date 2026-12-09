@@ -184,12 +184,7 @@ const main = async () => {
       full.ok,
       JSON.stringify({ bad: full.bad, wrapped: full.wrapped }),
     );
-    for (const selector of [
-      '.topbar-action-theme',
-      '.topbar-action-lang',
-      '.topbar-disconnect',
-      '.pill-seq',
-    ]) {
+    for (const selector of ['.topbar-settings', '.topbar-disconnect', '.pill-seq']) {
       runner.check(`1440：${selector} 可见`, Boolean(await page.evaluate(VISIBLE(selector))));
     }
     runner.check('1440：⋯ 不出现', (await page.evaluate(VISIBLE('.more-btn'))) === false);
@@ -270,10 +265,9 @@ const main = async () => {
       JSON.stringify(await page.evaluate(CHAT_TABS)),
     );
     runner.check(
-      '1100：主题/语言收进 ⋯',
-      (await page.evaluate(VISIBLE('.topbar-action-theme'))) === false &&
-        (await page.evaluate(VISIBLE('.topbar-action-lang'))) === false &&
-        Boolean(await page.evaluate(VISIBLE('.more-btn'))),
+      '1100：设置入口还在条上',
+      Boolean(await page.evaluate(VISIBLE('.topbar-settings'))) &&
+        (await page.evaluate(VISIBLE('.topbar .lang-picker'))) === false,
     );
     runner.check('1100：seq 不在条上', (await page.evaluate(VISIBLE('.pill-seq'))) === false);
     await page.evaluate(clickExpression('.more-btn'));
@@ -281,8 +275,8 @@ const main = async () => {
     const midMenu = await page.evaluate(MENU_ROWS);
     await page.evaluate(`document.querySelector('.more-scrim')?.click()`);
     runner.check(
-      '1100：⋯ 菜单只有主题/语言',
-      midMenu.length === 2 && midMenu.every((row) => /主题|语言/.test(row)),
+      '1100：⋯ 菜单只剩切换机器/断开（主题、语言在设置里）',
+      midMenu.length === 2 && midMenu.every((row) => /切换机器|断开/.test(row)),
       JSON.stringify(midMenu),
     );
 
@@ -314,11 +308,9 @@ const main = async () => {
     const narrowMenu = await page.evaluate(MENU_ROWS);
     await page.evaluate(`document.querySelector('.more-scrim')?.click()`);
     runner.check(
-      '900：⋯ 菜单只有 4 项（主题/语言/切换机器/断开）',
-      narrowMenu.length === 4 &&
-        ['主题', '语言', '切换机器', '断开'].every((label) =>
-          narrowMenu.some((row) => row.includes(label)),
-        ) &&
+      '900：⋯ 菜单只有 2 项（切换机器/断开）',
+      narrowMenu.length === 2 &&
+        ['切换机器', '断开'].every((label) => narrowMenu.some((row) => row.includes(label))) &&
         !narrowMenu.some((row) => /文件|终端|模型/.test(row)),
       JSON.stringify(narrowMenu),
     );

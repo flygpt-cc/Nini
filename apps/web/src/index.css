@@ -9222,6 +9222,32 @@ button.context-chip[aria-expanded='true'] {
   flex-direction: column;
   gap: 10px;
 }
+/* Settings → 外观: one row per preference, the existing control on the right. */
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-row:last-child {
+  border-bottom: 0;
+}
+
+.settings-row-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-row-label {
+  color: var(--text);
+  font-size: 13px;
+}
+
 .connectors-head {
   display: flex;
   align-items: center;
