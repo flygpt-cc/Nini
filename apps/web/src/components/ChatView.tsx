@@ -1204,6 +1204,19 @@ export function ChatView({
         data-has-more={history?.hasMore ? '1' : '0'}
         data-blocks={blocks.length}
       >
+        {history?.hasMore && messageIds.length > 0 && (
+          <div className="chat-paging is-top">
+            <button
+              type="button"
+              className="btn small ghost"
+              data-testid="chat-load-older"
+              disabled={Boolean(history.loading)}
+              onClick={() => void requestOlder()}
+            >
+              {t(history.loading ? 'empty.history.loading' : 'chat.loadOlder')}
+            </button>
+          </div>
+        )}
         {!historyReady && messageIds.length === 0 ? (
           <div className="chat-loading" data-testid="chat-loading" role="status">
             <p className="muted">{t('chat.loading')}</p>

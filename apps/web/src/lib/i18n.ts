@@ -116,6 +116,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '在左侧新建一个会话开始对话。',
     en: 'Create one in the sidebar to start.',
   },
+  'chat.loadOlder': {
+    zh: '加载更早的消息',
+    en: 'Load earlier messages',
+  },
   'chat.loading': {
     zh: '正在加载这段会话…',
     en: 'Loading this conversation…',

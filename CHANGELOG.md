@@ -45,6 +45,12 @@
 
 ### Fixed
 
+- the history backfill no longer depends on the page being **visible**: an app
+  opened while the screen was locked skipped it and then showed only the newest
+  100 messages (the 08:30 turns looked lost). A forced read covers opening and
+  returning to the foreground, and a 「加载更早的消息」 row at the top of the
+  transcript is always there when older pages remain
+
 - switching conversations no longer shows the previous one's messages: the
   transcript is remounted per session and, until its first page arrives, shows a
   「正在加载这段会话…」 row instead of a partial list (the old rows used to linger

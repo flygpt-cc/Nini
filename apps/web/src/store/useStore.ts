@@ -553,7 +553,7 @@ export interface WebStore extends DataState {
    */
   renameSession(id: string, title: string): Promise<SessionRenameOutcome>;
   /** Pull the page of messages just before what is loaded (scroll-up paging). */
-  loadOlder(sessionId: string): Promise<number>;
+  loadOlder(sessionId: string, options?: { force?: boolean }): Promise<number>;
   /**
    * §5.1: pull a session's background shell jobs (`GET /api/shell/jobs`).
    *
@@ -794,7 +794,7 @@ async function backfillHistory(get: () => WebStore, sessionId: string): Promise<
       const state = get();
       if (state.activeSessionId !== sessionId) return;
       if (!state.history[sessionId]?.hasMore) return;
-      const added = await get().loadOlder(sessionId);
+      const added = await get().loadOlder(sessionId, { force: true });
       if (added <= 0) return;
     }
   } finally {
@@ -2133,6 +2133,10 @@ export const useStore = create<WebStore>()((set, get) => {
         jobsRestore,
         projectsRestore,
       ]);
+      // Returning to the foreground is also the moment to finish a history
+      // backfill a background open could not complete (the visible gate).
+      const openId = get().activeSessionId;
+      if (openId && get().history[openId]?.hasMore) void backfillHistory(get, openId);
     },
 
     loadProviders: async () => {
@@ -3374,13 +3378,15 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
-    loadOlder: async (sessionId) => {
+    loadOlder: async (sessionId, options) => {
       const state = get();
       const transport = state.transport;
       const page = state.history[sessionId];
       const order = state.messages[sessionId] ?? [];
       if (!transport || !page?.hasMore || page.loading || order.length === 0) return 0;
-      if (!state.visible) return 0;
+      // The hidden-page gate protects background traffic; an explicit backfill
+      // (opening the conversation, returning to the foreground) passes `force`.
+      if (!state.visible && !options?.force) return 0;
       const cursor = page.oldestSeq ?? order[0];
       set({
         history: { ...get().history, [sessionId]: { ...page, loading: true } },

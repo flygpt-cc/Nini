@@ -10108,3 +10108,10 @@ button.context-chip[aria-expanded='true'] {
   font-size: 10px;
   color: var(--text-muted);
 }
+
+/* 「加载更早的消息」: the explicit top row. Backfill normally makes it rare, but a
+   long session (or a background open) must always offer the manual path — otherwise
+   the turns above the window read as lost. */
+.chat-paging.is-top {
+  padding: 2px 0 12px;
+}
