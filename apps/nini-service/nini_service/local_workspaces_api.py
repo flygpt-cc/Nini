@@ -36,7 +36,13 @@ async def list_local_workspaces(request: Request) -> dict[str, Any]:
         children = []
     for child in children:
         service = _service_of(child)
-        url = service.get("url") if isinstance(service.get("url"), str) else None
+        raw_url = service.get("url")
+        url = raw_url if isinstance(raw_url, str) and raw_url else None
+        if url is None:
+            host = service.get("host")
+            port = service.get("port")
+            if isinstance(port, int) and port > 0:
+                url = f"http://{host if isinstance(host, str) and host else '127.0.0.1'}:{port}"
         pid = service.get("pid") if isinstance(service.get("pid"), int) else None
         items.append(
             {

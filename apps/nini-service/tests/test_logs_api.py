@@ -46,6 +46,11 @@ def test_local_workspaces_reports_siblings_and_the_running_daemon(tmp_path: Path
     sibling = home.parent / "other"
     sibling.mkdir()
     (sibling / "service.json").write_text(json.dumps({"url": "http://127.0.0.1:5000", "pid": 12}))
+    port_only = home.parent / "port-only"
+    port_only.mkdir()
+    (port_only / "service.json").write_text(
+        json.dumps({"host": "127.0.0.1", "port": 5001, "pid": 13})
+    )
     with client:
         response = client.get("/api/local-workspaces")
     assert response.status_code == 200
@@ -54,3 +59,5 @@ def test_local_workspaces_reports_siblings_and_the_running_daemon(tmp_path: Path
     assert body["active"] == "home"
     assert names["home"]["active"] is True
     assert names["other"]["running"] is True and names["other"]["url"] == "http://127.0.0.1:5000"
+    assert names["port-only"]["running"] is True
+    assert names["port-only"]["url"] == "http://127.0.0.1:5001"
