@@ -11,6 +11,16 @@
 
 ### Fixed
 
+- editing a provider's API key now takes effect on the **next turn**: a provider
+  PATCH hot-swaps the runtime that owns `providers.json` (the built-in engine),
+  not the multi-agent router, which has no such hook — the old instance kept its
+  old key, so the save looked fine while chat kept answering auth errors until a
+  restart
+- mid-turn delivery follows the standard, per agent: the handshake's
+  `prompt.delivery` / `prompt.queue` decides (core is the standard, opencode
+  declares both); an adapter that declares neither gets the honest
+  `409 delivery_unsupported` instead of a silent accept
+
 - adding a project and then selecting it now updates the session list:
   `GET /api/projects` unions the runtime project table with the writable-root
   registry, and `?project=<root id | path>` resolves a registered root that has

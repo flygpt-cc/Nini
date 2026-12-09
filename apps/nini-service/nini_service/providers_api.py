@@ -75,6 +75,22 @@ def _runtime(request: Request) -> Any:
     return getattr(request.app.state, "runtime", None)
 
 
+def _provider_runtime(request: Request) -> Any:
+    """The runtime that actually owns ``providers.json``.
+
+    Multi-agent mode binds an :class:`~nini_adapter.router.AgentRouter` as the
+    daemon's runtime, but the catalogue belongs to the built-in engine and the
+    router keeps it as ``core_runtime``. A hot swap aimed at the router would
+    silently do nothing (no ``set_default_model`` there), leaving the *old*
+    provider instance — and therefore the old API key — in every later turn:
+    the edit looked saved but chat kept failing with an auth error. Resolve the
+    core runtime first, exactly like ``app.state.importer`` already does.
+    """
+    runtime = _runtime(request)
+    core = getattr(runtime, "core_runtime", None)
+    return core if core is not None else runtime
+
+
 def _runtime_info(request: Request) -> dict[str, Any]:
     runtime = _runtime(request)
     info = getattr(runtime, "info", None)
@@ -361,7 +377,7 @@ async def _refresh_models(provider: catalog.Provider) -> None:
 
 
 def _hot_swap(request: Request, ref: str, *, strict: bool) -> dict[str, Any]:
-    runtime = _runtime(request)
+    runtime = _provider_runtime(request)
     setter = getattr(runtime, "set_default_model", None)
     if not callable(setter):
         return {}
@@ -377,7 +393,7 @@ def _hot_swap(request: Request, ref: str, *, strict: bool) -> dict[str, Any]:
 
 def _reset_runtime(request: Request) -> None:
     """After deleting the default provider: fall back to env > echo."""
-    runtime = _runtime(request)
+    runtime = _provider_runtime(request)
     clear = getattr(runtime, "clear_default_model", None)
     if callable(clear):
         try:
