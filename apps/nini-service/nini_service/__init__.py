@@ -1,3 +1,3 @@
 """Nini daemon package."""
 
-__version__ = "0.4.22"
+__version__ = "0.4.23"
