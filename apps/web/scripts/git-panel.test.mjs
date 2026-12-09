@@ -32,6 +32,7 @@ const lib = read('../src/lib/gitPanel.ts');
 const contextBar = read('../src/components/ContextBar.tsx');
 const layout = read('../src/components/AppLayout.tsx');
 const fab = read('../src/components/GitFab.tsx');
+const filePanel = read('../src/components/FilePanel.tsx');
 
 test('the chip only exists when the directory is the repository root', () => {
   assert.match(chip, /if \(!probe\?\.isRoot\) return null;/, 'no chip outside a repo root');
@@ -95,6 +96,16 @@ test('rows act: diff on click, stage/unstage/discard, branch switch and create',
   assert.match(store, /\/api\/git\/diff/, 'diff endpoint');
   assert.match(store, /\/api\/git\/stage/, 'stage endpoint');
   assert.match(store, /\/api\/git\/checkout/, 'checkout endpoint');
+});
+
+test('the file panel expands a directory outside the daemon workspace', () => {
+  // Nested reads must carry `?session=`: without it the daemon answers 403
+  // root_not_allowed and the tree never expands (files cannot be previewed).
+  assert.match(
+    filePanel,
+    /fetchFileTree\(transport, \{ root, session, path: node\.path, depth: 1 \}\)/,
+    'the child request keeps the session',
+  );
 });
 
 test('an older daemon simply has no panel (404 is not an error)', () => {
