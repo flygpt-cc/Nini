@@ -4,16 +4,22 @@
 PTY，不适合默认塞进容器；它的守护方式见 `docs/OPERATIONS.md`。
 
 ```bash
-# 从仓库根构建
+# A) 直接拉预构建镜像（每个 release tag 都会推一个）
+RELAY_IMAGE=ghcr.io/flygpt-cc/nini/relay:v0.4.24 \
+  docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d relay
+
+# B) 从仓库根自己构建
 docker build -f deploy/relay.Dockerfile -t nini-relay:0.1.0 .
 
-# 或者用 compose（在 deploy/ 下）
+# 或者用最小 compose（在 deploy/ 下）
 docker compose up -d --build
 curl -s http://127.0.0.1:4097/health
-# {"ok":true,"name":"nini-relay","version":"0.1.0","machines":0,"clients":0}
+# {"ok":true,"name":"nini-relay","version":"0.4.24","machines":0,"clients":0,"backend":"FileRegistry(/data/registry.db)"}
 ```
 
-镜像以非 root 用户运行，预期 `read_only: true`；relay 不需要任何 volume。
+镜像以非 root 用户运行，预期 `read_only: true`。注册表用
+`NINI_RELAY_BACKEND=file` 时只需要一个 `/data` 卷（`nini-relay-data`）；
+`memory` 后端不需要卷，但重启会丢掉配对。
 
 ## TLS
 
@@ -108,8 +114,9 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env ps
 curl -sS "https://${RELAY_DOMAIN}/health"
 ```
 
-- relay：`read_only`、`cap_drop: ALL`、`no-new-privileges`、无 volume、`tmpfs /tmp`、
-  CPU 0.5 / 内存 256M、日志 10m×3、`stop_grace_period: 30s`。
+- relay：`read_only`、`cap_drop: ALL`、`no-new-privileges`、一个 `nini-relay-data`
+  卷挂 `/data`（文件注册表）、`tmpfs /tmp`、CPU 0.5 / 内存 256M、日志 10m×3、
+  `stop_grace_period: 30s`。
 - caddy：只发布 80/443，`Caddyfile` 只读挂载，可写状态只有 `nini-caddy-data`
   （证书，**不要** `down -v`）与 `nini-caddy-config`。
 - `NINI_RELAY_TRUST_PROXY=1` 只因为 Caddy 是唯一入口；绕过 Caddy 直连时必须改回 `0`。
@@ -130,7 +137,7 @@ Caddy 会自动转发 `Upgrade`/`Connection`；**不要**给 WebSocket 加小于
 
 ```bash
 # 升级：固定 tag，不用 latest
-$EDITOR deploy/prod.env        # RELAY_IMAGE=ghcr.io/<owner>/<repo>/relay:0.2.0
+$EDITOR deploy/prod.env        # RELAY_IMAGE=ghcr.io/flygpt-cc/nini/relay:0.4.24
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env pull relay
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d relay
 curl -sS https://relay.example.com/health
@@ -138,8 +145,9 @@ curl -sS https://relay.example.com/health
 # 回滚：RELAY_IMAGE 改回旧 tag，重复上面两步
 ```
 
-relay 无状态、无数据迁移；重启后机器按 1/2/4/8/16/30s 退避重连，客户端用
-`resume{since}` 补发。
+relay 的连接/channel 是进程内状态，不做迁移；文件注册表（机器键、配对码哈希、
+客户端令牌）在 `nini-relay-data` 卷里，**容器重启不掉配对**。重启后机器按
+1/2/4/8/16/30s 退避重连，客户端用 `resume{since}` 补发。
 
 ## 相关文件
 

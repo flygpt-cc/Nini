@@ -1,4 +1,4 @@
-# Production deployment: stateless relay + Caddy (automatic TLS).
+# Production deployment: relay + Caddy (automatic TLS).
 #
 #   cp deploy/prod.env.example deploy/prod.env
 #   chmod 600 deploy/prod.env
@@ -10,8 +10,9 @@
 # What is hardened here
 # ---------------------
 #   relay : read-only rootfs, all capabilities dropped, no-new-privileges,
-#           non-root user baked into the image, no volumes, tmpfs /tmp,
-#           pids limit, CPU/memory limits, json-file log rotation.
+#           non-root user baked into the image, one volume for the registry
+#           (see NINI_RELAY_BACKEND=file), tmpfs /tmp, pids limit, CPU/memory
+#           limits, json-file log rotation.
 #   caddy : only 80/443 published, config mounted read-only, writable state
 #           limited to the `caddy_data` / `caddy_config` volumes, resource
 #           limits.
@@ -20,14 +21,17 @@
 # `edge` network as `relay:4097`. That removes a whole class of "relay exposed
 # without TLS" mistakes.
 #
-# Multi-replica is not supported in V1 (ADR-0002): the memory registry is
-# per-process and channels are pinned to the instance that accepted them.
+# Multi-replica is not supported in V1 (ADR-0002): channels are pinned to the
+# instance that accepted them (the file registry is single-instance; redis
+# shares machines/codes but not live sockets).
 
 name: nini-prod
 
 services:
   relay:
-    image: ${RELAY_IMAGE:-ghcr.io/example/nini-relay:latest}
+    # Prebuilt image from the release pipeline. Pin a tag in production
+    # (`ghcr.io/flygpt-cc/nini/relay:0.4.24`); `latest` tracks the newest release.
+    image: ${RELAY_IMAGE:-ghcr.io/flygpt-cc/nini/relay:latest}
     container_name: nini-relay
     restart: unless-stopped
     init: true

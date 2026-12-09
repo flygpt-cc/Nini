@@ -43,7 +43,7 @@
 | `NINI_RELAY_MAX_PAYLOAD` | `8388608` | 默认 | 单个桥接帧解码后上限（8 MiB） |
 | `NINI_RELAY_RATE_LIMIT_PER_MIN` | `60` | `120` | 每 IP 每分钟连接/配对次数 |
 | `NINI_RELAY_TRUST_PROXY` | `0` | `1`（仅当 Caddy/nginx 是唯一入口） | 信任 `X-Forwarded-For`；直接暴露时**必须为 0** |
-| `NINI_RELAY_BACKEND` | `memory` | `file`（单容器；重启不掉配对） | `memory` 重启即丢；`file` 落一个 SQLite 文件；`redis` 仅在多实例共享注册表时需要 |
+| `NINI_RELAY_BACKEND` | `memory` | `file`（单容器；重启不掉配对） | `memory` 重启即丢；`file`（0.4.24+）落一个 SQLite 文件；`redis` 仅在多实例共享注册表时需要 |
 | `NINI_RELAY_REGISTRY_PATH` | `~/.nini/relay/registry.db` | `/data/registry.db`（配合卷） | `backend=file` 时的落盘路径 |
 | `NINI_RELAY_REDIS_URL` | `redis://127.0.0.1:6379/0` | — | `backend=redis` 时生效 |
 | `NINI_RELAY_ENV` | `dev` | `prod` | Redis key 前缀 `nini:{env}:` |
@@ -229,12 +229,20 @@ curl -fsS https://…/ -o /tmp/index.html && grep -q '/assets/' /tmp/index.html
 
 ### 3.1 镜像
 
-release CI 在 tag `v*` 时构建并推送：
+release CI 在 tag `v*` 时构建并推送（官方镜像，直接可拉）：
 
 ```
-ghcr.io/<owner>/<repo>/relay:<tag>
-ghcr.io/<owner>/<repo>/relay:latest
+ghcr.io/flygpt-cc/nini/relay:<tag>
+ghcr.io/flygpt-cc/nini/relay:latest
 ```
+
+```bash
+RELAY_IMAGE=ghcr.io/flygpt-cc/nini/relay:v0.4.24 \
+  docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d relay
+```
+
+包默认是私有的：在 org 的 Packages 设置里改成 public，或 `docker login ghcr.io` 后
+用带 `read:packages` 的 token 拉。
 
 手工构建（本地验证 / 无 CI 时）：
 
@@ -244,7 +252,8 @@ docker build -f deploy/relay.Dockerfile -t nini-relay:0.2.0 .
 ```
 
 镜像特征：`python:3.12-slim`、只装 relay 包、非 root（uid 10001）、
-`HEALTHCHECK` 打 `/health`、预期 `read_only: true`、无 volume。
+`HEALTHCHECK` 打 `/health`、预期 `read_only: true`。`NINI_RELAY_BACKEND=file`
+（0.4.24 起）只需要一个 `/data` 卷；`memory` 后端不需要卷，但重启会丢配对。
 
 ### 3.2 生产编排（单机）
 
@@ -316,7 +325,7 @@ docker rm -f relay-probe
 
 ```bash
 # 升级（固定 tag，不要用 latest 做生产）
-$EDITOR deploy/prod.env           # RELAY_IMAGE=ghcr.io/<owner>/<repo>/relay:0.2.0
+$EDITOR deploy/prod.env           # RELAY_IMAGE=ghcr.io/flygpt-cc/nini/relay:0.4.24
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env pull relay
 docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d relay
 curl -sS https://relay.example.com/health
@@ -505,7 +514,7 @@ relay 镜像（GHCR）、macOS dmg，并创建 GitHub Release。
 | 组件 | 回滚动作 | 影响面 | 数据风险 |
 | --- | --- | --- | --- |
 | Web | 覆盖回上一版 `dist`；CI 用 `deploy-web --rollback`（§2.1） | 仅浏览器，刷新即生效 | 无 |
-| Relay | `RELAY_IMAGE` 改回旧 tag + `up -d` | 全部远程连接重连一次 | 无（无状态） |
+| Relay | `RELAY_IMAGE` 改回旧 tag + `up -d`；**早于 0.4.24 的镜像不支持 `file` 后端**，需同时把 `NINI_RELAY_BACKEND` 改回 `memory`（会掉配对） | 全部远程连接重连一次 | 文件注册表不删；`file` 后端下重启不掉配对 |
 | Service | `git checkout <tag>` + `uv sync` + restart | 本机会话短暂中断 | 低；先备份 `~/.nini` |
 | macOS | 用户装回旧 dmg | 单机 | 低 |
 | iOS | 停 TestFlight 测试 / 发新版本 | 测试者或用户 | 无 |

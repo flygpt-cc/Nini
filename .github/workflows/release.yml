@@ -268,6 +268,19 @@ jobs:
           cache-from: type=gha,scope=relay
           cache-to: type=gha,mode=max,scope=relay
 
+      # Self-hosters pull this image without a GitHub account, so the package must
+      # be public. GHCR packages default to private even when the repo is public.
+      # Idempotent; never fails the release (an org may forbid public packages,
+      # in which case `docker login ghcr.io` is the documented fallback).
+      - name: Make the package publicly pullable
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method PATCH \
+            "/orgs/${{ github.repository_owner }}/packages/container/nini%2Frelay" \
+            -f visibility=public --jq '.visibility'
+
   # Deploying is a separate step from publishing the image: the host rebuilds
   # natively, so a release cannot fail because the GHCR package is private. This
   # also gets the compose file onto the on-disk registry (idempotent patch), so a
