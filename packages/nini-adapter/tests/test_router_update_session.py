@@ -216,3 +216,41 @@ async def test_a_title_only_patch_on_an_agent_without_the_hook_still_renames(tmp
         assert acp.rows["ses_acp"].cwd is None  # a rename moves nothing
     finally:
         await router.stop()
+
+
+async def test_a_rename_on_the_core_profile_persists_in_the_agent(tmp_path) -> None:
+    """Nini's own rename must not live only in the adapter cache.
+
+    用户反馈（2026-12-09）：改名后标题「有时旧、有时新」。原因是 core 会话的标题只写
+    进 `agent_sessions.json` 的 override，agent 自己的库里仍是旧名——任何走 agent 行
+    的读取路径（或另一个客户端）都会拿回旧名。core 是 daemon 自己的库，改名就应当
+    落进去；外部 agent 仍然只存 override。
+    """
+
+    class _CoreDouble(_AcpDouble):
+        transport = "core"
+        agent_id = "nini"
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.rows["ses_core"] = Session(id="ses_core", title="旧名字")
+            self.renamed: list[tuple[str, str]] = []
+
+        async def rename_session(self, session_id: str, title: str) -> Session:
+            self.renamed.append((session_id, title))
+            self.rows[session_id].title = title
+            return self.rows[session_id]
+
+    core = _CoreDouble()
+    spec = AgentSpec(id="nini", command=["true"], default=True, restart=False)
+    spec.transport = "core"
+    registry = AgentRegistry([spec], factory=lambda _spec: core)
+    router = AgentRouter(registry, bindings=SessionBindings())
+    try:
+        router.bindings.set("ses_core", "nini")
+        await registry.acquire("nini")
+        renamed = await router.rename_session("ses_core", "  新名字  ")
+        assert renamed.title == "新名字"
+        assert core.renamed == [("ses_core", "新名字")], "the core row keeps the title"
+    finally:
+        await router.stop()

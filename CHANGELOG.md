@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- renaming a **built-in (Nini) session** now persists in the agent's own store, not
+  only in the adapter's `agent_sessions.json` override: any read path that asked
+  the agent (or another client) could still answer the old title, which is what
+  made the name flip between old and new. Adapter-local agents keep the override
+  only, so their stores stay untouched
+
 ## [0.4.23] - 2026-12-09
 
 ### Added

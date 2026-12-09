@@ -1521,6 +1521,17 @@ class AgentRouter:
         clean = (title or "").strip()
         if not 1 <= len(clean) <= _TITLE_MAX:
             raise ValueError(f"title must be 1..{_TITLE_MAX} characters after trimming")
+        # The built-in engine *is* the daemon's own store: persist the rename
+        # there too, so list / detail / snapshot / a restarted daemon all answer
+        # the same title instead of alternating between the agent's old one and
+        # this override (用户反馈：改名后有时显示旧名、有时新名). An adapter-local
+        # agent keeps the override only — its store stays untouched on purpose.
+        with contextlib.suppress(Exception):
+            async with self._use(session_id) as runtime:
+                if getattr(self.registry.spec(runtime.agent_id), "transport", None) == "core":
+                    hook = getattr(runtime, "rename_session", None)
+                    if callable(hook):
+                        await hook(session_id, clean)
         self.sessions_cache.set_title_override(session_id, clean)
         row.title = clean
         self._sessions[session_id] = row
