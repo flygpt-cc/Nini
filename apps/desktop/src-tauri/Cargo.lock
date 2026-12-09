@@ -2359,7 +2359,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nini-desktop"
-version = "0.4.18"
+version = "0.4.19"
 dependencies = [
  "base64 0.23.1",
  "block2",

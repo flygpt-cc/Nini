@@ -179,4 +179,4 @@ __all__ = [
     "WriteFileResult",
     "utcnow",
 ]
-__version__ = "0.4.18"
+__version__ = "0.4.19"
