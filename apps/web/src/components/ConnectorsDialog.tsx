@@ -177,12 +177,18 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
         void loadStatus().catch(() => undefined);
       }, 1000);
       try {
-        await request('POST', '/api/import/opencode', {
+        const raw = (await request('POST', '/api/import/opencode', {
           dry_run: false,
           include_config: true,
-        });
+        })) as { sessions_imported?: number; messages_imported?: number };
         await loadStatus();
-        setNotice({ ok: true, text: t('connectors.import.done') });
+        setNotice({
+          ok: true,
+          text: t('connectors.import.done', {
+            sessions: raw.sessions_imported ?? 0,
+            messages: raw.messages_imported ?? 0,
+          }),
+        });
       } finally {
         if (pollRef.current !== null) window.clearInterval(pollRef.current);
         pollRef.current = null;
@@ -194,9 +200,9 @@ export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
       const raw = (await request('POST', '/api/import/opencode', {
         dry_run: true,
         include_config: false,
-      })) as { counts?: { sessions?: number; messages?: number } };
-      const sessions = raw.counts?.sessions ?? 0;
-      const messages = raw.counts?.messages ?? 0;
+      })) as { sessions_scanned?: number; messages_scanned?: number };
+      const sessions = raw.sessions_scanned ?? 0;
+      const messages = raw.messages_scanned ?? 0;
       setNotice({
         ok: true,
         text: t('connectors.import.scanned', { sessions, messages }),

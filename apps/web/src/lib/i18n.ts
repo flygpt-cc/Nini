@@ -4406,8 +4406,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: '{sessions} sessions / {messages} messages available',
   },
   'connectors.import.done': {
-    zh: '导入完成',
-    en: 'Import finished',
+    zh: '导入完成：{sessions} 个会话、{messages} 条消息',
+    en: 'Import finished: {sessions} sessions / {messages} messages',
   },
   'connectors.import.state': {
     zh: '状态',
