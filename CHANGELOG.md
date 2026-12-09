@@ -17,6 +17,8 @@
   no session yet. Before this, a non-git directory added via `POST
   /api/workspaces` never appeared in the switcher, so the list stayed on the old
   project
+- `?agent=` returns the agent's **whole** session list (the union has no cursor;
+  the old `matches[:size]` slice made every session past page one unreachable)
 - a mid-turn message (插话) to an opencode session is **delivered** instead of
   answering `409 delivery_unsupported`: `RemoteRuntime.prompt` accepts the §36
   `delivery/queue/priority` spelling and forwards the message; the agent decides

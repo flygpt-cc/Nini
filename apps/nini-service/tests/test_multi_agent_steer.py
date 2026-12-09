@@ -10,8 +10,9 @@ What is asserted here, over a **real** multi-agent daemon:
 
 * the bit is advertised when the running core can steer (the user's default
   configuration), even though the other agent cannot;
-* an ACP session that is sent ``delivery:"steer"`` answers **409
-  `delivery_unsupported`** — the honest per-session answer, not a silent queue;
+* an ACP session that is sent ``delivery:"steer"`` is **delivered**: agents
+  differ on what steer means, so the message is handed to the agent and the
+  agent decides (no 409, no invented steer receipt);
 * a core session still gets a normal ``200 delivered:"steer"``.
 """
 
@@ -201,8 +202,8 @@ def test_steer_on_a_core_session_is_forwarded_and_accepted(multi_agent) -> None:
     asyncio.run(scenario())
 
 
-def test_steer_on_an_acp_session_is_a_409_delivery_unsupported(multi_agent) -> None:
-    """Per-session honesty: the global bit must not promise what ACP cannot do."""
+def test_steer_on_an_acp_session_is_delivered(multi_agent) -> None:
+    """Agents differ on steer: deliver the message, let the agent handle it."""
     server = multi_agent
 
     async def scenario() -> None:
@@ -219,13 +220,10 @@ def test_steer_on_an_acp_session_is_a_409_delivery_unsupported(multi_agent) -> N
                 f"/api/sessions/{sid}/prompt",
                 json={"text": "stop, do this instead", "delivery": "steer"},
             )
-            assert steer.status_code == 409, steer.text
-            body = steer.json()
-            assert body["code"] == "delivery_unsupported"
-            # Nothing was delivered, and nothing was silently queued either.
+            assert steer.status_code == 200, steer.text
             listed = await api.get(f"/api/sessions/{sid}/messages")
             assert listed.status_code == 200
-            assert listed.json()["items"] == []
+            assert "stop, do this instead" in json.dumps(listed.json()["items"])
 
     asyncio.run(scenario())
 

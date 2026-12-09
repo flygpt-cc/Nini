@@ -1700,11 +1700,11 @@ async def list_sessions(
         matches = [
             session for session in sessions if _belongs_to_agent(runtime, session, agent_filter)
         ]
-        # The widened (cursor-less) window was fetched only to be filtered, so
-        # the reply is one full page of matches; the keyset page keeps its own
-        # rows and its cursor, which is what makes paging skip and repeat
-        # nothing inside the filter.
-        sessions = matches[:size] if widened else matches
+        # The widened (cursor-less) union has no cursor: returning only `size`
+        # would make every older session unreachable, so it returns every match.
+        # A keyset page keeps its own rows and its cursor, which is what makes
+        # paging skip and repeat nothing inside the filter.
+        sessions = matches
     items = [_dump_session(runtime, session) for session in sessions]
     await _attach_summaries(runtime, items)
     pinned = await _pinned_block(runtime, project_id, agent_filter)
