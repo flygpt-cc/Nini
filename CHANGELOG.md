@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.20] - 2026-12-09
+
+### Added
+
+- **`nini-opencode-http`**: a Nini adapter over opencode's own HTTP/SSE API
+  (option 1). It talks to the singleton `opencode serve --service` that the
+  TUI/desktop use, so Nini and opencode share one session store and one
+  `/api/event` feed — a turn driven from **either side** is live on the other.
+  Implements `sessions.list/create/get/delete/rename`, `messages.list`,
+  `prompt`, `abort` and `permission` reply (auto-approve by default); text,
+  reasoning, tool parts, turn status and external user prompts are mapped from
+  the SSE stream. The existing ACP agent (`nini-acp-bridge`) stays available, so
+  the two can be compared in the agent selector
+
 ## [0.4.19] - 2026-12-09
 
 ### Fixed

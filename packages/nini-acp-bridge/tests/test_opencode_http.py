@@ -1,0 +1,115 @@
+"""opencode HTTP adapter: session/message mapping and the store hooks.
+
+A fake `httpx` transport, so the adapter is exercised end-to-end without a live
+opencode service. Pins the `SessionInfo` / message-content shapes this adapter
+depends on.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+from nini_acp_bridge.live import Service
+from nini_acp_bridge.opencode_http import (
+    OpenCodeHttpAdapter,
+    message_of,
+    session_of,
+)
+from nini_protocol import SessionStatus
+
+SESSION = {
+    "id": "ses_1",
+    "parentID": None,
+    "projectID": "prj_1",
+    "agent": "build",
+    "model": {"id": "deepseek-flash", "providerID": "deepseek-mainland"},
+    "cost": 0,
+    "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+    "outcome": "succeeded",
+    "time": {
+        "created": 1_796_000_000_000,
+        "updated": 1_796_000_010_000,
+        "busy": 1_796_000_005_000,
+        "idle": 1_796_000_004_000,
+    },
+    "title": "Demo",
+    "location": {"directory": "/Users/jerry/nini"},
+}
+
+MESSAGES = {
+    "data": [
+        {
+            "id": "msg_a",
+            "time": {"created": 3},
+            "type": "assistant",
+            "content": [
+                {"type": "reasoning", "text": "think"},
+                {"type": "text", "text": "hi"},
+                {"type": "tool", "name": "bash", "state": {"status": "done"}},
+            ],
+        },
+        {"id": "msg_u", "time": {"created": 2}, "type": "user", "text": "hello"},
+        {"id": "msg_i", "time": {"created": 1}, "type": "idle", "outcome": "succeeded"},
+    ],
+    "cursor": None,
+}
+
+
+def test_session_of_maps_cwd_model_and_running_state() -> None:
+    session = session_of(SESSION)
+    assert session is not None
+    assert session.id == "ses_1"
+    assert session.cwd == "/Users/jerry/nini"
+    assert session.model == "deepseek-mainland/deepseek-flash"
+    assert session.status is SessionStatus.RUNNING  # busy > idle
+    assert session.parent_id is None and session.kind == "root"
+
+
+def test_session_of_parent_is_a_subagent_and_idle_wins() -> None:
+    raw = {
+        **SESSION,
+        "parentID": "ses_0",
+        "time": {"created": 1, "updated": 2, "busy": 10, "idle": 20},
+    }
+    session = session_of(raw)
+    assert session is not None and session.kind == "subagent" and session.parent_id == "ses_0"
+    assert session.status is SessionStatus.IDLE
+
+
+def test_message_of_maps_user_and_assistant_content() -> None:
+    user = message_of(MESSAGES["data"][1], "ses_1")
+    assert user is not None and user.role.value == "user"
+    assert user.parts and user.parts[0].text == "hello"
+
+    assistant = message_of(MESSAGES["data"][0], "ses_1")
+    assert assistant is not None and assistant.role.value == "assistant"
+    assert [part.type.value for part in assistant.parts or []] == ["reasoning", "text", "tool"]
+    assert (assistant.parts or [])[2].tool == "bash"
+
+    assert message_of(MESSAGES["data"][2], "ses_1") is None  # idle marker
+
+
+def test_adapter_reads_the_http_api() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/session":
+            return httpx.Response(200, json={"data": [SESSION], "cursor": None})
+        if request.url.path == "/api/session/ses_1/message":
+            return httpx.Response(200, json=MESSAGES)
+        return httpx.Response(404, json={})
+
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"), auto_approve=True)
+    adapter._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://x",
+        headers={"authorization": "Basic eA=="},
+    )
+
+    async def scenario() -> None:
+        sessions = await adapter.list_sessions(5)
+        assert [s.id for s in sessions] == ["ses_1"]
+        messages = await adapter.list_messages("ses_1", limit=10)
+        assert [m.id for m in messages] == ["msg_u", "msg_a"]  # idle dropped, ascending
+        await adapter._client.aclose() if adapter._client else None
+
+    asyncio.run(scenario())

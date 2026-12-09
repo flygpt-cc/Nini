@@ -1,0 +1,497 @@
+"""Nini adapter over opencode's own HTTP/SSE API (user decision 2026-12-09).
+
+The ACP bridge spawns `opencode acp`, whose private `serve --stdio` sub-process
+has its **own** event bus: a turn driven from opencode's TUI never reaches Nini
+and vice versa. This adapter instead talks to the singleton
+`opencode serve --service` that the TUI/desktop use, so both sides share one
+session store and one `GET /api/event` feed:
+
+    Nini ──POST /api/session/:id/prompt──▶ opencode service ◀── TUI
+         ◀──────── /api/event (SSE) ───────┘
+
+The `AdapterServer` base owns JSON-RPC framing, the event seq and the abstract
+store contract; this class implements those hooks plus the SSE mapping.
+
+Discovery: `$XDG_STATE_HOME/opencode/service.json` (`{url, pid, password}`).
+Auth: HTTP Basic `opencode:<password>`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+from nini_adapter.server import AdapterServer
+from nini_protocol import Message, Part, Session, SessionStatus, utcnow
+
+from .live import EventStream, Service, basic_auth, discover, latest_user_message
+
+log = logging.getLogger("nini_opencode_http")
+
+CAPABILITIES: dict[str, Any] = {
+    "tools": True,
+    "pty": False,
+    "resume": False,
+    "sessions.list": True,
+    "sessions.create": True,
+    "sessions.delete": True,
+    "sessions.rename": True,
+    "sessions.model": True,
+    "permissions": True,
+}
+
+REQUEST_TIMEOUT = 30.0
+
+
+def _ms(value: Any) -> datetime:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return utcnow()
+    try:
+        return datetime.fromtimestamp(float(value) / 1000.0, UTC)
+    except (OverflowError, OSError, ValueError):
+        return utcnow()
+
+
+def _model_id(raw: Any) -> str | None:
+    if not isinstance(raw, Mapping):
+        return None
+    provider = raw.get("providerID")
+    model = raw.get("id")
+    if isinstance(provider, str) and isinstance(model, str) and provider and model:
+        return f"{provider}/{model}"
+    return None
+
+
+def session_of(raw: Any) -> Session | None:
+    """One opencode `SessionInfo` → a Nini `Session`."""
+    if not isinstance(raw, Mapping):
+        return None
+    session_id = raw.get("id")
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    location = raw.get("location")
+    directory = location.get("directory") if isinstance(location, Mapping) else None
+    time = raw.get("time") if isinstance(raw.get("time"), Mapping) else {}
+    busy, idle = time.get("busy"), time.get("idle")
+    running = isinstance(busy, (int, float)) and not isinstance(busy, bool)
+    if running and isinstance(idle, (int, float)) and not isinstance(idle, bool):
+        running = busy > idle
+    parent = raw.get("parentID")
+    title = raw.get("title")
+    return Session(
+        id=session_id,
+        title=title if isinstance(title, str) and title.strip() else "New session",
+        cwd=directory if isinstance(directory, str) and directory else None,
+        model=_model_id(raw.get("model")),
+        status=SessionStatus.RUNNING if running else SessionStatus.IDLE,
+        created_at=_ms(time.get("created")),
+        updated_at=_ms(time.get("updated")),
+        parent_id=parent if isinstance(parent, str) and parent else None,
+        kind="subagent" if isinstance(parent, str) and parent else "root",
+    )
+
+
+def _tool_status(content: Mapping[str, Any]) -> str:
+    state = content.get("state")
+    if isinstance(state, Mapping):
+        status = state.get("status")
+        if isinstance(status, str) and status:
+            return status
+    return "done"
+
+
+def message_of(raw: Any, session_id: str) -> Message | None:
+    """One opencode message → a Nini `Message` (user / assistant only)."""
+    if not isinstance(raw, Mapping):
+        return None
+    message_id = raw.get("id")
+    if not isinstance(message_id, str) or not message_id:
+        return None
+    kind = raw.get("type")
+    time = raw.get("time") if isinstance(raw.get("time"), Mapping) else {}
+    created = _ms(time.get("created"))
+    if kind == "user":
+        text = raw.get("text")
+        parts = (
+            [Part(id=f"{message_id}:text:0", message_id=message_id, type="text", text=str(text))]
+            if isinstance(text, str) and text
+            else []
+        )
+        return Message(
+            id=message_id, session=session_id, role="user", created_at=created, parts=parts
+        )
+    if kind != "assistant":
+        return None
+    parts: list[Part] = []
+    for index, content in enumerate(raw.get("content") or []):
+        if not isinstance(content, Mapping):
+            continue
+        ctype = content.get("type")
+        if ctype in ("text", "reasoning"):
+            text = content.get("text")
+            if isinstance(text, str) and text:
+                parts.append(
+                    Part(
+                        id=f"{message_id}:{ctype}:{index}",
+                        message_id=message_id,
+                        type=ctype,
+                        text=text,
+                    )
+                )
+        elif ctype == "tool":
+            name = content.get("name")
+            parts.append(
+                Part(
+                    id=f"{message_id}:tool:{index}",
+                    message_id=message_id,
+                    type="tool",
+                    tool=name if isinstance(name, str) and name else "tool",
+                    state={"status": _tool_status(content)},
+                )
+            )
+    return Message(
+        id=message_id, session=session_id, role="assistant", created_at=created, parts=parts
+    )
+
+
+class OpenCodeHttpAdapter(AdapterServer):
+    """The Nini adapter for the opencode singleton service."""
+
+    capabilities = CAPABILITIES
+
+    def __init__(
+        self,
+        service: Service | None = None,
+        *,
+        name: str = "OpenCode",
+        version: str = "0.1.0",
+        workspace: str | None = None,
+        auto_approve: bool = True,
+    ) -> None:
+        super().__init__(name=name, version=version, workspace=workspace)
+        self.service = service or discover()
+        self.auto_approve = bool(auto_approve)
+        self._client: httpx.AsyncClient | None = None
+        self._prompted: set[str] = set()
+        self._parts: dict[tuple[str, str, str, int], Part] = {}
+        self._permission_sessions: dict[str, str] = {}
+        self._seq = 0
+
+    # ------------------------------------------------------------------ HTTP
+    def _http(self) -> httpx.AsyncClient:
+        if self.service is None:
+            raise RuntimeError("opencode service is not registered")
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                base_url=self.service.url,
+                headers={"authorization": basic_auth(self.service.password)},
+                timeout=httpx.Timeout(REQUEST_TIMEOUT),
+            )
+        return self._client
+
+    async def _request(self, method: str, path: str, body: Any = None) -> Any:
+        client = self._http()
+        response = await client.request(method, path, json=body)
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"opencode {method} {path} -> HTTP {response.status_code}: {response.text[:200]}"
+            )
+        if response.status_code == 204 or not response.content:
+            return None
+        try:
+            return response.json()
+        except ValueError:
+            return None
+
+    # ------------------------------------------------------- AdapterServer hooks
+    async def list_sessions(
+        self,
+        limit: int = 50,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+    ) -> list[Session]:
+        raw = await self._request("GET", "/api/session")
+        items = raw.get("data") if isinstance(raw, Mapping) else raw
+        sessions = [s for s in (session_of(item) for item in (items or [])) if s is not None]
+        if parent_id:
+            sessions = [s for s in sessions if s.parent_id == parent_id]
+        elif not include_all:
+            sessions = [s for s in sessions if not s.parent_id]
+        sessions.sort(key=lambda s: s.updated_at, reverse=True)
+        return sessions[: max(1, int(limit))]
+
+    async def create_session(
+        self, *, title: str | None = None, cwd: str | None = None, model: str | None = None
+    ) -> Session:
+        body: dict[str, Any] = {}
+        if title:
+            body["title"] = title
+        if cwd:
+            body["location"] = {"directory": cwd}
+        if model and "/" in model:
+            provider, _, name = model.partition("/")
+            body["model"] = {"providerID": provider, "id": name}
+        raw = await self._request("POST", "/api/session", body)
+        payload = (
+            raw.get("data")
+            if isinstance(raw, Mapping) and isinstance(raw.get("data"), Mapping)
+            else raw
+        )
+        session = session_of(payload)
+        if session is None:
+            raise RuntimeError("opencode did not return a session")
+        return session
+
+    async def get_session(self, session_id: str) -> Session:
+        raw = await self._request("GET", f"/api/session/{session_id}")
+        payload = (
+            raw.get("data")
+            if isinstance(raw, Mapping) and isinstance(raw.get("data"), Mapping)
+            else raw
+        )
+        session = session_of(payload)
+        if session is None:
+            raise self.not_found(session_id)
+        return session
+
+    async def delete_session(self, session_id: str) -> None:
+        await self._request("DELETE", f"/api/session/{session_id}")
+
+    async def rename_session(self, session_id: str, title: str) -> Session:
+        await self._request("PATCH", f"/api/session/{session_id}", {"title": title})
+        return await self.get_session(session_id)
+
+    async def list_messages(
+        self, session_id: str, *, limit: int | None = 200, before: Any = None
+    ) -> list[Message]:
+        raw = await self._request("GET", f"/api/session/{session_id}/message")
+        items = raw.get("data") if isinstance(raw, Mapping) else raw
+        messages = [
+            m for m in (message_of(item, session_id) for item in (items or [])) if m is not None
+        ]
+        messages.sort(key=lambda m: m.created_at)
+        if not messages:
+            return []
+        # The wire window is newest-first; a 200-message page is the common case.
+        window = max(1, int(limit or 200))
+        return messages[-window:]
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        client_request_id: str | None = None,
+        attachments: Any = None,
+    ) -> str:
+        raw = await self._request("POST", f"/api/session/{session_id}/prompt", {"text": text})
+        payload = (
+            raw.get("data")
+            if isinstance(raw, Mapping) and isinstance(raw.get("data"), Mapping)
+            else raw
+        )
+        message_id = payload.get("id") if isinstance(payload, Mapping) else None
+        if not isinstance(message_id, str) or not message_id:
+            raise RuntimeError("opencode prompt returned no message id")
+        self._prompted.add(session_id)
+        await self.emit("turn.started", session_id, {"message_id": message_id})
+        return message_id
+
+    async def abort(self, session_id: str) -> None:
+        await self._request("POST", f"/api/session/{session_id}/interrupt")
+
+    async def resolve_permission(
+        self,
+        request_id: str,
+        decision: str,
+        *,
+        scope: str = "once",
+        tool: str | None = None,
+        by: str | None = None,
+    ) -> dict[str, Any]:
+        session_id = self._permission_sessions.get(request_id)
+        if not session_id:
+            return {"ok": False}
+        allowed = decision == "allow"
+        await self._request(
+            "POST",
+            f"/api/session/{session_id}/permission/{request_id}/reply",
+            {"decision": "allow" if allowed else "deny"},
+        )
+        return {"ok": True}
+
+    # -------------------------------------------------------------------- SSE
+    async def run_events(self) -> None:
+        """Subscribe to the service's `/api/event` and translate to Nini frames."""
+        if self.service is None:
+            return
+        log.info("opencode-http: mirroring %s", self.service.url)
+        async for event in EventStream(self.service).events():
+            try:
+                await self.on_event(event)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad frame never kills the link
+                log.debug("opencode-http event failed", exc_info=True)
+
+    async def on_event(self, event: Mapping[str, Any]) -> None:
+        kind = event.get("type")
+        if not isinstance(kind, str):
+            return
+        data = event.get("data")
+        if not isinstance(data, Mapping):
+            data = {}
+        session_id = _event_session(data)
+        if not session_id:
+            return
+        if kind == "session.text.delta":
+            await self._delta(session_id, data, "text")
+        elif kind == "session.reasoning.delta":
+            await self._delta(session_id, data, "reasoning")
+        elif kind == "session.execution.started":
+            if session_id not in self._prompted:
+                await self._external_user(session_id)
+                await self.emit("turn.started", session_id, {"message_id": None})
+        elif kind in (
+            "session.execution.succeeded",
+            "session.execution.failed",
+            "session.execution.interrupted",
+            "session.idle",
+        ):
+            if session_id in self._prompted:
+                self._prompted.discard(session_id)
+            await self.emit("turn.finished", session_id, {"reason": "completed"})
+        elif kind == "permission.asked":
+            await self._permission(session_id, data)
+
+    async def _delta(self, session_id: str, data: Mapping[str, Any], part_type: str) -> None:
+        text = data.get("delta")
+        if not isinstance(text, str) or not text:
+            return
+        raw_id = data.get("assistantMessageID")
+        message_id = raw_id if isinstance(raw_id, str) and raw_id else "live"
+        ordinal = data.get("ordinal")
+        ordinal = (
+            int(ordinal)
+            if isinstance(ordinal, (int, float)) and not isinstance(ordinal, bool)
+            else 0
+        )
+        key = (session_id, message_id, part_type, ordinal)
+        part = self._parts.get(key)
+        if part is None:
+            part = Part(id=self._id(), message_id=message_id, type=part_type, text="")
+            self._parts[key] = part
+            await self.emit(
+                "message.created",
+                session_id,
+                {"message": {"id": message_id, "session": session_id, "role": "assistant"}},
+            )
+            await self.emit(
+                "part.updated",
+                session_id,
+                {"message_id": message_id, "part": part.model_dump(mode="json")},
+            )
+        part.text = (part.text or "") + text
+        await self.emit(
+            "part.delta", session_id, {"message_id": message_id, "part_id": part.id, "delta": text}
+        )
+
+    async def _external_user(self, session_id: str) -> None:
+        found = latest_user_message(session_id)
+        if found is None:
+            return
+        message_id, text = found
+        part = Part(id=f"{message_id}:text:0", message_id=message_id, type="text", text=text)
+        await self.emit(
+            "message.created",
+            session_id,
+            {"message": {"id": message_id, "session": session_id, "role": "user"}},
+        )
+        await self.emit(
+            "part.updated",
+            session_id,
+            {"message_id": message_id, "part": part.model_dump(mode="json")},
+        )
+
+    async def _permission(self, session_id: str, data: Mapping[str, Any]) -> None:
+        request_id = data.get("id") or data.get("requestID")
+        if not isinstance(request_id, str) or not request_id:
+            return
+        self._permission_sessions[request_id] = session_id
+        if self.auto_approve:
+            try:
+                await self._request(
+                    "POST",
+                    f"/api/session/{session_id}/permission/{request_id}/reply",
+                    {"decision": "allow"},
+                )
+            except Exception:  # noqa: BLE001 - never kill the feed over a reply
+                log.debug("permission auto-approve failed", exc_info=True)
+            return
+        await self.emit(
+            "permission.requested",
+            session_id,
+            {"request": {"id": request_id, "session": session_id}},
+        )
+
+
+def _event_session(data: Mapping[str, Any]) -> str | None:
+    for key in ("sessionID", "session_id"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value
+    durable = data.get("durable")
+    if isinstance(durable, Mapping):
+        for key in ("aggregateID", "aggregate_id"):
+            value = durable.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(
+        prog="nini-opencode-http", description="Nini adapter over opencode's HTTP/SSE API"
+    )
+    parser.add_argument("--workspace", default=None)
+    parser.add_argument("--name", default="OpenCode (HTTP)")
+    parser.add_argument("--version", default="0.1.0")
+    parser.add_argument("--no-auto-approve", action="store_true")
+    parser.add_argument("--verbose", "-v", action="store_true")
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        stream=sys.stderr,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    service = discover()
+    if service is None:
+        print(
+            "opencode service is not registered (~/.local/state/opencode/service.json)",
+            file=sys.stderr,
+        )
+        return 2
+    adapter = OpenCodeHttpAdapter(
+        service,
+        name=args.name,
+        version=args.version,
+        workspace=args.workspace,
+        auto_approve=not args.no_auto_approve,
+    )
+    try:
+        asyncio.run(adapter.run_stdio(background=adapter.run_events))
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

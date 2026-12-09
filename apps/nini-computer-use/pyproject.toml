@@ -1,6 +1,6 @@
 [project]
 name = "nini-computer-use"
-version = "0.4.19"
+version = "0.4.20"
 description = "Nini computer-use MCP server (macOS): screenshot, windows, mouse and keyboard control"
 readme = "README.pypi.md"
 license = { text = "MIT" }

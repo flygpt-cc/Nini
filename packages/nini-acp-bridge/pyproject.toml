@@ -1,6 +1,6 @@
 [project]
 name = "nini-acp-bridge"
-version = "0.4.19"
+version = "0.4.20"
 description = "Bridge the Nini Runtime Adapter contract (§25) onto the Agent Client Protocol (ACP)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -13,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 nini-acp-bridge = "nini_acp_bridge.__main__:main"
+nini-opencode-http = "nini_acp_bridge.opencode_http:main"
 
 [tool.uv.sources]
 nini-adapter = { workspace = true }
