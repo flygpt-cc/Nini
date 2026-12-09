@@ -1,6 +1,6 @@
 [project]
 name = "nini"
-version = "0.4.16"
+version = "0.4.17"
 description = "Nini — remote control for coding agents (CLI + local daemon in one install)"
 readme = "README.md"
 license = { text = "MIT" }

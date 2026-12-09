@@ -7,7 +7,7 @@ from .http_transport import AcpHttpTransport
 from .supervisor import AcpSupervisor
 from .transport import AcpError, AcpProcessExited, AcpTimeout, AcpTransport, AcpUnavailable
 
-__version__ = "0.4.16"
+__version__ = "0.4.17"
 
 __all__ = [
     "AcpBridge",

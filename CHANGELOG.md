@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.4.16] - 2026-12-09
+## [0.4.17] - 2026-12-09
 
 ### Changed
 
@@ -11,6 +11,11 @@
   next session's agent, so a created session stays in the filtered view
 - the web/desktop sidebar drops its duplicate history entry for the same
   reason — the agent filter under the search box already does this
+- TUI dark mode: body text is pure white (`#FFFFFF`), the secondary/metadata
+  greys are lifted to readable contrast (`DIM #C8C8C8`, `FAINT #9A9A9A` — the
+  old `#5A5A5A` was ~3:1 on black), and the accent is a clear blue
+  (`#5AA2FF`). Markdown headings, **bold**, links, kbd and table headers paint
+  in that blue; body/paragraphs stay white
 
 ## [0.4.15] - 2026-12-09
 
