@@ -483,7 +483,7 @@ wheels = [
 
 [[package]]
 name = "nini"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "apps/nini" }
 dependencies = [
     { name = "nini-cli" },
@@ -500,7 +500,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-acp-bridge"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "packages/nini-acp-bridge" }
 dependencies = [
     { name = "httpx" },
@@ -517,7 +517,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-adapter"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "packages/nini-adapter" }
 dependencies = [
     { name = "nini-protocol" },
@@ -539,7 +539,7 @@ provides-extras = ["core"]
 
 [[package]]
 name = "nini-cli"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "apps/nini-cli" }
 dependencies = [
     { name = "httpx" },
@@ -570,7 +570,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-client"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "packages/nini-client" }
 dependencies = [
     { name = "httpx" },
@@ -587,12 +587,12 @@ requires-dist = [
 
 [[package]]
 name = "nini-computer-use"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "apps/nini-computer-use" }
 
 [[package]]
 name = "nini-core"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "packages/nini-core" }
 dependencies = [
     { name = "aiosqlite" },
@@ -613,7 +613,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-protocol"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "packages/nini-protocol" }
 dependencies = [
     { name = "pydantic" },
@@ -628,7 +628,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-relay"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "apps/nini-relay" }
 dependencies = [
     { name = "fastapi" },
@@ -647,7 +647,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-service"
-version = "0.4.14"
+version = "0.4.15"
 source = { editable = "apps/nini-service" }
 dependencies = [
     { name = "aiosqlite" },
@@ -678,7 +678,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-workspace"
-version = "0.4.14"
+version = "0.4.15"
 source = { virtual = "." }
 dependencies = [
     { name = "echo-agent" },

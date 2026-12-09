@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.15] - 2026-12-09
+
+### Fixed
+
+- `uv tool install nini` (and `pipx install nini`) failed with
+  `No executables are provided by package nini`. The umbrella wheel had no
+  `[project.scripts]` of its own; `uv tool` only exposes entry points of the
+  *named* distribution, so it rejected the install even though the `nini`
+  executable lives in the `nini-cli` dependency. The umbrella now declares
+  `nini = "nini_cli.app:run"`, so the one-package install produces the
+  executable and still pulls in `nini-service`
+
 ## [0.4.14] - 2026-12-09
 
 ### Changed

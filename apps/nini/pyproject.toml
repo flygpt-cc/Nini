@@ -1,6 +1,6 @@
 [project]
 name = "nini"
-version = "0.4.14"
+version = "0.4.15"
 description = "Nini — remote control for coding agents (CLI + local daemon in one install)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -21,6 +21,13 @@ dependencies = [
 [project.urls]
 Homepage = "https://nini.flygpt.cc"
 Repository = "https://github.com/flygpt-cc/Nini"
+
+# The umbrella wheel has no runtime code of its own, but `uv tool install nini`
+# (and `pipx install nini`) only exposes entry points declared by the *named*
+# distribution. Declaring the CLI entry point here is what makes the one-package
+# install produce a `nini` executable; `nini-cli` remains the implementation.
+[project.scripts]
+nini = "nini_cli.app:run"
 
 [tool.uv.sources]
 nini-cli = { workspace = true }
