@@ -1628,6 +1628,86 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '移动失败：{message}',
     en: 'Move failed: {message}',
   },
+  'git.chip.title': {
+    zh: 'Git：{root}（点击打开改动/分支浮窗）',
+    en: 'Git: {root} (open the changes/branches window)',
+  },
+  'git.panel.title': {
+    zh: 'Git',
+    en: 'Git',
+  },
+  'git.action.refresh': {
+    zh: '刷新',
+    en: 'Refresh',
+  },
+  'git.action.resize': {
+    zh: '缩放浮窗',
+    en: 'Resize window',
+  },
+  'git.loading': {
+    zh: '读取仓库状态…',
+    en: 'Reading repository status…',
+  },
+  'git.error': {
+    zh: '读取失败：{message}',
+    en: 'Could not read the repository: {message}',
+  },
+  'git.empty.changes': {
+    zh: '工作区干净，没有改动',
+    en: 'Working tree clean — no changes',
+  },
+  'git.empty.branches': {
+    zh: '没有本地分支',
+    en: 'No local branches',
+  },
+  'git.tab.changes': {
+    zh: '改动 {n}',
+    en: 'Changes {n}',
+  },
+  'git.tab.branches': {
+    zh: '分支 {n}',
+    en: 'Branches {n}',
+  },
+  'git.group.staged': {
+    zh: '已暂存 · {n}',
+    en: 'Staged · {n}',
+  },
+  'git.group.unstaged': {
+    zh: '未暂存 · {n}',
+    en: 'Unstaged · {n}',
+  },
+  'git.group.conflict': {
+    zh: '冲突 · {n}',
+    en: 'Conflicts · {n}',
+  },
+  'git.group.untracked': {
+    zh: '未跟踪 · {n}',
+    en: 'Untracked · {n}',
+  },
+  'git.branch.current': {
+    zh: '当前',
+    en: 'current',
+  },
+  'git.sync.summary': {
+    zh: '领先 {ahead} · 落后 {behind}',
+    en: '{ahead} ahead · {behind} behind',
+  },
+  'git.divergence.title': {
+    zh: '与 {upstream} 的版本差异',
+    en: 'Difference from {upstream}',
+  },
+  'git.divergence.ahead': {
+    zh: '本地领先（{n} 个提交）',
+    en: 'Local ahead ({n} commits)',
+  },
+  'git.divergence.behind': {
+    zh: '远程领先（{n} 个提交）',
+    en: 'Remote ahead ({n} commits)',
+  },
+  'git.divergence.none': {
+    zh: '无',
+    en: 'None',
+  },
   'context.project.moveFailedFallback': {
     zh: '移动失败，会话没有变化，请稍后重试。',
     en: 'The move failed and the session is unchanged. Try again.',

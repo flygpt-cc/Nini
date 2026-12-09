@@ -47,6 +47,7 @@ import { useStore } from '../store/useStore';
 import { ModelPicker } from './ModelPicker';
 import { ProjectAddDialog } from './ProjectAddDialog';
 import { ProjectMenu } from './ProjectSwitcher';
+import { GitChip } from './GitChip';
 import { LoopChip } from './LoopChip';
 
 export function ContextBar({
@@ -283,6 +284,8 @@ export function ContextBar({
         {/* 设计 §5：托管 chip 在行首，与 项目/agent/模型 同排。能力位缺失时
             `LoopChip` 自己返回 null（连入口都不渲染）。 */}
         <LoopChip />
+        {/* 只有当前目录是 git 仓库根目录时才出现（GitChip 自己探测）。 */}
+        <GitChip />
         {project && switcher && (
           <div className="context-item">
             <button

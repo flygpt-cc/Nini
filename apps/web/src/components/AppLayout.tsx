@@ -11,6 +11,7 @@ import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
 import { ConsoleLogWindow } from './ConsoleLogWindow';
+import { GitPanel } from './GitPanel';
 import { FilePanel } from './FilePanel';
 import { InsightsPage } from './InsightsPage';
 import { LangToggle } from './LangToggle';
@@ -520,6 +521,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
 
       <PermissionModal />
       <ConsoleLogWindow />
+      <GitPanel />
       <Toasts />
       <MachineSwitcher
         open={machinesOpen}

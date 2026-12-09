@@ -78,6 +78,12 @@ import {
   type ProjectAddOutcome,
 } from '../lib/projectAdd';
 import { mergeModels } from '../lib/providerSetup';
+import {
+  parseGitProbe,
+  parseGitStatus,
+  type GitProbe,
+  type GitStatus,
+} from '../lib/gitPanel';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
 import { useLoopStore } from './loop';
@@ -434,6 +440,28 @@ export interface WebStore extends DataState {
   reconnectAfterAgentAdd(): Promise<void>;
   selectAgent(id: string): void;
   /**
+   * Git floating panel (desktop first). Lazy by construction:
+   *
+   * * `probeGit(root)` is the only call a closed panel makes — one
+   *   `rev-parse --show-toplevel` per directory, cached in memory. A directory
+   *   that is not a repository **root** answers `isRoot:false` and the UI shows
+   *   no window and no chip at all (用户要求：不是 git 项目根目录就不展示浮窗).
+   * * `openGitPanel()` reads the full status once; `refreshGit()` re-reads on
+   *   demand. There is no polling and no background timer.
+   *
+   * An older daemon (404 on `/api/git/*`) leaves `gitProbe` null: the feature
+   * simply does not exist there.
+   */
+  gitProbe: GitProbe | null;
+  gitStatus: GitStatus | null;
+  gitPanelOpen: boolean;
+  gitLoading: boolean;
+  gitError: string | null;
+  probeGit(root: string | null): Promise<void>;
+  openGitPanel(): Promise<void>;
+  closeGitPanel(): void;
+  refreshGit(): Promise<void>;
+  /**
    * Agent mode stage two: one agent's sessions are ordinary rows of
    * `GET /api/sessions`, so opening one needs no `…/sessions/adopt` call.
    *
@@ -703,6 +731,12 @@ const INITIAL_PAGE = 50;
 const OLDER_PAGE = 50;
 /** Session list: 30 rows on first paint, 30 more per scroll-to-bottom. */
 const SESSION_PAGE = 30;
+/**
+ * `absolute root → probe` for the git panel. One cheap `rev-parse` per directory
+ * per page session: switching back to a project never re-runs git discovery, and
+ * a directory already known not to be a repository is not asked again.
+ */
+const gitProbeCache = new Map<string, GitProbe | null>();
 
 /**
  * Paging state of one `GET /api/sessions` response.
@@ -1780,6 +1814,11 @@ export const useStore = create<WebStore>()((set, get) => {
     agentFilter: readAgentFilter(),
     agentPresets: null,
     agentPresetsError: undefined,
+    gitProbe: null,
+    gitStatus: null,
+    gitPanelOpen: false,
+    gitLoading: false,
+    gitError: null,
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
@@ -2045,6 +2084,76 @@ export const useStore = create<WebStore>()((set, get) => {
       writeAgentFilter(next);
       set({ agentFilter: next });
       await reloadListForFilterChange();
+    },
+
+    probeGit: async (root) => {
+      const transport = get().transport;
+      const target = (root || '').trim();
+      if (!transport || !target) {
+        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
+        return;
+      }
+      if (gitProbeCache.has(target)) {
+        const cached = gitProbeCache.get(target) ?? null;
+        set({
+          gitProbe: cached,
+          ...(cached?.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),
+        });
+        return;
+      }
+      try {
+        const raw = await transport.transport.request<unknown>(
+          'GET',
+          `/api/git/probe?root=${encodeURIComponent(target)}`,
+        );
+        if (get().transport !== transport) return;
+        const probe = parseGitProbe(raw, target);
+        gitProbeCache.set(target, probe);
+        set({
+          gitProbe: probe,
+          ...(probe.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),
+        });
+      } catch {
+        // 404 = an older daemon without `/api/git/*`; a broken probe must never
+        // look like a git error inside the chat.
+        if (get().transport !== transport) return;
+        gitProbeCache.set(target, null);
+        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
+      }
+    },
+
+    openGitPanel: async () => {
+      const probe = get().gitProbe;
+      if (!probe?.isRoot) return;
+      set({ gitPanelOpen: true });
+      await get().refreshGit();
+    },
+
+    closeGitPanel: () => set({ gitPanelOpen: false }),
+
+    refreshGit: async () => {
+      const transport = get().transport;
+      const probe = get().gitProbe;
+      if (!transport || !probe?.isRoot) return;
+      set({ gitLoading: true, gitError: null });
+      try {
+        const raw = await transport.transport.request<unknown>(
+          'GET',
+          `/api/git/status?root=${encodeURIComponent(probe.root)}`,
+        );
+        if (get().transport !== transport) return;
+        const status = parseGitStatus(raw);
+        set({
+          gitStatus: status,
+          gitLoading: false,
+          // A repository that disappeared (deleted, or `git init` reverted)
+          // closes the window instead of leaving stale rows on screen.
+          ...(status.root ? {} : { gitPanelOpen: false }),
+        });
+      } catch (error) {
+        if (isAbortError(error)) return;
+        set({ gitLoading: false, gitError: errorMessage(error) });
+      }
     },
 
     loadAgentPresets: async () => {

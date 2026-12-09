@@ -24,6 +24,7 @@ from nini_service.browse_api import router as browse_router
 from nini_service.config import Settings, TokenStore
 from nini_service.errors import install_error_handlers
 from nini_service.files import FileService
+from nini_service.git_api import router as git_router
 from nini_service.identity_api import router as identity_router
 from nini_service.imports import ImportManager
 from nini_service.insights_api import router as insights_router
@@ -141,6 +142,7 @@ def create_app(
     app.include_router(logs_router)
     app.include_router(local_workspaces_router)
     app.include_router(browse_router)
+    app.include_router(git_router)
     app.include_router(skills_router)
     app.include_router(uploads_router)
     app.include_router(ws_router)

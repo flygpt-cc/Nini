@@ -4,6 +4,14 @@
 
 ### Added
 
+- a **git floating panel** (desktop/web first): when the open session's directory
+  is a repository *root*, the context row grows a `⑂ main ↑2 ↓1` chip; clicking
+  it opens a draggable window with the working-tree changes (staged / unstaged /
+  conflict / untracked), the local branches with their upstream tracking, and the
+  ahead/behind commits against the upstream. It is **lazy**: one cheap
+  `GET /api/git/probe` per directory decides whether the chip exists at all, and
+  the full `GET /api/git/status` is read only when the window opens (no polling).
+  A directory that is not a repository root shows no chip and no window
 - "add project" now offers a **directory picker** (a folder modal backed by the
   new `GET /api/browse`) instead of requiring a typed absolute path; it works in
   a browser (where a native dialog cannot hand over a path) and in the desktop

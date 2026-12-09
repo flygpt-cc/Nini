@@ -1,0 +1,301 @@
+/**
+ * Git floating panel: the wire shapes, parsing, and the pure bits of the window.
+ *
+ * 用户需求（2026-12-09）：各端加一个 git 浮窗，「检测到当前目录是 git 初始化的
+ * 项目根目录」才显示，内容 = 代码改动列表 + 本地分支列表 + 当前分支与远程分支的
+ * 版本差异；**懒加载**。
+ *
+ * 所以这里的原则：
+ *
+ * * `probe` 只有一次 `rev-parse`（发现不是仓库根就什么都不显示），
+ * * `status` 只在浮窗真正打开时读，关掉后不轮询，
+ * * 解析一律防御式：老 daemon 没有 `/api/git/*`（404）就当作「没有这个功能」，
+ *   而不是让整个界面报错。
+ */
+
+export interface GitProbe {
+  isGit: boolean;
+  isRoot: boolean;
+  root: string;
+  branch: string;
+  sha: string;
+}
+
+export interface GitChange {
+  path: string;
+  status: string;
+  staged: boolean;
+  untracked: boolean;
+  renameFrom: string | null;
+}
+
+export interface GitBranch {
+  name: string;
+  sha: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  current: boolean;
+}
+
+export interface GitCommit {
+  sha: string;
+  subject: string;
+}
+
+export interface GitStatus {
+  root: string;
+  branch: string;
+  detached: boolean;
+  sha: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  hasRemote: boolean;
+  changes: GitChange[];
+  branches: GitBranch[];
+  aheadCommits: GitCommit[];
+  behindCommits: GitCommit[];
+}
+
+export type GitChangeGroup = 'staged' | 'unstaged' | 'untracked' | 'conflict';
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+function text(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function count(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+export function parseGitProbe(raw: unknown, fallbackRoot: string): GitProbe {
+  const data = asRecord(raw);
+  return {
+    isGit: data.is_git === true,
+    isRoot: data.is_root === true,
+    root: text(data.root, fallbackRoot),
+    branch: text(data.branch),
+    sha: text(data.sha),
+  };
+}
+
+function parseChange(raw: unknown): GitChange | null {
+  const data = asRecord(raw);
+  const path = text(data.path);
+  if (!path) return null;
+  return {
+    path,
+    status: text(data.status, 'modified'),
+    staged: data.staged === true,
+    untracked: data.untracked === true,
+    renameFrom: typeof data.rename_from === 'string' ? data.rename_from : null,
+  };
+}
+
+function parseBranch(raw: unknown): GitBranch | null {
+  const data = asRecord(raw);
+  const name = text(data.name);
+  if (!name) return null;
+  return {
+    name,
+    sha: text(data.sha),
+    upstream: text(data.upstream),
+    ahead: count(data.ahead),
+    behind: count(data.behind),
+    current: data.current === true,
+  };
+}
+
+function parseCommit(raw: unknown): GitCommit | null {
+  const data = asRecord(raw);
+  const sha = text(data.sha);
+  if (!sha) return null;
+  return { sha, subject: text(data.subject) };
+}
+
+function parseList<T>(value: unknown, parse: (raw: unknown) => T | null): T[] {
+  return Array.isArray(value) ? value.map(parse).filter((item): item is T => item !== null) : [];
+}
+
+export function parseGitStatus(raw: unknown): GitStatus {
+  const data = asRecord(raw);
+  return {
+    root: text(data.root),
+    branch: text(data.branch),
+    detached: data.detached === true,
+    sha: text(data.sha),
+    upstream: text(data.upstream),
+    ahead: count(data.ahead),
+    behind: count(data.behind),
+    hasRemote: data.has_remote === true,
+    changes: parseList(data.changes, parseChange),
+    branches: parseList(data.branches, parseBranch),
+    aheadCommits: parseList(data.ahead_commits, parseCommit),
+    behindCommits: parseList(data.behind_commits, parseCommit),
+  };
+}
+
+/** `main ↑2 ↓1` — the one-line state shown on the chip and the panel header. */
+export function gitBranchLabel(status: GitStatus | null): string {
+  if (!status) return '';
+  const name = status.branch || (status.detached ? `@${status.sha}` : 'HEAD');
+  const parts = [name];
+  if (status.ahead) parts.push(`↑${status.ahead}`);
+  if (status.behind) parts.push(`↓${status.behind}`);
+  return parts.join(' ');
+}
+
+/**
+ * Right-side badge of a change row: the *most interesting* porcelain letter.
+ *
+ * Worktree wins over index (a file staged and then edited again shows the new
+ * edit), and untracked/conflict are spelled out because a bare `?`/`U` is
+ * opaque in a small window.
+ */
+export function changeBadge(change: GitChange): string {
+  if (change.untracked) return 'U?';
+  if (change.status === 'conflict') return '!!';
+  const map: Record<string, string> = {
+    added: 'A',
+    deleted: 'D',
+    renamed: 'R',
+    copied: 'C',
+    typechange: 'T',
+    modified: 'M',
+  };
+  return map[change.status] ?? 'M';
+}
+
+/** Where a change belongs in the list: staged first, untracked/conflict last. */
+export function changeGroup(change: GitChange): GitChangeGroup {
+  if (change.untracked) return 'untracked';
+  if (change.status === 'conflict') return 'conflict';
+  return change.staged ? 'staged' : 'unstaged';
+}
+
+export const GIT_GROUP_ORDER: GitChangeGroup[] = ['staged', 'unstaged', 'conflict', 'untracked'];
+
+export interface GitChangeBuckets {
+  staged: GitChange[];
+  unstaged: GitChange[];
+  conflict: GitChange[];
+  untracked: GitChange[];
+}
+
+export function groupChanges(changes: readonly GitChange[]): GitChangeBuckets {
+  const buckets: GitChangeBuckets = { staged: [], unstaged: [], conflict: [], untracked: [] };
+  for (const change of changes) buckets[changeGroup(change)].push(change);
+  return buckets;
+}
+
+/** Newest-commit-ordered local branches, current one first. */
+export function sortBranches(branches: readonly GitBranch[]): GitBranch[] {
+  return [...branches].sort((a, b) => {
+    if (a.current !== b.current) return a.current ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/** `↑2 ↓0` for one branch row; empty when it tracks nothing. */
+export function branchTrackingLabel(branch: GitBranch): string {
+  if (!branch.upstream) return '';
+  const parts: string[] = [];
+  if (branch.ahead) parts.push(`↑${branch.ahead}`);
+  if (branch.behind) parts.push(`↓${branch.behind}`);
+  return parts.length ? parts.join(' ') : '✓';
+}
+
+/* ------------------------------------------------------------------ window */
+
+export interface GitBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export const GIT_BOX_KEY = 'nini.web.gitBox';
+export const GIT_MIN_WIDTH = 340;
+export const GIT_MIN_HEIGHT = 260;
+
+export function defaultGitBox(viewport: { width: number; height: number }): GitBox {
+  const width = Math.min(420, Math.max(GIT_MIN_WIDTH, viewport.width - 48));
+  const height = Math.min(520, Math.max(GIT_MIN_HEIGHT, Math.round(viewport.height * 0.6)));
+  return {
+    x: Math.max(12, viewport.width - width - 24),
+    y: Math.max(12, viewport.height - height - 120),
+    width,
+    height,
+  };
+}
+
+/** Keep the window on screen: a shrunk viewport must never hide its header. */
+export function clampGitBox(
+  box: GitBox,
+  viewport: { width: number; height: number },
+): GitBox {
+  const width = Math.min(Math.max(box.width, GIT_MIN_WIDTH), Math.max(GIT_MIN_WIDTH, viewport.width - 16));
+  const height = Math.min(
+    Math.max(box.height, GIT_MIN_HEIGHT),
+    Math.max(GIT_MIN_HEIGHT, viewport.height - 16),
+  );
+  return {
+    x: Math.min(Math.max(box.x, 8 - width + 80), viewport.width - 80),
+    y: Math.min(Math.max(box.y, 8), viewport.height - 40),
+    width,
+    height,
+  };
+}
+
+export function moveGitBox(box: GitBox, dx: number, dy: number): GitBox {
+  return { ...box, x: box.x + dx, y: box.y + dy };
+}
+
+export function resizeGitBox(box: GitBox, dx: number, dy: number): GitBox {
+  return {
+    ...box,
+    width: Math.max(GIT_MIN_WIDTH, box.width + dx),
+    height: Math.max(GIT_MIN_HEIGHT, box.height + dy),
+  };
+}
+
+export function loadGitBox(storage: Pick<Storage, 'getItem'> | null): GitBox | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(GIT_BOX_KEY);
+    if (!raw) return null;
+    const data = asRecord(JSON.parse(raw));
+    const box = {
+      x: Number(data.x),
+      y: Number(data.y),
+      width: Number(data.width),
+      height: Number(data.height),
+    };
+    if (!Object.values(box).every((value) => Number.isFinite(value))) return null;
+    return box;
+  } catch {
+    return null;
+  }
+}
+
+export function saveGitBox(storage: Pick<Storage, 'setItem'> | null, box: GitBox): void {
+  if (!storage) return;
+  try {
+    storage.setItem(GIT_BOX_KEY, JSON.stringify(box));
+  } catch {
+    /* a full quota must not break dragging */
+  }
+}
+
+/**
+ * A status read is worth keeping only while the panel is open, and only after
+ * the branch/dir it was read for is still the one on screen.
+ */
+export function gitStatusIsStale(status: GitStatus | null, root: string | null): boolean {
+  if (!status) return true;
+  return Boolean(root) && status.root !== root;
+}
