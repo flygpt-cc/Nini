@@ -789,28 +789,6 @@ const SESSION_PAGE = 30;
  */
 const gitProbeCache = new Map<string, GitProbe | null>();
 /**
- * Fill the older pages of one conversation without waiting for a scroll.
- *
- * Bounded (a few pages) and single-flight per session: a 5000-message session
- * still opens fast, while an ordinary one is fully present after the first paint.
- */
-async function backfillHistory(get: () => WebStore, sessionId: string): Promise<void> {
-  if (historyBackfill.has(sessionId)) return;
-  historyBackfill.add(sessionId);
-  try {
-    for (let page = 0; page < HISTORY_BACKFILL_PAGES; page += 1) {
-      const state = get();
-      if (state.activeSessionId !== sessionId) return;
-      if (!state.history[sessionId]?.hasMore) return;
-      const added = await get().loadOlder(sessionId, { force: true });
-      if (added <= 0) return;
-    }
-  } finally {
-    historyBackfill.delete(sessionId);
-  }
-}
-
-/**
  * One write against the panel's repository, then a refresh. The daemon answers
  * git's own stderr (`422 git_failed`) — that text is the message the panel shows.
  */
@@ -840,16 +818,6 @@ async function gitWrite(
 /** `root → last fetch (ms)`: auto-fetch at most once a minute per repository. */
 const gitFetchAt = new Map<string, number>();
 const GIT_FETCH_INTERVAL_MS = 60_000;
-/**
- * Pages the store fills in after the first snapshot, in the background.
- *
- * 用户反馈（2026-12-09）：「有几条关于工程规范/代码规约的对话没有在置顶的会话
- * 里，明明丢失了好几个回合」。一条 148 回合的会话首屏只读 100 条，更早的回合要
- * 等用户滚到顶部才请求；落在窗口外的那几个回合看起来就像「丢了」。首屏之后连续
- * 补几页（有上限），普通长度的会话一打开就是完整的。
- */
-const HISTORY_BACKFILL_PAGES = 8;
-const historyBackfill = new Set<string>();
 /** Sessions whose first page is being read right now (single-flight per id). */
 const historyHydrating = new Set<string>();
 
@@ -2141,11 +2109,11 @@ export const useStore = create<WebStore>()((set, get) => {
         jobsRestore,
         projectsRestore,
       ]);
-      // Returning to the foreground is also the moment to finish a history
-      // backfill a background open could not complete (the visible gate).
+      // Returning to the foreground is also the moment to read the first page a
+      // background open could not fetch (the visible gate). Older pages are
+      // deliberately not fetched here: they load when the user scrolls up.
       const openId = get().activeSessionId;
       if (openId && !get().historyLoaded[openId]) await get().ensureHistory(openId);
-      if (openId && get().history[openId]?.hasMore) void backfillHistory(get, openId);
     },
 
     loadProviders: async () => {
@@ -2736,7 +2704,6 @@ export const useStore = create<WebStore>()((set, get) => {
       historyHydrating.add(id);
       try {
         set(await requests.run((signal) => hydrate(id, signal)));
-        void backfillHistory(get, id);
       } catch (error) {
         if (isAbortError(error)) return;
         get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
@@ -2785,7 +2752,6 @@ export const useStore = create<WebStore>()((set, get) => {
       historyHydrating.add(id);
       try {
         set(await requests.run((signal) => hydrate(id, signal)));
-        void backfillHistory(get, id);
       } catch (error) {
         if (isAbortError(error)) return;
         get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
@@ -3409,8 +3375,9 @@ export const useStore = create<WebStore>()((set, get) => {
       const page = state.history[sessionId];
       const order = state.messages[sessionId] ?? [];
       if (!transport || !page?.hasMore || page.loading || order.length === 0) return 0;
-      // The hidden-page gate protects background traffic; an explicit backfill
-      // (opening the conversation, returning to the foreground) passes `force`.
+      // The hidden-page gate protects background traffic; callers outside the
+      // visible UI (tests, scripts) pass `force`. The chat itself only pages on
+      // a real scroll near the top, so an idle open costs one snapshot.
       if (!state.visible && !options?.force) return 0;
       const cursor = page.oldestSeq ?? order[0];
       set({
