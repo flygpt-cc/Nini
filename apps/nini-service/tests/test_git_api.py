@@ -182,3 +182,62 @@ def test_a_session_cwd_is_trusted_even_when_the_root_was_unregistered(
         )
     )
     assert asyncio.run(_root(request, None, "ses_1")) == repo.resolve()
+
+
+def test_stage_unstage_discard_and_diff_round_trip(client: TestClient, repo: Path) -> None:
+    """The panel's write ops: stage → diff --cached → unstage → discard."""
+    staged = client.post("/api/git/stage", params={"root": str(repo)}, json={"paths": ["a.txt"]})
+    assert staged.status_code == 200 and staged.json()["ok"] is True
+    cached = client.get(
+        "/api/git/diff", params={"root": str(repo), "path": "a.txt", "staged": True}
+    ).json()
+    assert "+two" in cached["diff"]
+
+    out = client.post("/api/git/unstage", params={"root": str(repo)}, json={"paths": ["a.txt"]})
+    assert out.status_code == 200
+    work = client.get("/api/git/diff", params={"root": str(repo), "path": "a.txt"}).json()
+    assert "+two" in work["diff"]
+
+    # An untracked file has no `git diff`; the preview still shows its content.
+    new = client.get(
+        "/api/git/diff",
+        params={"root": str(repo), "path": "new.txt", "untracked": True},
+    ).json()
+    assert "hello" in new["diff"]
+
+    discard = client.post(
+        "/api/git/discard",
+        params={"root": str(repo)},
+        json={"paths": ["a.txt"], "untracked": False},
+    )
+    assert discard.status_code == 200
+    assert (repo / "a.txt").read_text() == "one\n"
+
+    clean = client.post(
+        "/api/git/discard",
+        params={"root": str(repo)},
+        json={"paths": ["new.txt"], "untracked": True},
+    )
+    assert clean.status_code == 200
+    assert not (repo / "new.txt").exists()
+
+
+def test_branch_create_and_checkout(client: TestClient, repo: Path) -> None:
+    created = client.post(
+        "/api/git/branch", params={"root": str(repo)}, json={"name": "feat/panel", "checkout": True}
+    )
+    assert created.status_code == 200, created.text
+    probe = client.get("/api/git/probe", params={"root": str(repo)}).json()
+    assert probe["branch"] == "feat/panel"
+
+    switched = client.post("/api/git/checkout", params={"root": str(repo)}, json={"branch": "main"})
+    assert switched.status_code == 200, switched.text
+    assert client.get("/api/git/probe", params={"root": str(repo)}).json()["branch"] == "main"
+
+
+def test_write_ops_refuse_paths_outside_the_repository(client: TestClient, repo: Path) -> None:
+    escape = client.post(
+        "/api/git/stage", params={"root": str(repo)}, json={"paths": ["../outside.txt"]}
+    )
+    assert escape.status_code == 422
+    assert escape.json()["code"] in {"unprocessable", "validation_error"}

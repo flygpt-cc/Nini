@@ -4,6 +4,12 @@
 
 ### Added
 
+- the git panel now **acts** on what it lists: clicking a change shows its unified
+  diff, rows carry 暂存 / 取消暂存 / 丢弃（未跟踪则删除，均二次确认）; the branches
+  tab can switch branches and create one (`GET /api/git/diff`,
+  `POST /api/git/{stage,unstage,discard,checkout,branch}`)
+- the ball **expands into** the window and collapses back into the ball (150 ms
+  scale/fade), instead of two widgets appearing side by side
 - a **git ball** on the desktop: a draggable circle (position remembered) that
   opens/closes the same window, and both the ball and the window are replaced when
   the open conversation changes (a new repo, or a directory that is not a

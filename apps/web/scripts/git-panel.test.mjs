@@ -83,6 +83,20 @@ test('switching the conversation replaces both the ball and the window', () => {
   assert.match(store, /else set\(\{ gitPanelOpen: false, gitLoading: false \}\)/, 'a non-repo closes the window');
 });
 
+test('rows act: diff on click, stage/unstage/discard, branch switch and create', () => {
+  assert.match(panel, /loadGitDiff|loadDiff/, 'clicking a change reads its diff');
+  assert.match(panel, /gitStage|stage\(\[change\.path\]\)/, 'stage a path');
+  assert.match(panel, /gitUnstage|unstage\(\[change\.path\]\)/, 'unstage a path');
+  assert.match(panel, /pendingDiscard/, 'discard asks first');
+  assert.match(panel, /gitCheckout|checkout\(name\)/, 'switch branch');
+  assert.match(panel, /gitCreateBranch|createBranch\(name\)/, 'create branch');
+  assert.match(panel, /git-panel-in|is-entering/, 'the window animates open');
+  assert.match(panel, /is-leaving/, 'and animates closed');
+  assert.match(store, /\/api\/git\/diff/, 'diff endpoint');
+  assert.match(store, /\/api\/git\/stage/, 'stage endpoint');
+  assert.match(store, /\/api\/git\/checkout/, 'checkout endpoint');
+});
+
 test('an older daemon simply has no panel (404 is not an error)', () => {
   assert.match(store, /gitProbeCache\.set\(target, null\)/, 'a failed probe is remembered as "none"');
   assert.match(store, /gitProbe: null, gitStatus: null, gitPanelOpen: false/, 'state resets cleanly');

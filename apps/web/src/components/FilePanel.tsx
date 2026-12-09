@@ -313,7 +313,13 @@ function TreeEntry({
     if (next && children === null && transport) {
       setLoading(true);
       try {
-        setChildren(await fetchFileTree(transport, { root, path: node.path, depth: 1 }));
+        // The nested read must carry the same `?session=`: the server accepts
+        // that session's cwd as a root, and dropping it here answered 403
+        // root_not_allowed for every directory outside the daemon workspace
+        // (user report: 点目录不展开、文件打不开).
+        setChildren(
+          await fetchFileTree(transport, { root, session, path: node.path, depth: 1 }),
+        );
       } catch {
         setChildren([]);
       } finally {

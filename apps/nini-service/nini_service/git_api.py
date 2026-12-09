@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
 
 from nini_service.errors import ApiError, unprocessable
 
@@ -365,6 +366,174 @@ async def git_probe(
     if code == 0:
         payload["sha"] = out.strip()
     return payload
+
+
+# --------------------------------------------------------------- operations
+#
+# Everything below **writes** to the repository. Each accepts only paths inside
+# the repository root (`..`/absolute paths are refused), never takes a shell, and
+# reports git's own stderr instead of a generic failure, so the panel can show
+# what actually went wrong (dirty tree, detached HEAD, …).
+
+
+def _relative_paths(root: Path, paths: Any) -> list[str]:
+    if not isinstance(paths, list) or not paths:
+        raise unprocessable("paths: at least one repository-relative path is required")
+    clean: list[str] = []
+    for raw in paths:
+        text = raw if isinstance(raw, str) else ""
+        text = text.strip()
+        if not text:
+            continue
+        candidate = Path(text)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            raise unprocessable(f"path {text!r} must be inside the repository")
+        clean.append(text)
+    if not clean:
+        raise unprocessable("paths: at least one repository-relative path is required")
+    return clean
+
+
+def _git_write(git: str, root: Path, argv: list[str]) -> dict[str, Any]:
+    code, out, err = _run([git, *argv], timeout=STATUS_TIMEOUT, cwd=root)
+    if code != 0:
+        raise ApiError(422, "git_failed", (err or out or "git failed").strip())
+    return {"ok": True, "output": (out or err).strip()}
+
+
+class GitPathsIn(BaseModel):
+    paths: list[str]
+
+
+class GitBranchIn(BaseModel):
+    branch: str = Field(min_length=1)
+
+
+class GitNewBranchIn(BaseModel):
+    name: str = Field(min_length=1)
+    checkout: bool = True
+
+
+class GitDiscardIn(BaseModel):
+    paths: list[str]
+    untracked: bool = False
+
+
+@router.get("/diff")
+async def git_diff(
+    request: Request,
+    root: str | None = None,
+    session: str | None = None,
+    path: str = "",
+    staged: bool = False,
+    untracked: bool = False,
+) -> dict[str, Any]:
+    """One file's unified diff (working tree or index), for the panel's preview."""
+    directory = await _root(request, root, session)
+    git = _git()
+    if git is None:
+        raise ApiError(501, "git_not_installed", "git is not available on this machine")
+    top = _repo_root(git, directory)
+    if top is None:
+        raise ApiError(422, "not_a_repository", f"{directory} is not inside a git repository")
+    target = path.strip()
+    if not target:
+        raise unprocessable("path: a file is required")
+    if Path(target).is_absolute() or ".." in Path(target).parts:
+        raise unprocessable(f"path {target!r} must be inside the repository")
+    if untracked:
+        # `git diff` has nothing to compare for a new file; --no-index prints the
+        # whole file as an addition and exits 1 (which is not a failure here).
+        code, out, _ = _run(
+            [git, "diff", "--no-index", "--no-color", "--", "/dev/null", target],
+            timeout=STATUS_TIMEOUT,
+            cwd=top,
+        )
+        return {"path": target, "diff": out, "staged": False, "untracked": True}
+    argv = [git, "diff", "--no-color"]
+    if staged:
+        argv.append("--cached")
+    argv.extend(["--", target])
+    code, out, err = _run(argv, timeout=STATUS_TIMEOUT, cwd=top)
+    if code != 0:
+        raise ApiError(422, "git_failed", (err or out).strip())
+    return {"path": target, "diff": out, "staged": staged, "untracked": False}
+
+
+@router.post("/stage")
+async def git_stage(
+    request: Request, body: GitPathsIn, root: str | None = None, session: str | None = None
+) -> dict[str, Any]:
+    directory = await _root(request, root, session)
+    git = _git() or ""
+    top = _repo_root(git, directory)
+    if top is None:
+        raise ApiError(422, "not_a_repository", f"{directory} is not inside a git repository")
+    paths = _relative_paths(top, body.paths)
+    return _git_write(git, top, ["add", "--", *paths])
+
+
+@router.post("/unstage")
+async def git_unstage(
+    request: Request, body: GitPathsIn, root: str | None = None, session: str | None = None
+) -> dict[str, Any]:
+    directory = await _root(request, root, session)
+    git = _git() or ""
+    top = _repo_root(git, directory)
+    if top is None:
+        raise ApiError(422, "not_a_repository", f"{directory} is not inside a git repository")
+    paths = _relative_paths(top, body.paths)
+    return _git_write(git, top, ["restore", "--staged", "--", *paths])
+
+
+@router.post("/discard")
+async def git_discard(
+    request: Request, body: GitDiscardIn, root: str | None = None, session: str | None = None
+) -> dict[str, Any]:
+    """Throw away local changes for the given paths (the UI asks first)."""
+    directory = await _root(request, root, session)
+    git = _git() or ""
+    top = _repo_root(git, directory)
+    if top is None:
+        raise ApiError(422, "not_a_repository", f"{directory} is not inside a git repository")
+    paths = _relative_paths(top, body.paths)
+    if body.untracked:
+        return _git_write(git, top, ["clean", "-f", "--", *paths])
+    return _git_write(git, top, ["restore", "--", *paths])
+
+
+@router.post("/checkout")
+async def git_checkout(
+    request: Request,
+    body: GitBranchIn,
+    root: str | None = None,
+    session: str | None = None,
+) -> dict[str, Any]:
+    directory = await _root(request, root, session)
+    git = _git() or ""
+    top = _repo_root(git, directory)
+    if top is None:
+        raise ApiError(422, "not_a_repository", f"{directory} is not inside a git repository")
+    return _git_write(git, top, ["checkout", body.branch.strip()])
+
+
+@router.post("/branch")
+async def git_new_branch(
+    request: Request,
+    body: GitNewBranchIn,
+    root: str | None = None,
+    session: str | None = None,
+) -> dict[str, Any]:
+    directory = await _root(request, root, session)
+    git = _git() or ""
+    top = _repo_root(git, directory)
+    if top is None:
+        raise ApiError(422, "not_a_repository", f"{directory} is not inside a git repository")
+    name = body.name.strip()
+    if not name or name.startswith("-"):
+        raise unprocessable("name: a valid branch name is required")
+    argv = ["checkout", "-b", name] if body.checkout else ["branch", name]
+    return _git_write(git, top, argv)
 
 
 __all__ = ["router"]

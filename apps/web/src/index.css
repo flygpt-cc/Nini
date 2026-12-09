@@ -9672,13 +9672,19 @@ button.context-chip[aria-expanded='true'] {
   cursor: grab;
   touch-action: none;
   user-select: none;
+  /* 浮球 ↔ 浮窗：打开时浮球缩小淡出（"变成"窗口），关闭后再长回来。 */
+  transition:
+    transform 160ms cubic-bezier(0.2, 0.9, 0.3, 1),
+    opacity 160ms ease,
+    border-color 160ms ease;
 }
 .git-fab:active {
   cursor: grabbing;
 }
 .git-fab.is-open {
-  border-color: var(--accent);
-  color: var(--accent-text);
+  transform: scale(0.55);
+  opacity: 0;
+  pointer-events: none;
 }
 .git-fab-glyph {
   font-size: 16px;
@@ -9689,4 +9695,175 @@ button.context-chip[aria-expanded='true'] {
   line-height: 1;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------- git: motion + row actions */
+@keyframes git-panel-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+@keyframes git-panel-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.92) translateY(8px);
+  }
+}
+.git-panel.is-entering {
+  animation: git-panel-in 160ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  transform-origin: bottom right;
+}
+.git-panel.is-leaving {
+  animation: git-panel-out 150ms ease-in forwards;
+  transform-origin: bottom right;
+  pointer-events: none;
+}
+
+.git-group li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.git-change-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: 0;
+  padding: 3px 4px;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+  border-radius: 4px;
+}
+.git-change-open:hover {
+  background: var(--bg-selected);
+}
+.git-group li.is-selected .git-change-open {
+  background: var(--bg-selected);
+}
+.git-row-actions {
+  display: none;
+  gap: 2px;
+}
+.git-group li:hover .git-row-actions,
+.git-group li.is-selected .git-row-actions {
+  display: inline-flex;
+}
+.git-mini {
+  width: 20px;
+  height: 20px;
+  line-height: 1;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+.git-mini:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.git-mini.is-danger:hover {
+  color: var(--err);
+  border-color: var(--err);
+}
+.git-branch-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: 0;
+  padding: 4px;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+  border-radius: 4px;
+}
+.git-branch-open:hover:not(:disabled) {
+  background: var(--bg-selected);
+}
+.git-branch-open:disabled {
+  cursor: default;
+}
+.git-branch-new {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+.git-branch-new input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--text);
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.git-confirm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  font-size: 12px;
+  color: var(--text);
+}
+.git-confirm.is-danger {
+  border-color: var(--err);
+}
+.git-diff {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.git-diff-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+.git-diff-head span:first-child {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  color: var(--text);
+}
+.git-diff pre {
+  margin: 0;
+  max-height: 40%;
+  overflow: auto;
+  background: var(--bg-sunken);
+  border-radius: 6px;
+  padding: 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  white-space: pre;
 }

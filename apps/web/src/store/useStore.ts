@@ -468,6 +468,20 @@ export interface WebStore extends DataState {
    * the window when the new directory is not a repository root).
    */
   syncGitToSession(sessionId: string | null): Promise<void>;
+  /** One file's unified diff for the panel's preview (lazy: read on row click). */
+  gitDiff: { path: string; diff: string; staged: boolean; untracked: boolean } | null;
+  gitBusy: boolean;
+  loadGitDiff(path: string, staged?: boolean, untracked?: boolean): Promise<void>;
+  clearGitDiff(): void;
+  /**
+   * Writes. Each returns the daemon's own failure message (dirty tree, detached
+   * HEAD, …) so the panel can say what happened instead of "操作失败".
+   */
+  gitStage(paths: string[]): Promise<string | null>;
+  gitUnstage(paths: string[]): Promise<string | null>;
+  gitDiscard(paths: string[], untracked: boolean): Promise<string | null>;
+  gitCheckout(branch: string): Promise<string | null>;
+  gitCreateBranch(name: string): Promise<string | null>;
   /**
    * Agent mode stage two: one agent's sessions are ordinary rows of
    * `GET /api/sessions`, so opening one needs no `…/sessions/adopt` call.
@@ -744,6 +758,33 @@ const SESSION_PAGE = 30;
  * a directory already known not to be a repository is not asked again.
  */
 const gitProbeCache = new Map<string, GitProbe | null>();
+/**
+ * One write against the panel's repository, then a refresh. The daemon answers
+ * git's own stderr (`422 git_failed`) — that text is the message the panel shows.
+ */
+async function gitWrite(
+  get: () => WebStore,
+  set: (partial: Partial<WebStore>) => void,
+  path: string,
+  body: Record<string, unknown>,
+): Promise<string | null> {
+  const state = get();
+  const transport = state.transport;
+  const sessionId = state.activeSessionId;
+  if (!transport || !sessionId) return '未连接';
+  set({ gitBusy: true });
+  try {
+    const query = new URLSearchParams({ session: sessionId });
+    await transport.transport.request<unknown>('POST', `${path}?${query}`, body);
+    set({ gitBusy: false, gitDiff: null });
+    await get().refreshGit();
+    return null;
+  } catch (error) {
+    set({ gitBusy: false });
+    return errorMessage(error);
+  }
+}
+
 /** In-flight probes by session id: two rapid switches share one request. */
 const gitProbePending = new Map<string, Promise<GitProbe | null>>();
 
@@ -1828,6 +1869,8 @@ export const useStore = create<WebStore>()((set, get) => {
     gitPanelOpen: false,
     gitLoading: false,
     gitError: null,
+    gitDiff: null,
+    gitBusy: false,
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
@@ -2143,6 +2186,42 @@ export const useStore = create<WebStore>()((set, get) => {
         ...(probe?.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),
       });
     },
+
+    loadGitDiff: async (path, staged = false, untracked = false) => {
+      const transport = get().transport;
+      const sessionId = get().activeSessionId;
+      if (!transport || !sessionId || !path) return;
+      set({ gitBusy: true, gitError: null });
+      try {
+        const query = new URLSearchParams({ session: sessionId, path });
+        if (staged) query.set('staged', 'true');
+        if (untracked) query.set('untracked', 'true');
+        const raw = await transport.transport.request<unknown>('GET', `/api/git/diff?${query}`);
+        if (get().transport !== transport) return;
+        const data = (raw ?? {}) as Record<string, unknown>;
+        set({
+          gitBusy: false,
+          gitDiff: {
+            path,
+            diff: typeof data.diff === 'string' ? data.diff : '',
+            staged,
+            untracked,
+          },
+        });
+      } catch (error) {
+        if (isAbortError(error)) return;
+        set({ gitBusy: false, gitError: errorMessage(error) });
+      }
+    },
+
+    clearGitDiff: () => set({ gitDiff: null }),
+
+    gitStage: async (paths) => gitWrite(get, set, '/api/git/stage', { paths }),
+    gitUnstage: async (paths) => gitWrite(get, set, '/api/git/unstage', { paths }),
+    gitDiscard: async (paths, untracked) =>
+      gitWrite(get, set, '/api/git/discard', { paths, untracked }),
+    gitCheckout: async (branch) => gitWrite(get, set, '/api/git/checkout', { branch }),
+    gitCreateBranch: async (name) => gitWrite(get, set, '/api/git/branch', { name, checkout: true }),
 
     openGitPanel: async () => {
       const probe = get().gitProbe;

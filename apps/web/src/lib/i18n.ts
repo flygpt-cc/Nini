@@ -1632,6 +1632,86 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'Git：{root}（点击打开改动/分支浮窗）',
     en: 'Git: {root} (open the changes/branches window)',
   },
+  'git.action.stage': {
+    zh: '暂存',
+    en: 'Stage',
+  },
+  'git.action.unstage': {
+    zh: '取消暂存',
+    en: 'Unstage',
+  },
+  'git.action.discard': {
+    zh: '丢弃改动',
+    en: 'Discard changes',
+  },
+  'git.action.confirm': {
+    zh: '确认',
+    en: 'Confirm',
+  },
+  'git.action.failed': {
+    zh: '操作失败：{message}',
+    en: 'The action failed: {message}',
+  },
+  'git.toast.staged': {
+    zh: '已暂存',
+    en: 'Staged',
+  },
+  'git.toast.unstaged': {
+    zh: '已取消暂存',
+    en: 'Unstaged',
+  },
+  'git.toast.discarded': {
+    zh: '已丢弃改动',
+    en: 'Changes discarded',
+  },
+  'git.toast.branchCreated': {
+    zh: '已新建并切换到 {name}',
+    en: 'Created and switched to {name}',
+  },
+  'git.toast.branchSwitched': {
+    zh: '已切换到 {name}',
+    en: 'Switched to {name}',
+  },
+  'git.diff.staged': {
+    zh: '已暂存',
+    en: 'staged',
+  },
+  'git.diff.untracked': {
+    zh: '新文件',
+    en: 'new file',
+  },
+  'git.diff.empty': {
+    zh: '（没有可显示的内容）',
+    en: '(nothing to show)',
+  },
+  'git.discard.confirm': {
+    zh: '丢弃 {path} 的本地改动？此操作不可撤销。',
+    en: 'Discard local changes in {path}? This cannot be undone.',
+  },
+  'git.discard.confirmUntracked': {
+    zh: '删除未跟踪的文件 {path}？此操作不可撤销。',
+    en: 'Delete the untracked file {path}? This cannot be undone.',
+  },
+  'git.branch.switch': {
+    zh: '切换到这个分支',
+    en: 'Switch to this branch',
+  },
+  'git.branch.confirm': {
+    zh: '切换到分支 {name}？',
+    en: 'Switch to branch {name}?',
+  },
+  'git.branch.new': {
+    zh: '新分支名',
+    en: 'New branch name',
+  },
+  'git.branch.newPlaceholder': {
+    zh: '新分支名，例如 feat/panel',
+    en: 'New branch name, e.g. feat/panel',
+  },
+  'git.branch.create': {
+    zh: '新建并切换',
+    en: 'Create',
+  },
   'git.fab.title': {
     zh: 'Git 浮窗：{branch}（点击打开/收起，可拖动）',
     en: 'Git window: {branch} (click to open/close, drag to move)',
