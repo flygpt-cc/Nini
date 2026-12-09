@@ -359,6 +359,13 @@ jobs:
           name: python-dist
           path: dist
 
+      # The artifact carries more than distributions (SHA256SUMS / latest.json /
+      # install.sh for the GitHub release). The publish action validates *every*
+      # file in `packages-dir` and fails with `Unknown distribution format:
+      # 'SHA256SUMS'`, which is exactly why 0.4.23 needed a manual upload.
+      - name: Keep only distributions
+        run: rm -f dist/SHA256SUMS dist/latest.json dist/install.sh
+
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
