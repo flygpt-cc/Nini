@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.23] - 2026-12-09
+
+### Fixed
+
+- adding a project and then selecting it now updates the session list:
+  `GET /api/projects` unions the runtime project table with the writable-root
+  registry, and `?project=<root id | path>` resolves a registered root that has
+  no session yet. Before this, a non-git directory added via `POST
+  /api/workspaces` never appeared in the switcher, so the list stayed on the old
+  project
+- the web import tab reads the importer's real `sessions_scanned` /
+  `messages_scanned` / `*_imported` counters instead of a missing `counts` key
+
 ## [0.4.22] - 2026-12-09
 
 ### Fixed

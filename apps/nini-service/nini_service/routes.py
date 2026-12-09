@@ -1434,29 +1434,43 @@ async def _pinned_block(
         return None
 
 
-async def _resolve_project(runtime: Any, raw: str) -> dict[str, Any]:
+async def _resolve_project(
+    runtime: Any, raw: str, registry: Any | None = None
+) -> dict[str, Any]:
     """Resolve `?project=` (an id or an absolute path) to a project row.
 
-    A runtime that cannot filter by project (an adapter proxy, the demo stub)
-    answers 501 instead of silently ignoring the parameter: a client that thinks
-    it filtered must never be handed the whole machine's sessions.
+    The runtime's project table is the first source; a writable root registered
+    by `POST /api/workspaces` that has no session yet is the second (the
+    switcher lists both, so selecting either must work). A runtime that cannot
+    filter by project (an adapter proxy, the demo stub) answers 501 instead of
+    silently ignoring the parameter: a client that thinks it filtered must never
+    be handed the whole machine's sessions.
     """
     resolver = getattr(runtime, "get_project", None)
+    if callable(resolver):
+        row = resolver(raw)
+        row = await row if inspect.isawaitable(row) else row
+        if isinstance(row, dict) and row.get("id"):
+            return row
+    if registry is not None:
+        try:
+            roots = await registry.rows()
+        except Exception:  # noqa: BLE001
+            roots = []
+        for root in roots:
+            if raw in {str(root.get("id")), str(root.get("path")), str(root.get("name"))}:
+                return {"id": root.get("id"), "path": root.get("path"), "name": root.get("name")}
     if not callable(resolver):
         raise ApiError(
             501,
             "projects_unsupported",
             "this runtime cannot list projects (no `project` filter support)",
         )
-    row = resolver(raw)
-    row = await row if inspect.isawaitable(row) else row
-    if not isinstance(row, dict) or not row.get("id"):
-        raise ApiError(
-            404,
-            "project_not_found",
-            f"no project matches {raw!r}; GET /api/projects lists the ids and paths",
-        )
-    return row
+    raise ApiError(
+        404,
+        "project_not_found",
+        f"no project matches {raw!r}; GET /api/projects lists the ids and paths",
+    )
 
 
 def _path_within(path: Path, root: Path) -> bool:
@@ -1518,11 +1532,38 @@ async def list_projects(request: Request) -> dict[str, Any]:
     """
     runtime = runtime_of(request)
     lister = getattr(runtime, "list_projects", None)
-    if not callable(lister):
-        return {"items": []}
-    items = lister()
-    items = await items if inspect.isawaitable(items) else items
-    return {"items": [dict(item) for item in items]}
+    items: list[dict[str, Any]] = []
+    if callable(lister):
+        loaded = lister()
+        loaded = await loaded if inspect.isawaitable(loaded) else loaded
+        items = [dict(item) for item in loaded]
+    # Union the writable roots registered by `POST /api/workspaces`: a directory
+    # the user just added may have no session yet, so the runtime's project table
+    # does not know it — but the switcher must show it (and selecting it must
+    # scope the list, which `_resolve_project` below handles the same way).
+    registry = getattr(request.app.state, "workspaces", None)
+    if registry is not None:
+        try:
+            roots = await registry.rows()
+        except Exception:  # noqa: BLE001 - a broken registry never 500s the list
+            roots = []
+        known = {str(item.get("path")) for item in items}
+        for root in roots:
+            path = str(root.get("path") or "")
+            if not path or path in known:
+                continue
+            known.add(path)
+            items.append(
+                {
+                    "id": root.get("id"),
+                    "path": path,
+                    "name": root.get("name") or path,
+                    "remote": root.get("remote"),
+                    "last_used": root.get("last_used"),
+                    "sessions": 0,
+                }
+            )
+    return {"items": items}
 
 
 @router.get("/sessions")
@@ -1600,7 +1641,13 @@ async def list_sessions(
     # project filter is orthogonal and applies to both — a subagent never
     # crosses into another project.
     project_id = (
-        str((await _resolve_project(runtime, project_filter))["id"])
+        str(
+            (
+                await _resolve_project(
+                    runtime, project_filter, getattr(request.app.state, "workspaces", None)
+                )
+            )["id"]
+        )
         if project_filter is not None
         else None
     )

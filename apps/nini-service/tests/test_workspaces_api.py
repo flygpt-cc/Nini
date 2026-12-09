@@ -239,3 +239,14 @@ def test_remove_is_loopback_only(workspace: Path, tmp_path: Path, project: Path)
 
 def test_remove_requires_a_path(local_client: TestClient) -> None:
     assert local_client.delete("/api/workspaces").status_code == 422
+
+
+def test_a_registered_root_is_listed_as_a_project_and_resolves(
+    local_client: TestClient, project: Path
+) -> None:
+    """A newly added directory has no sessions yet, but the switcher must see it."""
+    root = register(local_client, project)
+    items = local_client.get("/api/projects").json()["items"]
+    by_path = {item["path"]: item for item in items}
+    assert root["path"] in by_path, "the registered root is a project row"
+    assert by_path[root["path"]]["sessions"] == 0
