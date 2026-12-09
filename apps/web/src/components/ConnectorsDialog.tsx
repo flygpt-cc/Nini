@@ -1,0 +1,327 @@
+/**
+ * Connectors dialog: MCP servers + opencode history import.
+ *
+ * Both are daemon features the desktop already exposes through native commands.
+ * The browser talks to the same `/api/mcp/*` and `/api/import/opencode` routes,
+ * so this dialog brings the web console to parity without a desktop shell.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { t } from '../lib/i18n';
+import { useLang } from '../lib/useLang';
+import { useStore } from '../store/useStore';
+
+type Tab = 'mcp' | 'import';
+
+interface McpServer {
+  name: string;
+  state: string;
+  error?: string | null;
+  tool_count?: number;
+  auto_approve?: boolean;
+}
+
+interface McpTool {
+  name: string;
+  description?: string;
+}
+
+interface ImportStatus {
+  running?: boolean;
+  last_run_at?: string | null;
+  counts?: { sessions?: number; messages?: number };
+  processed_sessions?: number;
+  processed_messages?: number;
+}
+
+export function ConnectorsDialog({ onClose }: { onClose: () => void }) {
+  useLang();
+  const transport = useStore((state) => state.transport);
+  const [tab, setTab] = useState<Tab>('mcp');
+  const [servers, setServers] = useState<McpServer[]>([]);
+  const [configPath, setConfigPath] = useState('');
+  const [configRaw, setConfigRaw] = useState('');
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [tools, setTools] = useState<McpTool[]>([]);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [status, setStatus] = useState<ImportStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const pollRef = useRef<number | null>(null);
+
+  const request = useCallback(
+    async (method: string, path: string, body?: unknown): Promise<unknown> => {
+      if (!transport) throw new Error(t('connectors.notConnected'));
+      return transport.transport.request<unknown>(method, path, body);
+    },
+    [transport],
+  );
+
+  const loadServers = useCallback(async () => {
+    const raw = (await request('GET', '/api/mcp/servers')) as { items?: McpServer[] };
+    setServers(raw.items ?? []);
+  }, [request]);
+
+  const loadConfig = useCallback(async () => {
+    const raw = (await request('GET', '/api/mcp/config')) as {
+      path?: string;
+      raw?: string;
+      warnings?: string[];
+    };
+    setConfigPath(raw.path ?? '');
+    setConfigRaw(raw.raw ?? '');
+    setWarnings(raw.warnings ?? []);
+  }, [request]);
+
+  const loadStatus = useCallback(async () => {
+    const raw = (await request('GET', '/api/import/opencode/status')) as ImportStatus;
+    setStatus(raw);
+    return raw;
+  }, [request]);
+
+  useEffect(() => {
+    void loadServers().catch(() => undefined);
+    void loadConfig().catch(() => undefined);
+    void loadStatus().catch(() => undefined);
+  }, [loadServers, loadConfig, loadStatus]);
+
+  useEffect(
+    () => () => {
+      if (pollRef.current !== null) window.clearInterval(pollRef.current);
+    },
+    [],
+  );
+
+  const run = useCallback(async (task: () => Promise<void>) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await task();
+    } catch (error) {
+      setNotice({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const serverAction = (name: string, action: 'start' | 'stop' | 'restart') =>
+    run(async () => {
+      await request('POST', `/api/mcp/servers/${encodeURIComponent(name)}/${action}`);
+      await loadServers();
+    });
+
+  const selectServer = (name: string) =>
+    run(async () => {
+      setSelected(name);
+      const [toolRaw, logRaw] = await Promise.all([
+        request('GET', `/api/mcp/servers/${encodeURIComponent(name)}/tools`),
+        request('GET', `/api/mcp/servers/${encodeURIComponent(name)}/logs?limit=80`),
+      ]);
+      setTools(((toolRaw as { items?: McpTool[] }).items ?? []).filter(Boolean));
+      setLogs((logRaw as { lines?: string[] }).lines ?? []);
+    });
+
+  const saveConfig = () =>
+    run(async () => {
+      await request('PUT', '/api/mcp/config', { raw: configRaw });
+      await loadConfig();
+      await request('POST', '/api/mcp/reload');
+      await loadServers();
+      setNotice({ ok: true, text: t('connectors.mcp.saved') });
+    });
+
+  const startImport = () =>
+    run(async () => {
+      if (pollRef.current !== null) window.clearInterval(pollRef.current);
+      pollRef.current = window.setInterval(() => {
+        void loadStatus().catch(() => undefined);
+      }, 1000);
+      try {
+        await request('POST', '/api/import/opencode', {
+          dry_run: false,
+          include_config: true,
+        });
+        await loadStatus();
+        setNotice({ ok: true, text: t('connectors.import.done') });
+      } finally {
+        if (pollRef.current !== null) window.clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
+    });
+
+  const scanImport = () =>
+    run(async () => {
+      const raw = (await request('POST', '/api/import/opencode', {
+        dry_run: true,
+        include_config: false,
+      })) as { counts?: { sessions?: number; messages?: number } };
+      const sessions = raw.counts?.sessions ?? 0;
+      const messages = raw.counts?.messages ?? 0;
+      setNotice({
+        ok: true,
+        text: t('connectors.import.scanned', { sessions, messages }),
+      });
+    });
+
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
+      <div
+        className="modal connectors"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('connectors.title')}
+        onMouseDown={(event) => event.stopPropagation()}
+        data-testid="connectors-dialog"
+      >
+        <div className="connectors-head">
+          <h2>{t('connectors.title')}</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('action.close')}>
+            ×
+          </button>
+        </div>
+        <div className="connectors-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'mcp'}
+            className={tab === 'mcp' ? 'is-current' : ''}
+            onClick={() => setTab('mcp')}
+            data-testid="connectors-tab-mcp"
+          >
+            {t('connectors.tab.mcp')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'import'}
+            className={tab === 'import' ? 'is-current' : ''}
+            onClick={() => setTab('import')}
+            data-testid="connectors-tab-import"
+          >
+            {t('connectors.tab.import')}
+          </button>
+        </div>
+
+        {notice && (
+          <p className={notice.ok ? 'connectors-notice is-ok' : 'connectors-notice is-error'}>
+            {notice.text}
+          </p>
+        )}
+
+        {tab === 'mcp' && (
+          <div className="connectors-body">
+            <div className="connectors-list">
+              <div className="connectors-list-head">
+                <span>{t('connectors.mcp.servers')}</span>
+                <button
+                  type="button"
+                  className="btn small ghost"
+                  onClick={() => void run(loadServers)}
+                  disabled={busy}
+                >
+                  {t('connectors.refresh')}
+                </button>
+              </div>
+              {servers.length === 0 && <p className="muted small">{t('connectors.mcp.empty')}</p>}
+              {servers.map((server) => (
+                <div
+                  key={server.name}
+                  className={selected === server.name ? 'connectors-row is-current' : 'connectors-row'}
+                  data-testid={`mcp-server-${server.name}`}
+                >
+                  <button
+                    type="button"
+                    className="connectors-row-main"
+                    onClick={() => void selectServer(server.name)}
+                  >
+                    <span className="connectors-row-name">{server.name}</span>
+                    <span className="connectors-row-meta">
+                      {server.state}
+                      {server.tool_count ? ` · ${server.tool_count} ${t('connectors.mcp.toolsUnit')}` : ''}
+                    </span>
+                    {server.error && <span className="connectors-row-error">{server.error}</span>}
+                  </button>
+                  <span className="connectors-row-actions">
+                    <button type="button" className="btn small ghost" disabled={busy} onClick={() => void serverAction(server.name, 'start')}>
+                      {t('connectors.mcp.start')}
+                    </button>
+                    <button type="button" className="btn small ghost" disabled={busy} onClick={() => void serverAction(server.name, 'stop')}>
+                      {t('connectors.mcp.stop')}
+                    </button>
+                    <button type="button" className="btn small ghost" disabled={busy} onClick={() => void serverAction(server.name, 'restart')}>
+                      {t('connectors.mcp.restart')}
+                    </button>
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {selected && (
+              <div className="connectors-detail">
+                <h3>{t('connectors.mcp.tools')}</h3>
+                {tools.length === 0 ? (
+                  <p className="muted small">{t('connectors.mcp.noTools')}</p>
+                ) : (
+                  <ul className="connectors-tools">
+                    {tools.map((tool) => (
+                      <li key={tool.name}>
+                        <code>{tool.name}</code>
+                        {tool.description ? ` — ${tool.description}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <h3>{t('connectors.mcp.logs')}</h3>
+                <pre className="connectors-logs">{logs.join('\n') || t('connectors.mcp.noLogs')}</pre>
+              </div>
+            )}
+
+            <div className="connectors-config">
+              <h3>
+                {t('connectors.mcp.config')} <code>{configPath}</code>
+              </h3>
+              {warnings.length > 0 && <p className="connectors-warn">{warnings.join(' · ')}</p>}
+              <textarea
+                className="connectors-config-raw"
+                value={configRaw}
+                spellCheck={false}
+                onChange={(event) => setConfigRaw(event.target.value)}
+                placeholder={'{\n  "mcpServers": {}\n}'}
+                data-testid="mcp-config-raw"
+              />
+              <div className="modal-actions">
+                <button type="button" className="btn small primary" disabled={busy} onClick={() => void saveConfig()}>
+                  {t('action.save')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'import' && (
+          <div className="connectors-body">
+            <p className="muted small">{t('connectors.import.body')}</p>
+            <div className="modal-actions">
+              <button type="button" className="btn small ghost" disabled={busy} onClick={() => void scanImport()}>
+                {t('connectors.import.scan')}
+              </button>
+              <button type="button" className="btn small primary" disabled={busy} onClick={() => void startImport()}>
+                {t('connectors.import.run')}
+              </button>
+            </div>
+            <dl className="connectors-status">
+              <dt>{t('connectors.import.state')}</dt>
+              <dd>{status?.running ? t('connectors.import.running') : t('connectors.import.idle')}</dd>
+              <dt>{t('connectors.import.sessions')}</dt>
+              <dd>{status?.processed_sessions ?? status?.counts?.sessions ?? 0}</dd>
+              <dt>{t('connectors.import.messages')}</dt>
+              <dd>{status?.processed_messages ?? status?.counts?.messages ?? 0}</dd>
+            </dl>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

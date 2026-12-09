@@ -4317,6 +4317,118 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'daemon 不支持托管，已按普通消息发送',
     en: 'This daemon has no managed loop; sent as a normal message',
   },
+  'connectors.short': {
+    zh: '连接器',
+    en: 'Connectors',
+  },
+  'connectors.title': {
+    zh: '连接器 · MCP 与导入',
+    en: 'Connectors · MCP & import',
+  },
+  'connectors.notConnected': {
+    zh: '未连接 daemon',
+    en: 'Not connected to a daemon',
+  },
+  'connectors.refresh': {
+    zh: '刷新',
+    en: 'Refresh',
+  },
+  'connectors.tab.mcp': {
+    zh: 'MCP',
+    en: 'MCP',
+  },
+  'connectors.tab.import': {
+    zh: '导入',
+    en: 'Import',
+  },
+  'connectors.mcp.servers': {
+    zh: 'MCP 服务器',
+    en: 'MCP servers',
+  },
+  'connectors.mcp.empty': {
+    zh: '还没有 MCP 服务器；在下方 config 里添加 mcpServers。',
+    en: 'No MCP servers yet; add mcpServers in the config below.',
+  },
+  'connectors.mcp.toolsUnit': {
+    zh: '个工具',
+    en: 'tools',
+  },
+  'connectors.mcp.start': {
+    zh: '启动',
+    en: 'Start',
+  },
+  'connectors.mcp.stop': {
+    zh: '停止',
+    en: 'Stop',
+  },
+  'connectors.mcp.restart': {
+    zh: '重启',
+    en: 'Restart',
+  },
+  'connectors.mcp.tools': {
+    zh: '工具',
+    en: 'Tools',
+  },
+  'connectors.mcp.noTools': {
+    zh: '没有工具（先启动服务器）',
+    en: 'No tools (start the server first)',
+  },
+  'connectors.mcp.logs': {
+    zh: '日志',
+    en: 'Logs',
+  },
+  'connectors.mcp.noLogs': {
+    zh: '暂无日志',
+    en: 'No logs yet',
+  },
+  'connectors.mcp.config': {
+    zh: '配置文件',
+    en: 'Config',
+  },
+  'connectors.mcp.saved': {
+    zh: '已保存并重载',
+    en: 'Saved and reloaded',
+  },
+  'connectors.import.body': {
+    zh: '把 opencode 的历史会话导入到当前 daemon（只读源库，不复制）。',
+    en: 'Import opencode sessions into this daemon (read-only source, nothing copied).',
+  },
+  'connectors.import.scan': {
+    zh: '预扫描',
+    en: 'Scan',
+  },
+  'connectors.import.run': {
+    zh: '开始导入',
+    en: 'Import',
+  },
+  'connectors.import.scanned': {
+    zh: '可导入 {sessions} 个会话、{messages} 条消息',
+    en: '{sessions} sessions / {messages} messages available',
+  },
+  'connectors.import.done': {
+    zh: '导入完成',
+    en: 'Import finished',
+  },
+  'connectors.import.state': {
+    zh: '状态',
+    en: 'State',
+  },
+  'connectors.import.running': {
+    zh: '导入中…',
+    en: 'Importing…',
+  },
+  'connectors.import.idle': {
+    zh: '空闲',
+    en: 'Idle',
+  },
+  'connectors.import.sessions': {
+    zh: '会话',
+    en: 'Sessions',
+  },
+  'connectors.import.messages': {
+    zh: '消息',
+    en: 'Messages',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */

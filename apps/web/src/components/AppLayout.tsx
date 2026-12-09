@@ -21,6 +21,7 @@ import { RemoteSheet } from './RemoteSheet';
 import { SessionList } from './SessionList';
 import { StatusPill } from './StatusPill';
 import { TerminalPanel } from './TerminalPanel';
+import { ConnectorsDialog } from './ConnectorsDialog';
 import { ThemeToggle } from './ThemeToggle';
 import { Toasts } from './Toasts';
 
@@ -181,6 +182,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
   const [remotePrefill, setRemotePrefill] = useState<RemotePrefill | null>(null);
   /** 「远程机器」: the way back to an already-paired/open remote. */
   const [machinesOpen, setMachinesOpen] = useState(false);
+  const [connectorsOpen, setConnectorsOpen] = useState(false);
 
   // The tray's 「连接远程…」 lands here when a host window is open.
   useEffect(() => {
@@ -405,6 +407,15 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
           >
             {t('app.disconnectShort')}
           </button>
+          <button
+            type="button"
+            className="btn small ghost topbar-connectors"
+            data-testid="connectors-open"
+            title={t('connectors.short')}
+            onClick={() => setConnectorsOpen(true)}
+          >
+            ◇ {t('connectors.short')}
+          </button>
           <TopbarMoreMenu
             onDisconnect={disconnectNow}
             onOpenMachines={() => setMachinesOpen(true)}
@@ -516,6 +527,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
         onOpenPairing={openPairingForm}
       />
       <RemoteSheet open={remoteOpen} onClose={closeRemoteSheet} prefill={remotePrefill} />
+      {connectorsOpen && <ConnectorsDialog onClose={() => setConnectorsOpen(false)} />}
     </div>
   );
 }
