@@ -676,6 +676,7 @@ class Store(Protocol):
     async def list_all_messages(self, session_id: str) -> list[dict[str, Any]]: ...
 
     async def update_message(self, message_id: str, **fields: Any) -> None: ...
+    async def reset_running_sessions(self) -> list[str]: ...
 
     # parts
     async def upsert_part(self, row: dict[str, Any]) -> None: ...
@@ -1460,6 +1461,21 @@ class SqliteStore:
                     found.add(needle)
                     break
         return found
+
+    async def reset_running_sessions(self) -> list[str]:
+        """Boot reconciliation: a turn cannot outlive the process.
+
+        A daemon stopped (or crashed) mid-turn leaves ``status='running'`` on the
+        session row; every client then shows a spinner forever and the
+        conversation looks stalled. Nothing is running after a restart, so the
+        rows are reset here, once, before the first read.
+        """
+        cursor = await self.db.execute("SELECT id FROM sessions WHERE status='running'")
+        ids = [str(row["id"]) for row in await cursor.fetchall()]
+        if ids:
+            await self.db.execute("UPDATE sessions SET status='idle' WHERE status='running'")
+            await self.db.commit()
+        return ids
 
     async def update_message(self, message_id: str, **fields: Any) -> None:
         updates = {k: v for k, v in fields.items() if k in _MESSAGE_FIELDS}

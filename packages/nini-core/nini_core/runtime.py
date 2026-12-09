@@ -814,6 +814,11 @@ class RuntimeBase:
         if self._started:
             return
         await self.store.open()
+        # Contract §28: a turn cannot outlive the process. Reset sessions that
+        # still say "running" (a stop/crash mid-turn) and label their half-written
+        # assistant row, so a client shows the real reason instead of a spinner
+        # over an empty reply.
+        await self._reconcile_interrupted_turns()
         await self.bus.start()
         if self.mcp is not None:
             # A broken connector is reported in ``mcp.status()``; it must not
@@ -825,6 +830,51 @@ class RuntimeBase:
             # answer `/health`. `refresh_skills` never raises.
             self._skill_refresh_task = asyncio.create_task(self.refresh_skills())
         self._started = True
+
+    async def _reconcile_interrupted_turns(self) -> None:
+        """Reset stale `running` sessions after a restart (contract §28).
+
+        Only a *session row* survives a restart, so this is the one place that
+        knows a turn was cut off. The reset itself is idempotent; the assistant
+        row gets an honest `interrupted` code when it never produced any text —
+        a partial answer that did stream is left untouched.
+        """
+        reset = getattr(self.store, "reset_running_sessions", None)
+        if not callable(reset):
+            return
+        try:
+            interrupted = await reset()
+        except Exception:  # noqa: BLE001 - boot must not fail on a stale row
+            log.warning("could not reset stale running sessions", exc_info=True)
+            return
+        for session_id in interrupted:
+            try:
+                rows = await self.store.list_messages(session_id, limit=1)
+            except Exception:  # noqa: BLE001
+                rows = []
+            if not rows:
+                continue
+            row = rows[-1]
+            if (row.get("role") or "") != "assistant":
+                continue
+            parts = await self.store.list_parts(row["id"])
+            if any(
+                (part.get("type") == "text") and (part.get("text") or "").strip()
+                for part in parts
+            ):
+                continue
+            data = dict(row.get("data") or {})
+            if data.get("error"):
+                continue
+            data["error"] = "interrupted"
+            data.setdefault("detail", "daemon stopped or restarted during the turn")
+            await self.store.update_message(row["id"], data=data)
+        if interrupted:
+            log.info(
+                "reset %d session(s) that were running across a restart: %s",
+                len(interrupted),
+                ", ".join(interrupted[:5]),
+            )
 
     async def stop(self) -> None:
         # Contract §28: a stopping daemon must not start a queued turn while the
