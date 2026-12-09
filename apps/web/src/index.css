@@ -9621,6 +9621,11 @@ button.context-chip[aria-expanded='true'] {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
+/* Grid children default to min-width:auto, so one long commit subject would
+   stretch its column past the window and hide the other side. */
+.git-divergence-cols > div {
+  min-width: 0;
+}
 .git-divergence-label {
   font-size: 11px;
   color: var(--text-muted);

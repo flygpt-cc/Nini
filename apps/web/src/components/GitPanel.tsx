@@ -76,6 +76,14 @@ export function GitPanel() {
     void refresh();
   }, [open, refresh]);
 
+  // Switching to a session in another repository must not show the previous
+  // repo's rows: compare the root and re-read once (still no timer).
+  const probeRoot = useStore((state) => state.gitProbe?.root ?? '');
+  useEffect(() => {
+    if (!open || !probeRoot) return;
+    if (status?.root && status.root !== probeRoot) void refresh();
+  }, [open, probeRoot, status?.root, refresh]);
+
   // Coming back to the tab re-reads once (the repo may have changed while away),
   // still without a timer.
   useEffect(() => {
@@ -227,56 +235,70 @@ export function GitPanel() {
               </div>
             ))
           )
-        ) : branches.length === 0 ? (
-          <p className="git-muted">{t('git.empty.branches')}</p>
         ) : (
-          <ul className="git-branches">
-            {branches.map((branch) => (
-              <li key={branch.name} className={clsx(branch.current && 'is-current')}>
-                <span className="git-branch-name">{branch.name}</span>
-                {branch.current && <span className="git-branch-tag">{t('git.branch.current')}</span>}
-                <span className="git-branch-track">{branchTrackingLabel(branch)}</span>
-                <code className="git-branch-sha">{branch.sha}</code>
-              </li>
-            ))}
-          </ul>
+          <>
+            {/* 与远程的差异排在分支列表**上面**：分支可能有上百个，版本差异是
+                打开这一页最先要看的东西，不能埋在列表底部。 */}
+            {status.upstream ? (
+              <div className="git-divergence" data-testid="git-divergence">
+                <h4>{t('git.divergence.title', { upstream: status.upstream })}</h4>
+                <div className="git-divergence-cols">
+                  <div>
+                    <span className="git-divergence-label">
+                      {t('git.divergence.ahead', { n: status.ahead })}
+                    </span>
+                    {status.aheadCommits.length === 0 ? (
+                      <p className="git-muted small">{t('git.divergence.none')}</p>
+                    ) : (
+                      <ul>
+                        {status.aheadCommits.map((commit) => (
+                          <li key={commit.sha}>
+                            <code>{commit.sha}</code> {commit.subject}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div>
+                    <span className="git-divergence-label">
+                      {t('git.divergence.behind', { n: status.behind })}
+                    </span>
+                    {status.behindCommits.length === 0 ? (
+                      <p className="git-muted small">{t('git.divergence.none')}</p>
+                    ) : (
+                      <ul>
+                        {status.behindCommits.map((commit) => (
+                          <li key={commit.sha}>
+                            <code>{commit.sha}</code> {commit.subject}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="git-muted">{t('git.noUpstream')}</p>
+            )}
+            {branches.length === 0 ? (
+              <p className="git-muted">{t('git.empty.branches')}</p>
+            ) : (
+              <ul className="git-branches">
+                {branches.map((branch) => (
+                  <li key={branch.name} className={clsx(branch.current && 'is-current')}>
+                    <span className="git-branch-name">{branch.name}</span>
+                    {branch.current && (
+                      <span className="git-branch-tag">{t('git.branch.current')}</span>
+                    )}
+                    <span className="git-branch-track">{branchTrackingLabel(branch)}</span>
+                    <code className="git-branch-sha">{branch.sha}</code>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
         )}
 
-        {tab === 'branches' && status?.upstream && (
-          <div className="git-divergence" data-testid="git-divergence">
-            <h4>{t('git.divergence.title', { upstream: status.upstream })}</h4>
-            <div className="git-divergence-cols">
-              <div>
-                <span className="git-divergence-label">{t('git.divergence.ahead', { n: status.ahead })}</span>
-                {status.aheadCommits.length === 0 ? (
-                  <p className="git-muted small">{t('git.divergence.none')}</p>
-                ) : (
-                  <ul>
-                    {status.aheadCommits.map((commit) => (
-                      <li key={commit.sha}>
-                        <code>{commit.sha}</code> {commit.subject}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              <div>
-                <span className="git-divergence-label">{t('git.divergence.behind', { n: status.behind })}</span>
-                {status.behindCommits.length === 0 ? (
-                  <p className="git-muted small">{t('git.divergence.none')}</p>
-                ) : (
-                  <ul>
-                    {status.behindCommits.map((commit) => (
-                      <li key={commit.sha}>
-                        <code>{commit.sha}</code> {commit.subject}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
 
       <div

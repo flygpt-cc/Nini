@@ -1704,6 +1704,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '远程领先（{n} 个提交）',
     en: 'Remote ahead ({n} commits)',
   },
+  'git.noUpstream': {
+    zh: '当前分支没有上游分支（未与远程关联）',
+    en: 'This branch has no upstream (not linked to a remote)',
+  },
   'git.divergence.none': {
     zh: '无',
     en: 'None',
