@@ -98,6 +98,22 @@ test('1. opening the file panel roots the tree at the session cwd, not the works
   assert.ok(!client.calls[0].url.includes('root=%2FUsers%2Fjerry%2F.nini'));
 });
 
+/* 1b. cwd 在工作区/项目之外 → 回退 workspace，不发非法 root ------------------ */
+
+test('1b. a session cwd outside every root falls back to the daemon workspace', () => {
+  // An ACP agent (opencode) can start in `$HOME`; the daemon workspace is the
+  // repo. Sending `?root=/Users/jerry` answers 403 root_not_allowed, so the
+  // panel must drop the root and show the workspace, with an explanation.
+  const location = sessionPath.fileRootFor({ cwd: '/Users/jerry' }, fullContext());
+  assert.equal(location.root, null, 'no invalid ?root= on the wire');
+  assert.equal(location.ceiling, null);
+  assert.equal(location.outside, true);
+  assert.equal(location.cwd, '/Users/jerry');
+  // Inside a root (the project or the workspace) nothing falls back.
+  assert.equal(sessionPath.fileRootFor({ cwd: PROJECT }, fullContext()).outside, false);
+  assert.equal(sessionPath.fileRootFor({ cwd: WORKSPACE }, fullContext()).outside, false);
+});
+
 /* 2. 切换会话 → 根跟着换 ---------------------------------------------------- */
 
 test('2. switching sessions moves the root to the new session cwd (and resets navigation)', () => {
@@ -215,7 +231,7 @@ test('6. a running terminal keeps its own directory across a session switch', ()
 
 test('7. no session falls back to the daemon workspace, byte-identical to before', async () => {
   const location = sessionPath.fileRootFor(undefined, fullContext());
-  assert.deepEqual(location, { root: null, ceiling: null, cwd: null });
+  assert.deepEqual(location, { root: null, ceiling: null, cwd: null, outside: false });
 
   // `root: null` → the query is exactly what `NiniClient.fileTree` sent before.
   assert.equal(
@@ -241,7 +257,7 @@ test('8. a daemon without `files.roots` keeps the legacy (no root) request', () 
     projects: [{ id: 'prj_shop', path: PROJECT }],
     capabilities: ['files', 'pty'],
   });
-  assert.deepEqual(legacy, { root: null, ceiling: null, cwd: `${PROJECT}/src` });
+  assert.deepEqual(legacy, { root: null, ceiling: null, cwd: `${PROJECT}/src`, outside: false });
   assert.equal(
     sessionPath.fileTreeUrl({ root: legacy.root, path: '.', depth: 1 }),
     '/api/files/tree?path=.&depth=1',

@@ -133,6 +133,7 @@ class WriteFileIn(BaseModel):
 
 class PtyIn(BaseModel):
     cwd: str | None = None
+    session: str | None = None
     cols: int = 80
     rows: int = 24
 
@@ -2492,51 +2493,105 @@ async def resolve_permission(
 # --------------------------------------------------------------------- files
 # R2.1: every route takes an optional `root=<abs path>` (default = the daemon
 # workspace, byte-identical to the pre-R2 behaviour). The value is validated
-# against `workspace ∪ projects.path`, so a client with a session in a
-# registered project root reads *that* tree instead of 403-ing.
-async def _files_of(request: Request, root: str | None) -> FileService:
-    return await request.app.state.files.scoped(root)
+# against `workspace ∪ projects.path`, plus the **active session's cwd**
+# (`session=<id>`, user decision 2026-12-09): a session's mapped directory is not
+# a boundary, so an ACP agent that runs in `$HOME` still gets its tree.
+async def _files_of(request: Request, root: str | None, session: str | None = None) -> FileService:
+    extra: list[str] = []
+    if session:
+        try:
+            row = await runtime_of(request).get_session(session)
+        except Exception:  # noqa: BLE001 - an unknown id just skips the extra root
+            row = None
+        cwd = getattr(row, "cwd", None)
+        if isinstance(cwd, str) and cwd:
+            extra.append(cwd)
+    return await request.app.state.files.scoped(root, extra=extra)
 
 
 @router.get("/files/tree")
 async def file_tree(
-    request: Request, path: str = ".", depth: int = 2, root: str | None = None
+    request: Request,
+    path: str = ".",
+    depth: int = 2,
+    root: str | None = None,
+    session: str | None = None,
 ) -> dict[str, Any]:
-    return (await _files_of(request, root)).tree(path, depth=depth)
+    return (await _files_of(request, root, session)).tree(path, depth=depth)
 
 
 @router.get("/files/search")
 async def file_search(
-    request: Request, q: str = "", limit: int = 20, root: str | None = None
+    request: Request,
+    q: str = "",
+    limit: int = 20,
+    root: str | None = None,
+    session: str | None = None,
 ) -> dict[str, Any]:
     """`@` completion backend: fuzzy paths inside the root, best first."""
 
-    return (await _files_of(request, root)).search(q, limit=limit)
+    return (await _files_of(request, root, session)).search(q, limit=limit)
 
 
 @router.get("/files/content")
-async def file_content(request: Request, path: str, root: str | None = None) -> dict[str, Any]:
-    return (await _files_of(request, root)).read(path)
+async def file_content(
+    request: Request, path: str, root: str | None = None, session: str | None = None
+) -> dict[str, Any]:
+    return (await _files_of(request, root, session)).read(path)
 
 
 @router.put("/files/content")
 async def write_file(
-    request: Request, body: WriteFileIn, root: str | None = None
+    request: Request,
+    body: WriteFileIn,
+    root: str | None = None,
+    session: str | None = None,
 ) -> dict[str, Any]:
-    return (await _files_of(request, root)).write(body.path, body.content, body.expected_hash)
+    return (await _files_of(request, root, session)).write(
+        body.path, body.content, body.expected_hash
+    )
 
 
 @router.get("/files/diff")
-async def file_diff(request: Request, path: str = ".", root: str | None = None) -> dict[str, Any]:
-    return (await _files_of(request, root)).diff(path)
+async def file_diff(
+    request: Request,
+    path: str = ".",
+    root: str | None = None,
+    session: str | None = None,
+) -> dict[str, Any]:
+    return (await _files_of(request, root, session)).diff(path)
 
 
 # --------------------------------------------------------------------- pty
 @router.post("/pty")
 async def create_pty(request: Request, body: PtyIn | None = None) -> dict[str, Any]:
     payload = body or PtyIn()
+    # User decision 2026-12-09: a session's mapped directory is not a boundary,
+    # so a terminal opened at its cwd skips the workspace/project check. Prefer
+    # the explicit `session`; fall back to matching `cwd` against known sessions
+    # so a client that has not been updated yet still works.
+    extra: list[str] = []
+    runtime = runtime_of(request)
+    if payload.session:
+        try:
+            row = await runtime.get_session(payload.session)
+        except Exception:  # noqa: BLE001 - unknown id just skips the extra root
+            row = None
+        cwd = getattr(row, "cwd", None)
+        if isinstance(cwd, str) and cwd:
+            extra.append(cwd)
+    elif payload.cwd:
+        try:
+            sessions = await runtime.list_sessions(limit=200)
+        except Exception:  # noqa: BLE001
+            sessions = []
+        for row in sessions:
+            cwd = getattr(row, "cwd", None)
+            if isinstance(cwd, str) and cwd == payload.cwd:
+                extra.append(cwd)
+                break
     handle = await request.app.state.pty.create(
-        cwd=payload.cwd, cols=payload.cols, rows=payload.rows
+        cwd=payload.cwd, cols=payload.cols, rows=payload.rows, extra=extra
     )
     return {
         "pty_id": handle.id,

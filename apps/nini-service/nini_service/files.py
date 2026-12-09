@@ -12,7 +12,7 @@ import os
 import shutil
 import subprocess
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,11 @@ SEARCH_MAX_QUERY = 200
 
 def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _inside(base: Path, target: Path) -> bool:
+    """`target` is *base* or below it (both already resolved)."""
+    return target == base or base in target.parents
 
 
 def _ignored_dir(name: str) -> bool:
@@ -116,14 +121,20 @@ class FileService:
         self._index: list[tuple[str, str, str, str]] | None = None
         self._index_at = 0.0
 
-    async def scoped(self, root: str | None) -> FileService:
+    async def scoped(
+        self,
+        root: str | None,
+        *,
+        extra: Sequence[str | Path] = (),
+    ) -> FileService:
         """The service for one ``?root=`` value (R2.1), ``self`` when absent.
 
         Absent/blank `root` is the workspace and returns **this** object, so a
         legacy client gets byte-identical paths (and the same search cache). A
-        given root must be inside the writable set, otherwise the same
-        ``403 root_not_allowed`` as a session cwd; the returned service is a
-        fresh instance rooted there, so relative paths resolve against it and an
+        given root must be inside the writable set **or** inside one of `extra`
+        (the active session's cwd — user decision 2026-12-09: the session's
+        mapped directory is not a boundary). The returned service is a fresh
+        instance rooted there, so relative paths resolve against it and an
         absolute path can still not climb out (existing 403 semantics).
         """
         raw = (root or "").strip()
@@ -139,7 +150,10 @@ class FileService:
             candidate = self.root / candidate
         resolved = real_path(candidate)
         writable = await self._roots()
-        if not writable.contains(resolved):
+        allowed = writable.contains(resolved) or any(
+            _inside(real_path(Path(item).expanduser()), resolved) for item in extra
+        )
+        if not allowed:
             raise RootNotAllowed(
                 f"{resolved} is not inside the daemon workspace or a registered project root",
                 path=resolved,

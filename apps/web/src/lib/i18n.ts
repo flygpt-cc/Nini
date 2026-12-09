@@ -2394,6 +2394,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '读取文件树失败：{message}',
     en: 'Could not read the file tree: {message}',
   },
+  'file.outsideWorkspace': {
+    zh: '这个会话的目录 {path} 不在工作区或已注册项目内，已改为显示工作区。可在终端运行 `nini workspace add {path}` 把它加进来。',
+    en: 'This session runs in {path}, outside the daemon workspace and registered projects, so the workspace is shown instead. Run `nini workspace add {path}` to include it.',
+  },
   'file.refresh': {
     zh: '刷新文件树',
     en: 'Refresh the file tree',

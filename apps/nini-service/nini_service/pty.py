@@ -21,7 +21,7 @@ import termios
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -93,8 +93,15 @@ class PtyManager:
         self._sessions: dict[str, PtyHandle] = {}
 
     # ------------------------------------------------------------------ lifecycle
-    async def create(self, cwd: str | None = None, cols: int = 80, rows: int = 24) -> PtyHandle:
-        cwd_path = self._resolve_cwd(cwd, await self._root_set())
+    async def create(
+        self,
+        cwd: str | None = None,
+        cols: int = 80,
+        rows: int = 24,
+        *,
+        extra: Sequence[str | Path] = (),
+    ) -> PtyHandle:
+        cwd_path = self._resolve_cwd(cwd, await self._root_set(), extra=extra)
         cols = _clamp(cols, 2, 500, 80)
         rows = _clamp(rows, 2, 300, 24)
         master, slave = pty.openpty()
@@ -272,17 +279,32 @@ class PtyManager:
         except Exception:  # noqa: BLE001 - a broken registry must not break terminals
             return RootSet(self.workspace, ())
 
-    def _resolve_cwd(self, cwd: str | None, roots: RootSet) -> Path:
-        return resolve_shell_cwd(cwd, roots)
+    def _resolve_cwd(
+        self,
+        cwd: str | None,
+        roots: RootSet,
+        *,
+        extra: Sequence[str | Path] = (),
+    ) -> Path:
+        return resolve_shell_cwd(cwd, roots, extra=extra)
 
 
-def resolve_shell_cwd(cwd: str | None, roots: RootSet) -> Path:
+def resolve_shell_cwd(
+    cwd: str | None,
+    roots: RootSet,
+    *,
+    extra: Sequence[str | Path] = (),
+) -> Path:
     """A terminal (or a background job) may open in any writable root (R4.2).
 
     A refusal is ``403 root_not_allowed`` with the registry's `hint` and the
     rejected `path` on the body, so a client can print "nini workspace add
     <path>" instead of an HTTP status. Older daemons answered the same 403
     with `code: forbidden`; both are handled by clients.
+
+    ``extra`` is the active session's cwd (user decision 2026-12-09): a session's
+    mapped directory is not a boundary, so an ACP agent that runs in ``$HOME``
+    still gets its terminal.
 
     Shared by :class:`~nini_service.pty.PtyManager` and
     :mod:`nini_service.shelljobs` on purpose: a background command must be
@@ -292,15 +314,26 @@ def resolve_shell_cwd(cwd: str | None, roots: RootSet) -> Path:
     try:
         resolved = roots.resolve(cwd)
     except RootNotAllowed as exc:
-        raise ApiError(
-            403,
-            "root_not_allowed",
-            str(exc),
-            extra={"hint": exc.hint, **({"path": exc.path} if exc.path else {})},
-        ) from None
+        candidate = None
+        if cwd:
+            candidate = Path(cwd).expanduser().resolve()
+            if not any(_within(Path(item).expanduser().resolve(), candidate) for item in extra):
+                candidate = None
+        if candidate is None or not candidate.is_dir():
+            raise ApiError(
+                403,
+                "root_not_allowed",
+                str(exc),
+                extra={"hint": exc.hint, **({"path": exc.path} if exc.path else {})},
+            ) from None
+        return candidate
     if not resolved.is_dir():
         raise forbidden(f"cwd {cwd!r} is not a directory")
     return resolved
+
+
+def _within(base: Path, target: Path) -> bool:
+    return target == base or base in target.parents
 
 
 def _clamp(value: Any, low: int, high: int, fallback: int) -> int:

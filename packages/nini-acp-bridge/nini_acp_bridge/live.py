@@ -1,0 +1,169 @@
+"""Live mirror of opencode's own event stream (user decision 2026-12-09).
+
+ACP is point-to-point: `session/update` only reaches the client that called
+`session/prompt`, so a turn driven by opencode's TUI/CLI never reaches Nini's
+bridge. opencode also runs a local HTTP service (`opencode serve --service`)
+that publishes a **complete** live feed at `GET /api/event` (SSE):
+
+    session.status            running / idle
+    session.execution.*       started / succeeded / failed / interrupted
+    session.text.delta        body chunks
+    session.reasoning.delta   reasoning chunks
+    session.tool.*            tool calls and results
+    permission.asked          approvals
+
+Discovery: opencode writes `$XDG_STATE_HOME/opencode/service.json`
+(`{url, pid, password, ...}` by default `~/.local/state/opencode/service.json`).
+Auth is HTTP Basic `opencode:<password>` (the same scheme its own client uses).
+
+This module only **reads** that stream. It never starts or stops the service.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+DEFAULT_BACKOFF: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0)
+CONNECT_TIMEOUT = 10.0
+
+
+@dataclass(frozen=True, slots=True)
+class Service:
+    """One running opencode HTTP service."""
+
+    url: str
+    password: str
+    pid: int = 0
+
+
+def state_dir(environ: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    raw = (env.get("XDG_STATE_HOME") or "").strip()
+    base = Path(raw).expanduser() if raw else Path.home() / ".local" / "state"
+    return base / "opencode"
+
+
+def discover(
+    environ: Mapping[str, str] | None = None,
+    state: Path | None = None,
+) -> Service | None:
+    """Read the newest `service.json`; `None` when nothing usable is registered."""
+
+    path = (state or state_dir(environ)) / "service.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, Mapping):
+        return None
+    url = raw.get("url")
+    password = raw.get("password")
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return None
+    if not isinstance(password, str) or not password:
+        return None
+    pid = raw.get("pid")
+    return Service(
+        url=url.rstrip("/"),
+        password=password,
+        pid=int(pid) if isinstance(pid, (int, float)) else 0,
+    )
+
+
+def basic_auth(password: str) -> str:
+    token = base64.b64encode(f"opencode:{password}".encode()).decode("ascii")
+    return f"Basic {token}"
+
+
+class EventStream:
+    """One reconnecting subscription to `GET {url}/api/event`."""
+
+    def __init__(
+        self,
+        service: Service,
+        *,
+        backoff: tuple[float, ...] = DEFAULT_BACKOFF,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.service = service
+        self.backoff = tuple(backoff) or (1.0,)
+        self._client = client
+
+    async def events(self) -> AsyncIterator[dict[str, Any]]:
+        attempt = 0
+        while True:
+            try:
+                async for event in self._once():
+                    attempt = 0
+                    yield event
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - any failure means "redial"
+                delay = self.backoff[min(attempt, len(self.backoff) - 1)]
+                attempt += 1
+                await asyncio.sleep(delay)
+
+    async def _once(self) -> AsyncIterator[dict[str, Any]]:
+        headers = {
+            "accept": "text/event-stream",
+            "authorization": basic_auth(self.service.password),
+        }
+        timeout = httpx.Timeout(CONNECT_TIMEOUT, read=None)
+        client = self._client
+        if client is None:
+            async with httpx.AsyncClient(timeout=timeout) as owned:
+                async with owned.stream(
+                    "GET", f"{self.service.url}/api/event", headers=headers
+                ) as response:
+                    async for event in _events(response):
+                        yield event
+            return
+        async with client.stream(
+            "GET", f"{self.service.url}/api/event", headers=headers
+        ) as response:
+            async for event in _events(response):
+                yield event
+
+
+async def _events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
+    """Decode SSE frames into their `data:` JSON objects (comments ignored)."""
+
+    if response.status_code != 200:
+        body = (await response.aread())[:200]
+        raise RuntimeError(f"opencode event stream HTTP {response.status_code}: {body!r}")
+    data: list[str] = []
+    async for line in response.aiter_lines():
+        if not line:
+            if data:
+                payload = "\n".join(data)
+                data.clear()
+                try:
+                    event = json.loads(payload)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    yield event
+            continue
+        if line.startswith(":"):  # heartbeat
+            continue
+        if line.startswith("data:"):
+            data.append(line[5:].lstrip())
+    if data:
+        try:
+            event = json.loads("\n".join(data))
+        except ValueError:
+            return
+        if isinstance(event, dict):
+            yield event
+
+
+__all__ = ["DEFAULT_BACKOFF", "EventStream", "Service", "basic_auth", "discover", "state_dir"]

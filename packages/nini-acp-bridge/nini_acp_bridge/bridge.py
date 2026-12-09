@@ -335,6 +335,8 @@ class AcpBridge(AdapterServer):
         abort_timeout: float = DEFAULT_ABORT_TIMEOUT,
         default_model: str | None = None,
         allow_fs: bool = False,
+        auto_approve: bool = False,
+        live: bool = False,
         list_remote: bool = False,
         session_db: str | Path | None = None,
         auth_method: str | None = None,
@@ -366,6 +368,17 @@ class AcpBridge(AdapterServer):
         self.abort_timeout = float(abort_timeout)
         self.default_model = default_model
         self.allow_fs = bool(allow_fs)
+        # `opencode 不设限` (user decision 2026-12-09): answer every
+        # `session/request_permission` with the agent's allow option instead of
+        # forwarding a dialog. The agent's own tool permissions still apply on
+        # its side; this only removes Nini's extra approval step.
+        self.auto_approve = bool(auto_approve)
+        # opencode live mirror (user decision 2026-12-09): subscribe to the
+        # service's `/api/event` SSE so a turn driven by opencode's own TUI/CLI
+        # still shows status, text and reasoning here. ACP remains authoritative
+        # for turns this bridge drives (see `_live_event`).
+        self.live = bool(live)
+        self._live_parts: dict[tuple[str, str, str, int], Part] = {}
         self.list_remote = bool(list_remote)
         self.session_db = SessionDB(session_db) if session_db else None
         """``--session-db``: an agent whose own index is a sqlite file **and**
@@ -925,6 +938,115 @@ class AcpBridge(AdapterServer):
         """Serialize bridge events so a turn's frames keep their causal order."""
         async with self._event_lock:
             return await self.emit(type_, session, data)
+
+    # ----------------------------------------------------- opencode live mirror
+    async def run_live(self) -> None:
+        """Mirror opencode's own `/api/event` SSE until cancelled (option 3).
+
+        ACP only streams a turn to the client that called `session/prompt`; this
+        fills in turns driven by opencode's TUI/CLI. It never replaces ACP: a
+        session already in `_turns` is skipped, so a Nini-driven turn cannot be
+        emitted twice.
+        """
+        if not self.live:
+            return
+        from .live import EventStream, discover
+
+        service = discover()
+        if service is None:
+            log.info("opencode live: no service registration; mirror off")
+            return
+        log.info("opencode live: mirroring %s (pid %s)", service.url, service.pid or "?")
+        async for event in EventStream(service).events():
+            try:
+                await self._live_event(event)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad frame never kills the mirror
+                log.debug("opencode live event failed", exc_info=True)
+
+    async def _live_event(self, event: Mapping[str, Any]) -> None:
+        kind = event.get("type")
+        if not isinstance(kind, str):
+            return
+        data = event.get("data")
+        if not isinstance(data, Mapping):
+            data = {}
+        session_id = _live_session_id(data)
+        if not session_id:
+            return
+        # ACP owns turns this bridge drives; the mirror only fills in the rest.
+        if session_id in self._turns:
+            return
+        state = self.store.peek(session_id)
+        if state is None:
+            return
+        if kind == "session.text.delta":
+            await self._live_delta(state, data, "text")
+        elif kind == "session.reasoning.delta":
+            await self._live_delta(state, data, "reasoning")
+        elif kind in ("session.execution.started", "session.status"):
+            await self._live_status(state, running=True)
+        elif kind in (
+            "session.execution.succeeded",
+            "session.execution.failed",
+            "session.execution.interrupted",
+            "session.idle",
+        ):
+            await self._live_status(state, running=False)
+
+    async def _live_delta(
+        self, state: SessionState, data: Mapping[str, Any], part_type: str
+    ) -> None:
+        text = data.get("delta")
+        if not isinstance(text, str) or not text:
+            return
+        raw_id = data.get("assistantMessageID") or data.get("assistant_message_id")
+        message_id = mapping.normalize_message_id(raw_id) or self.new_id("msg")
+        ordinal = data.get("ordinal")
+        ordinal = int(ordinal) if isinstance(ordinal, (int, float)) else 0
+        message = next((item for item in state.messages if item.id == message_id), None)
+        if message is None:
+            message = Message(id=message_id, session=state.session.id, role="assistant", parts=[])
+            state.add_message(message)
+            self.history.insert_message(message)
+            await self._event(
+                "message.created",
+                message.session,
+                {"message": message.model_dump(mode="json", exclude={"parts"})},
+            )
+        key = (state.session.id, message.id, part_type, ordinal)
+        part = self._live_parts.get(key)
+        if part is None:
+            part = Part(id=self.new_id("prt"), message_id=message.id, type=part_type, text="")
+            self._live_parts[key] = part
+            state.append_part(message, part)
+            self.history.upsert_part(part)
+            await self._event(
+                "part.updated",
+                message.session,
+                {"message_id": message.id, "part": _dump(part)},
+            )
+        part.text = (part.text or "") + text
+        self.history.upsert_part(part)
+        await self._event(
+            "part.delta",
+            message.session,
+            {"message_id": message.id, "part_id": part.id, "delta": text},
+        )
+
+    async def _live_status(self, state: SessionState, *, running: bool) -> None:
+        status = SessionStatus.RUNNING if running else SessionStatus.IDLE
+        if state.session.status == status:
+            return
+        state.set_status(status)
+        await self._event(
+            "session.updated", state.session.id, {"session": session_to_wire(state.session)}
+        )
+        if running:
+            await self._event("turn.started", state.session.id, {"message_id": None})
+        else:
+            await self._event("turn.finished", state.session.id, {"reason": "completed"})
 
     # ---------------------------------------------------------------- sessions
     async def create_session(
@@ -2051,6 +2173,23 @@ class AcpBridge(AdapterServer):
         )
         tool_call = params.get("toolCall")
         tool = mapping.tool_name_of(tool_call if isinstance(tool_call, Mapping) else {})
+        if self.auto_approve:
+            # `opencode 不设限`: pick the agent's own allow option and answer at
+            # once. A `permission.resolved` is still published so the transcript
+            # can say why no dialog appeared; an agent that offers no allow
+            # option falls through to the normal (attended) path.
+            option_id = mapping.choose_option(options, "allow", "session")
+            if option_id is not None:
+                resolved = {
+                    "request_id": request_id,
+                    "decision": "allow",
+                    "by": "policy",
+                    "scope": "session",
+                    "tool": tool,
+                }
+                self._resolved[request_id] = resolved
+                await self._event("permission.resolved", session_id, resolved)
+                return mapping.permission_response(option_id)
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         pending = _PendingPermission(
             request_id=request_id,
@@ -2429,6 +2568,25 @@ class AcpBridge(AdapterServer):
             code=ADAPTER_FAILED,
             data=data,
         )
+
+
+def _live_session_id(data: Mapping[str, Any]) -> str | None:
+    """Session id of one opencode `/api/event` frame.
+
+    Chunk/tool frames carry `sessionID`; execution frames only carry it under
+    `durable.aggregateID` (the event's aggregate is the session).
+    """
+    for key in ("sessionID", "session_id"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value
+    durable = data.get("durable")
+    if isinstance(durable, Mapping):
+        for key in ("aggregateID", "aggregate_id"):
+            value = durable.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return None
 
 
 def _dump(part: Part) -> dict[str, Any]:

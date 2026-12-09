@@ -75,10 +75,12 @@ function DiffView({ patch }: { patch: string }) {
  */
 function FileEditor({
   root,
+  session,
   path,
   onClose,
 }: {
   root: string | null;
+  session: string | null;
   path: string;
   onClose: () => void;
 }) {
@@ -109,7 +111,7 @@ function FileEditor({
       setLoading(true);
       setNotice(null);
       try {
-        const file = await fetchFileContent(transport, { root, path, signal });
+        const file = await fetchFileContent(transport, { root, session, path, signal });
         const bytes = new TextEncoder().encode(file.content).length;
         if (fileTooLarge(bytes, MAX_FILE_BYTES)) {
           throw new NiniApiError(
@@ -131,7 +133,7 @@ function FileEditor({
         setLoading(false);
       }
     },
-    [transport, root, path],
+    [transport, root, session, path],
   );
 
   // Leaving the file (or switching to another one) cancels its read.
@@ -144,7 +146,7 @@ function FileEditor({
   const openDiff = async () => {
     if (!transport) return;
     try {
-      const patch = await fetchFileDiff(transport, { root, path });
+      const patch = await fetchFileDiff(transport, { root, session, path });
       setDiff(patch);
       setMode('diff');
     } catch (error) {
@@ -167,6 +169,7 @@ function FileEditor({
     try {
       const result = await writeFileContent(transport, {
         root,
+        session,
         path,
         content: draft,
         expected_hash: hash || undefined,
@@ -281,12 +284,15 @@ function TreeEntry({
   node,
   depth,
   root,
+  session,
   onOpen,
 }: {
   node: FileNode;
   depth: number;
   /** Absolute `?root=` the panel opened; `null` = the daemon workspace. */
   root: string | null;
+  /** Active session id (`?session=`) so its cwd is a valid root. */
+  session: string | null;
   onOpen: (path: string) => void;
 }) {
   const transport = useStore((state) => state.transport);
@@ -339,6 +345,7 @@ function TreeEntry({
               node={child}
               depth={depth + 1}
               root={root}
+              session={session}
               onOpen={onOpen}
             />
           ))}
@@ -358,6 +365,10 @@ export function FilePanel() {
   const sessionCwd = useStore((state) =>
     state.activeSessionId ? (state.sessions[state.activeSessionId]?.cwd ?? null) : null,
   );
+  // The server treats this session's cwd as a valid `?root=` even when it sits
+  // outside the workspace (an ACP agent can run anywhere), and applies no
+  // in-session approval there.
+  const activeSessionId = useStore((state) => state.activeSessionId);
   const workspace = useStore((state) => state.server?.workspace ?? null);
   const projects = useStore((state) => state.projects);
   const capabilities = useStore((state) => state.server?.capabilities);
@@ -400,6 +411,7 @@ export function FilePanel() {
           // Depth 1: no prefetch. A directory's children load when the user
           // expands it, and only the paths they actually open cost a request.
           root: dir,
+          session: activeSessionId ?? null,
           path: '.',
           depth: 1,
           signal: controller.signal,
@@ -421,7 +433,7 @@ export function FilePanel() {
   }, [transport, fileVersion, reload, dir]);
 
   if (selected) {
-    return <FileEditor root={dir} path={selected} onClose={() => setSelected(null)} />;
+    return <FileEditor root={dir} session={activeSessionId ?? null} path={selected} onClose={() => setSelected(null)} />;
   }
 
   const up = parentDir(dir, location.ceiling);
@@ -477,6 +489,11 @@ export function FilePanel() {
           </nav>
         </div>
       )}
+      {location.outside && location.cwd ? (
+        <div className="banner" data-testid="file-outside-workspace">
+          {t('file.outsideWorkspace', { path: location.cwd })}
+        </div>
+      ) : null}
       {error && <div className="banner is-error">{t('file.treeError', { message: error })}</div>}
       {nodes === null && !error && <p className="muted small">{t('file.loading')}</p>}
       {nodes !== null && nodes.length === 0 && !error && (
@@ -485,7 +502,7 @@ export function FilePanel() {
       {nodes !== null && nodes.length > 0 && (
         <ul className="tree root">
           {nodes.map((node) => (
-            <TreeEntry key={node.path} node={node} depth={0} root={dir} onOpen={setSelected} />
+            <TreeEntry key={node.path} node={node} depth={0} root={dir} session={activeSessionId ?? null} onOpen={setSelected} />
           ))}
         </ul>
       )}

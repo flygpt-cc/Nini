@@ -1,6 +1,6 @@
 [project]
 name = "nini-workspace"
-version = "0.4.17"
+version = "0.4.18"
 description = "Nini — remote control for coding agents (monorepo root)"
 requires-python = ">=3.12"
 # Workspace root is not a package; listing members here makes plain `uv sync`

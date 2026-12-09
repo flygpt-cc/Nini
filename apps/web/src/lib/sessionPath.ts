@@ -149,6 +149,13 @@ export interface FileRoot {
   ceiling: string | null;
   /** 会话 cwd（没有会话 / 没有 cwd 时 `null`）。 */
   cwd: string | null;
+  /**
+   * 会话 cwd 不在工作区 / 任何已注册项目内（例如 ACP agent 在 `$HOME` 里启动的
+   * 会话）。此时 `root` 回退为 `null`（= daemon workspace），请求本身合法；面板
+   * 渲染一条 `file.outsideWorkspace` 提示，告诉用户可以用 `nini workspace add`
+   * 把该目录加进来。
+   */
+  outside: boolean;
 }
 
 /**
@@ -163,11 +170,11 @@ export function fileRootFor(
 ): FileRoot {
   const cwd = normalizePath(session?.cwd);
   const workspace = normalizePath(context.workspace);
-  if (!cwd) return { root: null, ceiling: null, cwd: null };
+  if (!cwd) return { root: null, ceiling: null, cwd: null, outside: false };
   if (!hasCapability(context.capabilities, FILES_ROOTS_CAPABILITY)) {
     // 老 daemon 忽略 `root`：发了也只会读到 workspace 的树，所以按老行为不传，
     // 并把「上一级」关掉（没有可靠的边界就不让用户越界）。
-    return { root: null, ceiling: null, cwd };
+    return { root: null, ceiling: null, cwd, outside: false };
   }
   const rootSet: (string | null | undefined)[] = [
     workspace,
@@ -176,8 +183,15 @@ export function fileRootFor(
       return typeof value === 'string' ? value : null;
     }),
   ];
-  const ceiling = deepestRoot(rootSet, cwd) ?? cwd;
-  return { root: cwd, ceiling, cwd };
+  const ceiling = deepestRoot(rootSet, cwd);
+  if (ceiling === null) {
+    // The cwd is outside the daemon workspace *and* every registered project
+    // (an ACP agent can run anywhere, e.g. `$HOME`). Sending it as `?root=`
+    // would be refused with `root_not_allowed`; fall back to the daemon
+    // workspace so the panel still opens, and let the UI explain why.
+    return { root: null, ceiling: null, cwd, outside: true };
+  }
+  return { root: cwd, ceiling, cwd, outside: false };
 }
 
 /**
@@ -210,6 +224,11 @@ function query(params: Array<[string, string | number | null | undefined]>): str
 export interface FileTarget {
   /** 绝对根（`?root=`）；`null`/缺省 = daemon workspace。 */
   root?: string | null;
+  /**
+   * 当前会话 id（`?session=`）。服务端据此把「该会话的 cwd」也当作合法根：
+   * 会话目录内不校验、不审批（opencode 会话的 cwd 可以在 workspace 之外）。
+   */
+  session?: string | null;
 }
 
 export interface FileTreeTarget extends FileTarget {
@@ -223,6 +242,7 @@ export function fileTreeUrl(input: FileTreeTarget = {}): string {
     ['path', input.path ?? '.'],
     ['depth', input.depth ?? 2],
     ['root', input.root],
+    ['session', input.session],
   ])}`;
 }
 
@@ -230,18 +250,23 @@ export function fileContentUrl(input: FileTarget & { path: string }): string {
   return `/api/files/content${query([
     ['path', input.path],
     ['root', input.root],
+    ['session', input.session],
   ])}`;
 }
 
-/** `PUT /api/files/content`：正文走 body，根走 query（与 `?root=` 同一规则）。 */
-export function fileWriteUrl(root?: string | null): string {
-  return `/api/files/content${query([['root', root]])}`;
+/** `PUT /api/files/content`：正文走 body，根/会话走 query（与 `?root=` 同一规则）。 */
+export function fileWriteUrl(root?: string | null, session?: string | null): string {
+  return `/api/files/content${query([
+    ['root', root],
+    ['session', session],
+  ])}`;
 }
 
 export function fileDiffUrl(input: FileTarget & { path?: string } = {}): string {
   return `/api/files/diff${query([
     ['path', input.path ?? '.'],
     ['root', input.root],
+    ['session', input.session],
   ])}`;
 }
 

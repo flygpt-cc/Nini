@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.18] - 2026-12-09
+
+### Added
+
+- **opencode live mirror** (`nini-acp-bridge --live`): subscribe to opencode's own
+  `GET /api/event` SSE and mirror `session.status` / `session.execution.*` /
+  `session.text.delta` / `session.reasoning.delta` / `session.tool.*` for turns
+  driven by opencode's TUI/CLI, which ACP never delivers to Nini. Turns Nini
+  drives stay on ACP (the mirror skips a session with an active turn), so no
+  frame is emitted twice. Discovery reads
+  `~/.local/state/opencode/service.json`; auth is HTTP Basic
+  `opencode:<password>`
+- `nini-acp-bridge --auto-approve`: answer `session/request_permission` with the
+  agent's allow option instead of forwarding a dialog, and publish
+  `permission.resolved{by:"policy"}` so the transcript can explain it
+
+### Changed
+
+- the file API and the terminal now accept the **active session's cwd** as a
+  valid root (`?session=<id>` on `/api/files/*`, `session` on `POST /api/pty`,
+  plus a server-side fallback that matches a known session cwd): a session's
+  mapped directory is not a security boundary, so an ACP agent running in
+  `$HOME` no longer breaks its file tree or terminal
+
 ## [0.4.17] - 2026-12-09
 
 ### Changed

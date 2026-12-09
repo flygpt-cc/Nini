@@ -152,7 +152,7 @@ test('工作区 diff 走服务端；未保存改动不发任何请求', () => {
   assert.equal((source.match(/fetchFileDiff\(/g) ?? []).length, 1, '只允许 openDiff 一个调用点');
   assert.match(
     source,
-    /const openDiff = async \(\) => \{[\s\S]*?await fetchFileDiff\(transport, \{ root, path \}\)/,
+    /const openDiff = async \(\) => \{[\s\S]*?await fetchFileDiff\(transport, \{ root, session, path \}\)/,
   );
   assert.match(source, /void openDiff\(\)/);
 

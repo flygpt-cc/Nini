@@ -43,6 +43,39 @@ def register(client: TestClient, path: Path) -> None:
     assert response.status_code == 200, response.text
 
 
+# ------------------------------------------------- active session's own cwd
+def test_scoped_accepts_the_active_session_cwd_outside_the_workspace(tmp_path: Path) -> None:
+    """User decision 2026-12-09: a session's mapped directory is not a boundary.
+
+    An ACP agent can run in `$HOME`; the file panel sends `?root=<that cwd>` with
+    `?session=<id>`, and the route passes the cwd as an extra root. Without the
+    extra it is the same `root_not_allowed` as before.
+    """
+
+    import asyncio
+
+    from nini_core.roots import RootNotAllowed, RootSet
+    from nini_service.files import FileService
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    outside = tmp_path / "home"
+    outside.mkdir()
+    (outside / "note.txt").write_text("hello\n", encoding="utf-8")
+
+    async def scenario() -> None:
+        service = FileService(workspace, roots=lambda: _roots(RootSet(workspace)))
+        with pytest.raises(RootNotAllowed):
+            await service.scoped(str(outside))
+        scoped = await service.scoped(str(outside), extra=[str(outside)])
+        assert scoped.read("note.txt")["content"] == "hello\n"
+
+    async def _roots(value: RootSet) -> RootSet:
+        return value
+
+    asyncio.run(scenario())
+
+
 # ------------------------------------------------------------------ old client
 def test_without_root_the_workspace_is_unchanged(
     local_client: TestClient, workspace: Path, project: Path

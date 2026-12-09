@@ -127,6 +127,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="advertise and serve ACP fs/read_text_file + fs/write_text_file (default: off)",
     )
     parser.add_argument(
+        "--auto-approve",
+        action="store_true",
+        help=(
+            "answer every session/request_permission with the agent's allow option "
+            "instead of forwarding a dialog (opencode 不设限)"
+        ),
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help=(
+            "mirror opencode's own /api/event SSE so turns driven by its TUI/CLI "
+            "show live status, text and reasoning here"
+        ),
+    )
+    parser.add_argument(
         "--list-remote",
         action="store_true",
         help=(
@@ -176,9 +192,13 @@ async def _serve(bridge: AcpBridge) -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
             loop.add_signal_handler(sig, main_task.cancel)
+    # opencode live mirror (option 3): a background SSE subscription. It is a
+    # side channel only — a failure there never takes the ACP stdio server down.
+    live_task = asyncio.create_task(bridge.run_live(), name="opencode-live")
     try:
         await bridge.run_stdio()
     except asyncio.CancelledError:
+        live_task.cancel()
         # `run_stdio`'s finally already awaited `on_shutdown`; nothing to add.
         logging.getLogger("nini_acp_bridge").info("bridge stopped by signal; ACP child reaped")
         # `run_stdio` reads stdin from a *daemon* thread that is still blocked in
@@ -225,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
         abort_timeout=args.abort_timeout,
         default_model=args.model,
         allow_fs=args.allow_fs,
+        auto_approve=args.auto_approve,
+        live=args.live,
         list_remote=args.list_remote,
         session_db=args.session_db,
         auth_method=args.acp_auth,
