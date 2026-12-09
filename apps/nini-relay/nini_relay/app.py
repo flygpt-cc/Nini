@@ -156,7 +156,12 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         configure_access_log()
 
     if registry is None:
-        registry = build_registry(settings.backend, redis_url=settings.redis_url, env=settings.env)
+        registry = build_registry(
+            settings.backend,
+            redis_url=settings.redis_url,
+            env=settings.env,
+            path=settings.registry_path,
+        )
 
     ctx = RelayContext(
         settings=settings,

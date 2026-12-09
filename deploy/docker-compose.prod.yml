@@ -58,6 +58,9 @@ services:
       NINI_RELAY_TRUST_PROXY: '1' # Caddy is the only ingress and sets X-Forwarded-For
       NINI_RELAY_BACKEND: ${NINI_RELAY_BACKEND:-memory}
       NINI_RELAY_REDIS_URL: ${NINI_RELAY_REDIS_URL:-redis://127.0.0.1:6379/0}
+      # `backend: file` keeps machines/tokens/codes in this SQLite file, so a
+      # recreated container does not unpair every client (mount it as a volume).
+      NINI_RELAY_REGISTRY_PATH: ${NINI_RELAY_REGISTRY_PATH:-/data/registry.db}
       NINI_RELAY_ENV: ${NINI_RELAY_ENV:-prod}
     healthcheck:
       test:
@@ -71,6 +74,10 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+    volumes:
+      # `NINI_RELAY_BACKEND=file` writes here; a named volume keeps it across
+      # `docker compose up -d` recreations (the whole point of the file backend).
+      - relay_data:/data
     networks:
       - edge
     logging:
@@ -136,6 +143,8 @@ networks:
     driver: bridge
 
 volumes:
+  relay_data:
+    name: nini-relay-data
   caddy_data:
     name: nini-caddy-data
   caddy_config:

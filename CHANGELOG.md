@@ -4,6 +4,12 @@
 
 ### Added
 
+- the relay can keep its state **on local disk** (`NINI_RELAY_BACKEND=file` +
+  `NINI_RELAY_REGISTRY_PATH`): machine keys, pairing-code hashes and reconnect
+  tokens go to one SQLite file, so a recreated relay container no longer unpairs
+  every client (they used to sit at 「重连中」 until a new code). The compose file
+  mounts a named volume for it; memory/redis backends are unchanged
+
 - a prompt typed in **opencode's own TUI** shows up in Nini within about a second:
   the HTTP adapter follows the same sqlite mirror at a low rate for the
   conversations a client has opened (the SSE stream carries only assistant

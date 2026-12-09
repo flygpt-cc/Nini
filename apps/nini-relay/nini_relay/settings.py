@@ -52,6 +52,8 @@ class Settings:
     # machine keys + code hashes). `env` is the redis key namespace: nini:{env}:
     backend: str = "memory"
     redis_url: str = "redis://127.0.0.1:6379/0"
+    # `backend = "file"`: where the SQLite registry lives (mount it as a volume).
+    registry_path: str = "~/.nini/relay/registry.db"
     env: str = "dev"
     # Frame limits. `max_payload_bytes` is the cap on one decoded bridged payload
     # (8 MiB by default so contract §15 RPC bodies fit). `max_message_bytes` caps
@@ -103,6 +105,7 @@ class Settings:
             ),
             backend=os.environ.get("NINI_RELAY_BACKEND", defaults["backend"]),
             redis_url=os.environ.get("NINI_RELAY_REDIS_URL", defaults["redis_url"]),
+            registry_path=os.environ.get("NINI_RELAY_REGISTRY_PATH", defaults["registry_path"]),
             env=os.environ.get("NINI_RELAY_ENV", defaults["env"]),
             max_payload_bytes=payload_bytes,
             max_message_bytes=_env_int(

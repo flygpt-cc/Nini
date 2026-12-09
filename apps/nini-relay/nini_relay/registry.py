@@ -25,9 +25,12 @@ import asyncio
 import json
 import math
 import secrets
+import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from nini_relay.protocol import dumps
@@ -630,13 +633,232 @@ class RedisRegistry(_LocalSockets, Registry):
         return len(codes)
 
 
-def build_registry(backend: str, *, redis_url: str, env: str) -> Registry:
-    """`NINI_RELAY_BACKEND=memory|redis` selector (contract §20)."""
+class FileRegistry(_LocalSockets, Registry):
+    """SQLite-backed registry: state survives a relay restart, no extra service.
+
+    Same contract as :class:`RedisRegistry`, minus horizontal sharing — one file
+    holds ``machine -> key``, pairing-code hashes and reconnect tokens. This is
+    what a single-container deployment needs: a recreated container keeps every
+    paired client working, because the token table is on disk
+    (``NINI_RELAY_BACKEND=file`` + ``NINI_RELAY_REGISTRY_PATH``).
+    """
+
+    SCHEMA = """
+    CREATE TABLE IF NOT EXISTS machines (
+        machine_id TEXT PRIMARY KEY,
+        key TEXT NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS codes (
+        code_hash TEXT PRIMARY KEY,
+        machine_id TEXT NOT NULL,
+        single_use INTEGER NOT NULL DEFAULT 1,
+        expires_at REAL,
+        legacy INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS tokens (
+        token_hash TEXT PRIMARY KEY,
+        machine_id TEXT NOT NULL,
+        expires_at REAL
+    );
+    CREATE INDEX IF NOT EXISTS codes_by_machine ON codes(machine_id);
+    CREATE INDEX IF NOT EXISTS tokens_by_machine ON tokens(machine_id);
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        super().__init__()
+        self.path = Path(path).expanduser()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=NORMAL")
+        self._db.executescript(self.SCHEMA)
+        self._db.commit()
+
+    # -- machines --------------------------------------------------------
+    async def register_machine(self, machine_id: str, key: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO machines(machine_id, key, updated_at) VALUES(?,?,?)"
+                " ON CONFLICT(machine_id) DO UPDATE SET key=excluded.key,"
+                " updated_at=excluded.updated_at",
+                (machine_id, key, time.time()),
+            )
+            self._db.commit()
+
+    async def drop_machine(self, machine_id: str) -> bool:
+        with self._lock:
+            cursor = self._db.execute("DELETE FROM machines WHERE machine_id=?", (machine_id,))
+            self._db.execute("DELETE FROM codes WHERE machine_id=?", (machine_id,))
+            self._db.execute("DELETE FROM tokens WHERE machine_id=?", (machine_id,))
+            self._db.commit()
+        return cursor.rowcount > 0
+
+    async def machine_key(self, machine_id: str) -> str | None:
+        row = self._db.execute(
+            "SELECT key FROM machines WHERE machine_id=?", (machine_id,)
+        ).fetchone()
+        return str(row["key"]) if row is not None else None
+
+    # -- pairing ---------------------------------------------------------
+    @staticmethod
+    def _entry(row: sqlite3.Row) -> CodeEntry:
+        expires = row["expires_at"]
+        deadline = math.inf
+        expires_at = None
+        if expires is not None:
+            expires_at = datetime.fromtimestamp(float(expires), UTC)
+            # Stored as wall clock so it survives a restart; monotonic is only
+            # used for the in-process comparison `expired()`.
+            deadline = time.monotonic() + max(0.0, float(expires) - time.time())
+        return CodeEntry(
+            code_hash=str(row["code_hash"]),
+            machine_id=str(row["machine_id"]),
+            single_use=bool(row["single_use"]),
+            deadline=deadline,
+            expires_at=expires_at,
+            legacy=bool(row["legacy"]),
+        )
+
+    async def register_code(
+        self,
+        machine_id: str,
+        code_hash: str,
+        *,
+        ttl: float,
+        single_use: bool = True,
+        legacy: bool = False,
+    ) -> CodeEntry:
+        await self.purge_expired_codes()
+        with self._lock:
+            existing = self._db.execute(
+                "SELECT machine_id FROM codes WHERE code_hash=?", (code_hash,)
+            ).fetchone()
+            if existing is not None and str(existing["machine_id"]) != machine_id:
+                raise PairingCodeTaken(code_hash)
+            # One live code per machine: a new request supersedes the old one.
+            self._db.execute("DELETE FROM codes WHERE machine_id=?", (machine_id,))
+            expires = time.time() + ttl if ttl > 0 else None
+            self._db.execute(
+                "INSERT INTO codes(code_hash, machine_id, single_use, expires_at, legacy)"
+                " VALUES(?,?,?,?,?)",
+                (code_hash, machine_id, 1 if single_use else 0, expires, 1 if legacy else 0),
+            )
+            self._db.commit()
+            row = self._db.execute("SELECT * FROM codes WHERE code_hash=?", (code_hash,)).fetchone()
+        return self._entry(row)
+
+    async def resolve_code(self, code_hash: str) -> CodeEntry | None:
+        row = self._db.execute("SELECT * FROM codes WHERE code_hash=?", (code_hash,)).fetchone()
+        if row is None:
+            return None
+        entry = self._entry(row)
+        if entry.expired():
+            with self._lock:
+                self._db.execute("DELETE FROM codes WHERE code_hash=?", (code_hash,))
+                self._db.commit()
+            return None
+        return entry
+
+    async def consume_code(self, code_hash: str) -> str | None:
+        entry = await self.resolve_code(code_hash)
+        if entry is None:
+            return None
+        if entry.single_use:
+            with self._lock:
+                self._db.execute("DELETE FROM codes WHERE code_hash=?", (code_hash,))
+                self._db.commit()
+        return entry.machine_id
+
+    async def purge_expired_codes(self) -> int:
+        with self._lock:
+            cursor = self._db.execute(
+                "DELETE FROM codes WHERE expires_at IS NOT NULL AND expires_at <= ?",
+                (time.time(),),
+            )
+            self._db.commit()
+        return max(0, cursor.rowcount)
+
+    # -- reconnect tokens -------------------------------------------------
+    async def register_client_token(
+        self, machine_id: str, token_hash: str, *, ttl: float
+    ) -> ClientToken:
+        expires = time.time() + ttl if ttl > 0 else None
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO tokens(token_hash, machine_id, expires_at) VALUES(?,?,?)"
+                " ON CONFLICT(token_hash) DO UPDATE SET machine_id=excluded.machine_id,"
+                " expires_at=excluded.expires_at",
+                (token_hash, machine_id, expires),
+            )
+            self._db.commit()
+        return ClientToken(
+            token_hash=token_hash,
+            machine_id=machine_id,
+            deadline=math.inf if expires is None else time.monotonic() + ttl,
+            expires_at=datetime.fromtimestamp(expires, UTC) if expires is not None else None,
+        )
+
+    async def resolve_client_token(self, token_hash: str) -> str | None:
+        row = self._db.execute(
+            "SELECT machine_id, expires_at FROM tokens WHERE token_hash=?", (token_hash,)
+        ).fetchone()
+        if row is None:
+            return None
+        expires = row["expires_at"]
+        if expires is not None and float(expires) <= time.time():
+            with self._lock:
+                self._db.execute("DELETE FROM tokens WHERE token_hash=?", (token_hash,))
+                self._db.commit()
+            return None
+        return str(row["machine_id"])
+
+    async def revoke_client_token(self, token_hash: str) -> bool:
+        with self._lock:
+            cursor = self._db.execute("DELETE FROM tokens WHERE token_hash=?", (token_hash,))
+            self._db.commit()
+        return cursor.rowcount > 0
+
+    async def revoke_machine_tokens(self, machine_id: str) -> int:
+        with self._lock:
+            cursor = self._db.execute("DELETE FROM tokens WHERE machine_id=?", (machine_id,))
+            self._db.commit()
+        return max(0, cursor.rowcount)
+
+    def code_count(self) -> int:
+        row = self._db.execute("SELECT COUNT(*) AS n FROM codes").fetchone()
+        return int(row["n"])
+
+    def token_count(self) -> int:
+        row = self._db.execute("SELECT COUNT(*) AS n FROM tokens").fetchone()
+        return int(row["n"])
+
+    async def aclose(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    def describe(self) -> str:
+        return f"FileRegistry({self.path})"
+
+
+def build_registry(
+    backend: str,
+    *,
+    redis_url: str,
+    env: str,
+    path: str | Path | None = None,
+) -> Registry:
+    """`NINI_RELAY_BACKEND=memory|redis|file` selector (contract §20)."""
     backend = (backend or "memory").strip().lower()
     if backend == "redis":
         return RedisRegistry(redis_url, prefix=f"nini:{env}:")
+    if backend in {"file", "sqlite"}:
+        target = Path(path).expanduser() if path else Path("~/.nini/relay/registry.db").expanduser()
+        return FileRegistry(target)
     if backend != "memory":
-        raise ValueError(f"unknown NINI_RELAY_BACKEND={backend!r} (use memory|redis)")
+        raise ValueError(f"unknown NINI_RELAY_BACKEND={backend!r} (use memory|redis|file)")
     return InMemoryRegistry()
 
 
