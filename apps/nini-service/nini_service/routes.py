@@ -1434,9 +1434,7 @@ async def _pinned_block(
         return None
 
 
-async def _resolve_project(
-    runtime: Any, raw: str, registry: Any | None = None
-) -> dict[str, Any]:
+async def _resolve_project(runtime: Any, raw: str, registry: Any | None = None) -> dict[str, Any]:
     """Resolve `?project=` (an id or an absolute path) to a project row.
 
     The runtime's project table is the first source; a writable root registered

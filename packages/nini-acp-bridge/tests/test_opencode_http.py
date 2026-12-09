@@ -8,6 +8,7 @@ depends on.
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import httpx
 from nini_acp_bridge.live import Service
