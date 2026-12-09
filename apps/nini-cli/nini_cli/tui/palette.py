@@ -4,7 +4,8 @@ Two palettes, one discipline: **no decorative colour**.  The dark palette is the
 archive look (pure black body, cold-white type); the light palette is paper
 warm-white with near-black type.  Only two accents are chromatic in either:
 
-* ``BRAND`` — focus / selection / the current item's bar (indigo);
+* ``BRAND`` — focus / selection / the current item's bar / emphasised text
+  (blue);
 * ``OK`` — the single "connected" dot (green).
 
 Warnings and errors stay desaturated so a failed tool call reads as a ledger
@@ -107,23 +108,23 @@ class Palette:
             {
                 "markdown.paragraph": self.TEXT,
                 "markdown.text": self.TEXT,
-                "markdown.h1": f"bold {self.TEXT}",
-                "markdown.h2": f"bold {self.TEXT}",
-                "markdown.h3": f"bold {self.TEXT}",
-                "markdown.h4": f"bold {self.DIM}",
-                "markdown.h5": f"bold {self.DIM}",
-                "markdown.h6": f"bold {self.DIM}",
-                "markdown.strong": f"bold {self.TEXT}",
+                "markdown.h1": f"bold {self.BRAND}",
+                "markdown.h2": f"bold {self.BRAND}",
+                "markdown.h3": f"bold {self.BRAND}",
+                "markdown.h4": f"bold {self.BRAND}",
+                "markdown.h5": f"bold {self.BRAND}",
+                "markdown.h6": f"bold {self.BRAND}",
+                "markdown.strong": f"bold {self.BRAND}",
                 "markdown.em": f"italic {self.TEXT}",
                 "markdown.code": f"{self.CODE_TEXT} on {self.INLINE_BG}",
                 "markdown.block_quote": f"italic {self.DIM}",
                 "markdown.item.bullet": self.DIM,
                 "markdown.item.number": self.DIM,
-                "markdown.link": f"underline {self.TEXT}",
-                "markdown.link_url": f"underline {self.TEXT}",
+                "markdown.link": f"underline {self.BRAND}",
+                "markdown.link_url": f"underline {self.BRAND}",
                 "markdown.hr": self.RULE,
-                "markdown.kbd": f"bold {self.TEXT}",
-                "markdown.table.header": f"bold {self.TEXT}",
+                "markdown.kbd": f"bold {self.BRAND}",
+                "markdown.table.header": f"bold {self.BRAND}",
                 "markdown.table.border": self.RULE,
             }
         )
@@ -155,17 +156,17 @@ DARK = Palette(
     SCROLL="#262626",  # scrollbar thumb, at rest (quiet on black)
     SCROLL_HOVER="#4A4A4A",
     SCROLL_ACTIVE="#8A8A8A",  # while dragging: the one time it is a handle
-    TEXT="#E0E0E0",  # body (15.9:1 on INK)
-    DIM="#8A8A8A",  # secondary (6.1:1)
-    FAINT="#5A5A5A",  # tertiary / metadata
-    BRAND="#5B5BF5",  # focus, selection, current-item bar
+    TEXT="#FFFFFF",  # body — pure white on the black archive page
+    DIM="#C8C8C8",  # secondary — readable, never a washed-out grey
+    FAINT="#9A9A9A",  # tertiary / metadata (≈7.5:1 on INK)
+    BRAND="#5AA2FF",  # focus, selection, current-item bar, emphasised text
     OK="#3DDC97",  # the connected dot, nothing else
     WARN="#C9A227",  # desaturated warning
     CONFIRM="#E8C46A",  # confirm-dialog border
     ERR="#C25B5B",  # desaturated error
-    CODE_TEXT="#D6D6D6",
-    CODE_STRING="#B9B9B9",
-    CODE_NUMBER="#CFCFCF",
+    CODE_TEXT="#F0F0F0",
+    CODE_STRING="#D8D8D8",
+    CODE_NUMBER="#E8E8E8",
     INLINE_BG="#141414",
     SELECT="#1D1D33",  # current sidebar row
     SELECTION="#23234A",  # brand (indigo) at ~30% over the page: never default blue

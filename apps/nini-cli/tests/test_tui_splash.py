@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 from nini_cli.tui import mark_art, splash
+from nini_cli.tui import palette as pal
 from nini_cli.tui.app import NiniTUIApp
 from nini_cli.tui.keymap import Keymap
 from rich.cells import cell_len
@@ -157,9 +158,9 @@ def test_truecolor_splash_draws_the_mark_then_the_text_wordmark() -> None:
     assert len(scan) == len(first)  # same height: no centring jump
     assert scan[-2].plain == "n i n i"
     styles = _styles([scan[-2]])
-    assert any("e0e0e0" in style for style in styles)  # the terminal wordmark
+    assert any(pal.DARK.TEXT[1:].lower() in style for style in styles)  # the wordmark
     rail = _styles([scan[-1]])
-    assert any("5b5bf5" in style for style in rail)  # the indigo scan line
+    assert any(pal.DARK.BRAND[1:].lower() in style for style in rail)  # the blue scan line
     assert scan[-1].plain.strip() == "▏"
     hold = splash.render_splash(1100, theme="dark", truecolor=True)
     assert len(hold) == len(first)
@@ -321,10 +322,11 @@ async def _wait_until(predicate: Any, pilot: Any, *, timeout: float = 5.0) -> No
 
 def _brand_spans(lines: list[Any]) -> int:
     total = 0
+    brand = pal.DARK.BRAND[1:].lower()
     for line in lines:
-        if "5b5bf5" in str(getattr(line, "style", "")).lower():
+        if brand in str(getattr(line, "style", "")).lower():
             total += 1
-        total += sum(1 for span in line.spans if "5b5bf5" in str(span.style).lower())
+        total += sum(1 for span in line.spans if brand in str(span.style).lower())
     return total
 
 
@@ -363,7 +365,7 @@ def test_the_entry_overlay_runs_mark_wordmark_scan_and_stops_at_1400ms() -> None
             # 2) wordmark + scan: lockup lettering and the indigo column exist.
             assert screen.advance(800) is True
             word = screen.frame_lines[-2:]
-            assert any("e0e0e0" in style for style in _styles(word))
+            assert any(pal.DARK.TEXT[1:].lower() in style for style in _styles(word))
             assert _brand_spans(word[-1:]) >= 1
             assert word[-1].plain.strip() == "▏"
             assert screen.frames >= frames + 2

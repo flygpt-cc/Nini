@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from nini_cli.tui.markdown import MarkdownRenderer, split_blocks
 from nini_cli.tui.models import MessageData, PartData
-from nini_cli.tui.palette import DIM, INK, INLINE_BG, PANEL, SELECT
+from nini_cli.tui.palette import CODE_TEXT, DIM, INK, INLINE_BG, PANEL, SELECT, TEXT
 from nini_cli.tui.render import render_message
 from nini_cli.tui.widgets import SessionList
 from rich.color import Color
@@ -104,7 +104,7 @@ def test_code_block_highlighting_is_monochrome_bold_not_coloured() -> None:
     strips = strips_for(f"{FENCE}python\ndef f():\n    pass\n{FENCE}\n")
     keyword = style_of(strips, "def")
     assert keyword.bold is True
-    assert keyword.color == Color.parse("#E0E0E0")
+    assert keyword.color == Color.parse(TEXT)
 
 
 def test_unclosed_fence_renders_while_streaming() -> None:
@@ -129,7 +129,7 @@ def test_inline_code_has_a_plate_and_no_cyan() -> None:
     strips = strips_for("调用 `render_message()` 就好\n")
     style = style_of(strips, "render_message()")
     assert is_bg(style, INLINE_BG)
-    assert style.color == Color.parse("#D6D6D6")
+    assert style.color == Color.parse(CODE_TEXT)
 
 
 def test_blockquote_is_dim_italic_behind_a_bar() -> None:
@@ -372,7 +372,7 @@ def assert_readable(strips: list[Any]) -> None:
             continue
         assert not style.dim, f"dim text is unreadable: {segment.text!r}"
         assert not style.italic or style.color is not None
-        colour = style.color or Color.parse("#E0E0E0")
+        colour = style.color or Color.parse(TEXT)
         assert contrast_on_black(colour) >= 4.5, (
             f"{segment.text!r} uses {colour} ({contrast_on_black(colour):.2f}:1)"
         )
@@ -403,7 +403,7 @@ def test_system_notice_line_has_no_dim_and_stays_readable() -> None:
 def test_every_chrome_colour_passes_contrast() -> None:
     from nini_cli.tui.palette import ERR, FAINT, OK, TEXT, WARN
 
-    for colour in (TEXT, DIM, FAINT, ERR, WARN, OK, "#D6D6D6"):
+    for colour in (TEXT, DIM, FAINT, ERR, WARN, OK, CODE_TEXT):
         assert contrast_on_black(Color.parse(colour)) >= 3.0
     assert contrast_on_black(Color.parse(TEXT)) >= 7.0
 
