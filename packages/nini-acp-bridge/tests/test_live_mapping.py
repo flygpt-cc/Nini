@@ -8,6 +8,9 @@ fails here instead of going dark in production.
 from __future__ import annotations
 
 import asyncio
+import json
+import sqlite3
+from pathlib import Path
 from typing import Any
 
 from nini_acp_bridge.bridge import AcpBridge
@@ -33,6 +36,7 @@ class _Fake:
         self.history = _History()
         self._turns: dict[str, Any] = {}
         self._live_parts: dict[Any, Any] = {}
+        self.live_db: Path | None = Path("/nonexistent/opencode.db")
         self.events: list[tuple[str, str | None, dict[str, Any]]] = []
         self._seq = 0
 
@@ -48,6 +52,7 @@ class _Fake:
 # The mapping helpers are regular methods; binding them keeps the fake small.
 _Fake._live_delta = AcpBridge._live_delta  # type: ignore[attr-defined]
 _Fake._live_status = AcpBridge._live_status  # type: ignore[attr-defined]
+_Fake._live_user_message = AcpBridge._live_user_message  # type: ignore[attr-defined]
 
 
 def _live(fake: _Fake, event: dict[str, Any]) -> None:
@@ -120,3 +125,29 @@ def test_a_session_the_bridge_drives_is_skipped() -> None:
         },
     )
     assert fake.events == [], "ACP already streams this turn; the mirror must not duplicate"
+
+
+def test_turn_start_adds_the_user_prompt_from_sqlite(tmp_path: Path) -> None:
+    """The SSE never carries the user prompt; the mirror reads it at turn start."""
+
+    db = tmp_path / "opencode.db"
+    connection = sqlite3.connect(db)
+    connection.execute(
+        "create table session_message (id text, session_id text, type text, seq integer, data text)"
+    )
+    connection.execute(
+        "insert into session_message values (?,?,?,?,?)",
+        ("msg_user", "ses_1", "user", 1, json.dumps({"text": "能看到推理"})),
+    )
+    connection.commit()
+    connection.close()
+
+    fake = _Fake("ses_1")
+    fake.live_db = db
+    _live(
+        fake, {"type": "session.execution.started", "data": {"durable": {"aggregateID": "ses_1"}}}
+    )
+    created = [event for event in fake.events if event[0] == "message.created"]
+    assert created and created[0][2]["message"]["role"] == "user"
+    part = next(event for event in fake.events if event[0] == "part.updated")
+    assert part[2]["part"]["text"] == "能看到推理"

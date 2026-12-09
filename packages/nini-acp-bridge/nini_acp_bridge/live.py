@@ -25,6 +25,7 @@ import asyncio
 import base64
 import json
 import os
+import sqlite3
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +51,59 @@ def state_dir(environ: Mapping[str, str] | None = None) -> Path:
     raw = (env.get("XDG_STATE_HOME") or "").strip()
     base = Path(raw).expanduser() if raw else Path.home() / ".local" / "state"
     return base / "opencode"
+
+
+def data_dir(environ: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    raw = (env.get("XDG_DATA_HOME") or "").strip()
+    base = Path(raw).expanduser() if raw else Path.home() / ".local" / "share"
+    return base / "opencode"
+
+
+def db_path(environ: Mapping[str, str] | None = None) -> Path:
+    return data_dir(environ) / "opencode.db"
+
+
+def latest_user_message(
+    session_id: str,
+    *,
+    path: Path | None = None,
+) -> tuple[str, str] | None:
+    """The newest `type='user'` message of *session_id*, from opencode's sqlite.
+
+    opencode's `/api/event` stream carries assistant deltas and tool/status
+    frames but **not** the user's prompt (its own TUI already has it). The row is
+    persisted before the turn starts, so a targeted read at turn start is what
+    makes the user's input appear in Nini's transcript.
+    """
+
+    if not session_id:
+        return None
+    target = path or db_path()
+    try:
+        connection = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = connection.execute(
+            "select id, data from session_message "
+            "where session_id = ? and type = 'user' order by seq desc limit 1",
+            (session_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        connection.close()
+    if not row:
+        return None
+    try:
+        data = json.loads(row[1])
+    except (TypeError, ValueError):
+        return None
+    text = data.get("text") if isinstance(data, Mapping) else None
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return str(row[0]), text
 
 
 def discover(
@@ -166,4 +220,14 @@ async def _events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
             yield event
 
 
-__all__ = ["DEFAULT_BACKOFF", "EventStream", "Service", "basic_auth", "discover", "state_dir"]
+__all__ = [
+    "DEFAULT_BACKOFF",
+    "EventStream",
+    "Service",
+    "basic_auth",
+    "data_dir",
+    "db_path",
+    "discover",
+    "latest_user_message",
+    "state_dir",
+]

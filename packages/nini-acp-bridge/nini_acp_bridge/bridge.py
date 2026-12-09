@@ -379,6 +379,8 @@ class AcpBridge(AdapterServer):
         # for turns this bridge drives (see `_live_event`).
         self.live = bool(live)
         self._live_parts: dict[tuple[str, str, str, int], Part] = {}
+        #: Override for tests (the real DB path is discovered by `live.db_path()`).
+        self.live_db: Path | None = None
         self.list_remote = bool(list_remote)
         self.session_db = SessionDB(session_db) if session_db else None
         """``--session-db``: an agent whose own index is a sqlite file **and**
@@ -1037,6 +1039,8 @@ class AcpBridge(AdapterServer):
 
     async def _live_status(self, state: SessionState, *, running: bool) -> None:
         status = SessionStatus.RUNNING if running else SessionStatus.IDLE
+        if running:
+            await self._live_user_message(state)
         if state.session.status == status:
             return
         state.set_status(status)
@@ -1047,6 +1051,36 @@ class AcpBridge(AdapterServer):
             await self._event("turn.started", state.session.id, {"message_id": None})
         else:
             await self._event("turn.finished", state.session.id, {"reason": "completed"})
+
+    async def _live_user_message(self, state: SessionState) -> None:
+        """Add the user's prompt the SSE never carries (opencode stores it in sqlite).
+
+        Runs once per turn start (`session.execution.started` / status busy). A
+        message already in the transcript (a `session/load` replay or an earlier
+        tick) is left alone, so the same prompt is never inserted twice.
+        """
+        from .live import latest_user_message
+
+        found = latest_user_message(state.session.id, path=self.live_db)
+        if found is None:
+            return
+        message_id, text = found
+        if any(item.id == message_id for item in state.messages):
+            return
+        message = Message(id=message_id, session=state.session.id, role="user", parts=[])
+        part = Part(id=self.new_id("prt"), message_id=message_id, type="text", text=text)
+        message.parts = [part]
+        state.add_message(message)
+        self.history.insert_message(message)
+        self.history.upsert_part(part)
+        await self._event(
+            "message.created",
+            message.session,
+            {"message": message.model_dump(mode="json", exclude={"parts"})},
+        )
+        await self._event(
+            "part.updated", message.session, {"message_id": message.id, "part": _dump(part)}
+        )
 
     # ---------------------------------------------------------------- sessions
     async def create_session(

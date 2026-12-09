@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.19] - 2026-12-09
+
+### Fixed
+
+- opencode live mirror: the **user's prompt** now appears too. opencode's
+  `/api/event` stream carries assistant text/reasoning, tool calls and status but
+  not the user message (its own TUI already has it); the mirror reads the newest
+  `session_message` row with `type='user'` from opencode's sqlite at turn start
+  and inserts it into the transcript. An id already present from a
+  `session/load` replay is left alone, so a prompt is never duplicated
+
 ## [0.4.18] - 2026-12-09
 
 ### Added
