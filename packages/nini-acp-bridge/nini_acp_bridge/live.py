@@ -64,6 +64,38 @@ def db_path(environ: Mapping[str, str] | None = None) -> Path:
     return data_dir(environ) / "opencode.db"
 
 
+def sessions_with_messages(
+    session_ids: list[str] | tuple[str, ...],
+    *,
+    path: Path | None = None,
+) -> set[str] | None:
+    """Which of *session_ids* have at least one `session_message` row.
+
+    `None` when the sqlite store cannot be read (an unknown answer must not hide
+    every session); an empty set means every candidate is genuinely empty.
+    """
+
+    ids = [value for value in session_ids if isinstance(value, str) and value]
+    if not ids:
+        return set()
+    target = path or db_path()
+    try:
+        connection = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return None
+    try:
+        placeholders = ",".join("?" for _ in ids)
+        rows = connection.execute(
+            f"select distinct session_id from session_message where session_id in ({placeholders})",
+            ids,
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        connection.close()
+    return {str(row[0]) for row in rows}
+
+
 def latest_user_message(
     session_id: str,
     *,
@@ -229,5 +261,6 @@ __all__ = [
     "db_path",
     "discover",
     "latest_user_message",
+    "sessions_with_messages",
     "state_dir",
 ]

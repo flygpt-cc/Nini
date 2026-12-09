@@ -1042,12 +1042,28 @@ class RemoteRuntime:
         attachments: list[dict[str, Any]] | None = None,
         *,
         client_request_id: str | None = None,
+        delivery: str | None = None,
+        queue: bool = False,
+        priority: bool = False,
     ) -> str:
+        """Deliver the prompt; a mid-turn one is just a message to the agent.
+
+        ACP agents differ in what "steer" means, and the adapter contract has no
+        per-agent steer semantics. Accept the §36 spelling so the multi-agent
+        router forwards instead of answering 409, then deliver: opencode (and a
+        bridge that queues) decides how a message sent during a turn is handled.
+        """
         params: dict[str, Any] = {"session": session_id, "text": text}
         if client_request_id:
             params["client_request_id"] = client_request_id
         if attachments:
             params["attachments"] = attachments
+        if delivery is not None:
+            params["delivery"] = delivery
+        if queue:
+            params["queue"] = True
+        if priority:
+            params["priority"] = True
         payload = await self._rpc("prompt", params)
         message_id = payload.get("message_id") if isinstance(payload, Mapping) else None
         if not isinstance(message_id, str) or not message_id:

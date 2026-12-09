@@ -849,7 +849,10 @@ class AgentRouter:
         pinned = await self._pins_from(rows, listed, _PINNED_LIMIT)
         pinned_ids = {row.id for row in pinned}
         ordered = sorted(rows.values(), key=lambda row: row.updated_at, reverse=True)
-        return [row for row in ordered if row.id not in pinned_ids][:size]
+        # No slice: the union has no cross-agent cursor, so truncating here made
+        # every session past the first page unreachable (the sidebar showed 30 of
+        # 167). Each agent returns its full list; the client renders it.
+        return [row for row in ordered if row.id not in pinned_ids]
 
     async def list_pinned_sessions(
         self, limit: int = 50, *, project_id: str | None = None

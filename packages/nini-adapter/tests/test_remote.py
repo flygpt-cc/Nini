@@ -512,3 +512,14 @@ async def test_agents_list_is_exposed_only_when_the_adapter_declares_it() -> Non
         assert [item["id"] for item in catalogue["items"]] == ["alpha", "beta"]
     finally:
         await proxy.stop()
+
+
+def test_remote_prompt_accepts_the_mid_turn_delivery_spelling() -> None:
+    """A mid-turn message is delivered, not refused: the agent decides how."""
+
+    import inspect
+
+    from nini_adapter.remote import RemoteRuntime
+
+    params = set(inspect.signature(RemoteRuntime.prompt).parameters)
+    assert {"delivery", "queue", "priority"} <= params

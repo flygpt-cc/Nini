@@ -22,13 +22,22 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from nini_adapter.server import AdapterServer
 from nini_protocol import Message, Part, Session, SessionStatus, utcnow
 
-from .live import EventStream, Service, basic_auth, discover, latest_user_message
+from .live import (
+    EventStream,
+    Service,
+    basic_auth,
+    discover,
+    latest_user_message,
+    sessions_with_messages,
+)
 
 log = logging.getLogger("nini_opencode_http")
 
@@ -180,6 +189,8 @@ class OpenCodeHttpAdapter(AdapterServer):
         self._parts: dict[tuple[str, str, str, int], Part] = {}
         self._permission_sessions: dict[str, str] = {}
         self._seq = 0
+        #: Override for tests; production reads `live.db_path()`.
+        self.opencode_db: Path | None = None
 
     # ------------------------------------------------------------------ HTTP
     def _http(self) -> httpx.AsyncClient:
@@ -215,15 +226,37 @@ class OpenCodeHttpAdapter(AdapterServer):
         include_all: bool = False,
         parent_id: str | None = None,
     ) -> list[Session]:
-        raw = await self._request("GET", "/api/session")
-        items = raw.get("data") if isinstance(raw, Mapping) else raw
-        sessions = [s for s in (session_of(item) for item in (items or [])) if s is not None]
+        # The multi-agent union has no cross-agent cursor, so one call must hand
+        # over the whole list. opencode pages at 200; follow `cursor.next` to the
+        # end (returning only the first page looked like "missing sessions").
+        items: list[Any] = []
+        cursor: str | None = None
+        for _ in range(100):
+            query = "/api/session?limit=200"
+            if cursor:
+                query += f"&cursor={quote(cursor, safe='')}"
+            raw = await self._request("GET", query)
+            page = raw.get("data") if isinstance(raw, Mapping) else raw
+            items.extend(page or [])
+            next_cursor = (
+                ((raw.get("cursor") or {}).get("next")) if isinstance(raw, Mapping) else None
+            )
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        sessions = [s for s in (session_of(item) for item in items) if s is not None]
         if parent_id:
             sessions = [s for s in sessions if s.parent_id == parent_id]
         elif not include_all:
             sessions = [s for s in sessions if not s.parent_id]
+        # "Empty" sessions (created but never prompted) are noise: keep only ids
+        # that have at least one `session_message` row. An unreadable DB leaves
+        # the list untouched rather than hiding everything.
+        known = sessions_with_messages([s.id for s in sessions], path=self.opencode_db)
+        if known is not None:
+            sessions = [s for s in sessions if s.id in known]
         sessions.sort(key=lambda s: s.updated_at, reverse=True)
-        return sessions[: max(1, int(limit))]
+        return sessions
 
     async def create_session(
         self, *, title: str | None = None, cwd: str | None = None, model: str | None = None

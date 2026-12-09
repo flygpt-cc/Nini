@@ -17,6 +17,10 @@
   no session yet. Before this, a non-git directory added via `POST
   /api/workspaces` never appeared in the switcher, so the list stayed on the old
   project
+- a mid-turn message (插话) to an opencode session is **delivered** instead of
+  answering `409 delivery_unsupported`: `RemoteRuntime.prompt` accepts the §36
+  `delivery/queue/priority` spelling and forwards the message; the agent decides
+  how to handle a prompt that arrives during a turn
 - the web import tab reads the importer's real `sessions_scanned` /
   `messages_scanned` / `*_imported` counters instead of a missing `counts` key
 

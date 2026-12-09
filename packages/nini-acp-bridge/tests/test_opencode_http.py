@@ -8,6 +8,8 @@ depends on.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -91,7 +93,7 @@ def test_message_of_maps_user_and_assistant_content() -> None:
     assert message_of(MESSAGES["data"][2], "ses_1") is None  # idle marker
 
 
-def test_adapter_reads_the_http_api() -> None:
+def test_adapter_reads_the_http_api(tmp_path: Any) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/session":
             return httpx.Response(200, json={"data": [SESSION], "cursor": None})
@@ -100,6 +102,7 @@ def test_adapter_reads_the_http_api() -> None:
         return httpx.Response(404, json={})
 
     adapter = OpenCodeHttpAdapter(Service("http://x", "p"), auto_approve=True)
+    adapter.opencode_db = tmp_path / "missing.db"  # no filter: unknown store
     adapter._client = httpx.AsyncClient(
         transport=httpx.MockTransport(handler),
         base_url="http://x",
@@ -135,3 +138,49 @@ def test_prompt_emits_the_user_message_before_the_turn() -> None:
     message_id = asyncio.run(adapter.prompt("ses_1", "你好"))
     assert message_id == "msg_user"
     assert sent == ["message.created", "part.updated", "turn.started"]
+
+
+def _raw_session(session_id: str, *, parent: str | None = None, updated: int = 1) -> dict:
+    return {
+        "id": session_id,
+        "parentID": parent,
+        "projectID": "prj",
+        "agent": "build",
+        "model": {"id": "m", "providerID": "p"},
+        "cost": 0,
+        "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+        "time": {"created": updated, "updated": updated},
+        "title": session_id,
+        "location": {"directory": "/tmp"},
+    }
+
+
+def test_list_sessions_pages_through_and_drops_children_and_empty(
+    tmp_path: Path,
+) -> None:
+    """All pages are fetched; child sessions and sessions with no messages go."""
+
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"), auto_approve=True)
+
+    async def fake_request(_method: str, path: str, _body: Any = None) -> Any:
+        if "cursor=page2" in path:
+            return {"data": [_raw_session("ses_child", parent="ses_a")], "cursor": {"next": None}}
+        return {
+            "data": [_raw_session("ses_a", updated=2), _raw_session("ses_empty", updated=1)],
+            "cursor": {"next": "page2"},
+        }
+
+    db = tmp_path / "opencode.db"
+    connection = sqlite3.connect(db)
+    connection.execute(
+        "create table session_message (id text, session_id text, type text, seq integer, data text)"
+    )
+    connection.execute("insert into session_message values ('m1','ses_a','user',1,'{}')")
+    connection.execute("insert into session_message values ('m2','ses_child','user',1,'{}')")
+    connection.commit()
+    connection.close()
+
+    adapter._request = fake_request  # type: ignore[method-assign]
+    adapter.opencode_db = db
+    sessions = asyncio.run(adapter.list_sessions(50))
+    assert [session.id for session in sessions] == ["ses_a"]
