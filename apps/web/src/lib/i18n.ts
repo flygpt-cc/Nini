@@ -1632,6 +1632,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'Git：{root}（点击打开改动/分支浮窗）',
     en: 'Git: {root} (open the changes/branches window)',
   },
+  'git.fab.title': {
+    zh: 'Git 浮窗：{branch}（点击打开/收起，可拖动）',
+    en: 'Git window: {branch} (click to open/close, drag to move)',
+  },
   'git.panel.title': {
     zh: 'Git',
     en: 'Git',

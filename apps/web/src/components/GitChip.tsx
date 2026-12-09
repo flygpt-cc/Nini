@@ -28,13 +28,14 @@ export function GitChip() {
   const probeGit = useStore((state) => state.probeGit);
   const openGitPanel = useStore((state) => state.openGitPanel);
   const closeGitPanel = useStore((state) => state.closeGitPanel);
-  const cwd = session?.cwd ?? '';
+  const sessionId = session?.id ?? '';
 
-  // Only a directory change re-probes; `status` is not touched here, so a closed
-  // panel costs one cheap call and nothing else.
+  // Only a session change re-probes; `status` is not touched here, so a closed
+  // panel costs one cheap call and nothing else. The probe resolves the
+  // session's own `cwd` on the daemon, so an unregistered project still works.
   useEffect(() => {
-    void probeGit(cwd || null);
-  }, [probeGit, cwd]);
+    void probeGit(sessionId || null);
+  }, [probeGit, sessionId]);
 
   if (!probe?.isRoot) return null;
   const label = status ? gitBranchLabel(status) : probe.branch || probe.sha;

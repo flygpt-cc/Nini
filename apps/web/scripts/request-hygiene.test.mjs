@@ -268,7 +268,10 @@ test('a second selectSession for the same conversation does not refetch it', asy
     1,
     'one snapshot for the conversation',
   );
-  assert.equal(calls.length, before + 1);
+  // The switch also probes git once (the ball/window follow the conversation).
+  const probes = calls.filter((call) => call.path.startsWith('/api/git/probe'));
+  assert.equal(probes.length, 1, 'one git probe for the switch, not one per call');
+  assert.equal(calls.length, before + 2);
 });
 
 test('hidden: WS closes, nothing is sent, a session switch waits for the foreground', async () => {

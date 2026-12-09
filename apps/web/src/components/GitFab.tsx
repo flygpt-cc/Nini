@@ -1,0 +1,155 @@
+/**
+ * The desktop **git ball**: a small draggable circle that opens the git window.
+ *
+ * 用户要求（2026-12-09）：「桌面浮球点开浮窗显示」——除了上下文行里那个
+ * `⑂ main` 胶囊，桌面上还要有一个常驻的浮球，点它就把浮窗打开（再点收起）。
+ *
+ * 规则：
+ * * 只有当前目录是 git 仓库根目录时才渲染（和 `GitChip` 用同一个 probe，
+ *   不是仓库根就没有球，符合「不是 git 项目根目录可以不展示浮窗」）；
+ * * 位置可拖动并记在 localStorage；拖动超过阈值后松手不算点击，避免想挪位置
+ *   却把窗口切来切去；
+ * * 不读任何数据：状态仍然只在浮窗打开时读（懒加载不变）。
+ */
+
+import { useCallback, useEffect, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
+
+import { t } from '../lib/i18n';
+import { useLang } from '../lib/useLang';
+import { useStore } from '../store/useStore';
+
+const FAB_KEY = 'nini.web.gitFab';
+const FAB_SIZE = 44;
+const DRAG_THRESHOLD = 4;
+
+interface FabPos {
+  x: number;
+  y: number;
+}
+
+function viewport(): { width: number; height: number } {
+  if (typeof window === 'undefined') return { width: 1280, height: 800 };
+  return { width: window.innerWidth, height: window.innerHeight };
+}
+
+function defaultPos(): FabPos {
+  const { width, height } = viewport();
+  return { x: width - FAB_SIZE - 24, y: height - FAB_SIZE - 140 };
+}
+
+function clampPos(pos: FabPos): FabPos {
+  const { width, height } = viewport();
+  return {
+    x: Math.min(Math.max(pos.x, 8), Math.max(8, width - FAB_SIZE - 8)),
+    y: Math.min(Math.max(pos.y, 8), Math.max(8, height - FAB_SIZE - 8)),
+  };
+}
+
+function loadPos(): FabPos {
+  if (typeof window === 'undefined') return defaultPos();
+  try {
+    const raw = window.localStorage.getItem(FAB_KEY);
+    if (!raw) return defaultPos();
+    const data = JSON.parse(raw) as Partial<FabPos>;
+    if (typeof data.x !== 'number' || typeof data.y !== 'number') return defaultPos();
+    return clampPos({ x: data.x, y: data.y });
+  } catch {
+    return defaultPos();
+  }
+}
+
+export function GitFab() {
+  useLang();
+  const probe = useStore((state) => state.gitProbe);
+  const open = useStore((state) => state.gitPanelOpen);
+  const status = useStore((state) => state.gitStatus);
+  const openGitPanel = useStore((state) => state.openGitPanel);
+  const closeGitPanel = useStore((state) => state.closeGitPanel);
+
+  // Clamped at mount: the first render can happen before the webview reports
+  // its real width, and an unclamped default would park the ball off-screen
+  // (the user then sees it stuck in a corner).
+  const [pos, setPos] = useState<FabPos>(() => clampPos(loadPos()));
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setPos((current) => clampPos(current));
+    const onResize = () => setPos((current) => clampPos(current));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const remember = useCallback((next: FabPos) => {
+    setPos(next);
+    try {
+      window.localStorage.setItem(FAB_KEY, JSON.stringify(next));
+    } catch {
+      /* a full quota must not break dragging */
+    }
+  }, []);
+
+  /**
+   * Window listeners, not `setPointerCapture`: the desktop shell's WKWebView
+   * stops delivering pointermove once the capture leaves the ball, so the ball
+   * would stop following the finger/mouse. A move above the threshold marks the
+   * gesture as a drag, so releasing does not toggle the window.
+   */
+  const beginDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    const pointer = event.pointerId;
+    let last = { x: event.clientX, y: event.clientY };
+    let moved = 0;
+    const move = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointer) return;
+      const dx = moveEvent.clientX - last.x;
+      const dy = moveEvent.clientY - last.y;
+      moved += Math.abs(dx) + Math.abs(dy);
+      last = { x: moveEvent.clientX, y: moveEvent.clientY };
+      setPos((current) => clampPos({ x: current.x + dx, y: current.y + dy }));
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      setPos((current) => {
+        remember(current);
+        return current;
+      });
+      if (moved <= DRAG_THRESHOLD) {
+        if (open) closeGitPanel();
+        else void openGitPanel();
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  };
+
+  if (!probe?.isRoot) return null;
+  const ahead = status?.ahead ?? 0;
+  const behind = status?.behind ?? 0;
+  return (
+    <button
+      type="button"
+      className={open ? 'git-fab is-open' : 'git-fab'}
+      style={{ left: pos.x, top: pos.y }}
+      data-testid="git-fab"
+      data-branch={probe.branch || undefined}
+      title={t('git.fab.title', { branch: probe.branch || probe.sha })}
+      aria-label={t('git.fab.title', { branch: probe.branch || probe.sha })}
+      aria-expanded={open}
+      onPointerDown={beginDrag}
+    >
+      <span className="git-fab-glyph" aria-hidden="true">
+        ⑂
+      </span>
+      {(ahead > 0 || behind > 0) && (
+        <span className="git-fab-sync" aria-hidden="true">
+          {ahead > 0 ? `↑${ahead}` : ''}
+          {behind > 0 ? `↓${behind}` : ''}
+        </span>
+      )}
+    </button>
+  );
+}

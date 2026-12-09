@@ -31,6 +31,7 @@ const store = read('../src/store/useStore.ts');
 const lib = read('../src/lib/gitPanel.ts');
 const contextBar = read('../src/components/ContextBar.tsx');
 const layout = read('../src/components/AppLayout.tsx');
+const fab = read('../src/components/GitFab.tsx');
 
 test('the chip only exists when the directory is the repository root', () => {
   assert.match(chip, /if \(!probe\?\.isRoot\) return null;/, 'no chip outside a repo root');
@@ -55,6 +56,31 @@ test('changes are grouped and branches carry their upstream divergence', () => {
   assert.match(panel, /status\.behindCommits/, 'behind commits are shown');
   assert.match(lib, /export function gitBranchLabel/, 'the chip/header label comes from one helper');
   assert.match(lib, /↑\$\{status\.ahead\}/, 'ahead is rendered as ↑n');
+});
+
+test('the desktop ball opens the same window and reads nothing itself', () => {
+  assert.match(fab, /if \(!probe\?\.isRoot\) return null;/, 'no ball outside a repo root');
+  assert.match(fab, /void openGitPanel\(\)/, 'a click opens the window');
+  assert.match(fab, /closeGitPanel\(\)/, 'a second click closes it');
+  assert.match(fab, /moved <= DRAG_THRESHOLD/, 'dragging is not a click');
+  assert.match(fab, /window\.addEventListener\('pointermove'/, 'drag tracks on window (WKWebView)');
+  assert.doesNotMatch(fab, /api\/git/, 'the ball never fetches: status stays lazy');
+  assert.match(layout, /<GitFab \/>/, 'mounted once with the panel');
+});
+
+test('the window drags and its header buttons still click', () => {
+  assert.match(panel, /closest\('button'\)\) return;/, 'a press on × is not a drag');
+  assert.match(panel, /window\.addEventListener\('pointermove'/, 'drag tracks on window');
+  assert.match(panel, /const beginResize/, 'the corner resizes');
+  assert.match(store, /closeGitPanel: \(\) => set\(\{ gitPanelOpen: false \}\)/, 'close really closes');
+});
+
+test('switching the conversation replaces both the ball and the window', () => {
+  assert.match(store, /syncGitToSession: async \(sessionId\)/, 'one switch routine');
+  assert.match(store, /gitStatus: null, gitError: null/, 'the old repo rows are dropped');
+  assert.match(store, /previous !== id\) void get\(\)\.syncGitToSession\(id\)/, 'selectSession syncs');
+  assert.match(store, /syncGitToSession\(session\.id\)/, 'a new session syncs too');
+  assert.match(store, /else set\(\{ gitPanelOpen: false, gitLoading: false \}\)/, 'a non-repo closes the window');
 });
 
 test('an older daemon simply has no panel (404 is not an error)', () => {

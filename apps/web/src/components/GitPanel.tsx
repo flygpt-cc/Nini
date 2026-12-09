@@ -16,7 +16,7 @@
  */
 
 import clsx from 'clsx';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
 import { t } from '../lib/i18n';
@@ -102,45 +102,69 @@ export function GitPanel() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const persist = useCallback((next: GitBox) => {
-    setBox(next);
-    if (typeof window !== 'undefined') saveGitBox(window.localStorage, next);
-  }, []);
-
-  const onDragStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+  /**
+   * Dragging uses window listeners instead of `setPointerCapture`.
+   *
+   * WKWebView (the desktop shell) drops pointermove events once the pointer
+   * leaves the header while the capture is held, which made the window stick —
+   * 「拖动不动」. A window-level move/up pair keeps tracking outside the header and
+   * needs no capture at all.
+   */
+  const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    // The header also holds ⟳ and ×; a press there is a click, not a drag.
+    if ((event.target as HTMLElement).closest('button')) return;
+    event.preventDefault();
     dragRef.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  };
-  const onDragMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointer !== event.pointerId) return;
-    const next = moveGitBox(box, event.clientX - drag.x, event.clientY - drag.y);
-    dragRef.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
-    setBox(clampGitBox(next, viewport()));
-  };
-  const onDragEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current) return;
-    dragRef.current = null;
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    persist(box);
+    const move = (moveEvent: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointer !== moveEvent.pointerId) return;
+      const dx = moveEvent.clientX - drag.x;
+      const dy = moveEvent.clientY - drag.y;
+      dragRef.current = { pointer: moveEvent.pointerId, x: moveEvent.clientX, y: moveEvent.clientY };
+      setBox((current) => clampGitBox(moveGitBox(current, dx, dy), viewport()));
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      setBox((current) => {
+        if (typeof window !== 'undefined') saveGitBox(window.localStorage, current);
+        return current;
+      });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
 
-  const onResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const beginResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
     resizeRef.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
-    event.currentTarget.setPointerCapture(event.pointerId);
-  };
-  const onResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const grab = resizeRef.current;
-    if (!grab || grab.pointer !== event.pointerId) return;
-    const next = resizeGitBox(box, event.clientX - grab.x, event.clientY - grab.y);
-    resizeRef.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY };
-    setBox(clampGitBox(next, viewport()));
-  };
-  const onResizeEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!resizeRef.current) return;
-    resizeRef.current = null;
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    persist(box);
+    const move = (moveEvent: PointerEvent) => {
+      const grab = resizeRef.current;
+      if (!grab || grab.pointer !== moveEvent.pointerId) return;
+      const dx = moveEvent.clientX - grab.x;
+      const dy = moveEvent.clientY - grab.y;
+      resizeRef.current = { pointer: moveEvent.pointerId, x: moveEvent.clientX, y: moveEvent.clientY };
+      setBox((current) => clampGitBox(resizeGitBox(current, dx, dy), viewport()));
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (!resizeRef.current) return;
+      resizeRef.current = null;
+      setBox((current) => {
+        if (typeof window !== 'undefined') saveGitBox(window.localStorage, current);
+        return current;
+      });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
 
   const buckets = useMemo(() => groupChanges(status?.changes ?? []), [status]);
@@ -156,12 +180,7 @@ export function GitPanel() {
       data-testid="git-panel"
       aria-label={t('git.panel.title')}
     >
-      <header
-        className="git-head"
-        onPointerDown={onDragStart}
-        onPointerMove={onDragMove}
-        onPointerUp={onDragEnd}
-      >
+      <header className="git-head" onPointerDown={beginDrag}>
         <span className="git-head-title">⑂ {gitBranchLabel(status) || t('git.panel.title')}</span>
         {status?.hasRemote && (
           <span className={clsx('git-sync', status.behind > 0 && 'is-behind')}>
@@ -303,9 +322,7 @@ export function GitPanel() {
 
       <div
         className="git-resize"
-        onPointerDown={onResizeStart}
-        onPointerMove={onResizeMove}
-        onPointerUp={onResizeEnd}
+        onPointerDown={beginResize}
         role="separator"
         aria-label={t('git.action.resize')}
       />

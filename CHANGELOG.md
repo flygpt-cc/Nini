@@ -4,6 +4,10 @@
 
 ### Added
 
+- a **git ball** on the desktop: a draggable circle (position remembered) that
+  opens/closes the same window, and both the ball and the window are replaced when
+  the open conversation changes (a new repo, or a directory that is not a
+  repository root closes them)
 - a **git floating panel** (desktop/web first): when the open session's directory
   is a repository *root*, the context row grows a `⑂ main ↑2 ↓1` chip; clicking
   it opens a draggable window with the working-tree changes (staged / unstaged /

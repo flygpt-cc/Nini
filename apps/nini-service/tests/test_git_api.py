@@ -152,3 +152,33 @@ def test_status_reports_the_ahead_and_behind_commits(client: TestClient, workspa
     assert body["ahead"] == 1 and body["behind"] == 1
     assert [commit["subject"] for commit in body["ahead_commits"]] == ["local ahead"]
     assert [commit["subject"] for commit in body["behind_commits"]] == ["upstream behind"]
+
+
+def test_a_session_cwd_is_trusted_even_when_the_root_was_unregistered(
+    repo: Path,
+) -> None:
+    """The panel follows the session, not today's writable-root registry.
+
+    用户场景：会话是在项目还是可写根时创建的，后来那个根被移除（或换台机器重新
+    拉起 daemon）——此时按路径探测会被 `root_not_allowed` 拒绝，浮窗就消失了。
+    会话行的 `cwd` 在创建/移动时已经校验过，所以按 `?session=` 解析才是对的。
+    """
+
+    import asyncio
+    from types import SimpleNamespace
+
+    from nini_service.git_api import _root
+
+    class Runtime:
+        async def get_session(self, session_id: str) -> SimpleNamespace:
+            assert session_id == "ses_1"
+            return SimpleNamespace(cwd=str(repo))
+
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                runtime=Runtime(), settings=SimpleNamespace(workspace=repo.parent)
+            )
+        )
+    )
+    assert asyncio.run(_root(request, None, "ses_1")) == repo.resolve()

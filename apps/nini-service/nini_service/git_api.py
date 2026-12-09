@@ -77,14 +77,35 @@ def _run(argv: list[str], *, timeout: float, cwd: Path) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-async def _root(request: Request, root: str | None) -> Path:
-    """The directory the panel was opened for, inside the writable root set.
+async def _root(request: Request, root: str | None, session: str | None) -> Path:
+    """The directory the panel was opened for.
 
-    `root` omitted means the daemon's own workspace, so a client that never
-    learned a path still gets an honest answer. Anything outside workspace ∪
-    registered roots is refused (`root_not_allowed`).
+    The panel belongs to a **session**, so `session` is the primary spelling: the
+    daemon already trusts that row's `cwd` (it was validated when the session was
+    created or moved), and a project that was later unregistered must not make
+    the panel disappear. `root` remains as the fallback for a client that has no
+    session open; it stays restricted to workspace ∪ registered roots. Neither
+    spelling omitted means the daemon's own workspace.
     """
     raw = (root or "").strip()
+    if session:
+        runtime = getattr(request.app.state, "runtime", None)
+        getter = getattr(runtime, "get_session", None)
+        if not callable(getter):
+            raise ApiError(501, "sessions_unsupported", "this daemon cannot look up sessions")
+        try:
+            row = await getter(session)
+        except (LookupError, KeyError):
+            raise ApiError(404, "session_not_found", f"unknown session {session!r}") from None
+        cwd = getattr(row, "cwd", None)
+        if cwd is None and isinstance(row, dict):
+            cwd = row.get("cwd")
+        if not isinstance(cwd, str) or not cwd.strip():
+            raise unprocessable("session has no cwd")
+        resolved = Path(cwd).expanduser().resolve()
+        if not resolved.is_dir():
+            raise unprocessable(f"{str(resolved)!r} is not a directory")
+        return resolved
     if not raw:
         raw = str(request.app.state.settings.workspace)
     try:
@@ -265,9 +286,11 @@ def _commits(git: str, root: Path, rev_range: str) -> list[dict[str, str]]:
 
 
 @router.get("/status")
-async def git_status(request: Request, root: str | None = None) -> dict[str, Any]:
+async def git_status(
+    request: Request, root: str | None = None, session: str | None = None
+) -> dict[str, Any]:
     """Everything the git panel shows, in one read. Never caches, never writes."""
-    directory = await _root(request, root)
+    directory = await _root(request, root, session)
     git = _git()
     payload: dict[str, Any] = {
         "is_git": False,
@@ -304,7 +327,9 @@ async def git_status(request: Request, root: str | None = None) -> dict[str, Any
 
 
 @router.get("/probe")
-async def git_probe(request: Request, root: str | None = None) -> dict[str, Any]:
+async def git_probe(
+    request: Request, root: str | None = None, session: str | None = None
+) -> dict[str, Any]:
     """The cheap existence check the UI makes before offering a git panel.
 
     Costs one ``rev-parse --show-toplevel`` plus (only inside a repository) one
@@ -312,7 +337,7 @@ async def git_probe(request: Request, root: str | None = None) -> dict[str, Any]
     that is not the repository *root* answers ``is_root: false`` — a subdirectory
     of a repo, or a plain folder, simply has no panel.
     """
-    directory = await _root(request, root)
+    directory = await _root(request, root, session)
     payload: dict[str, Any] = {
         "is_git": False,
         "is_root": False,

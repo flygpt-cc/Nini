@@ -457,10 +457,17 @@ export interface WebStore extends DataState {
   gitPanelOpen: boolean;
   gitLoading: boolean;
   gitError: string | null;
-  probeGit(root: string | null): Promise<void>;
+  probeGit(sessionId: string | null): Promise<void>;
   openGitPanel(): Promise<void>;
   closeGitPanel(): void;
   refreshGit(): Promise<void>;
+  /**
+   * A session switch replaces the git state: the panel belongs to one
+   * conversation, so the old repo's rows must not survive the switch. Re-probes
+   * the new session and, if the window is open, re-reads its status (or closes
+   * the window when the new directory is not a repository root).
+   */
+  syncGitToSession(sessionId: string | null): Promise<void>;
   /**
    * Agent mode stage two: one agent's sessions are ordinary rows of
    * `GET /api/sessions`, so opening one needs no `…/sessions/adopt` call.
@@ -737,6 +744,8 @@ const SESSION_PAGE = 30;
  * a directory already known not to be a repository is not asked again.
  */
 const gitProbeCache = new Map<string, GitProbe | null>();
+/** In-flight probes by session id: two rapid switches share one request. */
+const gitProbePending = new Map<string, Promise<GitProbe | null>>();
 
 /**
  * Paging state of one `GET /api/sessions` response.
@@ -2086,9 +2095,9 @@ export const useStore = create<WebStore>()((set, get) => {
       await reloadListForFilterChange();
     },
 
-    probeGit: async (root) => {
+    probeGit: async (sessionId) => {
       const transport = get().transport;
-      const target = (root || '').trim();
+      const target = (sessionId || '').trim();
       if (!transport || !target) {
         set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
         return;
@@ -2101,25 +2110,38 @@ export const useStore = create<WebStore>()((set, get) => {
         });
         return;
       }
-      try {
-        const raw = await transport.transport.request<unknown>(
-          'GET',
-          `/api/git/probe?root=${encodeURIComponent(target)}`,
-        );
-        if (get().transport !== transport) return;
-        const probe = parseGitProbe(raw, target);
-        gitProbeCache.set(target, probe);
-        set({
-          gitProbe: probe,
-          ...(probe.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),
-        });
-      } catch {
-        // 404 = an older daemon without `/api/git/*`; a broken probe must never
-        // look like a git error inside the chat.
-        if (get().transport !== transport) return;
-        gitProbeCache.set(target, null);
-        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
+      // Two rapid switches (or a StrictMode double effect) must not double-read.
+      let pending = gitProbePending.get(target);
+      if (!pending) {
+        // The panel belongs to a **session**: its `cwd` was validated when the
+        // session was created or moved, so a project that is no longer a
+        // registered root still answers (a bare path would be refused).
+        pending = (async () => {
+          try {
+            const raw = await transport.transport.request<unknown>(
+              'GET',
+              `/api/git/probe?session=${encodeURIComponent(target)}`,
+            );
+            const probe = parseGitProbe(raw, '');
+            gitProbeCache.set(target, probe);
+            return probe;
+          } catch {
+            // 404 = an older daemon without `/api/git/*`; a broken probe must
+            // never look like a git error inside the chat.
+            gitProbeCache.set(target, null);
+            return null;
+          } finally {
+            gitProbePending.delete(target);
+          }
+        })();
+        gitProbePending.set(target, pending);
       }
+      const probe = await pending;
+      if (get().transport !== transport) return;
+      set({
+        gitProbe: probe,
+        ...(probe?.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),
+      });
     },
 
     openGitPanel: async () => {
@@ -2131,15 +2153,27 @@ export const useStore = create<WebStore>()((set, get) => {
 
     closeGitPanel: () => set({ gitPanelOpen: false }),
 
+    syncGitToSession: async (sessionId) => {
+      const wasOpen = get().gitPanelOpen;
+      // Nothing of the previous conversation may be shown under the new one; an
+      // open window shows its loading line until the new repo's status lands.
+      set({ gitStatus: null, gitError: null, ...(wasOpen ? { gitLoading: true } : {}) });
+      await get().probeGit(sessionId);
+      if (!wasOpen) return;
+      if (get().gitProbe?.isRoot) await get().refreshGit();
+      else set({ gitPanelOpen: false, gitLoading: false });
+    },
+
     refreshGit: async () => {
       const transport = get().transport;
       const probe = get().gitProbe;
-      if (!transport || !probe?.isRoot) return;
+      const sessionId = get().activeSessionId;
+      if (!transport || !probe?.isRoot || !sessionId) return;
       set({ gitLoading: true, gitError: null });
       try {
         const raw = await transport.transport.request<unknown>(
           'GET',
-          `/api/git/status?root=${encodeURIComponent(probe.root)}`,
+          `/api/git/status?session=${encodeURIComponent(sessionId)}`,
         );
         if (get().transport !== transport) return;
         const status = parseGitStatus(raw);
@@ -2519,6 +2553,9 @@ export const useStore = create<WebStore>()((set, get) => {
       if (previous !== id && queueLenOf(get().sessions[id]) > 0) {
         void get().loadQueue(id);
       }
+      // The git ball/window follow the open conversation: switching replaces
+      // both (new branch, new changes) instead of keeping the old repo on screen.
+      if (previous !== id) void get().syncGitToSession(id);
       const { transport, historyLoaded, visible } = get();
       if (!transport) return;
       // Switching sessions cancels the read that belonged to the old one. Only a
@@ -2834,6 +2871,8 @@ export const useStore = create<WebStore>()((set, get) => {
       // failure is not worth a toast because the user already has a working new
       // session. 全部项目 / the 501 fallback (`filed === false`) send nothing.
       if (filed) void get().refreshSessions({ cache: false, silent: true });
+      // A brand-new conversation is a new git context too.
+      void get().syncGitToSession(session.id);
     },
 
     deleteSession: async (id) => {
