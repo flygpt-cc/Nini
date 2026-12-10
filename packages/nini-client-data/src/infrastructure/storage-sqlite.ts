@@ -33,6 +33,16 @@ import { normalizeTimestamps } from '../kernel/timestamps';
 // types only), so there is no cycle.
 import { MAX_SLOTS, ensureHostSlot } from '../application/host-registry';
 import type { HostSlotEvent } from '../application/host-registry';
+import {
+  DELETED_ROWS_RETENTION_MS,
+  DELETED_ROWS_SEQ_LEAD,
+  PURGE_BATCH_ROWS,
+  PURGE_INTERVAL_MS,
+  PURGE_MAX_BATCHES_PER_RUN,
+  PURGE_STORES,
+  purgeDeletedRows,
+} from '../application/retention';
+import type { PurgeCursor, PurgeStore } from '../application/retention';
 import { sortMessages, sortParts } from './storage-memory';
 import type { SqlExecutor, SqlValue } from './sqlite/executor';
 import { atomically } from './sqlite/executor';
@@ -252,6 +262,13 @@ const DATA_EPOCH_META_KEY = 'data_epoch';
 /** `meta` key the indexer bumps on every session commit (§12.2). */
 const SEARCH_EPOCH_META_KEY = 'search_epoch';
 
+/**
+ * How many undrained tombstone hints are kept per host (T624). Same order as the
+ * applier's dedupe table: a hint is a latency optimisation, and the oldest ones
+ * are the most likely to be covered by the sweep already.
+ */
+const MAX_CASCADE_HINTS = 4096;
+
 /** The product switch of §6.2. `off` means "probe, but never create the table". */
 export type SearchScope = 'full' | 'onDemand' | 'off';
 
@@ -301,6 +318,62 @@ export interface SearchReconcileStats {
   search_reconcile_ms_last: number;
   search_reconcile_ms_p50: number;
   search_reconcile_paused_reason: string | null;
+}
+
+/**
+ * Retention knobs of the purge executor (T624). Every one of them is a test
+ * seam *and* a product knob; the defaults are the documented policy
+ * (`application/retention.ts`): **7 days + an `applied_seq` lead of 4096**.
+ *
+ * `intervalMs` is how often the background segment runs; `0` disables the timer
+ * (a test that calls `runPurge()` itself, or an entry that prefers its own OS
+ * background window).
+ */
+export interface PurgeOptions {
+  /** Wall-clock retention for tombstones **and** orphans. Default 7 days. */
+  retentionMs?: number;
+  /** Sequences the local stream must lead a row's `server_seq`. Default 4096. */
+  seqLead?: number;
+  /** Rows per statement; capped at 500. Default 500. */
+  batchRows?: number;
+  /** Statements per run (the rest waits for the next one). Default 8. */
+  maxBatches?: number;
+  /** Background period. Default 15 min; `0` = no timer. */
+  intervalMs?: number;
+}
+
+/**
+ * The pull-based deletion gauges (T624 §5, same shape as `searchIndexStats()`).
+ *
+ * `{store}` is a per-store map, because "which store still grows" is the only
+ * actionable question: a `parts` backlog is a text/disk problem, a `favorites`
+ * backlog is a cascade that is not draining.
+ */
+export interface PurgeStats {
+  /** Cumulative rows physically deleted, per store. */
+  deleted_rows_purged_total: Record<PurgeStore, number>;
+  /** The subset deleted through the orphan path (absent parent, watermarks met). */
+  orphan_rows_total: Record<PurgeStore, number>;
+  /**
+   * Backlog: how many units of work the last run left for the next one
+   * (`openCycles + undrained cascade hints`). A number that keeps rising while
+   * the reclaimer runs is "it is running but cannot keep up with new deletions".
+   */
+  purge_lag: number;
+  /** `stream-lagging` (the seq gate is blocking) or `budget-exhausted`. */
+  purge_paused_reason: string | null;
+}
+
+/** What one `runPurge()` did, aggregated over the hosts it visited. */
+export interface PurgeRunResult {
+  hosts: number;
+  purged: Record<PurgeStore, number>;
+  cascaded: Record<PurgeStore, number>;
+  orphaned: Record<PurgeStore, number>;
+  indexRows: number;
+  batches: number;
+  lag: number;
+  pausedReason: string | null;
 }
 
 export interface SqliteStorageOptions {
@@ -380,6 +453,12 @@ export interface SqliteStorageOptions {
    * clock, and the test seam for an interrupted `deleteHost`.
    */
   searchReconcile?: SearchReconcileOptions;
+  /**
+   * The deletion reclaimer's knobs (T624). Defaults: 7 days + `applied_seq`
+   * lead 4096, 500 rows per statement, 8 statements per run, one run every
+   * 15 minutes.
+   */
+  purge?: PurgeOptions;
 }
 
 /** `<key>, host_id, doc, materialised columns` — as SQLite reports the table. */
@@ -459,6 +538,34 @@ export class SqliteStorage implements StoragePort {
   /** The one D13/periodic timer; `null` = nothing scheduled. */
   #reconcileTimer: unknown = null;
   #reconcileStopped = false;
+  /**
+   * `true` when the last D13 probe returned **no candidate slot** and nothing
+   * has touched `hosts` / `search_slots` since (T624 §4). It is a memo, not a
+   * cache of the database: every writer of those two tables goes through this
+   * instance (`deleteHost`, `wipeScope`, `open`), and a single writer per
+   * database is guaranteed by `application/tab-coordinator`. It only ever saves
+   * the one candidate statement — never a sweep that still has candidates.
+   */
+  #sweepClean = false;
+  /**
+   * The purge executor's cursor per host (`rowid` keyset per store) and the
+   * tombstone keys the writer recorded in memory (zero statements — the write
+   * path may not grow, T631). Both are **pure accelerators**: the durable trace
+   * of a deletion is the tombstone row, so losing either only delays a purge to
+   * the next sweep cycle.
+   */
+  readonly #purgeCursor = new Map<string, PurgeCursor>();
+  readonly #purgeCascades = new Map<string, { sessions: Set<string>; messages: Set<string> }>();
+  readonly #purgeCounters = {
+    deleted_rows_purged_total: zeroPurgeCounts(),
+    orphan_rows_total: zeroPurgeCounts(),
+    purge_lag: 0,
+    purge_paused_reason: null as string | null,
+  };
+  readonly #purgeOptions: PurgeOptions;
+  readonly #purgeIntervalMs: number;
+  #purgeTimer: unknown = null;
+  #purgeStopped = false;
   readonly #views = new Map<HostId, HostStorage>();
   readonly #identity = emptyPartIdentityStats();
   /**
@@ -519,6 +626,16 @@ export class SqliteStorage implements StoragePort {
     this.#reconcileIntervalMs = Number.isFinite(interval) && interval >= 0 ? interval : 600_000;
     const n = Math.floor(this.#searchReconcileOptions.n ?? RECONCILE_DEFAULT_N);
     this.#reconcileN = Number.isFinite(n) && n > 0 ? n : RECONCILE_DEFAULT_N;
+    this.#purgeOptions = options.purge ?? {};
+    const purgeInterval = Math.floor(this.#purgeOptions.intervalMs ?? PURGE_INTERVAL_MS);
+    // `0` is "no timer" (a test drives `runPurge()`, or an entry hooks its own
+    // OS background window); a negative/garbage value falls back to the default.
+    this.#purgeIntervalMs =
+      purgeInterval === 0
+        ? 0
+        : Number.isFinite(purgeInterval) && purgeInterval > 0
+          ? purgeInterval
+          : PURGE_INTERVAL_MS;
   }
 
   /**
@@ -544,6 +661,11 @@ export class SqliteStorage implements StoragePort {
     this.#sql.clear();
     this.#slots.clear();
     this.#views.clear();
+    // A fresh instance knows nothing about the previous one's D13/purge state:
+    // the first tick must probe the database, not trust a memo.
+    this.#sweepClean = false;
+    this.#purgeCursor.clear();
+    this.#purgeCascades.clear();
     const schema = await ensureSchema(this.#exec, { autoMigrate: this.#autoMigrate });
     // The order is a contract (§6.3): pragmas (executor) → schema → VACUUM (only
     // while `parts_fts` is absent/empty) → probe → create the FTS table. Every
@@ -561,6 +683,7 @@ export class SqliteStorage implements StoragePort {
     this.#open = true;
     await this.#startSearchIndexer();
     await this.#startReconciler();
+    this.#startPurger();
   }
 
   /** Storage-level capability (`'fts5'` / `'none'`), probed at `open()` (§6.2). */
@@ -795,11 +918,31 @@ export class SqliteStorage implements StoragePort {
     return outcome;
   }
 
-  /** D13 over the whole slot space (`§14.2`), one transaction. */
+  /**
+   * D13 over the whole slot space (`§14.2`), one transaction.
+   *
+   * **Cost (T624 §4).** The old shape walked `[0, maxSlots)` and sent one
+   * `SELECT hosts` plus up to three counts per slot — 1024 slots meant ~4096
+   * statements per tick, mostly about slots that had never held a row. It is now
+   * **one** candidate probe (`sweepOrphanSlots`' union of the tombstoned hosts
+   * and the allocator's orphan slots) and work only for the candidates it
+   * returns. No statement touches `parts`, `parts_fts` or `search_docs` unless a
+   * candidate slot actually has residue, and nothing scans 120k rows: the probe
+   * is an index lookup on `hosts` plus a scan of `search_slots` (one row per
+   * host, ≤1024).
+   *
+   * When that probe returns nothing, the memo `#sweepClean` skips even the probe
+   * until something that can create a candidate (`deleteHost`, `wipeScope`,
+   * `open`) happens. A steady-state database therefore sends **zero** statements
+   * per tick, and the first tick after a restart sends exactly one.
+   */
   async runReconcileSweep(): Promise<SweepOrphanSlotsResult> {
     this.#assertOpen();
     if (this.#capability !== 'fts5') {
-      return { swept: 0, reclaimed: 0, orphanParts: 0, removedHosts: [] };
+      return { swept: 0, reclaimed: 0, orphanParts: 0, removedHosts: [], candidates: 0 };
+    }
+    if (this.#sweepClean) {
+      return { swept: 0, reclaimed: 0, orphanParts: 0, removedHosts: [], candidates: 0 };
     }
     const result = await this.#exclusive(
       () => sweepOrphanSlots(this.#exec, { maxSlots: this.#maxSlots }),
@@ -808,6 +951,7 @@ export class SqliteStorage implements StoragePort {
     this.#reconcileCounters.search_slot_orphan_sweeps_total += result.swept;
     this.#reconcileCounters.search_slot_reclaimed_total += result.reclaimed;
     this.#reconcileCounters.search_orphan_slot_parts_total += result.orphanParts;
+    if (result.candidates === 0) this.#sweepClean = true;
     return result;
   }
 
@@ -885,6 +1029,199 @@ export class SqliteStorage implements StoragePort {
       await this.reconcileAllHosts();
     } finally {
       if (!this.#reconcileStopped) this.#scheduleReconcile(this.#reconcileIntervalMs);
+    }
+  }
+
+  /* ------------------------------------------------------ deletion reclaimer */
+
+  /**
+   * Physically delete what a deletion event (or, failing that, an orphan whose
+   * grace and watermarks have passed) made dead (T624).
+   *
+   * Runs as **its own segment** inside `#exclusive` — one transaction per host —
+   * so it never interleaves with a business write, and it is safe to kill: the
+   * eligibility of every row is a function of the row itself, so the next call
+   * re-reads what is left. It never sends a statement on the write path: the
+   * tombstone keys are recorded in memory (`#noteDeletion`), and the durable
+   * trace is the tombstone row itself.
+   *
+   * Public so a mobile entry can hook it to an OS background window; the timer
+   * below is the default driver.
+   */
+  async runPurge(host?: HostId, options: PurgeOptions = {}): Promise<PurgeRunResult> {
+    this.#assertOpen();
+    const targets: readonly HostId[] = host === undefined ? await this.hosts() : [host];
+    const merged: PurgeRunResult = {
+      hosts: 0,
+      purged: zeroPurgeCounts(),
+      cascaded: zeroPurgeCounts(),
+      orphaned: zeroPurgeCounts(),
+      indexRows: 0,
+      batches: 0,
+      lag: 0,
+      pausedReason: null,
+    };
+    const notify: Array<{ host: HostId; sessions: Set<string> }> = [];
+    let paused: string | null = null;
+    for (const target of targets) {
+      const key = String(target);
+      const outcome = await this.#exclusive(async () => {
+        const cursor = await this.#exec.get<{ applied_seq: unknown; mode: unknown }>(
+          'SELECT applied_seq, mode FROM stream_cursors WHERE storage_key = ?',
+          [key],
+        );
+        const hints = this.#cascadesOf(target);
+        const result = await purgeDeletedRows(this.#exec, {
+          host: key,
+          now: this.#now(),
+          appliedSeq: asInteger(cursor?.applied_seq) ?? 0,
+          mode: typeof cursor?.mode === 'string' ? cursor.mode : null,
+          retentionMs: options.retentionMs ?? this.#purgeOptions.retentionMs ?? DELETED_ROWS_RETENTION_MS,
+          seqLead: options.seqLead ?? this.#purgeOptions.seqLead ?? DELETED_ROWS_SEQ_LEAD,
+          batchRows: options.batchRows ?? this.#purgeOptions.batchRows ?? PURGE_BATCH_ROWS,
+          maxBatches: options.maxBatches ?? this.#purgeOptions.maxBatches ?? PURGE_MAX_BATCHES_PER_RUN,
+          searchSide: this.#capability === 'fts5',
+          ...(this.#purgeCursor.has(key) ? { cursor: this.#purgeCursor.get(key) } : {}),
+          cascade: hints,
+        });
+        this.#purgeCursor.set(key, result.cursor);
+        this.#rememberCascades(target, result.pendingCascade);
+        const dirty = new Set(result.dirtySessions);
+        // A purged part disappears from `parts` *and* from the ledger; the
+        // session's `fts_rows` is now a stale count, so mark it dirty in this
+        // same transaction (a failed mark must fail the purge — §8.2) and let
+        // the indexer rebuild it once after the commit.
+        if (dirty.size > 0) await this.#markDirty(target, dirty);
+        return { result, dirty };
+      });
+      const { result, dirty } = outcome;
+      merged.hosts += 1;
+      for (const store of PURGE_STORES) {
+        merged.purged[store] += result.purged[store];
+        merged.cascaded[store] += result.cascaded[store];
+        merged.orphaned[store] += result.orphaned[store];
+        this.#purgeCounters.deleted_rows_purged_total[store] += result.purged[store];
+        this.#purgeCounters.orphan_rows_total[store] += result.orphaned[store];
+      }
+      merged.indexRows += result.indexRows;
+      merged.batches += result.batches;
+      merged.lag += result.lag;
+      if (result.pausedReason === 'stream-lagging') paused = 'stream-lagging';
+      else if (paused === null && result.pausedReason !== null) paused = result.pausedReason;
+      if (dirty.size > 0) notify.push({ host: target, sessions: dirty });
+    }
+    merged.pausedReason = paused;
+    this.#purgeCounters.purge_lag = merged.lag;
+    this.#purgeCounters.purge_paused_reason = paused;
+    // Outside the gate, same place as `#commitEvents`: the timer only arms.
+    for (const entry of notify) this.#indexer?.notify(entry.host, entry.sessions);
+    return merged;
+  }
+
+  /**
+   * The pull-based gauges (T624 §5), same shape as `searchIndexStats()`: one
+   * call, no polling, no timer.
+   *
+   * `purge_lag` is the concrete answer to "the reclaimer is running but cannot
+   * keep up": it is what the last run left behind (open sweep cycles + undrained
+   * cascade hints), so a value that stays above zero across runs means new
+   * deletions are arriving faster than the budget drains them.
+   */
+  purgeStats(): PurgeStats {
+    return {
+      deleted_rows_purged_total: { ...this.#purgeCounters.deleted_rows_purged_total },
+      orphan_rows_total: { ...this.#purgeCounters.orphan_rows_total },
+      purge_lag: this.#purgeCounters.purge_lag,
+      purge_paused_reason: this.#purgeCounters.purge_paused_reason,
+    };
+  }
+
+  /** The tombstone keys this host's writer recorded since the last purge. */
+  #cascadesOf(host: HostId): { sessions: string[]; messages: string[] } {
+    const bucket = this.#purgeCascades.get(String(host));
+    if (!bucket) return { sessions: [], messages: [] };
+    return { sessions: [...bucket.sessions], messages: [...bucket.messages] };
+  }
+
+  /** Replace the bucket with the hints the run could not drain. */
+  #rememberCascades(host: HostId, pending: { sessions: string[]; messages: string[] }): void {
+    const key = String(host);
+    if (pending.sessions.length === 0 && pending.messages.length === 0) {
+      this.#purgeCascades.delete(key);
+      return;
+    }
+    const bucket = this.#purgeCascades.get(key) ?? {
+      sessions: new Set<string>(),
+      messages: new Set<string>(),
+    };
+    bucket.sessions = new Set(pending.sessions);
+    bucket.messages = new Set(pending.messages);
+    this.#purgeCascades.set(key, bucket);
+  }
+
+  /**
+   * Record a deletion event's key — **zero statements** (T631: the write path
+   * may not grow). `store` must be `sessions` or `messages`, and the document
+   * must be a tombstone, so only a real deletion event puts anything here.
+   *
+   * The bucket is a *latency* optimisation, never the authority: the tombstone
+   * row is what the executor re-reads before it deletes a child (a rolled-back
+   * transaction may have left a hint behind, and a hint is not a fact).
+   */
+  #noteDeletion(host: HostId, store: StoreName, doc: Doc): void {
+    if (store !== 'sessions' && store !== 'messages') return;
+    if (doc.deleted !== 1) return;
+    const id = doc.id;
+    if (typeof id !== 'string' || id === '') return;
+    const key = String(host);
+    const bucket =
+      this.#purgeCascades.get(key) ?? { sessions: new Set<string>(), messages: new Set<string>() };
+    const target = store === 'sessions' ? bucket.sessions : bucket.messages;
+    target.add(id);
+    // Bounded like the applier's dedupe table: dropping the *oldest* hint only
+    // delays that cascade to the sweep arm, which reads the tombstone itself.
+    if (target.size > MAX_CASCADE_HINTS) {
+      const oldest = target.values().next().value;
+      if (oldest !== undefined) target.delete(oldest);
+    }
+    this.#purgeCascades.set(key, bucket);
+  }
+
+  #startPurger(): void {
+    this.#purgeStopped = false;
+    if (this.#purgeIntervalMs <= 0) return;
+    this.#schedulePurge(this.#purgeIntervalMs);
+  }
+
+  #schedulePurge(delay: number): void {
+    if (this.#purgeStopped || this.#purgeIntervalMs <= 0) return;
+    if (this.#purgeTimer !== null) {
+      this.#reconcileClock.clearTimeout(this.#purgeTimer);
+      this.#purgeTimer = null;
+    }
+    this.#purgeTimer = this.#reconcileClock.setTimeout(() => {
+      this.#purgeTimer = null;
+      void this.#purgeTick().catch(() => undefined);
+    }, Math.max(0, delay));
+  }
+
+  #stopPurger(): void {
+    this.#purgeStopped = true;
+    if (this.#purgeTimer !== null) {
+      this.#reconcileClock.clearTimeout(this.#purgeTimer);
+      this.#purgeTimer = null;
+    }
+  }
+
+  /** One background segment. A reclaimer never fails the app (§P0-1 spirit). */
+  async #purgeTick(): Promise<void> {
+    if (this.#purgeStopped || !this.#open) return;
+    try {
+      await this.runPurge();
+    } catch {
+      // A half-migrated / locked database must not keep the app from starting.
+    } finally {
+      if (!this.#purgeStopped) this.#schedulePurge(this.#purgeIntervalMs);
     }
   }
 
@@ -1022,6 +1359,10 @@ export class SqliteStorage implements StoragePort {
   async deleteHost(host: HostId): Promise<{ deleted: number; searchCleanup?: 'pending' }> {
     this.#assertOpen();
     this.#indexer?.forgetHost(host);
+    // A new tombstone is a new sweep candidate: the memo must not hide it.
+    this.#sweepClean = false;
+    this.#purgeCursor.delete(String(host));
+    this.#purgeCascades.delete(String(host));
     const slotRow = await this.#exclusive(
       () => this.#exec.get<{ slot: unknown }>('SELECT slot FROM hosts WHERE host_id = ?', [String(host)]),
       false,
@@ -1121,6 +1462,9 @@ export class SqliteStorage implements StoragePort {
     });
     // Every `hosts` row is gone: no cached slot can be trusted any more.
     this.#slots.clear();
+    this.#sweepClean = false;
+    this.#purgeCursor.clear();
+    this.#purgeCascades.clear();
   }
 
   /**
@@ -1145,6 +1489,7 @@ export class SqliteStorage implements StoragePort {
     const indexer = this.#indexer;
     this.#indexer = null;
     this.#stopReconciler();
+    this.#stopPurger();
     // An in-flight segment finishes (commits or rolls back); no new one starts.
     // That is the only safe teardown for an explicit transaction on a driver
     // whose statements are not cancellable (§9.3 rule 5).
@@ -1653,6 +1998,12 @@ export class SqliteStorage implements StoragePort {
         if (typeof session === 'string') dirtySessions.add(session);
       }
     }
+    // Zero statements (T624): a deletion event's key is remembered in memory so
+    // the reclaimer can cascade on the next run; the durable trace is the
+    // tombstone row itself, which the executor re-reads before it deletes.
+    if (store === 'sessions' || store === 'messages') {
+      for (const entry of entries) this.#noteDeletion(host, store, entry.doc);
+    }
     await this.#exclusive(async () => {
       if (store === 'parts') await this.#accountIdentities(entries);
       await this.#write(store, host, entries);
@@ -1767,6 +2118,9 @@ export class SqliteStorage implements StoragePort {
         }
         if (markDirty && mutation.store === 'parts' && typeof doc.session_id === 'string') {
           dirtySessions.add(doc.session_id);
+        }
+        if (mutation.store === 'sessions' || mutation.store === 'messages') {
+          this.#noteDeletion(host, mutation.store, doc);
         }
         pending.push(
           mutation.store === 'parts'
@@ -2452,6 +2806,19 @@ export class SqliteStorage implements StoragePort {
 }
 
 /* ------------------------------------------------------------------ helpers */
+
+/** A fresh per-store counter map for the deletion gauges (T624 §5). */
+function zeroPurgeCounts(): Record<PurgeStore, number> {
+  return {
+    parts: 0,
+    favorites: 0,
+    turns: 0,
+    queue_items: 0,
+    drafts: 0,
+    read_cursors: 0,
+    scroll_anchors: 0,
+  };
+}
 
 /** A value the driver can bind. `undefined` is a bug, never a NULL. */
 function sqlValue(value: unknown): SqlValue {

@@ -464,7 +464,48 @@ export interface SweepOrphanSlotsResult {
   orphanParts: number;
   /** Host rows dropped because all three counts reached zero. */
   removedHosts: string[];
+  /**
+   * How many candidate slots/rows the probe returned (T624 §4). `0` is the
+   * "nothing to do" answer a caller may memoise — the probe is one statement and
+   * the only one a clean database sends.
+   */
+  candidates: number;
 }
+
+/**
+ * The D13 candidate probe — **one statement for the whole slot space** (T624 §4).
+ *
+ * What a sweep can possibly have to do:
+ *
+ *   * a tombstoned host (`deleting_at` set) — `deleteHost` phase 1 committed and
+ *     its slot may still own FTS/ledger/`parts` rows, plus the `hosts` row
+ *     itself;
+ *   * an **orphan slot** — the allocator (`search_slots`) knows a slot whose
+ *     `hosts` row is gone or tombstoned. `search_slots` is written in the *same
+ *     transaction* as the FTS rows and `search_docs` rows (`search-indexer`'s
+ *     `write`), so it is a superset of both: a slot with index rows and no
+ *     allocator row is not a state this package can produce. That is what lets
+ *     the probe skip `SELECT DISTINCT host_slot FROM search_docs` and
+ *     `SELECT DISTINCT rowid/2**40 FROM parts_fts` — on 120k rows those are
+ *     full scans of the ledger and of the FTS b-tree, per tick, and both would
+ *     be answering a question `search_slots` already answered.
+ *
+ * The old shape walked `[0, maxSlots)` and sent one `SELECT hosts` + up to three
+ * counts **per slot**: 1024 slots ≈ 4096 statements per tick, nearly all about
+ * numbers that never held a row. This is two tiny reads (the registry, and the
+ * allocator's one-row-per-host table) that SQLite runs as one statement.
+ *
+ * `NOT EXISTS (… deleting_at IS NULL)` keeps live hosts out: their index and
+ * business rows are D3/D10's business, not a sweep's.
+ */
+const CANDIDATE_SQL =
+  'SELECT h.host_id AS host_id, h.slot AS slot, 1 AS deleting ' +
+  'FROM hosts h WHERE h.deleting_at IS NOT NULL ' +
+  'UNION ' +
+  'SELECT NULL AS host_id, s.slot AS slot, 0 AS deleting ' +
+  'FROM search_slots s WHERE s.slot >= 0 AND NOT EXISTS (' +
+  '  SELECT 1 FROM hosts h WHERE h.slot = s.slot AND h.deleting_at IS NULL' +
+  ')';
 
 /**
  * D13: sweep slots that have index rows but no live `hosts` row (§14.2).
@@ -479,65 +520,145 @@ export async function sweepOrphanSlots(
   exec: SqlExecutor,
   options: SweepOrphanSlotsOptions,
 ): Promise<SweepOrphanSlotsResult> {
-  const maxSlots = Math.max(0, Math.floor(options.maxSlots));
-  const slots =
-    options.slot === undefined
-      ? Array.from({ length: maxSlots }, (_, index) => index)
-      : [Math.max(0, Math.floor(options.slot))];
   const result: SweepOrphanSlotsResult = {
     swept: 0,
     reclaimed: 0,
     orphanParts: 0,
     removedHosts: [],
+    candidates: 0,
   };
-
-  for (const slot of slots) {
+  if (options.slot !== undefined) {
+    // The `deleteHost` fast path: one known slot, no probe.
+    const slot = Math.max(0, Math.floor(options.slot));
+    result.candidates = 1;
     const host = await exec.get<{ host_id: unknown; deleting_at: unknown }>(
       'SELECT host_id, deleting_at FROM hosts WHERE slot = ? AND slot >= 0',
       [slot],
     );
     const hostId = typeof host?.host_id === 'string' ? host.host_id : null;
     const deleting = host !== undefined && host.deleting_at !== null && host.deleting_at !== undefined;
-    if (hostId !== null && !deleting) continue; // live host: D3/D10's job
-
-    const lo = slot * RECONCILE_SLOT_SPAN;
-    const hi = (slot + 1) * RECONCILE_SLOT_SPAN;
-    const f = await count(
-      exec,
-      'SELECT count(*) AS n FROM parts_fts WHERE rowid >= ? AND rowid < ?',
-      [lo, hi],
-    );
-    const d = await count(exec, 'SELECT count(*) AS n FROM search_docs WHERE host_slot = ?', [slot]);
-    const p = await count(exec, 'SELECT count(*) AS n FROM parts WHERE host_slot = ?', [slot]);
-
-    if (f + d + p === 0) {
-      if (hostId !== null) {
-        await exec.run('DELETE FROM hosts WHERE host_id = ? AND deleting_at IS NOT NULL', [hostId]);
-        result.removedHosts.push(hostId);
-        result.reclaimed += 1;
-      }
-      continue;
-    }
-
-    // The index side is ours to delete unconditionally.
-    await exec.exec(`DELETE FROM parts_fts WHERE rowid >= ${lo} AND rowid < ${hi}`);
-    await exec.run('DELETE FROM search_docs WHERE host_slot = ?', [slot]);
-    await exec.run('DELETE FROM search_slots WHERE slot = ?', [slot]);
-    result.swept += 1;
-
-    if (deleting && hostId !== null) {
-      // Only a host that is already being deleted may lose business rows.
-      await exec.run('DELETE FROM parts WHERE host_slot = ?', [slot]);
-      await exec.run('DELETE FROM hosts WHERE host_id = ?', [hostId]);
-      result.removedHosts.push(hostId);
-      result.reclaimed += 1;
-    } else if (p > 0) {
-      // Index with no owner but business rows survive: alert, never delete.
-      result.orphanParts += 1;
-    }
+    if (hostId !== null && !deleting) return result;
+    await sweepSlot(exec, slot, { hostId, deleting }, result);
+    return result;
   }
 
+  const rows = await exec.all<{ host_id: unknown; slot: unknown; deleting: unknown }>(CANDIDATE_SQL);
+  result.candidates = rows.length;
+  // Merge the two arms by slot: a tombstoned host is also an orphan slot, and
+  // sweeping it twice would only repeat the same deletes.
+  const bySlot = new Map<number, { hostId: string | null; deleting: boolean }>();
+  const slotless: string[] = [];
+  for (const row of rows) {
+    const hostId = typeof row.host_id === 'string' ? row.host_id : null;
+    const deleting = Number(row.deleting) === 1;
+    const slot = asInteger(row.slot);
+    if (slot === null || slot < 0) {
+      // A tombstoned host that never got a slot: no index range to sweep, and
+      // `deleteHost`'s phase 1 is atomic, so dropping the row finishes it.
+      if (hostId !== null) slotless.push(hostId);
+      continue;
+    }
+    const merged = bySlot.get(slot);
+    bySlot.set(slot, {
+      hostId: merged?.hostId ?? hostId,
+      deleting: (merged?.deleting ?? false) || deleting,
+    });
+  }
+  for (const hostId of slotless) await removeSlotlessHost(exec, hostId, result);
+  for (const [slot, entry] of [...bySlot].sort((a, b) => a[0] - b[0])) {
+    await sweepSlot(exec, slot, entry, result);
+  }
   return result;
+}
+
+/** One slot: three counts, then the index side, then (tombstoned only) business rows. */
+async function sweepSlot(
+  exec: SqlExecutor,
+  slot: number,
+  entry: { hostId: string | null; deleting: boolean },
+  result: SweepOrphanSlotsResult,
+): Promise<void> {
+  const { hostId, deleting } = entry;
+  const lo = slot * RECONCILE_SLOT_SPAN;
+  const hi = (slot + 1) * RECONCILE_SLOT_SPAN;
+  const f = await count(
+    exec,
+    'SELECT count(*) AS n FROM parts_fts WHERE rowid >= ? AND rowid < ?',
+    [lo, hi],
+  );
+  const d = await count(exec, 'SELECT count(*) AS n FROM search_docs WHERE host_slot = ?', [slot]);
+  const p = await count(exec, 'SELECT count(*) AS n FROM parts WHERE host_slot = ?', [slot]);
+
+  if (f + d + p === 0) {
+    if (hostId !== null) {
+      await dropHostRows(exec, hostId, slot);
+      result.removedHosts.push(hostId);
+      result.reclaimed += 1;
+      return;
+    }
+    // An allocator row nobody owns and nothing behind it: drop the row, or the
+    // probe would return the same empty candidate on every tick (§4: a clean
+    // sweep has to converge to "no candidates", not to "the same 0-row slot").
+    await exec.run('DELETE FROM search_slots WHERE slot = ?', [slot]);
+    result.swept += 1;
+    return;
+  }
+
+  // The index side is ours to delete unconditionally.
+  await exec.exec(`DELETE FROM parts_fts WHERE rowid >= ${lo} AND rowid < ${hi}`);
+  await exec.run('DELETE FROM search_docs WHERE host_slot = ?', [slot]);
+  await exec.run('DELETE FROM search_slots WHERE slot = ?', [slot]);
+  result.swept += 1;
+
+  if (deleting && hostId !== null) {
+    // Only a host that is already being deleted may lose business rows. The
+    // predicate is `host_id`, not `host_slot`: a host that wrote before it was
+    // given a slot has rows at `SLOT_NONE` (-1), and those are residue too.
+    await exec.run('DELETE FROM parts WHERE host_id = ?', [hostId]);
+    await dropHostRows(exec, hostId, slot);
+    result.removedHosts.push(hostId);
+    result.reclaimed += 1;
+  } else if (p > 0) {
+    // Index with no owner but business rows survive: alert, never delete.
+    result.orphanParts += 1;
+  }
+}
+
+/**
+ * Drop a tombstoned host that never had a slot.
+ *
+ * `deleteHost` deletes the row directly when `slot IS NULL`, so reaching this
+ * path means phase 1 committed and the second half did not. Phase 1 is one
+ * transaction (business rows + tombstone), so the business side is already gone;
+ * the statements below are idempotent clean-up, and they make "three counts
+ * zero ⇒ the `hosts` row goes" true for this shape too.
+ */
+async function removeSlotlessHost(
+  exec: SqlExecutor,
+  hostId: string,
+  result: SweepOrphanSlotsResult,
+): Promise<void> {
+  await exec.run('DELETE FROM parts WHERE host_id = ?', [hostId]);
+  await dropHostRows(exec, hostId, null);
+  result.removedHosts.push(hostId);
+  result.reclaimed += 1;
+}
+
+/**
+ * The last step of every reclaimed host: the search ledgers, the allocator row
+ * and the registry row. All three are idempotent, so a crash between any two of
+ * them is repaired by the next sweep — which is why `deleteHost` may leave a
+ * tombstone and why the tombstone is what the probe looks for.
+ */
+async function dropHostRows(
+  exec: SqlExecutor,
+  hostId: string,
+  slot: number | null,
+): Promise<void> {
+  await exec.run('DELETE FROM search_sessions WHERE host_id = ?', [hostId]);
+  await exec.run('DELETE FROM search_dirty WHERE host_id = ?', [hostId]);
+  if (slot !== null) await exec.run('DELETE FROM search_slots WHERE slot = ?', [slot]);
+  await exec.run('DELETE FROM hosts WHERE host_id = ? AND deleting_at IS NOT NULL', [hostId]);
 }
 
 /* ------------------------------------------------------------- helpers */

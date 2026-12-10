@@ -120,6 +120,15 @@ export const KNOWN_EVENT_TYPES: ReadonlySet<string> = new Set([
   'message.created',
   'message.updated',
   'message.completed',
+  /**
+   * The message-level deletion event of §5.5 (T624). Its projection is the same
+   * shape `Part`/`Session` deletions take: a tombstone row, which is both the
+   * read filter and the **durable trace** the reclaimer cascades children from
+   * (`application/retention.ts`). Without this entry the event would be
+   * "unknown": the cursor would advance and the message's favourites/turns would
+   * silently outlive it for ever.
+   */
+  'message.deleted',
   'part.updated',
   'part.delta',
   'message.part.delta',
@@ -518,6 +527,29 @@ export function projectEvent(input: ProjectionInput): Mutation[] {
           session_id: sessionId,
           completed_seq: seq,
           usage: record(data.usage) ?? data.usage ?? null,
+        }),
+      ];
+    }
+
+    /**
+     * `message.deleted` (T624). A tombstone, not a physical delete: the row has
+     * to exist for the reclaimer to find the children (favourites/turns) it
+     * owned, and a tombstone is what every read already filters — the same shape
+     * `session.deleted` uses. The id is taken from the frame data first, and the
+     * session from the row that is already stored, so an out-of-order delete
+     * (message before `message.created`) still lands with a session.
+     */
+    case 'message.deleted': {
+      const id = text(data.message_id) ?? text(record(data.message)?.id);
+      if (!id) return [];
+      const existing = input.resolveDoc?.('messages', id);
+      const sessionId = text(existing?.session_id) ?? text(data.session) ?? frameSession;
+      return [
+        put('messages', id, {
+          ...(existing ?? { id }),
+          id,
+          ...(sessionId === null ? {} : { session_id: sessionId }),
+          deleted: 1,
         }),
       ];
     }

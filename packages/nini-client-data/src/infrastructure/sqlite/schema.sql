@@ -33,12 +33,26 @@
 -- ---------
 --   `<key> [PRIMARY KEY]  host_id  doc TEXT NOT NULL  <materialised columns>`
 --
--- `doc` is the authoritative document (protocol fields + `host_id` +
--- `storage_key`); the typed columns beside it are **derived from `doc` at write
--- time** (`SqliteStorage#rowValues` fills each column from the document by name,
--- from the table's own column list). Adding a column here is therefore enough:
--- the writer picks it up with no TypeScript change. Columns that are *not* plain doc
--- fields are called out inline (`part_seq`, `identity_key`).
+-- **The columns are the authority; `doc` is the safety net** (T624, gap G). A
+-- field that has a column is owned by the write path and by the table's UPSERT:
+-- the column is what SQL filters and orders by, what a read returns, and what a
+-- merge rewrites. `doc` is written for every row and read back as the *base* of
+-- the document — it exists to keep the fields this schema does not know about (a
+-- protocol field added later, `deleted`, `rev`, a nested `state`), so a schema
+-- one revision behind does not silently drop data. On read the columns
+-- **overwrite** the `doc` fields of the same name (`hydratePart` in
+-- `storage-sqlite.ts`), never the reverse.
+--
+-- They are therefore **not two equal copies of the truth**. If a column and
+-- `doc` disagree, the column is right and the code that wrote `doc` is the bug;
+-- do not "reconcile" them by preferring the document, and do not add a
+-- column-less store as a second authority. `doc` is a container for the
+-- unknown, not a competing record.
+--
+-- Adding a column here is enough for the writer: `#rowValues` fills every column
+-- from the document by name, from the table's own column list. Columns that are
+-- *not* plain doc fields are called out inline (`part_seq`, `identity_key`,
+-- `host_slot`, `alias_ids`).
 --
 -- Key mapping (identical to IndexedDB):
 --   14 STORAGE_KEY_STORES  storage_key = '<host>:<raw>'  (stream_cursors: '<host>')
