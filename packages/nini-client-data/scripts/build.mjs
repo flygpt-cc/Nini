@@ -104,7 +104,12 @@ const strays = [...walk(ESM_DIR), ...walk(CJS_DIR)]
   .map((file) => path.relative(packageDir, file))
   .filter(
     (file) =>
-      !/^dist\/(esm|cjs)\/(domain|application|composition|infrastructure|entries)\//.test(file),
+      // `kernel` belongs here: order -1 (schema version, search-text,
+      // timestamps) compiles to its own directory, and leaving it out made
+      // every build fail on its own output.
+      !/^dist\/(esm|cjs)\/(kernel|domain|application|composition|infrastructure|entries)\//.test(
+        file,
+      ),
   )
   .filter(
     (file) =>
