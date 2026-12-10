@@ -1,18 +1,66 @@
 {
   "name": "@nini/client-data",
   "version": "0.4.23",
-  "private": true,
+  "private": false,
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/esm/entries/core.d.ts",
+      "import": "./dist/esm/entries/core.js",
+      "require": "./dist/cjs/entries/core.js"
+    },
+    "./memory": {
+      "types": "./dist/esm/entries/memory.d.ts",
+      "import": "./dist/esm/entries/memory.js",
+      "require": "./dist/cjs/entries/memory.js"
+    },
+    "./indexeddb": {
+      "types": "./dist/esm/entries/indexeddb.d.ts",
+      "import": "./dist/esm/entries/indexeddb.js",
+      "require": "./dist/cjs/entries/indexeddb.js"
+    },
+    "./web": {
+      "types": "./dist/esm/entries/web.d.ts",
+      "import": "./dist/esm/entries/web.js",
+      "require": "./dist/cjs/entries/web.js"
+    }
   },
+  "main": "./dist/cjs/entries/core.js",
+  "module": "./dist/esm/entries/core.js",
+  "types": "./dist/esm/entries/core.d.ts",
   "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "npm run build",
+    "test:pack": "node scripts/pack-smoke.mjs",
     "test": "tsc --noEmit -p tsconfig.json && node scripts/events.test.mjs && node scripts/host-isolation.test.mjs && node scripts/storage.test.mjs && node scripts/storage-indexeddb.test.mjs && node scripts/migration-drill.test.mjs && node scripts/write-behind.test.mjs && node scripts/sync-engine.test.mjs && node scripts/transport.test.mjs && node scripts/ws-e2e.test.mjs && node scripts/outbox.test.mjs && node scripts/query-engine.test.mjs && node scripts/shadow-compare.test.mjs && node scripts/tab-coordinator.test.mjs && node scripts/cross-tab.test.mjs && node scripts/ops-gate.test.mjs && node scripts/mismatch-writer.test.mjs && node scripts/composition-web.test.mjs && node scripts/part-order.test.mjs && node scripts/part-identity.test.mjs",
     "bench": "node scripts/bench/run.mjs"
   },
   "devDependencies": {
     "typescript": "~6.0.3"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flygpt-cc/Nini.git",
+    "directory": "packages/nini-client-data"
+  },
+  "keywords": [
+    "client-database",
+    "offline-first",
+    "indexeddb",
+    "local-first",
+    "sync"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }

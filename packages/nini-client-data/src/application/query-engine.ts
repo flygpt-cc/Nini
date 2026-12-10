@@ -407,8 +407,8 @@ export class QueryEngine {
       .filter((doc) => matchesWhere(doc, spec.where))
       .sort(compareTranscript);
     const total = canonical.length;
-    const window = spec.before ? rowsAfter(canonical, spec.before, orderBy) : canonical;
-    const page = spec.limit === undefined ? window : window.slice(0, spec.limit);
+    const range = spec.before ? rowsAfter(canonical, spec.before, orderBy) : canonical;
+    const page = spec.limit === undefined ? range : range.slice(0, spec.limit);
     const pending = projectPendingRows(this.#outboxRows(), sessionId) as unknown as PendingRow[];
     const last = page[page.length - 1];
     const history = this.get('history', sessionId);
@@ -416,7 +416,7 @@ export class QueryEngine {
       store: 'transcript',
       items: [...page, ...(pending as unknown as Doc[])],
       total,
-      has_more: page.length < window.length,
+      has_more: page.length < range.length,
       cursor: last ? encodeCursor(last.created_at, last.id) : null,
       version,
       canonical_count: page.length,
@@ -439,18 +439,18 @@ export class QueryEngine {
       .filter((doc) => matchesWhere(doc, spec.where))
       .sort(comparator);
     const total = rows.length;
-    const window = spec.before
+    const range = spec.before
       ? partsOrder
         ? partsRowsAfter(rows, spec.before)
         : rowsAfter(rows, spec.before, orderBy)
       : rows;
-    const items = spec.limit === undefined ? window : window.slice(0, spec.limit);
+    const items = spec.limit === undefined ? range : range.slice(0, spec.limit);
     const last = items[items.length - 1];
     return {
       store: spec.store,
       items,
       total,
-      has_more: items.length < window.length,
+      has_more: items.length < range.length,
       // `parts` pages on the pair its comparator orders by, everything else on
       // `[sortValue, id]`.
       cursor: last

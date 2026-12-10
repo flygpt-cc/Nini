@@ -270,8 +270,8 @@ export class OpsGate {
   }
 
   /** Fold one sampled window into the exit counters; emits the metrics exit. */
-  recordWindow(window: ShadowWindowMetric): ShadowMetricsExit {
-    this.#windows.push(window);
+  recordWindow(metric: ShadowWindowMetric): ShadowMetricsExit {
+    this.#windows.push(metric);
     let compared = 0;
     let mismatch = 0;
     let uncomparable = 0;
@@ -287,7 +287,7 @@ export class OpsGate {
       shadow_uncomparable: uncomparable,
       mismatch,
       uncomparable,
-      window_index: window.window_index,
+      window_index: metric.window_index,
       verdict: decision.verdict,
     };
     this.#metrics = exit;

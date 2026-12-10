@@ -153,7 +153,7 @@ export interface TransportPort {
 /**
  * Cross-tab leadership lease (§11.3) — a faithful subset of `Web Locks`.
  *
- * `request()` mirrors `navigator.locks.request(name, cb)`: `onGranted` runs once
+ * `request()` mirrors Web Locks' `request(name, cb)`: `onGranted` runs once
  * the exclusive lock is held (immediately when free, later when another tab
  * holds it), and the lock stays held until the tab calls the `release` it was
  * given. A tab that never got granted is a follower — there is no separate

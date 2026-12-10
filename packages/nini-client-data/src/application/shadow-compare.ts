@@ -21,7 +21,8 @@ import { compareParts } from '../domain/query-model';
  *      `mismatch_ratio = mismatch / compared`.
  *   3. **`uncomparable` is a fail, never a pass.** Entity on one side only,
  *      missing field, type mismatch, decrypt failure, unhashable text, skipped
- *      window — all `uncomparable`, all fatal to that window.
+ *      sampling window — all `uncomparable`, all fatal; a skipped window never
+ *      passes.
  *   4. **Promotion needs absolute zero, 20 times.** `N = 20` consecutive windows,
  *      each with `compared >= M = 1000`, `mismatch = 0`, `uncomparable = 0`,
  *      plus one restart-readback and one migration drill. Any window below the
@@ -171,7 +172,7 @@ export const SHADOW_FIELDS = {
   stream_cursors: ['applied_seq', 'persisted_seq'],
 } as const satisfies Record<ShadowCollection, readonly string[]>;
 
-/** Why a sample cannot be compared. Every one of these fails the window. */
+/** Why a sample cannot be compared: every one of these fails the window check. */
 export type UncomparableReason =
   | 'entity-missing'
   | 'field-missing'
@@ -645,7 +646,7 @@ export function promotionVerdict(
     soak: soakVerdict(evidence, soakHours),
   };
 
-  const offender = windows.find((window) => window.mismatch > 0);
+  const offender = windows.find((entry) => entry.mismatch > 0);
   if (offender) {
     reasons.push(
       `window ${offender.window_index}: mismatch=${offender.mismatch} — 真实不一致，先修复再从窗口 1 重新计数`,
@@ -684,12 +685,12 @@ export function promotionVerdict(
   return { ...base, verdict: promotable ? 'promotable' : 'continue' };
 }
 
-function isAdmissible(window: ShadowWindowMetric, minCompared: number): boolean {
+function isAdmissible(metric: ShadowWindowMetric, minCompared: number): boolean {
   return (
-    window.skipped === null &&
-    window.mismatch === 0 &&
-    window.uncomparable === 0 &&
-    window.compared >= minCompared
+    metric.skipped === null &&
+    metric.mismatch === 0 &&
+    metric.uncomparable === 0 &&
+    metric.compared >= minCompared
   );
 }
 
@@ -722,7 +723,7 @@ export interface ShadowCompareOptions {
   /** Override the digest (e.g. a native SubtleCrypto digest). Default SHA-256. */
   hash?: (text: string) => string;
   writeMismatch?: MismatchWriter;
-  onWindow?: (window: ShadowWindowMetric) => void;
+  onWindow?: (metric: ShadowWindowMetric) => void;
   now?: () => number;
 }
 
@@ -805,8 +806,8 @@ export class ShadowCompareGate {
   }
 
   /**
-   * Sample now. Returns the (possibly skipped) window. Calling this mid-stream
-   * does **not** lie: it produces a skipped window that fails.
+   * Sample now. Returns the (possibly skipped) sampling window; calling this
+   * mid-stream does **not** lie: it produces a skipped window that fails.
    */
   async sampleWindow(): Promise<ShadowWindowMetric> {
     this.#clearQuietTimer();
@@ -859,11 +860,11 @@ export class ShadowCompareGate {
     let mismatch = 0;
     let uncomparable = 0;
     let passed = 0;
-    for (const window of this.#windows) {
-      compared += window.compared;
-      mismatch += window.mismatch;
-      uncomparable += window.uncomparable;
-      if (window.passed) passed += 1;
+    for (const metric of this.#windows) {
+      compared += metric.compared;
+      mismatch += metric.mismatch;
+      uncomparable += metric.uncomparable;
+      if (metric.passed) passed += 1;
     }
     return {
       windows: this.#windows.length,

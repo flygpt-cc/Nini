@@ -50,7 +50,8 @@ const REBUILT_STORES: readonly StoreName[] = STORE_NAMES.filter(
   (store) => store !== 'hosts' && !RETAINED_STORES.includes(store),
 );
 
-interface IndexSpec {
+/** One `createIndex` argument; exported through `@nini/client-data/indexeddb`. */
+export interface IndexSpec {
   name: string;
   keyPath: string | string[];
   /**
