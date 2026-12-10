@@ -8,9 +8,18 @@ import { Outbox } from '../application/outbox';
 import { IndexedDbStorage } from '../infrastructure/storage-indexeddb';
 import type { QueryEngineOptions, QueryLoadOlderFn } from '../application/query-engine';
 import { QueryEngine } from '../application/query-engine';
-import type { ChannelPort, StoragePort } from '../domain/ports';
+import type { ChannelPort, LeaderLockPort, StoragePort } from '../domain/ports';
 import type { ShadowMetricsExit } from '../application/ops-gate';
 import { OpsGate } from '../application/ops-gate';
+import { TabCoordinator } from '../application/tab-coordinator';
+import type { WriteCommand, WriteReceipt } from '../application/write-gateway';
+import { WriteGateway } from '../application/write-gateway';
+import type { OutboxEntry, OutboxKind } from '../application/outbox';
+import { OUTBOX_KINDS } from '../application/outbox';
+import { createBroadcastChannelPort } from '../infrastructure/channel-broadcast';
+import { createWebLocksLeaderLock } from '../infrastructure/lock-weblocks';
+import { createIndexedDbMismatchWriter } from '../infrastructure/mismatch-indexeddb';
+import { STORE_NAMES } from '../domain/types';
 import type {
   MismatchWriter,
   ShadowSnapshot,
@@ -56,6 +65,32 @@ export interface EventFrameSource {
   stop?(): void | Promise<void>;
 }
 
+/**
+ * §11.3 cross-tab wiring. The composition root owns it (§10.1) so no
+ * application module ever imports `navigator.locks` or `BroadcastChannel`.
+ *
+ * Defaults are the browser adapters. In an environment without Web Locks the
+ * coordinator degrades to a single writer (`coordinator.degraded === true`) and
+ * nothing throws; without `BroadcastChannel` the coordinator simply has no
+ * peers to talk to.
+ */
+export interface CrossTabOptions {
+  /** `false` disables the coordinator/gateway entirely (tests, SSR). */
+  enabled?: boolean;
+  /** Stable per-tab name stamped on every cross-tab message. */
+  tabId?: string;
+  /** Override the lock port (`null` = no Web Locks → degraded single writer). */
+  lock?: LeaderLockPort | null;
+  /** Override the channel port (`null` = single tab). */
+  channel?: ChannelPort | null;
+  heartbeatMs?: number;
+  leaderLostMs?: number;
+  /** No ack within this window → the command resolves 「未发送」 and requeues. */
+  ackTimeoutMs?: number;
+  /** A follower was told `(stores, keys)` changed; the app re-reads them. */
+  onInvalidate?: (stores: string[], keys: string[]) => void;
+}
+
 export interface WebDataLayerOptions {
   scope: AccountScope;
   /** Same decoded frames the existing store consumes. */
@@ -75,6 +110,11 @@ export interface WebDataLayerOptions {
   scheduler?: QueryEngineOptions['scheduler'];
   /** `BroadcastChannel('nini-db')` for the ops gate (§11.3); `null` = single tab. */
   channel?: ChannelPort | null;
+  /**
+   * §11.3 single-writer wiring (`TabCoordinator` + `WriteGateway`). Defaults to
+   * the browser adapters; pass `false` to run without a coordinator.
+   */
+  crossTab?: CrossTabOptions | false;
   /** Present in every cross-tab message this layer emits (`tab_id`). */
   tabId?: string;
   /** Metrics sink for the §12 shadow exit (anonymous counters only). */
@@ -93,7 +133,7 @@ export interface WebDataLayerOptions {
     /** The existing store's read model — the other half of every comparison. */
     readOld: (context: ShadowWindowContext) => ShadowSnapshot | Promise<ShadowSnapshot>;
     /** Desensitised divergence evidence (§11.2: recorded, never auto-adopted). */
-    writeMismatch?: MismatchWriter;
+    writeMismatch?: MismatchWriter | null;
     onWindow?: (window: ShadowWindowMetric) => void;
   };
 }
@@ -120,6 +160,10 @@ export interface WebDataLayer {
   readonly shadow: ShadowCompareGate | null;
   /** §11.2 metrics + §11.3 switch + §6.6 freeze; `null` until `start()`. */
   readonly opsGate: OpsGate | null;
+  /** §11.3 single writer; `null` when `crossTab: false` or before `start()`. */
+  readonly coordinator: TabCoordinator | null;
+  /** §11.3 command gateway; `null` when `crossTab: false` or before `start()`. */
+  readonly gateway: WriteGateway | null;
   setMode(mode: DataLayerMode): void;
   /**
    * §11.2 out-of-band proofs. Recorded on the gate **and** the ops exit in one
@@ -131,6 +175,12 @@ export interface WebDataLayer {
   start(): Promise<WebDataLayerStatus>;
   stop(): Promise<void>;
   feed(frame: unknown): Promise<FeedOutcome | 'skipped'>;
+  /**
+   * §11.3 user intent through the single writer. Always resolves with an
+   * explicit receipt; an un-acked command comes back as `not-sent` (「未发送」)
+   * and is handed back to the outbox, never silently dropped.
+   */
+  request(command: WriteCommand): Promise<WriteReceipt>;
   status(): WebDataLayerStatus;
 }
 
@@ -156,6 +206,73 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
   let applier: EventApplier | null = null;
   let shadow: ShadowCompareGate | null = null;
   let opsGate: OpsGate | null = null;
+  let coordinator: TabCoordinator | null = null;
+  let gateway: WriteGateway | null = null;
+  /** Set when this layer created the channel (so `stop()` closes it). */
+  let ownedChannel: ChannelPort | null = null;
+
+  const crossTab = options.crossTab === false ? null : (options.crossTab ?? {});
+  const tabId = crossTab?.tabId ?? `${databaseName}#${Math.random().toString(36).slice(2, 8)}`;
+
+  /** One channel for the coordinator, the gateway and the ops gate (§6.2). */
+  function resolveChannel(): ChannelPort | null {
+    if (!crossTab) return options.channel ?? null;
+    if (crossTab.channel !== undefined) return crossTab.channel;
+    if (options.channel !== undefined) return options.channel;
+    const created = createBroadcastChannelPort();
+    if (created) ownedChannel = created;
+    return created;
+  }
+
+  function resolveLock(): LeaderLockPort | null {
+    if (!crossTab) return null;
+    return crossTab.lock !== undefined ? crossTab.lock : createWebLocksLeaderLock();
+  }
+
+  /**
+   * The single real write path: §7.2 "validate → outbox (strict) → then send".
+   * The outbox is the only module allowed to write a user intent, so both the
+   * leader's `execute` and the follower's requeue land here — with the same
+   * `client_request_id`, which is what makes a retry idempotent.
+   */
+  async function persistWrite(command: WriteCommand): Promise<OutboxEntry> {
+    if (!outbox) throw new Error('composition-web: the write path is not started');
+    const kind = String(command.kind);
+    if (!(OUTBOX_KINDS as readonly string[]).includes(kind)) {
+      throw new Error(`composition-web: "${kind}" is not an outbox kind`);
+    }
+    return outbox.enqueue({
+      kind: kind as OutboxKind,
+      payload: command.payload,
+      session_id: command.session_id ?? null,
+      client_request_id: command.client_request_id ?? command.id,
+    });
+  }
+
+  async function executeWrite(command: WriteCommand): Promise<unknown> {
+    const entry = await persistWrite(command);
+    return {
+      client_request_id: entry.client_request_id,
+      kind: entry.kind,
+      status: entry.status,
+    };
+  }
+
+  /** Follower side of §6.2: the leader says these rows changed, re-read them. */
+  async function refreshInvalidated(stores: string[], keys: string[]): Promise<void> {
+    const opened = storage;
+    const engine = query;
+    if (!opened || !engine) return;
+    for (const store of stores) {
+      if (!(STORE_NAMES as readonly string[]).includes(store)) continue;
+      const name = store as StoreName;
+      for (const key of keys) {
+        const doc = await opened.get<Record<string, unknown>>(name, key).catch(() => undefined);
+        if (doc) engine.applyDocs(name, [doc]);
+        else engine.removeDocs(name, [key]);
+      }
+    }
+  }
 
   const status = (): WebDataLayerStatus => ({
     mode,
@@ -247,11 +364,12 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       // §11.2 exit + §11.3 switch + §6.6 freeze. The ops gate reads the
       // persisted `meta` flags before anything samples, so a tab that reloaded
       // after a kill switch never takes a single window.
+      const channel = resolveChannel();
       const gate = new OpsGate({
         storage: opened,
-        channel: options.channel ?? null,
+        channel,
         accountKey: options.scope.account_key,
-        tabId: options.tabId,
+        tabId: options.tabId ?? tabId,
         minCompared,
         requiredWindows,
         onMetrics: options.onShadowMetrics,
@@ -267,6 +385,14 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       await gate.start();
 
       if (shadowConfig && gate.shadowEnabled) {
+        // A sample that is only kept in memory disappears with the tab. Unless
+        // the caller explicitly opts out (`writeMismatch: null`), the gate gets
+        // the account-scoped IndexedDB writer so divergence survives a reopen.
+        const writeMismatch =
+          shadowConfig.writeMismatch === null
+            ? undefined
+            : (shadowConfig.writeMismatch ??
+              createIndexedDbMismatchWriter({ storage: opened, accountId }).write);
         const compare = new ShadowCompareGate({
           readNew: shadowConfig.readNew ?? (() => readShadowSnapshot(opened)),
           readOld: shadowConfig.readOld,
@@ -277,7 +403,7 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
           now,
           isFlushed,
           flush: () => writeBehind?.flushNow() ?? Promise.resolve({ kind: 'idle' }),
-          writeMismatch: shadowConfig.writeMismatch,
+          writeMismatch,
           // One chain, one metric: the gate counts the window, this callback
           // hands the *same object* to the ops exit (§11.2/§12).
           onWindow: (window) => {
@@ -289,6 +415,36 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
         compare.start();
       }
 
+      // §11.3 single writer. Order matters: the ops gate exists first (the
+      // gateway's freeze predicate reads it), then the coordinator takes the
+      // lease, then the gateway wraps it with command/ack semantics.
+      if (crossTab) {
+        const tab = new TabCoordinator({
+          tabId,
+          lock: resolveLock(),
+          channel,
+          ...(crossTab.heartbeatMs !== undefined ? { heartbeatMs: crossTab.heartbeatMs } : {}),
+          ...(crossTab.leaderLostMs !== undefined ? { leaderLostMs: crossTab.leaderLostMs } : {}),
+        });
+        coordinator = tab;
+        await tab.start();
+
+        const writes = new WriteGateway({
+          coordinator: tab,
+          execute: executeWrite,
+          // A command that never reached the write path goes back to the
+          // outbox under the same key, so the user can retry it (§11.3).
+          requeue: (command) => persistWrite(command),
+          isFrozen: () => !gate.isWritable(),
+          ...(crossTab.ackTimeoutMs !== undefined ? { ackTimeoutMs: crossTab.ackTimeoutMs } : {}),
+          onInvalidate: (stores, keys) => {
+            crossTab.onInvalidate?.(stores, keys);
+            void refreshInvalidated(stores, keys);
+          },
+        });
+        gateway = writes;
+      }
+
       if (options.events) {
         const events = options.events;
         unsubscribe = events.subscribe((frame) => {
@@ -298,6 +454,12 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       }
     } catch (error) {
       await opened.close().catch(() => undefined);
+      gateway?.stop();
+      gateway = null;
+      coordinator?.stop();
+      coordinator = null;
+      ownedChannel?.close();
+      ownedChannel = null;
       storage = null;
       query = null;
       sync = null;
@@ -318,10 +480,18 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       unsubscribe = null;
     }
     await options.events?.stop?.();
+    // Writer first (it answers in-flight commands), then the lease, then the
+    // channel this layer owns.
+    gateway?.stop();
+    gateway = null;
+    coordinator?.stop();
+    coordinator = null;
     shadow?.stop();
     shadow = null;
     opsGate?.stop();
     opsGate = null;
+    ownedChannel?.close();
+    ownedChannel = null;
     writeBehind?.stop();
     writeBehind = null;
     sync = null;
@@ -331,6 +501,19 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
     const opened = storage;
     storage = null;
     if (opened) await opened.close();
+  }
+
+  async function request(command: WriteCommand): Promise<WriteReceipt> {
+    if (!gateway) {
+      return {
+        status: 'not-sent',
+        command_id: command.id ?? '',
+        reason: 'no-leader',
+        message: '未发送：数据层未启动（crossTab 关闭或 start() 未调用）',
+        requeued: false,
+      };
+    }
+    return gateway.request(command);
   }
 
   async function feed(frame: unknown): Promise<FeedOutcome | 'skipped'> {
@@ -402,6 +585,12 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
     get opsGate() {
       return opsGate;
     },
+    get coordinator() {
+      return coordinator;
+    },
+    get gateway() {
+      return gateway;
+    },
     setMode,
     noteRestartReadback,
     noteMigrationDrill,
@@ -409,6 +598,7 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
     start,
     stop,
     feed,
+    request,
     status,
   };
 }

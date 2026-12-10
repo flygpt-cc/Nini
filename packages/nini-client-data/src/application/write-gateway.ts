@@ -187,6 +187,15 @@ export class WriteGateway {
     }
   }
 
+  /**
+   * Upper-layer entry point (the composition root exposes this as
+   * `dataLayer.request`). Same contract as `submit()`: always resolves, and an
+   * un-acked command comes back as `not-sent` (「未发送」), never a hang.
+   */
+  request(command: WriteCommand): Promise<WriteReceipt> {
+    return this.submit(command);
+  }
+
   /** Submit one command. Always resolves with an explicit receipt. */
   async submit(command: WriteCommand): Promise<WriteReceipt> {
     const id = command.id ?? this.#newId();

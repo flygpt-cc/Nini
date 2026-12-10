@@ -125,6 +125,32 @@ export { MemoryStorage, sortMessages, sortParts } from './infrastructure/storage
 export type { IndexedDbStorageOptions } from './infrastructure/storage-indexeddb';
 export { DB_VERSION, IndexedDbStorage } from './infrastructure/storage-indexeddb';
 
+export type { WebLocksLike } from './infrastructure/lock-weblocks';
+export { createWebLocksLeaderLock, defaultWebLocks } from './infrastructure/lock-weblocks';
+
+export type {
+  BroadcastChannelFactory,
+  BroadcastChannelLike,
+} from './infrastructure/channel-broadcast';
+export {
+  BROADCAST_CHANNEL_NAME,
+  createBroadcastChannelPort,
+  defaultBroadcastChannelFactory,
+} from './infrastructure/channel-broadcast';
+
+export type {
+  MismatchDoc,
+  MismatchSample,
+  MismatchStoreWriter,
+  MismatchWriterOptions,
+} from './infrastructure/mismatch-indexeddb';
+export {
+  MISMATCH_STORE,
+  createIndexedDbMismatchWriter,
+  digest16,
+  mismatchId,
+} from './infrastructure/mismatch-indexeddb';
+
 export type {
   DecodedCursor,
   OrderBy,
@@ -163,6 +189,7 @@ export { QueryEngine } from './application/query-engine';
 export { projectPendingRows } from './application/outbox';
 
 export type {
+  CrossTabOptions,
   DataLayerMode,
   EventFrameSource,
   WebDataLayer,

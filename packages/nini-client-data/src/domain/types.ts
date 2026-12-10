@@ -28,6 +28,12 @@ export const STORE_NAMES = [
   'user_actions',
   'projects',
   'meta',
+  /**
+   * §11.2 divergence evidence (`entity_id / field / sample_point / digest16`),
+   * written by the shadow gate's `writeMismatch` hook. Diagnostics only: no
+   * renderer reads it and no cursor describes it.
+   */
+  'mismatches',
   // KeyStorePort backing store on Web/desktop; not a domain collection (§6.1).
   'keys',
 ] as const;
@@ -59,6 +65,7 @@ export const KEY_PATHS: Readonly<Record<StoreName, string>> = {
   user_actions: 'id',
   projects: 'id',
   meta: 'key',
+  mismatches: 'id',
   keys: 'key_id',
 };
 

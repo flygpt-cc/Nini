@@ -14,7 +14,12 @@ import { sortMessages, sortParts } from './storage-memory';
 
 type Doc = Record<string, unknown>;
 
-export const DB_VERSION = 1;
+/**
+ * v2 added the `mismatches` evidence store (§11.2). The upgrade path only ever
+ * creates stores that are missing, so a v1 database is upgraded in place and a
+ * fresh profile is created complete.
+ */
+export const DB_VERSION = 2;
 
 /** Index set from §6.2. Keys are `[a, b]` for compound indexes. */
 const SCHEMA_INDEXES: Partial<Record<StoreName, Array<{ name: string; keyPath: string | string[] }>>> = {
