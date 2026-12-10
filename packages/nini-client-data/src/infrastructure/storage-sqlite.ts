@@ -1,6 +1,7 @@
-import type { HostStorage, StoragePort } from '../domain/ports';
+import type { HostStorage, SearchCapability, SearchHit, SearchQuery, SearchResult, StoragePort } from '../domain/ports';
 import { advanceCursorDoc, clampCursorDoc, emptyCursorDoc } from '../domain/cursor';
 import { applyLimit, matchesQuery } from '../domain/scan';
+import { minCharsFor, normalizeSearchText, shouldUseIndex } from '../kernel/search-text';
 import type {
   AccountScope,
   CursorDoc,
@@ -37,6 +38,10 @@ import type { SqlExecutor, SqlValue } from './sqlite/executor';
 import { atomically } from './sqlite/executor';
 import { SQLITE_SCHEMA_VERSION, ensureSchema } from './sqlite/migrate';
 import { partSeqOf } from './sqlite/part-seq';
+import { SEARCH_DDL, probeSearch } from './sqlite/search-ddl';
+import type { SearchProbe } from './sqlite/search-ddl';
+import { SearchIndexer } from './sqlite/search-indexer';
+import type { SearchIndexStats, SearchIndexerOptions } from './sqlite/search-indexer';
 
 type Doc = Record<string, unknown>;
 
@@ -189,6 +194,52 @@ interface SqlPredicate {
  * the SQL order and the domain comparator surfaces as a test failure instead of
  * a differently ordered transcript.
  */
+/**
+ * Sessions per dirty-mark statement (§8.2). Four binds per row, so 500 rows is
+ * 2,000 parameters — the whole point is that the write path sends a **fixed**
+ * number of statements per chunk, never one per session ("遍历会话各发一条" is
+ * the failure mode: 500 sessions = 1,000 statements and a slow commit). With
+ * ≤500 affected sessions a batch costs exactly **two** statements.
+ */
+const DIRTY_SESSIONS_PER_STATEMENT = 500;
+
+/**
+ * `meta` keys of the capability slice (§6.2 / §6.3 / §15). Deliberately literal
+ * names shared with the ops gate; the booleans are the diagnostic ("FTS5 but no
+ * trigram" reads differently from "no FTS5 at all"), the product decision is the
+ * single `search_capability`.
+ */
+const SEARCH_META = {
+  capability: 'search_capability',
+  scope: 'search_scope',
+  fts5: 'search_probe_fts5',
+  trigram: 'search_probe_trigram',
+  contentlessDelete: 'search_probe_contentless_delete',
+  reason: 'search_probe_reason',
+  probeError: 'search_probe_error',
+  buildState: 'search_build_state',
+  pausedReason: 'search_paused_reason',
+} as const;
+
+/** `[slotLo, slotHi)` used to fence a query to one host's rowid range (§7.4). */
+const FTS_LOCAL_SPAN = 2 ** 40;
+
+/** Cross-session page size when the caller does not say (kept inside 1..200). */
+const SEARCH_DEFAULT_LIMIT = 20;
+
+/** The product switch of §6.2. `off` means "probe, but never create the table". */
+export type SearchScope = 'full' | 'onDemand' | 'off';
+
+/**
+ * Everything the indexer takes from the storage itself. A caller may override
+ * the budget / scheduler knobs; it can never smuggle in another executor, gate
+ * or clock source, because those are what make it *this* database's indexer.
+ */
+export type SearchIndexOptions = Omit<
+  SearchIndexerOptions,
+  'executor' | 'runExclusive' | 'writeDepth' | 'now'
+>;
+
 export interface SqliteStorageOptions {
   /** The platform driver. Everything SQLite-specific is behind this. */
   executor: SqlExecutor;
@@ -228,6 +279,22 @@ export interface SqliteStorageOptions {
    * downgrade is the defect, the downgrade itself is the correct behaviour).
    */
   onHostSlotEvent?: (event: HostSlotEvent) => void;
+  /**
+   * The product switch of §6.2: `full` (index everything, mobile/desktop),
+   * `onDemand` (only sessions a write or `requestIndex` touched — Web) or `off`
+   * (probe, but never create `parts_fts` and never index). Default `full`;
+   * `onDemand` differs only in that `open()` does not enumerate — the same
+   * default as this card, where nothing enumerates unless `startSearchIndex()`
+   * is called.
+   */
+  searchScope?: SearchScope;
+  /**
+   * The indexer's budget / scheduler overrides (segment bytes and rows, debounce,
+   * backoff, clock, event sink). The executor and the write gate are supplied by
+   * this class — an indexer on a second connection would defeat the single-write
+   * gate every other invariant rests on.
+   */
+  searchIndex?: SearchIndexOptions;
 }
 
 /** `<key>, host_id, doc, materialised columns` — as SQLite reports the table. */
@@ -254,6 +321,22 @@ export class SqliteStorage implements StoragePort {
   readonly #maxSlots: number;
   readonly #onHostSlotEvent?: (event: HostSlotEvent) => void;
   readonly #onClose?: () => void | Promise<void>;
+  readonly #searchScope: SearchScope;
+  readonly #searchIndexOptions: SearchIndexOptions;
+  /** The probed capability; `'none'` until `open()` has decided (§6.2). */
+  #capability: SearchCapability = 'none';
+  /** Why it is `'none'` — a probe reason, `scope-off`, or a wiring failure. */
+  #capabilityReason: string | undefined;
+  /** The background indexer; `null` when FTS is unavailable or scope is `off`. */
+  #indexer: SearchIndexer | null = null;
+  /**
+   * Writes queued or running behind `#exclusive` (§9.3). The indexer reads this
+   * to decide "do not open a new segment while a write is waiting"; a segment
+   * holds the gate for at most its own budget, so a write waits one segment.
+   */
+  #writeDepth = 0;
+  /** Query-side counters (§15): shortfall pages and slot violations. */
+  readonly #searchCounters = { page_shortfall_total: 0, slot_violation_total: 0 };
   readonly #views = new Map<HostId, HostStorage>();
   readonly #identity = emptyPartIdentityStats();
   /**
@@ -292,6 +375,8 @@ export class SqliteStorage implements StoragePort {
     this.#maxSlots = options.maxSlots ?? MAX_SLOTS;
     this.#onHostSlotEvent = options.onHostSlotEvent;
     this.#onClose = options.onClose;
+    this.#searchScope = options.searchScope ?? 'full';
+    this.#searchIndexOptions = options.searchIndex ?? {};
   }
 
   /**
@@ -316,7 +401,13 @@ export class SqliteStorage implements StoragePort {
     this.#columns.clear();
     this.#sql.clear();
     this.#slots.clear();
-    await ensureSchema(this.#exec, { autoMigrate: this.#autoMigrate });
+    this.#views.clear();
+    const schema = await ensureSchema(this.#exec, { autoMigrate: this.#autoMigrate });
+    // The order is a contract (§6.3): pragmas (executor) → schema → VACUUM (only
+    // while `parts_fts` is absent/empty) → probe → create the FTS table. Every
+    // step below is caught: a platform whose SQLite lacks FTS5 must start the
+    // app and report "search unavailable", never fail `open()` (P0-1).
+    await this.#applySearchCapabilities(schema.migrated);
     for (const store of Object.keys(KEY_PATHS) as StoreName[]) {
       const rows = await this.#exec.all<{ name: unknown; pk: unknown }>(`PRAGMA table_info(${store})`);
       this.#columns.set(
@@ -326,6 +417,250 @@ export class SqliteStorage implements StoragePort {
     }
     this.#scope = { ...scope };
     this.#open = true;
+    await this.#startSearchIndexer();
+  }
+
+  /** Storage-level capability (`'fts5'` / `'none'`), probed at `open()` (§6.2). */
+  get searchCapability(): SearchCapability {
+    return this.#capability;
+  }
+
+  /** The readable reason behind `'none'` (`undefined` when FTS is available). */
+  get searchCapabilityReason(): string | undefined {
+    return this.#capabilityReason;
+  }
+
+  /**
+   * §8.2 step 3 / §8.3: mark the given sessions dirty **inside the caller's
+   * transaction**.
+   *
+   * Two statements per `DIRTY_SESSIONS_PER_STATEMENT` chunk — `search_dirty` is
+   * an UPSERT (`rev = rev + 1`, so N writes between two rebuilds collapse into
+   * one row) and `search_sessions` is `DO NOTHING` (a rebuild must never be
+   * knocked back to `pending` by a write it already incorporated). The session
+   * list is deduplicated by the caller, so a 500-row single-session batch and a
+   * one-row batch cost the same here.
+   */
+  async #markDirty(host: HostId, sessions: ReadonlySet<string>): Promise<void> {
+    if (sessions.size === 0) return;
+    const markedAt = this.#now();
+    const list = [...sessions];
+    for (let at = 0; at < list.length; at += DIRTY_SESSIONS_PER_STATEMENT) {
+      const chunk = list.slice(at, at + DIRTY_SESSIONS_PER_STATEMENT);
+      const tuple = '(?, ?, 1, ?)';
+      const dirtyParams: SqlValue[] = [];
+      const sessionParams: SqlValue[] = [];
+      for (const session of chunk) {
+        dirtyParams.push(String(host), session, markedAt);
+        sessionParams.push(String(host), session);
+      }
+      await this.#exec.run(
+        'INSERT INTO search_dirty (host_id, session_id, rev, marked_at) VALUES ' +
+          `${chunk.map(() => tuple).join(', ')} ` +
+          'ON CONFLICT(host_id, session_id) DO UPDATE SET rev = rev + 1, marked_at = excluded.marked_at',
+        dirtyParams,
+      );
+      await this.#exec.run(
+        'INSERT INTO search_sessions (host_id, session_id, status) VALUES ' +
+          `${chunk.map(() => '(?, ?, \'pending\')').join(', ')} ` +
+          'ON CONFLICT(host_id, session_id) DO NOTHING',
+        sessionParams,
+      );
+    }
+  }
+
+  /**
+   * §6.3 `applyCapabilities()`: probe, then create the FTS table — all in a
+   * try/catch that **never** propagates.
+   *
+   * The failure taxonomy is the point: a probe that returns `'none'` is a
+   * platform fact and is recorded in `meta`; an exception anywhere in this
+   * method (VACUUM refused by a VFS, `meta` write rejected, `SEARCH_DDL` failing
+   * on a build whose probe lied) downgrades to `'none'` with
+   * `search_probe_error += 1`. Neither outcome is allowed to make `open()`
+   * throw — that is the bug this slice exists to prevent.
+   */
+  async #applySearchCapabilities(migrated: boolean): Promise<void> {
+    try {
+      await this.#maybeVacuum(migrated);
+      const probe = await probeSearch(this.#exec);
+      const scopeAllows = this.#searchScope !== 'off';
+      const usable = probe.capability === 'fts5' && scopeAllows;
+      if (usable) await this.#exec.exec(SEARCH_DDL);
+      this.#capability = usable ? 'fts5' : 'none';
+      this.#capabilityReason = usable
+        ? undefined
+        : scopeAllows
+          ? (probe.reason ?? 'fts5 unavailable')
+          : 'scope-off';
+      await this.#writeProbeMeta(probe, usable);
+    } catch (error) {
+      this.#capability = 'none';
+      this.#capabilityReason = errorMessage(error);
+      await this.#recordProbeError(this.#capabilityReason).catch(() => undefined);
+    }
+  }
+
+  /**
+   * §5.4 / §14.1: a whole-database `VACUUM` is only legal while `parts_fts` is
+   * absent or empty (it moves rowids, and an FTS posting that points at a moved
+   * rowid is silently wrong). It is therefore run **before** the probe creates
+   * the table, and only when the database just rebuilt (or has free pages).
+   */
+  async #maybeVacuum(migrated: boolean): Promise<void> {
+    // §5.4/§14.1: only the v3→v4 rebuild may VACUUM; in steady state the
+    // reclaiming path is `PRAGMA incremental_vacuum`, never a full rewrite.
+    if (!migrated) return;
+    const fts = await this.#exec.get(
+      "SELECT name FROM sqlite_master WHERE name = 'parts_fts'",
+    );
+    if (fts) {
+      // A VACUUM with a non-empty FTS index would move the rowids the postings
+      // point at (§14.1); only an absent/empty index is safe to rewrite.
+      const any = await this.#exec.get('SELECT 1 AS one FROM parts_fts LIMIT 1');
+      if (any) return;
+    }
+    await this.#exec.exec('VACUUM');
+  }
+
+  /** One multi-row `meta` UPSERT; never touches `search_epoch`. */
+  async #writeProbeMeta(probe: SearchProbe, usable: boolean): Promise<void> {
+    const rows: Array<[string, SqlValue]> = [
+      [SEARCH_META.capability, usable ? 'fts5' : 'none'],
+      [SEARCH_META.scope, this.#searchScope],
+      [SEARCH_META.fts5, probe.fts5 ? 1 : 0],
+      [SEARCH_META.trigram, probe.trigram ? 1 : 0],
+      [SEARCH_META.contentlessDelete, probe.contentlessDelete ? 1 : 0],
+      [SEARCH_META.reason, usable ? '' : (probe.reason ?? (this.#searchScope === 'off' ? 'scope-off' : ''))],
+      [SEARCH_META.buildState, usable ? 'idle' : 'done'],
+      // A pause is a property of *this* process; a reopen starts unpaused, so the
+      // label must not keep describing a dead instance.
+      [SEARCH_META.pausedReason, ''],
+    ];
+    await this.#exec.run(
+      `INSERT INTO meta (key, value) VALUES ${rows.map(() => '(?, ?)').join(', ')} ` +
+        'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      rows.flatMap(([key, value]) => [key, value]),
+    );
+  }
+
+  /** `search_probe_error += 1`: the probe itself threw (not "said no"). */
+  async #recordProbeError(reason: string): Promise<void> {
+    await this.#exec.run(
+      'INSERT INTO meta (key, value) VALUES (?, 1) ' +
+        'ON CONFLICT(key) DO UPDATE SET value = coalesce(value, 0) + 1',
+      [SEARCH_META.probeError],
+    );
+    await this.#exec.run(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      [SEARCH_META.capability, 'none'],
+    );
+    await this.#exec.run(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      [SEARCH_META.reason, reason],
+    );
+  }
+
+  /**
+   * Build the indexer for an FTS-capable database and resume its queue.
+   *
+   * `open()` does **not** enumerate and does not read `parts` (§9.7). It only
+   * resets a `building` session left by a crash (§9.1: the rebuild is
+   * idempotent) and re-reads the dirty marks, so a write that committed just
+   * before the crash is not lost. Both are small `search_*` reads; neither
+   * touches `parts` or starts a build.
+   */
+  async #startSearchIndexer(): Promise<void> {
+    if (this.#capability !== 'fts5' || this.#searchScope === 'off') return;
+    const indexer = new SearchIndexer({
+      ...this.#searchIndexOptions,
+      executor: this.#exec,
+      // A segment goes through the same single-writer gate as a write, but it
+      // must **not** count as a write: the indexer would then see its own
+      // segment in `writeDepth()` and never start.
+      runExclusive: (run) => this.#exclusive(run, false),
+      writeDepth: () => this.#writeDepth,
+      now: this.#now,
+    });
+    this.#indexer = indexer;
+    try {
+      // **Awaited, inside the gate.** Both statements are tiny, but a background
+      // promise racing the caller's first write on the same connection is how a
+      // nested `begin()` silently rolls back someone else's transaction (found by
+      // `host-slot` going red while this ran detached).
+      await this.#exclusive(async () => {
+        await this.#exec.run(
+          "UPDATE search_sessions SET status = 'pending', last_error = 'recovered-after-crash' " +
+            "WHERE status = 'building'",
+        );
+      }, false);
+      await indexer.resumeFromLedger();
+    } catch (error) {
+      // A stale/half-migrated database must not keep the app from starting.
+      this.#capabilityReason = errorMessage(error);
+    }
+  }
+
+  /** Pause indexing (§9.3 rule 6 / §19 #19). No-op when FTS is unavailable. */
+  pauseSearchIndex(reason: string): void {
+    this.#indexer?.pause(reason);
+    void this.#writeSearchMeta(SEARCH_META.pausedReason, reason)
+      .then(() => this.#writeSearchMeta(SEARCH_META.buildState, 'paused'))
+      .catch(() => undefined);
+  }
+
+  /** Resume; the in-process watermark continues the interrupted session. */
+  resumeSearchIndex(): void {
+    this.#indexer?.resume();
+    void this.#writeSearchMeta(SEARCH_META.pausedReason, '').catch(() => undefined);
+  }
+
+  /**
+   * One `meta` row, written **through the gate**: a bare `exec.run` can land
+   * inside another caller's transaction on the same connection (the same defect
+   * `#startSearchIndexer` documents).
+   */
+  async #writeSearchMeta(key: string, value: SqlValue): Promise<void> {
+    await this.#exclusive(async () => {
+      await this.#exec.run(
+        'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        [key, value],
+      );
+    }, false);
+  }
+
+  /** §9.4: enumerate the whole workspace and drain in the background. */
+  async startSearchIndex(): Promise<{ sessions: number; rows: number }> {
+    this.#assertOpen();
+    if (!this.#indexer) return { sessions: 0, rows: 0 };
+    return this.#indexer.start();
+  }
+
+  /** §15 gauges + the scheduler's counters (`search_index_lag{…}` etc.). */
+  async searchIndexStats(): Promise<SearchIndexStats> {
+    this.#assertOpen();
+    if (!this.#indexer) {
+      return {
+        search_index_lag_sessions: 0,
+        search_index_lag_rows: 0,
+        search_index_build_ms_last: 0,
+        search_index_build_ms_p50: 0,
+        search_index_builds_total: 0,
+        search_index_failures_total: 0,
+        search_index_segments_total: 0,
+        search_index_queued_sessions: 0,
+        search_index_paused_reason: null,
+        search_hot_backoff_total: 0,
+        search_slot_mismatch_total: 0,
+        search_fts_missing_rows_total: 0,
+      };
+    }
+    return this.#indexer.stats();
+  }
+
+  /** Query-side counters (§15): page shortfalls and slot violations. */
+  get searchQueryStats(): { page_shortfall_total: number; slot_violation_total: number } {
+    return { ...this.#searchCounters };
   }
 
   /**
@@ -349,6 +684,8 @@ export class SqliteStorage implements StoragePort {
       setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(host, patch),
       loadSession: (sessionId: string) => this.#loadSession(host, sessionId),
       count: (store: StoreName, query?: ScanQuery) => this.#count(host, store, query),
+      searchCapability: this.#capability,
+      search: (query: SearchQuery) => this.#search(host, query),
     };
     this.#views.set(host, view);
     return view;
@@ -371,6 +708,10 @@ export class SqliteStorage implements StoragePort {
    */
   async deleteHost(host: HostId): Promise<{ deleted: number }> {
     this.#assertOpen();
+    // Stop rebuilding this host from an in-memory mark. The `search_*` rows
+    // themselves belong to §14.2's slice (tombstone + range delete + D13); this
+    // card must not resurrect them in the meantime.
+    this.#indexer?.forgetHost(host);
     let deleted = 0;
     await this.#exclusive(async () => {
       for (const store of HOST_SCOPED_STORES) {
@@ -399,9 +740,24 @@ export class SqliteStorage implements StoragePort {
    */
   async wipeScope(): Promise<void> {
     this.#assertOpen();
+    this.#indexer?.reset();
     await this.#exclusive(async () => {
       for (const store of HOST_SCOPED_STORES) await this.#exec.exec(`DELETE FROM ${store}`);
       await this.#exec.exec('DELETE FROM hosts');
+      // §14.4: the search side is data too. A wipe that left postings behind
+      // would keep the *text* of the wiped rows in `parts_fts` (the port would
+      // drop them, but the bytes and the trigram postings would still exist),
+      // and `search_docs`/`search_sessions` would describe rows that no longer
+      // exist. `parts_fts` may not exist on a build without FTS5 — same
+      // tolerance as `dropSearchTables()`.
+      try {
+        await this.#exec.exec('DELETE FROM parts_fts');
+      } catch {
+        // No FTS5 table on this build; the ordinary tables are still cleared.
+      }
+      for (const table of ['search_docs', 'search_sessions', 'search_dirty', 'search_slots']) {
+        await this.#exec.exec(`DELETE FROM ${table}`);
+      }
     });
     // Every `hosts` row is gone: no cached slot can be trusted any more.
     this.#slots.clear();
@@ -425,6 +781,15 @@ export class SqliteStorage implements StoragePort {
     this.#columns.clear();
     this.#sql.clear();
     this.#slots.clear();
+    this.#views.clear();
+    const indexer = this.#indexer;
+    this.#indexer = null;
+    // An in-flight segment finishes (commits or rolls back); no new one starts.
+    // That is the only safe teardown for an explicit transaction on a driver
+    // whose statements are not cancellable (§9.3 rule 5).
+    await indexer?.stop();
+    this.#capability = 'none';
+    this.#capabilityReason = undefined;
     await this.#onClose?.();
   }
 
@@ -924,7 +1289,16 @@ export class SqliteStorage implements StoragePort {
     if (!Number.isInteger(upToSeq) || upToSeq < 0) {
       throw new Error('commitEvents: upToSeq must be a non-negative integer');
     }
+    // Sessions this batch makes stale. A `Set`, so "the same session 500 times"
+    // is one dirty row and a fixed two statements (§8.2 step 3).
+    const dirtySessions = new Set<string>();
+    const markDirty = this.#capability === 'fts5' && this.#searchScope !== 'off';
     await this.#exclusive(async () => {
+      // §8.2 step 2: a removed part cannot be asked which session it belonged to
+      // after it is gone, so ask first — one batched lookup per ≤500 keys, which
+      // is also why this is not a query per removed row.
+      if (markDirty) await this.#collectRemovedPartSessions(host, mutations, dirtySessions);
+
       let pendingStore: StoreName | null = null;
       let pending: Entry[] = [];
       const flush = async (): Promise<void> => {
@@ -959,6 +1333,9 @@ export class SqliteStorage implements StoragePort {
           await flush();
           pendingStore = mutation.store;
         }
+        if (markDirty && mutation.store === 'parts' && typeof doc.session_id === 'string') {
+          dirtySessions.add(doc.session_id);
+        }
         pending.push(
           mutation.store === 'parts'
             ? this.#preparePart(host, doc)
@@ -967,9 +1344,44 @@ export class SqliteStorage implements StoragePort {
       }
       await flush();
 
+      // Step 3, in the same transaction: a failed mark must fail the write
+      // (silently diverging the index is worse than a retry — §8.2).
+      if (markDirty) await this.#markDirty(host, dirtySessions);
+
       const current = await this.#cursorRow(host);
       await this.#storeCursor(host, advanceCursorDoc(current, upToSeq, this.#now()));
     });
+    // Outside the gate: the timer only arms, it never touches the database.
+    if (markDirty && dirtySessions.size > 0) this.#indexer?.notify(host, dirtySessions);
+  }
+
+  /**
+   * The session ids behind a batch's `parts` removals, read **before** the
+   * deletes. Bounded by `DIRTY_SESSIONS_PER_STATEMENT` keys per statement, so a
+   * 500-row removal costs 1 SELECT, not 500.
+   */
+  async #collectRemovedPartSessions(
+    host: HostId,
+    mutations: Mutation[],
+    into: Set<string>,
+  ): Promise<void> {
+    const keys: string[] = [];
+    for (const mutation of mutations) {
+      if (mutation.op === 'put' || mutation.store !== 'parts') continue;
+      if (mutation.key) keys.push(this.#key(host, 'parts', mutation.key));
+    }
+    for (let at = 0; at < keys.length; at += DIRTY_SESSIONS_PER_STATEMENT) {
+      const chunk = keys.slice(at, at + DIRTY_SESSIONS_PER_STATEMENT);
+      const rows = await this.#exec.all<{ session_id: unknown }>(
+        `SELECT storage_key, session_id FROM parts WHERE storage_key IN (${chunk
+          .map(() => '?')
+          .join(', ')})`,
+        chunk,
+      );
+      for (const row of rows) {
+        if (typeof row.session_id === 'string') into.add(row.session_id);
+      }
+    }
   }
 
   /** Persist one cursor row **stamped**, so a scan can see `storage_key`. */
@@ -1006,6 +1418,234 @@ export class SqliteStorage implements StoragePort {
     });
     return cursor as CursorDoc;
   }
+
+  /**
+   * `HostSearch.search` (§12, §13.1). Every "cannot serve this" case is a
+   * discriminated result, never a throw (C2).
+   *
+   * Three answers, in this order:
+   *
+   *   1. no capability → `unsupported` with a reason (never a fake empty page);
+   *   2. a 1–2 character query → `need_more_chars` cross-session, a session-`LIKE`
+   *      when the caller scoped it to one session (§4);
+   *   3. the trigram index, fenced to this host's rowid range.
+   *
+   * **`building` withholding** (this card chooses "partial + `shortfall`"):
+   * a cross-session query returns the rows that are committed and flags
+   * `shortfall:true` while any session of this host is being rebuilt — those rows
+   * are mid-rewrite, so a silently complete-looking result would be the defect.
+   * A query scoped to a session that is itself building returns an empty page
+   * with the same flag ("整段扣留" for that one session), because its transcript
+   * is not in the index yet.
+   */
+  async #search(host: HostId, query: SearchQuery): Promise<SearchResult> {
+    this.#assertOpen();
+    if (this.#capability !== 'fts5') {
+      return { status: 'unsupported', reason: this.#capabilityReason ?? 'fts5 unavailable' };
+    }
+    const text = normalizeSearchText(query.text ?? '');
+    const decision = shouldUseIndex(text, 'fts5');
+    if (decision === 'unsupported') {
+      return { status: 'unsupported', reason: 'empty query' };
+    }
+    const limit = clampLimit(query.limit);
+    const slot = await this.#exclusive(async () => {
+      const row = await this.#exec.get<{ slot: unknown }>('SELECT slot FROM hosts WHERE host_id = ?', [
+        String(host),
+      ]);
+      return asInteger(row?.slot);
+    }, false);
+    if (slot === null || slot < 0) {
+      return { status: 'unsupported', reason: 'host-not-indexed' };
+    }
+
+    if (decision === 'within-session-only') {
+      if (query.sessionId === undefined) {
+        return { status: 'need_more_chars', minChars: minCharsFor('fts5') };
+      }
+      return this.#searchSessionLike(host, query.sessionId, text, limit);
+    }
+    return this.#searchIndex(host, slot, text, limit, query);
+  }
+
+  /** §4: 1–2 characters inside one session, `LIKE '%…%'` over `parts.text`. */
+  async #searchSessionLike(
+    host: HostId,
+    sessionId: string,
+    text: string,
+    limit: number,
+  ): Promise<SearchResult> {
+    return this.#exclusive(async () => {
+      if (await this.#sessionBuilding(host, sessionId)) {
+        return { status: 'ok', items: [], shortfall: true, reason: 'building' } as SearchResult;
+      }
+      const rows = await this.#exec.all<Doc>(
+        'SELECT * FROM parts WHERE host_id = ? AND session_id = ? ' +
+          "AND text IS NOT NULL AND text LIKE ? ESCAPE '\\' " +
+          'ORDER BY message_id, part_seq IS NULL, part_seq, id LIMIT ?',
+        [String(host), sessionId, `%${escapeLike(text)}%`, limit],
+      );
+      const items = rows.map((row) => this.#hitFromPart(host, hydratePart(row)));
+      return { status: 'ok', items } as SearchResult;
+    }, false);
+  }
+
+  /**
+   * The trigram index path (§7.4 / §12.1). Keyset pagination, no `OFFSET`: a
+   * cursor is `{score, rowid}` and the next page is "strictly after it" in the
+   * `(score, rowid)` order the first page was sorted by.
+   */
+  async #searchIndex(
+    host: HostId,
+    slot: number,
+    text: string,
+    limit: number,
+    query: SearchQuery,
+  ): Promise<SearchResult> {
+    const lo = slot * FTS_LOCAL_SPAN;
+    const hi = lo + FTS_LOCAL_SPAN;
+    const match = ftsMatchExpression(text);
+    const cursor = decodeSearchCursor(query.cursor);
+    return this.#exclusive(async () => {
+      // Per-session page: if that session is being rebuilt, withhold it.
+      if (query.sessionId !== undefined && (await this.#sessionBuilding(host, query.sessionId))) {
+        return { status: 'ok', items: [], shortfall: true, reason: 'building' } as SearchResult;
+      }
+      const rows = cursor
+        ? await this.#exec.all<{ fts_rowid: unknown; score: unknown }>(
+            'SELECT fts_rowid, score FROM (' +
+              'SELECT parts_fts.rowid AS fts_rowid, bm25(parts_fts) AS score ' +
+              'FROM parts_fts JOIN search_docs d ON d.fts_rowid = parts_fts.rowid ' +
+              'WHERE parts_fts MATCH ? AND d.host_id = ? AND parts_fts.rowid >= ? AND parts_fts.rowid < ?' +
+              ') WHERE score > ? OR (score = ? AND fts_rowid > ?) ' +
+              'ORDER BY score, fts_rowid LIMIT ?',
+            [match, String(host), lo, hi, cursor.score, cursor.score, cursor.rowid, limit],
+          )
+        : await this.#exec.all<{ fts_rowid: unknown; score: unknown }>(
+            'SELECT parts_fts.rowid AS fts_rowid, bm25(parts_fts) AS score ' +
+              'FROM parts_fts JOIN search_docs d ON d.fts_rowid = parts_fts.rowid ' +
+              'WHERE parts_fts MATCH ? AND d.host_id = ? AND parts_fts.rowid >= ? AND parts_fts.rowid < ? ' +
+              'ORDER BY score, parts_fts.rowid LIMIT ?',
+            [match, String(host), lo, hi, limit],
+          );
+
+      const rowids = rows.map((row) => Number(row.fts_rowid)).filter((n) => Number.isSafeInteger(n));
+      const docs = await this.#searchDocs(rowids);
+      // Second verification (§7.4): the ledger's slot must equal the query's.
+      // A mismatch means the rowid and `search_docs.host_slot` were not computed
+      // from the same `slot` (D12); drop the row and count it.
+      const mismatch = docs.filter((doc) => doc.host_slot !== slot).length;
+      this.#searchCounters.slot_violation_total += mismatch;
+      const parts = await this.#partsByStorageKey(
+        docs.filter((doc) => doc.host_slot === slot).map((doc) => doc.storage_key),
+      );
+      const byKey = new Map(parts.map((part) => [String(part.storage_key), part]));
+      const byRowid = new Map(docs.map((doc) => [doc.fts_rowid, doc]));
+      const items: SearchHit[] = [];
+      for (const row of rows) {
+        const rowid = Number(row.fts_rowid);
+        const doc = byRowid.get(rowid);
+        const part = doc ? byKey.get(doc.storage_key) : undefined;
+        // A rowid with no ledger row, or a ledger row whose part is gone, is an
+        // orphan: the page window was eaten, which is a `shortfall`, not "no
+        // such text" (C14).
+        if (!part) continue;
+        items.push({
+          host,
+          sessionId: String(part.session_id ?? doc?.session_id ?? ''),
+          messageId: String(part.message_id ?? ''),
+          partId: String(part.id ?? ''),
+          score: Number(row.score),
+          ...(typeof part.text === 'string' ? { snippet: snippetOf(part.text, text) } : {}),
+        });
+      }
+      let shortfall = items.length < rows.length;
+      if (shortfall) this.#searchCounters.page_shortfall_total += 1;
+      // A cross-session page over a host with a `building` session is partial by
+      // construction (that session's rows are being rewritten); say so.
+      if (!shortfall && (await this.#hostHasBuilding(host))) {
+        shortfall = true;
+      }
+      const last = rows[rows.length - 1];
+      const next =
+        rows.length === limit && last
+          ? encodeSearchCursor(Number(last.score), Number(last.fts_rowid))
+          : undefined;
+      return {
+        status: 'ok',
+        items,
+        ...(shortfall ? { shortfall: true, reason: 'building-or-orphan' } : {}),
+        ...(next === undefined ? {} : { cursor: next }),
+      } as SearchResult;
+    }, false);
+  }
+
+  /** `search_docs` rows for a page of rowids (§7.4 "回查"). */
+  async #searchDocs(rowids: readonly number[]): Promise<
+    Array<{ fts_rowid: number; host_slot: number; storage_key: string; session_id: string }>
+  > {
+    if (rowids.length === 0) return [];
+    const holes = rowids.map(() => '?').join(', ');
+    const rows = await this.#exec.all<{
+      fts_rowid: unknown;
+      host_slot: unknown;
+      storage_key: unknown;
+      session_id: unknown;
+    }>(
+      'SELECT fts_rowid, host_slot, storage_key, session_id FROM search_docs ' +
+        `WHERE fts_rowid IN (${holes})`,
+      rowids,
+    );
+    return rows.map((row) => ({
+      fts_rowid: Number(row.fts_rowid),
+      host_slot: Number(row.host_slot),
+      storage_key: String(row.storage_key),
+      session_id: String(row.session_id),
+    }));
+  }
+
+  /** The `parts` rows behind a page of `storage_key`s, keyed by the same. */
+  async #partsByStorageKey(keys: readonly string[]): Promise<Doc[]> {
+    const out: Doc[] = [];
+    for (let at = 0; at < keys.length; at += DIRTY_SESSIONS_PER_STATEMENT) {
+      const chunk = keys.slice(at, at + DIRTY_SESSIONS_PER_STATEMENT);
+      if (chunk.length === 0) continue;
+      const rows = await this.#exec.all<Doc>(
+        `SELECT * FROM parts WHERE storage_key IN (${chunk.map(() => '?').join(', ')})`,
+        chunk,
+      );
+      for (const row of rows) out.push(hydratePart(row));
+    }
+    return out;
+  }
+
+  async #sessionBuilding(host: HostId, sessionId: string): Promise<boolean> {
+    const row = await this.#exec.get<{ n: unknown }>(
+      "SELECT 1 AS n FROM search_sessions WHERE host_id = ? AND session_id = ? AND status = 'building'",
+      [String(host), sessionId],
+    );
+    return row !== undefined;
+  }
+
+  async #hostHasBuilding(host: HostId): Promise<boolean> {
+    const row = await this.#exec.get<{ n: unknown }>(
+      "SELECT 1 AS n FROM search_sessions WHERE host_id = ? AND status = 'building' LIMIT 1",
+      [String(host)],
+    );
+    return row !== undefined;
+  }
+
+  /** One hit from a full `parts` document (the `LIKE` path). */
+  #hitFromPart(host: HostId, doc: Doc): SearchHit {
+    return {
+      host,
+      sessionId: String(doc.session_id ?? ''),
+      messageId: String(doc.message_id ?? ''),
+      partId: String(doc.id ?? ''),
+      ...(typeof doc.text === 'string' ? { snippet: doc.text.slice(0, 160) } : {}),
+    };
+  }
+
 
   async #loadSession(host: HostId, sessionId: string): Promise<SessionBundle | undefined> {
     this.#assertOpen();
@@ -1044,7 +1684,8 @@ export class SqliteStorage implements StoragePort {
    * `rollback()` in `finally` as the backstop — the executor promises that a
    * rollback with nothing open is a no-op.
    */
-  async #exclusive<T>(run: () => Promise<T>): Promise<T> {
+  async #exclusive<T>(run: () => T | Promise<T>, countsAsWrite = true): Promise<T> {
+    if (countsAsWrite) this.#writeDepth += 1;
     const previous = this.#tail;
     let release!: () => void;
     this.#tail = new Promise<void>((resolve) => {
@@ -1052,9 +1693,10 @@ export class SqliteStorage implements StoragePort {
     });
     await previous;
     try {
-      return await atomically(this.#exec, run);
+      return await atomically(this.#exec, async () => run());
     } finally {
       release();
+      if (countsAsWrite) this.#writeDepth -= 1;
     }
   }
 
@@ -1083,8 +1725,7 @@ function sqlValue(value: unknown): SqlValue {
 }
 
 /** JSON text for an object column, `null` for "absent" (incl. the empty string). */
-function jsonOrNull(value: unknown): string | null {
-  if (value === undefined || value === null || value === '') return null;
+function jsonOrNull(value: unknown): string | null {  if (value === undefined || value === null || value === '') return null;
   try {
     return JSON.stringify(value);
   } catch {
@@ -1126,3 +1767,82 @@ function hydratePart(row: Doc): Doc {
 
 /** Re-exported so a caller can assert the version it is talking to. */
 export { SQLITE_SCHEMA_VERSION };
+
+/* ----------------------------------------------------------- search helpers */
+
+/** `limit` inside `[1, 200]`; a bad value is a caller bug, not a crash. */
+function clampLimit(value: number | undefined): number {
+  if (value === undefined) return SEARCH_DEFAULT_LIMIT;
+  const n = Math.floor(value);
+  if (!Number.isFinite(n) || n <= 0) return SEARCH_DEFAULT_LIMIT;
+  return Math.min(n, 200);
+}
+
+/** A column that is an integer, or `null` (`NULL` = "never assigned"). */
+function asInteger(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  if (typeof value === 'bigint') return Number(value);
+  return null;
+}
+
+/**
+ * One FTS5 `MATCH` expression from a normalized query.
+ *
+ * FTS5 has no substring operator; the **trigram tokenizer** turns a quoted
+ * phrase into trigrams, so `"登录流"` is a substring search (§4). The query is
+ * therefore always handed over as a quoted phrase, with each token quoted
+ * separately for the implicit-AND case and the trailing `*` of a prefix query
+ * dropped (a prefix star cannot live inside a phrase, and the trigram index
+ * already matches the prefix as a substring).
+ */
+function ftsMatchExpression(text: string): string {
+  const quote = (piece: string): string => `"${piece.replaceAll('"', '""')}"`;
+  const trimmed = text.endsWith('*') ? text.slice(0, -1).trim() : text;
+  const tokens = trimmed.split(' ').filter((token) => token !== '');
+  if (tokens.length === 0) return '""';
+  return tokens.map(quote).join(' ');
+}
+
+/** `%`, `_` and `\` are literal in a `LIKE … ESCAPE '\'` pattern. */
+function escapeLike(text: string): string {
+  return text.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
+}
+
+/** A short excerpt centred on the first occurrence, capped at 160 chars. */
+function snippetOf(text: string, needle: string): string {
+  if (text.length <= 160) return text;
+  const at = needle === '' ? -1 : text.indexOf(needle);
+  const start = at <= 0 ? 0 : Math.max(0, at - 40);
+  return text.slice(start, start + 160);
+}
+
+/**
+ * A page cursor: the last row's `{score, rowid}`, prefixed so it stays opaque to
+ * the UI (§12.1) and platform-free (no `Buffer`, no `btoa` — this file runs on
+ * Node, Hermes and the browser). An unparsable cursor is ignored (the page
+ * restarts) rather than thrown: a cursor outlives a rebuild, and a stale one
+ * must not break search.
+ */
+function encodeSearchCursor(score: number, rowid: number): string {
+  return `v1.${score}.${rowid}`;
+}
+
+function decodeSearchCursor(cursor: string | undefined): { score: number; rowid: number } | null {
+  if (cursor === undefined || cursor === '') return null;
+  const parts = cursor.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return null;
+  const score = Number(parts[1]);
+  const rowid = Number(parts[2]);
+  if (!Number.isFinite(score) || !Number.isSafeInteger(rowid)) return null;
+  return { score, rowid };
+}
+
+/** A message from anything that was thrown, safe to store/log. */
+function errorMessage(error: unknown): string {
+  try {
+    if (error instanceof Error && error.message) return error.message;
+    return String(error);
+  } catch {
+    return 'unknown error';
+  }
+}

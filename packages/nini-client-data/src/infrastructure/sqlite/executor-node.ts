@@ -60,7 +60,23 @@ export class NodeSqlExecutor implements SqlExecutor {
   }
 
   run(sql: string, params: readonly SqlValue[] = []): number {
-    return Number(this.#db.prepare(sql).run(...params).changes);
+    const statement = this.#db.prepare(sql);
+    // **FTS5 poisons `last_insert_rowid` with a value > 2^53.** Measured here:
+    // `DELETE FROM parts_fts …` on a `contentless_delete=1` table (5,000 rows)
+    // fails with "Value is too large to be represented as a JavaScript number:
+    // 9007336693694464" — not on a column read, but on the `last_insert_rowid`
+    // that `StatementSync.run()` converts for *every* statement. The id is
+    // connection-global, so once an FTS delete has set it, even the next plain
+    // `UPDATE search_sessions …` throws unless its statement also reads bigints.
+    //
+    // So every `run()` statement is told to read bigints: `run()` returns
+    // `changes` only, never a row, so no caller can observe a bigint. `get` and
+    // `all` deliberately keep numbers — every column this package reads is a
+    // safe integer by construction (search rowids ≤ 1023·2^40 + local).
+    // Feature-detected: `setReadBigInts` is absent on old Node builds.
+    const configurable = statement as unknown as { setReadBigInts?: (value: boolean) => void };
+    configurable.setReadBigInts?.(true);
+    return Number(statement.run(...params).changes);
   }
 
   begin(): void {

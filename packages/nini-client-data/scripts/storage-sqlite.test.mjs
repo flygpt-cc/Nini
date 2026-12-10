@@ -144,7 +144,12 @@ test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (26 s
 
   const tables = (await db.all(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-  )).map((row) => row.name);
+  ))
+    .map((row) => row.name)
+    // `parts_fts` and its five shadow tables are created by
+    // `applyCapabilities()` (T618), not by `schema.sql`: they only exist when
+    // this build probes FTS5 + trigram. They are asserted separately below.
+    .filter((name) => !name.startsWith('parts_fts'));
   assert.deepEqual(
     tables,
     [...STORE_NAMES, ...SEARCH_TABLES].sort(),
@@ -195,8 +200,18 @@ test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (26 s
   assert.deepEqual(hostColumns, ['host_id', 'slot', 'data_epoch', 'deleting_at', 'doc'], 'the v4 registry shape');
 
   // The split table is not here on purpose (§5.3): it needs an FTS5 build with
-  // trigram tokenisation, which `applyCapabilities()` probes for.
-  assert.equal(tables.includes('parts_fts'), false, 'parts_fts is created by applyCapabilities(), never by schema.sql');
+  // trigram tokenisation, which `applyCapabilities()` probes for. On this build
+  // (node:sqlite) the probe passes, so `open()` — not `schema.sql` — created it.
+  assert.equal(
+    (await db.get("SELECT name FROM sqlite_master WHERE name = 'parts_fts'")).name,
+    'parts_fts',
+    'open() creates parts_fts after the probe; schema.sql itself never mentions it',
+  );
+  assert.equal(
+    Number((await db.get('SELECT count(*) AS n FROM parts_fts')).n),
+    0,
+    'a freshly opened database has an empty index, not a stale one',
+  );
 
   assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 4);
   assert.equal((await db.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
@@ -1087,16 +1102,18 @@ test('sqlite: a v3 file is wiped to v4 — 18 host tables + search side, keys ke
     'a second host may not take an assigned slot',
   );
 
-  // ⑦ the search side exists, empty, and the FTS table is absent (it is created
-  //    by `applyCapabilities()`, §5.3 — never by a migration).
+  // ⑦ the search side exists, empty. `parts_fts` is absent **from the migration
+  //    SQL** (asserted at the top of this suite); once `open()` has probed, this
+  //    build is FTS5-capable, so the table exists and is empty.
   for (const table of SEARCH_TABLES) {
     assert.equal(Number((await db.get(`SELECT count(*) AS n FROM ${table}`)).n), 0, `${table} starts empty`);
   }
   assert.equal(
-    await db.get("SELECT name FROM sqlite_master WHERE name = 'parts_fts'"),
-    undefined,
-    'no parts_fts: the capability probe owns that table',
+    (await db.get("SELECT name FROM sqlite_master WHERE name = 'parts_fts'")).name,
+    'parts_fts',
+    'open() creates parts_fts after the probe (T618); the migration does not',
   );
+  assert.equal(Number((await db.get('SELECT count(*) AS n FROM parts_fts')).n), 0, 'and it starts empty');
   // `search_sessions` is not seeded: the working set comes from `enumerateAll()`.
   assert.equal(Number((await db.get('SELECT count(*) AS n FROM search_sessions')).n), 0);
 

@@ -18,11 +18,37 @@
  */
 
 import { SqliteStorage } from '../infrastructure/storage-sqlite';
+import type { SearchIndexOptions, SearchScope } from '../infrastructure/storage-sqlite';
 import { NodeSqlExecutor } from '../infrastructure/sqlite/executor-node';
 import type { HostSlotEvent } from '../application/host-registry';
 
-export type { SqliteStorageOptions } from '../infrastructure/storage-sqlite';
+export type { SqliteStorageOptions, SearchIndexOptions, SearchScope } from '../infrastructure/storage-sqlite';
 export { SqliteStorage } from '../infrastructure/storage-sqlite';
+
+/**
+ * The derived-asset indexer and its budget/scheduler constants (§9). Exported so
+ * a platform entry can pick the mobile budget (`MOBILE_SEGMENT`) and so a test
+ * can inject a `SearchIndexClock` / event sink without reaching into `src/`.
+ */
+export type {
+  AssetSourceRow,
+  DerivedAsset,
+  SearchIndexClock,
+  SearchIndexEvent,
+  SearchIndexerOptions,
+  SearchIndexStats,
+} from '../infrastructure/sqlite/search-indexer';
+export {
+  DESKTOP_SEGMENT,
+  FTS_ASSET,
+  FTS_LOCAL_BITS,
+  MOBILE_SEGMENT,
+  SEARCH_INDEX_DEFAULTS,
+  SYSTEM_SEARCH_INDEX_CLOCK,
+  SearchIndexer,
+  SearchSlotMismatchError,
+  deriveFtsRowId,
+} from '../infrastructure/sqlite/search-indexer';
 
 export type { NodeSqlExecutorOptions } from '../infrastructure/sqlite/executor-node';
 export { NodeSqlExecutor } from '../infrastructure/sqlite/executor-node';
@@ -91,6 +117,13 @@ export interface NodeSqliteStorageOptions {
   maxSlots?: number;
   /** Observability for the slot allocator (§5.1.1); default: silent. */
   onHostSlotEvent?: (event: HostSlotEvent) => void;
+  /** §6.2 product switch; `off` probes but never creates/indexes the FTS table. */
+  searchScope?: SearchScope;
+  /**
+   * Indexer budget/scheduler overrides. `mobile` runs `{ segmentBytes: 80 KB,
+   * segmentRows: 48, yieldMs: 50 }`; the desktop default is 150 KB / 96 rows.
+   */
+  searchIndex?: SearchIndexOptions;
 }
 
 /**
@@ -106,6 +139,8 @@ export function createNodeSqliteStorage(options: NodeSqliteStorageOptions = {}):
     autoMigrate: options.autoMigrate,
     maxSlots: options.maxSlots,
     onHostSlotEvent: options.onHostSlotEvent,
+    searchScope: options.searchScope,
+    searchIndex: options.searchIndex,
     onClose: () => executor.close(),
   });
 }
