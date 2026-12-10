@@ -184,6 +184,15 @@ export interface HostStorage {
   /**
    * `keys` are **business** keys (`docKey`): the view maps them to `storage_key`
    * before touching the store, so a raw key is what every caller always passes.
+   *
+   * **`put('parts', …)` marks the batch's sessions dirty, exactly like
+   * `commitEvents`** (T631): a SQLite build with an FTS5 index notifies the
+   * indexer after the commit and pays **+2 statements per batch** (a
+   * deduplicated `search_dirty` UPSERT + one `search_sessions` `DO NOTHING`,
+   * independent of row count). Every other store, and every build without a
+   * usable index (`capability !== 'fts5'` or `searchScope === 'off'`), pays
+   * nothing. So there is no "write path that is not indexed": whichever way a
+   * caller writes part text, `search()` will see it.
    */
   put<T extends Record<string, unknown>>(store: StoreName, docs: T[]): Promise<void>;
 

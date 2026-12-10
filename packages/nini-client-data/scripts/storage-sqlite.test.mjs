@@ -1282,3 +1282,89 @@ test('sqlite: storage_key / host_id conventions match the other two implementati
   assert.ok(cursorColumns.includes('storage_key'), 'the cursor is keyed by host, not by business key');
   await storage.close();
 });
+
+/* ================================================== 12. statement cache (T631b) */
+
+test('executor: the statement cache is keyed by SQL, bounded at 64, and dropped on close', async () => {
+  // T631b: `prepare()` was ~5–7 µs of every `run`/`get`/`all`, which on a 64 µs
+  // single-row `put('parts')` was the difference between +25 % and the 5 % gate.
+  // The cache is keyed by the SQL text: the same text is compiled once, however
+  // many times it is executed.
+  const executor = new NodeSqlExecutor({ path: ':memory:' });
+  executor.exec('CREATE TABLE t (a INTEGER, b TEXT)');
+
+  executor.run('INSERT INTO t (a, b) VALUES (?, ?)', [1, 'one']);
+  executor.run('INSERT INTO t (a, b) VALUES (?, ?)', [2, 'two']);
+  assert.equal(executor.statementCacheSize, 1, 'one entry for two runs of the same text');
+
+  executor.all('SELECT a FROM t ORDER BY a');
+  assert.equal(executor.statementCacheSize, 2, 'a second text is a second entry');
+
+  // 100 distinct texts: the cache must stop at 64 and keep serving correctly.
+  for (let i = 0; i < 100; i += 1) executor.all(`SELECT ${i} AS n`);
+  assert.equal(executor.statementCacheSize, 64, 'bounded: 100 texts, 64 entries');
+  assert.equal(Number(executor.get('SELECT 99 AS n').n), 99, 'the newest text is still served');
+
+  executor.close();
+  assert.equal(
+    executor.statementCacheSize,
+    0,
+    'close() drops the cache: no statement outlives the connection',
+  );
+});
+
+test('executor: a cached statement never serves a stale schema after a table is rebuilt', async () => {
+  // The card's schema scenario, with the real driver: compile, use, DROP, rebuild
+  // with an extra column and different rows, then run the SAME text again. The
+  // answer must come from the new table (SQLite recompiles a v2 statement on a
+  // schema-cookie change; where a build instead surfaces SQLITE_SCHEMA the
+  // retry in `#withSchemaHealing` covers it — the test below drives that path).
+  const executor = new NodeSqlExecutor({ path: ':memory:' });
+  executor.exec('CREATE TABLE t (a INTEGER, b TEXT)');
+  executor.run('INSERT INTO t (a, b) VALUES (?, ?)', [1, 'before']);
+  assert.equal(executor.all('SELECT a FROM t').length, 1);
+
+  executor.exec('DROP TABLE t');
+  executor.exec('CREATE TABLE t (a INTEGER, b TEXT, c TEXT)');
+  executor.run('INSERT INTO t (a, b) VALUES (?, ?)', [2, 'after']);
+
+  const rows = executor.all('SELECT a, b FROM t').map((row) => ({ ...row }));
+  assert.deepEqual(
+    rows,
+    [{ a: 2, b: 'after' }],
+    'the rebuilt table, not the rows from before the DROP',
+  );
+
+  const viaGet = executor.get('SELECT b FROM t WHERE a = ?', [2]);
+  assert.equal(viaGet.b, 'after');
+  executor.close();
+});
+
+test('executor: a schema-change error clears the cache and retries exactly once', async () => {
+  const executor = new NodeSqlExecutor({ path: ':memory:' });
+  executor.exec('CREATE TABLE t (a INTEGER)');
+  executor.run('INSERT INTO t (a) VALUES (?)', [1]);
+  assert.equal(executor.statementCacheSize, 1);
+
+  // Drop the table under the compiled statement: the first attempt throws
+  // `no such table` (a schema-change class), the retry is compiled fresh and
+  // fails the same way because the table is really gone — so the caller sees the
+  // original error, and the stale entry is provably gone.
+  executor.exec('DROP TABLE t');
+  assert.throws(() => executor.run('INSERT INTO t (a) VALUES (?)', [2]), /no such table: t/);
+  assert.equal(executor.statementCacheSize, 0, 'the stale entry was discarded before the retry');
+
+  // Put the table back: the same text now works, i.e. nothing was left poisoned.
+  executor.exec('CREATE TABLE t (a INTEGER)');
+  executor.run('INSERT INTO t (a) VALUES (?)', [3]);
+  assert.equal(Number(executor.all('SELECT a FROM t')[0].a), 3);
+
+  // Control: a business error is NOT a schema change, so the cache is untouched
+  // (the healing must not become a "clear everything on any failure").
+  executor.exec('CREATE TABLE u (a INTEGER PRIMARY KEY)');
+  executor.run('INSERT INTO u (a) VALUES (?)', [1]);
+  const before = executor.statementCacheSize;
+  assert.throws(() => executor.run('INSERT INTO u (a) VALUES (?)', [1]), /UNIQUE|constraint/i);
+  assert.equal(executor.statementCacheSize, before, 'a constraint error leaves the cache alone');
+  executor.close();
+});

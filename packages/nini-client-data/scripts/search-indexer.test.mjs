@@ -14,7 +14,8 @@
  *      code path with `capability='none'` (where no dirty mark is written at
  *      all), so the "+2" is proved in-process instead of by trusting a comment.
  *      Row count and session fan-out are varied to prove the count is a function
- *      of *chunks*, not rows.
+ *      of *chunks*, not rows. **Both write paths pay it** (`commitEvents` and
+ *      `put('parts')`, T631); every non-`parts` store pays nothing.
  *   3. **indexer fills the FTS table** — 3 sessions / 300 rows: searchable, the
  *      ledger matches `parts`, and `search_slots.next_local` equals the rows
  *      handed out.
@@ -218,12 +219,13 @@ async function waitIdle(storage) {
 const countRows = async (db, sql, params = []) => Number((await db.get(sql, params)).n);
 
 /** Open a storage with the test-wide fast scheduler unless overridden. */
-async function openStorage({ path: file = ':memory:', searchIndex = {}, capability = 'real' } = {}) {
+async function openStorage({ path: file = ':memory:', searchIndex = {}, capability = 'real', searchScope } = {}) {
   const driver = new NodeSqlExecutor({ path: file });
   const counted = counting(capability === 'real' ? driver : noFts(driver));
   const storage = new SqliteStorage({
     executor: counted.executor,
     now,
+    searchScope,
     searchIndex: { debounceMs: 0, yieldMs: 0, ...searchIndex },
     onClose: () => driver.close(),
   });
@@ -331,29 +333,119 @@ test('dirty: one session batch costs exactly +2 statements, independent of rows'
   assert.equal(2 * Math.ceil(500 / 500), 2, 'the documented upper bound');
 });
 
-test('dirty: put() is statement-identical to a no-FTS build (the single-row path pays nothing)', async () => {
-  // `commitEvents` is the event path; `put('parts', …)` is the single-row path
-  // the write benchmark gates on. It must send exactly the statements it sent
-  // before this slice, so nothing about the index can make an explicit write
-  // slower.
-  const real = await openStorage();
-  const bare = await openStorage({ capability: 'none' });
-  for (const rows of [1, 500]) {
-    const docs = Array.from({ length: rows }, (_, i) =>
-      part({ session: 'ses_put', index: i, text: `put 路径 ${i}` }),
-    );
-    real.reset();
-    bare.reset();
-    await real.storage.for(HOST).put('parts', docs);
-    await bare.storage.for(HOST).put('parts', docs);
-    assert.equal(
-      real.calls.sql,
-      bare.calls.sql,
-      `put('parts', ${rows}) sends the same ${bare.calls.sql} statements with and without the index`,
+/**
+ * `put(store)` of `rows` docs split over `sessions`, counted on the FTS build
+ * and on a `capability='none'` build. `open()` is excluded by the reset; the
+ * indexer is parked (debounce 60 s) so no background statement can land inside
+ * the measurement.
+ */
+async function countPut(rows, sessions, { store = 'parts', realOptions = {} } = {}) {
+  const real = await openStorage({ searchIndex: { debounceMs: 60_000 }, ...realOptions });
+  const bare = await openStorage({ capability: 'none', searchIndex: { debounceMs: 60_000 } });
+  const docs = [];
+  for (let i = 0; i < rows; i += 1) {
+    docs.push(
+      store === 'parts'
+        ? part({ session: `ses_${i % sessions}`, index: i, text: `put 路径 ${i}` })
+        : { id: `msg_${i}`, session_id: `ses_${i % sessions}`, role: 'user', created_at: NOW },
     );
   }
+  real.reset();
+  bare.reset();
+  await real.storage.for(HOST).put(store, docs);
+  await bare.storage.for(HOST).put(store, docs);
+  const out = { rows, sessions, fts: real.calls.sql, none: bare.calls.sql };
   await real.storage.close();
   await bare.storage.close();
+  return out;
+}
+
+test('dirty: put(parts) costs exactly +2 statements, independent of rows and fan-out', async () => {
+  // T631: `put('parts')` is the other public way to write part text, so it owes
+  // the same dirty mark `commitEvents` pays — one deduplicated UPSERT plus one
+  // `DO NOTHING`, no matter how many rows or sessions share the batch.
+  const one = await countPut(1, 1);
+  const many = await countPut(500, 1);
+  const fanout = await countPut(500, 500);
+  assert.equal(one.fts - one.none, 2, 'dirty UPSERT + sessions INSERT');
+  assert.equal(many.fts - many.none, 2, 'still +2 for 500 rows of one session');
+  assert.equal(fanout.fts - fanout.none, 2, 'still +2 for 500 rows across 500 sessions');
+  assert.equal(many.fts, one.fts, 'the cost is independent of the row count');
+  assert.equal(fanout.fts, one.fts, 'no per-session statement (the "遍历会话" defect)');
+});
+
+test('dirty: put() of every non-parts store stays statement-identical to a no-FTS build', async () => {
+  // Only `parts` carries searchable text. `messages` / `sessions` writes are the
+  // same single-row path the benchmark gates on and must pay nothing.
+  for (const store of ['messages', 'sessions']) {
+    for (const rows of [1, 500]) {
+      const counted = await countPut(rows, 1, { store });
+      assert.equal(
+        counted.fts,
+        counted.none,
+        `put('${store}', ${rows}) sends the same ${counted.none} statements with and without the index`,
+      );
+    }
+  }
+});
+
+test('dirty: put(parts) is statement-identical to a no-FTS build when the index is off', async () => {
+  // `capability='none'` (probe said no) and `searchScope='off'` (caller said no)
+  // both disable the mark entirely: nothing to dirty, nothing to notify.
+  const disabled = await countPut(500, 500, { realOptions: { capability: 'none' } });
+  assert.equal(disabled.fts, disabled.none, 'capability=none: zero extra statements');
+  const off = await countPut(500, 500, { realOptions: { searchScope: 'off' } });
+  assert.equal(off.fts, off.none, 'scope=off: zero extra statements, even at 500 sessions');
+  assert.equal(off.fts, disabled.none, 'scope=off costs exactly the no-FTS build');
+});
+
+test('dirty: put(parts) leaves one dirty row per session and a repeat put only bumps rev', async () => {
+  const { storage } = await openStorage({ searchIndex: { debounceMs: 60_000 } });
+  const db = storage.executor;
+  const docs = Array.from({ length: 3 }, (_, i) =>
+    part({ session: 'ses_put_one', index: i, text: `put 正文 ${i}` }),
+  );
+  await storage.for(HOST).put('parts', docs);
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_dirty'), 1, '3 rows, one session');
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_sessions'), 1);
+  assert.equal(Number((await db.get('SELECT rev FROM search_dirty')).rev), 1);
+
+  await storage.for(HOST).put('parts', docs);
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_dirty'), 1, 'still one row');
+  assert.equal(Number((await db.get('SELECT rev FROM search_dirty')).rev), 2, 'rev bumped, not duplicated');
+  assert.equal((await db.get('SELECT status FROM search_sessions')).status, 'pending');
+
+  // Three separate sessions: three dirty rows, three ledger rows.
+  const spread = ['ses_put_a', 'ses_put_b', 'ses_put_c'].map((session, i) =>
+    part({ session, index: i, text: `put 分散 ${i}` }),
+  );
+  await storage.for(HOST).put('parts', spread);
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_dirty'), 4);
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_sessions'), 4);
+  await storage.close();
+});
+
+test('dirty: text written only through put(parts) is searchable after the indexer runs', async () => {
+  // The defect this test pins: `put('parts')` used to leave no dirty mark, so
+  // this text was written, `scan` returned it, and `search` never did.
+  const { storage } = await openStorage();
+  await storage.for(HOST).put(
+    'parts',
+    Array.from({ length: 3 }, (_, i) =>
+      part({ session: 'ses_put_search', index: i, text: `仅通过 put 写入的登陆链路 ${i}` }),
+    ),
+  );
+  await waitIdle(storage);
+  const found = await storage.for(HOST).search({ text: '登陆链路' });
+  assert.equal(found.status, 'ok');
+  assert.equal(found.items.length, 3, 'every put-written row is in the index');
+  assert.ok(found.items.every((hit) => hit.sessionId === 'ses_put_search'));
+  const db = storage.executor;
+  assert.equal(
+    (await db.get('SELECT status FROM search_sessions WHERE session_id = ?', ['ses_put_search'])).status,
+    'indexed',
+  );
+  await storage.close();
 });
 
 test('dirty: 500 rows of one session leave exactly one dirty row and one session row', async () => {

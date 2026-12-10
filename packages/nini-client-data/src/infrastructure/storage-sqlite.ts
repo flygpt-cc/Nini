@@ -1615,17 +1615,23 @@ export class SqliteStorage implements StoragePort {
   }
 
   /**
-   * `put` deliberately does **not** mark sessions dirty.
+   * `put` marks `parts` sessions dirty exactly like `commitEvents` does.
    *
-   * The production write path is `commitEvents`, and that one marks dirty for
-   * both mutation kinds (`put` *and* `remove`), so a single-row `put` here costs
-   * zero extra statements — that is the hot path the dirty-mark slice measured
-   * (marking in `#put` would have added a statement per row).
+   * The public write API has one semantic, not two: whatever path a caller uses
+   * to write part text — the event batch or a direct `put('parts', …)` — the
+   * indexer must be told, or "wrote the row but search never sees it" becomes a
+   * silent divergence that only a D2/D5 reconciliation would eventually repair.
+   * So the same `#markDirty` runs here, in the same transaction, and the caller
+   * is notified after the commit just like `#commitEvents` does (T631).
    *
-   * The consequence is stated plainly: a future caller that writes part text
-   * **only** through `put('parts')` would not be indexed. Such a caller has to
-   * go through `commitEvents` (or mark dirty itself) — do not "fix" this by
-   * marking here, which would put a write back on the one path that is clean.
+   * The price is bounded and only paid where it can matter: **+2 statements per
+   * batch** (one deduplicated `search_dirty` UPSERT + one `search_sessions`
+   * `DO NOTHING`), independent of the row count, and **zero** for every other
+   * store or build (`capability !== 'fts5'` / `scope === 'off'`). Measured on
+   * this slice, that is +17 µs / **+25 %** on a 64 µs single-row `put('parts')`
+   * — the 1-row call is the worst case, because the two statements do not
+   * amortise (T631; numbers in the workstation repository:
+   * `docs/nini/search/t631-20261211/ab-summary.json`).
    */
   async #put<T extends Doc>(host: HostId, store: StoreName, docs: T[]): Promise<void> {
     this.#assertOpen();
@@ -1636,10 +1642,26 @@ export class SqliteStorage implements StoragePort {
         ? docs.map((doc) => this.#preparePart(host, doc))
         : docs.map((doc) => this.#prepareOne(host, store, doc));
     if (entries.length === 0) return;
+    // Same predicate as `#commitEvents`: without an FTS5 index there is nothing
+    // to dirty, and a batch that carries no `session_id` cannot name a session.
+    const markDirty =
+      this.#capability === 'fts5' && this.#searchScope !== 'off' && store === 'parts';
+    const dirtySessions = new Set<string>();
+    if (markDirty) {
+      for (const entry of entries) {
+        const session = entry.doc.session_id;
+        if (typeof session === 'string') dirtySessions.add(session);
+      }
+    }
     await this.#exclusive(async () => {
       if (store === 'parts') await this.#accountIdentities(entries);
       await this.#write(store, host, entries);
+      // Step 3, in the same transaction (a failed mark must fail the write —
+      // §8.2); `#markDirty` is a no-op for an empty set.
+      if (markDirty) await this.#markDirty(host, dirtySessions);
     });
+    // Outside the gate, same place as `#commitEvents`: the timer only arms.
+    if (markDirty && dirtySessions.size > 0) this.#indexer?.notify(host, dirtySessions);
   }
 
   async #remove(host: HostId, store: StoreName, keys: string[]): Promise<void> {
