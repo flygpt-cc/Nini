@@ -75,6 +75,7 @@ JSON_MANIFESTS = [
     "apps/desktop/package.json",
     "apps/mobile/package.json",
     "packages/nini-sdk-ts/package.json",
+    "packages/nini-client-data/package.json",
     "apps/desktop/src-tauri/tauri.conf.json",
 ]
 

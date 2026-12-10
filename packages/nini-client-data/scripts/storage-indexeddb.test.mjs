@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+/**
+ * `storage-indexeddb` on a small IndexedDB double (design §6.1, §6.2, I7).
+ *
+ *   node packages/nini-client-data/scripts/storage-indexeddb.test.mjs
+ *
+ * Three properties beyond the shared contract:
+ *   1. `commitEvents` touches exactly one `readwrite` transaction that covers
+ *      every mutated store **and** `stream_cursors` (no split transaction);
+ *   2. an aborted transaction commits nothing — neither the rows nor the cursor;
+ *   3. data and cursor survive a close/reopen (the "restart read-back" the
+ *      shadow-mode gate requires, §11.2).
+ */
+
+import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
+import test from 'node:test';
+
+import { buildPackage, loadPackage } from './_build.mjs';
+import { createFakeIndexedDB } from './fake-indexeddb.mjs';
+import { NOW, messageDoc, runStorageContract, scope, sessionDoc } from './contract.mjs';
+
+const outDir = buildPackage();
+const { IndexedDbStorage } = await loadPackage(outDir);
+test.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+const now = () => NOW;
+let databaseCounter = 0;
+const openStorage = async (factory, databaseName) => {
+  const storage = new IndexedDbStorage({ factory, now, databaseName });
+  await storage.open(scope);
+  return storage;
+};
+
+runStorageContract('indexeddb', () => {
+  databaseCounter += 1;
+  const factory = createFakeIndexedDB();
+  return new IndexedDbStorage({ factory, now, databaseName: `contract-${databaseCounter}` });
+});
+
+test('indexeddb: commitEvents uses one readwrite transaction for data + cursor', async () => {
+  const factory = createFakeIndexedDB();
+  const storage = await openStorage(factory, 'single-tx');
+  factory.transactions.length = 0;
+
+  await storage.commitEvents(
+    [
+      { store: 'sessions', key: 'ses_1', op: 'put', doc: sessionDoc(2) },
+      { store: 'messages', key: 'msg_1', op: 'put', doc: messageDoc('msg_1', 2, NOW) },
+    ],
+    2,
+  );
+
+  const writes = factory.transactions.filter((tx) => tx.mode === 'readwrite');
+  assert.equal(writes.length, 1, 'one transaction, never a data tx + a cursor tx');
+  assert.deepEqual(writes[0].stores.slice().sort(), ['messages', 'sessions', 'stream_cursors']);
+  await storage.close();
+});
+
+test('indexeddb: an aborted transaction leaves neither rows nor cursor', async () => {
+  const factory = createFakeIndexedDB();
+  const storage = await openStorage(factory, 'aborted');
+  const batch = [
+    { store: 'sessions', key: 'ses_1', op: 'put', doc: sessionDoc(1) },
+    { store: 'messages', key: 'msg_1', op: 'put', doc: messageDoc('msg_1', 1, NOW) },
+  ];
+
+  // The second write of the batch fails; IndexedDB aborts the whole transaction.
+  factory.failAfterWrites(1);
+  await assert.rejects(storage.commitEvents(batch, 1), /injected write failure|aborted/i);
+
+  assert.equal(await storage.getCursor(), undefined);
+  assert.deepEqual(await storage.scan('sessions'), []);
+  assert.deepEqual(await storage.scan('messages'), []);
+
+  // Retrying the identical batch lands both halves together.
+  await storage.commitEvents(batch, 1);
+  const cursor = await storage.getCursor();
+  assert.equal(cursor.persisted_seq, 1);
+  assert.equal((await storage.scan('sessions')).length, 1);
+  await storage.close();
+});
+
+test('indexeddb: data and cursor survive a close/reopen', async () => {
+  const factory = createFakeIndexedDB();
+  const first = await openStorage(factory, 'reopen');
+  await first.commitEvents(
+    [
+      { store: 'sessions', key: 'ses_1', op: 'put', doc: sessionDoc(3) },
+      { store: 'messages', key: 'msg_1', op: 'put', doc: messageDoc('msg_1', 3, NOW) },
+    ],
+    3,
+  );
+  await first.close();
+
+  const second = await openStorage(factory, 'reopen');
+  const cursor = await second.getCursor();
+  assert.equal(cursor.persisted_seq, 3);
+  assert.equal(cursor.applied_seq, 3);
+  const bundle = await second.loadSession('ses_1');
+  assert.equal(bundle.session.id, 'ses_1');
+  assert.equal(bundle.messages.length, 1);
+  await second.close();
+});
+
+test('indexeddb: the database name is the account namespace', async () => {
+  const factory = createFakeIndexedDB();
+  const storage = new IndexedDbStorage({ factory, now });
+  await storage.open(scope);
+  assert.equal(storage.scope.account_key, 'abc123');
+  assert.deepEqual(factory.databaseNames(), ['nini-client-abc123']);
+  await storage.close();
+});
