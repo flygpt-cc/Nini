@@ -836,6 +836,22 @@ export class ShadowCompareGate {
     };
   }
 
+  /**
+   * The single ingest point for a window (§11.2 "window → recordWindow").
+   *
+   * `#sample()` calls this for every window it produces, and the composition
+   * root forwards the same metric object to `OpsGate.recordWindow()`, so the
+   * gate and the ops exit can never count two different things. Public because
+   * a caller that already holds a window (a reopen-readback check, a test)
+   * must feed it through the same counters instead of keeping its own.
+   */
+  recordWindow(metric: ShadowWindowMetric): ShadowWindowMetric {
+    this.#windows.push(metric);
+    this.#streak = metric.passed ? this.#streak + 1 : 0;
+    this.#options.onWindow?.(metric);
+    return metric;
+  }
+
   /* -------------------------------------------------------------- private */
 
   async #sample(): Promise<ShadowWindowMetric> {
@@ -853,8 +869,8 @@ export class ShadowCompareGate {
       flushed = this.#options.isFlushed ? this.#options.isFlushed() : true;
     }
 
-    if (!quiet) return this.#record(this.#skipped(context, flushed, 'not-quiet'));
-    if (!flushed) return this.#record(this.#skipped(context, flushed, 'flush-pending'));
+    if (!quiet) return this.recordWindow(this.#skipped(context, flushed, 'not-quiet'));
+    if (!flushed) return this.recordWindow(this.#skipped(context, flushed, 'flush-pending'));
 
     let next: ShadowSnapshot;
     let old: ShadowSnapshot;
@@ -864,7 +880,7 @@ export class ShadowCompareGate {
         this.#options.readOld(context),
       ]);
     } catch {
-      return this.#record(this.#skipped(context, flushed, 'read-failed'));
+      return this.recordWindow(this.#skipped(context, flushed, 'read-failed'));
     }
 
     const candidates = candidateSamples(next, old, this.#hash);
@@ -902,7 +918,7 @@ export class ShadowCompareGate {
     if (evidence.length > 0 && this.#options.writeMismatch) {
       for (const sample of evidence) await this.#options.writeMismatch(sample);
     }
-    return this.#record(metric);
+    return this.recordWindow(metric);
   }
 
   #skipped(
@@ -924,13 +940,6 @@ export class ShadowCompareGate {
       mismatch_ratio: 0,
       passed: false,
     };
-  }
-
-  #record(metric: ShadowWindowMetric): ShadowWindowMetric {
-    this.#windows.push(metric);
-    this.#streak = metric.passed ? this.#streak + 1 : 0;
-    this.#options.onWindow?.(metric);
-    return metric;
   }
 
   #clearQuietTimer(): void {

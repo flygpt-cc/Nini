@@ -163,16 +163,6 @@ export { QueryEngine } from './application/query-engine';
 export { projectPendingRows } from './application/outbox';
 
 export type {
-  FieldSample,
-  MismatchSample,
-  ShadowSamplerOptions,
-  ShadowSamplerStats,
-  ShadowWindow,
-  UncomparableSample,
-} from './composition/shadow-gate';
-export { ShadowSampler } from './composition/shadow-gate';
-
-export type {
   DataLayerMode,
   EventFrameSource,
   WebDataLayer,

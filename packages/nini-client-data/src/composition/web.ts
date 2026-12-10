@@ -8,9 +8,17 @@ import { Outbox } from '../application/outbox';
 import { IndexedDbStorage } from '../infrastructure/storage-indexeddb';
 import type { QueryEngineOptions, QueryLoadOlderFn } from '../application/query-engine';
 import { QueryEngine } from '../application/query-engine';
-import type { StoragePort } from '../domain/ports';
-import type { FieldSample } from './shadow-gate';
-import { ShadowSampler } from './shadow-gate';
+import type { ChannelPort, StoragePort } from '../domain/ports';
+import type { ShadowMetricsExit } from '../application/ops-gate';
+import { OpsGate } from '../application/ops-gate';
+import type {
+  MismatchWriter,
+  ShadowSnapshot,
+  ShadowSoakEvidence,
+  ShadowWindowContext,
+  ShadowWindowMetric,
+} from '../application/shadow-compare';
+import { SHADOW_GATE_DEFAULTS, ShadowCompareGate } from '../application/shadow-compare';
 
 /**
  * composition-web (interface layer, order 3) — the only place allowed to wire
@@ -22,10 +30,21 @@ import { ShadowSampler } from './shadow-gate';
  * `nini-client-<accountKey>` (the production database name in
  * `storage-indexeddb`), and `apps/web/src/store/useStore.ts` is untouched.
  *
+ * Shadow evidence is produced by the full §11.2 gate (`ShadowCompareGate`:
+ * quiet window + flush gate + entity×field denominator + `uncomparable` = fail)
+ * and folded into the §12 metrics exit by `OpsGate`, which also owns the
+ * §11.3 kill switch and the §6.6 purge freeze. The chain is deliberately one
+ * line: every window the gate records is handed to `OpsGate.recordWindow()` as
+ * the *same* object, and both verdicts come from the same pure
+ * `promotionVerdict()` — two counters never exist.
+ *
  * Kill switch (§11.3): `dataLayer = 'off'` means the engine is never started —
  * no storage is opened, no subscriber is registered, `feed()` is a no-op.
  * Flipping the switch requires `stop()` first; changing it while running would
- * leave half a wiring behind, so it throws instead.
+ * leave half a wiring behind, so it throws instead. The runtime switch is the
+ * ops gate's (`opsGate.killShadow()` / persisted `meta['nini.dataLayer']`):
+ * `off` stops sampling and makes `feed()` skip, so the shadow DB stops growing
+ * while the old store keeps working.
  */
 
 export type DataLayerMode = 'off' | 'shadow';
@@ -48,15 +67,34 @@ export interface WebDataLayerOptions {
   /** Storage factory, injected for tests. Receives the shadow DB name. */
   storage?: (databaseName: string) => StoragePort;
   timer?: TimerPort;
+  /** Monotonic millisecond clock for the quiet window; defaults to `timer.now()`. */
+  now?: () => number;
   nowIso?: () => string;
   loadOlder?: QueryLoadOlderFn;
   /** Notification batching clock (default `queueMicrotask`); a 16ms frame scheduler fits §9.1. */
   scheduler?: QueryEngineOptions['scheduler'];
-  /** §11.2 sampler input; without it no windows are produced. */
-  shadowSample?: (window: number) => FieldSample[] | Promise<FieldSample[]>;
+  /** `BroadcastChannel('nini-db')` for the ops gate (§11.3); `null` = single tab. */
+  channel?: ChannelPort | null;
+  /** Present in every cross-tab message this layer emits (`tab_id`). */
+  tabId?: string;
+  /** Metrics sink for the §12 shadow exit (anonymous counters only). */
+  onShadowMetrics?: (exit: ShadowMetricsExit) => void;
+  /**
+   * §11.2 shadow comparison. Windows are produced only when `readOld` is given
+   * — without the old store's read model there is nothing to compare against,
+   * and a one-sided "window" would be a lie.
+   */
   shadow?: {
     quietMs?: number;
     minCompared?: number;
+    requiredWindows?: number;
+    /** New engine's read model; defaults to a scan of the shadow DB. */
+    readNew?: (context: ShadowWindowContext) => ShadowSnapshot | Promise<ShadowSnapshot>;
+    /** The existing store's read model — the other half of every comparison. */
+    readOld: (context: ShadowWindowContext) => ShadowSnapshot | Promise<ShadowSnapshot>;
+    /** Desensitised divergence evidence (§11.2: recorded, never auto-adopted). */
+    writeMismatch?: MismatchWriter;
+    onWindow?: (window: ShadowWindowMetric) => void;
   };
 }
 
@@ -78,8 +116,18 @@ export interface WebDataLayer {
   readonly writeBehind: WriteBehind | null;
   readonly outbox: Outbox | null;
   readonly applier: EventApplier | null;
-  readonly shadow: ShadowSampler | null;
+  /** §11.2 gate; `null` when no `shadow.readOld` was supplied. */
+  readonly shadow: ShadowCompareGate | null;
+  /** §11.2 metrics + §11.3 switch + §6.6 freeze; `null` until `start()`. */
+  readonly opsGate: OpsGate | null;
   setMode(mode: DataLayerMode): void;
+  /**
+   * §11.2 out-of-band proofs. Recorded on the gate **and** the ops exit in one
+   * call, so the promotion verdict cannot differ between the two.
+   */
+  noteRestartReadback(passed: boolean): void;
+  noteMigrationDrill(passed: boolean): void;
+  noteSoak(soak: ShadowSoakEvidence): void;
   start(): Promise<WebDataLayerStatus>;
   stop(): Promise<void>;
   feed(frame: unknown): Promise<FeedOutcome | 'skipped'>;
@@ -96,6 +144,7 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
   const accountId = options.accountId ?? options.scope.account_key;
   const timer = options.timer ?? SYSTEM_TIMER;
   const nowIso = options.nowIso ?? (() => new Date().toISOString());
+  const now = options.now ?? (() => timer.now());
 
   let mode: DataLayerMode = options.dataLayer ?? 'off';
   let unsubscribe: (() => void) | null = null;
@@ -105,7 +154,8 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
   let writeBehind: WriteBehind | null = null;
   let outbox: Outbox | null = null;
   let applier: EventApplier | null = null;
-  let shadow: ShadowSampler | null = null;
+  let shadow: ShadowCompareGate | null = null;
+  let opsGate: OpsGate | null = null;
 
   const status = (): WebDataLayerStatus => ({
     mode,
@@ -114,6 +164,9 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
     applied_seq: sync?.applier?.cursor.applied_seq ?? 0,
     persisted_seq: sync?.applier?.cursor.persisted_seq ?? 0,
   });
+
+  const isFlushed = (): boolean =>
+    (writeBehind?.stats.pending ?? 0) === 0 && !(writeBehind?.stats.degraded ?? false);
 
   async function start(): Promise<WebDataLayerStatus> {
     if (mode === 'off' || sync !== null) return status();
@@ -186,17 +239,54 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       await engineSync.start();
       writeBehind.start();
 
-      if (options.shadowSample) {
-        shadow = new ShadowSampler({
-          sample: options.shadowSample,
-          quietMs: options.shadow?.quietMs ?? 500,
-          minCompared: options.shadow?.minCompared ?? 1,
+      const shadowConfig = options.shadow;
+      const quietMs = shadowConfig?.quietMs ?? SHADOW_GATE_DEFAULTS.quietMs;
+      const minCompared = shadowConfig?.minCompared ?? SHADOW_GATE_DEFAULTS.minCompared;
+      const requiredWindows = shadowConfig?.requiredWindows ?? SHADOW_GATE_DEFAULTS.requiredWindows;
+
+      // §11.2 exit + §11.3 switch + §6.6 freeze. The ops gate reads the
+      // persisted `meta` flags before anything samples, so a tab that reloaded
+      // after a kill switch never takes a single window.
+      const gate = new OpsGate({
+        storage: opened,
+        channel: options.channel ?? null,
+        accountKey: options.scope.account_key,
+        tabId: options.tabId,
+        minCompared,
+        requiredWindows,
+        onMetrics: options.onShadowMetrics,
+        // A purge is about to delete keys and wipe the scope (§6.6): comparing
+        // a half-wiped database is not evidence, so sampling stops.
+        onPurge: () => shadow?.stop(),
+        onKillSwitch: (next) => {
+          if (next === 'off') shadow?.stop();
+          else shadow?.start();
+        },
+      });
+      opsGate = gate;
+      await gate.start();
+
+      if (shadowConfig && gate.shadowEnabled) {
+        const compare = new ShadowCompareGate({
+          readNew: shadowConfig.readNew ?? (() => readShadowSnapshot(opened)),
+          readOld: shadowConfig.readOld,
+          quietMs,
+          minCompared,
+          requiredWindows,
           timer,
-          isFlushed: () =>
-            (writeBehind?.stats.pending ?? 0) === 0 && !(writeBehind?.stats.degraded ?? false),
+          now,
+          isFlushed,
           flush: () => writeBehind?.flushNow() ?? Promise.resolve({ kind: 'idle' }),
+          writeMismatch: shadowConfig.writeMismatch,
+          // One chain, one metric: the gate counts the window, this callback
+          // hands the *same object* to the ops exit (§11.2/§12).
+          onWindow: (window) => {
+            gate.recordWindow(window);
+            shadowConfig.onWindow?.(window);
+          },
         });
-        shadow.start();
+        shadow = compare;
+        compare.start();
       }
 
       if (options.events) {
@@ -215,6 +305,7 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       outbox = null;
       applier = null;
       shadow = null;
+      opsGate = null;
       throw error;
     }
 
@@ -229,6 +320,8 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
     await options.events?.stop?.();
     shadow?.stop();
     shadow = null;
+    opsGate?.stop();
+    opsGate = null;
     writeBehind?.stop();
     writeBehind = null;
     sync = null;
@@ -242,6 +335,8 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
 
   async function feed(frame: unknown): Promise<FeedOutcome | 'skipped'> {
     if (mode === 'off' || !sync) return 'skipped';
+    // §11.3 kill switch: `off` stops the new engine, not the old store.
+    if (opsGate && !opsGate.shadowEnabled) return 'skipped';
     shadow?.noteEvent();
     return sync.feed(frame);
   }
@@ -254,6 +349,23 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       throw new Error('composition-web: stop() before changing dataLayer (kill switch)');
     }
     mode = next;
+  }
+
+  // Both gates derive their verdict from the same `promotionVerdict()`; feeding
+  // both from one call keeps the evidence they judge identical too.
+  function noteRestartReadback(passed: boolean): void {
+    shadow?.recordRestartReadback(passed);
+    opsGate?.noteRestartReadback(passed);
+  }
+
+  function noteMigrationDrill(passed: boolean): void {
+    shadow?.recordMigrationDrill(passed);
+    opsGate?.noteMigrationDrill(passed);
+  }
+
+  function noteSoak(soak: ShadowSoakEvidence): void {
+    shadow?.recordSoak(soak);
+    opsGate?.noteSoak(soak);
   }
 
   return {
@@ -287,12 +399,35 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
     get shadow() {
       return shadow;
     },
+    get opsGate() {
+      return opsGate;
+    },
     setMode,
+    noteRestartReadback,
+    noteMigrationDrill,
+    noteSoak,
     start,
     stop,
     feed,
     status,
   };
+}
+
+/**
+ * The new engine's side of the comparison: the five §11.2 collections as
+ * persisted in the shadow DB. The gate has already waited for write-behind to
+ * flush, so this reads exactly what a reopen would read — comparing memory
+ * would skip the persistence path the gate must also prove (§11.2).
+ */
+async function readShadowSnapshot(storage: StoragePort): Promise<ShadowSnapshot> {
+  const [sessions, messages, parts, session_runtime, stream_cursors] = await Promise.all([
+    storage.scan('sessions'),
+    storage.scan('messages'),
+    storage.scan('parts'),
+    storage.scan('session_runtime'),
+    storage.scan('stream_cursors'),
+  ]);
+  return { sessions, messages, parts, session_runtime, stream_cursors };
 }
 
 /**
