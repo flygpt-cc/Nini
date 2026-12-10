@@ -52,6 +52,7 @@ import { SEARCH_DDL, probeSearch } from './sqlite/search-ddl';
 import type { SearchProbe } from './sqlite/search-ddl';
 import { SearchIndexer } from './sqlite/search-indexer';
 import type { SearchIndexClock, SearchIndexStats, SearchIndexerOptions } from './sqlite/search-indexer';
+import { backgroundTimeout } from './sqlite/unref-timer';
 import {
   RECONCILE_DEFAULT_N,
   reconcileHost,
@@ -719,9 +720,18 @@ export class SqliteStorage implements StoragePort {
     this.#indexFootprint = options.indexFootprint;
     this.#searchIndexOptions = options.searchIndex ?? {};
     this.#searchReconcileOptions = options.searchReconcile ?? {};
+    // One clock drives both the reconciler and the purger, so `unref` is put
+    // here once instead of at every scheduling site (T637): these are 10- and
+    // 15-minute housekeeping timers waiting for "the next time nobody is
+    // waiting on me" — background — and a caller that forgets `close()` must
+    // not pin a CLI / test / script open. This clock has no foreground yield:
+    // both `setTimeout` uses below are timer callbacks, never a step inside an
+    // awaited call, so nothing here may be referenced. (The indexer is the one
+    // place with both roles; its sleep is a separate method.) An injected clock
+    // is untouched — see `./sqlite/unref-timer.ts` for the rule.
     this.#reconcileClock = this.#searchReconcileOptions.clock ?? {
       now: () => Date.now(),
-      setTimeout: (run, ms) => setTimeout(run, ms),
+      setTimeout: (run, ms) => backgroundTimeout(run, ms),
       clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout> | undefined),
     };
     const interval = Math.floor(this.#searchReconcileOptions.intervalMs ?? 600_000);

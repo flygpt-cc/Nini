@@ -66,6 +66,7 @@ import type { HostId } from '../../domain/types';
 import { normalizeSearchText } from '../../kernel/search-text';
 import type { SqlExecutor, SqlValue } from './executor';
 import { reconcileHost } from './search-reconcile';
+import { backgroundTimeout, foregroundTimeout } from './unref-timer';
 
 /* ---------------------------------------------------------------- constants */
 
@@ -178,22 +179,47 @@ export interface DerivedAsset {
 /* ------------------------------------------------------------------ clock */
 
 /**
- * The three time operations the scheduler needs. Injectable so a test can run a
+ * The time operations the scheduler needs. Injectable so a test can run a
  * 30 s backoff in microseconds, and so the mobile entry can drive the same loop
  * from a `BGProcessingTask` without this file knowing about it.
+ *
+ * `setTimeout` is the **background** timer (`T637`): it arms the debounce /
+ * backoff, i.e. "look again in N ms, nobody is waiting on me". The default
+ * implementation unrefs it so a forgotten `stop()` cannot pin a process open.
+ *
+ * `sleepTimeout` is the **foreground** yield, and it is optional only for
+ * compatibility with clocks written before this split: a caller doing
+ * `await drain()` is waiting on that sleep, so it must stay referenced (the
+ * default implementation does not unref it). When a clock omits it, `#sleep`
+ * falls back to that clock's own `setTimeout` — which is exactly what an
+ * injected fake timer wants (its handles are the caller's, and the fake's
+ * `setTimeout` is the only way it knows how to advance time).
  */
 export interface SearchIndexClock {
   now(): number;
   setTimeout(run: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
+  sleepTimeout?(run: () => void, ms: number): unknown;
 }
 
-/** Real time (`Date.now`), used by every production caller. */
+/**
+ * Real time (`Date.now`), used by every production caller.
+ *
+ * The two timer roles are different (T637) and are given different lifetimes:
+ *
+ *   - the debounce/backoff (`setTimeout`) is background housekeeping and is
+ *     `unref`'d: a caller that forgets `stop()` must not pin a CLI open;
+ *   - the segment yield (`sleepTimeout`) is part of the work a caller is
+ *     `await`ing, so it stays referenced — see `./unref-timer.ts` for the rule.
+ *
+ * An injected clock keeps its own handles and is not unref'd by us.
+ */
 export const SYSTEM_SEARCH_INDEX_CLOCK: SearchIndexClock = {
   now: () => Date.now(),
-  setTimeout: (run, ms) => setTimeout(run, ms),
+  setTimeout: (run, ms) => backgroundTimeout(run, ms),
   clearTimeout: (handle) =>
     clearTimeout(handle as ReturnType<typeof setTimeout> | undefined),
+  sleepTimeout: (run, ms) => foregroundTimeout(run, ms),
 };
 
 /* ------------------------------------------------------------- FTS asset */
@@ -702,6 +728,8 @@ export class SearchIndexer {
 
   #schedule(delay: number): void {
     if (this.#stopped || this.#paused) return;
+    // Background role (T637): `setTimeout`, not `sleepTimeout` — this only arms
+    // "look again later"; nobody is awaiting it.
     const at = this.#clock.now() + Math.max(0, delay);
     // Keep the earliest deadline: a new write to session B must not push a
     // ready session A back by another whole debounce period.
@@ -1024,9 +1052,21 @@ export class SearchIndexer {
     this.#schedule(this.#debounceMs);
   }
 
+  /**
+   * Yield one macrotask between segments. **Foreground** (`T637`): the caller
+   * may be `await`ing `drain()`, so this timer must keep the process alive —
+   * unref'ing it lets Node drop the loop mid-build and leave that await
+   * unsettled with no error.
+   *
+   * Uses the clock's `sleepTimeout` when it has one (the default clock does).
+   * A clock written before the split only has `setTimeout`; falling back to it
+   * is what lets an injected fake timer keep controlling time.
+   */
   #sleep(ms: number): Promise<void> {
     return new Promise((resolve) => {
-      this.#clock.setTimeout(resolve, ms);
+      const clock = this.#clock;
+      if (clock.sleepTimeout) clock.sleepTimeout(resolve, ms);
+      else clock.setTimeout(resolve, ms);
     });
   }
 }
