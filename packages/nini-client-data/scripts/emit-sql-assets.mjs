@@ -1,20 +1,25 @@
 #!/usr/bin/env node
 /**
- * Generate the two SQLite artefacts from `schema.sql` — the one hand-written
- * source of truth for the local database.
+ * Generate the SQLite artefacts from `schema.sql` — the one hand-written source
+ * of truth for the local database.
  *
  *   node packages/nini-client-data/scripts/emit-sql-assets.mjs
  *
  * Outputs:
  *   src/infrastructure/sqlite/migrate-v2-v3.sql  the offline v2 → v3 rebuild
- *   src/infrastructure/sqlite/sql-assets.ts      both scripts as TS strings
+ *   src/infrastructure/sqlite/sql-assets.ts      SCHEMA_SQL / MIGRATE_V2_V3_BODY / MIGRATE_V2_V3_SQL
  *
  * Why generated: `applySchema` must run exactly the DDL that ships as a file
- * (Rust will `include_str!` the same file next slice), and the offline
- * migration must rebuild the *same* tables. Keeping three hand-written copies
- * is how a "single source of truth" quietly becomes three. `storage-sqlite`
- * tests assert both artefacts are in sync with `schema.sql`, so a forgotten
- * regeneration fails the suite instead of shipping a drifted schema.
+ * (Rust will `include_str!` the same file next slice), and the offline migration
+ * must rebuild the *same* tables. Keeping three hand-written copies is how a
+ * "single source of truth" quietly becomes three. `storage-sqlite` tests assert
+ * both artefacts are in sync with `schema.sql`, so a forgotten regeneration fails
+ * the suite instead of shipping a drifted schema.
+ *
+ * No pragma is emitted anywhere: `journal_mode`/`synchronous`/`busy_timeout` are
+ * per-executor connection settings (`src/infrastructure/sqlite/pragmas.ts`),
+ * because the browser VFS (`opfs-sahpool`) does not support WAL. The one pragma
+ * that stays is `PRAGMA user_version`, a stored value, in the migration step.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -53,41 +58,55 @@ export function readSchemaSql() {
 }
 
 /**
- * Split `schema.sql` into its `PRAGMA` prologue and its DDL. The migration
- * needs them apart: `journal_mode` cannot change inside a transaction, so the
- * pragmas must run before `BEGIN`, while the DDL runs inside it.
+ * The DDL body of `schema.sql`: everything from the first statement on. The
+ * file's leading comment block is documentation for humans, not something a
+ * driver should be asked to execute.
  */
-export function splitSchema(sql) {
-  const lines = sql.split('\n');
-  const pragmas = [];
-  const ddl = [];
-  let inPrologue = true;
-  for (const line of lines) {
-    const isPragma = /^PRAGMA\b/.test(line);
-    if (inPrologue && isPragma) {
-      pragmas.push(line);
-      continue;
-    }
-    if (inPrologue && (line.trim() === '' || line.trimStart().startsWith('--'))) {
-      // Comments stay with the file they explain; only pragmas are hoisted.
-      continue;
-    }
-    inPrologue = false;
-    ddl.push(line);
-  }
-  return { pragmas, ddl: ddl.join('\n').replace(/^\n+/, '').trimEnd() };
-}
-
-/** `schema.sql` itself: pragmas + DDL, idempotent (every statement is IF NOT EXISTS). */
 export function buildSchemaSql() {
-  const { pragmas, ddl } = splitSchema(readSchemaSql());
-  return `${pragmas.join('\n')}\n\n${ddl}\n`;
+  const lines = readSchemaSql().split('\n');
+  const at = lines.findIndex((line) => /^CREATE\s+(TABLE|INDEX|UNIQUE)/i.test(line));
+  if (at < 0) throw new Error('schema.sql: no CREATE statement found');
+  return `${lines.slice(at).join('\n').trimEnd()}\n`;
 }
 
-/** The offline v2 → v3 rebuild: same DDL, but on a wiped set of data tables. */
-export function buildMigrateV2ToV3Sql() {
-  const { pragmas, ddl } = splitSchema(readSchemaSql());
+/**
+ * The statements a v2 → v3 rebuild runs, **without** the surrounding
+ * `BEGIN`/`COMMIT`: the runtime drives them through `SqlExecutor.begin()` /
+ * `commit()` so an async driver never sees a transaction split across awaits.
+ */
+export function buildMigrateV2ToV3Body() {
   const drops = REBUILT_TABLES.map((table) => `DROP TABLE IF EXISTS ${table};`).join('\n');
+  return [
+    '-- 0. `meta` survives the rebuild, so its v2 column affinity (TEXT) would',
+    "--    turn the numeric schema_version into the string '3'. SQLite cannot alter",
+    '--    a column type, so rebuild the (tiny) table around the same rows. This',
+    '--    keeps `meta.schema_version === 3` true on a migrated file, exactly as on',
+    '--    a fresh one.',
+    'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);',
+    'CREATE TABLE IF NOT EXISTS meta_v3 (key TEXT PRIMARY KEY, value INTEGER NOT NULL);',
+    'DELETE FROM meta_v3;',
+    'INSERT INTO meta_v3 (key, value) SELECT key, value FROM meta;',
+    'DROP TABLE meta;',
+    'ALTER TABLE meta_v3 RENAME TO meta;',
+    '',
+    '-- 1. drop the 17 rebuilt stores (v2 key path is the raw business key)',
+    drops,
+    '',
+    '-- 2. recreate them at v3 (identical DDL to schema.sql — asserted by tests)',
+    buildSchemaSql().trimEnd(),
+    '',
+    '-- 3. stamp the version. `meta` is the runtime contract (IndexedDB writes the',
+    '--    same key, as the number 3); `user_version` is the one a bare sqlite3',
+    '--    shell can see without knowing the meta table.',
+    "INSERT INTO meta (key, value) VALUES ('schema_version', 3)",
+    '  ON CONFLICT(key) DO UPDATE SET value = excluded.value;',
+    'PRAGMA user_version = 3;',
+    '',
+  ].join('\n');
+}
+
+/** The shipped offline script: the body above, runnable as one file. */
+export function buildMigrateV2ToV3Sql() {
   return [
     '-- client-data · SQLite v2 → v3, offline (rebuild, not in place)',
     '-- ---------------------------------------------------------------------------',
@@ -99,45 +118,45 @@ export function buildMigrateV2ToV3Sql() {
     '-- in-place conversion), while the four account-wide stores stay untouched.',
     '-- `keys` must survive: deleting it would make the existing ciphertext',
     '-- undecryptable. Run against a stopped database; it is idempotent.',
+    '--',
+    '-- No pragma is set here: `journal_mode` etc. belong to the driver that opens',
+    '-- the file (a browser VFS may not support WAL at all). The runtime path runs',
+    '-- these same statements through `SqlExecutor.begin()/commit()`.',
     '-- ---------------------------------------------------------------------------',
-    '',
-    '-- journal_mode cannot change inside a transaction, so the pragmas run first.',
-    ...pragmas,
     '',
     'BEGIN IMMEDIATE;',
     '',
-    '-- 1. drop the 17 rebuilt stores (v2 key path is the raw business key)',
-    drops,
-    '',
-    '-- 2. recreate them at v3 (identical DDL to schema.sql — asserted by tests)',
-    ddl,
-    '',
-    '-- 3. stamp the version. `meta` is the runtime contract (IDB writes the same',
-    "--    key); `user_version` is the one a bare `sqlite3` shell can see.",
-    "INSERT INTO meta (key, value) VALUES ('schema_version', '3')",
-    '  ON CONFLICT(key) DO UPDATE SET value = excluded.value;',
-    'PRAGMA user_version = 3;',
+    buildMigrateV2ToV3Body().trimEnd(),
     '',
     'COMMIT;',
     '',
   ].join('\n');
 }
 
-export function buildSqlAssetsTs(schemaSql, migrateSql) {
-  const literal = (sql) => JSON.stringify(sql.replace(/\n/g, '\n'));
+export function buildSqlAssetsTs(schemaSql, migrateBody, migrateSql) {
+  const literal = (sql) => JSON.stringify(sql);
   return [
     '/* eslint-disable */',
     '// GENERATED by `scripts/emit-sql-assets.mjs` — do not edit by hand.',
     '//',
-    '// Source of truth: `schema.sql` (DDL, `migrate-v2-v3.sql` is derived from it).',
+    '// Source of truth: `schema.sql` (DDL; `migrate-v2-v3.sql` is derived from it).',
     '// The strings are embedded rather than read from disk so the adapter works',
     '// from `dist/`, from a bundler, and from a CommonJS build — the same `.sql`',
     '// files are compiled into the Rust crate next slice.',
     '',
+    '/** DDL only: 22 tables + 18 indexes. No pragma (they belong to the executor). */',
     'export const SCHEMA_SQL =',
     `${literal(schemaSql)};`,
     '',
-    '/** Offline v2 → v3 rebuild (drop the 17 data tables, keep keys/meta/prefs/projects). */',
+    '/**',
+    ' * The v2 → v3 statements **without** BEGIN/COMMIT: the runtime wraps them in',
+    ' * `SqlExecutor.begin()/commit()` so an async driver cannot leak a statement',
+    ' * into or out of the transaction.',
+    ' */',
+    'export const MIGRATE_V2_V3_BODY =',
+    `${literal(migrateBody)};`,
+    '',
+    '/** The offline script as shipped (`migrate-v2-v3.sql`), BEGIN/COMMIT included. */',
     'export const MIGRATE_V2_V3_SQL =',
     `${literal(migrateSql)};`,
     '',
@@ -146,9 +165,10 @@ export function buildSqlAssetsTs(schemaSql, migrateSql) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const schemaSql = buildSchemaSql();
+  const migrateBody = buildMigrateV2ToV3Body();
   const migrateSql = buildMigrateV2ToV3Sql();
   writeFileSync(path.join(sqliteDir, 'migrate-v2-v3.sql'), migrateSql);
-  writeFileSync(path.join(sqliteDir, 'sql-assets.ts'), buildSqlAssetsTs(schemaSql, migrateSql));
+  writeFileSync(path.join(sqliteDir, 'sql-assets.ts'), buildSqlAssetsTs(schemaSql, migrateBody, migrateSql));
   const tables = (schemaSql.match(/CREATE TABLE IF NOT EXISTS/g) ?? []).length;
   const indexes = (schemaSql.match(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS/g) ?? []).length;
   console.log(

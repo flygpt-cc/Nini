@@ -236,12 +236,47 @@ export function runStorageContract(label, createStorage, host0 = 'host0') {
     await storage.close();
   });
 
-  test(`${label}: wipeScope clears data and cursor but stays usable`, async () => {
+  /**
+   * §6.6 step 3 — one assertion for all three implementations, because this is
+   * where they used to disagree: IndexedDB and memory cleared *every* store
+   * (including `keys`), SQLite kept the account-wide four. Deleting `keys` makes
+   * the existing ciphertext undecryptable, and `keys` is step 2 of the same
+   * procedure, owned by the caller — not by the storage layer.
+   */
+  test(`${label}: wipeScope clears data but keeps keys, meta, prefs and projects`, async () => {
     const storage = await open();
+
+    // The version stamp is part of the port contract: the *number* 3, on every
+    // implementation, so `=== 3` holds (IDB stores a number, SQLite's column is
+    // INTEGER, memory seeds it on open).
+    const version = await storage.get('meta', 'schema_version');
+    assert.equal(version.value, 3, `${label}: meta.schema_version is the number 3`);
+
+    await storage.put('keys', [{ key_id: 'k1', wrapped: 'ciphertext' }]);
+    await storage.put('user_prefs', [{ scope_key: 'global', theme: 'dark' }]);
+    await storage.put('projects', [{ id: 'proj_1', name: 'demo' }]);
+    await storage.put('hosts', [{ host_id: host0 }]);
     await storage.commitEvents([put('sessions', 'ses_1', sessionDoc(1))], 1);
+
     await storage.wipeScope();
+
+    // Data, the cursor and the host registry are gone.
     assert.equal(await storage.getCursor(), undefined);
     assert.deepEqual(await storage.scan('sessions'), []);
+    assert.deepEqual(await storage.scan('hosts'), []);
+
+    // Identity survives: ciphertext stays decryptable and the schema version
+    // does not reset to "absent" (which would look like a v2 database).
+    assert.equal((await storage.get('keys', 'k1')).key_id, 'k1', `${label}: keys survive`);
+    assert.equal((await storage.get('user_prefs', 'global')).theme, 'dark');
+    assert.equal((await storage.get('projects', 'proj_1')).name, 'demo');
+    assert.equal(
+      (await storage.get('meta', 'schema_version')).value,
+      3,
+      `${label}: schema_version survives the wipe`,
+    );
+
+    // Still usable.
     await storage.commitEvents([put('sessions', 'ses_2', sessionDoc(2, { id: 'ses_2' }))], 2);
     assert.equal((await storage.getCursor()).persisted_seq, 2);
     await storage.close();

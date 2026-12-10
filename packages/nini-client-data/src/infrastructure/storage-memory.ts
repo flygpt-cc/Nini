@@ -29,6 +29,22 @@ import type { PartIdentityStats } from '../domain/types';
 
 type Doc = Record<string, unknown>;
 
+/**
+ * The schema version this implementation pretends to have. `StoragePort` has no
+ * schema of its own, but the contract says `meta.schema_version` is the number 3
+ * on every implementation (IndexedDB `DB_VERSION`, `SQLITE_SCHEMA_VERSION`), so
+ * a caller can read it without knowing which port it is holding.
+ */
+const SCHEMA_VERSION = 3;
+
+/** The four stores a wipe and a v2 → v3 rebuild both preserve (§6.6). */
+const RETAINED_STORES: ReadonlySet<StoreName> = new Set<StoreName>([
+  'keys',
+  'meta',
+  'user_prefs',
+  'projects',
+]);
+
 export interface MemoryStorageOptions {
   now?: () => string;
   /**
@@ -85,6 +101,9 @@ export class MemoryStorage implements StoragePort {
   async open(scope: AccountScope): Promise<void> {
     this.#assertOpenable();
     this.#scope = { ...scope };
+    // Mirror the schema contract: `meta.schema_version = 3` exists as soon as
+    // the scope is open, on every implementation.
+    this.#store('meta').set('schema_version', { key: 'schema_version', value: SCHEMA_VERSION });
   }
 
   /**
@@ -394,10 +413,17 @@ export class MemoryStorage implements StoragePort {
     return { usageBytes, quotaBytes: this.#quotaBytes };
   }
 
-  /** Purge every store for the open account (§6.6 step 3). Stays usable. */
+  /**
+   * Purge the account's **data**, keep its **identity** (§6.6 step 3): the 17
+   * host-scoped stores, the host registry and the account's own data go; the
+   * four account-wide stores stay. Deleting `keys` would make the existing
+   * ciphertext undecryptable, and dropping `meta` would lose `schema_version`.
+   */
   async wipeScope(): Promise<void> {
     this.#assertOpen();
-    this.#data.clear();
+    for (const store of STORE_NAMES) {
+      if (!RETAINED_STORES.has(store)) this.#data.delete(store);
+    }
   }
 
   async close(): Promise<void> {

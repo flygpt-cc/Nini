@@ -14,9 +14,9 @@
 --
 -- `doc` is the authoritative document (protocol fields + `host_id` +
 -- `storage_key`); the typed columns beside it are **derived from `doc` at write
--- time** (`NodeSqliteStorage#columnValues` → `columnNames` reads this file via
--- `PRAGMA table_info`). Adding a column here is therefore enough: the writer
--- picks it up with no TypeScript change. The columns that are *not* plain doc
+-- time** (`SqliteStorage#rowValues` fills each column from the document by name,
+-- from the table's own column list). Adding a column here is therefore enough:
+-- the writer picks it up with no TypeScript change. Columns that are *not* plain doc
 -- fields are called out inline (`part_seq`, `identity_key`).
 --
 -- Key mapping (identical to IndexedDB):
@@ -29,9 +29,12 @@
 -- of them is host-prefixed so one host's window never scans another's rows.
 -- =============================================================================
 
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA busy_timeout = 5000;
+-- NOTE — this file is pure DDL. Journal/synchronous/busy-timeout are connection
+-- settings owned by each executor (`sqlite/pragmas.ts`): the VFS the WASM build
+-- gets (`opfs-sahpool`) does not support WAL, so such a line here would be a
+-- platform branch in the one artefact every platform shares. The only statement
+-- of that family left anywhere in the SQL is the `user_version` stamp, which is
+-- a stored value and lives in the migration.
 
 -- ---------------------------------------------------------------- partitions
 
@@ -251,9 +254,13 @@ CREATE TABLE IF NOT EXISTS keys (
   doc    TEXT NOT NULL
 );
 
+-- `value` is INTEGER on purpose: `schema_version` is the number 3 on every
+-- implementation (IndexedDB stores a number, and `=== 3` must hold). SQLite's
+-- INTEGER affinity keeps non-numeric values (ops-gate writes `'shadow'`) intact
+-- as TEXT, so this is a type hint for the version row, not a restriction.
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+  value INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS user_prefs (

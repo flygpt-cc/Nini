@@ -25,6 +25,7 @@ import {
 import type { PartIdentityStats } from '../domain/types';
 import { sortMessages, sortParts } from './storage-memory';
 import type { SqlExecutor, SqlValue } from './sqlite/executor';
+import { atomically } from './sqlite/executor';
 import { SQLITE_SCHEMA_VERSION, ensureSchema } from './sqlite/migrate';
 import { partSeqOf } from './sqlite/part-seq';
 
@@ -137,6 +138,8 @@ export class SqliteStorage implements StoragePort {
   readonly #columns = new Map<string, ColumnMeta[]>();
   /** Generated `INSERT … ON CONFLICT …` text per table (and per row count). */
   readonly #sql = new Map<string, string>();
+  /** Serialises transactions: one open transaction per storage instance. */
+  #tail: Promise<void> = Promise.resolve();
 
   constructor(options: SqliteStorageOptions) {
     this.#exec = options.executor;
@@ -223,7 +226,7 @@ export class SqliteStorage implements StoragePort {
   async deleteHost(host: HostId): Promise<{ deleted: number }> {
     this.#assertOpen();
     let deleted = 0;
-    await this.#exec.transaction(async () => {
+    await this.#exclusive(async () => {
       for (const store of HOST_SCOPED_STORES) {
         deleted += await this.#exec.run(`DELETE FROM ${store} WHERE host_id = ?`, [String(host)]);
       }
@@ -247,11 +250,9 @@ export class SqliteStorage implements StoragePort {
    */
   async wipeScope(): Promise<void> {
     this.#assertOpen();
-    await this.#exec.transaction(async () => {
+    await this.#exclusive(async () => {
       for (const store of HOST_SCOPED_STORES) await this.#exec.exec(`DELETE FROM ${store}`);
       await this.#exec.exec('DELETE FROM hosts');
-      await this.#exec.exec('DELETE FROM user_prefs');
-      await this.#exec.exec('DELETE FROM projects');
     });
   }
 
@@ -318,6 +319,15 @@ export class SqliteStorage implements StoragePort {
     const columns = this.#columns.get(store);
     if (!columns) throw new Error(`SqliteStorage: open(scope) was not called (no ${store})`);
     return columns;
+  }
+
+  /**
+   * Every table carries the document in `doc` — except `meta`, which is the one
+   * key/value table with real columns (`key`, `value`) and no JSON blob. A read
+   * of `meta` reconstructs the document from those columns.
+   */
+  #hasDocColumn(store: StoreName): boolean {
+    return this.#tables(store).some((column) => column.name === 'doc');
   }
 
   #primaryKey(store: StoreName): string {
@@ -516,6 +526,10 @@ export class SqliteStorage implements StoragePort {
 
   async #getOne<T = Doc>(store: StoreName, physicalKey: string): Promise<T | undefined> {
     const pk = this.#primaryKey(store);
+    if (!this.#hasDocColumn(store)) {
+      const row = await this.#exec.get<Doc>(`SELECT * FROM ${store} WHERE ${pk} = ?`, [physicalKey]);
+      return row ? ({ ...row } as T) : undefined;
+    }
     const row = await this.#exec.get<Doc>(
       store === 'parts'
         ? `SELECT ${PART_READ_COLUMNS} FROM parts WHERE ${pk} = ?`
@@ -551,11 +565,15 @@ export class SqliteStorage implements StoragePort {
       ordered && store === 'parts'
         ? ' ORDER BY message_id, part_seq IS NULL, part_seq, id'
         : '';
-    const columns = store === 'parts' ? PART_READ_COLUMNS : 'doc';
+    const columns = store === 'parts' ? PART_READ_COLUMNS : this.#hasDocColumn(store) ? 'doc' : '*';
     const rows = await this.#exec.all<Doc>(`SELECT ${columns} FROM ${store}${where}${order}`, [
       ...(hostScoped ? [String(host)] : []),
     ]);
-    return rows.map((row) => (store === 'parts' ? hydratePart(row) : parseDoc(row.doc)));
+    return rows.map((row) => {
+      if (store === 'parts') return hydratePart(row);
+      if (!this.#hasDocColumn(store)) return { ...row };
+      return parseDoc(row.doc);
+    });
   }
 
   async #scan<T = Doc>(host: HostId, store: StoreName, query?: ScanQuery): Promise<T[]> {
@@ -577,7 +595,7 @@ export class SqliteStorage implements StoragePort {
         ? docs.map((doc) => this.#preparePart(host, doc))
         : docs.map((doc) => this.#prepareOne(host, store, doc));
     if (entries.length === 0) return;
-    await this.#exec.transaction(async () => {
+    await this.#exclusive(async () => {
       if (store === 'parts') await this.#accountIdentities(entries);
       await this.#write(store, host, entries);
     });
@@ -587,7 +605,7 @@ export class SqliteStorage implements StoragePort {
     this.#assertOpen();
     if (keys.length === 0) return;
     const sql = `DELETE FROM ${store} WHERE ${this.#primaryKey(store)} = ?`;
-    await this.#exec.transaction(async () => {
+    await this.#exclusive(async () => {
       for (const key of keys) await this.#exec.run(sql, [this.#key(host, store, key)]);
     });
   }
@@ -604,7 +622,7 @@ export class SqliteStorage implements StoragePort {
     if (!Number.isInteger(upToSeq) || upToSeq < 0) {
       throw new Error('commitEvents: upToSeq must be a non-negative integer');
     }
-    await this.#exec.transaction(async () => {
+    await this.#exclusive(async () => {
       let pendingStore: StoreName | null = null;
       let pending: Entry[] = [];
       const flush = async (): Promise<void> => {
@@ -679,7 +697,7 @@ export class SqliteStorage implements StoragePort {
     this.#assertOpen();
     const now = this.#now();
     let cursor: CursorDoc | undefined;
-    await this.#exec.transaction(async () => {
+    await this.#exclusive(async () => {
       const base = (await this.#cursorRow(host)) ?? emptyCursorDoc(now);
       cursor = clampCursorDoc({ ...base, ...patch, stream_id: STREAM_ID }, now);
       await this.#storeCursor(host, cursor);
@@ -711,6 +729,31 @@ export class SqliteStorage implements StoragePort {
     return (await this.#select(store, host, false)).filter(
       (doc) => this.#owns(host, store, doc) && matchesQuery(doc, keyPath, physical),
     ).length;
+  }
+
+  /**
+   * One atomic section at a time — the serial gate in front of every write.
+   *
+   * It is a promise chain, so a second caller waits until the first has
+   * committed or rolled back: no statement of one batch can land inside
+   * another's transaction, and nothing depends on the driver being synchronous.
+   * Inside, `atomically()` does the explicit `begin()` / `commit()` /
+   * `rollback()` dance (never a driver callback: see `SqlExecutor`), with
+   * `rollback()` in `finally` as the backstop — the executor promises that a
+   * rollback with nothing open is a no-op.
+   */
+  async #exclusive<T>(run: () => Promise<T>): Promise<T> {
+    const previous = this.#tail;
+    let release!: () => void;
+    this.#tail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await atomically(this.#exec, run);
+    } finally {
+      release();
+    }
   }
 
   #assertOpen(): void {

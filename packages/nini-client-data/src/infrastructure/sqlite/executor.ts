@@ -2,25 +2,50 @@
  * The one seam between "storage semantics" and "where does SQLite come from"
  * (infrastructure, shared by every SQLite adapter).
  *
- * Four platforms will run the **same** `schema.sql` and the same statement text:
+ * Four platforms run the **same** `schema.sql` and the same statement text:
  *
- *   Node / tests     the driver built into Node (synchronous, zero deps)
- *   Tauri desktop    `rusqlite`                  (Rust, synchronous)
- *   Browser          SQLite compiled to WASM     (asynchronous, OPFS)
- *   React Native     `expo-sqlite` / `op-sqlite` (asynchronous)
+ *   Node / tests     the driver built into Node        (synchronous)
+ *   Tauri desktop    `rusqlite`                        (synchronous)
+ *   Browser          SQLite compiled to WASM over OPFS  (asynchronous)
+ *   React Native     `expo-sqlite` / `op-sqlite`       (asynchronous)
  *
  * So `SqliteStorage` owns the 11 `HostStorage` methods and every piece of
  * semantic glue (key mapping, host partitioning, cursors), and knows nothing
- * about drivers; a platform only implements the five calls below.
+ * about drivers; a platform only implements the calls below.
  *
- * Anything this interface does **not** have is a deliberate omission:
+ * Why `begin` / `commit` / `rollback` and **not** `transaction(fn)`
+ * ----------------------------------------------------------------
+ * A callback-shaped `transaction(fn)` is only correct for a *synchronous*
+ * driver. On an async driver the callback's `await` yields to the event loop
+ * while the transaction is open, and another queued statement can then run
+ * inside it (or the driver can commit underneath a statement that has not
+ * finished). expo-sqlite documents this exact trap; a WASM driver has the same
+ * shape. "It works on Node because Node is synchronous" is precisely the bug
+ * that would arrive later, on the platforms nobody tests locally.
+ *
+ * So the transaction is explicit state, and the caller owns it:
+ *
+ *     await exec.begin();
+ *     try {
+ *       …statements…
+ *       await exec.commit();
+ *     } catch (error) {
+ *       await exec.rollback();
+ *       throw error;
+ *     }
+ *
+ * `SqliteStorage` serialises those blocks behind one internal gate (one
+ * transaction at a time, `rollback()` in `finally` as a backstop), so no second
+ * caller can open a statement inside someone else's transaction.
+ *
+ * Anything else this interface does **not** have is deliberate:
  *
  *   - no `prepare()` caching contract — an implementation may cache statements
  *     internally, but the caller cannot depend on it;
  *   - no row objects with column metadata — a row is a plain object;
- *   - no JSON or regular-expression helpers — SQL stays portable (the merge
- *     rules use only core functions: `length`, `coalesce`, `instr`, `char`), so
- *     a build without extensions behaves identically.
+ *   - no pragma handling — `journal_mode` etc. belong to whoever opened the
+ *     database (`sqlite/pragmas.ts`), because the browser VFS may not support
+ *     WAL at all.
  *
  * `T | Promise<T>` on every method is not laziness: Node and Rust are
  * synchronous, WASM/RN are not, and forcing one shape makes the other lie.
@@ -50,10 +75,44 @@ export interface SqlExecutor {
   /** A write; the number of affected rows. */
   run(sql: string, params?: readonly SqlValue[]): number | Promise<number>;
 
+  /** Start a transaction. Nested calls may reuse the outer one. */
+  begin(): void | Promise<void>;
+
+  /** Commit the transaction opened by the matching `begin()`. */
+  commit(): void | Promise<void>;
+
   /**
-   * Run `fn` atomically: every statement inside is committed together or not at
-   * all. A nested call reuses the outer transaction (a savepoint, or nothing at
-   * all) — `fn` must never see a partially applied outer batch.
+   * Undo everything since the matching `begin()`. Must be **safe to call when
+   * nothing is open** (already committed or rolled back), because
+   * `SqliteStorage` calls it from a `finally` as a backstop.
    */
-  transaction<T>(fn: () => T | Promise<T>): T | Promise<T>;
+  rollback(): void | Promise<void>;
+}
+
+/**
+ * Run `fn` between `begin()` and `commit()`, rolling back on any throw.
+ *
+ * This helper exists so the three-call dance is written once. It is *not* a
+ * `transaction(fn)` on the interface: the transaction is still explicit state
+ * the caller owns, and `fn` here is never handed to a driver that could commit
+ * underneath an `await`. `rollback()` runs in `finally` as a backstop and must
+ * be a no-op after a successful commit.
+ */
+export async function atomically<T>(
+  exec: SqlExecutor,
+  fn: () => Promise<T>,
+): Promise<T> {
+  await exec.begin();
+  try {
+    const result = await fn();
+    await exec.commit();
+    return result;
+  } finally {
+    try {
+      await exec.rollback();
+    } catch {
+      // A driver that already closed the transaction must not mask the real
+      // error, nor turn a success into a failure.
+    }
+  }
 }

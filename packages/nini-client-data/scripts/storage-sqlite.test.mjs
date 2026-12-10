@@ -44,7 +44,9 @@ const {
   partSeqOf,
   createNodeSqliteStorage,
   SCHEMA_SQL,
+  MIGRATE_V2_V3_BODY,
   MIGRATE_V2_V3_SQL,
+  PRAGMAS,
   SQLITE_SCHEMA_VERSION,
 } = await loadSqlitePackage(outDir);
 
@@ -87,7 +89,9 @@ function recording(executor) {
       calls.run.push({ sql, params: params?.length ?? 0 });
       return executor.run(sql, params);
     },
-    transaction: (fn) => executor.transaction(fn),
+    begin: () => executor.begin(),
+    commit: () => executor.commit(),
+    rollback: () => executor.rollback(),
   };
   return { calls, executor: wrap };
 }
@@ -141,7 +145,7 @@ test('sqlite: schema.sql materialises exactly the 22 stores and 18 indexes of ID
   for (const column of ['part_seq', 'identity_key', 'text', 'state', 'tool', 'alias_ids']) {
     assert.ok(partColumns.includes(column), `parts.${column} is a column`);
   }
-  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, '3');
+  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 3);
   assert.equal((await db.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
   await storage.close();
 });
@@ -156,7 +160,42 @@ test('sqlite: the embedded SQL, the committed .sql files and the schema are one 
     buildMigrateV2ToV3Sql(),
     'the offline script on disk is the generated one',
   );
-  assert.match(MIGRATE_V2_V3_SQL, /BEGIN IMMEDIATE;/, 'the rebuild is one transaction');
+  assert.match(MIGRATE_V2_V3_SQL, /BEGIN IMMEDIATE;/, 'the offline script is one transaction');
+  assert.doesNotMatch(MIGRATE_V2_V3_BODY, /\bBEGIN\b|\bCOMMIT\b/, 'the runtime body has no wrapper');
+  assert.ok(MIGRATE_V2_V3_SQL.includes(MIGRATE_V2_V3_BODY.trimEnd()), 'the file is the body + wrapper');
+
+  // No pragma *statement* in the shared DDL: the browser VFS (opfs-sahpool) does
+  // not support WAL, so one here would be a platform branch in the one artefact
+  // every platform runs. `PRAGMA user_version` stays, but only in the migration.
+  const schemaFile = readFileSync(path.join(sqliteDir, 'schema.sql'), 'utf8');
+  const statementsOf = (sql) =>
+    sql
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '' && !line.startsWith('--'));
+  for (const [what, sql] of [
+    ['schema.sql', schemaFile],
+    ['SCHEMA_SQL', SCHEMA_SQL],
+  ]) {
+    assert.equal(
+      statementsOf(sql).some((line) => /^pragma\b/i.test(line)),
+      false,
+      `${what} must contain no pragma statement`,
+    );
+  }
+  const migratePragmas = MIGRATE_V2_V3_BODY.match(/PRAGMA[^;]*/gi) ?? [];
+  assert.deepEqual(
+    migratePragmas.map((pragma) => pragma.trim().toUpperCase()),
+    ['PRAGMA USER_VERSION = 3'],
+    'user_version is the only pragma, and it is a stored value',
+  );
+  // Pragmas live with the executor, one list per VFS.
+  assert.deepEqual(PRAGMAS.file, [
+    'PRAGMA journal_mode = WAL',
+    'PRAGMA synchronous = NORMAL',
+    'PRAGMA busy_timeout = 5000',
+  ]);
+  assert.deepEqual(PRAGMAS.memory, ['PRAGMA busy_timeout = 5000']);
   for (const store of STORE_NAMES) {
     const rebuilt = !['keys', 'meta', 'user_prefs', 'projects', 'hosts'].includes(store);
     assert.equal(
@@ -353,6 +392,54 @@ test('sqlite: a duplicate inside one commitEvents batch merges too', async () =>
   await storage.close();
 });
 
+/* ============================== 4b. the serial gate (no interleaved transactions) */
+
+test('sqlite: concurrent writers never share a transaction (serial gate)', async () => {
+  const driver = new NodeSqlExecutor({ path: freshPath() });
+  let depth = 0;
+  let maxDepth = 0;
+  // Yield on begin, which is what an async driver (WASM / RN) does: without the
+  // gate the next caller's statements would land inside this transaction.
+  const executor = {
+    exec: (sql) => driver.exec(sql),
+    get: (sql, params) => driver.get(sql, params),
+    all: (sql, params) => driver.all(sql, params),
+    run: (sql, params) => driver.run(sql, params),
+    begin: async () => {
+      await Promise.resolve();
+      driver.begin();
+      depth += 1;
+      maxDepth = Math.max(maxDepth, depth);
+    },
+    commit: async () => {
+      driver.commit();
+      depth -= 1;
+    },
+    rollback: async () => {
+      driver.rollback();
+      if (depth > 0) depth -= 1;
+    },
+  };
+  const storage = new SqliteStorage({ executor, now });
+  await storage.open(scope);
+  const view = storage.for(HOST0);
+
+  // Five batches at once: one statement each, plus a shared cursor row.
+  await Promise.all(
+    Array.from({ length: 5 }, (_, n) =>
+      view.commitEvents(
+        [put('sessions', `ses_${n}`, sessionDoc(n + 1, { id: `ses_${n}` }))],
+        n + 1,
+      ),
+    ),
+  );
+
+  assert.equal(maxDepth, 1, 'at most one transaction open at any moment');
+  assert.equal(await view.count('sessions'), 5, 'every batch landed');
+  assert.equal((await view.getCursor()).persisted_seq, 5, 'the watermark is the highest seq');
+  await storage.close();
+});
+
 /* ==================================== 5. batch shape: 5000 rows, ~10 statements */
 
 test('sqlite: 5000 parts land in ≤ 11 statements (chunked at 500 rows), timed', async () => {
@@ -458,13 +545,14 @@ test('sqlite: deleteHost(A) removes A\'s rows and cursor only', async () => {
 
 /* ==================================================== 7. wipeScope keeps identity */
 
-test('sqlite: wipeScope empties the data stores but keeps keys and the schema version', async () => {
+test('sqlite: wipeScope empties the data stores but keeps the account-wide four', async () => {
   const storage = await opened(':memory:');
   const view = storage.for(HOST0);
   await view.put('keys', [{ key_id: 'k1', wrapped: 'ciphertext' }]);
   await view.put('hosts', [{ host_id: HOST0 }]);
   await view.put('sessions', [sessionDoc(1)]);
   await view.put('user_prefs', [{ scope_key: 'global', theme: 'dark' }]);
+  await view.put('projects', [{ id: 'proj_1', name: 'demo' }]);
   await view.commitEvents([], 7);
 
   await storage.wipeScope();
@@ -487,15 +575,19 @@ test('sqlite: wipeScope empties the data stores but keeps keys and the schema ve
     assert.equal(remaining[store], 0, `${store} is data and must be empty`);
   }
   assert.equal(remaining.hosts, 0, 'the registry is data too');
-  assert.equal(remaining.user_prefs, 0, 'prefs are data');
-  assert.equal(remaining.projects, 0, 'projects are data');
+  assert.equal(remaining.user_prefs, 1, 'prefs are account-wide and survive');
+  assert.equal(remaining.projects, 1, 'projects are account-wide and survive');
 
   // Identity survives: §6.6 deletes the key (step 2) *before* the wipe (step 3),
   // so the storage layer must not be the one that makes the ciphertext
   // undecryptable. `meta` carries the schema version the next open() reads.
   assert.equal(remaining.keys, 1, 'keys survive a wipe');
   assert.equal(Number((await storage.executor.get("SELECT count(*) AS n FROM keys WHERE key_id = 'k1'")).n), 1);
-  assert.equal((await storage.executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, '3');
+  assert.equal(
+    (await storage.executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
+    3,
+    'the schema version is the number 3, the same as IndexedDB',
+  );
   assert.equal(await view.getCursor(), undefined, 'the cursor is data');
 
   // Still usable.
@@ -570,7 +662,7 @@ test('sqlite: a v2 file is rebuilt to v3, keeping keys/meta/user_prefs/projects'
   for (const store of ['keys', 'user_prefs', 'projects']) {
     assert.equal(Number((await db.get(`SELECT count(*) AS n FROM ${store}`)).n), 1, `${store} preserved`);
   }
-  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, '3');
+  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 3);
   assert.equal((await db.get('PRAGMA user_version')).user_version, 3);
   const columns = (await db.all('PRAGMA table_info(sessions)')).map((row) => row.name);
   assert.ok(columns.includes('storage_key'), 'the v3 key path is in place');

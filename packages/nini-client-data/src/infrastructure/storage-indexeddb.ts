@@ -551,12 +551,24 @@ export class IndexedDbStorage implements StoragePort {
     return { usageBytes: 0, quotaBytes: 0 };
   }
 
-  /** §6.6 step 3: clear every store in one transaction. */
+  /**
+   * §6.6 step 3: purge the account's **data**, keep its **identity** — the same
+   * contract `MemoryStorage` and `SqliteStorage` implement, and the one the v3
+   * upgrade already assumes (`RETAINED_STORES` is never rebuilt).
+   *
+   * This used to clear all 22 stores, `keys` included. That looked harmless in
+   * IndexedDB (nothing re-read a key afterwards) but it is a different port from
+   * the other two implementations, and deleting `keys` makes the existing
+   * ciphertext undecryptable — §6.6 orders key deletion as step 2, *before* the
+   * wipe, so the caller decides. `meta` is kept for the same reason the upgrade
+   * keeps it: `schema_version` must not reset to "absent" after a wipe.
+   */
   async wipeScope(): Promise<void> {
     const db = this.#requireDb();
-    const tx = db.transaction([...STORE_NAMES], 'readwrite');
+    const stores: StoreName[] = [...HOST_SCOPED_STORES, 'hosts'];
+    const tx = db.transaction(stores, 'readwrite');
     const done = transactionDone(tx);
-    for (const store of STORE_NAMES) tx.objectStore(store).clear();
+    for (const store of stores) tx.objectStore(store).clear();
     await done;
   }
 

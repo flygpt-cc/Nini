@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 
 import type { SqlExecutor, SqlValue } from './executor';
+import { pragmasFor } from './pragmas';
 
 /**
  * `SqlExecutor` on the SQLite that ships with Node (infrastructure, Node only).
@@ -10,19 +11,24 @@ import type { SqlExecutor, SqlValue } from './executor';
  * exists; everything else talks to `SqlExecutor`. Porting to Tauri (`rusqlite`),
  * WASM or React Native means writing one of these, not a second `SqliteStorage`.
  *
- * `node:sqlite.DatabaseSync` is synchronous and backed by the SQLite C library
- * itself (no WASM, no native addon), which is why `commitEvents` can hold
- * `BEGIN IMMEDIATE … COMMIT` across a whole 5000-row batch with no async gap.
+ * `DatabaseSync` is synchronous and backed by the SQLite C library itself (no
+ * WASM, no native addon), which is why `begin()` … `commit()` can hold a whole
+ * 5000-row batch with no async gap. The explicit transaction methods exist for
+ * the *asynchronous* drivers (see `executor.ts`): this one would also work with
+ * a callback, but the interface must be the one that is safe everywhere.
  *
- * Transactions: `transaction()` opens `BEGIN IMMEDIATE` (write lock taken up
- * front, so two connections cannot interleave a read-then-write) and nested
- * calls use a savepoint. The callback may be async — the commit happens after it
- * settles, never between two of its statements.
+ * Transactions: `begin()` takes the write lock up front (`BEGIN IMMEDIATE`) so
+ * two connections cannot interleave a read-then-write; nested calls use
+ * savepoints. `rollback()` is a **no-op when nothing is open**, which is what
+ * lets the storage layer call it unconditionally in a `finally`.
  */
 export interface NodeSqlExecutorOptions {
   /** `':memory:'` (default) or a file path. */
   path?: string;
-  /** Run `PRAGMA journal_mode = WAL` etc. Default `true`; `:memory:` ignores WAL. */
+  /**
+   * Apply this executor's pragmas on construction (see `sqlite/pragmas.ts`).
+   * Default `true`; a test that wants a pristine connection can turn it off.
+   */
   pragmas?: boolean;
 }
 
@@ -31,10 +37,12 @@ export class NodeSqlExecutor implements SqlExecutor {
   #depth = 0;
 
   constructor(options: NodeSqlExecutorOptions = {}) {
-    this.#db = new DatabaseSync(options.path ?? ':memory:');
+    const path = options.path ?? ':memory:';
+    this.#db = new DatabaseSync(path);
     if (options.pragmas ?? true) {
-      // `journal_mode` cannot change inside a transaction; nothing is open yet.
-      this.#db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+      // Pragma per VFS, never in `schema.sql`: the browser build opens an OPFS
+      // VFS that does not support WAL, and the same file must serve both.
+      for (const pragma of pragmasFor(path)) this.#db.exec(pragma);
     }
   }
 
@@ -55,25 +63,27 @@ export class NodeSqlExecutor implements SqlExecutor {
     return Number(this.#db.prepare(sql).run(...params).changes);
   }
 
-  async transaction<T>(fn: () => T | Promise<T>): Promise<T> {
+  begin(): void {
     const nested = this.#depth > 0;
-    const savepoint = `sp_${this.#depth}`;
-    this.#db.exec(nested ? `SAVEPOINT ${savepoint}` : 'BEGIN IMMEDIATE');
+    this.#db.exec(nested ? `SAVEPOINT sp_${this.#depth}` : 'BEGIN IMMEDIATE');
     this.#depth += 1;
+  }
+
+  commit(): void {
+    if (this.#depth === 0) return;
+    this.#depth -= 1;
+    this.#db.exec(this.#depth > 0 ? `RELEASE sp_${this.#depth}` : 'COMMIT');
+  }
+
+  /** Safe when nothing is open: the storage layer calls it from `finally`. */
+  rollback(): void {
+    if (this.#depth === 0) return;
+    this.#depth -= 1;
     try {
-      const result = await fn();
-      this.#depth -= 1;
-      this.#db.exec(nested ? `RELEASE ${savepoint}` : 'COMMIT');
-      return result;
-    } catch (error) {
-      this.#depth -= 1;
-      try {
-        this.#db.exec(nested ? `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}` : 'ROLLBACK');
-      } catch {
-        // SQLite already aborted the transaction itself (e.g. a constraint it
-        // escalated); the original error is the one worth reporting.
-      }
-      throw error;
+      this.#db.exec(this.#depth > 0 ? `ROLLBACK TO sp_${this.#depth}; RELEASE sp_${this.#depth}` : 'ROLLBACK');
+    } catch {
+      // SQLite already aborted the transaction itself (e.g. a constraint it
+      // escalated); the caller's original error is the one worth reporting.
     }
   }
 

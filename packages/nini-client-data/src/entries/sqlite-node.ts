@@ -27,6 +27,14 @@ export type { NodeSqlExecutorOptions } from '../infrastructure/sqlite/executor-n
 export { NodeSqlExecutor } from '../infrastructure/sqlite/executor-node';
 
 export type { SqlExecutor, SqlValue } from '../infrastructure/sqlite/executor';
+export { atomically } from '../infrastructure/sqlite/executor';
+
+/**
+ * Connection pragmas belong to the driver, not to the SQL: the browser build
+ * opens an OPFS VFS that does not support WAL. Exported so a future WASM/RN
+ * executor starts from the same table instead of re-inventing one.
+ */
+export { PRAGMAS, pragmasFor } from '../infrastructure/sqlite/pragmas';
 
 export type { EnsureSchemaOptions, EnsureSchemaResult } from '../infrastructure/sqlite/migrate';
 export {
@@ -42,8 +50,17 @@ export {
 
 export { partSeqOf } from '../infrastructure/sqlite/part-seq';
 
-/** The two SQL artefacts, embedded from `schema.sql` (see `scripts/emit-sql-assets.mjs`). */
-export { MIGRATE_V2_V3_SQL, SCHEMA_SQL } from '../infrastructure/sqlite/sql-assets';
+/**
+ * The SQL artefacts, embedded from `schema.sql` (see
+ * `scripts/emit-sql-assets.mjs`): the DDL, the v2 → v3 statements without the
+ * BEGIN/COMMIT wrapper (what the runtime drives), and the offline script as
+ * shipped (`migrate-v2-v3.sql`, wrapper included).
+ */
+export {
+  MIGRATE_V2_V3_BODY,
+  MIGRATE_V2_V3_SQL,
+  SCHEMA_SQL,
+} from '../infrastructure/sqlite/sql-assets';
 
 export interface NodeSqliteStorageOptions {
   /** `':memory:'` (default) or a file path. */

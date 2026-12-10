@@ -1,5 +1,6 @@
 import type { SqlExecutor } from './executor';
-import { MIGRATE_V2_V3_SQL, SCHEMA_SQL } from './sql-assets';
+import { atomically } from './executor';
+import { MIGRATE_V2_V3_BODY, SCHEMA_SQL } from './sql-assets';
 
 /**
  * Schema lifecycle for the SQLite adapters (infrastructure, platform-neutral).
@@ -8,12 +9,18 @@ import { MIGRATE_V2_V3_SQL, SCHEMA_SQL } from './sql-assets';
  * `scripts/emit-sql-assets.mjs` embeds it (and the offline v2 → v3 rebuild) into
  * `sql-assets.ts`. This module only decides *when* to run which script, over
  * whatever `SqlExecutor` the platform provided, and stamps the version the same
- * way IndexedDB v3 does (`meta.schema_version`).
+ * way IndexedDB v3 does (`meta.schema_version`, as the **number** 3).
+ *
+ * It never touches a connection pragma: `journal_mode`/`synchronous`/
+ * `busy_timeout` belong to the executor that opened the database
+ * (`sqlite/pragmas.ts`) — the browser VFS does not support WAL, so a pragma in
+ * the shared SQL would be a platform branch in the one artefact every platform
+ * runs.
  *
  * Three states, matching the IndexedDB upgrade:
  *
  *   fresh        → `schema.sql`, stamp 3
- *   v2 (legacy)  → `migrate-v2-v3.sql` (rebuild the 17 data tables, keep
+ *   v2 (legacy)  → the v2 → v3 rebuild (drop the 17 data tables, keep
  *                  keys/meta/user_prefs/projects), stamp 3
  *   v3           → `schema.sql` again (every statement is IF NOT EXISTS, so it
  *                  also heals a half-created database), stamp 3
@@ -24,13 +31,13 @@ import { MIGRATE_V2_V3_SQL, SCHEMA_SQL } from './sql-assets';
 
 export const SQLITE_SCHEMA_VERSION = 3;
 
-/** The key IndexedDB writes into `meta` — same name, same meaning. */
+/** The key IndexedDB writes into `meta` — same name, same value, same type. */
 export const SCHEMA_VERSION_KEY = 'schema_version';
 
 export interface EnsureSchemaOptions {
   /**
-   * Run the v2 → v3 rebuild when the file is still at v2. Default `true`: it is
-   * the same wipe the IndexedDB upgrade does, and a mobile app cannot ask the
+   * Run the v2 → v3 rebuild when the database is still at v2. Default `true`: it
+   * is the same wipe the IndexedDB upgrade does, and a mobile app cannot ask the
    * user to run SQL. `false` turns it into an error naming the offline script.
    */
   autoMigrate?: boolean;
@@ -75,19 +82,30 @@ export async function looksLikeLegacySchema(exec: SqlExecutor): Promise<boolean>
 
 /** Fresh database (or an idempotent top-up): create everything and stamp v3. */
 export async function applySchema(exec: SqlExecutor): Promise<void> {
-  await exec.exec(SCHEMA_SQL);
-  await stampVersion(exec);
+  await atomically(exec, async () => {
+    await exec.exec(SCHEMA_SQL);
+    await stampVersion(exec);
+  });
 }
 
-/** Offline v2 → v3 rebuild — exactly the script `migrate-v2-v3.sql` holds. */
+/**
+ * Offline v2 → v3 rebuild — the same statements `migrate-v2-v3.sql` holds,
+ * driven through `begin()`/`commit()` so an async driver cannot leak a statement
+ * into or out of the transaction.
+ */
 export async function migrateV2ToV3(exec: SqlExecutor): Promise<void> {
-  await exec.exec(MIGRATE_V2_V3_SQL);
+  await atomically(exec, async () => {
+    await exec.exec(MIGRATE_V2_V3_BODY);
+  });
 }
 
 export async function stampVersion(exec: SqlExecutor): Promise<void> {
+  // The value is the **number** 3: IndexedDB stores a number and every
+  // implementation must agree, so `meta.schema_version === 3` holds everywhere
+  // (`meta.value` is an INTEGER column in `schema.sql`).
   await exec.run(
     'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    [SCHEMA_VERSION_KEY, String(SQLITE_SCHEMA_VERSION)],
+    [SCHEMA_VERSION_KEY, SQLITE_SCHEMA_VERSION],
   );
   // `user_version` is the one a bare `sqlite3` shell can read without knowing
   // the meta table; `meta.schema_version` is the runtime contract.

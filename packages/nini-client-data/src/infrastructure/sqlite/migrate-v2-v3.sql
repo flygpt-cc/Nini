@@ -8,14 +8,25 @@
 -- in-place conversion), while the four account-wide stores stay untouched.
 -- `keys` must survive: deleting it would make the existing ciphertext
 -- undecryptable. Run against a stopped database; it is idempotent.
+--
+-- No pragma is set here: `journal_mode` etc. belong to the driver that opens
+-- the file (a browser VFS may not support WAL at all). The runtime path runs
+-- these same statements through `SqlExecutor.begin()/commit()`.
 -- ---------------------------------------------------------------------------
 
--- journal_mode cannot change inside a transaction, so the pragmas run first.
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA busy_timeout = 5000;
-
 BEGIN IMMEDIATE;
+
+-- 0. `meta` survives the rebuild, so its v2 column affinity (TEXT) would
+--    turn the numeric schema_version into the string '3'. SQLite cannot alter
+--    a column type, so rebuild the (tiny) table around the same rows. This
+--    keeps `meta.schema_version === 3` true on a migrated file, exactly as on
+--    a fresh one.
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS meta_v3 (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+DELETE FROM meta_v3;
+INSERT INTO meta_v3 (key, value) SELECT key, value FROM meta;
+DROP TABLE meta;
+ALTER TABLE meta_v3 RENAME TO meta;
 
 -- 1. drop the 17 rebuilt stores (v2 key path is the raw business key)
 DROP TABLE IF EXISTS sessions;
@@ -253,9 +264,13 @@ CREATE TABLE IF NOT EXISTS keys (
   doc    TEXT NOT NULL
 );
 
+-- `value` is INTEGER on purpose: `schema_version` is the number 3 on every
+-- implementation (IndexedDB stores a number, and `=== 3` must hold). SQLite's
+-- INTEGER affinity keeps non-numeric values (ops-gate writes `'shadow'`) intact
+-- as TEXT, so this is a type hint for the version row, not a restriction.
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+  value INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS user_prefs (
@@ -276,9 +291,10 @@ CREATE TABLE IF NOT EXISTS hosts (
   doc     TEXT NOT NULL
 );
 
--- 3. stamp the version. `meta` is the runtime contract (IDB writes the same
---    key); `user_version` is the one a bare `sqlite3` shell can see.
-INSERT INTO meta (key, value) VALUES ('schema_version', '3')
+-- 3. stamp the version. `meta` is the runtime contract (IndexedDB writes the
+--    same key, as the number 3); `user_version` is the one a bare sqlite3
+--    shell can see without knowing the meta table.
+INSERT INTO meta (key, value) VALUES ('schema_version', 3)
   ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 PRAGMA user_version = 3;
 
