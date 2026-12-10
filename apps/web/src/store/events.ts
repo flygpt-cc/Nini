@@ -307,14 +307,105 @@ function upsertMessage(state: DataState, message: Message): Partial<DataState> {
   };
 }
 
+/**
+ * `${messageId}:p0` is the **optimistic placeholder** `insertOptimisticUser`
+ * (`store/useStore.ts`) appends so a prompt the service already named is on
+ * screen before its `message.created` / `part.updated` frames land.
+ *
+ * It is *not* dirty data: while the real part has not arrived it is the only
+ * content of that message, so it must stay. But the service always sends a real
+ * text part for a user message (`nini_core/runtime.py`, `message.created` →
+ * part stream), and the placeholder has no other way out: `upsertPart` used to
+ * only append, so `parts[msg]` ended up `['msg:p0', 'part_real']` — the same
+ * sentence twice in one bubble, and the copy button joined both with `\n\n`.
+ * The placeholder therefore **yields** to the message's first real text part.
+ *
+ * This shape is a contract with `insertOptimisticUser`; if it ever changes,
+ * change both sides (and `optimisticPartId` callers here) together.
+ */
+function optimisticPartId(messageId: string): string {
+  return `${messageId}:p0`;
+}
+
+/**
+ * Does this message still hold the optimistic placeholder *next to* real text?
+ * If so the placeholder is a duplicate, and the returned order leaves it out
+ * (its `partById` entry is dropped by the caller). Idempotent: while the
+ * placeholder is the only content of the message, nothing is removed.
+ */
+function withoutSupersededPlaceholder(
+  partById: Record<string, Part>,
+  order: string[],
+  messageId: string,
+): string[] | null {
+  const placeholder = optimisticPartId(messageId);
+  if (!order.includes(placeholder)) return null;
+  const superseded = order.some((id) => {
+    if (id === placeholder) return false;
+    const other = partById[id];
+    return other?.type === 'text' && other.text.length > 0;
+  });
+  return superseded ? order.filter((id) => id !== placeholder) : null;
+}
+
 function upsertPart(state: DataState, part: Part): Partial<DataState> {
   const order = state.parts[part.message_id] ?? [];
-  return {
-    partById: { ...state.partById, [part.id]: part },
-    parts: order.includes(part.id)
-      ? state.parts
-      : { ...state.parts, [part.message_id]: [...order, part.id] },
-  };
+  const known = order.includes(part.id);
+
+  // A tool / file / reasoning part says nothing about the prompt's text: never
+  // touch the placeholder from here (that is how a message carrying an
+  // attachment keeps its own sentence).
+  if (part.type !== 'text') {
+    return {
+      partById: { ...state.partById, [part.id]: part },
+      parts: known ? state.parts : { ...state.parts, [part.message_id]: [...order, part.id] },
+    };
+  }
+
+  // The incoming snapshot is itself evidence that the placeholder is redundant,
+  // so it joins `partById` / the order before the checks below.
+  let partById: Record<string, Part> = { ...state.partById, [part.id]: part };
+  let nextOrder = known ? order : [...order, part.id];
+
+  // 1) the optimistic placeholder yields to the message's real text
+  //    (`optimisticPartId`); a snapshot part always carries an id of its own, so
+  //    this can only ever remove the `:p0` row, never a real part.
+  const superseded = withoutSupersededPlaceholder(partById, nextOrder, part.message_id);
+  if (superseded) {
+    nextOrder = superseded;
+    const nextById = { ...partById };
+    delete nextById[optimisticPartId(part.message_id)];
+    partById = nextById;
+  }
+
+  if (known) {
+    return superseded
+      ? { partById, parts: { ...state.parts, [part.message_id]: nextOrder } }
+      : { partById };
+  }
+
+  // 2) last-resort dedupe: the same sentence under two ids (a synthetic and a
+  //    real part, or a transport that re-minted a part id) stays one row, first
+  //    arrival wins. Only a *new* snapshot with text is folded away — a known
+  //    part is never removed, and an empty one is exempt (two blocks that are
+  //    still streaming are both legitimately `''`).
+  if (part.text.length > 0) {
+    const twin = nextOrder.some((id) => {
+      if (id === part.id) return false;
+      const other = partById[id];
+      return other?.type === 'text' && other.text === part.text;
+    });
+    if (twin) {
+      const nextById = { ...partById };
+      delete nextById[part.id];
+      return {
+        partById: nextById,
+        parts: { ...state.parts, [part.message_id]: nextOrder.filter((id) => id !== part.id) },
+      };
+    }
+  }
+
+  return { partById, parts: { ...state.parts, [part.message_id]: nextOrder } };
 }
 
 /**
@@ -507,13 +598,33 @@ export function mergeHistory(
 
   const partById = { ...state.partById };
   const partOrders: Record<string, string[]> = {};
+  // A snapshot that carries a message's own text supersedes the optimistic
+  // placeholder (`optimisticPartId`, see `upsertPart`): keeping both is the
+  // one-bubble-two-sentences bug, and history is authoritative here. The
+  // placeholder survives when the snapshot brings no text for that message —
+  // then it is still the only content there is.
+  const snapshotText = new Map<string, Set<string>>();
+  for (const part of parts) {
+    if (part.type !== 'text' || part.text.length === 0) continue;
+    const ids = snapshotText.get(part.message_id) ?? new Set<string>();
+    ids.add(part.id);
+    snapshotText.set(part.message_id, ids);
+  }
+  for (const [messageId, ids] of snapshotText) {
+    const placeholder = optimisticPartId(messageId);
+    const local = state.parts[messageId] ?? [];
+    if (!local.includes(placeholder)) continue;
+    if (![...ids].some((id) => id !== placeholder)) continue;
+    partOrders[messageId] = local.filter((id) => id !== placeholder);
+    delete partById[placeholder];
+  }
   // A snapshot of a long session can carry thousands of parts; `includes` per
   // part made this quadratic on every rebuild.
   const partSeen = new Map<string, Set<string>>();
   const seenFor = (messageId: string): Set<string> => {
     let seen = partSeen.get(messageId);
     if (!seen) {
-      seen = new Set(state.parts[messageId] ?? partOrders[messageId] ?? []);
+      seen = new Set(partOrders[messageId] ?? state.parts[messageId] ?? []);
       partSeen.set(messageId, seen);
     }
     return seen;
