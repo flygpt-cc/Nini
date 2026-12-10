@@ -41,7 +41,13 @@ import { partSeqOf } from './sqlite/part-seq';
 import { SEARCH_DDL, probeSearch } from './sqlite/search-ddl';
 import type { SearchProbe } from './sqlite/search-ddl';
 import { SearchIndexer } from './sqlite/search-indexer';
-import type { SearchIndexStats, SearchIndexerOptions } from './sqlite/search-indexer';
+import type { SearchIndexClock, SearchIndexStats, SearchIndexerOptions } from './sqlite/search-indexer';
+import {
+  RECONCILE_DEFAULT_N,
+  reconcileHost,
+  sweepOrphanSlots,
+} from './sqlite/search-reconcile';
+import type { ReconcileHostResult, SweepOrphanSlotsResult } from './sqlite/search-reconcile';
 
 type Doc = Record<string, unknown>;
 
@@ -246,6 +252,44 @@ export type SearchIndexOptions = Omit<
   'executor' | 'runExclusive' | 'writeDepth' | 'now'
 >;
 
+/**
+ * The reconciler's scheduler and test seams (§10/§14.2).
+ *
+ * It is deliberately **not** a statement loop: an idle storage sends no SQL
+ * between ticks. `intervalMs` is the full orphan-slot sweep period (10 min by
+ * design); a tombstone left by an interrupted `deleteHost` is swept on the next
+ * tick without waiting for it.
+ */
+export interface SearchReconcileOptions {
+  /** Full D13 sweep period. Default 10 min (§14.2). */
+  intervalMs?: number;
+  /** Injectable time/timers, same shape as the indexer's. */
+  clock?: SearchIndexClock;
+  /** Rows per difference batch; default 500 (§10.3). */
+  n?: number;
+  /**
+   * Test-only seam: called after `deleteHost`'s first phase has **committed**
+   * (business rows gone, tombstone written). Throwing from it simulates the
+   * process dying between phase 1 and the D13 sweep.
+   */
+  onDeleteHostStep?: (step: number) => void | Promise<void>;
+}
+
+/** The pull-based counters of §15 that this card makes movable. */
+export interface SearchReconcileStats {
+  search_fts_orphan_rows_deleted_total: number;
+  search_fts_missing_rows_total: number;
+  d3_skipped_building_total: number;
+  search_page_shortfall_total: number;
+  search_slot_orphan_sweeps_total: number;
+  search_slot_reclaimed_total: number;
+  search_orphan_slot_parts_total: number;
+  search_slot_mismatch_total: number;
+  search_reconcile_ms_last: number;
+  search_reconcile_ms_p50: number;
+  search_reconcile_paused_reason: string | null;
+}
+
 export interface SqliteStorageOptions {
   /** The platform driver. Everything SQLite-specific is behind this. */
   executor: SqlExecutor;
@@ -301,6 +345,11 @@ export interface SqliteStorageOptions {
    * gate every other invariant rests on.
    */
   searchIndex?: SearchIndexOptions;
+  /**
+   * The reconciler's scheduler: full D13 sweep period, batch size, injected
+   * clock, and the test seam for an interrupted `deleteHost`.
+   */
+  searchReconcile?: SearchReconcileOptions;
 }
 
 /** `<key>, host_id, doc, materialised columns` — as SQLite reports the table. */
@@ -329,6 +378,7 @@ export class SqliteStorage implements StoragePort {
   readonly #onClose?: () => void | Promise<void>;
   readonly #searchScope: SearchScope;
   readonly #searchIndexOptions: SearchIndexOptions;
+  readonly #searchReconcileOptions: SearchReconcileOptions;
   /** The probed capability; `'none'` until `open()` has decided (§6.2). */
   #capability: SearchCapability = 'none';
   /** Why it is `'none'` — a probe reason, `scope-off`, or a wiring failure. */
@@ -343,6 +393,31 @@ export class SqliteStorage implements StoragePort {
   #writeDepth = 0;
   /** Query-side counters (§15): shortfall pages and slot violations. */
   readonly #searchCounters = { page_shortfall_total: 0, slot_violation_total: 0 };
+  /**
+   * Reconciler counters (§15). Kept here, not in the indexer: the reconciler is
+   * a storage-owned module and the gauge is one pull (`searchIndexStats()`).
+   */
+  readonly #reconcileCounters: Omit<
+    SearchReconcileStats,
+    'search_page_shortfall_total' | 'search_reconcile_ms_last' | 'search_reconcile_ms_p50' | 'search_reconcile_paused_reason'
+  > = {
+    search_fts_orphan_rows_deleted_total: 0,
+    search_fts_missing_rows_total: 0,
+    d3_skipped_building_total: 0,
+    search_slot_orphan_sweeps_total: 0,
+    search_slot_reclaimed_total: 0,
+    search_orphan_slot_parts_total: 0,
+    search_slot_mismatch_total: 0,
+  };
+  readonly #reconcileMs: number[] = [];
+  #reconcileMsLast = 0;
+  #reconcilePausedReason: string | null = null;
+  readonly #reconcileClock: SearchIndexClock;
+  readonly #reconcileIntervalMs: number;
+  readonly #reconcileN: number;
+  /** The one D13/periodic timer; `null` = nothing scheduled. */
+  #reconcileTimer: unknown = null;
+  #reconcileStopped = false;
   readonly #views = new Map<HostId, HostStorage>();
   readonly #identity = emptyPartIdentityStats();
   /**
@@ -383,6 +458,16 @@ export class SqliteStorage implements StoragePort {
     this.#onClose = options.onClose;
     this.#searchScope = options.searchScope ?? 'full';
     this.#searchIndexOptions = options.searchIndex ?? {};
+    this.#searchReconcileOptions = options.searchReconcile ?? {};
+    this.#reconcileClock = this.#searchReconcileOptions.clock ?? {
+      now: () => Date.now(),
+      setTimeout: (run, ms) => setTimeout(run, ms),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout> | undefined),
+    };
+    const interval = Math.floor(this.#searchReconcileOptions.intervalMs ?? 600_000);
+    this.#reconcileIntervalMs = Number.isFinite(interval) && interval >= 0 ? interval : 600_000;
+    const n = Math.floor(this.#searchReconcileOptions.n ?? RECONCILE_DEFAULT_N);
+    this.#reconcileN = Number.isFinite(n) && n > 0 ? n : RECONCILE_DEFAULT_N;
   }
 
   /**
@@ -424,6 +509,7 @@ export class SqliteStorage implements StoragePort {
     this.#scope = { ...scope };
     this.#open = true;
     await this.#startSearchIndexer();
+    await this.#startReconciler();
   }
 
   /** Storage-level capability (`'fts5'` / `'none'`), probed at `open()` (§6.2). */
@@ -607,6 +693,150 @@ export class SqliteStorage implements StoragePort {
     }
   }
 
+  /**
+   * D1–D13 for one host (`§10`). Public for tests and for the periodic tick.
+   *
+   * The whole pass runs as **one exclusive transaction**: a reconciler that
+   * committed half a set difference would leave a cursor pointing into a state
+   * nobody re-read. Writes queue behind it like any other background segment
+   * (§9.3); the bulk of a pass is page reads, not deletes.
+   */
+  async runReconcile(host: HostId): Promise<ReconcileHostResult> {
+    this.#assertOpen();
+    const empty: ReconcileHostResult = {
+      ran: false,
+      skipped: this.#capability === 'fts5' ? null : 'no-fts5',
+      skippedBuilding: false,
+      slotMismatch: false,
+      slotMismatchRows: 0,
+      pausedReason: null,
+      deleted: 0,
+      missing: 0,
+      pendingSessions: [],
+      iterations: 0,
+    };
+    if (this.#capability !== 'fts5') return empty;
+    const started = this.#reconcileClock.now();
+    const outcome = await this.#exclusive(
+      () =>
+        reconcileHost(this.#exec, host, {
+          N: this.#reconcileN,
+          now: this.#now(),
+        }),
+      true,
+    );
+    const elapsed = Math.max(0, this.#reconcileClock.now() - started);
+    this.#reconcileMsLast = elapsed;
+    this.#reconcileMs.push(elapsed);
+    if (this.#reconcileMs.length > 50) this.#reconcileMs.shift();
+    this.#reconcileCounters.search_fts_orphan_rows_deleted_total += outcome.deleted;
+    this.#reconcileCounters.search_fts_missing_rows_total += outcome.missing;
+    if (outcome.skippedBuilding) this.#reconcileCounters.d3_skipped_building_total += 1;
+    if (outcome.slotMismatch) {
+      this.#reconcileCounters.search_slot_mismatch_total += outcome.slotMismatchRows;
+      if (outcome.pausedReason !== null) this.#reconcilePausedReason = outcome.pausedReason;
+    }
+    // A rolled-back pass wakes nobody; a committed one wakes the rebuilds its
+    // `search_dirty` rows describe (the timer only arms, never queries).
+    if (outcome.pendingSessions.length > 0) {
+      this.#indexer?.notify(host, outcome.pendingSessions);
+    }
+    return outcome;
+  }
+
+  /** D13 over the whole slot space (`§14.2`), one transaction. */
+  async runReconcileSweep(): Promise<SweepOrphanSlotsResult> {
+    this.#assertOpen();
+    if (this.#capability !== 'fts5') {
+      return { swept: 0, reclaimed: 0, orphanParts: 0, removedHosts: [] };
+    }
+    const result = await this.#exclusive(
+      () => sweepOrphanSlots(this.#exec, { maxSlots: this.#maxSlots }),
+      true,
+    );
+    this.#reconcileCounters.search_slot_orphan_sweeps_total += result.swept;
+    this.#reconcileCounters.search_slot_reclaimed_total += result.reclaimed;
+    this.#reconcileCounters.search_orphan_slot_parts_total += result.orphanParts;
+    return result;
+  }
+
+  /**
+   * Reconcile every live host once. Public so a mobile entry can hook it to an
+   * OS background window; the periodic tick uses the same method.
+   */
+  async reconcileAllHosts(): Promise<number> {
+    this.#assertOpen();
+    if (this.#capability !== 'fts5') return 0;
+    const rows = await this.#exclusive(
+      () =>
+        this.#exec.all<{ host_id: unknown }>(
+          'SELECT host_id FROM hosts WHERE slot >= 0 AND deleting_at IS NULL',
+        ),
+      false,
+    );
+    let count = 0;
+    for (const row of rows) {
+      if (typeof row.host_id !== 'string') continue;
+      await this.runReconcile(row.host_id as HostId);
+      count += 1;
+    }
+    return count;
+  }
+
+  /** Arm the existing timer (one at a time). No SQL. */
+  #scheduleReconcile(delay: number): void {
+    if (this.#reconcileStopped || this.#capability !== 'fts5') return;
+    if (this.#reconcileTimer !== null) {
+      this.#reconcileClock.clearTimeout(this.#reconcileTimer);
+      this.#reconcileTimer = null;
+    }
+    this.#reconcileTimer = this.#reconcileClock.setTimeout(() => {
+      this.#reconcileTimer = null;
+      void this.#reconcileTick().catch(() => undefined);
+    }, Math.max(0, delay));
+  }
+
+  #stopReconciler(): void {
+    this.#reconcileStopped = true;
+    if (this.#reconcileTimer !== null) {
+      this.#reconcileClock.clearTimeout(this.#reconcileTimer);
+      this.#reconcileTimer = null;
+    }
+  }
+
+  /**
+   * Startup. A tombstone (`deleting_at NOT NULL`) means an interrupted
+   * `deleteHost`: sweep on the next timer turn. Otherwise the first full D13
+   * sweep waits one interval, so `open()` never scans `parts` (§16 #1).
+   */
+  async #startReconciler(): Promise<void> {
+    if (this.#capability !== 'fts5' || this.#searchScope === 'off') return;
+    this.#reconcileStopped = false;
+    let tombstone = false;
+    try {
+      tombstone = await this.#exclusive(
+        async () =>
+          (await this.#exec.get(
+            'SELECT 1 AS one FROM hosts WHERE deleting_at IS NOT NULL LIMIT 1',
+          )) !== undefined,
+        false,
+      );
+    } catch {
+      // A half-migrated database must not keep the app from starting.
+    }
+    this.#scheduleReconcile(tombstone ? 0 : this.#reconcileIntervalMs);
+  }
+
+  async #reconcileTick(): Promise<void> {
+    if (this.#reconcileStopped || !this.#open) return;
+    try {
+      await this.runReconcileSweep();
+      await this.reconcileAllHosts();
+    } finally {
+      if (!this.#reconcileStopped) this.#scheduleReconcile(this.#reconcileIntervalMs);
+    }
+  }
+
   /** Pause indexing (§9.3 rule 6 / §19 #19). No-op when FTS is unavailable. */
   pauseSearchIndex(reason: string): void {
     this.#indexer?.pause(reason);
@@ -643,8 +873,15 @@ export class SqliteStorage implements StoragePort {
   }
 
   /** §15 gauges + the scheduler's counters (`search_index_lag{…}` etc.). */
-  async searchIndexStats(): Promise<SearchIndexStats> {
+  async searchIndexStats(): Promise<SearchIndexStats & SearchReconcileStats> {
     this.#assertOpen();
+    const reconcile: SearchReconcileStats = {
+      ...this.#reconcileCounters,
+      search_page_shortfall_total: this.#searchCounters.page_shortfall_total,
+      search_reconcile_ms_last: this.#reconcileMsLast,
+      search_reconcile_ms_p50: median(this.#reconcileMs),
+      search_reconcile_paused_reason: this.#reconcilePausedReason,
+    };
     if (!this.#indexer) {
       return {
         search_index_lag_sessions: 0,
@@ -657,11 +894,14 @@ export class SqliteStorage implements StoragePort {
         search_index_queued_sessions: 0,
         search_index_paused_reason: null,
         search_hot_backoff_total: 0,
-        search_slot_mismatch_total: 0,
-        search_fts_missing_rows_total: 0,
+        ...reconcile,
       };
     }
-    return this.#indexer.stats();
+    const stats = await this.#indexer.stats();
+    return {
+      ...stats,
+      ...reconcile,
+    };
   }
 
   /** Query-side counters (§15): page shortfalls and slot violations. */
@@ -712,23 +952,70 @@ export class SqliteStorage implements StoragePort {
    * twin of the IndexedDB version, which has to queue deletes from `onsuccess`
    * handlers only because of IndexedDB's auto-commit.
    */
-  async deleteHost(host: HostId): Promise<{ deleted: number }> {
+  async deleteHost(host: HostId): Promise<{ deleted: number; searchCleanup?: 'pending' }> {
     this.#assertOpen();
-    // Stop rebuilding this host from an in-memory mark. The `search_*` rows
-    // themselves belong to §14.2's slice (tombstone + range delete + D13); this
-    // card must not resurrect them in the meantime.
     this.#indexer?.forgetHost(host);
+    const slotRow = await this.#exclusive(
+      () => this.#exec.get<{ slot: unknown }>('SELECT slot FROM hosts WHERE host_id = ?', [String(host)]),
+      false,
+    );
+    const slot = asInteger(slotRow?.slot);
     let deleted = 0;
+    // Phase 1 (own transaction, §14.2 steps 0–1): stop rebuilding, write the
+    // tombstone, and delete the business rows. Search rows are deliberately
+    // **not** dropped here: D13 owns them, so a kill between the phases is
+    // recoverable instead of leaving FTS postings nobody sweeps.
     await this.#exclusive(async () => {
+      await this.#exec.run(
+        "UPDATE search_sessions SET status = 'cancelled' WHERE host_id = ? AND status = 'building'",
+        [String(host)],
+      );
+      await this.#exec.run(
+        "UPDATE hosts SET deleting_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') " +
+          'WHERE host_id = ? AND deleting_at IS NULL',
+        [String(host)],
+      );
       for (const store of HOST_SCOPED_STORES) {
         deleted += await this.#exec.run(`DELETE FROM ${store} WHERE host_id = ?`, [String(host)]);
       }
-      deleted += await this.#exec.run('DELETE FROM hosts WHERE host_id = ?', [String(host)]);
+      await this.#exec.run('DELETE FROM search_sessions WHERE host_id = ?', [String(host)]);
+      await this.#exec.run('DELETE FROM search_dirty WHERE host_id = ?', [String(host)]);
     });
+    await this.#searchReconcileOptions.onDeleteHostStep?.(2);
+    // Phase 2: D13 for this slot (idempotent). If it cannot finish (a raced
+    // segment committed after phase 1), the tombstone stays and the periodic
+    // sweep picks it up — the slot is **not** reissued in the meantime.
+    let cleanup: 'pending' | undefined;
+    if (slot !== null && slot >= 0) {
+      const swept = await this.#exclusive(
+        () => sweepOrphanSlots(this.#exec, { maxSlots: this.#maxSlots, slot }),
+        true,
+      );
+      this.#reconcileCounters.search_slot_orphan_sweeps_total += swept.swept;
+      this.#reconcileCounters.search_slot_reclaimed_total += swept.reclaimed;
+      this.#reconcileCounters.search_orphan_slot_parts_total += swept.orphanParts;
+      if (swept.removedHosts.length > 0) deleted += swept.removedHosts.length;
+      else {
+        const left = await this.#exclusive(
+          () =>
+            this.#exec.get(
+              'SELECT 1 AS one FROM hosts WHERE host_id = ? AND deleting_at IS NOT NULL',
+              [String(host)],
+            ),
+          false,
+        );
+        if (left !== undefined) cleanup = 'pending';
+      }
+    } else {
+      deleted += await this.#exclusive(
+        () => this.#exec.run('DELETE FROM hosts WHERE host_id = ?', [String(host)]),
+        true,
+      );
+    }
     // The `hosts` row is gone, so the cached number is stale by construction:
     // the next write for this host must allocate again (§5.1.1 invalidation).
     this.#slots.delete(host);
-    return { deleted };
+    return cleanup === undefined ? { deleted } : { deleted, searchCleanup: cleanup };
   }
 
   /**
@@ -790,6 +1077,7 @@ export class SqliteStorage implements StoragePort {
     this.#views.clear();
     const indexer = this.#indexer;
     this.#indexer = null;
+    this.#stopReconciler();
     // An in-flight segment finishes (commits or rolls back); no new one starts.
     // That is the only safe teardown for an explicit transaction on a driver
     // whose statements are not cancellable (§9.3 rule 5).
@@ -1468,12 +1756,20 @@ export class SqliteStorage implements StoragePort {
       return { status: 'unsupported', reason: 'empty query' };
     }
     const limit = clampLimit(query.limit);
-    const slot = await this.#exclusive(async () => {
-      const row = await this.#exec.get<{ slot: unknown }>('SELECT slot FROM hosts WHERE host_id = ?', [
-        String(host),
-      ]);
-      return asInteger(row?.slot);
+    const hostRow = await this.#exclusive(async () => {
+      const row = await this.#exec.get<{ slot: unknown; doc: unknown; deleting_at: unknown }>(
+        'SELECT slot, doc, deleting_at FROM hosts WHERE host_id = ?',
+        [String(host)],
+      );
+      return row;
     }, false);
+    if (hostRow?.deleting_at !== null && hostRow?.deleting_at !== undefined) {
+      return { status: 'unsupported', reason: 'host-deleting' };
+    }
+    if (hostIndexable(hostRow?.doc) === false) {
+      return { status: 'unsupported', reason: 'host-not-indexed' };
+    }
+    const slot = asInteger(hostRow?.slot);
     if (slot === null || slot < 0) {
       return { status: 'unsupported', reason: 'host-not-indexed' };
     }
@@ -1524,76 +1820,122 @@ export class SqliteStorage implements StoragePort {
     const lo = slot * FTS_LOCAL_SPAN;
     const hi = lo + FTS_LOCAL_SPAN;
     const match = ftsMatchExpression(text);
-    const cursor = decodeSearchCursor(query.cursor);
+    const first = decodeSearchCursor(query.cursor);
     return this.#exclusive(async () => {
       // Per-session page: if that session is being rebuilt, withhold it.
       if (query.sessionId !== undefined && (await this.#sessionBuilding(host, query.sessionId))) {
         return { status: 'ok', items: [], shortfall: true, reason: 'building' } as SearchResult;
       }
-      const rows = cursor
-        ? await this.#exec.all<{ fts_rowid: unknown; score: unknown }>(
-            'SELECT fts_rowid, score FROM (' +
-              'SELECT parts_fts.rowid AS fts_rowid, bm25(parts_fts) AS score ' +
-              'FROM parts_fts JOIN search_docs d ON d.fts_rowid = parts_fts.rowid ' +
-              'WHERE parts_fts MATCH ? AND d.host_id = ? AND parts_fts.rowid >= ? AND parts_fts.rowid < ?' +
-              ') WHERE score > ? OR (score = ? AND fts_rowid > ?) ' +
-              'ORDER BY score, fts_rowid LIMIT ?',
-            [match, String(host), lo, hi, cursor.score, cursor.score, cursor.rowid, limit],
-          )
-        : await this.#exec.all<{ fts_rowid: unknown; score: unknown }>(
-            'SELECT parts_fts.rowid AS fts_rowid, bm25(parts_fts) AS score ' +
-              'FROM parts_fts JOIN search_docs d ON d.fts_rowid = parts_fts.rowid ' +
-              'WHERE parts_fts MATCH ? AND d.host_id = ? AND parts_fts.rowid >= ? AND parts_fts.rowid < ? ' +
-              'ORDER BY score, parts_fts.rowid LIMIT ?',
-            [match, String(host), lo, hi, limit],
-          );
 
-      const rowids = rows.map((row) => Number(row.fts_rowid)).filter((n) => Number.isSafeInteger(n));
-      const docs = await this.#searchDocs(rowids);
-      // Second verification (§7.4): the ledger's slot must equal the query's.
-      // A mismatch means the rowid and `search_docs.host_slot` were not computed
-      // from the same `slot` (D12); drop the row and count it.
-      const mismatch = docs.filter((doc) => doc.host_slot !== slot).length;
-      this.#searchCounters.slot_violation_total += mismatch;
-      const parts = await this.#partsByStorageKey(
-        docs.filter((doc) => doc.host_slot === slot).map((doc) => doc.storage_key),
-      );
-      const byKey = new Map(parts.map((part) => [String(part.storage_key), part]));
-      const byRowid = new Map(docs.map((doc) => [doc.fts_rowid, doc]));
+      // §12.4: a page window can be eaten by rows that cannot be rendered
+      // (orphans, slot violations, a vanished part). Read the FTS hit list on
+      // its own — joining `search_docs` here would silently hide orphans and
+      // turn "the page was eaten" into a bare empty page (C14).
+      const maxScan = limit * 3;
       const items: SearchHit[] = [];
-      for (const row of rows) {
-        const rowid = Number(row.fts_rowid);
-        const doc = byRowid.get(rowid);
-        const part = doc ? byKey.get(doc.storage_key) : undefined;
-        // A rowid with no ledger row, or a ledger row whose part is gone, is an
-        // orphan: the page window was eaten, which is a `shortfall`, not "no
-        // such text" (C14).
-        if (!part) continue;
-        items.push({
-          host,
-          sessionId: String(part.session_id ?? doc?.session_id ?? ''),
-          messageId: String(part.message_id ?? ''),
-          partId: String(part.id ?? ''),
-          score: Number(row.score),
-          ...(typeof part.text === 'string' ? { snippet: snippetOf(part.text, text) } : {}),
-        });
+      let cursor = first;
+      let scanned = 0;
+      let exhausted = false;
+      let orphaned = 0;
+      let slotsDropped = 0;
+      let last: { score: number; rowid: number } | null = null;
+      let pageShortfall = false;
+
+      while (items.length < limit && scanned < maxScan) {
+        const fetch = Math.min(limit, maxScan - scanned);
+        const rows = cursor
+          ? await this.#exec.all<{ fts_rowid: unknown; score: unknown }>(
+              'SELECT fts_rowid, score FROM (' +
+                'SELECT parts_fts.rowid AS fts_rowid, bm25(parts_fts) AS score FROM parts_fts ' +
+                'WHERE parts_fts MATCH ? AND parts_fts.rowid >= ? AND parts_fts.rowid < ?' +
+                ') WHERE score > ? OR (score = ? AND fts_rowid > ?) ' +
+                'ORDER BY score, fts_rowid LIMIT ?',
+              [match, lo, hi, cursor.score, cursor.score, cursor.rowid, fetch],
+            )
+          : await this.#exec.all<{ fts_rowid: unknown; score: unknown }>(
+              'SELECT parts_fts.rowid AS fts_rowid, bm25(parts_fts) AS score ' +
+                'FROM parts_fts WHERE parts_fts MATCH ? AND parts_fts.rowid >= ? AND parts_fts.rowid < ? ' +
+                'ORDER BY score, parts_fts.rowid LIMIT ?',
+              [match, lo, hi, fetch],
+            );
+        if (rows.length === 0) {
+          exhausted = true;
+          break;
+        }
+        scanned += rows.length;
+        const rowids = rows
+          .map((row) => Number(row.fts_rowid))
+          .filter((n) => Number.isSafeInteger(n));
+        const docs = await this.#searchDocs(rowids);
+        // Second verification (§7.4): the ledger's slot must equal the query's.
+        // A mismatch means the rowid and `search_docs.host_slot` were not computed
+        // from the same `slot` (D12); drop the row and count it.
+        const mismatch = docs.filter((doc) => doc.host_slot !== slot).length;
+        this.#searchCounters.slot_violation_total += mismatch;
+        slotsDropped += mismatch;
+        const partRows = await this.#partsByStorageKey(
+          docs.filter((doc) => doc.host_slot === slot).map((doc) => doc.storage_key),
+        );
+        const byKey = new Map(partRows.map((part) => [String(part.storage_key), part]));
+        const byRowid = new Map(docs.map((doc) => [doc.fts_rowid, doc]));
+        for (const row of rows) {
+          const rowid = Number(row.fts_rowid);
+          const doc = byRowid.get(rowid);
+          const part = doc ? byKey.get(doc.storage_key) : undefined;
+          // A rowid with no ledger row, or a ledger row whose part is gone, is
+          // an orphan: the page window was eaten (§10.4). Count it and keep
+          // paging; do not render a fake hit.
+          if (!part) {
+            orphaned += 1;
+            continue;
+          }
+          items.push({
+            host,
+            sessionId: String(part.session_id ?? doc?.session_id ?? ''),
+            messageId: String(part.message_id ?? ''),
+            partId: String(part.id ?? ''),
+            score: Number(row.score),
+            ...(typeof part.text === 'string' ? { snippet: snippetOf(part.text, text) } : {}),
+          });
+          if (items.length >= limit) break;
+        }
+        const lastRow = rows[rows.length - 1];
+        last = { score: Number(lastRow.score), rowid: Number(lastRow.fts_rowid) };
+        if (rows.length < fetch) {
+          exhausted = true;
+          break;
+        }
+        cursor = last;
       }
-      let shortfall = items.length < rows.length;
-      if (shortfall) this.#searchCounters.page_shortfall_total += 1;
+
+      // `shortfall` is contractual (P1-4): it is the difference between "this
+      // page was eaten" and "there is no such text" (C6). Only rows actually
+      // dropped make a page short; an ordinary end-of-results page does not.
+      if (items.length < limit && (orphaned > 0 || slotsDropped > 0)) {
+        pageShortfall = true;
+        this.#searchCounters.page_shortfall_total += 1;
+      }
       // A cross-session page over a host with a `building` session is partial by
       // construction (that session's rows are being rewritten); say so.
-      if (!shortfall && (await this.#hostHasBuilding(host))) {
-        shortfall = true;
+      if (!pageShortfall && (await this.#hostHasBuilding(host))) {
+        pageShortfall = true;
       }
-      const last = rows[rows.length - 1];
       const next =
-        rows.length === limit && last
-          ? encodeSearchCursor(Number(last.score), Number(last.fts_rowid))
+        !exhausted && items.length === limit && last
+          ? encodeSearchCursor(last.score, last.rowid)
           : undefined;
       return {
         status: 'ok',
         items,
-        ...(shortfall ? { shortfall: true, reason: 'building-or-orphan' } : {}),
+        ...(pageShortfall
+          ? {
+              shortfall: true,
+              reason:
+                items.length === 0 && orphaned > 0
+                  ? 'all-hits-orphaned'
+                  : 'building-or-orphan',
+            }
+          : {}),
         ...(next === undefined ? {} : { cursor: next }),
       } as SearchResult;
     }, false);
@@ -1805,6 +2147,21 @@ function asInteger(value: unknown): number | null {
 }
 
 /**
+ * `hosts.doc.indexable`: `false` only when D12 explicitly wrote it. Anything
+ * else (missing document, older row without the field) means "indexable" —
+ * a host is only stopped by a positive verdict, never by an absent flag.
+ */
+function hostIndexable(doc: unknown): boolean | undefined {
+  if (typeof doc !== 'string') return undefined;
+  try {
+    const parsed = JSON.parse(doc) as { indexable?: unknown };
+    return typeof parsed.indexable === 'boolean' ? parsed.indexable : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * One FTS5 `MATCH` expression from a normalized query.
  *
  * FTS5 has no substring operator; the **trigram tokenizer** turns a quoted
@@ -1864,4 +2221,11 @@ function errorMessage(error: unknown): string {
   } catch {
     return 'unknown error';
   }
+}
+
+function median(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }

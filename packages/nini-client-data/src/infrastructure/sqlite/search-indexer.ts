@@ -65,6 +65,7 @@
 import type { HostId } from '../../domain/types';
 import { normalizeSearchText } from '../../kernel/search-text';
 import type { SqlExecutor, SqlValue } from './executor';
+import { reconcileHost } from './search-reconcile';
 
 /* ---------------------------------------------------------------- constants */
 
@@ -329,6 +330,18 @@ export const FTS_ASSET: DerivedAsset = {
         'WHERE host_id = ? AND session_id = ?',
       [rows.length, rows.length, String(host), sessionId],
     );
+  },
+
+  /**
+   * D1–D13 for one host, inside the caller's transaction (§10/§14.2).
+   *
+   * Host-level SQL lives in `search-reconcile`; this hook is what makes the
+   * asset honest about the contract it advertises in `DerivedAsset`. The
+   * storage's `runReconcile()` is the paged/yielding driver; calling the hook
+   * directly (an asset-aware scheduler) is the one-transaction form.
+   */
+  async reconcile(exec, host) {
+    await reconcileHost(exec, host);
   },
 };
 
@@ -779,8 +792,8 @@ export class SearchIndexer {
           'SELECT rev, marked_at FROM search_dirty WHERE host_id = ? AND session_id = ?',
           [entry.host, entry.session],
         );
-        const host = await this.#exec.get<{ slot: unknown }>(
-          'SELECT slot FROM hosts WHERE host_id = ?',
+        const host = await this.#exec.get<{ slot: unknown; doc: unknown }>(
+          'SELECT slot, doc FROM hosts WHERE host_id = ?',
           [entry.host],
         );
         const session = await this.#exec.get<{ status: unknown }>(
@@ -791,6 +804,7 @@ export class SearchIndexer {
           rev: Number(dirty?.rev ?? 0),
           markedAt: dirty?.marked_at === undefined ? 0 : Date.parse(String(dirty.marked_at)),
           slot: asSlot(host?.slot),
+          indexable: hostIndexable(host?.doc),
           status: session?.status === undefined ? null : String(session.status),
         };
       });
@@ -809,6 +823,12 @@ export class SearchIndexer {
       }
 
       if (header.slot === null || header.slot < 0) {
+        await this.#skip(entry, 'host-not-indexed');
+        return;
+      }
+      // D12's systemic verdict: the host is stopped until it is repaired. A
+      // rebuild would reproduce the same wrong partition key, so skip it.
+      if (header.indexable === false) {
         await this.#skip(entry, 'host-not-indexed');
         return;
       }
@@ -1023,6 +1043,17 @@ function asSlot(value: unknown): number | null {
   if (typeof value === 'number' && Number.isInteger(value)) return value;
   if (typeof value === 'bigint') return Number(value);
   return null;
+}
+
+/** `hosts.doc.indexable`, read the same way the search path reads it. */
+function hostIndexable(doc: unknown): boolean | undefined {
+  if (typeof doc !== 'string') return undefined;
+  try {
+    const parsed = JSON.parse(doc) as { indexable?: unknown };
+    return typeof parsed.indexable === 'boolean' ? parsed.indexable : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function normalizePositive(value: number | undefined, fallback: number, cap = Number.MAX_SAFE_INTEGER): number {

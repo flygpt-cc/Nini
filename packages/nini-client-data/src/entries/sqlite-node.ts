@@ -18,11 +18,11 @@
  */
 
 import { SqliteStorage } from '../infrastructure/storage-sqlite';
-import type { SearchIndexOptions, SearchScope } from '../infrastructure/storage-sqlite';
+import type { SearchIndexOptions, SearchScope, SearchReconcileOptions } from '../infrastructure/storage-sqlite';
 import { NodeSqlExecutor } from '../infrastructure/sqlite/executor-node';
 import type { HostSlotEvent } from '../application/host-registry';
 
-export type { SqliteStorageOptions, SearchIndexOptions, SearchScope } from '../infrastructure/storage-sqlite';
+export type { SqliteStorageOptions, SearchIndexOptions, SearchScope, SearchReconcileOptions, SearchReconcileStats } from '../infrastructure/storage-sqlite';
 export { SqliteStorage } from '../infrastructure/storage-sqlite';
 
 /**
@@ -52,6 +52,29 @@ export {
 
 export type { NodeSqlExecutorOptions } from '../infrastructure/sqlite/executor-node';
 export { NodeSqlExecutor } from '../infrastructure/sqlite/executor-node';
+
+/**
+ * The reconciler (D3/D10/D11/D12/D13). `reconcileDiff` is the pure C17
+ * set-difference; the storage methods (`runReconcile`, `runReconcileSweep`,
+ * `reconcileAllHosts`) drive it against the database.
+ */
+export type {
+  ReconcileDiffOptions,
+  ReconcileDiffResult,
+  ReconcileHostOptions,
+  ReconcileHostResult,
+  SweepOrphanSlotsOptions,
+  SweepOrphanSlotsResult,
+} from '../infrastructure/sqlite/search-reconcile';
+export {
+  RECONCILE_DEFAULT_N,
+  RECONCILE_DELETE_CHUNK,
+  RECONCILE_SLOT_MISMATCH_RATIO,
+  RECONCILE_SLOT_SPAN,
+  reconcileDiff,
+  reconcileHost,
+  sweepOrphanSlots,
+} from '../infrastructure/sqlite/search-reconcile';
 
 export type { SqlExecutor, SqlValue } from '../infrastructure/sqlite/executor';
 export { atomically } from '../infrastructure/sqlite/executor';
@@ -124,6 +147,8 @@ export interface NodeSqliteStorageOptions {
    * segmentRows: 48, yieldMs: 50 }`; the desktop default is 150 KB / 96 rows.
    */
   searchIndex?: SearchIndexOptions;
+  /** Reconciler scheduler (D13 period, batch size, injected clock). */
+  searchReconcile?: SearchReconcileOptions;
 }
 
 /**
@@ -141,6 +166,7 @@ export function createNodeSqliteStorage(options: NodeSqliteStorageOptions = {}):
     onHostSlotEvent: options.onHostSlotEvent,
     searchScope: options.searchScope,
     searchIndex: options.searchIndex,
+    searchReconcile: options.searchReconcile,
     onClose: () => executor.close(),
   });
 }
