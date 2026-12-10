@@ -56,6 +56,24 @@ export {
  */
 export { SCHEMA_VERSION } from '../kernel/schema-version';
 
+/* ------------------------------------------------------- kernel/timestamps */
+/**
+ * The one place a `*_at` value becomes a comparable string (§4.4). The three
+ * storage adapters call `normalizeTimestamps` from their `#stamp`; an invalid
+ * value raises `InvalidTimestampError` instead of being stored.
+ */
+export type {
+  TimestampNormalization,
+  TimestampRejection,
+  TimestampSource,
+} from '../kernel/timestamps';
+export {
+  InvalidTimestampError,
+  isTimestampField,
+  normalizeTimestamp,
+  normalizeTimestamps,
+} from '../kernel/timestamps';
+
 /* ------------------------------------------------------------ domain/ports */
 export type {
   ChannelPort,

@@ -23,6 +23,7 @@ import {
   withoutIdentityKey,
 } from '../domain/types';
 import type { PartIdentityStats } from '../domain/types';
+import { normalizeTimestamps } from '../kernel/timestamps';
 // The slot allocator lives in `application/` (§7.2: `host-registry` is the only
 // module that decides a slot). This is the single edge from the SQLite adapter
 // to it, and it is deliberate: the alternative — a second copy of the allocator
@@ -457,11 +458,21 @@ export class SqliteStorage implements StoragePort {
     return keyOf(host, raw);
   }
 
-  /** Add `host_id` (+ `storage_key` for keyed stores) to a row on the way in. */
+  /**
+   * Add `host_id` (+ `storage_key` for keyed stores) to a row on the way in,
+   * after canonicalizing every `*_at` field (`kernel/timestamps`).
+   *
+   * This is the shared write-entry point: `#prepareOne` and `#storeCursor` both
+   * go through it, so `messages.created_at` (a TEXT column the
+   * `messages_host_session_created` index is ordered by) and `doc.created_at`
+   * are the same canonical string — SQL's order and `sortMessages`' can no
+   * longer disagree.
+   */
   #stamp(host: HostId, store: StoreName, raw: string, doc: Doc): Doc {
-    if (!HOST_SCOPED_STORES.has(store)) return doc;
+    const normalized = normalizeTimestamps(doc);
+    if (!HOST_SCOPED_STORES.has(store)) return normalized;
     return {
-      ...doc,
+      ...normalized,
       host_id: host,
       ...(STORAGE_KEY_STORES.has(store) ? { storage_key: this.#key(host, store, raw) } : {}),
     };

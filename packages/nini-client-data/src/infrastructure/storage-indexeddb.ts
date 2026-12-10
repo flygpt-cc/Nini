@@ -27,6 +27,7 @@ import {
 } from '../domain/types';
 import type { PartIdentityStats } from '../domain/types';
 import { SCHEMA_VERSION } from '../kernel/schema-version';
+import { normalizeTimestamps } from '../kernel/timestamps';
 import { sortMessages, sortParts } from './storage-memory';
 
 type Doc = Record<string, unknown>;
@@ -280,11 +281,17 @@ export class IndexedDbStorage implements StoragePort {
     return keyOf(host, raw);
   }
 
-  /** Add `host_id` (+ `storage_key` for keyed stores) to a row on the way in. */
+  /**
+   * Add `host_id` (+ `storage_key` for keyed stores) to a row on the way in,
+   * after canonicalizing every `*_at` field (`kernel/timestamps`). `#prepareOne`
+   * and the cursor writes both come through here, so the value IndexedDB stores
+   * is the same canonical string the memory and SQLite adapters store.
+   */
   #stamp(host: HostId, store: StoreName, raw: string, doc: Doc): Doc {
-    if (!HOST_SCOPED_STORES.has(store)) return doc;
+    const normalized = normalizeTimestamps(doc);
+    if (!HOST_SCOPED_STORES.has(store)) return normalized;
     return {
-      ...doc,
+      ...normalized,
       host_id: host,
       ...(STORAGE_KEY_STORES.has(store) ? { storage_key: this.#key(host, store, raw) } : {}),
     };

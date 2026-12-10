@@ -27,6 +27,7 @@ import {
 } from '../domain/types';
 import type { PartIdentityStats } from '../domain/types';
 import { SCHEMA_VERSION } from '../kernel/schema-version';
+import { normalizeTimestamps } from '../kernel/timestamps';
 
 type Doc = Record<string, unknown>;
 
@@ -169,11 +170,17 @@ export class MemoryStorage implements StoragePort {
     return keyOf(host, raw);
   }
 
-  /** Add `host_id` (+ `storage_key` for keyed stores) to a row on the way in. */
+  /**
+   * Add `host_id` (+ `storage_key` for keyed stores) to a row on the way in,
+   * after canonicalizing every `*_at` field (`kernel/timestamps`). Same order
+   * and same function on all three adapters: the clone happens first so the
+   * caller's object is never mutated, then the timestamps, then the keys.
+   */
   #stamp(host: HostId, store: StoreName, raw: string, doc: Doc): Doc {
-    if (!HOST_SCOPED_STORES.has(store)) return clone(doc);
+    const normalized = normalizeTimestamps(clone(doc));
+    if (!HOST_SCOPED_STORES.has(store)) return normalized;
     return {
-      ...clone(doc),
+      ...normalized,
       host_id: host,
       ...(STORAGE_KEY_STORES.has(store) ? { storage_key: this.#key(host, store, raw) } : {}),
     };
@@ -219,19 +226,26 @@ export class MemoryStorage implements StoragePort {
 
   async #put<T extends Doc>(host: HostId, store: StoreName, docs: T[]): Promise<void> {
     const map = this.#store(store);
-    for (const doc of docs) {
+    // Prepare **every** document before any row becomes visible: `#stamp`
+    // canonicalizes timestamps and throws on a value it cannot place, so a bad
+    // document fails the whole call instead of leaving the earlier rows behind
+    // (the SQLite and IndexedDB adapters validate first for the same reason).
+    // `parts` placement still runs in order below — it reads the map it writes.
+    const prepared = docs.map((doc) => {
       const raw = docKey(store, doc);
       if (raw === undefined) {
         throw new Error(
           `MemoryStorage.put: ${store} document is missing key path "${RAW_KEY_PATHS[store]}"`,
         );
       }
-      const stamped = this.#stamp(host, store, raw, doc);
+      return { raw, doc: this.#stamp(host, store, raw, doc) };
+    });
+    for (const { raw, doc } of prepared) {
       if (store !== 'parts') {
-        map.set(this.#key(host, store, raw), stamped);
+        map.set(this.#key(host, store, raw), doc);
         continue;
       }
-      const placed = this.#placePart(host, map, stamped);
+      const placed = this.#placePart(host, map, doc);
       map.set(placed.key, placed.doc);
     }
   }
@@ -457,7 +471,16 @@ function compareStrings(a: unknown, b: unknown): number {
   return left < right ? -1 : 1;
 }
 
-/** §4.4: transcript order is `(created_at, id)` — never insertion order. */
+/**
+ * §4.4: transcript order is `(created_at, id)` — never insertion order.
+ *
+ * This is a plain code-unit comparison, and that is only a *time* comparison
+ * because the write path guarantees `created_at` is canonical
+ * (`kernel/timestamps`: `Date#toISOString()`, so lexical order == instant
+ * order). Do not relax that precondition here: a value that was never
+ * normalized is rejected on write, so reading it back as the sort key is the
+ * one way this function could lie again.
+ */
 export function sortMessages(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
   return [...rows].sort(
     (a, b) => compareStrings(a.created_at, b.created_at) || compareStrings(a.id, b.id),

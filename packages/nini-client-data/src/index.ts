@@ -141,6 +141,22 @@ export { MemoryStorage, sortMessages, sortParts } from './infrastructure/storage
 // because `src/index.ts` is the barrel the test suites and `apps/` load.
 export { SCHEMA_VERSION } from './kernel/schema-version';
 
+/* --------------------------------------------------------- kernel/timestamps */
+// The one place a `*_at` value becomes a comparable string (§4.4). Exported so
+// a caller (and the tests) can canonicalize a value before comparing it, and so
+// the rejection carries the field + original value.
+export type {
+  TimestampNormalization,
+  TimestampRejection,
+  TimestampSource,
+} from './kernel/timestamps';
+export {
+  InvalidTimestampError,
+  isTimestampField,
+  normalizeTimestamp,
+  normalizeTimestamps,
+} from './kernel/timestamps';
+
 export type { IndexedDbStorageOptions } from './infrastructure/storage-indexeddb';
 export { DB_VERSION, IndexedDbStorage } from './infrastructure/storage-indexeddb';
 
