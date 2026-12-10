@@ -132,6 +132,12 @@ function Shell() {
   } = useStore();
   const pairingState = usePairings();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
+  // 设置是从哪个页面打开的：返回时回到原处（会话顶栏 ⚙ 不该把人踢回列表）。
+  const [settingsReturn, setSettingsReturn] = useState<Screen>({ name: 'sessions' });
+  const openSettings = useCallback(() => {
+    setSettingsReturn(screen);
+    setScreen({ name: 'settings' });
+  }, [screen]);
   const [subagentSheet, setSubagentSheet] = useState<{
     parent: Session;
     summary: SubagentSummary;
@@ -514,7 +520,7 @@ function Shell() {
       return <TerminalScreen onBack={() => setScreen(screen.backTo)} />;
     }
     if (screen.name === 'settings') {
-      return <SettingsScreen onBack={() => setScreen({ name: 'sessions' })} address={headerLabel ?? ''} />;
+      return <SettingsScreen onBack={() => setScreen(settingsReturn)} address={headerLabel ?? ''} />;
     }
     if (screen.name === 'chat') {
       return (
@@ -525,7 +531,7 @@ function Shell() {
           onOpenSession={openSession}
           onOpenTool={openTool}
           onOpenModel={openModelSheet}
-          onOpenSettings={() => setScreen({ name: 'settings' })}
+          onOpenSettings={openSettings}
         />
       );
     }
@@ -538,7 +544,7 @@ function Shell() {
         onOpenSession={openSession}
         onOpenSubagent={openSubagent}
         onViewAllSubagents={viewAllSubagents}
-        onOpenSettings={() => setScreen({ name: 'settings' })}
+        onOpenSettings={openSettings}
       />
     );
   };
@@ -574,7 +580,7 @@ function Shell() {
             onOpenSubagent={openSubagent}
             onViewAllSubagents={viewAllSubagents}
             onOpenPalette={() => setPaletteOpen(true)}
-            onOpenSettings={() => setScreen({ name: 'settings' })}
+            onOpenSettings={openSettings}
             paletteLabel={paletteLabel}
           />
         ) : null}

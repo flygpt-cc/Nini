@@ -131,6 +131,22 @@ export function SessionsScreen({
     <View style={styles.flex}>
       <View style={styles.toolbar}>
         <Text style={styles.toolbarTitle}>{t('session.title')}</Text>
+        {onOpenSettings ? (
+          <Pressable
+            onPress={onOpenSettings}
+            accessibilityRole="button"
+            accessibilityLabel={t('settings.title')}
+            testID="sessions-settings"
+            style={({ pressed }) => [
+              styles.toolSettings,
+              pressed ? styles.toolButtonPressed : null,
+            ]}
+          >
+            <Text style={styles.toolSettingsGlyph}>⚙</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      <View style={styles.toolbarRow}>
         <View style={styles.toolbarActions}>
           {projectFilterVisible ? (
             <Pressable
@@ -205,19 +221,6 @@ export function SessionsScreen({
               <Text style={styles.newButtonText}>{t('mobile.sessions.new')}</Text>
             )}
           </Pressable>
-          {onOpenSettings ? (
-            <Pressable
-              onPress={onOpenSettings}
-              accessibilityRole="button"
-              accessibilityLabel={t('settings.title')}
-              style={({ pressed }) => [
-                styles.toolButton,
-                pressed ? styles.toolButtonPressed : null,
-              ]}
-            >
-              <Text style={styles.toolButtonText}>⚙ {t('settings.title')}</Text>
-            </Pressable>
-          ) : null}
         </View>
       </View>
 
@@ -308,8 +311,30 @@ const makeStyles = (colors: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.md,
+      paddingTop: spacing.md,
+      paddingBottom: spacing.xs,
       gap: spacing.sm,
+    },
+    toolbarRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: spacing.lg,
+      paddingBottom: spacing.md,
+    },
+    toolSettings: {
+      marginLeft: 'auto',
+      width: 36,
+      height: 36,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: 18,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.line,
+    },
+    toolSettingsGlyph: {
+      fontSize: 17,
+      color: colors.text,
     },
     toolbarTitle: {
       fontSize: 20,

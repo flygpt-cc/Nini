@@ -45,8 +45,10 @@ test('appearance uses the same theme + language choices', () => {
 
 test('one settings entry on the phone and in the iPad sidebar', () => {
   assert.match(app, /name: 'settings'/);
-  assert.match(app, /onOpenSettings=\{\(\) => setScreen\(\{ name: 'settings' \}\)\}/);
+  assert.match(app, /onOpenSettings=\{openSettings\}/);
   assert.match(phone, /onOpenSettings/);
+  assert.match(phone, /testID="sessions-settings"/);
+  assert.match(app, /setScreen\(settingsReturn\)/);
   assert.match(sidebar, /onOpenSettings/);
   // 设置入口在会话顶栏最右侧（Web/桌面同一约定）。
   assert.match(chat, /onOpenSettings/);
