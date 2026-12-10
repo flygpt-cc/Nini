@@ -1,4 +1,5 @@
 import type { ChannelPort, LeaderLockPort } from '../domain/ports';
+import { backgroundTimeout } from '../kernel/timer-lifetime';
 
 /**
  * tab-coordinator (application layer, order 2) — §11.3, P1-4.
@@ -50,8 +51,23 @@ export interface CoordinatorTimer {
   clearTimeout(handle: unknown): void;
 }
 
+/**
+ * The **default** clock: both timers it arms are background (`T638`).
+ *
+ *   - heartbeat (`#startHeartbeat`) — "tell the other tabs I am still here, 500 ms
+ *     from now". Nothing awaits it: `start()` resolves after two microtasks, and
+ *     `post()` is synchronous. A leader whose process has no other work is a tab
+ *     that does not exist; exiting is the honest answer, and the peers notice the
+ *     silence and elect a new writer (§11.3).
+ *   - watchdog (`#startWatchdog`) — "check again in 500 ms whether the leader
+ *     went silent". Same shape: a `setTimeout` callback that re-arms itself.
+ *
+ * Neither is a step inside a caller's `await`, so neither may pin a CLI / test /
+ * script open (`src/kernel/timer-lifetime.ts` has the rule). An injected
+ * `timer` is the caller's own clock and is never unref'd here.
+ */
 const SYSTEM_TIMER: CoordinatorTimer = {
-  setTimeout: (handler, ms) => setTimeout(handler, ms) as unknown,
+  setTimeout: (handler, ms) => backgroundTimeout(handler, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 

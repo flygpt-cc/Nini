@@ -798,6 +798,13 @@ export class ShadowCompareGate {
     this.#lastEventAt = this.#now();
     if (!this.#running) return;
     this.#clearQuietTimer();
+    // Background (`T638`): "sampling is allowed once the stream has been silent
+    // for `quietMs`" is a promise to look later, not a step inside a caller's
+    // `await` — `noteEvent()` is synchronous and `drain()` awaits only the
+    // in-flight window, never this timer. It inherits `write-behind`'s default
+    // clock (`SYSTEM_TIMER`), which is `unref`'d; an injected `timer` is the
+    // caller's clock and is never unref'd. `sampleWindow()` is the foreground
+    // path for a caller that wants a window *now*.
     this.#quietHandle = this.#timer.setTimeout(() => {
       this.#quietHandle = null;
       if (!this.#running) return;

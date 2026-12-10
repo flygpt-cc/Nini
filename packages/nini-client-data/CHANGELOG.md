@@ -6,6 +6,15 @@
 
 ## Unreleased
 
+### 2026-12-11
+
+- `db53ba21` 语义检索补齐后台回填队列与四个指标；part 文本被合并后旧向量立即作废并按新文本重算。存储的会话向量是**未归一化均值 + norm**（余弦下等价，归一化后无法增量回退），披露文案 `SEMANTIC_PRIVACY_DISCLOSURE` 随包导出，设置页须原样展示。
+- `f81a10de` `search({ mode: 'hybrid' })`：会话向量两级召回 + RRF 融合；hybrid 不分页（`cursorUnsupported: true`），降级五态（disabled / no-vectors / dim-mismatch / budget / offline）都返回与关键词逐条一致的页并带 `degraded.reason`。
+- `d7eb730` 删除真的会少数据：服务端 `session.deleted` / `message.deleted` 级联、双水位（7 天 + `applied_seq` 落后 4096）墓碑回收、D13 一次清扫一条语句。
+- `ef28b35` 同步输入容错：单条坏文档（非法时间戳 / BigInt / 循环引用）停放并计数，批次其余提交、`applied_seq` 照常前进，不再出现毒帧永久卡住同步。
+- `6b7989a` **行为变化**：默认时钟里的后台定时器（purge 15min / reconcile 10min / debounce / 心跳 / flush / retry / quiet）改为 `unref`，**只靠这些定时器保活的 Node 进程会在空闲时退出**；`write-gateway` 的 ack 超时保持 ref（它是调用方 `await` 的那一步）。需要常驻的进程请自持 keepalive 或注入 ref 的 clock。
+- `95c26725` schema v5：新增 `part_vectors` / `session_vector` 两张空表；**v4 文件升级是加表、不丢数据**（此前 `ensureSchema` 会把 v4 当旧库 wipe 重建）。
+
 ### 2026-12-10
 
 - `b29f3d9` 连接 pragma 从 schema 里拿出来交给执行器（`opfs-sahpool` 不支持 WAL），事务改成显式的 `begin`/`commit`/`rollback`，`wipeScope` 明确保留 `keys`。

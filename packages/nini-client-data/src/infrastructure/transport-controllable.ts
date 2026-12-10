@@ -4,6 +4,7 @@ import type {
   TransportPort,
   TransportState,
 } from '../domain/ports';
+import { backgroundTimeout } from '../kernel/timer-lifetime';
 
 /**
  * transport-controllable (infrastructure, order 0) — a test double for the
@@ -37,8 +38,23 @@ export interface TransportTimer {
   clearTimeout(handle: unknown): void;
 }
 
+/**
+ * The **default** clock. Its only timer is a delayed frame (`delayNext`), which
+ * is background (`T638`): `emit()` is synchronous and returns `void`, and the
+ * delivery resolves no promise — there is nothing to `await`. A test that cares
+ * about the frame either injects a timer (every transport test does) or keeps
+ * the loop alive with its own wait, during which an unref'd timer still fires on
+ * schedule. Unref'ing it means a forgotten delayed frame cannot pin a test
+ * process open — the same liveness decision a real socket's buffered frame must
+ * not make. An injected `timer` is the caller's clock, unref'd never.
+ *
+ * Consequence, stated so nobody is surprised: a test that awaits a bare promise
+ * which *only* the delayed frame would resolve (no timer of its own) is not a
+ * supported shape here — it must inject a clock. That is a test harness rule,
+ * not a product behaviour; nothing outside `scripts/` uses this double.
+ */
 const SYSTEM_TRANSPORT_TIMER: TransportTimer = {
-  setTimeout: (handler, ms) => setTimeout(handler, ms) as unknown,
+  setTimeout: (handler, ms) => backgroundTimeout(handler, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 

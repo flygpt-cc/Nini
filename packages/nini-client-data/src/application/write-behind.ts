@@ -1,5 +1,6 @@
 import type { HostStorage } from '../domain/ports';
 import type { HostId, Mutation, StoreName } from '../domain/types';
+import { backgroundTimeout } from '../kernel/timer-lifetime';
 
 /**
  * write-behind (application layer, order 2) — §6.4.
@@ -39,9 +40,25 @@ export interface TimerPort {
   clearTimeout(handle: unknown): void;
 }
 
+/**
+ * The **default** clock. Its one timer is the 200 ms batching window (`T638`):
+ * "write whatever has accumulated, a moment from now". Nobody awaits it —
+ * `enqueue` / `enqueueLocal` / `advance` are synchronous and return `void`, and
+ * the flush they trigger is `void this.flushNow()` inside the callback. A caller
+ * that needs the data durable right now calls `flushNow()` itself (§6.4: page
+ * hide / background), which clears this timer first.
+ *
+ * So the window is a promise to write later, not a step inside a call the caller
+ * is waiting on → background, `unref`'d, or a forgotten `stop()` pins a CLI open
+ * for one batch window. An injected `TimerPort` is the caller's clock and is
+ * never unref'd (see `src/kernel/timer-lifetime.ts`).
+ *
+ * Exported, so it is also the default clock of `shadow-compare` (its quiet
+ * window is background for the same reason).
+ */
 export const SYSTEM_TIMER: TimerPort = {
   now: () => Date.now(),
-  setTimeout: (handler, ms) => setTimeout(handler, ms) as unknown,
+  setTimeout: (handler, ms) => backgroundTimeout(handler, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 

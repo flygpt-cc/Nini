@@ -1,4 +1,5 @@
 import type { CoordinatorMessage, TabRole } from './tab-coordinator';
+import { foregroundTimeout } from '../kernel/timer-lifetime';
 
 /**
  * write-gateway (application layer, order 2) — §11.3, R8.
@@ -85,8 +86,27 @@ export interface GatewayTimer {
   clearTimeout(handle: unknown): void;
 }
 
+/**
+ * The **default** clock — deliberately a **referenced** timer, i.e. foreground
+ * (`T638`: verify before batch-unref'ing this one away).
+ *
+ * The only timer here is `#forward()`'s ack timeout. That timer is not "look
+ * again later": it is **the step that answers the caller**. `#forward()` returns
+ * the promise `submit()`/`request()` hands to the app, and that promise settles
+ * on exactly three paths — the leader's `ack`, a role loss (`#onRoleChange`), or
+ * this timeout. On a quiet tab (a follower with no other work) the timeout is
+ * the *only remaining handle*; a pending promise is not a handle at all. Unref
+ * it and Node finds an empty loop and exits mid-await: `await
+ * dataLayer.request(cmd)` never settles, the 「未发送」 receipt this class
+ * promises (§11.3 "un-acked commands are never dropped") is never delivered, and
+ * nothing is printed — a silent hang that looks like a fast, successful exit.
+ * That is why it must stay referenced even though it is a timeout.
+ *
+ * `NINI_UNREF_FOREGROUND=1` forces it to be unref'd only so the negative proof
+ * can reproduce that defect on demand (`src/kernel/timer-lifetime.ts`).
+ */
 const SYSTEM_TIMER: GatewayTimer = {
-  setTimeout: (handler, ms) => setTimeout(handler, ms) as unknown,
+  setTimeout: (handler, ms) => foregroundTimeout(handler, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 

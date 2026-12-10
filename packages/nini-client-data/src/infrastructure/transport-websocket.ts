@@ -5,6 +5,7 @@ import type {
   TransportState,
 } from '../domain/ports';
 import type { TransportTimer } from './transport-controllable';
+import { backgroundTimeout } from '../kernel/timer-lifetime';
 
 /**
  * transport-websocket (infrastructure, order 0) — real WebSocket skeleton (§3.2).
@@ -63,8 +64,19 @@ export const WEBSOCKET_DEFAULTS = {
   maxAttempts: 10,
 } as const;
 
+/**
+ * The **default** clock: the reconnect timer is background (`T638`).
+ *
+ * `#scheduleRetry()` waits for "try the socket again in 500 ms / 1 s / 4 s …".
+ * Nothing awaits it: `connect()` returns as soon as `#open()` has built the
+ * socket (it does not wait for `onopen`), and `#scheduleRetry` is called from
+ * `onclose` / a failed factory — both synchronous callbacks. So an app that
+ * stopped caring (or a script that forgot `disconnect()`) must not be pinned
+ * open by the backoff ladder. An injected `timer` is the caller's clock and is
+ * never unref'd.
+ */
 const SYSTEM_TIMER: TransportTimer = {
-  setTimeout: (handler, ms) => setTimeout(handler, ms) as unknown,
+  setTimeout: (handler, ms) => backgroundTimeout(handler, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
