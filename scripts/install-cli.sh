@@ -113,6 +113,129 @@ print(match.group(1))
 PY
 }
 
+# --- native dependency preflight ------------------------------------------
+# A few third-party deps ship only as platform-specific wheels because they wrap
+# Rust/C code (`cryptography` builds a Rust extension). On a platform the project
+# publishes no wheel for, `uv pip install` falls back to a source build, which
+# makes uv fetch a Rust toolchain through `puccinialin`; where that cache is not
+# writable the user gets
+#   PermissionError: [Errno 13] ... rustup-init/rustup-init.lock
+# and never learns the real cause. So probe for a wheel *before* installing and
+# fail with the actual reason — a CLI install must never require a Rust
+# toolchain.
+#
+# Only compiled deps belong in this list. A pure-Python dep that happens to
+# publish just an sdist is fine and must not be probed.
+NATIVE_DEPS="cryptography"
+
+# Print the requirement specifier each native dep resolves to, read from the
+# wheels' own METADATA. That keeps the probe in lockstep with the package's
+# pyproject.toml (and with whatever version a release bundle was built from)
+# instead of duplicating the version range here.
+# $1 = directory holding the wheels that are about to be installed
+native_dep_specs() {
+  python3 - "$1" $NATIVE_DEPS <<'PY'
+import glob
+import os
+import re
+import sys
+import zipfile
+
+wheel_dir = sys.argv[1]
+wanted = [dep.lower().replace("_", "-") for dep in sys.argv[2:]]
+seen = {}
+for path in sorted(glob.glob(os.path.join(wheel_dir, "*.whl"))):
+    try:
+        with zipfile.ZipFile(path) as zf:
+            metas = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+            if not metas:
+                continue
+            text = zf.read(metas[0]).decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 - a broken wheel is the install's problem, not ours
+        continue
+    for line in text.splitlines():
+        if not line.lower().startswith("requires-dist:"):
+            continue
+        req = line.split(":", 1)[1].strip()
+        if ";" in req:
+            req, marker = req.split(";", 1)
+            if "extra" in marker:  # optional deps are not installed by default
+                continue
+            req = req.strip()
+        match = re.match(r"([A-Za-z0-9_.\-]+)\s*(.*)$", req)
+        if not match:
+            continue
+        name = match.group(1).lower().replace("_", "-")
+        if name in wanted and name not in seen:
+            seen[name] = name + (" " + match.group(2).strip() if match.group(2).strip() else "")
+for dep in wanted:
+    if dep in seen:
+        print(seen[dep])
+PY
+}
+
+native_preflight_fail() { # $1 = requirement, $2 = uv output
+  local out="$2" hint
+  printf '%s\n' "$out" | sed 's/^/    /' >&2
+  if [[ "$(uname -s)" = "Darwin" && "$(uname -m)" = "x86_64" ]]; then
+    hint="Intel macOS (x86_64) is supported only up to 48.x; see docs/FAQ.md"
+  else
+    hint="no published wheel for this platform; docs/FAQ.md lists the supported versions"
+  fi
+  die "this platform has no prebuilt wheel for $1
+       $hint
+       (a source build is not attempted on purpose: it would need a Rust
+       toolchain, which installing the CLI must not require)"
+}
+
+# Abort with a human message instead of letting uv try to compile.
+# $1 = directory holding the wheels that are about to be installed
+native_preflight() {
+  local srcdir="$1" venv specs spec out
+  specs="$(native_dep_specs "$srcdir")" || return 0
+  [[ -n "$specs" ]] || return 0
+
+  step "preflight: prebuilt wheels for native deps"
+  venv="$srcdir/.preflight-venv.$$"
+  rm -rf "$venv"
+  # A throwaway venv keeps the probe off $VENV_DIR (a failed probe must leave
+  # the existing install untouched) and gives uv a concrete interpreter whose
+  # platform tags are the ones the real install will use.
+  if ! uv venv --python "$PYTHON_REQ" "$venv" >/dev/null 2>&1; then
+    warn "could not create a probe venv (python $PYTHON_REQ); skipping the wheel preflight"
+    rm -rf "$venv"
+    return 0
+  fi
+
+  while IFS= read -r spec; do
+    [[ -n "$spec" ]] || continue
+    local args=(pip install --dry-run --only-binary :all: --no-deps --find-links "$srcdir")
+    args+=(--python "$venv/bin/python")
+    if [[ -n "$INDEX_URL" ]]; then
+      args+=(--index-url "$INDEX_URL")
+    fi
+    say "  probing: $spec"
+    if ! out="$(uv "${args[@]}" "$spec" 2>&1)"; then
+      rm -rf "$venv"
+      case "$out" in
+        *"no usable wheels"*|*"building from source is disabled"*)
+          native_preflight_fail "$spec" "$out" ;;
+        *)
+          # Not a wheel problem (index unreachable, TLS, auth...): say nothing
+          # about platforms and let the real install report its own error —
+          # a network blip must never be blamed on the CPU architecture.
+          warn "wheel preflight for '$spec' did not complete; continuing"
+          printf '%s\n' "$out" | sed 's/^/    /' >&2
+          return 0
+          ;;
+      esac
+    fi
+  done <<<"$specs"
+
+  rm -rf "$venv"
+  say "  ok: $(printf '%s' "$specs" | tr '\n' ' ')"
+}
+
 # --- shared install path ---------------------------------------------------
 # $1 = directory containing wheels, $2 = version to pin ("" = whatever is newest)
 #
@@ -138,6 +261,11 @@ install_from_wheels() {
   }
 
   rm -rf "$backup"
+
+  # Run before the live venv is moved aside: a machine with no wheel for this
+  # platform fails here with a readable reason and keeps its working install.
+  native_preflight "$srcdir"
+
   mkdir -p "$(dirname "$VENV_DIR")"
   if [[ -d "$VENV_DIR" ]]; then
     mv "$VENV_DIR" "$backup"
@@ -150,7 +278,10 @@ install_from_wheels() {
     restore_venv
     die "uv venv failed (python $PYTHON_REQ)"
   fi
+  # Never compile a native dep: with --only-binary for these, a missing platform
+  # wheel is a plain resolution error instead of "uv downloads a Rust toolchain".
   local pip_args=(pip install --python "$VENV_DIR/bin/python" --find-links "$srcdir")
+  pip_args+=(--only-binary "$(printf '%s' "$NATIVE_DEPS" | tr ' ' ',')")
   if [[ -n "$INDEX_URL" ]]; then
     say "  index: $INDEX_URL"
     pip_args+=(--index-url "$INDEX_URL")

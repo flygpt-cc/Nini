@@ -30,6 +30,14 @@
 
 ### Fixed
 
+- installing on an **Intel Mac (x86_64)** no longer dies on a Rust toolchain:
+  `cryptography` is capped at `<49` because 49.0 dropped the macOS x86_64 wheel,
+  so `>=49` forced a source build, which made uv fetch rustup and surface as
+  `PermissionError: … rustup-init/rustup-init.lock`. The installer also probes
+  for a prebuilt wheel before touching anything and refuses with
+  「this platform has no prebuilt wheel for …」 instead of compiling
+  (docs/FAQ.md §15)
+
 - every tag now publishes the **CLI install channel** (`latest.json` / `install.sh`
   / `dl/<version>/`): nothing did, so `curl … install.sh` served 0.4.11 while the
   daemon was already 0.4.23 and a new machine installed the old build

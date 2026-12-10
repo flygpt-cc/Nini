@@ -1,6 +1,6 @@
 # FAQ
 
-15 个真实问题。每条答案都能在仓库代码或文档里找到依据；括号里给的是路径，不是猜测。
+16 个真实问题。每条答案都能在仓库代码或文档里找到依据；括号里给的是路径，不是猜测。
 
 ---
 
@@ -289,7 +289,43 @@ Python 的 CLI / service 理论上能在 Windows 上跑，但仓库没有支持�
 
 ---
 
-## 15. 如何贡献？
+## 15. Intel Mac（x86_64）还能装吗？
+
+能，但依赖里有一条与机型相关的上限：`cryptography` 到 **48.x** 为止。
+
+`cryptography` 从 49.0 起只为 macOS 出 **arm64** wheel，Intel 能用的
+`macosx_10_9_universal2` wheel 停在 48.0.1。所以 `apps/nini-service/pyproject.toml` 写的是
+`cryptography>=48,<49`：如果写 `>=49`，uv 在这类机器上找不到预编译包，只能退到源码编译，
+而编译需要 Rust 工具链 —— 装一个 CLI 不该要求用户先装 rustup。
+
+先确认自己的机器：
+
+```bash
+uname -m                             # x86_64 = Intel；arm64 = Apple Silicon
+sysctl -n machdep.cpu.brand_string   # 例：Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz
+```
+
+真的遇到「这个平台没有 wheel」时，安装脚本会在动现有安装之前停下，报的是根因：
+
+```
+install-cli: this platform has no prebuilt wheel for cryptography <49,>=48
+             Intel macOS (x86_64) is supported only up to 48.x; see docs/FAQ.md
+```
+
+（在没有这道预检的版本里，同样的场景用户看到的是
+`PermissionError: [Errno 13] ... /puccinialin/rustup-init/rustup-init.lock` ——
+uv 在后台自己抓 Rust 工具链时撞上缓存锁，完全看不出是「你的平台没有预编译包」。）
+
+Apple Silicon 与 Linux 不受这条限制（49+ 有 arm64 wheel）。等产品明确放弃 Intel Mac 之后，
+再把上限抬到 49。
+
+依据：`apps/nini-service/pyproject.toml`（依赖与注释）；`scripts/install-cli.sh`
+（`native_preflight` / `native_dep_specs`）；PyPI 上 `cryptography` 48.0.1 与 51.0.1 的
+wheel 列表（48.0.1 含 `macosx_10_9_universal2`，51.0.1 只有 `macosx_11_0_arm64`）。
+
+---
+
+## 16. 如何贡献？
 
 先读 [`CONTRIBUTING.md`](../CONTRIBUTING.md)。最短版本：
 

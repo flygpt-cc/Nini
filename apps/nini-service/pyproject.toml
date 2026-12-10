@@ -22,7 +22,12 @@ dependencies = [
     "nini-core",
     "nini-client",
     "nini-adapter",
-    "cryptography>=51.0.0",
+    # Capped on purpose: cryptography 49.0 dropped the macOS x86_64 wheel
+    # (49+ ships arm64 only), so `>=49` forces a source build on Intel Macs —
+    # which needs a Rust toolchain most CLI users do not have. 48.x is the last
+    # line with a `macosx_10_9_universal2` wheel. Raise this cap only when we
+    # intentionally drop x86_64 macOS support (see docs/FAQ.md).
+    "cryptography>=48,<49",
 ]
 
 [project.urls]
