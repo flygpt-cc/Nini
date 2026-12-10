@@ -688,7 +688,7 @@ function openDatabase(factory: IDBFactory, name: string, version: number): Promi
 /**
  * Bring an opened database to `DB_VERSION`, one rung at a time. `oldVersion` is
  * the version the file is at now, so a v2 file and a v3 file take different
- * paths — and both end at v4.
+ * paths — and both end at the shared `DB_VERSION` (v5 as of this build).
  *
  * **v2 → v3 (rebuild, data lost by design).** The 17 host-scoped stores change
  * their key path, and a key path cannot be changed in place, so:
@@ -714,12 +714,18 @@ function openDatabase(factory: IDBFactory, name: string, version: number): Promi
  * nothing, so it does not. The added set is `SCHEMA_INDEXES` minus what the store
  * already has, so the same declaration serves both rungs.
  *
- * Both rungs run as `if (oldVersion < n)` in ascending order, never `else if`:
- * that is what makes a v2 file climb the whole chain (v2 → v3 → v4) in one
- * `versionchange` transaction, and it is idempotent for a fresh database whose
- * stores were created with the full index set already.
+ * **v4 → v5 (no-op for IndexedDB, every row kept).** v5 adds only the two vector
+ * tables (`part_vectors`, `session_vector`) to **SQLite**; IndexedDB has no
+ * vector store (the Web end's recall runs over SQLite when it exists and is
+ * honestly `none` until then). So there is no rung to run here — a v4 file just
+ * climbs to `DB_VERSION` and re-stamps `meta.schema_version`, keeping every row.
  *
- * Step 6 always runs, on every rung: stamp `meta.schema_version = DB_VERSION`.
+ * Both rebuild rungs run as `if (oldVersion < n)` in ascending order, never
+ * `else if`: that is what makes a v2 file climb the whole chain (v2 → v3 → v4 →
+ * v5) in one `versionchange` transaction, and it is idempotent for a fresh
+ * database whose stores were created with the full index set already.
+ *
+ * The stamp always runs, on every rung: `meta.schema_version = DB_VERSION`.
  */
 function upgradeSchema(
   db: IDBDatabase,

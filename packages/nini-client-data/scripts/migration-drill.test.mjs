@@ -390,7 +390,7 @@ test('migration drill: v3 → v4 only adds the eight indexes — every row is ke
   assert.equal(schema.version, SCHEMA_VERSION);
   assert.equal(schema.version, DB_VERSION);
   const versionRow = schema.stores.meta.docs.find((row) => row.key === 'schema_version');
-  assert.equal(versionRow.value, SCHEMA_VERSION, 'meta.schema_version is the number 4');
+  assert.equal(versionRow.value, SCHEMA_VERSION, 'meta.schema_version is the shared number');
 
   // ② nothing was wiped: every store the v4 delta touches keeps its row…
   for (const store of Object.keys(V4_ADDED_INDEXES)) {

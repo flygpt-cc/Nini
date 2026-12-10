@@ -35,10 +35,12 @@ import {
   buildMigrateV2ToV3Sql,
   buildMigrateV3ToV4Sql,
   buildSchemaSql,
+  countStatements,
   RETAINED_TABLES,
   REBUILT_TABLES,
   SEARCH_TABLES,
   sqliteDir,
+  VECTOR_TABLES,
   WIPED_TABLES_V4,
 } from './emit-sql-assets.mjs';
 import { createFakeIndexedDB } from './fake-indexeddb.mjs';
@@ -101,6 +103,15 @@ const opened = async (target) => {
 const put = (store, key, doc) => ({ store, key, op: 'put', doc });
 const ids = (rows) => rows.map((row) => row.id);
 
+/**
+ * The table names `schema.sql` declares, parsed out of the authoritative file.
+ * Used so the "which tables exist" assertion (and the table/index counts) are
+ * derived, not a literal list that has to be edited every time a table lands
+ * (v5 added two and this suite needed no hand-maintained table list).
+ */
+const declaredTablesOf = (sql) =>
+  [...sql.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((match) => match[1]);
+
 /** Wraps a driver so a test can assert *how* the storage talked to SQLite. */
 function recording(executor) {
   const calls = { exec: [], get: [], all: [], run: [] };
@@ -143,7 +154,7 @@ runStorageContract(
 
 /* ================================================= 2. schema.sql is the schema */
 
-test('sqlite: schema.sql materialises exactly the 26 tables and 28 indexes (25 shared read indexes + 3 search-side)', async () => {
+test('sqlite: schema.sql materialises exactly the tables and indexes it declares (v5 adds two index-less tables)', async () => {
   const storage = await opened(':memory:');
   const db = storage.executor;
 
@@ -157,8 +168,8 @@ test('sqlite: schema.sql materialises exactly the 26 tables and 28 indexes (25 s
     .filter((name) => !name.startsWith('parts_fts'));
   assert.deepEqual(
     tables,
-    [...STORE_NAMES, ...SEARCH_TABLES].sort(),
-    'one table per STORE_NAME plus the four search-side tables (schema v4, §5.2) — nothing extra',
+    declaredTablesOf(SCHEMA_SQL).sort(),
+    'exactly the tables schema.sql declares — one per STORE_NAME + four search-side + two vector tables, nothing extra',
   );
 
   const indexes = await db.all(
@@ -166,9 +177,8 @@ test('sqlite: schema.sql materialises exactly the 26 tables and 28 indexes (25 s
   );
   assert.equal(
     indexes.length,
-    28,
-    '25 read indexes both ends share (24 host-prefixed + parts.identity_key)' +
-      ' + hosts.slot (partial UNIQUE) + search_docs(host_id, session_id) + search_docs.storage_key (UNIQUE)' +
+    countStatements(SCHEMA_SQL).indexes,
+    'every CREATE INDEX in schema.sql exists (v5 adds no index: 25 shared read + hosts.slot + two search_docs)' +
       ' — parts(host_id, message_id) was removed on measurement (T628), see schema.sql',
   );
 
@@ -219,8 +229,36 @@ test('sqlite: schema.sql materialises exactly the 26 tables and 28 indexes (25 s
     'a freshly opened database has an empty index, not a stale one',
   );
 
-  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 4);
+  assert.equal(
+    (await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
+    SQLITE_SCHEMA_VERSION,
+  );
   assert.equal((await db.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
+
+  // v5: the two vector tables exist and carry the composite primary keys the
+  // design needs (a re-embed under a new model is a *new* row, so `model` is
+  // part of the key). Asserted through the pragmas, not the DDL text.
+  const partVectorPk = (await db.all('PRAGMA table_info(part_vectors)'))
+    .filter((row) => Number(row.pk) > 0)
+    .sort((a, b) => Number(a.pk) - Number(b.pk))
+    .map((row) => row.name);
+  assert.deepEqual(partVectorPk, ['storage_key', 'model'], 'part_vectors PK is (storage_key, model)');
+  const sessionVectorPk = (await db.all('PRAGMA table_info(session_vector)'))
+    .filter((row) => Number(row.pk) > 0)
+    .sort((a, b) => Number(a.pk) - Number(b.pk))
+    .map((row) => row.name);
+  assert.deepEqual(
+    sessionVectorPk,
+    ['host_id', 'session_id', 'model'],
+    'session_vector PK is (host_id, session_id, model)',
+  );
+  for (const table of VECTOR_TABLES) {
+    const columns = (await db.all(`PRAGMA table_info(${table})`)).map((row) => row.name);
+    for (const column of ['model', 'dim', 'vec', 'norm']) {
+      assert.ok(columns.includes(column), `${table}.${column} is a column`);
+    }
+    assert.equal(Number((await db.get(`SELECT count(*) AS n FROM ${table}`)).n), 0, `${table} starts empty`);
+  }
   await storage.close();
 });
 
@@ -376,13 +414,17 @@ test('sqlite: applySchema() runs twice without throwing (every statement is IF N
   const indexes = await executor.all(
     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'",
   );
-  assert.equal(indexes.length, 28, 'a second run neither duplicates nor drops an index');
+  assert.equal(
+    indexes.length,
+    countStatements(SCHEMA_SQL).indexes,
+    'a second run neither duplicates nor drops an index',
+  );
   assert.equal(
     (await executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
-    4,
-    'the version is still the number 4',
+    SQLITE_SCHEMA_VERSION,
+    'the version is the shared number',
   );
-  assert.equal((await executor.get('PRAGMA user_version')).user_version, 4);
+  assert.equal((await executor.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
   const hostSlot = (await executor.all('PRAGMA table_info(parts)')).filter((row) => row.name === 'host_slot');
   assert.equal(hostSlot.length, 1, 'host_slot appears exactly once — no duplicate column from a second pass');
 });
@@ -454,8 +496,8 @@ test('sqlite: the embedded SQL, the committed .sql files and the schema are one 
   const migrateV4Pragmas = codeOnlyOf(MIGRATE_V3_V4_BODY).match(/PRAGMA[^;]*/gi) ?? [];
   assert.deepEqual(
     migrateV4Pragmas.map((pragma) => pragma.trim().toUpperCase()),
-    ['PRAGMA USER_VERSION = 4'],
-    'user_version is the only pragma in the v3 → v4 script too',
+    [`PRAGMA USER_VERSION = ${SCHEMA_VERSION}`],
+    'user_version is the only pragma in the v3 → v4 script too, and it is the shared version',
   );
   // Pragmas live with the executor, one list per VFS.
   assert.deepEqual(PRAGMAS.file, [
@@ -878,8 +920,8 @@ test('sqlite: wipeScope empties the data stores but keeps the account-wide four'
   assert.equal(Number((await storage.executor.get("SELECT count(*) AS n FROM keys WHERE key_id = 'k1'")).n), 1);
   assert.equal(
     (await storage.executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
-    4,
-    'the schema version is the number 4, the version SQLite migrates to',
+    SQLITE_SCHEMA_VERSION,
+    'the schema version is the shared number, the version SQLite migrates to',
   );
   assert.equal(await view.getCursor(), undefined, 'the cursor is data');
 
@@ -940,7 +982,7 @@ function buildV2Database(file) {
   driver.close();
 }
 
-test('sqlite: a v2 file is rebuilt through v3 and lands at v4, keeping keys/meta/user_prefs/projects', async () => {
+test('sqlite: a v2 file is rebuilt through v3 and lands at the current version, keeping keys/meta/user_prefs/projects', async () => {
   const file = freshPath();
   buildV2Database(file);
 
@@ -956,8 +998,11 @@ test('sqlite: a v2 file is rebuilt through v3 and lands at v4, keeping keys/meta
   for (const store of ['keys', 'user_prefs', 'projects']) {
     assert.equal(Number((await db.get(`SELECT count(*) AS n FROM ${store}`)).n), 1, `${store} preserved`);
   }
-  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 4);
-  assert.equal((await db.get('PRAGMA user_version')).user_version, 4);
+  assert.equal(
+    (await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
+    SQLITE_SCHEMA_VERSION,
+  );
+  assert.equal((await db.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
   assert.equal(
     Number((await db.get("SELECT value FROM meta WHERE key = 'data_epoch'")).value),
     1,
@@ -1091,7 +1136,7 @@ function buildV3Database(file) {
   driver.close();
 }
 
-test('sqlite: a v3 file is wiped to v4 — 18 host tables + search side, keys kept, hosts rebuilt with slot', async () => {
+test('sqlite: a v3 file is wiped to the current version — 18 host tables + search side, keys kept, hosts rebuilt with slot', async () => {
   const file = freshPath();
   buildV3Database(file);
 
@@ -1119,9 +1164,12 @@ test('sqlite: a v3 file is wiped to v4 — 18 host tables + search side, keys ke
   );
 
   // ③ the version stamp, both carriers, as numbers.
-  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 4);
-  assert.equal((await db.get('PRAGMA user_version')).user_version, 4);
-  assert.equal(SQLITE_SCHEMA_VERSION, 4);
+  assert.equal(
+    (await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
+    SQLITE_SCHEMA_VERSION,
+  );
+  assert.equal((await db.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
+  assert.equal(SQLITE_SCHEMA_VERSION, SCHEMA_VERSION);
 
   // ④ `meta.data_epoch += 1`: every host history is now stale (§13.6), so
   //    `needs_resync(host) := hosts.data_epoch < meta.data_epoch` is true for the
@@ -1170,7 +1218,7 @@ test('sqlite: a v3 file is wiped to v4 — 18 host tables + search side, keys ke
   await storage.close();
 
   const second = await opened(file);
-  assert.equal((await second.for(HOST0).scan('sessions')).length, 1, 'a v4 file is never wiped twice');
+  assert.equal((await second.for(HOST0).scan('sessions')).length, 1, 'a current file is never wiped twice');
   assert.equal(
     Number((await second.executor.get(`SELECT value FROM meta WHERE key = '${DATA_EPOCH_KEY}'`)).value),
     1,
@@ -1184,8 +1232,101 @@ test('sqlite: a v3 file is wiped to v4 — 18 host tables + search side, keys ke
   await applySchema(third.executor);
   await applySchema(third.executor);
   assert.equal((await third.for(HOST0).scan('sessions')).length, 1);
-  assert.equal((await third.executor.get('PRAGMA user_version')).user_version, 4);
+  assert.equal((await third.executor.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
   await third.close();
+});
+
+/* ===================================== 9c. offline v4 → v5 (additive, no wipe) */
+
+/**
+ * A **v4** database: every v4 table, no v5 vector table, `user_version = 4`.
+ *
+ * Built from the current DDL and then the two v5-only tables are dropped — that
+ * is exactly a v4 file, because v5 added only those two tables (no column, no
+ * index, no change to any existing table). Seeded with live rows in every layer
+ * a mistaken wipe would destroy.
+ */
+function buildV4Database(file) {
+  const driver = new NodeSqlExecutor({ path: file, pragmas: false });
+  driver.exec(buildSchemaSql());
+  driver.exec('DROP TABLE IF EXISTS part_vectors; DROP TABLE IF EXISTS session_vector;');
+
+  driver.run(
+    "INSERT INTO sessions (storage_key, host_id, id, updated_at, status, doc) VALUES ('h1:ses_1','h1','ses_1','2026-12-01','idle','{}')",
+  );
+  for (let i = 0; i < 30; i += 1) {
+    driver.run(
+      `INSERT INTO messages (storage_key, host_id, id, session_id, created_at, seq, doc)
+       VALUES ('h1:msg_${i}','h1','msg_${i}','ses_1','2026-12-01',${i},'{}')`,
+    );
+    driver.run(
+      `INSERT INTO parts (storage_key, host_id, id, message_id, session_id, part_seq, identity_key, text, doc)
+       VALUES ('h1:prt_${i}','h1','prt_${i}','msg_${i}','ses_1',0,NULL,'text ${i}','{}')`,
+    );
+  }
+  driver.run("INSERT INTO keys VALUES ('k1','cipher:v4:wrapped')");
+  driver.run("INSERT INTO hosts (host_id, slot, data_epoch, doc) VALUES ('h1', 0, 1, '{}')");
+  driver.run("INSERT INTO meta VALUES ('schema_version', 4)");
+  driver.run("INSERT INTO meta VALUES ('data_epoch', 1)");
+  driver.run("INSERT INTO meta VALUES ('device_id', 'dev_v4')");
+  driver.exec('PRAGMA user_version = 4');
+  driver.close();
+}
+
+test('sqlite: a v4 file gains the two vector tables additively — no row lost, no epoch bump', async () => {
+  const file = freshPath();
+  buildV4Database(file);
+
+  // It really is a v4 file: the two v5 tables are absent before `open()`.
+  const before = new NodeSqlExecutor({ path: file, pragmas: false });
+  assert.equal(
+    Number(
+      before.get(
+        "SELECT count(*) AS n FROM sqlite_master WHERE name IN ('part_vectors','session_vector')",
+      ).n,
+    ),
+    0,
+    'a v4 file has no vector tables yet',
+  );
+  assert.equal(before.get('PRAGMA user_version').user_version, 4);
+  const messagesBefore = Number(before.get('SELECT count(*) AS n FROM messages').n);
+  const partsBefore = Number(before.get('SELECT count(*) AS n FROM parts').n);
+  before.close();
+  assert.equal(messagesBefore, 30, 'the fixture really holds dozens of rows');
+
+  // `open()` must take the **additive** path for a v4 file (applySchema), not the
+  // wipe ladder: only v2/v3 need a destructive rebuild.
+  const storage = await opened(file);
+  const db = storage.executor;
+
+  // ① nothing was wiped: the rows are exactly the rows that were there.
+  assert.equal(Number((await db.get('SELECT count(*) AS n FROM messages')).n), messagesBefore);
+  assert.equal(Number((await db.get('SELECT count(*) AS n FROM parts')).n), partsBefore);
+  assert.equal((await db.get('SELECT doc FROM keys WHERE key_id = ?', ['k1'])).doc, 'cipher:v4:wrapped');
+  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'device_id'")).value, 'dev_v4');
+
+  // ② the two new tables exist and start empty.
+  for (const table of VECTOR_TABLES) {
+    assert.equal(Number((await db.get(`SELECT count(*) AS n FROM ${table}`)).n), 0, `${table} created empty`);
+  }
+
+  // ③ both version carriers are at the shared number.
+  assert.equal(
+    (await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
+    SQLITE_SCHEMA_VERSION,
+  );
+  assert.equal((await db.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
+
+  // ④ add-only means the resync epoch did not move (a wipe would have bumped it).
+  assert.equal(Number((await db.get("SELECT value FROM meta WHERE key = 'data_epoch'")).value), 1);
+  await storage.close();
+
+  // ⑤ a second open also keeps every row — guards against the ladder re-running
+  //    the wipe because a stamp drifted.
+  const again = await opened(file);
+  assert.equal(Number((await again.executor.get('SELECT count(*) AS n FROM messages')).n), messagesBefore);
+  assert.equal((await again.executor.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
+  await again.close();
 });
 
 test('sqlite: a v3 file whose version stamp is missing is recognised by shape, not treated as fresh', async () => {
@@ -1202,15 +1343,20 @@ test('sqlite: a v3 file whose version stamp is missing is recognised by shape, n
   unstamp.close();
 
   const storage = await opened(file);
-  assert.equal((await storage.executor.get('PRAGMA user_version')).user_version, 4);
+  assert.equal((await storage.executor.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
   assert.equal(
     (await storage.executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
-    4,
+    SQLITE_SCHEMA_VERSION,
     'the stamp is written back',
   );
   const hostsColumns = (await storage.executor.all('PRAGMA table_info(hosts)')).map((row) => row.name);
-  assert.ok(hostsColumns.includes('slot'), 'hosts was rebuilt at v4, not left at v3');
+  assert.ok(hostsColumns.includes('slot'), 'hosts was rebuilt at v4+, not left at v3');
   assert.equal(Number((await storage.executor.get('SELECT count(*) AS n FROM sessions')).n), 0, 'and it wiped');
+  // The rebuild recreates the *current* DDL, so the two v5 vector tables exist
+  // (empty) even though this file started at v3.
+  for (const table of VECTOR_TABLES) {
+    assert.equal(Number((await storage.executor.get(`SELECT count(*) AS n FROM ${table}`)).n), 0, `${table} exists, empty`);
+  }
   await storage.close();
 });
 

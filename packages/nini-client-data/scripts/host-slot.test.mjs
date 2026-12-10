@@ -33,6 +33,7 @@ import test from 'node:test';
 import { installWatchdog } from './_watchdog.mjs';
 
 import { buildPackageWithSqlite, loadSqlitePackage } from './_build-sqlite.mjs';
+import { countStatements } from './emit-sql-assets.mjs';
 
 // T629: bound every test run — a leaked listener (or any open handle) would
 // otherwise keep the event loop alive and hang the serial batch forever.
@@ -47,6 +48,7 @@ const {
   SqliteStorage,
   applySchema,
   createNodeSqliteStorage,
+  SCHEMA_SQL,
 } = await loadSqlitePackage(outDir);
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'nini-host-slot-'));
@@ -500,7 +502,11 @@ test('slot: parts.host_slot is NOT NULL and applySchema() is still idempotent', 
   const indexes = await executor.all(
     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'",
   );
-  assert.equal(indexes.length, 28, 'the second applySchema() neither duplicated nor dropped an index');
+  assert.equal(
+    indexes.length,
+    countStatements(SCHEMA_SQL).indexes,
+    'the second applySchema() neither duplicated nor dropped an index',
+  );
 });
 
 test('slot: a file-backed storage keeps the cached number across reopen', async () => {

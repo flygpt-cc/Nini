@@ -22,5 +22,10 @@
  *
  * Bumping it means bumping every migration ladder in the same commit, which is
  * the point: the number is not allowed to drift per adapter again.
+ *
+ * v5 adds the two vector tables (`part_vectors`, `session_vector`, §14.13) and
+ * nothing else: no column, no index, no store. A v4 file upgrades to it by
+ * `applySchema()` — every statement is `CREATE … IF NOT EXISTS`, so the tables
+ * are simply added and the rows are kept — never by the v3 wipe ladder.
  */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;

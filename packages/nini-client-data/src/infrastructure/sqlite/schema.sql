@@ -1,4 +1,4 @@
--- client-data · SQLite schema v4
+-- client-data · SQLite schema v5
 -- =============================================================================
 -- The single source of truth for the local database, shared by:
 --
@@ -8,11 +8,13 @@
 -- For the 22 business stores it is a 1:1 translation of IndexedDB v3
 -- (`storage-indexeddb.ts`: STORE_NAMES + SCHEMA_INDEXES), plus eight
 -- SQLite-only host indexes. v4 adds the search side: two partition columns and
--- four `search_*` tables (design §5, ADR-0052).
+-- four `search_*` tables (design §5, ADR-0052). v5 adds the two vector tables
+-- (`part_vectors`, `session_vector`, §14.13) and no index.
 --
--- Table count 26, index count 29 — 18 from IndexedDB + 8 host indexes (see
--- below, both v3) + v4's three: `hosts_slot` (partial UNIQUE),
--- `search_docs_host_session`, `search_docs_storage_key` (UNIQUE).
+-- Table count 28, index count 28 — the index set is unchanged from v4 (v5 adds
+-- two index-less tables). The 28 indexes are the 25 read indexes both ends
+-- share + `hosts_slot` (partial UNIQUE) + the two `search_docs` indexes
+-- (`host_session`, `storage_key` UNIQUE).
 --
 -- `parts_fts` is deliberately **not** in this file: it is
 -- `CREATE VIRTUAL TABLE … USING fts5(…, tokenize='trigram')`, which only exists
@@ -361,10 +363,11 @@ CREATE TABLE IF NOT EXISTS keys (
   doc    TEXT NOT NULL
 );
 
--- `value` is INTEGER on purpose: `schema_version` is the number 4 on every
--- implementation (IndexedDB stores a number, and `=== 4` must hold). SQLite's
--- INTEGER affinity keeps non-numeric values (ops-gate writes `'shadow'`) intact
--- as TEXT, so this is a type hint for the version row, not a restriction.
+-- `value` is INTEGER on purpose: `schema_version` is a **number** on every
+-- implementation (IndexedDB stores a number, and a strict `===` against the
+-- shared `SCHEMA_VERSION` must hold). SQLite's INTEGER affinity keeps
+-- non-numeric values (ops-gate writes `'shadow'`) intact as TEXT, so this is a
+-- type hint for the version row, not a restriction.
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value INTEGER NOT NULL
@@ -503,4 +506,56 @@ CREATE TABLE IF NOT EXISTS search_slots (
   host_id    TEXT PRIMARY KEY,
   slot       INTEGER NOT NULL,
   next_local INTEGER NOT NULL DEFAULT 0
+);
+
+-- --------------------------------------------------- vectors (v5, §14.13)
+--
+-- The semantic-search side: one embedding per `parts` row and one per session.
+-- Both are **derived, rebuildable** data — always recomputable from the text of
+-- a `parts` row — so a wipe of a host's history may drop them alongside it, and
+-- they appear in the v3 → v4 rebuild's drop list for exactly that reason.
+--
+-- `model` is part of the PRIMARY KEY, never an updated-in-place column: a
+-- re-embed with a different model is a **new row**, so the old vector stays
+-- until the new model has backfilled every part (§14.13 #4). Overwriting would
+-- make a half-finished model switch silently lose recall for every row it had
+-- not reached yet.
+--
+-- `vec` is a BLOB of little-endian float32 — a shape every end can read and
+-- write with a plain DataView (Node, the Rust adapter, the browser wasm build).
+-- `dim` is stored rather than inferred from `length(vec) / 4`, and `norm` is
+-- stored rather than recomputed so a recall pass is a dot product plus one
+-- divide instead of a per-query square root over the whole vector.
+--
+-- `part_vectors.storage_key` is the row's `<host>:<raw>` key (the same shape
+-- `parts.storage_key` uses), so a session's parts are `… WHERE storage_key IN`.
+--
+-- `session_vector.source_count` is the number of part vectors averaged into
+-- `vec`. An incremental mean update needs it (`mean' = (mean*n + v)/(n+1)`);
+-- without it the only way to move the mean is a full rescan of the session.
+--
+-- No indexes, on purpose: recall reads the session vectors by host (a small
+-- table, a host scan) and a session's part vectors by `storage_key` (the PK's
+-- leading column). An index has to earn its write cost with a read path — the
+-- rule T628 applied to `parts` — and neither of these has a path yet.
+CREATE TABLE IF NOT EXISTS part_vectors (
+  storage_key TEXT NOT NULL,
+  model       TEXT NOT NULL,
+  dim         INTEGER NOT NULL,
+  vec         BLOB NOT NULL,
+  norm        REAL NOT NULL,
+  updated_at  TEXT,
+  PRIMARY KEY (storage_key, model)
+);
+
+CREATE TABLE IF NOT EXISTS session_vector (
+  host_id      TEXT NOT NULL,
+  session_id   TEXT NOT NULL,
+  model        TEXT NOT NULL,
+  dim          INTEGER NOT NULL,
+  vec          BLOB NOT NULL,
+  norm         REAL NOT NULL,
+  source_count INTEGER NOT NULL DEFAULT 0,
+  updated_at   TEXT,
+  PRIMARY KEY (host_id, session_id, model)
 );

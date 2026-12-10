@@ -62,6 +62,15 @@ export const RETAINED_TABLES = ['keys', 'meta', 'user_prefs', 'projects'];
 export const SEARCH_TABLES = ['search_sessions', 'search_dirty', 'search_docs', 'search_slots'];
 
 /**
+ * The two vector tables (design §14.13, **new in v5**). Like the search side they
+ * are derived, rebuildable data — a host's vectors are worthless once its
+ * history is gone — so the v3 → v4 rebuild drops them too (`IF EXISTS`, a no-op
+ * on a genuine v3 file). A v4 → v5 upgrade does **not** wipe: `applySchema()`
+ * adds the two empty tables and keeps every row.
+ */
+export const VECTOR_TABLES = ['part_vectors', 'session_vector'];
+
+/**
  * The **18** tables a v3 → v4 upgrade wipes: the 17 above **plus `hosts`**.
  *
  * `hosts` is the one that is easy to miss, and it is a P0 if missed: v3 already
@@ -78,14 +87,35 @@ export const WIPED_TABLES_V4 = [...REBUILT_TABLES, 'hosts'];
 
 /**
  * Dropped by the v3 → v4 wipe and not recreated from this list: `parts_fts`
- * (created by `applyCapabilities()`, §5.3) and the four `search_*` tables (the
- * DDL below recreates them, but they are dropped explicitly so a stale ledger
- * cannot outlive the rebuild).
+ * (created by `applyCapabilities()`, §5.3), the four `search_*` tables and the
+ * two `part_vectors` / `session_vector` tables (the DDL below recreates them, but
+ * they are dropped explicitly so a stale derived row cannot outlive the rebuild).
  */
-export const DROPPED_ONLY_V4 = ['parts_fts', ...SEARCH_TABLES];
+export const DROPPED_ONLY_V4 = ['parts_fts', ...SEARCH_TABLES, ...VECTOR_TABLES];
 
 export function readSchemaSql() {
   return readFileSync(path.join(sqliteDir, 'schema.sql'), 'utf8');
+}
+
+/**
+ * The schema version this build speaks, read from its one source of truth —
+ * `src/kernel/schema-version.ts`. Read, never hard-coded: the v3 → v4 rebuild
+ * recreates the *current* DDL (it calls `buildSchemaSql()`), so the version it
+ * stamps must be the same one `schema.sql` declares. A literal `4` here is how
+ * the rebuild would stamp a version whose tables it does not actually have.
+ */
+export function readSchemaVersion() {
+  const source = readFileSync(
+    path.join(sqliteDir, '..', '..', 'kernel', 'schema-version.ts'),
+    'utf8',
+  );
+  const match = /export const SCHEMA_VERSION = (\d+);/.exec(source);
+  if (!match) {
+    throw new Error(
+      'emit-sql-assets: src/kernel/schema-version.ts must export `const SCHEMA_VERSION = <number>`',
+    );
+  }
+  return Number(match[1]);
 }
 
 /**
@@ -124,8 +154,8 @@ export function buildMigrateV2ToV3Body() {
     drops,
     '',
     '-- 2. recreate them from schema.sql — the *current* DDL, so these tables',
-    '--    already carry the v4 columns while the version stamped below is 3: this',
-    '--    file is step 1 of a v2 upgrade and the runtime continues with',
+    '--    already carry the current (v5) columns while the version stamped below is',
+    '--    3: this file is step 1 of a v2 upgrade and the runtime continues with',
     '--    `migrate-v3-v4.sql` inside the same `open()`.',
     buildSchemaSql().trimEnd(),
     '',
@@ -153,12 +183,12 @@ export function buildMigrateV2ToV3Sql() {
     '-- `keys` must survive: deleting it would make the existing ciphertext',
     '-- undecryptable. Run against a stopped database; it is idempotent.',
     '--',
-    '-- NOTE (schema v4): the DDL embedded at step 2 is the *current* schema, so the',
-    '-- tables it creates already carry the v4 columns; the version it stamps is',
-    '-- still 3. That is deliberate: this file is step 1 of a v2 upgrade, and the',
+    '-- NOTE (schema v5): the DDL embedded at step 2 is the *current* schema, so the',
+    '-- tables it creates already carry the current columns; the version it stamps',
+    '-- is still 3. That is deliberate: this file is step 1 of a v2 upgrade, and the',
     '-- runtime continues with `migrate-v3-v4.sql` in the same `open()`. A v2 file',
     '-- therefore wipes twice (both DDL-only, both empty by construction) and lands',
-    '-- at v4 — see `ensureSchema` in `migrate.ts`.',
+    '-- at the shared schema version — see `ensureSchema` in `migrate.ts`.',
     '--',
     '-- No pragma is set here: `journal_mode` etc. belong to the driver that opens',
     '-- the file (a browser VFS may not support WAL at all). The runtime path runs',
@@ -198,6 +228,7 @@ export function buildMigrateV2ToV3Sql() {
  * its working set is built by `enumerateAll()` (§9.4), not by the migration.
  */
 export function buildMigrateV3ToV4Body() {
+  const version = readSchemaVersion();
   const wiped = WIPED_TABLES_V4.map((table) => `DROP TABLE IF EXISTS ${table};`).join('\n');
   const dropped = DROPPED_ONLY_V4.map((table) => `DROP TABLE IF EXISTS ${table};`).join('\n');
   return [
@@ -209,11 +240,14 @@ export function buildMigrateV3ToV4Body() {
     '--    unique index on `hosts(slot)` cannot be created on that shape.',
     wiped,
     '',
-    '-- 2. the search side: the FTS table (normally absent on v3 — it is created',
-    '--    by `applyCapabilities()`, §5.3) and the four ledgers.',
+    '-- 2. the derived search/vector side: the FTS table (normally absent on v3 — it',
+    '--    is created by `applyCapabilities()`, §5.3), the four ledgers, and the two',
+    '--    v5 vector tables. The DDL below recreates them all empty.',
     dropped,
     '',
-    '-- 3. recreate everything at v4 (identical DDL to schema.sql — asserted by tests)',
+    '-- 3. recreate everything at the current schema (identical DDL to schema.sql —',
+    '--    asserted by tests). The rebuild runs *future* DDL, so it also creates the',
+    '--    v5 vector tables; that is why the stamp below is the shared version, not 4.',
     buildSchemaSql().trimEnd(),
     '',
     '-- 4. every host history is now stale: bump the epoch the resync predicate',
@@ -221,12 +255,13 @@ export function buildMigrateV3ToV4Body() {
     "INSERT INTO meta (key, value) VALUES ('data_epoch', 1)",
     '  ON CONFLICT(key) DO UPDATE SET value = value + 1;',
     '',
-    '-- 5. stamp the version. `meta` is the runtime contract (the number 4);',
+    `-- 5. stamp the version. \`meta\` is the runtime contract (the number ${version});`,
     '--    `user_version` is what a bare sqlite3 shell can read without the meta',
-    '--    table.',
-    "INSERT INTO meta (key, value) VALUES ('schema_version', 4)",
+    '--    table. The number comes from `kernel/schema-version.ts`, so this rebuild',
+    '--    can never stamp a version whose DDL it did not also create.',
+    `INSERT INTO meta (key, value) VALUES ('schema_version', ${version})`,
     '  ON CONFLICT(key) DO UPDATE SET value = excluded.value;',
-    'PRAGMA user_version = 4;',
+    `PRAGMA user_version = ${version};`,
     '',
   ].join('\n');
 }
@@ -239,12 +274,14 @@ export function buildMigrateV3ToV4Sql() {
     '-- GENERATED from schema.sql — edit schema.sql and re-run',
     '--   node packages/nini-client-data/scripts/emit-sql-assets.mjs',
     '--',
-    '-- v4 adds the search partition (`hosts.slot` + its partial unique index,',
-    '-- `parts.host_slot`) and the four `search_*` tables, and none of that can be',
-    '-- added in place: `ALTER TABLE … ADD COLUMN` is a non-idempotent statement and',
-    '-- `schema.sql` may only hold `CREATE … IF NOT EXISTS` (design §5.0). So the 18',
-    '-- host tables — the 17 data tables **plus `hosts`**, which v3 has without',
-    '-- `slot` — are dropped and recreated.',
+    '-- v4 added the search partition (`hosts.slot` + its partial unique index,',
+    '-- `parts.host_slot`) and the four `search_*` tables; v5 added the two vector',
+    '-- tables. None of that can be added to a *v3* file in place: `ALTER TABLE …',
+    '-- ADD COLUMN` is a non-idempotent statement and `schema.sql` may only hold',
+    '-- `CREATE … IF NOT EXISTS` (design §5.0). So the 18 host tables — the 17 data',
+    '-- tables **plus `hosts`**, which v3 has without `slot` — are dropped and',
+    '-- recreated at the *current* schema, and the file lands stamped with the',
+    '-- shared `SCHEMA_VERSION`.',
     '--',
     '-- `keys` / `meta` / `user_prefs` / `projects` survive untouched. `keys` above',
     '-- all: deleting it would make the existing ciphertext undecryptable.',
@@ -256,10 +293,10 @@ export function buildMigrateV3ToV4Sql() {
     '-- Run against a stopped database; it is idempotent (every DROP is IF EXISTS and',
     '-- every CREATE is IF NOT EXISTS). Re-running it wipes again and bumps',
     '-- `meta.data_epoch` once more, which only ever makes "needs a resync" more',
-    '-- true — the runtime never re-runs it on a v4 file (`ensureSchema`). No pragma',
-    '-- is set here: `journal_mode` etc.',
-    '-- belong to the driver that opens the file, and `user_version` is a stored',
-    '-- value, not a connection setting.',
+    '-- true — the runtime never re-runs it on a v4+ file (`ensureSchema` upgrades',
+    '-- those add-only via `applySchema()`). No pragma is set here: `journal_mode`',
+    '-- etc. belong to the driver that opens the file, and `user_version` is a',
+    '-- stored value, not a connection setting.',
     '-- ---------------------------------------------------------------------------',
     '',
     'BEGIN IMMEDIATE;',

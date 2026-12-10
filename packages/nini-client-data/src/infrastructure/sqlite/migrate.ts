@@ -21,15 +21,17 @@ import { MIGRATE_V2_V3_BODY, MIGRATE_V3_V4_BODY, SCHEMA_SQL } from './sql-assets
  * Four states, and the ladder is ordered because a v2 file has to pass through
  * both rebuilds:
  *
- *   fresh        → `schema.sql`, stamp 4
+ *   fresh        → `schema.sql`, stamp 5
  *   v2 (legacy)  → `migrate-v2-v3.sql` (drop the 17 data tables, keep
  *                  keys/meta/user_prefs/projects, stamp 3) **then**
- *                  `migrate-v3-v4.sql`, stamp 4
+ *                  `migrate-v3-v4.sql`, stamp 5
  *   v3           → `migrate-v3-v4.sql` (drop the 18 host tables — the 17 data
- *                  tables **plus `hosts`** — and the search side, keep the four
- *                  account-wide stores, `meta.data_epoch += 1`, stamp 4)
- *   v4           → `schema.sql` again (every statement is IF NOT EXISTS, so it
- *                  also heals a half-created database), stamp 4
+ *                  tables **plus `hosts`** — and the derived search/vector
+ *                  side, keep the four account-wide stores, `meta.data_epoch
+ *                  += 1`, stamp 5)
+ *   v4           → `schema.sql` again (add-only: every statement is IF NOT
+ *                  EXISTS, so the v5 vector tables are created and the rows are
+ *                  kept), stamp 5
  *
  * Why v2 goes through both steps instead of one: the v2 → v3 script is also the
  * *offline* artefact an operator may have already run (it ships as a `.sql`
@@ -38,7 +40,13 @@ import { MIGRATE_V2_V3_BODY, MIGRATE_V3_V4_BODY, SCHEMA_SQL } from './sql-assets
  * sequence keeps that file's contract intact; the second wipe is DDL-only over
  * tables the first wipe just emptied.
  *
- * A newer database is never touched: an old build opening a v5 file must fail
+ * Why v4 → v5 is **not** a wipe: v4 was the version whose DDL became fully
+ * `CREATE … IF NOT EXISTS`, so a newer additive rung (v5 adds only the two
+ * vector tables, no column and no index) is exactly `applySchema()`. Only v2
+ * and v3 changed key paths / columns that an add-only DDL cannot express, and
+ * only those two may destroy rows.
+ *
+ * A newer database is never touched: an old build opening a v6 file must fail
  * loudly rather than delete the newer data.
  */
 
@@ -144,7 +152,7 @@ async function detectUnstampedVersion(exec: SqlExecutor): Promise<number | null>
   return null;
 }
 
-/** Fresh database (or an idempotent top-up): create everything and stamp v4. */
+/** Fresh database (or an idempotent top-up): create everything and stamp the shared version. */
 export async function applySchema(exec: SqlExecutor): Promise<void> {
   await atomically(exec, async () => {
     await exec.exec(SCHEMA_SQL);
@@ -179,11 +187,12 @@ export async function migrateV3ToV4(exec: SqlExecutor): Promise<void> {
 }
 
 export async function stampVersion(exec: SqlExecutor): Promise<void> {
-  // The value is the **number** 4, not the string '4': `meta.value` is INTEGER
-  // and every implementation stores a number (IndexedDB and memory do too), so a
-  // strict `=== 4` holds. 4 is the number all three adapters stamp —
-  // `SCHEMA_VERSION` in `kernel/schema-version.ts` is the single source, and the
-  // port contract asserts it instead of taking a per-implementation parameter.
+  // The value is the **number** `SQLITE_SCHEMA_VERSION`, not the string '5':
+  // `meta.value` is INTEGER and every implementation stores a number (IndexedDB
+  // and memory do too), so a strict `===` holds. The number all three adapters
+  // stamp — `SCHEMA_VERSION` in `kernel/schema-version.ts` is the single source,
+  // and the port contract asserts it instead of taking a per-implementation
+  // parameter.
   await exec.run(
     'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     [SCHEMA_VERSION_KEY, SQLITE_SCHEMA_VERSION],
@@ -194,9 +203,10 @@ export async function stampVersion(exec: SqlExecutor): Promise<void> {
 }
 
 /**
- * Bring an opened database to v4. Called once from `SqliteStorage.open()`;
- * safe to call on an already-current file, and safe to call twice in a row
- * (that is the §5.0 invariant — nothing here is non-idempotent on a v4 file).
+ * Bring an opened database to the shared `SCHEMA_VERSION`. Called once from
+ * `SqliteStorage.open()`; safe to call on an already-current file, and safe to
+ * call twice in a row (that is the §5.0 invariant — nothing here is
+ * non-idempotent on a current file).
  */
 export async function ensureSchema(
   exec: SqlExecutor,
@@ -216,9 +226,13 @@ export async function ensureSchema(
   // must not be mistaken for fresh, or `applySchema()` would throw on the v3
   // `hosts` table it cannot ALTER.
   const at = previousVersion ?? (await detectUnstampedVersion(exec)) ?? SQLITE_SCHEMA_VERSION;
-  const migrated = at < SQLITE_SCHEMA_VERSION;
 
-  if (migrated) {
+  // Only v2 and v3 need a **destructive** rebuild: they changed key paths /
+  // columns (v3 key path, `parts.host_slot`, `hosts.slot`) that an add-only DDL
+  // cannot express (`ALTER TABLE … ADD COLUMN` is non-idempotent, §5.0). v4 and
+  // every later rung are additive, so a v4 file gains the v5 vector tables by
+  // simply running `schema.sql` again — no data touched, no epoch bump.
+  if (at <= 3) {
     if (!autoMigrate) {
       throw new Error(
         `SqliteStorage: database is at schema v${at} — run src/infrastructure/sqlite/migrate-v${at === 2 ? '2-v3' : '3-v4'}.sql (or open with { autoMigrate: true })`,
@@ -229,13 +243,15 @@ export async function ensureSchema(
     if (at <= 2) await migrateV2ToV3(exec);
     await migrateV3ToV4(exec);
     // No `applySchema()` on this path: the v3 → v4 body already ends with the
-    // same DDL `schema.sql` holds (asserted by the "one source" test), so a
-    // second pass would only re-run 26 CREATEs for nothing.
-    return { version: SQLITE_SCHEMA_VERSION, previousVersion, migrated };
+    // same DDL `schema.sql` holds (asserted by the "one source" test) and stamps
+    // the shared version, so a second pass would only re-run every CREATE.
+    return { version: SQLITE_SCHEMA_VERSION, previousVersion, migrated: true };
   }
 
-  // A v4 file: `schema.sql` is pure `CREATE … IF NOT EXISTS`, so this heals a
-  // half-created database and re-stamps the version without touching data.
+  // v4 → v5 (and any future additive rung), and the healing re-open of a current
+  // file: `schema.sql` is pure `CREATE … IF NOT EXISTS`, so this creates only
+  // the missing tables (the two vector tables, on a v4 file), re-stamps the
+  // version, and leaves every row in place.
   await applySchema(exec);
-  return { version: SQLITE_SCHEMA_VERSION, previousVersion, migrated };
+  return { version: SQLITE_SCHEMA_VERSION, previousVersion, migrated: false };
 }

@@ -3,12 +3,14 @@
 -- GENERATED from schema.sql — edit schema.sql and re-run
 --   node packages/nini-client-data/scripts/emit-sql-assets.mjs
 --
--- v4 adds the search partition (`hosts.slot` + its partial unique index,
--- `parts.host_slot`) and the four `search_*` tables, and none of that can be
--- added in place: `ALTER TABLE … ADD COLUMN` is a non-idempotent statement and
--- `schema.sql` may only hold `CREATE … IF NOT EXISTS` (design §5.0). So the 18
--- host tables — the 17 data tables **plus `hosts`**, which v3 has without
--- `slot` — are dropped and recreated.
+-- v4 added the search partition (`hosts.slot` + its partial unique index,
+-- `parts.host_slot`) and the four `search_*` tables; v5 added the two vector
+-- tables. None of that can be added to a *v3* file in place: `ALTER TABLE …
+-- ADD COLUMN` is a non-idempotent statement and `schema.sql` may only hold
+-- `CREATE … IF NOT EXISTS` (design §5.0). So the 18 host tables — the 17 data
+-- tables **plus `hosts`**, which v3 has without `slot` — are dropped and
+-- recreated at the *current* schema, and the file lands stamped with the
+-- shared `SCHEMA_VERSION`.
 --
 -- `keys` / `meta` / `user_prefs` / `projects` survive untouched. `keys` above
 -- all: deleting it would make the existing ciphertext undecryptable.
@@ -20,10 +22,10 @@
 -- Run against a stopped database; it is idempotent (every DROP is IF EXISTS and
 -- every CREATE is IF NOT EXISTS). Re-running it wipes again and bumps
 -- `meta.data_epoch` once more, which only ever makes "needs a resync" more
--- true — the runtime never re-runs it on a v4 file (`ensureSchema`). No pragma
--- is set here: `journal_mode` etc.
--- belong to the driver that opens the file, and `user_version` is a stored
--- value, not a connection setting.
+-- true — the runtime never re-runs it on a v4+ file (`ensureSchema` upgrades
+-- those add-only via `applySchema()`). No pragma is set here: `journal_mode`
+-- etc. belong to the driver that opens the file, and `user_version` is a
+-- stored value, not a connection setting.
 -- ---------------------------------------------------------------------------
 
 BEGIN IMMEDIATE;
@@ -53,15 +55,20 @@ DROP TABLE IF EXISTS user_actions;
 DROP TABLE IF EXISTS mismatches;
 DROP TABLE IF EXISTS hosts;
 
--- 2. the search side: the FTS table (normally absent on v3 — it is created
---    by `applyCapabilities()`, §5.3) and the four ledgers.
+-- 2. the derived search/vector side: the FTS table (normally absent on v3 — it
+--    is created by `applyCapabilities()`, §5.3), the four ledgers, and the two
+--    v5 vector tables. The DDL below recreates them all empty.
 DROP TABLE IF EXISTS parts_fts;
 DROP TABLE IF EXISTS search_sessions;
 DROP TABLE IF EXISTS search_dirty;
 DROP TABLE IF EXISTS search_docs;
 DROP TABLE IF EXISTS search_slots;
+DROP TABLE IF EXISTS part_vectors;
+DROP TABLE IF EXISTS session_vector;
 
--- 3. recreate everything at v4 (identical DDL to schema.sql — asserted by tests)
+-- 3. recreate everything at the current schema (identical DDL to schema.sql —
+--    asserted by tests). The rebuild runs *future* DDL, so it also creates the
+--    v5 vector tables; that is why the stamp below is the shared version, not 4.
 CREATE TABLE IF NOT EXISTS sessions (
   storage_key TEXT PRIMARY KEY,
   host_id     TEXT NOT NULL,
@@ -339,10 +346,11 @@ CREATE TABLE IF NOT EXISTS keys (
   doc    TEXT NOT NULL
 );
 
--- `value` is INTEGER on purpose: `schema_version` is the number 4 on every
--- implementation (IndexedDB stores a number, and `=== 4` must hold). SQLite's
--- INTEGER affinity keeps non-numeric values (ops-gate writes `'shadow'`) intact
--- as TEXT, so this is a type hint for the version row, not a restriction.
+-- `value` is INTEGER on purpose: `schema_version` is a **number** on every
+-- implementation (IndexedDB stores a number, and a strict `===` against the
+-- shared `SCHEMA_VERSION` must hold). SQLite's INTEGER affinity keeps
+-- non-numeric values (ops-gate writes `'shadow'`) intact as TEXT, so this is a
+-- type hint for the version row, not a restriction.
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value INTEGER NOT NULL
@@ -483,16 +491,69 @@ CREATE TABLE IF NOT EXISTS search_slots (
   next_local INTEGER NOT NULL DEFAULT 0
 );
 
+-- --------------------------------------------------- vectors (v5, §14.13)
+--
+-- The semantic-search side: one embedding per `parts` row and one per session.
+-- Both are **derived, rebuildable** data — always recomputable from the text of
+-- a `parts` row — so a wipe of a host's history may drop them alongside it, and
+-- they appear in the v3 → v4 rebuild's drop list for exactly that reason.
+--
+-- `model` is part of the PRIMARY KEY, never an updated-in-place column: a
+-- re-embed with a different model is a **new row**, so the old vector stays
+-- until the new model has backfilled every part (§14.13 #4). Overwriting would
+-- make a half-finished model switch silently lose recall for every row it had
+-- not reached yet.
+--
+-- `vec` is a BLOB of little-endian float32 — a shape every end can read and
+-- write with a plain DataView (Node, the Rust adapter, the browser wasm build).
+-- `dim` is stored rather than inferred from `length(vec) / 4`, and `norm` is
+-- stored rather than recomputed so a recall pass is a dot product plus one
+-- divide instead of a per-query square root over the whole vector.
+--
+-- `part_vectors.storage_key` is the row's `<host>:<raw>` key (the same shape
+-- `parts.storage_key` uses), so a session's parts are `… WHERE storage_key IN`.
+--
+-- `session_vector.source_count` is the number of part vectors averaged into
+-- `vec`. An incremental mean update needs it (`mean' = (mean*n + v)/(n+1)`);
+-- without it the only way to move the mean is a full rescan of the session.
+--
+-- No indexes, on purpose: recall reads the session vectors by host (a small
+-- table, a host scan) and a session's part vectors by `storage_key` (the PK's
+-- leading column). An index has to earn its write cost with a read path — the
+-- rule T628 applied to `parts` — and neither of these has a path yet.
+CREATE TABLE IF NOT EXISTS part_vectors (
+  storage_key TEXT NOT NULL,
+  model       TEXT NOT NULL,
+  dim         INTEGER NOT NULL,
+  vec         BLOB NOT NULL,
+  norm        REAL NOT NULL,
+  updated_at  TEXT,
+  PRIMARY KEY (storage_key, model)
+);
+
+CREATE TABLE IF NOT EXISTS session_vector (
+  host_id      TEXT NOT NULL,
+  session_id   TEXT NOT NULL,
+  model        TEXT NOT NULL,
+  dim          INTEGER NOT NULL,
+  vec          BLOB NOT NULL,
+  norm         REAL NOT NULL,
+  source_count INTEGER NOT NULL DEFAULT 0,
+  updated_at   TEXT,
+  PRIMARY KEY (host_id, session_id, model)
+);
+
 -- 4. every host history is now stale: bump the epoch the resync predicate
 --    reads (§13.6). Absent → 1, present → +1.
 INSERT INTO meta (key, value) VALUES ('data_epoch', 1)
   ON CONFLICT(key) DO UPDATE SET value = value + 1;
 
--- 5. stamp the version. `meta` is the runtime contract (the number 4);
+-- 5. stamp the version. `meta` is the runtime contract (the number 5);
 --    `user_version` is what a bare sqlite3 shell can read without the meta
---    table.
-INSERT INTO meta (key, value) VALUES ('schema_version', 4)
+--    table. The number comes from `kernel/schema-version.ts`, so this rebuild
+--    can never stamp a version whose DDL it did not also create.
+INSERT INTO meta (key, value) VALUES ('schema_version', 5)
   ON CONFLICT(key) DO UPDATE SET value = excluded.value;
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 
 COMMIT;
