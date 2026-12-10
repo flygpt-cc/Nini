@@ -211,6 +211,32 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
   const favoritesCount = useStore((state) => state.favorites.length);
   const setFavoritesOpen = useStore((state) => state.setFavoritesOpen);
 
+  /**
+   * The git ball/window live at the layout level, so the probe that decides
+   * whether they exist must too (2026-12-10 修复：远程窗口会话页没有浮球).
+   *
+   * It used to be `GitChip`'s `useEffect` — a chip that only exists inside the
+   * composer. The ball is rendered unconditionally (`<GitFab />` below), so
+   * any surface without a composer (the insights view) or any moment before the
+   * composer's effect ran answered "no ball" for a probe nobody had sent; on a
+   * client (remote) window the probe itself could also fire before the relay
+   * route was up and be remembered as "no git" forever.
+   *
+   * `transport` is a dependency on purpose: a probe asked for before the
+   * connection exists is repeated as soon as it lands (the store remembers the
+   * request in the meantime and single-flights, so this costs one call).
+   */
+  const probeGit = useStore((state) => state.probeGit);
+  const gitSessionId = activeSession?.id ?? null;
+  const transport = useStore((state) => state.transport);
+  useEffect(() => {
+    void probeGit(gitSessionId);
+    // `transport` / `visible` are dependencies on purpose: a probe asked for
+    // before the connection exists (or while the page was hidden, where it sends
+    // nothing) is repeated as soon as the connection/foreground lands. The store
+    // single-flights and caches, so this still costs one request per host+session.
+  }, [probeGit, gitSessionId, transport, visible]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onResize = () => setRightWidth((current) => clampRightWidth(current));

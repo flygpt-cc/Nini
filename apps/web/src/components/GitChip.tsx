@@ -5,12 +5,15 @@
  * 浮窗；不是仓库根目录时**什么都不显示**（没有 chip、没有窗口），而不是显示一个
  * 点了会报错的按钮。
  *
- * 懒加载：这个组件只为「当前会话的 cwd」做一次很便宜的探测（`/api/git/probe`，
- * 一次 `rev-parse`），探测结果按目录缓存在 store 里；完整的改动/分支列表要等用户
- * 点开浮窗才读。
+ * 懒加载：只为「当前会话的 cwd」读一次很便宜的探测结果（`/api/git/probe`，一次
+ * `rev-parse`），探测结果按「连接 + 会话」缓存在 store 里；完整的改动/分支列表要
+ * 等用户点开浮窗才读。
+ *
+ * **这里不再触发探测**（2026-12-10 修复）：这个组件只挂在 `Composer` 里，而浮球
+ * 在 `AppLayout` 上无条件存在 —— 把全局探测挂在它身上，等于「谁先挂载谁负责」，
+ * 没有 Composer 的界面（insights 页、会话首帧）就永远不探测，从而没有浮球。
+ * 探测的唯一触发点是 `AppLayout` 的一个 effect。
  */
-
-import { useEffect } from 'react';
 
 import { gitBranchLabel } from '../lib/gitPanel';
 import { t } from '../lib/i18n';
@@ -19,23 +22,11 @@ import { useStore } from '../store/useStore';
 
 export function GitChip() {
   useLang();
-  const session = useStore((state) =>
-    state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
-  );
   const probe = useStore((state) => state.gitProbe);
   const open = useStore((state) => state.gitPanelOpen);
   const status = useStore((state) => state.gitStatus);
-  const probeGit = useStore((state) => state.probeGit);
   const openGitPanel = useStore((state) => state.openGitPanel);
   const closeGitPanel = useStore((state) => state.closeGitPanel);
-  const sessionId = session?.id ?? '';
-
-  // Only a session change re-probes; `status` is not touched here, so a closed
-  // panel costs one cheap call and nothing else. The probe resolves the
-  // session's own `cwd` on the daemon, so an unregistered project still works.
-  useEffect(() => {
-    void probeGit(sessionId || null);
-  }, [probeGit, sessionId]);
 
   if (!probe?.isRoot) return null;
   const label = status ? gitBranchLabel(status) : probe.branch || probe.sha;

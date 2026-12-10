@@ -474,13 +474,23 @@ export interface WebStore extends DataState {
    *   demand. There is no polling and no background timer.
    *
    * An older daemon (404 on `/api/git/*`) leaves `gitProbe` null: the feature
-   * simply does not exist there.
+   * simply does not exist there — **and nothing is cached**, so connecting that
+   * same window to a newer daemon later in the run recovers on its own.
    */
   gitProbe: GitProbe | null;
   gitStatus: GitStatus | null;
   gitPanelOpen: boolean;
   gitLoading: boolean;
   gitError: string | null;
+  /**
+   * One probe for one conversation of the **current** connection. The trigger
+   * is the layout (`AppLayout`), not the chip in the composer: the ball exists
+   * whether or not a composer is on screen (insights view, first paint of a
+   * session), so it must not depend on `GitChip`'s mount.
+   *
+   * Called before the transport exists it keeps the request in memory instead of
+   * answering "no git"; `bootstrap` replays it once connected.
+   */
   probeGit(sessionId: string | null): Promise<void>;
   openGitPanel(): Promise<void>;
   closeGitPanel(): void;
@@ -791,11 +801,46 @@ const OLDER_PAGE = 50;
 /** Session list: 30 rows on first paint, 30 more per scroll-to-bottom. */
 const SESSION_PAGE = 30;
 /**
- * `absolute root → probe` for the git panel. One cheap `rev-parse` per directory
- * per page session: switching back to a project never re-runs git discovery, and
- * a directory already known not to be a repository is not asked again.
+ * `host + session → probe` for the git panel. One cheap `rev-parse` per session
+ * per connection: switching back to a conversation never re-runs git discovery,
+ * and a session whose directory is not a repository root is not asked again.
+ *
+ * **Only real answers are stored.** A 404 (older daemon), a `503 rpc_offline` /
+ * `504 relay_timeout` (the relay route is not up yet) and a network blip are all
+ * "we did not learn anything", so they must not be remembered as "this session
+ * has no git": caching that used to hide the ball for the rest of the run, even
+ * after the remote reconnected with a newer daemon.
  */
-const gitProbeCache = new Map<string, GitProbe | null>();
+const gitProbeCache = new Map<string, GitProbe>();
+/**
+ * Identity of the connection the cache belongs to — `direct:<baseUrl>` /
+ * `relay:<relayUrl>` plus a per-connection generation. Session ids are only
+ * unique **per daemon**, so a window that switches machines (relay machine
+ * switch, re-pair) must not read the previous daemon's answer.
+ */
+let gitProbeScope = 'none';
+let gitProbeGeneration = 0;
+/** The single key of one probe: the host generation and the conversation. */
+function gitProbeKey(session: string): string {
+  return `${gitProbeScope}\u0001${session}`;
+}
+/**
+ * The conversation we owe a probe when `probeGit` was called before the
+ * transport existed. `bootstrap` flushes it, so a connect that lands after the
+ * first render still probes instead of silently forgetting.
+ */
+let gitProbeDeferred: string | null = null;
+/**
+ * Who this connection talks to, as a plain string: `direct:<baseUrl>` or
+ * `relay:<relayUrl>`, both without a trailing slash so trivial spelling
+ * differences do not look like two hosts.
+ */
+function connectionScope(config: ConnectionConfig): string {
+  const clean = (value: string): string => value.trim().replace(/\/+$/, '');
+  return config.mode === 'direct'
+    ? `direct:${clean(config.baseUrl)}`
+    : `relay:${clean(config.relayUrl)}`;
+}
 /**
  * One write against the panel's repository, then a refresh. The daemon answers
  * git's own stderr (`422 git_failed`) — that text is the message the panel shows.
@@ -830,7 +875,7 @@ const GIT_FETCH_INTERVAL_MS = 60_000;
 const historyHydrating = new Set<string>();
 
 
-/** In-flight probes by session id: two rapid switches share one request. */
+/** In-flight probes by `gitProbeKey`: two rapid switches share one request. */
 const gitProbePending = new Map<string, Promise<GitProbe | null>>();
 
 /**
@@ -1669,6 +1714,8 @@ export const useStore = create<WebStore>()((set, get) => {
     mode: Mode,
     connectionMode: ConnectionMode | null,
     hooks: StreamHooks,
+    /** `direct:<baseUrl>` / `relay:<relayUrl>` / `mock`: who we are talking to. */
+    scope: string,
   ): Promise<void> => {
     get().stream?.close();
     get().transport?.close();
@@ -1680,6 +1727,14 @@ export const useStore = create<WebStore>()((set, get) => {
     // A new service means a new FIFO: a coalescing stamp from the last one must
     // not swallow the first reconnect/foreground reconcile of this one.
     queueReconciledAt.clear();
+    // A new service also means new git answers: a probe remembered for the
+    // previous daemon (or the null an old one left behind) must not survive.
+    // The generation in the key is what keeps an in-flight probe of the old
+    // connection from being read by the new one.
+    gitProbeGeneration += 1;
+    gitProbeScope = `${scope}#${gitProbeGeneration}`;
+    gitProbeCache.clear();
+    gitProbePending.clear();
     streamHooks = hooks;
     set({
       transport,
@@ -1724,6 +1779,12 @@ export const useStore = create<WebStore>()((set, get) => {
       // survives reconnects (still gated by `projects.list` before it is sent).
       selectedProject: readSelectedProject(),
       draftRefill: null,
+      // The git ball belongs to the previous service until the new one answers
+      // a probe: showing it here would be a ball for another machine's repo.
+      gitProbe: null,
+      gitStatus: null,
+      gitPanelOpen: false,
+      gitDiff: null,
       ...emptyData,
     });
     try {
@@ -1831,6 +1892,14 @@ export const useStore = create<WebStore>()((set, get) => {
         statusDetail: undefined,
         booted: true,
       });
+      // A probe asked for while there was no transport is owed now. Only the
+      // conversation this daemon actually opened is worth asking (a deferred id
+      // from the previous machine would just be a 404). The layout also re-asks
+      // on every `transport` change; the probe itself is single-flight + cached,
+      // so both paths cost one request at most.
+      if (gitProbeDeferred && gitProbeDeferred === get().activeSessionId) {
+        void get().probeGit(gitProbeDeferred);
+      }
     } catch (error) {
       if (isAbortError(error)) return;
       const message = errorMessage(error);
@@ -1976,7 +2045,13 @@ export const useStore = create<WebStore>()((set, get) => {
           set({ error: t('error.invalidToken.body'), errorCode: 'invalid_token' });
         },
       };
-      await bootstrap(createClient(config, relayHooks), 'live', config.mode, hooks);
+      await bootstrap(
+        createClient(config, relayHooks),
+        'live',
+        config.mode,
+        hooks,
+        connectionScope(config),
+      );
       if (get().status === 'connected') {
         // Uploads are direct-only (§ contract): relay has no HTTP route to the
         // service, so its images are base64-encoded inside the prompt instead.
@@ -2013,7 +2088,7 @@ export const useStore = create<WebStore>()((set, get) => {
         new MockTransport({ agents: !single, agentHistory, projects }),
         'web',
       );
-      await bootstrap(client, 'mock', null, {});
+      await bootstrap(client, 'mock', null, {}, 'mock');
     },
 
     disconnect: () => {
@@ -2267,22 +2342,45 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     probeGit: async (sessionId) => {
-      const transport = get().transport;
       const target = (sessionId || '').trim();
-      if (!transport || !target) {
+      // No conversation: nothing belongs on screen, and nothing to remember.
+      if (!target) {
+        gitProbeDeferred = null;
         set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
         return;
       }
-      if (gitProbeCache.has(target)) {
-        const cached = gitProbeCache.get(target) ?? null;
+      const transport = get().transport;
+      if (!transport) {
+        // Not connected yet (cold start of a client window, or a probe asked
+        // for between a disconnect and the next connect). Remember the debt —
+        // `bootstrap` re-runs it once the transport exists — instead of
+        // answering "no git" for a question we never asked the daemon.
+        gitProbeDeferred = target;
+        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
+        return;
+      }
+      if (!get().visible) {
+        // Hidden page: no new requests (the rule `pauseForBackground` states).
+        // The intent is kept and replayed by the layout when the page is
+        // visible again — the same shape as the deferred history read.
+        gitProbeDeferred = target;
+        set({ gitProbe: null, gitStatus: null, gitPanelOpen: false });
+        return;
+      }
+      gitProbeDeferred = null;
+      // Keyed by host **and** conversation: a window that switches machines
+      // (relay machine switch, re-pair) must not read the other daemon's answer.
+      const key = gitProbeKey(target);
+      const cached = gitProbeCache.get(key);
+      if (cached) {
         set({
           gitProbe: cached,
-          ...(cached?.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),
+          ...(cached.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),
         });
         return;
       }
       // Two rapid switches (or a StrictMode double effect) must not double-read.
-      let pending = gitProbePending.get(target);
+      let pending = gitProbePending.get(key);
       if (!pending) {
         // The panel belongs to a **session**: its `cwd` was validated when the
         // session was created or moved, so a project that is no longer a
@@ -2293,22 +2391,25 @@ export const useStore = create<WebStore>()((set, get) => {
               'GET',
               `/api/git/probe?session=${encodeURIComponent(target)}`,
             );
-            const probe = parseGitProbe(raw, '');
-            gitProbeCache.set(target, probe);
-            return probe;
+            return parseGitProbe(raw, '');
           } catch {
-            // 404 = an older daemon without `/api/git/*`; a broken probe must
-            // never look like a git error inside the chat.
-            gitProbeCache.set(target, null);
+            // Three very different things land here and **none of them is an
+            // answer about the directory**: `404 not_found` (an older daemon
+            // without `/api/git/*`), `503 rpc_offline` / `504 relay_timeout`
+            // (the relay route is not up yet, the usual remote case) and a
+            // network blip. Remembering them as "no git" is what made the ball
+            // disappear for the rest of the run — the next probe (reconnect to a
+            // newer remote, session switch, foreground resume) asks again.
             return null;
           } finally {
-            gitProbePending.delete(target);
+            gitProbePending.delete(key);
           }
         })();
-        gitProbePending.set(target, pending);
+        gitProbePending.set(key, pending);
       }
       const probe = await pending;
       if (get().transport !== transport) return;
+      if (probe) gitProbeCache.set(key, probe);
       set({
         gitProbe: probe,
         ...(probe?.isRoot ? {} : { gitStatus: null, gitPanelOpen: false }),

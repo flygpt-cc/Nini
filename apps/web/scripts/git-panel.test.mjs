@@ -35,8 +35,11 @@ const fab = read('../src/components/GitFab.tsx');
 
 test('the chip only exists when the directory is the repository root', () => {
   assert.match(chip, /if \(!probe\?\.isRoot\) return null;/, 'no chip outside a repo root');
-  assert.match(chip, /\/api\/git\/probe/, 'one cheap probe decides visibility');
+  assert.match(store, /\/api\/git\/probe/, 'one cheap probe decides visibility');
   assert.match(contextBar, /<GitChip \/>/, 'the chip lives in the context row');
+  // 2026-12-10: the probe is *not* the chip's job any more — the chip only
+  // renders; `AppLayout` owns the trigger (see `git-probe.test.mjs`).
+  assert.doesNotMatch(chip, /probeGit/, 'the chip never drives the global probe');
 });
 
 test('the panel is lazy: one read on open, no timers', () => {
@@ -109,6 +112,10 @@ test('rows open a floating action entry, not an inline expansion', () => {
 });
 
 test('an older daemon simply has no panel (404 is not an error)', () => {
-  assert.match(store, /gitProbeCache\.set\(target, null\)/, 'a failed probe is remembered as "none"');
+  // 2026-12-10: a failure is **not** an answer about the directory — an old
+  // daemon (404), a relay route that is not up (503/504) and a blip are all
+  // "we learned nothing", so they are never cached as "no git" (`git-probe.test`)
+  assert.doesNotMatch(store, /gitProbeCache\.set\(target, null\)/, 'nothing is cached on failure');
+  assert.match(store, /gitProbeCache\.set\(key, probe\)/, 'only a real answer is remembered');
   assert.match(store, /gitProbe: null, gitStatus: null, gitPanelOpen: false/, 'state resets cleanly');
 });
