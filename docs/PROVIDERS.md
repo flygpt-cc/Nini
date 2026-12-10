@@ -41,6 +41,7 @@ cc-switch 把 provider 写两处：
       "base_url": "https://nag.lumosolo.com/v1",
       "api_key": "sk-...",            // 或下面的 api_key_env 二选一
       "api_key_env": "NINI_DEEPSEEK_MAINLAND_KEY",
+      "supports": { "mid_system_message": true },   // 可选，见 §3.1
       "models": [
         { "id": "deepseek-flash", "name": "DeepSeek V4.1 Flash",
           "context": 1000000, "output": 384000, "reasoning": true }
@@ -56,6 +57,40 @@ cc-switch 把 provider 写两处：
 - 密钥处理：导入时默认写 `api_key_env` 引用（值留在用户环境变量里）；只有用户显式
   `--store-key` 才把明文写进 0600 文件，并在报告里警告。
 - 永不写入日志；导入报告对 key 只显示前缀 4 位。
+
+### 3.1 `supports.mid_system_message`（ADR-0010）
+
+回合内的引擎指令（自动继续 / 收尾）要送到模型，有两种落地方式，取决于网关：
+
+| 取值 | 行为 | 前缀缓存 |
+| --- | --- | --- |
+| `true` | 指令作为**尾部的 system 消息**追加在最后一条消息之后（`wire_only`，不落库） | 只在尾部 miss |
+| `false` / 缺省 / `null` | 指令拼进 system prompt 的第 3 段（历史行为） | 每次指令变化整段历史失效 |
+
+- **默认是"未验证 = 不支持"**：网关差异很大，猜错要么 400 整个回合，要么指令被
+  当成 user 内容而失效。首次接入一个网关时手工实测一次（下面给了命令），通过后再置
+  `true`。
+- 可以写在 provider 上（该网关所有模型），也可以写在单个 model 上覆盖；
+  model 上写 `null` 表示"跟随 provider"。
+- 实测数据（DeepSeek 网关，4.8k prompt 的工具轮）：尾部 system 命中 **97.7%**，
+  system 改写命中 **0%**；原始 usage 与复现脚本见
+  `docs/evidence/adr0010/`。
+
+实测一个网关（不需要改代码）：
+
+```bash
+# 1) 多条 system 是否被接受，且最后一条真的当 system 用
+curl -s https://<gateway>/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"model":"<model>","messages":[
+        {"role":"system","content":"You are a test assistant."},
+        {"role":"user","content":"What is 2+2?"},
+        {"role":"system","content":"Engine notice: reply with only the digit."}]}'
+# 期望 200，且 content 只有 "4"
+
+# 2) 两次同前缀请求（第二次只追加尾部 system），看 usage 的 cache 字段
+uv run python docs/evidence/adr0010/probe.py   # 把网关/模型换成你要验的
+```
 
 ## 4. CLI
 

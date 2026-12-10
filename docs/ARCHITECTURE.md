@@ -123,6 +123,12 @@ TS 端目前是手抄镜像（`packages/nini-sdk-ts/src/types.ts`、`apps/web/sr
 `turn.finished{reason:"checkpoint_exhausted", checkpoints:N}` 收尾。老客户端忽略
 `turn.checkpoint` 即回到旧行为（只是看不到「已自动继续 ×N」标记）。
 
+指令在 wire 上的**位置**由 provider 能力位决定（ADR-0010）：网关经实测确认接受尾部
+system 消息时（`providers.json` 的 `supports.mid_system_message: true`），指令作为最后
+一条 `system` 消息追加（`wire_only`，不落库、`turn.started.message_id` 指向的 user 消息
+一字不改，只为保住前缀缓存）；未验证的网关仍拼进 system prompt 的第 3 段。两种路径下
+契约不变：都是 system 级指令、都不新增 user 消息，`turn.checkpoint` 字段不变。
+
 ### 3.2 分配与持久化
 
 `packages/nini-core/nini_core/bus.py` 的保证：
