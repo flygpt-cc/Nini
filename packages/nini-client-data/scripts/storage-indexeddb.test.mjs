@@ -18,10 +18,10 @@ import test from 'node:test';
 
 import { buildPackage, loadPackage } from './_build.mjs';
 import { createFakeIndexedDB } from './fake-indexeddb.mjs';
-import { NOW, messageDoc, runStorageContract, scope, sessionDoc } from './contract.mjs';
+import { NOW, messageDoc, runStorageContract, scope, sessionDoc, SCHEMA_VERSION } from './contract.mjs';
 
 const outDir = buildPackage();
-const { HOST0, IndexedDbStorage } = await loadPackage(outDir);
+const { HOST0, IndexedDbStorage, DB_VERSION } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const now = () => NOW;
@@ -51,6 +51,42 @@ runStorageContract(
   },
   HOST0,
 );
+
+test('indexeddb: DB_VERSION is the shared SCHEMA_VERSION, and the store carries the 26-index set', async () => {
+  assert.equal(DB_VERSION, SCHEMA_VERSION, 'one number, not one per adapter (§14.11)');
+
+  const factory = createFakeIndexedDB();
+  const storage = new IndexedDbStorage({ factory, now, databaseName: 'index-inventory' });
+  await storage.open(scope);
+  assert.equal((await storage.for(HOST0).get('meta', 'schema_version')).value, SCHEMA_VERSION);
+  await storage.close();
+
+  const schema = factory.inspect('index-inventory');
+  assert.equal(schema.version, SCHEMA_VERSION, 'the store version and the meta stamp are the same digit');
+
+  // The eight indexes v4 restores (§14.11). They are also the eight SQLite has
+  // had since v3; `storage-sqlite.test.mjs` compares the column lists end to end.
+  const restored = {
+    session_runtime: 'host_session',
+    history: 'host_session',
+    drafts: 'host_session',
+    read_cursors: 'host_session',
+    scroll_anchors: 'host_anchor',
+    favorites: 'host_session_created',
+    recent_sessions: 'host_opened',
+    user_actions: 'host_kind_created',
+  };
+  for (const [store, indexName] of Object.entries(restored)) {
+    const names = schema.stores[store].indexes.map((index) => index.name);
+    assert.ok(
+      names.includes(indexName),
+      `${store}.${indexName} must be restored — got: ${names.join(', ') || 'none'}`,
+    );
+  }
+
+  const total = Object.values(schema.stores).reduce((sum, store) => sum + store.indexes.length, 0);
+  assert.equal(total, 26, '25 host-prefixed indexes + parts.identity_key — the same 26 SQLite has');
+});
 
 test('indexeddb: commitEvents uses one readwrite transaction for data + cursor', async () => {
   const factory = createFakeIndexedDB();

@@ -48,6 +48,14 @@ export {
   withoutIdentityKey,
 } from '../domain/types';
 
+/* --------------------------------------------------- kernel/schema-version */
+/**
+ * The schema version every implementation stamps into `meta.schema_version`
+ * (§14.11). One number, not one per adapter: `SQLITE_SCHEMA_VERSION` and
+ * `DB_VERSION` are aliases of it.
+ */
+export { SCHEMA_VERSION } from '../kernel/schema-version';
+
 /* ------------------------------------------------------------ domain/ports */
 export type {
   ChannelPort,

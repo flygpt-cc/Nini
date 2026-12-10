@@ -1,3 +1,4 @@
+import { SCHEMA_VERSION } from '../../kernel/schema-version';
 import type { SqlExecutor } from './executor';
 import { atomically } from './executor';
 import { MIGRATE_V2_V3_BODY, MIGRATE_V3_V4_BODY, SCHEMA_SQL } from './sql-assets';
@@ -41,7 +42,12 @@ import { MIGRATE_V2_V3_BODY, MIGRATE_V3_V4_BODY, SCHEMA_SQL } from './sql-assets
  * loudly rather than delete the newer data.
  */
 
-export const SQLITE_SCHEMA_VERSION = 4;
+/**
+ * The SQLite shape this build speaks. Re-exported under the historical name so
+ * existing imports keep working; the **value** is the one shared
+ * `SCHEMA_VERSION` (`kernel/schema-version.ts`), never a literal of its own.
+ */
+export const SQLITE_SCHEMA_VERSION = SCHEMA_VERSION;
 
 /** The key IndexedDB writes into `meta` — same name, same value, same type. */
 export const SCHEMA_VERSION_KEY = 'schema_version';
@@ -174,11 +180,10 @@ export async function migrateV3ToV4(exec: SqlExecutor): Promise<void> {
 
 export async function stampVersion(exec: SqlExecutor): Promise<void> {
   // The value is the **number** 4, not the string '4': `meta.value` is INTEGER
-  // and every implementation stores a number (IndexedDB does too), so a strict
-  // `=== 4` holds. 4 is the SQLite schema this build speaks — IndexedDB stays on
-  // 3 until the WASM adapter lands (it has no FTS5, so it has no v4 migration),
-  // which is why the shared port contract takes the expected version as a
-  // parameter instead of hard-coding one digit for all three.
+  // and every implementation stores a number (IndexedDB and memory do too), so a
+  // strict `=== 4` holds. 4 is the number all three adapters stamp —
+  // `SCHEMA_VERSION` in `kernel/schema-version.ts` is the single source, and the
+  // port contract asserts it instead of taking a per-implementation parameter.
   await exec.run(
     'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     [SCHEMA_VERSION_KEY, SQLITE_SCHEMA_VERSION],

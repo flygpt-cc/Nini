@@ -67,7 +67,9 @@ export function createFakeIndexedDB() {
 
       if (needsUpgrade) {
         try {
-          request.onupgradeneeded?.({ target: request });
+          // `oldVersion` is part of the real event and the upgrade ladder keys
+          // off it (v2 → v3 rebuild vs v3 → v4 index-only). 0 = brand new.
+          request.onupgradeneeded?.({ target: request, oldVersion: record.version });
         } catch (error) {
           upgradeFailure = error;
           aborted = true;

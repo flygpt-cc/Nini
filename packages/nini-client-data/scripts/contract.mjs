@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 export const scope = { server_id: 'srv_1', user_id: 'usr_1', account_key: 'abc123' };
@@ -50,6 +51,24 @@ export function partDoc(id, messageId, text, ordinal, seq = 1, overrides = {}) {
   };
 }
 
+/**
+ * The schema version every implementation must stamp, read from its one source
+ * of truth — `src/kernel/schema-version.ts`. Read instead of hard-coded so this
+ * harness cannot drift away from the adapters (the 4/3/3 split this contract now
+ * forbids came from each suite holding its own digit).
+ */
+export const SCHEMA_VERSION = readSchemaVersionConstant();
+
+function readSchemaVersionConstant() {
+  const source = readFileSync(
+    new URL('../src/kernel/schema-version.ts', import.meta.url),
+    'utf8',
+  );
+  const match = /export const SCHEMA_VERSION = (\d+);/.exec(source);
+  assert.ok(match, 'kernel/schema-version.ts must export `const SCHEMA_VERSION = <number>`');
+  return Number(match[1]);
+}
+
 const put = (store, key, doc) => ({ store, key, op: 'put', doc });
 
 /**
@@ -62,15 +81,15 @@ const put = (store, key, doc) => ({ store, key, op: 'put', doc });
  * is the test's own bridge — explicit forwards, no prototype delegation — so the
  * shared assertions keep reading the same way.
  *
- * `schemaVersion` is a parameter because the stamp is per implementation, not
- * per contract: SQLite is on schema v4 since the search design (§5.4) while
- * IndexedDB and memory are still on 3 (Web has no FTS5 and therefore no v4
- * migration — design §1.1/§1.3). What the contract actually requires is that the
- * version is a **number**, is present after `wipeScope()`, and is the one the
- * implementation migrated to — not that the three happen to share a digit.
+ * `meta.schema_version` is **not** a per-implementation detail: every
+ * implementation stamps the same `SCHEMA_VERSION` (kernel/schema-version.ts), so
+ * this harness takes no version parameter and asserts one digit for all three.
+ * What the contract requires is that the version is a **number**, is present
+ * after `wipeScope()`, and equals the shared constant — the three small splits
+ * (SQLite 4, IndexedDB/memory 3) are exactly what §14.11 closed.
  */
-export function runStorageContract(label, createStorage, host0 = 'host0', options = {}) {
-  const schemaVersion = options.schemaVersion ?? 3;
+export function runStorageContract(label, createStorage, host0 = 'host0') {
+  const schemaVersion = SCHEMA_VERSION;
   const open = async () => {
     const base = createStorage();
     await base.open(scope);
@@ -255,8 +274,8 @@ export function runStorageContract(label, createStorage, host0 = 'host0', option
     const storage = await open();
 
     // The version stamp is part of the port contract: a **number** that is
-    // present, survives the wipe, and equals the version this implementation
-    // speaks (SQLite 4, IndexedDB/memory 3 — passed in by the adapter's suite).
+    // present, survives the wipe, and equals the one `SCHEMA_VERSION` all three
+    // adapters stamp (§14.11) — read from its source, not passed per suite.
     const version = await storage.get('meta', 'schema_version');
     assert.equal(version.value, schemaVersion, `${label}: meta.schema_version is the number ${schemaVersion}`);
 
@@ -394,9 +413,8 @@ export function runStorageContract(label, createStorage, host0 = 'host0', option
  *   - `linear` / `fts5` → the positive assertions run (C3, C5, C6, C7, C8 …).
  *
  * This runner is deliberately separate from `runStorageContract` and shares no
- * state with it: `schemaVersion` stays the per-implementation number that
- * function already parametrises (SQLite 4, IndexedDB/memory 3); the search
- * contract has no schema number at all.
+ * state with it: `meta.schema_version` is not mentioned here at all (it is the
+ * storage contract's business, and it is one number for every implementation).
  *
  * Why a "harness" and not a raw `StoragePort`: the same assertions must run
  * against (a) the real storage implementations in their `none` state, (b) a

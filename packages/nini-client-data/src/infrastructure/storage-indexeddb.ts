@@ -26,21 +26,28 @@ import {
   withoutIdentityKey,
 } from '../domain/types';
 import type { PartIdentityStats } from '../domain/types';
+import { SCHEMA_VERSION } from '../kernel/schema-version';
 import { sortMessages, sortParts } from './storage-memory';
 
 type Doc = Record<string, unknown>;
 
 /**
- * Schema v3: every host partition is physical (`storage_key`), plus the `hosts`
- * registry and the `identity_key` index on `parts`.
+ * Schema v4: every host partition is physical (`storage_key`), the `hosts`
+ * registry, the `identity_key` index on `parts` — and, since v4, the eight
+ * host-prefixed read indexes the SQLite schema already had (`session_runtime`,
+ * `history`, `drafts`, `read_cursors`, `scroll_anchors`, `favorites`,
+ * `recent_sessions`, `user_actions`). Both ends now carry the same 26 indexes.
  *
  * v2 → v3 is a **rebuilt** schema, not an in-place one: the 17 host-scoped
  * stores change their key path, so they are deleted and recreated (an empty v3
  * database is the migration contract). The four account-wide stores — `keys`,
  * `meta`, `user_prefs`, `projects` — are never touched: deleting `keys` would
  * make the existing ciphertext undecryptable.
+ *
+ * v3 → v4 is **additive only** and keeps every row — see `upgradeSchema()` for
+ * why the two ladders look nothing alike.
  */
-export const DB_VERSION = 3;
+export const DB_VERSION = SCHEMA_VERSION;
 
 /** The four stores an upgrade must preserve byte-for-byte. */
 const RETAINED_STORES: readonly StoreName[] = ['keys', 'meta', 'user_prefs', 'projects'];
@@ -62,8 +69,11 @@ export interface IndexSpec {
 }
 
 /**
- * Index set from §6.2 (v3). Every index that helps a read is prefixed with
- * `host_id`, so one host's windows never scan another host's rows.
+ * Index set from §6.2 (v3) plus the eight v4 additions (§5.4).
+ *
+ * Every index that helps a read is prefixed with `host_id`, so one host's
+ * windows never scan another host's rows. 26 in total: 25 host-prefixed across
+ * the 17 host-scoped stores + `parts.identity_key`.
  *
  * `parts.identity_key` is deliberately **not** here: it is unique + sparse and
  * is created in the upgrade only after asserting the store is empty (see
@@ -100,6 +110,23 @@ const SCHEMA_INDEXES: Partial<Record<StoreName, readonly IndexSpec[]>> = {
     { name: 'host_store_entity', keyPath: ['host_id', 'store', 'entity_id'] },
     { name: 'host_created', keyPath: ['host_id', 'created_at'] },
   ],
+  /**
+   * The eight v4 additions (design §5.4 / §14.11). SQLite has had these since
+   * v3 (`schema.sql`); IndexedDB did not, so the two ends disagreed on how many
+   * indexes a host read could use. They are added in place, no data lost.
+   *
+   * `keyPath` mirrors the SQLite column list one-for-one, so the
+   * `storage-sqlite` parity test can compare column lists and a typo on either
+   * side goes red.
+   */
+  session_runtime: [{ name: 'host_session', keyPath: ['host_id', 'session_id'] }],
+  history: [{ name: 'host_session', keyPath: ['host_id', 'session_id'] }],
+  drafts: [{ name: 'host_session', keyPath: ['host_id', 'session_id'] }],
+  read_cursors: [{ name: 'host_session', keyPath: ['host_id', 'session_id'] }],
+  scroll_anchors: [{ name: 'host_anchor', keyPath: ['host_id', 'anchor_key'] }],
+  favorites: [{ name: 'host_session_created', keyPath: ['host_id', 'session_id', 'created_at'] }],
+  recent_sessions: [{ name: 'host_opened', keyPath: ['host_id', 'opened_at'] }],
+  user_actions: [{ name: 'host_kind_created', keyPath: ['host_id', 'kind', 'created_at'] }],
 };
 
 export interface IndexedDbStorageOptions {
@@ -118,13 +145,13 @@ export interface IndexedDbStorageOptions {
  * transaction on any failed request, so a crash mid-batch commits nothing —
  * the `persisted_seq` can never describe data that did not land (I7).
  *
- * Data access is only reachable through `for(host)`. Schema v3 makes the
- * binding real: the 14 `STORAGE_KEY_STORES` are keyed by `<host>:<raw>` and
- * carry `storage_key` + `host_id`; `outbox`/`user_actions`/`mismatches` keep
- * their key and carry `host_id`; `meta`/`keys`/`hosts`/`user_prefs`/`projects`
- * pass through untouched. Views are memoised per host and forward explicitly to
- * those private methods (never `Object.create(view)`: the `#private` fields
- * would throw).
+ * Data access is only reachable through `for(host)`. Schema v3 made the binding
+ * real: the 14 `STORAGE_KEY_STORES` are keyed by `<host>:<raw>` and carry
+ * `storage_key` + `host_id`; `outbox`/`user_actions`/`mismatches` keep their key
+ * and carry `host_id`; `meta`/`keys`/`hosts`/`user_prefs`/`projects` pass
+ * through untouched. Schema v4 then only added indexes (no key path, no row
+ * touched). Views are memoised per host and forward explicitly to those private
+ * methods (never `Object.create(view)`: the `#private` fields would throw).
  */
 export class IndexedDbStorage implements StoragePort {
   #factory: IDBFactory;
@@ -595,9 +622,14 @@ function openDatabase(factory: IDBFactory, name: string, version: number): Promi
   return new Promise((resolve, reject) => {
     const request = factory.open(name, version);
     let upgradeError: Error | null = null;
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
+      // `oldVersion` selects the rung: 0 = fresh, 2, 3. Real IndexedDB always
+      // supplies it, and so does `scripts/fake-indexeddb.mjs`; the `?? 0` is for
+      // a minimal double that omits it, where "fresh" is the only safe reading
+      // (every create path below is guarded by `contains()`).
+      const oldVersion = (event as IDBVersionChangeEvent).oldVersion ?? 0;
       try {
-        upgradeSchema(request.result, request.transaction!, (error) => {
+        upgradeSchema(request.result, request.transaction!, oldVersion, (error) => {
           upgradeError = error;
         });
       } catch (error) {
@@ -617,70 +649,121 @@ function openDatabase(factory: IDBFactory, name: string, version: number): Promi
 }
 
 /**
- * v3 upgrade, in the order the schema contract states:
+ * Bring an opened database to `DB_VERSION`, one rung at a time. `oldVersion` is
+ * the version the file is at now, so a v2 file and a v3 file take different
+ * paths — and both end at v4.
+ *
+ * **v2 → v3 (rebuild, data lost by design).** The 17 host-scoped stores change
+ * their key path, and a key path cannot be changed in place, so:
  *   1. create the four account-wide stores only when the database is new;
  *   2. delete the 17 rebuilt stores if they exist (the v2 → v3 wipe);
  *   3. recreate them with the v3 key path and their host-prefixed indexes;
  *   4. create the `hosts` registry;
  *   5. materialise `parts.identity_key` (unique + sparse) — only onto an empty
  *      store, verified by `count()`, never assumed;
- *   6. stamp `meta.schema_version = 3`.
+ *   6. (always, on every rung) stamp `meta.schema_version = DB_VERSION`.
  *
  * Step 1 is an addition to the frozen order: a *brand-new* database also needs
  * the retained stores, and skipping them would make `keys`/`meta` unreachable.
+ *
+ * **v3 → v4 (indexes only, every row kept).** This is deliberately the opposite
+ * of SQLite's v3 → v4, which *wipes* the 18 host tables and says so in
+ * `schema.sql`: SQLite has to add columns (`parts.host_slot`, `hosts.slot`,
+ * `hosts.data_epoch`, `hosts.deleting_at`), and `ALTER TABLE … ADD COLUMN` is
+ * neither idempotent nor expressible as `CREATE … IF NOT EXISTS`. IndexedDB has
+ * no DDL problem to solve here — a store's `keyPath` is unchanged, and
+ * `createIndex` is exactly the operation that adds an index to an existing store
+ * without touching a single row. Wiping here would destroy user data to gain
+ * nothing, so it does not. The added set is `SCHEMA_INDEXES` minus what the store
+ * already has, so the same declaration serves both rungs.
+ *
+ * Both rungs run as `if (oldVersion < n)` in ascending order, never `else if`:
+ * that is what makes a v2 file climb the whole chain (v2 → v3 → v4) in one
+ * `versionchange` transaction, and it is idempotent for a fresh database whose
+ * stores were created with the full index set already.
+ *
+ * Step 6 always runs, on every rung: stamp `meta.schema_version = DB_VERSION`.
  */
 function upgradeSchema(
   db: IDBDatabase,
   tx: IDBTransaction,
+  oldVersion: number,
   fail: (error: Error) => void,
 ): void {
-  for (const store of RETAINED_STORES) {
-    if (!db.objectStoreNames.contains(store)) {
-      db.createObjectStore(store, { keyPath: KEY_PATHS[store] });
+  if (oldVersion < 3) {
+    for (const store of RETAINED_STORES) {
+      if (!db.objectStoreNames.contains(store)) {
+        db.createObjectStore(store, { keyPath: KEY_PATHS[store] });
+      }
     }
+
+    for (const store of REBUILT_STORES) {
+      if (db.objectStoreNames.contains(store)) db.deleteObjectStore(store);
+    }
+
+    for (const store of REBUILT_STORES) {
+      const objectStore = db.createObjectStore(store, { keyPath: KEY_PATHS[store] });
+      for (const index of SCHEMA_INDEXES[store] ?? []) {
+        objectStore.createIndex(index.name, index.keyPath, index.options as IDBIndexParameters);
+      }
+    }
+
+    if (!db.objectStoreNames.contains('hosts')) {
+      db.createObjectStore('hosts', { keyPath: 'host_id' });
+    }
+
+    // `identity_key` is UNIQUE, so it may only be created on an empty store. v3
+    // wipes `parts`, so this always holds — but assert it rather than assume it:
+    // a non-empty store means the upgrade path is wrong and must fail loudly.
+    const parts = tx.objectStore('parts');
+    const count = parts.count();
+    count.onsuccess = () => {
+      if (count.result !== 0) {
+        fail(
+          new Error(
+            `IndexedDB v3: refusing to create unique index parts.identity_key over ${count.result} rows`,
+          ),
+        );
+        try {
+          tx.abort();
+        } catch {
+          // Already aborting; `openDatabase` rejects with the captured error.
+        }
+        return;
+      }
+      parts.createIndex('identity_key', 'identity_key', {
+        unique: true,
+        sparse: true,
+      } as IDBIndexParameters);
+    };
   }
 
-  for (const store of REBUILT_STORES) {
-    if (db.objectStoreNames.contains(store)) db.deleteObjectStore(store);
-  }
+  if (oldVersion < 4) ensureIndexes(db, tx);
 
-  for (const store of REBUILT_STORES) {
-    const objectStore = db.createObjectStore(store, { keyPath: KEY_PATHS[store] });
-    for (const index of SCHEMA_INDEXES[store] ?? []) {
+  tx.objectStore('meta').put({ key: 'schema_version', value: DB_VERSION });
+}
+
+/**
+ * Add every index in `SCHEMA_INDEXES` that a store does not already have.
+ *
+ * `indexNames.contains` is what makes this the v3 → v4 *in-place* upgrade and
+ * also a no-op on a store the rung above just created: the index set is declared
+ * once, and this pass reconciles reality with it instead of a second literal
+ * list. It never deletes an index — dropping one is a migration decision, not
+ * something a "top up what is missing" pass may do behind the schema's back.
+ */
+function ensureIndexes(db: IDBDatabase, tx: IDBTransaction): void {
+  for (const [store, specs] of Object.entries(SCHEMA_INDEXES) as [
+    StoreName,
+    readonly IndexSpec[],
+  ][]) {
+    if (!db.objectStoreNames.contains(store)) continue;
+    const objectStore = tx.objectStore(store);
+    for (const index of specs) {
+      if (objectStore.indexNames.contains(index.name)) continue;
       objectStore.createIndex(index.name, index.keyPath, index.options as IDBIndexParameters);
     }
   }
-
-  if (!db.objectStoreNames.contains('hosts')) {
-    db.createObjectStore('hosts', { keyPath: 'host_id' });
-  }
-
-  // `identity_key` is UNIQUE, so it may only be created on an empty store. v3
-  // wipes `parts`, so this always holds — but assert it rather than assume it:
-  // a non-empty store means the upgrade path is wrong and must fail loudly.
-  const parts = tx.objectStore('parts');
-  const count = parts.count();
-  count.onsuccess = () => {
-    if (count.result !== 0) {
-      fail(
-        new Error(
-          `IndexedDB v3: refusing to create unique index parts.identity_key over ${count.result} rows`,
-        ),
-      );
-      try {
-        tx.abort();
-      } catch {
-        // Already aborting; `openDatabase` rejects with the captured error.
-      }
-      return;
-    }
-    parts.createIndex('identity_key', 'identity_key', {
-      unique: true,
-      sparse: true,
-    } as IDBIndexParameters);
-  };
-
-  tx.objectStore('meta').put({ key: 'schema_version', value: DB_VERSION });
 }
 
 function requestResult<T>(request: IDBRequest): Promise<T> {

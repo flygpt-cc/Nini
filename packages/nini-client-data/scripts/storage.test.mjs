@@ -10,11 +10,19 @@
  */
 
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync } from 'node:fs';
 import test from 'node:test';
 
 import { buildPackage, loadPackage } from './_build.mjs';
-import { NOW, messageDoc, partDoc, runStorageContract, scope, sessionDoc } from './contract.mjs';
+import {
+  NOW,
+  messageDoc,
+  partDoc,
+  runStorageContract,
+  scope,
+  sessionDoc,
+  SCHEMA_VERSION,
+} from './contract.mjs';
 
 const outDir = buildPackage();
 const { HOST0, MemoryStorage } = await loadPackage(outDir);
@@ -41,6 +49,79 @@ const open = async (options = {}) => {
 };
 
 runStorageContract('memory', () => new MemoryStorage({ now }), HOST0);
+
+test('schema version: memory stamps SCHEMA_VERSION as soon as the scope opens', async () => {
+  const storage = await open();
+  const stamp = await storage.get('meta', 'schema_version');
+  assert.equal(stamp.value, SCHEMA_VERSION, 'a number, shared with IndexedDB and SQLite (§14.11)');
+  assert.equal(typeof stamp.value, 'number', 'never the string "4"');
+  await storage.close();
+});
+
+test('schema version: `SCHEMA_VERSION` is declared once in src/ and no adapter keeps its own literal', () => {
+  // §14.11 is only worth something if it survives the next "small" change. This
+  // is the guard: one declaration of the constant, zero per-adapter digits.
+  // Comments are stripped before matching, so the prose may say "v4" freely.
+
+  const srcDir = new URL('../src/', import.meta.url);
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const child = new URL(`${entry.name}${entry.isDirectory() ? '/' : ''}`, dir);
+      if (entry.isDirectory()) walk(child);
+      else if (entry.name.endsWith('.ts')) files.push(child);
+    }
+  };
+  walk(srcDir);
+  assert.ok(files.length > 10, 'the walk found the source tree');
+
+  /** Drop whole-line comments and trailing `//` prose, keep the code. */
+  const codeLines = (text) =>
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '' && !line.startsWith('//') && !line.startsWith('*') && !line.startsWith('/*'))
+      .map((line) => line.replace(/\s\/\/.*$/, ''));
+
+  // A version written as a literal instead of read from the shared constant.
+  const literalPatterns = [
+    /\bDB_VERSION\s*=\s*\d+\b/,
+    /\bSQLITE_SCHEMA_VERSION\s*=\s*\d+\b/,
+    /schema_version['"]\s*,\s*\d+\b/,
+    /['"]schema_version['"]\s*:\s*\d+/,
+  ];
+
+  const offenders = [];
+  const declarations = [];
+  for (const file of files) {
+    const relative = file.pathname.slice(srcDir.pathname.length);
+    // `sql-assets.ts` is **generated** from `schema.sql` + the two migration
+    // scripts: the SQL ladder must carry its own digits (a `.sql` file cannot
+    // read a TS constant), and `storage-sqlite.test.mjs` asserts it is the
+    // generated file, not a hand edit. The TypeScript adapters are the ones
+    // this guard is for.
+    if (relative === 'infrastructure/sqlite/sql-assets.ts') continue;
+    for (const line of codeLines(readFileSync(file, 'utf8'))) {
+      const declaration = /^export const SCHEMA_VERSION = (\d+);$/.exec(line);
+      if (declaration) declarations.push({ file: relative, value: Number(declaration[1]) });
+      if (literalPatterns.some((pattern) => pattern.test(line))) {
+        offenders.push(`${relative}: ${line}`);
+      }
+    }
+  }
+
+  assert.deepEqual(
+    declarations,
+    [{ file: 'kernel/schema-version.ts', value: SCHEMA_VERSION }],
+    'exactly one declaration of SCHEMA_VERSION, in kernel/, and it is the number the contract reads',
+  );
+  assert.deepEqual(
+    offenders,
+    [],
+    'no adapter may hard-code a schema version again (use kernel/schema-version.ts):\n' +
+      offenders.join('\n'),
+  );
+});
 
 test('v3: for(host) memoises a view and the key binding is real', async () => {
   const base = new MemoryStorage({ now });

@@ -40,7 +40,16 @@ import {
   sqliteDir,
   WIPED_TABLES_V4,
 } from './emit-sql-assets.mjs';
-import { NOW, messageDoc, partDoc, runStorageContract, scope, sessionDoc } from './contract.mjs';
+import { createFakeIndexedDB } from './fake-indexeddb.mjs';
+import {
+  NOW,
+  messageDoc,
+  partDoc,
+  runStorageContract,
+  scope,
+  sessionDoc,
+  SCHEMA_VERSION as CONTRACT_SCHEMA_VERSION,
+} from './contract.mjs';
 
 const outDir = buildPackageWithSqlite();
 const {
@@ -61,6 +70,11 @@ const {
   MIGRATE_V3_V4_SQL,
   PRAGMAS,
   SQLITE_SCHEMA_VERSION,
+  // The other two implementations, for the "one version, three ends" assertion.
+  DB_VERSION,
+  SCHEMA_VERSION,
+  IndexedDbStorage,
+  MemoryStorage,
 } = await loadSqlitePackage(outDir);
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'nini-sqlite-db-'));
@@ -115,18 +129,16 @@ runStorageContract(
   'sqlite:memory',
   () => new SqliteStorage({ executor: new NodeSqlExecutor({ path: ':memory:' }), now }),
   HOST0,
-  { schemaVersion: 4 },
 );
 runStorageContract(
   'sqlite:file',
   () => new SqliteStorage({ executor: new NodeSqlExecutor({ path: freshPath() }), now }),
   HOST0,
-  { schemaVersion: 4 },
 );
 
 /* ================================================= 2. schema.sql is the schema */
 
-test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (18 IDB + 8 host + 3 search)', async () => {
+test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (26 shared read indexes + 3 search-side)', async () => {
   const storage = await opened(':memory:');
   const db = storage.executor;
 
@@ -145,7 +157,7 @@ test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (18 I
   assert.equal(
     indexes.length,
     29,
-    '18 host-prefixed IDB read indexes + parts.identity_key + 8 SQLite-only host indexes' +
+    '26 read indexes both ends share (25 host-prefixed + parts.identity_key)' +
       ' + hosts.slot (partial UNIQUE) + search_docs(host_id, session_id) + search_docs.storage_key (UNIQUE)',
   );
 
@@ -191,27 +203,103 @@ test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (18 I
   await storage.close();
 });
 
-test('sqlite: every host-scoped store without an IDB index has its host index', async () => {
-  // The eight SQLite-only indexes (schema.sql header): leading `host_id`, no
-  // IndexedDB counterpart. Asserted through `PRAGMA index_list(<table>)` so a
-  // typo in the DDL cannot silently leave a table unindexed again.
+test('index parity: IndexedDB and SQLite expose the same 26 indexes, column for column', async () => {
+  // The two ends used to disagree: SQLite created these eight host-prefixed
+  // indexes while IndexedDB did not, so a Web build paid a full store scan for
+  // every `history` / `drafts` / `favorites` … read. v4 closes that (§14.11).
+  //
+  // The comparison is by **column list**, not by name: SQLite names an index
+  // `drafts_host_session` and IndexedDB names the same index `host_session`, so
+  // a name check would prove nothing. A typo on either side changes the columns
+  // and goes red here.
+
+  const sqliteSide = new Map();
   const storage = await opened(':memory:');
   const db = storage.executor;
-  const expected = {
-    session_runtime: 'session_runtime_host_session',
-    history: 'history_host_session',
-    drafts: 'drafts_host_session',
-    read_cursors: 'read_cursors_host_session',
-    scroll_anchors: 'scroll_anchors_host_anchor',
-    favorites: 'favorites_host_session_created',
-    recent_sessions: 'recent_sessions_host_opened',
-    user_actions: 'user_actions_host_kind_created',
-  };
-  for (const [table, index] of Object.entries(expected)) {
-    const names = (await db.all(`PRAGMA index_list(${table})`)).map((row) => row.name);
-    assert.ok(names.includes(index), `${table} must have ${index} — got: ${names.join(', ') || 'none'}`);
+  for (const store of STORE_NAMES) {
+    // `hosts` is the SQLite-only search partition (`hosts_slot`); it has no IDB
+    // index and is asserted separately above.
+    if (store === 'hosts') continue;
+    const columns = [];
+    for (const entry of await db.all(`PRAGMA index_list(${store})`)) {
+      // `origin === 'c'` = produced by CREATE INDEX. Leave out the implicit
+      // primary-key index (`origin === 'pk'`), which IndexedDB has no analogue of.
+      if (entry.origin !== 'c') continue;
+      const info = await db.all(`PRAGMA index_info(${entry.name})`);
+      columns.push(info.map((column) => column.name).join(','));
+    }
+    sqliteSide.set(store, columns.sort());
   }
   await storage.close();
+
+  const factory = createFakeIndexedDB();
+  const indexedDb = new IndexedDbStorage({ factory, now, databaseName: 'index-parity' });
+  await indexedDb.open(scope);
+  await indexedDb.close();
+  const persisted = factory.inspect('index-parity');
+
+  assert.equal(persisted.version, DB_VERSION, 'the IndexedDB database is at DB_VERSION');
+  assert.equal(DB_VERSION, SCHEMA_VERSION, 'DB_VERSION is the shared SCHEMA_VERSION');
+
+  let total = 0;
+  for (const [store, sqliteColumns] of sqliteSide) {
+    const idbColumns = (persisted.stores[store].indexes ?? [])
+      .map((index) => (Array.isArray(index.keyPath) ? index.keyPath : [index.keyPath]).join(','))
+      .sort();
+    assert.deepEqual(
+      idbColumns,
+      sqliteColumns,
+      `${store}: IndexedDB and SQLite must index the same columns` +
+        ` — idb: [${idbColumns.join(' | ')}] sqlite: [${sqliteColumns.join(' | ')}]`,
+    );
+    total += idbColumns.length;
+  }
+  assert.equal(total, 26, '26 read indexes across the stores, identical on both ends');
+});
+
+test('schema version: memory, IndexedDB and SQLite all stamp the same SCHEMA_VERSION', async () => {
+  // §14.11, the whole point of `kernel/schema-version.ts`: three implementations,
+  // one number. Each end is opened independently and asked what it wrote.
+
+  const memory = new MemoryStorage({ now });
+  await memory.open(scope);
+  const memoryVersion = (await memory.for(HOST0).get('meta', 'schema_version')).value;
+  await memory.close();
+
+  const factory = createFakeIndexedDB();
+  const indexedDb = new IndexedDbStorage({ factory, now, databaseName: 'version-parity' });
+  await indexedDb.open(scope);
+  const indexedDbVersion = (await indexedDb.for(HOST0).get('meta', 'schema_version')).value;
+  const persisted = factory.inspect('version-parity');
+  const indexedDbRow = persisted.stores.meta.docs.find((row) => row.key === 'schema_version');
+  await indexedDb.close();
+
+  const sqlite = await opened(':memory:');
+  const sqliteVersion = (
+    await sqlite.executor.get("SELECT value FROM meta WHERE key = 'schema_version'")
+  ).value;
+  await sqlite.close();
+
+  assert.deepEqual(
+    [memoryVersion, indexedDbVersion, sqliteVersion],
+    [SCHEMA_VERSION, SCHEMA_VERSION, SCHEMA_VERSION],
+    'all three ends agree with SCHEMA_VERSION',
+  );
+  assert.deepEqual(
+    [memoryVersion, indexedDbVersion, sqliteVersion],
+    [memoryVersion, memoryVersion, memoryVersion],
+    'and therefore with each other',
+  );
+  assert.equal(typeof memoryVersion, 'number', 'the stamp is a number, never the string "4"');
+  assert.equal(indexedDbRow.value, SCHEMA_VERSION, 'IndexedDB persisted the number, not a string');
+
+  // The harness reads the same constant from its source; a fork between the two
+  // is exactly the drift this test exists to catch.
+  assert.equal(SCHEMA_VERSION, CONTRACT_SCHEMA_VERSION);
+  // Both adapters' exported aliases are the same digit, not their own copies.
+  assert.equal(DB_VERSION, SCHEMA_VERSION);
+  assert.equal(SQLITE_SCHEMA_VERSION, SCHEMA_VERSION);
+  assert.equal(persisted.version, SCHEMA_VERSION, 'the IndexedDB store version is the stamp');
 });
 
 test('sqlite: applySchema() runs twice without throwing (every statement is IF NOT EXISTS)', async () => {

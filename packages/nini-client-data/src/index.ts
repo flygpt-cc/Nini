@@ -136,6 +136,11 @@ export {
 export type { MemoryStorageOptions } from './infrastructure/storage-memory';
 export { MemoryStorage, sortMessages, sortParts } from './infrastructure/storage-memory';
 
+/* ---------------------------------------------------- kernel/schema-version */
+// The one schema number all three adapters stamp (§14.11). Re-exported here
+// because `src/index.ts` is the barrel the test suites and `apps/` load.
+export { SCHEMA_VERSION } from './kernel/schema-version';
+
 export type { IndexedDbStorageOptions } from './infrastructure/storage-indexeddb';
 export { DB_VERSION, IndexedDbStorage } from './infrastructure/storage-indexeddb';
 
