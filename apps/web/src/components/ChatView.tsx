@@ -71,6 +71,45 @@ const EMPTY_IDS: string[] = [];
 /** A stable empty list when the open session has no background jobs. */
 const EMPTY_JOBS: ShellJobLike[] = [];
 
+/* ------------------------------------------------ 「继续」在途锁（缺陷 B）
+ * 2026-12-10：`continuePaused` 旧实现只判 `if (!paused) return;`，按钮禁用态又只看
+ * `session.status === 'running'`。但 `sendTo` 收到 **202 排队**时会 `restoreStatus()`
+ * 把 status 退回 `idle`（`store/useStore.ts`），按钮立刻复活；用户再点一次就是
+ * **两次不同 `client_request_id` 的「继续」→ 库里两行**（「继续攻克」重复的现场）。
+ *
+ * 在途锁 = ref（同步判定，两次点击之间没有 await）+ state（让按钮重渲染变灰）。
+ * 判定与释放是纯函数，`scripts/composer-composition.test.mjs` 截取断言。
+ */
+// @pure:continue:start
+export interface ContinueState {
+  paused: boolean;
+  inFlight: boolean;
+  status?: string;
+}
+
+/** 能不能发这一次「继续」：暂停记录在、没有在途、且回合确实没在跑。 */
+export function canContinue(state: ContinueState): boolean {
+  return state.paused && !state.inFlight && state.status !== 'running';
+}
+
+/**
+ * 拿到锁后执行一次 `task`；已有在途调用则**直接忽略**（返回 `undefined`）。
+ * `finally` 保证异常 / 早退都会释放 —— 发送失败后必须能再点，不能永久锁死。
+ */
+export async function runContinueOnce<T>(
+  lock: { current: boolean },
+  task: () => Promise<T>,
+): Promise<T | undefined> {
+  if (lock.current) return undefined;
+  lock.current = true;
+  try {
+    return await task();
+  } finally {
+    lock.current = false;
+  }
+}
+// @pure:continue:end
+
 /** The floating "back to bottom" button appears past this distance. */
 const JUMP_VISIBLE_AT = 240;
 /** Scrolling this close to the top pulls the previous page. */
@@ -1090,13 +1129,28 @@ export function ChatView({
    * Declared before the empty-state early return: hooks must run in the same
    * order whether or not a session is open.
    */
+  const [continueInFlight, setContinueInFlight] = useState(false);
+  /** 同一 flag 的 ref 形态：两次点击之间没有 await，state 来不及生效。 */
+  const continueLockRef = useRef(false);
   const continuePaused = useCallback(async () => {
     if (!paused) return;
-    const { text, options } = continuationSend();
-    setDismissedPauseAt(paused.at);
-    const outcome = await sendPrompt(text, undefined, options);
-    if (outcome === 'failed') setDismissedPauseAt(null);
-  }, [paused, sendPrompt]);
+    // 在途锁：`ref` 同步判定（连点同帧只进一次），`state` 让按钮立刻变灰。
+    if (!canContinue({ paused: true, inFlight: continueLockRef.current, status: session?.status })) {
+      return;
+    }
+    setContinueInFlight(true);
+    try {
+      await runContinueOnce(continueLockRef, async () => {
+        const { text, options } = continuationSend();
+        setDismissedPauseAt(paused.at);
+        const outcome = await sendPrompt(text, undefined, options);
+        if (outcome === 'failed') setDismissedPauseAt(null);
+      });
+    } finally {
+      // 202 排队会把 status 退回 idle：锁只能靠这里释放，不能靠 status。
+      setContinueInFlight(false);
+    }
+  }, [paused, sendPrompt, session?.status]);
 
   /* ---------------------------------------------- contract §35: rename */
 
@@ -1408,7 +1462,13 @@ export function ChatView({
             type="button"
             className="btn checkpoint-continue"
             data-checkpoint-continue="1"
-            disabled={session.status === 'running'}
+            disabled={
+              !canContinue({
+                paused: true,
+                inFlight: continueInFlight,
+                status: session.status,
+              })
+            }
             onClick={() => void continuePaused()}
           >
             {continueLabel()}

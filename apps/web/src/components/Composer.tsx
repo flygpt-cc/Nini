@@ -185,6 +185,77 @@ function fileGlyph(hit: FileHit): string {
   return '·';
 }
 
+/* ------------------------------------------------ 组词 / 外部写入互斥（缺陷 A）
+ * 2026-12-10：库内 `msg_001a25dfccaaec88b182b` 的正文是
+ * 「仓库是sitin-next仓库是sitin-next」（26 字，13×2，无分隔），而该条消息只有
+ * 1 个 `message.created` + 1 个 `part.updated` —— 说明**发送前输入框里就已经
+ * 重复了**，不是发送链路重放。
+ *
+ * 根因：受控 textarea（`value={text}`）在拼音组词期间被外部 `setText` 改写了
+ * `value`（`draftRefill` / `insertPaths` / 发送失败回填三处），WebKit 随后把
+ * 同一段组词再提交一次；旧 `onCompositionEnd` 又无条件回写 DOM 值，再补一次。
+ *
+ * 这里的判定全部是纯函数，组件只接线；`scripts/composer-composition.test.mjs`
+ * 截取两个 marker 之间的源码单独编译后断言（node 不解析 `.tsx` 的 JSX）。
+ * 这段里不许出现 JSX / import / 组件状态。
+ */
+// @pure:composition:start
+export interface DeferredWrite {
+  /** 现在就该写进 state 的草稿。 */
+  text: string;
+  /** 组词结束后要补写的内容；`null` = 没有排队。 */
+  pending: string | null;
+  /** 是否立刻生效（`false` = 已排队，UI 必须保持旧值）。 */
+  applied: boolean;
+}
+
+export interface CompositionEnd {
+  /** 需要写入 state 的草稿；`null` = 不动（不产生一次多余的 setText）。 */
+  text: string | null;
+  /** `compositionend` 一定把队列清空。 */
+  pending: null;
+  /** 这次写入的来源；`null` = 没有写入。 */
+  source: 'pending' | 'dom' | null;
+}
+
+/**
+ * 外部写入（`draftRefill` / `insertPaths` / 发送失败回填）。
+ *
+ * 组词中一律排队：直接 `setText` 会在 IME 提交前改掉 `value`，WebKit 会把同一段
+ * 话再提交一次。多次写入**后者覆盖前者** —— 草稿只有一份，最后表达的那次才是
+ * 用户意图；按顺序叠加反而会把 `@a` / `@b` 拼成谁都没要求的草稿。
+ */
+export function applyExternalWrite(args: {
+  state: string;
+  composing: boolean;
+  pending: string | null;
+  next: string;
+}): DeferredWrite {
+  if (args.composing) return { text: args.state, pending: args.next, applied: false };
+  // 不在组词中：立刻生效，并丢掉任何过期队列（新写入比旧队列新）。
+  return { text: args.next, pending: null, applied: true };
+}
+
+/**
+ * `compositionend`：先补写队列，再决定要不要把 DOM 值同步回 state。
+ *
+ * - 有排队写入：**以队列为准，且不回写 DOM**。DOM 里只有刚提交的组词，回写会
+ *   吞掉排队插入的文件路径 / 回填草稿；两者拼接则会直接制造重复。
+ * - 没有排队且 `domValue === state`：什么都不做 —— 旧实现无条件回写，等于对同一
+ *   段文字再 `setText` 一次，这正是重复提交的触发点。
+ * - 其余（用户删字 / 粘贴等改变了 DOM）：回写一次。
+ */
+export function finishComposition(args: {
+  domValue: string;
+  state: string;
+  pending: string | null;
+}): CompositionEnd {
+  if (args.pending !== null) return { text: args.pending, pending: null, source: 'pending' };
+  if (args.domValue !== args.state) return { text: args.domValue, pending: null, source: 'dom' };
+  return { text: null, pending: null, source: null };
+}
+// @pure:composition:end
+
 export function Composer() {
   const session = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
@@ -234,6 +305,20 @@ export function Composer() {
 
   const [text, setText] = useState('');
   /**
+   * `text` 的同步镜像。`compositionend` 与外部写入的判定都发生在下一次 render
+   * 之前，闭包里的 `text` 已经过期，必须读 ref。
+   */
+  const textRef = useRef(text);
+  /** 组词期间收到的外部写入，`compositionend` 之后再补写（见 finishComposition）。 */
+  const pendingWriteRef = useRef<string | null>(null);
+
+  /** 草稿的唯一写入口：state 与 ref 一起走，两者不会在事件之间错开。 */
+  const writeText = useCallback((next: string) => {
+    textRef.current = next;
+    setText(next);
+  }, []);
+
+  /**
    * `/compact` 在跑（模型调用 + 快照刷新期间）。与回合运行态共用同一套 running
    * 视觉（呼吸的 indigo 边），只是不出现 Stop 按钮 —— 这里没有一个回合可停。
    */
@@ -263,6 +348,26 @@ export function Composer() {
   const [focused, setFocused] = useState(false);
   /** IME composing: a half-typed pinyin buffer must never open the menu. */
   const composingRef = useRef(false);
+
+  /**
+   * 外部写入（store 回填 / Finder 插入 / 发送失败回填）：组词期间只排队，绝不
+   * 在 IME 提交前改 `value`。返回 `true` = 已经生效，调用方可以立刻移光标。
+   */
+  const writeExternal = useCallback(
+    (next: string): boolean => {
+      const outcome = applyExternalWrite({
+        state: textRef.current,
+        composing: composingRef.current,
+        pending: pendingWriteRef.current,
+        next,
+      });
+      pendingWriteRef.current = outcome.pending;
+      if (!outcome.applied) return false;
+      writeText(outcome.text);
+      return true;
+    },
+    [writeText],
+  );
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -355,7 +460,8 @@ export function Composer() {
   }, []);
 
   const onChange = (value: string, caret: number) => {
-    setText(value);
+    // 组词中的中间态也必须跟上（受控组件），但它不是「外部写入」，因此不排队。
+    writeText(value);
     // A pinyin buffer can contain `@` (`@` is typed by shift+2 on some IMEs);
     // the panel must stay shut until the composition commits.
     if (composingRef.current) {
@@ -640,7 +746,7 @@ export function Composer() {
     if (!live) return;
     const insertion = fileInsertion(hit.path, hit.kind, live.start === 0);
     const next = applyCompletion(text, caret, live, insertion);
-    setText(next.text);
+    writeText(next.text);
     // A directory keeps the menu alive on the new segment (`@src/`); a file
     // closes it so the next Enter sends the prompt.
     setMenuSuppressed(hit.kind !== 'dir');
@@ -659,14 +765,14 @@ export function Composer() {
     const live = findTrigger(text, caret) ?? trigger;
     if (!live) return;
     const next = applyCompletion(text, caret, live, skillInsertion(skill.name));
-    setText(next.text);
+    writeText(next.text);
     setMenuSuppressed(true);
     setTrigger(null);
     focusEnd(next.caret);
   };
 
   const runCommand = (id: CommandId) => {
-    setText('');
+    writeText('');
     setTrigger(null);
     setMenuSuppressed(true);
     switch (id) {
@@ -767,7 +873,7 @@ export function Composer() {
         trigger,
         row.label,
       );
-      setText(next.text);
+      writeText(next.text);
       setMenuSuppressed(false);
       focusEnd(next.caret);
       setTrigger({ ...trigger, query: row.label.slice(1), start: trigger.start });
@@ -953,10 +1059,10 @@ export function Composer() {
     if (!draftRefill || draftRefill.sessionId !== sessionId) return;
     if (draftRefill.nonce <= lastRefillNonce.current) return;
     lastRefillNonce.current = draftRefill.nonce;
-    setText(draftRefill.text);
+    // 组词中只排队，`compositionend` 之后才落到输入框（不能丢）。
+    if (writeExternal(draftRefill.text)) focusEnd(draftRefill.text.length);
     setTrigger(null);
-    focusEnd(draftRefill.text.length);
-  }, [draftRefill, sessionId]);
+  }, [draftRefill, sessionId, writeExternal]);
 
   // Object URLs outlive a state update; revoke them when the composer unmounts.
   useEffect(
@@ -976,7 +1082,7 @@ export function Composer() {
     if (compactingRef.current) return;
     const draft = command;
     const target = session?.id ?? null;
-    setText('');
+    writeText('');
     setTrigger(null);
     setMenuSuppressed(true);
     focusEnd();
@@ -1002,7 +1108,7 @@ export function Composer() {
       },
     });
     if (outcome.kind === 'bad-arg') {
-      setText(draft);
+      writeText(draft);
       focusEnd(draft.length);
     }
   };
@@ -1021,7 +1127,7 @@ export function Composer() {
     // `/consolelog` is a **local** command: it toggles the dev window and never
     // reaches `sendPrompt` (no POST /prompt, no message in the transcript).
     if (handleConsoleLogSubmit(text, window)) {
-      setText('');
+      writeText('');
       setTrigger(null);
       setMenuSuppressed(true);
       focusEnd();
@@ -1043,13 +1149,13 @@ export function Composer() {
     const staged = attachmentsRef.current;
     // Clear optimistically, like before: a service that answers only through the
     // event stream must never leave the composer stuck with a sent draft.
-    setText('');
+    writeText('');
     setTrigger(null);
     commitAttachments([]);
     const outcome = await sendPrompt(value, images, options);
     if (outcome === 'queue-full' || (outcome === 'failed' && options?.delivery === 'break')) {
       // 「队列已满」 / a refused break is not a send: restore the draft + chips.
-      setText(value);
+      writeExternal(value);
       commitAttachments(staged);
     } else {
       for (const item of staged) URL.revokeObjectURL(item.preview);
@@ -1080,12 +1186,13 @@ export function Composer() {
       const prefix = caret === 0 || /\s/.test(text[caret - 1]) ? '' : ' ';
       const body = paths.map((path) => `@${path}`).join(' ');
       const next = `${text.slice(0, caret)}${prefix}${body}${text.slice(caret)}`;
-      setText(next);
+      // 组词中只排队：`compositionend` 之后再补写，并把光标落到末尾。
+      const applied = writeExternal(next);
       setTrigger(null);
       setMenuSuppressed(true);
-      focusEnd(caret + prefix.length + body.length);
+      if (applied) focusEnd(caret + prefix.length + body.length);
     },
-    [text, setMenuSuppressed, setTrigger],
+    [text, setMenuSuppressed, setTrigger, writeExternal],
   );
 
   /**
@@ -1456,10 +1563,24 @@ export function Composer() {
             }}
             onCompositionEnd={(event) => {
               composingRef.current = false;
-              onChange(
-                event.currentTarget.value,
-                event.currentTarget.selectionStart ?? event.currentTarget.value.length,
-              );
+              const element = event.currentTarget;
+              // 先补写队列，再决定要不要把 DOM 值同步回 state（见 finishComposition）。
+              const outcome = finishComposition({
+                domValue: element.value,
+                state: textRef.current,
+                pending: pendingWriteRef.current,
+              });
+              pendingWriteRef.current = outcome.pending;
+              if (outcome.text === null) return;
+              writeText(outcome.text);
+              if (outcome.source === 'pending') {
+                // 排队写入落在末尾（插入的路径 / 回填的草稿），菜单也不再需要。
+                setTrigger(null);
+                focusEnd(outcome.text.length);
+                return;
+              }
+              setMenuSuppressed(false);
+              syncTrigger(outcome.text, element.selectionStart ?? outcome.text.length);
             }}
             onPaste={(event) => {
               // Desktop: the window-level listener owns paste — WebKit usually
