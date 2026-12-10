@@ -475,6 +475,10 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
             ★ {t('favorites.short')}
             {favoritesCount > 0 && <span className="topbar-badge">{favoritesCount}</span>}
           </button>
+          <TopbarMoreMenu
+            onDisconnect={disconnectNow}
+            onOpenMachines={() => setMachinesOpen(true)}
+          />
           <button
             type="button"
             className="btn small ghost topbar-settings"
@@ -484,10 +488,6 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
           >
             ⚙ {t('settings.short')}
           </button>
-          <TopbarMoreMenu
-            onDisconnect={disconnectNow}
-            onOpenMachines={() => setMachinesOpen(true)}
-          />
         </div>
       </header>
 

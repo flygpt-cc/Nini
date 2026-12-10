@@ -175,19 +175,6 @@ export function SessionsScreen({
               </Text>
             </Pressable>
           ) : null}
-          {onOpenSettings ? (
-            <Pressable
-              onPress={onOpenSettings}
-              accessibilityRole="button"
-              accessibilityLabel={t('settings.title')}
-              style={({ pressed }) => [
-                styles.toolButton,
-                pressed ? styles.toolButtonPressed : null,
-              ]}
-            >
-              <Text style={styles.toolButtonText}>⚙ {t('settings.title')}</Text>
-            </Pressable>
-          ) : null}
           {onOpenPalette ? (
             <Pressable
               onPress={onOpenPalette}
@@ -218,6 +205,19 @@ export function SessionsScreen({
               <Text style={styles.newButtonText}>{t('mobile.sessions.new')}</Text>
             )}
           </Pressable>
+          {onOpenSettings ? (
+            <Pressable
+              onPress={onOpenSettings}
+              accessibilityRole="button"
+              accessibilityLabel={t('settings.title')}
+              style={({ pressed }) => [
+                styles.toolButton,
+                pressed ? styles.toolButtonPressed : null,
+              ]}
+            >
+              <Text style={styles.toolButtonText}>⚙ {t('settings.title')}</Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
 

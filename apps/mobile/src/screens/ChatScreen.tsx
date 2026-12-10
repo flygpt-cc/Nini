@@ -160,6 +160,8 @@ export interface ChatScreenProps {
    */
   onOpenTool?(tool: ChatTool): void;
   onOpenModel?(): void;
+  /** 设置：顶栏最右侧，和 Web/桌面一致。 */
+  onOpenSettings?(): void;
 }
 
 /** Ink for a filled send/stop square: white clears both indigo and error. */
@@ -195,6 +197,7 @@ export function ChatScreen({
   onOpenSession,
   onOpenTool,
   onOpenModel,
+  onOpenSettings,
 }: ChatScreenProps) {
   const { colors, resolved } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -1386,6 +1389,18 @@ export function ChatScreen({
               )}
             </Pressable>
           ) : null}
+          {onOpenSettings ? (
+            <Pressable
+              onPress={onOpenSettings}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel={t('settings.title')}
+              testID="chat-settings"
+              style={({ pressed }) => [styles.headerSettings, pressed ? styles.pressed : null]}
+            >
+              <Text style={styles.headerSettingsGlyph}>⚙</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         {state.lastError ? (
@@ -1974,6 +1989,14 @@ const makeStyles = (colors: Palette) =>
       paddingVertical: spacing.sm,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: colors.line,
+    },
+    headerSettings: {
+      paddingHorizontal: 4,
+      paddingVertical: 2,
+    },
+    headerSettingsGlyph: {
+      fontSize: 18,
+      color: colors.muted,
     },
     headerTexts: {
       flex: 1,

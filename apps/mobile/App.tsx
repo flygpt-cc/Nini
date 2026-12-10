@@ -525,6 +525,7 @@ function Shell() {
           onOpenSession={openSession}
           onOpenTool={openTool}
           onOpenModel={openModelSheet}
+          onOpenSettings={() => setScreen({ name: 'settings' })}
         />
       );
     }
