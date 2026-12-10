@@ -1,0 +1,119 @@
+# CI for `@nini/client-data` (open-source slice: package + docs).
+#
+# Scope
+# -----
+# Three signals, all about *this package*:
+#   1. test        the package's own suite (`tsc --noEmit` + 20 node test files)
+#   2. build+claim  dual build, then assert the published core entry exists
+#   3. install     `pack-smoke` (npm pack → install into an empty project →
+#                  ESM/CJS/typecheck/isolation) and `readme-smoke` (the README
+#                  quick-start block must actually run)
+#
+# Why a separate workflow instead of a job in `ci.yml`
+# ---------------------------------------------------
+# `ci.yml`'s `web` job already runs `pnpm -r --if-present run test`, which covers
+# this package on Node 24. Re-running it there would duplicate the signal; this
+# workflow exists to add what `web` does not do (per-version matrix, pack/install
+# acceptance, README smoke) and to run *only* when this package or this file
+# changes, so an unrelated Rust or app commit does not spin it up.
+#
+# Why Node 20 skips the `test` step
+# ---------------------------------
+# `pnpm test` includes `scripts/storage-sqlite.test.mjs`, which imports the
+# package's SQLite entry and therefore `node:sqlite` — a built-in that only
+# exists from Node 22.5 (the same floor the package README states). Node 20 can
+# still build the package, install the tarball and run the README example, so
+# those three steps stay in the matrix; the suite itself runs on 22 and 24.
+# Lifting this needs a skip inside the test file (a different slice's boundary),
+# not a fake pass here.
+#
+# Mirrors
+# -------
+# Same as `ci.yml`: nothing assumes direct registry access. Set the repository
+# variable `NPM_REGISTRY` (e.g. https://registry.npmmirror.com) to point pnpm at
+# a mirror for this run; leave it unset on a runner with direct access.
+
+name: client-data
+
+on:
+  push:
+    paths:
+      - 'packages/nini-client-data/**'
+      - '.github/workflows/client-data.yml'
+  pull_request:
+    paths:
+      - 'packages/nini-client-data/**'
+      - '.github/workflows/client-data.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-data-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NPM_REGISTRY: ${{ vars.NPM_REGISTRY }}
+  # npm pack / install are local and must stay quiet and deterministic.
+  npm_config_audit: 'false'
+  npm_config_fund: 'false'
+
+jobs:
+  client-data:
+    name: client-data (node ${{ matrix.node }})
+    # ubuntu-only on purpose: pack-smoke and readme-smoke exercise npm pack +
+    # install + `node`, none of which depend on a platform-specific feature.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
+      - name: Install dependencies (frozen lockfile)
+        # The workspace install is what puts `tsc` in the root `node_modules/.bin`
+        # that `scripts/build.mjs` and `scripts/pack-smoke.mjs` invoke.
+        run: pnpm install --frozen-lockfile
+
+      - name: Test (package suite)
+        # Node 20 has no `node:sqlite`; see the header. 22 and 24 run everything.
+        if: matrix.node != 20
+        run: pnpm -C packages/nini-client-data test
+
+      - name: Build (dual ESM + CJS)
+        run: pnpm -C packages/nini-client-data run build
+
+      - name: Assert the published core entry exists
+        # `exports["."]` points here; a build that "succeeds" without this file is
+        # a package nobody can import.
+        run: |
+          set -euo pipefail
+          test -f packages/nini-client-data/dist/esm/entries/core.js
+          test -f packages/nini-client-data/dist/esm/entries/core.d.ts
+          test -f packages/nini-client-data/dist/cjs/entries/core.js
+          ls -1 packages/nini-client-data/dist/esm/entries
+
+      - name: Pack smoke (pack → install → ESM/CJS/types/isolation)
+        run: node packages/nini-client-data/scripts/pack-smoke.mjs
+
+      - name: README smoke (the quick-start block must run)
+        run: node packages/nini-client-data/scripts/readme-smoke.mjs
