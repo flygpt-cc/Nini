@@ -1,5 +1,5 @@
 import type { HostStorage } from '../domain/ports';
-import type { Mutation, StoreName } from '../domain/types';
+import type { HostId, Mutation, StoreName } from '../domain/types';
 
 /**
  * write-behind (application layer, order 2) — §6.4.
@@ -16,6 +16,13 @@ import type { Mutation, StoreName } from '../domain/types';
  *     claim a seq whose mutations are still queued;
  *   - a failed flush keeps the queue, backs off exponentially and, after
  *     `maxFailures` consecutive failures, reports `storage_degraded` (§6.4).
+ *
+ * **One instance owns exactly one host** (ADR-0045, slice 2b). The partition is
+ * the instance: `#advanceSeq` / `#lastUpTo` stay plain scalars, and the host is
+ * taken from the storage view the instance was built with, so it cannot drift
+ * from the rows its commits actually land in. Without that, host A's `500`
+ * would lift host B's durability watermark and a restart would skip the range
+ * B never wrote.
  *
  * Two kinds of queued writes exist:
  *   - cursor-bearing (`enqueue(mutations, seq)`): produced by an applied event;
@@ -47,7 +54,11 @@ export const WRITE_BEHIND_DEFAULTS = {
 } as const;
 
 export interface WriteBehindOptions {
-  /** The host view this writer persists through (r1: one host). */
+  /**
+   * The **host view** this writer persists through. It carries the host id, so
+   * the constructor binds the instance to one partition and there is no `host`
+   * argument to forget (slice 1: `storage.for(host)`).
+   */
   storage: HostStorage;
   /** Batching window (§6.4: every 200ms). */
   intervalMs?: number;
@@ -74,7 +85,7 @@ export interface WriteBehindStats {
   failures: number;
   consecutive_failures: number;
   degraded: boolean;
-  /** Last `upToSeq` handed to `commitEvents`. */
+  /** Last `upToSeq` handed to `commitEvents` — this host's own watermark. */
   persisted_seq: number;
 }
 
@@ -110,6 +121,11 @@ export class WriteBehind {
   /** Insertion order is seq order (appends are monotonic), merged in place. */
   readonly #queue = new Map<string, QueuedMutation>();
 
+  /**
+   * This host's watermarks. Scalars, not a `Map`: one instance = one host, so
+   * the instance *is* the partition (host A's `advance(500)` cannot move host
+   * B's durability watermark).
+   */
   #advanceSeq = 0;
   #lastUpTo = 0;
   #running = false;
@@ -124,7 +140,15 @@ export class WriteBehind {
   };
 
   constructor(options: WriteBehindOptions) {
-    this.#view = options.storage;
+    const view = options.storage;
+    // A base `StoragePort`/facade without a host would persist into whatever
+    // partition the implementation defaults to — refuse it at construction.
+    if (!view || !view.host) {
+      throw new Error(
+        'WriteBehind: storage must be a HostStorage view (build it with storage.for(host))',
+      );
+    }
+    this.#view = view;
     this.#intervalMs = options.intervalMs ?? WRITE_BEHIND_DEFAULTS.intervalMs;
     this.#maxBatch = options.maxBatch ?? WRITE_BEHIND_DEFAULTS.maxBatch;
     this.#backoffBaseMs = options.backoffBaseMs ?? WRITE_BEHIND_DEFAULTS.backoffBaseMs;
@@ -133,6 +157,11 @@ export class WriteBehind {
     this.#timer = options.timer ?? SYSTEM_TIMER;
     this.#onPersisted = options.onPersisted;
     this.#onDegraded = options.onDegraded;
+  }
+
+  /** The host this writer persists for — read from its storage view. */
+  get host(): HostId {
+    return this.#view.host;
   }
 
   get stats(): WriteBehindStats {

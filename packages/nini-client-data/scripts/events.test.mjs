@@ -67,6 +67,7 @@ const messageRow = (id = 'msg_1', session = SESSION) => ({
 
 const newApplier = (options = {}) =>
   new EventApplier({
+    host: HOST0,
     accountId: 'acc_1',
     serverId: 'srv_1',
     epoch: 'srv_1:boot_1',
@@ -259,7 +260,7 @@ test('N4: a new rebuild epoch clears the dedupe table but keeps buffering off', 
 });
 
 test('server.hello derives the epoch and demands a rebuild when it changes', () => {
-  const applier = new EventApplier({ accountId: 'acc_1', now });
+  const applier = new EventApplier({ host: HOST0, accountId: 'acc_1', now });
   const first = applier.push(hello('srv_1', 'boot_1'));
   assert.equal(first.kind, 'hello');
   assert.equal(first.epoch, 'srv_1:boot_1');
@@ -292,6 +293,7 @@ test('I7: a crash mid-commit keeps cursor and data consistent, and replay rebuil
 
   // "Restart": `applied_seq := persisted_seq` (0), then replay seq 1.
   const restored = new EventApplier({
+    host: HOST0,
     accountId: 'acc_1',
     serverId: 'srv_1',
     epoch: 'srv_1:boot_1',

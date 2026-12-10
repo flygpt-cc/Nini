@@ -104,7 +104,8 @@ async function makeEngine({ storage, rebuild, replay } = {}) {
     accountId: 'acc_1',
     store,
     sink: writeBehind,
-    createApplier: (init) => new EventApplier({ accountId: 'acc_1', now: () => NOW, ...init }),
+    createApplier: (init) =>
+      new EventApplier({ host: HOST0, accountId: 'acc_1', now: () => NOW, ...init }),
     replay: async (request) => {
       calls.replay.push(request);
       return replay ? replay(request) : [];

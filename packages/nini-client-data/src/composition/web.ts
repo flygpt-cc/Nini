@@ -305,7 +305,9 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
     await opened.open(options.scope);
     storage = opened;
     // r1: a single shadow host. Every read/write below goes through this view,
-    // which is what makes "forgot to pass host" unrepresentable.
+    // which is what makes "forgot to pass host" unrepresentable. Slice 2b: the
+    // applier and the writer are bound to the *same* host by construction, so
+    // one instance can never carry another machine's cursor/watermark.
     const host = opened.for(HOST0);
 
     try {
@@ -337,6 +339,9 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       const createApplier = (init: ApplierInit): EventApplier => {
         const instance = new EventApplier({
           ...init,
+          // The applier serves this layer's one host (H=1); a multi-host layer
+          // builds one applier per `for(host)` view, never a shared instance.
+          host: host.host,
           accountId,
           now: nowIso,
           resolveDoc: (store: StoreName, key: string) => engine.get(store, key),

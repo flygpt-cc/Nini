@@ -12,6 +12,12 @@ export interface RawFrame {
   ts?: string;
   type: string;
   session?: string | null;
+  /**
+   * Optional routing hint: the host this frame came from. Absent on a
+   * single-host wire; when present, an `EventApplier` bound to another host
+   * rejects the frame instead of applying it to the wrong partition.
+   */
+  host?: string | null;
   data?: unknown;
 }
 
@@ -107,6 +113,13 @@ export function validateFrame(input: unknown): ValidationResult {
   }
   if (frame.ts !== undefined && typeof frame.ts !== 'string') {
     return { ok: false, reason: 'bad-ts' };
+  }
+  // A host claim that is not a non-empty string cannot be routed; quarantine it
+  // rather than guessing which partition it meant.
+  if (frame.host !== undefined && frame.host !== null) {
+    if (typeof frame.host !== 'string' || !frame.host) {
+      return { ok: false, reason: 'bad-host' };
+    }
   }
   return { ok: true, frame: frame as unknown as RawFrame };
 }

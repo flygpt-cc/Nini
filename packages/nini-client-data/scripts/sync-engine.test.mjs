@@ -73,6 +73,7 @@ async function makeEngine(options = {}) {
     sink: writeBehind,
     createApplier: (init) =>
       new EventApplier({
+        host: HOST0,
         accountId: 'acc_1',
         now,
         ...(options.applierOptions ?? {}),

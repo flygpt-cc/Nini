@@ -1,4 +1,11 @@
-import type { CursorDoc, CursorMode, Mutation, SessionBundle, StoreName } from '../domain/types';
+import type {
+  CursorDoc,
+  CursorMode,
+  HostId,
+  Mutation,
+  SessionBundle,
+  StoreName,
+} from '../domain/types';
 import { STREAM_ID } from '../domain/types';
 import {
   classifyFrame,
@@ -17,6 +24,14 @@ import { classifySeq, createCursorState, type CursorState } from '../domain/curs
  * watermarks. It does not touch storage; the caller hands the returned
  * mutations straight to `HostStorage.commitEvents(mutations, applied_seq)`.
  *
+ * **One instance owns exactly one host** (ADR-0045, slice 2b): `host` is a
+ * required constructor argument and immutable. Every field above is therefore
+ * *that host's* stream state, and two daemons can never touch each other's
+ * cursor (`#appliedSeq`), dedupe table, gap buffer (`#buffer`), rebuild epoch or
+ * mode. A cross-host wipe is not "not called" — it is not expressible, because
+ * no method here takes a host. The composition root builds one applier per host
+ * (`H = 1` → one), which is the same shape as `storage.for(host)` in slice 1.
+ *
  * Rules implemented here (design §5):
  *   I1  only `applied_seq` decides gaps/duplicates; `snapshot_seq` is a
  *       per-session waterline and never a continuity cursor.
@@ -34,6 +49,14 @@ import { classifySeq, createCursorState, type CursorState } from '../domain/curs
 export type DocResolver = (store: StoreName, key: string) => Record<string, unknown> | undefined;
 
 export interface EventApplierOptions {
+  /**
+   * The host whose event stream this instance serves. Required, because a
+   * default would silently pick a partition: with two daemons online, one
+   * shared instance lets A's `seq` push B's `applied_seq` (B's frames become
+   * `stale` and are dropped), collides A/B frames in the seq-keyed gap buffer
+   * and lets `resync(A)` clear B's dedupe table.
+   */
+  host: HostId;
   /** `account_id` stamped on every projected document (§4.1). */
   accountId: string;
   serverId?: string | null;
@@ -105,6 +128,9 @@ export const KNOWN_EVENT_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 export class EventApplier {
+  /** The one host this instance serves (constructor-bound; never changes). */
+  readonly host: HostId;
+
   #accountId: string;
   #serverId: string | null;
   #epoch: string | null;
@@ -114,6 +140,11 @@ export class EventApplier {
   #mode: CursorMode = 'live';
 
   readonly #dedupe = new Map<string, true>();
+  /**
+   * Keyed by `seq` alone: the instance *is* the host, so there is no second
+   * host whose frame could collide — a composite key would encode the
+   * invariant twice and invite a "forgot the host" bug.
+   */
   readonly #buffer = new Map<number, RawFrame>();
   readonly #snapshotSeq = new Map<string, number>();
   readonly #unknown: Array<{ seq: number; type: string; data: unknown }> = [];
@@ -135,13 +166,19 @@ export class EventApplier {
   };
 
   constructor(options: EventApplierOptions) {
+    if (!options.host) {
+      throw new Error('EventApplier: host is required (one instance serves exactly one host)');
+    }
+    this.host = options.host;
     this.#accountId = options.accountId;
     this.#serverId = options.serverId ?? null;
     this.#epoch = options.epoch ?? null;
     this.#appliedSeq = options.appliedSeq ?? 0;
     this.#persistedSeq = Math.min(options.persistedSeq ?? 0, this.#appliedSeq);
     this.#rebuildEpoch = options.rebuildEpoch ?? 0;
-    this.#dedupeLimit = options.dedupeLimit ?? 4096;
+    // One instance = one host, so this is the *per-host* cap (design: 4096 total
+    // across hosts, 2048 each) rather than a share of a global table.
+    this.#dedupeLimit = options.dedupeLimit ?? 2048;
     this.#bufferLimit = options.bufferLimit ?? 512;
     this.#now = options.now ?? (() => new Date().toISOString());
     this.#resolveDoc = options.resolveDoc;
@@ -193,8 +230,14 @@ export class EventApplier {
   }
 
   /**
-   * Enter global rebuild (§5.4 B step 1). `anchor` may only be a snapshot
+   * Enter this host's rebuild (§5.4 B step 1). `anchor` may only be a snapshot
    * watermark, the persisted cursor or `resync.latest` (§5.8).
+   *
+   * The signature deliberately takes **no host**: the instance already *is* the
+   * host, so everything bumped/cleared/moved here is this host's stream only.
+   * Another machine's dedupe table and gap buffer live in another applier
+   * object and are unreachable from here — a cross-host wipe (the data-loss bug
+   * this slice removes) is not expressible, not merely "not called".
    */
   startRebuild(anchor?: number): void {
     this.#rebuildEpoch += 1;
@@ -208,6 +251,8 @@ export class EventApplier {
       // above it (I5).
       this.#persistedSeq = Math.min(this.#persistedSeq, this.#appliedSeq);
     }
+    // Freed memory of *this* instance: `rebuild_epoch` is part of every dedupe
+    // key (N4), so these entries can never swallow a post-rebuild event anyway.
     this.#dedupe.clear();
     this.#buffer.clear();
     this.#mode = 'rebuilding';
@@ -224,8 +269,11 @@ export class EventApplier {
     this.#mode = 'live';
   }
 
-  /** Purge (account switch / logout): nothing survives except the account. */
+  /** Purge this instance (account switch / logout): nothing survives. */
   reset(): void {
+    // Per instance, therefore per host: an account switch resets every host's
+    // applier (the composition root loops over them); this method never reaches
+    // into another host's state.
     this.#appliedSeq = 0;
     this.#persistedSeq = 0;
     this.#rebuildEpoch = 0;
@@ -240,6 +288,16 @@ export class EventApplier {
   }
 
   push(input: unknown): ApplyResult {
+    // A frame may carry the host it came from. Guessing ("treat it as mine") or
+    // dropping it silently would hide a wiring bug that loses a whole machine's
+    // events, so a mismatch is a hard error — not a quarantine, not a no-op.
+    const claimed = claimedHostOf(input);
+    if (claimed !== null && claimed !== this.host) {
+      throw new Error(
+        `EventApplier(${this.host}): frame is stamped for host "${claimed}" — refusing to apply it here`,
+      );
+    }
+
     const validated = validateFrame(input);
     if (!validated.ok) {
       this.#stats.quarantined += 1;
@@ -301,9 +359,11 @@ export class EventApplier {
     this.#epoch = epoch;
     if (changed) {
       // A different server (or a restarted daemon) invalidates every dedupe
-      // entry from the old stream. The caller must react to `rebuild_required`
-      // with `startRebuild()` (§5.2) — this method deliberately does not bump
-      // `rebuild_epoch` itself, because the bump belongs to the rebuild.
+      // entry from the old stream. Only *this* host's table is touched: another
+      // machine's hello is another applier's problem. The caller must react to
+      // `rebuild_required` with `startRebuild()` (§5.2) — this method
+      // deliberately does not bump `rebuild_epoch` itself, because the bump
+      // belongs to the rebuild.
       this.#dedupe.clear();
       this.#buffer.clear();
     }
@@ -606,6 +666,17 @@ function record(value: unknown): Record<string, unknown> | null {
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
+}
+
+/**
+ * The host a frame claims to belong to (`null` = the frame makes no claim, which
+ * is the single-host wire format). A multi-host transport may stamp it; the
+ * applier then refuses frames that belong to another machine instead of
+ * silently treating them as its own.
+ */
+function claimedHostOf(input: unknown): string | null {
+  if (!input || typeof input !== 'object') return null;
+  return text((input as { host?: unknown }).host);
 }
 
 /** Rebuild the applier cursor pair from a persisted row (`applied := persisted`). */

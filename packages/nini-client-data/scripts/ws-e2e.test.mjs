@@ -140,7 +140,8 @@ async function openClient(server, options = {}) {
     accountId: 'acc_1',
     store: storage,
     sink: writeBehind,
-    createApplier: (init) => new EventApplier({ accountId: 'acc_1', now: () => NOW, ...init }),
+    createApplier: (init) =>
+      new EventApplier({ host: HOST0, accountId: 'acc_1', now: () => NOW, ...init }),
     // Only used if a gap ever opens; the reconnect path resumes via `?since=`.
     replay: async ({ since }) => server.history.filter((frame) => frame.seq > since),
     // Strategy B, driven by a real `resync.required` frame below.
