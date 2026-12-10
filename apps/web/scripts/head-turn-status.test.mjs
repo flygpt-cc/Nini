@@ -166,7 +166,7 @@ test('6. 头部「停止」在 pending 窗口可见、回合结束后消失（�
   assert.match(component, /running: boolean;/, 'TurnStatus 的 running 必填');
   assert.match(
     component,
-    /turnStatusView\(\{ sessionStatus: status, streamingMessage, running \}\)/,
+    /turnStatusView\(\{ sessionStatus: status, streamingMessage, running: running \|\| activeTool \}\)/,
   );
 
   // 行为：三个来源覆盖「提交 → 回合结束」，按钮与标签同进同出。

@@ -1747,6 +1747,12 @@ class AgentRouter:
             snap = await runtime.snapshot(session_id)
             session = snap.get("session")
             if session is not None:
+                # The pin/rename/model metadata lives in the adapter's cache, not
+                # in every agent's store: `list_sessions` and `get_session` apply
+                # `_overlay`, so `snapshot` must too. Without it a pinned row came
+                # back with `pinned_at: null` and the client moved it out of 置顶
+                # on open (用户反馈：切换会话后顶部会话忽然看不见).
+                session = self._overlay(session)
                 # Stamp the owning agent onto the row (ADR-0006) even when the
                 # agent answered `snapshot` without echoing `agent`.
                 snap = {**snap, "session": self._remember(session, agent_id=runtime.agent_id)}

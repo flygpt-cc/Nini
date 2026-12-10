@@ -13,7 +13,7 @@
  */
 
 import { t } from './i18n';
-import { sortPinned } from './sessionPin';
+import { comparePinned } from './sessionPin';
 
 /** The minimum a row needs to be placed on the timeline. */
 export interface TimelineRow {
@@ -151,7 +151,11 @@ export function groupSessionList<T extends TimelineRow & { id: string }>(input: 
   }
 
   const groups = groupSessions(timeline, input.now ? { now: input.now } : {});
-  const pinnedRows = sortPinned([...blockById.values(), ...overflow]);
+  // Block membership is authoritative: a row the service put in `pinned[]`
+  // renders even if its `pinned_at` is missing (an older daemon's snapshot used
+  // to answer null, which used to drop the row from both the block and the
+  // timeline — 用户反馈：切换会话后顶部会话忽然看不见).
+  const pinnedRows = [...blockById.values(), ...overflow].sort(comparePinned);
   if (pinnedRows.length > 0) {
     groups.unshift({ key: 'pinned', label: t('session.group.pinned'), items: pinnedRows });
   }

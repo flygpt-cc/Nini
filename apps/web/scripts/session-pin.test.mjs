@@ -74,6 +74,22 @@ test('the pin block renders above 今天 and follows pinned_at DESC', () => {
   assert.equal(groups[0].label, '置顶');
 });
 
+test('a pinned block row renders even when its pinned_at is missing', () => {
+  // 用户反馈（2026-12-10）：切换会话后顶部会话忽然不见。根因是 snapshot 曾把
+  // pinned_at 回成 null，块里的行被 sortPinned 过滤掉、时间线又按“已在块里”
+  // 去重，于是整行消失。块成员资格本身是权威的，缺 pinned_at 也要渲染。
+  const nullPin = row('null_pin', at(2, 9, 0));
+  const groups = groupSessionList({
+    pinned: [nullPin],
+    items: [nullPin, row('today', at(3, 9, 0))],
+    now: NOW,
+  });
+  assert.deepEqual(shape(groups), [
+    ['pinned', ['null_pin']],
+    ['2026-12-03', ['today']],
+  ]);
+});
+
 test('an id in both pinned[] and items renders once, in the pin group', () => {
   // A pre-§32 service (or a cached page) can hand the row over twice.
   const both = row('dup', at(3, 9, 0), { pinned_at: '2026-12-03T10:00:00.000Z' });

@@ -70,6 +70,9 @@ class _CoreDouble:
     async def get_session(self, session_id: str) -> Session:
         return self.rows[session_id]
 
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        return {"session": self.rows[session_id], "messages": [], "last_seq": 0}
+
     async def update_session(self, session_id: str, **fields: Any) -> Session:
         self.moves.append((session_id, dict(fields)))
         row = self.rows[session_id]
@@ -143,6 +146,24 @@ async def test_core_session_move_is_forwarded_verbatim(tmp_path) -> None:
         assert (moved.id, moved.cwd, moved.title) == ("ses_core", "/tmp/new", "改")
         # The router's own row is refreshed, so the very next list shows the move.
         assert router._sessions["ses_core"].cwd == "/tmp/new"
+    finally:
+        await router.stop()
+
+
+async def test_snapshot_carries_the_pin_overlay(tmp_path) -> None:
+    """A pinned row must come back pinned: `snapshot` used to skip `_overlay`.
+
+    用户反馈（2026-12-10）：切换会话后顶部会话忽然不见。pin 是 adapter 的本地元数据，
+    `list_sessions` / `get_session` 都会 overlay，只有 `snapshot` 漏了，于是客户端
+    打开会话时把 `pinned_at` 覆盖成 null，置顶行从块里被过滤掉。
+    """
+    router, _cores, _acp = _settled_router(tmp_path)
+    try:
+        router.bindings.set("ses_core", "nini")
+        pinned = await router.pin_session("ses_core", True)
+        assert pinned.pinned_at is not None
+        snap = await router.snapshot("ses_core")
+        assert snap["session"].pinned_at is not None
     finally:
         await router.stop()
 

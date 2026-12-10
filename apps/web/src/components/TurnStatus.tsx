@@ -29,6 +29,27 @@ function sessionHasStreamingMessage(sessionId: string, state: ReturnType<typeof 
   return false;
 }
 
+/**
+ * A tool that has not settled means the turn is still working.
+ *
+ * 用户反馈（2026-12-10）：「工具调用运行中状态时候，会话显示空闲」。回合级的
+ * `session.status` 依赖 `turn.started`，一条事件丢掉就会停在 idle；而工具卡片
+ * 自己的状态来自它的事件，仍然准确。所以工具在 `running` / `pending`（等待审批）
+ * 时把头部也按运行态画，不靠会话行碰运气。
+ */
+function sessionHasActiveTool(sessionId: string, state: ReturnType<typeof useStore.getState>) {
+  const ids = state.messages[sessionId] ?? EMPTY_IDS;
+  for (const messageId of ids) {
+    for (const partId of state.parts[messageId] ?? EMPTY_IDS) {
+      const part = state.partById[partId];
+      if (part?.type !== 'tool') continue;
+      const status = part.state?.status;
+      if (status === 'running' || status === 'pending') return true;
+    }
+  }
+  return false;
+}
+
 export const TurnStatus = memo(function TurnStatus({
   sessionId,
   status,
@@ -46,7 +67,8 @@ export const TurnStatus = memo(function TurnStatus({
   // Copy: resubscribe so a language flip re-renders the label.
   useLang();
   const streamingMessage = useStore((state) => sessionHasStreamingMessage(sessionId, state));
-  const view = turnStatusView({ sessionStatus: status, streamingMessage, running });
+  const activeTool = useStore((state) => sessionHasActiveTool(sessionId, state));
+  const view = turnStatusView({ sessionStatus: status, streamingMessage, running: running || activeTool });
 
   return (
     <span

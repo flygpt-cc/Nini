@@ -258,3 +258,14 @@ test('7. 子代理 / 后台任务行的「M 运行中」照旧工作', () => {
   // 回合状态区没有搬回项目 / agent / 模型那一行：仍挂在 .chat-sub。
   assert.match(chatView, /<div className="chat-sub muted small">\s*\n\s*<TurnStatus/);
 });
+
+test('a running tool keeps the header busy even if the session row missed it', () => {
+  // 用户反馈（2026-12-10）：「工具调用运行中状态时候，会话显示空闲」。
+  // `session.status` 靠 turn.started 事件；事件丢了就停在 idle，而工具卡片
+  // 自己的状态仍然准确。头部必须把 running/pending 的工具也算成运行态。
+  assert.match(component, /function sessionHasActiveTool/);
+  assert.match(component, /part\?\.type !== 'tool'/);
+  assert.match(component, /status === 'running' \|\| status === 'pending'/);
+  assert.match(component, /const activeTool = useStore/);
+  assert.match(component, /running: running \|\| activeTool/);
+});
