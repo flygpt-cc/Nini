@@ -41,7 +41,6 @@ import { buildPackage, loadPackage, packageDir } from '../_build.mjs';
 import { createFakeIndexedDB } from '../fake-indexeddb.mjs';
 import {
   DATASET,
-  HOST,
   describeDataset,
   messageId,
   mulberry32,
@@ -198,6 +197,13 @@ async function sqliteIndexProbes(dbPath, sessionIdToRead) {
 
 /* ---------------------------------------------------------------- json out */
 
+/**
+ * The baseline directory — **committed** (34 files at the time of writing).
+ * Only a real measurement run lands here: a `valid: true`/`valid: false`
+ * envelope from `writeResultFiles()`. A run the swap guard refused writes to
+ * `writeBlockedFile()` below instead, because it is not a baseline and nothing
+ * (no script, no doc) parses a `kind: 'blocked'` file out of this directory.
+ */
 const RESULTS_DIR = path.join(packageDir, 'scripts/bench/results');
 
 function writeResultFiles(label, payload, markdown) {
@@ -223,6 +229,21 @@ function writeResultFiles(label, payload, markdown) {
     written.push(report);
   }
   return written;
+}
+
+/**
+ * Why a refused run is recorded **outside the repository**: `RESULTS_DIR` is
+ * tracked, so a blocked run used to add an untracked `kind: 'blocked'` file and
+ * dirty `git status` on any machine that ran the bench while memory was tight.
+ * The record still exists (the swap snapshot is evidence for "why no numbers"),
+ * it just goes to the OS temp dir and its absolute path is printed.
+ */
+function writeBlockedFile(payload) {
+  const dir = path.join(os.tmpdir(), 'nini-bench-blocked');
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-all.json`);
+  writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`);
+  return file;
 }
 
 function summarize(samples) {
@@ -545,7 +566,10 @@ async function queryMetrics(impl, view) {
     narrowUnsubs.push(engine.subscribe({ store: 'transcript', where: { session_id: sessionId(100 + i) }, limit: 100 }, () => {}));
   }
   let narrowBump = 0;
-  const fanoutBroadcast = await measureAsync(
+  // Nothing is bound to the result: `measureAsync` already appends the samples
+  // to `rows` (that is what the report reads), exactly like the `20x` variant
+  // below. The binding this replaced was never read anywhere.
+  await measureAsync(
     'fanout broadcast (20 subs, no spec change)',
     impl,
     SAMPLES,
@@ -672,7 +696,7 @@ if (swapOverGate && !swapOverride) {
     `blocked: swap ${(swapBefore.ratio * 100).toFixed(1)}% > 80% guard (${swapBefore.usedMb.toFixed(0)}/${swapBefore.totalMb.toFixed(0)} MB). ` +
       'Set BENCH_SWAP_GATE=override to run anyway (Pageouts delta still decides validity).',
   );
-  writeResultFiles(new Date().toISOString().replace(/[:.]/g, '-'), {
+  const blockedFile = writeBlockedFile({
     envelope: {
       kind: 'blocked',
       reason: 'swap over guard',
@@ -682,6 +706,7 @@ if (swapOverGate && !swapOverride) {
     },
     columns: {},
   });
+  progress(`blocked record (not a baseline, outside the repo): ${blockedFile}`);
   rmSync(outDir, { recursive: true, force: true });
   process.exit(3);
 }
@@ -751,13 +776,17 @@ if (want('sqlite')) {
     throw new Error(`SqliteStorage failed at ${stage}: ${error && error.message ? error.message : error}`);
   };
 
-  let sqliteSeed = null;
-  let sqliteCounts = null;
-  let sqliteShape = null;
-  let sqliteQuery = null;
-  let sqliteIdentity = null;
-  let fileBytes = 0;
-  let walBytes = 0;
+  // No initialisers: the `try` below either assigns all seven before the single
+  // read (`columns.sqlite` after the `finally`) or throws out of the block, so a
+  // placeholder would only ever be dead — and a dead `0` for `fileBytes` is how
+  // a truncated measurement could look like a real one.
+  let sqliteSeed;
+  let sqliteCounts;
+  let sqliteShape;
+  let sqliteQuery;
+  let sqliteIdentity;
+  let fileBytes;
+  let walBytes;
   const seedStarted = performance.now();
   try {
     const storage = createNodeSqliteStorage({ path: dbPath, now });

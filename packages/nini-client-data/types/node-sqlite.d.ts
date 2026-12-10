@@ -6,8 +6,8 @@
  * accident, and a `.d.ts` inside `src/` would be emitted into `dist/` (where
  * `scripts/build.mjs` rejects unexpected files). The SQLite adapter pulls this
  * in with a single `/// <reference path="../../../types/node-sqlite.d.ts" />`
- * (see `src/infrastructure/sqlite/driver.ts`), so only the two files that speak
- * to SQLite ever see a Node-shaped API.
+ * (see `src/infrastructure/sqlite/executor-node.ts`), so only the one file that
+ * speaks to SQLite ever sees a Node-shaped API.
  *
  * Deliberately narrow: only what `storage-sqlite` calls. `node:sqlite` ships
  * with Node ≥ 22.5 (stable in 24); `DatabaseSync` there *is* the SQLite C

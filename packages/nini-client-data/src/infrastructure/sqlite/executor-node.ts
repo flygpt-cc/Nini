@@ -1,3 +1,4 @@
+/* eslint-disable-next-line @typescript-eslint/triple-slash-reference -- Deliberate: the package compiles with `"types": []` and keeps the `node:sqlite` surface in `types/` (outside `src/`), so `domain/*` and `application/*` never see a platform global; a reference is the only way in (there is no module to `import` under `types: []`), and only this file that talks to SQLite pulls it in. */
 /// <reference path="../../../types/node-sqlite.d.ts" />
 import { DatabaseSync } from 'node:sqlite';
 

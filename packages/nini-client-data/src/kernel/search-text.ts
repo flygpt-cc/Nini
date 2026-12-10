@@ -48,7 +48,7 @@ const ZERO_WIDTH = /[\u00AD\u200B-\u200D\u2060\uFEFF\u180E]/g;
  * Steps, in order:
  *
  *   1. **NFKC** — folds full-width/compatibility forms to canonical ones, so
- *      `ＡＢＣ` → `ABC`, `１２３` → `123`, `　` (ideographic space) → ` `.
+ *      `ＡＢＣ` → `ABC`, `１２３` → `123`, `U+3000` (ideographic space, 表意空格) → ` `.
  *      This is what makes "全角 == 半角" true on both the write and read path.
  *   2. strip zero-width/formatting characters (`ZERO_WIDTH`).
  *   3. collapse every run of whitespace to a single ASCII space.

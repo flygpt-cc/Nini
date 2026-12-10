@@ -79,6 +79,7 @@ export interface ReconcileDiffResult {
   missing: number[];
   /** Terminal cursor; `HI` when both streams were exhausted. */
   pFts: number;
+  /** The ledger cursor — always the same number as `pFts` (§10.3). */
   pDocs: number;
   /** Loop rounds; bounded by the rows consumed (each round advances ≥1). */
   iterations: number;
@@ -102,7 +103,6 @@ export function reconcileDiff(
   const missing: number[] = [];
 
   let pFts = LO;
-  let pDocs = LO;
   let iterations = 0;
   let fi = 0;
   let di = 0;
@@ -125,7 +125,6 @@ export function reconcileDiff(
       // §13.2 (a): "the rest of the interval has no rows on either stream" — so
       // it is fully covered. Do not leave the cursor on the last rowid.
       pFts = HI;
-      pDocs = HI;
       break;
     }
 
@@ -138,7 +137,6 @@ export function reconcileDiff(
       // Defensive only (a full batch always reaches past `p`): still normalise
       // to `HI` so the C17 terminal invariant holds on every exit.
       pFts = HI;
-      pDocs = HI;
       break;
     }
 
@@ -156,11 +154,14 @@ export function reconcileDiff(
     for (const rid of dSet) if (!fSet.has(rid)) missing.push(rid);
 
     pFts = known;
-    pDocs = known;
     first = false;
   }
 
-  return { deleted, missing, pFts, pDocs, iterations };
+  // The two cursors always move together (`pFts === pDocs === known`, see the
+  // header), so the doc cursor is `pFts` rather than a second variable that
+  // would only ever hold the same number. The result still reports both because
+  // the terminal invariant (§13.2 C17) asserts on each one.
+  return { deleted, missing, pFts, pDocs: pFts, iterations };
 }
 
 /* ------------------------------------------------------ host-level shape */
@@ -612,7 +613,8 @@ export async function sessionsForRowids(
 /** `hosts.doc.indexable = false` — D12's systemic verdict (§10.3). */
 async function setHostIndexable(exec: SqlExecutor, hostId: string, indexable: boolean): Promise<void> {
   const row = await exec.get<{ doc: unknown }>('SELECT doc FROM hosts WHERE host_id = ?', [hostId]);
-  let doc: Record<string, unknown> = {};
+  // No initialiser: both the `try` and the `catch` assign before the read.
+  let doc: Record<string, unknown>;
   try {
     doc = row?.doc ? (JSON.parse(String(row.doc)) as Record<string, unknown>) : {};
   } catch {
