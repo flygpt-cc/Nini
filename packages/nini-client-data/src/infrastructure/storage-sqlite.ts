@@ -1664,13 +1664,49 @@ export class SqliteStorage implements StoragePort {
     if (markDirty && dirtySessions.size > 0) this.#indexer?.notify(host, dirtySessions);
   }
 
+  /**
+   * `remove` marks `parts` sessions dirty exactly like `put` and `commitEvents`
+   * (T635).
+   *
+   * Deleting the source row is not enough. The postings in `parts_fts` are a
+   * *derived* copy of the text, so they do not disappear just because the row
+   * they came from did: without a dirty mark the deleted body lingers in the
+   * full-text file (a retention and disk problem, not merely a stale hit — the
+   * read path joins the source row, so the old text is no longer *searchable*)
+   * and the index and its ledger stay inconsistent until a D2/D3 reconciliation
+   * happens to walk past them.
+   *
+   * Same shape as `#put`: learn the sessions **before** the rows are gone (one
+   * batched lookup per ≤500 keys via the shared `#collectRemovedPartSessions`),
+   * mark them dirty in the same transaction, and notify the indexer after the
+   * commit. The overhead is bounded and only paid where it can matter: one
+   * SELECT + two statements for a `parts` removal on an FTS5 build, and
+   * **zero** for every other store / `capability !== 'fts5'` / `scope === 'off'`.
+   */
   async #remove(host: HostId, store: StoreName, keys: string[]): Promise<void> {
     this.#assertOpen();
     if (keys.length === 0) return;
+    // Same predicate as `#put` / `#commitEvents`: only `parts` feeds the index,
+    // and without FTS5 (or with the scope off) there is nothing to dirty.
+    const markDirty =
+      this.#capability === 'fts5' && this.#searchScope !== 'off' && store === 'parts';
+    const dirtySessions = new Set<string>();
     const sql = `DELETE FROM ${store} WHERE ${this.#primaryKey(store)} = ?`;
     await this.#exclusive(async () => {
+      // §8.2 step 2: a removed part cannot be asked which session it belonged to
+      // after it is gone, so ask first. Reusing the same collector `commitEvents`
+      // uses keeps this at one SELECT per ≤500 keys instead of a query per row.
+      if (markDirty) {
+        const mutations: Mutation[] = keys.map((key) => ({ store, key, op: 'delete' }));
+        await this.#collectRemovedPartSessions(host, mutations, dirtySessions);
+      }
       for (const key of keys) await this.#exec.run(sql, [this.#key(host, store, key)]);
+      // Step 3, in the same transaction: a failed mark must fail the write
+      // (silently diverging the index is worse than a retry — §8.2).
+      if (markDirty) await this.#markDirty(host, dirtySessions);
     });
+    // Outside the gate, same place as `#put` / `#commitEvents`: the timer only arms.
+    if (markDirty && dirtySessions.size > 0) this.#indexer?.notify(host, dirtySessions);
   }
 
   /**

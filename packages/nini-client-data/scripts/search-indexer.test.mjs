@@ -479,6 +479,198 @@ test('dirty: a remove learns the session before deleting the row', async () => {
   await storage.close();
 });
 
+test('dirty: remove(parts) marks the session so the indexer clears its postings', async () => {
+  // T635: the defect this pins — `remove('parts')` deleted the source row but
+  // wrote no dirty mark, so the deleted body stayed in `parts_fts` (a retention
+  // and disk problem) until a D2/D3 reconciliation happened to sweep it. No
+  // reconciliation is run here: the dirty mark alone must make the indexer clear
+  // the session, or the index and its ledger disagree.
+  const { storage } = await openStorage();
+  const db = storage.executor;
+  const docs = Array.from({ length: 3 }, (_, i) =>
+    part({ session: 'ses_remove_idx', index: i, text: `待删除的正文 ${i} 登录流` }),
+  );
+  await storage.for(HOST).put('parts', docs);
+  await waitIdle(storage);
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM parts_fts'), 3);
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_docs'), 3);
+  assert.equal((await storage.for(HOST).search({ text: '登录流' })).items.length, 3);
+
+  const rowids = (
+    await db.all('SELECT fts_rowid FROM search_docs WHERE host_id = ? AND session_id = ?', [
+      HOST,
+      'ses_remove_idx',
+    ])
+  ).map((row) => Number(row.fts_rowid));
+  assert.equal(rowids.length, 3);
+
+  await storage.for(HOST).remove('parts', docs.map((doc) => doc.id));
+  await waitIdle(storage);
+
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM parts_fts'), 0, 'no posting survives the delete');
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_docs'), 0, 'no ledger row survives');
+  const holes = rowids.map(() => '?').join(', ');
+  assert.equal(
+    await countRows(db, `SELECT count(*) AS n FROM parts_fts WHERE rowid IN (${holes})`, rowids),
+    0,
+    'the exact deleted postings are gone, not just the count',
+  );
+  assert.equal((await storage.for(HOST).search({ text: '登录流' })).items.length, 0, 'search finds nothing');
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_dirty'), 0, 'the ledger drained');
+  await storage.close();
+});
+
+test('dirty: a session emptied then re-created keeps only the new text (clear covers both)', async () => {
+  // The `asset.clear` path is keyed on `search_docs` rows for the session. This
+  // proves it also clears the postings of a session that is deleted to empty and
+  // re-created with different text — the case a "clear only sessions with rows
+  // left" bug would leak. Nothing outside `clear` is needed here.
+  const { storage } = await openStorage();
+  const db = storage.executor;
+  await storage
+    .for(HOST)
+    .put('parts', [part({ session: 'ses_recycle', index: 0, text: '旧正文 登录流 甲' })]);
+  await waitIdle(storage);
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM parts_fts'), 1);
+
+  await storage.for(HOST).remove('parts', ['ses_recycle:0']);
+  await storage
+    .for(HOST)
+    .put('parts', [part({ session: 'ses_recycle', index: 1, text: '新正文 支付流 乙' })]);
+  await waitIdle(storage);
+
+  assert.equal((await storage.for(HOST).search({ text: '登录流' })).items.length, 0, 'old text gone');
+  const fresh = await storage.for(HOST).search({ text: '支付流' });
+  assert.equal(fresh.items.length, 1, 'new text indexed');
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_docs'), 1, 'exactly the new row');
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM parts_fts'), 1, 'no stale posting');
+  await storage.close();
+});
+
+/**
+ * `remove(store, keys)` of `keys` docs spread `keysPerSession` per session,
+ * counted on the FTS build and on a `capability='none'` build. The indexer is
+ * parked (debounce 60 s) so no background statement lands inside the measure.
+ * `selects` / `dirty` isolate the two pieces of the T635 overhead from the
+ * per-key DELETEs that both builds pay.
+ */
+async function countRemove({ keys, keysPerSession = 1, store = 'parts', realOptions = {} }) {
+  const real = await openStorage({ searchIndex: { debounceMs: 60_000 }, ...realOptions });
+  const bare = await openStorage({ capability: 'none', searchIndex: { debounceMs: 60_000 } });
+  const docs = [];
+  for (let i = 0; i < keys; i += 1) {
+    const session = `ses_rm_${Math.floor(i / keysPerSession)}`;
+    docs.push(
+      store === 'parts'
+        ? part({ session, index: i, text: `删除路径 ${i}` })
+        : { id: `msg_rm_${i}`, session_id: session, role: 'user', created_at: NOW },
+    );
+  }
+  await real.storage.for(HOST).put(store, docs);
+  await bare.storage.for(HOST).put(store, docs);
+  real.reset();
+  bare.reset();
+  const rawKeys = docs.map((doc) => doc.id);
+  await real.storage.for(HOST).remove(store, rawKeys);
+  await bare.storage.for(HOST).remove(store, rawKeys);
+  const out = {
+    keys,
+    fts: real.calls.sql,
+    none: bare.calls.sql,
+    selects: real.calls.by.all - bare.calls.by.all,
+    dirty: real.calls.by.run - bare.calls.by.run,
+  };
+  await real.storage.close();
+  await bare.storage.close();
+  return out;
+}
+
+test('dirty: remove(parts) costs exactly one SELECT + two statements, independent of keys', async () => {
+  // T635: the same +1 SELECT / +2 statements `commitEvents` removal pays. 500
+  // keys — one session or 500 — stay inside the fixed chunk, so the overhead does
+  // not grow with the key count; only the per-key DELETE does (paid by both).
+  const one = await countRemove({ keys: 1 });
+  const many = await countRemove({ keys: 500, keysPerSession: 500 });
+  const fanout = await countRemove({ keys: 500, keysPerSession: 1 });
+  for (const [label, r] of [
+    ['1 key', one],
+    ['500 keys / 1 session', many],
+    ['500 keys / 500 sessions', fanout],
+  ]) {
+    assert.equal(r.selects, 1, `${label}: one batched SELECT for the sessions`);
+    assert.equal(r.dirty, 2, `${label}: dirty UPSERT + ledger INSERT`);
+    assert.equal(r.fts - r.none, 3, `${label}: remove overhead is +1 SELECT +2 statements`);
+  }
+});
+
+test('dirty: remove() of non-parts stores and the disabled index sends zero extra statements', async () => {
+  // Only `parts` carries searchable text; a no-FTS build and a scope-off build
+  // have nothing to dirty. All three must be statement-identical to the bare
+  // build — no SELECT, no mark, no notify.
+  for (const store of ['messages', 'sessions']) {
+    const counted = await countRemove({ keys: 500, keysPerSession: 1, store });
+    assert.equal(counted.fts, counted.none, `remove('${store}') sends the same statements`);
+    assert.equal(counted.selects, 0, `remove('${store}') runs no session lookup`);
+    assert.equal(counted.dirty, 0, `remove('${store}') writes no dirty mark`);
+  }
+  const disabled = await countRemove({
+    keys: 500,
+    keysPerSession: 500,
+    realOptions: { capability: 'none' },
+  });
+  assert.equal(disabled.fts, disabled.none, 'capability=none: zero extra statements');
+  const off = await countRemove({
+    keys: 500,
+    keysPerSession: 500,
+    realOptions: { searchScope: 'off' },
+  });
+  assert.equal(off.fts, off.none, 'scope=off: zero extra statements');
+});
+
+test('dirty: remove(parts) is idempotent and never touches another host (C7/C12)', async () => {
+  // Deleting the same batch twice must not throw, and a removal on host A must
+  // not clear a posting that belongs to host B — the rowid partition and the
+  // session-scoped clear are what keep the two apart (C7/C12).
+  const { storage } = await openStorage();
+  const db = storage.executor;
+  const aDoc = part({ session: 'ses_iso_a', index: 0, text: '登录流程 A 的正文' });
+  const bDoc = part({ session: 'ses_iso_b', index: 0, text: '登录流程 B 的正文' });
+  await storage.for(HOST).put('parts', [aDoc]);
+  await storage.for(OTHER).put('parts', [bDoc]);
+  await waitIdle(storage);
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM parts_fts'), 2);
+
+  const aRowids = (
+    await db.all('SELECT fts_rowid FROM search_docs WHERE host_id = ? AND session_id = ?', [
+      HOST,
+      'ses_iso_a',
+    ])
+  ).map((row) => Number(row.fts_rowid));
+
+  await storage.for(HOST).remove('parts', [aDoc.id]);
+  await waitIdle(storage);
+
+  assert.equal((await storage.for(HOST).search({ text: '登录流程' })).items.length, 0, 'A is gone');
+  const b = await storage.for(OTHER).search({ text: '登录流程' });
+  assert.equal(b.items.length, 1, 'B is untouched');
+  assert.equal(b.items[0].sessionId, 'ses_iso_b');
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM search_docs WHERE host_id = ?', [OTHER]), 1);
+  const aHoles = aRowids.map(() => '?').join(', ');
+  assert.equal(
+    await countRows(db, `SELECT count(*) AS n FROM parts_fts WHERE rowid IN (${aHoles})`, aRowids),
+    0,
+    "A's postings are gone",
+  );
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM parts_fts'), 1, "only B's posting remains");
+
+  // Idempotent: the rows are already gone, so a second remove is a no-op.
+  await storage.for(HOST).remove('parts', [aDoc.id]);
+  await waitIdle(storage);
+  assert.equal((await storage.for(OTHER).search({ text: '登录流程' })).items.length, 1, 'B still untouched');
+  assert.equal(await countRows(db, 'SELECT count(*) AS n FROM parts_fts'), 1);
+  await storage.close();
+});
+
 /* ========================================================= 3. indexer */
 
 test('indexer: 3 sessions / 300 rows become searchable, ledger and slots agree', async () => {
