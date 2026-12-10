@@ -538,3 +538,112 @@ def test_provider_api_key_prefers_the_stored_key() -> None:
     env_only = Provider(id="p", api_key_env="NINI_P_KEY")
     assert provider_api_key(env_only, {"NINI_P_KEY": "sk-env"}) == "sk-env"
     assert provider_api_key(env_only, {}) is None
+
+
+# --------------------------------------------------------------------------- #
+# ADR-0010: `supports.mid_system_message` (unverified = off)
+# --------------------------------------------------------------------------- #
+
+
+def test_mid_system_message_defaults_to_off_when_never_recorded() -> None:
+    provider = Provider(id="p", models=[ModelSpec(id="m")])
+    assert provider.supports_mid_system_message("m") is False
+    assert provider.supports_mid_system_message() is False
+    assert "supports" not in Provider(id="p").to_dict()
+    assert "supports" not in ModelSpec(id="m").to_dict()
+
+
+def test_mid_system_message_parses_provider_and_model_level(tmp_path: Path) -> None:
+    path = write_json(
+        tmp_path / "providers.json",
+        {
+            "default": "p/plain",
+            "providers": {
+                "p": {
+                    "base_url": "https://p.test/v1",
+                    "supports": {"mid_system_message": True},
+                    "models": [
+                        {"id": "plain"},
+                        {"id": "no-mid", "supports": {"mid_system_message": False}},
+                        {"id": "unverified", "supports": {"mid_system_message": None}},
+                    ],
+                },
+                "q": {
+                    "base_url": "https://q.test/v1",
+                    "models": [{"id": "m"}],
+                },
+            },
+        },
+    )
+    config = load(path)
+    provider = config.providers["p"]
+    assert provider.mid_system_message is True
+    assert provider.supports_mid_system_message() is True
+    assert provider.supports_mid_system_message("plain") is True, "inherits the provider flag"
+    assert provider.supports_mid_system_message("no-mid") is False, "model override wins"
+    assert provider.supports_mid_system_message("unverified") is True, (
+        "a model-level null means 'not specified': it inherits the provider flag"
+    )
+    # A provider that never recorded it is unverified even when a model says True.
+    assert config.providers["q"].supports_mid_system_message("m") is False
+
+    # Round-trip: the flag is written back in the same `supports` shape.
+    assert provider.to_dict()["supports"] == {"mid_system_message": True}
+    assert provider.models[1].to_dict()["supports"] == {"mid_system_message": False}
+    assert "supports" not in config.providers["q"].to_dict()
+
+
+def test_mid_system_message_rejects_a_non_boolean(tmp_path: Path) -> None:
+    path = write_json(
+        tmp_path / "providers.json",
+        {
+            "providers": {
+                "p": {
+                    "base_url": "https://p.test/v1",
+                    "supports": {"mid_system_message": "yes"},
+                    "models": [],
+                }
+            }
+        },
+    )
+    with pytest.raises(ProviderConfigError):
+        load(path)
+    bad_block = write_json(
+        tmp_path / "bad.json",
+        {"providers": {"p": {"base_url": "https://p.test/v1", "supports": True}}},
+    )
+    with pytest.raises(ProviderConfigError):
+        load(bad_block)
+
+
+def test_resolve_default_carries_the_verified_flag() -> None:
+    config = ProvidersConfig(
+        default="p/m",
+        providers={
+            "p": Provider(
+                id="p",
+                base_url="https://p.test/v1",
+                models=[ModelSpec(id="m")],
+                mid_system_message=True,
+            ),
+            "q": Provider(id="q", base_url="https://q.test/v1", models=[ModelSpec(id="m")]),
+        },
+    )
+    assert resolve_default(config, {}).mid_system_message is True
+    config.default = "q/m"
+    assert resolve_default(config, {}).mid_system_message is False
+    # Env configuration has no catalogue entry, so it is never assumed capable.
+    resolved = resolve_default(config, {"NINI_BASE_URL": "https://env.test/v1"})
+    assert resolved is not None and resolved.mid_system_message is False
+
+
+def test_upsert_preserves_the_verified_flag() -> None:
+    config = ProvidersConfig(
+        providers={"p": Provider(id="p", base_url="https://p.test", mid_system_message=True)}
+    )
+    upsert_provider(config, Provider(id="p", base_url="https://new.test"))
+    assert config.providers["p"].mid_system_message is True, "an import must not reset it"
+    upsert_provider(config, Provider(id="p", mid_system_message=False))
+    assert config.providers["p"].mid_system_message is False, "explicit False wins"
+    upsert_provider(config, Provider(id="p", mid_system_message=True))
+    assert config.providers["p"].mid_system_message is True

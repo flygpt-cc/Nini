@@ -248,6 +248,15 @@ def mask_key(key: str | None) -> str:
 # --------------------------------------------------------------------------- #
 
 
+#: Key of the ADR-0010 capability: does the gateway accept a *trailing* system
+#: message (a directive appended after the last message) and treat it as a
+#: system instruction? ``True`` = verified, ``False`` = verified absent,
+#: ``None`` = never tested — and "never tested" is handled as ``False``: a
+#: conservative default costs cache hits, an optimistic default can silently
+#: drop the engine's directive (or 400 the whole turn).
+MID_SYSTEM_MESSAGE = "mid_system_message"
+
+
 @dataclass(slots=True)
 class ModelSpec:
     id: str
@@ -255,6 +264,9 @@ class ModelSpec:
     context: int | None = None
     output: int | None = None
     reasoning: bool = False
+    #: ADR-0010 per-model override. ``None`` inherits the provider's flag (and
+    #: still ``None`` there means "not verified", i.e. off).
+    mid_system_message: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {"id": self.id, "name": self.name or self.id}
@@ -263,6 +275,8 @@ class ModelSpec:
         if self.output is not None:
             data["output"] = self.output
         data["reasoning"] = bool(self.reasoning)
+        if self.mid_system_message is not None:
+            data["supports"] = {MID_SYSTEM_MESSAGE: self.mid_system_message}
         return data
 
 
@@ -279,6 +293,9 @@ class Provider:
     #: ``False`` (PATCH ``{"enabled": false}``) is written to the file, so an
     #: import never re-enables a provider the user disabled on purpose.
     enabled: bool | None = None
+    #: ADR-0010: the provider-level answer of "may a turn directive ride as a
+    #: *trailing* system message on this gateway?". ``None`` = not verified.
+    mid_system_message: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {"name": self.name or self.id}
@@ -292,6 +309,8 @@ class Provider:
             data["source"] = self.source
         if self.enabled is not None:
             data["enabled"] = bool(self.enabled)
+        if self.mid_system_message is not None:
+            data["supports"] = {MID_SYSTEM_MESSAGE: self.mid_system_message}
         data["models"] = [model.to_dict() for model in self.models]
         return data
 
@@ -305,6 +324,21 @@ class Provider:
             if item.id == base or item.id == model_id:
                 return item
         return None
+
+    def supports_mid_system_message(self, model_id: str | None = None) -> bool:
+        """ADR-0010: ``True`` only when this gateway/model is *verified* to accept
+        a trailing system message.
+
+        Model override > provider flag > ``False`` (never tested). Anything
+        other than an explicit ``True`` keeps the old behaviour
+        (``agent._effective_system`` appends the directive as the 3rd system
+        segment), so an unverified gateway can never lose the directive.
+        """
+        if model_id:
+            spec = self.model(model_id)
+            if spec is not None and spec.mid_system_message is not None:
+                return spec.mid_system_message
+        return self.mid_system_message is True
 
 
 @dataclass(slots=True)
@@ -339,6 +373,10 @@ class ResolvedProvider:
     model: str | None
     provider_id: str | None = None
     source: str = "none"
+    #: ADR-0010: verified "trailing system message accepted" flag of the
+    #: gateway this entry points at. ``False`` for env-only configuration and
+    #: for every catalogue entry that never recorded it.
+    mid_system_message: bool = False
 
 
 @dataclass(slots=True)
@@ -404,6 +442,21 @@ def _optional_bool(value: Any, where: str) -> bool | None:
     return value
 
 
+def _supports_flag(raw: Mapping[str, Any], where: str) -> bool | None:
+    """ADR-0010 capability from ``{"supports": {"mid_system_message": …}}``.
+
+    An absent block, or an explicit ``null``, both mean "not verified" — the
+    same conservative answer the runtime gives when no catalogue entry exists.
+    """
+    supports = raw.get("supports")
+    if supports is None:
+        return None
+    if not isinstance(supports, Mapping):
+        raise ProviderConfigError(f"{where}.supports must be an object")
+    where_flag = f"{where}.supports.{MID_SYSTEM_MESSAGE}"
+    return _optional_bool(supports.get(MID_SYSTEM_MESSAGE), where_flag)
+
+
 def _model_from_dict(raw: Any, where: str) -> ModelSpec | None:
     if isinstance(raw, str):
         return ModelSpec(id=raw, name=raw)
@@ -421,6 +474,7 @@ def _model_from_dict(raw: Any, where: str) -> ModelSpec | None:
         context=_optional_int(context, f"{where}.context"),
         output=_optional_int(output, f"{where}.output"),
         reasoning=bool(raw.get("reasoning") or False),
+        mid_system_message=_supports_flag(raw, where),
     )
 
 
@@ -446,6 +500,7 @@ def _provider_from_dict(pid: str, raw: Any, where: str) -> Provider:
         models=models,
         source=_optional_str(raw.get("source"), f"{where}.source"),
         enabled=_optional_bool(raw.get("enabled"), f"{where}.enabled"),
+        mid_system_message=_supports_flag(raw, where),
     )
 
 
@@ -528,6 +583,11 @@ def upsert_provider(config: ProvidersConfig, provider: Provider) -> bool:
         models=list(provider.models) or list(existing.models),
         source=provider.source or existing.source,
         enabled=provider.enabled if provider.enabled is not None else existing.enabled,
+        mid_system_message=(
+            provider.mid_system_message
+            if provider.mid_system_message is not None
+            else existing.mid_system_message
+        ),
     )
     return False
 
@@ -653,6 +713,7 @@ def resolve_default(
         model=model_id,
         provider_id=provider_id,
         source="file",
+        mid_system_message=provider.supports_mid_system_message(model_id),
     )
 
 
@@ -882,6 +943,7 @@ __all__ = [
     "ENV_BASE_URL",
     "ENV_MODEL",
     "ImportReport",
+    "MID_SYSTEM_MESSAGE",
     "ModelSpec",
     "OPENCODE_CONFIG",
     "PRESETS",

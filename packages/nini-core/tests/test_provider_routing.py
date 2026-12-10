@@ -270,6 +270,27 @@ async def test_close_closes_retired_providers_once(tmp_path, monkeypatch):
     assert all(provider.closes == 1 for provider in [original, *built])
 
 
+async def test_the_mid_system_message_capability_follows_the_catalogue(tmp_path, monkeypatch):
+    """ADR-0010: routing and a default switch must carry the gateway's flag.
+
+    The capability never comes from an assumption: it is read off the
+    ``providers.json`` entry (``supports.mid_system_message``) every time a
+    provider instance is built, so an unverified gateway stays on the old path.
+    """
+    monkeypatch.setenv("NINI_HOME", str(_write_catalog(tmp_path)))
+    runtime = MemoryRuntime(workspace=tmp_path / "ws", provider=EchoProvider())
+    await runtime.start()
+
+    verified = runtime.agent.provider_router("alpha/only-alpha")
+    unverified = runtime.agent.provider_router("beta/shared-model")
+    assert verified is not None and verified.mid_system_message is True
+    assert unverified is not None and unverified.mid_system_message is False
+
+    runtime.set_default_model("alpha/only-alpha")
+    assert runtime.provider.mid_system_message is True, "the switch keeps the capability"
+    await runtime.stop()
+
+
 def _write_catalog(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -281,6 +302,10 @@ def _write_catalog(tmp_path):
                     "alpha": {
                         "base_url": "http://alpha.test/v1",
                         "api_key": "k",
+                        # ADR-0010: `alpha` is the "verified gateway" in this
+                        # catalogue, so the factory/routing tests can assert the
+                        # capability travels with the entry.
+                        "supports": {"mid_system_message": True},
                         "models": [{"id": "shared-model"}, {"id": "only-alpha"}],
                     },
                     "beta": {

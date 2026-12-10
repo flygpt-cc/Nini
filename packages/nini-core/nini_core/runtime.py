@@ -188,6 +188,9 @@ def _default_provider_factory(entry: Any, model_id: str) -> Provider:
     )
     provider.source = "file"
     provider.provider_id = entry.id
+    # ADR-0010: directive delivery is a property of the gateway, and it is only
+    # on when the catalogue says it was *verified* (`supports.mid_system_message`).
+    provider.mid_system_message = entry.supports_mid_system_message(model_id)
     return provider
 
 
@@ -1285,6 +1288,9 @@ class RuntimeBase:
         )
         replacement.source = "file"
         replacement.provider_id = provider_id
+        # ADR-0010: switching the default model must carry the (possibly
+        # model-specific) directive-delivery capability with it.
+        replacement.mid_system_message = entry.supports_mid_system_message(model_id)
 
         previous = getattr(self, "provider", None)
         self.provider = replacement

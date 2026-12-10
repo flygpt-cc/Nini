@@ -64,6 +64,8 @@ def provider_from_env() -> Provider:
         )
         provider.source = "file"
         provider.provider_id = resolved.provider_id
+        # ADR-0010: the gateway's own verified capability — never assumed.
+        provider.mid_system_message = bool(resolved.mid_system_message)
         return provider
     if (
         os.environ.get("NINI_BASE_URL")
