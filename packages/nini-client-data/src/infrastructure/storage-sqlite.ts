@@ -48,6 +48,7 @@ import { sortMessages, sortParts } from './storage-memory';
 import {
   DimensionMismatchError,
   NonFiniteVectorError,
+  SEMANTIC_BACKFILL,
   SEMANTIC_META_KEYS,
   decodeVector,
   encodeVector,
@@ -74,7 +75,7 @@ import { SEARCH_DDL, probeSearch } from './sqlite/search-ddl';
 import type { SearchProbe } from './sqlite/search-ddl';
 import { SearchIndexer } from './sqlite/search-indexer';
 import type { SearchIndexClock, SearchIndexStats, SearchIndexerOptions } from './sqlite/search-indexer';
-import { backgroundTimeout } from './sqlite/unref-timer';
+import { backgroundTimeout, foregroundTimeout } from './sqlite/unref-timer';
 import {
   RECONCILE_DEFAULT_N,
   reconcileHost,
@@ -518,6 +519,20 @@ export interface SemanticOptions {
   __test?: { scanAll?: boolean };
 }
 
+/**
+ * Why semantic search is **not answering with vectors right now** (T625 round 4,
+ * card ⑧). It is the same closed vocabulary as `SearchDegradedReason`, plus the
+ * one state a query never sees: an explicitly **paused** background queue
+ * (`paused:<reason>`), which does not degrade queries — they keep using every
+ * vector already stored.
+ *
+ * The name is the card's (`semantic_disabled_reason`), even though the value can
+ * be "budget"/"no-vectors" rather than literally "disabled": it is one gauge an
+ * ops dashboard reads, and splitting it into two would be two numbers with the
+ * same meaning.
+ */
+export type SemanticDisabledReason = SearchDegradedReason | `paused:${string}`;
+
 /** The `stats.semantic` shape a UI / ops gate reads. */
 export interface SemanticStats {
   /** Operational: the switch is on, a provider is present, and the budget > 0. */
@@ -532,6 +547,55 @@ export interface SemanticStats {
   paused_reason: string | null;
   /** Vectors refused as non-finite / wrong dimension (never written to a BLOB). */
   rejected_total: number;
+  /**
+   * `semantic_index_lag` (card ⑧): `max(parts.rowid) − semantic_backfill_cursor`
+   * — how many `parts` rows the background embedder has not walked yet, as a
+   * row count. `0` when there are no parts. It is a watermark distance, not a
+   * "missing vectors" count: rows with a vector inside the walked range are
+   * already done, and rows re-queued by a merge are *behind* the cursor by
+   * construction (the cursor is rewound to them).
+   *
+   * `semanticStats()` recomputes it from SQL (`max(parts.rowid)`); the
+   * synchronous `stats.semantic` getter carries the value cached by the last
+   * tick, so a caller that has never ticked reads `0` there instead of paying a
+   * query on a property access.
+   */
+  semantic_index_lag: number;
+  /** `embed_tokens_month` (card ⑧): tokens charged to the current calendar month. */
+  embed_tokens_month: number;
+  /**
+   * `embed_failures_total` (card ⑧): provider throws **plus** bad vectors
+   * (non-finite / wrong dimension). Cumulative for the instance's lifetime.
+   */
+  embed_failures_total: number;
+  /** `semantic_disabled_reason` (card ⑧) — see `SemanticDisabledReason`. */
+  semantic_disabled_reason: SemanticDisabledReason | null;
+}
+
+/**
+ * What one `runSemanticBackfill()` call did (T625 round 4).
+ *
+ * `done` is "the queue reached the tail of `parts` in this call"; a bounded
+ * `maxBatches` run that stopped early is `done: false` with the cursor moved,
+ * which is exactly what a resumable queue should report.
+ */
+export interface SemanticBackfillResult {
+  embedded: number;
+  batches: number;
+  done: boolean;
+  /** The durable high-water mark after this call (`parts.rowid`). */
+  cursor: number;
+  paused_reason: string | null;
+  /** Provider throws + bad vectors observed **by this call**. */
+  failures: number;
+}
+
+/** The queue's synchronous gauge (`stats.semantic` / diagnostics). */
+export interface SemanticBackfillState {
+  cursor: number;
+  paused: boolean;
+  paused_reason: string | null;
+  caught_up: boolean;
 }
 
 /** One part handed to the backfill: its key, the session it belongs to, its text. */
@@ -838,6 +902,45 @@ export class SqliteStorage implements StoragePort {
     pausedReason: null as string | null,
     /** Vectors refused (non-finite / wrong length); never written to a BLOB. */
     rejected: 0,
+    /**
+     * Provider throws (network down, model unreachable) seen by the backfill or
+     * a query. Counted where the throw happens, so `embed_failures_total` is
+     * `failures + rejected` and cannot double count.
+     */
+    failures: 0,
+    /**
+     * The reason of the **last** degradation a `mode: 'hybrid'` query reported
+     * (`disabled` / `budget` / `offline` / `no-vectors` / `dim-mismatch`), or
+     * `null` after a successful fused page. It is what makes
+     * `semantic_disabled_reason` agree with the page the UI last showed.
+     */
+    lastDegraded: null as SearchDegradedReason | null,
+  };
+  /**
+   * The background embedder's state (T625 round 4, card ⑦).
+   *
+   * The cursor is the durable `meta` high-water mark; everything else here is
+   * in-process scheduling. `running` deduplicates concurrent callers (a timer
+   * tick and an explicit test call must not walk the same page twice).
+   */
+  readonly #semanticBackfill = {
+    cursor: 0,
+    paused: false,
+    pauseReason: null as string | null,
+    running: null as Promise<SemanticBackfillResult> | null,
+    timer: null as unknown,
+    stopped: false,
+    caughtUp: false,
+    /**
+     * `false` until the host calls `startSemanticBackfill()`. A write nudges the
+     * queue only once it has been started, which is what keeps the default
+     * instance (and a test using the explicit tick) free of background timers:
+     * "the user turned semantic search on" is a call a shell makes, not a side
+     * effect of `open()`.
+     */
+    started: false,
+    /** Cached watermark distance; `semanticStats()` recomputes it from SQL. */
+    lag: 0,
   };
   /**
    * Query-side counters — see `SemanticQueryStats`. `scan_*` are per query (the
@@ -1015,6 +1118,11 @@ export class SqliteStorage implements StoragePort {
       );
     }
     await this.#loadSemanticBudget();
+    // A reopen re-arms the queue at the persisted high-water mark: the cursor
+    // is durable, so a restart continues instead of re-embedding history.
+    this.#semanticBackfill.stopped = false;
+    this.#semanticBackfill.caughtUp = false;
+    this.#semanticBackfill.started = false;
     this.#scope = { ...scope };
     this.#open = true;
     await this.#startSearchIndexer();
@@ -1843,10 +1951,20 @@ export class SqliteStorage implements StoragePort {
     this.#indexer = null;
     this.#stopReconciler();
     this.#stopPurger();
+    // The semantic backfill is a background segment loop: stop taking new
+    // batches, then let the in-flight one commit (the same teardown rule the
+    // indexer follows — a half segment is worse than a late one).
+    this.#semanticBackfill.stopped = true;
+    if (this.#semanticBackfill.timer !== null) {
+      clearTimeout(this.#semanticBackfill.timer as ReturnType<typeof setTimeout> | undefined);
+      this.#semanticBackfill.timer = null;
+    }
+    const backfill = this.#semanticBackfill.running;
     // An in-flight segment finishes (commits or rolls back); no new one starts.
     // That is the only safe teardown for an explicit transaction on a driver
     // whose statements are not cancellable (§9.3 rule 5).
     await indexer?.stop();
+    await backfill?.catch(() => undefined);
     this.#capability = 'none';
     this.#capabilityReason = undefined;
     await this.#onClose?.();
@@ -2018,7 +2136,22 @@ export class SqliteStorage implements StoragePort {
       this.#semanticState.pausedReason = 'budget-exhausted';
       return { embedded: 0, tokens: 0, paused_reason: 'budget-exhausted' };
     }
-    const { vectors, tokens } = await provider.embed(items.map((item) => item.text));
+    let vectors: Float32Array[];
+    let tokens: number;
+    try {
+      const result = await provider.embed(items.map((item) => item.text));
+      vectors = result.vectors;
+      tokens = result.tokens;
+    } catch (error) {
+      // Counted here, where the throw happens, so `embed_failures_total` is
+      // `failures + rejected` for every caller (queue tick, explicit backfill,
+      // a test) and never counts the same throw twice. The error still
+      // propagates: `embedParts` is a batch primitive, and swallowing a provider
+      // failure would hide it from the caller that owns the retry.
+      this.#semanticState.failures += 1;
+      this.#semanticState.lastDegraded = 'offline';
+      throw error;
+    }
     const reported = Number.isFinite(tokens) ? Math.max(0, Math.floor(tokens)) : 0;
     let embedded = 0;
     await this.#exclusive(async () => {
@@ -2042,18 +2175,145 @@ export class SqliteStorage implements StoragePort {
         this.#semanticState.tokensUsed >= this.#semanticBudget ? 'budget-exhausted' : null;
       await this.#persistSemanticBudget();
     });
+    // A successful provider call means "not offline" any more; the gauge must
+    // stop reporting a state the last call disproved.
+    if (embedded > 0) this.#semanticState.lastDegraded = null;
     return { embedded, tokens: reported, paused_reason: this.#semanticState.pausedReason };
   }
 
   /**
-   * The authoritative semantic snapshot: reads the two `meta` rows (so it is
-   * correct across a restart) and derives the current month's paused state with
-   * the storage's injected `now`.
+   * The authoritative semantic snapshot: reads the two budget `meta` rows (so it
+   * is correct across a restart), computes the backfill watermark distance from
+   * SQL, and derives the four card-⑧ gauges.
    */
   async semanticStats(): Promise<SemanticStats> {
     this.#assertOpen();
     await this.#loadSemanticBudget();
-    return this.#semanticSnapshot();
+    await this.#refreshSemanticLag();
+    return this.#semanticSnapshot(this.#semanticBackfill.lag);
+  }
+
+  /* ---------------------------------------------- background backfill (card ⑦) */
+
+  /**
+   * Walk the `parts` table in rowid order, embedding only the rows that have no
+   * vector for the current model (T625 round 4, design §14.13 #7).
+   *
+   * ## Shape (why it cannot be a `search-indexer` clone)
+   *
+   * The indexer rebuilds **sessions** from a dirty ledger; this queue is a
+   * **high-water mark over `parts`** and needs no ledger at all:
+   *
+   *   - one page is `rowid > cursor`, ordered by rowid, `LIMIT 500` — an implicit
+   *     primary-key range seek, not a table scan;
+   *   - the "needs a vector" test is a `LEFT JOIN part_vectors … IS NULL` **inside
+   *     that page window**, so a wide scan of already-embedded history never
+   *     happens; skipping an already-vectorised row costs one PK probe;
+   *   - after a page commits, the cursor advances and is persisted to `meta`
+   *     (`SEMANTIC_META_KEYS.backfillCursor`). A crash between the vectors and
+   *     the cursor is safe: the same rows simply re-appear as "missing", and the
+   *     ones already written are skipped by the join.
+   *
+   * Rows **before** the cursor can only re-enter through a merge: the write path
+   * deletes the stale vector and rewinds the cursor to that row (`#put` /
+   * `#commitEvents` → `#invalidateMergedVectors`). New rows are always after the
+   * cursor, so the next tick picks them up with no statement on the write path.
+   *
+   * ## Yield / pause rules (T637's judgement)
+   *
+   * Each page runs inside the storage's `#exclusive` gate (`countsAsWrite =
+   * false`, the same choice the indexer makes, or a queue tick would see itself
+   * as a queued write and never start). Between pages the loop yields with the
+   * **foreground** timer: a caller awaiting `runSemanticBackfill()` is waiting on
+   * that yield, so it must stay referenced.
+   *
+   * `maxBatches` bounds one call; a timer-driven tick uses
+   * `SEMANTIC_BACKFILL.batchesPerTick`. Reaching the tail sets `done` and stops
+   * the scheduler — an idle queue sends **zero** statements.
+   */
+  runSemanticBackfill(options?: { maxBatches?: number }): Promise<SemanticBackfillResult> {
+    this.#assertOpen();
+    const configured = this.#semanticConfigured;
+    const provider = this.#embedding;
+    if (!configured || provider === null) {
+      return Promise.resolve({
+        embedded: 0,
+        batches: 0,
+        done: true,
+        cursor: this.#semanticBackfill.cursor,
+        paused_reason: 'disabled',
+        failures: 0,
+      });
+    }
+    // A budget pause is lifted by the calendar, not by a user: if the month has
+    // rolled over since the pause, the queue may run again. This is the "推进跨月
+    // 后恢复且从 cursor 继续" path — no cursor reset happens anywhere.
+    if (this.#semanticBackfill.paused && this.#semanticBackfill.pauseReason === 'budget') {
+      if (this.#refreshSemanticMonth()) {
+        this.#semanticBackfill.paused = false;
+        this.#semanticBackfill.pauseReason = null;
+      }
+    }
+    if (this.#semanticBackfill.paused) {
+      return Promise.resolve({
+        embedded: 0,
+        batches: 0,
+        done: false,
+        cursor: this.#semanticBackfill.cursor,
+        paused_reason: this.#semanticBackfill.pauseReason,
+        failures: 0,
+      });
+    }
+    if (this.#semanticBackfill.running !== null) return this.#semanticBackfill.running;
+    const maxBatches = normalizeBatchCount(options?.maxBatches);
+    const running = this.#semanticBackfillLoop(maxBatches).finally(() => {
+      if (this.#semanticBackfill.running === running) this.#semanticBackfill.running = null;
+    });
+    this.#semanticBackfill.running = running;
+    return running;
+  }
+
+  /**
+   * `pauseSemanticIndex(reason)` — stop taking new batches (card ⑦).
+   *
+   * An in-flight batch finishes; the cursor and every stored vector are kept, so
+   * `resumeSemanticIndex()` continues from the watermark. Queries are **not**
+   * affected: a paused queue still has every vector written so far, and hybrid
+   * search must keep using them (a paused *queue* is not a degraded *query*).
+   */
+  pauseSemanticIndex(reason: string): void {
+    this.#semanticBackfill.paused = true;
+    this.#semanticBackfill.pauseReason = reason;
+    if (this.#semanticBackfill.timer !== null) {
+      clearTimeout(this.#semanticBackfill.timer as ReturnType<typeof setTimeout> | undefined);
+      this.#semanticBackfill.timer = null;
+    }
+  }
+
+  /** Resume a paused queue at the persisted cursor (never from the beginning). */
+  resumeSemanticIndex(): void {
+    this.#semanticBackfill.paused = false;
+    this.#semanticBackfill.pauseReason = null;
+    if (this.#semanticConfigured && this.#semanticBackfill.started) {
+      this.#scheduleSemanticBackfill(SEMANTIC_BACKFILL.nudgeMs);
+    }
+  }
+
+  /** The queue's in-memory gauge (cursor / paused). One read, no SQL. */
+  get semanticBackfillState(): SemanticBackfillState {
+    return {
+      cursor: this.#semanticBackfill.cursor,
+      paused: this.#semanticBackfill.paused,
+      paused_reason: this.#semanticBackfill.pauseReason,
+      caught_up: this.#semanticBackfill.caughtUp,
+    };
+  }
+
+  /** Start the timer-driven queue (hosts call this after `open()`; idempotent). */
+  startSemanticBackfill(): void {
+    if (!this.#semanticConfigured) return;
+    this.#semanticBackfill.started = true;
+    this.#scheduleSemanticBackfill(SEMANTIC_BACKFILL.nudgeMs);
   }
 
   /**
@@ -2241,40 +2501,372 @@ export class SqliteStorage implements StoragePort {
     return true;
   }
 
-  /** Load the two budget rows into memory (only when semantic is configured). */
+  /** Load the budget rows (and the backfill cursor) into memory (semantic only). */
   async #loadSemanticBudget(): Promise<void> {
     this.#refreshSemanticMonth();
     if (!this.#semanticConfigured) return;
     const rows = await this.#exec.all<{ key: unknown; value: unknown }>(
-      'SELECT key, value FROM meta WHERE key IN (?, ?)',
-      [SEMANTIC_META_KEYS.tokensUsed, SEMANTIC_META_KEYS.budgetMonth],
+      'SELECT key, value FROM meta WHERE key IN (?, ?, ?)',
+      [SEMANTIC_META_KEYS.tokensUsed, SEMANTIC_META_KEYS.budgetMonth, SEMANTIC_META_KEYS.backfillCursor],
     );
     let storedMonth = '';
     let tokens = 0;
     for (const row of rows) {
       if (row.key === SEMANTIC_META_KEYS.tokensUsed) tokens = asInteger(row.value) ?? 0;
       else if (row.key === SEMANTIC_META_KEYS.budgetMonth) storedMonth = String(row.value);
+      else if (row.key === SEMANTIC_META_KEYS.backfillCursor) {
+        const cursor = asInteger(row.value);
+        // A durable high-water mark, never a negative one.
+        this.#semanticBackfill.cursor = cursor !== null && cursor > 0 ? cursor : 0;
+      }
     }
     // A counter from a previous month is not this month's spend.
     this.#semanticState.tokensUsed =
       storedMonth !== '' && storedMonth === this.#semanticState.month ? Math.max(0, tokens) : 0;
   }
 
-  /** Persist the in-memory budget (two `meta` rows, inside the caller's transaction). */
-  async #persistSemanticBudget(): Promise<void> {
-    const rows: Array<[string, SqlValue]> = [
-      [SEMANTIC_META_KEYS.tokensUsed, this.#semanticState.tokensUsed],
-      [SEMANTIC_META_KEYS.budgetMonth, this.#semanticState.month],
-    ];
+  /** Persist the backfill high-water mark (one `meta` upsert, semantic only). */
+  async #persistSemanticCursor(): Promise<void> {
     await this.#exec.run(
-      `INSERT INTO meta (key, value) VALUES ${rows.map(() => '(?, ?)').join(', ')} ` +
-        'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-      rows.flatMap(([key, value]) => [key, value]),
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      [SEMANTIC_META_KEYS.backfillCursor, this.#semanticBackfill.cursor],
     );
   }
 
+  /** `max(parts.rowid) − cursor`, clamped to `[0, ∞)`; `0` when there are no parts. */
+  async #refreshSemanticLag(): Promise<number> {
+    const row = await this.#exec.get<{ m: unknown }>('SELECT max(rowid) AS m FROM parts');
+    const max = Number(row?.m ?? 0);
+    const top = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 0;
+    this.#semanticBackfill.lag = Math.max(0, top - this.#semanticBackfill.cursor);
+    return this.#semanticBackfill.lag;
+  }
+
+  /**
+   * Rewind the high-water mark to `rowid − 1` because a merge changed that
+   * part's text (and its vector was just deleted).
+   *
+   * Persisted **inside the caller's transaction**, so "the vector is gone" and
+   * "the queue will look at this row again" commit together: a crash cannot
+   * leave a row whose vector was deleted while the cursor already passed it.
+   */
+  async #rewindSemanticCursor(to: number): Promise<void> {
+    const next = Math.max(0, Math.floor(to));
+    if (next >= this.#semanticBackfill.cursor) return;
+    // `lag = max(rowid) − cursor` and `max = cursor + lag`, so the cached gauge
+    // can be kept honest without a query when the cursor moves.
+    const max = this.#semanticBackfill.cursor + this.#semanticBackfill.lag;
+    this.#semanticBackfill.cursor = next;
+    this.#semanticBackfill.lag = Math.max(0, max - next);
+    this.#semanticBackfill.caughtUp = false;
+    await this.#persistSemanticCursor();
+  }
+
+  /** Advance the high-water mark to `rid` and persist it. Never moves backwards. */
+  async #advanceSemanticCursor(rid: number): Promise<void> {
+    const next = Math.floor(rid);
+    if (!Number.isFinite(next) || next <= this.#semanticBackfill.cursor) return;
+    this.#semanticBackfill.lag = Math.max(
+      0,
+      this.#semanticBackfill.cursor + this.#semanticBackfill.lag - next,
+    );
+    this.#semanticBackfill.cursor = next;
+    await this.#exclusive(() => this.#persistSemanticCursor(), false);
+  }
+
+  /**
+   * Prompt the queue without sending a statement (the write path's only hook).
+   *
+   * A timer is armed in memory; the SQL budget is untouched. This is why
+   * `put('parts')` / `commitEvents` can tell the embedder "there is work" while
+   * staying statement-identical to the pre-semantic path (T631's rule).
+   */
+  #notifySemanticBackfill(): void {
+    if (!this.#semanticConfigured || !this.#semanticBackfill.started) return;
+    if (this.#semanticBackfill.stopped) return;
+    this.#semanticBackfill.caughtUp = false;
+    this.#scheduleSemanticBackfill(SEMANTIC_BACKFILL.nudgeMs);
+  }
+
+  /** Arm the next background tick (one timer at a time; `unref`'d, T637). */
+  #scheduleSemanticBackfill(delayMs: number): void {
+    if (!this.#semanticBackfill.started) return;
+    if (this.#semanticBackfill.stopped || this.#semanticBackfill.paused) return;
+    if (this.#semanticBackfill.timer !== null) return;
+    this.#semanticBackfill.timer = backgroundTimeout(() => {
+      this.#semanticBackfill.timer = null;
+      void this.runSemanticBackfill()
+        .catch(() => undefined)
+        .finally(() => {
+          // Keep going while there is work; a caught-up queue arms nothing.
+          if (!this.#semanticBackfill.caughtUp && !this.#semanticBackfill.paused) {
+            this.#scheduleSemanticBackfill(SEMANTIC_BACKFILL.nudgeMs);
+          }
+        });
+    }, Math.max(0, delayMs));
+  }
+
+  /**
+   * One bounded walk of the queue. Batches are sequential; between them the
+   * loop yields a macrotask so a queued write goes first.
+   *
+   * Failure policy, and why it is per-page rather than per-row:
+   *
+   *   - **provider throw** — counted (`failures`) and the loop stops **without
+   *     advancing the cursor**: the rows are retried on the next tick, never
+   *     skipped (a network blip must not lose a part forever);
+   *   - **budget exhausted** — the queue pauses itself with reason `budget` and
+   *     the cursor stays where it is, so the month rollover resumes at the same
+   *     row instead of re-paying for the whole history;
+   *   - **bad vector / dimension mismatch** — counted as a failure and the cursor
+   *     moves past the page: one permanently malformed text must not wedge the
+   *     queue (the same "skip the poisoned row" rule the write quarantine uses).
+   */
+  async #semanticBackfillLoop(maxBatches: number): Promise<SemanticBackfillResult> {
+    const provider = this.#embedding;
+    let embedded = 0;
+    let batches = 0;
+    let failures = 0;
+    let done = false;
+    if (provider === null) {
+      return { embedded, batches, done: true, cursor: this.#semanticBackfill.cursor, paused_reason: 'disabled', failures };
+    }
+    while (batches < maxBatches) {
+      if (this.#semanticBackfill.stopped) break;
+      if (this.#semanticBackfill.paused) break;
+      const page = await this.#exclusive(
+        () =>
+          this.#exec.all<{
+            rid: unknown;
+            host_id: unknown;
+            storage_key: unknown;
+            session_id: unknown;
+            text: unknown;
+          }>(
+            'SELECT p.rowid AS rid, p.host_id, p.storage_key, p.session_id, p.text FROM parts p ' +
+              'LEFT JOIN part_vectors v ON v.storage_key = p.storage_key AND v.model = ? ' +
+              "WHERE p.rowid > ? AND p.text IS NOT NULL AND p.text <> '' " +
+              'AND v.storage_key IS NULL ORDER BY p.rowid LIMIT ?',
+            [provider.model, this.#semanticBackfill.cursor, SEMANTIC_BACKFILL.batchRows],
+          ),
+        false,
+      );
+      if (page.length === 0) {
+        done = true;
+        await this.#advanceSemanticCursorToEnd();
+        break;
+      }
+      // Group by host **in rowid order**: the provider is called once per host
+      // (vectors land in that host's session mean), and the cursor can only
+      // move over a contiguous prefix of the page.
+      const groups = groupBackfillPage(page);
+      let pageStopped = false;
+      for (const group of groups) {
+        const result = await this.#embedBackfillGroup(group);
+        embedded += result.embedded;
+        failures += result.failures;
+        if (result.stop !== null) {
+          // Budget pause (or a provider failure): the cursor must not pass rows
+          // that were not embedded, so this page's remaining groups wait too.
+          pageStopped = true;
+          if (result.stop === 'budget') {
+            this.#semanticBackfill.paused = true;
+            this.#semanticBackfill.pauseReason = 'budget';
+          }
+          break;
+        }
+        await this.#advanceSemanticCursor(group.maxRid);
+        await this.#yieldToWrites();
+      }
+      batches += 1;
+      if (pageStopped) break;
+      if (page.length < SEMANTIC_BACKFILL.batchRows) {
+        // The page was short: this is the tail. `max(rowid)` makes the lag gauge
+        // honest even when the last rows carry no text (they cannot be embedded).
+        done = true;
+        await this.#advanceSemanticCursorToEnd();
+        break;
+      }
+      await this.#yieldToWrites();
+    }
+    this.#semanticBackfill.caughtUp = done;
+    if (done) await this.#refreshSemanticLag().catch(() => undefined);
+    return {
+      embedded,
+      batches,
+      done,
+      cursor: this.#semanticBackfill.cursor,
+      paused_reason: this.#semanticBackfill.paused ? (this.#semanticBackfill.pauseReason ?? 'paused') : null,
+      failures,
+    };
+  }
+
+  /** Embed one page's rows for one host; the only place the loop calls the provider. */
+  async #embedBackfillGroup(group: BackfillGroup): Promise<{ embedded: number; failures: number; stop: 'budget' | 'offline' | null }> {
+    const items: SemanticEmbedItem[] = group.rows.map((row) => ({
+      key: row.storageKey,
+      sessionId: row.sessionId,
+      text: row.text,
+    }));
+    let result: SemanticEmbedResult;
+    try {
+      result = await this.embedParts(group.host, items);
+    } catch (error) {
+      // `embedParts` already counted the throw; a dimension mismatch on a stored
+      // session mean is counted here. Either way the cursor does not move past
+      // the page (an offline provider must be retried, not skipped).
+      if (!(error instanceof Error) || error.name !== 'DimensionMismatchError') {
+        return { embedded: 0, failures: 1, stop: 'offline' };
+      }
+      this.#semanticState.rejected += 1;
+      return { embedded: 0, failures: 1, stop: null };
+    }
+    if (result.paused_reason === 'budget-exhausted') {
+      return { embedded: result.embedded, failures: 0, stop: 'budget' };
+    }
+    if (result.paused_reason === 'disabled' || result.paused_reason === 'no-budget') {
+      return { embedded: result.embedded, failures: 0, stop: 'budget' };
+    }
+    return { embedded: result.embedded, failures: 0, stop: null };
+  }
+
+  /** `max(parts.rowid)`, so a caught-up queue's lag is exactly `0`. */
+  async #advanceSemanticCursorToEnd(): Promise<void> {
+    const row = await this.#exclusive(
+      () => this.#exec.get<{ m: unknown }>('SELECT max(rowid) AS m FROM parts'),
+      false,
+    );
+    const max = Number(row?.m ?? 0);
+    if (Number.isFinite(max) && max > 0) await this.#advanceSemanticCursor(max);
+    this.#semanticBackfill.lag = 0;
+  }
+
+  /**
+   * Yield one macrotask between batches. **Foreground** (T637): a caller
+   * awaiting `runSemanticBackfill()` is waiting on this sleep.
+   */
+  #yieldToWrites(): Promise<void> {
+    return new Promise((resolve) => {
+      foregroundTimeout(resolve, 0);
+    });
+  }
+
+  /**
+   * The write path's merge detector (card ②, T625 round 4).
+   *
+   * A `parts` UPSERT can rewrite `text` in two ways, and both invalidate the
+   * stored vector — its embedding describes the **old** text:
+   *
+   *   1. same `storage_key` — the incoming row wins verbatim (`text =
+   *      excluded.text`);
+   *   2. same `identity_key`, different `storage_key` — the longer text wins
+   *      (`length(excluded.text) >= length(text)`).
+   *
+   * Both are decided **before** the UPSERT, by one page of `parts` reads for the
+   * batch's keys and identities (`LEFT JOIN`-free: an `EXISTS` on
+   * `part_vectors`), because after the write the old text is gone. For every
+   * invalidated row the old vector(s) are deleted through `deletePartVectors`
+   * (the retention helper — one implementation) and the cursor is rewound to
+   * `rowid − 1`, inside the caller's transaction.
+   *
+   * **Cost gate.** The probe runs only when `semantic.enabled` + a provider are
+   * configured (`#semanticConfigured`). The default instance — semantic off —
+   * sends **exactly** the round-3 statements for `put` / `commitEvents`, which
+   * `scripts/semantic-vectors.test.mjs` still asserts line by line. A semantic
+   * user pays **one** extra SELECT per ≤500-row chunk, independent of vector
+   * count; deletes and the cursor write happen only when a vectorised text
+   * actually changed.
+   *
+   * No embedding happens here: the write path never makes a network call.
+   */
+  async #invalidateMergedVectors(
+    host: HostId,
+    entries: readonly Entry[],
+  ): Promise<{ invalidated: number; rewound: boolean; needsWork: boolean }> {
+    const outcome = { invalidated: 0, rewound: false, needsWork: false };
+    if (!this.#semanticConfigured || entries.length === 0) return outcome;
+    const rows: Array<{ key: string; sessionId: string | null }> = [];
+    let rewindTo = Number.POSITIVE_INFINITY;
+    for (let at = 0; at < entries.length; at += MAX_ROWS_PER_STATEMENT) {
+      const chunk = entries.slice(at, at + MAX_ROWS_PER_STATEMENT);
+      const keys = chunk.map((entry) => entry.key);
+      const identities = chunk
+        .map((entry) => entry.identity)
+        .filter((identity): identity is string => typeof identity === 'string');
+      const clauses = [`p.storage_key IN (${keys.map(() => '?').join(', ')})`];
+      if (identities.length > 0) {
+        clauses.push(`p.identity_key IN (${identities.map(() => '?').join(', ')})`);
+      }
+      const found = await this.#exec.all<{
+        rid: unknown;
+        storage_key: unknown;
+        identity_key: unknown;
+        session_id: unknown;
+        text: unknown;
+        has_vector: unknown;
+      }>(
+        'SELECT p.rowid AS rid, p.storage_key, p.identity_key, p.session_id, p.text, ' +
+          'EXISTS (SELECT 1 FROM part_vectors v WHERE v.storage_key = p.storage_key) AS has_vector ' +
+          `FROM parts p WHERE ${clauses.join(' OR ')}`,
+        [...keys, ...identities],
+      );
+      const byKey = new Map(found.map((row) => [String(row.storage_key), row]));
+      // `identity_key` is unique in `parts`, so a found row names its owner.
+      const byIdentity = new Map<string, (typeof found)[number]>();
+      for (const row of found) {
+        if (typeof row.identity_key === 'string') byIdentity.set(row.identity_key, row);
+      }
+      const incomingText = (entry: Entry): string | null =>
+        typeof entry.doc.text === 'string' ? entry.doc.text : null;
+      for (const entry of chunk) {
+        const existing = byKey.get(entry.key);
+        if (existing !== undefined) {
+          // Case 1: same storage_key, incoming text wins verbatim.
+          const before = typeof existing.text === 'string' ? existing.text : null;
+          if (before === incomingText(entry)) continue;
+          outcome.needsWork = true;
+          // The text changed, so the row must be embedded again **even when it
+          // has no vector yet** (e.g. it was text-less when the cursor passed
+          // it): rewind unconditionally, delete only what existed.
+          rewindTo = Math.min(rewindTo, Number(existing.rid) || 0);
+          if (asInteger(existing.has_vector) === 1) {
+            rows.push({ key: entry.key, sessionId: sessionIdOf(existing) });
+          }
+          continue;
+        }
+        const identity = entry.identity;
+        const owner = identity === null || identity === undefined ? undefined : byIdentity.get(identity);
+        if (owner === undefined) {
+          // Brand-new part: nothing to invalidate. Its rowid lands after the
+          // cursor, so the queue finds it on the next tick without a rewind.
+          outcome.needsWork = true;
+          continue;
+        }
+        // Case 2: identity merge, the longer text wins. Only a strictly longer
+        // incoming text changes the stored value (`>=` keeps the existing one).
+        const before = typeof owner.text === 'string' ? owner.text : null;
+        const after = incomingText(entry);
+        if ((after?.length ?? 0) <= (before?.length ?? 0)) continue;
+        outcome.needsWork = true;
+        rewindTo = Math.min(rewindTo, Number(owner.rid) || 0);
+        if (asInteger(owner.has_vector) === 1) {
+          rows.push({ key: String(owner.storage_key), sessionId: sessionIdOf(owner) });
+        }
+      }
+    }
+    if (!Number.isFinite(rewindTo)) return outcome;
+    // Delete the stale vectors first (they describe the old text), then rewind —
+    // both inside the caller's transaction, so "vector gone" and "queue will
+    // look at this row" commit together.
+    if (rows.length > 0) await deletePartVectors(this.#exec, String(host), rows, this.#now());
+    outcome.invalidated = rows.length;
+    outcome.rewound = true;
+    await this.#rewindSemanticCursor(rewindTo - 1);
+    return outcome;
+  }
+
   /** The `stats.semantic` view derived from the in-memory counter and `now`. */
-  #semanticSnapshot(): SemanticStats {
+  #semanticSnapshot(lag = this.#semanticBackfill.lag): SemanticStats {
     const month = monthOf(this.#now());
     const rolled = this.#semanticState.month !== month;
     const tokensUsed = rolled ? 0 : this.#semanticState.tokensUsed;
@@ -2291,7 +2883,45 @@ export class SqliteStorage implements StoragePort {
       budget: this.#semanticBudget,
       paused_reason: paused,
       rejected_total: this.#semanticState.rejected,
+      semantic_index_lag: Math.max(0, lag),
+      // The charged number *is* this month's spend; the card names it separately
+      // so a dashboard reads one field instead of re-deriving the month.
+      embed_tokens_month: tokensUsed,
+      embed_failures_total: this.#semanticState.failures + this.#semanticState.rejected,
+      semantic_disabled_reason: this.#semanticDisabledReason(paused),
     };
+  }
+
+  /**
+   * `semantic_disabled_reason` (card ⑧): one gauge that agrees with what the UI
+   * last showed.
+   *
+   * Order is "the most fundamental reason wins": a build with no switch cannot
+   * become "budget" because a counter happened to be high, and a spent month is
+   * not "paused:whatever" because the queue happened to be paused too.
+   */
+  #semanticDisabledReason(paused: string | null): SemanticDisabledReason | null {
+    if (!this.#semanticConfigured) return 'disabled';
+    if (this.#semanticBudget <= 0) return 'budget';
+    if (paused === 'budget-exhausted') return 'budget';
+    if (this.#semanticBackfill.paused) {
+      const reason = this.#semanticBackfill.pauseReason;
+      return reason === 'budget' ? 'budget' : `paused:${reason ?? 'paused'}`;
+    }
+    return this.#semanticState.lastDegraded;
+  }
+
+  /** Persist the in-memory budget (two `meta` rows, inside the caller's transaction). */
+  async #persistSemanticBudget(): Promise<void> {
+    const rows: Array<[string, SqlValue]> = [
+      [SEMANTIC_META_KEYS.tokensUsed, this.#semanticState.tokensUsed],
+      [SEMANTIC_META_KEYS.budgetMonth, this.#semanticState.month],
+    ];
+    await this.#exec.run(
+      `INSERT INTO meta (key, value) VALUES ${rows.map(() => '(?, ?)').join(', ')} ` +
+        'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      rows.flatMap(([key, value]) => [key, value]),
+    );
   }
 
   /**
@@ -2875,8 +3505,17 @@ export class SqliteStorage implements StoragePort {
     if (store === 'sessions' || store === 'messages') {
       for (const entry of entries) this.#noteDeletion(host, store, entry.doc);
     }
+    let backfillNeeded = false;
     await this.#exclusive(async () => {
       if (store === 'parts') await this.#accountIdentities(entries);
+      // T625 round 4 (card ②): a merge may rewrite `text`, which makes the
+      // stored vector describe the *old* text. The probe must run before the
+      // UPSERT (after it the old text is gone). Gated by `#semanticConfigured`,
+      // so the default instance sends exactly the round-3 statements here.
+      if (store === 'parts') {
+        const invalidation = await this.#invalidateMergedVectors(host, entries);
+        backfillNeeded = invalidation.needsWork || invalidation.invalidated > 0;
+      }
       await this.#write(store, host, entries);
       // Step 3, in the same transaction (a failed mark must fail the write —
       // §8.2); `#markDirty` is a no-op for an empty set.
@@ -2884,6 +3523,10 @@ export class SqliteStorage implements StoragePort {
     });
     // Outside the gate, same place as `#commitEvents`: the timer only arms.
     if (markDirty && dirtySessions.size > 0) this.#indexer?.notify(host, dirtySessions);
+    // Zero statements: the embedder is told "there is work" in memory only, so
+    // the write path's SQL sequence is unchanged (the probe above is the one
+    // statement a semantic build pays).
+    if (backfillNeeded) this.#notifySemanticBackfill();
   }
 
   /**
@@ -2969,6 +3612,7 @@ export class SqliteStorage implements StoragePort {
     // is one dirty row and a fixed two statements (§8.2 step 3).
     const dirtySessions = new Set<string>();
     const markDirty = this.#capability === 'fts5' && this.#searchScope !== 'off';
+    let backfillNeeded = false;
     await this.#exclusive(async () => {
       // §8.2 step 2: a removed part cannot be asked which session it belonged to
       // after it is gone, so ask first — one batched lookup per ≤500 keys, which
@@ -2985,7 +3629,12 @@ export class SqliteStorage implements StoragePort {
         const store = pendingStore;
         const batch = pending;
         pending = [];
-        if (store === 'parts') await this.#accountIdentities(batch);
+        if (store === 'parts') {
+          await this.#accountIdentities(batch);
+          // Card ② (T625 round 4): decide "text changed" before the UPSERT.
+          const invalidation = await this.#invalidateMergedVectors(host, batch);
+          if (invalidation.needsWork || invalidation.invalidated > 0) backfillNeeded = true;
+        }
         await this.#write(store, host, batch);
       };
 
@@ -3047,6 +3696,9 @@ export class SqliteStorage implements StoragePort {
     });
     // Outside the gate: the timer only arms, it never touches the database.
     if (markDirty && dirtySessions.size > 0) this.#indexer?.notify(host, dirtySessions);
+    // In-memory nudge only: the vector invalidation (if any) already committed
+    // with the batch, and this sends no statement.
+    if (backfillNeeded) this.#notifySemanticBackfill();
   }
 
   /**
@@ -3335,6 +3987,9 @@ export class SqliteStorage implements StoragePort {
     // keyword side came back short (a `building` session, orphans).
     const keywordShort = keywordPage.status === 'ok' && keywordPage.shortfall === true;
     const keywordReason = keywordPage.status === 'ok' ? keywordPage.reason : undefined;
+    // A fused page means semantic search answered: the last degradation (if any)
+    // is no longer the current state.
+    this.#semanticState.lastDegraded = null;
     const shortfall = recall.truncated || keywordShort;
     const reason = cursorGiven
       ? 'cursor-unsupported'
@@ -3374,6 +4029,10 @@ export class SqliteStorage implements StoragePort {
     cursorGiven: boolean,
   ): SearchResult {
     this.#semanticQuery.degraded_total[reason] += 1;
+    // Card ⑧: `semantic_disabled_reason` must agree with the page the UI just
+    // rendered. Recorded here, the one constructor every degraded hybrid page
+    // goes through, so a new degradation path cannot forget it.
+    this.#semanticState.lastDegraded = reason;
     if (keywordPage.status !== 'ok') return keywordPage;
     return {
       ...keywordPage,
@@ -3471,6 +4130,9 @@ export class SqliteStorage implements StoragePort {
       vectors = result.vectors;
       tokens = result.tokens;
     } catch {
+      // Counted as an embed failure (card ⑧) and reported as `offline` by the
+      // caller — the error itself never reaches the search result (C2).
+      this.#semanticState.failures += 1;
       return { ok: false, reason: 'offline' };
     }
     const reported = Number.isFinite(tokens) ? Math.max(0, Math.floor(tokens)) : 0;
@@ -4379,6 +5041,67 @@ const emptyRecall = (): SemanticRecall => ({
   dimSkipped: 0,
   scanned: 0,
 });
+
+/* ------------------------------------------------ semantic backfill helpers */
+
+/** One host's contiguous slice of a backfill page (T625 round 4). */
+interface BackfillGroup {
+  host: HostId;
+  rows: Array<{ storageKey: string; sessionId: string; text: string }>;
+  /** The largest `parts.rowid` in the group — where the cursor may advance to. */
+  maxRid: number;
+}
+
+/**
+ * Split a page into per-host groups **in rowid order**.
+ *
+ * `storage_key` is `<host>:<raw>`, but the host is read from `parts.host_id`
+ * rather than parsed back out of the key: a host id is opaque, and splitting a
+ * string on `:` is exactly the kind of assumption the key format is allowed to
+ * change. Grouping matters because the session mean is `(host_id, session_id,
+ * model)`; one provider call may cover several hosts, one mean write may not.
+ */
+function groupBackfillPage(
+  page: ReadonlyArray<{
+    rid: unknown;
+    host_id: unknown;
+    storage_key: unknown;
+    session_id: unknown;
+    text: unknown;
+  }>,
+): BackfillGroup[] {
+  const groups: BackfillGroup[] = [];
+  let current: BackfillGroup | null = null;
+  for (const row of page) {
+    const rid = Number(row.rid);
+    const host = String(row.host_id);
+    const text = typeof row.text === 'string' ? row.text : '';
+    if (text === '') continue;
+    if (current === null || current.host !== host) {
+      current = { host: host as HostId, rows: [], maxRid: Number.isFinite(rid) ? rid : 0 };
+      groups.push(current);
+    }
+    current.rows.push({
+      storageKey: String(row.storage_key),
+      sessionId: String(row.session_id ?? ''),
+      text,
+    });
+    if (Number.isFinite(rid) && rid > current.maxRid) current.maxRid = rid;
+  }
+  return groups;
+}
+
+/** A `parts` row's `session_id`, or `null` for the (invalid) key-only row. */
+function sessionIdOf(row: { session_id: unknown }): string | null {
+  return typeof row.session_id === 'string' ? row.session_id : null;
+}
+
+/** `maxBatches` as a positive integer; a bad value falls back to one batch. */
+function normalizeBatchCount(value: number | undefined): number {
+  const n = value === undefined ? SEMANTIC_BACKFILL.batchesPerTick : Math.floor(value);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  return Math.min(n, 10_000);
+}
 
 /** `decodeVector` that answers `null` for a malformed BLOB instead of throwing. */
 function decodeVectorOrNull(value: unknown): Float32Array | null {

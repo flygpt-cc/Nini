@@ -56,6 +56,37 @@
 export const SEMANTIC_META_KEYS = {
   tokensUsed: 'semantic_tokens_used',
   budgetMonth: 'semantic_budget_month',
+  /**
+   * The backfill's **parts rowid high-water mark** (T625 round 4). One integer,
+   * no table: `semantic_backfill_cursor` is how many `parts` rows the background
+   * embedder has already walked, so a restart continues where it stopped
+   * instead of re-scanning (and re-paying for) the whole history.
+   *
+   * It is a *high-water mark*, not a "everything before this has a vector"
+   * promise: a merge that rewrites a part's text deletes that part's vector and
+   * rewinds this number to the row's rowid − 1, so the row re-enters the queue
+   * (design §14.13 #2/#7). New rows always have a larger rowid, so they are
+   * picked up on the next tick without any write-path statement.
+   */
+  backfillCursor: 'semantic_backfill_cursor',
+} as const;
+
+/**
+ * The background embedder's defaults (T625 round 4, design §14.13 #7).
+ *
+ * The shapes are the card's, not tuning knobs: **≤500 parts per batch** (the
+ * same 500-row bound the indexer uses for one segment, and the row count the
+ * acceptance test measures), and a bounded number of batches per tick so one
+ * call cannot monopolise the writer. Between batches the loop yields a
+ * macrotask (foreground timer, T637) so a queued write goes first.
+ */
+export const SEMANTIC_BACKFILL = {
+  /** Parts per batch: one SELECT page, one provider call, one cursor write. */
+  batchRows: 500,
+  /** Batches per scheduled tick; a catch-up simply takes more ticks. */
+  batchesPerTick: 8,
+  /** Delay before the next tick after the write path nudges the queue. */
+  nudgeMs: 50,
 } as const;
 
 /** Bytes per stored float32 component. */

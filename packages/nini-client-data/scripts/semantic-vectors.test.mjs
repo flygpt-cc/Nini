@@ -335,7 +335,7 @@ test('semantic: off by default calls no provider; a 100-token budget stops the 4
 
 /* ==================================== 4. write path is unchanged when off */
 
-test('semantic: put(parts) and commitEvents send the identical statement sequence with semantic off vs on', async () => {
+test('semantic: off sends the round-3 statements exactly; on pays one fixed probe (T625 r4)', async () => {
   const part = (n) => ({
     id: `prt_${n}`,
     message_id: `msg_${n}`,
@@ -374,20 +374,44 @@ test('semantic: put(parts) and commitEvents send the identical statement sequenc
   const fake = fakeProvider();
   const on = await run({ enabled: true, provider: fake.provider, monthlyTokenBudget: 100 });
 
-  assert.deepEqual(on.putCalls, off.putCalls, 'put(parts): one statement sequence, on and off');
-  assert.deepEqual(
-    on.commitCalls,
-    off.commitCalls,
-    'commitEvents: one statement sequence, on and off',
-  );
-
-  // And the exact pre-existing shape (T631): one identity probe + one INSERT.
+  // (a) The **default** instance is byte-identical to round 3: the merge probe
+  // is gated by `semantic.enabled` + a provider, so it sends not one statement.
+  // The exact pre-existing shape (T631): one identity probe + one batched INSERT.
   assert.equal(off.putCalls.filter(([kind]) => kind === 'all').length, 1, 'one identity probe');
   assert.equal(
     off.putCalls.filter(([kind, sql]) => kind === 'run' && sql.startsWith('INSERT INTO parts'))
       .length,
     1,
     'one batched INSERT',
+  );
+  assert.deepEqual(
+    off.putCalls[0][0],
+    'all',
+    'the off path starts with the identity probe (round-3 order)',
+  );
+
+  // (b) A semantic instance pays **exactly one** extra statement per batch —
+  // the merge probe (card ②, T625 round 4). Strip it and the business sequence
+  // must equal the default instance's, in order.
+  const probe = (sql) => sql.includes('LEFT JOIN') === false && sql.includes('EXISTS (SELECT 1 FROM part_vectors');
+  const stripProbe = (calls) => calls.filter(([, sql]) => !probe(sql));
+  assert.equal(on.putCalls.length - off.putCalls.length, 1, 'put(parts): exactly +1 statement');
+  assert.equal(
+    on.commitCalls.length - off.commitCalls.length,
+    1,
+    'commitEvents: exactly +1 statement',
+  );
+  assert.equal(on.putCalls.filter(([, sql]) => probe(sql)).length, 1, 'the +1 is the merge probe');
+  assert.match(
+    on.putCalls.find(([, sql]) => probe(sql))[1],
+    /^SELECT p\.rowid AS rid, p\.storage_key, p\.identity_key, p\.session_id, p\.text/,
+    'the probe reads the pre-UPSERT text + rowid for the batch keys/identities',
+  );
+  assert.deepEqual(stripProbe(on.putCalls), off.putCalls, 'put(parts): same sequence after the probe');
+  assert.deepEqual(
+    stripProbe(on.commitCalls),
+    off.commitCalls,
+    'commitEvents: same sequence after the probe',
   );
   assert.equal(fake.calls.n, 0, 'writing parts never embeds (semantic is not on the write path)');
 });

@@ -319,3 +319,12 @@ export type {
   TransportBridgeOptions,
 } from './composition/transport-bridge';
 export { attachTransport } from './composition/transport-bridge';
+
+/**
+ * §14.13 #1: the consent copy a settings screen renders **verbatim** — enabling
+ * semantic search sends conversation body text to a model service. Exported
+ * from the package so every shell shows the one reviewed string instead of
+ * paraphrasing it. See `application/semantic-disclosure.ts`.
+ */
+export type { SemanticDisclosureLocale } from './application/semantic-disclosure';
+export { SEMANTIC_PRIVACY_DISCLOSURE } from './application/semantic-disclosure';

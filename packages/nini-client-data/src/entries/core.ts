@@ -293,3 +293,13 @@ export type {
   ShadowMetricsExit,
 } from '../application/ops-gate';
 export { OPS_DATA_LAYER_MODES, OPS_META_KEYS, OpsGate } from '../application/ops-gate';
+
+/* --------------------------------------------- application/semantic-disclosure */
+/**
+ * §14.13 #1: the consent copy the settings screen must render **verbatim**.
+ * Enabling semantic search sends the conversation body text to a model service;
+ * the copy says exactly that, in `zh` and `en`, and is a product-visible
+ * constraint rather than a suggestion.
+ */
+export type { SemanticDisclosureLocale } from '../application/semantic-disclosure';
+export { SEMANTIC_PRIVACY_DISCLOSURE } from '../application/semantic-disclosure';
