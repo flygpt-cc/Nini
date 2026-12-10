@@ -51,7 +51,6 @@ CAPABILITIES: dict[str, Any] = {
     "sessions.create": True,
     "sessions.delete": True,
     "sessions.rename": True,
-    "sessions.model": True,
     "permissions": True,
     # §36: opencode accepts a prompt while a turn is running (it queues it), so
     # this adapter takes the standard's `delivery`/`queue` values verbatim and

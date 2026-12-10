@@ -228,3 +228,17 @@ def test_the_reverse_direction_follows_a_prompt_typed_in_opencode(monkeypatch) -
     asyncio.run(once())
     asyncio.run(once())  # second pass must not emit again
     assert [t for t, _ in sent] == ["message.created", "part.updated"], sent
+
+
+def test_capabilities_do_not_claim_a_model_switch() -> None:
+    """`sessions.model` must follow an implementation, not an intention.
+
+    用户反馈（2026-12-10）：opencode 会话切换模型报错。适配器以前声明了
+    `sessions.model: True`，但没有 `set_session_model`，于是 PATCH 一路走到 RPC
+    才抛 NotImplementedError（500）。不声明时路由会给出规范的 501，UI 也不显示
+    切换入口。
+    """
+    # The hook lives on the shared AdapterServer base (ACP's implementation), so
+    # the handshake bit is what decides: without it `RemoteRuntime` refuses the
+    # switch before any RPC, and the route answers 501 instead of 500.
+    assert not OpenCodeHttpAdapter.capabilities.get("sessions.model")

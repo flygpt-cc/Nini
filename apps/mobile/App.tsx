@@ -34,6 +34,7 @@ import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
+import { SettingsScreen } from './src/screens/SettingsScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
 import {
   parentIdOf,
@@ -82,7 +83,8 @@ type Screen =
   | { name: 'sessions' }
   | { name: 'chat'; sessionId: string; readOnly?: ReadOnlyCrumb }
   | { name: 'files'; backTo: ScreenBack }
-  | { name: 'terminal'; backTo: ScreenBack };
+  | { name: 'terminal'; backTo: ScreenBack }
+  | { name: 'settings' };
 
 /**
  * Shell layout.
@@ -333,7 +335,10 @@ function Shell() {
   }, []);
 
   const canGoBack =
-    screen.name === 'chat' || screen.name === 'files' || screen.name === 'terminal';
+    screen.name === 'chat' ||
+    screen.name === 'files' ||
+    screen.name === 'terminal' ||
+    screen.name === 'settings';
 
   // Android hardware back: pop the same screens the swipe pops; on the session
   // list return `false` so the OS closes the app normally.
@@ -508,6 +513,9 @@ function Shell() {
     if (screen.name === 'terminal') {
       return <TerminalScreen onBack={() => setScreen(screen.backTo)} />;
     }
+    if (screen.name === 'settings') {
+      return <SettingsScreen onBack={() => setScreen({ name: 'sessions' })} address={headerLabel ?? ''} />;
+    }
     if (screen.name === 'chat') {
       return (
         <ChatScreen
@@ -529,6 +537,7 @@ function Shell() {
         onOpenSession={openSession}
         onOpenSubagent={openSubagent}
         onViewAllSubagents={viewAllSubagents}
+        onOpenSettings={() => setScreen({ name: 'settings' })}
       />
     );
   };
@@ -564,6 +573,7 @@ function Shell() {
             onOpenSubagent={openSubagent}
             onViewAllSubagents={viewAllSubagents}
             onOpenPalette={() => setPaletteOpen(true)}
+            onOpenSettings={() => setScreen({ name: 'settings' })}
             paletteLabel={paletteLabel}
           />
         ) : null}

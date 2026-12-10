@@ -1470,7 +1470,11 @@ export const useStore = create<WebStore>()((set, get) => {
         return 'sent';
       }
       // `delivered:"turn"` (idle-race degradation) or a legacy 200: a normal
-      // turn; its `message.created` frames render it.
+      // turn; its `message.created` frames render it — but do not *wait* for
+      // them. The response already names the user message, and an agent that
+      // does not report `delivered` (opencode's HTTP adapter) otherwise needed
+      // the turn's mirror before the row appeared: 用户反馈「插队投递消息不上屏」.
+      if (result.message_id) insertOptimisticUser(sessionId, result.message_id, text);
       //
       // 2026-12-08：请求态在这里结束，但回合态才刚开始 —— `sending` 马上变 false，
       // 而 `turn.started` 还要晚到几百毫秒（agent 会话更久）。这一段由
