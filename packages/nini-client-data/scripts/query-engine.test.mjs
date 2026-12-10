@@ -1,0 +1,233 @@
+#!/usr/bin/env node
+/**
+ * query-engine (§4.4 read model, §9.1 Query API) on the real `src/*.ts`:
+ *
+ *   node packages/nini-client-data/scripts/query-engine.test.mjs
+ *
+ * Covered, one test per rule:
+ *   select              where / order / limit / total / has_more, synchronous
+ *   transcript order    canonical `(created_at, id)`, updates never reorder
+ *   pending tail        `pending_writes` sort by `local_key`, never canonical
+ *   keyset paging       `before` returns the next slice with no overlap
+ *   loadMore            cursor = `history.oldest_seq` / `before`, page merged
+ *   subscribe           versions coalesce within one tick, unaffected specs quiet
+ *   search              canonical only — pending is explicitly excluded
+ *   hydrate             the mirror is rebuilt from a storage scan
+ */
+
+import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
+import test from 'node:test';
+
+import { buildPackage, loadPackage } from './_build.mjs';
+import { NOW, messageDoc, partDoc, scope } from './contract.mjs';
+
+const outDir = buildPackage();
+const { MemoryStorage, QueryEngine } = await loadPackage(outDir);
+test.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+const SESSION = 'ses_1';
+
+const pendingRow = (localKey, overrides = {}) => ({
+  client_request_id: localKey,
+  account_id: 'acc_1',
+  session_id: SESSION,
+  kind: 'prompt',
+  payload: { text: 'needle in a pending prompt' },
+  base: null,
+  status: 'pending',
+  attempts: 0,
+  next_retry_at: null,
+  last_error: null,
+  confirmed_ref: null,
+  server_message_id: null,
+  intent_at: NOW,
+  created_at: overrides.created_at ?? NOW,
+  updated_at: NOW,
+  rev: 1,
+  server_seq: 0,
+  deleted: 0,
+  ...overrides,
+});
+
+const msg = (id, createdAt, overrides = {}) =>
+  messageDoc(id, 1, createdAt, { session_id: SESSION, role: 'user', ...overrides });
+
+const flushTick = () => new Promise((resolve) => setImmediate(resolve));
+
+test('select filters by where, orders by (created_at, id) and reports total/has_more', () => {
+  const engine = new QueryEngine();
+  engine.applyDocs('messages', [
+    msg('m2', '2026-01-01T00:00:02.000Z'),
+    msg('m1', '2026-01-01T00:00:01.000Z'),
+    msg('m1a', '2026-01-01T00:00:01.000Z'),
+    msg('other', '2026-01-01T00:00:00.500Z', { session_id: 'ses_2' }),
+  ]);
+
+  const result = engine.select({ store: 'transcript', where: { session_id: SESSION }, limit: 2 });
+  assert.deepEqual(result.items.map((doc) => doc.id), ['m1', 'm1a']);
+  assert.equal(result.total, 3);
+  assert.equal(result.has_more, true);
+  assert.equal(result.canonical_count, 2);
+  assert.equal(result.pending_count, 0);
+  assert.equal(result.cursor.startsWith('["2026-01-01T00:00:01.000Z"'), true);
+});
+
+test('pending_writes ride at the tail by local_key and never enter canonical order', () => {
+  const engine = new QueryEngine();
+  engine.applyDocs('messages', [msg('m1', '2026-01-01T00:00:01.000Z')]);
+  engine.applyDocs('outbox', [
+    pendingRow('zzzz'),
+    pendingRow('aaaa'),
+  ]);
+
+  const result = engine.select({ store: 'transcript', where: { session_id: SESSION } });
+  assert.equal(result.canonical_count, 1);
+  assert.equal(result.pending_count, 2);
+  assert.deepEqual(
+    result.items.map((doc) => doc.local_key ?? doc.id),
+    ['m1', 'aaaa', 'zzzz'],
+  );
+  assert.equal(result.total, 1, 'pending rows are not counted in the canonical total');
+
+  const pending = engine.select({ store: 'pending_writes', where: { session_id: SESSION } });
+  assert.deepEqual(pending.items.map((row) => row.local_key), ['aaaa', 'zzzz']);
+});
+
+test('a canonical update replaces in place and keeps (created_at, id) order', () => {
+  const engine = new QueryEngine();
+  engine.applyDocs('messages', [
+    msg('m1', '2026-01-01T00:00:01.000Z', { role: 'user' }),
+    msg('m2', '2026-01-01T00:00:02.000Z', { role: 'assistant' }),
+  ]);
+  engine.apply([
+    { store: 'messages', key: 'm1', op: 'put', doc: msg('m1', '2026-01-01T00:00:01.000Z', { role: 'user', text: 'edited' }) },
+  ]);
+  const result = engine.select({ store: 'transcript', where: { session_id: SESSION } });
+  assert.deepEqual(result.items.map((doc) => doc.id), ['m1', 'm2']);
+  assert.equal(result.items[0].text, 'edited');
+});
+
+test('keyset paging: before returns the next slice with no overlap', () => {
+  const engine = new QueryEngine();
+  engine.applyDocs('messages', [
+    msg('m1', '2026-01-01T00:00:01.000Z'),
+    msg('m2', '2026-01-01T00:00:02.000Z'),
+    msg('m3', '2026-01-01T00:00:03.000Z'),
+  ]);
+  const first = engine.select({ store: 'messages', where: { session_id: SESSION }, limit: 2 });
+  assert.deepEqual(first.items.map((doc) => doc.id), ['m1', 'm2']);
+
+  const second = engine.select({
+    store: 'messages',
+    where: { session_id: SESSION },
+    limit: 2,
+    before: first.cursor,
+  });
+  assert.deepEqual(second.items.map((doc) => doc.id), ['m3']);
+  assert.equal(second.has_more, false);
+});
+
+test('loadMore uses history.oldest_seq / before and merges the page', async () => {
+  const calls = [];
+  const loader = async (sessionId, cursor) => {
+    calls.push({ sessionId, cursor });
+    return {
+      session_id: sessionId,
+      messages: [msg(cursor === '100' ? 'm3' : 'm2', cursor === '100' ? '2026-01-01T00:00:03.000Z' : '2026-01-01T00:00:02.000Z', { seq: Number(cursor) })],
+      parts: [],
+      has_more: cursor === '100',
+      oldest_seq: cursor === '100' ? 50 : 10,
+    };
+  };
+  const withLoader = new QueryEngine({ loadOlder: loader });
+  withLoader.applyDocs('messages', [msg('m5', '2026-01-01T00:00:05.000Z')]);
+  withLoader.applyDocs('history', [{ id: SESSION, session_id: SESSION, oldest_seq: 100, has_more: 1 }]);
+
+  const first = await withLoader.loadMore(SESSION, { limit: 10 });
+  assert.deepEqual(calls[0], { sessionId: SESSION, cursor: '100' });
+  assert.equal(first.request_cursor, '100');
+  assert.deepEqual(first.items.map((doc) => doc.id), ['m3', 'm5']);
+
+  const second = await withLoader.loadMore(SESSION, { limit: 10 });
+  assert.deepEqual(calls[1], { sessionId: SESSION, cursor: '50' });
+  assert.deepEqual(second.items.map((doc) => doc.id), ['m2', 'm3', 'm5']);
+  assert.equal(withLoader.get('history', SESSION).oldest_seq, 10);
+});
+
+test('subscribe coalesces bumps in one tick and only fires for its slice', async () => {
+  const engine = new QueryEngine();
+  let calls = 0;
+  const unsubscribe = engine.subscribe({ store: 'transcript', where: { session_id: SESSION } }, () => {
+    calls += 1;
+  });
+
+  engine.applyDocs('messages', [msg('m1', '2026-01-01T00:00:01.000Z')]);
+  engine.applyDocs('messages', [msg('m2', '2026-01-01T00:00:02.000Z')]);
+  await flushTick();
+  assert.equal(calls, 1, 'two writes in one frame produce one notification');
+
+  engine.applyDocs('sessions', [{ id: 'ses_1', account_id: 'acc_1', rev: 1, server_seq: 1, deleted: 0, updated_at: NOW, title: 'x' }]);
+  await flushTick();
+  assert.equal(calls, 1, 'an unrelated store does not notify a transcript subscriber');
+
+  engine.applyDocs('outbox', [pendingRow('aaaa')]);
+  await flushTick();
+  assert.equal(calls, 2, 'a new pending row changes the transcript slice');
+
+  unsubscribe();
+  engine.applyDocs('messages', [msg('m3', '2026-01-01T00:00:03.000Z')]);
+  await flushTick();
+  assert.equal(calls, 2);
+});
+
+test('select memoises by version and returns the same object when nothing changed', () => {
+  const engine = new QueryEngine();
+  engine.applyDocs('messages', [msg('m1', '2026-01-01T00:00:01.000Z')]);
+  const spec = { store: 'transcript', where: { session_id: SESSION } };
+  const first = engine.select(spec);
+  const again = engine.select(spec);
+  assert.equal(first, again);
+
+  engine.apply([{ store: 'messages', key: 'm1', op: 'put', doc: msg('m1', '2026-01-01T00:00:01.000Z', { text: 'changed' }) }]);
+  const next = engine.select(spec);
+  assert.notEqual(next, first);
+  assert.equal(next.items[0].text, 'changed');
+});
+
+test('search returns canonical hits only; pending writes are explicitly excluded', () => {
+  const engine = new QueryEngine();
+  engine.applyDocs('messages', [msg('m1', '2026-01-01T00:00:01.000Z', { text: 'Needle in a haystack' })]);
+  engine.applyDocs('parts', [
+    partDoc('p1', 'm1', 'another NEEDLE here', 0, 1, {
+      session_id: SESSION,
+      created_at: '2026-01-01T00:00:01.000Z',
+    }),
+  ]);
+  engine.applyDocs('outbox', [pendingRow('aaaa')]);
+
+  const hits = engine.search({ session_id: SESSION, text: 'needle' });
+  assert.deepEqual(hits.items.map((hit) => `${hit.kind}:${hit.id}`), ['message:m1', 'part:p1']);
+  assert.equal(hits.items.some((hit) => hit.kind === 'part' && hit.id === 'aaaa'), false);
+
+  const pending = engine.select({ store: 'pending_writes', where: { session_id: SESSION } });
+  assert.equal(pending.items.length, 1, 'the same pending row is still listable separately');
+});
+
+test('hydrate rebuilds the mirror from a storage scan', async () => {
+  const storage = new MemoryStorage();
+  await storage.open(scope);
+  await storage.commitEvents(
+    [
+      { store: 'sessions', key: 'ses_1', op: 'put', doc: { id: 'ses_1', account_id: 'acc_1', rev: 1, server_seq: 1, deleted: 0, updated_at: NOW, title: 'hello' } },
+      { store: 'messages', key: 'm1', op: 'put', doc: msg('m1', '2026-01-01T00:00:01.000Z') },
+    ],
+    1,
+  );
+
+  const engine = new QueryEngine({ storage });
+  await engine.hydrate();
+  assert.equal(engine.get('sessions', 'ses_1').title, 'hello');
+  const transcript = engine.select({ store: 'transcript', where: { session_id: SESSION } });
+  assert.deepEqual(transcript.items.map((doc) => doc.id), ['m1']);
+});

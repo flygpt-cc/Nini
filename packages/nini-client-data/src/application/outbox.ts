@@ -320,22 +320,7 @@ export class Outbox {
       'outbox',
       sessionId ? { equals: { session_id: sessionId } } : undefined,
     );
-    return rows
-      .filter(
-        (row) =>
-          row.status === 'pending' || row.status === 'inflight' || row.status === 'confirmed',
-      )
-      .sort((a, b) => compare(a.client_request_id, b.client_request_id))
-      .map((row) => ({
-        local_key: row.client_request_id,
-        session_id: row.session_id,
-        kind: row.kind,
-        status: row.status,
-        text: textOf(row.payload),
-        payload: row.payload,
-        server_message_id: row.server_message_id,
-        created_at_local: row.created_at,
-      }));
+    return projectPendingRows(rows, sessionId);
   }
 
   async count(): Promise<number> {
@@ -366,6 +351,34 @@ export class Outbox {
 }
 
 /* ------------------------------------------------------------------ helpers */
+
+/**
+ * The pure `pending_writes` projection shared by `Outbox.project()` and
+ * `QueryEngine`'s in-memory mirror. Ordered by `local_key` (never by time, I8);
+ * failed/abandoned rows belong to the outbox panel, not the transcript.
+ */
+export function projectPendingRows(
+  rows: readonly OutboxEntry[],
+  sessionId?: string,
+): PendingWrite[] {
+  return rows
+    .filter(
+      (row) =>
+        row.status === 'pending' || row.status === 'inflight' || row.status === 'confirmed',
+    )
+    .filter((row) => (sessionId === undefined ? true : row.session_id === sessionId))
+    .sort((a, b) => compare(a.client_request_id, b.client_request_id))
+    .map((row) => ({
+      local_key: row.client_request_id,
+      session_id: row.session_id,
+      kind: row.kind,
+      status: row.status,
+      text: textOf(row.payload),
+      payload: row.payload,
+      server_message_id: row.server_message_id,
+      created_at_local: row.created_at,
+    }));
+}
 
 function describe(error: unknown): string {
   if (error instanceof Error) return error.message;

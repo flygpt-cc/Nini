@@ -116,3 +116,59 @@ export { MemoryStorage, sortMessages, sortParts } from './infrastructure/storage
 
 export type { IndexedDbStorageOptions } from './infrastructure/storage-indexeddb';
 export { DB_VERSION, IndexedDbStorage } from './infrastructure/storage-indexeddb';
+
+export type {
+  DecodedCursor,
+  OrderBy,
+  PendingRow,
+  QueryResult,
+  QuerySpec,
+  QueryStore,
+  TranscriptResult,
+} from './domain/query-model';
+export {
+  QUERY_HYDRATE_STORES,
+  compareByOrder,
+  compareParts,
+  comparePending,
+  compareTranscript,
+  decodeCursor,
+  defaultOrderBy,
+  encodeCursor,
+  matchesWhere,
+  rowsAfter,
+  specKey,
+} from './domain/query-model';
+
+export type {
+  LoadMoreResult,
+  QueryEngineOptions,
+  QueryEngineStats,
+  QueryLoadOlderFn,
+  QueryPage,
+  QueryWriteSink,
+  SearchHit,
+  SearchInput,
+} from './application/query-engine';
+export { QueryEngine } from './application/query-engine';
+
+export { projectPendingRows } from './application/outbox';
+
+export type {
+  FieldSample,
+  MismatchSample,
+  ShadowSamplerOptions,
+  ShadowSamplerStats,
+  ShadowWindow,
+  UncomparableSample,
+} from './composition/shadow-gate';
+export { ShadowSampler } from './composition/shadow-gate';
+
+export type {
+  DataLayerMode,
+  EventFrameSource,
+  WebDataLayer,
+  WebDataLayerOptions,
+  WebDataLayerStatus,
+} from './composition/web';
+export { createWebDataLayer, shadowDatabaseName } from './composition/web';
