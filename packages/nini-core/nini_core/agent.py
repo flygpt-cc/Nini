@@ -262,6 +262,11 @@ CONTINUE_DIRECTIVE = (
 
 It is appended to the *system* prompt of the running turn, never stored as a
 message: the transcript and the provider request gain no extra ``user`` turn.
+
+ADR-0010: where it is appended depends on the provider. A gateway verified to
+accept a trailing system message gets it as that message (prefix-cache friendly,
+see :meth:`Agent._tail_directive_message`); everything else gets the historical
+3rd system segment (``_effective_system``).
 """
 
 WRAPUP_DIRECTIVE = (
@@ -271,6 +276,31 @@ WRAPUP_DIRECTIVE = (
     "（收尾：不要再调用工具，只输出「已完成」与「剩余步骤」两部分。）"
 )
 """Contract §34 rule 2: the model must hand back a done/remaining summary."""
+
+WIRE_ONLY = "wire_only"
+"""ADR-0010 marker of a request-only message.
+
+A message carrying ``wire_only: True`` exists on the wire and nowhere else: it
+is never written to the store, it is rebuilt on every request from the turn's
+in-memory directive (``self._turn_directive``), and
+:func:`strip_wire_only` removes the marker before the payload reaches a
+provider. Keeping the marker in-band means a replay/reconstruction path can
+recognise such a message instead of mistaking it for stored history.
+"""
+
+
+def strip_wire_only(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same messages without the ADR-0010 bookkeeping key.
+
+    Providers reject unknown keys on some gateways, so the marker never leaves
+    the process: the agent builds the wire with it, this function takes it off
+    immediately before ``provider.stream(...)``.
+    """
+    if not any(WIRE_ONLY in message for message in messages):
+        return messages
+    return [
+        {key: value for key, value in message.items() if key != WIRE_ONLY} for message in messages
+    ]
 
 
 #: Contract §29 (+ §34): the only legal ``turn.finished.reason`` values.
@@ -879,10 +909,36 @@ class Agent:
         extra = self._turn_system.get(session_id)
         if extra:
             parts.append(extra)
+        # ADR-0010: the directive stays out of the system prompt whenever it can
+        # ride as a trailing wire-only system message — rewriting the head of the
+        # request on every checkpoint invalidates the provider's prefix cache for
+        # the whole history.
         directive = self._turn_directive.get(session_id)
-        if directive:
+        if directive and self._tail_directive_message(session_id) is None:
             parts.append(directive)
         return "\n\n".join(parts)
+
+    def _tail_directive_message(self, session_id: str) -> dict[str, Any] | None:
+        """ADR-0010: the turn directive as a trailing, request-only system message.
+
+        Returned only when the turn's provider is *verified* to accept a system
+        message after the last message (``supports.mid_system_message``); every
+        other provider keeps the directive inside :meth:`_effective_system`.
+
+        Contract §34 still holds in both paths: the wire gains no ``user`` turn,
+        the stored transcript is untouched, and ``turn.started.message_id`` still
+        points at a user message whose content was not rewritten. The message is
+        rebuilt on every request from ``self._turn_directive`` — it is never
+        persisted, which is what keeps wire and store from diverging.
+        """
+        directive = self._turn_directive.get(session_id)
+        if not directive:
+            return None
+        turn = self._turn_ctx.get(session_id) or {}
+        provider = turn.get("provider") or self.provider
+        if not getattr(provider, "mid_system_message", False):
+            return None
+        return {"role": "system", "content": directive, WIRE_ONLY: True}
 
     # -- lifecycle ---------------------------------------------------------
     def is_running(self, session_id: str) -> bool:
@@ -2511,6 +2567,10 @@ class Agent:
         # The provider this turn is bound to; falls back to the runtime default.
         # Never writes back to `self.provider` (concurrent turns must not race).
         provider = turn.get("provider") or self.provider
+        # ADR-0010: the transcript may end with a request-only system message
+        # (the turn directive). Its `wire_only` marker is process bookkeeping —
+        # some gateways reject unknown message keys, so it never goes out.
+        transcript = strip_wire_only(transcript)
 
         # Design §5.1 (v1.3 / P1-3): the *first* delta, or a normal `Done` for an
         # empty answer, is the provider's confirmation that this request was
@@ -3319,6 +3379,15 @@ class Agent:
             stats["truncated_messages"],
             self.budget.as_dict(),
         )
+        # ADR-0010: last, so `messages[0..k]` (system + everything kept above) is
+        # byte-identical with and without a directive. The appended message is
+        # request-only: it has no stored row, so `turn.started.message_id` keeps
+        # pointing at an untouched user message.
+        tail = self._tail_directive_message(session_id)
+        if tail is not None:
+            messages.append(tail)
+            stats["messages"] += 1
+            stats["chars"] += len(str(tail["content"]))
         return messages, stats
 
     async def _transcript_units(
