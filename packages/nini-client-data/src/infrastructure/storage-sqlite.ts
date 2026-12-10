@@ -1,4 +1,4 @@
-import type { EmbeddingProvider, HostStorage, SearchCapability, SearchHit, SearchQuery, SearchResult, StoragePort } from '../domain/ports';
+import type { EmbeddingProvider, HostStorage, SearchCapability, SearchDegradedReason, SearchHit, SearchQuery, SearchResult, StoragePort } from '../domain/ports';
 import { advanceCursorDoc, clampCursorDoc, emptyCursorDoc } from '../domain/cursor';
 import { applyLimit, matchesQuery } from '../domain/scan';
 import { minCharsFor, normalizeSearchText, shouldUseIndex } from '../kernel/search-text';
@@ -58,6 +58,14 @@ import {
   meanUpdate,
   monthOf,
 } from '../application/semantic-vectors';
+import {
+  SEMANTIC_TOP_SESSIONS,
+  dotProduct,
+  fuseRrf,
+  matchOf,
+  rankCandidates,
+} from '../application/semantic-fusion';
+import type { CosineCandidate } from '../application/semantic-fusion';
 import type { SqlExecutor, SqlValue } from './sqlite/executor';
 import { atomically } from './sqlite/executor';
 import { SQLITE_SCHEMA_VERSION, ensureSchema } from './sqlite/migrate';
@@ -263,6 +271,20 @@ const FTS_LOCAL_SPAN = 2 ** 40;
 
 /** Cross-session page size when the caller does not say (kept inside 1..200). */
 const SEARCH_DEFAULT_LIMIT = 20;
+
+/**
+ * Chunk sizes for the two recall levels (T625 round 3).
+ *
+ * `session_vector` and `parts` are asked with one `IN` per chunk so the statement
+ * never exceeds SQLite's variable limit (32766 default, but a build may be
+ * 999); 200 sessions per statement keeps the `parts_host_session` index usable
+ * as a multi-range seek, and 400 keys per `part_vectors` statement keeps the
+ * primary-key `IN` a set of index seeks rather than a scan. Both are query
+ * constants, not tuning knobs: any value in the same order of magnitude costs
+ * the same and scatters differently.
+ */
+const SEMANTIC_SESSION_CHUNK = 200;
+const SEMANTIC_KEY_CHUNK = 400;
 
 /**
  * §11: the Web `onDemand` index budget. A **product constant**, not a
@@ -471,6 +493,29 @@ export interface SemanticOptions {
   enabled?: boolean;
   provider?: EmbeddingProvider | null;
   monthlyTokenBudget?: number;
+  /**
+   * Level ① depth: how many sessions the recall keeps before reading their
+   * parts (default `SEMANTIC_TOP_SESSIONS` = 20, §14.13 #5). It is a product
+   * knob, not a constant to tune by accident: raising it widens recall and the
+   * candidate set linearly, and it is the number that keeps level ② off a full
+   * scan. Clamped to `[1, 1024]`; a non-integer falls back to the default.
+   */
+  topK?: number;
+  /**
+   * **Test seams. Not part of the product surface — production code must never
+   * set this object.** (Underscored so it cannot be mistaken for a feature.)
+   *
+   * `scanAll` makes the second recall level read **every** vector row of the host
+   * instead of only the Top-K sessions' rows — i.e. it turns the two-level recall
+   * into the full scan the design forbids (measured: 41 ms → 438 ms at 200k rows
+   * / 384 dims). It exists for one reason, the same reason `pushdown: false`
+   * exists: an acceptance test has to be able to show the property going **red**
+   * when the implementation is one line away from it. `scripts/
+   * semantic-recall.test.mjs` asserts the normal path scans the Top-K sessions'
+   * parts and this switch scans the whole host, so "it is not a full scan" is
+   * measured, not asserted in a comment.
+   */
+  __test?: { scanAll?: boolean };
 }
 
 /** The `stats.semantic` shape a UI / ops gate reads. */
@@ -502,6 +547,41 @@ export interface SemanticEmbedResult {
   embedded: number;
   tokens: number;
   paused_reason: string | null;
+}
+
+/**
+ * The query-side semantic counters (§15, T625 round 3).
+ *
+ * `scan_*` describe the **last** hybrid query (they are reset at its start); the
+ * rest are cumulative for the lifetime of the instance. They are the evidence the
+ * card asks for — "prove level ② does not touch the whole table" — as numbers a
+ * test can assert and an ops gate can export, instead of a comment.
+ *
+ *   - `scan_sessions`     — `session_vector` rows read by level ① (the host's
+ *                           sessions, or one when the query is session-scoped);
+ *   - `scan_parts`        — `parts` rows read to resolve the Top-K sessions into
+ *                           `storage_key`s (the join the card asks about: it is
+ *                           the table `part_vectors` has no `session_id` for);
+ *   - `scan_part_vectors` — `part_vectors` rows decoded and scored by level ②.
+ *
+ * `query_embeds` counts **provider calls** made by a query (not backfill), so a
+ * product can see that hybrid costs one call per search, and `tokens_spent` is
+ * the same number the monthly budget was charged.
+ */
+export interface SemanticQueryStats {
+  query_embeds: number;
+  tokens_spent: number;
+  scan_sessions: number;
+  scan_parts: number;
+  scan_part_vectors: number;
+  degraded_total: Record<SearchDegradedReason, number>;
+  /**
+   * Vector rows dropped because their `dim` is not the query's (§14.13 #4).
+   * **Cumulative, and not a degradation by itself**: a handful of stale rows
+   * under a half-finished re-embed is normal; `degraded_total['dim-mismatch']`
+   * (i.e. *nothing* was comparable) is the state a UI must report.
+   */
+  skipped_dim_mismatch: number;
 }
 
 export interface SqliteStorageOptions {
@@ -759,6 +839,27 @@ export class SqliteStorage implements StoragePort {
     /** Vectors refused (non-finite / wrong length); never written to a BLOB. */
     rejected: 0,
   };
+  /**
+   * Query-side counters — see `SemanticQueryStats`. `scan_*` are per query (the
+   * level costs of the last hybrid request); everything else accumulates.
+   */
+  readonly #semanticQuery: SemanticQueryStats = {
+    query_embeds: 0,
+    tokens_spent: 0,
+    scan_sessions: 0,
+    scan_parts: 0,
+    scan_part_vectors: 0,
+    degraded_total: { disabled: 0, budget: 0, offline: 0, 'no-vectors': 0, 'dim-mismatch': 0 },
+    skipped_dim_mismatch: 0,
+  };
+  /**
+   * `true` ⇒ level ② reads every vector row of the host instead of the Top-K
+   * sessions'. Test seam only (`SemanticOptions.__test.scanAll`); production must
+   * never set it.
+   */
+  readonly #semanticScanAll: boolean;
+  /** Level ① depth (`SemanticOptions.topK`, default 20). */
+  readonly #semanticTopK: number;
   readonly #views = new Map<HostId, HostStorage>();
   readonly #identity = emptyPartIdentityStats();
   /**
@@ -844,6 +945,10 @@ export class SqliteStorage implements StoragePort {
     this.#semanticConfigured = (semantic.enabled ?? false) && this.#embedding !== null;
     const budget = Math.floor(semantic.monthlyTokenBudget ?? 0);
     this.#semanticBudget = Number.isFinite(budget) && budget > 0 ? budget : 0;
+    // `__test` is deliberately underscored: nothing in the product may reach it.
+    this.#semanticScanAll = semantic.__test?.scanAll === true;
+    const topK = Math.floor(Number(semantic.topK ?? SEMANTIC_TOP_SESSIONS));
+    this.#semanticTopK = Number.isFinite(topK) ? Math.min(1024, Math.max(1, topK)) : SEMANTIC_TOP_SESSIONS;
   }
 
   /**
@@ -1951,6 +2056,19 @@ export class SqliteStorage implements StoragePort {
     return this.#semanticSnapshot();
   }
 
+  /**
+   * The query-side semantic counters (§15, T625 round 3): how many query
+   * embeddings were paid for, what they cost, how much of the vector table the
+   * two recall levels actually read, and how often hybrid degraded (per reason).
+   *
+   * Synchronous on purpose: it is a snapshot of in-process counters, and a
+   * caller (a test, an ops gauge, `stats.semantic`'s neighbour) must be able to
+   * read it immediately after a `search()`.
+   */
+  get semanticQueryStats(): SemanticQueryStats {
+    return { ...this.#semanticQuery, degraded_total: { ...this.#semanticQuery.degraded_total } };
+  }
+
   /* ------------------------------------------------------------- internals */
 
   /**
@@ -3034,17 +3152,41 @@ export class SqliteStorage implements StoragePort {
    */
   async #search(host: HostId, query: SearchQuery): Promise<SearchResult> {
     this.#assertOpen();
+    const gate = await this.#searchGate(host, query);
+    if (!gate.ok) return gate.result;
+    // The mode decides **after** the gates, so both modes answer "cannot serve" in
+    // exactly the same words — a hybrid request on an unindexed host is not a
+    // second, subtly different failure.
+    if (query.mode === 'hybrid') return this.#searchHybrid(host, query, gate);
+    return this.#searchKeyword(host, query, gate);
+  }
+
+  /**
+   * The gates every mode shares, in the order `#search` documents (this is the
+   * old `#search` body, lifted verbatim so the keyword path cannot drift).
+   *
+   * A discriminated `{ ok: false, result }` rather than a `SearchResult` with a
+   * marker: the caller's `if (!gate.ok)` narrows to the payload, so the pages
+   * below never have to re-check `status`.
+   */
+  async #searchGate(
+    host: HostId,
+    query: SearchQuery,
+  ): Promise<
+    | { ok: false; result: SearchResult }
+    | { ok: true; text: string; limit: number; slot: number }
+  > {
     if (this.#capability !== 'fts5') {
-      return { status: 'unsupported', reason: this.#capabilityReason ?? 'fts5 unavailable' };
+      return { ok: false, result: { status: 'unsupported', reason: this.#capabilityReason ?? 'fts5 unavailable' } };
     }
     // §11: `onDemand` says so out loud when its budget is spent. Degrading to an
     // empty `ok` would read as "no matches" and hide a policy decision.
     const overBudget = await this.#onDemandOverBudget();
-    if (overBudget !== null) return { status: 'unsupported', reason: overBudget };
+    if (overBudget !== null) return { ok: false, result: { status: 'unsupported', reason: overBudget } };
     const text = normalizeSearchText(query.text ?? '');
     const decision = shouldUseIndex(text, 'fts5');
     if (decision === 'unsupported') {
-      return { status: 'unsupported', reason: 'empty query' };
+      return { ok: false, result: { status: 'unsupported', reason: 'empty query' } };
     }
     const limit = clampLimit(query.limit);
     const hostRow = await this.#exclusive(async () => {
@@ -3055,23 +3197,503 @@ export class SqliteStorage implements StoragePort {
       return row;
     }, false);
     if (hostRow?.deleting_at !== null && hostRow?.deleting_at !== undefined) {
-      return { status: 'unsupported', reason: 'host-deleting' };
+      return { ok: false, result: { status: 'unsupported', reason: 'host-deleting' } };
     }
     if (hostIndexable(hostRow?.doc) === false) {
-      return { status: 'unsupported', reason: 'host-not-indexed' };
+      return { ok: false, result: { status: 'unsupported', reason: 'host-not-indexed' } };
     }
     const slot = asInteger(hostRow?.slot);
     if (slot === null || slot < 0) {
-      return { status: 'unsupported', reason: 'host-not-indexed' };
+      return { ok: false, result: { status: 'unsupported', reason: 'host-not-indexed' } };
     }
+    return { ok: true, text, limit, slot };
+  }
 
+  /** The pre-existing keyword route: index, or the one-session `LIKE` fallback. */
+  async #searchKeyword(
+    host: HostId,
+    query: SearchQuery,
+    gate: { text: string; limit: number; slot: number },
+  ): Promise<SearchResult> {
+    const decision = shouldUseIndex(gate.text, 'fts5');
     if (decision === 'within-session-only') {
       if (query.sessionId === undefined) {
         return { status: 'need_more_chars', minChars: minCharsFor('fts5') };
       }
-      return this.#searchSessionLike(host, query.sessionId, text, limit, query);
+      return this.#searchSessionLike(host, query.sessionId, gate.text, gate.limit, query);
     }
-    return this.#searchIndex(host, slot, text, limit, query);
+    return this.#searchIndex(host, gate.slot, gate.text, gate.limit, query);
+  }
+
+  /**
+   * `mode: 'hybrid'` — two-level vector recall fused with the keyword page by
+   * RRF (§14.13 #5, T625 round 3).
+   *
+   * The order is the contract:
+   *
+   *   1. **degrade before spending, when possible.** `#embedQuery` refuses a
+   *      query embedding for every one of the four states the card names, and a
+   *      refused embedding means the keyword page is the answer — returned by
+   *      the keyword path itself, so a degraded page is `deepEqual` to
+   *      `search({ text })` (items, order, cursor, `shortfall`, everything).
+   *   2. **keyword page and semantic list, then fuse.** Both sides contribute
+   *      one page; a document's RRF score is `Σ 1/(60 + rank)` over the lists it
+   *      appears in, and `match` says which.
+   *   3. **no hybrid cursor.** RRF scores are ranks of *this* query, so there is
+   *      no comparable continuation. A cursor handed in is not ignored: the page
+   *      is page 1 and says so (`restarted`, `cursorUnsupported`, `reason:
+   *      'cursor-unsupported'`, `cursor: null`).
+   *   4. **the page is bounded and says so.** Level ① stops at `topK` (20)
+   *      and level ② stops at the page depth, so a hybrid result is a recall
+   *      *window*; when it was cut (`reason: 'semantic-topk'`) or the keyword
+   *      side was eaten (`shortfall` from that page), the result carries
+   *      `shortfall: true`. An empty hybrid page is only empty because two empty
+   *      lists were fused — never because the window ran out silently.
+   *
+   * A 1–2 character cross-session query is `need_more_chars` here too: `minChars`
+   * is the promise `search()` keeps (C3), and a hybrid mode that quietly served
+   * shorter queries would make that promise false for one mode only.
+   */
+  async #searchHybrid(
+    host: HostId,
+    query: SearchQuery,
+    gate: { text: string; limit: number; slot: number },
+  ): Promise<SearchResult> {
+    const decision = shouldUseIndex(gate.text, 'fts5');
+    if (decision === 'within-session-only' && query.sessionId === undefined) {
+      return { status: 'need_more_chars', minChars: minCharsFor('fts5') };
+    }
+    const cursorGiven = query.cursor !== undefined && query.cursor !== '';
+    // A hybrid page is page 1 by construction, so the keyword side is asked for
+    // page 1 as well — never for a continuation whose ranks RRF cannot use.
+    // The scan counters always describe *this* query, including a degraded one
+    // that reads nothing (they must not keep the previous query's numbers).
+    this.#semanticQuery.scan_sessions = 0;
+    this.#semanticQuery.scan_parts = 0;
+    this.#semanticQuery.scan_part_vectors = 0;
+    const keywordQuery: SearchQuery = { ...query, cursor: undefined };
+    const embed = await this.#embedQuery(host, gate.text);
+    const keywordPage =
+      decision === 'within-session-only' && query.sessionId !== undefined
+        ? await this.#searchSessionLike(host, query.sessionId, gate.text, gate.limit, keywordQuery)
+        : await this.#searchIndex(host, gate.slot, gate.text, gate.limit, keywordQuery);
+
+    if (!embed.ok) return this.#hybridDegraded(keywordPage, embed.reason, cursorGiven);
+
+    const model = this.#embedding?.model ?? '';
+    const recall = await this.#semanticPartHits(
+      host,
+      model,
+      embed.vector,
+      query.sessionId,
+      gate.limit,
+    );
+    // Second detection point for the same condition (§14.13 #4): vectors were
+    // read, and **not one of them** could be ranked because the dimension is not
+    // the query's. (`#embedQuery` already refuses this before spending a token
+    // when the probe sees it; this catches a table the probe could not speak
+    // for — e.g. part rows written at another dimension.) Either way the answer
+    // carries `degraded: { reason: 'dim-mismatch' }`: a hybrid request that never
+    // fuses anything must not look like a hybrid that found nothing.
+    if (recall.ranked === 0 && recall.dimSkipped > 0) {
+      return this.#hybridDegraded(keywordPage, 'dim-mismatch', cursorGiven);
+    }
+    const semanticHits = recall.hits;
+    const keywordHits = keywordPage.status === 'ok' ? keywordPage.items : [];
+    const keywordKeys = keywordHits.map((hit) => keyOf(host, hit.partId));
+    const fused = fuseRrf(
+      keywordKeys,
+      semanticHits.map((hit) => hit.key),
+    );
+
+    const keywordByKey = new Map(keywordKeys.map((key, index) => [key, keywordHits[index]]));
+    const semanticByKey = new Map(semanticHits.map((hit) => [hit.key, hit]));
+    const items: SearchHit[] = [];
+    for (const entry of fused) {
+      if (items.length >= gate.limit) break;
+      const keywordHit = keywordByKey.get(entry.key);
+      const semanticHit = semanticByKey.get(entry.key);
+      const hit = keywordHit ?? semanticHit;
+      if (hit === undefined) continue;
+      items.push({
+        host,
+        sessionId: hit.sessionId,
+        messageId: hit.messageId,
+        partId: hit.partId,
+        // In hybrid mode `score` is the **RRF** score, not bm25 — the page says
+        // `fusion: 'rrf'` so a caller never compares the two by accident.
+        score: entry.score,
+        ...(typeof hit.snippet === 'string' ? { snippet: hit.snippet } : {}),
+        match: matchOf(entry),
+      });
+    }
+
+    // `shortfall` is the same field the keyword page uses for "this page is not
+    // the whole answer": a hybrid page has **no cursor**, so a bounded recall
+    // window must not read as "that is everything". Two independent reasons:
+    // the semantic side stopped at the Top-K sessions / the page depth, or the
+    // keyword side came back short (a `building` session, orphans).
+    const keywordShort = keywordPage.status === 'ok' && keywordPage.shortfall === true;
+    const keywordReason = keywordPage.status === 'ok' ? keywordPage.reason : undefined;
+    const shortfall = recall.truncated || keywordShort;
+    const reason = cursorGiven
+      ? 'cursor-unsupported'
+      : recall.truncated
+        ? 'semantic-topk'
+        : keywordShort
+          ? keywordReason
+          : undefined;
+    return this.#annotate(
+      host,
+      {
+        status: 'ok',
+        items,
+        hybrid: true,
+        fusion: 'rrf',
+        cursor: null,
+        ...(cursorGiven ? { cursorUnsupported: true as const, restarted: true } : {}),
+        ...(shortfall ? { shortfall: true } : {}),
+        ...(reason === undefined ? {} : { reason }),
+      },
+      false,
+    );
+  }
+
+  /**
+   * The one degraded-page constructor (§14.13 #5): the keyword page **itself**
+   * plus exactly one annotation, so a degraded hybrid result is `deepEqual` to
+   * `search({ text })` item by item — the property the acceptance tests assert,
+   * and the reason this is a helper instead of three copies of the same spread.
+   *
+   * Nothing was fused, so `hybrid`/`fusion` stay absent: claiming them would make
+   * a keyword page look like a two-retriever result.
+   */
+  #hybridDegraded(
+    keywordPage: SearchResult,
+    reason: SearchDegradedReason,
+    cursorGiven: boolean,
+  ): SearchResult {
+    this.#semanticQuery.degraded_total[reason] += 1;
+    if (keywordPage.status !== 'ok') return keywordPage;
+    return {
+      ...keywordPage,
+      degraded: { reason },
+      ...(cursorGiven ? { cursor: null, cursorUnsupported: true as const, restarted: true } : {}),
+    };
+  }
+
+  /* ------------------------------------------------- hybrid recall (§14.13 #5) */
+
+  /**
+   * The query-side embedding, and the states that produce a **keyword answer
+   * instead** (§14.13 #5, T625 round 3).
+   *
+   * Order, and why (it is the order the answer is *caused*, not the order the
+   * card happens to list them):
+   *
+   *   1. `disabled` — no switch / no provider. Not one call, not one statement
+   *      beyond the check: this is the package default and the one case that
+   *      must stay free.
+   *   2. `no-vectors` — a host-scoped probe on the `part_vectors` primary key
+   *      (`storage_key >= '<host>:' AND < '<host>;'`, an index range, not a
+   *      scan). Asked **before** the budget on purpose: an index with nothing to
+   *      compare against would spend a token to learn that the answer is empty.
+   *   3. `dim-mismatch` — the same probe already returned the stored dimension,
+   *      and it is not `provider.dim`. It is asked **after** `no-vectors`
+   *      (nothing stored ⇒ no dimension to disagree about) and **before**
+   *      `budget` because it is a *configuration/state* fault, not a spend
+   *      decision: reporting "budget" for a re-embed that was never completed
+   *      sends the user to the wrong dial, and paying a token for a comparison
+   *      that cannot happen is waste. The recall level re-checks the same
+   *      condition on the rows it actually ranked (see `#semanticPartHits`), so
+   *      a table that slipped past this probe still cannot degrade silently.
+   *   4. `budget` — the month's ceiling is spent (or is `0`). Same refusal as
+   *      the backfill, and the same durable counter, so a query cannot sneak
+   *      past a ceiling the backfill respects.
+   *   5. `offline` — the provider threw. **The error is swallowed here** and
+   *      never reaches the caller (C2's spirit: search answers, it does not
+   *      fail); a malformed vector (wrong dimension / non-finite) is treated as
+   *      the same state and counted in `semanticStats().rejected_total`.
+   *
+   * The spend is persisted in the same `meta` rows the backfill uses, inside one
+   * transaction, **before** the vector is used — a query's tokens are a real
+   * cost, and the round-2 defect ("the projection lives in memory") is exactly
+   * what a restart must not resurrect.
+   */
+  async #embedQuery(
+    host: HostId,
+    text: string,
+  ): Promise<{ ok: true; vector: Float32Array } | { ok: false; reason: SearchDegradedReason }> {
+    const provider = this.#embedding;
+    if (!this.#semanticConfigured || provider === null) return { ok: false, reason: 'disabled' };
+    // One primary-key range probe answers two questions at once: "is there a
+    // vector to compare against at all" and "at which dimension". Both are asked
+    // **before** a token is spent, and before the budget gate — see the note on
+    // `storedDim` below for why that order is the honest one.
+    const probe = await this.#exec.get<{ dim: unknown }>(
+      'SELECT dim FROM part_vectors WHERE storage_key >= ? AND storage_key < ? AND model = ? LIMIT 1',
+      [`${host}:`, `${host};`, provider.model],
+    );
+    if (probe === undefined) return { ok: false, reason: 'no-vectors' };
+    // The stored dimension is the model's contract (§14.13 #4): every row under
+    // one `model` is written at one `dim` (`setPartVector` refuses a change), so
+    // one probe speaks for the table. A mismatch means **no** candidate could
+    // ever be ranked — the query vector and every stored vector live in different
+    // spaces — so calling the provider would spend a token to learn something
+    // already known, and the answer would still be keywords. That is the
+    // "semantic is on but every query is keywords" state this round must not hide.
+    const storedDim = asInteger(probe.dim);
+    if (storedDim !== null && storedDim !== provider.dim) {
+      return { ok: false, reason: 'dim-mismatch' };
+    }
+    this.#refreshSemanticMonth();
+    if (this.#semanticBudget <= 0) return { ok: false, reason: 'budget' };
+    // Two gates, and the order matters:
+    //   1. **strict** — the month's ceiling is already reached. A query must not
+    //      spend past a ceiling, and unlike the backfill (whose projection is the
+    //      previous call's cost, so a restart may allow one overshoot) there is no
+    //      reason to allow a query to overshoot: it is one small call, and the
+    //      durable counter is exact after a restart.
+    //   2. **projection** — the last query's cost would cross it. Same rule as the
+    //      backfill, so a 100-token budget with 30-token queries stops at 90.
+    if (this.#semanticState.tokensUsed >= this.#semanticBudget) {
+      this.#semanticState.pausedReason = 'budget-exhausted';
+      return { ok: false, reason: 'budget' };
+    }
+    if (this.#semanticState.tokensUsed + this.#semanticState.lastTokens > this.#semanticBudget) {
+      this.#semanticState.pausedReason = 'budget-exhausted';
+      return { ok: false, reason: 'budget' };
+    }
+    let vectors: Float32Array[];
+    let tokens: number;
+    try {
+      const result = await provider.embed([text]);
+      vectors = result.vectors;
+      tokens = result.tokens;
+    } catch {
+      return { ok: false, reason: 'offline' };
+    }
+    const reported = Number.isFinite(tokens) ? Math.max(0, Math.floor(tokens)) : 0;
+    await this.#exclusive(async () => {
+      this.#semanticState.tokensUsed += reported;
+      this.#semanticState.lastTokens = reported;
+      this.#semanticState.pausedReason =
+        this.#semanticState.tokensUsed >= this.#semanticBudget ? 'budget-exhausted' : null;
+      await this.#persistSemanticBudget();
+    });
+    this.#semanticQuery.query_embeds += 1;
+    this.#semanticQuery.tokens_spent += reported;
+    const candidate = vectors[0];
+    if (candidate === undefined) {
+      this.#semanticState.rejected += 1;
+      return { ok: false, reason: 'offline' };
+    }
+    const vector = candidate instanceof Float32Array ? candidate : Float32Array.from(candidate);
+    if (vector.length !== provider.dim || !isFiniteVector(vector)) {
+      this.#semanticState.rejected += 1;
+      return { ok: false, reason: 'offline' };
+    }
+    return { ok: true, vector };
+  }
+
+  /**
+   * The two-level recall: sessions first, then only their parts.
+   *
+   * ```
+   * ① session_vector  WHERE host_id = ? AND model = ?          → Top-K sessions
+   * ② parts           WHERE host_id = ? AND session_id IN (…)  → their storage_keys
+   * ③ part_vectors    WHERE storage_key IN (…) AND model = ?   → dot, cosine
+   * ```
+   *
+   * The second level is the card's question. `part_vectors` carries no
+   * `session_id` (the schema is frozen this round) and no index beyond
+   * `(storage_key, model)`, so "a session's vectors" has to be resolved through
+   * `parts` first — that join is the price of the frozen schema, and it is
+   * **bounded**: step ② is an index range per Top-K session, step ③ is one
+   * primary-key seek per key, and neither touches a row outside those sessions.
+   * `semanticQueryStats` reports the three row counts so a test can prove it.
+   *
+   * Skipped, never ranked: a session whose `dim` differs from the query's, an
+   * empty vector (`norm <= 0`), and — after hydration — a part that is gone or
+   * tombstoned (the same "cannot render it" rule the keyword page applies to
+   * orphans).
+   */
+  async #semanticPartHits(
+    host: HostId,
+    model: string,
+    queryVector: Float32Array,
+    sessionId: string | undefined,
+    limit: number,
+  ): Promise<SemanticRecall> {
+    this.#semanticQuery.scan_sessions = 0;
+    this.#semanticQuery.scan_parts = 0;
+    this.#semanticQuery.scan_part_vectors = 0;
+    const queryNorm = l2norm(queryVector);
+    if (!(queryNorm > 0)) return emptyRecall();
+
+    const columns = 'session_id, dim, vec, norm';
+    const sessionRows =
+      sessionId === undefined
+        ? await this.#exec.all<{ session_id: unknown; dim: unknown; vec: unknown; norm: unknown }>(
+            `SELECT ${columns} FROM session_vector WHERE host_id = ? AND model = ? AND source_count > 0`,
+            [String(host), model],
+          )
+        : await this.#exec.all<{ session_id: unknown; dim: unknown; vec: unknown; norm: unknown }>(
+            `SELECT ${columns} FROM session_vector ` +
+              'WHERE host_id = ? AND model = ? AND session_id = ? AND source_count > 0',
+            [String(host), model, sessionId],
+          );
+    this.#semanticQuery.scan_sessions = sessionRows.length;
+    const sessionCandidates: CosineCandidate[] = [];
+    let dimSkipped = 0;
+    for (const row of sessionRows) {
+      const vector = decodeVectorOrNull(row.vec);
+      if (vector === null) continue;
+      const dim = asInteger(row.dim) ?? -1;
+      if (dim !== queryVector.length) {
+        // The query lives in another vector space; this row can never be ranked.
+        dimSkipped += 1;
+        continue;
+      }
+      sessionCandidates.push({
+        key: String(row.session_id),
+        dim,
+        dot: dotProduct(queryVector, vector),
+        norm: toNumber(row.norm),
+      });
+    }
+    const rankedSessions = rankCandidates(queryVector.length, queryNorm, sessionCandidates);
+    const sessions = rankedSessions.slice(0, this.#semanticTopK).map((entry) => entry.key);
+    const sessionsTruncated = rankedSessions.length > sessions.length;
+    if (sessions.length === 0) {
+      // Nothing rankable at level ①: `dimSkipped > 0` means the *only* reason is
+      // a dimension disagreement, which the caller reports as a degradation.
+      this.#semanticQuery.skipped_dim_mismatch += dimSkipped;
+      return { ...emptyRecall(), dimSkipped, scanned: sessionRows.length };
+    }
+
+    const candidates = await this.#semanticCandidateVectors(host, sessions, model, queryVector);
+    for (const candidate of candidates) {
+      if (candidate.dim !== queryVector.length) dimSkipped += 1;
+    }
+    const ordered = rankCandidates(queryVector.length, queryNorm, candidates);
+    this.#semanticQuery.skipped_dim_mismatch += dimSkipped;
+    if (ordered.length === 0) {
+      return {
+        ...emptyRecall(),
+        truncated: sessionsTruncated,
+        dimSkipped,
+        scanned: sessionRows.length + candidates.length,
+      };
+    }
+    // Hydrate a little deeper than one page: a candidate whose `parts` row is
+    // gone must not shorten the page (the same "keep paging, do not fake a hit"
+    // rule the keyword path follows for orphans).
+    const depth = Math.max(limit * 2, limit);
+    const wanted = ordered.slice(0, depth);
+    const rows = await this.#partsByStorageKey(wanted.map((entry) => entry.key));
+    const byKey = new Map(rows.map((row) => [String(row.storage_key), row]));
+    const hits: SemanticPartHit[] = [];
+    for (const entry of wanted) {
+      if (hits.length >= limit) break;
+      const row = byKey.get(entry.key);
+      if (row === undefined) continue;
+      if (row.deleted === 1) continue;
+      const text = typeof row.text === 'string' ? row.text : undefined;
+      hits.push({
+        key: entry.key,
+        sessionId: String(row.session_id ?? ''),
+        messageId: String(row.message_id ?? ''),
+        partId: String(row.id ?? ''),
+        ...(text === undefined ? {} : { snippet: text.slice(0, 160) }),
+      });
+    }
+    // `truncated` is the honest answer to "is this the whole answer": the recall
+    // stopped at a bound (the Top-K sessions, or the page depth), so a page that
+    // looks complete is not. The caller turns it into `shortfall` — a hybrid page
+    // has no cursor to continue with, so silence would read as "nothing else".
+    return {
+      hits,
+      truncated: sessionsTruncated || ordered.length > wanted.length,
+      ranked: ordered.length,
+      dimSkipped,
+      scanned: sessionRows.length + candidates.length,
+    };
+  }
+
+  /**
+   * Level ②: the vectors of the Top-K sessions, as cosine inputs.
+   *
+   * The normal path is `parts` (session → keys) then `part_vectors` (keys →
+   * vectors). `semantic.__test.scanAll` (a test seam) replaces both with the one
+   * statement that reads every vector row of the host — the shape the design
+   * forbids, so an acceptance test can show the assertion going red instead of
+   * trusting a comment.
+   */
+  async #semanticCandidateVectors(
+    host: HostId,
+    sessions: readonly string[],
+    model: string,
+    queryVector: Float32Array,
+  ): Promise<CosineCandidate[]> {
+    const candidates: CosineCandidate[] = [];
+    const push = (row: { storage_key: unknown; dim: unknown; vec: unknown; norm: unknown }): void => {
+      const vector = decodeVectorOrNull(row.vec);
+      if (vector === null) return;
+      candidates.push({
+        key: String(row.storage_key),
+        dim: asInteger(row.dim) ?? -1,
+        dot: dotProduct(queryVector, vector),
+        norm: toNumber(row.norm),
+      });
+    };
+
+    if (this.#semanticScanAll) {
+      const rows = await this.#exec.all<{
+        storage_key: unknown;
+        dim: unknown;
+        vec: unknown;
+        norm: unknown;
+      }>(
+        'SELECT storage_key, dim, vec, norm FROM part_vectors ' +
+          'WHERE storage_key >= ? AND storage_key < ? AND model = ?',
+        [`${host}:`, `${host};`, model],
+      );
+      this.#semanticQuery.scan_parts = 0;
+      for (const row of rows) push(row);
+      this.#semanticQuery.scan_part_vectors = rows.length;
+      return candidates;
+    }
+
+    const keys: string[] = [];
+    for (let at = 0; at < sessions.length; at += SEMANTIC_SESSION_CHUNK) {
+      const chunk = sessions.slice(at, at + SEMANTIC_SESSION_CHUNK);
+      const holes = chunk.map(() => '?').join(', ');
+      const rows = await this.#exec.all<{ storage_key: unknown }>(
+        `SELECT storage_key FROM parts WHERE host_id = ? AND session_id IN (${holes})`,
+        [String(host), ...chunk],
+      );
+      for (const row of rows) keys.push(String(row.storage_key));
+    }
+    this.#semanticQuery.scan_parts = keys.length;
+
+    for (let at = 0; at < keys.length; at += SEMANTIC_KEY_CHUNK) {
+      const chunk = keys.slice(at, at + SEMANTIC_KEY_CHUNK);
+      const holes = chunk.map(() => '?').join(', ');
+      const rows = await this.#exec.all<{
+        storage_key: unknown;
+        dim: unknown;
+        vec: unknown;
+        norm: unknown;
+      }>(
+        'SELECT storage_key, dim, vec, norm FROM part_vectors ' +
+          `WHERE storage_key IN (${holes}) AND model = ?`,
+        [...chunk, model],
+      );
+      for (const row of rows) push(row);
+    }
+    this.#semanticQuery.scan_part_vectors = candidates.length;
+    return candidates;
   }
 
   /**
@@ -3712,6 +4334,68 @@ function hydratePart(row: Doc): Doc {
 export { SQLITE_SCHEMA_VERSION };
 
 /* ----------------------------------------------------------- search helpers */
+
+/**
+ * One semantic hit, before RRF turns it into a `SearchHit`.
+ *
+ * `key` is the part's physical `storage_key` — the fusion key — so a document
+ * found by both retrievers collides on exactly one identity and `match` can be
+ * `'both'` (a part id alone would do it too, but the keyword side's key is the
+ * same string, so nothing has to be re-derived).
+ */
+interface SemanticPartHit {
+  key: string;
+  sessionId: string;
+  messageId: string;
+  partId: string;
+  snippet?: string;
+}
+
+/**
+ * What one two-level recall pass did — the numbers the caller needs to tell
+ * "nothing was similar" apart from "nothing could be compared".
+ *
+ * `ranked === 0 && dimSkipped > 0` is the one combination that is a
+ * **degradation**: vectors exist, none of them is in this query's vector space,
+ * so the page is keywords only and must say `dim-mismatch` rather than look like
+ * a normal hybrid miss (§14.13 #4 / the card's round-3 follow-up).
+ */
+interface SemanticRecall {
+  hits: SemanticPartHit[];
+  /** The recall stopped at a bound (Top-K sessions or the page depth). */
+  truncated: boolean;
+  /** Candidates that actually entered the ranking (dim + norm + finite). */
+  ranked: number;
+  /** Candidates dropped because their dimension is not the query's. */
+  dimSkipped: number;
+  /** Vector rows read (session + part) — the work, for diagnostics. */
+  scanned: number;
+}
+
+const emptyRecall = (): SemanticRecall => ({
+  hits: [],
+  truncated: false,
+  ranked: 0,
+  dimSkipped: 0,
+  scanned: 0,
+});
+
+/** `decodeVector` that answers `null` for a malformed BLOB instead of throwing. */
+function decodeVectorOrNull(value: unknown): Float32Array | null {
+  try {
+    return decodeVector(value);
+  } catch {
+    return null;
+  }
+}
+
+/** A `REAL` column as a finite number; anything else is `0` (an empty vector). */
+function toNumber(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'bigint') return Number(value);
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
 /** `limit` inside `[1, 200]`; a bad value is a caller bug, not a crash. */
 function clampLimit(value: number | undefined): number {

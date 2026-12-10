@@ -34,11 +34,53 @@ export interface SearchHit {
   sessionId: string;
   messageId: string;
   partId: string;
-  /** Relevance, comparable only within one `search_epoch` (§12.2). */
+  /**
+   * Relevance. In keyword mode this is `bm25()` (comparable only within one
+   * `search_epoch`, §12.2). In a fused hybrid page it is the **RRF score**
+   * (§14.13 #5) — a different axis entirely: never compare the two, and never
+   * page a hybrid result with a bm25 cursor.
+   */
   score?: number;
   /** A surrounding excerpt; the port never mutates the stored text. */
   snippet?: string;
+  /**
+   * Which retriever(s) produced this hit (T625 round 3). Absent in keyword mode
+   * — a keyword page keeps the exact shape it had before hybrid existed, which
+   * is what lets a degraded hybrid page be `deepEqual` to a keyword page.
+   */
+  match?: 'keyword' | 'semantic' | 'both';
 }
+
+/**
+ * Why a `mode: 'hybrid'` query was answered by keywords only (T625 round 3).
+ *
+ * These are the four states the card names, and they are **product-visible**
+ * (an ops gate counts them, the UI says "keyword only"), so they are a closed
+ * union rather than a free string:
+ *
+ *   - `disabled`   — `semantic.enabled === false`, or no provider was injected
+ *                    (the package default: no network, no model);
+ *   - `budget`     — the month's token ceiling is spent (or is `0`), so no
+ *                    query embedding may be paid for;
+ *   - `offline`    — the provider threw (network down, model unreachable): the
+ *                    **error never reaches the caller**, the page is keywords;
+ *   - `no-vectors` — this host has no stored part vector at all, so there is
+ *                    nothing to fuse (and nothing worth spending a token on);
+ *   - `dim-mismatch` — vectors exist but **not one of them could be compared**
+ *                    with this query: the stored dimension is not the provider's
+ *                    (a provider swapped under an unchanged `model` name, a
+ *                    misconfigured endpoint, a half-finished re-embed under the
+ *                    new model — §14.13 #4). It is a *degradation*, not an
+ *                    empty result: the UI showing "semantic search is on" while
+ *                    every query was answered by keywords only is exactly the
+ *                    "让用户以为搜不到 = 没有" defect this round exists to stop.
+ */
+export type SearchDegradedReason =
+  | 'disabled'
+  | 'budget'
+  | 'offline'
+  | 'no-vectors'
+  | 'dim-mismatch';
 
 export interface SearchQuery {
   text: string;
@@ -47,6 +89,14 @@ export interface SearchQuery {
   cursor?: string;
   /** When present, the query is scoped to one session (§4 "会话内 LIKE"). */
   sessionId?: string;
+  /**
+   * Retrieval mode (T625 round 3). `'keyword'` — the default, and the entire
+   * behaviour of every earlier slice — is the FTS5/`LIKE` ranking. `'hybrid'`
+   * adds one recall pass over the stored vectors and fuses the two with RRF;
+   * it is an **explicit opt-in** precisely because it is the only mode whose
+   * result shape (`match`, `fusion`, `degraded`) and score units differ.
+   */
+  mode?: 'keyword' | 'hybrid';
 }
 
 /**
@@ -88,7 +138,12 @@ export type SearchResult =
       items: SearchHit[];
       shortfall?: boolean;
       reason?: string;
-      cursor?: string;
+      /**
+       * `null` is emitted by a hybrid page and means "there is no next page":
+       * hybrid has no cross-page cursor (see `cursorUnsupported`). Keyword pages
+       * keep `string | undefined` semantics — absent means exactly that.
+       */
+      cursor?: string | null;
       /** §9.6 / C9: index still building for this host. */
       partial?: boolean;
       /** Rows in `search_docs` for the host (C9). */
@@ -105,6 +160,38 @@ export type SearchResult =
        * an absent/empty cursor must leave this undefined.
        */
       restarted?: boolean;
+      /**
+       * `mode: 'hybrid'` and the two lists were actually fused. Absent on a
+       * degraded page: nothing was fused there, and claiming it would be a lie.
+       *
+       * A fused page also uses `shortfall` for its own bounded-ness: the vector
+       * recall stops at the Top-K sessions / the page depth, and there is no
+       * hybrid cursor to continue with, so a page that *looks* complete is not
+       * (`reason: 'semantic-topk'`). A hybrid page is never silently "all of it".
+       */
+      hybrid?: boolean;
+      /**
+       * The fusion function, when `hybrid` is set. RRF (`k = 60`) is the only
+       * one, and it is named in the result because `score` is in **its** units.
+       */
+      fusion?: 'rrf';
+      /**
+       * Hybrid fell back to keywords (§14.13 #5). The page is then *exactly* a
+       * keyword page — same `items`, same order, same cursor semantics — plus
+       * this one field, so a caller can say "仅关键词匹配" without re-querying.
+       */
+      degraded?: { reason: SearchDegradedReason };
+      /**
+       * `true` when `mode: 'hybrid'` was given a `cursor`.
+       *
+       * RRF scores are not comparable across pages (they are ranks of *this*
+       * query's two lists), so a hybrid cursor cannot exist and is never
+       * silently ignored: this page is page 1 again (`restarted: true`) and
+       * `cursor` is `null`. Without that signal the UI would show the first page
+       * forever while believing it paged (§12.2's "silent restart" defect, one
+       * level up).
+       */
+      cursorUnsupported?: true;
     }
   | { status: 'need_more_chars'; minChars: number }
   | { status: 'unsupported'; reason: string };
