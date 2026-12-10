@@ -7,6 +7,65 @@ import type {
   SessionBundle,
   StoreName,
 } from './types';
+import type { SearchCapability } from '../kernel/search-text';
+
+/**
+ * `SearchCapability` lives in `kernel/search-text` (order −1) so both domain and
+ * infrastructure can use it without an upward dependency; `ports` re-exports it
+ * so callers keep a single `import ... from './ports'` for the port vocabulary.
+ */
+export type { SearchCapability };
+
+/**
+ * Search is an **optional** capability (§6.2, §13.1, ADR-0052). An
+ * implementation that does not implement it simply omits `search` and
+ * `searchCapability`; the view then behaves exactly as before. Nothing in the
+ * required 10 host methods changes by one character — ADR-0049's "11 required
+ * methods" already miscounted the `host` property, and search is not one of
+ * them either.
+ *
+ * The result is a **discriminated union, not an exception**: "not supported"
+ * and "need more characters" are normal answers a UI renders, never a thrown
+ * error. That is what lets the same call site drive three very different
+ * platforms (FTS5 desktop, trigram Web, linear CI) without try/catch branches.
+ */
+export interface SearchHit {
+  host: HostId;
+  sessionId: string;
+  messageId: string;
+  partId: string;
+  /** Relevance, comparable only within one `search_epoch` (§12.2). */
+  score?: number;
+  /** A surrounding excerpt; the port never mutates the stored text. */
+  snippet?: string;
+}
+
+export interface SearchQuery {
+  text: string;
+  limit?: number;
+  /** Opaque page cursor from a prior `ok` result. */
+  cursor?: string;
+  /** When present, the query is scoped to one session (§4 "会话内 LIKE"). */
+  sessionId?: string;
+}
+
+/**
+ * `shortfall: true` means "the page window was eaten by orphans / `building`
+ * rows, so there may be more real hits after this cursor" (§12.4). A bare
+ * `{ status: 'ok', items: [] }` is reserved for "the string genuinely does not
+ * exist" (contract C6); an empty page that merely ran out of a short window is
+ * a `shortfall`, never a silent empty (§13.2 C14).
+ */
+export type SearchResult =
+  | {
+      status: 'ok';
+      items: SearchHit[];
+      shortfall?: boolean;
+      reason?: string;
+      cursor?: string;
+    }
+  | { status: 'need_more_chars'; minChars: number }
+  | { status: 'unsupported'; reason: string };
 
 /**
  * The one persistence port every platform implements (§6.1).
@@ -106,6 +165,26 @@ export interface HostStorage {
   loadSession(sessionId: string): Promise<SessionBundle | undefined>;
 
   count(store: StoreName, query?: ScanQuery): Promise<number>;
+
+  /**
+   * The capability this implementation actually probed (§6.2). **Optional**:
+   * an implementation that never sets it is declaring `'none'` — there is no
+   * default object to construct and no method to stub. Callers read
+   * `view.searchCapability ?? 'none'`.
+   *
+   * Storage-level, not per-host: a host whose slot was exhausted still reports
+   * the storage's capability — its own `search()` returns
+   * `{ status: 'unsupported', reason: 'host-not-indexed' }` instead (§13.1).
+   */
+  readonly searchCapability?: SearchCapability;
+
+  /**
+   * Optional cross-session search. Absent ⇒ capability is `'none'`; a caller
+   * must branch on `searchCapability` first, never call blindly. When present,
+   * every "cannot serve this" case is a discriminated `SearchResult`, never a
+   * throw (§13.2 C2).
+   */
+  search?(query: SearchQuery): Promise<SearchResult>;
 }
 
 /**
