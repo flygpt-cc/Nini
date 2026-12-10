@@ -339,8 +339,14 @@ const main = async () => {
     for (let guard = 0; guard < 8; guard += 1) {
       const left = await page.evaluate(`document.querySelectorAll('.session-row').length`);
       if (left === 0) break;
+      // The row's only entry is `⋯`; 删除 lives in its menu (2026-12-10).
+      await page.evaluate(`document.querySelector('.session-row .session-dots')?.click() || null`);
+      await page.waitFor(
+        `!!document.querySelector('.session-row [data-testid^="session-delete-"]')`,
+        4000,
+      );
       await page.evaluate(
-        `document.querySelector('.session-row .session-delete')?.click() || null`,
+        `document.querySelector('.session-row [data-testid^="session-delete-"]').click()`,
       );
       await page.waitFor(
         `!!document.querySelector('[data-testid="session-delete-confirm"]')`,

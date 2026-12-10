@@ -391,18 +391,26 @@ const groupHeads = () =>
 const rowTitles = () =>
   `[...document.querySelectorAll('.session-item .session-title')].map((el) => el.textContent.trim())`;
 
-/** Open the row action panel (touch) and click its pin button. */
+/**
+ * Open the row's `⋯` menu and click its pin item (the menu is the only entry).
+ * `…dots.click()` works at opacity 0 too, so this is the same call in both
+ * modalities; what changes is only whether the user had to hover first.
+ */
 async function togglePin(page, sessionId) {
-  const clicked = await page.evaluate(`(() => {
+  const opened = await page.evaluate(`(() => {
     const row = document.querySelector('[data-session-id=${JSON.stringify(sessionId)}]');
     if (!row) return 'no-row';
-    const pin = row.querySelector('[data-testid="session-pin-${sessionId}"]');
-    if (!pin) return 'no-pin';
-    row.querySelector('.session-dots')?.click();
+    const dots = row.querySelector('.session-dots');
+    if (!dots) return 'no-dots';
+    dots.click();
     return 'ok';
   })()`);
-  if (clicked !== 'ok') throw new Error(`pin action unavailable: ${clicked}`);
-  await sleep(120);
+  if (opened !== 'ok') throw new Error(`row action unavailable: ${opened}`);
+  const hasItem = await page.waitFor(
+    `!!document.querySelector('[data-session-id=${JSON.stringify(sessionId)}] [data-testid="session-pin-${sessionId}"]')`,
+    3000,
+  );
+  if (!hasItem) throw new Error('menu did not open');
   await page.evaluate(
     clickExpression(`[data-session-id=${JSON.stringify(sessionId)}] [data-testid="session-pin-${sessionId}"]`),
   );
@@ -431,29 +439,28 @@ async function phoneScenario({ runner, page, base, service }) {
     String(await evaluate(`document.querySelectorAll('.session-item').length`)),
   );
 
-  // Touch: `⋯` is permanent; tapping it reveals the pin action with a text label.
-  const action = await evaluate(`(() => {
+  // Touch: `⋯` is permanent; tapping it opens the menu (置顶 / 重命名 / 删除).
+  const closedState = await evaluate(`(() => {
     const row = document.querySelector('[data-session-id="${TARGET.id}"]');
     const dots = row?.querySelector('.session-dots');
     if (!row || !dots) return null;
-    const pin = row.querySelector('[data-testid="session-pin-${TARGET.id}"]');
     return {
       dotsOpacity: Number(getComputedStyle(dots).opacity),
-      pinOpacity: pin ? Number(getComputedStyle(pin).opacity) : null,
-      pinTitle: pin?.getAttribute('title') ?? '',
-      pinSvg: Boolean(pin?.querySelector('svg')),
-      pinLabel: pin?.getAttribute('aria-label') ?? '',
+      menu: Boolean(row.querySelector('[role="menu"]')),
+      pin: Boolean(row.querySelector('[data-testid="session-pin-${TARGET.id}"]')),
+      expanded: dots.getAttribute('aria-expanded'),
+      hasPopup: dots.getAttribute('aria-haspopup'),
     };
   })()`);
   runner.check(
-    '390 触屏 ⋯ 常驻，置顶操作默认隐藏且是 pin 图标（不是 emoji）',
-    Boolean(action) &&
-      action.dotsOpacity > 0 &&
-      action.pinOpacity === 0 &&
-      action.pinSvg === true &&
-      action.pinTitle === '置顶' &&
-      action.pinLabel.includes(TARGET.title),
-    JSON.stringify(action),
+    '390 触屏 ⋯ 常驻、菜单关闭时行内没有任何操作图标',
+    Boolean(closedState) &&
+      closedState.dotsOpacity > 0 &&
+      closedState.menu === false &&
+      closedState.pin === false &&
+      closedState.expanded === 'false' &&
+      closedState.hasPopup === 'menu',
+    JSON.stringify(closedState),
   );
 
   await evaluate(`(() => {
@@ -461,8 +468,35 @@ async function phoneScenario({ runner, page, base, service }) {
     return true;
   })()`);
   await page.waitFor(
-    `Number(getComputedStyle(document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]')).opacity) === 1`,
+    `!!document.querySelector('[data-session-id="${TARGET.id}"] [role="menu"]')`,
     3000,
+  );
+  const action = await evaluate(`(() => {
+    const row = document.querySelector('[data-session-id="${TARGET.id}"]');
+    const dots = row.querySelector('.session-dots');
+    const menu = row.querySelector('[role="menu"]');
+    const items = [...menu.querySelectorAll('[role="menuitem"]')];
+    const pin = row.querySelector('[data-testid="session-pin-${TARGET.id}"]');
+    return {
+      expanded: dots.getAttribute('aria-expanded'),
+      items: items.length,
+      labels: items.map((item) => item.textContent.trim()),
+      pinTitle: pin?.getAttribute('title') ?? '',
+      pinSvg: Boolean(pin?.querySelector('svg')),
+      pinLabel: pin?.getAttribute('aria-label') ?? '',
+      focusFirst: document.activeElement === items[0],
+    };
+  })()`);
+  runner.check(
+    '390 点 ⋯ 弹出菜单：三项、条目带文字与 tooltip、焦点在第一项',
+    action.expanded === 'true' &&
+      action.items === 3 &&
+      action.labels.join('|') === '置顶|重命名|删除' &&
+      action.pinSvg === true &&
+      action.pinTitle === '置顶' &&
+      action.pinLabel.includes(TARGET.title) &&
+      action.focusFirst === true,
+    JSON.stringify(action),
   );
   await sleep(150);
   await shoot(page, 'pin-row-actions.png');
@@ -668,26 +702,36 @@ async function desktopScenario({ runner, page, base, service }) {
     const r = row.getBoundingClientRect();
     return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
   })()`);
-  const pinOpacity = () =>
+  const dotsOpacity = () =>
     evaluate(
-      `Number(getComputedStyle(document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]')).opacity)`,
+      `Number(getComputedStyle(document.querySelector('[data-session-id="${TARGET.id}"] .session-dots')).opacity)`,
     );
   await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await sleep(150);
-  const resting = await pinOpacity();
+  const resting = await dotsOpacity();
   await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
   await sleep(220);
-  const hovered = await pinOpacity();
+  const hovered = await dotsOpacity();
   runner.check(
-    '1024 鼠标 hover 才显示置顶按钮（0 → 1）',
-    resting === 0 && hovered === 1,
+    '1024 鼠标 hover 才显示 ⋯（0 → >0），行内没有其它操作图标',
+    resting === 0 &&
+      hovered > 0 &&
+      (await evaluate(
+        `document.querySelectorAll('[data-session-id="${TARGET.id}"] [role="menuitem"]').length`,
+      )) === 0,
     `${resting} → ${hovered}`,
   );
 
+  // The only entry opens the menu; the pin item carries a tooltip with the title.
+  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] .session-dots`));
+  await page.waitFor(
+    `!!document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]')`,
+    3000,
+  );
   const title = await evaluate(
     `document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]').getAttribute('title')`,
   );
-  runner.check('1024 未置顶时原标题是「置顶」', title === '置顶', String(title));
+  runner.check('1024 菜单项「置顶」带 tooltip', title === '置顶', String(title));
 
   await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]`));
   const group = await page.waitFor(
@@ -695,10 +739,28 @@ async function desktopScenario({ runner, page, base, service }) {
     5000,
   );
   runner.check('1024 点置顶后侧栏出现置顶组', Boolean(group));
+  runner.check(
+    '1024 点完菜单项菜单关闭',
+    (await evaluate(
+      `document.querySelectorAll('[data-session-id="${TARGET.id}"] [role="menu"]').length`,
+    )) === 0,
+  );
+  // Re-open: the same item now reads 「取消置顶」 (the state flipped).
+  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] .session-dots`));
+  await page.waitFor(
+    `!!document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]')`,
+    3000,
+  );
   const label = await evaluate(
     `document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]').getAttribute('title')`,
   );
-  runner.check('1024 置顶后按钮变成「取消置顶」', label === '取消置顶', String(label));
+  runner.check('1024 置顶后菜单项变成「取消置顶」', label === '取消置顶', String(label));
+  // Close it again (the same entry toggles) so the screenshot is the calm sidebar.
+  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] .session-dots`));
+  await page.waitFor(
+    `document.querySelectorAll('[data-session-id="${TARGET.id}"] [role="menu"]').length === 0`,
+    3000,
+  );
   runner.check(
     '1024 置顶写入 stub',
     service.pins.get(TARGET.id) === PINNED_AT,

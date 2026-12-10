@@ -1,0 +1,118 @@
+/* ------------------------------------------------------------------ 会话行动作
+ * 2026-12-10 用户要求：行尾的「置顶 / 重命名 / 删除」图标统一收进一个 `⋯`
+ * 下拉菜单（菜单项自带 tooltip），行里只留一个入口。
+ *
+ * 组件自带样式（先例：`styles/running-tasks.css`、`styles/subagents.css`）：
+ * 菜单的定位、阴影、危险色与 hover 全在这里，`index.css` 只留一行
+ * 「`⋯` 不再 display:none」，避免和并发改动撞车。
+ *
+ * 两种输入形态都走同一个菜单：
+ *   - `hover: hover`（鼠标）：`⋯` 静止透明，行 hover / focus / 选中时淡入
+ *     （`index.css` 既有规则保留）；菜单项 34px 高；
+ *   - `hover: none`（触屏）：`⋯` 常显，菜单项 44px 触控位（本节末尾）。
+ */
+
+/* 行尾只剩一个入口：右侧内边距按 1 个槽位算（原来是 2–4 个，会空出一条深沟）。
+ * 选择器比 `index.css` 里的 `.session-row` / `.session-row[data-can-rename]` 更具体，
+ * 所以不受两个文件的加载顺序影响。 */
+.session-list .session-row,
+.session-list .session-row[data-can-rename] {
+  --action-slots: 1;
+}
+
+/* 菜单开着时入口保持可见：它是 `aria-expanded` 的宿主，不能自己消失。
+ * （触屏下 `index.css` 会在 `.is-actions` 时把 `⋯` 藏掉换来「同一位置换成图标」，
+ *  那是旧交互；现在那一格是菜单，入口要留着。） */
+.session-list .session-row.is-actions .session-dots {
+  display: inline-grid;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.session-actions-menu {
+  position: absolute;
+  right: 4px;
+  /* 贴着 `⋯` 的下沿（按钮垂直居中，`--action-size` 随模态 26 / 44px 变） */
+  top: calc(50% + var(--action-size) / 2 + 4px);
+  z-index: 6;
+  min-width: 152px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-pop);
+}
+
+/* 行贴底时向上弹：JS 打开时量一次滚动容器剩余空间（见 lib/sessionActionsMenu.ts
+ * 的 `actionsMenuSide`），把方向写进 `data-side`，定位仍由这里决定。 */
+.session-actions-menu[data-side='up'] {
+  top: auto;
+  bottom: calc(50% + var(--action-size) / 2 + 4px);
+}
+
+.session-actions-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.2;
+  text-align: left;
+}
+
+/* 键盘焦点与 hover 同一个底：菜单里没有第二套视觉语言。 */
+.session-actions-item:hover,
+.session-actions-item:focus-visible {
+  background: var(--bg-selected);
+  outline: none;
+}
+
+.session-actions-item:focus-visible {
+  --ring-gap: var(--bg-raised-2);
+  box-shadow: var(--ring);
+}
+
+.session-actions-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  flex: none;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-muted);
+}
+
+/* 删除是破坏性操作：文字与图标都用 `--err`，hover 底是它的低透明度版本。 */
+.session-actions-item.is-danger,
+.session-actions-item.is-danger .session-actions-glyph {
+  color: var(--err);
+}
+
+.session-actions-item.is-danger:hover,
+.session-actions-item.is-danger:focus-visible {
+  background: color-mix(in srgb, var(--err) 16%, transparent);
+}
+
+/* 触屏 / 窄屏：菜单项按 44px 触控位给（与行内 `--action-size: 44px` 同一口径）。 */
+@media (hover: none) {
+  .session-actions-menu {
+    min-width: 176px;
+  }
+
+  .session-actions-item {
+    min-height: 44px;
+    font-size: 13.5px;
+  }
+
+  .session-actions-glyph {
+    font-size: 15px;
+  }
+}

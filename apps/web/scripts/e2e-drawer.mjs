@@ -708,30 +708,42 @@ async function phoneScenario({ runner, page, base, service }) {
     JSON.stringify(anatomy),
   );
 
-  // --- touch affordance: `⋯` at the row end, tap reveals `⌫`, no permanent one
+  // --- touch affordance: one `⋯` at the row end; tapping it opens the menu
   const touch = await evaluate(`(() => {
     const row = document.querySelectorAll('.session-row')[2];
     const dots = row.querySelector('.session-dots');
-    const del = row.querySelector('.session-delete');
     const dotsRect = dots.getBoundingClientRect();
     return {
       dotsOpacity: Number(getComputedStyle(dots).opacity),
       dotsSize: Math.round(dotsRect.width) + 'x' + Math.round(dotsRect.height),
-      deleteOpacity: Number(getComputedStyle(del).opacity),
+      iconButtons: row.querySelectorAll('.session-action').length,
+      items: row.querySelectorAll('[role="menuitem"]').length,
     };
   })()`);
   runner.check(
-    '390 触屏行尾有 ⋯，⌫ 不常驻',
-    touch.dotsOpacity > 0 && touch.deleteOpacity === 0,
+    '390 触屏行尾只有一个 ⋯，没有常驻图标',
+    touch.dotsOpacity > 0 && touch.iconButtons === 1 && touch.items === 0,
     JSON.stringify(touch),
   );
   await evaluate(`document.querySelectorAll('.session-row')[2].querySelector('.session-dots').click()`);
   await must(
-    '390 点 ⋯ 后露出 ⌫',
-    `Number(getComputedStyle(document.querySelectorAll('.session-row')[2].querySelector('.session-delete')).opacity) === 1`,
+    '390 点 ⋯ 弹出菜单（置顶 / 重命名 / 删除）',
+    `(() => {
+      const menu = document.querySelectorAll('.session-row')[2].querySelector('[role="menu"]');
+      if (!menu) return false;
+      const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim());
+      return labels.join('|') === '置顶|重命名|删除';
+    })()`,
     3000,
   );
-
+  await evaluate(
+    `document.querySelectorAll('.session-row')[2].querySelector('.session-dots').click()`,
+  );
+  await must(
+    '390 再点 ⋯ 收起菜单',
+    `document.querySelectorAll('.session-row')[2].querySelector('[role="menu"]') === null`,
+    3000,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -857,7 +869,7 @@ async function desktopScenario({ runner, page, base, service }) {
       (await evaluate(`document.querySelector('.session-group-head')?.textContent.trim()`)) === '今天',
   );
 
-  // --- hover reveals `⌫`; cancel sends no DELETE
+  // --- hover reveals `⋯`; the menu holds `⌫`; cancel sends no DELETE
   await evaluate(`(() => {
     const row = document.querySelectorAll('.session-row')[3];
     const r = row.getBoundingClientRect();
@@ -867,7 +879,7 @@ async function desktopScenario({ runner, page, base, service }) {
   await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await sleep(100);
   const beforeHover = await evaluate(
-    `Number(getComputedStyle(document.querySelectorAll('.session-row')[3].querySelector('.session-delete')).opacity)`,
+    `Number(getComputedStyle(document.querySelectorAll('.session-row')[3].querySelector('.session-dots')).opacity)`,
   );
   const hoverPoint = await evaluate(`window.__drawerHover`);
   await page.send('Input.dispatchMouseEvent', {
@@ -877,19 +889,33 @@ async function desktopScenario({ runner, page, base, service }) {
   });
   await sleep(160);
   const afterHover = await evaluate(
-    `Number(getComputedStyle(document.querySelectorAll('.session-row')[3].querySelector('.session-delete')).opacity)`,
+    `Number(getComputedStyle(document.querySelectorAll('.session-row')[3].querySelector('.session-dots')).opacity)`,
   );
   runner.check(
-    '1024 删除按钮 hover 才出现（默认 0 → hover 1）',
-    beforeHover === 0 && afterHover === 1,
+    '1024 行尾唯一入口 ⋯ hover 才出现（默认 0 → hover >0）',
+    beforeHover === 0 && afterHover > 0,
     `${beforeHover} → ${afterHover}`,
+  );
+  runner.check(
+    '1024 行内没有并排的操作图标',
+    (await evaluate(
+      `document.querySelectorAll('.session-row')[3].querySelectorAll('.session-action').length`,
+    )) === 1,
   );
 
   const deletesBefore = service.requests.filter((item) => item.method === 'DELETE').length;
   await evaluate(
-    `document.querySelectorAll('.session-row')[3].querySelector('.session-delete').click()`,
+    `document.querySelectorAll('.session-row')[3].querySelector('.session-dots').click()`,
   );
-  await must('1024 点 ⌫ 打开确认对话框', `!!document.querySelector('[data-testid="session-delete-dialog"]')`, 3000);
+  await must(
+    '1024 点 ⋯ 弹出菜单（含删除）',
+    `!!document.querySelectorAll('.session-row')[3].querySelector('[data-testid^="session-delete-"]')`,
+    3000,
+  );
+  await evaluate(
+    `document.querySelectorAll('.session-row')[3].querySelector('[data-testid^="session-delete-"]').click()`,
+  );
+  await must('1024 点菜单里的「删除」打开确认对话框', `!!document.querySelector('[data-testid="session-delete-dialog"]')`, 3000);
   await evaluate(clickExpression('[data-testid="session-delete-cancel"]'));
   await must('1024 取消关闭对话框', `!document.querySelector('[data-testid="session-delete-dialog"]')`, 3000);
   await sleep(400);

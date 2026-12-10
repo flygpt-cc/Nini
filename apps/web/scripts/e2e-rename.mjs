@@ -387,24 +387,21 @@ async function openDrawer(page) {
 const rowTitleOf = (id) =>
   `document.querySelector('[data-session-id="${id}"] .session-title')?.textContent.trim()`;
 
-const renameButtonOpacity = (id) =>
-  `Number(getComputedStyle(document.querySelector('[data-session-id="${id}"] [data-testid="session-rename-${id}"]')).opacity)`;
+const renameItemShown = (id) =>
+  `!!document.querySelector('[data-session-id="${id}"] [data-testid="session-rename-${id}"]')`;
 
 const patchCalls = (service) =>
   service.requests.filter(
     (item) => item.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(item.path),
   );
 
-/** Rename through the row's ✎ (touch: `⋯` first). */
+/** Rename through the row's `⋯` menu (the only row entry since 2026-12-10). */
 async function renameThroughRow(page, id, title) {
   await page.evaluate(`(() => {
     document.querySelector('[data-session-id="${id}"] .session-dots')?.click();
     return true;
   })()`);
-  await page.waitFor(
-    `Number(getComputedStyle(document.querySelector('[data-session-id="${id}"] [data-testid="session-rename-${id}"]')).opacity) === 1`,
-    3000,
-  );
+  await page.waitFor(renameItemShown(id), 3000);
   await page.evaluate(
     clickExpression(`[data-session-id="${id}"] [data-testid="session-rename-${id}"]`),
   );
@@ -429,23 +426,19 @@ async function phoneScenario({ runner, page, base, service, must }) {
   await bootConsole(page, base, 'dark');
   await openDrawer(page);
 
-  // --- the row entry: hidden at rest, revealed by ⋯ (touch modality)
+  // --- the row entry: no icon at rest, everything lives in the `⋯` menu
   const rest = await evaluate(`(() => {
     const row = document.querySelector('[data-session-id="${TARGET.id}"]');
-    const btn = row?.querySelector('[data-testid="session-rename-${TARGET.id}"]');
+    const dots = row?.querySelector('.session-dots');
     return {
-      exists: Boolean(btn),
-      opacity: btn ? Number(getComputedStyle(btn).opacity) : null,
-      title: btn?.getAttribute('title') ?? '',
-      label: btn?.getAttribute('aria-label') ?? '',
+      items: row ? row.querySelectorAll('[role="menuitem"]').length : -1,
+      expanded: dots?.getAttribute('aria-expanded') ?? '',
+      dotsOpacity: dots ? Number(getComputedStyle(dots).opacity) : null,
     };
   })()`);
   runner.check(
-    '390 能力位在时有「重命名」按钮，默认隐藏（触屏点 ⋯ 才出现）',
-    rest.exists &&
-      rest.opacity === 0 &&
-      rest.title === '重命名' &&
-      rest.label.includes(TARGET.title),
+    '390 行内没有常驻操作图标，只有 ⋯（菜单关着）',
+    rest.items === 0 && rest.expanded === 'false' && rest.dotsOpacity > 0,
     JSON.stringify(rest),
   );
 
@@ -453,8 +446,24 @@ async function phoneScenario({ runner, page, base, service, must }) {
     document.querySelector('[data-session-id="${TARGET.id}"] .session-dots').click();
     return true;
   })()`);
-  await page.waitFor(renameButtonOpacity(TARGET.id) === '1', 3000);
-  runner.check('390 点 ⋯ 后 ✎ 可见', true);
+  await page.waitFor(renameItemShown(TARGET.id), 3000);
+  const item = await evaluate(`(() => {
+    const btn = document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-rename-${TARGET.id}"]');
+    return {
+      role: btn?.getAttribute('role') ?? '',
+      text: btn?.textContent.trim() ?? '',
+      title: btn?.getAttribute('title') ?? '',
+      label: btn?.getAttribute('aria-label') ?? '',
+    };
+  })()`);
+  runner.check(
+    '390 点 ⋯ 后菜单里有「重命名」，带可见文字与 tooltip',
+    item.role === 'menuitem' &&
+      item.text === '重命名' &&
+      item.title === '重命名会话「' + TARGET.title + '」' &&
+      item.label.includes(TARGET.title),
+    JSON.stringify(item),
+  );
   await shoot(page, 'rename-row-actions.png');
 
   const before = patchCalls(service).length;
@@ -577,6 +586,9 @@ async function failureScenario({ runner, page, base, service }) {
   service.failNextPatch = true;
   const before = patchCalls(service).length;
 
+  // Desktop: the row entry is the `⋯` menu (`…dots.click()` works at opacity 0).
+  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] .session-dots`));
+  await page.waitFor(renameItemShown(TARGET.id), 3000);
   await evaluate(
     clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-rename-${TARGET.id}"]`),
   );
@@ -637,14 +649,17 @@ async function oldServiceScenario({ runner, page, base, service }) {
     document.querySelector('[data-session-id="${TARGET.id}"] .session-dots')?.click();
     return true;
   })()`);
-  await sleep(200);
+  await page.waitFor(
+    `!!document.querySelector('[data-session-id="${TARGET.id}"] [role="menu"]')`,
+    3000,
+  );
 
   const entries = await evaluate(`(() => ({
     row: Boolean(document.querySelector('[data-testid="session-rename-${TARGET.id}"]')),
     pin: Boolean(document.querySelector('[data-testid="session-pin-${TARGET.id}"]')),
   }))()`);
   runner.check(
-    '老服务（无 sessions.rename）：列表行没有 ✎，置顶仍在',
+    '老服务（无 sessions.rename）：菜单里没有「重命名」，置顶仍在',
     entries.row === false && entries.pin === true,
     JSON.stringify(entries),
   );

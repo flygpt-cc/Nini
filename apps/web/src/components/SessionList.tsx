@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { Fragment, useCallback, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { formatClock } from '../lib/format';
@@ -7,6 +7,12 @@ import { hasSessionAgentCap } from '../lib/agentCaps';
 import { t } from '../lib/i18n';
 import { hasInsightsCapability } from '../lib/insights';
 import { hasProjectsCapability } from '../lib/projects';
+import {
+  actionsMenuHeight,
+  actionsMenuSide,
+  menuKeyIntent,
+  nextMenuItemIndex,
+} from '../lib/sessionActionsMenu';
 import { effectiveAgentFilter } from '../lib/sessionAgentFilter';
 import {
   filterSessions,
@@ -29,6 +35,7 @@ import {
 import type { Session } from '../lib/types';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
+import '../styles/session-actions.css';
 import { AgentSelect } from './AgentPicker';
 import { PinIcon } from './PinIcon';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
@@ -60,8 +67,8 @@ function InsightsIcon() {
  *     the scroll container reaches the bottom.
  *   - search: local, instant, loaded rows only. While `hasMore` is true the
  *     search box says older rows still need a load.
- *   - delete: dialog is the only path; the row action is revealed on
- *     hover/focus (pointer) or after tapping `⋯` (touch).
+ *   - delete: dialog is the only path; `⋯` (the row's single action entry) opens
+ *     a `role="menu"` with 置顶 / 重命名 / 删除, each item carrying a `title`.
  */
 export function SessionList({
   onPick,
@@ -112,8 +119,18 @@ export function SessionList({
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState('');
   const [query, setQuery] = useState('');
-  /** Touch-only: which row has its `⋯` panel open (reveals `⌫`). */
+  /**
+   * 行尾 `⋯` 的下拉菜单：哪个会话的菜单开着（`null` = 都关着）。
+   * 菜单是**唯一**的行内操作入口（置顶 / 重命名 / 删除都在里面）。
+   */
   const [actionsFor, setActionsFor] = useState<string | null>(null);
+  /** 菜单朝下还是朝上（打开时按滚动区剩余空间量一次，见 `toggleActions`）。 */
+  const [actionsUp, setActionsUp] = useState(false);
+  /** 打开菜单的那个 `⋯`：弹窗定位的 anchor，也是关闭后焦点要回去的地方。 */
+  const actionsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
+  /** Tab 离开菜单时不要抢回焦点（浏览器要把焦点交给下一个控件）。 */
+  const skipActionsRestoreRef = useRef(false);
   /** The row awaiting the second confirmation (the dialog is the only way in). */
   const [pending, setPending] = useState<Session | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -124,6 +141,97 @@ export function SessionList({
   const [renameError, setRenameError] = useState<string | null>(null);
   /** Element that opened the dialog; focus goes back there on cancel. */
   const triggerRef = useRef<HTMLElement | null>(null);
+
+  /* ------------------------------------------------------ `⋯` 行操作菜单 */
+  // 行尾只有一个入口，所以「菜单关掉」的路径很多（Esc / Tab / 点菜单外 / 选中项 /
+  // 打开删除或重命名弹窗）；统一走 `closeActions`，焦点回收只有一处实现。
+  const closeActions = useCallback(() => setActionsFor(null), []);
+
+  /**
+   * 开关某一行的菜单。顺手决定朝上还是朝下：`.session-scroll` 是 `overflow-y:
+   * auto` 的滚动容器，最后几行的菜单朝下会被裁掉，所以量一次行下方到容器底边的
+   * 空间，交给 `actionsMenuSide`（lib/sessionActionsMenu.ts）判断。
+   */
+  const toggleActions = (session: Session, trigger: HTMLButtonElement) => {
+    if (actionsFor === session.id) {
+      closeActions();
+      return;
+    }
+    const row = trigger.getBoundingClientRect();
+    const scroller = trigger.closest('.session-scroll');
+    const floor = scroller ? scroller.getBoundingClientRect().bottom : window.innerHeight;
+    // 按较高的触屏尺寸估算：桌面菜单更矮，所以只会更安全。
+    setActionsUp(actionsMenuSide(floor - row.bottom, actionsMenuHeight(true)) === 'up');
+    // 弹窗（删除 / 重命名）与「关闭后焦点回到 ⋯」都以这个按钮为锚点。
+    actionsTriggerRef.current = trigger;
+    setActionsFor(session.id);
+  };
+
+  /**
+   * 菜单的键盘与可达性契约。原生 `<button role="menuitem">` 已经负责 Enter /
+   * Space 激活和 Tab 顺序，这里只补三件浏览器不管的事：
+   *   - 打开时焦点落到第一项，Esc 关闭，↑/↓ 环状移动；
+   *   - Tab：菜单关掉、焦点交给浏览器（`skipActionsRestoreRef` 别抢回来）；
+   *   - 点菜单外关闭；关闭后焦点回到 `⋯`，除非这次关闭已经把焦点交给了弹窗。
+   */
+  useEffect(() => {
+    if (!actionsFor) return;
+    const menu = actionsMenuRef.current;
+    const trigger = actionsTriggerRef.current;
+    const items = () =>
+      Array.from(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+    const frame = window.requestAnimationFrame(() => items()[0]?.focus());
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      const intent = menuKeyIntent(event.key);
+      if (intent.kind === 'none') return; // Enter / Space 归按钮自己
+      if (intent.kind === 'close') {
+        event.preventDefault();
+        // 捕获阶段抢在抽屉自己的 Esc（AppLayout）之前：Esc 只关菜单，
+        // 不连抽屉一起关掉。
+        event.stopPropagation();
+        closeActions();
+        return;
+      }
+      if (intent.kind === 'leave') {
+        skipActionsRestoreRef.current = true;
+        closeActions();
+        return;
+      }
+      const list = items();
+      const current = list.indexOf(document.activeElement as HTMLButtonElement);
+      const next = nextMenuItemIndex(current, list.length, intent.offset);
+      if (next < 0) return;
+      event.preventDefault();
+      list[next]?.focus();
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (menu?.contains(target)) return;
+      // 点入口本身由按钮的 onClick 做开关，这里放过，否则会「关了又开」。
+      if (trigger?.contains(target)) return;
+      closeActions();
+    };
+
+    // 两处都用捕获阶段：Esc 要早于 AppLayout 的抽屉监听，菜单外的 pointerdown
+    // 要早于行的 click（否则点另一行会「先关菜单再选中」的顺序被打乱）。
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      const skip = skipActionsRestoreRef.current;
+      skipActionsRestoreRef.current = false;
+      // 焦点「悬空」才回收：打开弹窗时弹窗自己会抢焦点（它在本轮 commit 的
+      // 效应里 focus），那种情况下不要把焦点拽回 `⋯`。
+      const active = document.activeElement;
+      const stranded = !active || active === document.body || Boolean(menu?.contains(active));
+      if (!skip && stranded && trigger?.isConnected) trigger.focus();
+    };
+  }, [actionsFor, closeActions]);
 
   /* --------------------------------------------------- sub-session folding */
   const transport = useStore((state) => state.transport);
@@ -537,64 +645,108 @@ export function SessionList({
                           )}
                         </span>
                       </button>
-                      {rowPin && (
-                        <button
-                          type="button"
-                          className="session-action session-pin-toggle"
-                          title={pinned ? t('session.unpin') : t('session.pin')}
-                          aria-label={
-                            pinned
-                              ? t('session.unpinAria', { title: session.title })
-                              : t('session.pinAria', { title: session.title })
-                          }
-                          data-testid={`session-pin-${session.id}`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setActionsFor(null);
-                            void setSessionPinned(session.id, !pinned);
-                          }}
-                        >
-                          <PinIcon filled={pinned} size={14} />
-                        </button>
-                      )}
-                      {rowRename && (
-                        <button
-                          type="button"
-                          className="session-action session-rename-toggle"
-                          title={t('session.rename')}
-                          aria-label={t('session.renameAria', { title: session.title })}
-                          data-testid={`session-rename-${session.id}`}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setActionsFor(null);
-                            openRename(session, event.currentTarget);
-                          }}
-                        >
-                          ✎
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="session-action session-delete"
-                        title={t('session.delete')}
-                        aria-label={t('session.deleteAria', { title: session.title })}
-                        data-testid={`session-delete-${session.id}`}
-                        onClick={(event) => openDelete(session, event.currentTarget)}
-                      >
-                        ⌫
-                      </button>
+                      {/* 行尾只有一个入口：置顶 / 重命名 / 删除都收进这个菜单
+                          （用户 2026-12-10 原话「操作图标统一收起变成 tooltip 下拉」）。
+                          每一项都是真正的 `<button role="menuitem">`，所以
+                          Enter / Space / Tab 走浏览器原生语义；`title` 与
+                          `aria-label` 就是需求里的 tooltip。 */}
                       <button
                         type="button"
                         className="session-action session-dots"
                         title={t('session.actions')}
                         aria-label={t('session.actions')}
+                        aria-haspopup="menu"
+                        aria-expanded={actionsFor === session.id}
                         data-testid={`session-actions-${session.id}`}
-                        onClick={() =>
-                          setActionsFor((current) => (current === session.id ? null : session.id))
-                        }
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleActions(session, event.currentTarget);
+                        }}
                       >
                         ⋯
                       </button>
+                      {actionsFor === session.id && (
+                        <div
+                          ref={actionsMenuRef}
+                          className="session-actions-menu"
+                          role="menu"
+                          aria-label={t('session.actions')}
+                          data-side={actionsUp ? 'up' : 'down'}
+                          data-testid={`session-actions-menu-${session.id}`}
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {rowPin && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="session-actions-item"
+                              title={
+                                pinned
+                                  ? t('session.unpinAria', { title: session.title })
+                                  : t('session.pinAria', { title: session.title })
+                              }
+                              aria-label={
+                                pinned
+                                  ? t('session.unpinAria', { title: session.title })
+                                  : t('session.pinAria', { title: session.title })
+                              }
+                              data-testid={`session-pin-${session.id}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                closeActions();
+                                void setSessionPinned(session.id, !pinned);
+                              }}
+                            >
+                              <span className="session-actions-glyph" aria-hidden="true">
+                                <PinIcon filled={pinned} size={13} />
+                              </span>
+                              <span>{pinned ? t('session.unpin') : t('session.pin')}</span>
+                            </button>
+                          )}
+                          {rowRename && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="session-actions-item"
+                              title={t('session.renameAria', { title: session.title })}
+                              aria-label={t('session.renameAria', { title: session.title })}
+                              data-testid={`session-rename-${session.id}`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                const anchor = actionsTriggerRef.current;
+                                closeActions();
+                                // 锚点必须是 `⋯` 而不是菜单项：菜单马上卸载，
+                                // 弹窗按这个元素定位，焦点也回到它。
+                                openRename(session, anchor ?? event.currentTarget);
+                              }}
+                            >
+                              <span className="session-actions-glyph" aria-hidden="true">
+                                ✎
+                              </span>
+                              <span>{t('session.rename')}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="session-actions-item is-danger"
+                            title={t('session.deleteAria', { title: session.title })}
+                            aria-label={t('session.deleteAria', { title: session.title })}
+                            data-testid={`session-delete-${session.id}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              const anchor = actionsTriggerRef.current;
+                              closeActions();
+                              openDelete(session, anchor ?? event.currentTarget);
+                            }}
+                          >
+                            <span className="session-actions-glyph" aria-hidden="true">
+                              ⌫
+                            </span>
+                            <span>{t('session.delete')}</span>
+                          </button>
+                        </div>
+                      )}
                     </li>
                     {summary && (
                       <li
