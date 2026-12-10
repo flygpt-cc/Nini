@@ -1537,13 +1537,17 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!snapshot || get().transport !== transport) return;
       set((current) => {
         const local = current.sessions[snapshot.session.id];
+        // `status` always comes from this fresh snapshot: it is the server's
+        // truth, while the local row may have missed the `turn.started` frame
+        // (stream gap / daemon restart) and would otherwise sit on 空闲 forever.
+        // The other columns keep the newer local copy (optimistic rename/pin).
+        const row =
+          local && local.updated_at > snapshot.session.updated_at
+            ? { ...local, status: snapshot.session.status }
+            : snapshot.session;
         return {
           ...mergeHistory(current, id, snapshot.messages, snapshot.parts),
-          sessions: {
-            ...current.sessions,
-            [snapshot.session.id]:
-              local && local.updated_at > snapshot.session.updated_at ? local : snapshot.session,
-          },
+          sessions: { ...current.sessions, [snapshot.session.id]: row },
           history: { ...current.history, [id]: page.history },
         };
       });
@@ -1925,7 +1929,15 @@ export const useStore = create<WebStore>()((set, get) => {
       const hooks: StreamHooks = {
         onHello: () => {
           hellos += 1;
-          if (hellos > 1) void reconcileOpenQueue();
+          if (hellos > 1) {
+            void reconcileOpenQueue();
+            // A reconnect can land after events were dropped (daemon restart,
+            // background pause, ring buffer gap). Re-read the open session and
+            // the first page of the list so a missed `turn.started` cannot leave
+            // the header on 空闲 while the daemon is still running a turn.
+            void refreshActiveTail();
+            void get().refreshSessions({ cache: false, silent: true });
+          }
         },
         onMachine: (machine) => set({ relayMachine: machine }),
         onFatal: (message) => {
