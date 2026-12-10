@@ -579,16 +579,36 @@ async function countRemove({ keys, keysPerSession = 1, store = 'parts', realOpti
     none: bare.calls.sql,
     selects: real.calls.by.all - bare.calls.by.all,
     dirty: real.calls.by.run - bare.calls.by.run,
+    // T625 round 3: the absolute breakdown on the FTS build. `probe` is a `get`,
+    // so it cancels in the FTS-vs-bare delta; measured directly so the new
+    // statement is visible instead of hidden behind an unchanged total.
+    realAll: real.calls.by.all,
+    realGet: real.calls.by.get,
+    realDirty: real.calls.by.run - keys,
+    bareGet: bare.calls.by.get,
   };
   await real.storage.close();
   await bare.storage.close();
   return out;
 }
 
-test('dirty: remove(parts) costs exactly one SELECT + two statements, independent of keys', async () => {
-  // T635: the same +1 SELECT / +2 statements `commitEvents` removal pays. 500
-  // keys — one session or 500 — stay inside the fixed chunk, so the overhead does
-  // not grow with the key count; only the per-key DELETE does (paid by both).
+test('dirty: remove(parts) costs 1 SELECT + 2 dirty marks + 1 vector probe, independent of keys', async () => {
+  // T635 measured +1 SELECT / +2 statements for the FTS dirty mark. T625 round
+  // 3 adds the vector cleanup to the **same** API (`remove('parts')` deletes a
+  // part, so it deletes the part's vector too), and the only statement it adds
+  // to a vector-free database is the one presence probe:
+  //
+  //   1 batched session SELECT  (shared with the FTS path; only runs when needed)
+  // + 2 dirty statements        (UPSERT + ledger INSERT, T635)
+  // + 1 vector presence probe   (`SELECT 1 FROM part_vectors LIMIT 1`, a `get`)
+  // = 4 fixed, whatever the key count.
+  //
+  // The FTS-vs-bare **delta** stays 3 because both builds pay the probe — that
+  // is why the probe is asserted on the absolute counts, not the delta, and why
+  // the test must not use an empty `part_vectors` to make the delta look clean.
+  // 500 keys — one session or 500 — stay inside the fixed chunk, so this
+  // overhead does not grow with the key count; only the per-key DELETE does
+  // (paid by both).
   const one = await countRemove({ keys: 1 });
   const many = await countRemove({ keys: 500, keysPerSession: 500 });
   const fanout = await countRemove({ keys: 500, keysPerSession: 1 });
@@ -597,9 +617,16 @@ test('dirty: remove(parts) costs exactly one SELECT + two statements, independen
     ['500 keys / 1 session', many],
     ['500 keys / 500 sessions', fanout],
   ]) {
-    assert.equal(r.selects, 1, `${label}: one batched SELECT for the sessions`);
-    assert.equal(r.dirty, 2, `${label}: dirty UPSERT + ledger INSERT`);
-    assert.equal(r.fts - r.none, 3, `${label}: remove overhead is +1 SELECT +2 statements`);
+    assert.equal(r.realAll, 1, `${label}: one batched SELECT for the sessions`);
+    assert.equal(r.realDirty, 2, `${label}: dirty UPSERT + ledger INSERT`);
+    assert.equal(r.realGet, 1, `${label}: one vector presence probe, never per row`);
+    assert.equal(
+      r.realAll + r.realDirty + r.realGet,
+      4,
+      `${label}: fixed overhead is 1 SELECT + 2 marks + 1 probe`,
+    );
+    assert.equal(r.bareGet, 1, `${label}: the probe also runs with FTS unavailable`);
+    assert.equal(r.fts - r.none, 3, `${label}: FTS-only delta (the probe cancels)`);
   }
 });
 

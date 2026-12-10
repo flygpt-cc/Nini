@@ -207,7 +207,10 @@ test('two ids for one identity collapse into one row; the first id stays and the
     );
 
     assert.deepEqual(
-      { ...base.stats },
+      {
+        part_identity_degraded_total: base.stats.part_identity_degraded_total,
+        part_identity_merged_total: base.stats.part_identity_merged_total,
+      },
       { part_identity_degraded_total: 0, part_identity_merged_total: 1 },
       `${label}: the merge is counted`,
     );

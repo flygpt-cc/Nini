@@ -103,6 +103,7 @@
  */
 
 import type { SqlExecutor } from '../infrastructure/sqlite/executor';
+import { decodeVector, encodeVector, l2norm, meanRemove } from './semantic-vectors';
 
 /** Wall-clock watermark of the deletion retention. See the header for why 7 days. */
 export const DELETED_ROWS_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -274,6 +275,10 @@ export async function purgeDeletedRows(
   let indexRows = 0;
   let batches = 0;
   let openCycles = 0;
+  // One probe per run, not per batch: a database whose semantic search was never
+  // used pays a single `LIMIT 1` and then the purge path is unchanged. When the
+  // table does have rows, the cleanup below is batch-bounded like everything else.
+  const vectorsPresent = (await exec.get('SELECT 1 AS one FROM part_vectors LIMIT 1')) !== undefined;
 
   const rate = {
     nowMs,
@@ -344,6 +349,8 @@ export async function purgeDeletedRows(
       cursor: cursor.parts ?? 0,
       batchRows,
       searchSide,
+      vectorsPresent,
+      now: options.now,
       rate,
       budgetLeft: () => budget,
       spend: () => {
@@ -452,6 +459,9 @@ async function sweepParts(
     cursor: number;
     batchRows: number;
     searchSide: boolean;
+    /** `true` when the database has any part vector at all (checked once per run). */
+    vectorsPresent: boolean;
+    now: string;
     rate: RetentionRate;
     budgetLeft: () => number;
     spend: () => void;
@@ -494,8 +504,11 @@ async function sweepParts(
     if (eligible.length > 0) {
       const index = await deletePartsRows(
         exec,
+        host,
         context.searchSide,
-        eligible.map((row) => row.key),
+        eligible,
+        context.vectorsPresent,
+        context.now,
       );
       for (const row of eligible)
         if (row.sessionId !== null) context.dirtySessions.add(row.sessionId);
@@ -719,21 +732,36 @@ async function filterTombstoned(
 }
 
 /**
- * Delete `parts` rows **and** their index rows (ledger + FTS postings).
+ * Delete `parts` rows **and** their derived side: index rows (ledger + FTS
+ * postings) and, when the database has any, the part/session vectors.
  *
  * The FTS delete goes through `exec()` with validated integers, never `run()`:
  * the contentless-delete path measured in `search-reconcile.deleteOrphans`
  * throws through the parameterised write method. Leaving the postings behind
  * would mean "deleted" still occupies the trigram file — the exact leak this
  * module exists to close.
+ *
+ * The vector side is the same leak in another table: a vector is computed from
+ * the part's text, so deleting the text while keeping the vector is a delete
+ * that did not shrink anything. It is cleaned here through `deletePartVectors`
+ * — the **same routine** the public `remove('parts')` reuses — inside the
+ * caller's transaction, and it runs for every model present: the semantic switch
+ * may have been turned off after vectors were written, so "no provider
+ * configured" must not be read as "no vectors to clean".
  */
 async function deletePartsRows(
   exec: SqlExecutor,
+  host: string,
   searchSide: boolean,
-  keys: readonly string[],
+  rows: ReadonlyArray<{ key: string; sessionId: string | null }>,
+  vectorsPresent: boolean,
+  now: string,
 ): Promise<number> {
   let indexRows = 0;
-  if (searchSide && keys.length > 0) {
+  if (rows.length === 0) return 0;
+  const keys = rows.map((row) => row.key);
+  if (vectorsPresent) await deletePartVectors(exec, host, rows, now);
+  if (searchSide) {
     const docs = await exec.all<{ fts_rowid: unknown }>(
       `SELECT fts_rowid FROM search_docs WHERE storage_key IN (${keys.map(() => '?').join(', ')})`,
       [...keys],
@@ -750,12 +778,169 @@ async function deletePartsRows(
       indexRows = rowids.length;
     }
   }
-  if (keys.length > 0) {
-    await exec.run(`DELETE FROM parts WHERE storage_key IN (${keys.map(() => '?').join(', ')})`, [
-      ...keys,
-    ]);
-  }
+  await exec.run(`DELETE FROM parts WHERE storage_key IN (${keys.map(() => '?').join(', ')})`, [
+    ...keys,
+  ]);
   return indexRows;
+}
+
+/**
+ * Physically drop the vectors of parts that are being purged and back the
+ * removed vectors out of every `(session, model)` mean they belonged to.
+ *
+ * Exported because the **public** `remove('parts')` path reuses the exact same
+ * routine (T635: "delete the row, delete its derived data"), so there is one
+ * implementation of the deletion, not two. The caller supplies the part keys
+ * and the session each one belonged to (read before the row is gone; the
+ * `part_vectors` table has no `session_id` of its own).
+ *
+ * Why a sum-free `meanRemove` chain and not a session rescan: the part rows are
+ * about to be gone, and `part_vectors` carries no `session_id`, so the only
+ * place the removed vectors and their session can still be joined is the
+ * already-read eligibility list. Each session's mean is corrected **in memory**
+ * (float64, `meanRemove` per removed vector) and written once.
+ *
+ * Cost is bounded, not per-row: one `SELECT … IN (≤500 keys)`, one
+ * `SELECT … session_id IN (≤500)` per model, one batch upsert of the corrected
+ * means, and one `DELETE … IN (≤500 keys)` that drops **all** models of the
+ * purged parts. A session that lost its last part has its row deleted (a
+ * `source_count = 0` zero vector is never kept).
+ */
+export async function deletePartVectors(
+  exec: SqlExecutor,
+  host: string,
+  rows: ReadonlyArray<{ key: string; sessionId: string | null }>,
+  now: string,
+): Promise<void> {
+  const keys = rows.map((row) => row.key);
+  const sessionByKey = new Map<string, string>();
+  for (const row of rows) {
+    if (row.sessionId !== null) sessionByKey.set(row.key, row.sessionId);
+  }
+
+  const vectorRows: Array<{ storage_key: string; model: string; vec: unknown }> = [];
+  for (let at = 0; at < keys.length; at += PURGE_BATCH_ROWS) {
+    const chunk = keys.slice(at, at + PURGE_BATCH_ROWS);
+    const found = await exec.all<{ storage_key: unknown; model: unknown; vec: unknown }>(
+      `SELECT storage_key, model, vec FROM part_vectors WHERE storage_key IN (${chunk
+        .map(() => '?')
+        .join(', ')})`,
+      chunk,
+    );
+    for (const row of found) {
+      if (typeof row.storage_key !== 'string' || typeof row.model !== 'string') continue;
+      vectorRows.push({ storage_key: row.storage_key, model: row.model, vec: row.vec });
+    }
+  }
+  if (vectorRows.length === 0) return;
+
+  // model → session → the vectors removed from that session's mean.
+  const byModel = new Map<string, Map<string, Float32Array[]>>();
+  for (const row of vectorRows) {
+    const session = sessionByKey.get(row.storage_key);
+    if (session === undefined) continue;
+    let bySession = byModel.get(row.model);
+    if (bySession === undefined) {
+      bySession = new Map();
+      byModel.set(row.model, bySession);
+    }
+    const list = bySession.get(session);
+    const vector = decodeVector(row.vec);
+    if (list === undefined) bySession.set(session, [vector]);
+    else list.push(vector);
+  }
+
+  const upserts: Array<{ model: string; session: string; count: number; mean: ArrayLike<number> }> =
+    [];
+  const deletes = new Map<string, string[]>();
+  for (const [model, bySession] of byModel) {
+    const sessions = [...bySession.keys()];
+    for (let at = 0; at < sessions.length; at += PURGE_BATCH_ROWS) {
+      const chunk = sessions.slice(at, at + PURGE_BATCH_ROWS);
+      const rowsBySession = await exec.all<{
+        session_id: unknown;
+        vec: unknown;
+        source_count: unknown;
+      }>(
+        'SELECT session_id, vec, source_count FROM session_vector ' +
+          `WHERE host_id = ? AND model = ? AND session_id IN (${chunk.map(() => '?').join(', ')})`,
+        [host, model, ...chunk],
+      );
+      const current = new Map<string, { vec: unknown; source_count: unknown }>();
+      for (const row of rowsBySession) {
+        if (typeof row.session_id === 'string') {
+          current.set(row.session_id, { vec: row.vec, source_count: row.source_count });
+        }
+      }
+      for (const session of chunk) {
+        const existing = current.get(session);
+        if (existing === undefined) continue; // no mean recorded: just drop the part vector
+        const removed = bySession.get(session) ?? [];
+        // float64 the whole way; `meanRemove` returns null when n reaches 0.
+        let mean: ArrayLike<number> | null = decodeVector(existing.vec);
+        let count = Number.isFinite(Number(existing.source_count))
+          ? Math.max(0, Math.floor(Number(existing.source_count)))
+          : 0;
+        for (const old of removed) {
+          if (mean === null) break;
+          mean = meanRemove(mean, count, old);
+          count -= 1;
+        }
+        if (mean === null || count <= 0) {
+          const list = deletes.get(model);
+          if (list === undefined) deletes.set(model, [session]);
+          else list.push(session);
+        } else {
+          upserts.push({ model, session, count, mean });
+        }
+      }
+    }
+  }
+
+  // One multi-row upsert for every corrected mean (bounded like a purge batch).
+  for (let at = 0; at < upserts.length; at += PURGE_BATCH_ROWS) {
+    const chunk = upserts.slice(at, at + PURGE_BATCH_ROWS);
+    const params: Array<string | number | Uint8Array> = [];
+    for (const update of chunk) {
+      params.push(
+        host,
+        update.session,
+        update.model,
+        update.mean.length,
+        encodeVector(update.mean),
+        l2norm(update.mean),
+        update.count,
+        now,
+      );
+    }
+    await exec.run(
+      'INSERT INTO session_vector (host_id, session_id, model, dim, vec, norm, source_count, updated_at) ' +
+        `VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ')} ` +
+        'ON CONFLICT(host_id, session_id, model) DO UPDATE SET ' +
+        'dim = excluded.dim, vec = excluded.vec, norm = excluded.norm, ' +
+        'source_count = excluded.source_count',
+      params,
+    );
+  }
+  // A session that lost its last part has no mean left to keep.
+  for (const [model, sessions] of deletes) {
+    for (let at = 0; at < sessions.length; at += PURGE_BATCH_ROWS) {
+      const chunk = sessions.slice(at, at + PURGE_BATCH_ROWS);
+      await exec.run(
+        'DELETE FROM session_vector WHERE host_id = ? AND model = ? ' +
+          `AND session_id IN (${chunk.map(() => '?').join(', ')})`,
+        [host, model, ...chunk],
+      );
+    }
+  }
+  // Every model's vector for a purged part is now unreachable: drop the rows.
+  for (let at = 0; at < keys.length; at += PURGE_BATCH_ROWS) {
+    const chunk = keys.slice(at, at + PURGE_BATCH_ROWS);
+    await exec.run(
+      `DELETE FROM part_vectors WHERE storage_key IN (${chunk.map(() => '?').join(', ')})`,
+      chunk,
+    );
+  }
 }
 
 function clampBatch(value: number): number {

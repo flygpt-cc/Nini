@@ -625,10 +625,18 @@ test('sqlite: one identity, one row — the loser id is parked in alias_ids', as
   assert.equal(rows[0].text, 'hello world', 'the longer text wins');
   assert.deepEqual(rows[0].alias_ids, ['oc_msg_1:0']);
   assert.equal(rows[0].identity_key, 'h:host0\u0000m:msg_1\u0000t:text');
-  assert.deepEqual({ ...storage.stats }, {
-    part_identity_degraded_total: 0,
-    part_identity_merged_total: 1,
-  });
+  // `stats` now also carries the `semantic` block (T625 round 2); the identity
+  // counters are still exactly the two this test exists for.
+  assert.deepEqual(
+    {
+      part_identity_degraded_total: storage.stats.part_identity_degraded_total,
+      part_identity_merged_total: storage.stats.part_identity_merged_total,
+    },
+    {
+      part_identity_degraded_total: 0,
+      part_identity_merged_total: 1,
+    },
+  );
   assert.equal(await view.count('parts'), 1);
 
   // The uniqueness is enforced by SQLite, not by our willingness to merge: a

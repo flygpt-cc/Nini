@@ -1,4 +1,4 @@
-import type { HostStorage, SearchCapability, SearchHit, SearchQuery, SearchResult, StoragePort } from '../domain/ports';
+import type { EmbeddingProvider, HostStorage, SearchCapability, SearchHit, SearchQuery, SearchResult, StoragePort } from '../domain/ports';
 import { advanceCursorDoc, clampCursorDoc, emptyCursorDoc } from '../domain/cursor';
 import { applyLimit, matchesQuery } from '../domain/scan';
 import { minCharsFor, normalizeSearchText, shouldUseIndex } from '../kernel/search-text';
@@ -40,10 +40,24 @@ import {
   PURGE_INTERVAL_MS,
   PURGE_MAX_BATCHES_PER_RUN,
   PURGE_STORES,
+  deletePartVectors,
   purgeDeletedRows,
 } from '../application/retention';
 import type { PurgeCursor, PurgeStore } from '../application/retention';
 import { sortMessages, sortParts } from './storage-memory';
+import {
+  DimensionMismatchError,
+  NonFiniteVectorError,
+  SEMANTIC_META_KEYS,
+  decodeVector,
+  encodeVector,
+  isFiniteVector,
+  l2norm,
+  meanAdd,
+  meanRemove,
+  meanUpdate,
+  monthOf,
+} from '../application/semantic-vectors';
 import type { SqlExecutor, SqlValue } from './sqlite/executor';
 import { atomically } from './sqlite/executor';
 import { SQLITE_SCHEMA_VERSION, ensureSchema } from './sqlite/migrate';
@@ -438,6 +452,58 @@ export interface PurgeRunResult {
   pausedReason: string | null;
 }
 
+/**
+ * The semantic-search knobs (§14.13, T625 round 2).
+ *
+ * All three are **product-visible**, not implementation details:
+ *
+ *   - `enabled` is the user's "semantic search on" switch. Default `false`, and
+ *     the package itself ships no provider — so the default build cannot make a
+ *     network request even if it wanted to.
+ *   - `provider` is injected by the App / Web layer. `null` (default) means the
+ *     capability has no implementation and every embed call is a no-op.
+ *   - `monthlyTokenBudget` is the monthly cost ceiling. `0` (default) means
+ *     "off regardless of `enabled`" — a non-zero budget is required before the
+ *     provider is ever called. Over budget the backfill pauses; vectors already
+ *     written stay readable.
+ */
+export interface SemanticOptions {
+  enabled?: boolean;
+  provider?: EmbeddingProvider | null;
+  monthlyTokenBudget?: number;
+}
+
+/** The `stats.semantic` shape a UI / ops gate reads. */
+export interface SemanticStats {
+  /** Operational: the switch is on, a provider is present, and the budget > 0. */
+  enabled: boolean;
+  model: string | null;
+  tokens_used: number;
+  budget: number;
+  /**
+   * `disabled` (no switch/provider), `no-budget` (budget 0), `budget-exhausted`
+   * (this month's ceiling reached, backfill paused), or `null` (running).
+   */
+  paused_reason: string | null;
+  /** Vectors refused as non-finite / wrong dimension (never written to a BLOB). */
+  rejected_total: number;
+}
+
+/** One part handed to the backfill: its key, the session it belongs to, its text. */
+export interface SemanticEmbedItem {
+  /** Raw business key (`part.id`) or the physical `<host>:<raw>` key. */
+  key: string;
+  sessionId: string;
+  text: string;
+}
+
+/** What one `embedParts()` call did, and why it stopped (if it did). */
+export interface SemanticEmbedResult {
+  embedded: number;
+  tokens: number;
+  paused_reason: string | null;
+}
+
 export interface SqliteStorageOptions {
   /** The platform driver. Everything SQLite-specific is behind this. */
   executor: SqlExecutor;
@@ -532,6 +598,11 @@ export interface SqliteStorageOptions {
    * 15 minutes.
    */
   purge?: PurgeOptions;
+  /**
+   * Semantic search (§14.13, T625 round 2). Omitted ⇒ semantic is **off**:
+   * no provider, no network, and the two vector tables stay empty.
+   */
+  semantic?: SemanticOptions;
 }
 
 /** `<key>, host_id, doc, materialised columns` — as SQLite reports the table. */
@@ -668,6 +739,26 @@ export class SqliteStorage implements StoragePort {
   readonly #purgeIntervalMs: number;
   #purgeTimer: unknown = null;
   #purgeStopped = false;
+  /** The injected semantic provider (null = semantic search has no implementation). */
+  readonly #embedding: EmbeddingProvider | null;
+  /** `enabled && provider != null`; budget is a separate gate (§14.13 #3). */
+  readonly #semanticConfigured: boolean;
+  /** Monthly token ceiling; `0` = off, default. */
+  readonly #semanticBudget: number;
+  /**
+   * In-memory view of the monthly budget. The **durable** truth is two `meta`
+   * rows (`SEMANTIC_META_KEYS`); this is the hot copy loaded at `open()` and
+   * updated by the backfill, so `stats.semantic` is synchronous without a query.
+   */
+  readonly #semanticState = {
+    month: '',
+    tokensUsed: 0,
+    /** The last provider call's token count — the projection used to refuse the next over-budget call. */
+    lastTokens: 0,
+    pausedReason: null as string | null,
+    /** Vectors refused (non-finite / wrong length); never written to a BLOB. */
+    rejected: 0,
+  };
   readonly #views = new Map<HostId, HostStorage>();
   readonly #identity = emptyPartIdentityStats();
   /**
@@ -748,14 +839,19 @@ export class SqliteStorage implements StoragePort {
         : Number.isFinite(purgeInterval) && purgeInterval > 0
           ? purgeInterval
           : PURGE_INTERVAL_MS;
+    const semantic = options.semantic ?? {};
+    this.#embedding = semantic.provider ?? null;
+    this.#semanticConfigured = (semantic.enabled ?? false) && this.#embedding !== null;
+    const budget = Math.floor(semantic.monthlyTokenBudget ?? 0);
+    this.#semanticBudget = Number.isFinite(budget) && budget > 0 ? budget : 0;
   }
 
   /**
    * Write-path identity accounting (§3.7.1): `parts` writes that had no
    * recomputable identity, and duplicates merged into the row that owned it.
    */
-  get stats(): PartIdentityStats {
-    return { ...this.#identity };
+  get stats(): PartIdentityStats & { semantic: SemanticStats } {
+    return { ...this.#identity, semantic: this.#semanticSnapshot() };
   }
 
   /**
@@ -813,6 +909,7 @@ export class SqliteStorage implements StoragePort {
         rows.map((row) => ({ name: String(row.name), pk: Number(row.pk ?? 0) })),
       );
     }
+    await this.#loadSemanticBudget();
     this.#scope = { ...scope };
     this.#open = true;
     await this.#startSearchIndexer();
@@ -1527,6 +1624,12 @@ export class SqliteStorage implements StoragePort {
       }
       await this.#exec.run('DELETE FROM search_sessions WHERE host_id = ?', [String(host)]);
       await this.#exec.run('DELETE FROM search_dirty WHERE host_id = ?', [String(host)]);
+      // §14.13: the vectors are derived from this host's text, so they go with
+      // it. `session_vector` filters by `host_id`; `part_vectors` has none, so
+      // it is the index-backed prefix range (`#deletePartVectorsForHost`). Left
+      // out, a logout/delete would leave orphan vectors no reader can reach.
+      deleted += await this.#exec.run('DELETE FROM session_vector WHERE host_id = ?', [String(host)]);
+      deleted += await this.#deletePartVectorsForHost(host);
     });
     await this.#searchReconcileOptions.onDeleteHostStep?.(2);
     // Phase 2: D13 for this slot (idempotent). If it cannot finish (a raced
@@ -1598,6 +1701,12 @@ export class SqliteStorage implements StoragePort {
       for (const table of ['search_docs', 'search_sessions', 'search_dirty', 'search_slots']) {
         await this.#exec.exec(`DELETE FROM ${table}`);
       }
+      // §14.13: the vector side is data too. A wipe that left these behind would
+      // keep every part's embedding (and the session means derived from it) in a
+      // freshly "logged-out" database — bytes no reader may see again.
+      for (const table of ['part_vectors', 'session_vector']) {
+        await this.#exec.exec(`DELETE FROM ${table}`);
+      }
     });
     // Every `hosts` row is gone: no cached slot can be trusted any more.
     this.#slots.clear();
@@ -1656,6 +1765,192 @@ export class SqliteStorage implements StoragePort {
     return this.#slots.get(host);
   }
 
+  /* ------------------------------------------------------ semantic vectors */
+
+  /**
+   * Write (or overwrite) one part's vector and fold it into the session mean.
+   *
+   * `storageKey` may be the raw `part.id` (the view maps it) or the physical
+   * `<host>:<raw>` key; both are accepted so a caller holding either need not
+   * re-derive it.
+   *
+   * The session mean is maintained incrementally — the card's three formulas
+   * (`application/semantic-vectors.ts`) — so this is **O(dim)**, never a rescan.
+   * The caller must pass the session the part belongs to: `part_vectors` carries
+   * no `session_id` column (the schema is frozen this round), so an update with a
+   * *different* session id would move the mean of the wrong session. That is a
+   * caller contract, not something this method can detect.
+   *
+   * A non-finite component is refused **and** counted; nothing reaches the BLOB.
+   * A dimension change under the same `(storage_key, model)` throws
+   * `DimensionMismatchError` — a new dimension is a new model, and the old
+   * vectors must be backfilled (design §14.13 #4), never silently overwritten.
+   */
+  async setPartVector(
+    host: HostId,
+    storageKey: string,
+    sessionId: string,
+    model: string,
+    vector: Float32Array | readonly number[],
+  ): Promise<void> {
+    this.#assertOpen();
+    const arr = vector instanceof Float32Array ? vector : Float32Array.from(vector);
+    if (!isFiniteVector(arr)) {
+      this.#semanticState.rejected += 1;
+      throw new NonFiniteVectorError();
+    }
+    await this.#exclusive(() => this.#setPartVectorRow(host, storageKey, sessionId, model, arr));
+  }
+
+  /**
+   * Remove one part's vector and back it out of the session mean. Returns
+   * `false` when there was no such row (nothing to do, not an error).
+   *
+   * This is the **single-row** API. It is not what `remove('parts')` uses —
+   * that path reuses the batched `deletePartVectors` from `retention` (one
+   * session SELECT + bounded cleanup, not one call per row). Neither the
+   * **business writes** (`put('parts')` / `commitEvents`) touch vectors: T631's
+   * statement counts are unchanged.
+   */
+  async removePartVector(
+    host: HostId,
+    storageKey: string,
+    sessionId: string,
+    model: string,
+  ): Promise<boolean> {
+    this.#assertOpen();
+    const key = this.#vectorKey(host, storageKey);
+    return this.#exclusive(() => this.#removePartVectorRow(host, key, sessionId, model));
+  }
+
+  /** One part's stored vector, or `undefined`. Filtered by `model`, never merged across models. */
+  async getPartVector(
+    host: HostId,
+    storageKey: string,
+    model: string,
+  ): Promise<{ dim: number; vector: Float32Array; norm: number; updated_at: string | null } | undefined> {
+    this.#assertOpen();
+    const key = this.#vectorKey(host, storageKey);
+    const row = await this.#exec.get<{ dim: unknown; vec: unknown; norm: unknown; updated_at: unknown }>(
+      'SELECT dim, vec, norm, updated_at FROM part_vectors WHERE storage_key = ? AND model = ?',
+      [key, model],
+    );
+    if (!row) return undefined;
+    return {
+      dim: asInteger(row.dim) ?? 0,
+      vector: decodeVector(row.vec),
+      norm: typeof row.norm === 'number' ? row.norm : Number(row.norm) || 0,
+      updated_at: typeof row.updated_at === 'string' ? row.updated_at : null,
+    };
+  }
+
+  /** One session's mean vector for one model, or `undefined`. */
+  async getSessionVector(
+    host: HostId,
+    sessionId: string,
+    model: string,
+  ): Promise<
+    | { dim: number; vector: Float32Array; norm: number; source_count: number; updated_at: string | null }
+    | undefined
+  > {
+    this.#assertOpen();
+    const row = await this.#exec.get<{
+      dim: unknown;
+      vec: unknown;
+      norm: unknown;
+      source_count: unknown;
+      updated_at: unknown;
+    }>(
+      'SELECT dim, vec, norm, source_count, updated_at FROM session_vector ' +
+        'WHERE host_id = ? AND session_id = ? AND model = ?',
+      [String(host), sessionId, model],
+    );
+    if (!row) return undefined;
+    return {
+      dim: asInteger(row.dim) ?? 0,
+      vector: decodeVector(row.vec),
+      norm: typeof row.norm === 'number' ? row.norm : Number(row.norm) || 0,
+      source_count: asInteger(row.source_count) ?? 0,
+      updated_at: typeof row.updated_at === 'string' ? row.updated_at : null,
+    };
+  }
+
+  /**
+   * Backfill vectors for a batch of parts through the injected provider.
+   *
+   * This is the **only** method that calls the provider, and it is gated three
+   * ways before a call is made: `enabled`, a non-null provider, and a non-zero
+   * budget. With the default options it returns immediately and the provider is
+   * never touched (a fake provider in a test counts 0).
+   *
+   * The budget is charged from the provider's own `tokens`, and a call is
+   * **refused before** it would cross the ceiling using the previous call's cost
+   * as the projection: with a 100-token budget and 30 tokens per call, calls 1–3
+   * run (30/60/90) and the 4th is stopped (`90 + 30 > 100`). The projection is
+   * in-memory, so a restart mid-month can allow one overshooting call — the
+   * durable counter still refuses every call after that.
+   *
+   * A non-finite or wrong-length provider vector is counted and skipped; it never
+   * reaches a BLOB and never fails the batch. A genuine dimension change for an
+   * existing `(storage_key, model)` row still throws (the transaction rolls
+   * back), because that is a model contract violation, not one bad vector.
+   */
+  async embedParts(host: HostId, items: readonly SemanticEmbedItem[]): Promise<SemanticEmbedResult> {
+    this.#assertOpen();
+    const provider = this.#embedding;
+    if (!this.#semanticConfigured || provider === null) {
+      return { embedded: 0, tokens: 0, paused_reason: 'disabled' };
+    }
+    if (this.#semanticBudget <= 0) {
+      return { embedded: 0, tokens: 0, paused_reason: 'no-budget' };
+    }
+    this.#refreshSemanticMonth();
+    if (items.length === 0) {
+      return { embedded: 0, tokens: 0, paused_reason: this.#semanticState.pausedReason };
+    }
+    // Refuse before spending: the previous call's cost is the projection.
+    if (this.#semanticState.tokensUsed + this.#semanticState.lastTokens > this.#semanticBudget) {
+      this.#semanticState.pausedReason = 'budget-exhausted';
+      return { embedded: 0, tokens: 0, paused_reason: 'budget-exhausted' };
+    }
+    const { vectors, tokens } = await provider.embed(items.map((item) => item.text));
+    const reported = Number.isFinite(tokens) ? Math.max(0, Math.floor(tokens)) : 0;
+    let embedded = 0;
+    await this.#exclusive(async () => {
+      for (let index = 0; index < items.length; index += 1) {
+        const candidate = vectors[index];
+        if (!candidate) {
+          this.#semanticState.rejected += 1;
+          continue;
+        }
+        const arr = candidate instanceof Float32Array ? candidate : Float32Array.from(candidate);
+        if (arr.length !== provider.dim || !isFiniteVector(arr)) {
+          this.#semanticState.rejected += 1;
+          continue;
+        }
+        await this.#setPartVectorRow(host, items[index].key, items[index].sessionId, provider.model, arr);
+        embedded += 1;
+      }
+      this.#semanticState.tokensUsed += reported;
+      this.#semanticState.lastTokens = reported;
+      this.#semanticState.pausedReason =
+        this.#semanticState.tokensUsed >= this.#semanticBudget ? 'budget-exhausted' : null;
+      await this.#persistSemanticBudget();
+    });
+    return { embedded, tokens: reported, paused_reason: this.#semanticState.pausedReason };
+  }
+
+  /**
+   * The authoritative semantic snapshot: reads the two `meta` rows (so it is
+   * correct across a restart) and derives the current month's paused state with
+   * the storage's injected `now`.
+   */
+  async semanticStats(): Promise<SemanticStats> {
+    this.#assertOpen();
+    await this.#loadSemanticBudget();
+    return this.#semanticSnapshot();
+  }
+
   /* ------------------------------------------------------------- internals */
 
   /**
@@ -1666,6 +1961,219 @@ export class SqliteStorage implements StoragePort {
     if (!STORAGE_KEY_STORES.has(store)) return raw;
     if (store === 'stream_cursors') return String(host);
     return keyOf(host, raw);
+  }
+
+  /**
+   * The physical `part_vectors.storage_key` for a caller key. A raw `part.id`
+   * is prefixed with the host (the same `<host>:<raw>` shape `parts` uses); an
+   * already-physical key is kept, so a caller holding a `storage_key` from a
+   * `parts` row does not get a double prefix.
+   */
+  #vectorKey(host: HostId, storageKey: string): string {
+    const prefix = `${host}:`;
+    return storageKey.startsWith(prefix) ? storageKey : keyOf(host, storageKey);
+  }
+
+  /**
+   * One read-modify-write of `part_vectors` + `session_vector` (inside the
+   * caller's transaction). Mean arithmetic is float64 (`application/
+   * semantic-vectors`); only `encodeVector` rounds to float32, once, per row.
+   */
+  async #setPartVectorRow(
+    host: HostId,
+    storageKey: string,
+    sessionId: string,
+    model: string,
+    vector: Float32Array,
+  ): Promise<void> {
+    const key = this.#vectorKey(host, storageKey);
+    const existing = await this.#exec.get<{ dim: unknown; vec: unknown }>(
+      'SELECT dim, vec FROM part_vectors WHERE storage_key = ? AND model = ?',
+      [key, model],
+    );
+    const sessionRow = await this.#exec.get<{ dim: unknown; vec: unknown; source_count: unknown }>(
+      'SELECT dim, vec, source_count FROM session_vector WHERE host_id = ? AND session_id = ? AND model = ?',
+      [String(host), sessionId, model],
+    );
+    let mean: Float64Array;
+    let count: number;
+    if (existing) {
+      const storedDim = asInteger(existing.dim);
+      if (storedDim === null || storedDim !== vector.length) {
+        throw new DimensionMismatchError(storedDim ?? -1, vector.length);
+      }
+      const oldVector = decodeVector(existing.vec);
+      if (sessionRow) {
+        const sessionDim = asInteger(sessionRow.dim);
+        if (sessionDim === null || sessionDim !== vector.length) {
+          throw new DimensionMismatchError(sessionDim ?? -1, vector.length);
+        }
+        const n = Math.max(1, asInteger(sessionRow.source_count) ?? 1);
+        mean = meanUpdate(decodeVector(sessionRow.vec), n, oldVector, vector);
+        count = n;
+      } else {
+        // A part vector with no session mean is a partial state (every write
+        // updates both in one transaction); re-seed the mean from this vector.
+        mean = Float64Array.from(vector);
+        count = 1;
+      }
+    } else if (sessionRow) {
+      const sessionDim = asInteger(sessionRow.dim);
+      if (sessionDim !== null && sessionDim !== vector.length) {
+        throw new DimensionMismatchError(sessionDim, vector.length);
+      }
+      const n = Math.max(0, asInteger(sessionRow.source_count) ?? 0);
+      mean = meanAdd(decodeVector(sessionRow.vec), n, vector);
+      count = n + 1;
+    } else {
+      mean = Float64Array.from(vector);
+      count = 1;
+    }
+    const now = this.#now();
+    await this.#exec.run(
+      'INSERT INTO part_vectors (storage_key, model, dim, vec, norm, updated_at) VALUES (?, ?, ?, ?, ?, ?) ' +
+        'ON CONFLICT(storage_key, model) DO UPDATE SET dim = excluded.dim, vec = excluded.vec, ' +
+        'norm = excluded.norm, updated_at = excluded.updated_at',
+      [key, model, vector.length, encodeVector(vector), l2norm(vector), now],
+    );
+    await this.#exec.run(
+      'INSERT INTO session_vector (host_id, session_id, model, dim, vec, norm, source_count, updated_at) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(host_id, session_id, model) DO UPDATE SET ' +
+        'dim = excluded.dim, vec = excluded.vec, norm = excluded.norm, ' +
+        'source_count = excluded.source_count, updated_at = excluded.updated_at',
+      [String(host), sessionId, model, mean.length, encodeVector(mean), l2norm(mean), count, now],
+    );
+  }
+
+  /** Delete one part vector and back it out of the session mean (idempotent). */
+  async #removePartVectorRow(
+    host: HostId,
+    key: string,
+    sessionId: string,
+    model: string,
+  ): Promise<boolean> {
+    const existing = await this.#exec.get<{ dim: unknown; vec: unknown }>(
+      'SELECT dim, vec FROM part_vectors WHERE storage_key = ? AND model = ?',
+      [key, model],
+    );
+    if (!existing) return false;
+    const removed = decodeVector(existing.vec);
+    const sessionRow = await this.#exec.get<{ dim: unknown; vec: unknown; source_count: unknown }>(
+      'SELECT dim, vec, source_count FROM session_vector WHERE host_id = ? AND session_id = ? AND model = ?',
+      [String(host), sessionId, model],
+    );
+    if (sessionRow) {
+      const sessionDim = asInteger(sessionRow.dim);
+      if (sessionDim !== null && sessionDim !== removed.length) {
+        throw new DimensionMismatchError(sessionDim, removed.length);
+      }
+      const n = Math.max(0, asInteger(sessionRow.source_count) ?? 0);
+      const next = meanRemove(decodeVector(sessionRow.vec), n, removed);
+      if (next === null) {
+        await this.#exec.run(
+          'DELETE FROM session_vector WHERE host_id = ? AND session_id = ? AND model = ?',
+          [String(host), sessionId, model],
+        );
+      } else {
+        await this.#exec.run(
+          'INSERT INTO session_vector (host_id, session_id, model, dim, vec, norm, source_count, updated_at) ' +
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(host_id, session_id, model) DO UPDATE SET ' +
+            'dim = excluded.dim, vec = excluded.vec, norm = excluded.norm, ' +
+            'source_count = excluded.source_count, updated_at = excluded.updated_at',
+          [String(host), sessionId, model, next.length, encodeVector(next), l2norm(next), n - 1, this.#now()],
+        );
+      }
+    }
+    await this.#exec.run('DELETE FROM part_vectors WHERE storage_key = ? AND model = ?', [key, model]);
+    return true;
+  }
+
+  /**
+   * Delete every `part_vectors` row of one host.
+   *
+   * `part_vectors` carries no `host_id` (only `storage_key = '<host>:<raw>'`),
+   * so the choice is between `LIKE '<host>:%'` (a full table scan — measured
+   * ~linear in table size) and a **prefix range** `storage_key >= '<host>:' AND
+   * storage_key < '<host>;'`. The range uses the `(storage_key, model)` primary
+   * key index as a range seek (EXPLAIN QUERY PLAN: `SEARCH … USING INDEX
+   * sqlite_autoindex_part_vectors_1`), so it touches only this host's rows.
+   * `';'` is the code point immediately after `':'`, which makes it the smallest
+   * string greater than every `<host>:<anything>` and smaller than the next host
+   * prefix. Verified in `scripts/semantic-vectors.test.mjs` (LIKE vs range cost).
+   */
+  #deletePartVectorsForHost(host: HostId): Promise<number> {
+    return Promise.resolve(
+      this.#exec.run('DELETE FROM part_vectors WHERE storage_key >= ? AND storage_key < ?', [
+        `${host}:`,
+        `${host};`,
+      ]),
+    );
+  }
+
+  /** The current month, rolling the in-memory counter over when it changed. */
+  #refreshSemanticMonth(): boolean {
+    const month = monthOf(this.#now());
+    if (this.#semanticState.month === month) return false;
+    this.#semanticState.month = month;
+    this.#semanticState.tokensUsed = 0;
+    this.#semanticState.lastTokens = 0;
+    if (this.#semanticState.pausedReason === 'budget-exhausted') {
+      this.#semanticState.pausedReason = null;
+    }
+    return true;
+  }
+
+  /** Load the two budget rows into memory (only when semantic is configured). */
+  async #loadSemanticBudget(): Promise<void> {
+    this.#refreshSemanticMonth();
+    if (!this.#semanticConfigured) return;
+    const rows = await this.#exec.all<{ key: unknown; value: unknown }>(
+      'SELECT key, value FROM meta WHERE key IN (?, ?)',
+      [SEMANTIC_META_KEYS.tokensUsed, SEMANTIC_META_KEYS.budgetMonth],
+    );
+    let storedMonth = '';
+    let tokens = 0;
+    for (const row of rows) {
+      if (row.key === SEMANTIC_META_KEYS.tokensUsed) tokens = asInteger(row.value) ?? 0;
+      else if (row.key === SEMANTIC_META_KEYS.budgetMonth) storedMonth = String(row.value);
+    }
+    // A counter from a previous month is not this month's spend.
+    this.#semanticState.tokensUsed =
+      storedMonth !== '' && storedMonth === this.#semanticState.month ? Math.max(0, tokens) : 0;
+  }
+
+  /** Persist the in-memory budget (two `meta` rows, inside the caller's transaction). */
+  async #persistSemanticBudget(): Promise<void> {
+    const rows: Array<[string, SqlValue]> = [
+      [SEMANTIC_META_KEYS.tokensUsed, this.#semanticState.tokensUsed],
+      [SEMANTIC_META_KEYS.budgetMonth, this.#semanticState.month],
+    ];
+    await this.#exec.run(
+      `INSERT INTO meta (key, value) VALUES ${rows.map(() => '(?, ?)').join(', ')} ` +
+        'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      rows.flatMap(([key, value]) => [key, value]),
+    );
+  }
+
+  /** The `stats.semantic` view derived from the in-memory counter and `now`. */
+  #semanticSnapshot(): SemanticStats {
+    const month = monthOf(this.#now());
+    const rolled = this.#semanticState.month !== month;
+    const tokensUsed = rolled ? 0 : this.#semanticState.tokensUsed;
+    const operational = this.#semanticConfigured && this.#semanticBudget > 0;
+    let paused = this.#semanticState.pausedReason;
+    if (!this.#semanticConfigured) paused = 'disabled';
+    else if (this.#semanticBudget <= 0) paused = 'no-budget';
+    else if (rolled) paused = null;
+    else if (tokensUsed >= this.#semanticBudget) paused = 'budget-exhausted';
+    return {
+      enabled: operational,
+      model: this.#embedding?.model ?? null,
+      tokens_used: tokensUsed,
+      budget: this.#semanticBudget,
+      paused_reason: paused,
+      rejected_total: this.#semanticState.rejected,
+    };
   }
 
   /**
@@ -2286,15 +2794,37 @@ export class SqliteStorage implements StoragePort {
     // and without FTS5 (or with the scope off) there is nothing to dirty.
     const markDirty =
       this.#capability === 'fts5' && this.#searchScope !== 'off' && store === 'parts';
+    const isParts = store === 'parts';
     const dirtySessions = new Set<string>();
     const sql = `DELETE FROM ${store} WHERE ${this.#primaryKey(store)} = ?`;
     await this.#exclusive(async () => {
-      // §8.2 step 2: a removed part cannot be asked which session it belonged to
-      // after it is gone, so ask first. Reusing the same collector `commitEvents`
-      // uses keeps this at one SELECT per ≤500 keys instead of a query per row.
-      if (markDirty) {
-        const mutations: Mutation[] = keys.map((key) => ({ store, key, op: 'delete' }));
-        await this.#collectRemovedPartSessions(host, mutations, dirtySessions);
+      if (isParts) {
+        // T635 + T625 round 3: removing a part must remove **both** derived
+        // copies of its text — the FTS postings and its embeddings. This is the
+        // same deletion `runPurge` performs, reusing `deletePartVectors` so
+        // there is one implementation, not two.
+        //
+        // Cost (and why it does not grow with the key count):
+        //   * no vectors: exactly **one** `SELECT 1 FROM part_vectors LIMIT 1`
+        //     probe (one `get` per call). The session lookup below is skipped
+        //     unless the FTS side already needs it.
+        //   * vectors present: the same probe, plus one batched session SELECT
+        //     (≤500 keys, shared with the FTS path), then `deletePartVectors`'s
+        //     bounded statements (one `IN (≤500)` read, one batched upsert, one
+        //     batched delete). All fixed per chunk, never per key.
+        const vectorsPresent = await this.#partVectorsPresent();
+        if (markDirty || vectorsPresent) {
+          const mutations: Mutation[] = keys.map((key) => ({ store, key, op: 'delete' }));
+          const byKey = vectorsPresent ? new Map<string, string>() : undefined;
+          await this.#collectRemovedPartSessions(host, mutations, dirtySessions, byKey);
+          if (vectorsPresent) {
+            const rows = keys.map((key) => {
+              const physical = this.#key(host, 'parts', key);
+              return { key: physical, sessionId: byKey?.get(physical) ?? null };
+            });
+            await deletePartVectors(this.#exec, String(host), rows, this.#now());
+          }
+        }
       }
       for (const key of keys) await this.#exec.run(sql, [this.#key(host, store, key)]);
       // Step 3, in the same transaction: a failed mark must fail the write
@@ -2410,6 +2940,7 @@ export class SqliteStorage implements StoragePort {
     host: HostId,
     mutations: Mutation[],
     into: Set<string>,
+    byKey?: Map<string, string>,
   ): Promise<void> {
     const keys: string[] = [];
     for (const mutation of mutations) {
@@ -2418,16 +2949,33 @@ export class SqliteStorage implements StoragePort {
     }
     for (let at = 0; at < keys.length; at += DIRTY_SESSIONS_PER_STATEMENT) {
       const chunk = keys.slice(at, at + DIRTY_SESSIONS_PER_STATEMENT);
-      const rows = await this.#exec.all<{ session_id: unknown }>(
+      const rows = await this.#exec.all<{ session_id: unknown; storage_key: unknown }>(
         `SELECT storage_key, session_id FROM parts WHERE storage_key IN (${chunk
           .map(() => '?')
           .join(', ')})`,
         chunk,
       );
       for (const row of rows) {
-        if (typeof row.session_id === 'string') into.add(row.session_id);
+        if (typeof row.session_id === 'string') {
+          into.add(row.session_id);
+          if (byKey !== undefined && typeof row.storage_key === 'string') {
+            byKey.set(row.storage_key, row.session_id);
+          }
+        }
       }
     }
+  }
+
+  /**
+   * One statement, capability-independent: does this database have **any** part
+   * vector? A `remove('parts')` call uses it to decide whether the vector
+   * cleanup (and the session lookup it needs) is worth doing. It is a `get`, so
+   * it shows up once per call, never per key — and it runs on a build with no
+   * FTS and with semantic switched off, because residual vectors must still be
+   * cleanable.
+   */
+  async #partVectorsPresent(): Promise<boolean> {
+    return (await this.#exec.get('SELECT 1 AS one FROM part_vectors LIMIT 1')) !== undefined;
   }
 
   /** Persist one cursor row **stamped**, so a scan can see `storage_key`. */

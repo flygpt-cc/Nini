@@ -263,6 +263,29 @@ export interface HostStorage {
 }
 
 /**
+ * The semantic-search seam (§14.13, T625 round 2).
+ *
+ * A **semantic** port, not an SQL one: it takes text and returns vectors, and
+ * says nothing about where the model lives. The package therefore ships **no
+ * vendor SDK and makes no HTTP request of its own** — the implementation is
+ * injected by the caller (App / Web / tests). With no provider (the default,
+ * `null`) `enabled` is false and not one call is ever made, which is what keeps
+ * the default build network-free.
+ *
+ * `model` + `dim` are part of the identity: vectors are stored per
+ * `(storage_key, model)` and the dimension is recorded with the bytes, so a
+ * model switch is a new column of data rather than an overwrite (design
+ * §14.13 #4). `tokens` is the provider's own accounting, returned so the
+ * caller-side budget (a product-visible monthly limit) is charged from the same
+ * number the model reports, never a local guess.
+ */
+export interface EmbeddingProvider {
+  readonly model: string;
+  readonly dim: number;
+  embed(texts: string[]): Promise<{ vectors: Float32Array[]; tokens: number }>;
+}
+
+/**
  * Transport port (§3.2) — the event-stream seam.
  *
  * `sync-engine` consumes decoded frames; it never knows whether they came from a
