@@ -109,18 +109,23 @@ def _has_key(provider: catalog.Provider) -> bool:
 
 
 def _model_payload(model: catalog.ModelSpec) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "id": model.id,
         "name": model.name or model.id,
         "context": model.context,
         "output": model.output,
         "reasoning": bool(model.reasoning),
     }
+    # ADR-0010: only when recorded, so an untouched model's payload is unchanged.
+    # `null` here means "inherits the provider flag".
+    if model.mid_system_message is not None:
+        payload["supports"] = {catalog.MID_SYSTEM_MESSAGE: model.mid_system_message}
+    return payload
 
 
 def _provider_payload(provider: catalog.Provider) -> dict[str, Any]:
     # Built by hand: `Provider.to_dict()` would include `api_key`.
-    return {
+    payload: dict[str, Any] = {
         "id": provider.id,
         "name": provider.name or provider.id,
         "base_url": provider.base_url,
@@ -129,6 +134,10 @@ def _provider_payload(provider: catalog.Provider) -> dict[str, Any]:
         "source": provider.source,
         "enabled": provider.is_enabled,
     }
+    # ADR-0010: `null` (the default) = 未验证，按不支持处理; absent key = same.
+    if provider.mid_system_message is not None:
+        payload["supports"] = {catalog.MID_SYSTEM_MESSAGE: provider.mid_system_message}
+    return payload
 
 
 def _current_ref(info: dict[str, Any]) -> str | None:

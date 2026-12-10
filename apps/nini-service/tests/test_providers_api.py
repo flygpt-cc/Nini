@@ -124,6 +124,31 @@ def test_providers_reports_limits_and_env_backed_key(
     assert "glm-secret" not in json.dumps(body)
 
 
+def test_providers_report_the_mid_system_message_flag_only_when_recorded(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0010: a measured gateway shows its flag; an untouched one is byte-identical."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("NINI_HOME", str(home))
+    payload = json.loads(json.dumps(CATALOG))
+    payload["providers"]["deepseek-mainland"]["supports"] = {"mid_system_message": True}
+    payload["providers"]["deepseek-mainland"]["models"][1]["supports"] = {
+        "mid_system_message": False
+    }
+    _write_catalog(home, payload)
+    settings = Settings(home=home, workspace=workspace, e2e="off")
+    app = create_app(settings=settings, runtime=MemoryRuntime(workspace=workspace))
+    with TestClient(app) as client:
+        client.headers["Authorization"] = f"Bearer {app.state.token}"
+        body = client.get("/api/providers").json()
+    deepseek, glm = body["providers"]
+    assert deepseek["supports"] == {"mid_system_message": True}
+    assert "supports" not in deepseek["models"][0], "unrecorded model -> no key"
+    assert deepseek["models"][1]["supports"] == {"mid_system_message": False}
+    assert "supports" not in glm, "never recorded -> the payload is unchanged"
+
+
 def test_put_default_hot_swaps_runtime_and_writes_file_0600(catalog_client) -> None:
     client, home = catalog_client
     before = client.get("/api/info").json()
