@@ -38,12 +38,14 @@ export { PRAGMAS, pragmasFor } from '../infrastructure/sqlite/pragmas';
 
 export type { EnsureSchemaOptions, EnsureSchemaResult } from '../infrastructure/sqlite/migrate';
 export {
+  DATA_EPOCH_KEY,
   SCHEMA_VERSION_KEY,
   SQLITE_SCHEMA_VERSION,
   applySchema,
   ensureSchema,
   looksLikeLegacySchema,
   migrateV2ToV3,
+  migrateV3ToV4,
   readSchemaVersion,
   stampVersion,
 } from '../infrastructure/sqlite/migrate';
@@ -52,13 +54,15 @@ export { partSeqOf } from '../infrastructure/sqlite/part-seq';
 
 /**
  * The SQL artefacts, embedded from `schema.sql` (see
- * `scripts/emit-sql-assets.mjs`): the DDL, the v2 → v3 statements without the
- * BEGIN/COMMIT wrapper (what the runtime drives), and the offline script as
- * shipped (`migrate-v2-v3.sql`, wrapper included).
+ * `scripts/emit-sql-assets.mjs`): the DDL, the two rebuilds without their
+ * BEGIN/COMMIT wrapper (what the runtime drives), and the offline scripts as
+ * shipped (`migrate-v2-v3.sql` / `migrate-v3-v4.sql`, wrapper included).
  */
 export {
   MIGRATE_V2_V3_BODY,
   MIGRATE_V2_V3_SQL,
+  MIGRATE_V3_V4_BODY,
+  MIGRATE_V3_V4_SQL,
   SCHEMA_SQL,
 } from '../infrastructure/sqlite/sql-assets';
 

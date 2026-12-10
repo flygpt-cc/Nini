@@ -1,0 +1,462 @@
+-- client-data · SQLite v3 → v4, offline (wipe rebuild, not in place)
+-- ---------------------------------------------------------------------------
+-- GENERATED from schema.sql — edit schema.sql and re-run
+--   node packages/nini-client-data/scripts/emit-sql-assets.mjs
+--
+-- v4 adds the search partition (`hosts.slot` + its partial unique index,
+-- `parts.host_slot`) and the four `search_*` tables, and none of that can be
+-- added in place: `ALTER TABLE … ADD COLUMN` is a non-idempotent statement and
+-- `schema.sql` may only hold `CREATE … IF NOT EXISTS` (design §5.0). So the 18
+-- host tables — the 17 data tables **plus `hosts`**, which v3 has without
+-- `slot` — are dropped and recreated.
+--
+-- `keys` / `meta` / `user_prefs` / `projects` survive untouched. `keys` above
+-- all: deleting it would make the existing ciphertext undecryptable.
+-- `meta.data_epoch` is bumped by one, which is the "this host needs a resync"
+-- signal (`needs_resync(host) := hosts.data_epoch < meta.data_epoch`); the
+-- server refills each host afterwards. `search_sessions` is not seeded: the
+-- index rebuilds from zero via `enumerateAll()`.
+--
+-- Run against a stopped database; it is idempotent (every DROP is IF EXISTS and
+-- every CREATE is IF NOT EXISTS). Re-running it wipes again and bumps
+-- `meta.data_epoch` once more, which only ever makes "needs a resync" more
+-- true — the runtime never re-runs it on a v4 file (`ensureSchema`). No pragma
+-- is set here: `journal_mode` etc.
+-- belong to the driver that opens the file, and `user_version` is a stored
+-- value, not a connection setting.
+-- ---------------------------------------------------------------------------
+
+BEGIN IMMEDIATE;
+
+-- 0. `meta` survives, so the v3 column affinity (INTEGER) is already the one
+--    v4 wants; nothing to rebuild. `data_epoch` is bumped at the end.
+
+-- 1. drop the 18 host tables: the 17 data tables **plus `hosts`**.
+--    `hosts` is not optional: v3 has it without `slot`, and the v4 partial
+--    unique index on `hosts(slot)` cannot be created on that shape.
+DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS messages;
+DROP TABLE IF EXISTS parts;
+DROP TABLE IF EXISTS session_runtime;
+DROP TABLE IF EXISTS turns;
+DROP TABLE IF EXISTS history;
+DROP TABLE IF EXISTS permissions;
+DROP TABLE IF EXISTS queue_items;
+DROP TABLE IF EXISTS stream_cursors;
+DROP TABLE IF EXISTS drafts;
+DROP TABLE IF EXISTS read_cursors;
+DROP TABLE IF EXISTS scroll_anchors;
+DROP TABLE IF EXISTS favorites;
+DROP TABLE IF EXISTS recent_sessions;
+DROP TABLE IF EXISTS outbox;
+DROP TABLE IF EXISTS user_actions;
+DROP TABLE IF EXISTS mismatches;
+DROP TABLE IF EXISTS hosts;
+
+-- 2. the search side: the FTS table (normally absent on v3 — it is created
+--    by `applyCapabilities()`, §5.3) and the four ledgers.
+DROP TABLE IF EXISTS parts_fts;
+DROP TABLE IF EXISTS search_sessions;
+DROP TABLE IF EXISTS search_dirty;
+DROP TABLE IF EXISTS search_docs;
+DROP TABLE IF EXISTS search_slots;
+
+-- 3. recreate everything at v4 (identical DDL to schema.sql — asserted by tests)
+CREATE TABLE IF NOT EXISTS sessions (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  id          TEXT,
+  updated_at  TEXT,
+  pinned_at   TEXT,
+  agent_id    TEXT,
+  parent_id   TEXT,
+  status      TEXT,
+  doc         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_host_updated       ON sessions(host_id, updated_at);
+CREATE INDEX IF NOT EXISTS sessions_host_pinned        ON sessions(host_id, pinned_at);
+CREATE INDEX IF NOT EXISTS sessions_host_agent_updated ON sessions(host_id, agent_id, updated_at);
+CREATE INDEX IF NOT EXISTS sessions_host_parent        ON sessions(host_id, parent_id);
+CREATE INDEX IF NOT EXISTS sessions_host_status        ON sessions(host_id, status);
+
+CREATE TABLE IF NOT EXISTS messages (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  id          TEXT,
+  session_id  TEXT,
+  created_at  TEXT,
+  seq         INTEGER,
+  doc         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_host_session_created ON messages(host_id, session_id, created_at, id);
+CREATE INDEX IF NOT EXISTS messages_host_session_seq     ON messages(host_id, session_id, seq);
+
+-- `part_seq` is the numeric suffix of an imported part id (`<message_id>:<n>`)
+-- materialised at write time, NULL when the id is not of that shape. It exists
+-- because `compareParts`' middle term ("the seq inside the id") is not
+-- expressible in SQL: `ORDER BY message_id, part_seq IS NULL, part_seq, id`
+-- puts `oc_msg_x:2` before `oc_msg_x:10`, which plain text order gets backwards.
+--
+-- `identity_key` is UNIQUE. SQLite treats every NULL as distinct inside a
+-- unique index, which is exactly IndexedDB's `{ unique: true, sparse: true }`:
+-- a part without a recomputable identity (`tool` without `call_id`, unknown
+-- type) is simply not indexed and never collides. Never write `''` — that would
+-- collide, and `withoutIdentityKey()` (domain/types) is what guarantees it.
+--
+-- `text` / `state` / `tool` / `alias_ids` are the four fields a merge can
+-- change, so they are columns rather than document-only fields: the merge runs
+-- as one UPSERT (see `SqliteStorage#upsertPartsSql`), and a rule that lives in
+-- SQL is the same rule on Node, Tauri, WASM and React Native. On read they are
+-- authoritative — `doc` keeps everything else (`type`, `rev`, `deleted`, …) so
+-- a field this schema does not know about is never lost.
+--
+-- `alias_ids` is a newline-separated list of the ids a merge absorbed — a
+-- separator instead of JSON, because appending one id in SQL must not depend on
+-- a JSON extension. The reader turns it back into the `alias_ids` array.
+--
+-- `host_slot` (v4, §5.1): the FTS partition key, so a host's search window is a
+-- rowid range and never a cross-host scan. It is **NULLable for now on
+-- purpose** — and the ordering is the point:
+--
+--   1. first the slot *resolver* lands (miss ⇒ allocate inside the same
+--      transaction; `#rowValues` reads a value the write path resolved once),
+--   2. **then** `parts.host_slot` / `hosts.slot` become `NOT NULL`.
+--
+-- Reversing the order makes `commitEvents` hard-fail on the first host, because
+-- `#rowValues` binds `NULL` for any column the document does not carry (the
+-- write path is `storage-sqlite.ts`, out of scope for this schema slice). See
+-- §5.1.1 P2-4. So a NULL here means "the resolver has not run yet", not
+-- "SLOT_NONE": SLOT_NONE is the explicit `-1` that `search_docs.host_slot`
+-- carries once resolution exists.
+CREATE TABLE IF NOT EXISTS parts (
+  storage_key  TEXT PRIMARY KEY,
+  host_id      TEXT NOT NULL,
+  host_slot    INTEGER,
+  id           TEXT,
+  message_id   TEXT,
+  session_id   TEXT,
+  part_seq     INTEGER,
+  identity_key TEXT,
+  text         TEXT,
+  state        TEXT,
+  tool         TEXT,
+  alias_ids    TEXT,
+  doc          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS parts_host_message ON parts(host_id, message_id);
+CREATE INDEX IF NOT EXISTS parts_host_session ON parts(host_id, session_id);
+CREATE UNIQUE INDEX IF NOT EXISTS parts_identity_key ON parts(identity_key);
+
+CREATE TABLE IF NOT EXISTS session_runtime (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  session_id  TEXT,
+  phase       TEXT,
+  doc         TEXT NOT NULL
+);
+-- Read: `scan('session_runtime')` (composition/web.ts:638, shadow snapshot).
+-- Key: `session_id` (RAW_KEY_PATHS), so the same index serves a session lookup.
+CREATE INDEX IF NOT EXISTS session_runtime_host_session ON session_runtime(host_id, session_id);
+
+CREATE TABLE IF NOT EXISTS turns (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  message_id  TEXT,
+  session_id  TEXT,
+  started_at  TEXT,
+  doc         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS turns_host_session_started ON turns(host_id, session_id, started_at);
+
+CREATE TABLE IF NOT EXISTS history (
+  storage_key  TEXT PRIMARY KEY,
+  host_id      TEXT NOT NULL,
+  session_id   TEXT,
+  snapshot_seq INTEGER,
+  doc          TEXT NOT NULL
+);
+-- Read: `scan('history', { equals: { session_id } })` (sync-engine.ts:318).
+CREATE INDEX IF NOT EXISTS history_host_session ON history(host_id, session_id);
+
+CREATE TABLE IF NOT EXISTS permissions (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  id          TEXT,
+  session_id  TEXT,
+  status      TEXT,
+  expires_at  TEXT,
+  doc         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS permissions_host_session_status ON permissions(host_id, session_id, status);
+CREATE INDEX IF NOT EXISTS permissions_host_expires        ON permissions(host_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS queue_items (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  id          TEXT,
+  session_id  TEXT,
+  position    INTEGER,
+  doc         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS queue_items_host_session_position ON queue_items(host_id, session_id, position);
+
+-- The one exemption from `keyOf`: `storage_key` is the host itself (one cursor
+-- row per host), so there is no colon to parse.
+CREATE TABLE IF NOT EXISTS stream_cursors (
+  storage_key   TEXT PRIMARY KEY,
+  host_id       TEXT NOT NULL,
+  stream_id     TEXT,
+  applied_seq   INTEGER,
+  persisted_seq INTEGER,
+  rebuild_epoch INTEGER,
+  mode          TEXT,
+  server_id     TEXT,
+  gap_from      INTEGER,
+  gap_to        INTEGER,
+  updated_at    TEXT,
+  doc           TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drafts (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  session_id  TEXT,
+  updated_at  TEXT,
+  doc         TEXT NOT NULL
+);
+-- Host sweep today (no read call site yet); `session_id` is RAW_KEY_PATHS.
+CREATE INDEX IF NOT EXISTS drafts_host_session ON drafts(host_id, session_id);
+
+CREATE TABLE IF NOT EXISTS read_cursors (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  session_id  TEXT,
+  updated_at  TEXT,
+  doc         TEXT NOT NULL
+);
+-- Host sweep today (no read call site yet); `session_id` is RAW_KEY_PATHS.
+CREATE INDEX IF NOT EXISTS read_cursors_host_session ON read_cursors(host_id, session_id);
+
+CREATE TABLE IF NOT EXISTS scroll_anchors (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  anchor_key  TEXT,
+  updated_at  TEXT,
+  doc         TEXT NOT NULL
+);
+-- Host sweep today (no read call site yet); `anchor_key` is RAW_KEY_PATHS.
+CREATE INDEX IF NOT EXISTS scroll_anchors_host_anchor ON scroll_anchors(host_id, anchor_key);
+
+CREATE TABLE IF NOT EXISTS favorites (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  message_id  TEXT,
+  session_id  TEXT,
+  created_at  TEXT,
+  doc         TEXT NOT NULL
+);
+-- A favourite is fetched by `storage_key` (PK); its list shape is the one the
+-- transcript already uses — per session, newest first (`messages_host_session_created`).
+CREATE INDEX IF NOT EXISTS favorites_host_session_created ON favorites(host_id, session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS recent_sessions (
+  storage_key TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL,
+  session_id  TEXT,
+  opened_at   TEXT,
+  doc         TEXT NOT NULL
+);
+-- The only order this store has: "recent" = `opened_at` desc.
+CREATE INDEX IF NOT EXISTS recent_sessions_host_opened ON recent_sessions(host_id, opened_at);
+
+-- ------------------------------------------------- keyed + host_id (3 stores)
+
+CREATE TABLE IF NOT EXISTS outbox (
+  client_request_id TEXT PRIMARY KEY,
+  host_id           TEXT NOT NULL,
+  status            TEXT,
+  next_retry_at     TEXT,
+  session_id        TEXT,
+  doc               TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outbox_host_status_retry ON outbox(host_id, status, next_retry_at);
+CREATE INDEX IF NOT EXISTS outbox_host_session      ON outbox(host_id, session_id);
+
+CREATE TABLE IF NOT EXISTS user_actions (
+  id         TEXT PRIMARY KEY,
+  host_id    TEXT NOT NULL,
+  kind       TEXT,
+  created_at TEXT,
+  doc        TEXT NOT NULL
+);
+-- `id` is the PK, so the read axis is the same as `mismatches`: filter by kind,
+-- page by `created_at` (`domain/query-model.ts` default order).
+CREATE INDEX IF NOT EXISTS user_actions_host_kind_created ON user_actions(host_id, kind, created_at);
+
+CREATE TABLE IF NOT EXISTS mismatches (
+  id         TEXT PRIMARY KEY,
+  host_id    TEXT NOT NULL,
+  store      TEXT,
+  entity_id  TEXT,
+  created_at TEXT,
+  doc        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mismatches_host_store_entity ON mismatches(host_id, store, entity_id);
+CREATE INDEX IF NOT EXISTS mismatches_host_created      ON mismatches(host_id, created_at);
+
+-- -------------------------------------------------- account-wide (4 + registry)
+
+-- Never rebuilt by a schema migration and never cleared by `deleteHost`:
+-- deleting `keys` would make the existing ciphertext undecryptable (§6.6).
+CREATE TABLE IF NOT EXISTS keys (
+  key_id TEXT PRIMARY KEY,
+  doc    TEXT NOT NULL
+);
+
+-- `value` is INTEGER on purpose: `schema_version` is the number 4 on every
+-- implementation (IndexedDB stores a number, and `=== 4` must hold). SQLite's
+-- INTEGER affinity keeps non-numeric values (ops-gate writes `'shadow'`) intact
+-- as TEXT, so this is a type hint for the version row, not a restriction.
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_prefs (
+  scope_key  TEXT PRIMARY KEY,
+  updated_at TEXT,
+  doc        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+  id         TEXT PRIMARY KEY,
+  updated_at TEXT,
+  doc        TEXT NOT NULL
+);
+
+-- Host registry (§6.2 v3): one row per host ever written to this account DB.
+--
+-- v4 adds the three columns the search partition needs (§5.1), and every one of
+-- them is NULLable for the same mechanical reason — `SqliteStorage` derives the
+-- INSERT column list from `PRAGMA table_info` and binds `sqlValue(doc[name])`,
+-- which is `NULL` for a column the document does not carry, so a `NOT NULL`
+-- column here would make a plain `put('hosts', [{ host_id }])` fail. §5.1.1 /
+-- P2-4 sets the order: resolver first (same-transaction allocation + cache
+-- invalidation), **then** `NOT NULL`.
+--
+--   slot        real slot ∈ [0, 1024) once assigned. `-1` = SLOT_NONE (this
+--               host is not indexable); NULL = "no slot written yet", which the
+--               resolver treats as unassigned. `hosts_slot` below only
+--               constrains real slots, so any number of `-1`/NULL rows coexist.
+--   data_epoch  `needs_resync(host) := hosts.data_epoch < meta.data_epoch`
+--               (§13.6). A derived predicate, not a boolean key, so the same
+--               carrier both sets and clears it. NULL reads as 0.
+--   deleting_at non-NULL = `deleteHost` started and has not finished sweeping;
+--               the D13 tombstone that keeps the slot from being reissued.
+--
+-- `hosts` is part of the v3 → v4 wipe, and this is why: a v3 file already has
+-- this table *without* a `slot` column, so `CREATE UNIQUE INDEX … ON hosts(slot)`
+-- would throw on it — inside `applySchema()`'s single transaction, on every
+-- `open()`. `ALTER TABLE` is not an option (§5.0). The v3 shape is one command
+-- away:
+--
+--   git show 90564fa:packages/nini-client-data/src/infrastructure/sqlite/schema.sql
+--
+--     -- Host registry (§6.2 v3): one row per host ever written to this account DB.
+--     hosts(host_id TEXT PRIMARY KEY, doc TEXT NOT NULL)
+--
+-- no `slot`, no `data_epoch`, no index on the table at all. That is the P0:
+-- keeping `hosts` in the retained set would leave that table in place and the
+-- partial unique index below would fail on every open.
+CREATE TABLE IF NOT EXISTS hosts (
+  host_id     TEXT PRIMARY KEY,
+  slot        INTEGER,
+  data_epoch  INTEGER,
+  deleting_at TEXT,
+  doc         TEXT NOT NULL
+);
+-- Partial UNIQUE: only real slots are constrained; `SLOT_NONE` (-1) and NULL are
+-- excluded, so many non-indexable hosts may exist. Without `WHERE slot >= 0`
+-- the second unindexable host would collide with the first.
+CREATE UNIQUE INDEX IF NOT EXISTS hosts_slot ON hosts(slot) WHERE slot >= 0;
+
+-- ------------------------------------------------------- search side (v4, §5.2)
+--
+-- Four **plain** tables. The one virtual table of the search design
+-- (`parts_fts`) is created by `applyCapabilities()` after the FTS5 probe, never
+-- here (§5.3) — see the header.
+--
+-- The split is the whole crash story of §10: `search_sessions` is the per-session
+-- ledger (what the indexer believes), `search_dirty` is the write-behind mark
+-- (what the writer knows but the indexer may not), `search_docs` is the rowid
+-- map (the only place a partitioned `fts_rowid` can be joined back to a
+-- `storage_key`), `search_slots` is the per-host rowid allocator. Because the
+-- FTS write and the `search_docs` insert are **not** in one transaction (an FTS5
+-- table cannot take part), the differences between them are what D3/D10/D11
+-- measure — the ledger is not a cache of the FTS table, it is the other half of
+-- a two-phase write.
+--
+-- `search_docs.fts_rowid >= 0` is not decoration: `slot * 2**40 + local` is
+-- computed with `Math.floor` in JS and truncation in SQL, and a negative rowid
+-- would make the two disagree (D12's whole point is that the partition key is
+-- computed once, in one place).
+--
+-- `search_sessions.attempts` counts consecutive failures / D9 resets; `>= 3`
+-- turns the session into `status='error'` so a hot session cannot be reset to
+-- `building` forever (P2-1).
+CREATE TABLE IF NOT EXISTS search_sessions (
+  host_id      TEXT NOT NULL,
+  session_id   TEXT NOT NULL,
+  status       TEXT NOT NULL,          -- pending|requested|building|indexed|evicted|error
+  indexed_rev  INTEGER NOT NULL DEFAULT 0,
+  fts_rows     INTEGER NOT NULL DEFAULT 0,
+  source_parts INTEGER NOT NULL DEFAULT 0,
+  source_hash  TEXT,
+  generation   INTEGER NOT NULL DEFAULT 0,
+  indexed_at   TEXT,
+  last_error   TEXT,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (host_id, session_id)
+);
+
+CREATE TABLE IF NOT EXISTS search_dirty (
+  host_id    TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  rev        INTEGER NOT NULL,
+  marked_at  TEXT NOT NULL,
+  PRIMARY KEY (host_id, session_id)
+);
+
+CREATE TABLE IF NOT EXISTS search_docs (
+  fts_rowid   INTEGER PRIMARY KEY CHECK (fts_rowid >= 0),
+  host_slot   INTEGER NOT NULL CHECK (host_slot >= -1),
+  host_id     TEXT NOT NULL,
+  session_id  TEXT NOT NULL,
+  storage_key TEXT NOT NULL,
+  indexed_at  TEXT,
+  build_rev   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS search_docs_host_session ON search_docs(host_id, session_id);
+-- One part may own at most one rowid: the unique key is what turns a double
+-- index of the same row into a constraint error instead of a silent duplicate.
+CREATE UNIQUE INDEX IF NOT EXISTS search_docs_storage_key ON search_docs(storage_key);
+
+CREATE TABLE IF NOT EXISTS search_slots (
+  host_id    TEXT PRIMARY KEY,
+  slot       INTEGER NOT NULL,
+  next_local INTEGER NOT NULL DEFAULT 0
+);
+
+-- 4. every host history is now stale: bump the epoch the resync predicate
+--    reads (§13.6). Absent → 1, present → +1.
+INSERT INTO meta (key, value) VALUES ('data_epoch', 1)
+  ON CONFLICT(key) DO UPDATE SET value = value + 1;
+
+-- 5. stamp the version. `meta` is the runtime contract (the number 4);
+--    `user_version` is what a bare sqlite3 shell can read without the meta
+--    table.
+INSERT INTO meta (key, value) VALUES ('schema_version', 4)
+  ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+PRAGMA user_version = 4;
+
+COMMIT;

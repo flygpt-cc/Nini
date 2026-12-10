@@ -61,8 +61,16 @@ const put = (store, key, doc) => ({ store, key, op: 'put', doc });
  * every data operation lives on a host view (`base.for(host)`). The facade below
  * is the test's own bridge — explicit forwards, no prototype delegation — so the
  * shared assertions keep reading the same way.
+ *
+ * `schemaVersion` is a parameter because the stamp is per implementation, not
+ * per contract: SQLite is on schema v4 since the search design (§5.4) while
+ * IndexedDB and memory are still on 3 (Web has no FTS5 and therefore no v4
+ * migration — design §1.1/§1.3). What the contract actually requires is that the
+ * version is a **number**, is present after `wipeScope()`, and is the one the
+ * implementation migrated to — not that the three happen to share a digit.
  */
-export function runStorageContract(label, createStorage, host0 = 'host0') {
+export function runStorageContract(label, createStorage, host0 = 'host0', options = {}) {
+  const schemaVersion = options.schemaVersion ?? 3;
   const open = async () => {
     const base = createStorage();
     await base.open(scope);
@@ -246,11 +254,11 @@ export function runStorageContract(label, createStorage, host0 = 'host0') {
   test(`${label}: wipeScope clears data but keeps keys, meta, prefs and projects`, async () => {
     const storage = await open();
 
-    // The version stamp is part of the port contract: the *number* 3, on every
-    // implementation, so `=== 3` holds (IDB stores a number, SQLite's column is
-    // INTEGER, memory seeds it on open).
+    // The version stamp is part of the port contract: a **number** that is
+    // present, survives the wipe, and equals the version this implementation
+    // speaks (SQLite 4, IndexedDB/memory 3 — passed in by the adapter's suite).
     const version = await storage.get('meta', 'schema_version');
-    assert.equal(version.value, 3, `${label}: meta.schema_version is the number 3`);
+    assert.equal(version.value, schemaVersion, `${label}: meta.schema_version is the number ${schemaVersion}`);
 
     await storage.put('keys', [{ key_id: 'k1', wrapped: 'ciphertext' }]);
     await storage.put('user_prefs', [{ scope_key: 'global', theme: 'dark' }]);
@@ -272,7 +280,7 @@ export function runStorageContract(label, createStorage, host0 = 'host0') {
     assert.equal((await storage.get('projects', 'proj_1')).name, 'demo');
     assert.equal(
       (await storage.get('meta', 'schema_version')).value,
-      3,
+      schemaVersion,
       `${label}: schema_version survives the wipe`,
     );
 

@@ -30,7 +30,16 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { buildPackageWithSqlite, loadSqlitePackage } from './_build-sqlite.mjs';
-import { buildMigrateV2ToV3Sql, buildSchemaSql, sqliteDir } from './emit-sql-assets.mjs';
+import {
+  buildMigrateV2ToV3Sql,
+  buildMigrateV3ToV4Sql,
+  buildSchemaSql,
+  RETAINED_TABLES,
+  REBUILT_TABLES,
+  SEARCH_TABLES,
+  sqliteDir,
+  WIPED_TABLES_V4,
+} from './emit-sql-assets.mjs';
 import { NOW, messageDoc, partDoc, runStorageContract, scope, sessionDoc } from './contract.mjs';
 
 const outDir = buildPackageWithSqlite();
@@ -44,9 +53,12 @@ const {
   mergePartIdentity,
   partSeqOf,
   createNodeSqliteStorage,
+  DATA_EPOCH_KEY,
   SCHEMA_SQL,
   MIGRATE_V2_V3_BODY,
   MIGRATE_V2_V3_SQL,
+  MIGRATE_V3_V4_BODY,
+  MIGRATE_V3_V4_SQL,
   PRAGMAS,
   SQLITE_SCHEMA_VERSION,
 } = await loadSqlitePackage(outDir);
@@ -103,41 +115,53 @@ runStorageContract(
   'sqlite:memory',
   () => new SqliteStorage({ executor: new NodeSqlExecutor({ path: ':memory:' }), now }),
   HOST0,
+  { schemaVersion: 4 },
 );
 runStorageContract(
   'sqlite:file',
   () => new SqliteStorage({ executor: new NodeSqlExecutor({ path: freshPath() }), now }),
   HOST0,
+  { schemaVersion: 4 },
 );
 
 /* ================================================= 2. schema.sql is the schema */
 
-test('sqlite: schema.sql materialises exactly the 22 stores and 26 indexes (18 IDB + 8 host)', async () => {
+test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (18 IDB + 8 host + 3 search)', async () => {
   const storage = await opened(':memory:');
   const db = storage.executor;
 
   const tables = (await db.all(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
   )).map((row) => row.name);
-  assert.deepEqual(tables, [...STORE_NAMES].sort(), 'one table per STORE_NAME, nothing extra');
+  assert.deepEqual(
+    tables,
+    [...STORE_NAMES, ...SEARCH_TABLES].sort(),
+    'one table per STORE_NAME plus the four search-side tables (schema v4, §5.2) — nothing extra',
+  );
 
   const indexes = await db.all(
     "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name",
   );
   assert.equal(
     indexes.length,
-    26,
-    '18 host-prefixed IDB read indexes + parts.identity_key + 8 SQLite-only host indexes',
+    29,
+    '18 host-prefixed IDB read indexes + parts.identity_key + 8 SQLite-only host indexes' +
+      ' + hosts.slot (partial UNIQUE) + search_docs(host_id, session_id) + search_docs.storage_key (UNIQUE)',
   );
 
   const unique = indexes.filter((row) => /^CREATE UNIQUE INDEX/i.test(String(row.sql))).map((row) => row.name);
-  assert.deepEqual(unique, ['parts_identity_key'], 'identity_key is the only UNIQUE index');
+  assert.deepEqual(
+    unique,
+    ['hosts_slot', 'parts_identity_key', 'search_docs_storage_key'],
+    'three UNIQUE indexes: the part identity, the rowid map, and the slot (partial)',
+  );
 
+  // Indexes that deliberately do *not* start with `host_id`: a UNIQUE column
+  // that must be global (`parts.identity_key`, `search_docs.storage_key`) and the
+  // slot allocator (`hosts.slot`, whose UNIQUE-ness is the slot, not the host).
+  const notHostPrefixed = new Set(['hosts_slot', 'parts_identity_key', 'search_docs_storage_key']);
   for (const index of indexes) {
-    if (index.name === 'parts_identity_key') {
-      assert.match(String(index.sql), /ON parts\(identity_key\)/, 'unique on the identity column');
-      continue;
-    }
+    if (notHostPrefixed.has(index.name)) continue;
     // Every read index is host-prefixed: one host never scans another's rows.
     assert.match(
       String(index.sql),
@@ -145,12 +169,24 @@ test('sqlite: schema.sql materialises exactly the 22 stores and 26 indexes (18 I
       `${index.name} must start with host_id — got: ${index.sql}`,
     );
   }
+  assert.match(
+    String(indexes.find((row) => row.name === 'parts_identity_key').sql),
+    /ON parts\(identity_key\)/,
+    'unique on the identity column',
+  );
 
   const partColumns = (await db.all('PRAGMA table_info(parts)')).map((row) => row.name);
-  for (const column of ['part_seq', 'identity_key', 'text', 'state', 'tool', 'alias_ids']) {
+  for (const column of ['host_slot', 'part_seq', 'identity_key', 'text', 'state', 'tool', 'alias_ids']) {
     assert.ok(partColumns.includes(column), `parts.${column} is a column`);
   }
-  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 3);
+  const hostColumns = (await db.all('PRAGMA table_info(hosts)')).map((row) => row.name);
+  assert.deepEqual(hostColumns, ['host_id', 'slot', 'data_epoch', 'deleting_at', 'doc'], 'the v4 registry shape');
+
+  // The split table is not here on purpose (§5.3): it needs an FTS5 build with
+  // trigram tokenisation, which `applyCapabilities()` probes for.
+  assert.equal(tables.includes('parts_fts'), false, 'parts_fts is created by applyCapabilities(), never by schema.sql');
+
+  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 4);
   assert.equal((await db.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
   await storage.close();
 });
@@ -181,7 +217,8 @@ test('sqlite: every host-scoped store without an IDB index has its host index', 
 test('sqlite: applySchema() runs twice without throwing (every statement is IF NOT EXISTS)', async () => {
   // `applySchema()` is `open()`'s whole DDL path and runs on every open. A
   // non-idempotent statement would make the *second* open throw — the trap this
-  // test exists to keep closed.
+  // test exists to keep closed (design §5.0: this is the invariant v4 was
+  // reviewed on three times).
   const executor = new NodeSqlExecutor({ path: freshPath() });
   await applySchema(executor);
   await applySchema(executor);
@@ -189,12 +226,15 @@ test('sqlite: applySchema() runs twice without throwing (every statement is IF N
   const indexes = await executor.all(
     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'",
   );
-  assert.equal(indexes.length, 26, 'a second run neither duplicates nor drops an index');
+  assert.equal(indexes.length, 29, 'a second run neither duplicates nor drops an index');
   assert.equal(
     (await executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
-    3,
-    'the version is still the number 3',
+    4,
+    'the version is still the number 4',
   );
+  assert.equal((await executor.get('PRAGMA user_version')).user_version, 4);
+  const hostSlot = (await executor.all('PRAGMA table_info(parts)')).filter((row) => row.name === 'host_slot');
+  assert.equal(hostSlot.length, 1, 'host_slot appears exactly once — no duplicate column from a second pass');
 });
 
 test('sqlite: the embedded SQL, the committed .sql files and the schema are one source', () => {
@@ -211,6 +251,17 @@ test('sqlite: the embedded SQL, the committed .sql files and the schema are one 
   assert.doesNotMatch(MIGRATE_V2_V3_BODY, /\bBEGIN\b|\bCOMMIT\b/, 'the runtime body has no wrapper');
   assert.ok(MIGRATE_V2_V3_SQL.includes(MIGRATE_V2_V3_BODY.trimEnd()), 'the file is the body + wrapper');
 
+  // The v3 → v4 script, same three-way assertion (embedded = generated = on disk).
+  assert.equal(MIGRATE_V3_V4_SQL, buildMigrateV3ToV4Sql(), 'sql-assets.ts matches the v4 rebuild');
+  assert.equal(
+    readFileSync(path.join(sqliteDir, 'migrate-v3-v4.sql'), 'utf8'),
+    buildMigrateV3ToV4Sql(),
+    'the offline v4 script on disk is the generated one',
+  );
+  assert.match(MIGRATE_V3_V4_SQL, /BEGIN IMMEDIATE;/, 'the v4 script is one transaction');
+  assert.doesNotMatch(MIGRATE_V3_V4_BODY, /\bBEGIN\b|\bCOMMIT\b/, 'the runtime v4 body has no wrapper');
+  assert.ok(MIGRATE_V3_V4_SQL.includes(MIGRATE_V3_V4_BODY.trimEnd()), 'the v4 file is the body + wrapper');
+
   // No pragma *statement* in the shared DDL: the browser VFS (opfs-sahpool) does
   // not support WAL, so one here would be a platform branch in the one artefact
   // every platform runs. `PRAGMA user_version` stays, but only in the migration.
@@ -220,6 +271,9 @@ test('sqlite: the embedded SQL, the committed .sql files and the schema are one 
       .split('\n')
       .map((line) => line.trim())
       .filter((line) => line !== '' && !line.startsWith('--'));
+  // Comment-free text, for scans where a *word* in a comment is not a statement
+  // (the DDL documents SQLite with `PRAGMA table_info`, for example).
+  const codeOnlyOf = (sql) => sql.replace(/--[^\n]*/g, '');
   for (const [what, sql] of [
     ['schema.sql', schemaFile],
     ['SCHEMA_SQL', SCHEMA_SQL],
@@ -229,12 +283,29 @@ test('sqlite: the embedded SQL, the committed .sql files and the schema are one 
       false,
       `${what} must contain no pragma statement`,
     );
+    // §5.0, asserted on the artefact itself: not one statement may be
+    // non-repeatable. `IF NOT EXISTS` on every CREATE, and nothing else.
+    const creates = statementsOf(sql).filter((line) => /^create\b/i.test(line));
+    assert.ok(creates.length > 0, `${what} has DDL`);
+    for (const line of creates) {
+      assert.match(line, /^CREATE (?:UNIQUE )?(?:TABLE|INDEX) IF NOT EXISTS /i, `${what}: ${line}`);
+    }
+    const illegal = statementsOf(sql).filter((line) =>
+      /^(alter|drop|update|insert|delete|replace|vacuum|create trigger)\b/i.test(line),
+    );
+    assert.deepEqual(illegal, [], `${what} holds no migration statement (design §5.0)`);
   }
-  const migratePragmas = MIGRATE_V2_V3_BODY.match(/PRAGMA[^;]*/gi) ?? [];
+  const migratePragmas = codeOnlyOf(MIGRATE_V2_V3_BODY).match(/PRAGMA[^;]*/gi) ?? [];
   assert.deepEqual(
     migratePragmas.map((pragma) => pragma.trim().toUpperCase()),
     ['PRAGMA USER_VERSION = 3'],
-    'user_version is the only pragma, and it is a stored value',
+    'user_version is the only pragma in the v2 script, and it is a stored value',
+  );
+  const migrateV4Pragmas = codeOnlyOf(MIGRATE_V3_V4_BODY).match(/PRAGMA[^;]*/gi) ?? [];
+  assert.deepEqual(
+    migrateV4Pragmas.map((pragma) => pragma.trim().toUpperCase()),
+    ['PRAGMA USER_VERSION = 4'],
+    'user_version is the only pragma in the v3 → v4 script too',
   );
   // Pragmas live with the executor, one list per VFS.
   assert.deepEqual(PRAGMAS.file, [
@@ -243,14 +314,39 @@ test('sqlite: the embedded SQL, the committed .sql files and the schema are one 
     'PRAGMA busy_timeout = 5000',
   ]);
   assert.deepEqual(PRAGMAS.memory, ['PRAGMA busy_timeout = 5000']);
+
+  // v2 → v3 keeps `hosts` (IDB v2 had no registry, so it is a *create* there);
+  // v3 → v4 wipes it, because the v3 table has no `slot` column (§5.4 — the P0).
+  assert.deepEqual(WIPED_TABLES_V4, [...REBUILT_TABLES, 'hosts'], 'the 18 drop list is the 17 + hosts');
   for (const store of STORE_NAMES) {
-    const rebuilt = !['keys', 'meta', 'user_prefs', 'projects', 'hosts'].includes(store);
+    const rebuilt = !RETAINED_TABLES.includes(store) && store !== 'hosts';
     assert.equal(
       MIGRATE_V2_V3_SQL.includes(`DROP TABLE IF EXISTS ${store};`),
       rebuilt,
-      rebuilt ? `${store} is rebuilt` : `${store} is retained`,
+      rebuilt ? `${store} is rebuilt by v2 → v3` : `${store} is retained by v2 → v3`,
+    );
+    // v3 → v4 drops every host table, `hosts` included, and retains exactly the
+    // four account-wide stores.
+    const wiped = !RETAINED_TABLES.includes(store);
+    assert.equal(
+      MIGRATE_V3_V4_SQL.includes(`DROP TABLE IF EXISTS ${store};`),
+      wiped,
+      wiped ? `${store} is wiped by v3 → v4` : `${store} is retained by v3 → v4`,
     );
   }
+  for (const table of SEARCH_TABLES) {
+    assert.ok(MIGRATE_V3_V4_SQL.includes(`DROP TABLE IF EXISTS ${table};`), `${table} is dropped too`);
+  }
+  assert.ok(MIGRATE_V3_V4_SQL.includes('DROP TABLE IF EXISTS parts_fts;'), 'parts_fts is dropped if present');
+  assert.equal(
+    MIGRATE_V2_V3_SQL.includes('DROP TABLE IF EXISTS keys;'),
+    false,
+    'the ciphertext stays decryptable across both rebuilds',
+  );
+  // The rebuild creates the current DDL, not a paraphrase: the v4 body carries
+  // the same statement text `schema.sql` does, which is why `ensureSchema` may
+  // skip `applySchema()` after a migration.
+  assert.ok(MIGRATE_V3_V4_BODY.includes(SCHEMA_SQL.trimEnd()), 'the v4 body ends with the schema.sql DDL');
 });
 
 /* ================================================ 3. parts order, asserted in SQL */
@@ -632,8 +728,8 @@ test('sqlite: wipeScope empties the data stores but keeps the account-wide four'
   assert.equal(Number((await storage.executor.get("SELECT count(*) AS n FROM keys WHERE key_id = 'k1'")).n), 1);
   assert.equal(
     (await storage.executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
-    3,
-    'the schema version is the number 3, the same as IndexedDB',
+    4,
+    'the schema version is the number 4, the version SQLite migrates to',
   );
   assert.equal(await view.getCursor(), undefined, 'the cursor is data');
 
@@ -694,12 +790,13 @@ function buildV2Database(file) {
   driver.close();
 }
 
-test('sqlite: a v2 file is rebuilt to v3, keeping keys/meta/user_prefs/projects', async () => {
+test('sqlite: a v2 file is rebuilt through v3 and lands at v4, keeping keys/meta/user_prefs/projects', async () => {
   const file = freshPath();
   buildV2Database(file);
 
-  // `open()` runs the rebuild (autoMigrate defaults to true) — the same wipe the
-  // IndexedDB v3 upgrade performs, because the v2 key path is the raw id.
+  // `open()` runs both rebuilds (autoMigrate defaults to true): v2 → v3 first
+  // (it is the one that gives `meta.value` INTEGER affinity, and it ships as its
+  // own offline script), then v3 → v4.
   const storage = await opened(file);
   const db = storage.executor;
 
@@ -709,17 +806,23 @@ test('sqlite: a v2 file is rebuilt to v3, keeping keys/meta/user_prefs/projects'
   for (const store of ['keys', 'user_prefs', 'projects']) {
     assert.equal(Number((await db.get(`SELECT count(*) AS n FROM ${store}`)).n), 1, `${store} preserved`);
   }
-  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 3);
-  assert.equal((await db.get('PRAGMA user_version')).user_version, 3);
+  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 4);
+  assert.equal((await db.get('PRAGMA user_version')).user_version, 4);
+  assert.equal(
+    Number((await db.get("SELECT value FROM meta WHERE key = 'data_epoch'")).value),
+    1,
+    'the wipe bumps the resync epoch exactly once',
+  );
   const columns = (await db.all('PRAGMA table_info(sessions)')).map((row) => row.name);
   assert.ok(columns.includes('storage_key'), 'the v3 key path is in place');
 
-  // Usable immediately, and the second open is a no-op.
+  // Usable immediately, and the second open is a no-op (the epoch does not move).
   await storage.for(HOST0).put('sessions', [sessionDoc(1)]);
   assert.equal((await storage.for(HOST0).scan('sessions')).length, 1);
   await storage.close();
   const again = await opened(file);
-  assert.equal((await again.for(HOST0).scan('sessions')).length, 1);
+  assert.equal((await again.for(HOST0).scan('sessions')).length, 1, 'a v4 database is never rebuilt again');
+  assert.equal(Number((await again.executor.get("SELECT value FROM meta WHERE key = 'data_epoch'")).value), 1);
   await again.close();
 });
 
@@ -733,6 +836,247 @@ test('sqlite: autoMigrate:false refuses to guess, and names the offline script',
   });
   await assert.rejects(storage.open(scope), /migrate-v2-v3\.sql/);
   await assert.rejects(storage.open(scope), /schema v2/);
+});
+
+/* ============================================= 9b. offline v3 → v4 wipe rebuild */
+
+/**
+ * A **v3** database, verbatim: the 22 stores as they shipped at `90564fa`
+ * (`git show 90564fa:…/schema.sql`), including a `hosts` table that has
+ * `(host_id, doc)` and **no `slot`**.
+ *
+ * This is a frozen fixture on purpose. Building it with today's
+ * `migrate-v2-v3.sql` would not do: that script now embeds the *current* DDL, so
+ * `hosts` would already have `slot` and the test would pass even if the
+ * migration forgot to drop it — exactly the P0 it exists to catch (§5.4).
+ */
+const V3_SCHEMA_SQL = `
+CREATE TABLE sessions (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, id TEXT, updated_at TEXT, pinned_at TEXT, agent_id TEXT, parent_id TEXT, status TEXT, doc TEXT NOT NULL);
+CREATE INDEX sessions_host_updated ON sessions(host_id, updated_at);
+CREATE INDEX sessions_host_pinned ON sessions(host_id, pinned_at);
+CREATE INDEX sessions_host_agent_updated ON sessions(host_id, agent_id, updated_at);
+CREATE INDEX sessions_host_parent ON sessions(host_id, parent_id);
+CREATE INDEX sessions_host_status ON sessions(host_id, status);
+CREATE TABLE messages (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, id TEXT, session_id TEXT, created_at TEXT, seq INTEGER, doc TEXT NOT NULL);
+CREATE INDEX messages_host_session_created ON messages(host_id, session_id, created_at, id);
+CREATE INDEX messages_host_session_seq ON messages(host_id, session_id, seq);
+CREATE TABLE parts (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, id TEXT, message_id TEXT, session_id TEXT, part_seq INTEGER, identity_key TEXT, text TEXT, state TEXT, tool TEXT, alias_ids TEXT, doc TEXT NOT NULL);
+CREATE INDEX parts_host_message ON parts(host_id, message_id);
+CREATE INDEX parts_host_session ON parts(host_id, session_id);
+CREATE UNIQUE INDEX parts_identity_key ON parts(identity_key);
+CREATE TABLE session_runtime (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, session_id TEXT, phase TEXT, doc TEXT NOT NULL);
+CREATE INDEX session_runtime_host_session ON session_runtime(host_id, session_id);
+CREATE TABLE turns (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, message_id TEXT, session_id TEXT, started_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX turns_host_session_started ON turns(host_id, session_id, started_at);
+CREATE TABLE history (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, session_id TEXT, snapshot_seq INTEGER, doc TEXT NOT NULL);
+CREATE INDEX history_host_session ON history(host_id, session_id);
+CREATE TABLE permissions (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, id TEXT, session_id TEXT, status TEXT, expires_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX permissions_host_session_status ON permissions(host_id, session_id, status);
+CREATE INDEX permissions_host_expires ON permissions(host_id, expires_at);
+CREATE TABLE queue_items (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, id TEXT, session_id TEXT, position INTEGER, doc TEXT NOT NULL);
+CREATE INDEX queue_items_host_session_position ON queue_items(host_id, session_id, position);
+CREATE TABLE stream_cursors (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, stream_id TEXT, applied_seq INTEGER, persisted_seq INTEGER, rebuild_epoch INTEGER, mode TEXT, server_id TEXT, gap_from INTEGER, gap_to INTEGER, updated_at TEXT, doc TEXT NOT NULL);
+CREATE TABLE drafts (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, session_id TEXT, updated_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX drafts_host_session ON drafts(host_id, session_id);
+CREATE TABLE read_cursors (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, session_id TEXT, updated_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX read_cursors_host_session ON read_cursors(host_id, session_id);
+CREATE TABLE scroll_anchors (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, anchor_key TEXT, updated_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX scroll_anchors_host_anchor ON scroll_anchors(host_id, anchor_key);
+CREATE TABLE favorites (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, message_id TEXT, session_id TEXT, created_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX favorites_host_session_created ON favorites(host_id, session_id, created_at);
+CREATE TABLE recent_sessions (storage_key TEXT PRIMARY KEY, host_id TEXT NOT NULL, session_id TEXT, opened_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX recent_sessions_host_opened ON recent_sessions(host_id, opened_at);
+CREATE TABLE outbox (client_request_id TEXT PRIMARY KEY, host_id TEXT NOT NULL, status TEXT, next_retry_at TEXT, session_id TEXT, doc TEXT NOT NULL);
+CREATE INDEX outbox_host_status_retry ON outbox(host_id, status, next_retry_at);
+CREATE INDEX outbox_host_session ON outbox(host_id, session_id);
+CREATE TABLE user_actions (id TEXT PRIMARY KEY, host_id TEXT NOT NULL, kind TEXT, created_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX user_actions_host_kind_created ON user_actions(host_id, kind, created_at);
+CREATE TABLE mismatches (id TEXT PRIMARY KEY, host_id TEXT NOT NULL, store TEXT, entity_id TEXT, created_at TEXT, doc TEXT NOT NULL);
+CREATE INDEX mismatches_host_store_entity ON mismatches(host_id, store, entity_id);
+CREATE INDEX mismatches_host_created ON mismatches(host_id, created_at);
+CREATE TABLE keys (key_id TEXT PRIMARY KEY, doc TEXT NOT NULL);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE user_prefs (scope_key TEXT PRIMARY KEY, updated_at TEXT, doc TEXT NOT NULL);
+CREATE TABLE projects (id TEXT PRIMARY KEY, updated_at TEXT, doc TEXT NOT NULL);
+CREATE TABLE hosts (host_id TEXT PRIMARY KEY, doc TEXT NOT NULL);
+`;
+
+/** A v3 file with live data in every layer a wipe has to get right. */
+function buildV3Database(file) {
+  const driver = new NodeSqlExecutor({ path: file, pragmas: false });
+  driver.exec(V3_SCHEMA_SQL);
+
+  // The fixture must really be v3 — otherwise this test stops testing the P0.
+  const hostsColumns = driver.all('PRAGMA table_info(hosts)').map((row) => row.name);
+  assert.deepEqual(hostsColumns, ['host_id', 'doc'], 'the v3 registry has no slot column');
+  assert.equal(
+    driver.get("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'search_%'").n,
+    0,
+    'v3 has no search tables',
+  );
+
+  driver.run(
+    "INSERT INTO sessions (storage_key, host_id, id, updated_at, status, doc) VALUES ('h1:ses_1','h1','ses_1','2026-12-01','idle','{}')",
+  );
+  driver.run(
+    "INSERT INTO messages (storage_key, host_id, id, session_id, created_at, seq, doc) VALUES ('h1:msg_1','h1','msg_1','ses_1','2026-12-01',1,'{}')",
+  );
+  driver.run(
+    "INSERT INTO parts (storage_key, host_id, id, message_id, session_id, part_seq, identity_key, text, state, tool, alias_ids, doc) VALUES ('h1:prt_1','h1','prt_1','msg_1','ses_1',0,'h:h1','hello',NULL,NULL,NULL,'{}')",
+  );
+  driver.run(
+    "INSERT INTO favorites (storage_key, host_id, message_id, session_id, created_at, doc) VALUES ('h1:msg_1','h1','msg_1','ses_1','2026-12-01','{}')",
+  );
+  driver.run("INSERT INTO hosts (host_id, doc) VALUES ('h1','{\"machine_id\":\"m_1\"}')");
+  driver.run(
+    "INSERT INTO stream_cursors (storage_key, host_id, stream_id, applied_seq, persisted_seq, rebuild_epoch, mode, updated_at, doc) VALUES ('h1','h1','global',7,7,0,'live','2026-12-01','{}')",
+  );
+  driver.run("INSERT INTO keys VALUES ('k1','cipher:v3:wrapped')");
+  driver.run("INSERT INTO user_prefs VALUES ('global','2026-12-01','{\"theme\":\"dark\"}')");
+  driver.run("INSERT INTO projects VALUES ('proj_1','2026-12-01','{}')");
+  driver.run("INSERT INTO meta VALUES ('schema_version', 3)");
+  driver.run("INSERT INTO meta VALUES ('device_id', 'dev_v3')");
+  driver.run("INSERT INTO meta VALUES ('data_epoch', 0)");
+  driver.exec('PRAGMA user_version = 3');
+  driver.close();
+}
+
+test('sqlite: a v3 file is wiped to v4 — 18 host tables + search side, keys kept, hosts rebuilt with slot', async () => {
+  const file = freshPath();
+  buildV3Database(file);
+
+  const storage = await opened(file);
+  const db = storage.executor;
+
+  // ① the business half is gone — the wipe is the migration contract (§5.4).
+  for (const store of REBUILT_TABLES) {
+    assert.equal(Number((await db.get(`SELECT count(*) AS n FROM ${store}`)).n), 0, `${store} wiped`);
+  }
+  assert.equal(Number((await db.get('SELECT count(*) AS n FROM hosts')).n), 0, 'hosts is wiped too (the 18th)');
+
+  // ② the account-wide half survives. `keys` above all: the ciphertext must stay
+  //    decryptable. `meta` keeps `device_id` but must lose nothing silently.
+  assert.equal((await db.get('SELECT doc FROM keys WHERE key_id = ?', ['k1'])).doc, 'cipher:v3:wrapped');
+  assert.equal(
+    (await db.get('SELECT doc FROM user_prefs WHERE scope_key = ?', ['global'])).doc,
+    '{"theme":"dark"}',
+  );
+  assert.equal(Number((await db.get('SELECT count(*) AS n FROM projects')).n), 1);
+  assert.equal(
+    (await db.get("SELECT value FROM meta WHERE key = 'device_id'")).value,
+    'dev_v3',
+    'the migration never rewrites unrelated meta rows',
+  );
+
+  // ③ the version stamp, both carriers, as numbers.
+  assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 4);
+  assert.equal((await db.get('PRAGMA user_version')).user_version, 4);
+  assert.equal(SQLITE_SCHEMA_VERSION, 4);
+
+  // ④ `meta.data_epoch += 1`: every host history is now stale (§13.6), so
+  //    `needs_resync(host) := hosts.data_epoch < meta.data_epoch` is true for the
+  //    hosts that get registered from now on.
+  assert.equal((await db.get(`SELECT value FROM meta WHERE key = '${DATA_EPOCH_KEY}'`)).value, 1);
+
+  // ⑤ the two partition columns exist — `hosts` was rebuilt, not patched.
+  const hostsColumns = (await db.all('PRAGMA table_info(hosts)')).map((row) => row.name);
+  assert.ok(hostsColumns.includes('slot'), 'hosts.slot exists (the reason hosts is in the wipe list)');
+  assert.ok(hostsColumns.includes('data_epoch'), 'hosts.data_epoch exists (the resync predicate)');
+  const partColumns = (await db.all('PRAGMA table_info(parts)')).map((row) => row.name);
+  assert.ok(partColumns.includes('host_slot'), 'parts.host_slot exists');
+
+  // ⑥ `hosts_slot` is a **partial** unique index: real slots are unique, SLOT_NONE
+  //    (-1) repeats. Asserted through the pragma, not the DDL text.
+  const hostsIndexes = await db.all('PRAGMA index_list(hosts)');
+  const slotIndex = hostsIndexes.find((row) => row.name === 'hosts_slot');
+  assert.ok(slotIndex, 'hosts_slot exists');
+  assert.equal(Number(slotIndex.partial), 1, 'hosts_slot is partial (`WHERE slot >= 0`)');
+  assert.equal(Number(slotIndex.unique), 1, 'and unique where it applies');
+  await db.run("INSERT INTO hosts (host_id, slot, doc) VALUES ('a', -1, '{}'), ('b', -1, '{}')");
+  await assert.rejects(
+    async () => db.run("INSERT INTO hosts (host_id, slot, doc) VALUES ('c', 0, '{}'), ('d', 0, '{}')"),
+    /UNIQUE constraint failed: hosts\.slot/,
+    'a second host may not take an assigned slot',
+  );
+
+  // ⑦ the search side exists, empty, and the FTS table is absent (it is created
+  //    by `applyCapabilities()`, §5.3 — never by a migration).
+  for (const table of SEARCH_TABLES) {
+    assert.equal(Number((await db.get(`SELECT count(*) AS n FROM ${table}`)).n), 0, `${table} starts empty`);
+  }
+  assert.equal(
+    await db.get("SELECT name FROM sqlite_master WHERE name = 'parts_fts'"),
+    undefined,
+    'no parts_fts: the capability probe owns that table',
+  );
+  // `search_sessions` is not seeded: the working set comes from `enumerateAll()`.
+  assert.equal(Number((await db.get('SELECT count(*) AS n FROM search_sessions')).n), 0);
+
+  // ⑧ usable immediately, and a second open does not rebuild (nor bump the epoch).
+  await storage.for(HOST0).commitEvents([put('sessions', 'ses_new', sessionDoc(1, { id: 'ses_new' }))], 1);
+  assert.equal((await storage.for(HOST0).scan('sessions')).length, 1);
+  await storage.close();
+
+  const second = await opened(file);
+  assert.equal((await second.for(HOST0).scan('sessions')).length, 1, 'a v4 file is never wiped twice');
+  assert.equal(
+    Number((await second.executor.get(`SELECT value FROM meta WHERE key = '${DATA_EPOCH_KEY}'`)).value),
+    1,
+    'the epoch does not move on a plain open',
+  );
+  await second.close();
+
+  // ⑨ idempotence of the DDL path itself: a third open is still a no-op, and
+  //    `applySchema()` twice on a live v4 file throws nothing (§5.0).
+  const third = await opened(file);
+  await applySchema(third.executor);
+  await applySchema(third.executor);
+  assert.equal((await third.for(HOST0).scan('sessions')).length, 1);
+  assert.equal((await third.executor.get('PRAGMA user_version')).user_version, 4);
+  await third.close();
+});
+
+test('sqlite: a v3 file whose version stamp is missing is recognised by shape, not treated as fresh', async () => {
+  // P0-1, the failure this card exists to keep closed: a v3 `hosts` table has no
+  // `slot` column, and `schema.sql` may not ALTER it. If an unstamped v3 file were
+  // taken for fresh, `applySchema()` would throw `no such column: slot` on *every*
+  // open — an app that never starts. The shape probe turns that into one wipe.
+  const file = freshPath();
+  buildV3Database(file);
+
+  const unstamp = new NodeSqlExecutor({ path: file, pragmas: false });
+  unstamp.run("DELETE FROM meta WHERE key = 'schema_version'");
+  unstamp.exec('PRAGMA user_version = 0');
+  unstamp.close();
+
+  const storage = await opened(file);
+  assert.equal((await storage.executor.get('PRAGMA user_version')).user_version, 4);
+  assert.equal(
+    (await storage.executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
+    4,
+    'the stamp is written back',
+  );
+  const hostsColumns = (await storage.executor.all('PRAGMA table_info(hosts)')).map((row) => row.name);
+  assert.ok(hostsColumns.includes('slot'), 'hosts was rebuilt at v4, not left at v3');
+  assert.equal(Number((await storage.executor.get('SELECT count(*) AS n FROM sessions')).n), 0, 'and it wiped');
+  await storage.close();
+});
+
+test('sqlite: autoMigrate:false on a v3 file names migrate-v3-v4.sql, not the v2 script', async () => {
+  const file = freshPath();
+  buildV3Database(file);
+  const storage = new SqliteStorage({
+    executor: new NodeSqlExecutor({ path: file }),
+    now,
+    autoMigrate: false,
+  });
+  await assert.rejects(storage.open(scope), /migrate-v3-v4\.sql/);
+  await assert.rejects(storage.open(scope), /schema v3/);
+  // And it left the v3 file alone: no half-migrated shape.
+  const probe = new NodeSqlExecutor({ path: file, pragmas: false });
+  assert.equal((await probe.get('PRAGMA user_version')).user_version, 3);
+  assert.equal(Number((await probe.get('SELECT count(*) AS n FROM sessions')).n), 1, 'nothing was wiped');
+  probe.close();
 });
 
 /* ======================================================= 10. transaction atomicity */

@@ -9,6 +9,13 @@
 -- `keys` must survive: deleting it would make the existing ciphertext
 -- undecryptable. Run against a stopped database; it is idempotent.
 --
+-- NOTE (schema v4): the DDL embedded at step 2 is the *current* schema, so the
+-- tables it creates already carry the v4 columns; the version it stamps is
+-- still 3. That is deliberate: this file is step 1 of a v2 upgrade, and the
+-- runtime continues with `migrate-v3-v4.sql` in the same `open()`. A v2 file
+-- therefore wipes twice (both DDL-only, both empty by construction) and lands
+-- at v4 — see `ensureSchema` in `migrate.ts`.
+--
 -- No pragma is set here: `journal_mode` etc. belong to the driver that opens
 -- the file (a browser VFS may not support WAL at all). The runtime path runs
 -- these same statements through `SqlExecutor.begin()/commit()`.
@@ -47,7 +54,10 @@ DROP TABLE IF EXISTS outbox;
 DROP TABLE IF EXISTS user_actions;
 DROP TABLE IF EXISTS mismatches;
 
--- 2. recreate them at v3 (identical DDL to schema.sql — asserted by tests)
+-- 2. recreate them from schema.sql — the *current* DDL, so these tables
+--    already carry the v4 columns while the version stamped below is 3: this
+--    file is step 1 of a v2 upgrade and the runtime continues with
+--    `migrate-v3-v4.sql` inside the same `open()`.
 CREATE TABLE IF NOT EXISTS sessions (
   storage_key TEXT PRIMARY KEY,
   host_id     TEXT NOT NULL,
@@ -99,9 +109,25 @@ CREATE INDEX IF NOT EXISTS messages_host_session_seq     ON messages(host_id, se
 -- `alias_ids` is a newline-separated list of the ids a merge absorbed — a
 -- separator instead of JSON, because appending one id in SQL must not depend on
 -- a JSON extension. The reader turns it back into the `alias_ids` array.
+--
+-- `host_slot` (v4, §5.1): the FTS partition key, so a host's search window is a
+-- rowid range and never a cross-host scan. It is **NULLable for now on
+-- purpose** — and the ordering is the point:
+--
+--   1. first the slot *resolver* lands (miss ⇒ allocate inside the same
+--      transaction; `#rowValues` reads a value the write path resolved once),
+--   2. **then** `parts.host_slot` / `hosts.slot` become `NOT NULL`.
+--
+-- Reversing the order makes `commitEvents` hard-fail on the first host, because
+-- `#rowValues` binds `NULL` for any column the document does not carry (the
+-- write path is `storage-sqlite.ts`, out of scope for this schema slice). See
+-- §5.1.1 P2-4. So a NULL here means "the resolver has not run yet", not
+-- "SLOT_NONE": SLOT_NONE is the explicit `-1` that `search_docs.host_slot`
+-- carries once resolution exists.
 CREATE TABLE IF NOT EXISTS parts (
   storage_key  TEXT PRIMARY KEY,
   host_id      TEXT NOT NULL,
+  host_slot    INTEGER,
   id           TEXT,
   message_id   TEXT,
   session_id   TEXT,
@@ -283,8 +309,8 @@ CREATE TABLE IF NOT EXISTS keys (
   doc    TEXT NOT NULL
 );
 
--- `value` is INTEGER on purpose: `schema_version` is the number 3 on every
--- implementation (IndexedDB stores a number, and `=== 3` must hold). SQLite's
+-- `value` is INTEGER on purpose: `schema_version` is the number 4 on every
+-- implementation (IndexedDB stores a number, and `=== 4` must hold). SQLite's
 -- INTEGER affinity keeps non-numeric values (ops-gate writes `'shadow'`) intact
 -- as TEXT, so this is a type hint for the version row, not a restriction.
 CREATE TABLE IF NOT EXISTS meta (
@@ -305,9 +331,116 @@ CREATE TABLE IF NOT EXISTS projects (
 );
 
 -- Host registry (§6.2 v3): one row per host ever written to this account DB.
+--
+-- v4 adds the three columns the search partition needs (§5.1), and every one of
+-- them is NULLable for the same mechanical reason — `SqliteStorage` derives the
+-- INSERT column list from `PRAGMA table_info` and binds `sqlValue(doc[name])`,
+-- which is `NULL` for a column the document does not carry, so a `NOT NULL`
+-- column here would make a plain `put('hosts', [{ host_id }])` fail. §5.1.1 /
+-- P2-4 sets the order: resolver first (same-transaction allocation + cache
+-- invalidation), **then** `NOT NULL`.
+--
+--   slot        real slot ∈ [0, 1024) once assigned. `-1` = SLOT_NONE (this
+--               host is not indexable); NULL = "no slot written yet", which the
+--               resolver treats as unassigned. `hosts_slot` below only
+--               constrains real slots, so any number of `-1`/NULL rows coexist.
+--   data_epoch  `needs_resync(host) := hosts.data_epoch < meta.data_epoch`
+--               (§13.6). A derived predicate, not a boolean key, so the same
+--               carrier both sets and clears it. NULL reads as 0.
+--   deleting_at non-NULL = `deleteHost` started and has not finished sweeping;
+--               the D13 tombstone that keeps the slot from being reissued.
+--
+-- `hosts` is part of the v3 → v4 wipe, and this is why: a v3 file already has
+-- this table *without* a `slot` column, so `CREATE UNIQUE INDEX … ON hosts(slot)`
+-- would throw on it — inside `applySchema()`'s single transaction, on every
+-- `open()`. `ALTER TABLE` is not an option (§5.0). The v3 shape is one command
+-- away:
+--
+--   git show 90564fa:packages/nini-client-data/src/infrastructure/sqlite/schema.sql
+--
+--     -- Host registry (§6.2 v3): one row per host ever written to this account DB.
+--     hosts(host_id TEXT PRIMARY KEY, doc TEXT NOT NULL)
+--
+-- no `slot`, no `data_epoch`, no index on the table at all. That is the P0:
+-- keeping `hosts` in the retained set would leave that table in place and the
+-- partial unique index below would fail on every open.
 CREATE TABLE IF NOT EXISTS hosts (
-  host_id TEXT PRIMARY KEY,
-  doc     TEXT NOT NULL
+  host_id     TEXT PRIMARY KEY,
+  slot        INTEGER,
+  data_epoch  INTEGER,
+  deleting_at TEXT,
+  doc         TEXT NOT NULL
+);
+-- Partial UNIQUE: only real slots are constrained; `SLOT_NONE` (-1) and NULL are
+-- excluded, so many non-indexable hosts may exist. Without `WHERE slot >= 0`
+-- the second unindexable host would collide with the first.
+CREATE UNIQUE INDEX IF NOT EXISTS hosts_slot ON hosts(slot) WHERE slot >= 0;
+
+-- ------------------------------------------------------- search side (v4, §5.2)
+--
+-- Four **plain** tables. The one virtual table of the search design
+-- (`parts_fts`) is created by `applyCapabilities()` after the FTS5 probe, never
+-- here (§5.3) — see the header.
+--
+-- The split is the whole crash story of §10: `search_sessions` is the per-session
+-- ledger (what the indexer believes), `search_dirty` is the write-behind mark
+-- (what the writer knows but the indexer may not), `search_docs` is the rowid
+-- map (the only place a partitioned `fts_rowid` can be joined back to a
+-- `storage_key`), `search_slots` is the per-host rowid allocator. Because the
+-- FTS write and the `search_docs` insert are **not** in one transaction (an FTS5
+-- table cannot take part), the differences between them are what D3/D10/D11
+-- measure — the ledger is not a cache of the FTS table, it is the other half of
+-- a two-phase write.
+--
+-- `search_docs.fts_rowid >= 0` is not decoration: `slot * 2**40 + local` is
+-- computed with `Math.floor` in JS and truncation in SQL, and a negative rowid
+-- would make the two disagree (D12's whole point is that the partition key is
+-- computed once, in one place).
+--
+-- `search_sessions.attempts` counts consecutive failures / D9 resets; `>= 3`
+-- turns the session into `status='error'` so a hot session cannot be reset to
+-- `building` forever (P2-1).
+CREATE TABLE IF NOT EXISTS search_sessions (
+  host_id      TEXT NOT NULL,
+  session_id   TEXT NOT NULL,
+  status       TEXT NOT NULL,          -- pending|requested|building|indexed|evicted|error
+  indexed_rev  INTEGER NOT NULL DEFAULT 0,
+  fts_rows     INTEGER NOT NULL DEFAULT 0,
+  source_parts INTEGER NOT NULL DEFAULT 0,
+  source_hash  TEXT,
+  generation   INTEGER NOT NULL DEFAULT 0,
+  indexed_at   TEXT,
+  last_error   TEXT,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (host_id, session_id)
+);
+
+CREATE TABLE IF NOT EXISTS search_dirty (
+  host_id    TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  rev        INTEGER NOT NULL,
+  marked_at  TEXT NOT NULL,
+  PRIMARY KEY (host_id, session_id)
+);
+
+CREATE TABLE IF NOT EXISTS search_docs (
+  fts_rowid   INTEGER PRIMARY KEY CHECK (fts_rowid >= 0),
+  host_slot   INTEGER NOT NULL CHECK (host_slot >= -1),
+  host_id     TEXT NOT NULL,
+  session_id  TEXT NOT NULL,
+  storage_key TEXT NOT NULL,
+  indexed_at  TEXT,
+  build_rev   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS search_docs_host_session ON search_docs(host_id, session_id);
+-- One part may own at most one rowid: the unique key is what turns a double
+-- index of the same row into a constraint error instead of a silent duplicate.
+CREATE UNIQUE INDEX IF NOT EXISTS search_docs_storage_key ON search_docs(storage_key);
+
+CREATE TABLE IF NOT EXISTS search_slots (
+  host_id    TEXT PRIMARY KEY,
+  slot       INTEGER NOT NULL,
+  next_local INTEGER NOT NULL DEFAULT 0
 );
 
 -- 3. stamp the version. `meta` is the runtime contract (IndexedDB writes the
