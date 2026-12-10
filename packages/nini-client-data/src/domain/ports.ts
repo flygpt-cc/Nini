@@ -41,15 +41,32 @@ export interface StoragePort {
 
   /** The only data entry point: a view bound to `host`. Memoised per host. */
   for(host: HostId): HostStorage;
+
+  /**
+   * Every host that has a row in the account database's `hosts` registry, in
+   * insertion order. A fresh scope returns `[]` (the registry is written when a
+   * host first persists data — slice 3 owns that write, not this one).
+   */
+  hosts(): Promise<readonly HostId[]>;
+
+  /**
+   * Delete every row of one host partition in a single transaction: the 17
+   * host-scoped stores by `host_id`, plus the `hosts` registry row itself.
+   * `meta` / `keys` / `user_prefs` / `projects` are account-wide and survive —
+   * deleting them would lock the account out of its own ciphertext (§6.6).
+   */
+  deleteHost(host: HostId): Promise<{ deleted: number }>;
 }
 
 /**
  * One host's slice of the open database.
  *
- * r1 (`slice 0`) note: `host` is recorded but **does not participate in key
- * computation yet** — every key is still raw, so two views of two hosts read the
- * same rows. Slice 2 adds `storage_key` and makes the binding real. The shape
- * exists now so no call site can be written without a host from the start.
+ * Schema v3 makes `host` real: the 14 `STORAGE_KEY_STORES` are keyed by
+ * `<host>:<raw>` (`storage_key`) and carry `host_id`; the 3 diagnostic/outbox
+ * stores keep their own key but carry `host_id`; `meta` / `keys` / `hosts` /
+ * `user_prefs` / `projects` are account-wide and are passed through untouched.
+ * Callers keep handing over **raw** business keys (`docKey`) and raw prefixes;
+ * the view performs the mapping, so `application` never names `storage_key`.
  */
 export interface HostStorage {
   readonly host: HostId;
@@ -63,7 +80,10 @@ export interface HostStorage {
 
   scan<T = Record<string, unknown>>(store: StoreName, query?: ScanQuery): Promise<T[]>;
 
-  /** Key is taken from the store's key path (`KEY_PATHS`). */
+  /**
+   * `keys` are **business** keys (`docKey`): the view maps them to `storage_key`
+   * before touching the store, so a raw key is what every caller always passes.
+   */
   put<T extends Record<string, unknown>>(store: StoreName, docs: T[]): Promise<void>;
 
   remove(store: StoreName, keys: string[]): Promise<void>;

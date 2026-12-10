@@ -449,6 +449,8 @@ function anchoringStorage(inner: StoragePort, anchorSeq: number): StoragePort {
     close: () => inner.close(),
     wipeScope: () => inner.wipeScope(),
     quota: () => inner.quota(),
+    hosts: () => inner.hosts(),
+    deleteHost: (host) => inner.deleteHost(host),
     for: (host) => {
       const existing = views.get(host);
       if (existing) return existing;

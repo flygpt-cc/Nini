@@ -265,7 +265,7 @@ function rowsOf(snapshot: ShadowSnapshot, collection: ShadowCollection): readonl
   return snapshot[collection] ?? EMPTY[collection] ?? [];
 }
 
-function keyOf(row: ShadowRow): string | null {
+function rowKey(row: ShadowRow): string | null {
   const id = row.id ?? row.session_id ?? row.stream_id;
   return typeof id === 'string' || typeof id === 'number' ? String(id) : null;
 }
@@ -273,7 +273,7 @@ function keyOf(row: ShadowRow): string | null {
 function byId(rows: readonly ShadowRow[]): Map<string, ShadowRow> {
   const map = new Map<string, ShadowRow>();
   for (const row of rows) {
-    const key = keyOf(row);
+    const key = rowKey(row);
     if (key !== null) map.set(key, row);
   }
   return map;

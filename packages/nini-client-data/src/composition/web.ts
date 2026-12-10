@@ -656,6 +656,8 @@ function mirroringStorage(inner: StoragePort, engine: QueryEngine): StoragePort 
       engine.clear();
     },
     quota: () => inner.quota(),
+    hosts: () => inner.hosts(),
+    deleteHost: (host) => inner.deleteHost(host),
     for: (host) => {
       const existing = views.get(host);
       if (existing) return existing;

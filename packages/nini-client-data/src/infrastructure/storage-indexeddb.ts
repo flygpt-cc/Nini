@@ -10,57 +10,88 @@ import type {
   SessionBundle,
   StoreName,
 } from '../domain/types';
-import { docKey, KEY_PATHS, STORE_NAMES, STREAM_ID } from '../domain/types';
+import {
+  docKey,
+  HOST_SCOPED_STORES,
+  KEY_PATHS,
+  RAW_KEY_PATHS,
+  STORAGE_KEY_STORES,
+  STORE_NAMES,
+  STREAM_ID,
+  keyOf,
+} from '../domain/types';
 import { sortMessages, sortParts } from './storage-memory';
 
 type Doc = Record<string, unknown>;
 
 /**
- * v2 added the `mismatches` evidence store (§11.2). The upgrade path only ever
- * creates stores that are missing, so a v1 database is upgraded in place and a
- * fresh profile is created complete.
+ * Schema v3: every host partition is physical (`storage_key`), plus the `hosts`
+ * registry and the `identity_key` index on `parts`.
+ *
+ * v2 → v3 is a **rebuilt** schema, not an in-place one: the 17 host-scoped
+ * stores change their key path, so they are deleted and recreated (an empty v3
+ * database is the migration contract). The four account-wide stores — `keys`,
+ * `meta`, `user_prefs`, `projects` — are never touched: deleting `keys` would
+ * make the existing ciphertext undecryptable.
  */
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
-/** Index set from §6.2. Keys are `[a, b]` for compound indexes. */
-const SCHEMA_INDEXES: Partial<Record<StoreName, Array<{ name: string; keyPath: string | string[] }>>> = {
+/** The four stores an upgrade must preserve byte-for-byte. */
+const RETAINED_STORES: readonly StoreName[] = ['keys', 'meta', 'user_prefs', 'projects'];
+
+/** The 17 stores rebuilt at v3 (14 keyed + outbox/user_actions/mismatches). */
+const REBUILT_STORES: readonly StoreName[] = STORE_NAMES.filter(
+  (store) => store !== 'hosts' && !RETAINED_STORES.includes(store),
+);
+
+interface IndexSpec {
+  name: string;
+  keyPath: string | string[];
+  /**
+   * `sparse` is a Blink/Gecko extension missing from `lib.dom`'s
+   * `IDBIndexParameters`, so it is declared here and narrowed at the call site.
+   */
+  options?: { unique?: boolean; sparse?: boolean; multiEntry?: boolean };
+}
+
+/**
+ * Index set from §6.2 (v3). Every index that helps a read is prefixed with
+ * `host_id`, so one host's windows never scan another host's rows.
+ *
+ * `parts.identity_key` is deliberately **not** here: it is unique + sparse and
+ * is created in the upgrade only after asserting the store is empty (see
+ * `upgradeSchema`). The old ordinal index on `parts` is gone — `ordinal` is not
+ * a protocol field, so the index could only ever describe a phantom.
+ */
+const SCHEMA_INDEXES: Partial<Record<StoreName, readonly IndexSpec[]>> = {
   sessions: [
-    { name: 'updated_at', keyPath: 'updated_at' },
-    { name: 'pinned_at', keyPath: 'pinned_at' },
-    { name: 'parent_id', keyPath: 'parent_id' },
-    { name: 'status', keyPath: 'status' },
+    { name: 'host_updated', keyPath: ['host_id', 'updated_at'] },
+    { name: 'host_pinned', keyPath: ['host_id', 'pinned_at'] },
+    { name: 'host_agent_updated', keyPath: ['host_id', 'agent_id', 'updated_at'] },
+    { name: 'host_parent', keyPath: ['host_id', 'parent_id'] },
+    { name: 'host_status', keyPath: ['host_id', 'status'] },
   ],
   messages: [
-    { name: 'session_created', keyPath: ['session_id', 'created_at', 'id'] },
-    { name: 'session_seq', keyPath: ['session_id', 'seq'] },
+    { name: 'host_session_created', keyPath: ['host_id', 'session_id', 'created_at', 'id'] },
+    { name: 'host_session_seq', keyPath: ['host_id', 'session_id', 'seq'] },
   ],
   parts: [
-    { name: 'message_ordinal', keyPath: ['message_id', 'ordinal'] },
-    { name: 'session_id', keyPath: 'session_id' },
+    { name: 'host_message', keyPath: ['host_id', 'message_id'] },
+    { name: 'host_session', keyPath: ['host_id', 'session_id'] },
   ],
-  turns: [{ name: 'session_started', keyPath: ['session_id', 'started_at'] }],
+  turns: [{ name: 'host_session_started', keyPath: ['host_id', 'session_id', 'started_at'] }],
   permissions: [
-    { name: 'session_status', keyPath: ['session_id', 'status'] },
-    { name: 'expires_at', keyPath: 'expires_at' },
+    { name: 'host_session_status', keyPath: ['host_id', 'session_id', 'status'] },
+    { name: 'host_expires', keyPath: ['host_id', 'expires_at'] },
   ],
-  queue_items: [{ name: 'session_position', keyPath: ['session_id', 'position'] }],
-  stream_cursors: [{ name: 'mode', keyPath: 'mode' }],
+  queue_items: [{ name: 'host_session_position', keyPath: ['host_id', 'session_id', 'position'] }],
   outbox: [
-    { name: 'status_retry', keyPath: ['status', 'next_retry_at'] },
-    { name: 'session_id', keyPath: 'session_id' },
+    { name: 'host_status_retry', keyPath: ['host_id', 'status', 'next_retry_at'] },
+    { name: 'host_session', keyPath: ['host_id', 'session_id'] },
   ],
-  user_prefs: [{ name: 'updated_at', keyPath: 'updated_at' }],
-  drafts: [{ name: 'updated_at', keyPath: 'updated_at' }],
-  read_cursors: [{ name: 'updated_at', keyPath: 'updated_at' }],
-  scroll_anchors: [{ name: 'updated_at', keyPath: 'updated_at' }],
-  favorites: [
-    { name: 'session_id', keyPath: 'session_id' },
-    { name: 'created_at', keyPath: 'created_at' },
-  ],
-  recent_sessions: [{ name: 'opened_at', keyPath: 'opened_at' }],
-  user_actions: [
-    { name: 'kind_created', keyPath: ['kind', 'created_at'] },
-    { name: 'synced', keyPath: 'synced' },
+  mismatches: [
+    { name: 'host_store_entity', keyPath: ['host_id', 'store', 'entity_id'] },
+    { name: 'host_created', keyPath: ['host_id', 'created_at'] },
   ],
 };
 
@@ -80,11 +111,12 @@ export interface IndexedDbStorageOptions {
  * transaction on any failed request, so a crash mid-batch commits nothing —
  * the `persisted_seq` can never describe data that did not land (I7).
  *
- * Data access is only reachable through `for(host)`. r1 (`slice 0`) views
- * remember their `host` but **ignore it in every key**, so all hosts share the
- * same rows; slice 2 threads `storage_key` through the private operations and
- * the binding becomes real. Views are memoised per host and forward explicitly
- * to those private methods (never `Object.create(view)`: the `#private` fields
+ * Data access is only reachable through `for(host)`. Schema v3 makes the
+ * binding real: the 14 `STORAGE_KEY_STORES` are keyed by `<host>:<raw>` and
+ * carry `storage_key` + `host_id`; `outbox`/`user_actions`/`mismatches` keep
+ * their key and carry `host_id`; `meta`/`keys`/`hosts`/`user_prefs`/`projects`
+ * pass through untouched. Views are memoised per host and forward explicitly to
+ * those private methods (never `Object.create(view)`: the `#private` fields
  * would throw).
  */
 export class IndexedDbStorage implements StoragePort {
@@ -111,73 +143,184 @@ export class IndexedDbStorage implements StoragePort {
   }
 
   /**
-   * One view per host, created once and reused. `host` is stored on the view and
-   * deliberately **not used** in any key computation in r1.
+   * One view per host, created once and reused. The view keeps its host and
+   * forwards it to every private operation, which is where the key mapping
+   * happens.
    */
   for(host: HostId): HostStorage {
     const existing = this.#views.get(host);
     if (existing) return existing;
     const view: HostStorage = {
       host,
-      get: <T = Doc>(store: StoreName, key: string) => this.#get<T>(store, key),
-      getMany: <T = Doc>(store: StoreName, keys: string[]) => this.#getMany<T>(store, keys),
-      scan: <T = Doc>(store: StoreName, query?: ScanQuery) => this.#scan<T>(store, query),
-      put: <T extends Doc>(store: StoreName, docs: T[]) => this.#put(store, docs),
-      remove: (store: StoreName, keys: string[]) => this.#remove(store, keys),
+      get: <T = Doc>(store: StoreName, key: string) => this.#get<T>(host, store, key),
+      getMany: <T = Doc>(store: StoreName, keys: string[]) => this.#getMany<T>(host, store, keys),
+      scan: <T = Doc>(store: StoreName, query?: ScanQuery) => this.#scan<T>(host, store, query),
+      put: <T extends Doc>(store: StoreName, docs: T[]) => this.#put(host, store, docs),
+      remove: (store: StoreName, keys: string[]) => this.#remove(host, store, keys),
       commitEvents: (mutations: Mutation[], upToSeq: number) =>
-        this.#commitEvents(mutations, upToSeq),
-      getCursor: () => this.#getCursor(),
-      setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(patch),
-      loadSession: (sessionId: string) => this.#loadSession(sessionId),
-      count: (store: StoreName, query?: ScanQuery) => this.#count(store, query),
+        this.#commitEvents(host, mutations, upToSeq),
+      getCursor: () => this.#getCursor(host),
+      setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(host, patch),
+      loadSession: (sessionId: string) => this.#loadSession(host, sessionId),
+      count: (store: StoreName, query?: ScanQuery) => this.#count(host, store, query),
     };
     this.#views.set(host, view);
     return view;
   }
 
-  async #get<T = Doc>(store: StoreName, key: string): Promise<T | undefined> {
+  async hosts(): Promise<readonly HostId[]> {
+    const db = this.#requireDb();
+    const tx = db.transaction(['hosts'], 'readonly');
+    const done = transactionDone(tx);
+    const rows = (await requestResult<Doc[]>(tx.objectStore('hosts').getAll())) ?? [];
+    await done;
+    const hosts: HostId[] = [];
+    for (const row of rows) {
+      const id = row[RAW_KEY_PATHS.hosts];
+      if (typeof id === 'string') hosts.push(id as HostId);
+    }
+    return hosts;
+  }
+
+  /**
+   * One `readwrite` transaction over the 17 host-scoped stores plus the
+   * registry. The row lists are read first and the deletes are issued from the
+   * `onsuccess` handlers: an `await` between read and write would let the
+   * transaction auto-commit (same pattern as the cursor in `commitEvents`).
+   */
+  async deleteHost(host: HostId): Promise<{ deleted: number }> {
+    const db = this.#requireDb();
+    const stores = [...HOST_SCOPED_STORES, 'hosts'];
+    const tx = db.transaction(stores, 'readwrite');
+    const done = transactionDone(tx);
+    let deleted = 0;
+    try {
+      const registry = tx.objectStore('hosts');
+      const registered = registry.get(String(host));
+      registered.onsuccess = () => {
+        if (registered.result === undefined) return;
+        registry.delete(String(host));
+        deleted += 1;
+      };
+      for (const store of HOST_SCOPED_STORES) {
+        const objectStore = tx.objectStore(store);
+        const all = objectStore.getAll();
+        all.onsuccess = () => {
+          const keyPath = KEY_PATHS[store];
+          for (const row of (all.result as Doc[] | undefined) ?? []) {
+            if (row.host_id !== host) continue;
+            objectStore.delete(row[keyPath] as IDBValidKey);
+            deleted += 1;
+          }
+        };
+      }
+    } catch (error) {
+      abortQuietly(tx);
+      await done.catch(() => undefined);
+      throw error;
+    }
+    await done;
+    return { deleted };
+  }
+
+  /* ------------------------------------------------------------- internals */
+
+  /**
+   * The one key mapping. `stream_cursors` is the single exemption: its
+   * `storage_key` is the host itself (`'host0'`, no colon) — one cursor row per
+   * host, not one row per business key — so `keyOf` is deliberately skipped and
+   * `getCursor`/`setCursor` never parse a prefixed key.
+   */
+  #key(host: HostId, store: StoreName, raw: string): string {
+    if (!STORAGE_KEY_STORES.has(store)) return raw;
+    if (store === 'stream_cursors') return String(host);
+    return keyOf(host, raw);
+  }
+
+  /** Add `host_id` (+ `storage_key` for keyed stores) to a row on the way in. */
+  #stamp(host: HostId, store: StoreName, raw: string, doc: Doc): Doc {
+    if (!HOST_SCOPED_STORES.has(store)) return doc;
+    return {
+      ...doc,
+      host_id: host,
+      ...(STORAGE_KEY_STORES.has(store) ? { storage_key: this.#key(host, store, raw) } : {}),
+    };
+  }
+
+  /** Does `doc` belong to this view's partition? Account-wide stores: yes. */
+  #owns(host: HostId, store: StoreName, doc: Doc): boolean {
+    if (!HOST_SCOPED_STORES.has(store)) return true;
+    if (STORAGE_KEY_STORES.has(store)) {
+      const raw = doc[RAW_KEY_PATHS[store]];
+      const expected = this.#key(host, store, raw === undefined || raw === null ? '' : String(raw));
+      return doc.storage_key === expected;
+    }
+    return doc.host_id === host;
+  }
+
+  /** A raw `prefix` becomes a physical one; account-wide stores are unchanged. */
+  #query(host: HostId, store: StoreName, query?: ScanQuery): ScanQuery | undefined {
+    if (!query || query.prefix === undefined) return query;
+    return { ...query, prefix: this.#key(host, store, query.prefix) };
+  }
+
+  async #get<T = Doc>(host: HostId, store: StoreName, key: string): Promise<T | undefined> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readonly');
     const done = transactionDone(tx);
-    const result = (await requestResult<T | undefined>(tx.objectStore(store).get(key))) ?? undefined;
+    const result =
+      (await requestResult<T | undefined>(tx.objectStore(store).get(this.#key(host, store, key)))) ??
+      undefined;
     await done;
     return result;
   }
 
-  async #getMany<T = Doc>(store: StoreName, keys: string[]): Promise<Array<T | undefined>> {
+  async #getMany<T = Doc>(
+    host: HostId,
+    store: StoreName,
+    keys: string[],
+  ): Promise<Array<T | undefined>> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readonly');
     // The completion listener must be attached before the requests settle, or
     // a fast transaction could finish before anyone is listening.
     const done = transactionDone(tx);
     const objectStore = tx.objectStore(store);
-    const rows = await Promise.all(keys.map((key) => requestResult<T | undefined>(objectStore.get(key))));
+    const rows = await Promise.all(
+      keys.map((key) => requestResult<T | undefined>(objectStore.get(this.#key(host, store, key)))),
+    );
     await done;
     return rows;
   }
 
-  async #scan<T = Doc>(store: StoreName, query?: ScanQuery): Promise<T[]> {
+  async #scan<T = Doc>(host: HostId, store: StoreName, query?: ScanQuery): Promise<T[]> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readonly');
     const done = transactionDone(tx);
     const rows = (await requestResult<Doc[]>(tx.objectStore(store).getAll())) ?? [];
     await done;
+    const physical = this.#query(host, store, query);
     const keyPath = KEY_PATHS[store];
-    const filtered = rows.filter((doc) => matchesQuery(doc, keyPath, query)) as T[];
-    return applyLimit(filtered, query);
+    const filtered = rows.filter(
+      (doc) => this.#owns(host, store, doc) && matchesQuery(doc, keyPath, physical),
+    ) as T[];
+    return applyLimit(filtered, physical);
   }
 
-  async #put<T extends Doc>(store: StoreName, docs: T[]): Promise<void> {
+  async #put<T extends Doc>(host: HostId, store: StoreName, docs: T[]): Promise<void> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readwrite');
     const done = transactionDone(tx);
     try {
       const objectStore = tx.objectStore(store);
       for (const doc of docs) {
-        if (docKey(store, doc) === undefined) {
-          throw new Error(`IndexedDbStorage.put: ${store} document is missing key path "${KEY_PATHS[store]}"`);
+        const raw = docKey(store, doc);
+        if (raw === undefined) {
+          throw new Error(
+            `IndexedDbStorage.put: ${store} document is missing key path "${RAW_KEY_PATHS[store]}"`,
+          );
         }
-        objectStore.put(doc);
+        objectStore.put(this.#stamp(host, store, raw, doc));
       }
     } catch (error) {
       abortQuietly(tx);
@@ -187,13 +330,13 @@ export class IndexedDbStorage implements StoragePort {
     await done;
   }
 
-  async #remove(store: StoreName, keys: string[]): Promise<void> {
+  async #remove(host: HostId, store: StoreName, keys: string[]): Promise<void> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readwrite');
     const done = transactionDone(tx);
     try {
       const objectStore = tx.objectStore(store);
-      for (const key of keys) objectStore.delete(key);
+      for (const key of keys) objectStore.delete(this.#key(host, store, key));
     } catch (error) {
       abortQuietly(tx);
       await done.catch(() => undefined);
@@ -208,7 +351,7 @@ export class IndexedDbStorage implements StoragePort {
    * write inside a live IndexedDB transaction (an `await` between the two lets
    * the transaction auto-commit).
    */
-  async #commitEvents(mutations: Mutation[], upToSeq: number): Promise<void> {
+  async #commitEvents(host: HostId, mutations: Mutation[], upToSeq: number): Promise<void> {
     if (!Number.isInteger(upToSeq) || upToSeq < 0) {
       throw new Error('commitEvents: upToSeq must be a non-negative integer');
     }
@@ -225,16 +368,23 @@ export class IndexedDbStorage implements StoragePort {
           if (!mutation.doc || typeof mutation.doc !== 'object') {
             throw new Error('commitEvents: put mutation without a document');
           }
-          objectStore.put(mutation.doc as Doc);
+          // `Mutation.key` is the raw business key; the view maps it on the way in.
+          const doc = mutation.doc as Doc;
+          const raw = mutation.key || docKey(mutation.store, doc);
+          if (!raw) throw new Error(`commitEvents: key is required for ${mutation.store}`);
+          objectStore.put(this.#stamp(host, mutation.store, raw, doc));
         } else {
-          objectStore.delete(mutation.key);
+          objectStore.delete(this.#key(host, mutation.store, mutation.key));
         }
       }
       const cursorStore = tx.objectStore('stream_cursors');
-      const current = cursorStore.get(STREAM_ID);
+      const current = cursorStore.get(this.#key(host, 'stream_cursors', STREAM_ID));
       current.onsuccess = () => {
         const previous = current.result as CursorDoc | undefined;
-        cursorStore.put(advanceCursorDoc(previous, upToSeq, this.#now()));
+        const next = advanceCursorDoc(previous, upToSeq, this.#now());
+        cursorStore.put(
+          this.#stamp(host, 'stream_cursors', STREAM_ID, next as unknown as Doc),
+        );
       };
     } catch (error) {
       abortQuietly(tx);
@@ -244,25 +394,30 @@ export class IndexedDbStorage implements StoragePort {
     await done;
   }
 
-  async #getCursor(): Promise<CursorDoc | undefined> {
-    return (await this.#get<CursorDoc>('stream_cursors', STREAM_ID)) ?? undefined;
+  async #getCursor(host: HostId): Promise<CursorDoc | undefined> {
+    const doc = await this.#get<Doc>(host, 'stream_cursors', STREAM_ID);
+    if (!doc) return undefined;
+    const cursor = { ...doc };
+    delete cursor.storage_key;
+    delete cursor.host_id;
+    return cursor as unknown as CursorDoc;
   }
 
-  async #setCursor(patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
+  async #setCursor(host: HostId, patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
     const now = this.#now();
-    const current = (await this.#getCursor()) ?? emptyCursorDoc(now);
+    const current = (await this.#getCursor(host)) ?? emptyCursorDoc(now);
     const next = clampCursorDoc({ ...current, ...patch, stream_id: STREAM_ID }, now);
-    await this.#put('stream_cursors', [next as unknown as Doc]);
+    await this.#put(host, 'stream_cursors', [next as unknown as Doc]);
     return next;
   }
 
-  async #loadSession(sessionId: string): Promise<SessionBundle | undefined> {
+  async #loadSession(host: HostId, sessionId: string): Promise<SessionBundle | undefined> {
     const [session, messages, parts, runtime, history] = await Promise.all([
-      this.#get('sessions', sessionId),
-      this.#scan('messages', { equals: { session_id: sessionId } }),
-      this.#scan('parts', { equals: { session_id: sessionId } }),
-      this.#get('session_runtime', sessionId),
-      this.#get('history', sessionId),
+      this.#get(host, 'sessions', sessionId),
+      this.#scan(host, 'messages', { equals: { session_id: sessionId } }),
+      this.#scan(host, 'parts', { equals: { session_id: sessionId } }),
+      this.#get(host, 'session_runtime', sessionId),
+      this.#get(host, 'history', sessionId),
     ]);
     if (!session && messages.length === 0 && parts.length === 0) return undefined;
     return {
@@ -274,14 +429,17 @@ export class IndexedDbStorage implements StoragePort {
     };
   }
 
-  async #count(store: StoreName, query?: ScanQuery): Promise<number> {
+  async #count(host: HostId, store: StoreName, query?: ScanQuery): Promise<number> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readonly');
     const done = transactionDone(tx);
     const rows = (await requestResult<Doc[]>(tx.objectStore(store).getAll())) ?? [];
     await done;
+    const physical = this.#query(host, store, query);
     const keyPath = KEY_PATHS[store];
-    return rows.filter((doc) => matchesQuery(doc, keyPath, query)).length;
+    return rows.filter(
+      (doc) => this.#owns(host, store, doc) && matchesQuery(doc, keyPath, physical),
+    ).length;
   }
 
   async quota(): Promise<{ usageBytes: number; quotaBytes: number }> {
@@ -324,23 +482,93 @@ export class IndexedDbStorage implements StoragePort {
 function openDatabase(factory: IDBFactory, name: string, version: number): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = factory.open(name, version);
+    let upgradeError: Error | null = null;
     request.onupgradeneeded = () => {
-      const db = request.result;
-      for (const store of STORE_NAMES) {
-        const objectStore = db.objectStoreNames.contains(store)
-          ? request.transaction!.objectStore(store)
-          : db.createObjectStore(store, { keyPath: KEY_PATHS[store] });
-        for (const index of SCHEMA_INDEXES[store] ?? []) {
-          if (!objectStore.indexNames.contains(index.name)) {
-            objectStore.createIndex(index.name, index.keyPath as string | string[]);
-          }
+      try {
+        upgradeSchema(request.result, request.transaction!, (error) => {
+          upgradeError = error;
+        });
+      } catch (error) {
+        upgradeError = error instanceof Error ? error : new Error(String(error));
+        try {
+          request.transaction?.abort();
+        } catch {
+          // Already aborting; the captured error is the one worth reporting.
         }
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error(`could not open IndexedDB "${name}"`));
+    request.onerror = () =>
+      reject(upgradeError ?? request.error ?? new Error(`could not open IndexedDB "${name}"`));
     request.onblocked = () => reject(new Error(`IndexedDB "${name}" is blocked by another tab`));
   });
+}
+
+/**
+ * v3 upgrade, in the order the schema contract states:
+ *   1. create the four account-wide stores only when the database is new;
+ *   2. delete the 17 rebuilt stores if they exist (the v2 → v3 wipe);
+ *   3. recreate them with the v3 key path and their host-prefixed indexes;
+ *   4. create the `hosts` registry;
+ *   5. materialise `parts.identity_key` (unique + sparse) — only onto an empty
+ *      store, verified by `count()`, never assumed;
+ *   6. stamp `meta.schema_version = 3`.
+ *
+ * Step 1 is an addition to the frozen order: a *brand-new* database also needs
+ * the retained stores, and skipping them would make `keys`/`meta` unreachable.
+ */
+function upgradeSchema(
+  db: IDBDatabase,
+  tx: IDBTransaction,
+  fail: (error: Error) => void,
+): void {
+  for (const store of RETAINED_STORES) {
+    if (!db.objectStoreNames.contains(store)) {
+      db.createObjectStore(store, { keyPath: KEY_PATHS[store] });
+    }
+  }
+
+  for (const store of REBUILT_STORES) {
+    if (db.objectStoreNames.contains(store)) db.deleteObjectStore(store);
+  }
+
+  for (const store of REBUILT_STORES) {
+    const objectStore = db.createObjectStore(store, { keyPath: KEY_PATHS[store] });
+    for (const index of SCHEMA_INDEXES[store] ?? []) {
+      objectStore.createIndex(index.name, index.keyPath, index.options as IDBIndexParameters);
+    }
+  }
+
+  if (!db.objectStoreNames.contains('hosts')) {
+    db.createObjectStore('hosts', { keyPath: 'host_id' });
+  }
+
+  // `identity_key` is UNIQUE, so it may only be created on an empty store. v3
+  // wipes `parts`, so this always holds — but assert it rather than assume it:
+  // a non-empty store means the upgrade path is wrong and must fail loudly.
+  const parts = tx.objectStore('parts');
+  const count = parts.count();
+  count.onsuccess = () => {
+    if (count.result !== 0) {
+      fail(
+        new Error(
+          `IndexedDB v3: refusing to create unique index parts.identity_key over ${count.result} rows`,
+        ),
+      );
+      try {
+        tx.abort();
+      } catch {
+        // Already aborting; `openDatabase` rejects with the captured error.
+      }
+      return;
+    }
+    parts.createIndex('identity_key', 'identity_key', {
+      unique: true,
+      sparse: true,
+    } as IDBIndexParameters);
+  };
+
+  tx.objectStore('meta').put({ key: 'schema_version', value: DB_VERSION });
 }
 
 function requestResult<T>(request: IDBRequest): Promise<T> {

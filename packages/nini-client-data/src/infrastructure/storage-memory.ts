@@ -11,7 +11,15 @@ import type {
   SessionBundle,
   StoreName,
 } from '../domain/types';
-import { docKey, KEY_PATHS, STORE_NAMES } from '../domain/types';
+import {
+  docKey,
+  HOST_SCOPED_STORES,
+  KEY_PATHS,
+  RAW_KEY_PATHS,
+  STORAGE_KEY_STORES,
+  STORE_NAMES,
+  keyOf,
+} from '../domain/types';
 
 type Doc = Record<string, unknown>;
 
@@ -33,18 +41,19 @@ export interface MemoryStorageOptions {
  * `commitEvents` stages every mutation on copy-on-write maps and only swaps
  * them in once the cursor row is ready.
  *
- * Data access is only reachable through `for(host)`. r1 (`slice 0`) views
- * remember their `host` but **ignore it in every key**, so all hosts share the
- * same rows; slice 2 threads `storage_key` through `#get`/`#put`/… and the
- * binding becomes real. The private methods keep the data operations off the
+ * Data access is only reachable through `for(host)`. Schema v3 makes the host
+ * binding real: the 14 `STORAGE_KEY_STORES` are keyed by `<host>:<raw>` and
+ * carry `storage_key` + `host_id`; `outbox`/`user_actions`/`mismatches` keep
+ * their key and carry `host_id`; `meta`/`keys`/`hosts`/`user_prefs`/`projects`
+ * pass through untouched. The private methods keep the data operations off the
  * base port (`StoragePort` has no `get`), so a view is a real object forwarding
  * to its owner — never `Object.create(view)`, which would throw on the
  * `#private` fields.
  */
 export class MemoryStorage implements StoragePort {
+  /** Physical key (see `#key`) → document, per store. */
   readonly #data = new Map<StoreName, Map<string, Doc>>();
   readonly #views = new Map<HostId, HostStorage>();
-  #cursor: CursorDoc | null = null;
   #scope: AccountScope | null = null;
   #closed = false;
   #now: () => string;
@@ -63,63 +72,138 @@ export class MemoryStorage implements StoragePort {
   }
 
   /**
-   * One view per host, created once and reused. `host` is stored on the view and
-   * deliberately **not used** in any key computation in r1.
+   * One view per host, created once and reused. The view keeps its host and
+   * forwards it to every private operation, which is where the key mapping
+   * happens.
    */
   for(host: HostId): HostStorage {
     const existing = this.#views.get(host);
     if (existing) return existing;
     const view: HostStorage = {
       host,
-      get: <T = Doc>(store: StoreName, key: string) => this.#get<T>(store, key),
-      getMany: <T = Doc>(store: StoreName, keys: string[]) => this.#getMany<T>(store, keys),
-      scan: <T = Doc>(store: StoreName, query?: ScanQuery) => this.#scan<T>(store, query),
-      put: <T extends Doc>(store: StoreName, docs: T[]) => this.#put(store, docs),
-      remove: (store: StoreName, keys: string[]) => this.#remove(store, keys),
+      get: <T = Doc>(store: StoreName, key: string) => this.#get<T>(host, store, key),
+      getMany: <T = Doc>(store: StoreName, keys: string[]) => this.#getMany<T>(host, store, keys),
+      scan: <T = Doc>(store: StoreName, query?: ScanQuery) => this.#scan<T>(host, store, query),
+      put: <T extends Doc>(store: StoreName, docs: T[]) => this.#put(host, store, docs),
+      remove: (store: StoreName, keys: string[]) => this.#remove(host, store, keys),
       commitEvents: (mutations: Mutation[], upToSeq: number) =>
-        this.#commitEvents(mutations, upToSeq),
-      getCursor: () => this.#getCursor(),
-      setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(patch),
-      loadSession: (sessionId: string) => this.#loadSession(sessionId),
-      count: (store: StoreName, query?: ScanQuery) => this.#count(store, query),
+        this.#commitEvents(host, mutations, upToSeq),
+      getCursor: () => this.#getCursor(host),
+      setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(host, patch),
+      loadSession: (sessionId: string) => this.#loadSession(host, sessionId),
+      count: (store: StoreName, query?: ScanQuery) => this.#count(host, store, query),
     };
     this.#views.set(host, view);
     return view;
   }
 
-  async #get<T = Doc>(store: StoreName, key: string): Promise<T | undefined> {
-    return this.#store(store).get(key) as T | undefined;
+  async hosts(): Promise<readonly HostId[]> {
+    this.#assertOpen();
+    const rows = this.#store('hosts');
+    const hosts: HostId[] = [];
+    for (const row of rows.values()) {
+      const id = row[RAW_KEY_PATHS.hosts];
+      if (typeof id === 'string') hosts.push(id as HostId);
+    }
+    return hosts;
   }
 
-  async #getMany<T = Doc>(store: StoreName, keys: string[]): Promise<Array<T | undefined>> {
+  async deleteHost(host: HostId): Promise<{ deleted: number }> {
+    this.#assertOpen();
+    let deleted = 0;
+    for (const store of HOST_SCOPED_STORES) {
+      const map = this.#store(store);
+      const doomed: string[] = [];
+      for (const [key, doc] of map) {
+        if (doc.host_id === host) doomed.push(key);
+      }
+      for (const key of doomed) {
+        map.delete(key);
+        deleted += 1;
+      }
+    }
+    if (this.#store('hosts').delete(String(host))) deleted += 1;
+    return { deleted };
+  }
+
+  /* ------------------------------------------------------------- internals */
+
+  /**
+   * The one key mapping. `stream_cursors` is the single exemption: its
+   * `storage_key` is the host itself (`'host0'`, no colon) — one cursor row per
+   * host, not one row per business key — so `keyOf` is deliberately skipped and
+   * `getCursor`/`setCursor` never parse a prefixed key.
+   */
+  #key(host: HostId, store: StoreName, raw: string): string {
+    if (!STORAGE_KEY_STORES.has(store)) return raw;
+    if (store === 'stream_cursors') return String(host);
+    return keyOf(host, raw);
+  }
+
+  /** Add `host_id` (+ `storage_key` for keyed stores) to a row on the way in. */
+  #stamp(host: HostId, store: StoreName, raw: string, doc: Doc): Doc {
+    if (!HOST_SCOPED_STORES.has(store)) return clone(doc);
+    return {
+      ...clone(doc),
+      host_id: host,
+      ...(STORAGE_KEY_STORES.has(store) ? { storage_key: this.#key(host, store, raw) } : {}),
+    };
+  }
+
+  /** Does `doc` belong to this view's partition? Account-wide stores: yes. */
+  #owns(host: HostId, store: StoreName, doc: Doc): boolean {
+    if (!HOST_SCOPED_STORES.has(store)) return true;
+    if (STORAGE_KEY_STORES.has(store)) {
+      const raw = doc[RAW_KEY_PATHS[store]];
+      const expected = this.#key(host, store, raw === undefined || raw === null ? '' : String(raw));
+      return doc.storage_key === expected;
+    }
+    return doc.host_id === host;
+  }
+
+  /** A raw `prefix` becomes a physical one; account-wide stores are unchanged. */
+  #query(host: HostId, store: StoreName, query?: ScanQuery): ScanQuery | undefined {
+    if (!query || query.prefix === undefined) return query;
+    return { ...query, prefix: this.#key(host, store, query.prefix) };
+  }
+
+  async #get<T = Doc>(host: HostId, store: StoreName, key: string): Promise<T | undefined> {
+    return this.#store(store).get(this.#key(host, store, key)) as T | undefined;
+  }
+
+  async #getMany<T = Doc>(host: HostId, store: StoreName, keys: string[]): Promise<Array<T | undefined>> {
     const map = this.#store(store);
-    return keys.map((key) => map.get(key) as T | undefined);
+    return keys.map((key) => map.get(this.#key(host, store, key)) as T | undefined);
   }
 
-  async #scan<T = Doc>(store: StoreName, query?: ScanQuery): Promise<T[]> {
+  async #scan<T = Doc>(host: HostId, store: StoreName, query?: ScanQuery): Promise<T[]> {
+    const physical = this.#query(host, store, query);
     const keyPath = KEY_PATHS[store];
     const map = this.#store(store);
     const rows: T[] = [];
     for (const doc of map.values()) {
-      if (matchesQuery(doc, keyPath, query)) rows.push(doc as T);
+      if (!this.#owns(host, store, doc)) continue;
+      if (matchesQuery(doc, keyPath, physical)) rows.push(doc as T);
     }
-    return applyLimit(rows, query);
+    return applyLimit(rows, physical);
   }
 
-  async #put<T extends Doc>(store: StoreName, docs: T[]): Promise<void> {
+  async #put<T extends Doc>(host: HostId, store: StoreName, docs: T[]): Promise<void> {
     const map = this.#store(store);
     for (const doc of docs) {
-      const key = docKey(store, doc);
-      if (key === undefined) {
-        throw new Error(`MemoryStorage.put: ${store} document is missing key path "${KEY_PATHS[store]}"`);
+      const raw = docKey(store, doc);
+      if (raw === undefined) {
+        throw new Error(
+          `MemoryStorage.put: ${store} document is missing key path "${RAW_KEY_PATHS[store]}"`,
+        );
       }
-      map.set(key, clone(doc));
+      map.set(this.#key(host, store, raw), this.#stamp(host, store, raw, doc));
     }
   }
 
-  async #remove(store: StoreName, keys: string[]): Promise<void> {
+  async #remove(host: HostId, store: StoreName, keys: string[]): Promise<void> {
     const map = this.#store(store);
-    for (const key of keys) map.delete(key);
+    for (const key of keys) map.delete(this.#key(host, store, key));
   }
 
   /**
@@ -128,7 +212,7 @@ export class MemoryStorage implements StoragePort {
    * staging leaves the live maps untouched, so a crash cannot persist data
    * without its `persisted_seq` (or vice versa).
    */
-  async #commitEvents(mutations: Mutation[], upToSeq: number): Promise<void> {
+  async #commitEvents(host: HostId, mutations: Mutation[], upToSeq: number): Promise<void> {
     this.#assertOpen();
     if (!Number.isInteger(upToSeq) || upToSeq < 0) {
       throw new Error('commitEvents: upToSeq must be a non-negative integer');
@@ -156,45 +240,65 @@ export class MemoryStorage implements StoragePort {
         if (!doc || typeof doc !== 'object') {
           throw new Error('commitEvents: put mutation without a document');
         }
-        const key = mutation.key || docKey(mutation.store, doc);
-        if (!key) {
+        // `Mutation.key` is the raw business key; the view maps it on the way in.
+        const raw = mutation.key || docKey(mutation.store, doc);
+        if (!raw) {
           throw new Error(`commitEvents: key is required for ${mutation.store}`);
         }
-        map.set(key, clone(doc));
+        map.set(
+          this.#key(host, mutation.store, raw),
+          this.#stamp(host, mutation.store, raw, doc),
+        );
       } else {
-        map.delete(mutation.key);
+        map.delete(this.#key(host, mutation.store, mutation.key));
       }
     }
 
-    const stagedCursor = advanceCursorDoc(this.#cursor ?? undefined, upToSeq, this.#now());
-    stage('stream_cursors').set(stagedCursor.stream_id, stagedCursor as unknown as Doc);
+    const stagedCursor = advanceCursorDoc(this.#cursorRow(host), upToSeq, this.#now());
+    stage('stream_cursors').set(
+      this.#key(host, 'stream_cursors', stagedCursor.stream_id),
+      this.#stamp(host, 'stream_cursors', stagedCursor.stream_id, stagedCursor as unknown as Doc),
+    );
 
     for (const [store, docs] of staged) this.#data.set(store, docs);
-    this.#cursor = stagedCursor;
   }
 
-  async #getCursor(): Promise<CursorDoc | undefined> {
+  async #getCursor(host: HostId): Promise<CursorDoc | undefined> {
     this.#assertOpen();
-    return this.#cursor ? { ...this.#cursor } : undefined;
+    return this.#cursorRow(host);
   }
 
-  async #setCursor(patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
+  async #setCursor(host: HostId, patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
     this.#assertOpen();
     const now = this.#now();
-    const base = this.#cursor ?? emptyCursorDoc(now);
+    const base = this.#cursorRow(host) ?? emptyCursorDoc(now);
     const next = clampCursorDoc({ ...base, ...patch, stream_id: base.stream_id }, now);
-    this.#cursor = next;
-    this.#store('stream_cursors').set(next.stream_id, next as unknown as Doc);
-    return { ...next };
+    this.#store('stream_cursors').set(
+      this.#key(host, 'stream_cursors', next.stream_id),
+      this.#stamp(host, 'stream_cursors', next.stream_id, next as unknown as Doc),
+    );
+    return next;
   }
 
-  async #loadSession(sessionId: string): Promise<SessionBundle | undefined> {
+  /** The cursor row of one host, without the physical key columns. */
+  #cursorRow(host: HostId): CursorDoc | undefined {
+    const doc = this.#store('stream_cursors').get(
+      this.#key(host, 'stream_cursors', 'global'),
+    );
+    if (!doc) return undefined;
+    const cursor = { ...doc };
+    delete cursor.storage_key;
+    delete cursor.host_id;
+    return cursor as unknown as CursorDoc;
+  }
+
+  async #loadSession(host: HostId, sessionId: string): Promise<SessionBundle | undefined> {
     this.#assertOpen();
-    const session = await this.#get('sessions', sessionId);
-    const messages = await this.#scan('messages', { equals: { session_id: sessionId } });
-    const parts = await this.#scan('parts', { equals: { session_id: sessionId } });
-    const runtime = await this.#get('session_runtime', sessionId);
-    const history = await this.#get('history', sessionId);
+    const session = await this.#get(host, 'sessions', sessionId);
+    const messages = await this.#scan(host, 'messages', { equals: { session_id: sessionId } });
+    const parts = await this.#scan(host, 'parts', { equals: { session_id: sessionId } });
+    const runtime = await this.#get(host, 'session_runtime', sessionId);
+    const history = await this.#get(host, 'history', sessionId);
     if (!session && messages.length === 0 && parts.length === 0) return undefined;
     return {
       ...(session ? { session } : {}),
@@ -205,11 +309,13 @@ export class MemoryStorage implements StoragePort {
     };
   }
 
-  async #count(store: StoreName, query?: ScanQuery): Promise<number> {
+  async #count(host: HostId, store: StoreName, query?: ScanQuery): Promise<number> {
+    const physical = this.#query(host, store, query);
     const keyPath = KEY_PATHS[store];
     let total = 0;
     for (const doc of this.#store(store).values()) {
-      if (matchesQuery(doc, keyPath, query)) total += 1;
+      if (!this.#owns(host, store, doc)) continue;
+      if (matchesQuery(doc, keyPath, physical)) total += 1;
     }
     return total;
   }
@@ -226,14 +332,12 @@ export class MemoryStorage implements StoragePort {
   async wipeScope(): Promise<void> {
     this.#assertOpen();
     this.#data.clear();
-    this.#cursor = null;
   }
 
   async close(): Promise<void> {
     this.#closed = true;
     this.#scope = null;
     this.#data.clear();
-    this.#cursor = null;
   }
 
   #store(store: StoreName): Map<string, Doc> {

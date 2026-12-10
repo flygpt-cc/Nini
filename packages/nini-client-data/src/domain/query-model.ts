@@ -173,9 +173,8 @@ export function comparePartSeq(a: unknown, b: unknown): number {
  * `ordinal` is **not** part of the protocol (`Part` = id / message_id / type /
  * text / tool / state), so this comparator no longer references it — reading it
  * made the seq term always 0 and the order fall through to a string compare
- * that put `oc_msg_x:10` before `oc_msg_x:2`. The now-useless
- * `parts.message_ordinal` index is cleaned up in S0 (it needs an IndexedDB
- * version migration, so it is not removed here).
+ * that put `oc_msg_x:10` before `oc_msg_x:2`. The now-useless ordinal index on
+ * `parts` is dropped by the schema-v3 rebuild (S0/2a).
  *
  * The final `compareStrings(id)` keeps the order total: `comparePartSeq`
  * declines (returns 0) whenever the ids are not the same `<prefix>:<n>` shape.

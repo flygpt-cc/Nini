@@ -2,10 +2,11 @@
  * A small IndexedDB double for the `storage-indexeddb` tests.
  *
  * It implements only the surface `IndexedDbStorage` uses: `open` +
- * `onupgradeneeded`, `createObjectStore` / `createIndex`, `transaction`,
- * `objectStore().put/get/getAll/delete/clear`, and `oncomplete` / `onerror` /
- * `onabort`. It is faithful on the two properties the storage contract leans
- * on:
+ * `onupgradeneeded` (including version bumps and `deleteObjectStore`),
+ * `createObjectStore` / `createIndex`, `transaction`,
+ * `objectStore().put/get/getAll/delete/clear/count`, and `oncomplete` /
+ * `onerror` / `onabort`. It is faithful on the two properties the storage
+ * contract leans on:
  *
  *   1. a transaction is a unit — writes are staged and only applied on
  *      `complete`; `abort()` (or a failed request) discards them, and a new
@@ -14,8 +15,10 @@
  *      allowed to complete, so a write queued from a read handler stays inside
  *      the same transaction (the read-then-write cursor pattern).
  *
+ * Schema tests also need to read the result back, hence `inspect()`.
+ *
  * It is not a general IndexedDB implementation: no cursors, no key ranges, no
- * indexes, no multi-process locking.
+ * multi-process locking.
  */
 
 export function createFakeIndexedDB() {
@@ -35,19 +38,56 @@ export function createFakeIndexedDB() {
     };
     queueMicrotask(() => {
       let record = databases.get(name);
-      const isNew = !record;
       if (!record) {
         // The data outlives a connection: closing a db and reopening it must
         // read the same rows, exactly like a browser restart.
-        record = { version: 1, stores: new Map() };
+        record = { version: 0, stores: new Map() };
         databases.set(name, record);
       }
+      const target = Math.max(version, 1);
+      const needsUpgrade = target > record.version;
+      const snapshot = needsUpgrade ? snapshotStores(record.stores) : null;
       const db = createDatabase(name, record);
-      db.version = Math.max(db.version, version);
+      db.version = target;
       request.result = db;
-      request.transaction = { objectStore: (storeName) => record.stores.get(storeName)._api() };
-      if (isNew && request.onupgradeneeded) request.onupgradeneeded({ target: request });
-      request.onsuccess?.({ target: request });
+
+      let aborted = false;
+      let upgradeFailure = null;
+      request.transaction = {
+        objectStore(storeName) {
+          const meta = record.stores.get(storeName);
+          if (!meta) throw new Error(`NotFoundError: ${storeName}`);
+          return upgradeStoreApi(meta);
+        },
+        abort() {
+          aborted = true;
+        },
+        error: null,
+      };
+
+      if (needsUpgrade) {
+        try {
+          request.onupgradeneeded?.({ target: request });
+        } catch (error) {
+          upgradeFailure = error;
+          aborted = true;
+        }
+      }
+
+      // A microtask boundary, not an immediate call: the upgrade's own
+      // `count().onsuccess` (e.g. before `parts.identity_key`) must run first,
+      // exactly like a real upgrade transaction's request queue.
+      queueMicrotask(() => {
+        if (aborted || upgradeFailure) {
+          if (snapshot) restoreStores(record.stores, snapshot);
+          else record.stores.clear();
+          request.error = upgradeFailure ?? new Error('AbortError: upgrade aborted');
+          request.onerror?.({ target: request });
+          return;
+        }
+        record.version = target;
+        request.onsuccess?.({ target: request });
+      });
     });
     return request;
   }
@@ -61,6 +101,29 @@ export function createFakeIndexedDB() {
     },
     databaseNames() {
       return [...databases.keys()];
+    },
+    /**
+     * Read the persisted schema back: `version`, every store's key path, its
+     * indexes (with `unique` / `sparse`) and its rows. Used by the v2 → v3
+     * migration drill to assert what the upgrade actually built.
+     */
+    inspect(name) {
+      const record = databases.get(name);
+      if (!record) return undefined;
+      const stores = {};
+      for (const [storeName, meta] of record.stores) {
+        stores[storeName] = {
+          keyPath: meta.keyPath,
+          indexes: [...meta.indexes].map(([indexName, index]) => ({
+            name: indexName,
+            keyPath: index.keyPath,
+            unique: !!index.unique,
+            sparse: !!index.sparse,
+          })),
+          docs: [...meta.docs.values()].map((doc) => clone(doc)),
+        };
+      }
+      return { version: record.version, stores };
     },
   };
   return factory;
@@ -78,14 +141,15 @@ export function createFakeIndexedDB() {
       },
       createObjectStore(storeName, options = {}) {
         if (record.stores.has(storeName)) throw new Error(`ConstraintError: ${storeName} exists`);
-        const meta = {
-          keyPath: options.keyPath,
-          docs: new Map(),
-          indexes: new Map(),
-        };
-        meta._api = () => upgradeStoreApi(meta);
+        const meta = makeMeta(options.keyPath);
         record.stores.set(storeName, meta);
         return upgradeStoreApi(meta);
+      },
+      deleteObjectStore(storeName) {
+        if (!record.stores.has(storeName)) {
+          throw new Error(`NotFoundError: ${storeName} does not exist`);
+        }
+        record.stores.delete(storeName);
       },
       transaction(names, mode = 'readonly') {
         if (db.closed) throw new Error('InvalidStateError: database is closed');
@@ -101,12 +165,65 @@ export function createFakeIndexedDB() {
     return db;
   }
 
+  function makeMeta(keyPath) {
+    const meta = {
+      keyPath,
+      docs: new Map(),
+      indexes: new Map(),
+    };
+    meta._api = () => upgradeStoreApi(meta);
+    return meta;
+  }
+
+  function snapshotStores(stores) {
+    const snapshot = new Map();
+    for (const [name, meta] of stores) {
+      snapshot.set(name, {
+        keyPath: meta.keyPath,
+        docs: new Map(meta.docs),
+        indexes: new Map(meta.indexes),
+      });
+    }
+    return snapshot;
+  }
+
+  function restoreStores(stores, snapshot) {
+    stores.clear();
+    for (const [name, saved] of snapshot) {
+      const meta = makeMeta(saved.keyPath);
+      meta.docs = saved.docs;
+      meta.indexes = saved.indexes;
+      stores.set(name, meta);
+    }
+  }
+
+  /** The store handle available inside an upgrade transaction. */
   function upgradeStoreApi(meta) {
     return {
       indexNames: { contains: (indexName) => meta.indexes.has(indexName) },
-      createIndex(indexName, keyPath) {
-        meta.indexes.set(indexName, { keyPath });
+      createIndex(indexName, keyPath, options = {}) {
+        meta.indexes.set(indexName, {
+          keyPath,
+          unique: !!options.unique,
+          sparse: !!options.sparse,
+        });
         return { name: indexName };
+      },
+      count() {
+        const request = { result: undefined, error: null, onsuccess: null, onerror: null };
+        queueMicrotask(() => {
+          request.result = meta.docs.size;
+          request.onsuccess?.({ target: request });
+        });
+        return request;
+      },
+      put(doc) {
+        const key = doc?.[meta.keyPath];
+        if (key === undefined || key === null) {
+          throw new Error(`DataError: key path "${meta.keyPath}" produced no value`);
+        }
+        meta.docs.set(String(key), clone(doc));
+        return { result: key };
       },
     };
   }

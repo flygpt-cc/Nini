@@ -36,16 +36,62 @@ export const STORE_NAMES = [
   'mismatches',
   // KeyStorePort backing store on Web/desktop; not a domain collection (§6.1).
   'keys',
+  /**
+   * Host registry (§6.2 v3): one row per host ever written to this account
+   * database. `keyPath = host_id`; it carries no `account_id` namespace of its
+   * own — the database name *is* the account (§6.2). Only `StoragePort.hosts()`
+   * and `StoragePort.deleteHost()` read it.
+   */
+  'hosts',
 ] as const;
 
 export type StoreName = (typeof STORE_NAMES)[number];
 
 /**
- * Primary key of each collection (§4.2 / §6.2). `put(docs)` derives the key
- * from here, so a document that is missing its key path is a programming
- * error, never a silently random row.
+ * Partitions whose primary key is host-scoped (`storage_key`) since schema v3.
+ *
+ * The other stores either have a naturally global key (`keys`, `meta`, `hosts`,
+ * `user_prefs`, `projects`) or keep their own key and merely carry a `host_id`
+ * column (`outbox`, `user_actions`, `mismatches`).
  */
-export const KEY_PATHS: Readonly<Record<StoreName, string>> = {
+export const STORAGE_KEY_STORES: ReadonlySet<StoreName> = new Set<StoreName>([
+  'sessions',
+  'messages',
+  'parts',
+  'session_runtime',
+  'turns',
+  'history',
+  'permissions',
+  'queue_items',
+  'stream_cursors',
+  'drafts',
+  'read_cursors',
+  'scroll_anchors',
+  'favorites',
+  'recent_sessions',
+]);
+
+/**
+ * The 17 stores that belong to a host partition and therefore carry `host_id`.
+ * `deleteHost` sweeps exactly this set; `meta` / `keys` / `hosts` / `user_prefs`
+ * / `projects` are account-wide and deliberately untouched.
+ */
+export const HOST_SCOPED_STORES: ReadonlySet<StoreName> = new Set<StoreName>([
+  ...STORAGE_KEY_STORES,
+  'outbox',
+  'user_actions',
+  'mismatches',
+]);
+
+/**
+ * Business key of each collection (§4.2) — **unchanged by partitioning**.
+ *
+ * `parts` still has `id`, `sessions` still has `id`: those are protocol fields
+ * the renderer and the event applier address rows by. Since v3 the *physical*
+ * key is `storage_key` (below); `docKey` keeps returning the business key so
+ * `QueryEngine` mirrors never learn about hosts.
+ */
+export const RAW_KEY_PATHS: Readonly<Record<StoreName, string>> = {
   sessions: 'id',
   messages: 'id',
   parts: 'id',
@@ -67,7 +113,68 @@ export const KEY_PATHS: Readonly<Record<StoreName, string>> = {
   meta: 'key',
   mismatches: 'id',
   keys: 'key_id',
+  hosts: 'host_id',
 };
+
+/**
+ * Physical primary key of each collection (§6.2 v3). `put(docs)` materialises
+ * this column; a document missing the *business* key is still a programming
+ * error, never a silently random row.
+ */
+export const KEY_PATHS: Readonly<Record<StoreName, string>> = {
+  sessions: 'storage_key',
+  messages: 'storage_key',
+  parts: 'storage_key',
+  session_runtime: 'storage_key',
+  turns: 'storage_key',
+  history: 'storage_key',
+  permissions: 'storage_key',
+  queue_items: 'storage_key',
+  stream_cursors: 'storage_key',
+  outbox: 'client_request_id',
+  user_prefs: 'scope_key',
+  drafts: 'storage_key',
+  read_cursors: 'storage_key',
+  scroll_anchors: 'storage_key',
+  favorites: 'storage_key',
+  recent_sessions: 'storage_key',
+  user_actions: 'id',
+  projects: 'id',
+  meta: 'key',
+  mismatches: 'id',
+  keys: 'key_id',
+  hosts: 'host_id',
+};
+
+/** A raw (pre-v3) key was handed to `parseKey`: it carries no host prefix. */
+export class LegacyKeyError extends Error {
+  constructor(key: string) {
+    super(`storage key "${key}" has no "<host>:<raw>" prefix (legacy v2 key)`);
+    this.name = 'LegacyKeyError';
+  }
+}
+
+/**
+ * The one key mapping of the host partition: `<host>:<raw>`.
+ *
+ * `stream_cursors` is the single exemption and does **not** use this helper —
+ * its `storage_key` is the host itself (`'host0'`, no colon), because the
+ * cursor is one row per host rather than one row per business key. See the
+ * storage implementations' `#key` for the exemption.
+ */
+export function keyOf(host: HostId, raw: string): string {
+  return `${host}:${raw}`;
+}
+
+/**
+ * Inverse of {@link keyOf}. Only the **first** `:` splits host from raw: a
+ * business key is allowed to contain colons (`part:<message>:<seq>`).
+ */
+export function parseKey(key: string): { host: HostId; raw: string } {
+  const at = key.indexOf(':');
+  if (at <= 0) throw new LegacyKeyError(key);
+  return { host: key.slice(0, at) as HostId, raw: key.slice(at + 1) };
+}
 
 /** `stream_cursors` has exactly one row in v1: the global cursor (§5.2). */
 export const STREAM_ID = 'global';
@@ -77,13 +184,14 @@ export const STREAM_ID = 'global';
  *
  * Branded so a plain `string` can never be passed where a host is expected —
  * "which host's data is this?" must be answered at the call site, not defaulted.
- * r1 has a single shadow host; `HOST0` is its id and no key contains it yet
- * (`storage_key` arrives in slice 2). The brand lives in the domain layer, not
- * in `application`, so the port can name it without inverting the layering.
+ * r1 has a single shadow host (`HOST0`); schema v3 writes it into every row's
+ * `storage_key` / `host_id`, so the binding is real. The brand lives in the
+ * domain layer, not in `application`, so the port can name it without inverting
+ * the layering.
  */
 export type HostId = string & { readonly __host: unique symbol };
 
-/** The one host slice 0 knows about (all keys are still raw). */
+/** The one host r1 knows about. */
 export const HOST0 = 'host0' as HostId;
 
 /** Account namespace for one opened database (§6.2, §6.6). */
@@ -154,10 +262,15 @@ export interface SessionBundle {
   history?: Record<string, unknown>;
 }
 
-/** `put(docs)` needs the key of a document; `undefined` means "no key path". */
+/**
+ * `put(docs)` needs the **business** key of a document; `undefined` means
+ * "no key path". Host partitioning is invisible here on purpose: callers keep
+ * addressing rows by the protocol key, and the storage layer derives
+ * `storage_key` from it.
+ */
 export function docKey(store: StoreName, doc: unknown): string | undefined {
   if (!doc || typeof doc !== 'object') return undefined;
-  const value = (doc as Record<string, unknown>)[KEY_PATHS[store]];
+  const value = (doc as Record<string, unknown>)[RAW_KEY_PATHS[store]];
   if (typeof value === 'string') return value;
   if (typeof value === 'number') return String(value);
   return undefined;

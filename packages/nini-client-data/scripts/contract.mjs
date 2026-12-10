@@ -82,6 +82,9 @@ export function runStorageContract(label, createStorage, host0 = 'host0') {
       /** Lifecycle stays on the base port (§6.6 step 3 / restart tests). */
       wipeScope: () => base.wipeScope(),
       close: () => base.close(),
+      hosts: () => base.hosts(),
+      deleteHost: (host) => base.deleteHost(host),
+      viewFor: (host) => base.for(host),
     };
   };
 
@@ -238,6 +241,89 @@ export function runStorageContract(label, createStorage, host0 = 'host0') {
     assert.deepEqual(await storage.scan('sessions'), []);
     await storage.commitEvents([put('sessions', 'ses_2', sessionDoc(2, { id: 'ses_2' }))], 2);
     assert.equal((await storage.getCursor()).persisted_seq, 2);
+    await storage.close();
+  });
+
+  test(`${label}: host partitions are isolated and rows carry storage_key + host_id`, async () => {
+    const storage = await open();
+    const host1 = storage.viewFor(/** @type {any} */ ('host1'));
+    await storage.commitEvents(
+      [put('sessions', 'ses_1', sessionDoc(1, { id: 'ses_1' }))],
+      1,
+    );
+    await host1.put('sessions', [sessionDoc(2, { id: 'ses_1' })]);
+
+    // Same business key, two hosts: two physical rows.
+    assert.deepEqual(
+      (await storage.scan('sessions')).map((row) => row.id),
+      ['ses_1'],
+    );
+    assert.deepEqual(
+      (await host1.scan('sessions')).map((row) => row.id),
+      ['ses_1'],
+    );
+    const mine = await storage.get('sessions', 'ses_1');
+    assert.equal(mine.storage_key, `${host0}:ses_1`);
+    assert.equal(mine.host_id, host0);
+    assert.equal(mine.id, 'ses_1', 'the protocol key stays raw');
+
+    // A prefix is re-anchored to the view's partition, never global.
+    await storage.put('sessions', [
+      sessionDoc(3, { id: 'ses_b' }),
+      sessionDoc(4, { id: 'ses_c' }),
+    ]);
+    assert.deepEqual(
+      (await storage.scan('sessions', { prefix: 'ses_b' })).map((row) => row.id),
+      ['ses_b'],
+    );
+    assert.deepEqual(await host1.scan('sessions', { prefix: 'ses_b' }), []);
+    assert.equal(await storage.count('sessions'), 3, 'count is host-scoped too');
+
+    // Account-wide stores are passed through untouched: no host_id column.
+    const prefs = storage.viewFor(host0);
+    await prefs.put('user_prefs', [{ scope_key: 'global', theme: 'dark' }]);
+    const pref = await prefs.get('user_prefs', 'global');
+    assert.equal(pref.theme, 'dark');
+    assert.equal(pref.host_id, undefined, 'user_prefs is account-wide');
+    assert.equal(pref.storage_key, undefined);
+
+    // `stream_cursors` is the one exemption: storage_key is the host itself.
+    await storage.commitEvents([], 6);
+    const [cursorRow] = await storage.scan('stream_cursors');
+    assert.equal(cursorRow.stream_id, 'global');
+    assert.equal(cursorRow.storage_key, host0, 'no colon in the cursor key');
+    await storage.close();
+  });
+
+  test(`${label}: hosts() lists the registry and deleteHost sweeps one partition`, async () => {
+    const storage = await open();
+    assert.deepEqual(await storage.hosts(), [], 'a fresh scope has no hosts');
+
+    const host1 = storage.viewFor(/** @type {any} */ ('host1'));
+    await storage.put('hosts', [{ host_id: host0 }, { host_id: 'host1' }]);
+    assert.deepEqual([...(await storage.hosts())].sort(), ['host0', 'host1']);
+
+    await storage.put('sessions', [sessionDoc(1, { id: 'ses_0' })]);
+    await storage.put('messages', [messageDoc('msg_0', 1, NOW, { id: 'msg_0' })]);
+    await host1.put('sessions', [sessionDoc(2, { id: 'ses_1' })]);
+    await storage.put('user_prefs', [{ scope_key: 'global', theme: 'dark' }]);
+
+    const result = await storage.deleteHost(host0);
+    assert.equal(result.deleted, 3, '2 data rows + the registry row of host0');
+
+    assert.deepEqual(await storage.scan('sessions'), [], 'host0 rows are gone');
+    assert.deepEqual(await storage.scan('messages'), []);
+    assert.deepEqual(
+      (await host1.scan('sessions')).map((row) => row.id),
+      ['ses_1'],
+      'host1 survives untouched',
+    );
+    assert.deepEqual(await storage.hosts(), ['host1'], 'the registry row is deleted');
+    assert.equal(
+      (await storage.get('user_prefs', 'global')).theme,
+      'dark',
+      'account-wide stores survive deleteHost',
+    );
     await storage.close();
   });
 

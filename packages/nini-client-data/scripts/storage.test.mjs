@@ -42,7 +42,7 @@ const open = async (options = {}) => {
 
 runStorageContract('memory', () => new MemoryStorage({ now }), HOST0);
 
-test('r1: for(host) memoises one view per host and keys stay raw', async () => {
+test('v3: for(host) memoises a view and the key binding is real', async () => {
   const base = new MemoryStorage({ now });
   await base.open(scope);
 
@@ -54,10 +54,22 @@ test('r1: for(host) memoises one view per host and keys stay raw', async () => {
   assert.notEqual(other, a, 'a different host gets its own view');
   assert.equal(other.host, 'host1');
 
-  // r1 is an API-shape change only: `host` is not part of any key yet, so two
-  // views see the same rows. Slice 2 makes this assertion change (storage_key).
+  // v3: each view writes its own partition, keyed `<host>:<raw>`.
   await a.put('sessions', [sessionDoc(1)]);
-  assert.deepEqual((await other.scan('sessions')).map((row) => row.id), ['ses_1']);
+  assert.deepEqual(
+    (await a.scan('sessions')).map((row) => row.id),
+    ['ses_1'],
+  );
+  assert.deepEqual(
+    await other.scan('sessions'),
+    [],
+    'one host never reads another host partition',
+  );
+
+  const stored = await a.get('sessions', 'ses_1');
+  assert.equal(stored.storage_key, 'host0:ses_1');
+  assert.equal(stored.host_id, 'host0');
+  assert.equal(stored.id, 'ses_1', 'the business key stays raw on the row');
   await base.close();
 });
 
