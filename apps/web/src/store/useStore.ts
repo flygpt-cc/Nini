@@ -158,12 +158,26 @@ import {
   applyEvents,
   forgetSession,
   mergeHistory,
+  optimisticPartId,
   toast,
   type DataState,
   type HistoryPage,
   type ImageNotice,
   type ToastKind,
 } from './events';
+import {
+  OUTBOUND_STALE_AFTER_MS,
+  createOutboundMessage,
+  incomingFrames,
+  insertOutboundRow,
+  newLocalMessageId,
+  reconcileIncoming,
+  removeOutboundRow,
+  renameOutboundRow,
+  restoreOutboundRows,
+  updateOutboundRow,
+  type OutboundStatus,
+} from './outbound';
 
 export type Mode = 'live' | 'mock';
 
@@ -617,6 +631,13 @@ export interface WebStore extends DataState {
     options?: { priority?: boolean; continuation?: boolean; delivery?: Delivery },
   ): Promise<SendOutcome>;
 
+  /**
+   * T626 / §14.14: retry one `failed` local row. The retry replays the row's
+   * **original** `client_request_id`, so the service dedupes it instead of
+   * writing a second message (and the transcript keeps one row).
+   */
+  retryOutbound(messageId: string): Promise<SendOutcome>;
+
   /** Contract §28: refresh a session's queue (`GET /queue`, failures silent). */
   loadQueue(sessionId?: string): Promise<void>;
   /** Contract §28: move a queued prompt to the head (`POST …/queue/{id}/promote`). */
@@ -773,6 +794,9 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   queues: {},
   sending: {},
   pendingTurn: {},
+  outbound: {},
+  mismatches: {},
+  mismatchCount: 0,
   busyNotice: null,
   imageNotice: null,
   fileVersion: 0,
@@ -1032,6 +1056,9 @@ function dataStateOf(state: WebStore): DataState {
     queues: state.queues,
     sending: state.sending,
     pendingTurn: state.pendingTurn,
+    outbound: state.outbound,
+    mismatches: state.mismatches,
+    mismatchCount: state.mismatchCount,
     busyNotice: state.busyNotice,
     imageNotice: state.imageNotice,
     fileVersion: state.fileVersion,
@@ -1275,11 +1302,14 @@ export const useStore = create<WebStore>()((set, get) => {
     return { code: error.code, message: error.message, detail, provider, model };
   };
 
-  /** One idempotency key per send (contract §28.1 dedupes retries by it). */
-  const newClientRequestId = (): string => {
-    const uuid = globalThis.crypto?.randomUUID?.();
-    return uuid ?? `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  /** One uuid for local keys and idempotency keys (crypto when available). */
+  const uuid = (): string => {
+    const value = globalThis.crypto?.randomUUID?.();
+    return value ?? `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   };
+
+  /** One idempotency key per send (contract §28.1 dedupes retries by it). */
+  const newClientRequestId = (): string => uuid();
 
   /**
    * The exact body sent to `POST …/prompt`. It **always** declares `queue:true`:
@@ -1295,13 +1325,14 @@ export const useStore = create<WebStore>()((set, get) => {
     attachments: PromptAttachment[] | undefined,
     priority: boolean,
     delivery?: Delivery,
+    clientRequestId?: string,
   ): Record<string, unknown> =>
     buildPromptBody({
       text,
       attachments,
       priority,
       delivery,
-      clientRequestId: newClientRequestId(),
+      clientRequestId: clientRequestId ?? newClientRequestId(),
     });
 
   const postPrompt = async (
@@ -1349,9 +1380,14 @@ export const useStore = create<WebStore>()((set, get) => {
   };
 
   /**
-   * Insert the user row a delivery response already named, before its
-   * `message.created` frame lands. The event merge is authoritative: when the
-   * row is already present we never overwrite it (it may carry parts we lack).
+   * Commit the user row a delivery response already named.
+   *
+   * T626: the row is already on screen under `local:<uuid>` (painted the frame
+   * the user hit send), so the ack **renames** it (`renameOutboundRow`) — one
+   * message, one id, no second row. The direct insert below is only the
+   * defensive path (an ack replayed into a store that lost the local row, e.g.
+   * a rebuild): it stays idempotent by message id and is authoritative — a row
+   * that already exists is never overwritten (it may carry parts we lack).
    */
   const insertOptimisticUser = (
     sessionId: string,
@@ -1361,8 +1397,19 @@ export const useStore = create<WebStore>()((set, get) => {
   ): void => {
     const state = get();
     if (state.messageById[messageId]) return;
-    const partId = `${messageId}:p0`;
+    const pending = Object.values(state.outbound)
+      .filter((entry) => entry.session === sessionId && entry.status === 'sending')
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+      .find((entry) => entry.text === text);
+    if (pending) {
+      const { patch } = renameOutboundRow(state, pending.id, messageId, Date.now(), data);
+      set(patch);
+      return;
+    }
+    const partId = optimisticPartId(messageId);
     const order = state.messages[sessionId] ?? [];
+    const now = Date.now();
+    const created_at = new Date(now).toISOString();
     set({
       messages: order.includes(messageId)
         ? state.messages
@@ -1373,7 +1420,7 @@ export const useStore = create<WebStore>()((set, get) => {
           id: messageId,
           session: sessionId,
           role: 'user',
-          created_at: new Date().toISOString(),
+          created_at,
           status: 'completed',
           parts: null,
           ...(data ? { data } : {}),
@@ -1384,7 +1431,58 @@ export const useStore = create<WebStore>()((set, get) => {
         ...state.partById,
         [partId]: { id: partId, message_id: messageId, type: 'text', text },
       },
+      outbound: {
+        ...state.outbound,
+        [messageId]: {
+          ...createOutboundMessage({
+            id: messageId,
+            session: sessionId,
+            text,
+            clientRequestId: '',
+            now,
+          }),
+          status: 'sent',
+          serverId: messageId,
+        },
+      },
     });
+  };
+
+  /**
+   * T626: the 5 s 「仍在发送」 timer, per visible message id. Cleared on every
+   * terminal transition (ack / failure / removal) so a late timer can never
+   * resurrect or mutate a settled row.
+   */
+  const outboundTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearOutboundTimer = (id: string): void => {
+    const timer = outboundTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      outboundTimers.delete(id);
+    }
+  };
+  const armOutboundTimer = (id: string): void => {
+    clearOutboundTimer(id);
+    const timer = setTimeout(() => {
+      outboundTimers.delete(id);
+      const state = get();
+      const entry = state.outbound[id];
+      if (!entry || entry.status !== 'sending') return;
+      const patch = updateOutboundRow(state, id, { stale: true }, Date.now());
+      if (patch) set(patch);
+    }, OUTBOUND_STALE_AFTER_MS);
+    outboundTimers.set(id, timer);
+  };
+
+  /** Set the delivery state of a local row (no-op when it is already gone). */
+  const markOutbound = (
+    id: string,
+    status: OutboundStatus,
+    extra: { stale?: boolean; error?: string } = {},
+  ): void => {
+    const state = get();
+    const patch = updateOutboundRow(state, id, { status, ...extra }, Date.now());
+    if (patch) set(patch);
   };
 
   /**
@@ -1429,7 +1527,36 @@ export const useStore = create<WebStore>()((set, get) => {
     return status === 404 || status === 409;
   };
 
-  /** Optimistic status + one send + the queued / steer / break / busy paths. */
+  /** Remove a local row (queue hand-over / 409 / 429): order, message, parts. */
+  const removeLocalOutbound = (id: string): void => {
+    clearOutboundTimer(id);
+    const state = get();
+    if (!state.outbound[id]) return;
+    set(removeOutboundRow(state, id));
+  };
+
+  /**
+   * A 4xx / session-gone refusal: the service does **not** have this message, so
+   * the local row is withdrawn (`rejected`) and the body goes back into the
+   * composer. Keeping the row would leave a message nobody owns on screen.
+   */
+  const rejectLocalOutbound = (id: string, text: string, sessionId: string): void => {
+    clearOutboundTimer(id);
+    const state = get();
+    const rejected = updateOutboundRow(state, id, { status: 'rejected' }, Date.now());
+    if (rejected) set(rejected);
+    set(removeOutboundRow(get(), id));
+    if (text) set({ draftRefill: { sessionId, text, nonce: Date.now() } });
+  };
+
+  /**
+   * Local-first send: paint the row → one request → the queued / steer / break /
+   * busy / rejected / failed exits (requirements §14.14).
+   *
+   * `attempt` is the retry seam: a failed row retries with its **own**
+   * `clientRequestId` and its **own** local id, so the service dedupes the
+   * replay (one `message_id`) and the transcript gains no second row.
+   */
   const sendTo = async (
     sessionId: string,
     text: string,
@@ -1437,6 +1564,7 @@ export const useStore = create<WebStore>()((set, get) => {
     attachments?: PromptAttachment[],
     priority = false,
     delivery?: Delivery,
+    attempt: { clientRequestId?: string; localId?: string } = {},
   ): Promise<SendOutcome> => {
     const previous = get().sessions[sessionId];
     const previousStatus = previous?.status;
@@ -1445,6 +1573,28 @@ export const useStore = create<WebStore>()((set, get) => {
       busyNotice: null,
       imageNotice: null,
     });
+    // ① 先回显（同一帧）：请求还没发出去，这条消息已经在会话里，状态 `sending`。
+    const clientRequestId = attempt.clientRequestId ?? newClientRequestId();
+    const localId = attempt.localId ?? newLocalMessageId(uuid());
+    if (get().outbound[localId]) {
+      markOutbound(localId, 'sending', { stale: false });
+    } else {
+      const entry = createOutboundMessage({
+        id: localId,
+        session: sessionId,
+        text,
+        clientRequestId,
+        now: Date.now(),
+        attachments,
+      });
+      set(insertOutboundRow(get(), entry));
+    }
+    // >5 s without an ack must not sit silently on `sending` (§14.14).
+    armOutboundTimer(localId);
+    const settle = (): void => {
+      clearOutboundTimer(localId);
+      set({ sending: { ...get().sending, [sessionId]: false } });
+    };
     // A break must not claim a new turn locally: on the 202 exit the old turn is
     // still running and the daemon starts the queued message after it retires.
     // So only ordinary sends optimistically flip the status to `running`.
@@ -1465,12 +1615,14 @@ export const useStore = create<WebStore>()((set, get) => {
       const result = await deliverPrompt(
         transport,
         sessionId,
-        promptBody(text, attachments, priority, delivery),
+        promptBody(text, attachments, priority, delivery, clientRequestId),
       );
       if (result.queued) {
-        // 202: the prompt is in the FIFO — no turn started, so release 「发送」.
-        set({ sending: { ...get().sending, [sessionId]: false } });
+        // 202: the prompt is in the FIFO — not a message yet, so the local row
+        // hands over to the QueueBar (one row, one owner) and 「发送」 is released.
+        settle();
         restoreStatus();
+        removeLocalOutbound(localId);
         const item: QueueItem = {
           queue_id: result.queue_id ?? `${sessionId}:${Date.now().toString(36)}`,
           position: result.position ?? 1,
@@ -1490,7 +1642,7 @@ export const useStore = create<WebStore>()((set, get) => {
       if (result.aborted) {
         // break (§6.5): the message is persisted on both exits; 202 waits at the
         // queue head (position 1). Never fabricate a `turn.started`.
-        set({ sending: { ...get().sending, [sessionId]: false } });
+        settle();
         restoreStatus();
         if (result.message_id) {
           insertOptimisticUser(sessionId, result.message_id, text);
@@ -1504,13 +1656,17 @@ export const useStore = create<WebStore>()((set, get) => {
               },
             },
           }));
+        } else {
+          // No id means the row cannot be reconciled with the mirror: drop the
+          // local echo rather than leaving a duplicate when the frame lands.
+          removeLocalOutbound(localId);
         }
         return 'sent';
       }
       if (result.delivered === 'steer' && result.message_id) {
         // §4.3: the service accepted it; the chip starts at `pending`. The
         // 90 s timeout is the service's, never inferred here.
-        set({ sending: { ...get().sending, [sessionId]: false } });
+        settle();
         insertOptimisticUser(sessionId, result.message_id, text, {
           ...(result.turn_id ? { steer_of: result.turn_id } : {}),
           steer_state: 'pending',
@@ -1522,12 +1678,14 @@ export const useStore = create<WebStore>()((set, get) => {
         get().notify(t('steer.accepted'), 'info');
         return 'sent';
       }
+      settle();
       // `delivered:"turn"` (idle-race degradation) or a legacy 200: a normal
       // turn; its `message.created` frames render it — but do not *wait* for
       // them. The response already names the user message, and an agent that
       // does not report `delivered` (opencode's HTTP adapter) otherwise needed
       // the turn's mirror before the row appeared: 用户反馈「插队投递消息不上屏」.
       if (result.message_id) insertOptimisticUser(sessionId, result.message_id, text);
+      else removeLocalOutbound(localId);
       //
       // 2026-12-08：请求态在这里结束，但回合态才刚开始 —— `sending` 马上变 false，
       // 而 `turn.started` 还要晚到几百毫秒（agent 会话更久）。这一段由
@@ -1546,7 +1704,7 @@ export const useStore = create<WebStore>()((set, get) => {
       }
       return 'sent';
     } catch (error) {
-      set({ sending: { ...get().sending, [sessionId]: false } });
+      settle();
       restoreStatus();
       // 请求失败了，不会有回合来接 `pendingTurn`：立刻撤掉，按钮回到「发送」。
       releasePendingTurn(sessionId);
@@ -1554,23 +1712,42 @@ export const useStore = create<WebStore>()((set, get) => {
       if (busy) {
         // Readable banner + abort action; never `发送失败：<session>（HTTP 409）`.
         // The attachments ride along so the retry resends the same turn.
+        removeLocalOutbound(localId);
         set({ busyNotice: { sessionId, text, seconds: busy.seconds, attachments } });
         return 'busy';
       }
       const image = imageOf(error);
       if (image) {
         // A text-only model refused the attached image: say so (and which
-        // model), never the raw provider 400 body.
+        // model), never the raw provider 400 body. The text goes back to the
+        // composer so the user can drop the image and resend.
+        rejectLocalOutbound(localId, text, sessionId);
         set({ imageNotice: { ...image, sessionId } });
         return 'failed';
       }
-      const status = error instanceof NiniApiError ? error.status : undefined;
+      // Transport errors are `NiniApiError` on every real adapter; reading the
+      // status structurally keeps a shape-only error (relay RPC) classified too.
+      const raw =
+        error instanceof NiniApiError
+          ? error.status
+          : (error as { status?: unknown } | null)?.status;
+      const status = typeof raw === 'number' ? raw : undefined;
       if (isQueueFull(status, errorCodeOf(error))) {
         // §28.1: the FIFO holds 10. Keep the draft — this is not a send failure.
+        removeLocalOutbound(localId);
         get().notify(t('queue.full', { n: QUEUE_MAX }), 'error');
         return 'queue-full';
       }
-      // Success is visible on screen (the message row) — never toast it.
+      if (status !== undefined && status >= 400 && status < 500) {
+        // 服务端明确拒绝（4xx / 会话不存在）：**这条服务端没有**，撤回本地行并把
+        // 正文还给输入框 —— 绝不留一条服务端不存在的消息冒充已发送。
+        const failure = failureToast({ ok: false, message: errorMessage(error) }, '');
+        rejectLocalOutbound(localId, text, sessionId);
+        get().notify(failure?.text ?? t('chat.send.rejected'), 'error');
+        return 'failed';
+      }
+      // 网络中断 / 超时（无状态码或 5xx）：行留在会话里转 `failed`，可重试。
+      markOutbound(localId, 'failed', { stale: false, error: errorMessage(error) });
       const failure = failureToast({ ok: false, message: errorMessage(error) }, '发送失败：');
       if (failure) get().notify(failure.text, failure.kind);
       return 'failed';
@@ -1635,8 +1812,15 @@ export const useStore = create<WebStore>()((set, get) => {
 
     // Dedupe (seq monotonic + per-part accumulation) lives in `applyEvents`;
     // this layer only decides when to write.
-    const { patch, resyncNeeded } = applyEvents(dataStateOf(get()), batch);
-    if (patch) set(patch);
+    const before = dataStateOf(get());
+    const { patch, resyncNeeded } = applyEvents(before, batch);
+    // T626: the same fold is where the local echo meets server truth — `sent`
+    // becomes `synced`, text drift is recorded as a mismatch, and a real file
+    // part supersedes the optimistic attachment placeholder. One write, like the
+    // patch itself.
+    const after = patch ? { ...before, ...patch } : before;
+    const reconcile = reconcileIncoming(after, incomingFrames(batch), Date.now());
+    if (patch || reconcile) set({ ...patch, ...reconcile });
     if (resyncNeeded) void get().resync();
   };
 
@@ -3635,6 +3819,25 @@ export const useStore = create<WebStore>()((set, get) => {
       return text;
     },
 
+    retryOutbound: async (messageId) => {
+      const state = get();
+      const entry = state.outbound[messageId];
+      const transport = state.transport;
+      // Only a `failed` row is retryable; a second click while the retry is in
+      // flight (`sending`) is a no-op, not a duplicate request.
+      if (!entry || entry.status !== 'failed' || !transport) return 'failed';
+      if (state.sending[entry.session] === true) return 'failed';
+      return sendTo(
+        entry.session,
+        entry.text,
+        transport,
+        entry.attachments,
+        false,
+        undefined,
+        { clientRequestId: entry.clientRequestId, localId: entry.id },
+      );
+    },
+
     retryBlockedSend: async () => {
       const notice = get().busyNotice;
       const transport = get().transport;
@@ -3917,12 +4120,17 @@ export const useStore = create<WebStore>()((set, get) => {
             const snapshot = page.snapshot;
             since = snapshot.last_seq;
             historyLoaded = { ...get().historyLoaded, [active]: true };
-            set((state) => ({
-              ...mergeHistory(state, active, snapshot.messages, snapshot.parts),
-              sessions: { ...state.sessions, [snapshot.session.id]: snapshot.session },
-              historyLoaded,
-              history: { ...state.history, [active]: page.history },
-            }));
+            set((state) => {
+              const merged = mergeHistory(state, active, snapshot.messages, snapshot.parts);
+              const restored = restoreOutboundRows({ ...state, ...merged });
+              return {
+                ...merged,
+                ...restored,
+                sessions: { ...state.sessions, [snapshot.session.id]: snapshot.session },
+                historyLoaded,
+                history: { ...state.history, [active]: page.history },
+              };
+            });
           }
         }
         // The user may have disconnected (or opened another connection) while

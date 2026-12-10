@@ -52,6 +52,7 @@ import type {
 } from '../lib/types';
 import type { SteerState, TurnPhase } from '../lib/steer';
 import type { ShellJobLike } from '../lib/transcript';
+import type { OutboundMessage, OutboundMismatch } from './outbound';
 
 export type ToastKind = 'info' | 'success' | 'error';
 
@@ -159,6 +160,20 @@ export interface DataState {
    */
   queues: Record<string, QueueItem[]>;
   sending: Record<string, boolean>;
+  /**
+   * T626 / §14.14: local-first delivery bookkeeping, keyed by the **visible**
+   * message id (`local:<uuid>` until the ack renames it, then the server id).
+   * A row absent here is plain server truth; a row present here carries the
+   * five-state machine (`sending → sent → synced`, or `failed`).
+   */
+  outbound: Record<string, OutboundMessage>;
+  /**
+   * T626: local optimistic rows the server contradicted (text drift, session
+   * drift, ack collision), keyed `<messageId>:<kind>`; `mismatchCount` totals
+   * every detection.
+   */
+  mismatches: Record<string, OutboundMismatch>;
+  mismatchCount: number;
   /**
    * 回合态（turn-level）运行标记，按会话。
    *
@@ -308,9 +323,10 @@ function upsertMessage(state: DataState, message: Message): Partial<DataState> {
 }
 
 /**
- * `${messageId}:p0` is the **optimistic placeholder** `insertOptimisticUser`
- * (`store/useStore.ts`) appends so a prompt the service already named is on
- * screen before its `message.created` / `part.updated` frames land.
+ * `${messageId}:p0` is the **optimistic placeholder** the local-first row
+ * (`store/outbound.ts#insertOutboundRow`, and `insertOptimisticUser` as its
+ * ack fallback) appends so the prompt is on screen before its
+ * `message.created` / `part.updated` frames land.
  *
  * It is *not* dirty data: while the real part has not arrived it is the only
  * content of that message, so it must stay. But the service always sends a real
@@ -320,10 +336,11 @@ function upsertMessage(state: DataState, message: Message): Partial<DataState> {
  * sentence twice in one bubble, and the copy button joined both with `\n\n`.
  * The placeholder therefore **yields** to the message's first real text part.
  *
- * This shape is a contract with `insertOptimisticUser`; if it ever changes,
- * change both sides (and `optimisticPartId` callers here) together.
+ * The ack rename (`renameOutboundRow`) rewrites the placeholder id along with
+ * the message id, so this shape holds for `local:<uuid>` and the server id
+ * alike. Change it here and both sides follow.
  */
-function optimisticPartId(messageId: string): string {
+export function optimisticPartId(messageId: string): string {
   return `${messageId}:p0`;
 }
 
@@ -722,6 +739,15 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
   delete evicted[id];
   const turnPhase = { ...(state.turnPhase ?? {}) };
   delete turnPhase[id];
+  // T626: this session's local-first rows and reconciliation records go with it.
+  const outbound = { ...(state.outbound ?? {}) };
+  for (const [messageId, entry] of Object.entries(outbound)) {
+    if (entry.session === id || removedMessages.has(messageId)) delete outbound[messageId];
+  }
+  const mismatches = { ...(state.mismatches ?? {}) };
+  for (const [key, mismatch] of Object.entries(mismatches)) {
+    if (mismatch.session === id || removedMessages.has(mismatch.messageId)) delete mismatches[key];
+  }
 
   // Deleting the open session opens the row that followed it, then the one
   // before it, then whatever is left — never a dangling `undefined` while the
@@ -761,6 +787,8 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
     breakLines,
     evicted,
     turnPhase,
+    outbound,
+    mismatches,
     permissions: state.permissions.filter((entry) => entry.request.session !== id),
     policyNotices: (state.policyNotices ?? []).filter((notice) => notice.session !== id),
     busyNotice: state.busyNotice?.sessionId === id ? null : state.busyNotice,

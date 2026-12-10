@@ -3102,6 +3102,43 @@ textarea {
   vertical-align: text-bottom;
 }
 
+/*
+ * T626 (§14.14): the delivery line under a user row — the local-first echo must
+ * answer 「这条到底发出去了没有」. `data-status` is the assertion hook (sending /
+ * sent / synced / failed); `data-stale="true"` is the >5 s 「仍在发送」 face.
+ */
+.msg-delivery {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.msg-delivery[data-status='failed'] {
+  color: var(--danger);
+}
+
+.msg-delivery[data-status='sending'][data-stale='true'] .msg-delivery-text,
+.msg-delivery[data-status='sending'] .msg-delivery-text {
+  font-style: italic;
+}
+
+.msg-delivery-retry {
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.2;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.msg-delivery-retry:hover {
+  background: var(--hover, rgba(127, 127, 127, 0.12));
+}
+
 @keyframes blink {
   50% {
     opacity: 0;

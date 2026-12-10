@@ -1324,6 +1324,33 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '正在生成',
     en: 'Generating',
   },
+  // T626 (§14.14): the local-first delivery line under a user row. `sending` and
+  // `slow` (still unacked after 5 s) are the two in-flight faces; `sent` means
+  // the service named it, `synced` means its own frame confirmed it.
+  'chat.send.sending': {
+    zh: '发送中…',
+    en: 'Sending…',
+  },
+  'chat.send.slow': {
+    zh: '仍在发送…',
+    en: 'Still sending…',
+  },
+  'chat.send.sent': {
+    zh: '已发送',
+    en: 'Sent',
+  },
+  'chat.send.synced': {
+    zh: '已同步',
+    en: 'Synced',
+  },
+  'chat.send.failed': {
+    zh: '发送失败',
+    en: 'Not sent',
+  },
+  'chat.send.rejected': {
+    zh: '服务端拒绝了这条消息，正文已放回输入框',
+    en: 'The service refused this message; the draft is back in the composer',
+  },
   // Copy affordances: one action per message block and per code block. The
   // success toast carries the visible character count (`charCount`, code points).
   'chat.copy.aria': {

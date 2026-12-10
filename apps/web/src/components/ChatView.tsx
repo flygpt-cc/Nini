@@ -49,6 +49,7 @@ import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import { loopFinishDivider, loopRoundDividers } from '../lib/loop';
 import { useLoopStore } from '../store/loop';
+import { outboundCopyKey } from '../store/outbound';
 import { useStore } from '../store/useStore';
 import { AgentLaunch } from './AgentPicker';
 import { Composer } from './Composer';
@@ -408,6 +409,13 @@ const MessageRow = memo(function MessageRow({
   const favorites = useStore((state) => state.favorites);
   const toggleFavorite = useStore((state) => state.toggleFavorite);
   const notify = useStore((state) => state.notify);
+  /**
+   * T626: the local-first delivery state of this row (absent for server truth).
+   * The object identity changes on every transition, so the memo re-renders
+   * exactly when the state (or the 5 s 「仍在发送」 flag) actually moves.
+   */
+  const outbound = useStore((state) => state.outbound[id]);
+  const retryOutbound = useStore((state) => state.retryOutbound);
   const sessionId = useStore((state) => state.activeSessionId);
   const session = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
@@ -488,6 +496,30 @@ const MessageRow = memo(function MessageRow({
           {partIds.map((partId) => (
             <PartView key={partId} id={partId} steps={steps} />
           ))}
+          {outbound && (
+            <div
+              className="msg-delivery"
+              data-status={outbound.status}
+              data-stale={outbound.stale === true ? 'true' : 'false'}
+            >
+              <span className="msg-delivery-text">{t(outboundCopyKey(outbound))}</span>
+              {outbound.status === 'failed' && (
+                <>
+                  <span className="msg-delivery-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    className="msg-delivery-retry"
+                    data-testid="send-retry"
+                    onClick={() => void retryOutbound(id)}
+                  >
+                    {t('action.retry')}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {message.data?.notice && (
             <div className="msg-notice" data-notice={message.data.notice}>
               {t(`chat.notice.${message.data.notice}`)}

@@ -24,7 +24,9 @@ const store = readFileSync(path.resolve(here, '../src/store/useStore.ts'), 'utf8
 test('every accepted prompt names a row and inserts it right away', () => {
   const start = store.indexOf('const sendTo = async');
   assert.ok(start > 0, 'sendTo must exist');
-  const body = store.slice(start, start + 5200);
+  // T626 grew `sendTo` (local echo, statuses, retry seam); bound the body by the
+  // next function instead of a character count so the assertion stays exact.
+  const body = store.slice(start, store.indexOf('const refreshActiveTail', start));
   assert.match(
     body,
     /if \(result\.message_id\) insertOptimisticUser\(sessionId, result\.message_id, text\);/,
@@ -34,7 +36,7 @@ test('every accepted prompt names a row and inserts it right away', () => {
 
 test('the steer branch still tags the chip and inserts by id', () => {
   const start = store.indexOf('const sendTo = async');
-  const body = store.slice(start, start + 5200);
+  const body = store.slice(start, store.indexOf('const refreshActiveTail', start));
   assert.match(body, /if \(result\.delivered === 'steer' && result\.message_id\) \{/);
   assert.match(body, /steer_state: 'pending'/);
   assert.match(body, /insertOptimisticUser\(sessionId, result\.message_id, text, \{/);
