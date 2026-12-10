@@ -20,6 +20,7 @@ export function FavoritesWindow() {
   const favorites = useStore((state) => state.favorites);
   const setOpen = useStore((state) => state.setFavoritesOpen);
   const remove = useStore((state) => state.removeFavorite);
+  const revealMessage = useStore((state) => state.revealMessage);
   const notify = useStore((state) => state.notify);
 
   useEffect(() => {
@@ -32,6 +33,15 @@ export function FavoritesWindow() {
   }, [open, setOpen]);
 
   if (!open) return null;
+
+  /** Clicking a favorite jumps to the turn; the action buttons opt out. */
+  const jump = (item: (typeof favorites)[number]) => {
+    if (!item.sessionId) {
+      notify(t('favorites.sessionGone'), 'error');
+      return;
+    }
+    void revealMessage(item.sessionId, item.id);
+  };
 
   const download = (item: (typeof favorites)[number]) => {
     const ok = downloadTurn({
@@ -77,7 +87,21 @@ export function FavoritesWindow() {
         ) : (
           <ul className="favorites-list">
             {favorites.map((item) => (
-              <li key={item.id} data-testid="favorite-item">
+              <li
+                key={item.id}
+                data-testid="favorite-item"
+                className="favorites-item"
+                role="button"
+                tabIndex={0}
+                title={t('favorites.jump')}
+                onClick={() => jump(item)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    jump(item);
+                  }
+                }}
+              >
                 <div className="favorites-item-head">
                   <span className="favorites-title" title={item.sessionTitle ?? undefined}>
                     {item.sessionTitle || item.sessionId || item.id}
@@ -87,7 +111,10 @@ export function FavoritesWindow() {
                   <button
                     type="button"
                     className="btn small ghost"
-                    onClick={() => download(item)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      download(item);
+                    }}
                     data-testid="favorite-download"
                   >
                     {t('favorites.download')}
@@ -95,7 +122,10 @@ export function FavoritesWindow() {
                   <button
                     type="button"
                     className="btn small ghost"
-                    onClick={() => remove(item.id)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      remove(item.id);
+                    }}
                     data-testid="favorite-remove"
                   >
                     {t('favorites.remove')}

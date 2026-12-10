@@ -1664,6 +1664,18 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '取消收藏',
     en: 'Remove from saved',
   },
+  'favorites.jump': {
+    zh: '定位到会话',
+    en: 'Go to conversation',
+  },
+  'favorites.sessionGone': {
+    zh: '这条收藏对应的会话已删除',
+    en: 'The conversation for this favorite was deleted',
+  },
+  'favorites.messageGone': {
+    zh: '在会话里没有找到这条消息（可能已被压缩或删除）',
+    en: 'This message is no longer in the conversation (compacted or deleted)',
+  },
   'favorites.download': {
     zh: '下载 Markdown',
     en: 'Download Markdown',

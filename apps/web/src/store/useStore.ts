@@ -433,6 +433,13 @@ export interface WebStore extends DataState {
   toggleFavorite(turn: Omit<FavoriteTurn, 'savedAt'>): void;
   removeFavorite(id: string): void;
   setFavoritesOpen(open: boolean): void;
+  /**
+   * Jump from the favorites window to the turn itself: open its session, page
+   * back until the message is loaded, then hand ChatView a `reveal` target.
+   * `nonce` makes a second click on the same favorite scroll again.
+   */
+  reveal: { sessionId: string; messageId: string; nonce: number } | null;
+  revealMessage(sessionId: string, messageId: string): Promise<void>;
   /** Why the preset probe failed (tooltip only; the entry stays hidden). */
   agentPresetsError?: string;
   loadAgents(): Promise<void>;
@@ -1921,6 +1928,7 @@ export const useStore = create<WebStore>()((set, get) => {
         ? []
         : loadFavorites(window.localStorage),
     favoritesOpen: false,
+    reveal: null,
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
@@ -2215,6 +2223,47 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     setFavoritesOpen: (open) => set({ favoritesOpen: open }),
+
+    revealMessage: async (sessionId, messageId) => {
+      const nonce = Date.now();
+      set({
+        favoritesOpen: false,
+        reveal: { sessionId, messageId, nonce },
+      });
+      // A favorite can point at a session the list filter hid (or one that was
+      // never opened in this tab): hydrate straight from the snapshot instead
+      // of trusting the cached rows. A deleted session answers 404 — say so.
+      if (!get().sessions[sessionId] || !get().historyLoaded[sessionId]) {
+        try {
+          set(await requests.run((signal) => hydrate(sessionId, signal)));
+        } catch (error) {
+          if (!isAbortError(error)) get().notify(t('favorites.sessionGone'), 'error');
+          return;
+        }
+      }
+      if (!get().sessions[sessionId]) {
+        get().notify(t('favorites.sessionGone'), 'error');
+        return;
+      }
+      if (get().activeSessionId !== sessionId) {
+        await get().selectSession(sessionId);
+      }
+      // The turn may be older than the first snapshot page: page back until the
+      // id is in the store, bounded so a stale favorite cannot spin forever.
+      for (let page = 0; page < 24; page += 1) {
+        if (get().messageById[messageId]) break;
+        const history = get().history[sessionId];
+        if (!history?.hasMore) break;
+        const added = await get().loadOlder(sessionId, { force: true });
+        if (added <= 0) break;
+      }
+      if (!get().messageById[messageId]) {
+        get().notify(t('favorites.messageGone'), 'error');
+        return;
+      }
+      // Re-arm after the row exists so ChatView scrolls to the real element.
+      set({ reveal: { sessionId, messageId, nonce: nonce + 1 } });
+    },
 
     probeGit: async (sessionId) => {
       const transport = get().transport;

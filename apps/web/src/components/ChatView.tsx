@@ -1025,6 +1025,32 @@ export function ChatView({
     if (element) element.scrollTop = element.scrollHeight;
   }, [lastSeq]);
 
+  // Favorites jump: the store already opened the session and paged back until
+  // the id is loaded. Scroll once per click (`nonce`), then flash the row. The
+  // ref keeps later message growth from yanking the view back to the target.
+  const reveal = useStore((state) => state.reveal);
+  const revealNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!reveal || reveal.sessionId !== session?.id) return;
+    if (revealNonce.current === reveal.nonce) return;
+    const element = scrollerRef.current;
+    if (!element) return;
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(reveal.messageId)
+        : reveal.messageId.replace(/["\\]/g, '\\$&');
+    const target = element.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`);
+    if (!target) return; // older page still loading; messageIds.length retries
+    revealNonce.current = reveal.nonce;
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    target.classList.add('is-revealed');
+    const timer = window.setTimeout(() => target.classList.remove('is-revealed'), 1800);
+    return () => {
+      window.clearTimeout(timer);
+      target.classList.remove('is-revealed');
+    };
+  }, [reveal, session?.id, messageIds.length]);
+
   const requestOlder = useCallback(async () => {
     const id = useStore.getState().activeSessionId;
     const element = scrollerRef.current;

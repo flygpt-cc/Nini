@@ -10105,6 +10105,37 @@ button.context-chip[aria-expanded='true'] {
   padding: 8px 6px;
   border-bottom: 1px solid var(--line);
 }
+/* The whole row is the jump target; the download/remove buttons stop
+   propagation so they never yank the conversation. */
+.favorites-item {
+  cursor: pointer;
+  border-radius: 8px;
+  outline-offset: 2px;
+}
+.favorites-item:hover {
+  background: var(--bg-selected);
+}
+.favorites-item:focus-visible {
+  outline: 2px solid var(--indigo);
+}
+/* Favorites jump: one short flash on the turn the user picked. */
+.msg.is-revealed,
+.tool-run.is-revealed,
+.sys-line.is-revealed,
+.turn-error.is-revealed {
+  animation: reveal-flash 1.8s ease-out;
+}
+@keyframes reveal-flash {
+  0%,
+  25% {
+    background-color: var(--bg-selected);
+    box-shadow: 0 0 0 2px var(--indigo-dim);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+  }
+}
 .favorites-item-head {
   display: flex;
   align-items: center;
