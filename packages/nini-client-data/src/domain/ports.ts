@@ -59,3 +59,75 @@ export interface StoragePort {
 
   close(): Promise<void>;
 }
+
+/**
+ * Transport port (§3.2) — the event-stream seam.
+ *
+ * `sync-engine` consumes decoded frames; it never knows whether they came from a
+ * WebSocket, a test harness or an in-process daemon. Implementations:
+ *
+ *   - `transport-websocket`   (infrastructure, production Web/desktop)
+ *   - `transport-controllable` (infrastructure, tests: loss / delay / reorder /
+ *     disconnect / corrupt / `resync.required`)
+ *
+ * The frame vocabulary itself lives in `domain/events`; this port only moves
+ * opaque decoded frames plus the three control signals a client cannot infer
+ * from the data (`state`, `resync`, dropped frames).
+ */
+export type TransportState = 'idle' | 'connecting' | 'live' | 'offline' | 'closed';
+
+export interface ResyncSignal {
+  since: number;
+  latest: number;
+}
+
+export interface TransportHandlers {
+  /** One decoded frame. May be malformed; the applier quarantines it (§5.1). */
+  onFrame(frame: unknown): void;
+  onState?(state: TransportState): void;
+  /**
+   * `resync.required { since, latest }` (§5.4 B). It is a *global rebuild*
+   * signal, never a per-session patch, so it is surfaced separately from the
+   * frame stream and routed to `SyncEngine.resync()`.
+   */
+  onResync?(signal: ResyncSignal): void;
+  /** A frame was dropped before decode (offline / oversize / simulated loss). */
+  onDrop?(info: { reason: string; bytes?: number }): void;
+}
+
+export interface TransportPort {
+  readonly state: TransportState;
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+  subscribe(handlers: TransportHandlers): () => void;
+}
+
+/**
+ * Cross-tab leadership lease (§11.3) — a faithful subset of `Web Locks`.
+ *
+ * `request()` mirrors `navigator.locks.request(name, cb)`: `onGranted` runs once
+ * the exclusive lock is held (immediately when free, later when another tab
+ * holds it), and the lock stays held until the tab calls the `release` it was
+ * given. A tab that never got granted is a follower — there is no separate
+ * "try" path, which is exactly how Web Locks queues waiters.
+ *
+ * `null` (environment has no Web Locks, e.g. SSR / old WebView) means the
+ * coordinator degrades to a single writer = itself (§11.3).
+ */
+export interface LeaderLockPort {
+  request(lockName: string, onGranted: (release: () => void) => void): void;
+}
+
+/**
+ * `BroadcastChannel('nini-db')` seam (§6.2, §11.3).
+ *
+ * Messages are structured-cloned by the real implementation, so callers only
+ * ever receive plain objects. The coordinator owns role/command/ack/invalidate/
+ * purge/kill-switch traffic; the gateway and the ops gate never touch
+ * `BroadcastChannel` directly.
+ */
+export interface ChannelPort {
+  post(message: unknown): void;
+  subscribe(handler: (message: unknown) => void): () => void;
+  close(): void;
+}

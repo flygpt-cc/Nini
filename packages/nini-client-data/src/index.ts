@@ -25,6 +25,14 @@ export type {
 export { KEY_PATHS, STORE_NAMES, STREAM_ID, docKey, isTombstone } from './domain/types';
 
 export type { StoragePort } from './domain/ports';
+export type {
+  ChannelPort,
+  LeaderLockPort,
+  ResyncSignal,
+  TransportHandlers,
+  TransportPort,
+  TransportState,
+} from './domain/ports';
 
 export type { CursorState, SeqPosition } from './domain/cursor';
 export {
@@ -172,3 +180,86 @@ export type {
   WebDataLayerStatus,
 } from './composition/web';
 export { createWebDataLayer, shadowDatabaseName } from './composition/web';
+
+export type {
+  ControllableStats,
+  ControllableTransportOptions,
+  TransportTimer,
+} from './infrastructure/transport-controllable';
+export { CONTROLLABLE_DEFAULTS, ControllableTransport } from './infrastructure/transport-controllable';
+
+export type {
+  WebSocketLike,
+  WebSocketTransportOptions,
+  WebSocketTransportStats,
+} from './infrastructure/transport-websocket';
+export { WEBSOCKET_DEFAULTS, WebSocketTransport } from './infrastructure/transport-websocket';
+
+export type {
+  MismatchEvidence,
+  MismatchWriter,
+  PromotionDecision,
+  PromotionEvidence,
+  PromotionOptions,
+  PromotionVerdict,
+  ShadowCollection,
+  ShadowCompareOptions,
+  ShadowCompareSummary,
+  ShadowRow,
+  ShadowSkipReason,
+  ShadowSnapshot,
+  ShadowSoakEvidence,
+  ShadowWindowContext,
+  ShadowWindowMetric,
+  Unavailable,
+  UncomparableReason,
+} from './application/shadow-compare';
+export {
+  SHADOW_COLLECTIONS,
+  SHADOW_FIELDS,
+  SHADOW_GATE_DEFAULTS,
+  ShadowCompareGate,
+  candidateSamples,
+  memoryMismatchWriter,
+  promotionVerdict,
+  sha256Hex,
+  stableSerialize,
+  unavailable,
+} from './application/shadow-compare';
+
+export type {
+  CoordinatorMessage,
+  CoordinatorStats,
+  CoordinatorTimer,
+  TabCoordinatorOptions,
+  TabRole,
+} from './application/tab-coordinator';
+export { TAB_COORDINATOR_DEFAULTS, TabCoordinator } from './application/tab-coordinator';
+
+export type {
+  GatewayCoordinator,
+  GatewayTimer,
+  WriteCommand,
+  WriteGatewayOptions,
+  WriteGatewayStats,
+  WriteReceipt,
+  WriteReceiptStatus,
+  WriteRefusalReason,
+} from './application/write-gateway';
+export { WRITE_GATEWAY_DEFAULTS, WriteGateway } from './application/write-gateway';
+
+export type {
+  OpsDataLayerMode,
+  OpsGateOptions,
+  OpsGateStatus,
+  PurgingState,
+  ShadowMetricsExit,
+} from './application/ops-gate';
+export { OPS_DATA_LAYER_MODES, OPS_META_KEYS, OpsGate } from './application/ops-gate';
+
+export type {
+  SyncEngineLike,
+  TransportBridge,
+  TransportBridgeOptions,
+} from './composition/transport-bridge';
+export { attachTransport } from './composition/transport-bridge';
