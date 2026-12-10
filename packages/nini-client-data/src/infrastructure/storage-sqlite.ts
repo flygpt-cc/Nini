@@ -65,6 +65,72 @@ const PART_COLUMN_FIELDS = [
 const PART_READ_COLUMNS = 'doc, id, storage_key, host_id, identity_key, text, state, tool, alias_ids';
 
 /**
+ * Columns whose stored value is **not** a copy of the same-named document field,
+ * and therefore must never become a SQL predicate.
+ *
+ * `#rowValues` writes every plain column as `sqlValue(doc[name])` — those are the
+ * ones a `WHERE col = ?` may narrow, because the value SQL compares is exactly
+ * the value the JS filter will compare. The columns below are written by the
+ * write path instead:
+ *
+ *   - `part_seq` — `partSeqOf(message_id, id)`; not a document field at all, so
+ *     the JS filter compares `undefined` and drops every row;
+ *   - `identity_key` — `partIdentityKey`'s output; the unique column is `NULL`
+ *     exactly where the document has no such field, so column and document
+ *     disagree where the value is missing;
+ *   - `text` / `state` / `tool` / `alias_ids` — the `parts` UPSERT **owns** these
+ *     (longer text wins, `coalesce` keeps the old value, `alias_ids` is appended
+ *     to), so the column holds the merge's result rather than the arriving
+ *     document's field; `alias_ids` also changes shape (newline string vs array);
+ *   - `doc` — the document itself, not a field of it.
+ *
+ * Pushing one of these down could return **fewer** rows than the JS filter. An
+ * over-match would be harmless (`matchesQuery` still runs on every returned
+ * row), an under-match would silently change the result.
+ */
+const DERIVED_COLUMNS: ReadonlySet<string> = new Set([
+  'doc',
+  'part_seq',
+  'identity_key',
+  'text',
+  'state',
+  'tool',
+  'alias_ids',
+]);
+
+/**
+ * `parts(host_id, session_id)` — the index a per-session transcript read exists
+ * for, named explicitly because the planner cannot find it without statistics.
+ *
+ * `schema.sql` never runs `ANALYZE` and no executor pragma does (`pragmas.ts`),
+ * so the planner falls back to its default estimate that `session_id = ?`
+ * matches ~10% of the table. That estimate is bad enough that, **once the
+ * `ORDER BY` is part of the statement**, it prefers `parts_host_message
+ * (host_id = ?)` — read the whole partition in key order, then sort — over the
+ * session range. Measured on 120k rows: 402 ms (partition scan) vs 0.5 ms
+ * (session range), and `ANALYZE` flips the planner back, which is not something
+ * a read path may depend on.
+ *
+ * `INDEXED BY` carries no semantics: it only names the index whose leading
+ * columns the predicate has already pinned (`host_id = ? AND session_id = ?`),
+ * so the engine can never read more rows than that range. It is applied for
+ * `parts` alone — every other store's read has no `ORDER BY` and already picks
+ * its host+session index — and only when a `session_id` equality was pushed.
+ */
+const PARTS_SESSION_INDEX = 'parts_host_session';
+
+/** One `WHERE` clause and the bind values it uses. */
+interface SqlPredicate {
+  where: string;
+  params: SqlValue[];
+  /**
+   * Index the predicate already pins, for the cases where the planner cannot
+   * see it (see `PARTS_SESSION_INDEX`). `undefined` = let the planner choose.
+   */
+  indexedBy?: string;
+}
+
+/**
  * `storage-sqlite` (infrastructure) — **one** implementation of `StoragePort`
  * for every platform whose local database is SQLite.
  *
@@ -90,6 +156,11 @@ const PART_READ_COLUMNS = 'doc, id, storage_key, host_id, identity_key, text, st
  *     `instr`, `char`), so no JSON/regexp extension is required.
  *   - `parts` **order** is SQL too: `ORDER BY message_id, part_seq IS NULL,
  *     part_seq, id` (`sqlite/part-seq.ts` explains the NULL term).
+ *   - a read **narrows in SQL only where the column is a copy of the doc field**
+ *     (`#predicate` / `DERIVED_COLUMNS`). `scan({ equals: { session_id } })` is
+ *     therefore an index range (`parts_host_session`) rather than the whole host
+ *     partition, and `matchesQuery` still runs on every row that comes back, so
+ *     the SQL predicate can only ever be a *superset* of the JS filter.
  *
  * Reads still re-sort with the shared `compareParts`, so a disagreement between
  * the SQL order and the domain comparator surfaces as a test failure instead of
@@ -109,6 +180,17 @@ export interface SqliteStorageOptions {
   autoMigrate?: boolean;
   /** Called by `close()`; the Node entry closes its driver here. */
   onClose?: () => void | Promise<void>;
+  /**
+   * Translate the `equals` keys that are **materialised columns** into SQL
+   * (`AND <col> = ?`), so a per-session read is an index range instead of the
+   * whole host partition. Default `true`.
+   *
+   * `false` keeps the pre-pushdown path ("read the partition, filter in JS").
+   * It exists so a test can assert the two are indistinguishable — the results
+   * must be identical, only the row count SQL returns differs
+   * (`scripts/storage-sqlite-pushdown.test.mjs`).
+   */
+  pushdown?: boolean;
 }
 
 /** `<key>, host_id, doc, materialised columns` — as SQLite reports the table. */
@@ -131,6 +213,7 @@ export class SqliteStorage implements StoragePort {
   readonly #now: () => string;
   readonly #quotaBytes: number;
   readonly #autoMigrate: boolean;
+  readonly #pushdown: boolean;
   readonly #onClose?: () => void | Promise<void>;
   readonly #views = new Map<HostId, HostStorage>();
   readonly #identity = emptyPartIdentityStats();
@@ -146,6 +229,7 @@ export class SqliteStorage implements StoragePort {
     this.#now = options.now ?? (() => new Date().toISOString());
     this.#quotaBytes = options.quotaBytes ?? 0;
     this.#autoMigrate = options.autoMigrate ?? true;
+    this.#pushdown = options.pushdown ?? true;
     this.#onClose = options.onClose;
   }
 
@@ -553,22 +637,77 @@ export class SqliteStorage implements StoragePort {
   }
 
   /**
-   * Read every row of this host's partition, then filter. `parts` is the one
-   * collection whose order is decided **in SQL** — that is what `part_seq`
-   * exists for; the others are order-insensitive at this layer and callers sort
-   * with the shared domain comparators.
+   * The `WHERE` clause of a read: the host partition, plus every `equals` key
+   * that is a materialised copy of a document field.
+   *
+   * Why this is safe: `matchesQuery` still runs on every returned row, so a
+   * predicate that is *weaker* than JS equality only costs a few extra rows.
+   * The danger is the opposite (a SQL filter that drops a row JS would keep),
+   * which is why only columns `#rowValues` copies by name qualify — see
+   * `DERIVED_COLUMNS` — and why `null` never becomes a predicate (`col = NULL`
+   * is never true, while `doc[field] === null` can be).
    */
-  async #select(store: StoreName, host: HostId, ordered: boolean): Promise<Doc[]> {
-    const hostScoped = HOST_SCOPED_STORES.has(store);
-    const where = hostScoped ? ' WHERE host_id = ?' : '';
+  #predicate(store: StoreName, host: HostId, query?: ScanQuery): SqlPredicate {
+    const clauses: string[] = [];
+    const params: SqlValue[] = [];
+    let indexedBy: string | undefined;
+    if (HOST_SCOPED_STORES.has(store)) {
+      clauses.push('host_id = ?');
+      params.push(String(host));
+    }
+    for (const [field, value] of Object.entries(query?.equals ?? {})) {
+      const bound = this.#pushable(store, field, value);
+      if (bound === undefined) continue;
+      clauses.push(`${field} = ?`);
+      params.push(bound);
+      if (store === 'parts' && field === 'session_id') indexedBy = PARTS_SESSION_INDEX;
+    }
+    return {
+      where: clauses.length > 0 ? ` WHERE ${clauses.join(' AND ')}` : '',
+      params,
+      ...(indexedBy === undefined ? {} : { indexedBy }),
+    };
+  }
+
+  /** The bind value for `equals[field]`, or `undefined` when it stays in JS. */
+  #pushable(
+    store: StoreName,
+    field: string,
+    value: string | number | boolean | null,
+  ): SqlValue | undefined {
+    if (!this.#pushdown) return undefined;
+    // `doc[field] === null` can be true; `col = NULL` never is. Keep it in JS.
+    if (value === null) return undefined;
+    // `field` comes from the caller, so it is only usable once the table itself
+    // has confirmed it is a column (this also rules out injection).
+    if (!this.#tables(store).some((column) => column.name === field)) return undefined;
+    if (DERIVED_COLUMNS.has(field)) return undefined;
+    // The partition predicate already pins `host_id` for host-scoped stores.
+    if (field === 'host_id') return undefined;
+    return typeof value === 'boolean' ? (value ? 1 : 0) : value;
+  }
+
+  /**
+   * Read this host's partition (or the rows a pushed-down predicate selects),
+   * then let the caller filter. `parts` is the one collection whose order is
+   * decided **in SQL** — that is what `part_seq` exists for; the others are
+   * order-insensitive at this layer and callers sort with the shared domain
+   * comparators.
+   *
+   * There is deliberately **no** `LIMIT` here: the JS filter may still drop rows,
+   * so truncating in SQL would change the result set. `applyLimit` runs last.
+   */
+  async #select(store: StoreName, ordered: boolean, predicate: SqlPredicate): Promise<Doc[]> {
     const order =
       ordered && store === 'parts'
         ? ' ORDER BY message_id, part_seq IS NULL, part_seq, id'
         : '';
     const columns = store === 'parts' ? PART_READ_COLUMNS : this.#hasDocColumn(store) ? 'doc' : '*';
-    const rows = await this.#exec.all<Doc>(`SELECT ${columns} FROM ${store}${where}${order}`, [
-      ...(hostScoped ? [String(host)] : []),
-    ]);
+    const index = predicate.indexedBy === undefined ? '' : ` INDEXED BY ${predicate.indexedBy}`;
+    const rows = await this.#exec.all<Doc>(
+      `SELECT ${columns} FROM ${store}${index}${predicate.where}${order}`,
+      predicate.params,
+    );
     return rows.map((row) => {
       if (store === 'parts') return hydratePart(row);
       if (!this.#hasDocColumn(store)) return { ...row };
@@ -580,7 +719,7 @@ export class SqliteStorage implements StoragePort {
     this.#assertOpen();
     const physical = this.#query(host, store, query);
     const keyPath = KEY_PATHS[store];
-    const rows = (await this.#select(store, host, true)).filter(
+    const rows = (await this.#select(store, true, this.#predicate(store, host, physical))).filter(
       (doc) => this.#owns(host, store, doc) && matchesQuery(doc, keyPath, physical),
     );
     return applyLimit(rows, physical) as T[];
@@ -726,7 +865,7 @@ export class SqliteStorage implements StoragePort {
     this.#assertOpen();
     const physical = this.#query(host, store, query);
     const keyPath = KEY_PATHS[store];
-    return (await this.#select(store, host, false)).filter(
+    return (await this.#select(store, false, this.#predicate(store, host, physical))).filter(
       (doc) => this.#owns(host, store, doc) && matchesQuery(doc, keyPath, physical),
     ).length;
   }

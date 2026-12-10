@@ -1,0 +1,317 @@
+{
+  "kind": "bench",
+  "label": "2026-12-10T14-24-20-146Z",
+  "ranAt": "2026-12-10T14:24:20.146Z",
+  "impls": [
+    "memory",
+    "sqlite"
+  ],
+  "samples": {
+    "metrics": 200,
+    "coldOpen": 20,
+    "fanoutReselect": 50
+  },
+  "dataset": {
+    "seed": "0x5eed1e55",
+    "fingerprint": "b9f98f9dc09fc6e4",
+    "rows": {
+      "sessions": 200,
+      "messages": 50000,
+      "parts": 120000,
+      "outbox": 2000
+    },
+    "text": {
+      "count": 120000,
+      "bytes": 114352421,
+      "mean": 952.9,
+      "p50": 459,
+      "p95": 3452,
+      "p99": 7044,
+      "max": 248651
+    },
+    "partsByType": [
+      {
+        "type": "text",
+        "rows": 50000,
+        "bytes": 47325207
+      },
+      {
+        "type": "reasoning",
+        "rows": 20000,
+        "bytes": 19429504
+      },
+      {
+        "type": "tool",
+        "rows": 50000,
+        "bytes": 47597710
+      }
+    ]
+  },
+  "runtime": {
+    "node": "v26.13.0",
+    "v8": "14.6.202.34-node.40",
+    "sqlite": "3.54.1",
+    "enableFts5": true,
+    "compileOptions": [
+      "ATOMIC_INTRINSICS=1",
+      "COMPILER=clang-21.0.0",
+      "DEFAULT_AUTOVACUUM",
+      "DEFAULT_CACHE_SIZE=-2000",
+      "DEFAULT_FILE_FORMAT=4",
+      "DEFAULT_JOURNAL_SIZE_LIMIT=-1",
+      "DEFAULT_MMAP_SIZE=0",
+      "DEFAULT_PAGE_SIZE=4096",
+      "DEFAULT_PCACHE_INITSZ=20",
+      "DEFAULT_RECURSIVE_TRIGGERS",
+      "DEFAULT_SECTOR_SIZE=4096",
+      "DEFAULT_SYNCHRONOUS=2",
+      "DEFAULT_WAL_AUTOCHECKPOINT=1000",
+      "DEFAULT_WAL_SYNCHRONOUS=2",
+      "DEFAULT_WORKER_THREADS=0",
+      "DIRECT_OVERFLOW_READ",
+      "ENABLE_API_ARMOR",
+      "ENABLE_COLUMN_METADATA",
+      "ENABLE_DBSTAT_VTAB",
+      "ENABLE_FTS3",
+      "ENABLE_FTS3_PARENTHESIS",
+      "ENABLE_FTS5",
+      "ENABLE_GEOPOLY",
+      "ENABLE_MATH_FUNCTIONS",
+      "ENABLE_MEMORY_MANAGEMENT",
+      "ENABLE_PERCENTILE",
+      "ENABLE_PREUPDATE_HOOK",
+      "ENABLE_RTREE",
+      "ENABLE_SESSION",
+      "ENABLE_STAT4",
+      "ENABLE_UNLOCK_NOTIFY",
+      "MALLOC_SOFT_LIMIT=1024",
+      "MAX_ATTACHED=10",
+      "MAX_COLUMN=2000",
+      "MAX_COMPOUND_SELECT=500",
+      "MAX_DEFAULT_PAGE_SIZE=8192",
+      "MAX_EXPR_DEPTH=1000",
+      "MAX_FUNCTION_ARG=1000",
+      "MAX_LENGTH=1000000000",
+      "MAX_LIKE_PATTERN_LENGTH=50000",
+      "MAX_MMAP_SIZE=0x7fff0000",
+      "MAX_PAGE_COUNT=0xfffffffe",
+      "MAX_PAGE_SIZE=65536",
+      "MAX_SCHEMA=10000000",
+      "MAX_SQL_LENGTH=1000000000",
+      "MAX_TRIGGER_DEPTH=1000",
+      "MAX_VARIABLE_NUMBER=250000",
+      "MAX_VDBE_OP=250000000",
+      "MAX_WORKER_THREADS=8",
+      "MUTEX_PTHREADS",
+      "SYSTEM_MALLOC",
+      "TEMP_STORE=1",
+      "THREADSAFE=1",
+      "USE_URI"
+    ],
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M3",
+    "cores": 8,
+    "totalMemBytes": 25769803776
+  },
+  "environment": {
+    "swapBefore": {
+      "raw": "total = 9216.00M  used = 8880.00M  free = 336.00M  (encrypted)",
+      "totalMb": 9216,
+      "usedMb": 8880,
+      "ratio": 0.9635416666666666
+    },
+    "swapAfter": {
+      "raw": "total = 9216.00M  used = 8880.00M  free = 336.00M  (encrypted)",
+      "totalMb": 9216,
+      "usedMb": 8880,
+      "ratio": 0.9635416666666666
+    },
+    "swapGuard": 0.8,
+    "swapOverGuard": true,
+    "swapOverride": true,
+    "pageouts": 1485,
+    "pageins": 45666,
+    "pageoutBytes": 24330240,
+    "valid": true,
+    "invalidReason": []
+  },
+  "src": {
+    "fingerprint": "db01a69b217ed53a",
+    "head": "HEAD `f07cd45`"
+  },
+  "totalMs": 230244,
+  "peakRssBytes": 936963440,
+  "thresholds": {
+    "loadSession (1 session)": 50,
+    "select transcript (limit 100)": 15,
+    "select sessions (200 rows)": 15,
+    "apply one frame (part.delta)": 0.3,
+    "fanout broadcast (20 subs, no spec change)": 1,
+    "insert part (1 row put)": null,
+    "cold open (open + first loadSession)": 1000
+  },
+  "impl": "sqlite",
+  "metrics": [
+    {
+      "metric": "loadSession (1 session)",
+      "n": 200,
+      "p50": 1.904,
+      "p95": 2.1925,
+      "p99": 2.3688,
+      "max": 2.8252,
+      "mean": 1.9212,
+      "target": 50,
+      "passed": true
+    },
+    {
+      "metric": "insert part (1 row put)",
+      "n": 200,
+      "p50": 0.0617,
+      "p95": 0.083,
+      "p99": 0.1559,
+      "max": 17.2472,
+      "mean": 0.1514,
+      "target": null,
+      "passed": null
+    },
+    {
+      "metric": "cold open (open + first loadSession)",
+      "n": 20,
+      "p50": 2.2656,
+      "p95": 2.7128,
+      "p99": 3.1828,
+      "max": 3.1828,
+      "mean": 2.3548,
+      "target": 1000,
+      "passed": true
+    },
+    {
+      "metric": "select transcript (limit 100)",
+      "n": 200,
+      "p50": 3.0563,
+      "p95": 3.5092,
+      "p99": 3.6431,
+      "max": 4.0244,
+      "mean": 3.0778,
+      "target": 15,
+      "passed": true
+    },
+    {
+      "metric": "select transcript (limit 100, cached)",
+      "n": 200,
+      "p50": 0.0008,
+      "p95": 0.0009,
+      "p99": 0.001,
+      "max": 0.0031,
+      "mean": 0.0008,
+      "target": null,
+      "passed": null
+    },
+    {
+      "metric": "select sessions (200 rows)",
+      "n": 200,
+      "p50": 0.0168,
+      "p95": 0.0278,
+      "p99": 0.0339,
+      "max": 0.0663,
+      "mean": 0.0178,
+      "target": 15,
+      "passed": true
+    },
+    {
+      "metric": "apply one frame (part.delta)",
+      "n": 200,
+      "p50": 0.0033,
+      "p95": 0.0064,
+      "p99": 0.0101,
+      "max": 0.0392,
+      "mean": 0.0039,
+      "target": 0.3,
+      "passed": true
+    },
+    {
+      "metric": "fanout broadcast (20 subs, no spec change)",
+      "n": 200,
+      "p50": 0.0115,
+      "p95": 0.0122,
+      "p99": 0.0152,
+      "max": 0.0189,
+      "mean": 0.0117,
+      "target": 1,
+      "passed": true
+    },
+    {
+      "metric": "fanout via full re-select (20x)",
+      "n": 50,
+      "p50": 58.4464,
+      "p95": 62.8683,
+      "p99": 64.8459,
+      "max": 64.8459,
+      "mean": 59.0254,
+      "target": 105.2763,
+      "passed": true
+    }
+  ],
+  "seed": {
+    "elapsedMs": 1746.7,
+    "upToSeq": 344400,
+    "stores": {
+      "sessions": {
+        "rows": 200,
+        "batches": 1,
+        "ms": 1.7336249999934807
+      },
+      "messages": {
+        "rows": 50000,
+        "batches": 100,
+        "ms": 285.7144580000022
+      },
+      "parts": {
+        "rows": 120000,
+        "batches": 240,
+        "ms": 1448.484582999983
+      },
+      "outbox": {
+        "rows": 2000,
+        "batches": 4,
+        "ms": 10.177625000011176
+      }
+    }
+  },
+  "totals": {
+    "fileBytes": 228417536,
+    "walBytes": 5104712,
+    "hydrateMs": 653.6,
+    "mirroredDocs": 172202,
+    "rows": {
+      "sessions": 200,
+      "messages": 50000,
+      "parts": 120000,
+      "outbox": 2000
+    },
+    "probes": {
+      "indexedStats": {
+        "samples": 50,
+        "rows": 599,
+        "p50": 0.4859580000047572,
+        "p95": 0.7870419999817386,
+        "p99": 0.9975419999973383,
+        "max": 0.9975419999973383,
+        "mean": 0.5100667200010502
+      },
+      "fullStats": {
+        "samples": 50,
+        "rows": 120000,
+        "p50": 252.81916700000875,
+        "p95": 296.7090829999943,
+        "p99": 361.3690840000054,
+        "max": 361.3690840000054,
+        "mean": 258.794049940001
+      },
+      "plan": [
+        "SEARCH parts USING INDEX parts_host_session (host_id=? AND session_id=?)"
+      ]
+    }
+  }
+}
