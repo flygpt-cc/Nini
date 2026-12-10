@@ -4,7 +4,10 @@ version = "0.4.23"
 description = "Nini desktop shell — a native macOS wrapper around the web console"
 authors = ["Nini"]
 edition = "2021"
-rust-version = "1.77"
+# Highest `rust_version` in this crate's graph (`cargo metadata --offline`):
+# tauri-plugin-dialog 2.9 / tauri-plugin-fs 2.8 declare 1.94; tauri 2.8 is 1.92,
+# rusqlite 0.43 (via nini-client-db) is 1.89. The old 1.77 was never true.
+rust-version = "1.94"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

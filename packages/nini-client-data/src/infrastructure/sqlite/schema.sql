@@ -6,7 +6,8 @@
 --   * the Tauri adapter  next slice           (`include_str!(schema.sql)`)
 --
 -- It is a 1:1 translation of IndexedDB v3 (`storage-indexeddb.ts`: STORE_NAMES
--- + SCHEMA_INDEXES). Table count 22, index count 18.
+-- + SCHEMA_INDEXES), plus eight SQLite-only host indexes. Table count 22,
+-- index count 26 (18 from IndexedDB + 8 host indexes, see below).
 --
 -- Row shape
 -- ---------
@@ -27,6 +28,17 @@
 -- Index names are `<store>_<IndexedDB index name>` (SQLite index names are
 -- global), with the **same column list** as the IndexedDB keyPath — every one
 -- of them is host-prefixed so one host's window never scans another's rows.
+--
+-- The eight `<store>_host_*` indexes below are the exception: IndexedDB v3 has
+-- no equivalent (it scans the store), so they are SQLite-only. They exist
+-- because every host-scoped read and every `deleteHost` sweep is
+-- `… WHERE host_id = ?` (`storage-sqlite.ts:231` / `:563`), and the trailing
+-- columns are the store's documented key / order axis (`domain/types.ts`
+-- RAW_KEY_PATHS, `query-model.ts` default order) — the prefix a SQL filter
+-- pushdown will use. Today the planner uses the `host_id` prefix; the rest of
+-- the key costs one more entry per write and nothing to the host query. All of
+-- them are `IF NOT EXISTS`, like every statement here: `applySchema()` re-runs
+-- this whole file on every open.
 -- =============================================================================
 
 -- NOTE — this file is pure DDL. Journal/synchronous/busy-timeout are connection
@@ -114,6 +126,9 @@ CREATE TABLE IF NOT EXISTS session_runtime (
   phase       TEXT,
   doc         TEXT NOT NULL
 );
+-- Read: `scan('session_runtime')` (composition/web.ts:638, shadow snapshot).
+-- Key: `session_id` (RAW_KEY_PATHS), so the same index serves a session lookup.
+CREATE INDEX IF NOT EXISTS session_runtime_host_session ON session_runtime(host_id, session_id);
 
 CREATE TABLE IF NOT EXISTS turns (
   storage_key TEXT PRIMARY KEY,
@@ -132,6 +147,8 @@ CREATE TABLE IF NOT EXISTS history (
   snapshot_seq INTEGER,
   doc          TEXT NOT NULL
 );
+-- Read: `scan('history', { equals: { session_id } })` (sync-engine.ts:318).
+CREATE INDEX IF NOT EXISTS history_host_session ON history(host_id, session_id);
 
 CREATE TABLE IF NOT EXISTS permissions (
   storage_key TEXT PRIMARY KEY,
@@ -179,6 +196,8 @@ CREATE TABLE IF NOT EXISTS drafts (
   updated_at  TEXT,
   doc         TEXT NOT NULL
 );
+-- Host sweep today (no read call site yet); `session_id` is RAW_KEY_PATHS.
+CREATE INDEX IF NOT EXISTS drafts_host_session ON drafts(host_id, session_id);
 
 CREATE TABLE IF NOT EXISTS read_cursors (
   storage_key TEXT PRIMARY KEY,
@@ -187,6 +206,8 @@ CREATE TABLE IF NOT EXISTS read_cursors (
   updated_at  TEXT,
   doc         TEXT NOT NULL
 );
+-- Host sweep today (no read call site yet); `session_id` is RAW_KEY_PATHS.
+CREATE INDEX IF NOT EXISTS read_cursors_host_session ON read_cursors(host_id, session_id);
 
 CREATE TABLE IF NOT EXISTS scroll_anchors (
   storage_key TEXT PRIMARY KEY,
@@ -195,6 +216,8 @@ CREATE TABLE IF NOT EXISTS scroll_anchors (
   updated_at  TEXT,
   doc         TEXT NOT NULL
 );
+-- Host sweep today (no read call site yet); `anchor_key` is RAW_KEY_PATHS.
+CREATE INDEX IF NOT EXISTS scroll_anchors_host_anchor ON scroll_anchors(host_id, anchor_key);
 
 CREATE TABLE IF NOT EXISTS favorites (
   storage_key TEXT PRIMARY KEY,
@@ -204,6 +227,9 @@ CREATE TABLE IF NOT EXISTS favorites (
   created_at  TEXT,
   doc         TEXT NOT NULL
 );
+-- A favourite is fetched by `storage_key` (PK); its list shape is the one the
+-- transcript already uses — per session, newest first (`messages_host_session_created`).
+CREATE INDEX IF NOT EXISTS favorites_host_session_created ON favorites(host_id, session_id, created_at);
 
 CREATE TABLE IF NOT EXISTS recent_sessions (
   storage_key TEXT PRIMARY KEY,
@@ -212,6 +238,8 @@ CREATE TABLE IF NOT EXISTS recent_sessions (
   opened_at   TEXT,
   doc         TEXT NOT NULL
 );
+-- The only order this store has: "recent" = `opened_at` desc.
+CREATE INDEX IF NOT EXISTS recent_sessions_host_opened ON recent_sessions(host_id, opened_at);
 
 -- ------------------------------------------------- keyed + host_id (3 stores)
 
@@ -233,6 +261,9 @@ CREATE TABLE IF NOT EXISTS user_actions (
   created_at TEXT,
   doc        TEXT NOT NULL
 );
+-- `id` is the PK, so the read axis is the same as `mismatches`: filter by kind,
+-- page by `created_at` (`domain/query-model.ts` default order).
+CREATE INDEX IF NOT EXISTS user_actions_host_kind_created ON user_actions(host_id, kind, created_at);
 
 CREATE TABLE IF NOT EXISTS mismatches (
   id         TEXT PRIMARY KEY,

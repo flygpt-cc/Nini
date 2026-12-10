@@ -40,6 +40,7 @@ const {
   NodeSqlExecutor,
   SqliteStorage,
   STORE_NAMES,
+  applySchema,
   mergePartIdentity,
   partSeqOf,
   createNodeSqliteStorage,
@@ -111,7 +112,7 @@ runStorageContract(
 
 /* ================================================= 2. schema.sql is the schema */
 
-test('sqlite: schema.sql materialises exactly the 22 stores and 18 indexes of IDB v3', async () => {
+test('sqlite: schema.sql materialises exactly the 22 stores and 26 indexes (18 IDB + 8 host)', async () => {
   const storage = await opened(':memory:');
   const db = storage.executor;
 
@@ -123,7 +124,11 @@ test('sqlite: schema.sql materialises exactly the 22 stores and 18 indexes of ID
   const indexes = await db.all(
     "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name",
   );
-  assert.equal(indexes.length, 18, '17 host-prefixed read indexes + parts.identity_key');
+  assert.equal(
+    indexes.length,
+    26,
+    '18 host-prefixed IDB read indexes + parts.identity_key + 8 SQLite-only host indexes',
+  );
 
   const unique = indexes.filter((row) => /^CREATE UNIQUE INDEX/i.test(String(row.sql))).map((row) => row.name);
   assert.deepEqual(unique, ['parts_identity_key'], 'identity_key is the only UNIQUE index');
@@ -148,6 +153,48 @@ test('sqlite: schema.sql materialises exactly the 22 stores and 18 indexes of ID
   assert.equal((await db.get("SELECT value FROM meta WHERE key = 'schema_version'")).value, 3);
   assert.equal((await db.get('PRAGMA user_version')).user_version, SQLITE_SCHEMA_VERSION);
   await storage.close();
+});
+
+test('sqlite: every host-scoped store without an IDB index has its host index', async () => {
+  // The eight SQLite-only indexes (schema.sql header): leading `host_id`, no
+  // IndexedDB counterpart. Asserted through `PRAGMA index_list(<table>)` so a
+  // typo in the DDL cannot silently leave a table unindexed again.
+  const storage = await opened(':memory:');
+  const db = storage.executor;
+  const expected = {
+    session_runtime: 'session_runtime_host_session',
+    history: 'history_host_session',
+    drafts: 'drafts_host_session',
+    read_cursors: 'read_cursors_host_session',
+    scroll_anchors: 'scroll_anchors_host_anchor',
+    favorites: 'favorites_host_session_created',
+    recent_sessions: 'recent_sessions_host_opened',
+    user_actions: 'user_actions_host_kind_created',
+  };
+  for (const [table, index] of Object.entries(expected)) {
+    const names = (await db.all(`PRAGMA index_list(${table})`)).map((row) => row.name);
+    assert.ok(names.includes(index), `${table} must have ${index} — got: ${names.join(', ') || 'none'}`);
+  }
+  await storage.close();
+});
+
+test('sqlite: applySchema() runs twice without throwing (every statement is IF NOT EXISTS)', async () => {
+  // `applySchema()` is `open()`'s whole DDL path and runs on every open. A
+  // non-idempotent statement would make the *second* open throw — the trap this
+  // test exists to keep closed.
+  const executor = new NodeSqlExecutor({ path: freshPath() });
+  await applySchema(executor);
+  await applySchema(executor);
+
+  const indexes = await executor.all(
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'",
+  );
+  assert.equal(indexes.length, 26, 'a second run neither duplicates nor drops an index');
+  assert.equal(
+    (await executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
+    3,
+    'the version is still the number 3',
+  );
 });
 
 test('sqlite: the embedded SQL, the committed .sql files and the schema are one source', () => {
