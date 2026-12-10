@@ -19,11 +19,12 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
 
-import { buildPackage, loadPackage } from './_build.mjs';
-import { partDoc } from './contract.mjs';
+import { buildPackageWithSqlite, loadSqlitePackage } from './_build-sqlite.mjs';
+import { partDoc, scope } from './contract.mjs';
 
-const outDir = buildPackage();
-const { comparePartSeq, compareParts, sortParts } = await loadPackage(outDir);
+const outDir = buildPackageWithSqlite();
+const { HOST0, NodeSqlExecutor, SqliteStorage, comparePartSeq, compareParts, sortParts } =
+  await loadSqlitePackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const MSG = 'oc_msg_x';
@@ -100,4 +101,45 @@ test('parts: sortParts and compareParts agree — one comparator, not two', () =
   // Mixed shapes (imported seq + server random id) still agree, and stay total.
   const mixed = [part(`${MSG}:10`), part('prt_01JZYXWVUTS'), part(`${MSG}:2`), part('prt_01JABCDEFGH')];
   assert.deepEqual(ids(sortParts(mixed)), ids([...mixed].sort(compareParts)));
+});
+
+/**
+ * The comparator above is the rule; SQLite has to *store* enough to reapply it.
+ * `parts.part_seq` is that "enough", and this case is the storage-level twin of
+ * the first one: the order a reader gets from SQL must be the order
+ * `compareParts` prescribes, for the realistic id shapes the importer writes.
+ */
+test('parts: SQLite orders parts exactly as compareParts does', async () => {
+  const storage = new SqliteStorage({
+    executor: new NodeSqlExecutor({ path: ':memory:' }),
+    now: () => '2026-12-10T00:00:00.000Z',
+  });
+  await storage.open(scope);
+  const view = storage.for(HOST0);
+
+  const tool = (n) => ({ type: 'tool', tool: { call_id: `call_${n}` } });
+  const rows = [
+    // one message, parallel tool calls: a message may hold only one text part
+    partDoc(`${MSG}:10`, MSG, 'ten', 10, 1, tool(10)),
+    partDoc(`${MSG}:2`, MSG, 'two', 2, 1, tool(2)),
+    partDoc(`${MSG}:1`, MSG, 'one', 1, 1, tool(1)),
+    partDoc(`${MSG}:0`, MSG, 'zero', 0, 1, tool(0)),
+    // live server id: no `:<n>` suffix, so no seq — id order after the seq'd rows
+    partDoc('prt_01JABCDEFGH', MSG, 'live', 0, 1, { type: 'reasoning' }),
+    // a second message, so the leading term is exercised too
+    partDoc('oc_msg_y:2', 'oc_msg_y', 'y2', 0, 1, tool(2)),
+    partDoc('oc_msg_y:10', 'oc_msg_y', 'y10', 0, 1, tool(10)),
+  ];
+  await view.put('parts', rows);
+
+  const stored = await view.scan('parts');
+  assert.deepEqual(ids(stored), ids([...rows].sort(compareParts)), 'SQL order == compareParts');
+  assert.deepEqual(ids(stored).slice(0, 5), [
+    `${MSG}:0`,
+    `${MSG}:1`,
+    `${MSG}:2`,
+    `${MSG}:10`,
+    'prt_01JABCDEFGH',
+  ]);
+  await storage.close();
 });

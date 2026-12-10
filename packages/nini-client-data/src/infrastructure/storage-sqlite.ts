@@ -1,0 +1,783 @@
+import type { HostStorage, StoragePort } from '../domain/ports';
+import { advanceCursorDoc, clampCursorDoc, emptyCursorDoc } from '../domain/cursor';
+import { applyLimit, matchesQuery } from '../domain/scan';
+import type {
+  AccountScope,
+  CursorDoc,
+  HostId,
+  Mutation,
+  ScanQuery,
+  SessionBundle,
+  StoreName,
+} from '../domain/types';
+import {
+  docKey,
+  emptyPartIdentityStats,
+  HOST_SCOPED_STORES,
+  KEY_PATHS,
+  RAW_KEY_PATHS,
+  STORAGE_KEY_STORES,
+  STREAM_ID,
+  keyOf,
+  partIdentityKey,
+  withoutIdentityKey,
+} from '../domain/types';
+import type { PartIdentityStats } from '../domain/types';
+import { sortMessages, sortParts } from './storage-memory';
+import type { SqlExecutor, SqlValue } from './sqlite/executor';
+import { SQLITE_SCHEMA_VERSION, ensureSchema } from './sqlite/migrate';
+import { partSeqOf } from './sqlite/part-seq';
+
+type Doc = Record<string, unknown>;
+
+/**
+ * Rows per `INSERT` statement. The real cap is SQLite's variable limit, so the
+ * chunk is `min(500, 30000 / columns)`: 500 × 14 columns = 7000 binds, well
+ * inside the default 32766, and 5000 parts become 10 statements instead of
+ * 5000 round trips (the difference between a rebuild that finishes and one that
+ * does not — see the timing in the slice report).
+ */
+const MAX_ROWS_PER_STATEMENT = 500;
+const MAX_PARAMS_PER_STATEMENT = 30_000;
+
+/**
+ * The `parts` fields that live in columns rather than in `doc`.
+ *
+ * The key columns are here for the same reason as the merge fields: a merge keeps
+ * the *existing* row's `id`/`storage_key` (SQL simply does not write them), so a
+ * document read back from `doc` would carry the loser's id. Columns are the
+ * authority; `doc` keeps everything else (`type`, `rev`, `deleted`, …), so a
+ * field this schema does not know about still survives a round trip.
+ */
+const PART_COLUMN_FIELDS = [
+  'id',
+  'storage_key',
+  'host_id',
+  'identity_key',
+  'text',
+  'state',
+  'tool',
+  'alias_ids',
+] as const;
+
+/** The subset a merge rewrites inside the UPSERT (the keys are never rewritten). */
+const PART_READ_COLUMNS = 'doc, id, storage_key, host_id, identity_key, text, state, tool, alias_ids';
+
+/**
+ * `storage-sqlite` (infrastructure) — **one** implementation of `StoragePort`
+ * for every platform whose local database is SQLite.
+ *
+ * The split this file exists to prove:
+ *
+ *   - **semantics here** — the 14 keyed stores vs the 3 `host_id` stores vs the
+ *     5 account-wide ones, the `<host>:<raw>` key mapping, the `stream_cursors`
+ *     exemption, the cursor rules, and the merge/ordering *rules*;
+ *   - **driver nowhere here** — a platform supplies `SqlExecutor` (five methods,
+ *     see `sqlite/executor.ts`) and inherits all 11 `HostStorage` methods.
+ *
+ * Where the rules live, deliberately:
+ *
+ *   - `storage_key`, `host_id`, `part_seq`, `identity_key` are **computed in JS
+ *     and passed as bind parameters** (`keyOf`, `partIdentityKey`, `partSeqOf`).
+ *     SQL never parses an id, so no `regexp()`/custom function is needed and the
+ *     statement text is byte-identical on Node, Tauri, WASM and React Native.
+ *   - the `parts` **merge** is one UPSERT (`#partsUpsertSql`): text keeps the
+ *     longer value, `state`/`tool` take the newly arrived non-empty value,
+ *     `alias_ids` grows by the absorbed id, and `id`/`storage_key` are simply
+ *     **not in the SET list** — SQL, not the caller, guarantees "the first
+ *     arrival keeps its id". Only core functions are used (`length`, `coalesce`,
+ *     `instr`, `char`), so no JSON/regexp extension is required.
+ *   - `parts` **order** is SQL too: `ORDER BY message_id, part_seq IS NULL,
+ *     part_seq, id` (`sqlite/part-seq.ts` explains the NULL term).
+ *
+ * Reads still re-sort with the shared `compareParts`, so a disagreement between
+ * the SQL order and the domain comparator surfaces as a test failure instead of
+ * a differently ordered transcript.
+ */
+export interface SqliteStorageOptions {
+  /** The platform driver. Everything SQLite-specific is behind this. */
+  executor: SqlExecutor;
+  now?: () => string;
+  /** Reported by `quota().quotaBytes`; 0 means "this platform has no quota". */
+  quotaBytes?: number;
+  /**
+   * Run the v2 → v3 rebuild automatically when the database is still at v2.
+   * Default `true` (a mobile app cannot ask the user to run SQL); `false` makes
+   * `open()` throw with the name of the offline script instead.
+   */
+  autoMigrate?: boolean;
+  /** Called by `close()`; the Node entry closes its driver here. */
+  onClose?: () => void | Promise<void>;
+}
+
+/** `<key>, host_id, doc, materialised columns` — as SQLite reports the table. */
+interface ColumnMeta {
+  name: string;
+  pk: number;
+}
+
+/** One prepared write. `identity` is only set for `parts`. */
+interface Entry {
+  key: string;
+  doc: Doc;
+  identity?: string | null;
+}
+
+export class SqliteStorage implements StoragePort {
+  readonly #exec: SqlExecutor;
+  #scope: AccountScope | null = null;
+  #open = false;
+  readonly #now: () => string;
+  readonly #quotaBytes: number;
+  readonly #autoMigrate: boolean;
+  readonly #onClose?: () => void | Promise<void>;
+  readonly #views = new Map<HostId, HostStorage>();
+  readonly #identity = emptyPartIdentityStats();
+  /** `PRAGMA table_info` per table, read once per `open()`. */
+  readonly #columns = new Map<string, ColumnMeta[]>();
+  /** Generated `INSERT … ON CONFLICT …` text per table (and per row count). */
+  readonly #sql = new Map<string, string>();
+
+  constructor(options: SqliteStorageOptions) {
+    this.#exec = options.executor;
+    this.#now = options.now ?? (() => new Date().toISOString());
+    this.#quotaBytes = options.quotaBytes ?? 0;
+    this.#autoMigrate = options.autoMigrate ?? true;
+    this.#onClose = options.onClose;
+  }
+
+  /**
+   * Write-path identity accounting (§3.7.1): `parts` writes that had no
+   * recomputable identity, and duplicates merged into the row that owned it.
+   */
+  get stats(): PartIdentityStats {
+    return { ...this.#identity };
+  }
+
+  /** Exposed for diagnostics/tests: the driver this instance talks to. */
+  get executor(): SqlExecutor {
+    return this.#exec;
+  }
+
+  /** Exposed for diagnostics/tests: the open account's namespace. */
+  get scope(): AccountScope | null {
+    return this.#scope ? { ...this.#scope } : null;
+  }
+
+  async open(scope: AccountScope): Promise<void> {
+    this.#columns.clear();
+    this.#sql.clear();
+    await ensureSchema(this.#exec, { autoMigrate: this.#autoMigrate });
+    for (const store of Object.keys(KEY_PATHS) as StoreName[]) {
+      const rows = await this.#exec.all<{ name: unknown; pk: unknown }>(`PRAGMA table_info(${store})`);
+      this.#columns.set(
+        store,
+        rows.map((row) => ({ name: String(row.name), pk: Number(row.pk ?? 0) })),
+      );
+    }
+    this.#scope = { ...scope };
+    this.#open = true;
+  }
+
+  /**
+   * One view per host, created once and reused. The view keeps its host and
+   * forwards it to every private operation, which is where the key mapping
+   * happens — identical to `MemoryStorage` / `IndexedDbStorage`.
+   */
+  for(host: HostId): HostStorage {
+    const existing = this.#views.get(host);
+    if (existing) return existing;
+    const view: HostStorage = {
+      host,
+      get: <T = Doc>(store: StoreName, key: string) => this.#get<T>(host, store, key),
+      getMany: <T = Doc>(store: StoreName, keys: string[]) => this.#getMany<T>(host, store, keys),
+      scan: <T = Doc>(store: StoreName, query?: ScanQuery) => this.#scan<T>(host, store, query),
+      put: <T extends Doc>(store: StoreName, docs: T[]) => this.#put(host, store, docs),
+      remove: (store: StoreName, keys: string[]) => this.#remove(host, store, keys),
+      commitEvents: (mutations: Mutation[], upToSeq: number) =>
+        this.#commitEvents(host, mutations, upToSeq),
+      getCursor: () => this.#getCursor(host),
+      setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(host, patch),
+      loadSession: (sessionId: string) => this.#loadSession(host, sessionId),
+      count: (store: StoreName, query?: ScanQuery) => this.#count(host, store, query),
+    };
+    this.#views.set(host, view);
+    return view;
+  }
+
+  async hosts(): Promise<readonly HostId[]> {
+    this.#assertOpen();
+    const rows = await this.#exec.all<{ host_id: unknown }>('SELECT host_id FROM hosts');
+    const hosts: HostId[] = [];
+    for (const row of rows) {
+      if (typeof row.host_id === 'string') hosts.push(row.host_id as HostId);
+    }
+    return hosts;
+  }
+
+  /**
+   * One transaction over the 17 host-scoped tables plus the registry — the SQL
+   * twin of the IndexedDB version, which has to queue deletes from `onsuccess`
+   * handlers only because of IndexedDB's auto-commit.
+   */
+  async deleteHost(host: HostId): Promise<{ deleted: number }> {
+    this.#assertOpen();
+    let deleted = 0;
+    await this.#exec.transaction(async () => {
+      for (const store of HOST_SCOPED_STORES) {
+        deleted += await this.#exec.run(`DELETE FROM ${store} WHERE host_id = ?`, [String(host)]);
+      }
+      deleted += await this.#exec.run('DELETE FROM hosts WHERE host_id = ?', [String(host)]);
+    });
+    return { deleted };
+  }
+
+  /**
+   * §6.6 step 3: purge the account's **data**, keep its **identity**.
+   *
+   * `keys` and `meta` survive on purpose:
+   *   - `keys` holds the non-extractable CryptoKeys; §6.6 makes "delete the key"
+   *     step 2 and `wipeScope` step 3, so the caller decides when the ciphertext
+   *     becomes undecryptable. Clearing it from the storage layer turns a
+   *     caller-side ordering bug into permanent data loss — and the schema-v3
+   *     upgrade itself refuses to rebuild `keys` for exactly that reason.
+   *     (IndexedDB v3 clears all 22 stores here; see the slice report.)
+   *   - `meta` keeps `schema_version`, so the next `open()` does not mistake a
+   *     wiped v3 database for a v2 one and try to migrate it.
+   */
+  async wipeScope(): Promise<void> {
+    this.#assertOpen();
+    await this.#exec.transaction(async () => {
+      for (const store of HOST_SCOPED_STORES) await this.#exec.exec(`DELETE FROM ${store}`);
+      await this.#exec.exec('DELETE FROM hosts');
+      await this.#exec.exec('DELETE FROM user_prefs');
+      await this.#exec.exec('DELETE FROM projects');
+    });
+  }
+
+  /**
+   * `page_count * page_size` for the bytes in use. SQLite has no quota API —
+   * `quotaBytes` is the fixed value the caller passed (0 = unknown), never a
+   * guess dressed up as a measurement.
+   */
+  async quota(): Promise<{ usageBytes: number; quotaBytes: number }> {
+    this.#assertOpen();
+    const pages = Number((await this.#exec.get('PRAGMA page_count'))?.page_count ?? 0);
+    const size = Number((await this.#exec.get('PRAGMA page_size'))?.page_size ?? 0);
+    return { usageBytes: pages * size, quotaBytes: this.#quotaBytes };
+  }
+
+  async close(): Promise<void> {
+    this.#open = false;
+    this.#scope = null;
+    this.#columns.clear();
+    this.#sql.clear();
+    await this.#onClose?.();
+  }
+
+  /* ------------------------------------------------------------- internals */
+
+  /**
+   * The one key mapping. `stream_cursors` is the single exemption: its
+   * `storage_key` is the host itself (`'host0'`, no colon).
+   */
+  #key(host: HostId, store: StoreName, raw: string): string {
+    if (!STORAGE_KEY_STORES.has(store)) return raw;
+    if (store === 'stream_cursors') return String(host);
+    return keyOf(host, raw);
+  }
+
+  /** Add `host_id` (+ `storage_key` for keyed stores) to a row on the way in. */
+  #stamp(host: HostId, store: StoreName, raw: string, doc: Doc): Doc {
+    if (!HOST_SCOPED_STORES.has(store)) return doc;
+    return {
+      ...doc,
+      host_id: host,
+      ...(STORAGE_KEY_STORES.has(store) ? { storage_key: this.#key(host, store, raw) } : {}),
+    };
+  }
+
+  /** Does `doc` belong to this view's partition? Account-wide stores: yes. */
+  #owns(host: HostId, store: StoreName, doc: Doc): boolean {
+    if (!HOST_SCOPED_STORES.has(store)) return true;
+    if (STORAGE_KEY_STORES.has(store)) {
+      const raw = doc[RAW_KEY_PATHS[store]];
+      const expected = this.#key(host, store, raw === undefined || raw === null ? '' : String(raw));
+      return doc.storage_key === expected;
+    }
+    return doc.host_id === host;
+  }
+
+  /** A raw `prefix` becomes a physical one; account-wide stores are unchanged. */
+  #query(host: HostId, store: StoreName, query?: ScanQuery): ScanQuery | undefined {
+    if (!query || query.prefix === undefined) return query;
+    return { ...query, prefix: this.#key(host, store, query.prefix) };
+  }
+
+  #tables(store: StoreName): ColumnMeta[] {
+    const columns = this.#columns.get(store);
+    if (!columns) throw new Error(`SqliteStorage: open(scope) was not called (no ${store})`);
+    return columns;
+  }
+
+  #primaryKey(store: StoreName): string {
+    const column = this.#tables(store).find((entry) => entry.pk === 1);
+    if (!column) throw new Error(`SqliteStorage: table ${store} has no primary key`);
+    return column.name;
+  }
+
+  /**
+   * `INSERT … VALUES (…), (…) ON CONFLICT(pk) DO UPDATE SET <every non-pk
+   * column>` — one statement for up to 500 rows, derived from `PRAGMA
+   * table_info`, so a column added to `schema.sql` needs no change here.
+   */
+  #upsertSql(store: StoreName, rows: number): string {
+    const cached = this.#sql.get(`${store}#${rows}`);
+    if (cached) return cached;
+    const names = this.#tables(store).map((entry) => entry.name);
+    const pk = this.#primaryKey(store);
+    const tuple = `(${names.map(() => '?').join(', ')})`;
+    const updates = names
+      .filter((name) => name !== pk)
+      .map((name) => `${name} = excluded.${name}`)
+      .join(', ');
+    const sql =
+      `INSERT INTO ${store} (${names.join(', ')}) ` +
+      `VALUES ${Array.from({ length: rows }, () => tuple).join(', ')} ` +
+      `ON CONFLICT(${pk}) DO UPDATE SET ${updates}`;
+    this.#sql.set(`${store}#${rows}`, sql);
+    return sql;
+  }
+
+  /**
+   * The `parts` UPSERT — the SQL half of the identity merge (§3.7.1, ADR-0037).
+   *
+   * Two conflict targets, and the order *is* the semantics:
+   *
+   *   1. `storage_key` — the same `_id` writing again is an **update**: the
+   *      incoming row wins verbatim (`text`/`state`/`tool`/`doc`), while `id`
+   *      and `alias_ids` are left alone so the alias history of earlier merges
+   *      survives (`keepAliasIds`' rule, expressed as "do not touch").
+   *   2. `identity_key` — a *different* `_id` for the same logical part:
+   *      `id` and `storage_key` are absent from the SET list, so the first
+   *      arrival keeps its id because SQL never writes over it. `text` keeps the
+   *      longer value (`coalesce` so a missing side counts as 0 rather than
+   *      NULL), `state`/`tool` take the newly arrived non-empty value, and
+   *      `alias_ids` grows by the absorbed id unless it is already there.
+   *
+   * `alias_ids` is newline-separated precisely so "append unless present" is
+   * `instr`/`||` — no JSON extension, identical on every SQLite build.
+   */
+  #partsUpsertSql(rows: number): string {
+    const cached = this.#sql.get(`parts#identity#${rows}`);
+    if (cached) return cached;
+    const names = this.#tables('parts').map((entry) => entry.name);
+    const tuple = `(${names.map(() => '?').join(', ')})`;
+    const sql =
+      `INSERT INTO parts (${names.join(', ')}) ` +
+      `VALUES ${Array.from({ length: rows }, () => tuple).join(', ')} ` +
+      'ON CONFLICT(storage_key) DO UPDATE SET ' +
+      'message_id = excluded.message_id, ' +
+      'session_id = excluded.session_id, ' +
+      'part_seq = excluded.part_seq, ' +
+      'identity_key = excluded.identity_key, ' +
+      'text = excluded.text, ' +
+      'state = excluded.state, ' +
+      'tool = excluded.tool, ' +
+      'doc = excluded.doc ' +
+      'ON CONFLICT(identity_key) DO UPDATE SET ' +
+      'message_id = excluded.message_id, ' +
+      'session_id = excluded.session_id, ' +
+      'part_seq = excluded.part_seq, ' +
+      'text = CASE WHEN coalesce(length(excluded.text), 0) >= coalesce(length(text), 0) ' +
+      'THEN excluded.text ELSE text END, ' +
+      'state = coalesce(excluded.state, state), ' +
+      'tool = coalesce(excluded.tool, tool), ' +
+      'alias_ids = CASE ' +
+      "WHEN alias_ids IS NULL OR alias_ids = '' THEN excluded.id " +
+      'WHEN instr(char(10) || alias_ids || char(10), char(10) || excluded.id || char(10)) > 0 ' +
+      'THEN alias_ids ' +
+      'ELSE alias_ids || char(10) || excluded.id END, ' +
+      'doc = excluded.doc';
+    this.#sql.set(`parts#identity#${rows}`, sql);
+    return sql;
+  }
+
+  /**
+   * One row's bind values: the document itself, the two physical key columns,
+   * the computed columns, and every other column taken from the document by
+   * name. `parts` strips the merge-owned fields out of `doc` — they live in
+   * their columns, which is what the UPSERT updates.
+   */
+  #rowValues(store: StoreName, entry: Entry, host: HostId): SqlValue[] {
+    const doc = store === 'parts' ? withoutPartColumnFields(entry.doc) : entry.doc;
+    const computed =
+      store === 'parts'
+        ? {
+            storage_key: entry.key,
+            host_id: String(host),
+            identity_key: entry.identity ?? null,
+            part_seq: partSeqOf(entry.doc.message_id, entry.doc.id),
+            text: typeof entry.doc.text === 'string' ? entry.doc.text : null,
+            state: jsonOrNull(entry.doc.state),
+            tool: jsonOrNull(entry.doc.tool),
+            alias_ids: null,
+          }
+        : undefined;
+    return this.#tables(store).map(({ name }) => {
+      if (name === 'doc') return JSON.stringify(doc);
+      if (computed && name in computed) return (computed as Record<string, SqlValue>)[name];
+      if (name === 'storage_key' && STORAGE_KEY_STORES.has(store)) return entry.key;
+      if (name === 'host_id' && HOST_SCOPED_STORES.has(store)) return String(host);
+      return sqlValue(entry.doc[name]);
+    });
+  }
+
+  /** Write `entries` in as few statements as the parameter limit allows. */
+  async #write(store: StoreName, host: HostId, entries: Entry[]): Promise<void> {
+    if (entries.length === 0) return;
+    const columns = this.#tables(store).length;
+    const chunkSize = Math.max(
+      1,
+      Math.min(MAX_ROWS_PER_STATEMENT, Math.floor(MAX_PARAMS_PER_STATEMENT / columns)),
+    );
+    for (let at = 0; at < entries.length; at += chunkSize) {
+      const chunk = entries.slice(at, at + chunkSize);
+      const sql =
+        store === 'parts' ? this.#partsUpsertSql(chunk.length) : this.#upsertSql(store, chunk.length);
+      const params: SqlValue[] = [];
+      for (const entry of chunk) params.push(...this.#rowValues(store, entry, host));
+      await this.#exec.run(sql, params);
+    }
+  }
+
+  /** Stamp + validate **before** the transaction opens (same order as IDB). */
+  #prepareOne(host: HostId, store: StoreName, doc: Doc): Entry {
+    const raw = docKey(store, doc);
+    if (raw === undefined) {
+      throw new Error(
+        `SqliteStorage.put: ${store} document is missing key path "${RAW_KEY_PATHS[store]}"`,
+      );
+    }
+    return { key: this.#key(host, store, raw), doc: this.#stamp(host, store, raw, doc) };
+  }
+
+  /** `parts` writes: materialise the identity, and account for merges. */
+  #preparePart(host: HostId, doc: Doc): Entry {
+    const entry = this.#prepareOne(host, 'parts', doc);
+    const identity = partIdentityKey(host, entry.doc);
+    return identity === null
+      ? { ...entry, doc: withoutIdentityKey(entry.doc), identity: null }
+      : { ...entry, identity };
+  }
+
+  /**
+   * Identity accounting for a `parts` batch, **without** a query per row.
+   *
+   * One batched probe per 500 identities tells us which identities already
+   * exist and which row owns each; walking the batch in order then reproduces
+   * the memory implementation's staged-map rule exactly (including a duplicate
+   * that only exists earlier in the *same* batch). The write itself never reads:
+   * the UPSERT does the merge.
+   */
+  async #accountIdentities(entries: Entry[]): Promise<void> {
+    const existing = new Map<string, string>();
+    const wanted = new Set<string>();
+    for (const entry of entries) {
+      if (entry.identity) wanted.add(entry.identity);
+    }
+    const identities = [...wanted];
+    for (let at = 0; at < identities.length; at += MAX_ROWS_PER_STATEMENT) {
+      const chunk = identities.slice(at, at + MAX_ROWS_PER_STATEMENT);
+      const rows = await this.#exec.all<{ identity_key: string; storage_key: string }>(
+        `SELECT identity_key, storage_key FROM parts WHERE identity_key IN (${chunk
+          .map(() => '?')
+          .join(', ')})`,
+        chunk,
+      );
+      for (const row of rows) existing.set(row.identity_key, row.storage_key);
+    }
+    for (const entry of entries) {
+      if (entry.identity === undefined) continue;
+      if (entry.identity === null) {
+        this.#identity.part_identity_degraded_total += 1;
+        continue;
+      }
+      const holder = existing.get(entry.identity);
+      if (holder === undefined) existing.set(entry.identity, entry.key);
+      else if (holder !== entry.key) this.#identity.part_identity_merged_total += 1;
+    }
+  }
+
+  async #get<T = Doc>(host: HostId, store: StoreName, key: string): Promise<T | undefined> {
+    this.#assertOpen();
+    return this.#getOne<T>(store, this.#key(host, store, key));
+  }
+
+  async #getOne<T = Doc>(store: StoreName, physicalKey: string): Promise<T | undefined> {
+    const pk = this.#primaryKey(store);
+    const row = await this.#exec.get<Doc>(
+      store === 'parts'
+        ? `SELECT ${PART_READ_COLUMNS} FROM parts WHERE ${pk} = ?`
+        : `SELECT doc FROM ${store} WHERE ${pk} = ?`,
+      [physicalKey],
+    );
+    if (!row) return undefined;
+    return (store === 'parts' ? hydratePart(row) : parseDoc(row.doc)) as T;
+  }
+
+  async #getMany<T = Doc>(
+    host: HostId,
+    store: StoreName,
+    keys: string[],
+  ): Promise<Array<T | undefined>> {
+    this.#assertOpen();
+    // Order and holes are the contract's: a missing key stays `undefined`.
+    const rows: Array<T | undefined> = [];
+    for (const key of keys) rows.push(await this.#getOne<T>(store, this.#key(host, store, key)));
+    return rows;
+  }
+
+  /**
+   * Read every row of this host's partition, then filter. `parts` is the one
+   * collection whose order is decided **in SQL** — that is what `part_seq`
+   * exists for; the others are order-insensitive at this layer and callers sort
+   * with the shared domain comparators.
+   */
+  async #select(store: StoreName, host: HostId, ordered: boolean): Promise<Doc[]> {
+    const hostScoped = HOST_SCOPED_STORES.has(store);
+    const where = hostScoped ? ' WHERE host_id = ?' : '';
+    const order =
+      ordered && store === 'parts'
+        ? ' ORDER BY message_id, part_seq IS NULL, part_seq, id'
+        : '';
+    const columns = store === 'parts' ? PART_READ_COLUMNS : 'doc';
+    const rows = await this.#exec.all<Doc>(`SELECT ${columns} FROM ${store}${where}${order}`, [
+      ...(hostScoped ? [String(host)] : []),
+    ]);
+    return rows.map((row) => (store === 'parts' ? hydratePart(row) : parseDoc(row.doc)));
+  }
+
+  async #scan<T = Doc>(host: HostId, store: StoreName, query?: ScanQuery): Promise<T[]> {
+    this.#assertOpen();
+    const physical = this.#query(host, store, query);
+    const keyPath = KEY_PATHS[store];
+    const rows = (await this.#select(store, host, true)).filter(
+      (doc) => this.#owns(host, store, doc) && matchesQuery(doc, keyPath, physical),
+    );
+    return applyLimit(rows, physical) as T[];
+  }
+
+  async #put<T extends Doc>(host: HostId, store: StoreName, docs: T[]): Promise<void> {
+    this.#assertOpen();
+    // Validate + stamp everything first: a bad document must fail the whole
+    // call, never leave half a batch behind (IDB does the same).
+    const entries =
+      store === 'parts'
+        ? docs.map((doc) => this.#preparePart(host, doc))
+        : docs.map((doc) => this.#prepareOne(host, store, doc));
+    if (entries.length === 0) return;
+    await this.#exec.transaction(async () => {
+      if (store === 'parts') await this.#accountIdentities(entries);
+      await this.#write(store, host, entries);
+    });
+  }
+
+  async #remove(host: HostId, store: StoreName, keys: string[]): Promise<void> {
+    this.#assertOpen();
+    if (keys.length === 0) return;
+    const sql = `DELETE FROM ${store} WHERE ${this.#primaryKey(store)} = ?`;
+    await this.#exec.transaction(async () => {
+      for (const key of keys) await this.#exec.run(sql, [this.#key(host, store, key)]);
+    });
+  }
+
+  /**
+   * I7 in one transaction: every mutation and the cursor row.
+   *
+   * Mutations are applied **in order**, batched only while they stay
+   * consecutive puts of the same store — a delete, or a switch of store, flushes
+   * the batch first, so "update, delete, re-create" arrives in SQL in that order.
+   */
+  async #commitEvents(host: HostId, mutations: Mutation[], upToSeq: number): Promise<void> {
+    this.#assertOpen();
+    if (!Number.isInteger(upToSeq) || upToSeq < 0) {
+      throw new Error('commitEvents: upToSeq must be a non-negative integer');
+    }
+    await this.#exec.transaction(async () => {
+      let pendingStore: StoreName | null = null;
+      let pending: Entry[] = [];
+      const flush = async (): Promise<void> => {
+        if (pendingStore === null || pending.length === 0) {
+          pending = [];
+          return;
+        }
+        const store = pendingStore;
+        const batch = pending;
+        pending = [];
+        if (store === 'parts') await this.#accountIdentities(batch);
+        await this.#write(store, host, batch);
+      };
+
+      for (const mutation of mutations) {
+        if (mutation.op !== 'put') {
+          await flush();
+          await this.#exec.run(
+            `DELETE FROM ${mutation.store} WHERE ${this.#primaryKey(mutation.store)} = ?`,
+            [this.#key(host, mutation.store, mutation.key)],
+          );
+          continue;
+        }
+        if (!mutation.doc || typeof mutation.doc !== 'object') {
+          throw new Error('commitEvents: put mutation without a document');
+        }
+        // `Mutation.key` is the raw business key; the view maps it on the way in.
+        const doc = mutation.doc as Doc;
+        const raw = mutation.key || docKey(mutation.store, doc);
+        if (!raw) throw new Error(`commitEvents: key is required for ${mutation.store}`);
+        if (pendingStore !== mutation.store) {
+          await flush();
+          pendingStore = mutation.store;
+        }
+        pending.push(
+          mutation.store === 'parts'
+            ? this.#preparePart(host, doc)
+            : this.#prepareOne(host, mutation.store, doc),
+        );
+      }
+      await flush();
+
+      const current = await this.#cursorRow(host);
+      await this.#storeCursor(host, advanceCursorDoc(current, upToSeq, this.#now()));
+    });
+  }
+
+  /** Persist one cursor row **stamped**, so a scan can see `storage_key`. */
+  async #storeCursor(host: HostId, cursor: CursorDoc): Promise<void> {
+    const doc = this.#stamp(host, 'stream_cursors', STREAM_ID, cursor as unknown as Doc);
+    await this.#write('stream_cursors', host, [
+      { key: this.#key(host, 'stream_cursors', STREAM_ID), doc },
+    ]);
+  }
+
+  /** The cursor row of one host, without the physical key columns. */
+  async #cursorRow(host: HostId): Promise<CursorDoc | undefined> {
+    const doc = await this.#getOne<Doc>('stream_cursors', this.#key(host, 'stream_cursors', STREAM_ID));
+    if (!doc) return undefined;
+    const cursor = { ...doc };
+    delete cursor.storage_key;
+    delete cursor.host_id;
+    return cursor as unknown as CursorDoc;
+  }
+
+  async #getCursor(host: HostId): Promise<CursorDoc | undefined> {
+    this.#assertOpen();
+    return this.#cursorRow(host);
+  }
+
+  async #setCursor(host: HostId, patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
+    this.#assertOpen();
+    const now = this.#now();
+    let cursor: CursorDoc | undefined;
+    await this.#exec.transaction(async () => {
+      const base = (await this.#cursorRow(host)) ?? emptyCursorDoc(now);
+      cursor = clampCursorDoc({ ...base, ...patch, stream_id: STREAM_ID }, now);
+      await this.#storeCursor(host, cursor);
+    });
+    return cursor as CursorDoc;
+  }
+
+  async #loadSession(host: HostId, sessionId: string): Promise<SessionBundle | undefined> {
+    this.#assertOpen();
+    const session = await this.#get<Doc>(host, 'sessions', sessionId);
+    const messages = await this.#scan<Doc>(host, 'messages', { equals: { session_id: sessionId } });
+    const parts = await this.#scan<Doc>(host, 'parts', { equals: { session_id: sessionId } });
+    const runtime = await this.#get<Doc>(host, 'session_runtime', sessionId);
+    const history = await this.#get<Doc>(host, 'history', sessionId);
+    if (!session && messages.length === 0 && parts.length === 0) return undefined;
+    return {
+      ...(session ? { session } : {}),
+      messages: sortMessages(messages),
+      parts: sortParts(parts),
+      ...(runtime ? { runtime } : {}),
+      ...(history ? { history } : {}),
+    };
+  }
+
+  async #count(host: HostId, store: StoreName, query?: ScanQuery): Promise<number> {
+    this.#assertOpen();
+    const physical = this.#query(host, store, query);
+    const keyPath = KEY_PATHS[store];
+    return (await this.#select(store, host, false)).filter(
+      (doc) => this.#owns(host, store, doc) && matchesQuery(doc, keyPath, physical),
+    ).length;
+  }
+
+  #assertOpen(): void {
+    if (!this.#open) throw new Error('SqliteStorage: storage is closed');
+    if (!this.#scope) throw new Error('SqliteStorage: open(scope) was not called');
+  }
+}
+
+/* ------------------------------------------------------------------ helpers */
+
+/** A value the driver can bind. `undefined` is a bug, never a NULL. */
+function sqlValue(value: unknown): SqlValue {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value === 'bigint') return value;
+  // A column derived from a nested object must still hold something readable;
+  // the document itself keeps the original value.
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return null;
+  }
+}
+
+/** JSON text for an object column, `null` for "absent" (incl. the empty string). */
+function jsonOrNull(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return null;
+  }
+}
+
+function parseDoc(value: unknown): Doc {
+  return JSON.parse(String(value)) as Doc;
+}
+
+/** `parts` keeps its key + merge fields in columns, not in `doc`. */
+function withoutPartColumnFields(doc: Doc): Doc {
+  const copy = { ...doc };
+  for (const field of PART_COLUMN_FIELDS) delete copy[field];
+  return copy;
+}
+
+/**
+ * Rebuild a `parts` document: `doc` holds everything the schema does not own,
+ * the columns hold exactly the fields a merge can change.
+ */
+function hydratePart(row: Doc): Doc {
+  const doc = parseDoc(row.doc);
+  for (const field of ['id', 'storage_key', 'host_id'] as const) {
+    if (row[field] !== null && row[field] !== undefined) doc[field] = row[field];
+  }
+  if (row.identity_key !== null && row.identity_key !== undefined) {
+    doc.identity_key = row.identity_key;
+  }
+  if (row.text !== null && row.text !== undefined) doc.text = row.text;
+  if (row.state !== null && row.state !== undefined) doc.state = JSON.parse(String(row.state));
+  if (row.tool !== null && row.tool !== undefined) doc.tool = JSON.parse(String(row.tool));
+  if (typeof row.alias_ids === 'string' && row.alias_ids !== '') {
+    doc.alias_ids = row.alias_ids.split('\n').filter((id) => id !== '');
+  }
+  return doc;
+}
+
+/** Re-exported so a caller can assert the version it is talking to. */
+export { SQLITE_SCHEMA_VERSION };

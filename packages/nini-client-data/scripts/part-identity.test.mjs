@@ -18,22 +18,32 @@
  *      two rows and are counted as degraded (never collapsed, never dropped);
  *   4. both write paths do this: `put()` and `commitEvents()` (events are the
  *      main `parts` producer);
- *   5. memory and IndexedDB behave identically — IndexedDB through the real
- *      chained read-then-write inside one transaction, with the double
- *      enforcing the unique index.
+ *   5. memory, IndexedDB and SQLite behave identically — IndexedDB through the
+ *      real chained read-then-write inside one transaction with the double
+ *      enforcing the unique index, SQLite through one UPSERT whose
+ *      `ON CONFLICT(identity_key)` clause writes the merge (it never writes
+ *      `id`/`storage_key`, which is how "the first arrival keeps its id" is a
+ *      SQL guarantee rather than a convention).
  */
 
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
 
-import { buildPackage, loadPackage } from './_build.mjs';
+import { buildPackageWithSqlite, loadSqlitePackage } from './_build-sqlite.mjs';
 import { createFakeIndexedDB } from './fake-indexeddb.mjs';
 import { NOW, scope } from './contract.mjs';
 
-const outDir = buildPackage();
-const { HOST0, IndexedDbStorage, MemoryStorage, mergePartIdentity, partIdentityKey } =
-  await loadPackage(outDir);
+const outDir = buildPackageWithSqlite();
+const {
+  HOST0,
+  IndexedDbStorage,
+  MemoryStorage,
+  NodeSqlExecutor,
+  SqliteStorage,
+  mergePartIdentity,
+  partIdentityKey,
+} = await loadSqlitePackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 /** A `parts` row shaped like the projection writes it (no `ordinal`: not protocol). */
@@ -65,9 +75,14 @@ function implementations() {
     databaseName: 'part-identity',
     now: () => NOW,
   });
+  const sqlite = new SqliteStorage({
+    executor: new NodeSqlExecutor({ path: ':memory:' }),
+    now: () => NOW,
+  });
   return [
     ['memory', memory],
     ['indexeddb', indexeddb],
+    ['sqlite', sqlite],
   ];
 }
 
