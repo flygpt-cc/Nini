@@ -68,10 +68,14 @@
   --ok-glow: rgb(61 220 151 / 22%);
   --code-line: var(--line); /* 代码块描边 */
   --code-rule: 1px; /* 代码块左边线宽度（浅色 3px） */
-  --diff-add-bg: var(--bg-selected);
-  --diff-add-text: var(--text);
-  --diff-del-bg: var(--bg-sunken);
-  --diff-del-text: var(--err);
+  --diff-add-bg: #0f2a1a; /* 深色下必须真的偏绿，不能再用灰阶 */
+  --diff-add-text: #7ee787;
+  --diff-del-bg: #2d1214;
+  --diff-del-text: #ffa198;
+  --diff-hunk-bg: #161b22;
+  --diff-hunk-text: #8b949e;
+  --diff-gutter-add: #3fb950;
+  --diff-gutter-del: #f85149;
   --shadow-float: 0 8px 22px rgb(0 0 0 / 55%);
   --shadow-toast: 0 10px 26px rgb(0 0 0 / 40%);
   --shadow-pop: 0 18px 44px rgb(0 0 0 / 62%);
@@ -193,10 +197,14 @@
 
   --code-line: #e6e6e0;
   --code-rule: 3px;
-  --diff-add-bg: #edf4ef;
-  --diff-add-text: #141414;
-  --diff-del-bg: #f7ecec;
-  --diff-del-text: #a33a3a;
+  --diff-add-bg: #e6ffec;
+  --diff-add-text: #116329;
+  --diff-del-bg: #ffebe9;
+  --diff-del-text: #a40e26;
+  --diff-hunk-bg: #f2f6f9;
+  --diff-hunk-text: #4a5560;
+  --diff-gutter-add: #2da44e;
+  --diff-gutter-del: #cf222e;
 
   /* 纸上的投影很轻：阴影是「纸叠起来」的层次，不是黑窟窿 */
   --shadow-float: 0 8px 22px rgb(60 56 46 / 12%);
@@ -2234,8 +2242,13 @@ textarea {
   color: var(--indigo-soft);
 }
 
+/* 2026-12-10：行尾只剩这一个入口 —— 置顶 / 重命名 / 删除都收进了它的下拉菜单
+ * （`styles/session-actions.css`，菜单的定位/阴影/危险色全在那里）。所以这里不再
+ * `display: none`，只保留「静止克制」的观感：鼠标模态下透明，行 hover / 键盘
+ * focus / 选中行时由下面的 `@media (hover: hover)` 块淡入；触屏模态下常显。 */
 .session-dots {
-  display: none;
+  display: inline-grid;
+  opacity: 0;
 }
 
 @media (hover: hover) {
@@ -4651,22 +4664,48 @@ textarea {
 }
 
 .diff-line {
+  display: block;
+  /* 整行铺满：min-width 撑到容器可视宽度，内容更宽时由 max-content 撑开，
+   * 底色因此不会被外层滚动容器裁掉（深浅两套主题都靠这条）。 */
+  width: max-content;
+  min-width: 100%;
   white-space: pre;
   padding: 0 6px;
 }
 
+/* 行级容器（git 浮窗）。字号/行高与 `.diff` 统一：mono / 11.5px / 1.55。 */
+.diff-lines {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 4;
+}
+
+/* 行首 3px 竖条：颜色之外的第二重线索（`+`/`-` 首字符仍然保留在文本里） */
 .diff-line.is-add {
   background: var(--diff-add-bg);
   color: var(--diff-add-text);
+  box-shadow: inset 3px 0 0 var(--diff-gutter-add);
 }
 
 .diff-line.is-del {
   background: var(--diff-del-bg);
   color: var(--diff-del-text);
+  box-shadow: inset 3px 0 0 var(--diff-gutter-del);
+}
+
+.diff-line.is-hunk {
+  background: var(--diff-hunk-bg);
+  color: var(--diff-hunk-text);
 }
 
 .diff-line.is-meta {
   color: var(--muted);
+}
+
+.diff-line.is-context {
+  color: inherit;
 }
 
 .diff-raw {
@@ -9952,14 +9991,23 @@ button.context-chip[aria-expanded='true'] {
 }
 .git-diff-window .git-diff-body {
   flex: 1;
+  min-height: 0;
   margin: 0;
-  padding: 8px 10px;
+  /* 左右内边距交给行本身，这样整行底色能贴到滚动区边缘 */
+  padding: 8px 0;
   overflow: auto;
   background: var(--bg-sunken);
-  font-size: 11px;
-  line-height: 1.5;
   color: var(--text-muted);
-  white-space: pre;
+}
+
+.git-diff-window .diff-line {
+  padding: 0 10px;
+}
+
+.git-diff-empty {
+  flex: 1;
+  margin: 0;
+  padding: 10px;
 }
 
 /* Centered file preview (a dialog, not the side panel). */

@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
+import { classifyDiff } from '../lib/diffLines';
 import { t } from '../lib/i18n';
 import { clampGitBox, defaultGitBox, loadGitBox, moveGitBox, resizeGitBox, saveGitBox, type GitBox } from '../lib/gitPanel';
 import { useLang } from '../lib/useLang';
@@ -39,6 +40,8 @@ export function GitDiffWindow() {
   }, [diff]);
 
   if (!diff) return null;
+
+  const lines = classifyDiff(diff.diff);
 
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest('button')) return;
@@ -117,7 +120,19 @@ export function GitDiffWindow() {
           ×
         </button>
       </header>
-      <pre className="git-diff-body">{diff.diff || t('git.diff.empty')}</pre>
+      {lines.length > 0 ? (
+        // 按行渲染：每行一个 `div.diff-line`，整行底色由 CSS 铺满。外层保留
+        // `git-diff-body` 以复用现有滚动 / 背景 / 拖拽尺寸逻辑。
+        <div className="git-diff-body diff-lines" data-testid="git-diff-lines">
+          {lines.map((line, index) => (
+            <div key={index} className={`diff-line is-${line.kind}`}>
+              {line.text || ' '}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="git-diff-empty muted small">{t('git.diff.empty')}</p>
+      )}
       <div className="git-resize" onPointerDown={beginResize} role="separator" aria-label={t('git.action.resize')} />
     </section>
   );

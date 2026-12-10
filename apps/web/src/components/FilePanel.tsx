@@ -4,6 +4,7 @@ import { parsePatch } from 'diff';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { MAX_FILE_BYTES, NiniApiError, fileTooLargeHint, isAbortError } from '../lib/api';
+import { classifyLine, type DiffLineKind } from '../lib/diffLines';
 import {
   applySaveOutcome,
   fileTooLarge,
@@ -29,13 +30,15 @@ import { useStore } from '../store/useStore';
 
 type Mode = 'preview' | 'edit' | 'diff';
 
-function lineClass(line: string): string {
-  if (line.startsWith('+++') || line.startsWith('---')) return 'is-meta';
-  if (line.startsWith('@@')) return 'is-hunk';
-  if (line.startsWith('+')) return 'is-add';
-  if (line.startsWith('-')) return 'is-del';
-  return 'is-ctx';
-}
+/** Keep the CSS classes the panel already shipped with (capture scripts look
+ * for `.diff-line.is-add`) and let `context` stay unstyled (default text). */
+const KIND_CLASS: Record<DiffLineKind, string> = {
+  add: 'is-add',
+  del: 'is-del',
+  hunk: 'is-hunk',
+  meta: 'is-meta',
+  context: 'is-context',
+};
 
 function DiffView({ patch }: { patch: string }) {
   if (!patch.trim()) return <p className="muted small">{t('file.diff.empty')}</p>;
@@ -57,7 +60,7 @@ function DiffView({ patch }: { patch: string }) {
                 {`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`}
               </div>
               {hunk.lines.map((line, lineIndex) => (
-                <div key={lineIndex} className={clsx('diff-line', lineClass(line))}>
+                <div key={lineIndex} className={clsx('diff-line', KIND_CLASS[classifyLine(line)])}>
                   {line || ' '}
                 </div>
               ))}
