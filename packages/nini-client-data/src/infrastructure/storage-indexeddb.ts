@@ -1,4 +1,4 @@
-import type { HostStorage, StoragePort } from '../domain/ports';
+import type { HostStorage, SearchQuery, SearchResult, StoragePort } from '../domain/ports';
 import { advanceCursorDoc, clampCursorDoc, emptyCursorDoc } from '../domain/cursor';
 import { applyLimit, matchesQuery } from '../domain/scan';
 import type {
@@ -49,6 +49,19 @@ type Doc = Record<string, unknown>;
  * why the two ladders look nothing alike.
  */
 export const DB_VERSION = SCHEMA_VERSION;
+
+/**
+ * The Web end's capability until the wasm executor lands (§11 table): IndexedDB
+ * has no FTS5, so cross-session search is honestly `none`.
+ *
+ * Both the value and the reason are constants (not literals at the view) for
+ * one reason: the contract asserts `capability() ∈ {fts5, linear, none}` **and**
+ * that a `none` answer carries a non-empty, distinguishable reason (C2) — a
+ * typo must not silently turn into a `linear` claim.
+ */
+const WEB_SEARCH_CAPABILITY = 'none' as const;
+const WEB_SEARCH_REASON =
+  'indexeddb: no fts5 in this build (Web runs the none branch until the wasm executor, design §11)';
 
 /** The four stores an upgrade must preserve byte-for-byte. */
 const RETAINED_STORES: readonly StoreName[] = ['keys', 'meta', 'user_prefs', 'projects'];
@@ -214,6 +227,16 @@ export class IndexedDbStorage implements StoragePort {
       setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(host, patch),
       loadSession: (sessionId: string) => this.#loadSession(host, sessionId),
       count: (store: StoreName, query?: ScanQuery) => this.#count(host, store, query),
+      // §13.1 / §11: today's Web has **no** index — IndexedDB cannot host FTS5,
+      // and the wasm executor (`./sqlite/wasm`, ADR-0051) has not landed. Saying
+      // so is the contract (C2): a `none` end still offers `search`, and it
+      // answers `unsupported` with a reason the UI can render. It never returns
+      // an empty success (that would read as "no matches") and never throws.
+      searchCapability: WEB_SEARCH_CAPABILITY,
+      search: async (_query: SearchQuery): Promise<SearchResult> => ({
+        status: 'unsupported',
+        reason: WEB_SEARCH_REASON,
+      }),
     };
     this.#views.set(host, view);
     return view;

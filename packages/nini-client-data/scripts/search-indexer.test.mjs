@@ -35,8 +35,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { installWatchdog } from './_watchdog.mjs';
 
 import { buildPackageWithSqlite, loadSqlitePackage } from './_build-sqlite.mjs';
+
+// T629: bound every test run — a leaked listener (or any open handle) would
+// otherwise keep the event loop alive and hang the serial batch forever.
+installWatchdog();
 
 const outDir = buildPackageWithSqlite();
 const {
@@ -449,9 +454,17 @@ test('indexer: 3 sessions / 300 rows become searchable, ledger and slots agree',
     assert.ok(Number.isFinite(hit.score));
   }
 
-  // Missing text is the one legal empty page (C6), not a shortfall.
+  // Missing text is the one legal empty page (C6), not a shortfall. The page now
+  // also carries the C9/C16 annotations, so assert the *contract* state rather
+  // than exact object identity: an empty `ok` with no `shortfall` is "no such
+  // string", anything else is the bug C6/C14 exist to catch.
   const none = await storage.for(HOST).search({ text: 'ZZZ不存在zzz' });
-  assert.deepEqual(none, { status: 'ok', items: [] });
+  assert.equal(none.status, 'ok');
+  assert.deepEqual(none.items, []);
+  assert.equal(none.shortfall, undefined, 'an absent string is not a shortfall');
+  assert.equal(none.historyComplete, true, 'C16: a caught-up host says so on every ok page');
+  assert.equal(none.partial, false, 'C9: the index is complete for this host');
+  assert.equal(none.indexedRows, none.totalRows, 'C9: partial=false ⇒ indexed == total');
 
   // The 1–2 character boundary (§4): too short cross-session, a `LIKE` inside
   // one session (C11), never a silent empty page.

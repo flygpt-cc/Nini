@@ -55,6 +55,32 @@ export interface SearchQuery {
  * `{ status: 'ok', items: [] }` is reserved for "the string genuinely does not
  * exist" (contract C6); an empty page that merely ran out of a short window is
  * a `shortfall`, never a silent empty (§13.2 C14).
+ *
+ * The three "may be less than you think" axes are **not** interchangeable
+ * (§12.4) and each has its own field:
+ *
+ *   - `shortfall` — *this page* was eaten by rows that cannot be rendered;
+ *   - `partial`   — the *index* is still being built (§9.6: `indexedRows` /
+ *                   `totalRows` / `percent` say how far);
+ *   - `historyComplete` — the *host's history* is only half resynced: its
+ *                   `hosts.data_epoch` is behind `meta.data_epoch` (C16). Every
+ *                   `ok` result of a stale host must say `false`.
+ *
+ * `restarted: true` means "the cursor you handed me could not be used, so this
+ * page is the **first** page again" — the caller must discard any rows it has
+ * already rendered for this query and start over. There are **two** reasons, and
+ * they are not interchangeable (`reason` says which):
+ *
+ *   - `index_changed` — the cursor was valid but its `search_epoch` is stale: the
+ *     index was rebuilt and bm25 is only comparable inside one epoch (§12.2);
+ *   - `cursor-unreadable` — the cursor could not be decoded at all (an older
+ *     format after an upgrade, a corrupted/truncated value). This is **not** the
+ *     same as "no cursor": an empty/absent cursor is a normal first page and must
+ *     leave `restarted` undefined. Collapsing the two is what made every page
+ *     silently replay page 1 in the `v1.<score>.<rowid>` era.
+ *
+ * So `restarted` is a superset of "the index changed": always branch on the flag
+ * to reset paging state, and on `reason` only if the UI wants to explain why.
  */
 export type SearchResult =
   | {
@@ -63,6 +89,22 @@ export type SearchResult =
       shortfall?: boolean;
       reason?: string;
       cursor?: string;
+      /** §9.6 / C9: index still building for this host. */
+      partial?: boolean;
+      /** Rows in `search_docs` for the host (C9). */
+      indexedRows?: number;
+      /** Indexable `parts` rows of the host (C9). */
+      totalRows?: number;
+      /** `indexedRows / totalRows`, integer 0–100 (C9). */
+      percent?: number;
+      /** C16: `hosts.data_epoch == meta.data_epoch`. `false` ⇒ history gap. */
+      historyComplete?: boolean;
+      /**
+       * The cursor was unusable, so this is page 1 again. `reason` distinguishes
+       * `index_changed` (epoch moved) from `cursor-unreadable` (could not decode);
+       * an absent/empty cursor must leave this undefined.
+       */
+      restarted?: boolean;
     }
   | { status: 'need_more_chars'; minChars: number }
   | { status: 'unsupported'; reason: string };
@@ -185,6 +227,30 @@ export interface HostStorage {
    * throw (§13.2 C2).
    */
   search?(query: SearchQuery): Promise<SearchResult>;
+
+  /**
+   * §13.1 `minChars(scope)`: the shortest query this implementation promises to
+   * serve, **per scope**. `all` is the cross-session index (`fts5` = 3, the
+   * trigram size; `linear` = 1) and `session` is the one-session fallback
+   * (`LIKE`, 1 on every indexed implementation). Optional for the same reason
+   * `search` is: a `none` implementation has no minimum to promise.
+   *
+   * A caller uses this to size the search box's "keep typing" hint, so the
+   * number must match what `search()` actually does — the contract asserts the
+   * two agree (C3), which is why it is reported rather than hard-coded in the UI.
+   */
+  minChars?(scope: 'session' | 'all'): number;
+
+  /**
+   * §8.3 `requestIndex(session)` — the **Web `onDemand`** trigger: mark one
+   * session as needing an index without touching its text. A `full`-scope
+   * implementation (desktop/mobile) is a no-op: everything is indexed anyway.
+   *
+   * It exists so "open a session → index that session" needs no second port: the
+   * UI calls this on open and `search()` otherwise never enumerates history
+   * (§11 "按需四条": no background fill, no prewarm, no idle sweep).
+   */
+  requestIndex?(sessionId: string): Promise<void>;
 }
 
 /**

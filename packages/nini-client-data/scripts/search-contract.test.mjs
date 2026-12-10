@@ -30,10 +30,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { installWatchdog } from './_watchdog.mjs';
 import { pathToFileURL } from 'node:url';
 
 import { packageDir, repoRoot } from './_build.mjs';
 import { runSearchContract, searchChecks, SEARCH_MIN_CHARS } from './contract.mjs';
+
+// T629: bound every test run — a leaked listener (or any open handle) would
+// otherwise keep the event loop alive and hang the serial batch forever.
+installWatchdog();
 
 /* ------------------------------------------------------------------------- *
  * Compile just `src/kernel/search-text.ts` (it has no imports, so it builds
@@ -158,6 +163,7 @@ function makeHarness(select, { capability = 'linear' } = {}) {
   const rows = new Map(); // host -> row[]
   return {
     capability,
+    minChars: () => SEARCH_MIN_CHARS[capability],
     async seed(host, parts) {
       const list = rows.get(host) ?? [];
       for (const part of parts) {
@@ -192,7 +198,7 @@ function linearSearch({ host, query, rows }) {
   if (query.sessionId !== undefined) {
     list = list.filter((row) => row.sessionId === query.sessionId);
   }
-  const items = list
+  const hits = list
     .filter((row) => normalizeSearchText(row.text).includes(needle))
     .map((row) => ({
       host: row.host,
@@ -200,8 +206,22 @@ function linearSearch({ host, query, rows }) {
       messageId: row.messageId,
       partId: row.partId,
       score: 1,
-    }));
-  return { status: 'ok', items };
+      snippet: row.text.slice(0, 160),
+    }))
+    // The cursor needs a stable order; `partId` is the one a scan can promise.
+    .sort((a, b) => (a.partId < b.partId ? -1 : a.partId > b.partId ? 1 : 0));
+  // Pagination is part of the shared contract (C8), so the reference impl has to
+  // have it too — otherwise the reference would pass C8 by returning everything.
+  const after =
+    query.cursor === undefined || query.cursor === ''
+      ? null
+      : decodeURIComponent(query.cursor.slice('v1.'.length));
+  const from = after === null ? 0 : hits.findIndex((hit) => hit.partId > after);
+  const start = from === -1 ? hits.length : from;
+  const limit = query.limit ?? 20;
+  const items = hits.slice(start, start + limit);
+  const next = start + items.length < hits.length ? `v1.${encodeURIComponent(items[items.length - 1].partId)}` : undefined;
+  return { status: 'ok', items, ...(next === undefined ? {} : { cursor: next }) };
 }
 
 /* ========================================================================= *
@@ -213,11 +233,13 @@ function linearSearch({ host, query, rows }) {
 runSearchContract('search:linear-reference', () => makeHarness(linearSearch));
 
 test('search:none-reference runs only C1/C2 and stays green', () => {
-  // A `none` harness offers no `search` at all — the normal storage case after
-  // slice 1 (memory / IndexedDB have no FTS). This must not throw in C2.
-  const harness = { capability: 'none' };
+  // A `none` implementation offers no `search` at all — the normal storage case
+  // for a Web end before the wasm executor lands (memory / IndexedDB). C2 must
+  // accept that (an absent `search` is conformant), and only C1/C2 may apply.
   const cases = searchChecks();
-  const ran = cases.filter((c) => !c.todo && c.appliesTo('none')).map((c) => c.id);
+  const ran = cases
+    .filter((c) => !c.coveredBy && c.appliesTo('none'))
+    .map((c) => c.id);
   assert.deepEqual(ran, ['C1', 'C2'], 'only C1 and C2 apply to a none implementation');
 });
 
@@ -296,14 +318,16 @@ function emptyOnShort({ host, query, rows }) {
   return { status: 'ok', items };
 }
 
-test('teeth C8: EmptyOnShort is rejected (short query must be need_more_chars)', async () => {
-  const error = await expectRed('C8', makeHarness(emptyOnShort));
-  assert.match(error.message, /C8/, 'the C8 assertion must fire');
-  console.log(`  [red] C8 EmptyOnShort → ${error.message}`);
+test('teeth C4: EmptyOnShort is rejected (short query must be need_more_chars)', async () => {
+  const error = await expectRed('C4', makeHarness(emptyOnShort));
+  assert.match(error.message, /C4/, 'the C4 assertion must fire');
+  console.log(`  [red] C4 EmptyOnShort → ${error.message}`);
 });
 
 // --- LeakySearch: self-reports linear, ignores the host boundary ------------
-function leaky({ host, query, rows }) {
+// `host` is deliberately **not** destructured: this fixture is wrong precisely
+// because it never looks at the host it was asked about.
+function leaky({ query, rows }) {
   const needle = normalizeSearchText(query.text);
   if (Array.from(needle).length < SEARCH_MIN_CHARS.linear) {
     return { status: 'need_more_chars', minChars: SEARCH_MIN_CHARS.linear };
@@ -369,8 +393,8 @@ test('control: a properly-labelled shortfall page passes C14 (green)', async () 
 });
 
 // --- Positive control: the same checks are GREEN on the correct impl --------
-test('control: the correct linear impl passes C3/C5/C6/C7/C8/C11/C13', async () => {
-  const ids = ['C1', 'C3', 'C5', 'C6', 'C7', 'C8', 'C11', 'C13'];
+test('control: the correct linear impl passes C1/C3/C4/C5/C6/C7/C8/C11/C13', async () => {
+  const ids = ['C1', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C11', 'C13'];
   const cases = searchChecks();
   for (const id of ids) {
     const check = cases.find((c) => c.id === id);

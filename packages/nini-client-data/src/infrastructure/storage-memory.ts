@@ -1,4 +1,11 @@
-import type { HostStorage, StoragePort } from '../domain/ports';
+import type {
+  HostStorage,
+  SearchCapability,
+  SearchHit,
+  SearchQuery,
+  SearchResult,
+  StoragePort,
+} from '../domain/ports';
 import { compareParts } from '../domain/query-model';
 import { clampCursorDoc, emptyCursorDoc, advanceCursorDoc } from '../domain/cursor';
 import { applyLimit, matchesQuery } from '../domain/scan';
@@ -27,6 +34,7 @@ import {
 } from '../domain/types';
 import type { PartIdentityStats } from '../domain/types';
 import { SCHEMA_VERSION } from '../kernel/schema-version';
+import { minCharsFor, normalizeSearchText } from '../kernel/search-text';
 import { normalizeTimestamps } from '../kernel/timestamps';
 
 type Doc = Record<string, unknown>;
@@ -122,6 +130,14 @@ export class MemoryStorage implements StoragePort {
       setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(host, patch),
       loadSession: (sessionId: string) => this.#loadSession(host, sessionId),
       count: (store: StoreName, query?: ScanQuery) => this.#count(host, store, query),
+      // §13.1: memory has no index at all, so it reports the honest capability
+      // instead of hiding it — `linear` means "substring scan, any length".
+      searchCapability: MEMORY_SEARCH_CAPABILITY,
+      minChars: () => minCharsFor('linear'),
+      search: (query: SearchQuery) => this.#search(host, query),
+      // `full` equivalent: there is nothing to mark, every row is already
+      // searchable by scanning. Present so a caller never has to branch.
+      requestIndex: async () => undefined,
     };
     this.#views.set(host, view);
     return view;
@@ -413,6 +429,61 @@ export class MemoryStorage implements StoragePort {
     return total;
   }
 
+  /**
+   * `capability() === 'linear'` (§13.1, C1): a real substring scan over this
+   * host's `parts`. No index, no text column of its own — the *only* thing this
+   * end promises is that the answer is the same answer the FTS5 end gives for
+   * the shapes the contract pins (host- and session-scoped, absent string,
+   * pagination, 1-character session query).
+   *
+   * Deliberately **not** a copy of the SQLite shape: there is no `score`
+   * comparable across pages in a scan, so the order is `partId` (stable, which
+   * is what §12.1's cursor needs) and the score is the occurrence count. The
+   * contract never asserts a number, only that a hit has one (C13).
+   */
+  async #search(host: HostId, query: SearchQuery): Promise<SearchResult> {
+    this.#assertOpen();
+    const text = normalizeSearchText(query.text ?? '');
+    const min = minCharsFor('linear');
+    // C4: a query shorter than the minimum is *named*, never an empty success.
+    if (Array.from(text).length < min) return { status: 'need_more_chars', minChars: min };
+
+    const limit = clampSearchLimit(query.limit);
+    const cursor = decodeLinearCursor(query.cursor);
+    const rows: SearchHit[] = [];
+    for (const doc of this.#store('parts').values()) {
+      if (!this.#owns(host, 'parts', doc)) continue;
+      if (query.sessionId !== undefined && doc.session_id !== query.sessionId) continue;
+      if (typeof doc.text !== 'string' || doc.text === '') continue;
+      const haystack = normalizeSearchText(doc.text);
+      const score = occurrences(haystack, text);
+      if (score === 0) continue;
+      rows.push({
+        host,
+        sessionId: String(doc.session_id ?? ''),
+        messageId: String(doc.message_id ?? ''),
+        partId: String(doc.id ?? ''),
+        score,
+        snippet: doc.text.slice(0, SNIPPET_CHARS),
+      });
+    }
+    // Deterministic across two identical calls on the same snapshot (C8).
+    rows.sort((a, b) => (a.partId < b.partId ? -1 : a.partId > b.partId ? 1 : 0));
+    const start = cursor === null ? 0 : rows.findIndex((hit) => hit.partId > cursor);
+    const from = start === -1 ? rows.length : start;
+    const page = rows.slice(from, from + limit);
+    const next =
+      page.length > 0 && from + page.length < rows.length
+        ? encodeLinearCursor(page[page.length - 1])
+        : undefined;
+    return {
+      status: 'ok',
+      items: page,
+      ...(next === undefined ? {} : { cursor: next }),
+      historyComplete: true,
+    };
+  }
+
   async quota(): Promise<{ usageBytes: number; quotaBytes: number }> {
     let usageBytes = 0;
     for (const map of this.#data.values()) {
@@ -507,5 +578,59 @@ function estimateBytes(doc: Doc): number {
     return JSON.stringify(doc).length;
   } catch {
     return 0;
+  }
+}
+
+/* ---------------------------------------------------------- search (linear) */
+
+/**
+ * The storage-level capability of the in-memory adapter (§13.1). A single
+ * constant, not a string literal at the call site: the contract reads it back
+ * through the port, and a typo would otherwise read as a *different* capability
+ * instead of failing.
+ */
+const MEMORY_SEARCH_CAPABILITY: SearchCapability = 'linear';
+
+/** Same excerpt cap as the SQLite adapter (the two must not disagree). */
+const SNIPPET_CHARS = 160;
+
+/** `limit` inside `[1, 200]`, default 20 — identical to the SQLite adapter. */
+function clampSearchLimit(value: number | undefined): number {
+  if (value === undefined) return 20;
+  const n = Math.floor(value);
+  if (!Number.isFinite(n) || n <= 0) return 20;
+  return Math.min(n, 200);
+}
+
+/** How many times `needle` occurs in `haystack` (non-overlapping). */
+function occurrences(haystack: string, needle: string): number {
+  if (needle === '') return 0;
+  let count = 0;
+  let at = haystack.indexOf(needle);
+  while (at !== -1) {
+    count += 1;
+    at = haystack.indexOf(needle, at + needle.length);
+  }
+  return count;
+}
+
+/**
+ * A page cursor: the last hit's `partId`, so the next page is "strictly after
+ * it" in the same `partId` order. Opaque to the UI and platform-free (no
+ * `Buffer`, no `btoa`) — `encodeURIComponent` is the only encoding used, so an
+ * id containing `.` or a newline cannot corrupt the cursor.
+ */
+function encodeLinearCursor(hit: SearchHit): string {
+  return `v1.${encodeURIComponent(hit.partId)}`;
+}
+
+function decodeLinearCursor(cursor: string | undefined): string | null {
+  if (cursor === undefined || cursor === '') return null;
+  const dot = cursor.indexOf('.');
+  if (dot === -1 || cursor.slice(0, dot) !== 'v1') return null;
+  try {
+    return decodeURIComponent(cursor.slice(dot + 1));
+  } catch {
+    return null;
   }
 }

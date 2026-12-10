@@ -239,6 +239,19 @@ const FTS_LOCAL_SPAN = 2 ** 40;
 /** Cross-session page size when the caller does not say (kept inside 1..200). */
 const SEARCH_DEFAULT_LIMIT = 20;
 
+/**
+ * §11: the Web `onDemand` index budget. A **product constant**, not a
+ * measurement: what is measured is `indexFootprint`, and this is the line it is
+ * compared against. 64 MB is the design's ≈20–30 medium sessions.
+ */
+const ON_DEMAND_BUDGET_BYTES = 64 * 1024 * 1024;
+
+/** `meta` key of the global data epoch (`needs_resync` predicate, §13.6). */
+const DATA_EPOCH_META_KEY = 'data_epoch';
+
+/** `meta` key the indexer bumps on every session commit (§12.2). */
+const SEARCH_EPOCH_META_KEY = 'search_epoch';
+
 /** The product switch of §6.2. `off` means "probe, but never create the table". */
 export type SearchScope = 'full' | 'onDemand' | 'off';
 
@@ -339,6 +352,23 @@ export interface SqliteStorageOptions {
    */
   searchScope?: SearchScope;
   /**
+   * The hard index budget of `onDemand` (§11, Web: **64 MB**). Ignored by the
+   * `full` scope, whose limit is the disk threshold of §14 rather than a byte
+   * count. Over budget the end degrades to `unsupported` (reason
+   * `on-demand-budget-exceeded`) instead of quietly indexing past it.
+   */
+  onDemandBudgetBytes?: number;
+  /**
+   * How many bytes the index currently occupies. **Injectable** because the
+   * honest answer needs the wasm/OPFS slice: today the default is
+   * `(page_count - freelist_count) * page_size` — the whole file, which is an
+   * *upper bound* on the index because `parts_fts` lives in the same file. A
+   * caller that can measure the index itself (wasm) passes the true number;
+   * a test passes an exact one so the budget gate is provable without pretending
+   * a measurement that does not exist.
+   */
+  indexFootprint?: () => number | Promise<number>;
+  /**
    * The indexer's budget / scheduler overrides (segment bytes and rows, debounce,
    * backoff, clock, event sink). The executor and the write gate are supplied by
    * this class — an indexer on a second connection would defeat the single-write
@@ -379,6 +409,17 @@ export class SqliteStorage implements StoragePort {
   readonly #searchScope: SearchScope;
   readonly #searchIndexOptions: SearchIndexOptions;
   readonly #searchReconcileOptions: SearchReconcileOptions;
+  /** §11: `onDemand`'s hard budget (Web 64 MB); unused by `full` / `off`. */
+  readonly #onDemandBudgetBytes: number;
+  /** Injectable index-size estimate; `undefined` = whole-file upper bound. */
+  readonly #indexFootprint?: () => number | Promise<number>;
+  /**
+   * `search_host_slot_exhausted_total` (§15, C15): how many hosts were written
+   * with `SLOT_NONE` because the slot space was full. Counted here, next to the
+   * write path that learns it, so an ops gate reads one number instead of
+   * re-deriving "a host that is not indexable and has text".
+   */
+  #slotExhaustedTotal = 0;
   /** The probed capability; `'none'` until `open()` has decided (§6.2). */
   #capability: SearchCapability = 'none';
   /** Why it is `'none'` — a probe reason, `scope-off`, or a wiring failure. */
@@ -454,9 +495,19 @@ export class SqliteStorage implements StoragePort {
     this.#autoMigrate = options.autoMigrate ?? true;
     this.#pushdown = options.pushdown ?? true;
     this.#maxSlots = options.maxSlots ?? MAX_SLOTS;
-    this.#onHostSlotEvent = options.onHostSlotEvent;
+    // The counter is the storage's own fact about itself (C15), so the wrapper is
+    // installed even when the caller passes no sink — otherwise
+    // `search_host_slot_exhausted_total` would read 0 in production, where nobody
+    // subscribes, and the gauge would only ever be populated by tests.
+    const onHostSlotEvent = options.onHostSlotEvent;
+    this.#onHostSlotEvent = (event) => {
+      if (event.type === 'host_slot_exhausted') this.#slotExhaustedTotal += 1;
+      onHostSlotEvent?.(event);
+    };
     this.#onClose = options.onClose;
     this.#searchScope = options.searchScope ?? 'full';
+    this.#onDemandBudgetBytes = options.onDemandBudgetBytes ?? ON_DEMAND_BUDGET_BYTES;
+    this.#indexFootprint = options.indexFootprint;
     this.#searchIndexOptions = options.searchIndex ?? {};
     this.#searchReconcileOptions = options.searchReconcile ?? {};
     this.#reconcileClock = this.#searchReconcileOptions.clock ?? {
@@ -869,6 +920,10 @@ export class SqliteStorage implements StoragePort {
   async startSearchIndex(): Promise<{ sessions: number; rows: number }> {
     this.#assertOpen();
     if (!this.#indexer) return { sessions: 0, rows: 0 };
+    // §11 ②, "不后台补、不预热、不空闲扫历史": `onDemand` has exactly one
+    // trigger (`requestIndex(session)`). Enumerating here would silently turn the
+    // Web end into the `full` scope, which is the one thing the switch prevents.
+    if (this.#searchScope === 'onDemand') return { sessions: 0, rows: 0 };
     return this.#indexer.start();
   }
 
@@ -910,6 +965,15 @@ export class SqliteStorage implements StoragePort {
   }
 
   /**
+   * `search_host_slot_exhausted_total` (§15, C15): hosts written with
+   * `SLOT_NONE` because the account's slot space was full. A silent downgrade
+   * is the defect — the count is what makes it observable.
+   */
+  get searchSlotStats(): { search_host_slot_exhausted_total: number } {
+    return { search_host_slot_exhausted_total: this.#slotExhaustedTotal };
+  }
+
+  /**
    * One view per host, created once and reused. The view keeps its host and
    * forwards it to every private operation, which is where the key mapping
    * happens — identical to `MemoryStorage` / `IndexedDbStorage`.
@@ -931,7 +995,10 @@ export class SqliteStorage implements StoragePort {
       loadSession: (sessionId: string) => this.#loadSession(host, sessionId),
       count: (store: StoreName, query?: ScanQuery) => this.#count(host, store, query),
       searchCapability: this.#capability,
+      minChars: (scope: 'session' | 'all') =>
+        scope === 'session' ? 1 : minCharsFor('fts5'),
       search: (query: SearchQuery) => this.#search(host, query),
+      requestIndex: (sessionId: string) => this.#requestIndex(host, sessionId),
     };
     this.#views.set(host, view);
     return view;
@@ -1750,6 +1817,10 @@ export class SqliteStorage implements StoragePort {
     if (this.#capability !== 'fts5') {
       return { status: 'unsupported', reason: this.#capabilityReason ?? 'fts5 unavailable' };
     }
+    // §11: `onDemand` says so out loud when its budget is spent. Degrading to an
+    // empty `ok` would read as "no matches" and hide a policy decision.
+    const overBudget = await this.#onDemandOverBudget();
+    if (overBudget !== null) return { status: 'unsupported', reason: overBudget };
     const text = normalizeSearchText(query.text ?? '');
     const decision = shouldUseIndex(text, 'fts5');
     if (decision === 'unsupported') {
@@ -1778,37 +1849,93 @@ export class SqliteStorage implements StoragePort {
       if (query.sessionId === undefined) {
         return { status: 'need_more_chars', minChars: minCharsFor('fts5') };
       }
-      return this.#searchSessionLike(host, query.sessionId, text, limit);
+      return this.#searchSessionLike(host, query.sessionId, text, limit, query);
     }
     return this.#searchIndex(host, slot, text, limit, query);
   }
 
-  /** §4: 1–2 characters inside one session, `LIKE '%…%'` over `parts.text`. */
+  /**
+   * §4: 1–2 characters inside one session, `LIKE '%…%'` over `parts.text`.
+   *
+   * Paginated too: a single CJK character matches *most* rows of a large
+   * session, and this path used to answer `LIMIT n` with no cursor — page two
+   * was unreachable, i.e. a silently truncated result set (the C8 defect in the
+   * one shape the index cannot serve). The cursor is the keyset of the exact
+   * `ORDER BY` tuple, so the page union is the whole set with no repeats.
+   */
   async #searchSessionLike(
     host: HostId,
     sessionId: string,
     text: string,
     limit: number,
+    query: SearchQuery,
   ): Promise<SearchResult> {
+    const after = decodeSessionCursor(query.cursor);
+    // Same distinction as the cross-session path: "no cursor" and "a cursor I
+    // cannot read" must not look alike. A `v1`-era or corrupted session cursor
+    // restarts page 1 **and says so** — otherwise the UI silently replays the
+    // first page forever (`restarted` + `cursor-unreadable`).
+    const cursorGiven = query.cursor !== undefined && query.cursor !== '';
+    const unreadableCursor = cursorGiven && after === null;
     return this.#exclusive(async () => {
       if (await this.#sessionBuilding(host, sessionId)) {
-        return { status: 'ok', items: [], shortfall: true, reason: 'building' } as SearchResult;
+        return this.#annotate(
+          host,
+          { status: 'ok', items: [], shortfall: true, reason: 'building' },
+          false,
+        );
       }
+      const keyset =
+        after === null
+          ? ''
+          : 'AND (message_id, part_seq IS NULL, coalesce(part_seq, -1), id) > (?, ?, ?, ?) ';
       const rows = await this.#exec.all<Doc>(
         'SELECT * FROM parts WHERE host_id = ? AND session_id = ? ' +
           "AND text IS NOT NULL AND text LIKE ? ESCAPE '\\' " +
-          'ORDER BY message_id, part_seq IS NULL, part_seq, id LIMIT ?',
-        [String(host), sessionId, `%${escapeLike(text)}%`, limit],
+          keyset +
+          'ORDER BY message_id, part_seq IS NULL, coalesce(part_seq, -1), id LIMIT ?',
+        [
+          String(host),
+          sessionId,
+          `%${escapeLike(text)}%`,
+          ...(after === null ? [] : [after.messageId, after.seqIsNull, after.seq, after.id]),
+          limit,
+        ],
       );
       const items = rows.map((row) => this.#hitFromPart(host, hydratePart(row)));
-      return { status: 'ok', items } as SearchResult;
+      const next =
+        rows.length === limit ? encodeSessionCursor(rows[rows.length - 1]) : undefined;
+      return this.#annotate(
+        host,
+        {
+          status: 'ok',
+          items,
+          ...(next === undefined ? {} : { cursor: next }),
+          ...(unreadableCursor
+            ? { restarted: true, reason: 'cursor-unreadable' }
+            : {}),
+        },
+        false,
+      );
     }, false);
   }
 
   /**
    * The trigram index path (§7.4 / §12.1). Keyset pagination, no `OFFSET`: a
-   * cursor is `{score, rowid}` and the next page is "strictly after it" in the
-   * `(score, rowid)` order the first page was sorted by.
+   * cursor is `{epoch, score, rowid}` and the next page is "strictly after it"
+   * in the `(score, rowid)` order the first page was sorted by.
+   *
+   * Two things the shape must not lose (§12.1 / §12.2):
+   *
+   *   - **the epoch travels with the cursor.** `bm25()` is computed over the
+   *     whole index, so a rebuild between page 1 and page 2 makes the old cursor
+   *     point into a different ranking — continuing would skip or repeat rows.
+   *     A stale epoch re-runs page 1 and says `restarted:true`
+   *     (`reason:'index_changed'`), which is the only honest answer;
+   *   - **a session filter is a filter, not a hint.** `query.sessionId` used to
+   *     be consulted only for the `building` gate, so a ≥3-character query
+   *     scoped to one session returned hits from *other* sessions of the host
+   *     (C11). Rows of other sessions are skipped and paging continues.
    */
   async #searchIndex(
     host: HostId,
@@ -1820,11 +1947,31 @@ export class SqliteStorage implements StoragePort {
     const lo = slot * FTS_LOCAL_SPAN;
     const hi = lo + FTS_LOCAL_SPAN;
     const match = ftsMatchExpression(text);
-    const first = decodeSearchCursor(query.cursor);
+    const decoded = decodeSearchCursor(query.cursor);
+    // A cursor that is *present but unreadable* is not the same thing as no
+    // cursor. Conflating them was the bug this card already fixed once (a float
+    // `score` made every page restart silently); a client still holding the old
+    // `v1.<score>.<rowid>` format would hit exactly the same wall — page 2 is
+    // page 1 forever, with no signal. So the two cases are distinguished here and
+    // the unreadable one is reported (`restarted:true, reason:'cursor-unreadable'`).
+    const cursorGiven = query.cursor !== undefined && query.cursor !== '';
+    const unreadableCursor = cursorGiven && decoded === null;
+    const sessionId = query.sessionId;
     return this.#exclusive(async () => {
+      // The epoch is read **inside** the same transaction as the page: reading it
+      // outside would leave a window where a rebuild commits between the epoch
+      // check and the query, i.e. exactly the stale-cursor case §12.2 forbids.
+      const epoch = await this.#searchEpoch();
+      const staleCursor = decoded !== null && decoded.epoch !== epoch;
+      const restarted = staleCursor || unreadableCursor;
+      const first = restarted ? null : decoded;
       // Per-session page: if that session is being rebuilt, withhold it.
-      if (query.sessionId !== undefined && (await this.#sessionBuilding(host, query.sessionId))) {
-        return { status: 'ok', items: [], shortfall: true, reason: 'building' } as SearchResult;
+      if (sessionId !== undefined && (await this.#sessionBuilding(host, sessionId))) {
+        return this.#annotate(
+          host,
+          { status: 'ok', items: [], shortfall: true, reason: 'building' },
+          true,
+        );
       }
 
       // §12.4: a page window can be eaten by rows that cannot be rendered
@@ -1833,11 +1980,12 @@ export class SqliteStorage implements StoragePort {
       // turn "the page was eaten" into a bare empty page (C14).
       const maxScan = limit * 3;
       const items: SearchHit[] = [];
-      let cursor = first;
+      let cursor = first === null ? null : { score: first.score, rowid: first.rowid };
       let scanned = 0;
       let exhausted = false;
       let orphaned = 0;
       let slotsDropped = 0;
+      let foreignSession = 0;
       let last: { score: number; rowid: number } | null = null;
       let pageShortfall = false;
 
@@ -1889,9 +2037,16 @@ export class SqliteStorage implements StoragePort {
             orphaned += 1;
             continue;
           }
+          const hitSession = String(part.session_id ?? doc?.session_id ?? '');
+          // `sessionId` scopes the query, so another session's row is not a
+          // shortfall and not an orphan — it is simply not in scope.
+          if (sessionId !== undefined && hitSession !== sessionId) {
+            foreignSession += 1;
+            continue;
+          }
           items.push({
             host,
-            sessionId: String(part.session_id ?? doc?.session_id ?? ''),
+            sessionId: hitSession,
             messageId: String(part.message_id ?? ''),
             partId: String(part.id ?? ''),
             score: Number(row.score),
@@ -1908,10 +2063,14 @@ export class SqliteStorage implements StoragePort {
         cursor = last;
       }
 
+      // The loop can also stop because the 3×limit window ran out while rows
+      // were being skipped: that page is short for a *stated* reason, so it is a
+      // shortfall too — the caller must not read it as "results ended".
+      const windowTruncated = !exhausted && items.length < limit;
       // `shortfall` is contractual (P1-4): it is the difference between "this
       // page was eaten" and "there is no such text" (C6). Only rows actually
       // dropped make a page short; an ordinary end-of-results page does not.
-      if (items.length < limit && (orphaned > 0 || slotsDropped > 0)) {
+      if (items.length < limit && (orphaned > 0 || slotsDropped > 0 || windowTruncated)) {
         pageShortfall = true;
         this.#searchCounters.page_shortfall_total += 1;
       }
@@ -1922,23 +2081,190 @@ export class SqliteStorage implements StoragePort {
       }
       const next =
         !exhausted && items.length === limit && last
-          ? encodeSearchCursor(last.score, last.rowid)
+          ? encodeSearchCursor(epoch, last.score, last.rowid)
           : undefined;
-      return {
-        status: 'ok',
-        items,
-        ...(pageShortfall
-          ? {
-              shortfall: true,
-              reason:
-                items.length === 0 && orphaned > 0
-                  ? 'all-hits-orphaned'
-                  : 'building-or-orphan',
-            }
-          : {}),
-        ...(next === undefined ? {} : { cursor: next }),
-      } as SearchResult;
+      const reason = unreadableCursor
+        ? 'cursor-unreadable'
+        : staleCursor
+          ? 'index_changed'
+          : items.length === 0 && orphaned > 0
+            ? 'all-hits-orphaned'
+            : foreignSession > 0 && orphaned === 0 && slotsDropped === 0
+              ? 'session-window-exhausted'
+              : 'building-or-orphan';
+      return this.#annotate(
+        host,
+        {
+          status: 'ok',
+          items,
+          ...(pageShortfall ? { shortfall: true, reason } : {}),
+          ...(next === undefined ? {} : { cursor: next }),
+          ...(restarted ? { restarted: true, reason } : {}),
+        },
+        true,
+      );
     }, false);
+  }
+
+  /**
+   * Decorate one `ok` page with the two per-host facts the UI must never have to
+   * infer (§12.4 — the three axes are independent):
+   *
+   *   - `historyComplete` (C16) on **every** `ok` result;
+   *   - the build progress (`partial` / `indexedRows` / `totalRows` / `percent`,
+   *     C9) on the cross-session path only — a one-session `LIKE` is not the
+   *     index, so "the index is 40 % built" would describe a different query.
+   */
+  async #annotate(
+    host: HostId,
+    page: Extract<SearchResult, { status: 'ok' }>,
+    withProgress: boolean,
+  ): Promise<SearchResult> {
+    const historyComplete = await this.#historyComplete(host);
+    if (!withProgress) return { ...page, historyComplete };
+    const progress = await this.#indexProgress(host);
+    return { ...page, historyComplete, ...progress };
+  }
+
+  /**
+   * C16 / §13.6: `hosts.data_epoch == meta.data_epoch`. A host behind by even one
+   * epoch has history that was never resynced, so *every* `ok` page it answers
+   * must say `false` — "index complete" (`partial:false`) does not imply
+   * "history complete", and the two must never be collapsed into one field.
+   *
+   * A missing `meta.data_epoch` (a fresh v4 database) is 0, matching the
+   * registry's `DEFAULT 0`: a brand-new host is complete until something bumps
+   * the global epoch (migration / wipe).
+   */
+  async #historyComplete(host: HostId): Promise<boolean> {
+    const row = await this.#exec.get<{ stale: unknown }>(
+      'SELECT 1 AS stale FROM hosts, meta ' +
+        'WHERE hosts.host_id = ? AND meta.key = ? ' +
+        'AND coalesce(hosts.data_epoch, 0) < meta.value LIMIT 1',
+      [String(host), DATA_EPOCH_META_KEY],
+    );
+    return row === undefined;
+  }
+
+  /**
+   * C9 / §9.6: how much of this host's index exists. `partial:false` is only
+   * claimed when every session is `indexed` — and in that state the ledger *is*
+   * the row count, so a steady-state query pays one `count(*)` instead of
+   * scanning `parts` (the first-build path, which must report real numbers, pays
+   * two).
+   */
+  async #indexProgress(host: HostId): Promise<{
+    partial: boolean;
+    indexedRows: number;
+    totalRows: number;
+    percent: number;
+  }> {
+    const hostId = String(host);
+    const indexedRows = Number(
+      (await this.#exec.get('SELECT count(*) AS n FROM search_docs WHERE host_id = ?', [hostId]))
+        ?.n ?? 0,
+    );
+    const unfinished = await this.#exec.get(
+      "SELECT 1 AS one FROM search_sessions WHERE host_id = ? AND status <> 'indexed' LIMIT 1",
+      [hostId],
+    );
+    if (unfinished === undefined) {
+      // Steady state: one count is enough. The one exception is "no ledger row
+      // at all", which is either a host with no text (complete) or a host whose
+      // text was never indexed (partial) — the existence probe tells them apart
+      // and costs an index seek, not a scan.
+      const hasText =
+        indexedRows > 0
+          ? undefined
+          : await this.#exec.get(
+              "SELECT 1 AS one FROM parts WHERE host_id = ? AND text IS NOT NULL AND text <> '' LIMIT 1",
+              [hostId],
+            );
+      if (hasText === undefined) {
+        return { partial: false, indexedRows, totalRows: indexedRows, percent: 100 };
+      }
+    }
+    const totalRows = Number(
+      (
+        await this.#exec.get(
+          "SELECT count(*) AS n FROM parts WHERE host_id = ? AND text IS NOT NULL AND text <> ''",
+          [hostId],
+        )
+      )?.n ?? 0,
+    );
+    const partial = indexedRows < totalRows;
+    const percent =
+      totalRows === 0 ? (partial ? 0 : 100) : clampPercent(Math.round((indexedRows * 100) / totalRows));
+    return { partial, indexedRows, totalRows, percent };
+  }
+
+  /** `meta.search_epoch`, the bm25 comparability epoch (§12.2); absent ⇒ 0. */
+  async #searchEpoch(): Promise<number> {
+    const row = await this.#exec.get<{ value: unknown }>(
+      'SELECT value FROM meta WHERE key = ?',
+      [SEARCH_EPOCH_META_KEY],
+    );
+    const value = asInteger(row?.value);
+    return value === null ? 0 : value;
+  }
+
+  /**
+   * §8.3 / §11: mark **one** session as needing an index — the `onDemand`
+   * trigger. It does not touch the text and does not count as a write (§8.3
+   * table), so it inserts the ledger row as `requested` and hands the id to the
+   * indexer. A `full` scope is a no-op ("everything is indexed anyway", §13.1).
+   *
+   * Over budget the request is **refused observably**: the ledger row is not
+   * created and the caller's next `search()` says `on-demand-budget-exceeded`
+   * (`#onDemandOverBudget`). Silently indexing past a hard budget would be the
+   * defect; refusing to grow is the documented behaviour (§11 ③).
+   */
+  async #requestIndex(host: HostId, sessionId: string): Promise<void> {
+    this.#assertOpen();
+    if (this.#capability !== 'fts5') return;
+    if (this.#searchScope === 'full') return;
+    if (await this.#onDemandOverBudget()) return;
+    await this.#exclusive(async () => {
+      await this.#exec.run(
+        'INSERT INTO search_sessions (host_id, session_id, status) VALUES (?, ?, ?) ' +
+          "ON CONFLICT(host_id, session_id) DO UPDATE SET status = 'requested' " +
+          "WHERE search_sessions.status IN ('pending', 'evicted', 'error')",
+        [String(host), sessionId, 'requested'],
+      );
+    }, false);
+    this.#indexer?.notify(host, [sessionId]);
+  }
+
+  /**
+   * §11 ③: the `onDemand` hard budget. `null` when the scope is not `onDemand`
+   * or the estimate is inside it; otherwise a reason string the UI renders.
+   *
+   * The byte count comes from `indexFootprint` (injectable). Without one, the
+   * upper bound `(page_count - freelist_count) * page_size` is the honest
+   * number a storage can produce on its own — `parts_fts` shares the file, so
+   * this never *under*-counts the index. A true per-index measurement needs the
+   * wasm/OPFS executor (out of this slice; see the report).
+   */
+  async #onDemandOverBudget(): Promise<string | null> {
+    if (this.#searchScope !== 'onDemand') return null;
+    let bytes: number;
+    try {
+      bytes = this.#indexFootprint ? await this.#indexFootprint() : await this.#fileBytes();
+    } catch {
+      // A failed measurement must not disable search: "cannot measure" is not
+      // "over budget".
+      return null;
+    }
+    if (!Number.isFinite(bytes) || bytes <= this.#onDemandBudgetBytes) return null;
+    return `on-demand-budget-exceeded:${Math.floor(bytes)}>${this.#onDemandBudgetBytes}`;
+  }
+
+  /** `(page_count - freelist_count) * page_size` — the file's live bytes. */
+  async #fileBytes(): Promise<number> {
+    const pages = Number((await this.#exec.get('PRAGMA page_count'))?.page_count ?? 0);
+    const free = Number((await this.#exec.get('PRAGMA freelist_count'))?.freelist_count ?? 0);
+    const size = Number((await this.#exec.get('PRAGMA page_size'))?.page_size ?? 0);
+    return Math.max(0, pages - free) * size;
   }
 
   /** `search_docs` rows for a page of rowids (§7.4 "回查"). */
@@ -2139,6 +2465,12 @@ function clampLimit(value: number | undefined): number {
   return Math.min(n, 200);
 }
 
+/** A percentage as an integer inside `[0, 100]` (C9). */
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, value));
+}
+
 /** A column that is an integer, or `null` (`NULL` = "never assigned"). */
 function asInteger(value: unknown): number | null {
   if (typeof value === 'number' && Number.isInteger(value)) return value;
@@ -2193,24 +2525,82 @@ function snippetOf(text: string, needle: string): string {
 }
 
 /**
- * A page cursor: the last row's `{score, rowid}`, prefixed so it stays opaque to
- * the UI (§12.1) and platform-free (no `Buffer`, no `btoa` — this file runs on
- * Node, Hermes and the browser). An unparsable cursor is ignored (the page
- * restarts) rather than thrown: a cursor outlives a rebuild, and a stale one
+ * A page cursor: the last row's `{epoch, score, rowid}`, prefixed so it stays
+ * opaque to the UI (§12.1) and platform-free (no `Buffer`, no `btoa` — this file
+ * runs on Node, Hermes and the browser). An unparsable cursor is ignored (the
+ * page restarts) rather than thrown: a cursor outlives a rebuild, and a stale one
  * must not break search.
+ *
+ * `epoch` is `meta.search_epoch` (§12.2): bm25 is computed over the whole index,
+ * so a rebuild invalidates the ranking a cursor points into. A page-2 query with
+ * an old epoch must **restart**, not continue — continuing silently drops or
+ * repeats rows, which is the one error a paging test cannot see.
  */
-function encodeSearchCursor(score: number, rowid: number): string {
-  return `v1.${score}.${rowid}`;
+function encodeSearchCursor(epoch: number, score: number, rowid: number): string {
+  // `encodeURIComponent(JSON.stringify(...))`, not `.`-joined: bm25 returns a
+  // *float* (`-1.4e-6`), so a dot-separated cursor split into more parts than the
+  // codec expected and every second page silently restarted from page 1 — the
+  // defect C8 caught the moment the contract paginated a real index.
+  return `v2.${encodeURIComponent(JSON.stringify([epoch, score, rowid]))}`;
 }
 
-function decodeSearchCursor(cursor: string | undefined): { score: number; rowid: number } | null {
+/**
+ * `null` = no cursor. A cursor written in an older format (`v1.<score>.<rowid>`,
+ * before the epoch existed) is dropped rather than trusted: cursors live for one
+ * UI paging session, so "unparsable ⇒ restart the page" is the safe answer, and
+ * a pre-epoch cursor cannot be checked against the epoch rule anyway.
+ */
+function decodeSearchCursor(
+  cursor: string | undefined,
+): { epoch: number | null; score: number; rowid: number } | null {
   if (cursor === undefined || cursor === '') return null;
-  const parts = cursor.split('.');
-  if (parts.length !== 3 || parts[0] !== 'v1') return null;
-  const score = Number(parts[1]);
-  const rowid = Number(parts[2]);
-  if (!Number.isFinite(score) || !Number.isSafeInteger(rowid)) return null;
-  return { score, rowid };
+  if (!cursor.startsWith('v2.')) return null;
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(cursor.slice('v2.'.length)));
+    if (!Array.isArray(parsed) || parsed.length !== 3) return null;
+    const [epoch, score, rowid] = parsed;
+    if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch)) return null;
+    if (typeof score !== 'number' || !Number.isFinite(score)) return null;
+    if (typeof rowid !== 'number' || !Number.isSafeInteger(rowid)) return null;
+    return { epoch, score, rowid };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The session-`LIKE` cursor: the last row's `(message_id, part_seq IS NULL,
+ * part_seq, id)` — the exact tuple its `ORDER BY` sorts by, so page two is
+ * "strictly after" it with no repeats (§12.1 keyset). JSON + `encodeURIComponent`
+ * keeps it opaque and platform-free; an id with dots/newlines cannot corrupt it.
+ */
+function encodeSessionCursor(doc: Doc): string {
+  const tuple = [
+    String(doc.message_id ?? ''),
+    asInteger(doc.part_seq) === null ? 1 : 0,
+    asInteger(doc.part_seq) ?? -1,
+    String(doc.id ?? ''),
+  ];
+  return `v1.${encodeURIComponent(JSON.stringify(tuple))}`;
+}
+
+function decodeSessionCursor(
+  cursor: string | undefined,
+): { messageId: string; seqIsNull: number; seq: number; id: string } | null {
+  if (cursor === undefined || cursor === '') return null;
+  const dot = cursor.indexOf('.');
+  if (dot === -1 || cursor.slice(0, dot) !== 'v1') return null;
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(cursor.slice(dot + 1)));
+    if (!Array.isArray(parsed) || parsed.length !== 4) return null;
+    const [messageId, seqIsNull, seq, id] = parsed;
+    if (typeof messageId !== 'string' || typeof id !== 'string') return null;
+    if (seqIsNull !== 0 && seqIsNull !== 1) return null;
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq)) return null;
+    return { messageId, seqIsNull, seq, id };
+  } catch {
+    return null;
+  }
 }
 
 /** A message from anything that was thrown, safe to store/log. */
