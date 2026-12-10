@@ -13,6 +13,8 @@ import type { StoreName } from './types';
  *                     the canonical comparator and never paged (§4.4, I8);
  *   - parts           by `(message_id, part seq in id, id)` — no `ordinal`;
  *   - sessions        `pinned` block + `updated_at desc, id` (§4.4);
+ *   - recent_sessions `opened_at desc, id` — a different store, not a session
+ *                     row: it has no `updated_at` (`sqlite/schema.sql`);
  *   - everything else `updated_at desc, id`.
  */
 
@@ -90,7 +92,12 @@ export interface TranscriptResult<T = Record<string, unknown>> extends QueryResu
   oldest_seq: number | null;
 }
 
-/** §4.4 session order: pinned first (`pinned_at desc`), then `updated_at desc`. */
+/**
+ * Default read order per collection (§4.4). `sessions` carries the pinned block
+ * at the call site (`shadow-compare`); here it is the plain `updated_at desc`
+ * tail. `recent_sessions` is a store of its own — its only time axis is
+ * `opened_at`, it is **not** a `sessions` row.
+ */
 export function defaultOrderBy(store: QueryStore): OrderBy {
   switch (store) {
     case 'messages':
@@ -105,8 +112,16 @@ export function defaultOrderBy(store: QueryStore): OrderBy {
     case 'pending_writes':
       return { field: 'local_key', dir: 'asc' };
     case 'sessions':
-    case 'recent_sessions':
       return { field: 'updated_at', dir: 'desc' };
+    case 'recent_sessions':
+      // Not a `sessions` row: the store materialises
+      // `(storage_key, host_id, session_id, opened_at, doc)` and has **no
+      // `updated_at`** (`sqlite/schema.sql` — "the only order this store has:
+      // `opened_at` desc"). Sharing the `sessions` case made every row compare
+      // `undefined` with `undefined`, an all-equal primary that silently fell
+      // through to the `id` tiebreak: "recently opened" came back in id order
+      // and looked perfectly sorted.
+      return { field: 'opened_at', dir: 'desc' };
     default:
       return { field: 'updated_at', dir: 'desc' };
   }

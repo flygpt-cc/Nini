@@ -24,7 +24,7 @@ import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, messageDoc, partDoc, scope } from './contract.mjs';
 
 const outDir = buildPackage();
-const { HOST0, MemoryStorage, QueryEngine } = await loadPackage(outDir);
+const { HOST0, MemoryStorage, QueryEngine, defaultOrderBy } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const SESSION = 'ses_1';
@@ -108,6 +108,73 @@ test('pending_writes ride at the tail by local_key and never enter canonical ord
 
   const pending = engine.select({ store: 'pending_writes', where: { session_id: SESSION } });
   assert.deepEqual(pending.items.map((row) => row.local_key), ['aaaa', 'zzzz']);
+});
+
+test('recent_sessions sort by opened_at desc — not the sessions `updated_at`, which no row has', () => {
+  // `recent_sessions` materialises `(storage_key, host_id, session_id, opened_at, doc)`
+  // (`src/infrastructure/sqlite/schema.sql`): there is no `updated_at`. Falling
+  // through to the `sessions` case would compare `undefined` with `undefined`
+  // on every row — an all-equal primary that silently collapses to the `id`
+  // tiebreak (or, with no ids, to insertion order) and still looks sorted.
+  // This test is written so exactly that regression goes red.
+  const recent = (sessionId, openedAt) => ({
+    id: sessionId,
+    session_id: sessionId,
+    account_id: 'acc_1',
+    rev: 1,
+    server_seq: 0,
+    deleted: 0,
+    opened_at: openedAt,
+    // Deliberately **no `updated_at`**: the document shape of this store has
+    // no such field, so a sort on it cannot be correct.
+  });
+
+  const engine = new QueryEngine();
+  // Inserted in the wrong order on purpose: insertion order is 03, 01, 02.
+  engine.applyDocs('recent_sessions', [
+    recent('ses_03', '2026-01-03T00:00:00.000Z'),
+    recent('ses_01', '2026-01-01T00:00:00.000Z'),
+    recent('ses_02', '2026-01-02T00:00:00.000Z'),
+  ]);
+
+  const result = engine.select({ store: 'recent_sessions' });
+  assert.deepEqual(
+    result.items.map((doc) => doc.session_id),
+    ['ses_03', 'ses_02', 'ses_01'],
+    'newest `opened_at` first',
+  );
+
+  // The direct criteria for the bug: with no `updated_at` anywhere, an
+  // `undefined`-vs-`undefined` primary is all-equal, so the order collapses to
+  // the `(id)` tiebreak (or to insertion order) and still *looks* sorted.
+  assert.equal(
+    result.items.every((doc) => doc.updated_at === undefined),
+    true,
+    'fixture must stay faithful to the store: no row carries updated_at',
+  );
+  assert.notDeepEqual(
+    result.items.map((doc) => doc.session_id),
+    ['ses_03', 'ses_01', 'ses_02'],
+    'insertion order survived — the default order sorted on fields no row has',
+  );
+  assert.notDeepEqual(
+    result.items.map((doc) => doc.session_id),
+    ['ses_01', 'ses_02', 'ses_03'],
+    'the all-equal compare fell through to the `id` tiebreak',
+  );
+
+  // The paging path must walk the same axis (`opened_at`, not `updated_at`).
+  const first = engine.select({ store: 'recent_sessions', limit: 2 });
+  assert.deepEqual(first.items.map((doc) => doc.session_id), ['ses_03', 'ses_02']);
+  assert.equal(first.cursor.startsWith('["2026-01-02'), true, 'cursor carries opened_at');
+  const second = engine.select({ store: 'recent_sessions', limit: 2, before: first.cursor });
+  assert.deepEqual(second.items.map((doc) => doc.session_id), ['ses_01']);
+  assert.equal(second.has_more, false);
+
+  // The rule itself, now that the read path has been shown to follow it.
+  assert.deepEqual(defaultOrderBy('recent_sessions'), { field: 'opened_at', dir: 'desc' });
+  // `sessions` keeps its own axis; the two cases must not be merged again.
+  assert.deepEqual(defaultOrderBy('sessions'), { field: 'updated_at', dir: 'desc' });
 });
 
 test('a canonical update replaces in place and keeps (created_at, id) order', () => {
