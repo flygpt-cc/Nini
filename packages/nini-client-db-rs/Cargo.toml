@@ -1,0 +1,37 @@
+[package]
+name = "nini-client-db"
+version = "0.1.0"
+edition = "2021"
+# Not our choice: `rusqlite` 0.43 declares `rust-version = 1.89.0`, and Cargo
+# refuses to build a dependency that needs a newer compiler than the toolchain.
+# Keep this equal to `cargo metadata`'s highest `rust_version` in this graph —
+# `cargo tree -i rusqlite` / `cargo metadata | jq` is the check. (The previous
+# 1.77 was a copy of the desktop crate's number and was never true here.)
+rust-version = "1.89"
+description = "Thin synchronous SQLite executor for the client-data store (schema owned by packages/nini-client-data)"
+license = "MIT"
+publish = false
+
+[dependencies]
+# `bundled` compiles the SQLite amalgamation into the crate: no system libsqlite3,
+# no version drift between macOS / Windows / Linux builds.
+# `default-features = false`: rusqlite 0.43's default set includes
+# `ffi-sqlite-wasm-rs` (a wasm shim we do not want in a native build); `cache`
+# is re-enabled explicitly because `batch()` uses `prepare_cached`.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
+# Parameters/rows are `serde_json::Value`; the crate itself only needs serde_json.
+serde_json = "1"
+
+[dev-dependencies]
+# `#[derive(Serialize, Deserialize)]` for the IPC wire-format structs in tests.
+serde = { version = "1", features = ["derive"] }
+
+# NOTE (publishing): `schema.sql` is copied at build time from
+# `../nini-client-data/src/infrastructure/sqlite/schema.sql`, which does not exist
+# outside this repo. To publish this crate the file has to be vendored in (e.g.
+# `include = ["src/**", "schema.sql"]` + copy into `OUT_DIR` from the crate root).
+# Deliberately *not* done yet: a second copy would silently drift from the source
+# of truth. See README/report.
+[package.metadata.nini]
+schema-source = "../nini-client-data/src/infrastructure/sqlite/schema.sql"
+schema-vendor-todo = "vendor schema.sql into the crate before publishing to crates.io"

@@ -9,6 +9,7 @@
 mod commands;
 mod connectors;
 mod copy;
+mod db;
 mod http_util;
 mod import_window;
 mod lang;
@@ -116,6 +117,14 @@ fn main() {
             import_window::nini_desktop_import_scan,
             import_window::nini_desktop_import_start,
             import_window::nini_desktop_import_status,
+            // Client-data store (ADR 0049): an executor, not an ORM. Semantics
+            // (storage_key / host_id / part_seq / identity_key) are computed in
+            // the web layer and arrive as parameters.
+            db::db_exec,
+            db::db_all,
+            db::db_run,
+            db::db_batch,
+            db::db_schema_version,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -125,6 +134,11 @@ fn main() {
             // layout, no token, no daemon.
             let process_mode = launch::process_mode_for(env_mode.as_deref(), &argv);
             app.manage(AppState::new(process_mode));
+
+            // Client-data store: open + `apply_schema` exactly once per launch.
+            // Both host and client processes need it — a client console mirrors
+            // the remote host's rows just like a local host view does.
+            db::init(&handle);
 
             // Log the resolved workspace layout: this is the first thing to look
             // at when a switch "did not take".
