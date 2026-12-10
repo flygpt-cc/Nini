@@ -9,7 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "tsc --noEmit -p tsconfig.json && node scripts/events.test.mjs && node scripts/storage.test.mjs && node scripts/storage-indexeddb.test.mjs"
+    "test": "tsc --noEmit -p tsconfig.json && node scripts/events.test.mjs && node scripts/storage.test.mjs && node scripts/storage-indexeddb.test.mjs && node scripts/write-behind.test.mjs && node scripts/sync-engine.test.mjs && node scripts/outbox.test.mjs"
   },
   "devDependencies": {
     "typescript": "~6.0.3"

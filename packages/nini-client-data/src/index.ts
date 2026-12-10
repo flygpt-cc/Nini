@@ -63,6 +63,54 @@ export {
   projectEvent,
 } from './application/event-apply';
 
+export type {
+  FlushResult,
+  TimerPort,
+  WriteBehindOptions,
+  WriteBehindStats,
+} from './application/write-behind';
+export { SYSTEM_TIMER, WRITE_BEHIND_DEFAULTS, WriteBehind } from './application/write-behind';
+
+export type {
+  ApplierInit,
+  BackfillPage,
+  FeedOutcome,
+  LoadOlderFn,
+  RebuildFn,
+  RebuildReason,
+  RebuildRequest,
+  RebuildResult,
+  RebuildSnapshot,
+  RecoveryStrategy,
+  ReplayFn,
+  ReplayRequest,
+  ResyncInfo,
+  SyncEngineOptions,
+  SyncEngineStore,
+  SyncStartResult,
+  SyncStats,
+  WriteSink,
+} from './application/sync-engine';
+export { SYNC_DEFAULTS, SyncEngine } from './application/sync-engine';
+
+export type {
+  EnqueueInput,
+  OutboxEntry,
+  OutboxErrorCode,
+  OutboxKind,
+  OutboxOptions,
+  OutboxStatus,
+  PendingWrite,
+} from './application/outbox';
+export {
+  MAX_CLIENT_REQUEST_ID_LENGTH,
+  OUTBOX_DEFAULTS,
+  OUTBOX_KINDS,
+  OUTBOX_STATUSES,
+  Outbox,
+  OutboxError,
+} from './application/outbox';
+
 export type { MemoryStorageOptions } from './infrastructure/storage-memory';
 export { MemoryStorage, sortMessages, sortParts } from './infrastructure/storage-memory';
 
