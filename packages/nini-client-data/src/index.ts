@@ -163,6 +163,7 @@ export type {
 export {
   QUERY_HYDRATE_STORES,
   compareByOrder,
+  comparePartSeq,
   compareParts,
   comparePending,
   compareTranscript,

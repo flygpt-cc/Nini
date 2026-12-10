@@ -11,7 +11,7 @@ import type { StoreName } from './types';
  *   - transcript      canonical `messages` by `(created_at, id)`;
  *   - pending rows    `pending_writes` by `local_key` (ULID), never merged into
  *                     the canonical comparator and never paged (§4.4, I8);
- *   - parts           by `(message_id, ordinal, id)`;
+ *   - parts           by `(message_id, part seq in id, id)` — no `ordinal`;
  *   - sessions        `pinned` block + `updated_at desc, id` (§4.4);
  *   - everything else `updated_at desc, id`.
  */
@@ -127,11 +127,63 @@ export function compareTranscript(
   return compareStrings(a.created_at, b.created_at) || compareStrings(a.id, b.id);
 }
 
-/** `(message_id, ordinal, id)` for parts. */
+/**
+ * Trailing counter of an imported part id (`<message_id>:<n>`), see
+ * `apps/nini-service/nini_service/importers/opencode.py`. Greedy `.*` so the
+ * **last** colon wins when a message id itself contains one.
+ */
+const PART_SEQ = /^(.*):(\d+)$/;
+
+function splitPartSeq(id: unknown): { prefix: string; digits: string } | null {
+  if (typeof id !== 'string') return null;
+  const match = PART_SEQ.exec(id);
+  if (!match) return null;
+  return { prefix: match[1], digits: match[2] };
+}
+
+/**
+ * Exact digit-string comparison: length first, then code units. Deliberately
+ * avoids `Number()` so a very long counter cannot lose precision (and `10`
+ * still sorts after `9`).
+ */
+function compareDigitStrings(a: string, b: string): number {
+  const left = a.replace(/^0+(?=\d)/, '');
+  const right = b.replace(/^0+(?=\d)/, '');
+  if (left.length !== right.length) return left.length < right.length ? -1 : 1;
+  return compareStrings(left, right);
+}
+
+/**
+ * Numeric tiebreak for parts keyed `<message_id>:<n>`: `:2` sorts before `:10`,
+ * which plain string order gets backwards. Returns 0 — i.e. "no opinion" — when
+ * either id lacks the `:<digits>` suffix or the prefixes differ, so random ids
+ * like `prt_01J...` are never mistaken for a sequence number and the caller's
+ * string compare stays in charge.
+ */
+export function comparePartSeq(a: unknown, b: unknown): number {
+  const left = splitPartSeq(a);
+  const right = splitPartSeq(b);
+  if (!left || !right || left.prefix !== right.prefix) return 0;
+  return compareDigitStrings(left.digits, right.digits);
+}
+
+/**
+ * `(message_id, part seq, id)` — the one canonical parts comparator.
+ *
+ * `ordinal` is **not** part of the protocol (`Part` = id / message_id / type /
+ * text / tool / state), so this comparator no longer references it — reading it
+ * made the seq term always 0 and the order fall through to a string compare
+ * that put `oc_msg_x:10` before `oc_msg_x:2`. The now-useless
+ * `parts.message_ordinal` index is cleaned up in S0 (it needs an IndexedDB
+ * version migration, so it is not removed here).
+ *
+ * The final `compareStrings(id)` keeps the order total: `comparePartSeq`
+ * declines (returns 0) whenever the ids are not the same `<prefix>:<n>` shape.
+ */
 export function compareParts(a: Record<string, unknown>, b: Record<string, unknown>): number {
   return (
     compareStrings(a.message_id, b.message_id) ||
-    Number(a.ordinal ?? 0) - Number(b.ordinal ?? 0) ||
+    comparePartSeq(a.id, b.id) ||
     compareStrings(a.id, b.id)
   );
 }

@@ -1,4 +1,5 @@
 import type { StoragePort } from '../domain/ports';
+import { compareParts } from '../domain/query-model';
 import { clampCursorDoc, emptyCursorDoc, advanceCursorDoc } from '../domain/cursor';
 import { applyLimit, matchesQuery } from '../domain/scan';
 import type {
@@ -238,14 +239,13 @@ export function sortMessages(rows: Array<Record<string, unknown>>): Array<Record
   );
 }
 
-/** §4.4: parts are ordered by `(message_id, ordinal, id)` for stable rendering. */
+/**
+ * §4.4: parts are ordered by `(message_id, part seq, id)` for stable rendering.
+ * Delegates to the single domain comparator — this used to be a second copy of
+ * the same expression, and two copies had already drifted from the protocol.
+ */
 export function sortParts(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
-  return [...rows].sort(
-    (a, b) =>
-      compareStrings(a.message_id, b.message_id) ||
-      Number(a.ordinal ?? 0) - Number(b.ordinal ?? 0) ||
-      compareStrings(a.id, b.id),
-  );
+  return [...rows].sort(compareParts);
 }
 
 function clone<T>(value: T): T {
