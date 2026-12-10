@@ -19,6 +19,7 @@
 
 import { SqliteStorage } from '../infrastructure/storage-sqlite';
 import { NodeSqlExecutor } from '../infrastructure/sqlite/executor-node';
+import type { HostSlotEvent } from '../application/host-registry';
 
 export type { SqliteStorageOptions } from '../infrastructure/storage-sqlite';
 export { SqliteStorage } from '../infrastructure/storage-sqlite';
@@ -53,6 +54,18 @@ export {
 export { partSeqOf } from '../infrastructure/sqlite/part-seq';
 
 /**
+ * The search partition constants (`host-registry`, §5.1.1): `SLOT_NONE = -1` is
+ * the value `parts.host_slot` / `hosts.slot` carry when a host has no slot, and
+ * `MAX_SLOTS = 1024` is the per-account slot space. Exported so a test (or the
+ * contract) can assert against the same constants the allocator uses instead of
+ * a literal `-1`.
+ */
+export type { HostSlotEvent } from '../application/host-registry';
+export { MAX_SLOTS, SLOT_NONE } from '../application/host-registry';
+export type { HostRegistryOptions, HostRegistryStats, HostSlotResolution } from '../application/host-registry';
+export { HostRegistry, ensureHostSlot, registerHost } from '../application/host-registry';
+
+/**
  * The SQL artefacts, embedded from `schema.sql` (see
  * `scripts/emit-sql-assets.mjs`): the DDL, the two rebuilds without their
  * BEGIN/COMMIT wrapper (what the runtime drives), and the offline scripts as
@@ -74,6 +87,10 @@ export interface NodeSqliteStorageOptions {
   autoMigrate?: boolean;
   /** Forwarded to the driver: `PRAGMA journal_mode = WAL` etc. */
   pragmas?: boolean;
+  /** `[0, maxSlots)` for the slot allocator; default `MAX_SLOTS` (§7.2). */
+  maxSlots?: number;
+  /** Observability for the slot allocator (§5.1.1); default: silent. */
+  onHostSlotEvent?: (event: HostSlotEvent) => void;
 }
 
 /**
@@ -87,6 +104,8 @@ export function createNodeSqliteStorage(options: NodeSqliteStorageOptions = {}):
     now: options.now,
     quotaBytes: options.quotaBytes,
     autoMigrate: options.autoMigrate,
+    maxSlots: options.maxSlots,
+    onHostSlotEvent: options.onHostSlotEvent,
     onClose: () => executor.close(),
   });
 }

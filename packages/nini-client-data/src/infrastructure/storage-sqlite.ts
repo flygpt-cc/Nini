@@ -23,6 +23,14 @@ import {
   withoutIdentityKey,
 } from '../domain/types';
 import type { PartIdentityStats } from '../domain/types';
+// The slot allocator lives in `application/` (§7.2: `host-registry` is the only
+// module that decides a slot). This is the single edge from the SQLite adapter
+// to it, and it is deliberate: the alternative — a second copy of the allocator
+// SQL here — is exactly the "two places each compute the number" failure D12
+// measures. The arrow points one way (`application` → `infrastructure/sqlite`
+// types only), so there is no cycle.
+import { MAX_SLOTS, ensureHostSlot } from '../application/host-registry';
+import type { HostSlotEvent } from '../application/host-registry';
 import { sortMessages, sortParts } from './storage-memory';
 import type { SqlExecutor, SqlValue } from './sqlite/executor';
 import { atomically } from './sqlite/executor';
@@ -54,6 +62,7 @@ const PART_COLUMN_FIELDS = [
   'id',
   'storage_key',
   'host_id',
+  'host_slot',
   'identity_key',
   'text',
   'state',
@@ -75,6 +84,9 @@ const PART_READ_COLUMNS = 'doc, id, storage_key, host_id, identity_key, text, st
  *
  *   - `part_seq` — `partSeqOf(message_id, id)`; not a document field at all, so
  *     the JS filter compares `undefined` and drops every row;
+ *   - `host_slot` — the resolved slot (`SLOT_NONE` when the host is not
+ *     indexable), written by the write path from the resolver's answer, never
+ *     from the document (§5.1.1: the number has exactly one producer);
  *   - `identity_key` — `partIdentityKey`'s output; the unique column is `NULL`
  *     exactly where the document has no such field, so column and document
  *     disagree where the value is missing;
@@ -91,6 +103,7 @@ const PART_READ_COLUMNS = 'doc, id, storage_key, host_id, identity_key, text, st
 const DERIVED_COLUMNS: ReadonlySet<string> = new Set([
   'doc',
   'part_seq',
+  'host_slot',
   'identity_key',
   'text',
   'state',
@@ -118,6 +131,15 @@ const DERIVED_COLUMNS: ReadonlySet<string> = new Set([
  * its host+session index — and only when a `session_id` equality was pushed.
  */
 const PARTS_SESSION_INDEX = 'parts_host_session';
+
+/**
+ * `hosts` columns the **registry** owns, not the document (§6.2, design §5.1).
+ *
+ * The generic upsert in `#upsertSql` would otherwise copy `NULL` over them on
+ * every `put('hosts', [{ host_id }])` — that is the "re-registering a host
+ * erased its slot" bug this slice closes (found by measurement, not by reading).
+ */
+const HOST_OWNED_COLUMNS: ReadonlySet<string> = new Set(['slot', 'data_epoch', 'deleting_at']);
 
 /** One `WHERE` clause and the bind values it uses. */
 interface SqlPredicate {
@@ -191,6 +213,20 @@ export interface SqliteStorageOptions {
    * (`scripts/storage-sqlite-pushdown.test.mjs`).
    */
   pushdown?: boolean;
+  /**
+   * The account's slot space, `[0, maxSlots)`; default `MAX_SLOTS` (1024, §7.2).
+   *
+   * Exists so a test can fill the space (C15) without creating 1024 hosts. A
+   * production caller never passes it: the number is a design constant, not a
+   * per-database setting.
+   */
+  maxSlots?: number;
+  /**
+   * Observability for the slot allocator: fired when a host cannot be given a
+   * slot and its rows are written with `SLOT_NONE` instead (§5.1.1 — a silent
+   * downgrade is the defect, the downgrade itself is the correct behaviour).
+   */
+  onHostSlotEvent?: (event: HostSlotEvent) => void;
 }
 
 /** `<key>, host_id, doc, materialised columns` — as SQLite reports the table. */
@@ -214,9 +250,31 @@ export class SqliteStorage implements StoragePort {
   readonly #quotaBytes: number;
   readonly #autoMigrate: boolean;
   readonly #pushdown: boolean;
+  readonly #maxSlots: number;
+  readonly #onHostSlotEvent?: (event: HostSlotEvent) => void;
   readonly #onClose?: () => void | Promise<void>;
   readonly #views = new Map<HostId, HostStorage>();
   readonly #identity = emptyPartIdentityStats();
+  /**
+   * `HostId → slot`, the resolver's cache (§5.1.1).
+   *
+   * This is what keeps the write path at **zero** extra statements: a host is
+   * resolved once per process, and every later `put`/`commitEvents` for it sends
+   * exactly the statements it sent before v4. Invalidated by `deleteHost`,
+   * `wipeScope`, `open`/`close`, and refreshed by `noteHostSlot`.
+   */
+  readonly #slots = new Map<HostId, number>();
+  /**
+   * The slot `#rowValues` binds for `parts` — set by `#write` for the duration of
+   * one batch, `null` everywhere else.
+   *
+   * `#rowValues` stays **synchronous** on purpose: it is called once per row
+   * inside the parameter-assembly loop, and the resolver may have to allocate
+   * (i.e. send SQL). Resolving once per `#write` and reading the answer here is
+   * the shape §5.1.1 asks for; calling `#rowValues` with nothing resolved throws
+   * instead of silently writing `-1` to an indexable host's rows.
+   */
+  #writeSlot: number | null = null;
   /** `PRAGMA table_info` per table, read once per `open()`. */
   readonly #columns = new Map<string, ColumnMeta[]>();
   /** Generated `INSERT … ON CONFLICT …` text per table (and per row count). */
@@ -230,6 +288,8 @@ export class SqliteStorage implements StoragePort {
     this.#quotaBytes = options.quotaBytes ?? 0;
     this.#autoMigrate = options.autoMigrate ?? true;
     this.#pushdown = options.pushdown ?? true;
+    this.#maxSlots = options.maxSlots ?? MAX_SLOTS;
+    this.#onHostSlotEvent = options.onHostSlotEvent;
     this.#onClose = options.onClose;
   }
 
@@ -254,6 +314,7 @@ export class SqliteStorage implements StoragePort {
   async open(scope: AccountScope): Promise<void> {
     this.#columns.clear();
     this.#sql.clear();
+    this.#slots.clear();
     await ensureSchema(this.#exec, { autoMigrate: this.#autoMigrate });
     for (const store of Object.keys(KEY_PATHS) as StoreName[]) {
       const rows = await this.#exec.all<{ name: unknown; pk: unknown }>(`PRAGMA table_info(${store})`);
@@ -316,6 +377,9 @@ export class SqliteStorage implements StoragePort {
       }
       deleted += await this.#exec.run('DELETE FROM hosts WHERE host_id = ?', [String(host)]);
     });
+    // The `hosts` row is gone, so the cached number is stale by construction:
+    // the next write for this host must allocate again (§5.1.1 invalidation).
+    this.#slots.delete(host);
     return { deleted };
   }
 
@@ -338,6 +402,8 @@ export class SqliteStorage implements StoragePort {
       for (const store of HOST_SCOPED_STORES) await this.#exec.exec(`DELETE FROM ${store}`);
       await this.#exec.exec('DELETE FROM hosts');
     });
+    // Every `hosts` row is gone: no cached slot can be trusted any more.
+    this.#slots.clear();
   }
 
   /**
@@ -357,7 +423,26 @@ export class SqliteStorage implements StoragePort {
     this.#scope = null;
     this.#columns.clear();
     this.#sql.clear();
+    this.#slots.clear();
     await this.#onClose?.();
+  }
+
+  /**
+   * Refresh the resolver cache (§5.1.1): the wiring point for
+   * `HostRegistry#register`'s `onSlot` callback.
+   *
+   * Deliberately **not** part of `StoragePort`: the port says what a store does,
+   * and "here is a number another module computed" is not one of those things.
+   * It exists so the registry stays the single allocator while the adapter keeps
+   * a zero-query write path.
+   */
+  noteHostSlot(host: HostId, slot: number): void {
+    this.#slots.set(host, slot);
+  }
+
+  /** The slot this storage currently believes `host` has (`undefined` = uncached). */
+  slotOf(host: HostId): number | undefined {
+    return this.#slots.get(host);
   }
 
   /* ------------------------------------------------------------- internals */
@@ -424,6 +509,16 @@ export class SqliteStorage implements StoragePort {
    * `INSERT … VALUES (…), (…) ON CONFLICT(pk) DO UPDATE SET <every non-pk
    * column>` — one statement for up to 500 rows, derived from `PRAGMA
    * table_info`, so a column added to `schema.sql` needs no change here.
+   *
+   * `hosts` is the one table whose non-key columns are **not** all owned by the
+   * document (§6.2): `slot` / `data_epoch` / `deleting_at` are allocator and
+   * sync-engine state, while a plain `put('hosts', [{ host_id }])` builds its
+   * bind values from the document and therefore carries `NULL` for them.
+   * Writing `excluded.*` unconditionally would erase an assigned slot (and the
+   * resync epoch, and a delete tombstone) every time somebody re-registered a
+   * host the generic way — measured on HEAD before this changed. So for `hosts`
+   * those three columns are `coalesce(excluded.x, x)`: a document can *set* them
+   * but a missing value never means "reset".
    */
   #upsertSql(store: StoreName, rows: number): string {
     const cached = this.#sql.get(`${store}#${rows}`);
@@ -431,9 +526,14 @@ export class SqliteStorage implements StoragePort {
     const names = this.#tables(store).map((entry) => entry.name);
     const pk = this.#primaryKey(store);
     const tuple = `(${names.map(() => '?').join(', ')})`;
+    const owned = store === 'hosts' ? HOST_OWNED_COLUMNS : null;
     const updates = names
       .filter((name) => name !== pk)
-      .map((name) => `${name} = excluded.${name}`)
+      .map((name) =>
+        owned?.has(name)
+          ? `${name} = coalesce(excluded.${name}, ${name})`
+          : `${name} = excluded.${name}`,
+      )
       .join(', ');
     const sql =
       `INSERT INTO ${store} (${names.join(', ')}) ` +
@@ -502,6 +602,11 @@ export class SqliteStorage implements StoragePort {
    * the computed columns, and every other column taken from the document by
    * name. `parts` strips the merge-owned fields out of `doc` — they live in
    * their columns, which is what the UPSERT updates.
+   *
+   * **Synchronous by contract** (§5.1.1): `host_slot` is read from `#writeSlot`,
+   * which `#write` fills once per batch. Calling this with no slot resolved is a
+   * programming error, and it throws rather than binding `NULL` — a `NOT NULL`
+   * column would turn that into a failed *business* write.
    */
   #rowValues(store: StoreName, entry: Entry, host: HostId): SqlValue[] {
     const doc = store === 'parts' ? withoutPartColumnFields(entry.doc) : entry.doc;
@@ -510,6 +615,7 @@ export class SqliteStorage implements StoragePort {
         ? {
             storage_key: entry.key,
             host_id: String(host),
+            host_slot: this.#resolvedSlot(store),
             identity_key: entry.identity ?? null,
             part_seq: partSeqOf(entry.doc.message_id, entry.doc.id),
             text: typeof entry.doc.text === 'string' ? entry.doc.text : null,
@@ -527,7 +633,46 @@ export class SqliteStorage implements StoragePort {
     });
   }
 
-  /** Write `entries` in as few statements as the parameter limit allows. */
+  /** The slot `#write` resolved for this batch; throws if it was not resolved. */
+  #resolvedSlot(store: StoreName): number {
+    if (this.#writeSlot === null) {
+      throw new Error(
+        `SqliteStorage: ${store} host_slot must be resolved before #rowValues ` +
+          '(#write resolves it once per batch, design §5.1.1)',
+      );
+    }
+    return this.#writeSlot;
+  }
+
+  /**
+   * Resolve this host's slot, once, **inside the caller's transaction**.
+   *
+   * Cache hit → no statement at all (that is the whole point: the hot write path
+   * is byte-identical to v3). Cache miss → one `SELECT hosts`, and only when the
+   * row does not exist yet an allocation (`#exclusive` is already open, so the
+   * allocator's statements join it — never a transaction opened from inside a
+   * read, §5.1.1).
+   */
+  async #resolveSlot(host: HostId): Promise<number> {
+    const cached = this.#slots.get(host);
+    if (cached !== undefined) return cached;
+    const { slot } = await ensureHostSlot(this.#exec, String(host), {
+      maxSlots: this.#maxSlots,
+      now: this.#now,
+      ...(this.#onHostSlotEvent === undefined ? {} : { onEvent: this.#onHostSlotEvent }),
+    });
+    this.#slots.set(host, slot);
+    return slot;
+  }
+
+  /**
+   * Write `entries` in as few statements as the parameter limit allows.
+   *
+   * `parts` is the only store with a partition column, so the slot is resolved
+   * **before** the batch and handed to `#rowValues` through `#writeSlot`: one
+   * resolve per `#write`, zero per row (§5.1.1). Every other store keeps the
+   * pre-v4 statement count exactly — `put('sessions', …)` never touches `hosts`.
+   */
   async #write(store: StoreName, host: HostId, entries: Entry[]): Promise<void> {
     if (entries.length === 0) return;
     const columns = this.#tables(store).length;
@@ -535,13 +680,20 @@ export class SqliteStorage implements StoragePort {
       1,
       Math.min(MAX_ROWS_PER_STATEMENT, Math.floor(MAX_PARAMS_PER_STATEMENT / columns)),
     );
-    for (let at = 0; at < entries.length; at += chunkSize) {
-      const chunk = entries.slice(at, at + chunkSize);
-      const sql =
-        store === 'parts' ? this.#partsUpsertSql(chunk.length) : this.#upsertSql(store, chunk.length);
-      const params: SqlValue[] = [];
-      for (const entry of chunk) params.push(...this.#rowValues(store, entry, host));
-      await this.#exec.run(sql, params);
+    if (store === 'parts') this.#writeSlot = await this.#resolveSlot(host);
+    try {
+      for (let at = 0; at < entries.length; at += chunkSize) {
+        const chunk = entries.slice(at, at + chunkSize);
+        const sql =
+          store === 'parts'
+            ? this.#partsUpsertSql(chunk.length)
+            : this.#upsertSql(store, chunk.length);
+        const params: SqlValue[] = [];
+        for (const entry of chunk) params.push(...this.#rowValues(store, entry, host));
+        await this.#exec.run(sql, params);
+      }
+    } finally {
+      this.#writeSlot = null;
     }
   }
 

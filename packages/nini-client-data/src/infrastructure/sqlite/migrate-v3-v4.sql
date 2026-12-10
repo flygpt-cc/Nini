@@ -115,23 +115,31 @@ CREATE INDEX IF NOT EXISTS messages_host_session_seq     ON messages(host_id, se
 -- a JSON extension. The reader turns it back into the `alias_ids` array.
 --
 -- `host_slot` (v4, §5.1): the FTS partition key, so a host's search window is a
--- rowid range and never a cross-host scan. It is **NULLable for now on
--- purpose** — and the ordering is the point:
+-- rowid range and never a cross-host scan. **`NOT NULL` since the resolver
+-- landed** (design §5.1.1 P2-4, and the order matters):
 --
---   1. first the slot *resolver* lands (miss ⇒ allocate inside the same
---      transaction; `#rowValues` reads a value the write path resolved once),
---   2. **then** `parts.host_slot` / `hosts.slot` become `NOT NULL`.
+--   1. the slot *resolver* landed first (`application/host-registry`): a miss
+--      allocates inside the same transaction and `#write` resolves the number
+--      **once per batch** into `#writeSlot`, which `#rowValues` (still
+--      synchronous) binds;
+--   2. **then** this column became `NOT NULL` — the reverse order makes
+--      `commitEvents` hard-fail on the very first host, because a bind of `NULL`
+--      violates the constraint and the *business* write is what fails.
 --
--- Reversing the order makes `commitEvents` hard-fail on the first host, because
--- `#rowValues` binds `NULL` for any column the document does not carry (the
--- write path is `storage-sqlite.ts`, out of scope for this schema slice). See
--- §5.1.1 P2-4. So a NULL here means "the resolver has not run yet", not
--- "SLOT_NONE": SLOT_NONE is the explicit `-1` that `search_docs.host_slot`
--- carries once resolution exists.
+-- So "no slot" is not `NULL` here, it is `SLOT_NONE = -1` (explicitly "this host
+-- is not indexable"): a message that exists but cannot be searched beats a
+-- message that was never stored (§5.1.1). `DEFAULT -1` is the belt to that
+-- braces — no write path in `storage-sqlite.ts` omits the column (`#rowValues`
+-- throws instead), but a hand-written statement cannot trip `NOT NULL` either.
+--
+-- D8 follow-up (next card): with the resolver in place the defect predicate
+-- narrows from `host_slot IS NULL OR host_slot = -1` to **`host_slot = -1` and
+-- the host is indexable**, because `NULL` can no longer occur. Do not narrow D8
+-- before this column is `NOT NULL`.
 CREATE TABLE IF NOT EXISTS parts (
   storage_key  TEXT PRIMARY KEY,
   host_id      TEXT NOT NULL,
-  host_slot    INTEGER,
+  host_slot    INTEGER NOT NULL DEFAULT -1,
   id           TEXT,
   message_id   TEXT,
   session_id   TEXT,
@@ -336,13 +344,23 @@ CREATE TABLE IF NOT EXISTS projects (
 
 -- Host registry (§6.2 v3): one row per host ever written to this account DB.
 --
--- v4 adds the three columns the search partition needs (§5.1), and every one of
--- them is NULLable for the same mechanical reason — `SqliteStorage` derives the
--- INSERT column list from `PRAGMA table_info` and binds `sqlValue(doc[name])`,
--- which is `NULL` for a column the document does not carry, so a `NOT NULL`
--- column here would make a plain `put('hosts', [{ host_id }])` fail. §5.1.1 /
--- P2-4 sets the order: resolver first (same-transaction allocation + cache
--- invalidation), **then** `NOT NULL`.
+-- v4 adds the three columns the search partition needs (§5.1). `slot` stays
+-- **NULLable while `parts.host_slot` is `NOT NULL`**, and that asymmetry is
+-- deliberate (§5.1.1):
+--
+--   * `hosts.slot` is written by the generic account-wide upsert whenever a
+--     caller does `put('hosts', [{ host_id }])` (the storage contract does), and
+--     that bind is `NULL` for a column the document does not carry — a `NOT
+--     NULL` here would make that write fail in a slice that is not about hosts.
+--   * The two values mean different things and both are needed:
+--       NULL = "no slot has ever been assigned" (the resolver allocates then),
+--       -1   = `SLOT_NONE` = "registered, and not indexable" (space full).
+--     Collapsing them would make a full slot space indistinguishable from an
+--     unregistered host and re-allocate on every write.
+--   * The allocator owns the column: `#upsertSql` writes `slot`/`data_epoch`/
+--     `deleting_at` as `coalesce(excluded.x, x)` for this table, so a plain
+--     `put('hosts', …)` can no longer erase an assigned slot (it did; that is
+--     the bug `scripts/host-slot.test.mjs` pins).
 --
 --   slot        real slot ∈ [0, 1024) once assigned. `-1` = SLOT_NONE (this
 --               host is not indexable); NULL = "no slot written yet", which the
