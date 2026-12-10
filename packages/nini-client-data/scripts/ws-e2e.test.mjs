@@ -23,11 +23,16 @@
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
+import { installWatchdog } from './_watchdog.mjs';
 import ws from 'ws';
 
 import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, scope } from './contract.mjs';
+
+// T629: bound every test run — a leaked listener (or any open handle) would
+// otherwise keep the event loop alive and hang the serial batch forever.
+installWatchdog();
 
 const { Server: WsServer } = ws;
 
@@ -118,7 +123,15 @@ function startServer() {
         get clientCount() {
           return sockets.size;
         },
-        close: () => new Promise((done) => server.close(done)),
+        // T629: drop any socket the client did not close before closing the
+        // server, so a throw during setup (before `client` exists) can never
+        // leave a live connection that makes `server.close()` wait forever.
+        close: () =>
+          new Promise((done) => {
+            for (const socket of sockets) socket.terminate();
+            sockets.clear();
+            server.close(done);
+          }),
       });
     });
   });
@@ -208,9 +221,14 @@ async function openClient(server, options = {}) {
 /* -------------------------------------------------- stream / drop / reconnect */
 
 test('real ws: seq streams in, server drop reconnects at since=applied without duplicates', async () => {
-  const server = await startServer();
-  const client = await openClient(server);
+  // T629: declare handles outside the try, create them inside it, and close via
+  // the finally — so an assertion *or* a throw during setup still frees the
+  // listening socket and the process can exit.
+  let server;
+  let client;
   try {
+    server = await startServer();
+    client = await openClient(server);
     // ---- live: 3 consecutive frames, pushed with real gaps in between -------
     server.pushMany([1, 2, 3].map((seq) => sessionFrame(seq)));
     await until(() => client.engine.applier.cursor.applied_seq === 3);
@@ -311,17 +329,19 @@ test('real ws: seq streams in, server drop reconnects at since=applied without d
       'list rows land at the anchor in one commit',
     );
   } finally {
-    await client.close();
-    await server.close();
+    await client?.close();
+    await server?.close();
   }
 });
 
 /* -------------------------------------------------------- dropped-frame path */
 
 test('real ws: bad JSON and oversize frames are dropped and never move the cursor', async () => {
-  const server = await startServer();
-  const client = await openClient(server, { maxFrameBytes: 1024 });
+  let server;
+  let client;
   try {
+    server = await startServer();
+    client = await openClient(server, { maxFrameBytes: 1024 });
     server.pushMany([sessionFrame(1)]);
     await until(() => client.engine.applier.cursor.applied_seq === 1);
 
@@ -344,7 +364,7 @@ test('real ws: bad JSON and oversize frames are dropped and never move the curso
     await client.writeBehind.flushNow();
     assert.equal(client.engine.applier.cursor.persisted_seq, 3);
   } finally {
-    await client.close();
-    await server.close();
+    await client?.close();
+    await server?.close();
   }
 });

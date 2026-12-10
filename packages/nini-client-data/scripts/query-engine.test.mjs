@@ -18,10 +18,15 @@
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
+import { installWatchdog } from './_watchdog.mjs';
 
 import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, messageDoc, partDoc, scope } from './contract.mjs';
+
+// T629: bound every test run — a leaked listener (or any open handle) would
+// otherwise keep the event loop alive and hang the serial batch forever.
+installWatchdog();
 
 const outDir = buildPackage();
 const { HOST0, MemoryStorage, QueryEngine, defaultOrderBy } = await loadPackage(outDir);

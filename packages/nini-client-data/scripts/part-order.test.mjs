@@ -18,9 +18,14 @@
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
+import { installWatchdog } from './_watchdog.mjs';
 
 import { buildPackageWithSqlite, loadSqlitePackage } from './_build-sqlite.mjs';
 import { partDoc, scope } from './contract.mjs';
+
+// T629: bound every test run — a leaked listener (or any open handle) would
+// otherwise keep the event loop alive and hang the serial batch forever.
+installWatchdog();
 
 const outDir = buildPackageWithSqlite();
 const { HOST0, NodeSqlExecutor, SqliteStorage, comparePartSeq, compareParts, sortParts } =

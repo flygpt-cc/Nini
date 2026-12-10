@@ -401,26 +401,24 @@ export function runStorageContract(label, createStorage, host0 = 'host0') {
 }
 
 /* ===========================================================================
- * Search contract (design §13.2, C1–C18) — the skeleton with teeth.
+ * Search contract (design §13.2, C1–C18) — the executable acceptance table.
  *
- * The assertions are derived from the implementation's **self-reported**
- * `searchCapability`:
+ * Every assertion is derived from the implementation's **self-reported**
+ * capability, never from "this one is SQLite so it must run everything":
  *
- *   - `none`     → only C2 runs: "declared none must not offer a working
- *                  `search`, or if it does, that search must answer
- *                  `{status:'unsupported'}`; it must never masquerade as an
- *                  empty success and must never throw".
- *   - `linear` / `fts5` → the positive assertions run (C3, C5, C6, C7, C8 …).
+ *   - `none`            → C1 + C2 (refuse, with a reason; never fake success);
+ *   - `linear`          → the shared query shapes (C1/C3/C4/C6/C7/C8/C11/C13);
+ *   - `fts5`            → all of the above **plus** the index-only ones:
+ *                         C5 (middle substring), C9 (partial), C10 (replace),
+ *                         C12 (deleteHost), C14 (shortfall), C15 (slots),
+ *                         C16 (historyComplete).
  *
- * This runner is deliberately separate from `runStorageContract` and shares no
- * state with it: `meta.schema_version` is not mentioned here at all (it is the
- * storage contract's business, and it is one number for every implementation).
- *
- * Why a "harness" and not a raw `StoragePort`: the same assertions must run
- * against (a) the real storage implementations in their `none` state, (b) a
- * reference `linear` search, and (c) deliberately-broken fixtures that must go
- * red (see `scripts/search-contract.test.mjs`). A harness hides only *how a row
- * gets seeded and searched*; the assertions themselves are identical.
+ * C17/C18 belong to `infrastructure/sqlite/search-reconcile` (D10 set-difference
+ * / D3 not-thresholded) and are **already executed** by
+ * `scripts/search-reconcile.test.mjs`. They are listed here with a `coveredBy`
+ * reference that `verifyCoveredChecks()` resolves against the real file — a
+ * reference to a test that no longer exists fails, so "covered elsewhere" cannot
+ * rot into "covered nowhere".
  *
  * Harness shape (all methods may be sync or async unless noted):
  *
@@ -428,54 +426,81 @@ export function runStorageContract(label, createStorage, host0 = 'host0') {
  *     capability: 'fts5' | 'linear' | 'none',   // self-reported
  *     seed(host, parts),                        // parts: [{id, messageId, text, sessionId?}]
  *     search(host, query),                      // -> SearchResult; ABSENT when none
- *     shortfallProbe?(host),                     // -> SearchResult for an orphan-eaten window (C14)
- *     close?(),                                  // release the storage
+ *     minChars?(scope),                         // -> number (C3)
+ *     seedUnindexed?(host, parts),              // write, but let no index run (C9)
+ *     drain?(),                                 // finish what seedUnindexed wrote (C9)
+ *     rewrite?(host, part),                     // re-write one part id (C10; default seed)
+ *     deleteHost?(host),                        // C12
+ *     searchDocCount?(host),                    // C12: rows in the FTS ledger
+ *     partCount?(host),                         // C15: business rows really landed
+ *     slotOf?(host),                            // C15: hosts.slot (-1 = SLOT_NONE)
+ *     slotExhaustedTotal?(),                    // C15: search_host_slot_exhausted_total
+ *     shortfallProbe?(host),                    // C14
+ *     staleHistory?(host),                      // C16: hosts.data_epoch < meta.data_epoch
+ *     catchUpHistory?(host),                    // C16: bring the host level
+ *     queryStats?(),                            // §15 counters (optional)
+ *     close?(),
  *   }
  *
- * Note on numbering: the loudest teeth the brief asks for map to design §13.2
- * as C5 (middle substring), C6 (absent→0), C7 (cross-host), C8 (short query →
- * `need_more_chars`, which design labels C4), C14 (shortfall), C16
- * (`historyComplete`). We keep the brief's ids so a red reads the same number
- * the reviewer expects; the design number is noted on each check.
+ * A check whose hook the harness does not provide is **skipped with the hook
+ * name**, never silently passed: a missing hook means "this end cannot construct
+ * the situation", which is information, not success.
  * =========================================================================== */
 
 /** Design §13.2 C3: the minimum query size each capability promises. */
 export const SEARCH_MIN_CHARS = Object.freeze({ fts5: 3, linear: 1 });
 
+/** The canonical C5 corpus: `攻克登` is characters 3–5, i.e. not a prefix. */
+const SEED_MIDDLE = {
+  id: 'prt_seed_mid',
+  messageId: 'msg_seed',
+  sessionId: 'ses_seed',
+  text: '继续攻克登录流程的全部细节',
+};
+
 const capabilityOf = (harness) => harness.capability ?? 'none';
 const isIndexed = (capability) => capability === 'fts5' || capability === 'linear';
 
-/** A short non-empty query that is shorter than `minChars` for `capability`. */
-function shortQueryFor(capability) {
-  const min = SEARCH_MIN_CHARS[capability];
-  // `min - 1` chars. For linear that is 0 ⇒ the empty string, which is still a
-  // legitimate "too short" query (need at least one character to search).
+/** `minChars` from the implementation, falling back to the design constant. */
+async function minCharsFor(harness, scope) {
+  const capability = capabilityOf(harness);
+  if (typeof harness.minChars === 'function') {
+    const reported = await harness.minChars(scope);
+    assert.ok(
+      Number.isFinite(reported) && reported > 0,
+      `C3: minChars('${scope}') must be a positive number, got ${JSON.stringify(reported)}`,
+    );
+    return reported;
+  }
+  return SEARCH_MIN_CHARS[capability];
+}
+
+/** A non-empty query one character short of `minChars` (never empty if avoidable). */
+function shortQueryFor(min) {
   return '攻'.repeat(Math.max(0, min - 1));
 }
 
-/** A matching query of exactly `minChars` characters for `capability`. */
-function minQueryFor(capability) {
-  const min = SEARCH_MIN_CHARS[capability];
-  // '攻克登' is a real middle substring of the C5 corpus; pad for linear (min=1)
-  // using the same corpus characters so the boundary query is still meaningful.
-  return '继续攻克登录流程的全部细节'.slice(0, Math.max(1, min));
+/**
+ * A query of exactly `minChars` characters that **hits** the seeded corpus, so
+ * "served" really means "searched", not "accepted and returned nothing".
+ */
+function minQueryFor(min) {
+  return SEED_MIDDLE.text.slice(0, Math.max(1, min));
 }
 
-const SEED_MIDDLE = { id: 'prt_seed_mid', messageId: 'msg_seed', text: '继续攻克登录流程的全部细节' };
+/** Fail a check that needs a hook the harness does not offer — honestly. */
+function requireHook(harness, name, checkId) {
+  if (typeof harness[name] !== 'function') {
+    throw new SkipCheck(
+      `${checkId}: this harness cannot construct the situation (missing hook \`${name}\`); not faked`,
+    );
+  }
+  return harness[name].bind(harness);
+}
 
 /**
- * The C1–C18 skeleton. Each entry: `{ id, design, title, appliesTo(cap), run?,
- * todo? }`. `run(harness)` asserts and throws on violation; a `todo` entry has
- * no `run` and is skipped with an explicit reason — never a fake pass.
- *
- * Implemented now: C1, C2, C3, C5, C6, C7, C8, C11, C13, C14(if hook present).
- * Left as explicit TODOs (they need later slices' machinery): C4 (folded into
- * C8), C9 (partial/indexedRows — fields not on the frozen SearchResult), C10
- * (replacement/rebuild — needs the indexer), C12 (deleteHost — needs a real FTS
- * index), C15 (slot exhaustion — needs sqlite slot allocation), C16
- * (`historyComplete` — field not on the frozen SearchResult), C17
- * (`reconcileDiff` — belongs to the reconcile slice), C18 (D3 threshold — needs
- * the reconciler).
+ * The C1–C18 table. Each entry: `{ id, design, title, appliesTo(capability), run,
+ * coveredBy?, reference? }`. `run(harness)` asserts and throws on violation.
  */
 export function searchChecks() {
   return [
@@ -495,69 +520,102 @@ export function searchChecks() {
     {
       id: 'C2',
       design: 'C2',
-      title: 'a none implementation never fakes success and never throws',
+      title: 'a none end answers unsupported + reason for every shape, never throws',
       appliesTo: (cap) => cap === 'none',
       async run(harness) {
-        // Declared none and offers no `search` ⇒ conformant (the common case).
+        // Declaring `none` and offering no `search` at all is conformant (the
+        // port says the capability is optional). What is *not* allowed is a
+        // `search` that pretends: an empty `ok` reads as "no matches".
         if (typeof harness.search !== 'function') return;
-        let result;
-        try {
-          result = await harness.search('host0', { text: '登录' });
-        } catch (error) {
-          assert.fail(`C2: a none search must not throw, but threw: ${error && error.message}`);
+        const shapes = [
+          { text: '登录' },
+          { text: '攻' },
+          { text: 'ZZZ不存在zzz' },
+          { text: '登录', sessionId: 'ses_1' },
+          { text: '登录', cursor: 'v1.0.0' },
+          { text: '登录', limit: 5 },
+        ];
+        for (const query of shapes) {
+          let result;
+          try {
+            result = await harness.search('host0', query);
+          } catch (error) {
+            assert.fail(
+              `C2: a none search must not throw (${JSON.stringify(query)}), but threw: ${error && error.message}`,
+            );
+          }
+          assert.equal(
+            result && result.status,
+            'unsupported',
+            `C2: a none search must answer {status:'unsupported'} for ${JSON.stringify(query)}`,
+          );
+          assert.ok(
+            typeof result.reason === 'string' && result.reason.length > 0,
+            `C2: unsupported must carry a non-empty distinguishable reason (${JSON.stringify(query)})`,
+          );
+          assert.equal(
+            result.items,
+            undefined,
+            'C2: an unsupported answer must not also carry an items array (that is the fake-empty shape)',
+          );
         }
-        assert.notEqual(
-          result && result.status,
-          'ok',
-          'C2: a none search must not return {status:"ok"} (an empty array is a lie)',
-        );
-        assert.equal(
-          result && result.status,
-          'unsupported',
-          'C2: a none search must return {status:"unsupported"}',
-        );
-        assert.ok(
-          typeof result.reason === 'string' && result.reason.length > 0,
-          'C2: an unsupported result must carry a non-empty reason',
-        );
       },
     },
     {
       id: 'C3',
       design: 'C3',
-      title: 'minChars boundary: length==minChars is served, length==minChars-1 is not',
+      title: "minChars('all') is 3 (fts5) / 1 (linear) and the boundary is served",
       appliesTo: isIndexed,
       async run(harness) {
         const cap = capabilityOf(harness);
-        const min = SEARCH_MIN_CHARS[cap];
-        await harness.seed('host0', [SEED_MIDDLE]);
-        const short = await harness.search('host0', { text: shortQueryFor(cap) });
+        const expected = SEARCH_MIN_CHARS[cap];
+        const min = await minCharsFor(harness, 'all');
         assert.equal(
-          short && short.status,
-          'need_more_chars',
-          `C3: a ${min - 1}-char query (< minChars ${min}) must be need_more_chars`,
-        );
-        assert.equal(
-          short.minChars,
           min,
-          `C3: need_more_chars must report minChars ${min} for ${cap}`,
+          expected,
+          `C3: minChars('all') for ${cap} must be ${expected}, reported ${min}`,
         );
-        const at = await harness.search('host0', { text: minQueryFor(cap) });
-        assert.notEqual(
-          at && at.status,
+        await harness.seed('host0', [SEED_MIDDLE]);
+        const at = await harness.search('host0', { text: minQueryFor(min) });
+        assert.equal(at && at.status, 'ok', `C3: a ${min}-character hit must be served`);
+        assert.ok(
+          Array.isArray(at.items) && at.items.length >= 1,
+          `C3: the ${min}-character boundary query must find the seeded row, not just be accepted`,
+        );
+        assert.notEqual(at.status, 'need_more_chars');
+      },
+    },
+    {
+      id: 'C4',
+      design: 'C4',
+      title: 'a cross-session query shorter than minChars is need_more_chars, not []',
+      appliesTo: isIndexed,
+      async run(harness) {
+        const min = await minCharsFor(harness, 'all');
+        await harness.seed('host0', [SEED_MIDDLE]);
+        const result = await harness.search('host0', { text: shortQueryFor(min) });
+        // The teeth: a short query must SAY it is too short. `{status:'ok',
+        // items:[]}` hides "you typed too little" behind "no such text".
+        assert.equal(
+          result && result.status,
           'need_more_chars',
-          `C3: a ${min}-char query (== minChars ${min}) must be served, not rejected`,
+          `C4: a ${Math.max(0, min - 1)}-character query (< minChars ${min}) must be need_more_chars`,
+        );
+        assert.equal(result.minChars, min, `C4: need_more_chars must report minChars ${min}`);
+        assert.equal(
+          result.items,
+          undefined,
+          'C4: a too-short query must not carry an items array (that is the empty-success lie)',
         );
       },
     },
     {
       id: 'C5',
       design: 'C5',
-      title: 'a middle substring must hit (prefix-only impls go red here)',
-      appliesTo: isIndexed,
+      title: 'a middle substring hits exactly once (prefix-only impls go red)',
+      appliesTo: (cap) => cap === 'fts5',
       async run(harness) {
         await harness.seed('host0', [SEED_MIDDLE]);
-        // '攻克登' is characters 3–5 of the seeded text — NOT a prefix.
         const result = await harness.search('host0', { text: '攻克登' });
         assert.equal(result && result.status, 'ok', 'C5: expected status ok');
         assert.ok(Array.isArray(result.items), 'C5: items must be an array');
@@ -576,7 +634,7 @@ export function searchChecks() {
     {
       id: 'C6',
       design: 'C6',
-      title: 'a string that does not exist returns an empty ok (the only allowed empty)',
+      title: 'a string that does not exist is the only allowed empty ok',
       appliesTo: isIndexed,
       async run(harness) {
         await harness.seed('host0', [SEED_MIDDLE]);
@@ -584,12 +642,17 @@ export function searchChecks() {
         assert.equal(result && result.status, 'ok', 'C6: an absent string is an ok result');
         assert.ok(Array.isArray(result.items), 'C6: items must be an array');
         assert.equal(result.items.length, 0, 'C6: an absent string must return 0 rows');
+        assert.equal(
+          result.shortfall,
+          undefined,
+          'C6: "no such text" is not a shortfall (a shortfall means the page was eaten)',
+        );
       },
     },
     {
       id: 'C7',
       design: 'C7',
-      title: 'hosts never leak across the boundary (leaky impls go red here)',
+      title: 'hosts never leak across the boundary (leaky impls go red)',
       appliesTo: isIndexed,
       async run(harness) {
         const shared = { messageId: 'msg_shared', text: '两个宿主都写入的同一段文本' };
@@ -598,67 +661,213 @@ export function searchChecks() {
         const result = await harness.search('hostA', { text: '两个宿主都写入的同一段文本' });
         assert.equal(result && result.status, 'ok', 'C7: expected status ok');
         assert.ok(Array.isArray(result.items), 'C7: items must be an array');
-        assert.ok(result.items.length >= 1, 'C7: hostA must find its own row');
+        assert.equal(result.items.length, 1, 'C7: hostA must find exactly its own row');
         for (const hit of result.items) {
-          assert.equal(
-            hit.host,
-            'hostA',
-            'C7: a hostA query must never return a hostB row (host leakage)',
-          );
-          assert.notEqual(hit.partId, 'prt_B', 'C7: hostB\'s part must not appear in hostA results');
+          assert.equal(hit.host, 'hostA', 'C7: a hostA query must never return a hostB row');
+          assert.notEqual(hit.partId, 'prt_B', "C7: hostB's part must not appear in hostA results");
         }
       },
     },
     {
       id: 'C8',
-      design: 'C4',
-      title: 'a query shorter than minChars is need_more_chars, never an empty success',
+      design: 'C8',
+      title: 'paging: page union == full set, no repeats, same order twice',
       appliesTo: isIndexed,
       async run(harness) {
-        const cap = capabilityOf(harness);
-        const min = SEARCH_MIN_CHARS[cap];
-        await harness.seed('host0', [SEED_MIDDLE]);
-        const result = await harness.search('host0', { text: shortQueryFor(cap) });
-        // The teeth: a short query must SAY it is too short. Returning
-        // {status:'ok', items:[]} (as EmptyOnShort does) hides the fact that the
-        // user simply typed too little — C8 goes red.
-        assert.notEqual(
-          result && result.status,
-          'ok',
-          'C8: a short query must not return {status:"ok"} with an empty array',
+        const parts = [];
+        for (let i = 0; i < 5; i += 1) {
+          parts.push({
+            id: `prt_page_${i}`,
+            messageId: `msg_page_${i}`,
+            sessionId: 'ses_page',
+            text: `分页语料 第${i}条 全部命中`,
+          });
+        }
+        await harness.seed('host0', parts);
+
+        // Two independent passes over the same snapshot must agree (the cursor
+        // must not encode anything time-dependent).
+        const pass = [];
+        for (let round = 0; round < 2; round += 1) {
+          const seen = [];
+          let cursor;
+          for (let page = 0; page < 20; page += 1) {
+            const result = await harness.search('host0', {
+              text: '分页语料',
+              limit: 2,
+              ...(cursor === undefined ? {} : { cursor }),
+            });
+            assert.equal(result && result.status, 'ok', 'C8: every page is an ok result');
+            assert.ok(Array.isArray(result.items), 'C8: every page carries items');
+            for (const hit of result.items) seen.push(hit.partId);
+            if (result.cursor === undefined) break;
+            assert.notEqual(
+              result.cursor,
+              cursor,
+              'C8: the cursor must advance, or paging never terminates',
+            );
+            cursor = result.cursor;
+          }
+          assert.deepEqual(
+            seen.filter((id, at) => seen.indexOf(id) === at),
+            seen,
+            'C8: a page union must contain no repeated row',
+          );
+          pass.push(seen);
+        }
+        const expected = parts.map((part) => part.id).sort();
+        assert.deepEqual([...pass[0]].sort(), expected, 'C8: the page union must be the full set');
+        assert.deepEqual(pass[1], pass[0], 'C8: the same snapshot must page in the same order');
+      },
+    },
+    {
+      id: 'C9',
+      design: 'C9',
+      title: 'partial=false ⇒ indexedRows == totalRows; partial=true ⇒ percent ∈ [0,100]',
+      appliesTo: (cap) => cap === 'fts5',
+      async run(harness) {
+        const seedUnindexed = requireHook(harness, 'seedUnindexed', 'C9');
+        const drain = requireHook(harness, 'drain', 'C9');
+        const parts = [0, 1, 2].map((i) => ({
+          id: `prt_partial_${i}`,
+          messageId: `msg_partial_${i}`,
+          sessionId: 'ses_partial',
+          text: `分页与进度 第${i}条`,
+        }));
+        await seedUnindexed('host0', parts);
+        const building = await harness.search('host0', { text: '分页与进度', limit: 10 });
+        assert.equal(building && building.status, 'ok', 'C9: first-build search is still ok');
+        assert.equal(building.partial, true, 'C9: an unbuilt index must say partial:true');
+        assert.ok(
+          Number.isFinite(building.indexedRows) && Number.isFinite(building.totalRows),
+          'C9: partial pages must report both row counts',
         );
+        assert.ok(
+          building.indexedRows < building.totalRows,
+          `C9: partial means fewer indexed rows (${building.indexedRows} < ${building.totalRows})`,
+        );
+        assert.ok(
+          Number.isFinite(building.percent) && building.percent >= 0 && building.percent <= 100,
+          `C9: percent must be inside [0,100], got ${building.percent}`,
+        );
+
+        await drain();
+        const ready = await harness.search('host0', { text: '分页与进度', limit: 10 });
+        assert.equal(ready.status, 'ok', 'C9: the drained search is ok');
+        assert.equal(ready.partial, false, 'C9: a fully indexed host is not partial');
         assert.equal(
-          result && result.status,
-          'need_more_chars',
-          'C8: a short query must return {status:"need_more_chars"}',
+          ready.indexedRows,
+          ready.totalRows,
+          'C9: partial=false ⇒ indexedRows == totalRows',
         );
-        assert.equal(result.minChars, min, `C8: need_more_chars must report minChars ${min}`);
+        assert.ok(
+          Number.isFinite(ready.percent) && ready.percent >= 0 && ready.percent <= 100,
+          `C9: percent must stay inside [0,100], got ${ready.percent}`,
+        );
+      },
+    },
+    {
+      id: 'C10',
+      design: 'C10',
+      title: 'replace semantics: reseeding a part drops the old phrase, adds the new',
+      appliesTo: (cap) => cap === 'fts5',
+      async run(harness) {
+        const rewrite = typeof harness.rewrite === 'function' ? harness.rewrite : harness.seed;
+        const part = {
+          id: 'prt_replace',
+          messageId: 'msg_replace',
+          sessionId: 'ses_replace',
+          text: '旧的短语 已经过期',
+        };
+        await harness.seed('host0', [part]);
+        const before = await harness.search('host0', { text: '旧的短语' });
+        assert.equal(before.status, 'ok', 'C10: the original phrase must be findable');
+        assert.equal(before.items.length, 1, 'C10: the original phrase must hit once');
+
+        await rewrite('host0', [
+          { ...part, messageId: part.messageId, text: '新的短语 才是正文' },
+        ]);
+        const oldPhrase = await harness.search('host0', { text: '旧的短语' });
+        const newPhrase = await harness.search('host0', { text: '新的短语' });
+        assert.equal(oldPhrase.status, 'ok', 'C10: the old phrase query is ok');
+        assert.equal(
+          oldPhrase.items.length,
+          0,
+          'C10: after the rewrite the old phrase must hit 0 (the index did not update)',
+        );
+        assert.equal(newPhrase.status, 'ok', 'C10: the new phrase query is ok');
+        assert.equal(newPhrase.items.length, 1, 'C10: the new phrase must hit exactly once');
+        assert.equal(newPhrase.items[0].partId, part.id, 'C10: same rowid, new text (M7)');
       },
     },
     {
       id: 'C11',
       design: 'C11',
-      title: 'a session-scoped query stays inside its session',
+      title: 'a one-character session query is ok and stays inside its session',
       appliesTo: isIndexed,
       async run(harness) {
-        const text = '会话内的登录流程';
+        const sessionMin = await minCharsFor(harness, 'session');
+        assert.equal(
+          sessionMin,
+          1,
+          `C11: minChars('session') must be 1 (a one-session LIKE can serve a character), got ${sessionMin}`,
+        );
         await harness.seed('host0', [
-          { id: 'prt_s1', messageId: 'msg_s1', sessionId: 'ses_1', text },
-          { id: 'prt_s2', messageId: 'msg_s2', sessionId: 'ses_2', text },
+          { id: 'prt_s1', messageId: 'msg_s1', sessionId: 'ses_1', text: '会话内的登录流程' },
+          { id: 'prt_s2', messageId: 'msg_s2', sessionId: 'ses_2', text: '会话内的登录流程' },
         ]);
-        const result = await harness.search('host0', { text, sessionId: 'ses_1' });
-        assert.equal(result && result.status, 'ok', 'C11: expected status ok');
+        const result = await harness.search('host0', { text: '会', sessionId: 'ses_1' });
+        assert.equal(result && result.status, 'ok', 'C11: a 1-character session query is ok');
         assert.ok(Array.isArray(result.items), 'C11: items must be an array');
-        assert.ok(result.items.length >= 1, 'C11: the session query must find its row');
+        assert.equal(result.items.length, 1, 'C11: only ses_1 is in scope');
         for (const hit of result.items) {
           assert.equal(hit.sessionId, 'ses_1', 'C11: a ses_1 query must not return a ses_2 row');
         }
       },
     },
     {
+      id: 'C12',
+      design: 'C12',
+      title: "deleteHost(A) leaves B's hits untouched and removes A's ledger rows",
+      appliesTo: (cap) => cap === 'fts5',
+      async run(harness) {
+        const deleteHost = requireHook(harness, 'deleteHost', 'C12');
+        const searchDocCount = requireHook(harness, 'searchDocCount', 'C12');
+        const text = '删除宿主后的可见性';
+        await harness.seed('hostA', [
+          { id: 'prt_del_a', messageId: 'msg_del_a', sessionId: 'ses_a', text },
+        ]);
+        await harness.seed('hostB', [
+          { id: 'prt_del_b', messageId: 'msg_del_b', sessionId: 'ses_b', text },
+        ]);
+        const bBefore = await harness.search('hostB', { text });
+        assert.equal(bBefore.status, 'ok', 'C12: hostB must be searchable before the delete');
+        const bHits = bBefore.items.length;
+        assert.equal(bHits, 1, 'C12: hostB seeds one hit');
+
+        await deleteHost('hostA');
+
+        const aAfter = await harness.search('hostA', { text });
+        const aHits = aAfter.status === 'unsupported' ? 0 : (aAfter.items ?? []).length;
+        assert.equal(aHits, 0, "C12: A's hits are gone");
+        if (aAfter.status === 'ok') {
+          assert.equal(
+            aAfter.shortfall,
+            undefined,
+            "C12: an empty after-delete page must not be dressed up as a shortfall (the string existed)",
+          );
+        }
+        assert.equal(await searchDocCount('hostA'), 0, "C12: A's ledger rows are gone");
+
+        const bAfter = await harness.search('hostB', { text });
+        assert.equal(bAfter.status, 'ok', 'C12: hostB still answers');
+        assert.equal(bAfter.items.length, bHits, "C12: B's hit count is unchanged");
+      },
+    },
+    {
       id: 'C13',
       design: 'C13',
-      title: 'every hit carries host / sessionId / messageId / partId',
+      title: 'every hit carries host / sessionId / messageId / partId / score',
       appliesTo: isIndexed,
       async run(harness) {
         await harness.seed('host0', [SEED_MIDDLE]);
@@ -671,6 +880,14 @@ export function searchChecks() {
           assert.equal(typeof hit.messageId, 'string', 'C13: hit.messageId must be a string');
           assert.equal(typeof hit.partId, 'string', 'C13: hit.partId must be a string');
           assert.equal(hit.host, 'host0', 'C13: hit.host must be the queried host');
+          assert.ok(
+            typeof hit.score === 'number' && Number.isFinite(hit.score),
+            'C13: hit.score must be a finite number',
+          );
+          if (hit.snippet !== undefined) {
+            assert.equal(typeof hit.snippet, 'string', 'C13: a snippet is a string when present');
+            assert.ok(hit.snippet.length <= 160, 'C13: a snippet must not exceed its 160-char cap');
+          }
         }
       },
     },
@@ -678,17 +895,12 @@ export function searchChecks() {
       id: 'C14',
       design: 'C14',
       title: 'an exhausted page is shortfall:true + reason, never a bare empty ok',
-      appliesTo: isIndexed,
+      appliesTo: (cap) => cap === 'fts5',
       async run(harness) {
-        if (typeof harness.shortfallProbe !== 'function') {
-          // No orphan-injection hook on this harness ⇒ cannot construct the
-          // "window eaten by orphans" page this check needs. Skipped by the
-          // runner (see `todo`), never faked.
-          throw new SkipCheck(
-            'C14 needs an orphan-injection hook (shortfallProbe); not provided by this harness',
-          );
-        }
-        const result = await harness.shortfallProbe('host0');
+        const shortfallProbe = requireHook(harness, 'shortfallProbe', 'C14');
+        const before =
+          typeof harness.queryStats === 'function' ? (await harness.queryStats()).page_shortfall_total : undefined;
+        const result = await shortfallProbe('host0');
         assert.equal(result && result.status, 'ok', 'C14: an exhausted page is still status ok');
         assert.ok(Array.isArray(result.items), 'C14: items must be an array');
         assert.equal(result.items.length, 0, 'C14: the probe page must be empty');
@@ -701,58 +913,118 @@ export function searchChecks() {
           typeof result.reason === 'string' && result.reason.length > 0,
           'C14: a shortfall page must carry a non-empty reason',
         );
+        if (before !== undefined) {
+          const after = (await harness.queryStats()).page_shortfall_total;
+          assert.equal(after, before + 1, 'C14: search_page_shortfall_total must move by one');
+        }
       },
-    },
-    {
-      id: 'C4',
-      design: 'C4',
-      title: '(folded into C8) a short cross-session query is need_more_chars',
-      appliesTo: isIndexed,
-      todo: 'C4 is the same assertion as C8 in this brief; see C8.',
-    },
-    {
-      id: 'C9',
-      design: 'C9',
-      title: 'partial ⇒ indexedRows/totalRows agree; percent ∈ [0,100]',
-      todo: 'needs `indexedRows`/`totalRows`/`partial` fields on SearchResult and a real index; not in this slice (§13.2 C9).',
-    },
-    {
-      id: 'C10',
-      design: 'C10',
-      title: 'replace semantics: reindexing a part drops the old phrase, adds the new',
-      todo: 'needs the write-path indexer (§8) to reindex on update; not in this slice (§13.2 C10).',
-    },
-    {
-      id: 'C12',
-      design: 'C12',
-      title: 'deleteHost(A) leaves B untouched and removes A\'s search rows',
-      todo: 'needs a real FTS index tied to session_fts / search_docs (§10, §14.2); not in this slice (§13.2 C12).',
     },
     {
       id: 'C15',
       design: 'C15',
-      title: 'slot exhaustion (MAX_SLOTS) never blocks business writes',
-      todo: 'needs host_slot allocation and MAX_SLOTS injection (§7.2); not in this slice (§13.2 C15).',
+      title: 'slot exhaustion lands the write, refuses the search, and is counted',
+      appliesTo: (cap) => cap === 'fts5',
+      async run(harness) {
+        const slotOf = requireHook(harness, 'slotOf', 'C15');
+        const slotExhaustedTotal = requireHook(harness, 'slotExhaustedTotal', 'C15');
+        const partCount = requireHook(harness, 'partCount', 'C15');
+        const text = '槽位耗尽仍然要落库';
+        const hosts = ['host0', 'host1', 'host2'];
+        for (const [at, host] of hosts.entries()) {
+          // Must not throw: losing a business write is worse than not indexing it.
+          await harness.seed(host, [
+            { id: `prt_slot_${at}`, messageId: `msg_slot_${at}`, sessionId: 'ses_slot', text },
+          ]);
+          assert.equal(await partCount(host), 1, `C15: ${host}'s part must be readable`);
+        }
+        assert.equal(await slotOf('host0'), 0, 'C15: first host gets slot 0');
+        assert.equal(await slotOf('host1'), 1, 'C15: second host gets slot 1');
+        assert.equal(await slotOf('host2'), -1, 'C15: the third host degrades to SLOT_NONE (-1)');
+        const third = await harness.search('host2', { text });
+        assert.equal(
+          third && third.status,
+          'unsupported',
+          'C15: a SLOT_NONE host must answer unsupported, never an empty ok',
+        );
+        assert.ok(
+          typeof third.reason === 'string' && third.reason.length > 0,
+          'C15: the refusal must say why',
+        );
+        assert.equal(
+          await slotExhaustedTotal(),
+          1,
+          'C15: search_host_slot_exhausted_total must be 1 (one host downgraded, not one per write)',
+        );
+      },
     },
     {
       id: 'C16',
       design: 'C16',
-      title: 'a host with an incomplete history reports historyComplete:false',
-      todo: 'the frozen SearchResult has no `historyComplete` field yet and hosts.data_epoch / meta.data_epoch are not implemented (§6.2, §13.2 C16); left as a real TODO rather than faked.',
+      title: 'a host behind on data_epoch reports historyComplete:false on every ok page',
+      appliesTo: (cap) => cap === 'fts5',
+      async run(harness) {
+        const staleHistory = requireHook(harness, 'staleHistory', 'C16');
+        const catchUpHistory = requireHook(harness, 'catchUpHistory', 'C16');
+        await harness.seed('host0', [SEED_MIDDLE]);
+        const complete = await harness.search('host0', { text: '攻克登' });
+        assert.equal(complete.status, 'ok', 'C16: baseline search is ok');
+        assert.equal(complete.historyComplete, true, 'C16: a caught-up host is complete');
+
+        await staleHistory('host0');
+        const stale = await harness.search('host0', { text: '攻克登' });
+        assert.equal(stale.status, 'ok', 'C16: a stale host still searches');
+        assert.equal(
+          stale.historyComplete,
+          false,
+          'C16: hosts.data_epoch < meta.data_epoch ⇒ every ok page must say historyComplete:false',
+        );
+        assert.equal(
+          stale.partial,
+          false,
+          'C16: historyComplete is not `partial` — the index is complete, the history is not',
+        );
+
+        await catchUpHistory('host0');
+        const level = await harness.search('host0', { text: '攻克登' });
+        assert.equal(level.status, 'ok', 'C16: after the resync the search still works');
+        assert.equal(level.historyComplete, true, 'C16: a caught-up host reports true again');
+      },
     },
     {
       id: 'C17',
       design: 'C17',
-      title: 'reconcileDiff is a pure set-difference (frontier impls go red)',
-      todo: 'belongs to infrastructure/search-reconcile (D10 set-difference); the pure function is not part of this slice (§13.2 C17).',
+      title: 'D10 is a real set difference (frontier impls go red)',
+      // Executed by `scripts/search-reconcile.test.mjs`; the reference is
+      // verified by `verifyCoveredChecks()` so it cannot rot into a dangling claim.
+      coveredBy: 'scripts/search-reconcile.test.mjs',
+      reference: "test('C17: the six deterministic fixtures satisfy the verbatim assertions'",
     },
     {
       id: 'C18',
       design: 'C18',
       title: 'D3 is not thresholded and is skipped while a session is building',
-      todo: 'needs the reconciler and building-state tracking (§10.2 D3/D10); not in this slice (§13.2 C18).',
+      coveredBy: 'scripts/search-reconcile.test.mjs',
+      reference: "test('C18: one extra row triggers D3; a building session skips it without deleting'",
     },
   ];
+}
+
+/**
+ * C17/C18 are executed in `search-reconcile.test.mjs` (design §13.2 says so).
+ * This turns "covered elsewhere" into a checked claim: the named test must still
+ * exist in the named file, and the file must be the one this package runs.
+ */
+export function verifyCoveredChecks() {
+  const covered = searchChecks().filter((check) => check.coveredBy);
+  assert.ok(covered.length > 0, 'there must be C-checks covered by the reconcile suite');
+  for (const check of covered) {
+    const source = readFileSync(new URL(`../${check.coveredBy}`, import.meta.url), 'utf8');
+    assert.ok(
+      source.includes(check.reference),
+      `${check.id}: ${check.coveredBy} no longer contains ${check.reference}`,
+    );
+  }
+  return covered.map((check) => `${check.id}→${check.coveredBy}`);
 }
 
 /** Internal sentinel so the runner can turn a check into a skip-with-reason. */
@@ -766,42 +1038,62 @@ export class SkipCheck extends Error {
 /**
  * Register the C1–C18 search contract against `createHarness`.
  *
- * `createHarness()` returns (or resolves to) a harness as documented above.
- * Capability decides which checks run; a `none` implementation runs only C1/C2.
+ * `createHarness(check)` may return (or resolve to) a harness as documented
+ * above; receiving the check lets an implementation open itself in the mode that
+ * check needs (e.g. a slot space of 2 for C15) without a second runner.
+ * Capability decides which checks run; nothing is decided by which adapter it is.
  */
 export function runSearchContract(label, createHarness) {
   for (const check of searchChecks()) {
     test(`${label}: ${check.id} ${check.title}`, async (t) => {
-      if (check.todo) {
-        t.skip(`TODO (${check.id}): ${check.todo}`);
+      if (check.coveredBy) {
+        t.skip(`${check.id}: covered by ${check.coveredBy} (${check.reference.slice(0, 48)}…)`);
         return;
       }
-      const harness = await createHarness();
-      const cap = capabilityOf(harness);
-      if (!check.appliesTo(cap)) {
-        t.skip(`${check.id}: not applicable to capability "${cap}"`);
-        try {
-          if (typeof harness.close === 'function') await harness.close();
-        } catch {
-          /* ignore */
-        }
+      const harness = await createHarness(check);
+      const capability = capabilityOf(harness);
+      if (!check.appliesTo(capability)) {
+        t.skip(`${check.id}: not applicable to capability "${capability}"`);
+        await closeHarness(harness);
         return;
       }
       try {
         await check.run(harness);
       } catch (error) {
-        if (error instanceof SkipCheck) {
-          t.skip(error.message);
-        } else {
-          throw error;
-        }
+        if (error instanceof SkipCheck) t.skip(error.message);
+        else throw error;
       } finally {
-        try {
-          if (typeof harness.close === 'function') await harness.close();
-        } catch {
-          /* ignore */
-        }
+        await closeHarness(harness);
       }
     });
   }
+}
+
+async function closeHarness(harness) {
+  try {
+    if (typeof harness.close === 'function') await harness.close();
+  } catch {
+    /* a harness that cannot close must not mask the assertion result */
+  }
+}
+
+/**
+ * The capability matrix — which check runs on which end — as data, so a report
+ * can print it instead of describing it by hand.
+ */
+export function searchCapabilityMatrix() {
+  const capabilities = ['fts5', 'linear', 'none'];
+  const rows = [];
+  for (const check of searchChecks()) {
+    rows.push({
+      id: check.id,
+      design: check.design,
+      runsOn:
+        typeof check.appliesTo === 'function'
+          ? capabilities.filter((capability) => check.appliesTo(capability))
+          : [],
+      coveredBy: check.coveredBy,
+    });
+  }
+  return rows;
 }

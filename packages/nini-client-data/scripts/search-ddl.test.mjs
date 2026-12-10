@@ -49,9 +49,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { installWatchdog } from './_watchdog.mjs';
 import { pathToFileURL } from 'node:url';
 
 import { packageDir, repoRoot } from './_build.mjs';
+
+// T629: bound every test run — a leaked listener (or any open handle) would
+// otherwise keep the event loop alive and hang the serial batch forever.
+installWatchdog();
 
 /* ------------------------------------------------------------------------- *
  * Build exactly what this suite needs: the Node driver entry (`NodeSqlExecutor`
