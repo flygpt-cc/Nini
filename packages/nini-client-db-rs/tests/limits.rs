@@ -3,7 +3,37 @@
 
 mod support;
 
+use nini_client_db::SCHEMA_SQL;
 use serde_json::json;
+
+/// Column names `schema.sql` declares for `table`, in order.
+///
+/// Parsed from the embedded (build-time copied) SQL, so a column added or
+/// renamed in the TypeScript-owned file is what the test compares against —
+/// the test itself carries no column list.
+fn declared_columns(table: &str) -> Vec<String> {
+    let marker = format!("CREATE TABLE IF NOT EXISTS {table} (");
+    let start = SCHEMA_SQL
+        .find(&marker)
+        .unwrap_or_else(|| panic!("schema.sql does not declare table `{table}`"))
+        + marker.len();
+    let body = &SCHEMA_SQL[start..];
+    let end = body
+        .find("\n);")
+        .unwrap_or_else(|| panic!("schema.sql has no closing `);` for table `{table}`"));
+    body[..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.split_whitespace()
+                .next()
+                .unwrap()
+                .trim_end_matches(',')
+                .to_string()
+        })
+        .collect()
+}
 
 fn compile_options(db: &nini_client_db::Db) -> Vec<String> {
     db.all("PRAGMA compile_options", &[])
@@ -132,9 +162,11 @@ fn one_statement_can_bind_a_whole_500_row_multi_insert() {
 }
 
 #[test]
-fn widest_schema_insert_row_needs_twelve_parameters() {
-    // The number the 14-column budget is derived from: `parts` has 12 columns.
-    // (The JS writer budgets 14 to leave room for two idempotency parameters.)
+fn widest_schema_insert_row_matches_the_schema_file() {
+    // The shape behind the 14-column budget in `storage-sqlite.ts`
+    // (`chunk = min(500, 30000 / columns)`; 500 × 14 = 7000 binds). Both sides
+    // are derived: the expected columns are read out of `schema.sql`, the actual
+    // ones out of the created database — no literal 12/13 that can drift again.
     let db = support::fresh();
     let columns: Vec<String> = db
         .all("SELECT name FROM pragma_table_info('parts')", &[])
@@ -142,6 +174,22 @@ fn widest_schema_insert_row_needs_twelve_parameters() {
         .into_iter()
         .map(|row| row["name"].as_str().unwrap().to_string())
         .collect();
-    println!("parts columns ({}): {columns:?}", columns.len());
-    assert_eq!(columns.len(), 12);
+    let declared = declared_columns("parts");
+    println!(
+        "parts columns ({} in db): {columns:?}\nparts columns ({} in schema.sql): {declared:?}",
+        columns.len(),
+        declared.len()
+    );
+    assert_eq!(
+        columns, declared,
+        "`parts` in the database must be exactly the columns schema.sql declares"
+    );
+
+    // The JS writer's per-row column budget. `parts` may grow, but not past it.
+    const COLUMN_BUDGET: usize = 14;
+    assert!(
+        columns.len() <= COLUMN_BUDGET,
+        "parts has {} columns, past the {COLUMN_BUDGET}-column batch budget the JS writer uses",
+        columns.len()
+    );
 }

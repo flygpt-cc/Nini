@@ -42,15 +42,19 @@ Two consequences:
 
 ```rust
 let db = Db::open("/path/client-data.sqlite3")?; // creates dirs + pragmas
-db.apply_schema()?;                              // idempotent, user_version = 3
+db.apply_schema()?;                              // idempotent, user_version = SCHEMA_VERSION
 db.exec("PRAGMA optimize")?;                     // statements without params
 let rows = db.all("SELECT * FROM parts WHERE host_id = ?1", &[json!("host0")])?;
 let changed = db.run("DELETE FROM parts WHERE host_id = ?1", &[json!("host0")])?;
 let total = db.batch(&[(sql, params), (sql, params)])?; // one transaction
 ```
 
-`apply_schema` creates the schema only on a file at `user_version = 0` or 3+.
-A file at an **older non-zero** version (v2) is refused with
+`apply_schema` creates the schema only on a file at `user_version = 0` or at
+`SCHEMA_VERSION`+. That constant is **generated at build time** by `build.rs`
+from `packages/nini-client-data/src/kernel/schema-version.ts` (and cross-checked
+against the `SQLite schema v<n>` header of `schema.sql`); the crate holds no
+literal of its own, so it cannot fall a version behind the TypeScript adapters
+again. A file at an **older non-zero** version (v2) is refused with
 `Error::MigrationRequired`: the v2→v3 rebuild (17 tables dropped and recreated)
 is the JS adapter's job, and `CREATE … IF NOT EXISTS` cannot do it.
 

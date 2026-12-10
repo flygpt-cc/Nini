@@ -152,7 +152,13 @@ pub fn db_batch(stmts: Vec<Stmt>, state: State<'_, DbState>) -> Result<u64, Stri
     state.guard()?.batch(&statements).map_err(flatten)
 }
 
-/// `PRAGMA user_version` — 3 for the current schema, 0 before `apply_schema`.
+/// `PRAGMA user_version` of the store file: `nini_client_db::SCHEMA_VERSION`
+/// (currently 4) once `apply_schema` has run, `0` on a fresh file.
+///
+/// The number is **not** written here on purpose — the crate derives it at build
+/// time from `packages/nini-client-data/src/kernel/schema-version.ts` (the one
+/// place it lives, shared with the TypeScript adapters), so this doc names the
+/// constant instead of repeating a digit that can drift.
 #[tauri::command(async)]
 pub fn db_schema_version(state: State<'_, DbState>) -> Result<i64, String> {
     state.guard()?.schema_version().map_err(flatten)

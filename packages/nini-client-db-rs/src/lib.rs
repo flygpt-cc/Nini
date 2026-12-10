@@ -59,8 +59,15 @@ pub use value::{from_sql, to_sql, to_sql_params, BLOB_TAG};
 /// The shared schema, embedded at build time (see `build.rs`).
 pub const SCHEMA_SQL: &str = include_str!(concat!(env!("OUT_DIR"), "/schema.sql"));
 
-/// `PRAGMA user_version` written by [`Db::apply_schema`].
-pub const SCHEMA_VERSION: i64 = 3;
+// `GENERATED_SCHEMA_VERSION` is written into `OUT_DIR` by `build.rs`, which
+// parses `packages/nini-client-data/src/kernel/schema-version.ts` — the one
+// place the number lives. There is no literal here to drift: if that file stops
+// matching the expected shape, the build fails instead of guessing.
+include!(concat!(env!("OUT_DIR"), "/schema_version.rs"));
+
+/// `PRAGMA user_version` written by [`Db::apply_schema`] — the same number the
+/// TypeScript adapters stamp, derived at build time (see `build.rs`).
+pub const SCHEMA_VERSION: i64 = GENERATED_SCHEMA_VERSION;
 
 /// One result row: column name → JSON value.
 pub type Row = serde_json::Map<String, Value>;
@@ -131,7 +138,8 @@ impl Db {
     }
 
     /// Create every table/index of the shared schema and stamp
-    /// `PRAGMA user_version = 3`.
+    /// `PRAGMA user_version = ` [`SCHEMA_VERSION`] (derived from the TypeScript
+    /// constant at build time).
     ///
     /// Idempotent twice over: the schema file only uses `CREATE TABLE IF NOT
     /// EXISTS` / `CREATE INDEX IF NOT EXISTS`, and a database already at
@@ -141,7 +149,8 @@ impl Db {
     /// A database at an **older non-zero** version is rejected with
     /// [`Error::MigrationRequired`]: the v2→v3 rebuild drops and recreates 17
     /// tables, which is the JS adapter's job. `IF NOT EXISTS` would leave the v2
-    /// layout in place while we stamped 3 — a silent data-shape mismatch.
+    /// layout in place while we stamped the current version — a silent
+    /// data-shape mismatch.
     pub fn apply_schema(&self) -> Result<()> {
         let conn = self.lock()?;
         self.apply_schema_locked(&conn)
@@ -248,8 +257,34 @@ mod tests {
 
     #[test]
     fn embedded_schema_is_the_shared_file() {
-        assert!(SCHEMA_SQL.contains("CREATE TABLE IF NOT EXISTS parts"));
-        assert_eq!(SCHEMA_SQL.matches("CREATE TABLE").count(), 22);
+        // Included straight from the authoritative path (not from `OUT_DIR`) so
+        // this compares the *shipped* bytes against the TypeScript-owned file.
+        // This is the anchor that makes every table count below derived, not
+        // asserted from memory: `SCHEMA_SQL` cannot be anything but this file.
+        const SHARED_SCHEMA: &str =
+            include_str!("../../nini-client-data/src/infrastructure/sqlite/schema.sql");
+        assert_eq!(
+            SCHEMA_SQL, SHARED_SCHEMA,
+            "the embedded schema must be byte-identical to the shared file"
+        );
+
+        // A floor, not the source of truth: it catches a truncated/emptied file.
+        // The real count is whatever the file declares — see tests/schema.rs,
+        // which derives the table names from `SCHEMA_SQL` and compares them with
+        // `sqlite_master` as a set.
+        let declared = SCHEMA_SQL.matches("CREATE TABLE").count();
+        assert!(
+            declared >= 26,
+            "shared schema declares only {declared} tables; expected at least 26 \
+             (the search tables were added in v4 — a smaller number means the \
+             embedded copy lost tables)"
+        );
+        for table in ["parts", "search_docs", "hosts"] {
+            assert!(
+                SCHEMA_SQL.contains(&format!("CREATE TABLE IF NOT EXISTS {table}")),
+                "shared schema is missing the key table `{table}`"
+            );
+        }
     }
 
     #[test]
@@ -298,7 +333,10 @@ mod tests {
         println!("apply_schema on a v2 file → {error}");
         assert!(matches!(
             error,
-            super::Error::MigrationRequired { found: 2, expected: 3 }
+            super::Error::MigrationRequired {
+                found: 2,
+                expected: SCHEMA_VERSION
+            }
         ));
         // Still 2: the JS adapter must run the rebuild before this crate touches it.
         assert_eq!(db.schema_version().unwrap(), 2);

@@ -5,7 +5,7 @@
 #   python   uv sync --frozen, pytest            <- the test signal, always runs
 #   web      pnpm install --frozen-lockfile, pnpm -r test, eslint, web + sdk build
 #            (prettier --check: TODO, see the note at the end of the web job)
-#   desktop  cargo check for the Tauri shell (macOS only)
+#   desktop  cargo check for the Tauri shell + cargo test for nini-client-db (macOS only)
 #   e2e      real relay + real service + 3 relay clients (main / PR / tag)
 #
 # Ordering rule (why `style` is a separate job)
@@ -198,6 +198,17 @@ jobs:
       - name: cargo check
         run: cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 
+      - name: cargo test (nini-client-db)
+        # `cargo check` only type-checks: a red *test* in the Rust adapter used to
+        # be invisible in CI, and that is how `SCHEMA_VERSION` sat at 3 while the
+        # embedded `schema.sql` was already v4 — `apply_schema` then stamped a v3
+        # user_version on a fresh v4 database, which the TS migration ladder
+        # treated as an old database and rebuilt (data-loss path). Also the table
+        # count assertion in this crate was 22 against a 26-table schema. A test
+        # that only runs locally is a test nobody has. Keep this step after
+        # `cargo check` so both signals are produced independently.
+        run: cargo test --locked --manifest-path packages/nini-client-db-rs/Cargo.toml
+
   desktop-windows:
     name: desktop (cargo check, Windows)
     runs-on: windows-latest
@@ -252,6 +263,10 @@ jobs:
 
       - name: cargo check
         run: cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+      - name: cargo test (nini-client-db)
+        # Same test signal as the macOS job — see the long note there, not repeated here.
+        run: cargo test --locked --manifest-path packages/nini-client-db-rs/Cargo.toml
 
   e2e:
     name: e2e (relay + service + 3 clients)
