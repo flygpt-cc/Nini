@@ -27,8 +27,6 @@ export interface SessionsSidebarProps {
   /** Contract §33: 查看全部 → bottom sheet with lazy `/children`. */
   onViewAllSubagents?(parent: Session, summary: SubagentSummary): void;
   onOpenPalette(): void;
-  /** 设置：与 Web/桌面同一套分区。 */
-  onOpenSettings?(): void;
   /** `⌘K` chip label, platform-formatted. */
   paletteLabel: string;
 }
@@ -53,7 +51,6 @@ export function SessionsSidebar({
   onOpenSubagent,
   onViewAllSubagents,
   onOpenPalette,
-  onOpenSettings,
   paletteLabel,
 }: SessionsSidebarProps) {
   const { colors } = useTheme();
@@ -132,9 +129,6 @@ export function SessionsSidebar({
           primary
         />
         <RailButton label={t('mobile.sidebar.palette')} glyph="⌘" onPress={onOpenPalette} />
-        {onOpenSettings ? (
-          <RailButton label={t('settings.title')} glyph="⚙" onPress={onOpenSettings} />
-        ) : null}
       </View>
     );
   }
@@ -144,17 +138,6 @@ export function SessionsSidebar({
       <View style={styles.brandRow}>
         <Text style={styles.brand}>Nini</Text>
         <View style={styles.brandActions}>
-          {onOpenSettings ? (
-            <Pressable
-              onPress={onOpenSettings}
-              accessibilityRole="button"
-              accessibilityLabel={t('settings.title')}
-              style={({ pressed }) => [styles.chip, pressed ? styles.pressed : null]}
-              testID="settings-button"
-            >
-              <Text style={styles.chipText}>⚙</Text>
-            </Pressable>
-          ) : null}
           <Pressable
             onPress={onOpenPalette}
             accessibilityRole="button"

@@ -531,7 +531,6 @@ function Shell() {
           onOpenSession={openSession}
           onOpenTool={openTool}
           onOpenModel={openModelSheet}
-          onOpenSettings={openSettings}
         />
       );
     }
@@ -544,7 +543,6 @@ function Shell() {
         onOpenSession={openSession}
         onOpenSubagent={openSubagent}
         onViewAllSubagents={viewAllSubagents}
-        onOpenSettings={openSettings}
       />
     );
   };
@@ -564,6 +562,7 @@ function Shell() {
             onPressAddressBook={() => openDetails('addressbook')}
             onPressTheme={() => setThemeOpen(true)}
             onPressMenu={() => openDetails(null)}
+            onPressSettings={openSettings}
             onPress={() => openDetails(null)}
           />
         ) : null}
@@ -580,8 +579,7 @@ function Shell() {
             onOpenSubagent={openSubagent}
             onViewAllSubagents={viewAllSubagents}
             onOpenPalette={() => setPaletteOpen(true)}
-            onOpenSettings={openSettings}
-            paletteLabel={paletteLabel}
+              paletteLabel={paletteLabel}
           />
         ) : null}
         <View style={styles.main}>

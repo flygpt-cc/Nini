@@ -21,6 +21,7 @@ const app = readFileSync(path.resolve(here, '../App.tsx'), 'utf8');
 const sidebar = readFileSync(path.resolve(here, '../src/components/SessionsSidebar.tsx'), 'utf8');
 const phone = readFileSync(path.resolve(here, '../src/screens/SessionsScreen.tsx'), 'utf8');
 const chat = readFileSync(path.resolve(here, '../src/screens/ChatScreen.tsx'), 'utf8');
+const bar = readFileSync(path.resolve(here, '../src/components/ConnectionBar.tsx'), 'utf8');
 
 test('the five sections match the web dialog', () => {
   for (const tab of ["'appearance'", "'connectors'", "'import'", "'identity'", "'service'"]) {
@@ -43,14 +44,14 @@ test('appearance uses the same theme + language choices', () => {
   assert.match(settings, /'system', 'zh', 'en'/);
 });
 
-test('one settings entry on the phone and in the iPad sidebar', () => {
+test('one settings entry, in the top navigation bar', () => {
   assert.match(app, /name: 'settings'/);
-  assert.match(app, /onOpenSettings=\{openSettings\}/);
-  assert.match(phone, /onOpenSettings/);
-  assert.match(phone, /testID="sessions-settings"/);
   assert.match(app, /setScreen\(settingsReturn\)/);
-  assert.match(sidebar, /onOpenSettings/);
-  // 设置入口在会话顶栏最右侧（Web/桌面同一约定）。
-  assert.match(chat, /onOpenSettings/);
-  assert.match(chat, /testID="chat-settings"/);
+  // 设置只出现在顶部导航（ConnectionBar），不放进页面的主功能区。
+  assert.match(bar, /onPressSettings/);
+  assert.match(bar, /testID="topbar-settings"/);
+  assert.match(app, /onPressSettings=\{openSettings\}/);
+  assert.doesNotMatch(chat, /onOpenSettings/);
+  assert.doesNotMatch(phone, /onOpenSettings/);
+  assert.doesNotMatch(sidebar, /onOpenSettings/);
 });

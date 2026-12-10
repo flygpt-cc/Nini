@@ -25,8 +25,6 @@ export interface SessionsScreenProps {
   onViewAllSubagents?(parent: Session, summary: SubagentSummary): void;
   /** iPad `⌘K` chip; the phone toolbar only carries the new-session action. */
   onOpenPalette?(): void;
-  /** 设置：与 Web/桌面同一套分区（外观 / 连接器 / 导入 / 身份 / 服务）。 */
-  onOpenSettings?(): void;
   paletteLabel?: string;
 }
 
@@ -45,7 +43,6 @@ export function SessionsScreen({
   onOpenSubagent,
   onViewAllSubagents,
   onOpenPalette,
-  onOpenSettings,
   paletteLabel,
 }: SessionsScreenProps) {
   const { colors } = useTheme();
@@ -131,20 +128,6 @@ export function SessionsScreen({
     <View style={styles.flex}>
       <View style={styles.toolbar}>
         <Text style={styles.toolbarTitle}>{t('session.title')}</Text>
-        {onOpenSettings ? (
-          <Pressable
-            onPress={onOpenSettings}
-            accessibilityRole="button"
-            accessibilityLabel={t('settings.title')}
-            testID="sessions-settings"
-            style={({ pressed }) => [
-              styles.toolSettings,
-              pressed ? styles.toolButtonPressed : null,
-            ]}
-          >
-            <Text style={styles.toolSettingsGlyph}>⚙</Text>
-          </Pressable>
-        ) : null}
       </View>
       <View style={styles.toolbarRow}>
         <View style={styles.toolbarActions}>
@@ -320,21 +303,6 @@ const makeStyles = (colors: Palette) =>
       alignItems: 'center',
       paddingHorizontal: spacing.lg,
       paddingBottom: spacing.md,
-    },
-    toolSettings: {
-      marginLeft: 'auto',
-      width: 36,
-      height: 36,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: 18,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.line,
-    },
-    toolSettingsGlyph: {
-      fontSize: 17,
-      color: colors.text,
     },
     toolbarTitle: {
       fontSize: 20,

@@ -54,6 +54,8 @@ export interface ConnectionBarProps {
   onPressTheme?: () => void;
   /** Opens the `⋯` details sheet (connection, workspace, appearance). */
   onPressMenu?: () => void;
+  /** 设置：顶部导航最右侧（所有页面共用）。 */
+  onPressSettings?: () => void;
   /** Tapping the status cluster opens the same sheet. */
   onPress?: () => void;
 }
@@ -67,6 +69,7 @@ export function ConnectionBar({
   onPressAddressBook,
   onPressTheme,
   onPressMenu,
+  onPressSettings,
   onPress,
 }: ConnectionBarProps) {
   const { colors, pref, resolved } = useTheme();
@@ -197,6 +200,20 @@ export function ConnectionBar({
         >
           <Text style={styles.menuGlyph} numberOfLines={1}>
             ⋯
+          </Text>
+        </Pressable>
+      ) : null}
+      {onPressSettings ? (
+        <Pressable
+          onPress={onPressSettings}
+          accessibilityRole="button"
+          accessibilityLabel={t('settings.title')}
+          testID="topbar-settings"
+          hitSlop={8}
+          style={({ pressed }) => [styles.menu, pressed && styles.menuPressed]}
+        >
+          <Text style={styles.menuGlyph} numberOfLines={1}>
+            ⚙
           </Text>
         </Pressable>
       ) : null}
