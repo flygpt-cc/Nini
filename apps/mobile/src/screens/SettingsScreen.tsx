@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -83,6 +84,14 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
   const [tab, setTab] = useState<Tab>('appearance');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // A notice belongs to the section that produced it *and* to the copy that was
+  // on screen at that moment. Switching section or language must drop it —
+  // otherwise "扫描到 1059 会话" hangs over the identity tab, and a Chinese
+  // "已保存" shows up in the English UI (QA 2026-12-10, P2).
+  useEffect(() => {
+    setNotice(null);
+  }, [tab, langChoice]);
 
   const request = useCallback(
     async (method: string, path: string, body?: unknown): Promise<unknown> => {
@@ -241,7 +250,7 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
 
   return (
     <View style={styles.root} testID="settings-screen">
-      <View style={[styles.header, { paddingTop: insets.top + 6 }]}>
+      <View style={styles.header}>
         <Pressable
           onPress={onBack}
           accessibilityRole="button"
@@ -257,6 +266,7 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
+        style={styles.tabsBar}
         contentContainerStyle={styles.tabs}
       >
         {TABS.map((item) => {
@@ -286,6 +296,8 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
         style={styles.body}
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, spacing.lg) + 24 }}
         keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+        keyboardDismissMode="interactive"
       >
         {notice ? (
           <Text style={[styles.notice, notice.ok ? styles.noticeOk : styles.noticeError]}>
@@ -568,6 +580,7 @@ const makeStyles = (colors: Palette) =>
     header: {
       flexDirection: 'row',
       alignItems: 'center',
+      paddingTop: 6,
       paddingHorizontal: spacing.sm,
       paddingBottom: 8,
       gap: 8,
@@ -582,7 +595,11 @@ const makeStyles = (colors: Palette) =>
     backGlyph: { color: colors.text, fontSize: 30, lineHeight: 34 },
     title: { flex: 1, color: colors.text, fontSize: 17, fontWeight: '700' },
     pressed: { opacity: 0.6 },
-    tabs: { paddingHorizontal: spacing.md, paddingBottom: 6, gap: 8 },
+    // The section strip is a fixed 42pt band. Without `flexGrow: 0` a horizontal
+    // ScrollView defaults to `flexGrow: 1` and eats every spare point of the
+    // column, pushing the body to the bottom of the screen (QA 2026-12-10, P1).
+    tabsBar: { flexGrow: 0, flexShrink: 0, height: 42 },
+    tabs: { paddingHorizontal: spacing.md, alignItems: 'center', gap: 8 },
     tab: {
       paddingHorizontal: 14,
       height: 34,
@@ -648,6 +665,9 @@ const makeStyles = (colors: Palette) =>
     link: { color: colors.indigoText, fontSize: 13 },
     codeInput: {
       minHeight: 180,
+      // Long identity files used to grow the editor until 保存 fell off the
+      // screen; cap it and let the text scroll inside (QA 2026-12-10, P1).
+      maxHeight: 320,
       padding: 10,
       color: colors.text,
       fontFamily: mono,
