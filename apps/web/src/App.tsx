@@ -59,6 +59,10 @@ function Shell({ view }: { view: 'chat' | 'insights' }) {
   // 只是一次同步判断：不开库、不 import 包、不订阅）。`lastSeq` 是快照水位，
   // 新影子库从该位置开始覆盖，不伪造历史。`startShadow` 幂等（重连 / StrictMode
   // 双调用复用同一个层），内部全 catch，失败只 console.warn，绝不影响渲染与请求。
+  //
+  // 片 8：`readOldState` 是**旧读路径** —— 每次采样同步取一次 store 快照，与影子库
+  // （`readNew`，扫 `nini-shadow-<accountKey>`）在同一事件位置对比。不传它时
+  // `compared` 恒为 0，§11.2 的窗口永远不会产生。
   useEffect(() => {
     // `?mock=1` is the scripted demo (no daemon, no account): there is nothing
     // to shadow, and booting it would only warn about a missing server_id.
@@ -67,6 +71,7 @@ function Shell({ view }: { view: 'chat' | 'insights' }) {
     void startShadow({
       serverId: state.server?.server_id ?? null,
       anchorSeq: state.lastSeq,
+      readOldState: () => useStore.getState(),
     });
   }, [mock, status]);
 

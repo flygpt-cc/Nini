@@ -13,6 +13,9 @@
  *     imports, unit-tested in `scripts/shadow-boot.test.mjs`).
  *   - `./shadowTap.ts` — the one call `useStore.handleEvent` makes (zero
  *     dependencies, so no store test has to resolve this package).
+ *   - `./shadowReadOld.ts` — **the old read path**: `DataState` → the §11.2
+ *     snapshot the gate compares against the shadow DB. Without it the gate
+ *     never samples (`compared` stays 0), so slice 8 wires it here.
  *   - this file — the wiring. Everything the outside world owns (`localStorage`,
  *     IndexedDB, the composition root, `window`, the console) is injectable, so
  *     the node test can prove the `off` contract without a browser.
@@ -44,6 +47,7 @@ import type {
 } from '@nini/client-data';
 
 import { attachShadowSink, detachShadowTap } from './shadowTap';
+import { createShadowReadOld, type ShadowOldState } from './shadowReadOld';
 import {
   SHADOW_METRICS_KEY,
   SHADOW_USER_ID,
@@ -66,6 +70,11 @@ export interface ShadowComposition {
   sha256Hex(text: string): string;
 }
 
+export interface ShadowLifecycle {
+  addEventListener(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
+}
+
 export interface ShadowBootDeps {
   /** `server.server_id` from `/api/info`; half of the account key. */
   serverId?: string | null;
@@ -75,6 +84,25 @@ export interface ShadowBootDeps {
    * `anchoringStorage`.
    */
   anchorSeq?: number;
+  /**
+   * **The old read path** — `useStore.getState` (a `DataState`).
+   *
+   * Given: the layer gets `shadow.readOld` (`./shadowReadOld.ts`) and the §11.2
+   * gate starts sampling silent windows. Omitted: there is nothing to compare
+   * the shadow DB against, so the layer runs observe-only and `compared` stays
+   * 0 — an honest "not measured yet", never a fake green window.
+   */
+  readOldState?: (() => ShadowOldState) | null;
+  /** Test seam (ops): the gate's quiet window, default 500ms. */
+  shadowQuietMs?: number;
+  /** Test seam (ops): the gate's absolute `M`, default 1000 compared units. */
+  shadowMinCompared?: number;
+  /**
+   * The `pagehide` host; defaults to `globalThis` when it can register a
+   * listener. Closing the page detaches the tap and flushes the write-behind
+   * tail by calling `stopShadow()` — the ≤200ms window slice 6 left open.
+   */
+  lifecycle?: ShadowLifecycle | null;
   /** `localStorage`-like. Defaults to `globalThis.localStorage`. */
   store?: ShadowFlagStore | null;
   /** Where `window.__niniShadow` lands. Defaults to `globalThis`. */
@@ -122,6 +150,8 @@ interface ShadowRuntime {
 
 let running: ShadowRuntime | null = null;
 let lastMetrics: ShadowMetricsDoc | null = null;
+/** The `pagehide` subscription the current boot owns (removed on stop). */
+let pageHide: { lifecycle: ShadowLifecycle; listener: () => void } | null = null;
 
 /* --------------------------------------------------------------- frame tap */
 
@@ -204,6 +234,11 @@ export async function startShadow(deps: ShadowBootDeps = {}): Promise<ShadowBoot
   const anchorSeq = toSeq(deps.anchorSeq ?? 0);
   const target = deps.target ?? (globalThis as unknown as Record<string, unknown>);
   const now = deps.now ?? (() => new Date().toISOString());
+  // The old read path. `createShadowReadOld` captures the store once per sample,
+  // so the snapshot cannot be half-old / half-new (see `./shadowReadOld.ts`).
+  const readOld =
+    typeof deps.readOldState === 'function' ? createShadowReadOld(deps.readOldState) : null;
+  const lifecycle = deps.lifecycle === undefined ? defaultLifecycle() : deps.lifecycle;
 
   // 3. From here on `./shadowTap` holds every frame (it was armed at module
   //    load); attaching the sink below drains them in arrival order.
@@ -226,6 +261,21 @@ export async function startShadow(deps: ShadowBootDeps = {}): Promise<ShadowBoot
       // factory is handed the layer's own name (`nini-shadow-<key>`), which is
       // then wrapped to anchor a brand-new database at the attach position.
       storage: (databaseName) => anchoringStorage(module.createStorage(databaseName), anchorSeq),
+      // §11.2: without `readOld` the gate cannot sample, so the comparison only
+      // exists when the caller handed us the store. `readNew` stays the default
+      // (a scan of the shadow DB), i.e. both sides read the same event position:
+      // the store's `DataState` and the shadow DB it was fed from.
+      ...(readOld
+        ? {
+            shadow: {
+              readOld,
+              ...(deps.shadowQuietMs !== undefined ? { quietMs: deps.shadowQuietMs } : {}),
+              ...(deps.shadowMinCompared !== undefined
+                ? { minCompared: deps.shadowMinCompared }
+                : {}),
+            },
+          }
+        : {}),
       onShadowMetrics: (exit) => {
         const current = running;
         if (!lastMetrics) lastMetrics = baseDoc(current);
@@ -240,6 +290,10 @@ export async function startShadow(deps: ShadowBootDeps = {}): Promise<ShadowBoot
           }),
           { updated_at: now() },
         );
+        // The window was taken at this cursor (the gate flushed before reading);
+        // without this the sheet would pair a fresh `compared` with the cursor
+        // from the last frame — a number nobody measured together.
+        if (current) Object.assign(lastMetrics, safeStatus(current.layer));
         if (current) publishDoc(current.target, lastMetrics);
       },
     });
@@ -266,9 +320,14 @@ export async function startShadow(deps: ShadowBootDeps = {}): Promise<ShadowBoot
     //    anchor is dropped by the layer's own cursor as stale — that is its
     //    dedupe, not ours).
     attachShadowSink(dispatch);
+    // 5. A closing page must not lose the ≤200ms write-behind tail (slice 6
+    //    left this open). `stopShadow()` detaches the tap first, so no frame can
+    //    arrive between the flush and the close, then flushes, then closes.
+    attachPageHide(lifecycle);
 
     return { status: 'running', layer, accountKey, metrics: lastMetrics };
   } catch (error) {
+    detachPageHide();
     detachShadowTap();
     const reason = describe(error) || 'start-failed';
     warn('影子数据层启动失败，已降级（主应用不受影响）', error);
@@ -302,6 +361,7 @@ export async function startShadow(deps: ShadowBootDeps = {}): Promise<ShadowBoot
 
 /** Close the shadow database. Safe to call when nothing is running. */
 export async function stopShadow(): Promise<void> {
+  detachPageHide();
   const current = running;
   running = null;
   detachShadowTap();
@@ -397,6 +457,7 @@ function anchoringStorage(inner: StoragePort, anchorSeq: number): StoragePort {
 function degrade(current: ShadowRuntime, reason: string, detail?: unknown): void {
   if (running !== current) return; // already degraded by an earlier frame
   running = null;
+  detachPageHide();
   detachShadowTap();
   const status = safeStatus(current.layer);
   current.warn(`影子数据层已停用：${reason}`, detail);
@@ -483,6 +544,45 @@ function verdictOf(layer: WebDataLayer): ShadowVerdict {
 
 function publishDoc(target: Record<string, unknown>, doc: ShadowMetricsDoc): void {
   target[SHADOW_METRICS_KEY] = doc;
+}
+
+/**
+ * `pagehide` is the last reliable point in a page's life: it fires on close,
+ * navigation and bfcache entry. `stopShadow()` runs synchronously up to the
+ * flush, so the write-behind transaction is created while the page is still
+ * allowed to use IndexedDB (a `fetch` would be cancelled; an IDB transaction is
+ * not). Best effort by design — a browser that freezes the tab mid-flush loses
+ * the tail, and the next boot's read-back is what proves it.
+ */
+function attachPageHide(lifecycle: ShadowLifecycle | null): void {
+  detachPageHide();
+  if (!lifecycle || typeof lifecycle.addEventListener !== 'function') return;
+  const listener = (): void => {
+    void stopShadow();
+  };
+  try {
+    lifecycle.addEventListener('pagehide', listener);
+    pageHide = { lifecycle, listener };
+  } catch {
+    pageHide = null;
+  }
+}
+
+function detachPageHide(): void {
+  const current = pageHide;
+  pageHide = null;
+  if (!current) return;
+  try {
+    current.lifecycle.removeEventListener?.('pagehide', current.listener);
+  } catch {
+    // A torn-down window is not worth an exception on the way out.
+  }
+}
+
+function defaultLifecycle(): ShadowLifecycle | null {
+  const host = globalThis as unknown as Partial<ShadowLifecycle>;
+  if (typeof host.addEventListener !== 'function') return null;
+  return host as ShadowLifecycle;
 }
 
 function degradedOnly(

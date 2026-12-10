@@ -331,6 +331,37 @@ src/lib/
 - **PTY 不支持**：终端要求独立 WS，中继模式下建 PTY 直接返回 501，面板显示原因。
 - **状态展示**：顶栏徽标「中继 · <machine>」；中继断开时连接页/提示条都会给出原因。
 
+## 影子数据层（§11.1 P0，默认关闭）
+
+新数据层（`@nini/client-data`）在影子期**只观察、不渲染、不在请求路径上**：它消费与旧 store
+**同一批**事件帧，写自己的库 `nini-shadow-<accountKey>`，并把对比结果挂到
+`window.__niniShadow`。开关是 `localStorage['nini.shadowDataLayer'] === 'on'`（必须精确
+`on`，改完刷新页面）：
+
+```js
+localStorage['nini.shadowDataLayer'] = 'on';
+location.reload(); // 开
+localStorage.removeItem('nini.shadowDataLayer'); // 关
+```
+
+两侧读路径必须**同源同刻**，这是门禁（§11.2）成立的前提：
+
+| 读路径                    | 代码                                        | 读的是什么                                                             |
+| ------------------------- | ------------------------------------------- | ---------------------------------------------------------------------- |
+| `readOld`（**旧**读路径） | `src/lib/shadowReadOld.ts`                  | zustand store（`store/events.ts#DataState`）——控制台正在渲染的那份状态 |
+| `readNew`（**新**引擎）   | `@nini/client-data` 的 `readShadowSnapshot` | 影子库 `nini-shadow-<accountKey>` 的扫描结果                           |
+
+- `readOld` 每次采样**同步读一次** store（`useStore.getState()` 只调一次，五个集合全部从这一份
+  快照派生），所以采样期间即使有事件落地也不会出现「半新半旧」的快照；新引擎侧在采样前
+  会先 `flushNow()`，两侧落在同一个事件位置。
+- 缺 `readOld` 时门禁不会产生窗口（`compared` 恒为 0）——这表示「还没测」，不是「全等」。
+- `window.__niniShadow` 的 `window_index / compared / mismatch / uncomparable / verdict` 是
+  §12 的度量口径。`verdict` 只在**连续 20 个**静默窗口全部满足「`compared ≥ 1000`、`mismatch = 0`、
+  `uncomparable = 0`」、并完成重开读回与迁移演练之后才可能变成 `promotable`；任何一条真实
+  不一致立刻是 `rollback`，不会被平均掉。
+- 页面关闭（`pagehide`）时 `stopShadow()` 会先摘掉 tap、再 flush 写回、最后关库，所以最后
+  ≤200ms 的写回不会丢。
+
 ## SDK 状态
 
 `@nini/sdk-ts` 已经是一个可用的**直连**客户端（`NiniClient`：REST + `/ws` + 重连 + 事件
@@ -376,6 +407,10 @@ src/
     useLang.ts            React 订阅：切换语言后重渲染整棵树
     errorCopy.ts          连接失败 / 409 忙回合 / 模型不支持图片 → error.* 文案
     panelTabs.ts          会话头部分片：有会话才有、同一 toggle 规则（纯函数）
+    shadowFrame.ts        影子数据层：开关 / 帧白名单 / window.__niniShadow 指标表（无依赖）
+    shadowTap.ts          store 的唯一接触点：publishShadowFrame（无依赖）
+    shadowReadOld.ts      §11.2 旧读路径：DataState → ShadowSnapshot（含纯 SHA-256 / 稳定序列化）
+    shadowBoot.ts         影子层装配：动态 import 包、锚定水位、逐帧 feed、pagehide 收尾
     diff.d.ts             diff@7 的本地类型垫片（无 @types/diff）
   store/
     events.ts             事件 reducer（幂等、按 id upsert）+ 历史合并
