@@ -123,12 +123,18 @@ const DERIVED_COLUMNS: ReadonlySet<string> = new Set([
  *
  * `schema.sql` never runs `ANALYZE` and no executor pragma does (`pragmas.ts`),
  * so the planner falls back to its default estimate that `session_id = ?`
- * matches ~10% of the table. That estimate is bad enough that, **once the
- * `ORDER BY` is part of the statement**, it prefers `parts_host_message
- * (host_id = ?)` — read the whole partition in key order, then sort — over the
- * session range. Measured on 120k rows: 402 ms (partition scan) vs 0.5 ms
- * (session range), and `ANALYZE` flips the planner back, which is not something
- * a read path may depend on.
+ * matches ~10% of the table. That estimate was bad enough that, **once the
+ * `ORDER BY` is part of the statement**, it preferred the old
+ * `parts_host_message (host_id = ?)` index — read the whole partition in key
+ * order, then sort — over the session range: measured on 120k rows, 402 ms
+ * (partition scan) vs 0.5 ms (session range). `ANALYZE` flips the planner back,
+ * which is not something a read path may depend on.
+ *
+ * **That index is gone** (T628, and `schema.sql` says why): no read path filters
+ * `parts` by `message_id`, so it only ever offered the wrong plan and cost write
+ * throughput. The pin stays anyway — it costs nothing, it keeps the plan from
+ * drifting when a future index is added, and it is the one place that says which
+ * index this read is supposed to use.
  *
  * `INDEXED BY` carries no semantics: it only names the index whose leading
  * columns the predicate has already pinned (`host_id = ? AND session_id = ?`),
@@ -1253,6 +1259,19 @@ export class SqliteStorage implements StoragePort {
     return applyLimit(rows, physical) as T[];
   }
 
+  /**
+   * `put` deliberately does **not** mark sessions dirty.
+   *
+   * The production write path is `commitEvents`, and that one marks dirty for
+   * both mutation kinds (`put` *and* `remove`), so a single-row `put` here costs
+   * zero extra statements — that is the hot path the dirty-mark slice measured
+   * (marking in `#put` would have added a statement per row).
+   *
+   * The consequence is stated plainly: a future caller that writes part text
+   * **only** through `put('parts')` would not be indexed. Such a caller has to
+   * go through `commitEvents` (or mark dirty itself) — do not "fix" this by
+   * marking here, which would put a write back on the one path that is clean.
+   */
   async #put<T extends Doc>(host: HostId, store: StoreName, docs: T[]): Promise<void> {
     this.#assertOpen();
     // Validate + stamp everything first: a bad document must fail the whole

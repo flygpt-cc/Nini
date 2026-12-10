@@ -37,7 +37,7 @@ type Doc = Record<string, unknown>;
  * registry, the `identity_key` index on `parts` — and, since v4, the eight
  * host-prefixed read indexes the SQLite schema already had (`session_runtime`,
  * `history`, `drafts`, `read_cursors`, `scroll_anchors`, `favorites`,
- * `recent_sessions`, `user_actions`). Both ends now carry the same 26 indexes.
+ * `recent_sessions`, `user_actions`). Both ends now carry the same 25 indexes.
  *
  * v2 → v3 is a **rebuilt** schema, not an in-place one: the 17 host-scoped
  * stores change their key path, so they are deleted and recreated (an empty v3
@@ -73,8 +73,10 @@ export interface IndexSpec {
  * Index set from §6.2 (v3) plus the eight v4 additions (§5.4).
  *
  * Every index that helps a read is prefixed with `host_id`, so one host's
- * windows never scan another host's rows. 26 in total: 25 host-prefixed across
- * the 17 host-scoped stores + `parts.identity_key`.
+ * windows never scan another host's rows. 25 in total: 24 host-prefixed across
+ * the 17 host-scoped stores + `parts.identity_key`. (`parts.host_message` is the
+ * one that used to be here and should not be: it had no reader — see the note on
+ * `parts` below and the matching note in SQLite's `schema.sql`.)
  *
  * `parts.identity_key` is deliberately **not** here: it is unique + sparse and
  * is created in the upgrade only after asserting the store is empty (see
@@ -94,7 +96,12 @@ const SCHEMA_INDEXES: Partial<Record<StoreName, readonly IndexSpec[]>> = {
     { name: 'host_session_seq', keyPath: ['host_id', 'session_id', 'seq'] },
   ],
   parts: [
-    { name: 'host_message', keyPath: ['host_id', 'message_id'] },
+    // `host_message` (`['host_id', 'message_id']`) is deliberately **absent**, on
+    // both ends: no read path filters `parts` by `message_id`, the transcript
+    // read is a `session_id` range (`host_session`), and the index cost 7.7% of
+    // hot-cache append throughput (measured; see the note in SQLite's
+    // `schema.sql`, T628). Do not add it back because the other stores look
+    // symmetric — this one has no reader.
     { name: 'host_session', keyPath: ['host_id', 'session_id'] },
   ],
   turns: [{ name: 'host_session_started', keyPath: ['host_id', 'session_id', 'started_at'] }],
@@ -758,6 +765,11 @@ function upgradeSchema(
  * once, and this pass reconciles reality with it instead of a second literal
  * list. It never deletes an index — dropping one is a migration decision, not
  * something a "top up what is missing" pass may do behind the schema's back.
+ *
+ * (`parts.host_message` is that case now: removed from the declaration in T628,
+ * so a **new** database never gets it; an existing file keeps it until a
+ * rebuild, and it is write-only either way — no read path filters `parts` by
+ * `message_id`.)
  */
 function ensureIndexes(db: IDBDatabase, tx: IDBTransaction): void {
   for (const [store, specs] of Object.entries(SCHEMA_INDEXES) as [

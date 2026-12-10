@@ -495,7 +495,7 @@ test('slot: parts.host_slot is NOT NULL and applySchema() is still idempotent', 
   const indexes = await executor.all(
     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'",
   );
-  assert.equal(indexes.length, 29, 'the second applySchema() neither duplicated nor dropped an index');
+  assert.equal(indexes.length, 28, 'the second applySchema() neither duplicated nor dropped an index');
 });
 
 test('slot: a file-backed storage keeps the cached number across reopen', async () => {

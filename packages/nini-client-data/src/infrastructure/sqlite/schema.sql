@@ -159,7 +159,25 @@ CREATE TABLE IF NOT EXISTS parts (
   alias_ids    TEXT,
   doc          TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS parts_host_message ON parts(host_id, message_id);
+-- `parts` carries exactly two indexes, and the one it deliberately does **not**
+-- carry is `parts_host_message` — `(host_id, message_id)`:
+--
+--   * **No read path filters `parts` by `message_id`.** The transcript read is
+--     `scan('parts', { equals: { session_id } })` with `ORDER BY message_id, …`,
+--     and it already pins the index it uses — `INDEXED BY parts_host_session`
+--     (`PARTS_SESSION_INDEX` in `storage-sqlite.ts`). Left to the planner, the
+--     `(host_id, message_id)` index once won that query and read the whole host
+--     partition, then sorted: 402 ms vs 0.5 ms on 120k rows.
+--   * So its only observable effect was **inviting the wrong plan**; everything
+--     else was pure write cost. Measured (same harness, same data set, 3 runs,
+--     min — in the workstation repository, not here:
+--     `docs/nini/search/t618-20261210/index-toggles.json`): dropping it moved
+--     the seed by −3.3% and the hot-cache append by **−7.7%** (write throughput
+--     +7.7%).
+--
+-- Do **not** re-add it because it "looks like a custom index somebody forgot":
+-- it is not forgotten, it was removed on measurement (T628). An index has to
+-- earn its write cost with a read path.
 CREATE INDEX IF NOT EXISTS parts_host_session ON parts(host_id, session_id);
 CREATE UNIQUE INDEX IF NOT EXISTS parts_identity_key ON parts(identity_key);
 

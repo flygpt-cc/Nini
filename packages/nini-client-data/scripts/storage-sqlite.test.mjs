@@ -138,7 +138,7 @@ runStorageContract(
 
 /* ================================================= 2. schema.sql is the schema */
 
-test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (26 shared read indexes + 3 search-side)', async () => {
+test('sqlite: schema.sql materialises exactly the 26 tables and 28 indexes (25 shared read indexes + 3 search-side)', async () => {
   const storage = await opened(':memory:');
   const db = storage.executor;
 
@@ -161,9 +161,10 @@ test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (26 s
   );
   assert.equal(
     indexes.length,
-    29,
-    '26 read indexes both ends share (25 host-prefixed + parts.identity_key)' +
-      ' + hosts.slot (partial UNIQUE) + search_docs(host_id, session_id) + search_docs.storage_key (UNIQUE)',
+    28,
+    '25 read indexes both ends share (24 host-prefixed + parts.identity_key)' +
+      ' + hosts.slot (partial UNIQUE) + search_docs(host_id, session_id) + search_docs.storage_key (UNIQUE)' +
+      ' — parts(host_id, message_id) was removed on measurement (T628), see schema.sql',
   );
 
   const unique = indexes.filter((row) => /^CREATE UNIQUE INDEX/i.test(String(row.sql))).map((row) => row.name);
@@ -218,7 +219,48 @@ test('sqlite: schema.sql materialises exactly the 26 tables and 29 indexes (26 s
   await storage.close();
 });
 
-test('index parity: IndexedDB and SQLite expose the same 26 indexes, column for column', async () => {
+test('sqlite: parts has no dead (host_id, message_id) index, and the transcript read still pins parts_host_session', async () => {
+  // The two halves of T628's decision, as a regression tooth:
+  //
+  //   * the index is gone from `schema.sql`, so a fresh database must not have
+  //     it — no read path filters `parts` by `message_id`, and dropping it
+  //     bought +7.7% hot-cache append throughput (measured; the evidence file
+  //     is `index-toggles.json` in the workstation repo, path in `schema.sql`);
+  //   * the read path that *does* exist still pins `parts_host_session`, so a
+  //     future index cannot quietly win the transcript plan again.
+  const inner = new NodeSqlExecutor({ path: ':memory:' });
+  const recorder = recording(inner);
+  const storage = new SqliteStorage({ executor: recorder.executor, now });
+  await storage.open(scope);
+
+  assert.deepEqual(
+    await inner.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'parts_host_message'"),
+    [],
+    'parts_host_message must not exist: it invited the wrong plan and only cost write throughput',
+  );
+
+  await storage.for(HOST0).put('parts', [partDoc('prt_plan:0', 'msg_plan', 'hello', 0)]);
+  recorder.calls.all.length = 0;
+  await storage.for(HOST0).scan('parts', { equals: { session_id: 'ses_1' } });
+
+  // The statement the storage actually issued — not one rewritten in the test.
+  const transcriptSql = recorder.calls.all.find((sql) => /\bFROM parts\b/.test(sql));
+  assert.ok(transcriptSql, `the transcript read must reach SQL — got: [${recorder.calls.all.join(' | ')}]`);
+  assert.ok(
+    transcriptSql.includes('FROM parts INDEXED BY parts_host_session WHERE host_id = ? AND session_id = ?'),
+    `the session index is pinned, not left to the planner: ${transcriptSql}`,
+  );
+
+  const plan = (await inner.all(`EXPLAIN QUERY PLAN ${transcriptSql}`, [HOST0, 'ses_1']))
+    .map((row) => String(row.detail))
+    .join(' | ');
+  assert.match(plan, /USING (COVERING )?INDEX parts_host_session/, plan);
+  assert.ok(!plan.includes('parts_host_message'), `the removed index cannot appear in a plan: ${plan}`);
+
+  await storage.close();
+});
+
+test('index parity: IndexedDB and SQLite expose the same 25 indexes, column for column', async () => {
   // The two ends used to disagree: SQLite created these eight host-prefixed
   // indexes while IndexedDB did not, so a Web build paid a full store scan for
   // every `history` / `drafts` / `favorites` … read. v4 closes that (§14.11).
@@ -269,7 +311,7 @@ test('index parity: IndexedDB and SQLite expose the same 26 indexes, column for 
     );
     total += idbColumns.length;
   }
-  assert.equal(total, 26, '26 read indexes across the stores, identical on both ends');
+  assert.equal(total, 25, '25 read indexes across the stores, identical on both ends');
 });
 
 test('schema version: memory, IndexedDB and SQLite all stamp the same SCHEMA_VERSION', async () => {
@@ -329,7 +371,7 @@ test('sqlite: applySchema() runs twice without throwing (every statement is IF N
   const indexes = await executor.all(
     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'",
   );
-  assert.equal(indexes.length, 29, 'a second run neither duplicates nor drops an index');
+  assert.equal(indexes.length, 28, 'a second run neither duplicates nor drops an index');
   assert.equal(
     (await executor.get("SELECT value FROM meta WHERE key = 'schema_version'")).value,
     4,

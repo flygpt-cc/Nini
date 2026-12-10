@@ -85,7 +85,12 @@ test('indexeddb: DB_VERSION is the shared SCHEMA_VERSION, and the store carries 
   }
 
   const total = Object.values(schema.stores).reduce((sum, store) => sum + store.indexes.length, 0);
-  assert.equal(total, 26, '25 host-prefixed indexes + parts.identity_key — the same 26 SQLite has');
+  assert.equal(
+    total,
+    25,
+    '24 host-prefixed indexes + parts.identity_key — the same 25 SQLite has' +
+      ' (parts.host_message is gone from both ends, T628)',
+  );
 });
 
 test('indexeddb: commitEvents uses one readwrite transaction for data + cursor', async () => {

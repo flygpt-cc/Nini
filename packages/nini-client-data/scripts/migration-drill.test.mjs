@@ -315,7 +315,15 @@ test('migration drill: v2 opens as v4 (through the v3 rebuild), data half wiped,
   assert.equal(parts_indexes.get('identity_key').unique, true);
   assert.equal(parts_indexes.get('identity_key').sparse, true);
   assert.equal(parts_indexes.has('message_ordinal'), false, 'the phantom index is dropped');
-  assert.ok(parts_indexes.has('host_message'));
+  // `host_message` was in the v3 fixture above (`V3_INDEXES`) because v3 really
+  // shipped it, but the upgrade must **not** recreate it: no read path filters
+  // `parts` by `message_id` (T628). This is the same assertion the SQLite side
+  // makes on `sqlite_master`.
+  assert.equal(
+    parts_indexes.has('host_message'),
+    false,
+    'the dead write-only index is not recreated by the upgrade',
+  );
   assert.ok(parts_indexes.has('host_session'));
   assert.equal(schema.stores.parts.keyPath, 'storage_key');
   assert.equal(schema.stores.sessions.keyPath, 'storage_key');
