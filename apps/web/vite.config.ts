@@ -14,6 +14,9 @@ export default defineConfig({
       // The SDK is a workspace package; the lockfile is frozen, so resolve the
       // source directly (tsconfig `paths` mirrors this for `tsc --noEmit`).
       '@nini/sdk-ts': path.join(REPO_ROOT, 'packages/nini-sdk-ts/src/index.ts'),
+      // Shadow data layer (§11 slice 6). Imported dynamically, so it stays a
+      // separate chunk that never loads while the switch is off.
+      '@nini/client-data': path.join(REPO_ROOT, 'packages/nini-client-data/src/index.ts'),
     },
   },
   server: {

@@ -3,7 +3,8 @@
   "compilerOptions": {
     "types": ["vite/client"],
     "paths": {
-      "@nini/sdk-ts": ["../../packages/nini-sdk-ts/src/index.ts"]
+      "@nini/sdk-ts": ["../../packages/nini-sdk-ts/src/index.ts"],
+      "@nini/client-data": ["../../packages/nini-client-data/src/index.ts"]
     }
   },
   "include": ["src", "vite.config.ts"]

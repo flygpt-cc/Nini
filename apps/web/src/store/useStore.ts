@@ -92,6 +92,7 @@ import {
 } from '../lib/gitPanel';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
+import { publishShadowFrame } from '../lib/shadowTap';
 import { useLoopStore } from './loop';
 import {
   moveFailureMessage,
@@ -3669,6 +3670,10 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     handleEvent: (event) => {
+      // §11.1 P0 影子数据层（片 6）：把**同一批**帧喂给影子层。默认关闭 ——
+      // 开关未开时这里是一次 `if` 判断，不开库、不订阅、不排队；任何异常都在
+      // `shadowBoot` 内部降级，绝不影响下面的 reducer 与渲染。
+      publishShadowFrame(event);
       // `/loop`（设计 §5）：运行态 chip 与转录分隔线的唯一来源。只合并
       // `loop.*` 帧，其它事件原样穿过（这里绝不按事件写会话切片）。
       useLoopStore.getState().applyEvent(event);

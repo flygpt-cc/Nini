@@ -7,6 +7,7 @@ import { HostSetup } from './components/HostSetup';
 import { loadConnection } from './lib/api';
 import { desktopBoot } from './lib/desktop';
 import { t } from './lib/i18n';
+import { startShadow } from './lib/shadowBoot';
 import { useLang } from './lib/useLang';
 import { useStore } from './store/useStore';
 
@@ -52,6 +53,22 @@ function Shell({ view }: { view: 'chat' | 'insights' }) {
     if (mock) void connectMock();
     else if (config) void connectLive(config);
   }, [needsProject, mock, config, status, transport, connectLive, connectMock]);
+
+  // §11.1 P0 影子数据层（片 6）：连接成功、拿到 server_id 之后启动一次。
+  // 开关是 `localStorage['nini.shadowDataLayer'] === 'on'`，默认关闭（关闭时这里
+  // 只是一次同步判断：不开库、不 import 包、不订阅）。`lastSeq` 是快照水位，
+  // 新影子库从该位置开始覆盖，不伪造历史。`startShadow` 幂等（重连 / StrictMode
+  // 双调用复用同一个层），内部全 catch，失败只 console.warn，绝不影响渲染与请求。
+  useEffect(() => {
+    // `?mock=1` is the scripted demo (no daemon, no account): there is nothing
+    // to shadow, and booting it would only warn about a missing server_id.
+    if (mock || status !== 'connected') return;
+    const state = useStore.getState();
+    void startShadow({
+      serverId: state.server?.server_id ?? null,
+      anchorSeq: state.lastSeq,
+    });
+  }, [mock, status]);
 
   if (needsProject) return <HostSetup />;
 
