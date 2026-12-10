@@ -27,6 +27,13 @@ import WS from 'ws';
 
 import { FakeE2EServer } from '../../../packages/nini-sdk-ts/scripts/fake-e2e.mjs';
 
+import { installWatchdog } from './_watchdog.mjs';
+
+// T633: bound every test run. This file is the only entry in the package that
+// opens real listening sockets (`http` + `ws`, `listen(0)`), so it is the only
+// place a leaked handle can silently keep the event loop alive forever.
+installWatchdog();
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(here, '..');
 const repoRoot = path.resolve(appRoot, '..', '..');
