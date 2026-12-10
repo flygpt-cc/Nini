@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { formatElapsed } from '../format/time';
 import { t } from '../i18n';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
 import { useLang, useLangChoice } from '../lang/useLang';
@@ -71,6 +72,13 @@ function langLabel(choice: LangChoice): string {
  * 桌面同一套分区（外观 / 连接器 / 导入 / 身份 / 服务），同一组 daemon 接口：
  * `/api/mcp/*`、`/api/import/opencode*`、`/api/identity`、`/api/service/restart`。
  * 只做客户端侧渲染，服务端没有为手机新增任何路由。
+ *
+ * 可达性（QA 2026-12-10, P3）：本页**只在已连接时可达**——入口是 `ConnectionBar`
+ * 的 ⚙，而 `ConnectionBar` 只在 `screen.name !== 'connect'` 时渲染（App.tsx），
+ * 且 `config === null` 会被 App.tsx 的 effect 打回连接页。因此这里不写「未连接
+ * daemon」的降级 UI（那是不可达分支）；`api` 为空的唯一后果是 `request()` 抛错，
+ * 走 notice 显示，不需要第二个空态。若将来加了「断开后仍可进设置」的入口，再把
+ * 降级态加回来。
  */
 export function SettingsScreen({ onBack, address }: { onBack: () => void; address: string }) {
   const { api, state, disconnect } = useStore();
@@ -223,7 +231,7 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
   }, [tab, api, loadServers, loadConfig, loadStatus, loadIdentity]);
 
   const confirmRestart = () =>
-    Alert.alert(t('settings.service.restart'), '', [
+    Alert.alert(t('settings.service.restart'), t('settings.service.restartMessage'), [
       { text: t('action.cancel'), style: 'cancel' },
       {
         text: t('action.confirm'),
@@ -236,7 +244,7 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
     ]);
 
   const confirmDisconnect = () =>
-    Alert.alert(t('settings.service.disconnect'), '', [
+    Alert.alert(t('settings.service.disconnect'), t('settings.service.disconnectMessage'), [
       { text: t('action.cancel'), style: 'cancel' },
       {
         text: t('action.confirm'),
@@ -263,34 +271,37 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
         {busy ? <ActivityIndicator color={colors.muted} size="small" /> : <View style={styles.back} />}
       </View>
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.tabsBar}
-        contentContainerStyle={styles.tabs}
-      >
-        {TABS.map((item) => {
-          const active = item.key === tab;
-          return (
-            <Pressable
-              key={item.key}
-              onPress={() => setTab(item.key)}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: active }}
-              testID={`settings-tab-${item.key}`}
-              style={({ pressed }) => [
-                styles.tab,
-                active ? styles.tabActive : null,
-                pressed ? styles.pressed : null,
-              ]}
-            >
-              <Text style={[styles.tabText, active ? styles.tabTextActive : null]}>
-                {t(item.labelKey)}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+      {/* Section strip. It *wraps* instead of scrolling sideways: in English
+          the five labels are 456pt wide, so a horizontal ScrollView hid
+          `Service` past 390pt with no affordance (QA 2026-12-10, P3). Wrapping
+          keeps every section on screen; Chinese still fits on one 302pt row,
+          so the layout is unchanged there. A plain View has `flexGrow: 0`, so
+          it can never eat the body's height again (QA P1). */}
+      <View style={styles.tabsBar} testID="settings-tabs">
+        <View style={styles.tabs}>
+          {TABS.map((item) => {
+            const active = item.key === tab;
+            return (
+              <Pressable
+                key={item.key}
+                onPress={() => setTab(item.key)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                testID={`settings-tab-${item.key}`}
+                style={({ pressed }) => [
+                  styles.tab,
+                  active ? styles.tabActive : null,
+                  pressed ? styles.pressed : null,
+                ]}
+              >
+                <Text style={[styles.tabText, active ? styles.tabTextActive : null]}>
+                  {t(item.labelKey)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
 
       <ScrollView
         style={styles.body}
@@ -304,8 +315,6 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
             {notice.text}
           </Text>
         ) : null}
-
-        {!api ? <Text style={styles.muted}>{t('settings.notConnected')}</Text> : null}
 
         {tab === 'appearance' ? (
           <View style={styles.section}>
@@ -434,7 +443,9 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>{t('settings.import.status')}</Text>
             <Text style={styles.muted}>
-              {status?.running ? t('settings.import.running') : status?.last_run_at ?? '—'}
+              {status?.running
+                ? t('settings.import.running')
+                : `${t('settings.import.last')} · ${formatElapsed(status?.last_run_at)}`}
             </Text>
             {status?.counts ? (
               <Text style={styles.muted}>
@@ -595,11 +606,14 @@ const makeStyles = (colors: Palette) =>
     backGlyph: { color: colors.text, fontSize: 30, lineHeight: 34 },
     title: { flex: 1, color: colors.text, fontSize: 17, fontWeight: '700' },
     pressed: { opacity: 0.6 },
-    // The section strip is a fixed 42pt band. Without `flexGrow: 0` a horizontal
-    // ScrollView defaults to `flexGrow: 1` and eats every spare point of the
-    // column, pushing the body to the bottom of the screen (QA 2026-12-10, P1).
-    tabsBar: { flexGrow: 0, flexShrink: 0, height: 42 },
-    tabs: { paddingHorizontal: spacing.md, alignItems: 'center', gap: 8 },
+    tabsBar: { flexGrow: 0, flexShrink: 0, paddingTop: 2, paddingBottom: 6 },
+    tabs: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: spacing.md,
+    },
     tab: {
       paddingHorizontal: 14,
       height: 34,

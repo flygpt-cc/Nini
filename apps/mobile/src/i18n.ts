@@ -58,7 +58,15 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.service.workspace': { zh: '工作区', en: 'Workspace' },
   'settings.service.address': { zh: '地址', en: 'Address' },
   'settings.service.restart': { zh: '重启服务', en: 'Restart service' },
+  'settings.service.restartMessage': {
+    zh: '正在运行的任务会被中断，连接会短暂断开后自动恢复。',
+    en: 'Running tasks will be interrupted. The connection drops briefly and then reconnects by itself.',
+  },
   'settings.service.disconnect': { zh: '断开连接', en: 'Disconnect' },
+  'settings.service.disconnectMessage': {
+    zh: '当前设备与工作区的连接会断开，需要重新配对或选择机器后才能继续使用。',
+    en: 'This device will be disconnected from the workspace. Pair again or pick a machine to keep working.',
+  },
   'settings.notConnected': { zh: '未连接 daemon', en: 'Not connected to a daemon' },
   'settings.busy': { zh: '处理中…', en: 'Working…' },
   'settings.error': { zh: '操作失败', en: 'Failed' },

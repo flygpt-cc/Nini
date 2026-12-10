@@ -86,3 +86,38 @@ export function formatRelative(iso: string, now: number = Date.now()): string {
   if (days < 30) return t('time.days', { n: formatNumber(days) });
   return formatStamp(iso);
 }
+
+/**
+ * "How long ago" for a one-off timestamp such as the import status: 刚刚 /
+ * N 分钟前 / N 小时前 / N 天前, then a local date once it is more than a week
+ * old. Unlike `formatRelative` there is no 24h-clock shortcut — `14:07` says
+ * *when*, not *how long ago* — and the day window is a week, matching the
+ * copy「上次导入 2 小时前」(QA 2026-12-10, P3: this panel used to print the raw
+ * `2026-12-04T14:25:23.993499+00:00`).
+ *
+ * A missing or unparseable value returns `—`; it never throws and never
+ * renders `Invalid Date`.
+ */
+export function formatElapsed(iso: string | null | undefined, now: number = Date.now()): string {
+  const timestamp = typeof iso === 'string' ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(timestamp)) return '—';
+  // A clock skew (event in the future) reads as "just now", never as "-3 分钟前".
+  const seconds = Math.max(0, Math.round((now - timestamp) / 1000));
+  if (seconds < 60) return t('time.justNow');
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return t('time.minutes', { n: formatNumber(minutes) });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t('time.hours', { n: formatNumber(hours) });
+  const days = Math.floor(hours / 24);
+  if (days <= 7) return t('time.days', { n: formatNumber(days) });
+  try {
+    return new Intl.DateTimeFormat(locale(), {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    }).format(new Date(timestamp));
+  } catch {
+    const date = new Date(timestamp);
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+}
