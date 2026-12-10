@@ -128,6 +128,11 @@ export interface WriteSink {
   enqueueLocal(mutations: Mutation[]): void;
   advance(seq: number): void;
   flushNow(): Promise<{ kind: string }>;
+  /**
+   * T627: rows the sink's storage parked instead of writing. Optional so a
+   * test fake that has no such counter simply omits it (reported as zero).
+   */
+  quarantine?(): { dropped_total: number; dropped_by_reason: Record<string, number>; last_error: string | null };
 }
 
 export interface SyncEngineOptions {
@@ -157,6 +162,20 @@ export interface SyncStats {
   backfills: number;
   deferred: number;
   last_error: string | null;
+  /**
+   * Frame-level quarantine from `event-apply` (§5.1): shapes that failed
+   * `validateFrame`. Diagnostics only — never a data source.
+   */
+  quarantined: number;
+  /**
+   * Write-level parking (T627): rows the storage refused to persist (invalid
+   * timestamp / unserializable). The cursor still advanced; these entities are
+   * absent locally until the next snapshot/resync repairs them.
+   */
+  dropped_total: number;
+  dropped_by_reason: Record<string, number>;
+  /** Fixed-format last parking line, or `null`. */
+  dropped_last_error: string | null;
 }
 
 export interface SyncStartResult {
@@ -235,6 +254,7 @@ export class SyncEngine {
   }
 
   get stats(): SyncStats {
+    const drops = this.#sink.quarantine?.();
     return {
       gap_count: this.#stats.gap_count,
       recovery_ms: this.#stats.recovery_ms,
@@ -246,6 +266,10 @@ export class SyncEngine {
       backfills: this.#stats.backfills,
       deferred: this.#stats.deferred,
       last_error: this.#stats.last_error,
+      quarantined: this.#applier?.stats.quarantined ?? 0,
+      dropped_total: drops?.dropped_total ?? 0,
+      dropped_by_reason: drops?.dropped_by_reason ?? {},
+      dropped_last_error: drops?.last_error ?? null,
     };
   }
 

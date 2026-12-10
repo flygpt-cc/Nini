@@ -24,7 +24,7 @@ import {
   withoutIdentityKey,
 } from '../domain/types';
 import type { PartIdentityStats } from '../domain/types';
-import { normalizeTimestamps } from '../kernel/timestamps';
+import { InvalidTimestampError, normalizeTimestamps } from '../kernel/timestamps';
 // The slot allocator lives in `application/` (§7.2: `host-registry` is the only
 // module that decides a slot). This is the single edge from the SQLite adapter
 // to it, and it is deliberate: the alternative — a second copy of the allocator
@@ -269,6 +269,67 @@ const SEARCH_EPOCH_META_KEY = 'search_epoch';
  */
 const MAX_CASCADE_HINTS = 4096;
 
+/**
+ * Why a mutation was **parked** instead of persisted (T627).
+ *
+ *   - `invalid-timestamp` — a `*_at` field that `normalizeTimestamps` refuses
+ *     (`kernel/timestamps`): the value cannot be a canonical instant;
+ *   - `unserializable` — the document cannot become a JSON blob (BigInt /
+ *     circular reference / function / symbol; the reject list of the design's
+ *     value-fidelity rule — `Date/undefined/NaN/Map/Set/BigInt/function/symbol`).
+ *
+ * Neither is an infrastructure failure: the row simply is not writable, and the
+ * **cursor still advances** past it (see `#commitEvents` — "skipping a row is not
+ * skipping a watermark"). The next snapshot/resync repairs the local gap; the
+ * row is never guessed at (same discipline as T624's no-guess cascade).
+ */
+export type WriteDropReason = 'invalid-timestamp' | 'unserializable';
+
+/** One parked mutation, bounded in memory for diagnostics (never a data source). */
+export interface WriteQuarantineSample {
+  host: string;
+  store: StoreName;
+  /** The business key of the dropped entity, when it has one. */
+  entity: string | null;
+  reason: WriteDropReason;
+  /** The offending field name, for `invalid-timestamp` only. */
+  field: string | null;
+  /** Fixed-format one-liner — the same text as `last_error` for this drop. */
+  detail: string;
+}
+
+/**
+ * The write-path parking counters (T627). **In memory only, with no DDL**: a
+ * durable quarantine would need a queue that grows without bound, and this
+ * schema just landed at v4 — a table now would be a v5 for a diagnostic. The
+ * samples are bounded at 100 (same cap as the frame-level quarantine of §5.1).
+ */
+export interface WriteQuarantineStats {
+  dropped_total: number;
+  dropped_by_reason: Record<WriteDropReason, number>;
+  samples: WriteQuarantineSample[];
+  last_error: string | null;
+}
+
+/**
+ * The strict-mode twin of a parking decision: with `strictWrite` on (or
+ * `NINI_STRICT_WRITE=1`), a bad document fails the batch again, exactly the
+ * pre-T627 behaviour. It exists so a test can prove the tolerance is load-bearing
+ * ("turn parking back into a throw and the acceptance case goes red").
+ */
+export class UnserializableDocumentError extends Error {
+  readonly reason: string;
+
+  constructor(reason: string) {
+    super(`unserializable document (${reason})`);
+    this.name = 'UnserializableDocumentError';
+    this.reason = reason;
+  }
+}
+
+/** Bound on the in-memory parking samples (mirrors `event-apply`'s 100-ring). */
+const MAX_WRITE_QUARANTINE_SAMPLES = 100;
+
 /** The product switch of §6.2. `off` means "probe, but never create the table". */
 export type SearchScope = 'full' | 'onDemand' | 'off';
 
@@ -388,6 +449,17 @@ export interface SqliteStorageOptions {
    * `open()` throw with the name of the offline script instead.
    */
   autoMigrate?: boolean;
+  /**
+   * T627: make a bad document fail the batch again (the pre-tolerance
+   * behaviour). Default `false` = **park** the offending mutation, record it in
+   * `writeQuarantine()`, and still advance the cursor, so one poison frame can
+   * never wedge the whole stream.
+   *
+   * Also settable with `NINI_STRICT_WRITE=1` (the option wins when both are
+   * present). It exists only so a test can show the acceptance case going red
+   * when parking is disabled — production never sets it.
+   */
+  strictWrite?: boolean;
   /** Called by `close()`; the Node entry closes its driver here. */
   onClose?: () => void | Promise<void>;
   /**
@@ -472,6 +544,18 @@ interface Entry {
   key: string;
   doc: Doc;
   identity?: string | null;
+  /**
+   * The JSON text that will land in the `doc` column, serialized **once** by
+   * `#prepareForCommit` on the event path and reused by `#rowValues` (T627).
+   * `put()` never goes through the preparer, so it has none and `#rowValues`
+   * falls back to an on-the-spot `JSON.stringify` — the pre-T627 behaviour.
+   *
+   * Critically this is the JSON of the object `#rowValues` actually stores:
+   * for `parts` that is `withoutPartColumnFields(entry.doc)`, **not**
+   * `entry.doc` (the merge fields live in columns). Caching `entry.doc` here
+   * would make the stored `doc` disagree with the live write path.
+   */
+  docJson?: string;
 }
 
 export class SqliteStorage implements StoragePort {
@@ -482,6 +566,23 @@ export class SqliteStorage implements StoragePort {
   readonly #quotaBytes: number;
   readonly #autoMigrate: boolean;
   readonly #pushdown: boolean;
+  /**
+   * T627: when `true`, a bad document re-throws (pre-tolerance behaviour). The
+   * default is `false` — park the mutation, keep the batch and the cursor.
+   */
+  readonly #strictWrite: boolean;
+  /**
+   * T627: in-memory write-path quarantine. Counters + a bounded sample ring +
+   * one fixed-format `last_error`; exposed through `writeQuarantine()`.
+   */
+  readonly #writeQuarantine = {
+    dropped_by_reason: { 'invalid-timestamp': 0, unserializable: 0 } as Record<
+      WriteDropReason,
+      number
+    >,
+    samples: [] as WriteQuarantineSample[],
+    last_error: null as string | null,
+  };
   readonly #maxSlots: number;
   readonly #onHostSlotEvent?: (event: HostSlotEvent) => void;
   readonly #onClose?: () => void | Promise<void>;
@@ -601,6 +702,7 @@ export class SqliteStorage implements StoragePort {
     this.#quotaBytes = options.quotaBytes ?? 0;
     this.#autoMigrate = options.autoMigrate ?? true;
     this.#pushdown = options.pushdown ?? true;
+    this.#strictWrite = options.strictWrite ?? strictWriteFromEnv();
     this.#maxSlots = options.maxSlots ?? MAX_SLOTS;
     // The counter is the storage's own fact about itself (C15), so the wrapper is
     // installed even when the caller passes no sink — otherwise
@@ -644,6 +746,28 @@ export class SqliteStorage implements StoragePort {
    */
   get stats(): PartIdentityStats {
     return { ...this.#identity };
+  }
+
+  /**
+   * Rows this database refused to persist **by design** (T627): an invalid
+   * timestamp or an un-JSON-able document. They are parked, not failed — the
+   * rest of the batch and the cursor still commit — so a single poison frame on
+   * a reconnecting socket cannot wedge the stream for ever.
+   *
+   * This is **memory + counters only** (no DDL, no table): a durable quarantine
+   * would be an unbounded queue, and the durable repair is the next
+   * snapshot/resync, which will simply not contain the broken row. The counters
+   * make the loss observable; the bounded sample ring says which entity it was.
+   */
+  writeQuarantine(): WriteQuarantineStats {
+    return {
+      dropped_total:
+        this.#writeQuarantine.dropped_by_reason['invalid-timestamp'] +
+        this.#writeQuarantine.dropped_by_reason.unserializable,
+      dropped_by_reason: { ...this.#writeQuarantine.dropped_by_reason },
+      samples: this.#writeQuarantine.samples.map((sample) => ({ ...sample })),
+      last_error: this.#writeQuarantine.last_error,
+    };
   }
 
   /** Exposed for diagnostics/tests: the driver this instance talks to. */
@@ -1337,6 +1461,11 @@ export class SqliteStorage implements StoragePort {
       search: (query: SearchQuery) => this.#search(host, query),
       requestIndex: (sessionId: string) => this.#requestIndex(host, sessionId),
     };
+    // The write-path gauges are **not** part of `HostStorage` (the port is the
+    // data contract). Attach them so a writer holding only the view (write-behind)
+    // can read what it asked storage to persist — a duck-typed diagnostic, never
+    // something a data caller reaches through the port.
+    Object.assign(view, { writeQuarantine: () => this.writeQuarantine() });
     this.#views.set(host, view);
     return view;
   }
@@ -1691,7 +1820,13 @@ export class SqliteStorage implements StoragePort {
    * column would turn that into a failed *business* write.
    */
   #rowValues(store: StoreName, entry: Entry, host: HostId): SqlValue[] {
-    const doc = store === 'parts' ? withoutPartColumnFields(entry.doc) : entry.doc;
+    // The `doc` column JSON. The event path already produced it in
+    // `#prepareForCommit` (`entry.docJson`: one stringify, reused here); `put()`
+    // has no cache and stringifies now, exactly as before. Either way the
+    // serialized object is the same one: `parts` strips its column-owned fields.
+    const docJson =
+      entry.docJson ??
+      JSON.stringify(store === 'parts' ? withoutPartColumnFields(entry.doc) : entry.doc);
     const computed =
       store === 'parts'
         ? {
@@ -1707,7 +1842,7 @@ export class SqliteStorage implements StoragePort {
           }
         : undefined;
     return this.#tables(store).map(({ name }) => {
-      if (name === 'doc') return JSON.stringify(doc);
+      if (name === 'doc') return docJson;
       if (computed && name in computed) return (computed as Record<string, SqlValue>)[name];
       if (name === 'storage_key' && STORAGE_KEY_STORES.has(store)) return entry.key;
       if (name === 'host_id' && HOST_SCOPED_STORES.has(store)) return String(host);
@@ -1797,6 +1932,106 @@ export class SqliteStorage implements StoragePort {
     return identity === null
       ? { ...entry, doc: withoutIdentityKey(entry.doc), identity: null }
       : { ...entry, identity };
+  }
+
+  /**
+   * Prepare one `commitEvents` mutation, classifying the *data* failures that
+   * T627 tolerates instead of throwing.
+   *
+   * Only two kinds are parked, and both are "the row is unwritable", not "the
+   * database is broken":
+   *
+   *   - `InvalidTimestampError` from `#stamp` (a `*_at` that cannot be a
+   *     canonical instant);
+   *   - a document `JSON.stringify` throws on (BigInt / circular structure).
+   *
+   * The serialization check is **the write itself, not a second walk** (T627
+   * perf): `#rowValues` already stringifies this exact object for the `doc`
+   * column, so we stringify it **once** here and hand the text down via
+   * `entry.docJson`. The previous implementation pre-scanned every field with a
+   * recursive visitor and then stringified again — a measured +11% p50 on the
+   * 20-row `parts` batch, with nothing to show for it.
+   *
+   * Note what is *parked* vs merely *dropped*: `JSON.stringify` silently drops
+   * `function` / `symbol` values and has always done so on every adapter; that is
+   * pre-existing platform behaviour, not this card's target. This card parks the
+   * documents that make `JSON.stringify` **throw** (BigInt / a cycle), because
+   * those are what poisoned the transaction. Reporting function/symbol as an
+   * error would need a separate explicit schema check, out of scope here.
+   *
+   * Anything else propagates: a programming error (missing key path, a broken
+   * executor) must still fail the whole call, and a missing `doc` on a `put` is
+   * caught by the caller as the structural error it is.
+   */
+  #prepareForCommit(
+    host: HostId,
+    store: StoreName,
+    doc: Doc,
+  ):
+    | { entry: Entry; drop?: undefined; error?: undefined }
+    | { entry?: undefined; drop: { reason: WriteDropReason; field: string | null; detail: string }; error: Error } {
+    let entry: Entry;
+    try {
+      entry = store === 'parts' ? this.#preparePart(host, doc) : this.#prepareOne(host, store, doc);
+    } catch (error) {
+      if (error instanceof InvalidTimestampError) {
+        // The message already names the field and the original value; reuse it
+        // verbatim so the fixed `last_error` and the sample agree.
+        return {
+          drop: { reason: 'invalid-timestamp', field: error.field, detail: error.message },
+          error,
+        };
+      }
+      throw error;
+    }
+    try {
+      // Serialize **exactly** the object `#rowValues` stores in the `doc` column.
+      // For `parts` that is `withoutPartColumnFields(entry.doc)` — the column-
+      // owned fields (`text`/`state`/`tool`/`alias_ids`/…) are dropped first —
+      // not `entry.doc` itself. Same object shape as `#rowValues`, so the cache
+      // cannot drift from the real write.
+      entry.docJson = JSON.stringify(
+        store === 'parts' ? withoutPartColumnFields(entry.doc) : entry.doc,
+      );
+    } catch (error) {
+      const reason = serializationReason(error);
+      const failure = new UnserializableDocumentError(reason);
+      return {
+        drop: { reason: 'unserializable', field: null, detail: failure.message },
+        error: failure,
+      };
+    }
+    return { entry };
+  }
+
+  /**
+   * Record a parked mutation. Bounded (≤100 samples, oldest evicted) and
+   * memory-only — see `writeQuarantine()`. `last_error` is a **fixed-format**
+   * line, never `String(error)`, so an operator can grep it.
+   */
+  #recordDrop(
+    host: HostId,
+    store: StoreName,
+    entity: string | null,
+    drop: { reason: WriteDropReason; field: string | null },
+  ): void {
+    this.#writeQuarantine.dropped_by_reason[drop.reason] += 1;
+    const detail =
+      drop.reason === 'invalid-timestamp'
+        ? `${drop.reason}: store=${store} key=${entity ?? '-'}${drop.field ? ` field=${drop.field}` : ''}`
+        : `${drop.reason}: store=${store} key=${entity ?? '-'}`;
+    this.#writeQuarantine.last_error = detail;
+    this.#writeQuarantine.samples.push({
+      host: String(host),
+      store,
+      entity,
+      reason: drop.reason,
+      field: drop.field,
+      detail,
+    });
+    if (this.#writeQuarantine.samples.length > MAX_WRITE_QUARANTINE_SAMPLES) {
+      this.#writeQuarantine.samples.shift();
+    }
   }
 
   /**
@@ -2112,21 +2347,36 @@ export class SqliteStorage implements StoragePort {
         const doc = mutation.doc as Doc;
         const raw = mutation.key || docKey(mutation.store, doc);
         if (!raw) throw new Error(`commitEvents: key is required for ${mutation.store}`);
+
+        // T627: a document that cannot be written is **parked**, not thrown —
+        // the rest of the batch commits and (crucially) so does the cursor.
+        // "Skipping a row is not skipping a watermark": the poisoned entity is
+        // simply absent locally and the next snapshot/resync repairs it. In
+        // strict mode (`NINI_STRICT_WRITE` / `strictWrite`) this re-throws and
+        // the transaction rolls back, which is exactly the old pathology — that
+        // is why it is a test-only switch, not the production default.
+        const prepared = this.#prepareForCommit(host, mutation.store, doc);
+        if (prepared.drop) {
+          if (this.#strictWrite) throw prepared.error;
+          this.#recordDrop(host, mutation.store, raw, prepared.drop);
+          continue;
+        }
+
         if (pendingStore !== mutation.store) {
           await flush();
           pendingStore = mutation.store;
         }
+        // Only a mutation that will actually be written may mark its session
+        // dirty or leave a tombstone hint: a parked row must not tell the
+        // indexer to rebuild a session it never wrote (T627) and must not feed a
+        // deletion that did not happen.
         if (markDirty && mutation.store === 'parts' && typeof doc.session_id === 'string') {
           dirtySessions.add(doc.session_id);
         }
         if (mutation.store === 'sessions' || mutation.store === 'messages') {
           this.#noteDeletion(host, mutation.store, doc);
         }
-        pending.push(
-          mutation.store === 'parts'
-            ? this.#preparePart(host, doc)
-            : this.#prepareOne(host, mutation.store, doc),
-        );
+        pending.push(prepared.entry);
       }
       await flush();
 
@@ -2818,6 +3068,29 @@ function zeroPurgeCounts(): Record<PurgeStore, number> {
     read_cursors: 0,
     scroll_anchors: 0,
   };
+}
+
+/**
+ * T627 strict-mode switch. Read through `globalThis` so this module stays free
+ * of Node typings (`tsconfig` has `types: []`), and so a browser/Hermes build
+ * simply sees `undefined` rather than a `ReferenceError`.
+ */
+function strictWriteFromEnv(): boolean {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  return env?.NINI_STRICT_WRITE === '1';
+}
+
+/**
+ * A stable tag for *why* `JSON.stringify` threw, for the query/diagnostics line.
+ * We no longer walk the document ourselves (T627 perf): the thrown `TypeError`
+ * already says it, and a stable `bigint` / `circular` tag is all the sample needs.
+ * Anything unrecognized is `unserializable` — the batch is parked either way.
+ */
+function serializationReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  if (/circular/i.test(message)) return 'circular';
+  if (/bigint/i.test(message)) return 'bigint';
+  return 'unserializable';
 }
 
 /** A value the driver can bind. `undefined` is a bug, never a NULL. */

@@ -87,6 +87,27 @@ export interface WriteBehindStats {
   degraded: boolean;
   /** Last `upToSeq` handed to `commitEvents` — this host's own watermark. */
   persisted_seq: number;
+  /**
+   * T627: rows the storage **parked** instead of writing (an invalid timestamp
+   * or an un-JSON-able document). They are not failures — `commitEvents`
+   * succeeded and the cursor advanced — but the entity is absent locally and
+   * will be repaired by the next snapshot/resync. Read from the storage view;
+   * zero on an end that has no such counter.
+   */
+  dropped_total: number;
+  dropped_by_reason: Record<string, number>;
+  last_drop_error: string | null;
+}
+
+/**
+ * The write-path parking report (T627), structurally mirrored from
+ * `SqliteStorage#writeQuarantine()` so `application` never imports
+ * `infrastructure` (the arrow only points downward).
+ */
+export interface WriteDropReport {
+  dropped_total: number;
+  dropped_by_reason: Record<string, number>;
+  last_error: string | null;
 }
 
 export interface FlushResult {
@@ -165,6 +186,7 @@ export class WriteBehind {
   }
 
   get stats(): WriteBehindStats {
+    const drops = this.#dropReport();
     return {
       pending: this.#queue.size,
       pending_advance: this.#advanceSeq > this.#lastUpTo ? this.#advanceSeq : null,
@@ -174,7 +196,36 @@ export class WriteBehind {
       consecutive_failures: this.#stats.consecutive_failures,
       degraded: this.#stats.degraded,
       persisted_seq: this.#lastUpTo,
+      dropped_total: drops?.dropped_total ?? 0,
+      dropped_by_reason: drops?.dropped_by_reason ?? {},
+      last_drop_error: drops?.last_error ?? null,
     };
+  }
+
+  /**
+   * T627: rows the storage parked instead of writing. Exposed as a method (not
+   * only inside `stats`) so a `SyncEngine` sink can report it without knowing
+   * the storage type. `undefined`/no counter reads as an empty report.
+   */
+  quarantine(): WriteDropReport {
+    const report = this.#dropReport();
+    return {
+      dropped_total: report?.dropped_total ?? 0,
+      dropped_by_reason: report?.dropped_by_reason ?? {},
+      last_error: report?.last_error ?? null,
+    };
+  }
+
+  /**
+   * Duck-typed read of the storage view's parking counters. The `HostStorage`
+   * port deliberately carries no diagnostic surface, and `write-behind` must not
+   * import `infrastructure`; so this is a structural probe — a storage that has
+   * no such counter (memory/IndexedDB today) simply reports nothing.
+   */
+  #dropReport(): WriteDropReport | undefined {
+    const reader = (this.#view as unknown as { writeQuarantine?: () => WriteDropReport })
+      .writeQuarantine;
+    return typeof reader === 'function' ? reader.call(this.#view) : undefined;
   }
 
   get degraded(): boolean {

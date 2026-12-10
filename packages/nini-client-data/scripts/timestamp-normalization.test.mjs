@@ -43,6 +43,8 @@ const {
   IndexedDbStorage,
   InvalidTimestampError,
   MemoryStorage,
+  NodeSqlExecutor,
+  SqliteStorage,
   createNodeSqliteStorage,
   isTimestampField,
   normalizeTimestamp,
@@ -402,8 +404,52 @@ test('sqlite: an invalid timestamp is refused and its sort column stays NULL', a
   await storage.close();
 });
 
-test('sqlite: commitEvents is atomic around a refused document', async () => {
+test('sqlite: put() is atomic around a refused document', async () => {
   const storage = createNodeSqliteStorage({ path: ':memory:', now: () => NOW });
+  await storage.open(scope);
+  const view = storage.for(HOST0);
+  await assert.rejects(
+    () =>
+      view.put('messages', [{ ...message('m_iso_ms'), id: 'm_good' }, BAD]),
+    (error) => error instanceof InvalidTimestampError,
+  );
+  assert.equal(await view.count('messages'), 0, 'neither the good nor the bad row was written');
+  await storage.close();
+});
+
+/**
+ * T627 changes the **event** path only: `commitEvents` parks the bad document
+ * and still commits the rest *and* the cursor ("skipping a row is not skipping
+ * a watermark"). `put()` above keeps the whole-call rejection, because a direct
+ * caller gets a synchronous error it can handle.
+ */
+test('sqlite: commitEvents parks a refused document and still advances the cursor', async () => {
+  const storage = createNodeSqliteStorage({ path: ':memory:', now: () => NOW });
+  await storage.open(scope);
+  const view = storage.for(HOST0);
+  await view.commitEvents(
+    [
+      { store: 'messages', key: 'm_ok', op: 'put', doc: message('m_iso_ms') },
+      { store: 'messages', key: 'm_bad', op: 'put', doc: BAD },
+    ],
+    1,
+  );
+  assert.equal(await view.count('messages'), 1, 'the good row landed');
+  assert.equal(await view.get('messages', 'm_bad'), undefined, 'the bad row was parked, not written');
+  assert.equal((await view.getCursor()).applied_seq, 1, 'the cursor advanced past the poison');
+  const quarantine = storage.writeQuarantine();
+  assert.equal(quarantine.dropped_by_reason['invalid-timestamp'], 1);
+  assert.equal(quarantine.samples[0].entity, 'm_bad', 'the parked entity is named');
+  assert.equal(quarantine.samples[0].field, 'created_at', 'the offending field is named');
+  await storage.close();
+});
+
+test('sqlite: strict mode reproduces the old whole-batch rejection', async () => {
+  const storage = new SqliteStorage({
+    executor: new NodeSqlExecutor({ path: ':memory:' }),
+    now: () => NOW,
+    strictWrite: true,
+  });
   await storage.open(scope);
   const view = storage.for(HOST0);
   await assert.rejects(
@@ -417,7 +463,7 @@ test('sqlite: commitEvents is atomic around a refused document', async () => {
       ),
     (error) => error instanceof InvalidTimestampError,
   );
-  assert.equal(await view.count('messages'), 0, 'neither the good nor the bad row was written');
+  assert.equal(await view.count('messages'), 0, 'strict mode rolls the batch back');
   assert.equal(await view.getCursor(), undefined, 'and the cursor did not move either');
   await storage.close();
 });
