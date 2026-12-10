@@ -19,11 +19,24 @@ export type {
   CursorMode,
   HostId,
   Mutation,
+  PartIdentityStats,
   ScanQuery,
   SessionBundle,
   StoreName,
 } from './domain/types';
-export { HOST0, KEY_PATHS, STORE_NAMES, STREAM_ID, docKey, isTombstone } from './domain/types';
+export {
+  HOST0,
+  KEY_PATHS,
+  STORE_NAMES,
+  STREAM_ID,
+  docKey,
+  emptyPartIdentityStats,
+  isTombstone,
+  keepAliasIds,
+  mergePartIdentity,
+  partIdentityKey,
+  withoutIdentityKey,
+} from './domain/types';
 
 export type { HostStorage, StoragePort } from './domain/ports';
 export type {
@@ -169,9 +182,12 @@ export {
   comparePending,
   compareTranscript,
   decodeCursor,
+  defaultComparator,
   defaultOrderBy,
   encodeCursor,
+  encodePartsCursor,
   matchesWhere,
+  partsRowsAfter,
   rowsAfter,
   specKey,
 } from './domain/query-model';

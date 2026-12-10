@@ -14,9 +14,12 @@ import {
   assertLimit,
   compareByOrder,
   compareTranscript,
+  defaultComparator,
   defaultOrderBy,
   encodeCursor,
+  encodePartsCursor,
   matchesWhere,
+  partsRowsAfter,
   rowsAfter,
   specKey,
 } from '../domain/query-model';
@@ -424,13 +427,23 @@ export class QueryEngine {
   }
 
   #selectRows(spec: QuerySpec, version: string): QueryResult<Doc> {
+    // `parts` is the one store whose order is a comparator, not a field: the
+    // protocol has no `ordinal`, and `compareParts` sorts `oc_msg_x:2` before
+    // `oc_msg_x:10` where a plain id string compare gets it backwards.
+    const partsOrder = spec.store === 'parts' && spec.orderBy === undefined;
     const orderBy: OrderBy = spec.orderBy ?? defaultOrderBy(spec.store);
-    const comparator: Comparator = (a, b) => compareByOrder(a, b, orderBy);
+    const comparator: Comparator = spec.orderBy
+      ? (a, b) => compareByOrder(a, b, spec.orderBy as OrderBy)
+      : defaultComparator(spec.store);
     const rows = [...this.#storeFor(spec.store).values()]
       .filter((doc) => matchesWhere(doc, spec.where))
       .sort(comparator);
     const total = rows.length;
-    const window = spec.before ? rowsAfter(rows, spec.before, orderBy) : rows;
+    const window = spec.before
+      ? partsOrder
+        ? partsRowsAfter(rows, spec.before)
+        : rowsAfter(rows, spec.before, orderBy)
+      : rows;
     const items = spec.limit === undefined ? window : window.slice(0, spec.limit);
     const last = items[items.length - 1];
     return {
@@ -438,7 +451,13 @@ export class QueryEngine {
       items,
       total,
       has_more: items.length < window.length,
-      cursor: last ? encodeCursor(last[orderBy.field], last.id) : null,
+      // `parts` pages on the pair its comparator orders by, everything else on
+      // `[sortValue, id]`.
+      cursor: last
+        ? partsOrder
+          ? encodePartsCursor(last)
+          : encodeCursor(last[orderBy.field], last.id)
+        : null,
       version,
     };
   }

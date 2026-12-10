@@ -281,7 +281,7 @@ test('messages map the per-session id sequence and the compared fields', () => {
   assert.deepEqual(candidate(snapshot, 'session:ses_1', 'message_id_seq').left, ['msg_1', 'msg_2']);
 });
 
-test('parts map ordinal from render order, text raw, and matching digests', () => {
+test('parts map render order, text raw, and matching digests', () => {
   const state = oldState({
     parts: { msg_1: ['prt_a', 'prt_b'] },
     partById: {
@@ -302,7 +302,17 @@ test('parts map ordinal from render order, text raw, and matching digests', () =
   assert.equal(snapshot.parts[0].text_sha256, clientData.sha256Hex('hi'));
   assert.equal(snapshot.parts[0].text_sha256, readOld.textDigest('hi'));
 
-  assert.equal(candidate(snapshot, 'part:prt_a', 'ordinal').left, 0);
+  // The gate compares the parts of one message as an ordered id sequence
+  // (`part_order`), not as a per-row `ordinal` — `ordinal` is not in the
+  // protocol, so the old unit compared `undefined` on both sides and was blind
+  // to a swap (S0/2c). The render order above is still what this side reports,
+  // and it is what the digest pins.
+  const order = candidate(snapshot, 'parts:msg_1', 'part_order');
+  assert.ok(order, 'one order unit per message');
+  assert.equal(
+    order.left,
+    clientData.sha256Hex(JSON.stringify({ canonical: ['prt_a', 'prt_b'], observed: ['prt_a', 'prt_b'] })),
+  );
   assert.equal(candidate(snapshot, 'part:prt_a', 'text_sha256').left, clientData.sha256Hex('hi'));
   assert.deepEqual(candidate(snapshot, 'parts:*', 'id_set').left, ['prt_a', 'prt_b']);
 });

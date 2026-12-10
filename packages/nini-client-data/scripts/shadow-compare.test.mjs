@@ -87,8 +87,8 @@ function snapshot(overrides = {}) {
       { id: 'm3', session_id: 's2', created_at: T(3), role: 'user', completed_seq: 3 },
     ],
     parts: [
-      { id: 'p1', session_id: 's1', message_id: 'm1', ordinal: 0, text: 'abc', state: { k: 1 } },
-      { id: 'p2', session_id: 's1', message_id: 'm2', ordinal: 0, text: 'def', state: { k: 2 } },
+      { id: 'p1', session_id: 's1', message_id: 'm1', text: 'abc', state: { k: 1 } },
+      { id: 'p2', session_id: 's1', message_id: 'm2', text: 'def', state: { k: 2 } },
     ],
     session_runtime: [{ session_id: 's1', phase: 'running', turn_key: 't1' }],
     stream_cursors: [{ stream_id: 'global', applied_seq: 10, persisted_seq: 10 }],
@@ -163,7 +163,9 @@ test('candidateSamples covers every §11.2 collection and field', () => {
   assert.ok(fields.has('sessions:list_order_top50'));
   assert.ok(fields.has('session:message_id_seq'));
   assert.ok(fields.has('parts:id_set'));
-  // 10 session + 11 message + 7 part + 2 runtime + 2 cursor units.
+  assert.ok(fields.has('parts:part_order'), 'parts order is a unit of its own');
+  // 10 session + 11 message + (1 id_set + 2 orders + 2×2 fields) part + 2 runtime
+  // + 2 cursor units.
   assert.equal(rows.length, 32);
   // The top-50 order derives from pinned_at then updated_at (§4.4).
   const order = rows.find((row) => row.field === 'list_order_top50');
@@ -244,8 +246,8 @@ test('an entity present on only one side is uncomparable — never a pass', asyn
 test('parts text is compared by SHA-256, so same-length edits are caught', async () => {
   const next = snapshot({
     parts: [
-      { id: 'p1', session_id: 's1', message_id: 'm1', ordinal: 0, text: 'abd', state: { k: 1 } },
-      { id: 'p2', session_id: 's1', message_id: 'm2', ordinal: 0, text: 'def', state: { k: 2 } },
+      { id: 'p1', session_id: 's1', message_id: 'm1', text: 'abd', state: { k: 1 } },
+      { id: 'p2', session_id: 's1', message_id: 'm2', text: 'def', state: { k: 2 } },
     ],
   });
   const { gate, timer } = gateFor(next, snapshot());
@@ -256,6 +258,57 @@ test('parts text is compared by SHA-256, so same-length edits are caught', async
   assert.equal(gate.verdict().verdict, 'rollback');
 });
 
+test('parts order is its own unit: the same rows in the opposite order is a mismatch', async () => {
+  // Same ids, same text, same state — *only* the emitted order differs, which
+  // every per-field unit is blind to. This is the drift the old `ordinal`
+  // comparison hid (it read a field the protocol does not have, so both sides
+  // compared `undefined` and the window stayed green).
+  const ordered = snapshot({
+    parts: [
+      { id: 'p1', session_id: 's1', message_id: 'm1', text: 'abc', state: { k: 1 } },
+      { id: 'p2', session_id: 's1', message_id: 'm1', text: 'def', state: { k: 2 } },
+    ],
+  });
+  const reversed = snapshot({ parts: [...ordered.parts].reverse() });
+
+  const writer = memoryMismatchWriter();
+  const { gate, timer } = gateFor(reversed, ordered, { writeMismatch: writer.write });
+  gate.noteEvent();
+  await timer.advance(500);
+
+  const [window] = gate.windows;
+  assert.equal(window.mismatch, 1, 'exactly the order unit diverges');
+  assert.equal(window.uncomparable, 0);
+  assert.equal(window.passed, false);
+  assert.equal(gate.verdict().verdict, 'rollback');
+
+  const [sample] = writer.samples;
+  assert.equal(sample.entity_id, 'parts:m1', 'one order unit per message');
+  assert.equal(sample.field, 'part_order');
+  assert.notEqual(sample.left_digest, sample.right_digest);
+  assert.equal(JSON.stringify(sample).includes('abc'), false, 'no transcript text leaves the gate');
+});
+
+test('the same parts in the same order are equal, whatever the ids look like', () => {
+  const parts = [
+    { id: 'oc_msg_x:2', session_id: 's1', message_id: 'm1', text: 'a', state: { k: 1 } },
+    { id: 'oc_msg_x:10', session_id: 's1', message_id: 'm1', text: 'b', state: { k: 2 } },
+  ];
+  const units = candidateSamples(snapshot({ parts }), snapshot({ parts }));
+  const order = units.find((unit) => unit.field === 'part_order');
+  assert.ok(order, 'the parts order unit exists');
+  assert.equal(order.entity_id, 'parts:m1');
+  assert.equal(order.left, order.right, 'identical sequences hash the same');
+
+  // `...:2` and `...:10` in canonical order hash differently from the reversed
+  // pair, so a store that swaps them cannot pass on equality of content.
+  const swapped = candidateSamples(
+    snapshot({ parts: [parts[1], parts[0]] }),
+    snapshot({ parts }),
+  ).find((unit) => unit.field === 'part_order');
+  assert.notEqual(swapped.left, swapped.right);
+});
+
 test('an undecryptable field counts as uncomparable, not as equal', async () => {
   const next = snapshot({
     parts: [
@@ -263,11 +316,10 @@ test('an undecryptable field counts as uncomparable, not as equal', async () => 
         id: 'p1',
         session_id: 's1',
         message_id: 'm1',
-        ordinal: 0,
         text: { __unavailable: 'decrypt-failed' },
         state: { k: 1 },
       },
-      { id: 'p2', session_id: 's1', message_id: 'm2', ordinal: 0, text: 'def', state: { k: 2 } },
+      { id: 'p2', session_id: 's1', message_id: 'm2', text: 'def', state: { k: 2 } },
     ],
   });
   const { gate, timer } = gateFor(next, snapshot());

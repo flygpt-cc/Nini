@@ -1,12 +1,12 @@
 /**
  * A small IndexedDB double for the `storage-indexeddb` tests.
  *
- * It implements only the surface `IndexedDbStorage` uses: `open` +
+ * The fake implements only the surface `IndexedDbStorage` uses: `open` +
  * `onupgradeneeded` (including version bumps and `deleteObjectStore`),
  * `createObjectStore` / `createIndex`, `transaction`,
- * `objectStore().put/get/getAll/delete/clear/count`, and `oncomplete` /
- * `onerror` / `onabort`. It is faithful on the two properties the storage
- * contract leans on:
+ * `objectStore().put/get/getAll/delete/clear/count` + `index().get/getAll`, and
+ * `oncomplete` / `onerror` / `onabort`. It is faithful on the two properties the
+ * storage contract leans on:
  *
  *   1. a transaction is a unit — writes are staged and only applied on
  *      `complete`; `abort()` (or a failed request) discards them, and a new
@@ -336,8 +336,52 @@ export function createFakeIndexedDB() {
       if (writes && writes.has(id)) return writes.get(id) ?? undefined;
       return meta.docs.get(id);
     };
+    /** Base rows overlaid with this transaction's staged writes. */
+    const rows = () => {
+      const merged = new Map(meta.docs);
+      const writes = tx._writes.get(storeName);
+      if (writes) {
+        for (const [key, doc] of writes) {
+          if (doc === null) merged.delete(key);
+          else merged.set(key, doc);
+        }
+      }
+      return merged;
+    };
 
     return {
+      index(indexName) {
+        const spec = meta.indexes.get(indexName);
+        if (!spec) throw new Error(`NotFoundError: no index "${indexName}" on ${storeName}`);
+        return {
+          name: indexName,
+          get(value) {
+            const request = newRequest(tx);
+            let found;
+            for (const doc of rows().values()) {
+              const key = indexKeyOf(doc, spec.keyPath);
+              if (key === undefined) continue;
+              if (key === value) {
+                found = doc;
+                break;
+              }
+            }
+            succeed(tx, request, found);
+            return request;
+          },
+          getAll(value) {
+            const request = newRequest(tx);
+            const hits = [];
+            for (const doc of rows().values()) {
+              const key = indexKeyOf(doc, spec.keyPath);
+              if (key === undefined) continue;
+              if (value === undefined || key === value) hits.push(doc);
+            }
+            succeed(tx, request, hits);
+            return request;
+          },
+        };
+      },
       put(doc) {
         const request = newRequest(tx);
         if (failure && failure.remaining <= 0) {
@@ -349,6 +393,25 @@ export function createFakeIndexedDB() {
         const key = doc?.[meta.keyPath];
         if (key === undefined || key === null) {
           throw new Error(`DataError: key path "${meta.keyPath}" produced no value`);
+        }
+        // Unique indexes are enforced inside the transaction, like a browser:
+        // two rows claiming one identity is a `ConstraintError`, never a silent
+        // second row.
+        for (const spec of meta.indexes.values()) {
+          if (!spec.unique) continue;
+          const value = indexKeyOf(doc, spec.keyPath);
+          if (value === undefined) continue;
+          for (const [otherKey, other] of rows()) {
+            if (String(otherKey) === String(key)) continue;
+            if (indexKeyOf(other, spec.keyPath) === value) {
+              fail(
+                tx,
+                request,
+                new Error(`ConstraintError: unique index "${spec.name}" already holds ${value}`),
+              );
+              return request;
+            }
+          }
         }
         staged().set(String(key), clone(doc));
         succeed(tx, request, key);
@@ -405,5 +468,21 @@ export function createFakeIndexedDB() {
 
   function clone(value) {
     return value === undefined ? undefined : structuredClone(value);
+  }
+
+  /**
+   * The index key of one row: a missing field yields `undefined`, which is what
+   * makes a `sparse` index skip the row entirely (and therefore never conflict).
+   */
+  function indexKeyOf(doc, keyPath) {
+    if (typeof keyPath === 'string') return doc?.[keyPath];
+    if (!Array.isArray(keyPath) || !doc) return undefined;
+    const parts = [];
+    for (const field of keyPath) {
+      const value = doc[field];
+      if (value === undefined) return undefined;
+      parts.push(value);
+    }
+    return JSON.stringify(parts);
   }
 }

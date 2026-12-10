@@ -1,5 +1,6 @@
 import type { TimerPort } from './write-behind';
 import { SYSTEM_TIMER } from './write-behind';
+import { compareParts } from '../domain/query-model';
 
 /**
  * shadow-compare (application layer, order 2) — §11.2, the falsifiable gate.
@@ -28,8 +29,9 @@ import { SYSTEM_TIMER } from './write-behind';
  *   5. **Coverage is the §11.2 field list**, not "whatever happened to be
  *      loaded": sessions (id set, top-50 order, title/pinned_at/status/
  *      updated_at), messages (per-session id sequence, created_at/role/
- *      completed_seq), parts (ordinal, SHA-256 of text, stable state hash),
- *      session_runtime (phase/turn_key), stream_cursors (applied/persisted).
+ *      completed_seq), parts (id set, per-message order digest, SHA-256 of text,
+ *      stable state hash), session_runtime (phase/turn_key), stream_cursors
+ *      (applied/persisted).
  *   6. **Mismatches are recorded, never auto-adopted.** The evidence handed to
  *      the injected writer is desensitised: entity id + field + window plus
  *      *hashes* of each value — no transcript text ever leaves the gate.
@@ -164,7 +166,7 @@ export const SHADOW_COLLECTIONS: readonly ShadowCollection[] = [
 export const SHADOW_FIELDS = {
   sessions: ['title', 'pinned_at', 'status', 'updated_at'],
   messages: ['created_at', 'role', 'completed_seq'],
-  parts: ['ordinal', 'text_sha256', 'state_sha256'],
+  parts: ['text_sha256', 'state_sha256'],
   session_runtime: ['phase', 'turn_key'],
   stream_cursors: ['applied_seq', 'persisted_seq'],
 } as const satisfies Record<ShadowCollection, readonly string[]>;
@@ -365,15 +367,24 @@ export function candidateSamples(
     left: [...leftParts.keys()].sort(),
     right: [...rightParts.keys()].sort(),
   });
+  // Order is a unit of its own. Comparing parts field by field can never see a
+  // swap: two rows with the same text in the wrong order are "equal" on every
+  // field. One digest per message closes that blind spot.
+  const leftOrder = partsByMessage(rowsOf(left, 'parts'));
+  const rightOrder = partsByMessage(rowsOf(right, 'parts'));
+  for (const messageId of [...new Set([...leftOrder.keys(), ...rightOrder.keys()])].sort()) {
+    const leftRows = leftOrder.get(messageId);
+    const rightRows = rightOrder.get(messageId);
+    out.push({
+      entity_id: `parts:${messageId}`,
+      field: 'part_order',
+      left: leftRows ? partOrderDigest(leftRows, hash) : undefined,
+      right: rightRows ? partOrderDigest(rightRows, hash) : undefined,
+    });
+  }
   for (const id of unionKeys(leftParts, rightParts)) {
     const lrow = leftParts.get(id);
     const rrow = rightParts.get(id);
-    out.push({
-      entity_id: `part:${id}`,
-      field: 'ordinal',
-      left: lrow ? lrow.ordinal : undefined,
-      right: rrow ? rrow.ordinal : undefined,
-    });
     out.push({
       entity_id: `part:${id}`,
       field: 'text_sha256',
@@ -425,6 +436,35 @@ export function candidateSamples(
 
 function unionKeys(a: Map<string, ShadowRow>, b: Map<string, ShadowRow>): string[] {
   return [...new Set([...a.keys(), ...b.keys()])].sort();
+}
+
+/** One message's parts, grouped **in the order the side actually yielded them**. */
+function partsByMessage(rows: readonly ShadowRow[]): Map<string, ShadowRow[]> {
+  const byMessage = new Map<string, ShadowRow[]>();
+  for (const row of rows) {
+    const messageId = typeof row.message_id === 'string' ? row.message_id : '';
+    const list = byMessage.get(messageId);
+    if (list) list.push(row);
+    else byMessage.set(messageId, [row]);
+  }
+  return byMessage;
+}
+
+/**
+ * Digest of one message's part order.
+ *
+ * `observed` is the side's own sequence and is deliberately **not** re-sorted:
+ * sorting it with `compareParts` would reproduce the very blind spot this unit
+ * exists to remove — a store that renders `oc_msg_x:10` before `oc_msg_x:2`
+ * would normalise to the same digest as a correct one. `canonical` is the
+ * `compareParts` order of the same rows, so a side whose ids describe a
+ * different sequence (`prt_*` vs `oc_*`) is caught even when the render order
+ * happens to look the same.
+ */
+function partOrderDigest(rows: readonly ShadowRow[], hash: (text: string) => string): string {
+  const observed = rows.map((row) => String(row.id ?? ''));
+  const canonical = [...rows].sort(compareParts).map((row) => String(row.id ?? ''));
+  return hash(JSON.stringify({ canonical, observed }));
 }
 
 /** §4.4: pinned block (`pinned_at desc, id`), then `updated_at desc, id`. */

@@ -97,7 +97,11 @@ export function defaultOrderBy(store: QueryStore): OrderBy {
     case 'transcript':
       return { field: 'created_at', dir: 'asc' };
     case 'parts':
-      return { field: 'ordinal', dir: 'asc' };
+      // `parts` has no single sort field: the order is `compareParts`
+      // (`message_id`, numeric seq inside the id, then `id`). This names the
+      // leading term only so an `OrderBy`-shaped caller cannot silently fall
+      // back to a plain `id` string compare — reads use `defaultComparator`.
+      return { field: 'message_id', dir: 'asc' };
     case 'pending_writes':
       return { field: 'local_key', dir: 'asc' };
     case 'sessions':
@@ -106,6 +110,23 @@ export function defaultOrderBy(store: QueryStore): OrderBy {
     default:
       return { field: 'updated_at', dir: 'desc' };
   }
+}
+
+/**
+ * The default order of a collection **as a comparator** — what a read must
+ * actually sort with.
+ *
+ * `parts` is the one collection whose order is not a field: the protocol has no
+ * `ordinal`, so the canonical order is `(message_id, part seq in id, id)` and
+ * only `compareParts` implements it (`:2` before `:10`). Everything else falls
+ * back to `compareByOrder(defaultOrderBy(store))`.
+ */
+export function defaultComparator(
+  store: QueryStore,
+): (a: Record<string, unknown>, b: Record<string, unknown>) => number {
+  if (store === 'parts') return compareParts;
+  const orderBy = defaultOrderBy(store);
+  return (a, b) => compareByOrder(a, b, orderBy);
 }
 
 /** Code-unit comparison: transcript order must not depend on the locale. */
@@ -246,6 +267,22 @@ export function rowsAfter<T extends Record<string, unknown>>(
   if (!decoded) return [];
   const cursorRow: Record<string, unknown> = { id: decoded.id, [orderBy.field]: decoded.value };
   return rows.filter((row) => compareByOrder(row, cursorRow, orderBy) > 0);
+}
+
+/**
+ * `parts` keyset: the cursor is `[message_id, id]` (`encodePartsCursor`) and the
+ * next page is every row `compareParts` orders strictly after that pivot — the
+ * same comparator the page was sorted with, so paging cannot skip or repeat.
+ */
+export function encodePartsCursor(doc: Record<string, unknown>): string {
+  return encodeCursor(doc.message_id, doc.id);
+}
+
+export function partsRowsAfter<T extends Record<string, unknown>>(rows: T[], cursor: string): T[] {
+  const decoded = decodeCursor(cursor);
+  if (!decoded) return [];
+  const pivot: Record<string, unknown> = { message_id: decoded.value, id: decoded.id };
+  return rows.filter((row) => compareParts(row, pivot) > 0);
 }
 
 /** Equality filter on the indexable subset (§9.1). */

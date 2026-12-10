@@ -133,7 +133,10 @@ export function runStorageContract(label, createStorage, host0 = 'host0') {
         put('messages', 'msg_early', messageDoc('msg_early', 3, '2026-12-10T00:00:01.000Z')),
         put('messages', 'msg_gone', messageDoc('msg_gone', 2, '2026-12-10T00:00:00.500Z', { deleted: 1 })),
         put('messages', 'msg_other', messageDoc('msg_other', 2, NOW, { session_id: 'ses_2' })),
-        put('parts', 'prt_1', partDoc('prt_1', 'msg_early', 'b', 1, 4)),
+        // One part per `(message, type)` (A15) — two `text` parts of one message
+        // are exactly the duplicate the identity key exists to catch, so the
+        // second one is a `reasoning` part here.
+        put('parts', 'prt_1', partDoc('prt_1', 'msg_early', 'b', 1, 4, { type: 'reasoning' })),
         put('parts', 'prt_0', partDoc('prt_0', 'msg_early', 'a', 0, 3)),
         put('session_runtime', 'ses_1', {
           id: 'ses_1',

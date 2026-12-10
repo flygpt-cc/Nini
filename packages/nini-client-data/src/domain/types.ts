@@ -279,3 +279,183 @@ export function docKey(store: StoreName, doc: unknown): string | undefined {
 export function isTombstone(doc: unknown): boolean {
   return !!doc && typeof doc === 'object' && (doc as Record<string, unknown>).deleted === 1;
 }
+
+/**
+ * Recomputed identity of a `parts` row — design §3.7.1 / ADR-0037.
+ *
+ * `Part` is `id / message_id / type / text / tool / state`; there is no
+ * `ordinal` to key on, and the same logical part reaches us under two ids (a
+ * live `prt_*` and the historical `<message_id>:<n>` / `oc_*`). So identity is
+ * derived from the **message + type**, and `id` stays a pure storage key:
+ *
+ *   text / reasoning   `h:<host>\u0000m:<message_id>\u0000t:<type>`
+ *   tool               `h:<host>\u0000m:<message_id>\u0000c:<call_id>`
+ *   file               `h:<host>\u0000m:<message_id>\u0000o:<path|name|id>`
+ *
+ * The host is in the key because the unique index is database-wide: two
+ * machines may hold the same message id and must not collide (§11.2 r8).
+ *
+ * `null` = **no identity**: the row is unique by its `_id` only and must not
+ * take part in cross-source merging. That branch is for a `tool` part whose
+ * `call_id` is missing or empty (a bare tool *name* is not a call id) and for a
+ * `file` part with neither `state.path` nor `state.name`.
+ *
+ * **Never** substitute `call_id ?? ''`: two parallel tool calls in one message
+ * would produce the same key, the second would be merged away, and one real
+ * call would disappear from the UI while the metrics reported a successful
+ * dedupe.
+ */
+export function partIdentityKey(host: HostId, doc: unknown): string | null {
+  if (!doc || typeof doc !== 'object') return null;
+  const row = doc as Record<string, unknown>;
+  const messageId = text(row.message_id);
+  if (messageId === null) return null;
+  const prefix = `h:${host}\u0000m:${messageId}\u0000`;
+  switch (row.type) {
+    case 'text':
+    case 'reasoning':
+      return `${prefix}t:${row.type}`;
+    case 'tool': {
+      const callId = toolCallId(row.tool);
+      return callId === null ? null : `${prefix}c:${callId}`;
+    }
+    case 'file': {
+      const ref = fileRef(row);
+      return ref === null ? null : `${prefix}o:${ref}`;
+    }
+    default:
+      // An unknown part type carries no identity this layer can recompute.
+      return null;
+  }
+}
+
+/**
+ * Merge an incoming duplicate into the row that already owns `identityKey`.
+ *
+ * **The existing row wins the primary key**, always: `storage_key` (and the
+ * protocol `id` inside it) is chosen by first arrival and never re-chosen. The
+ * alternative — preferring `oc_*` over `prt_*` — would flip `_id` after a
+ * rebuild and remount a whole rendered row; "先到者" keeps "the id never
+ * changes" a single rule. The loser id is parked in `alias_ids` so a later
+ * delta or pagination page that still addresses it resolves here.
+ *
+ * Content: the longer text wins (a short REST snapshot must never truncate a
+ * longer streamed one), and `state` / `tool` take the newly arrived value when
+ * it is present. Everything else (`rev`, `server_seq`, `updated_at`, `deleted`)
+ * comes from the newer row.
+ */
+export function mergePartIdentity(
+  existing: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+  identityKey: string,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...existing, ...incoming };
+  merged.id = existing.id;
+  if (existing[KEY_PATHS.parts] !== undefined) {
+    merged[KEY_PATHS.parts] = existing[KEY_PATHS.parts];
+  }
+  if (existing.host_id !== undefined) merged.host_id = existing.host_id;
+  merged.identity_key = identityKey;
+
+  const existingText = text(existing.text);
+  const incomingText = text(incoming.text);
+  if (existingText !== null || incomingText !== null) {
+    merged.text =
+      (incomingText?.length ?? 0) >= (existingText?.length ?? 0) ? incoming.text : existing.text;
+  }
+
+  for (const field of ['state', 'tool'] as const) {
+    const value = incoming[field];
+    if (value !== undefined && value !== null && value !== '') merged[field] = value;
+    else if (existing[field] !== undefined) merged[field] = existing[field];
+    else delete merged[field];
+  }
+
+  const aliases = new Set<string>();
+  for (const id of idList(existing.alias_ids)) aliases.add(id);
+  for (const id of idList(incoming.alias_ids)) aliases.add(id);
+  if (typeof existing.id === 'string') aliases.delete(existing.id);
+  if (typeof incoming.id === 'string' && incoming.id !== existing.id) aliases.add(incoming.id);
+  if (aliases.size > 0) merged.alias_ids = [...aliases];
+  else delete merged.alias_ids;
+
+  return merged;
+}
+
+/** A `parts` row with no identity: the field must be **absent**, never `''`. */
+export function withoutIdentityKey(doc: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...doc };
+  delete copy.identity_key;
+  return copy;
+}
+
+/**
+ * Carry the alias history of the row being overwritten.
+ *
+ * A plain `put` by the **same** `_id` is an update, not a merge: the incoming
+ * text/state win as usual, but the `alias_ids` collected by earlier merges must
+ * survive — otherwise one streamed `part.updated` would erase the record that
+ * `oc_*` and `prt_*` are the same row.
+ */
+export function keepAliasIds(
+  doc: Record<string, unknown>,
+  existing: Record<string, unknown>,
+): Record<string, unknown> {
+  const aliases = new Set<string>();
+  for (const id of idList(existing.alias_ids)) aliases.add(id);
+  for (const id of idList(doc.alias_ids)) aliases.add(id);
+  if (typeof doc.id === 'string') aliases.delete(doc.id);
+  if (aliases.size === 0) return withoutAliasIds(doc);
+  return { ...doc, alias_ids: [...aliases] };
+}
+
+function withoutAliasIds(doc: Record<string, unknown>): Record<string, unknown> {
+  if (!('alias_ids' in doc)) return doc;
+  const copy = { ...doc };
+  delete copy.alias_ids;
+  return copy;
+}
+
+/**
+ * Write-path identity accounting (§3.7.1). Monotonic per storage instance and
+ * surfaced by each implementation's `stats` getter, so ops can tell
+ * "deduplicated" apart from "could not decide the identity".
+ */
+export interface PartIdentityStats {
+  /** Rows written *without* an identity (tool without `call_id`, file without ref, …). */
+  part_identity_degraded_total: number;
+  /** Rows that collided on `identity_key` and were merged into the existing one. */
+  part_identity_merged_total: number;
+}
+
+export function emptyPartIdentityStats(): PartIdentityStats {
+  return { part_identity_degraded_total: 0, part_identity_merged_total: 0 };
+}
+
+function toolCallId(tool: unknown): string | null {
+  // `tool` is either the tool *name* (`"bash"`) or the full tool object
+  // (`{ call_id, name, … }`). Only the object has a call id; a name identifies
+  // the tool, not the call.
+  if (!tool || typeof tool !== 'object') return null;
+  return text((tool as Record<string, unknown>).call_id);
+}
+
+function fileRef(row: Record<string, unknown>): string | null {
+  const state = row.state;
+  if (state && typeof state === 'object') {
+    const record = state as Record<string, unknown>;
+    for (const key of ['path', 'name']) {
+      const value = text(record[key]);
+      if (value !== null) return value;
+    }
+  }
+  return text(row.id);
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+function idList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+}

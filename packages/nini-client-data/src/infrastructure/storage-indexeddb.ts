@@ -12,6 +12,7 @@ import type {
 } from '../domain/types';
 import {
   docKey,
+  emptyPartIdentityStats,
   HOST_SCOPED_STORES,
   KEY_PATHS,
   RAW_KEY_PATHS,
@@ -19,7 +20,12 @@ import {
   STORE_NAMES,
   STREAM_ID,
   keyOf,
+  keepAliasIds,
+  mergePartIdentity,
+  partIdentityKey,
+  withoutIdentityKey,
 } from '../domain/types';
+import type { PartIdentityStats } from '../domain/types';
 import { sortMessages, sortParts } from './storage-memory';
 
 type Doc = Record<string, unknown>;
@@ -126,6 +132,7 @@ export class IndexedDbStorage implements StoragePort {
   #scope: AccountScope | null = null;
   #now: () => string;
   readonly #views = new Map<HostId, HostStorage>();
+  readonly #identity = emptyPartIdentityStats();
 
   constructor(options: IndexedDbStorageOptions = {}) {
     const factory = options.factory ?? (globalThis as { indexedDB?: IDBFactory }).indexedDB;
@@ -133,6 +140,14 @@ export class IndexedDbStorage implements StoragePort {
     this.#factory = factory;
     this.#databaseName = options.databaseName ?? null;
     this.#now = options.now ?? (() => new Date().toISOString());
+  }
+
+  /**
+   * Write-path identity accounting (§3.7.1): `parts` writes that had no
+   * recomputable identity, and duplicates merged into the row that owned it.
+   */
+  get stats(): PartIdentityStats {
+    return { ...this.#identity };
   }
 
   async open(scope: AccountScope): Promise<void> {
@@ -313,14 +328,10 @@ export class IndexedDbStorage implements StoragePort {
     const done = transactionDone(tx);
     try {
       const objectStore = tx.objectStore(store);
-      for (const doc of docs) {
-        const raw = docKey(store, doc);
-        if (raw === undefined) {
-          throw new Error(
-            `IndexedDbStorage.put: ${store} document is missing key path "${RAW_KEY_PATHS[store]}"`,
-          );
-        }
-        objectStore.put(this.#stamp(host, store, raw, doc));
+      if (store === 'parts') {
+        this.#writeParts(host, objectStore, this.#prepare(host, store, docs));
+      } else {
+        for (const doc of docs) objectStore.put(this.#prepareOne(host, store, doc).doc);
       }
     } catch (error) {
       abortQuietly(tx);
@@ -328,6 +339,73 @@ export class IndexedDbStorage implements StoragePort {
       throw error;
     }
     await done;
+  }
+
+  /**
+   * Stamp + validate **synchronously**, before anything is queued: a throw from
+   * a request callback would not abort the batch, so a document without its key
+   * path must fail here.
+   */
+  #prepare(host: HostId, store: StoreName, docs: readonly Doc[]): Array<{ key: string; doc: Doc }> {
+    return docs.map((doc) => this.#prepareOne(host, store, doc));
+  }
+
+  #prepareOne(host: HostId, store: StoreName, doc: Doc): { key: string; doc: Doc } {
+    const raw = docKey(store, doc);
+    if (raw === undefined) {
+      throw new Error(
+        `IndexedDbStorage.put: ${store} document is missing key path "${RAW_KEY_PATHS[store]}"`,
+      );
+    }
+    return { key: this.#key(host, store, raw), doc: this.#stamp(host, store, raw, doc) };
+  }
+
+  /**
+   * `parts` writes are not blind `put`s any more: `identity_key` is UNIQUE, and
+   * a duplicate must be **merged** into the row that already owns the identity
+   * (§3.7.1, A-I13) rather than throw at the caller or insert a second row.
+   *
+   * The identity lookup has to happen inside the same transaction, and an
+   * `await` between read and write would let it auto-commit — so the documents
+   * are chained through `onsuccess` callbacks: look up, decide, write, next.
+   */
+  #writeParts(
+    host: HostId,
+    objectStore: IDBObjectStore,
+    entries: ReadonlyArray<{ key: string; doc: Doc }>,
+  ): void {
+    const index = objectStore.index('identity_key');
+    const queue = [...entries];
+    const step = (): void => {
+      const entry = queue.shift();
+      if (!entry) return;
+      const identity = partIdentityKey(host, entry.doc);
+      if (identity === null) {
+        // No identity: the row stays unique by its `_id` only, so two tool calls
+        // without a `call_id` remain two rows. The key is **absent** (sparse).
+        this.#identity.part_identity_degraded_total += 1;
+        objectStore.put(withoutIdentityKey(entry.doc));
+        step();
+        return;
+      }
+      const lookup = index.get(identity) as IDBRequest<Doc | undefined>;
+      lookup.onsuccess = () => {
+        const holder = lookup.result;
+        const keyed = { ...entry.doc, identity_key: identity };
+        if (holder === undefined) {
+          objectStore.put(keyed);
+        } else if (holder[KEY_PATHS.parts] === entry.key) {
+          // Same `_id`: an update. The incoming fields win, but the alias
+          // history collected by earlier merges must not be dropped.
+          objectStore.put(keepAliasIds(keyed, holder));
+        } else {
+          this.#identity.part_identity_merged_total += 1;
+          objectStore.put(mergePartIdentity(holder, keyed, identity));
+        }
+        step();
+      };
+    };
+    step();
   }
 
   async #remove(host: HostId, store: StoreName, keys: string[]): Promise<void> {
@@ -362,21 +440,42 @@ export class IndexedDbStorage implements StoragePort {
     const tx = db.transaction([...stores], 'readwrite');
     const done = transactionDone(tx);
     try {
+      // Validate + stamp synchronously: a throw from a request callback would
+      // not abort the batch, so a malformed mutation must fail right here.
+      const parts: Array<{ key: string; doc: Doc }> = [];
+      const others: Array<{ store: StoreName; op: 'put'; key: string; doc: Doc } | { store: StoreName; op: 'delete'; key: string }> = [];
       for (const mutation of mutations) {
-        const objectStore = tx.objectStore(mutation.store);
-        if (mutation.op === 'put') {
-          if (!mutation.doc || typeof mutation.doc !== 'object') {
-            throw new Error('commitEvents: put mutation without a document');
-          }
-          // `Mutation.key` is the raw business key; the view maps it on the way in.
-          const doc = mutation.doc as Doc;
-          const raw = mutation.key || docKey(mutation.store, doc);
-          if (!raw) throw new Error(`commitEvents: key is required for ${mutation.store}`);
-          objectStore.put(this.#stamp(host, mutation.store, raw, doc));
-        } else {
-          objectStore.delete(this.#key(host, mutation.store, mutation.key));
+        if (mutation.op !== 'put') {
+          others.push({
+            store: mutation.store,
+            op: 'delete',
+            key: this.#key(host, mutation.store, mutation.key),
+          });
+          continue;
         }
+        if (!mutation.doc || typeof mutation.doc !== 'object') {
+          throw new Error('commitEvents: put mutation without a document');
+        }
+        // `Mutation.key` is the raw business key; the view maps it on the way in.
+        const doc = mutation.doc as Doc;
+        const raw = mutation.key || docKey(mutation.store, doc);
+        if (!raw) throw new Error(`commitEvents: key is required for ${mutation.store}`);
+        const entry = {
+          key: this.#key(host, mutation.store, raw),
+          doc: this.#stamp(host, mutation.store, raw, doc),
+        };
+        if (mutation.store === 'parts') parts.push(entry);
+        else others.push({ store: mutation.store, op: 'put', ...entry });
       }
+
+      for (const entry of others) {
+        if (entry.op === 'put') tx.objectStore(entry.store).put(entry.doc);
+        else tx.objectStore(entry.store).delete(entry.key);
+      }
+      // Events are the main `parts` producer, so the identity is materialised (and
+      // duplicates merged) on this path too — not only in `#put`.
+      if (parts.length > 0) this.#writeParts(host, tx.objectStore('parts'), parts);
+
       const cursorStore = tx.objectStore('stream_cursors');
       const current = cursorStore.get(this.#key(host, 'stream_cursors', STREAM_ID));
       current.onsuccess = () => {

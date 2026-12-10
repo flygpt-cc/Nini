@@ -56,6 +56,21 @@ const msg = (id, createdAt, overrides = {}) =>
 
 const flushTick = () => new Promise((resolve) => setImmediate(resolve));
 
+/** A `parts` row as the projection writes it: no `ordinal` (not a protocol field). */
+const partRow = (id, messageId = 'oc_msg_x', overrides = {}) => ({
+  id,
+  account_id: 'acc_1',
+  rev: 1,
+  server_seq: 1,
+  deleted: 0,
+  updated_at: NOW,
+  message_id: messageId,
+  session_id: SESSION,
+  type: 'text',
+  text: id,
+  ...overrides,
+});
+
 test('select filters by where, orders by (created_at, id) and reports total/has_more', () => {
   const engine = new QueryEngine();
   engine.applyDocs('messages', [
@@ -127,6 +142,51 @@ test('keyset paging: before returns the next slice with no overlap', () => {
   });
   assert.deepEqual(second.items.map((doc) => doc.id), ['m3']);
   assert.equal(second.has_more, false);
+});
+
+test('select({store:"parts"}) orders by (message_id, seq in id, id) — `:2` before `:10`', () => {
+  const engine = new QueryEngine();
+  // Inserted in the worst order: a plain id string compare would render
+  // `:10` before `:2` and reverse the two messages.
+  engine.applyDocs('parts', [
+    partRow('oc_msg_y:1', 'oc_msg_y'),
+    partRow('oc_msg_x:10'),
+    partRow('oc_msg_x:2'),
+    partRow('oc_msg_y:10', 'oc_msg_y'),
+    partRow('oc_msg_x:1'),
+  ]);
+
+  const result = engine.select({ store: 'parts' });
+  assert.deepEqual(
+    result.items.map((doc) => doc.id),
+    ['oc_msg_x:1', 'oc_msg_x:2', 'oc_msg_x:10', 'oc_msg_y:1', 'oc_msg_y:10'],
+    'numeric seq inside the id, messages grouped — never a plain string compare',
+  );
+  assert.equal(result.total, 5);
+
+  // A `where` filter must not change the order.
+  const filtered = engine.select({ store: 'parts', where: { message_id: 'oc_msg_x' } });
+  assert.deepEqual(filtered.items.map((doc) => doc.id), ['oc_msg_x:1', 'oc_msg_x:2', 'oc_msg_x:10']);
+});
+
+test('parts paging: `before` walks that order with no gap and no repeat', () => {
+  const engine = new QueryEngine();
+  const ids = ['oc_msg_x:10', 'oc_msg_x:2', 'oc_msg_y:1', 'oc_msg_x:0', 'oc_msg_y:10'];
+  engine.applyDocs('parts', ids.map((id) => partRow(id, id.slice(0, id.lastIndexOf(':')))));
+
+  const seen = [];
+  let before = null;
+  for (let page = 0; page < 10; page += 1) {
+    const result = engine.select({ store: 'parts', limit: 2, before });
+    seen.push(...result.items.map((doc) => doc.id));
+    if (!result.has_more) break;
+    before = result.cursor;
+    assert.equal(typeof before, 'string', 'a non-final page always yields a cursor');
+  }
+
+  assert.deepEqual(seen, ['oc_msg_x:0', 'oc_msg_x:2', 'oc_msg_x:10', 'oc_msg_y:1', 'oc_msg_y:10']);
+  assert.equal(new Set(seen).size, seen.length, 'no row is repeated across pages');
+  assert.equal(seen.length, ids.length, 'no row is skipped across pages');
 });
 
 test('loadMore uses history.oldest_seq / before and merges the page', async () => {

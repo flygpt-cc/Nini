@@ -559,7 +559,6 @@ export function projectEvent(input: ProjectionInput): Mutation[] {
           message_id: text(data.message_id) ?? text(existing?.message_id),
           session_id: frameSession ?? text(existing?.session_id),
           type,
-          ordinal: typeof existing?.ordinal === 'number' ? existing.ordinal : 0,
           text: `${previousText}${delta}`,
           last_delta_seq: seq,
         }),

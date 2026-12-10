@@ -13,13 +13,19 @@ import type {
 } from '../domain/types';
 import {
   docKey,
+  emptyPartIdentityStats,
   HOST_SCOPED_STORES,
   KEY_PATHS,
   RAW_KEY_PATHS,
   STORAGE_KEY_STORES,
   STORE_NAMES,
   keyOf,
+  keepAliasIds,
+  mergePartIdentity,
+  partIdentityKey,
+  withoutIdentityKey,
 } from '../domain/types';
+import type { PartIdentityStats } from '../domain/types';
 
 type Doc = Record<string, unknown>;
 
@@ -59,11 +65,21 @@ export class MemoryStorage implements StoragePort {
   #now: () => string;
   #failCommitAfter?: number;
   #quotaBytes: number;
+  readonly #identity = emptyPartIdentityStats();
 
   constructor(options: MemoryStorageOptions = {}) {
     this.#now = options.now ?? (() => new Date().toISOString());
     this.#failCommitAfter = options.failCommitAfter;
     this.#quotaBytes = options.quotaBytes ?? 32 * 1024 * 1024;
+  }
+
+  /**
+   * Write-path identity accounting (§3.7.1): how many `parts` writes had no
+   * recomputable identity, and how many collided and were merged into the row
+   * that already owned it.
+   */
+  get stats(): PartIdentityStats {
+    return { ...this.#identity };
   }
 
   async open(scope: AccountScope): Promise<void> {
@@ -197,8 +213,53 @@ export class MemoryStorage implements StoragePort {
           `MemoryStorage.put: ${store} document is missing key path "${RAW_KEY_PATHS[store]}"`,
         );
       }
-      map.set(this.#key(host, store, raw), this.#stamp(host, store, raw, doc));
+      const stamped = this.#stamp(host, store, raw, doc);
+      if (store !== 'parts') {
+        map.set(this.#key(host, store, raw), stamped);
+        continue;
+      }
+      const placed = this.#placePart(host, map, stamped);
+      map.set(placed.key, placed.doc);
     }
+  }
+
+  /**
+   * Materialise `identity_key` for one `parts` row and, when the identity is
+   * already taken, **merge** instead of writing a second row (§3.7.1, A-I13).
+   *
+   * The identity is `null` for a tool part without a `call_id` (or an unknown
+   * type): such a row gets no key at all, so it never collides, never merges
+   * and never disappears — it is counted in `stats.part_identity_degraded_total`
+   * instead.
+   */
+  #placePart(host: HostId, map: Map<string, Doc>, doc: Doc): { key: string; doc: Doc } {
+    const key = this.#key(host, 'parts', String(doc.id));
+    const identity = partIdentityKey(host, doc);
+    if (identity === null) {
+      this.#identity.part_identity_degraded_total += 1;
+      return { key, doc: withoutIdentityKey(doc) };
+    }
+    const holder = this.#findPart(host, map, identity);
+    if (holder === undefined) {
+      return { key, doc: { ...doc, identity_key: identity } };
+    }
+    if (String(holder[KEY_PATHS.parts]) === key) {
+      // Same `_id`: an update, so the incoming fields win — but the alias
+      // history collected by earlier merges must not be dropped.
+      return { key, doc: keepAliasIds({ ...doc, identity_key: identity }, holder) };
+    }
+    this.#identity.part_identity_merged_total += 1;
+    const merged = mergePartIdentity(holder, { ...doc, identity_key: identity }, identity);
+    return { key: String(merged[KEY_PATHS.parts]), doc: merged };
+  }
+
+  /** The row of this host that already owns `identity` (at most one). */
+  #findPart(host: HostId, map: Map<string, Doc>, identity: string): Doc | undefined {
+    for (const doc of map.values()) {
+      if (doc.identity_key !== identity) continue;
+      if (this.#owns(host, 'parts', doc)) return doc;
+    }
+    return undefined;
   }
 
   async #remove(host: HostId, store: StoreName, keys: string[]): Promise<void> {
@@ -245,10 +306,15 @@ export class MemoryStorage implements StoragePort {
         if (!raw) {
           throw new Error(`commitEvents: key is required for ${mutation.store}`);
         }
-        map.set(
-          this.#key(host, mutation.store, raw),
-          this.#stamp(host, mutation.store, raw, doc),
-        );
+        const stamped = this.#stamp(host, mutation.store, raw, doc);
+        // Events are the main `parts` producer, so the identity is materialised
+        // (and duplicates merged) on this path too — not only in `put`.
+        if (mutation.store === 'parts') {
+          const placed = this.#placePart(host, map, stamped);
+          map.set(placed.key, placed.doc);
+          continue;
+        }
+        map.set(this.#key(host, mutation.store, raw), stamped);
       } else {
         map.delete(this.#key(host, mutation.store, mutation.key));
       }
