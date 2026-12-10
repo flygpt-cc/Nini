@@ -558,7 +558,9 @@ test('end-to-end: a divergent row is a real mismatch and the verdict is rollback
     databaseName: `nini-shadow-${accountKey}`,
   });
   await reopened.open({ server_id: SERVER_ID, user_id: 'web', account_key: accountKey });
-  const mismatches = await reopened.scan('mismatches');
+  // `scan` is a host-view method (§6.1); `HOST0` comes from the package so the
+  // test cannot drift from the host the layer itself addresses.
+  const mismatches = await reopened.for(clientData.HOST0).scan('mismatches');
   await reopened.close();
 
   const titleEvidence = mismatches.find(

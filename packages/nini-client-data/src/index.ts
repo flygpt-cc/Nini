@@ -17,14 +17,15 @@ export type {
   BaseDoc,
   CursorDoc,
   CursorMode,
+  HostId,
   Mutation,
   ScanQuery,
   SessionBundle,
   StoreName,
 } from './domain/types';
-export { KEY_PATHS, STORE_NAMES, STREAM_ID, docKey, isTombstone } from './domain/types';
+export { HOST0, KEY_PATHS, STORE_NAMES, STREAM_ID, docKey, isTombstone } from './domain/types';
 
-export type { StoragePort } from './domain/ports';
+export type { HostStorage, StoragePort } from './domain/ports';
 export type {
   ChannelPort,
   LeaderLockPort,

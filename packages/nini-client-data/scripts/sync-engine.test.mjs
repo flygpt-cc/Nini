@@ -21,11 +21,12 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
 
+import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, scope, sessionDoc } from './contract.mjs';
 
 const outDir = buildPackage();
-const { EventApplier, MemoryStorage, SyncEngine, WriteBehind } = await loadPackage(outDir);
+const { EventApplier, HOST0, MemoryStorage, SyncEngine, WriteBehind } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const now = () => NOW;
@@ -55,9 +56,9 @@ const hello = (serverId, bootId) => ({
 const emptyRebuild = () => ({ sessions: [], snapshot: null, latest: 0 });
 
 async function openStorage() {
-  const storage = new MemoryStorage({ now });
-  await storage.open(scope);
-  return storage;
+  const base = new MemoryStorage({ now });
+  await base.open(scope);
+  return hostFacade(base, HOST0);
 }
 
 async function makeEngine(options = {}) {

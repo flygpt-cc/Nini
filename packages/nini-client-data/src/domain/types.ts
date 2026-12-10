@@ -72,6 +72,20 @@ export const KEY_PATHS: Readonly<Record<StoreName, string>> = {
 /** `stream_cursors` has exactly one row in v1: the global cursor (§5.2). */
 export const STREAM_ID = 'global';
 
+/**
+ * The host whose storage partition a read or write belongs to.
+ *
+ * Branded so a plain `string` can never be passed where a host is expected —
+ * "which host's data is this?" must be answered at the call site, not defaulted.
+ * r1 has a single shadow host; `HOST0` is its id and no key contains it yet
+ * (`storage_key` arrives in slice 2). The brand lives in the domain layer, not
+ * in `application`, so the port can name it without inverting the layering.
+ */
+export type HostId = string & { readonly __host: unique symbol };
+
+/** The one host slice 0 knows about (all keys are still raw). */
+export const HOST0 = 'host0' as HostId;
+
 /** Account namespace for one opened database (§6.2, §6.6). */
 export interface AccountScope {
   server_id: string;

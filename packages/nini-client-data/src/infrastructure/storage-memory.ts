@@ -1,10 +1,11 @@
-import type { StoragePort } from '../domain/ports';
+import type { HostStorage, StoragePort } from '../domain/ports';
 import { compareParts } from '../domain/query-model';
 import { clampCursorDoc, emptyCursorDoc, advanceCursorDoc } from '../domain/cursor';
 import { applyLimit, matchesQuery } from '../domain/scan';
 import type {
   AccountScope,
   CursorDoc,
+  HostId,
   Mutation,
   ScanQuery,
   SessionBundle,
@@ -31,9 +32,18 @@ export interface MemoryStorageOptions {
  * tests and SSR. It exists to make the transactional contract executable:
  * `commitEvents` stages every mutation on copy-on-write maps and only swaps
  * them in once the cursor row is ready.
+ *
+ * Data access is only reachable through `for(host)`. r1 (`slice 0`) views
+ * remember their `host` but **ignore it in every key**, so all hosts share the
+ * same rows; slice 2 threads `storage_key` through `#get`/`#put`/… and the
+ * binding becomes real. The private methods keep the data operations off the
+ * base port (`StoragePort` has no `get`), so a view is a real object forwarding
+ * to its owner — never `Object.create(view)`, which would throw on the
+ * `#private` fields.
  */
 export class MemoryStorage implements StoragePort {
   readonly #data = new Map<StoreName, Map<string, Doc>>();
+  readonly #views = new Map<HostId, HostStorage>();
   #cursor: CursorDoc | null = null;
   #scope: AccountScope | null = null;
   #closed = false;
@@ -52,16 +62,41 @@ export class MemoryStorage implements StoragePort {
     this.#scope = { ...scope };
   }
 
-  async get<T = Doc>(store: StoreName, key: string): Promise<T | undefined> {
+  /**
+   * One view per host, created once and reused. `host` is stored on the view and
+   * deliberately **not used** in any key computation in r1.
+   */
+  for(host: HostId): HostStorage {
+    const existing = this.#views.get(host);
+    if (existing) return existing;
+    const view: HostStorage = {
+      host,
+      get: <T = Doc>(store: StoreName, key: string) => this.#get<T>(store, key),
+      getMany: <T = Doc>(store: StoreName, keys: string[]) => this.#getMany<T>(store, keys),
+      scan: <T = Doc>(store: StoreName, query?: ScanQuery) => this.#scan<T>(store, query),
+      put: <T extends Doc>(store: StoreName, docs: T[]) => this.#put(store, docs),
+      remove: (store: StoreName, keys: string[]) => this.#remove(store, keys),
+      commitEvents: (mutations: Mutation[], upToSeq: number) =>
+        this.#commitEvents(mutations, upToSeq),
+      getCursor: () => this.#getCursor(),
+      setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(patch),
+      loadSession: (sessionId: string) => this.#loadSession(sessionId),
+      count: (store: StoreName, query?: ScanQuery) => this.#count(store, query),
+    };
+    this.#views.set(host, view);
+    return view;
+  }
+
+  async #get<T = Doc>(store: StoreName, key: string): Promise<T | undefined> {
     return this.#store(store).get(key) as T | undefined;
   }
 
-  async getMany<T = Doc>(store: StoreName, keys: string[]): Promise<Array<T | undefined>> {
+  async #getMany<T = Doc>(store: StoreName, keys: string[]): Promise<Array<T | undefined>> {
     const map = this.#store(store);
     return keys.map((key) => map.get(key) as T | undefined);
   }
 
-  async scan<T = Doc>(store: StoreName, query?: ScanQuery): Promise<T[]> {
+  async #scan<T = Doc>(store: StoreName, query?: ScanQuery): Promise<T[]> {
     const keyPath = KEY_PATHS[store];
     const map = this.#store(store);
     const rows: T[] = [];
@@ -71,7 +106,7 @@ export class MemoryStorage implements StoragePort {
     return applyLimit(rows, query);
   }
 
-  async put<T extends Doc>(store: StoreName, docs: T[]): Promise<void> {
+  async #put<T extends Doc>(store: StoreName, docs: T[]): Promise<void> {
     const map = this.#store(store);
     for (const doc of docs) {
       const key = docKey(store, doc);
@@ -82,7 +117,7 @@ export class MemoryStorage implements StoragePort {
     }
   }
 
-  async remove(store: StoreName, keys: string[]): Promise<void> {
+  async #remove(store: StoreName, keys: string[]): Promise<void> {
     const map = this.#store(store);
     for (const key of keys) map.delete(key);
   }
@@ -93,7 +128,7 @@ export class MemoryStorage implements StoragePort {
    * staging leaves the live maps untouched, so a crash cannot persist data
    * without its `persisted_seq` (or vice versa).
    */
-  async commitEvents(mutations: Mutation[], upToSeq: number): Promise<void> {
+  async #commitEvents(mutations: Mutation[], upToSeq: number): Promise<void> {
     this.#assertOpen();
     if (!Number.isInteger(upToSeq) || upToSeq < 0) {
       throw new Error('commitEvents: upToSeq must be a non-negative integer');
@@ -138,12 +173,12 @@ export class MemoryStorage implements StoragePort {
     this.#cursor = stagedCursor;
   }
 
-  async getCursor(): Promise<CursorDoc | undefined> {
+  async #getCursor(): Promise<CursorDoc | undefined> {
     this.#assertOpen();
     return this.#cursor ? { ...this.#cursor } : undefined;
   }
 
-  async setCursor(patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
+  async #setCursor(patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
     this.#assertOpen();
     const now = this.#now();
     const base = this.#cursor ?? emptyCursorDoc(now);
@@ -153,13 +188,13 @@ export class MemoryStorage implements StoragePort {
     return { ...next };
   }
 
-  async loadSession(sessionId: string): Promise<SessionBundle | undefined> {
+  async #loadSession(sessionId: string): Promise<SessionBundle | undefined> {
     this.#assertOpen();
-    const session = await this.get('sessions', sessionId);
-    const messages = await this.scan('messages', { equals: { session_id: sessionId } });
-    const parts = await this.scan('parts', { equals: { session_id: sessionId } });
-    const runtime = await this.get('session_runtime', sessionId);
-    const history = await this.get('history', sessionId);
+    const session = await this.#get('sessions', sessionId);
+    const messages = await this.#scan('messages', { equals: { session_id: sessionId } });
+    const parts = await this.#scan('parts', { equals: { session_id: sessionId } });
+    const runtime = await this.#get('session_runtime', sessionId);
+    const history = await this.#get('history', sessionId);
     if (!session && messages.length === 0 && parts.length === 0) return undefined;
     return {
       ...(session ? { session } : {}),
@@ -170,7 +205,7 @@ export class MemoryStorage implements StoragePort {
     };
   }
 
-  async count(store: StoreName, query?: ScanQuery): Promise<number> {
+  async #count(store: StoreName, query?: ScanQuery): Promise<number> {
     const keyPath = KEY_PATHS[store];
     let total = 0;
     for (const doc of this.#store(store).values()) {

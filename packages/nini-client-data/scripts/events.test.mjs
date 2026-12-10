@@ -24,6 +24,7 @@ import { buildPackage, loadPackage } from './_build.mjs';
 const outDir = buildPackage();
 const {
   EventApplier,
+  HOST0,
   MemoryStorage,
   classifySeq,
   dedupeKey,
@@ -277,8 +278,9 @@ test('server.hello derives the epoch and demands a rebuild when it changes', () 
 /* ------------------------------------------------------- storage consistency */
 
 test('I7: a crash mid-commit keeps cursor and data consistent, and replay rebuilds them', async () => {
-  const storage = new MemoryStorage({ now, failCommitAfter: 0 });
-  await storage.open(scope);
+  const base = new MemoryStorage({ now, failCommitAfter: 0 });
+  await base.open(scope);
+  const storage = base.for(HOST0);
   const applier = newApplier();
   const applied = applier.push(frame(1, 'session.created', sessionRow()));
   assert.equal(applied.kind, 'applied');
@@ -310,8 +312,9 @@ test('I7: a crash mid-commit keeps cursor and data consistent, and replay rebuil
 });
 
 test('the persisted watermark never exceeds the applied one (I5)', async () => {
-  const storage = new MemoryStorage({ now });
-  await storage.open(scope);
+  const base = new MemoryStorage({ now });
+  await base.open(scope);
+  const storage = base.for(HOST0);
   await storage.commitEvents([], 5);
   await storage.commitEvents([], 2);
   const cursor = await storage.getCursor();
@@ -350,8 +353,9 @@ test('session.deleted becomes a tombstone that scans filter out', async () => {
   const applied = applier.push(frame(1, 'session.deleted', { session_id: SESSION }));
   assert.equal(applied.mutations[0].doc.deleted, 1);
 
-  const storage = new MemoryStorage({ now });
-  await storage.open(scope);
+  const base = new MemoryStorage({ now });
+  await base.open(scope);
+  const storage = base.for(HOST0);
   await storage.commitEvents(applied.mutations, applied.applied_seq);
   assert.deepEqual(await storage.scan('sessions'), []);
   assert.equal((await storage.scan('sessions', { includeDeleted: true })).length, 1);

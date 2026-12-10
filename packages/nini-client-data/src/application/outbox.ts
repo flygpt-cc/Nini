@@ -1,4 +1,4 @@
-import type { StoragePort } from '../domain/ports';
+import type { HostStorage } from '../domain/ports';
 
 /**
  * outbox (application layer, order 2) — §7.
@@ -80,7 +80,7 @@ export type PendingWrite = {
 };
 
 export interface OutboxOptions {
-  storage: StoragePort;
+  storage: HostStorage;
   accountId: string;
   /** Monotonic ms clock, used for `next_retry_at`. */
   now?: () => number;
@@ -129,14 +129,14 @@ function defaultId(): string {
 }
 
 export class Outbox {
-  readonly #storage: StoragePort;
+  readonly #view: HostStorage;
   readonly #accountId: string;
   readonly #now: () => number;
   readonly #newId: () => string;
   readonly #maxAttempts: number;
 
   constructor(options: OutboxOptions) {
-    this.#storage = options.storage;
+    this.#view = options.storage;
     this.#accountId = options.accountId;
     this.#now = options.now ?? (() => Date.now());
     this.#newId = options.newId ?? defaultId;
@@ -166,7 +166,7 @@ export class Outbox {
         `outbox: client_request_id must be <= ${MAX_CLIENT_REQUEST_ID_LENGTH} chars`,
       );
     }
-    const existing = await this.#storage.get<OutboxEntry>('outbox', id);
+    const existing = await this.#view.get<OutboxEntry>('outbox', id);
     if (existing) return existing;
 
     const now = this.#now();
@@ -192,17 +192,17 @@ export class Outbox {
       deleted: 0,
     };
     // Strict: the row is durable before any network request leaves the client.
-    await this.#storage.put('outbox', [entry]);
+    await this.#view.put('outbox', [entry]);
     return entry;
   }
 
   async get(clientRequestId: string): Promise<OutboxEntry | undefined> {
-    return this.#storage.get<OutboxEntry>('outbox', clientRequestId);
+    return this.#view.get<OutboxEntry>('outbox', clientRequestId);
   }
 
   /** Every stored entry, newest intent last (storage order, then by id). */
   async list(): Promise<OutboxEntry[]> {
-    const rows = await this.#storage.scan<OutboxEntry>('outbox');
+    const rows = await this.#view.scan<OutboxEntry>('outbox');
     return [...rows].sort((a, b) => compare(a.client_request_id, b.client_request_id));
   }
 
@@ -226,9 +226,9 @@ export class Outbox {
     ref: string,
   ): Promise<{ entry: OutboxEntry; removed: boolean }> {
     const entry = await this.#require(clientRequestId);
-    const canonical = ref ? await this.#storage.get('messages', ref) : undefined;
+    const canonical = ref ? await this.#view.get('messages', ref) : undefined;
     if (canonical) {
-      await this.#storage.remove('outbox', [clientRequestId]);
+      await this.#view.remove('outbox', [clientRequestId]);
       const confirmed: OutboxEntry = {
         ...entry,
         status: 'confirmed',
@@ -300,13 +300,13 @@ export class Outbox {
    */
   async reconcile(serverMessageId: string): Promise<{ removed: string[] }> {
     if (!serverMessageId) return { removed: [] };
-    const rows = await this.#storage.scan<OutboxEntry>('outbox');
+    const rows = await this.#view.scan<OutboxEntry>('outbox');
     const removed = rows
       .filter(
         (row) => row.server_message_id === serverMessageId || row.confirmed_ref === serverMessageId,
       )
       .map((row) => row.client_request_id);
-    if (removed.length > 0) await this.#storage.remove('outbox', removed);
+    if (removed.length > 0) await this.#view.remove('outbox', removed);
     return { removed };
   }
 
@@ -316,7 +316,7 @@ export class Outbox {
    * excluded — the UI shows them in the outbox panel, not in the transcript.
    */
   async project(sessionId?: string): Promise<PendingWrite[]> {
-    const rows = await this.#storage.scan<OutboxEntry>(
+    const rows = await this.#view.scan<OutboxEntry>(
       'outbox',
       sessionId ? { equals: { session_id: sessionId } } : undefined,
     );
@@ -324,7 +324,7 @@ export class Outbox {
   }
 
   async count(): Promise<number> {
-    return this.#storage.count('outbox');
+    return this.#view.count('outbox');
   }
 
   /* -------------------------------------------------------------- internals */
@@ -333,7 +333,7 @@ export class Outbox {
     if (!clientRequestId) {
       throw new OutboxError('missing-client-request-id', 'outbox: client_request_id is required');
     }
-    const entry = await this.#storage.get<OutboxEntry>('outbox', clientRequestId);
+    const entry = await this.#view.get<OutboxEntry>('outbox', clientRequestId);
     if (!entry) {
       throw new OutboxError('unknown-entry', `outbox: no entry for "${clientRequestId}"`);
     }
@@ -341,7 +341,7 @@ export class Outbox {
   }
 
   async #write(entry: OutboxEntry): Promise<OutboxEntry> {
-    await this.#storage.put('outbox', [entry]);
+    await this.#view.put('outbox', [entry]);
     return entry;
   }
 

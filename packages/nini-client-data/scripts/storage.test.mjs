@@ -17,17 +17,49 @@ import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, messageDoc, partDoc, runStorageContract, scope, sessionDoc } from './contract.mjs';
 
 const outDir = buildPackage();
-const { MemoryStorage } = await loadPackage(outDir);
+const { HOST0, MemoryStorage } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const now = () => NOW;
+// Slice 0: data lives on a host view; the helper returns a small facade that
+// adds the lifecycle the view deliberately does not expose.
 const open = async (options = {}) => {
-  const storage = new MemoryStorage({ now, ...options });
-  await storage.open(scope);
-  return storage;
+  const base = new MemoryStorage({ now, ...options });
+  await base.open(scope);
+  const view = base.for(HOST0);
+  return {
+    scan: (store, query) => view.scan(store, query),
+    get: (store, key) => view.get(store, key),
+    put: (store, docs) => view.put(store, docs),
+    remove: (store, keys) => view.remove(store, keys),
+    commitEvents: (mutations, upToSeq) => view.commitEvents(mutations, upToSeq),
+    getCursor: () => view.getCursor(),
+    count: (store, query) => view.count(store, query),
+    quota: () => base.quota(),
+    close: () => base.close(),
+  };
 };
 
-runStorageContract('memory', () => new MemoryStorage({ now }));
+runStorageContract('memory', () => new MemoryStorage({ now }), HOST0);
+
+test('r1: for(host) memoises one view per host and keys stay raw', async () => {
+  const base = new MemoryStorage({ now });
+  await base.open(scope);
+
+  const a = base.for(HOST0);
+  assert.equal(base.for(HOST0), a, 'the same host always gets the same view');
+  assert.equal(a.host, HOST0);
+
+  const other = base.for(/** @type {any} */ ('host1'));
+  assert.notEqual(other, a, 'a different host gets its own view');
+  assert.equal(other.host, 'host1');
+
+  // r1 is an API-shape change only: `host` is not part of any key yet, so two
+  // views see the same rows. Slice 2 makes this assertion change (storage_key).
+  await a.put('sessions', [sessionDoc(1)]);
+  assert.deepEqual((await other.scan('sessions')).map((row) => row.id), ['ses_1']);
+  await base.close();
+});
 
 test('memory: a crash mid-batch leaves both the rows and the cursor invisible', async () => {
   const storage = await open({ failCommitAfter: 1 });

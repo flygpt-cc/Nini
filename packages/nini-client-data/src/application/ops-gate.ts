@@ -1,4 +1,4 @@
-import type { ChannelPort, StoragePort } from '../domain/ports';
+import type { ChannelPort, HostStorage } from '../domain/ports';
 import type {
   PromotionDecision,
   PromotionVerdict,
@@ -62,7 +62,7 @@ export interface ShadowMetricsExit {
 }
 
 export interface OpsGateOptions {
-  storage?: StoragePort | null;
+  storage?: HostStorage | null;
   channel?: ChannelPort | null;
   accountKey: string;
   tabId?: string;
@@ -85,7 +85,7 @@ export interface OpsGateStatus {
 }
 
 export class OpsGate {
-  readonly #storage: StoragePort | null;
+  readonly #view: HostStorage | null;
   readonly #channel: ChannelPort | null;
   readonly #accountKey: string;
   readonly #tabId: string;
@@ -110,7 +110,7 @@ export class OpsGate {
   #unsubscribe: (() => void) | null = null;
 
   constructor(options: OpsGateOptions) {
-    this.#storage = options.storage ?? null;
+    this.#view = options.storage ?? null;
     this.#channel = options.channel ?? null;
     this.#accountKey = options.accountKey;
     this.#tabId = options.tabId ?? 'tab_0';
@@ -157,20 +157,20 @@ export class OpsGate {
   async start(): Promise<OpsGateStatus> {
     this.#subscribe();
 
-    if (this.#storage) {
-      const purging = await this.#storage.get<Record<string, unknown>>(
+    if (this.#view) {
+      const purging = await this.#view.get<Record<string, unknown>>(
         'meta',
         OPS_META_KEYS.purging,
       );
       if (purging && Number(purging.value) === 1) this.#purging = true;
 
-      const mode = await this.#storage.get<Record<string, unknown>>(
+      const mode = await this.#view.get<Record<string, unknown>>(
         'meta',
         OPS_META_KEYS.data_layer,
       );
       if (mode && typeof mode.value === 'string' && isMode(mode.value)) this.#mode = mode.value;
 
-      const cursor = await this.#storage.getCursor();
+      const cursor = await this.#view.getCursor();
       if (cursor) this.#rebuildEpoch = cursor.rebuild_epoch;
     }
     return this.status();
@@ -190,8 +190,8 @@ export class OpsGate {
   async setMode(mode: OpsDataLayerMode): Promise<OpsGateStatus> {
     if (!isMode(mode)) throw new Error(`ops-gate: unknown dataLayer mode "${String(mode)}"`);
     this.#mode = mode;
-    if (this.#storage) {
-      await this.#storage.put('meta', [
+    if (this.#view) {
+      await this.#view.put('meta', [
         {
           id: OPS_META_KEYS.data_layer,
           key: OPS_META_KEYS.data_layer,
@@ -227,8 +227,8 @@ export class OpsGate {
     const epoch = (this.#rebuildEpoch || 0) + 1;
     this.#rebuildEpoch = epoch;
 
-    if (this.#storage) {
-      await this.#storage.put('meta', [
+    if (this.#view) {
+      await this.#view.put('meta', [
         {
           id: OPS_META_KEYS.purging,
           key: OPS_META_KEYS.purging,
@@ -236,7 +236,7 @@ export class OpsGate {
           updated_at: this.#nowIso(),
         },
       ]);
-      await this.#storage.setCursor({ rebuild_epoch: epoch, mode: 'rebuilding' });
+      await this.#view.setCursor({ rebuild_epoch: epoch, mode: 'rebuilding' });
     }
 
     const state: PurgingState = {
@@ -257,8 +257,8 @@ export class OpsGate {
   /** Clear the freeze flag after the wipe finished (or was abandoned). */
   async endPurge(): Promise<void> {
     this.#purging = false;
-    if (this.#storage) {
-      await this.#storage.put('meta', [
+    if (this.#view) {
+      await this.#view.put('meta', [
         {
           id: OPS_META_KEYS.purging,
           key: OPS_META_KEYS.purging,

@@ -1,6 +1,7 @@
 import { EventApplier, cursorFromDoc } from './event-apply';
 import type { ApplyResult } from './event-apply';
-import type { CursorDoc, CursorMode, Mutation, ScanQuery, StoreName } from '../domain/types';
+import type { HostStorage } from '../domain/ports';
+import type { CursorMode, Mutation, StoreName } from '../domain/types';
 
 /**
  * sync-engine (application layer, order 2) — §5.3, §5.4, §5.8.
@@ -114,11 +115,12 @@ export type LoadOlderFn = (
   cursor?: string,
 ) => Promise<BackfillPage | null | undefined>;
 
-/** What sync-engine needs from storage: the cursor and a session scan. */
-export interface SyncEngineStore {
-  getCursor(): Promise<CursorDoc | undefined>;
-  scan<T = Record<string, unknown>>(store: StoreName, query?: ScanQuery): Promise<T[]>;
-}
+/**
+ * What sync-engine needs from storage: the cursor and a session scan. Taken from
+ * the host view, so the engine can never be handed a base port (which has no
+ * data methods at all in slice 0+).
+ */
+export type SyncEngineStore = Pick<HostStorage, 'getCursor' | 'scan'>;
 
 /** The persistence path: `write-behind` in production, a fake in tests. */
 export interface WriteSink {

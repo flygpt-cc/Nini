@@ -21,11 +21,12 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
 
+import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, messageDoc, partDoc, scope, sessionDoc } from './contract.mjs';
 
 const outDir = buildPackage();
-const { MemoryStorage, WriteBehind } = await loadPackage(outDir);
+const { HOST0, MemoryStorage, WriteBehind } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const now = () => NOW;
@@ -89,9 +90,9 @@ function flakyStorage(storage, failures = 1) {
 }
 
 async function openStorage(options = {}) {
-  const storage = new MemoryStorage({ now, ...options });
-  await storage.open(scope);
-  return storage;
+  const base = new MemoryStorage({ now, ...options });
+  await base.open(scope);
+  return hostFacade(base, HOST0);
 }
 
 /* ------------------------------------------------------------------- merge */

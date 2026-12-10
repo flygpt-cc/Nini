@@ -21,22 +21,36 @@ import { createFakeIndexedDB } from './fake-indexeddb.mjs';
 import { NOW, messageDoc, runStorageContract, scope, sessionDoc } from './contract.mjs';
 
 const outDir = buildPackage();
-const { IndexedDbStorage } = await loadPackage(outDir);
+const { HOST0, IndexedDbStorage } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const now = () => NOW;
 let databaseCounter = 0;
+// Slice 0: data operations live on `base.for(HOST0)`; the facade adds the
+// DB-level lifecycle (close/widen) the view does not expose.
 const openStorage = async (factory, databaseName) => {
-  const storage = new IndexedDbStorage({ factory, now, databaseName });
-  await storage.open(scope);
-  return storage;
+  const base = new IndexedDbStorage({ factory, now, databaseName });
+  await base.open(scope);
+  const view = base.for(HOST0);
+  return {
+    scan: (store, query) => view.scan(store, query),
+    get: (store, key) => view.get(store, key),
+    commitEvents: (mutations, upToSeq) => view.commitEvents(mutations, upToSeq),
+    getCursor: () => view.getCursor(),
+    loadSession: (sessionId) => view.loadSession(sessionId),
+    close: () => base.close(),
+  };
 };
 
-runStorageContract('indexeddb', () => {
-  databaseCounter += 1;
-  const factory = createFakeIndexedDB();
-  return new IndexedDbStorage({ factory, now, databaseName: `contract-${databaseCounter}` });
-});
+runStorageContract(
+  'indexeddb',
+  () => {
+    databaseCounter += 1;
+    const factory = createFakeIndexedDB();
+    return new IndexedDbStorage({ factory, now, databaseName: `contract-${databaseCounter}` });
+  },
+  HOST0,
+);
 
 test('indexeddb: commitEvents uses one readwrite transaction for data + cursor', async () => {
   const factory = createFakeIndexedDB();

@@ -25,9 +25,12 @@ import { buildPackage, loadPackage } from './_build.mjs';
 import { scope } from './contract.mjs';
 
 const outDir = buildPackage();
-const { MemoryStorage, createBroadcastChannelPort, createWebDataLayer, createWebLocksLeaderLock } =
+const { HOST0, MemoryStorage, createBroadcastChannelPort, createWebDataLayer, createWebLocksLeaderLock } =
   await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+/** Slice 0: the layer exposes the base port; data reads go through a host view. */
+const viewOf = (layer) => layer.storage.for(HOST0);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const tick = async (times = 12) => {
@@ -280,7 +283,7 @@ test('composition root: leader elects, follower forwards, the leader writes the 
     });
     assert.equal(local.status, 'sent');
     assert.deepEqual(local.value, { client_request_id: 'cr_a', kind: 'prompt', status: 'pending' });
-    const rowA = await A.storage.get('outbox', 'cr_a');
+    const rowA = await viewOf(A).get('outbox', 'cr_a');
     assert.ok(rowA, 'the real outbox row is durable');
     assert.equal(rowA.kind, 'prompt');
     assert.equal(A.query.get('outbox', 'cr_a').client_request_id, 'cr_a', 'read model mirrored');
@@ -294,11 +297,11 @@ test('composition root: leader elects, follower forwards, the leader writes the 
     assert.equal(forwarded.status, 'sent');
     assert.equal(forwarded.value.client_request_id, 'cr_b');
     assert.equal(
-      await B.storage.get('outbox', 'cr_b'),
+      await viewOf(B).get('outbox', 'cr_b'),
       undefined,
       'a follower never writes the DB',
     );
-    assert.ok(await A.storage.get('outbox', 'cr_b'), 'the leader executed the forwarded command');
+    assert.ok(await viewOf(A).get('outbox', 'cr_b'), 'the leader executed the forwarded command');
 
     // §6.6 step 1: the freeze is the ops gate's, read through `isFrozen`.
     await A.opsGate.beginPurge();
@@ -311,7 +314,7 @@ test('composition root: leader elects, follower forwards, the leader writes the 
     assert.equal(frozen.reason, 'purging');
     assert.equal(frozen.requeued, false);
     assert.equal(
-      await A.storage.get('outbox', 'cr_frozen'),
+      await viewOf(A).get('outbox', 'cr_frozen'),
       undefined,
       'nothing was written while frozen',
     );
@@ -334,7 +337,7 @@ test('composition root without Web Locks degrades to one writer and still writes
 
     const receipt = await layer.request({ id: 'cr_solo', kind: 'pin', payload: { pinned: true } });
     assert.equal(receipt.status, 'sent');
-    assert.ok(await layer.storage.get('outbox', 'cr_solo'));
+    assert.ok(await viewOf(layer).get('outbox', 'cr_solo'));
   } finally {
     await layer.stop();
   }
@@ -353,7 +356,7 @@ test('composition root uses the browser adapters by default (no injection needed
 
     const receipt = await layer.request({ id: 'cr_default', kind: 'pin', payload: {} });
     assert.equal(receipt.status, 'sent');
-    assert.ok(await layer.storage.get('outbox', 'cr_default'));
+    assert.ok(await viewOf(layer).get('outbox', 'cr_default'));
   } finally {
     await layer.stop();
   }
@@ -399,7 +402,7 @@ test('the lease is handed over: the follower becomes the writer when the leader 
 
     const receipt = await B.request({ id: 'cr_after', kind: 'pin', payload: { pinned: true } });
     assert.equal(receipt.status, 'sent');
-    assert.ok(await B.storage.get('outbox', 'cr_after'), 'the new writer writes its own DB');
+    assert.ok(await viewOf(B).get('outbox', 'cr_after'), 'the new writer writes its own DB');
   } finally {
     await B.stop();
   }
@@ -415,7 +418,7 @@ test('crossTab:false → no coordinator; request reports 未发送 instead of pr
     assert.equal(receipt.status, 'not-sent');
     assert.equal(receipt.reason, 'no-leader');
     assert.match(receipt.message, /未发送/);
-    assert.equal(await layer.storage.get('outbox', 'cr_none'), undefined);
+    assert.equal(await viewOf(layer).get('outbox', 'cr_none'), undefined);
   } finally {
     await layer.stop();
   }
@@ -454,7 +457,7 @@ test('an un-acked command resolves 「未发送」 and is requeued to the outbox
     assert.equal(receipt.requeued, true);
     assert.equal(layer.gateway.inflight, 0);
 
-    const queued = await layer.storage.get('outbox', 'cr_lost');
+    const queued = await viewOf(layer).get('outbox', 'cr_lost');
     assert.ok(queued, 'the un-acked command is back in the outbox for a retry');
     assert.equal(queued.status, 'pending');
   } finally {

@@ -1,6 +1,7 @@
 import type {
   AccountScope,
   CursorDoc,
+  HostId,
   Mutation,
   ScanQuery,
   SessionBundle,
@@ -10,6 +11,18 @@ import type {
 /**
  * The one persistence port every platform implements (§6.1).
  *
+ * Two shapes, one invariant:
+ *
+ *   - `StoragePort` is the **base**: only the database-level lifecycle
+ *     (`open` / `close` / `wipeScope` / `quota`) plus `for(host)`.
+ *   - `HostStorage` is a **view bound to one host**: every data method, with no
+ *     `host` parameter to forget.
+ *
+ * A base port deliberately has no `get`/`put`/`scan`. "Which host's data?" is
+ * therefore answered by construction — you cannot reach a row without first
+ * naming a host, so a missing host is a type error rather than a silent read of
+ * the wrong partition.
+ *
  * The invariant this slice exists to prove: a batch of event-derived mutations
  * and `persisted_seq = upToSeq` are written **in one transaction** (I7). A crash
  * therefore leaves either both visible or neither — never "cursor ahead of the
@@ -18,6 +31,28 @@ import type {
 export interface StoragePort {
   /** Open (and, on first use, create) the account-scoped database. */
   open(scope: AccountScope): Promise<void>;
+
+  close(): Promise<void>;
+
+  /** Purge every store for the open account (§6.6 step 3). */
+  wipeScope(): Promise<void>;
+
+  quota(): Promise<{ usageBytes: number; quotaBytes: number }>;
+
+  /** The only data entry point: a view bound to `host`. Memoised per host. */
+  for(host: HostId): HostStorage;
+}
+
+/**
+ * One host's slice of the open database.
+ *
+ * r1 (`slice 0`) note: `host` is recorded but **does not participate in key
+ * computation yet** — every key is still raw, so two views of two hosts read the
+ * same rows. Slice 2 adds `storage_key` and makes the binding real. The shape
+ * exists now so no call site can be written without a host from the start.
+ */
+export interface HostStorage {
+  readonly host: HostId;
 
   get<T = Record<string, unknown>>(store: StoreName, key: string): Promise<T | undefined>;
 
@@ -51,13 +86,6 @@ export interface StoragePort {
   loadSession(sessionId: string): Promise<SessionBundle | undefined>;
 
   count(store: StoreName, query?: ScanQuery): Promise<number>;
-
-  quota(): Promise<{ usageBytes: number; quotaBytes: number }>;
-
-  /** Purge every store for the open account (§6.6 step 3). */
-  wipeScope(): Promise<void>;
-
-  close(): Promise<void>;
 }
 
 /**

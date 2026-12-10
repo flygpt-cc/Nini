@@ -1,4 +1,4 @@
-import type { StoragePort } from '../domain/ports';
+import type { HostStorage } from '../domain/ports';
 import type { Mutation, StoreName } from '../domain/types';
 import { docKey } from '../domain/types';
 import type {
@@ -35,7 +35,7 @@ import { projectPendingRows } from './outbox';
  *                            order the cursor claims);
  *   - `hydrate()`            one scan per store after `storage.open()`;
  *   - `applyDocs/removeDocs` local writes (outbox rows) via a mirroring
- *                            StoragePort decorator in `composition/web`.
+ *                            HostStorage decorator in `composition/web`.
  *
  * Invariants this module owns:
  *
@@ -72,7 +72,7 @@ export interface QueryWriteSink {
 
 export interface QueryEngineOptions {
   /** Needed for `hydrate()` and `loadMore`'s `history` read. */
-  storage?: StoragePort;
+  storage?: HostStorage;
   loadOlder?: QueryLoadOlderFn;
   writeSink?: QueryWriteSink;
   nowIso?: () => string;
@@ -117,7 +117,7 @@ type Comparator = (a: Doc, b: Doc) => number;
 const CACHE_LIMIT = 256;
 
 export class QueryEngine {
-  readonly #storage?: StoragePort;
+  readonly #storage?: HostStorage;
   readonly #loadOlder?: QueryLoadOlderFn;
   readonly #writeSink?: QueryWriteSink;
   readonly #nowIso: () => string;

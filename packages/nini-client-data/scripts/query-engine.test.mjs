@@ -19,11 +19,12 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
 
+import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, messageDoc, partDoc, scope } from './contract.mjs';
 
 const outDir = buildPackage();
-const { MemoryStorage, QueryEngine } = await loadPackage(outDir);
+const { HOST0, MemoryStorage, QueryEngine } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const SESSION = 'ses_1';
@@ -215,8 +216,9 @@ test('search returns canonical hits only; pending writes are explicitly excluded
 });
 
 test('hydrate rebuilds the mirror from a storage scan', async () => {
-  const storage = new MemoryStorage();
-  await storage.open(scope);
+  const base = new MemoryStorage();
+  await base.open(scope);
+  const storage = hostFacade(base, HOST0);
   await storage.commitEvents(
     [
       { store: 'sessions', key: 'ses_1', op: 'put', doc: { id: 'ses_1', account_id: 'acc_1', rev: 1, server_seq: 1, deleted: 0, updated_at: NOW, title: 'hello' } },

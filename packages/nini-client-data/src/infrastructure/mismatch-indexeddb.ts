@@ -1,4 +1,4 @@
-import type { StoragePort } from '../domain/ports';
+import type { HostStorage } from '../domain/ports';
 
 /**
  * mismatch-indexeddb (infrastructure, order 0) — the production
@@ -18,7 +18,7 @@ import type { StoragePort } from '../domain/ports';
  * `kind` is the record discriminator (`'mismatch'`) so the store can later hold
  * other shadow diagnostics without a schema change.
  *
- * Writes go through `StoragePort` (domain port) on purpose: `IndexedDbStorage`
+ * Writes go through a `HostStorage` view (domain port) on purpose: `IndexedDbStorage`
  * in production, `MemoryStorage` in tests, and the plain-old-data shape below
  * is a `BaseDoc`, so `put`/`scan` work on both. A failed write (closed storage,
  * quota) is reported to `onError` and counted, never thrown into the sampling
@@ -61,7 +61,7 @@ export interface MismatchDoc {
 }
 
 export interface MismatchWriterOptions {
-  storage: StoragePort;
+  storage: HostStorage;
   /** `account_id`/namespace stamped on each row (the shadow DB's account). */
   accountId: string;
   /** Wall clock for `created_at`; defaults to `new Date().toISOString()`. */
@@ -104,7 +104,9 @@ export function mismatchId(sample: MismatchSample): string {
 }
 
 export function createIndexedDbMismatchWriter(options: MismatchWriterOptions): MismatchStoreWriter {
-  const { storage, accountId } = options;
+  // A host view: no `host` argument, no base port (slice 0+).
+  const view = options.storage;
+  const { accountId } = options;
   const now = options.now ?? (() => new Date().toISOString());
   const onError = options.onError ?? (() => undefined);
   const maxRows = options.maxRows ?? 1000;
@@ -134,13 +136,13 @@ export function createIndexedDbMismatchWriter(options: MismatchWriterOptions): M
   }
 
   async function prune(): Promise<void> {
-    const rows = await storage.scan<MismatchDoc>(MISMATCH_STORE);
+    const rows = await view.scan<MismatchDoc>(MISMATCH_STORE);
     if (rows.length <= maxRows) return;
     const doomed = rows
       .sort((a, b) => compare(a.created_at, b.created_at) || compare(a.id, b.id))
       .slice(0, rows.length - maxRows)
       .map((row) => row.id);
-    await storage.remove(MISMATCH_STORE, doomed);
+    await view.remove(MISMATCH_STORE, doomed);
   }
 
   return {
@@ -148,7 +150,7 @@ export function createIndexedDbMismatchWriter(options: MismatchWriterOptions): M
       try {
         // `put` takes a plain document; the typed shape is a `BaseDoc` too, so
         // this is a representation widening, not a lossy cast.
-        await storage.put(MISMATCH_STORE, [{ ...toDoc(sample) }]);
+        await view.put(MISMATCH_STORE, [{ ...toDoc(sample) }]);
         stats.written += 1;
         if (stats.written % 64 === 0) await prune();
       } catch (error) {
@@ -158,10 +160,10 @@ export function createIndexedDbMismatchWriter(options: MismatchWriterOptions): M
       }
     },
     readAll: async (): Promise<MismatchDoc[]> => {
-      const rows = await storage.scan<MismatchDoc>(MISMATCH_STORE);
+      const rows = await view.scan<MismatchDoc>(MISMATCH_STORE);
       return [...rows].sort((a, b) => compare(a.created_at, b.created_at) || compare(a.id, b.id));
     },
-    count: () => storage.count(MISMATCH_STORE),
+    count: () => view.count(MISMATCH_STORE),
     get stats() {
       return { ...stats };
     },

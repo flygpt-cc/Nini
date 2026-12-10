@@ -191,11 +191,15 @@ test('the real layer persists the console frames into the shadow DB only', async
   // ---------------------------------------------------------- restart read-back
   const reopened = new clientData.IndexedDbStorage({ factory, databaseName: database });
   await reopened.open({ server_id: serverId, user_id: 'web', account_key: accountKey });
+  // Data methods live on a host view (`StoragePort.for(host)`); `HOST0` is the
+  // package constant for r1's single shadow host, so the test imports it rather
+  // than repeating the literal.
+  const view = reopened.for(clientData.HOST0);
   const [cursor, sessions, messages, parts] = await Promise.all([
-    reopened.getCursor(),
-    reopened.scan('sessions'),
-    reopened.scan('messages'),
-    reopened.scan('parts'),
+    view.getCursor(),
+    view.scan('sessions'),
+    view.scan('messages'),
+    view.scan('parts'),
   ]);
   await reopened.close();
 

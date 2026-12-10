@@ -18,11 +18,12 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
 
+import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, scope } from './contract.mjs';
 
 const outDir = buildPackage();
-const { MemoryStorage, OpsGate, TabCoordinator, WriteGateway } = await loadPackage(outDir);
+const { HOST0, MemoryStorage, OpsGate, TabCoordinator, WriteGateway } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 /* ------------------------------------------------------------------ helpers */
@@ -57,9 +58,9 @@ function createBus() {
 }
 
 async function openStorage() {
-  const storage = new MemoryStorage({ now: () => NOW });
-  await storage.open(scope);
-  return storage;
+  const base = new MemoryStorage({ now: () => NOW });
+  await base.open(scope);
+  return hostFacade(base, HOST0);
 }
 
 const metric = (index, overrides = {}) => ({

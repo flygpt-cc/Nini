@@ -1,9 +1,10 @@
-import type { StoragePort } from '../domain/ports';
+import type { HostStorage, StoragePort } from '../domain/ports';
 import { advanceCursorDoc, clampCursorDoc, emptyCursorDoc } from '../domain/cursor';
 import { applyLimit, matchesQuery } from '../domain/scan';
 import type {
   AccountScope,
   CursorDoc,
+  HostId,
   Mutation,
   ScanQuery,
   SessionBundle,
@@ -78,6 +79,13 @@ export interface IndexedDbStorageOptions {
  * cursor row share **one** `readwrite` transaction. IndexedDB aborts the whole
  * transaction on any failed request, so a crash mid-batch commits nothing —
  * the `persisted_seq` can never describe data that did not land (I7).
+ *
+ * Data access is only reachable through `for(host)`. r1 (`slice 0`) views
+ * remember their `host` but **ignore it in every key**, so all hosts share the
+ * same rows; slice 2 threads `storage_key` through the private operations and
+ * the binding becomes real. Views are memoised per host and forward explicitly
+ * to those private methods (never `Object.create(view)`: the `#private` fields
+ * would throw).
  */
 export class IndexedDbStorage implements StoragePort {
   #factory: IDBFactory;
@@ -85,6 +93,7 @@ export class IndexedDbStorage implements StoragePort {
   #db: IDBDatabase | null = null;
   #scope: AccountScope | null = null;
   #now: () => string;
+  readonly #views = new Map<HostId, HostStorage>();
 
   constructor(options: IndexedDbStorageOptions = {}) {
     const factory = options.factory ?? (globalThis as { indexedDB?: IDBFactory }).indexedDB;
@@ -101,7 +110,32 @@ export class IndexedDbStorage implements StoragePort {
     this.#scope = { ...scope };
   }
 
-  async get<T = Doc>(store: StoreName, key: string): Promise<T | undefined> {
+  /**
+   * One view per host, created once and reused. `host` is stored on the view and
+   * deliberately **not used** in any key computation in r1.
+   */
+  for(host: HostId): HostStorage {
+    const existing = this.#views.get(host);
+    if (existing) return existing;
+    const view: HostStorage = {
+      host,
+      get: <T = Doc>(store: StoreName, key: string) => this.#get<T>(store, key),
+      getMany: <T = Doc>(store: StoreName, keys: string[]) => this.#getMany<T>(store, keys),
+      scan: <T = Doc>(store: StoreName, query?: ScanQuery) => this.#scan<T>(store, query),
+      put: <T extends Doc>(store: StoreName, docs: T[]) => this.#put(store, docs),
+      remove: (store: StoreName, keys: string[]) => this.#remove(store, keys),
+      commitEvents: (mutations: Mutation[], upToSeq: number) =>
+        this.#commitEvents(mutations, upToSeq),
+      getCursor: () => this.#getCursor(),
+      setCursor: (patch: Partial<Omit<CursorDoc, 'stream_id'>>) => this.#setCursor(patch),
+      loadSession: (sessionId: string) => this.#loadSession(sessionId),
+      count: (store: StoreName, query?: ScanQuery) => this.#count(store, query),
+    };
+    this.#views.set(host, view);
+    return view;
+  }
+
+  async #get<T = Doc>(store: StoreName, key: string): Promise<T | undefined> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readonly');
     const done = transactionDone(tx);
@@ -110,7 +144,7 @@ export class IndexedDbStorage implements StoragePort {
     return result;
   }
 
-  async getMany<T = Doc>(store: StoreName, keys: string[]): Promise<Array<T | undefined>> {
+  async #getMany<T = Doc>(store: StoreName, keys: string[]): Promise<Array<T | undefined>> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readonly');
     // The completion listener must be attached before the requests settle, or
@@ -122,7 +156,7 @@ export class IndexedDbStorage implements StoragePort {
     return rows;
   }
 
-  async scan<T = Doc>(store: StoreName, query?: ScanQuery): Promise<T[]> {
+  async #scan<T = Doc>(store: StoreName, query?: ScanQuery): Promise<T[]> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readonly');
     const done = transactionDone(tx);
@@ -133,7 +167,7 @@ export class IndexedDbStorage implements StoragePort {
     return applyLimit(filtered, query);
   }
 
-  async put<T extends Doc>(store: StoreName, docs: T[]): Promise<void> {
+  async #put<T extends Doc>(store: StoreName, docs: T[]): Promise<void> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readwrite');
     const done = transactionDone(tx);
@@ -153,7 +187,7 @@ export class IndexedDbStorage implements StoragePort {
     await done;
   }
 
-  async remove(store: StoreName, keys: string[]): Promise<void> {
+  async #remove(store: StoreName, keys: string[]): Promise<void> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readwrite');
     const done = transactionDone(tx);
@@ -174,7 +208,7 @@ export class IndexedDbStorage implements StoragePort {
    * write inside a live IndexedDB transaction (an `await` between the two lets
    * the transaction auto-commit).
    */
-  async commitEvents(mutations: Mutation[], upToSeq: number): Promise<void> {
+  async #commitEvents(mutations: Mutation[], upToSeq: number): Promise<void> {
     if (!Number.isInteger(upToSeq) || upToSeq < 0) {
       throw new Error('commitEvents: upToSeq must be a non-negative integer');
     }
@@ -210,25 +244,25 @@ export class IndexedDbStorage implements StoragePort {
     await done;
   }
 
-  async getCursor(): Promise<CursorDoc | undefined> {
-    return (await this.get<CursorDoc>('stream_cursors', STREAM_ID)) ?? undefined;
+  async #getCursor(): Promise<CursorDoc | undefined> {
+    return (await this.#get<CursorDoc>('stream_cursors', STREAM_ID)) ?? undefined;
   }
 
-  async setCursor(patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
+  async #setCursor(patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
     const now = this.#now();
-    const current = (await this.getCursor()) ?? emptyCursorDoc(now);
+    const current = (await this.#getCursor()) ?? emptyCursorDoc(now);
     const next = clampCursorDoc({ ...current, ...patch, stream_id: STREAM_ID }, now);
-    await this.put('stream_cursors', [next as unknown as Doc]);
+    await this.#put('stream_cursors', [next as unknown as Doc]);
     return next;
   }
 
-  async loadSession(sessionId: string): Promise<SessionBundle | undefined> {
+  async #loadSession(sessionId: string): Promise<SessionBundle | undefined> {
     const [session, messages, parts, runtime, history] = await Promise.all([
-      this.get('sessions', sessionId),
-      this.scan('messages', { equals: { session_id: sessionId } }),
-      this.scan('parts', { equals: { session_id: sessionId } }),
-      this.get('session_runtime', sessionId),
-      this.get('history', sessionId),
+      this.#get('sessions', sessionId),
+      this.#scan('messages', { equals: { session_id: sessionId } }),
+      this.#scan('parts', { equals: { session_id: sessionId } }),
+      this.#get('session_runtime', sessionId),
+      this.#get('history', sessionId),
     ]);
     if (!session && messages.length === 0 && parts.length === 0) return undefined;
     return {
@@ -240,7 +274,7 @@ export class IndexedDbStorage implements StoragePort {
     };
   }
 
-  async count(store: StoreName, query?: ScanQuery): Promise<number> {
+  async #count(store: StoreName, query?: ScanQuery): Promise<number> {
     const db = this.#requireDb();
     const tx = db.transaction([store], 'readonly');
     const done = transactionDone(tx);

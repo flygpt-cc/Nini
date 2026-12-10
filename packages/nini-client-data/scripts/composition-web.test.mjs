@@ -37,6 +37,9 @@ const { IndexedDbStorage, MemoryStorage, createWebDataLayer } = pkg;
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const srcDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
+
+/** Slice 0: the layer exposes the base port; data reads go through a host view. */
+const viewOf = (layer) => layer.storage.for(pkg.HOST0);
 const now = () => NOW;
 
 function manualTimer() {
@@ -94,8 +97,8 @@ const sessionFrame = (seq, overrides = {}) => ({
  * guessing projections), with an optional override per session title.
  */
 async function oldSideOf(layer, { title } = {}) {
-  const sessions = await layer.storage.scan('sessions');
-  const cursor = await layer.storage.getCursor();
+  const sessions = await viewOf(layer).scan('sessions');
+  const cursor = await viewOf(layer).getCursor();
   const stream_cursors = cursor
     ? [
         {
@@ -110,9 +113,9 @@ async function oldSideOf(layer, { title } = {}) {
       ...row,
       ...(title !== undefined && row.id === 'ses_1' ? { title } : {}),
     })),
-    messages: await layer.storage.scan('messages'),
-    parts: await layer.storage.scan('parts'),
-    session_runtime: await layer.storage.scan('session_runtime'),
+    messages: await viewOf(layer).scan('messages'),
+    parts: await viewOf(layer).scan('parts'),
+    session_runtime: await viewOf(layer).scan('session_runtime'),
     stream_cursors,
   };
 }
@@ -163,7 +166,7 @@ test('shadow mode opens and writes only nini-shadow-<accountKey>', async () => {
   assert.equal(await layer.feed(sessionFrame(1)), 'applied');
   await layer.writeBehind.flushNow();
 
-  const row = await layer.storage.get('sessions', 'ses_1');
+  const row = await viewOf(layer).get('sessions', 'ses_1');
   assert.equal(row.title, 'hello');
   assert.equal(layer.query.select({ store: 'sessions' }).items.length, 1);
   assert.equal(layer.applier.cursor.applied_seq, 1);
@@ -300,7 +303,7 @@ test('opsGate.killShadow() stops sampling and shadow writes; resumeShadow() rest
   // Nothing reaches the new engine: no row, no cursor movement, no window.
   assert.equal(await layer.feed(sessionFrame(1)), 'skipped');
   await timer.advance(1000);
-  assert.equal(await layer.storage.get('sessions', 'ses_1'), undefined);
+  assert.equal(await viewOf(layer).get('sessions', 'ses_1'), undefined);
   assert.equal(layer.status().applied_seq, 0);
   assert.equal(layer.shadow.windows.length, 0);
   assert.equal(layer.opsGate.windows.length, 0);

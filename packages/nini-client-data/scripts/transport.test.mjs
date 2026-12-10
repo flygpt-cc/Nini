@@ -23,6 +23,7 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
 
+import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, scope } from './contract.mjs';
 
@@ -30,6 +31,7 @@ const outDir = buildPackage();
 const {
   ControllableTransport,
   EventApplier,
+  HOST0,
   MemoryStorage,
   SyncEngine,
   WebSocketTransport,
@@ -89,9 +91,9 @@ const sessionRow = (overrides = {}) => ({
 const put = (store, key, doc) => ({ store, key, op: 'put', doc });
 
 async function openStorage() {
-  const storage = new MemoryStorage({ now: () => NOW });
-  await storage.open(scope);
-  return storage;
+  const base = new MemoryStorage({ now: () => NOW });
+  await base.open(scope);
+  return hostFacade(base, HOST0);
 }
 
 async function makeEngine({ storage, rebuild, replay } = {}) {

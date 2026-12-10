@@ -2,13 +2,22 @@ import type { FeedOutcome, WriteSink } from '../application/sync-engine';
 import { SyncEngine } from '../application/sync-engine';
 import type { ApplierInit } from '../application/sync-engine';
 import { EventApplier } from '../application/event-apply';
-import type { AccountScope, Mutation, ScanQuery, StoreName } from '../domain/types';
+import type {
+  AccountScope,
+  CursorDoc,
+  HostId,
+  Mutation,
+  ScanQuery,
+  SessionBundle,
+  StoreName,
+} from '../domain/types';
+import { HOST0 } from '../domain/types';
 import { WriteBehind, SYSTEM_TIMER, type TimerPort } from '../application/write-behind';
 import { Outbox } from '../application/outbox';
 import { IndexedDbStorage } from '../infrastructure/storage-indexeddb';
 import type { QueryEngineOptions, QueryLoadOlderFn } from '../application/query-engine';
 import { QueryEngine } from '../application/query-engine';
-import type { ChannelPort, LeaderLockPort, StoragePort } from '../domain/ports';
+import type { ChannelPort, HostStorage, LeaderLockPort, StoragePort } from '../domain/ports';
 import type { ShadowMetricsExit } from '../application/ops-gate';
 import { OpsGate } from '../application/ops-gate';
 import { TabCoordinator } from '../application/tab-coordinator';
@@ -263,11 +272,13 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
     const opened = storage;
     const engine = query;
     if (!opened || !engine) return;
+    // r1: one host; a follower re-read is always the only host this layer owns.
+    const view = opened.for(HOST0);
     for (const store of stores) {
       if (!(STORE_NAMES as readonly string[]).includes(store)) continue;
       const name = store as StoreName;
       for (const key of keys) {
-        const doc = await opened.get<Record<string, unknown>>(name, key).catch(() => undefined);
+        const doc = await view.get<Record<string, unknown>>(name, key).catch(() => undefined);
         if (doc) engine.applyDocs(name, [doc]);
         else engine.removeDocs(name, [key]);
       }
@@ -293,10 +304,13 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       : new IndexedDbStorage({ databaseName });
     await opened.open(options.scope);
     storage = opened;
+    // r1: a single shadow host. Every read/write below goes through this view,
+    // which is what makes "forgot to pass host" unrepresentable.
+    const host = opened.for(HOST0);
 
     try {
       writeBehind = new WriteBehind({
-        storage: opened,
+        storage: host,
         timer,
         onPersisted: (seq) => {
           applier?.markPersisted(seq);
@@ -304,7 +318,7 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       });
 
       const engine = new QueryEngine({
-        storage: opened,
+        storage: host,
         loadOlder: options.loadOlder,
         writeSink: writeBehind,
         nowIso,
@@ -316,7 +330,7 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       // Outbox rows are written straight to storage (never through write-behind),
       // so it gets a mirroring port to keep the read model current.
       outbox = new Outbox({
-        storage: mirroringStorage(opened, engine),
+        storage: mirroringStorage(opened, engine).for(HOST0),
         accountId,
       });
 
@@ -346,7 +360,7 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
 
       const engineSync = new SyncEngine({
         accountId,
-        store: opened,
+        store: host,
         sink,
         createApplier,
         loadOlder: options.loadOlder,
@@ -366,7 +380,7 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
       // after a kill switch never takes a single window.
       const channel = resolveChannel();
       const gate = new OpsGate({
-        storage: opened,
+        storage: host,
         channel,
         accountKey: options.scope.account_key,
         tabId: options.tabId ?? tabId,
@@ -392,7 +406,7 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
           shadowConfig.writeMismatch === null
             ? undefined
             : (shadowConfig.writeMismatch ??
-              createIndexedDbMismatchWriter({ storage: opened, accountId }).write);
+              createIndexedDbMismatchWriter({ storage: host, accountId }).write);
         const compare = new ShadowCompareGate({
           readNew: shadowConfig.readNew ?? (() => readShadowSnapshot(opened)),
           readOld: shadowConfig.readOld,
@@ -610,48 +624,106 @@ export function createWebDataLayer(options: WebDataLayerOptions): WebDataLayer {
  * would skip the persistence path the gate must also prove (§11.2).
  */
 async function readShadowSnapshot(storage: StoragePort): Promise<ShadowSnapshot> {
+  // r1: one host, so no fan-out — `for()` is memoised, not rebuilt per window.
+  const view = storage.for(HOST0);
   const [sessions, messages, parts, session_runtime, stream_cursors] = await Promise.all([
-    storage.scan('sessions'),
-    storage.scan('messages'),
-    storage.scan('parts'),
-    storage.scan('session_runtime'),
-    storage.scan('stream_cursors'),
+    view.scan('sessions'),
+    view.scan('messages'),
+    view.scan('parts'),
+    view.scan('session_runtime'),
+    view.scan('stream_cursors'),
   ]);
   return { sessions, messages, parts, session_runtime, stream_cursors };
 }
 
 /**
- * A `StoragePort` decorator that mirrors direct writes into the query engine.
- * Only the outbox gets one: event-derived mutations are mirrored at
+ * A `StoragePort` decorator whose **views** mirror direct writes into the query
+ * engine. Only the outbox gets one: event-derived mutations are mirrored at
  * `sink.enqueue` (before write-behind persists them) and write-behind commits
  * are already reflected, so decorating it would double-bump versions.
+ *
+ * The base half only forwards the DB-level lifecycle and `for()`; the write
+ * mirroring lives on the view, because a `HostStorage` — not a base port — is
+ * what the outbox is handed.
  */
 function mirroringStorage(inner: StoragePort, engine: QueryEngine): StoragePort {
+  const views = new Map<HostId, HostStorage>();
   return {
     open: (scope) => inner.open(scope),
-    get: <T = Record<string, unknown>>(store: StoreName, key: string) => inner.get<T>(store, key),
-    getMany: <T = Record<string, unknown>>(store: StoreName, keys: string[]) =>
-      inner.getMany<T>(store, keys),
-    scan: <T = Record<string, unknown>>(store: StoreName, query?: ScanQuery) =>
-      inner.scan<T>(store, query),
-    put: async <T extends Record<string, unknown>>(store: StoreName, docs: T[]) => {
-      await inner.put(store, docs);
-      engine.applyDocs(store, docs);
-    },
-    remove: async (store: StoreName, keys: string[]) => {
-      await inner.remove(store, keys);
-      engine.removeDocs(store, keys);
-    },
-    commitEvents: (mutations, upToSeq) => inner.commitEvents(mutations, upToSeq),
-    getCursor: () => inner.getCursor(),
-    setCursor: (patch) => inner.setCursor(patch),
-    loadSession: (sessionId) => inner.loadSession(sessionId),
-    count: (store, query) => inner.count(store, query),
-    quota: () => inner.quota(),
+    close: () => inner.close(),
     wipeScope: async () => {
       await inner.wipeScope();
       engine.clear();
     },
-    close: () => inner.close(),
+    quota: () => inner.quota(),
+    for: (host) => {
+      const existing = views.get(host);
+      if (existing) return existing;
+      const view = new MirroringHostStorage(inner.for(host), engine);
+      views.set(host, view);
+      return view;
+    },
   };
+}
+
+/**
+ * A `HostStorage` view that mirrors `put`/`remove` into the query engine so the
+ * read model sees a row written outside the event path without waiting for the
+ * next hydrate. Everything else is passed straight through.
+ */
+class MirroringHostStorage implements HostStorage {
+  readonly host: HostId;
+  readonly #inner: HostStorage;
+  readonly #engine: QueryEngine;
+
+  constructor(inner: HostStorage, engine: QueryEngine) {
+    this.#inner = inner;
+    this.#engine = engine;
+    this.host = inner.host;
+  }
+
+  get<T = Record<string, unknown>>(store: StoreName, key: string): Promise<T | undefined> {
+    return this.#inner.get<T>(store, key);
+  }
+
+  getMany<T = Record<string, unknown>>(
+    store: StoreName,
+    keys: string[],
+  ): Promise<Array<T | undefined>> {
+    return this.#inner.getMany<T>(store, keys);
+  }
+
+  scan<T = Record<string, unknown>>(store: StoreName, query?: ScanQuery): Promise<T[]> {
+    return this.#inner.scan<T>(store, query);
+  }
+
+  async put<T extends Record<string, unknown>>(store: StoreName, docs: T[]): Promise<void> {
+    await this.#inner.put(store, docs);
+    this.#engine.applyDocs(store, docs);
+  }
+
+  async remove(store: StoreName, keys: string[]): Promise<void> {
+    await this.#inner.remove(store, keys);
+    this.#engine.removeDocs(store, keys);
+  }
+
+  commitEvents(mutations: Mutation[], upToSeq: number): Promise<void> {
+    return this.#inner.commitEvents(mutations, upToSeq);
+  }
+
+  getCursor(): Promise<CursorDoc | undefined> {
+    return this.#inner.getCursor();
+  }
+
+  setCursor(patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
+    return this.#inner.setCursor(patch);
+  }
+
+  loadSession(sessionId: string): Promise<SessionBundle | undefined> {
+    return this.#inner.loadSession(sessionId);
+  }
+
+  count(store: StoreName, query?: ScanQuery): Promise<number> {
+    return this.#inner.count(store, query);
+  }
 }

@@ -25,6 +25,7 @@ import { rmSync } from 'node:fs';
 import test from 'node:test';
 import ws from 'ws';
 
+import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, scope } from './contract.mjs';
 
@@ -33,6 +34,7 @@ const { Server: WsServer } = ws;
 const outDir = buildPackage();
 const {
   EventApplier,
+  HOST0,
   MemoryStorage,
   SyncEngine,
   WebSocketTransport,
@@ -124,8 +126,9 @@ function startServer() {
 
 /** The real transport + real SyncEngine, wired by `attachTransport`. */
 async function openClient(server, options = {}) {
-  const storage = new MemoryStorage({ now: () => NOW });
-  await storage.open(scope);
+  const base = new MemoryStorage({ now: () => NOW });
+  await base.open(scope);
+  const storage = hostFacade(base, HOST0);
   if (options.seed) await options.seed(storage);
 
   const writeBehind = new WriteBehind({

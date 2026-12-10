@@ -22,12 +22,14 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
 
+import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { createFakeIndexedDB } from './fake-indexeddb.mjs';
 import { NOW, scope } from './contract.mjs';
 
 const outDir = buildPackage();
 const {
+  HOST0,
   IndexedDbStorage,
   MISMATCH_STORE,
   MemoryStorage,
@@ -35,6 +37,9 @@ const {
   createWebDataLayer,
 } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+/** Slice 0: the layer exposes the base port; data reads go through a host view. */
+const viewOf = (layer) => layer.storage.for(HOST0);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -95,9 +100,9 @@ test('mismatch evidence lands in IndexedDB and survives a close/reopen', async (
   const factory = createFakeIndexedDB();
   const databaseName = 'nini-shadow-abc123';
   const open = async () => {
-    const storage = new IndexedDbStorage({ factory, databaseName, now: () => NOW });
-    await storage.open(scope);
-    return storage;
+    const base = new IndexedDbStorage({ factory, databaseName, now: () => NOW });
+    await base.open(scope);
+    return hostFacade(base, HOST0);
   };
 
   const storage = await open();
@@ -147,8 +152,9 @@ test('mismatch evidence lands in IndexedDB and survives a close/reopen', async (
 /* ------------------------------------------- stable key + failing sink path */
 
 test('the same sample upserts, a new window is a new row, and a closed sink only reports', async () => {
-  const storage = new MemoryStorage();
-  await storage.open(scope);
+  const base = new MemoryStorage();
+  await base.open(scope);
+  const storage = hostFacade(base, HOST0);
   const errors = [];
   const writer = createIndexedDbMismatchWriter({
     storage,
@@ -190,13 +196,13 @@ test('createWebDataLayer without an explicit writer records mismatches itself', 
       quietMs: 500,
       minCompared: 1,
       readOld: async () => {
-        const sessions = await layer.storage.scan('sessions');
-        const cursor = await layer.storage.getCursor();
+        const sessions = await viewOf(layer).scan('sessions');
+        const cursor = await viewOf(layer).getCursor();
         return {
           sessions: sessions.map((row) => ({ ...row, title: 'a different title' })),
-          messages: await layer.storage.scan('messages'),
-          parts: await layer.storage.scan('parts'),
-          session_runtime: await layer.storage.scan('session_runtime'),
+          messages: await viewOf(layer).scan('messages'),
+          parts: await viewOf(layer).scan('parts'),
+          session_runtime: await viewOf(layer).scan('session_runtime'),
           stream_cursors: cursor
             ? [
                 {
@@ -223,9 +229,9 @@ test('createWebDataLayer without an explicit writer records mismatches itself', 
       data: { session: { id: 'ses_1', title: 'hello', status: 'idle', updated_at: NOW } },
     });
     await timer.advance(500);
-    await until(async () => (await layer.storage.count(MISMATCH_STORE)) === 1);
+    await until(async () => (await viewOf(layer).count(MISMATCH_STORE)) === 1);
 
-    const rows = await layer.storage.scan(MISMATCH_STORE);
+    const rows = await viewOf(layer).scan(MISMATCH_STORE);
     assert.equal(rows.length, 1);
     assert.equal(rows[0].kind, 'mismatch');
     assert.equal(rows[0].entity_id, 'session:ses_1');

@@ -38,8 +38,12 @@
 
 import type {
   AccountScope,
+  CursorDoc,
+  HostId,
+  HostStorage,
   Mutation,
   ScanQuery,
+  SessionBundle,
   StoragePort,
   StoreName,
   WebDataLayer,
@@ -420,38 +424,119 @@ export function shadowIdle(): Promise<void> {
  * previous page stopped and a real gap still surfaces as one.
  */
 function anchoringStorage(inner: StoragePort, anchorSeq: number): StoragePort {
+  // One view per host, created once and reused (`for()` is memoised, §6.1).
+  const views = new Map<HostId, HostStorage>();
   let seeded = false;
   return {
     open: async (scope) => {
       await inner.open(scope);
       if (seeded) return;
       seeded = true;
-      const cursor = await inner.getCursor();
+      // The anchor lives on the host's cursor, so it is read and written through
+      // a view — a base port has no data methods at all. The shadow layer only
+      // ever owns `HOST0` (it is the only host the composition root addresses),
+      // so that is the view carrying the anchor.
+      const view = inner.for(ANCHOR_HOST);
+      const cursor = await view.getCursor();
       if (cursor && (cursor.applied_seq > 0 || cursor.persisted_seq > 0)) return;
-      await inner.setCursor({
+      await view.setCursor({
         applied_seq: anchorSeq,
         persisted_seq: anchorSeq,
         server_id: scope.server_id,
         mode: 'live',
       });
     },
-    get: <T = Record<string, unknown>>(store: StoreName, key: string) => inner.get<T>(store, key),
-    getMany: <T = Record<string, unknown>>(store: StoreName, keys: string[]) =>
-      inner.getMany<T>(store, keys),
-    scan: <T = Record<string, unknown>>(store: StoreName, query?: ScanQuery) =>
-      inner.scan<T>(store, query),
-    put: <T extends Record<string, unknown>>(store: StoreName, docs: T[]) => inner.put(store, docs),
-    remove: (store: StoreName, keys: string[]) => inner.remove(store, keys),
-    commitEvents: (mutations: Mutation[], upToSeq: number) =>
-      inner.commitEvents(mutations, upToSeq),
-    getCursor: () => inner.getCursor(),
-    setCursor: (patch) => inner.setCursor(patch),
-    loadSession: (sessionId: string) => inner.loadSession(sessionId),
-    count: (store: StoreName, query?: ScanQuery) => inner.count(store, query),
-    quota: () => inner.quota(),
-    wipeScope: () => inner.wipeScope(),
     close: () => inner.close(),
+    wipeScope: () => inner.wipeScope(),
+    quota: () => inner.quota(),
+    for: (host) => {
+      const existing = views.get(host);
+      if (existing) return existing;
+      const view = new AnchoringHostStorage(inner.for(host));
+      views.set(host, view);
+      return view;
+    },
   };
+}
+
+/**
+ * `HOST0` from the package, restated as a literal.
+ *
+ * A *value* import cannot be used here: the package's `main` is TypeScript
+ * source, so the `require('@nini/client-data')` a value import would emit makes
+ * this module unloadable by plain `node`, which is exactly how the shadow tests
+ * load it (see the header — the package is reachable only through the lazy
+ * `import()` in `loadComposition`). The constant is r1's single host and the
+ * composition root addresses every row as `HOST0`, so this is the same view.
+ */
+const ANCHOR_HOST = 'host0' as HostId;
+
+/**
+ * The view half of {@link anchoringStorage}: an explicit, hand-written forward
+ * to the inner `HostStorage`.
+ *
+ * Not `Object.create(inner)`: both storage implementations keep their data
+ * operations in `#private` methods, so a prototype-delegated object would throw
+ * (`this.#get is not a function`) on the first read. A view is a real object, as
+ * §6.1 requires — and `host` is taken from the inner view rather than trusted
+ * from the caller, so a view can never claim another host's partition.
+ *
+ * Today every method is a pass-through: the anchor is seeded by the base port's
+ * `open()`. The wrapper exists so the decorator owns its views (identity stays
+ * stable per host) and so a later slice can observe writes here instead of in
+ * every call site.
+ */
+class AnchoringHostStorage implements HostStorage {
+  readonly host: HostId;
+  readonly #inner: HostStorage;
+
+  constructor(inner: HostStorage) {
+    this.#inner = inner;
+    this.host = inner.host;
+  }
+
+  get<T = Record<string, unknown>>(store: StoreName, key: string): Promise<T | undefined> {
+    return this.#inner.get<T>(store, key);
+  }
+
+  getMany<T = Record<string, unknown>>(
+    store: StoreName,
+    keys: string[],
+  ): Promise<Array<T | undefined>> {
+    return this.#inner.getMany<T>(store, keys);
+  }
+
+  scan<T = Record<string, unknown>>(store: StoreName, query?: ScanQuery): Promise<T[]> {
+    return this.#inner.scan<T>(store, query);
+  }
+
+  put<T extends Record<string, unknown>>(store: StoreName, docs: T[]): Promise<void> {
+    return this.#inner.put(store, docs);
+  }
+
+  remove(store: StoreName, keys: string[]): Promise<void> {
+    return this.#inner.remove(store, keys);
+  }
+
+  commitEvents(mutations: Mutation[], upToSeq: number): Promise<void> {
+    return this.#inner.commitEvents(mutations, upToSeq);
+  }
+
+  getCursor(): Promise<CursorDoc | undefined> {
+    return this.#inner.getCursor();
+  }
+
+  setCursor(patch: Partial<Omit<CursorDoc, 'stream_id'>>): Promise<CursorDoc> {
+    return this.#inner.setCursor(patch);
+  }
+
+  loadSession(sessionId: string): Promise<SessionBundle | undefined> {
+    return this.#inner.loadSession(sessionId);
+  }
+
+  count(store: StoreName, query?: ScanQuery): Promise<number> {
+    return this.#inner.count(store, query);
+  }
 }
 
 function degrade(current: ShadowRuntime, reason: string, detail?: unknown): void {

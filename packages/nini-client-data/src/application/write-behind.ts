@@ -1,4 +1,4 @@
-import type { StoragePort } from '../domain/ports';
+import type { HostStorage } from '../domain/ports';
 import type { Mutation, StoreName } from '../domain/types';
 
 /**
@@ -47,7 +47,8 @@ export const WRITE_BEHIND_DEFAULTS = {
 } as const;
 
 export interface WriteBehindOptions {
-  storage: StoragePort;
+  /** The host view this writer persists through (r1: one host). */
+  storage: HostStorage;
   /** Batching window (§6.4: every 200ms). */
   intervalMs?: number;
   /** Mutations per commit; never split inside one event's mutation group. */
@@ -96,7 +97,7 @@ interface QueuedMutation {
 }
 
 export class WriteBehind {
-  readonly #storage: StoragePort;
+  readonly #view: HostStorage;
   readonly #intervalMs: number;
   readonly #maxBatch: number;
   readonly #backoffBaseMs: number;
@@ -123,7 +124,7 @@ export class WriteBehind {
   };
 
   constructor(options: WriteBehindOptions) {
-    this.#storage = options.storage;
+    this.#view = options.storage;
     this.#intervalMs = options.intervalMs ?? WRITE_BEHIND_DEFAULTS.intervalMs;
     this.#maxBatch = options.maxBatch ?? WRITE_BEHIND_DEFAULTS.maxBatch;
     this.#backoffBaseMs = options.backoffBaseMs ?? WRITE_BEHIND_DEFAULTS.backoffBaseMs;
@@ -274,7 +275,7 @@ export class WriteBehind {
     }));
 
     try {
-      await this.#storage.commitEvents(mutations, target);
+      await this.#view.commitEvents(mutations, target);
     } catch (error) {
       this.#stats.failures += 1;
       this.#stats.consecutive_failures += 1;

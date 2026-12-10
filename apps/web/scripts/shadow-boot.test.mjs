@@ -95,26 +95,34 @@ function flagStore(value, override) {
 /** The fake composition root: records what the boot asked for. */
 function fakeComposition(overrides = {}) {
   const calls = { created: 0, storages: [], starts: 0, stops: 0, feeds: [], startsAt: 0 };
-  const storage = {
-    open: async () => {
-      calls.opens = (calls.opens ?? 0) + 1;
-    },
-    getCursor: async () => calls.cursor ?? undefined,
-    setCursor: async (patch) => {
-      calls.setCursor = patch;
-      return { ...patch, stream_id: 'stream' };
-    },
-    close: async () => undefined,
+  // §6.1: two shapes. The base carries only the DB lifecycle and `for(host)`;
+  // every data method lives on a host view, which is what the decorator and the
+  // layer both address. The recorded calls (`opens` / `cursor` / `setCursor`) are
+  // unchanged — only the way they are reached changed.
+  const view = {
+    host: 'host0',
     get: async () => undefined,
     getMany: async () => [],
     scan: async () => [],
     put: async () => undefined,
     remove: async () => undefined,
     commitEvents: async () => undefined,
+    getCursor: async () => calls.cursor ?? undefined,
+    setCursor: async (patch) => {
+      calls.setCursor = patch;
+      return { ...patch, stream_id: 'stream' };
+    },
     loadSession: async () => undefined,
     count: async () => 0,
+  };
+  const storage = {
+    open: async () => {
+      calls.opens = (calls.opens ?? 0) + 1;
+    },
+    close: async () => undefined,
     quota: async () => ({ usageBytes: 0, quotaBytes: 0 }),
     wipeScope: async () => undefined,
+    for: () => view,
   };
   const layer = {
     mode: 'shadow',

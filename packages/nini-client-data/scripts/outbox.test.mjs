@@ -21,18 +21,19 @@ import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import test from 'node:test';
 
+import { hostFacade } from './_host.mjs';
 import { buildPackage, loadPackage } from './_build.mjs';
 import { NOW, messageDoc, scope } from './contract.mjs';
 
 const outDir = buildPackage();
-const { MemoryStorage, Outbox, OutboxError } = await loadPackage(outDir);
+const { HOST0, MemoryStorage, Outbox, OutboxError } = await loadPackage(outDir);
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 const now = () => Date.parse('2026-12-10T00:00:00.000Z');
 const openStorage = async () => {
-  const storage = new MemoryStorage({ now: () => NOW });
-  await storage.open(scope);
-  return storage;
+  const base = new MemoryStorage({ now: () => NOW });
+  await base.open(scope);
+  return hostFacade(base, HOST0);
 };
 
 /* ------------------------------------------------------------- enqueue */

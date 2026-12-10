@@ -56,12 +56,33 @@ const put = (store, key, doc) => ({ store, key, op: 'put', doc });
  * Every StoragePort implementation must pass this contract. The list is the
  * executable half of §6.1: one atomic `commitEvents`, monotonic watermarks,
  * tombstone-aware reads and a session bundle the transcript can render.
+ *
+ * Slice 0 split the port in two: the base only has the DB-level lifecycle, and
+ * every data operation lives on a host view (`base.for(host)`). The facade below
+ * is the test's own bridge — explicit forwards, no prototype delegation — so the
+ * shared assertions keep reading the same way.
  */
-export function runStorageContract(label, createStorage) {
+export function runStorageContract(label, createStorage, host0 = 'host0') {
   const open = async () => {
-    const storage = createStorage();
-    await storage.open(scope);
-    return storage;
+    const base = createStorage();
+    await base.open(scope);
+    const view = base.for(host0);
+    return {
+      host: view.host,
+      get: (store, key) => view.get(store, key),
+      getMany: (store, keys) => view.getMany(store, keys),
+      scan: (store, query) => view.scan(store, query),
+      put: (store, docs) => view.put(store, docs),
+      remove: (store, keys) => view.remove(store, keys),
+      commitEvents: (mutations, upToSeq) => view.commitEvents(mutations, upToSeq),
+      getCursor: () => view.getCursor(),
+      setCursor: (patch) => view.setCursor(patch),
+      loadSession: (sessionId) => view.loadSession(sessionId),
+      count: (store, query) => view.count(store, query),
+      /** Lifecycle stays on the base port (§6.6 step 3 / restart tests). */
+      wipeScope: () => base.wipeScope(),
+      close: () => base.close(),
+    };
   };
 
   test(`${label}: a fresh scope has no cursor`, async () => {

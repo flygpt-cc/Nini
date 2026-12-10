@@ -15,7 +15,7 @@ import { classifySeq, createCursorState, type CursorState } from '../domain/curs
  * One job: turn a decoded frame into `Mutation[]` while maintaining the single
  * global cursor, the dedupe table, the gap buffer and the per-session snapshot
  * watermarks. It does not touch storage; the caller hands the returned
- * mutations straight to `StoragePort.commitEvents(mutations, applied_seq)`.
+ * mutations straight to `HostStorage.commitEvents(mutations, applied_seq)`.
  *
  * Rules implemented here (design §5):
  *   I1  only `applied_seq` decides gaps/duplicates; `snapshot_seq` is a
