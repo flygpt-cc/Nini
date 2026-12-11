@@ -117,6 +117,15 @@ import type { PromptAttachment } from '../uploads/attachment';
 import { bootMobileLocal, type MobileLocalRuntime, type MobileLocalStatus } from '../local/boot';
 import type { MobileRetentionReport, RetentionValue } from '../local/retention';
 import { backfillLocalSession, readLocalSession, readLocalSessionRows } from '../local/read';
+import {
+  deletedSessionState,
+  enqueueSessionDelete,
+  reassertDeletedSession,
+  rollbackSessionDelete,
+  sessionDeleteBase,
+  settleSessionDelete,
+} from '../local/delete';
+import { replayPendingDeletes } from '../local/replay';
 import type { ProjectionRebuildRequest, ProjectionRebuildResult } from '../sync/projection';
 import { sessionsFromLocalRows } from '../local/view';
 import {
@@ -173,6 +182,32 @@ function alreadyStoppedError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const status = (error as { status?: unknown }).status;
   return status === 404 || status === 409;
+}
+
+/**
+ * T666 — every session id one frame mentions.
+ *
+ * Needed because a deletion this device performed must survive a *replayed*
+ * frame: `session.updated` / `message.created` for an id the user removed would
+ * otherwise re-create the row (and its text) in the reducer and in the local
+ * cache. The frame names its session on the envelope, inside `data`, or only on
+ * `data.message` (the REST-shaped `message.*` frames).
+ */
+function eventSessionIds(event: EventEnvelope): string[] {
+  const ids: string[] = [];
+  const push = (value: unknown): void => {
+    if (typeof value === 'string' && value && !ids.includes(value)) ids.push(value);
+  };
+  push(event.session);
+  const data = (event.data ?? {}) as Record<string, unknown>;
+  push(data.session_id);
+  push(data.session);
+  const message = data.message as Record<string, unknown> | undefined;
+  if (message && typeof message === 'object') {
+    push(message.session);
+    push(message.session_id);
+  }
+  return ids;
 }
 
 /** SDK wire phase -> mobile UI phase. */
@@ -379,9 +414,12 @@ export interface StoreValue {
    */
   createSession(agent?: string): Promise<string | null>;
   /**
-   * `DELETE /api/sessions/{id}`, then remove the session and its messages /
-   * queue / approvals locally. A 404 counts as success (the row is gone either
-   * way). `ok: false` carries the message the caller shows without crashing.
+   * `DELETE /api/sessions/{id}`, through the outbox (T666): the row is removed
+   * optimistically, the intent is journalled with `delete:<session id>` as its
+   * idempotency key, and an ack drains the local body. Offline the intent stays
+   * pending and the next reconnect replays it; a failure restores the row. A 404
+   * counts as success (the row is gone either way). `ok: false` carries the
+   * message the caller shows without crashing.
    */
   deleteSession(sessionId: string): Promise<{ ok: boolean; error?: string }>;
   /**
@@ -590,6 +628,30 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const pairingSyncRef = useRef<(() => void) | null>(null);
   /** Conversation currently on screen (refreshed on foreground). */
   const openSessionRef = useRef<string | null>(null);
+  /**
+   * T666 — sessions this device has removed (or is removing).
+   *
+   * Frames are broadcast to every client, so a replay window or a snapshot read
+   * can still name a deleted session. Those ids are filtered out of every page
+   * and every frame, which is what stops a ghost row from coming back — the
+   * "ghost" is invisible to the reducer, not merely styled out.
+   *
+   * Seeded from the local database after boot (`deletedSessionState`), so the
+   * guard survives a restart.
+   */
+  const deletedRef = useRef<Set<string>>(new Set());
+  /**
+   * The subset of `deletedRef` whose delete intent is **not confirmed** yet. A
+   * pending deletion may still be rolled back, so the frame guard re-writes the
+   * tombstone but never drains the body (a purge cannot be undone).
+   */
+  const pendingDeleteRef = useRef<Set<string>>(new Set());
+  /** The reconnect replay, installed once the local layer is open. */
+  const replayRef = useRef<(() => Promise<void>) | null>(null);
+  /** One replay at a time: `server.hello` and boot can both ask. */
+  const replayRunRef = useRef<Promise<void> | null>(null);
+  /** One `DELETE` per session at a time (a double tap is one intent, one send). */
+  const deleteInFlightRef = useRef<Set<string>>(new Set());
   /** `pinVersion` when the session page was requested (see `applySessionsPage`). */
   const requestPinVersionRef = useRef(0);
   /**
@@ -703,6 +765,37 @@ export function StoreProvider({ children }: PropsWithChildren) {
           }
         }
       }
+      // T666: a deletion this device made must survive a frame that names it.
+      // The cursor above has already advanced (skipping a frame is not skipping
+      // a watermark); the projection is still fed so its cursor keeps up, and the
+      // deletion is re-asserted *after* the row lands — a late `message.created`
+      // must not outlive the tombstone. `session.deleted` itself is applied
+      // normally: the reducer's drop is idempotent and is the same outcome.
+      if (deletedRef.current.size > 0 && event.type !== 'session.deleted') {
+        const touched = eventSessionIds(event);
+        if (touched.some((id) => deletedRef.current.has(id))) {
+          void localRef.current?.projection
+            ?.feed(event)
+            .then(() => {
+              const layer = localRef.current?.layer ?? null;
+              // No local layer: this set is the only record, so keep it.
+              if (!layer) return;
+              for (const id of touched) {
+                if (!deletedRef.current.has(id)) continue;
+                void reassertDeletedSession(
+                  layer,
+                  id,
+                  { pending: pendingDeleteRef.current.has(id) },
+                  localWarn,
+                );
+              }
+            })
+            .catch((error) => {
+              localWarn('[nini-sync] projection did not apply a frame', error);
+            });
+          return;
+        }
+      }
       dispatch({ type: 'event', event });
       // T664: the encrypted cache follows the same stream. `feed` is queued
       // inside the projection, so a rebuild in flight cannot reorder a live
@@ -762,6 +855,24 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setPhaseDetail(detail);
   }, []);
 
+  /**
+   * T666 — replay every pending deletion once.
+   *
+   * Coalesced (boot and `server.hello` can both ask), and a no-op until the
+   * local layer is open and has installed `replayRef`. A failed replay leaves
+   * the intent pending, so the next reconnect tries again.
+   */
+  const runLocalReplay = useCallback((): Promise<void> => {
+    if (replayRunRef.current) return replayRunRef.current;
+    const run = (replayRef.current?.() ?? Promise.resolve())
+      .catch((error: unknown) => localWarn('[nini-local] delete replay failed', error))
+      .finally(() => {
+        replayRunRef.current = null;
+      });
+    replayRunRef.current = run;
+    return run;
+  }, [localWarn]);
+
   const startEvents = useCallback(
     (client: NiniClient) => {
       streamRef.current?.abort();
@@ -782,6 +893,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
           // and its §28 FIFO is memory-only. Re-read the open conversation's
           // queue so ghost rows cannot survive the reconnect.
           reconcileQueueRef.current(openSessionRef.current);
+          // T666: and a delete expressed while offline is sent now, with the
+          // key it was journalled under.
+          void runLocalReplay();
         },
         onError: (error) => reportError('socket', error),
         onMachine: () => pairingSyncRef.current?.(),
@@ -800,7 +914,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         }
       })();
     },
-    [handleEvent, handlePhase, reportError],
+    [handleEvent, handlePhase, reportError, runLocalReplay],
   );
 
   /**
@@ -870,6 +984,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
     // derived from `server_id`), so a new connection starts from a closed one.
     const local = localRef.current;
     localRef.current = null;
+    // T666: the ghost guard and the replay are per-database too — the next
+    // runtime seeds them from its own rows.
+    deletedRef.current = new Set();
+    pendingDeleteRef.current = new Set();
+    replayRef.current = null;
+    replayRunRef.current = null;
     setLocalData(LOCAL_DATA_OFF);
     if (local) void local.close();
   }, [setSessionAgentFilterValue]);
@@ -1239,12 +1359,21 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const applySessionsPage = useCallback(
     (page: SessionPage<Session>, info: { first: boolean; hasMore: boolean }) => {
       const requestPinVersion = requestPinVersionRef.current;
+      // T666: the service has not applied a pending delete yet, so its page can
+      // still carry the row. Filtering here (and not only in the local store) is
+      // what keeps a ghost row out of the list while offline.
+      const visible = (rows: Session[]): Session[] => {
+        const gone = deletedRef.current;
+        return gone.size === 0 ? rows : rows.filter((row) => !gone.has(row.id));
+      };
       if (info.first) {
-        const rows = applyPinPage(
-          stateRef.current.sessions,
-          page,
-          requestPinVersion,
-          stateRef.current.pinVersion,
+        const rows = visible(
+          applyPinPage(
+            stateRef.current.sessions,
+            page,
+            requestPinVersion,
+            stateRef.current.pinVersion,
+          ),
         );
         dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
         setSessionLoadMoreError(null);
@@ -1252,12 +1381,14 @@ export function StoreProvider({ children }: PropsWithChildren) {
       }
       const merged = mergeSessionPage(page, Object.keys(stateRef.current.sessions));
       const foldIds = new Set([...merged.fresh, ...(page.pinned ?? [])].map((row) => row.id));
-      const rows = applyPinPage(
-        stateRef.current.sessions,
-        page,
-        requestPinVersion,
-        stateRef.current.pinVersion,
-      ).filter((row) => foldIds.has(row.id));
+      const rows = visible(
+        applyPinPage(
+          stateRef.current.sessions,
+          page,
+          requestPinVersion,
+          stateRef.current.pinVersion,
+        ).filter((row) => foldIds.has(row.id)),
+      );
       if (rows.length > 0) {
         dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
       }
@@ -1465,32 +1596,102 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
 
   /**
-   * Permanent delete (contract: `DELETE /api/sessions/{id}`).
+   * Permanent delete (contract: `DELETE /api/sessions/{id}`), through the
+   * **same three rules** a rename/pin already follow (`local/writes.ts`).
    *
-   * The service aborts a running turn and clears the §28 queue before dropping
-   * the rows, so the request is enough — there is no second "abort" call here.
-   * The local `session-deleted` action runs for 200 *and* 404: the row must
-   * disappear even when another client deleted it first.
+   * The order is the card's whole point (T666):
+   *
+   *   1. **the row goes first** — `session-deleted` removes it from the list in
+   *      the same tick as the tap, not after the answer;
+   *   2. **the intent is durable before the send** — a tombstone row plus an
+   *      outbox entry keyed `delete:<session id>`. Offline, that is the entire
+   *      outcome: the intent is pending and the next `server.hello` replays it
+   *      with the same `client_request_id`. A repeat tap finds the same intent
+   *      (one row, one key), and a DELETE is idempotent server-side.
+   *   3. **ack settles, failure rolls back** — an ack writes the settled
+   *      tombstone and drains the body (`messages`, then `parts`); a failure (or
+   *      a dead link with no local layer) restores the stored row, and the
+   *      outbox marks the intent `failed` under its own retry rule.
+   *
+   * A 404 counts as success (the row is gone either way), and the local
+   * `session-deleted` action also runs for another client's deletion.
    */
   const deleteSession = useCallback(
     async (sessionId: string) => {
       const http = apiRef.current;
+      const local = localRef.current;
+      const layer = local?.status === 'open' ? local.layer : null;
+      const current = stateRef.current.sessions[sessionId];
+      const fallback = current ? (current as unknown as Record<string, unknown>) : null;
+      // The rollback target is the *stored* row (its envelope included): the
+      // reducer's view would lose `rev` / `server_seq`.
+      const base = await sessionDeleteBase(layer, sessionId, fallback);
+
+      // 1. optimistic removal, then 2. the durable intent (tail-first: a crash
+      // between the two leaves a hidden row, never a send nobody can reconcile).
+      dispatch({ type: 'session-deleted', sessionId });
+      deletedRef.current.add(sessionId);
+      // A foreground resume must not re-open a session that is gone.
+      if (openSessionRef.current === sessionId) openSessionRef.current = null;
+      const intent = await enqueueSessionDelete(layer, sessionId, base, localWarn);
+      // While the intent is unconfirmed the row is hidden but **not** purged:
+      // a rollback must be able to restore the conversation, not an empty shell.
+      if (intent) pendingDeleteRef.current.add(sessionId);
+
+      // 3. No link: the intent IS the result when it is durable. Without a local
+      // layer nothing was recorded, so today's behaviour stands (the row comes
+      // back with the error the caller shows).
       if (!http) {
+        if (intent) return { ok: true };
+        deletedRef.current.delete(sessionId);
+        pendingDeleteRef.current.delete(sessionId);
+        if (current) dispatch({ type: 'session', session: current });
         const message = t('mobile.error.notConnected.delete');
         reportError('delete', new Error(message));
         return { ok: false, error: message };
       }
-      const outcome = await deleteSessionOnServer(http, sessionId);
-      if (!outcome.ok) {
-        reportError('delete', outcome.error);
-        return { ok: false, error: deleteFailureMessage(outcome.error) };
+
+      // One request per session at a time: the row left the list, but a
+      // programmatic second call must not become a second `DELETE` (the intent
+      // and its key are already the same one).
+      if (deleteInFlightRef.current.has(sessionId)) return { ok: true };
+      deleteInFlightRef.current.add(sessionId);
+
+      const restoreLocal = async (reason: unknown): Promise<void> => {
+        deletedRef.current.delete(sessionId);
+        pendingDeleteRef.current.delete(sessionId);
+        if (layer && intent) await rollbackSessionDelete(layer, sessionId, reason, localWarn);
+        // The reducer dropped the transcript with the row; reopening the restored
+        // session re-fills it (local hit or network), which is why only the row
+        // itself is put back here.
+        if (current) dispatch({ type: 'session', session: current });
+      };
+
+      try {
+        let outcome: Awaited<ReturnType<typeof deleteSessionOnServer>>;
+        try {
+          outcome = await deleteSessionOnServer(http, sessionId);
+        } catch (error) {
+          await restoreLocal(error);
+          reportError('delete', error);
+          return { ok: false, error: deleteFailureMessage(error) };
+        }
+        if (!outcome.ok) {
+          await restoreLocal(outcome.error);
+          reportError('delete', outcome.error);
+          return { ok: false, error: deleteFailureMessage(outcome.error) };
+        }
+        // Settled: the tombstone becomes durable and the body leaves the phone.
+        // The id stays in `deletedRef` (a replayed frame must not bring it back)
+        // and leaves `pendingDeleteRef` (the guard may now drain a late body).
+        if (layer) await settleSessionDelete(layer, sessionId, localWarn);
+        pendingDeleteRef.current.delete(sessionId);
+        return { ok: true };
+      } finally {
+        deleteInFlightRef.current.delete(sessionId);
       }
-      dispatch({ type: 'session-deleted', sessionId });
-      // A foreground resume must not re-open a session that is gone.
-      if (openSessionRef.current === sessionId) openSessionRef.current = null;
-      return { ok: true };
     },
-    [reportError],
+    [localWarn, reportError],
   );
 
   /**
@@ -1884,6 +2085,38 @@ export function StoreProvider({ children }: PropsWithChildren) {
         searchCapability: runtime.searchCapability === 'fts5' ? 'fts5' : 'none',
         reason: runtime.reason,
       });
+      // T666: the ghost guard and the reconnect replay live on this runtime.
+      //   - seed `deletedRef` from the database (a deletion survives a restart);
+      //   - drop rows already painted for those ids (the list may have landed
+      //     before the database opened);
+      //   - install the replay and run it once (the boot may follow an offline
+      //     delete from a previous run).
+      void (async () => {
+        const deleted = await deletedSessionState(runtime.layer);
+        if (cancelled) return;
+        for (const id of deleted.hidden) {
+          deletedRef.current.add(id);
+          dispatch({ type: 'session-deleted', sessionId: id });
+        }
+        pendingDeleteRef.current = new Set(deleted.pending);
+        replayRef.current = async () => {
+          const current = localRef.current;
+          if (!current || current.status !== 'open' || !current.layer) return;
+          const layer = current.layer;
+          await replayPendingDeletes({
+            layer,
+            warn: localWarn,
+            send: async (request) => {
+              const http = apiRef.current;
+              if (!http) throw new Error('not connected');
+              const outcome = await deleteSessionOnServer(http, request.session_id);
+              if (!outcome.ok) throw outcome.error ?? new Error('delete failed');
+            },
+            settle: (sessionId) => settleSessionDelete(layer, sessionId, localWarn),
+          });
+        };
+        void runLocalReplay();
+      })();
       // T664: start the event projection over the same open database. Starting
       // it is local-only (cursor read); a rebuild happens on the first gap.
       void runtime
@@ -1893,7 +2126,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     return () => {
       cancelled = true;
     };
-  }, [localServerId, localWarn, rebuildLocalProjection]);
+  }, [localServerId, localWarn, rebuildLocalProjection, runLocalReplay]);
 
   /**
    * Seed the session list from the local database — **before** the first network
@@ -1914,7 +2147,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
     void (async () => {
       const rows = await readLocalSessionRows({ layer: local.layer, warn: localWarn });
       if (cancelled) return;
-      const sessions = sessionsFromLocalRows(rows);
+      const sessions = sessionsFromLocalRows(rows).filter(
+        (session) => !deletedRef.current.has(session.id),
+      );
       if (sessions.length > 0) dispatch({ type: 'sessions', sessions });
     })();
     return () => {

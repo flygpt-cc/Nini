@@ -38,6 +38,25 @@ import {
 const WRITE_STORES: ReadonlySet<StoreName> = new Set<StoreName>(['sessions', 'messages', 'parts']);
 
 /**
+ * T666 — the outbox kind of a destructive session intent. `delete` is already
+ * one of the package's `OUTBOX_KINDS` (it was reserved for exactly this), so no
+ * package contract change is needed; what this file adds is the phone's rule for
+ * *what a delete means locally* (tombstone row + body purge + rollback).
+ */
+const DELETE_KIND: OutboxKind = 'delete';
+
+/**
+ * The stores a deleted session's body lives in, in the package's cascade order
+ * (`application/retention.ts`: `messages` first, then `parts`). Stated here
+ * because the package's list is private and is applied inside its SQL purge;
+ * the phone drains the same two stores through the storage port instead. The
+ * four column stores of that cascade (`queue_items`, `drafts`, `read_cursors`,
+ * `scroll_anchors`) are never written by this app, so there is nothing to
+ * drain — a future writer must add its store here, not invent a second sweep.
+ */
+const SESSION_BODY_STORES: ReadonlyArray<'messages' | 'parts'> = ['messages', 'parts'];
+
+/**
  * The metadata the seam keeps inside `payload.$local`. Exported because the
  * local projection (`src/sync/projection.ts`) reads it to protect a pending
  * optimistic row from a snapshot rebuild — two spellings would drift.
@@ -112,6 +131,27 @@ export interface MobileLocalSeam {
   pendingWrites(): Promise<LocalPendingWrite[]>;
   ackWrite(localId: string, ack?: LocalAckInput): Promise<LocalAckResult>;
   rejectWrite(localId: string, reason?: unknown): Promise<LocalRejectResult>;
+  /* ------------------------------------------------- T666: deletion, one way */
+  /** Session ids whose `delete` intent is stored but **not confirmed** yet. */
+  pendingDeletes(): Promise<string[]>;
+  /**
+   * Session ids whose tombstone is **settled** (`session.deleted`, `deleted: 1`)
+   * — a pending intent is excluded: its row may still be rolled back, so it is
+   * not yet a durable deletion.
+   */
+  deletedSessions(): Promise<string[]>;
+  /**
+   * Write the `session.deleted` tombstone. The document is **the one the event
+   * projects** (`{ id, deleted: 1 }`) — the same entry the package's retention
+   * reads, so the 7-day / `applied_seq` 4096 waterline keeps its single owner.
+   */
+  tombstoneSession(sessionId: string): Promise<void>;
+  /**
+   * The local half of the package's session cascade: physically remove a
+   * deleted session's body (`messages`, then `parts`, by `session_id`). The
+   * session row itself is **not** touched — the tombstone is the durable trace.
+   */
+  purgeSessionBody(sessionId: string): Promise<{ messages: number; parts: number }>;
 }
 
 interface RowRef {
@@ -169,6 +209,39 @@ function metaOf(entry: OutboxEntry): LocalMeta {
 export function createMobileLocalSeam(storage: StoragePort): MobileLocalSeam {
   const view: HostStorage = storage.for(HOST0);
   const outbox = new Outbox({ storage: view, accountId: 'mobile' });
+
+  /* --------------------------------------------- T666: the delete intent */
+
+  /**
+   * The session ids whose `delete` intent is stored but unconfirmed.
+   *
+   * The outbox is the **only** record: that is what makes "one intent per
+   * session" survive a restart. A confirmed (or failed) entry is not pending —
+   * a failure has already rolled the row back, so its id must not stay hidden.
+   */
+  async function pendingDeleteIds(): Promise<Set<string>> {
+    const ids = new Set<string>();
+    let entries: OutboxEntry[];
+    try {
+      entries = await outbox.list();
+    } catch {
+      // A journal that cannot be read must not hide the conversation list.
+      return ids;
+    }
+    for (const entry of entries) {
+      if (entry.kind !== DELETE_KIND) continue;
+      if (entry.status !== 'pending' && entry.status !== 'inflight') continue;
+      const payload = (entry.payload ?? {}) as Record<string, unknown>;
+      const id =
+        typeof entry.session_id === 'string' && entry.session_id
+          ? entry.session_id
+          : typeof payload.session_id === 'string'
+            ? payload.session_id
+            : null;
+      if (id) ids.add(id);
+    }
+    return ids;
+  }
 
   async function writeRows(rows: ReadonlyArray<LocalWriteRow>): Promise<void> {
     const byStore = new Map<StoreName, Record<string, unknown>[]>();
@@ -234,7 +307,11 @@ export function createMobileLocalSeam(storage: StoragePort): MobileLocalSeam {
 
     async readSessions() {
       const rows = await view.scan<Record<string, unknown>>('sessions');
-      return rows.filter((row) => !isTombstone(row));
+      // T666: a pending delete hides its row for the whole offline window —
+      // otherwise a reconnect that re-reads the server list paints a ghost row
+      // the user already removed (the request has not landed yet).
+      const hidden = await pendingDeleteIds();
+      return rows.filter((row) => !isTombstone(row) && !hidden.has(String(row.id)));
     },
 
     async writeSession(bundle) {
@@ -251,14 +328,22 @@ export function createMobileLocalSeam(storage: StoragePort): MobileLocalSeam {
     },
 
     async writeSummaries(rows) {
+      // The list page is the server's answer, and the server has not applied a
+      // pending delete yet: writing its row back would un-tombstone a session
+      // the user removed (the "ghost row" of T666), so those ids are skipped.
+      const hidden = await pendingDeleteIds();
       const docs: Record<string, unknown>[] = [];
       for (const row of rows) {
         if (!row || typeof row !== 'object') continue;
         const id = typeof row.id === 'string' ? row.id : '';
         if (!id) continue;
+        if (hidden.has(id)) continue;
         // An older page must not roll back a newer local title (`updated_at`
         // is the guard; the same rule the Web list fill uses).
         const existing = await view.get<Record<string, unknown>>('sessions', id);
+        // A tombstone is a *deletion*, not an older state: a back-fill may never
+        // overwrite it (the durable trace is what the reclaimer cascades from).
+        if (existing && isTombstone(existing)) continue;
         const next = typeof row.updated_at === 'string' ? row.updated_at : '';
         const current = typeof existing?.updated_at === 'string' ? existing.updated_at : '';
         if (existing && current >= next) continue;
@@ -378,6 +463,51 @@ export function createMobileLocalSeam(storage: StoragePort): MobileLocalSeam {
         }
       }
       return { local_id: localId, restored };
+    },
+
+    /* --------------------------------------------------------- T666: delete */
+
+    async pendingDeletes() {
+      return [...(await pendingDeleteIds())].sort();
+    },
+
+    async deletedSessions() {
+      const pending = await pendingDeleteIds();
+      // `includeDeleted: true`: a tombstone is exactly what this asks for, and
+      // the shared scan filter drops tombstones by default.
+      const rows = await view.scan<Record<string, unknown>>('sessions', { includeDeleted: true });
+      return rows
+        .filter((row) => isTombstone(row) && !pending.has(String(row.id)))
+        .map((row) => String(row.id))
+        .sort();
+    },
+
+    async tombstoneSession(sessionId) {
+      if (!sessionId) return;
+      // Exactly the document `session.deleted` projects (`event-apply.ts`): one
+      // spelling of a tombstone, so the reclaimer's waterline rules are untouched.
+      await view.put('sessions', [{ id: sessionId, deleted: 1 }]);
+    },
+
+    async purgeSessionBody(sessionId) {
+      const purged = { messages: 0, parts: 0 };
+      if (!sessionId) return purged;
+      for (const store of SESSION_BODY_STORES) {
+        // `includeDeleted: true`: a tombstoned child is body too — the cascade
+        // removes the rows, it never leaves a marker behind for a dead session.
+        const rows = await view.scan<Record<string, unknown>>(store, {
+          equals: { session_id: sessionId },
+          includeDeleted: true,
+        });
+        const keys: string[] = [];
+        for (const row of rows) {
+          const key = docKey(store, row);
+          if (key !== undefined) keys.push(key);
+        }
+        if (keys.length > 0) await view.remove(store, keys);
+        purged[store] += keys.length;
+      }
+      return purged;
     },
   };
 }

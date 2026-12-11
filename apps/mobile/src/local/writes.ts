@@ -63,7 +63,7 @@ export async function enqueueLocalWrite(
   layer: LocalWriteLayer | null,
   request: LocalWriteRequest,
   warn?: (message: string, detail?: unknown) => void,
-): Promise<{ client_request_id: string; local_id: string } | null> {
+): Promise<{ client_request_id: string; local_id: string; deduped: boolean } | null> {
   if (!layer) return null;
   try {
     const handle = await layer.enqueueWrite({
@@ -75,7 +75,11 @@ export async function enqueueLocalWrite(
       rows: request.rows,
       base: request.base,
     });
-    return { client_request_id: handle.client_request_id, local_id: handle.local_id };
+    return {
+      client_request_id: handle.client_request_id,
+      local_id: handle.local_id,
+      deduped: handle.deduped,
+    };
   } catch (error) {
     warn?.('[nini-local] could not persist the intent; sending without a durable record', error);
     return null;
