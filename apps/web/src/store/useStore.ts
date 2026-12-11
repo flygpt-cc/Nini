@@ -118,6 +118,14 @@ import {
   type RetentionSaveResult,
 } from '../lib/retentionSetting';
 import {
+  cacheCapBytes,
+  noteCacheFallback,
+  parseCacheCap,
+  readCacheCap,
+  saveCacheCap,
+  type CacheSaveResult,
+} from '../lib/cacheSetting';
+import {
   clearSessionSnapshot,
   loadSessionSnapshot,
   saveSessionSnapshot,
@@ -376,6 +384,15 @@ export interface WebStore extends DataState {
    * 3-month clamp is a backstop, never the answer the user sees.
    */
   setLocalRetention(value: string | number): Promise<RetentionSaveResult>;
+  /**
+   * T677 — write the local cache size cap (MiB) and make it apply **in this
+   * run**: the layer's policy is fixed at `open()`, so the new value is handed
+   * to one eviction pass instead of restarting the database (no reload, no
+   * blank transcript). `< 256 MiB` is rejected and nothing is written — the
+   * package's permissive resolver is a backstop, never the answer the user
+   * sees. There is no upper bound.
+   */
+  setLocalCacheCap(value: string | number): Promise<CacheSaveResult>;
   /**
    * `GET /api/projects` — **`null` means “this daemon has no project picker”**
    * (no `projects.list` capability, old service, or the read has not landed).
@@ -4217,13 +4234,17 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!provider?.evictBodies) return 0;
       let evicted: string[] = [];
       try {
-        // T655: the setting in force *now*, not the one the database opened
-        // with. Same pass, same reentrancy guard — only the age cutoff moves.
-        // No setting ⇒ the layer's own policy stands (the boot already injected
-        // the default, so nothing is invented here).
-        const setting = readRetention();
+        // T655/T677: both settings in force *now*, not the ones the database
+        // opened with — one policy object, one pass. A field the user has not
+        // set is left out, so the layer's own (boot-injected) value stands.
+        const retentionSetting = readRetention();
+        const cacheSetting = readCacheCap();
+        noteCacheFallback(cacheSetting.fallback);
+        const policy: { retentionMonths?: number | 'permanent'; maxBytes?: number } = {};
+        if (retentionSetting.configured) policy.retentionMonths = retentionSetting.retention;
+        if (cacheSetting.configured) policy.maxBytes = cacheCapBytes(cacheSetting.mib);
         const report = await provider.evictBodies(
-          setting.configured ? { policy: { retentionMonths: setting.retention } } : undefined,
+          retentionSetting.configured || cacheSetting.configured ? { policy } : undefined,
         );
         evicted = Array.isArray(report?.evicted) ? report.evicted : [];
       } catch (error) {
@@ -4257,6 +4278,18 @@ export const useStore = create<WebStore>()((set, get) => {
       // they are; only bodies past the new cutoff go (they refill on reopen).
       await get().pruneLocalBodies();
       return { ok: true, retention: saved.retention };
+    },
+
+    setLocalCacheCap: async (value) => {
+      // Reject before anything is written: the settings page renders the floor
+      // and the previous cap stays in force.
+      const parsed = parseCacheCap(value);
+      if (!parsed.ok) return { ok: false, reason: parsed.reason, minimum: parsed.minimum };
+      saveCacheCap(parsed.mib);
+      // Same immediate-effect contract as retention: one purge with the new
+      // cap, no reload and no database reopen.
+      await get().pruneLocalBodies();
+      return { ok: true, mib: parsed.mib };
     },
 
     refreshSessions: async (options) => {

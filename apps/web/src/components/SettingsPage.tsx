@@ -21,6 +21,12 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { t } from '../lib/i18n';
 import {
+  CACHE_DEFAULT_MIB,
+  CACHE_MIN_MIB,
+  readCacheCap,
+  type CacheFallback,
+} from '../lib/cacheSetting';
+import {
   RETENTION_DEFAULT_MONTHS,
   RETENTION_MIN_MONTHS,
   RETENTION_PERMANENT,
@@ -115,6 +121,17 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   });
   const [retentionError, setRetentionError] = useState<string | null>(null);
   const [retentionNotice, setRetentionNotice] = useState<string | null>(null);
+  // T677 — local cache size cap (MiB). Same draft/in-force split as retention.
+  const [cacheCap, setCacheCapState] = useState<{
+    value: number;
+    draft: string;
+    fallback: CacheFallback;
+  }>(() => {
+    const { mib, fallback } = readCacheCap();
+    return { value: mib, draft: String(mib), fallback };
+  });
+  const [cacheError, setCacheError] = useState<string | null>(null);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
 
   // `?mock=1` is how the console boots without a daemon; the way back must
@@ -228,6 +245,22 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
       draft: result.retention === 'permanent' ? current.draft : String(result.retention),
       fallback: null,
     }));
+  }, []);
+
+  // T677 — commit a cache size cap. Validation (`>= 256 MiB`, no upper bound)
+  // and persistence live in the store action; a reject writes nothing and is
+  // shown here with the floor named. A successful change runs one purge with
+  // the new cap, so it applies to the already-open database (no page reload).
+  const applyCacheCap = useCallback(async (next: string | number) => {
+    const result = await useStore.getState().setLocalCacheCap(next);
+    if (!result.ok) {
+      setCacheError(t('settings.localCache.belowMin', { min: result.minimum }));
+      setCacheNotice(null);
+      return;
+    }
+    setCacheError(null);
+    setCacheNotice(t('settings.localCache.saved'));
+    setCacheCapState({ value: result.mib, draft: String(result.mib), fallback: null });
   }, []);
 
   const serverAction = (name: string, action: 'start' | 'stop' | 'restart') =>
@@ -464,6 +497,69 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                       />
                       <span>{t('settings.localRetention.permanent')}</span>
                     </label>
+                  </div>
+                </div>
+                <div className="settings-row" data-testid="settings-cache-cap">
+                  <div className="settings-row-text">
+                    <span className="settings-row-label">{t('settings.localCache.title')}</span>
+                    <span className="muted small">{t('settings.localCache.hint')}</span>
+                    {cacheCap.fallback === 'invalid' && (
+                      <span className="settings-inline-note is-warn">
+                        {t('settings.localCache.invalidFallback', { mib: cacheCap.value })}
+                      </span>
+                    )}
+                    {cacheError && (
+                      <span className="settings-inline-note is-error" data-testid="cache-cap-error">
+                        {cacheError}
+                      </span>
+                    )}
+                    {!cacheError && cacheNotice && (
+                      <span className="settings-inline-note" data-testid="cache-cap-saved">
+                        {cacheNotice}
+                      </span>
+                    )}
+                  </div>
+                  <div className="settings-cache-cap">
+                    <input
+                      type="number"
+                      className="settings-retention-input"
+                      min={CACHE_MIN_MIB}
+                      step={1}
+                      inputMode="numeric"
+                      value={cacheCap.draft}
+                      aria-label={t('settings.localCache.title')}
+                      data-testid="settings-cache-cap-input"
+                      onChange={(event) => {
+                        setCacheError(null);
+                        setCacheNotice(null);
+                        setCacheCapState((current) => ({ ...current, draft: event.target.value }));
+                      }}
+                      onBlur={() => {
+                        if (cacheCap.draft.trim() !== '') void applyCacheCap(cacheCap.draft);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter') return;
+                        event.preventDefault();
+                        void applyCacheCap(cacheCap.draft);
+                      }}
+                    />
+                    <span className="settings-cache-unit">{t('settings.localCache.unit')}</span>
+                    <button
+                      type="button"
+                      className="btn small primary"
+                      data-testid="settings-cache-cap-save"
+                      onClick={() => void applyCacheCap(cacheCap.draft)}
+                    >
+                      {t('settings.localCache.save')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      data-testid="settings-cache-cap-default"
+                      onClick={() => void applyCacheCap(CACHE_DEFAULT_MIB)}
+                    >
+                      {t('settings.localCache.restoreDefault')}
+                    </button>
                   </div>
                 </div>
               </div>

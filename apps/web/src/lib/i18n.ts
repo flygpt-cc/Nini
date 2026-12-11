@@ -4857,6 +4857,38 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已保存，立即生效',
     en: 'Saved; applies immediately',
   },
+  'settings.localCache.title': {
+    zh: '本地容量',
+    en: 'Local cache size',
+  },
+  'settings.localCache.hint': {
+    zh: '本机缓存占用上限：默认 1024 MiB（1 GiB），最小 256 MiB，不设上限；超过上限的旧正文会被清理（重开时重新同步）',
+    en: 'Cap on this device’s cached transcript: default 1024 MiB (1 GiB), minimum 256 MiB, no maximum; older bodies over the cap are evicted (they resync when reopened)',
+  },
+  'settings.localCache.unit': {
+    zh: 'MiB',
+    en: 'MiB',
+  },
+  'settings.localCache.save': {
+    zh: '保存',
+    en: 'Save',
+  },
+  'settings.localCache.restoreDefault': {
+    zh: '恢复默认',
+    en: 'Restore default',
+  },
+  'settings.localCache.belowMin': {
+    zh: '本地容量不能小于 {min} MiB',
+    en: 'Local cache size cannot be smaller than {min} MiB',
+  },
+  'settings.localCache.invalidFallback': {
+    zh: '存储的容量设置无效，已按 {mib} MiB 处理',
+    en: 'The stored cache size was invalid; using {mib} MiB',
+  },
+  'settings.localCache.saved': {
+    zh: '已保存，立即生效',
+    en: 'Saved; applies immediately',
+  },
   'connectors.short': {
     zh: '连接器',
     en: 'Connectors',

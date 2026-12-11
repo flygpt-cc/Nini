@@ -220,10 +220,11 @@ export interface LocalEvictionLike {
 }
 
 /**
- * T655 — the retention to use for one eviction pass. The policy is fixed when
- * the database opens, so a settings change reaches the next purge through this
- * override instead of a restart. Partial: fields left out keep the layer's
- * value (only `retentionMonths` is ever set by the console today).
+ * T655/T677 — the retention and size cap to use for one eviction pass. The
+ * policy is fixed when the database opens, so a settings change reaches the
+ * next purge through this override instead of a restart. Partial: fields left
+ * out keep the layer's value (the console sets `retentionMonths` and
+ * `maxBytes`, each only when the user has an explicit choice stored).
  */
 export interface LocalEvictionPolicyLike {
   retentionMonths?: number | 'permanent';
