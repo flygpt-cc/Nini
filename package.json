@@ -1,6 +1,6 @@
 {
   "name": "nini",
-  "version": "0.4.23",
+  "version": "0.5.0",
   "private": true,
   "packageManager": "pnpm@10.34.5",
   "scripts": {

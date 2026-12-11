@@ -1,6 +1,6 @@
 [project]
 name = "nini-acp-bridge"
-version = "0.4.23"
+version = "0.5.0"
 description = "Bridge the Nini Runtime Adapter contract (§25) onto the Agent Client Protocol (ACP)"
 readme = "README.md"
 license = { text = "MIT" }
