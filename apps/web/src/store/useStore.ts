@@ -488,14 +488,16 @@ export interface WebStore extends DataState {
   /** Read the project list (capability-gated; never throws). */
   loadProjects(): Promise<void>;
   /**
-   * Register a directory as a project (`POST /api/workspaces`, `workspaces`
-   * capability, loopback only), then re-read `GET /api/projects` and **select
-   * the new project** so the switcher highlights it and the list filters by it.
+   * Register a directory as a project (`POST /api/workspaces`, the `workspaces`
+   * capability; authorised by **channel pairing** on the daemon side
+   * `workspaces_api.py`, so a relay channel registers like a local one), then
+   * re-read `GET /api/projects` and **select the new project** so the switcher
+   * highlights it and the list filters by it.
    *
    * Never throws: a refusal comes back as `{ok: false, error}` (403
-   * `local_only`, the daemon's own 4xx message, or one generic line) and the
-   * caller's dialog stays open. Success toasts 「已添加项目 {name}」 here, so the
-   * dialog itself carries no copy.
+   * `local_only` **from an old daemon only**, the daemon's own 4xx message, or
+   * one generic line) and the caller's dialog stays open. Success toasts
+   * 「已添加项目 {name}」 here, so the dialog itself carries no copy.
    *
    * `select: false` registers and lists the row **without** re-scoping the
    * session list. The composer's context bar needs that: a brand-new project

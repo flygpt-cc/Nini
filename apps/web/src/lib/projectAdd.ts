@@ -4,11 +4,19 @@
  * The daemon already lets a client register a project root:
  *
  * ```jsonc
- * POST /api/workspaces {"path": "/Users/me/code/foo"}   // loopback only
+ * POST /api/workspaces {"path": "/Users/me/code/foo"}   // any paired channel
  *   → 200 {"root": {"id", "path", "name", "remote", "last_used"}}
- *   → 403 {"code": "local_only"}      // a relay / worker peer, not this machine
+ *   → 403 {"code": "local_only"}      // old daemon only — see below
  *   → 422 {"code": "unprocessable" | "path_too_broad", "message": "…"}
  * ```
+ *
+ * The daemon authorises registration by **the channel that carried the
+ * request** (`nini_service/workspaces_api.py`): a relay channel already proved
+ * its pairing code, a direct peer proved its bearer token, and the path guard
+ * (`_too_broad`) applies to both alike — so «remote» and «本机» are equal here.
+ * The one exception is an **old daemon**: it predates that change and still
+ * refuses a relay / worker peer with `403 local_only`, which is why the refusal
+ * mapping below keeps that code — on such a daemon 「远程不能加」 remains true.
  *
  * Registration is **idempotent** — the same real path only refreshes
  * `last_used` — and the row it writes is the one `GET /api/projects` lists next,
@@ -160,8 +168,11 @@ export interface ProjectAddFailure {
 /**
  * One refusal → readable copy.
  *
- * * `403 local_only` — the browser is not on the daemon's machine (a relay or
- *   worker peer): only the loopback connection may widen the writable roots.
+ * * `403 local_only` — **only an old daemon** answers this: it predates the
+ *   pairing-based authorisation and still refuses a relay / worker peer. On
+ *   such a daemon the browser really is "not on the daemon's machine", so the
+ *   sentence stays true; the current daemon authorises by channel pairing and
+ *   never raises it.
  * * any other `4xx` with a server message — the daemon explained itself (path
  *   does not exist, `path_too_broad` for `/`), so it is shown verbatim: the
  *   message names the exact directory the user mistyped.
