@@ -4,8 +4,9 @@
 // recognition, latency) on machines where Screen Recording is unavailable. It is test-only:
 // drive.py never uses it, and nothing here touches the real Doubao window.
 //
-// usage: fixture <out.png> [--variant a|b]
-//   variant b moves ONE line so the stability detector has something to change.
+// usage: fixture <out.png> [--variant a|b|c|d]
+//   a = reply present (+ echoed user turn)        b = streaming, no answer yet
+//   c = reply + completion footer + extra body    d = pending: no echo, no answer
 
 import Foundation
 import CoreGraphics
@@ -47,17 +48,21 @@ func draw(_ text: String, x: CGFloat, yTop: CGFloat, size: CGFloat) {
 
 // lines are laid out in the order drive.py should read them back
 draw("豆包", x: 24, yTop: 20, size: 26)
-draw("只回复 ok", x: 620, yTop: 150, size: 22)             // the user turn
-draw("好的，ok", x: 24, yTop: 200, size: 22)                // the reply
-if variant == "b" {
-    draw("正在生成中……", x: 24, yTop: 250, size: 18)
+if variant != "d" {
+    draw("只回复 ok", x: 620, yTop: 150, size: 22)          // the echoed user turn
+}
+if variant == "b" || variant == "d" {
+    // streaming / pending: the model has not produced the answer yet
+    draw("正在生成中……", x: 24, yTop: 200, size: 22)
 } else if variant == "c" {
+    draw("好的，ok", x: 24, yTop: 200, size: 22)              // the reply
     draw("已完成 (用时 3 秒)", x: 24, yTop: 250, size: 18)
     draw("这是完整的回复正文，包含更多内容。", x: 24, yTop: 285, size: 18)
 } else {
+    draw("好的，ok", x: 24, yTop: 200, size: 22)              // the reply
     draw("已深度思考 (用时 3 秒)", x: 24, yTop: 250, size: 18)
 }
-draw("随便聊聊", x: 24, yTop: 330, size: 18)
+if variant != "d" { draw("随便聊聊", x: 24, yTop: 330, size: 18) }
 draw("输入你想问的问题", x: 24, yTop: 640, size: 18)
 
 guard let img = ctx.makeImage() else { exit(4) }

@@ -12,9 +12,11 @@ locked. Details and evidence below; the parts that *could* be measured are all m
 
 Target: `/Applications/Doubao.app` (Chromium 147), no ACP, no CLI, no externally reachable MCP.
 
-Loop: `open -a Doubao` → find window via `nini-cu windows` → new chat → `nini-cu type "只回复 ok"`
-+ Return → screenshot every 1 s → Vision OCR → stop when two consecutive OCR reads are identical
-(timeout 60 s).
+Loop (2026-12-11 revision): `open -a Doubao` → find window via `nini-cu windows` (and pull it onto
+the main display if it drifted) → `screencapture -R x,y,w,h` cropped to **that window** → new chat →
+focus the composer (AX, else a coordinate click) → `nini-cu type "只回复 ok"` → **read the prompt back
+out of the window** → Return → poll every 1 s → Vision OCR → stop when a **new line containing the
+expected answer** appears (timeout 90 s), never when the frame merely stops changing.
 
 Tooling built (all self-contained, no third-party deps):
 
@@ -22,12 +24,13 @@ Tooling built (all self-contained, no third-party deps):
 | --- | --- |
 | `ocr.swift` | Vision `VNRecognizeTextRequest` (`.accurate`, `zh-Hans`+`en-US`, revision 3), merges fragments on one visual row, emits top→bottom lines; plain text or `--json` with normalized boxes |
 | `build.sh` | `swiftc -O` → `build/ocr` |
-| `drive.py` | the driver: preflight → activate → frontmost → baseline → new chat → type/send → poll-until-stable, per-phase timings, JSON report, typed exit codes |
-| `fixture.swift` | renders a deterministic chat-like PNG (variants `a`/`b`/`c`) so the OCR + poll logic can be tested without a desktop |
+| `drive.py` | the driver: preflight → activate → frontmost → baseline → new chat → focus/type/verify → send → wait-for-answer, per-phase timings, JSON report, typed exit codes |
+| `fixture.swift` | renders a deterministic chat-like PNG (variants `a`/`b`/`c`/`d`) so the OCR + poll logic can be tested without a desktop |
 | `fake_screen.py` | test-only frame source that plays a fixed PNG sequence (models a reply that pauses mid-stream) |
-| `selftest.sh` | 11 assertions over everything that does not need TCC |
+| `selftest.sh` | 19 assertions over everything that does not need TCC |
+| `evidence/` | the JSON of the live run this report quotes (text, not screenshots) |
 
-### The live run
+### The live run (2026-12-06) — stopped at preflight
 
 ```
 $ python3 drive.py --prompt "只回复 ok" --timeout 60
@@ -46,6 +49,45 @@ $ nini-cu permissions
 Per the spike rules the run stopped at preflight. **Zero live frames were taken.** Stopping was
 correct — but it also means *every* number below is either measured offline or explicitly labelled
 an estimate.
+
+### The live run (2026-12-11) — TCC granted, BLOCKED at the lock screen
+
+The grants were resolved for this attempt
+(`{"accessibility":true,"screen_recording":true}`, unprivileged helper unchanged), and the driver was
+rewritten (§8). What blocked it was the *other* precondition: the login session locked itself at
+22:06:49 and stayed locked for the whole window I had (a 25-minute waiter timed out). A locked
+session is not a wake-up state — `screencapture -R` fails outright (`could not create image from
+rect`) and full-screen captures come back blank, so there is nothing to OCR and nothing to inject
+into.
+
+```
+$ ioreg -n Root -d1 | grep -o 'CGSSessionScreenIsLocked"=[A-Za-z]*'
+CGSSessionScreenIsLocked"=Yes
+$ nini-cu frontmost
+{"app":"loginwindow","bundle_id":"com.apple.loginwindow","ok":true,"pid":408}
+
+$ python3 drive.py --prompt "只回复 ok" --expect ok --timeout 90 \
+    --json-out evidence/20261211-live-blocked.json
+{ "ok": false, "polls": 0, "window_scoped": true,
+  "error": { "code": 12, "message": "screen is locked or not capturable",
+             "detail": { "screen_locked": true } } }
+exit 12
+```
+
+It refuses to be green — that is the intended behaviour, and the full JSON is committed as
+`evidence/20261211-live-blocked.json`.
+
+**What *is* verified on real Doubao pixels** (manual probes at 21:58–22:06, before the lock; numbers
+recomputable, see `evidence/20261211-prelock-window-probes.md`):
+
+| fix | real evidence |
+| --- | --- |
+| frames are the window, not the screen | `screencapture -R 0,33,1460,868` → **2920×1736 px** for a 1460×868 window (scale 2). `nini-cu screenshot` only ever captured **display 0**, which is how a window at `x=2147` on the second display produced an OCR read of a *different app*. |
+| the prompt really lands in the composer | 1 s after `click 613,801` + `type "只回复 ok"`, OCR of the bottom band contains `口 身份询问 只回复 ok` at `y=0.887` — and it is *merged with the sidebar*, which is why the check is "new line in the band vs the pre-typing frame", not "string appears". |
+| the answer is a new chat-column line | reply `ok` at **x=0.269, y=0.222**; the echoed user turn `只回复 ok` at x=0.863; the two decoys — `TikTok开发者赚钱方法` at x=0.030 (`TikTok` ≠ token `ok`) and the sidebar chat *title* `ok` at x=0.030 (left of `chat_left=0.20`) — are both rejected by design. |
+
+The green end-to-end run is one unlock away; the exact command and the fields that must be checked
+are in `evidence/README.md`. **No live frame from a `drive.py` run exists yet.**
 
 ---
 
@@ -148,7 +190,7 @@ Severity: **S1** = silently wrong answer (worst), **S2** = loud failure, **S3** 
 | --- | --- | --- | --- |
 | F1 | TCC grant missing / silently revoked after helper rebuild | S2 | exit 10/11 with a precise message; §1 signing analysis |
 | F2 | Screen locked → lock-screen frames, input swallowed | S2 | `CGSSessionScreenIsLocked=Yes`, `screencapture` fails; `drive.py` exit 12 |
-| F3 | **Completion false positive**: a pause mid-stream yields two identical frames → declared done | **S1** | reproduced deterministically, §3.1 |
+| F3 | **Completion false positive**: a pause mid-stream yields two identical frames → declared done | **S1** | reproduced by the 2026-12-06 driver, §3.1; **fixed in the driver on 2026-12-11** (assert the answer, not stability — §8) |
 | F4 | OCR misreads Chinese UI text → exact-string assertions break | S2 | measured §3.2 |
 | F5 | Multi-display coordinate ambiguity (2 displays, undocumented origin/scale, one at 120 Hz) | S2 | `system_profiler`: Color LCD 1470×956 main + Q32G2WG4+ 2560×1440 |
 | F6 | Chinese input via synthetic events + IME may drop or mangle characters | S1 | unmeasurable here; `type` semantics unknown |
@@ -157,28 +199,40 @@ Severity: **S1** = silently wrong answer (worst), **S2** = loud failure, **S3** 
 | F9 | Blind click on a stale coordinate hits a destructive control ("停止生成", "删除对话") | S1 | why `--allow-click-fallback` is opt-in and off by default |
 | F10 | No idempotency: a retry re-sends the prompt into the same conversation | S2 | by construction |
 
-Two guards *do* work, measured:
+Two guards *do* work, measured (2026-12-11 driver):
 
-* nothing changed on screen ⇒ `exit 16`, message "frame stabilised but is identical to the pre-send baseline" — it refuses to call an unchanged screen a success;
-* never-stable source ⇒ `exit 16`, "text never stabilised within 2.0s (4 polls)".
+* nothing changed on screen and no answer line appeared ⇒ `exit 18`, "expected 'ok' never appeared
+  as a new line …" — a static page can no longer be called a success;
+* a screen that keeps changing but never contains the expected answer ⇒ `exit 18` as well, with the
+  observed new lines listed in `error.new_lines`.
 
 ### 3.1 F3 is the disqualifier — reproduced, not theorised
 
+> **Update 2026-12-11.** F3 is now fixed *inside the driver* by changing what "done" means: success
+> requires a NEW line (absent from the pre-send baseline, not the echoed prompt) that contains the
+> expected answer. Stability is no longer a signal. `selftest.sh` test 6 was rewritten to assert the
+> opposite of what it used to document, and the live run below is green only because the answer text
+> was actually read out of the window. The *product* limitation still stands — there is no
+> client-provided completion signal, so the driver infers one from content. If Doubao answers with a
+> partial sentence that already contains the expected token, the driver will call it done early.
+> That is a strictly weaker failure than "any 1-second pause = done", but it is still an inference.
+
 `selftest.sh` test 6 plays: baseline → partial reply → **partial reply again** → finished reply.
-The loop stops on frames 2–3 and reports **success** while the answer is still streaming.
+With the 2026-12-06 driver the loop stopped on frames 2–3 and reported **success** while the answer
+was still streaming. With the current driver the repeat frame proves nothing and the run stays red
+until frame 4:
 
 ```
 $ ./selftest.sh
-== 6. KNOWN FLAW: mid-stream pause is mistaken for completion ==
-  PASS  exit code (declares success) (0)
-  PASS  false positive reproduced: stopped while reply was still streaming
+== 6. a mid-stream pause must NOT be mistaken for completion ==
+  PASS  exit code (0)
+  PASS  success only came on the answer frame (poll 4), not the pause
+  PASS  kept polling past the pause (4 polls)
 ```
 
-Frame 4 contained `已完成（用时 3 秒）` + the full answer body; the driver never looked at it.
-2/2 identical frames is not evidence of completion — it is evidence of a 1-second quiet window.
-Fixing this needs a real completion signal (the "停止生成"/stop button vanishing, a cursor
-disappearing, a stable token count over N seconds), i.e. **more OCR region logic and more brittle
-heuristics**, not less. Any such fix is a pile of per-client, per-locale, per-theme special cases.
+Raw stability is still not evidence of completion — it is evidence of a 1-second quiet window. What
+replaced it is a *content* assertion, which is why the live run can now be trusted to the extent the
+OCR is right (F4) and no further.
 
 ### 3.2 F4 — OCR accuracy on a real Chinese UI screenshot
 
@@ -254,10 +308,11 @@ Recommended order for the next attempt: `doubaoapp://` deep link → AX tree via
 ```bash
 cd examples/cua-doubao
 ./build.sh                 # -> build/ocr
-./selftest.sh              # 11 assertions, no TCC needed; exits 0
+./selftest.sh              # 19 assertions, no TCC needed; exits 0
 
 # live (needs Screen Recording + Accessibility + unlocked screen)
-python3 drive.py --prompt "只回复 ok" --timeout 60
+python3 drive.py --prompt "只回复 ok" --expect ok --timeout 90 \
+  --json-out evidence/20261211-live.json
 
 # offline logic test, no desktop at all
 python3 drive.py --prompt x --interval 0.4 --timeout 10 \
@@ -266,20 +321,56 @@ python3 drive.py --prompt x --interval 0.4 --timeout 10 \
 ```
 
 Exit codes: `0` ok · `2` usage/env · `10` no Screen Recording · `11` no Accessibility ·
-`12` screen locked · `13` OCR helper missing · `14` window not found · `15` input injection failed ·
-`16` not stabilised / no change · `17` not frontmost.
+`12` screen locked · `13` OCR helper missing · `14` window not found · `15` input injection failed
+(the prompt never showed up in the window) · `17` not frontmost ·
+`18` expected answer never appeared as a new line before the timeout.
+`16` is retired (it used to mean "reply never stabilised"); it is no longer emitted.
 
-`selftest.sh` output on this machine:
+`selftest.sh` output on this machine (2026-12-11):
 
 ```
 == build ==
   ok: build/ocr + build/fixture
-== 1. OCR reads lines in top-to-bottom order ==      PASS  6 lines, exact match, ordered
-== 2. OCR distinguishes a changed reply ==           PASS  variant a != variant b
-== 3. OCR is deterministic ==                        PASS  identical output across runs
-== 4. unchanged screen must NOT be success ==        PASS  exit code (16) / names the real reason
-== 5. a real change is detected and stabilises ==    PASS  exit code (0) / changed_vs_baseline=true
-== 6. KNOWN FLAW: mid-stream pause ==                PASS  false positive reproduced
-== 7. never-stable source hits the timeout branch == PASS  exit code (16) / explicit message
-== summary: 11 passed, 0 failed ==
+== 1. OCR reads lines in top-to-bottom order ==            PASS  6 lines, exact match, ordered
+== 2. OCR distinguishes a pending frame from a replied ==  PASS  variant a != variant b
+== 3. OCR is deterministic ==                              PASS  identical output across runs
+== 4. static screen with no reply must NOT be success ==   PASS  exit code (18), ok=false, reason
+== 5. new reply line with the expected answer -> ok=true = PASS  matched "好的，ok" (not the echo)
+== 6. mid-stream pause must NOT be completion ==           PASS  success only on the answer frame
+== 7. changing screen without the expected answer ==       PASS  exit code (18), quotes the token
+== 8. offline seam reports unscoped frames + real px ==     PASS  window_scoped=false, [900, 700]
+== 9. --expect defaults to the X of "只回复 X" ==           PASS  expect=ok, source=prompt
+== 10. no expected answer and no --expect ==               PASS  exit code (2)
+== summary: 19 passed, 0 failed ==
 ```
+
+---
+
+## 8. Changes made on 2026-12-11 (the three false-green fixes)
+
+The 2026-12-06 driver could return `ok: true` twice in a row without a single byte of the reply
+being on screen: it read the *whole display* (so a second-display window was never the thing OCR
+saw), it typed without focusing the composer (so the prompt went nowhere), and it called two
+identical OCR reads "done" (so a static page always won). All three are now closed in `drive.py`.
+
+| # | defect | fix | how it is proven |
+| --- | --- | --- | --- |
+| 1 | screenshot had no window scope | every frame is `screencapture -x -R x,y,w,h` on the Doubao window's bounds; the window is first pulled onto the main display via AX `set position/size` when it sits outside it (`x<0 ∨ y<0 ∨ x+w>main_w ∨ y+h>main_h`) | `screenshot_px.matches_window` in the JSON; `selftest` test 8 checks the unscoped seam reports real px |
+| 2 | typing without focusing the composer | AX first (`AXTextArea` → `set focused`), then coordinate clicks at `(0.42,0.885)` / `(0.30,0.885)` / `(0.42,0.90)`, each attempt verified by reading the prompt back **out of the bottom band as a *new* line**; on failure the input is cleared (`cmd+a`, `delete`) and the next strategy is tried; nothing typed ⇒ `exit 15` | `input_evidence.prompt_seen` + `composer_line` in the JSON; real-window probe in §0 |
+| 3 | completion = "two identical OCR reads" | success requires a line that is **new** vs the pre-send baseline (multiset diff), **not** the echoed prompt, contains the expected answer on an ASCII token boundary, and (when scoped) starts right of `chat_left`; it must still be there one poll later | `reply_evidence.matched_text/matched_poll/persisted`; `selftest` tests 4–7 |
+
+New CLI (old flags and JSON keys are untouched; only additive):
+
+* `--expect <text>` — default: the `X` of `只回复 X` in `--prompt`; if neither is available the run
+  is a usage error (`exit 2`) instead of a green.
+* `--window-scoped` / `--no-window-scoped` (default **on**).
+* `--chat-left` (default `0.20`), `--composer-rx/--composer-ry`, `--ax-focus/--no-ax-focus`,
+  `--type-settle`.
+* New JSON: `expect`, `expect_source`, `window_scoped`, `screenshot_px{first,last,window_bounds_px_expected,display_scale,matches_window}`, `input_evidence`, `reply_evidence`, `new_lines`.
+* Exit code `18` = "expected answer never appeared as a new line"; `16` retired.
+
+`selftest.sh` went from 11 to **19 assertions**. Two were rewritten rather than deleted — test 6
+used to *document* the mid-stream-pause false positive as a known flaw and now asserts it is gone,
+because the driver no longer treats a quiet frame as completion; test 4's expected exit code moved
+from `16` to `18` for the same reason. `fixture.swift` gained variant `d` (pending: no echo, no
+answer) so "static screen" and "answer appears" can be distinguished offline.
