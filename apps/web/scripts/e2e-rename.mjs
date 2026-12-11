@@ -10,9 +10,9 @@
  * (`422 invalid_title`), answers `{"session": …}` and publishes
  * `session.updated`; `GET /api/info` advertises `sessions.rename`.
  *
- *   A. phone drawer — the row's ✎ is hidden until `⋯`, opens the dialog with the
- *      current title, 保存 is disabled on an empty title, a save sends one PATCH
- *      and the row shows the new title (list order untouched).
+ *   A. 390 列表屏（T661 两屏壳）— the row's ✎ is hidden until `⋯`, opens the
+ *      dialog with the current title, 保存 is disabled on an empty title, a save
+ *      sends one PATCH and the row shows the new title (list order untouched).
  *   B. chat header — the second entry opens the same dialog and renames.
  *   C. failure — a 500 rolls the row back (old title still on screen) and the
  *      dialog keeps the error; the toast says it was reverted.
@@ -374,14 +374,21 @@ async function bootConsole(page, base, theme) {
   await sleep(300);
 }
 
-async function openDrawer(page) {
-  await page.evaluate(clickExpression('.topbar-menu'));
+/**
+ * T661 — 390 是两屏栈：console 落地在对话屏，`‹ 会话`（`chat-back`）把整宽列表屏
+ * 推到前面。点被 CSS 收起的 `.topbar-menu` 不算「打开列表」（它只是顺手把窄屏
+ * 切到列表屏），所以这里走产品自己的返回入口。
+ */
+async function showList(page) {
+  const back = await page.waitFor(`!!document.querySelector('[data-testid="chat-back"]')`, 5000);
+  if (!back) throw new Error('窄屏对话屏没有「‹ 会话」');
+  await page.evaluate(clickExpression('[data-testid="chat-back"]'));
   const opened = await page.waitFor(
-    `document.querySelector('.sessions')?.classList.contains('is-open')`,
+    `document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`,
     3000,
   );
-  if (!opened) throw new Error('抽屉没有打开');
-  await sleep(260);
+  if (!opened) throw new Error('列表屏没有打开');
+  await sleep(200);
 }
 
 const rowTitleOf = (id) =>
@@ -424,7 +431,7 @@ async function phoneScenario({ runner, page, base, service, must }) {
   await freezeClock(page);
   await setViewport(page, 390, 844, true);
   await bootConsole(page, base, 'dark');
-  await openDrawer(page);
+  await showList(page);
 
   // --- the row entry: no icon at rest, everything lives in the `⋯` menu
   const rest = await evaluate(`(() => {
@@ -451,7 +458,10 @@ async function phoneScenario({ runner, page, base, service, must }) {
     const btn = document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-rename-${TARGET.id}"]');
     return {
       role: btn?.getAttribute('role') ?? '',
-      text: btn?.textContent.trim() ?? '',
+      // 可见文案是第二个 span；第一个 span 是 aria-hidden 的 ✎ 字形，
+      // textContent 会把它一起读出来（「✎重命名」）。断言读文字本身。
+      text: (btn?.querySelector('.session-actions-glyph + span') ?? btn)?.textContent.trim() ?? '',
+      raw: btn?.textContent.trim() ?? '',
       title: btn?.getAttribute('title') ?? '',
       label: btn?.getAttribute('aria-label') ?? '',
     };
@@ -460,6 +470,8 @@ async function phoneScenario({ runner, page, base, service, must }) {
     '390 点 ⋯ 后菜单里有「重命名」，带可见文字与 tooltip',
     item.role === 'menuitem' &&
       item.text === '重命名' &&
+      // 字形只进 DOM、不进语义：`✎重命名` 的可见文字是「重命名」，图标 aria-hidden。
+      item.raw === '✎重命名' &&
       item.title === '重命名会话「' + TARGET.title + '」' &&
       item.label.includes(TARGET.title),
     JSON.stringify(item),
@@ -644,7 +656,7 @@ async function oldServiceScenario({ runner, page, base, service }) {
   await freezeClock(page);
   await setViewport(page, 390, 844, true);
   await bootConsole(page, base, 'dark');
-  await openDrawer(page);
+  await showList(page);
   await evaluate(`(() => {
     document.querySelector('[data-session-id="${TARGET.id}"] .session-dots')?.click();
     return true;

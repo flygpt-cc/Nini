@@ -5,12 +5,12 @@
  *   node apps/web/scripts/e2e-drawer.mjs
  *   E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-drawer.mjs   # reuse dist/
  *
- * Pins `docs/PROJECTS.md` → “Session lists and the timeline” and the drawer
- * visual pass:
+ * Pins `docs/PROJECTS.md` → “Session lists and the timeline” plus the narrow
+ * shell pass (T661) and the drawer visual pass:
  *
- *   A. 390px — the drawer slides in (180ms), width `min(360px, 86vw)`, scrim
- *      rgba(0,0,0,.55), no overflow; header (mark / `会话` / count / `+` / `×`),
- *      search field, pinned-to-the-bottom footer (project · connection · model).
+ *   A. 390px — **列表屏，不是抽屉**（T661 的两屏栈）：console 落地在对话屏，
+ *      `‹ 会话` 把整宽列表屏推到前面（不是 86vw 抽屉、没有遮罩）；列表页顶栏是
+ *      状态点 / 连接名 / `⋯` / `⚙`；点行回对话屏，返回后列表 `scrollTop` 保留。
  *   B. paging — three keyset pages (30 / 30 / 15) load on scroll near the
  *      bottom; 75 rows, no duplicates, newest-first; the opaque `before` cursor
  *      is passed back verbatim. Day groups are `今天` / `昨天` / `2026-12-01`
@@ -365,18 +365,28 @@ async function bootConsole(page, base, theme) {
   await sleep(300);
 }
 
-async function openDrawer(page) {
-  await page.evaluate(clickExpression('.topbar-menu'));
+/**
+ * T661 — 390px is a **two-screen stack**, not a drawer: the console lands on the
+ * conversation and the list is the other screen. `‹ 会话` (`chat-back`) is the
+ * product's own way to it; sliding a 86vw panel in no longer exists.
+ */
+async function showList(page) {
+  const back = await page.waitFor(`!!document.querySelector('[data-testid="chat-back"]')`, 5000);
+  if (!back) throw new Error('窄屏对话屏没有「‹ 会话」');
+  await page.evaluate(clickExpression('[data-testid="chat-back"]'));
   const opened = await page.waitFor(
-    `document.querySelector('.sessions')?.classList.contains('is-open')`,
+    `document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`,
     3000,
   );
-  if (!opened) throw new Error('抽屉没有打开');
-  await sleep(260); // let the 180ms slide finish
+  if (!opened) throw new Error('列表屏没有打开');
+  await sleep(200);
 }
 
+/** The one screen in front, as the shell records it (`data-narrow`). */
+const screenOf = `document.querySelector('.shell')?.getAttribute('data-narrow') ?? null`;
+
 // ---------------------------------------------------------------------------
-// A. phone drawer
+// A. phone: 列表屏（T661 两屏壳）
 // ---------------------------------------------------------------------------
 
 async function phoneScenario({ runner, page, base, service }) {
@@ -388,64 +398,121 @@ async function phoneScenario({ runner, page, base, service }) {
   await setViewport(page, 390, 844, true);
   await bootConsole(page, base, 'dark');
 
-  // --- closed: off-canvas to the left, 180ms transform transition
-  const closed = await evaluate(rectOf('.sessions'));
+  // --- landing: 对话屏在前面，列表屏只是被藏起来（整宽，不是离屏的抽屉）
+  const landing = await evaluate(`(() => {
+    const sessions = document.querySelector('.sessions');
+    const rect = sessions?.getBoundingClientRect();
+    const style = sessions ? getComputedStyle(sessions) : null;
+    const backdrop = document.querySelector('.drawer-backdrop');
+    return {
+      screen: ${screenOf},
+      rect: rect ? { left: rect.left, right: rect.right, w: rect.width } : null,
+      visibility: style?.visibility ?? '',
+      transform: style?.transform ?? '',
+      backdrop: backdrop ? getComputedStyle(backdrop).display : 'missing',
+      chatBack: Boolean(document.querySelector('[data-testid="chat-back"]')),
+      topbar: Boolean(document.querySelector('[data-testid="narrow-topbar"]')),
+    };
+  })()`);
   runner.check(
-    '390 抽屉默认在视口左侧外',
-    Boolean(closed) && closed.right <= 1,
-    JSON.stringify(closed),
+    '390 落地在对话屏：列表整宽但不显示（无离屏抽屉、无遮罩）',
+    landing.screen === 'chat' &&
+      Boolean(landing.rect) &&
+      Math.round(landing.rect.w) === width &&
+      landing.rect.left === 0 &&
+      landing.visibility === 'hidden' &&
+      landing.transform === 'none' &&
+      landing.backdrop === 'none' &&
+      landing.topbar === false,
+    JSON.stringify(landing),
   );
   runner.check(
-    '390 抽屉滑入时长 180ms',
-    (await evaluate(styleOf('.sessions', 'transition-duration'))).split(',')[0].trim() === '0.18s',
-    await evaluate(styleOf('.sessions', 'transition-duration')),
+    '390 对话屏头部有「‹ 会话」入口',
+    landing.chatBack === true,
+    JSON.stringify(landing),
   );
 
   await shoot(page, 'drawer-390-closed.png');
 
-  await openDrawer(page);
+  await showList(page);
 
-  // --- open: inside the viewport, min(360px, 86vw), full height
-  const drawer = await evaluate(rectOf('.sessions'));
-  const expectedWidth = Math.min(360, width * 0.86);
+  // --- 列表屏：整宽、可见；对话屏被藏起来（不是并排两栏）
+  const list = await evaluate(`(() => {
+    const sessions = document.querySelector('.sessions');
+    const rect = sessions.getBoundingClientRect();
+    const chat = document.querySelector('.chat-col');
+    return {
+      screen: ${screenOf},
+      rect: { left: rect.left, right: rect.right, w: rect.width, h: rect.height },
+      visibility: getComputedStyle(sessions).visibility,
+      chatVisibility: chat ? getComputedStyle(chat).visibility : 'missing',
+      backdrop: getComputedStyle(document.querySelector('.drawer-backdrop')).display,
+    };
+  })()`);
   runner.check(
-    '390 抽屉滑入视口且宽度 = min(360px, 86vw)',
-    Boolean(drawer) &&
-      drawer.left >= -1 &&
-      drawer.right <= width + 1 &&
-      Math.abs(drawer.w - expectedWidth) <= 1 &&
-      drawer.h >= 843,
-    JSON.stringify({ drawer, expectedWidth }),
+    '390 列表屏是整宽一屏（390 = 视口，不是 min(360px, 86vw)）',
+    list.screen === 'list' &&
+      list.visibility === 'visible' &&
+      Math.round(list.rect.w) === width &&
+      list.rect.left === 0 &&
+      list.rect.right === width &&
+      list.rect.h > 600,
+    JSON.stringify(list),
   );
   runner.check(
-    '390 抽屉打开后 transform 归零',
-    (await evaluate(styleOf('.sessions', 'transform'))) === 'none',
-    await evaluate(styleOf('.sessions', 'transform')),
+    '390 列表屏前面时对话屏被藏起、遮罩不渲染',
+    list.chatVisibility === 'hidden' && list.backdrop === 'none',
+    JSON.stringify(list),
   );
 
-  // --- scrim: rgba(0,0,0,.55), above the chat, fades with the drawer
-  const scrim = await evaluate(
-    `(() => {
-      const el = document.querySelector('.drawer-backdrop.is-open');
+  // --- 列表页顶栏：● 连接名 ⋯ ⚙（主题 / 语言 / 模型 / 品牌都不在这一栏）
+  const bar = await evaluate(`(() => {
+    const topbar = document.querySelector('[data-testid="narrow-topbar"]');
+    if (!topbar) return null;
+    const box = (selector) => {
+      const el = document.querySelector(selector);
       if (!el) return null;
-      const style = getComputedStyle(el);
-      return { bg: style.backgroundColor, opacity: Number(style.opacity), z: style.zIndex };
-    })()`,
+      const r = el.getBoundingClientRect();
+      return { inBar: topbar.contains(el), w: Math.round(r.width), h: Math.round(r.height) };
+    };
+    return {
+      slots: [...topbar.querySelectorAll('[data-slot]')].map((el) => el.getAttribute('data-slot')),
+      more: box('[data-testid="narrow-more"]'),
+      settings: box('[data-testid="settings-open"]'),
+      status: box('[data-slot="status"]'),
+      conn: box('[data-testid="narrow-connection"]'),
+      forbidden: ['topbar-settings', 'lang-toggle', 'theme-toggle'].filter((cls) =>
+        topbar.querySelector('.' + cls),
+      ).length,
+    };
+  })()`);
+  runner.check(
+    '390 列表页顶栏 = 状态 / 连接名 / ⋯ / ⚙（四项，顺序固定）',
+    Boolean(bar) &&
+      JSON.stringify(bar.slots) === JSON.stringify(['status', 'connection', 'more', 'settings']),
+    JSON.stringify(bar),
   );
   runner.check(
-    '390 遮罩 rgba(0,0,0,.55) 且可见',
-    Boolean(scrim) && scrim.bg === 'rgba(0, 0, 0, 0.55)' && scrim.opacity === 1,
-    JSON.stringify(scrim),
+    '390 `⋯` / `⚙` 在列表页顶栏里、触控 44px',
+    Boolean(bar) &&
+      bar.more?.inBar === true &&
+      bar.more?.h === 44 &&
+      bar.settings?.inBar === true &&
+      bar.settings?.h === 44 &&
+      bar.status?.inBar === true &&
+      bar.conn?.inBar === true,
+    JSON.stringify({ more: bar?.more, settings: bar?.settings }),
   );
+  runner.check('390 顶栏里没有主题 / 语言 / 模型（已收进设置页）', bar?.forbidden === 0, JSON.stringify(bar));
 
-  // --- no overflow, page or drawer
+  // --- no overflow, page or list
   const overflow = await evaluate(`(() => ({
     page: document.documentElement.scrollWidth - innerWidth,
-    drawer: (() => { const s = document.querySelector('.session-scroll'); return s ? s.scrollWidth - s.clientWidth : 0; })(),
+    list: (() => { const s = document.querySelector('.session-scroll'); return s ? s.scrollWidth - s.clientWidth : 0; })(),
   }))()`);
   runner.check(
-    '390 抽屉打开时无横向溢出',
-    overflow.page <= 0 && overflow.drawer <= 0,
+    '390 列表屏无横向溢出',
+    overflow.page <= 0 && overflow.list <= 0,
     JSON.stringify(overflow),
   );
 
@@ -472,16 +539,16 @@ async function phoneScenario({ runner, page, base, service }) {
     JSON.stringify({ add: head.add, close: head.close }),
   );
 
-  // --- search field + footer pinned to the drawer's bottom edge
+  // --- search field + footer pinned to the list screen's bottom edge
   const chrome = await evaluate(`(() => {
     const input = document.querySelector('[data-testid="session-search"]');
     const footer = document.querySelector('.session-footer');
-    const drawer = document.querySelector('.sessions').getBoundingClientRect();
+    const list = document.querySelector('.sessions').getBoundingClientRect();
     return {
       placeholder: input?.getAttribute('placeholder') ?? '',
       inputHeight: input?.getBoundingClientRect().height ?? 0,
       footerText: footer?.textContent ?? '',
-      footerBottomGap: footer ? drawer.bottom - footer.getBoundingClientRect().bottom : 999,
+      footerBottomGap: footer ? list.bottom - footer.getBoundingClientRect().bottom : 999,
     };
   })()`);
   runner.check(
@@ -653,6 +720,42 @@ async function phoneScenario({ runner, page, base, service }) {
     )),
   );
 
+  // --- 两屏导航：点行进对话屏（`‹ 会话` 在头部），返回后列表 scrollTop 保留
+  await evaluate(`(() => {
+    document.querySelector('.session-scroll').scrollTop = 420;
+    return true;
+  })()`);
+  await sleep(150);
+  const scrolledBefore = await evaluate(`Math.round(document.querySelector('.session-scroll').scrollTop)`);
+
+  await evaluate(clickExpression('.session-item'));
+  const inChat = await page.waitFor(
+    `(${screenOf}) === 'chat' && getComputedStyle(document.querySelector('.chat-col')).visibility === 'visible'`,
+    3000,
+  );
+  runner.check(
+    '390 点一行进对话屏（列表让位，对话可见）',
+    Boolean(inChat) && scrolledBefore >= 400,
+    JSON.stringify({ scrolledBefore }),
+  );
+  runner.check(
+    '390 对话屏里没有列表页顶栏的 ⋯ / ⚙',
+    (await evaluate(
+      `document.querySelectorAll('[data-testid="narrow-topbar"] [data-testid="narrow-more"], [data-testid="narrow-topbar"] [data-testid="settings-open"]').length`,
+    )) === 0,
+  );
+
+  await evaluate(clickExpression('[data-testid="chat-back"]'));
+  const backToList = await page.waitFor(`(${screenOf}) === 'list'`, 3000);
+  const scrolledAfter = await evaluate(`Math.round(document.querySelector('.session-scroll').scrollTop)`);
+  runner.check(
+    '390 「‹ 会话」回列表屏，scrollTop 原样保留（不重挂载）',
+    Boolean(backToList) && scrolledAfter === scrolledBefore,
+    JSON.stringify({ scrolledBefore, scrolledAfter }),
+  );
+  await evaluate(`(() => { document.querySelector('.session-scroll').scrollTop = 0; return true; })()`);
+  await sleep(150);
+
   // --- search after everything is loaded: no hint, 11 rows
   await evaluate(
     `(() => {
@@ -755,8 +858,10 @@ async function phoneScenario({ runner, page, base, service }) {
 // ---------------------------------------------------------------------------
 
 /**
- * Same 390 drawer, but with a *fine* pointer (`mobile:false` ⇒ `hover:hover`):
- *   · at rest no row shows `⋯` (the selected row is scrolled out of view);
+ * Same 390 列表屏, but with a *fine* pointer (`mobile:false` ⇒ `hover:hover`):
+ *   · at rest no row shows `⋯` (the selected row is scrolled out of view and the
+ *     pointer sits on the top bar, not on a row — the list is full width now, so
+ *     the old "x outside the 335px drawer" trick no longer means "no hover");
  *   · hovering one row shows `⋯` on that row only.
  * Touch (`hover:none`) keeps `⋯` permanent — asserted in `phoneScenario`.
  */
@@ -766,7 +871,7 @@ async function pointerScenario({ runner, page, base }) {
   await freezeClock(page);
   await setViewport(page, 390, 844, false);
   await bootConsole(page, base, 'dark');
-  await openDrawer(page);
+  await showList(page);
 
   const modality = await evaluate(
     `({ hover: matchMedia('(hover: hover)').matches, none: matchMedia('(hover: none)').matches })`,
@@ -785,7 +890,8 @@ async function pointerScenario({ runner, page, base }) {
     scroller.scrollTop = 4 * 52 + 28;
     return true;
   })()`);
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 372, y: 430 });
+  // Top bar (48px), never a row: at 390 the list is the full screen.
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 200, y: 8 });
   await sleep(260);
 
   const dotsVisible = `(() => {
@@ -837,7 +943,7 @@ async function pointerScenario({ runner, page, base }) {
   await shoot(page, 'drawer-390-hover.png');
 
   // Keyboard focus is the third trigger (no pointer involved).
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 372, y: 430 });
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 200, y: 8 });
   await evaluate(`document.querySelectorAll('.session-item')[6].focus()`);
   await sleep(200);
   runner.check(
@@ -908,6 +1014,10 @@ async function desktopScenario({ runner, page, base, service }) {
   );
 
   const deletesBefore = service.requests.filter((item) => item.method === 'DELETE').length;
+  const rowsBefore = await evaluate(`document.querySelectorAll('.session-item').length`);
+  const targetRow = await evaluate(
+    `document.querySelectorAll('.session-row')[3].getAttribute('data-session-id')`,
+  );
   await evaluate(
     `document.querySelectorAll('.session-row')[3].querySelector('.session-dots').click()`,
   );
@@ -929,9 +1039,18 @@ async function desktopScenario({ runner, page, base, service }) {
     deletesAfter === deletesBefore,
     `${deletesBefore} → ${deletesAfter}`,
   );
+  // 断言的是「取消后那行还在」，不是「恰好 30 条」：控制台的冷启动会先画本地
+  // 快照（T656，`fillSessionsFromLocal`），上一屏读过的页会留下更多行，绝对条数
+  // 从来不是这个用例要证明的东西。
+  await sleep(200);
+  const rowsAfter = await evaluate(`document.querySelectorAll('.session-item').length`);
   runner.check(
-    '1024 取消后那行还在',
-    (await evaluate(`document.querySelectorAll('.session-item').length`)) === PAGE,
+    '1024 取消后那行还在（条数不变）',
+    rowsAfter === rowsBefore &&
+      (await evaluate(
+        `!!document.querySelector('[data-session-id="${targetRow}"]')`,
+      )) === true,
+    JSON.stringify({ rowsBefore, rowsAfter, targetRow }),
   );
 
   await sleep(200);
@@ -939,7 +1058,7 @@ async function desktopScenario({ runner, page, base, service }) {
 }
 
 // ---------------------------------------------------------------------------
-// C. light theme on the phone drawer
+// C. light theme on the 390 列表屏
 // ---------------------------------------------------------------------------
 
 async function lightScenario({ runner, page, base }) {
@@ -947,7 +1066,7 @@ async function lightScenario({ runner, page, base }) {
   await freezeClock(page);
   await setViewport(page, 390, 844, true);
   await bootConsole(page, base, 'light');
-  await openDrawer(page);
+  await showList(page);
   await sleep(200);
 
   const surface = await evaluate(`(() => {
@@ -957,7 +1076,7 @@ async function lightScenario({ runner, page, base }) {
     return { sessions, footer, item };
   })()`);
   runner.check(
-    '390 浅色抽屉用纸色 #F4F4F0（不是纯白）',
+    '390 浅色列表屏用纸色 #F4F4F0（不是纯白）',
     surface.sessions === 'rgb(244, 244, 240)' && surface.footer === 'rgb(244, 244, 240)',
     JSON.stringify(surface),
   );

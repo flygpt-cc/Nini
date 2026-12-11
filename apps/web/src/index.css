@@ -9881,6 +9881,33 @@ button.context-chip[aria-expanded='true'] {
   font-weight: 600;
 }
 
+/* T678 — at phone width (390) the right-hand control cluster used to squeeze
+   the explanation into a 7-line column while the row above it (本地保留期)
+   kept 4 lines: two densities in one page. Below 480 the controls move **under**
+   the text and the text takes the whole row, so every row reads the same and
+   nothing is squeezed. Above 480 the right-aligned layout is untouched, and
+   1440 measures exactly what it did before (this block cannot apply there). */
+@media (max-width: 480px) {
+  .settings-row {
+    flex-direction: column;
+    /* `flex-start`（不是 stretch）：右侧控件按自身尺寸排在左边，别跟着拉满 ——
+       语言切换这类「容器型」控件被拉成整条会很重。 */
+    align-items: flex-start;
+  }
+
+  /* `.settings-row-text` 是 `min-width: 0` 的列：显式占满整行，说明不再被控件挤压。 */
+  .settings-row-text {
+    width: 100%;
+  }
+
+  .settings-retention,
+  .settings-cache-cap {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
+
 .connectors-head {
   display: flex;
   align-items: center;

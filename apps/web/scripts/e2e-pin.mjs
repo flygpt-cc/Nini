@@ -11,8 +11,9 @@
  * /api/sessions/{id}/pin` changes one row and answers `{ok, session}`; the stub
  * state survives a reload (that is the persistence check).
  *
- *   A. phone drawer — pin through `⋯` → `置顶` action: the pin group appears
- *      above `今天`, the row is marked and the timeline no longer duplicates it.
+ *   A. 390 列表屏（T661 两屏壳）— pin through `⋯` → `置顶` action: the pin group
+ *      appears above `今天`, the row is marked and the timeline no longer
+ *      duplicates it.
  *   B. reload — the stub still has the pin, so the group is there on cold boot.
  *   C. search — a query filters the pin group *and* the timeline (no request).
  *   D. unpin — the row returns to its exact timeline position.
@@ -140,8 +141,9 @@ class FakeService {
         version: '0.1.0',
         protocol: 1,
         workspace: '/Users/example/nini',
-        // Contract §32 is advertised; the row action only renders when it is.
-        capabilities: ['files', 'providers', 'sessions.pin'],
+        // Contract §32 / §35: the pin *and* rename row actions only render when
+        // the service advertises them, and the real daemon advertises both.
+        capabilities: ['files', 'providers', 'sessions.pin', 'sessions.rename'],
         model: 'deepseek-flash',
         model_source: 'file',
         provider_id: 'deepseek-mainland',
@@ -287,7 +289,7 @@ class FakeService {
           version: '0.1.0',
           protocol: 1,
           workspace: '/Users/example/nini',
-          capabilities: ['files', 'providers', 'sessions.pin'],
+          capabilities: ['files', 'providers', 'sessions.pin', 'sessions.rename'],
         },
       });
     });
@@ -376,20 +378,37 @@ async function bootConsole(page, base, theme) {
   await sleep(300);
 }
 
-async function openDrawer(page) {
-  await page.evaluate(clickExpression('.topbar-menu'));
+/**
+ * T661 — 390 是两屏栈：console 落地在对话屏，`‹ 会话`（`chat-back`）把整宽列表屏
+ * 推到前面。没有 86vw 抽屉，也没有遮罩。
+ */
+async function showList(page) {
+  const back = await page.waitFor(`!!document.querySelector('[data-testid="chat-back"]')`, 5000);
+  if (!back) throw new Error('窄屏对话屏没有「‹ 会话」');
+  await page.evaluate(clickExpression('[data-testid="chat-back"]'));
   const opened = await page.waitFor(
-    `document.querySelector('.sessions')?.classList.contains('is-open')`,
+    `document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`,
     3000,
   );
-  if (!opened) throw new Error('抽屉没有打开');
-  await sleep(260);
+  if (!opened) throw new Error('列表屏没有打开');
+  await sleep(200);
 }
 
 const groupHeads = () =>
   `[...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim())`;
 const rowTitles = () =>
   `[...document.querySelectorAll('.session-item .session-title')].map((el) => el.textContent.trim())`;
+
+/**
+ * Every pin write the stub actually received. The store is **local-first**
+ * (`setSessionPinned` awaits `enqueueSessionLocal` before the wire request), so
+ * "did it POST?" must be waited for, never counted right after the optimistic
+ * move — that would assert on a timer, not on the product.
+ */
+const pinWrites = (service) =>
+  service.requests.filter(
+    (item) => /\/pin$/.test(item.path) && (item.method === 'POST' || item.method === 'DELETE'),
+  );
 
 /**
  * Open the row's `⋯` menu and click its pin item (the menu is the only entry).
@@ -416,8 +435,25 @@ async function togglePin(page, sessionId) {
   );
 }
 
+/**
+ * 把「屏幕上还挂着的置顶」按产品路径清掉（见 `raceScenario` 的注释）。
+ * 返回 `true` 表示起点已经没有任何置顶组。
+ */
+async function clearStalePin(page, service) {
+  const pinned = () =>
+    `[...document.querySelectorAll('.session-group-head')].some((el) => el.textContent.trim() === '置顶')`;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (!(await page.evaluate(pinned()))) return true;
+    const writesBefore = pinWrites(service).length;
+    await togglePin(page, TARGET.id);
+    await waitUntil(() => pinWrites(service).length > writesBefore, 3000);
+    await page.waitFor(`!${pinned()}`, 3000);
+  }
+  return !(await page.evaluate(pinned()));
+}
+
 // ---------------------------------------------------------------------------
-// A. phone: pin through the row action
+// A. 390 列表屏: pin through the row action
 // ---------------------------------------------------------------------------
 
 async function phoneScenario({ runner, page, base, service }) {
@@ -426,7 +462,7 @@ async function phoneScenario({ runner, page, base, service }) {
   await freezeClock(page);
   await setViewport(page, 390, 844, true);
   await bootConsole(page, base, 'dark');
-  await openDrawer(page);
+  await showList(page);
 
   runner.check(
     '390 初始只有「今天」一个组',
@@ -471,6 +507,12 @@ async function phoneScenario({ runner, page, base, service }) {
     `!!document.querySelector('[data-session-id="${TARGET.id}"] [role="menu"]')`,
     3000,
   );
+  // 菜单在挂载后的第一个 `requestAnimationFrame` 里把焦点交给第一项
+  // （SessionList 的可达性契约）。等两帧再读 activeElement —— 不能把「动画帧还没
+  // 跑」判成「焦点没进去」。
+  await evaluate(
+    `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`,
+  );
   const action = await evaluate(`(() => {
     const row = document.querySelector('[data-session-id="${TARGET.id}"]');
     const dots = row.querySelector('.session-dots');
@@ -480,7 +522,11 @@ async function phoneScenario({ runner, page, base, service }) {
     return {
       expanded: dots.getAttribute('aria-expanded'),
       items: items.length,
-      labels: items.map((item) => item.textContent.trim()),
+      // 读可见文案 span：菜单项里有一个 aria-hidden 的图标字形（✎ / ⌫），
+      // 用 textContent 会把字形一起算进去（e2e-drawer 同一条经验）。
+      labels: items.map(
+        (item) => (item.querySelector('.session-actions-glyph + span') ?? item).textContent.trim(),
+      ),
       pinTitle: pin?.getAttribute('title') ?? '',
       pinSvg: Boolean(pin?.querySelector('svg')),
       pinLabel: pin?.getAttribute('aria-label') ?? '',
@@ -491,9 +537,9 @@ async function phoneScenario({ runner, page, base, service }) {
     '390 点 ⋯ 弹出菜单：三项、条目带文字与 tooltip、焦点在第一项',
     action.expanded === 'true' &&
       action.items === 3 &&
-      action.labels.join('|') === '置顶|重命名|删除' &&
+      action.labels.join('|') === '置顶|重命名|删除会话' &&
       action.pinSvg === true &&
-      action.pinTitle === '置顶' &&
+      action.pinTitle === `置顶会话「${TARGET.title}」` &&
       action.pinLabel.includes(TARGET.title) &&
       action.focusFirst === true,
     JSON.stringify(action),
@@ -501,9 +547,9 @@ async function phoneScenario({ runner, page, base, service }) {
   await sleep(150);
   await shoot(page, 'pin-row-actions.png');
 
-  const postsBefore = service.requests.filter(
-    (item) => item.method === 'POST' && item.path.endsWith('/pin'),
-  ).length;
+  // 写入是「本地优先」的：store 先落本地（`enqueueSessionLocal`），再发网络请求。
+  // 所以断言要**等请求到站**，不能在乐观更新落地的那一刻就数（那是在测定时器）。
+  const writesBefore = pinWrites(service).length;
   await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]`));
 
   const pinned = await page.waitFor(
@@ -539,13 +585,11 @@ async function phoneScenario({ runner, page, base, service }) {
       pinnedShape.total === SESSIONS.length,
     JSON.stringify(pinnedShape),
   );
-  const postsAfter = service.requests.filter(
-    (item) => item.method === 'POST' && item.path.endsWith('/pin'),
-  ).length;
+  const postLanded = await waitUntil(() => pinWrites(service).length === writesBefore + 1);
   runner.check(
     '390 置顶发出 POST /api/sessions/{id}/pin',
-    postsAfter === postsBefore + 1,
-    `${postsBefore} → ${postsAfter}`,
+    postLanded.ok && pinWrites(service).at(-1)?.method === 'POST',
+    `${writesBefore} → ${pinWrites(service).length}（${JSON.stringify(pinWrites(service).at(-1)?.method)}，等待 ${postLanded.elapsed}ms）`,
   );
 
   // The optimistic move must not have dropped the row from the timeline order.
@@ -566,7 +610,7 @@ async function phoneScenario({ runner, page, base, service }) {
   await page.send('Page.navigate', { url: `${base}/` });
   await page.waitFor(`!!document.querySelector('.sessions .session-item')`, 20000);
   await sleep(500);
-  await openDrawer(page);
+  await showList(page);
   const persisted = await evaluate(
     `(() => {
       const heads = [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim());
@@ -630,6 +674,7 @@ async function phoneScenario({ runner, page, base, service }) {
   await evaluate(clickExpression('[data-testid="session-search-clear"]'));
   await page.waitFor(`document.querySelectorAll('.session-item').length === ${SESSIONS.length}`, 5000);
 
+  const unpinBefore = pinWrites(service).length;
   // --- unpin: the row goes back to its exact timeline position
   await togglePin(page, TARGET.id);
   const unpinned = await page.waitFor(
@@ -648,10 +693,13 @@ async function phoneScenario({ runner, page, base, service }) {
     JSON.stringify(restored) === JSON.stringify(TITLES),
     JSON.stringify(restored),
   );
-  const deletes = service.requests.filter(
-    (item) => item.method === 'DELETE' && item.path.endsWith('/pin'),
-  ).length;
-  runner.check('390 取消置顶发出 DELETE /api/sessions/{id}/pin', deletes === 1, String(deletes));
+  const deleteLanded = await waitUntil(() => pinWrites(service).length === unpinBefore + 1);
+  const deletes = pinWrites(service).filter((item) => item.method === 'DELETE').length;
+  runner.check(
+    '390 取消置顶发出 DELETE /api/sessions/{id}/pin',
+    deleteLanded.ok && deletes === 1,
+    `${deletes}（等待 ${deleteLanded.elapsed}ms）`,
+  );
 
   // --- a failed pin rolls back and toasts (still 今天, still 8 rows)
   service.failNextPin = true;
@@ -728,10 +776,20 @@ async function desktopScenario({ runner, page, base, service }) {
     `!!document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]')`,
     3000,
   );
-  const title = await evaluate(
-    `document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]').getAttribute('title')`,
+  // 产品把 tooltip 做成带会话名的可读句子（i18n `session.pinAria`），
+  // 不是光秃秃的「置顶」——断言口径改成 i18n 的那一句，同时要求 title 与
+  // aria-label 一致（两者必须是同一句话，否则读屏和鼠标看到的信息不同）。
+  const title = await evaluate(`(() => {
+    const btn = document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]');
+    return { title: btn?.getAttribute('title') ?? '', label: btn?.getAttribute('aria-label') ?? '' };
+  })()`);
+  runner.check(
+    '1024 菜单项「置顶」带 tooltip（置顶会话「<标题>」，title = aria-label）',
+    title.title === `置顶会话「${TARGET.title}」` &&
+      title.label === title.title &&
+      title.title.includes(TARGET.title),
+    JSON.stringify(title),
   );
-  runner.check('1024 菜单项「置顶」带 tooltip', title === '置顶', String(title));
 
   await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]`));
   const group = await page.waitFor(
@@ -754,17 +812,22 @@ async function desktopScenario({ runner, page, base, service }) {
   const label = await evaluate(
     `document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]').getAttribute('title')`,
   );
-  runner.check('1024 置顶后菜单项变成「取消置顶」', label === '取消置顶', String(label));
+  runner.check(
+    '1024 置顶后菜单项变成「取消置顶」',
+    label === `取消置顶会话「${TARGET.title}」`,
+    String(label),
+  );
   // Close it again (the same entry toggles) so the screenshot is the calm sidebar.
   await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] .session-dots`));
   await page.waitFor(
     `document.querySelectorAll('[data-session-id="${TARGET.id}"] [role="menu"]').length === 0`,
     3000,
   );
+  const desktopWrite = await waitUntil(() => service.pins.get(TARGET.id) === PINNED_AT);
   runner.check(
     '1024 置顶写入 stub',
-    service.pins.get(TARGET.id) === PINNED_AT,
-    JSON.stringify([...service.pins.entries()]),
+    desktopWrite.ok,
+    `${JSON.stringify([...service.pins.entries()])}（等待 ${desktopWrite.elapsed}ms）`,
   );
   await shoot(page, 'pin-sidebar-1024.png');
 }
@@ -780,7 +843,7 @@ async function lightScenario({ runner, page, base, service }) {
   await freezeClock(page);
   await setViewport(page, 390, 844, true);
   await bootConsole(page, base, 'light');
-  await openDrawer(page);
+  await showList(page);
   await sleep(200);
 
   const surface = await evaluate(`(() => {
@@ -885,7 +948,16 @@ async function raceScenario({ runner, page, base, service }) {
   await freezeClock(page);
   await setViewport(page, 390, 844, true);
   await bootConsole(page, base, 'dark');
-  await openDrawer(page);
+  await showList(page);
+
+  // 起点必须真的「什么都没置顶」。上一屏（lightScenario）在 stub 和**本地库**
+  // 里都留下了这条置顶，而控制台冷启动会先画本地快照 / 本地库（T656
+  // `fillSessionsFromLocal`）：只清 `service.pins` 是伪造起点，屏幕会诚实地继续
+  // 画它本地记住的置顶。更麻烦的是这时行可能「在置顶组里、`pinned_at` 却已为
+  // null」（本地库的 pinnedIds 与首个网络页的行字段打架），菜单给的仍是「置顶」，
+  // 点一下会再 POST 一次。所以用产品自己的入口点到组消失为止（最多 3 次）。
+  const clearedStart = await clearStalePin(page, service);
+  if (!clearedStart) throw new Error('起点的置顶没能清掉');
 
   const startHeads = await evaluate(groupHeads());
   runner.check(
@@ -910,29 +982,36 @@ async function raceScenario({ runner, page, base, service }) {
   );
 
   // --- 2. pin through the same `⋯` → `置顶` path as A/E, inside the window ----
-  const postsBefore = service.requests.filter(
-    (item) => item.method === 'POST' && item.path.endsWith('/pin'),
-  ).length;
+  const postsBefore = pinWrites(service).length;
   await togglePin(page, TARGET.id);
   const pinnedShown = await page.waitFor(
     `document.querySelector('.session-group[data-group="pinned"] .session-row[data-session-id="${TARGET.id}"]') !== null`,
     5000,
   );
   runner.check('390 在途窗口内置顶成功（置顶块当场出现）', Boolean(pinnedShown));
-  const postsDuringFlight = service.requests.filter(
-    (item) => item.method === 'POST' && item.path.endsWith('/pin'),
-  ).length;
+  // 本地优先：乐观块先出现，POST 随后才发。等它到站（800ms 的旧响应还压着），
+  // 而不是在乐观更新那一帧就数请求。
+  const writeArrived = await waitUntil(
+    () => pinWrites(service).length === postsBefore + 1,
+    700,
+    5,
+  );
+  const postsDuringFlight = pinWrites(service).length;
   runner.check(
     '390 置顶发生在旧响应落地之前（列表仍在途且 POST 已发出）',
     service.inflightLists === 1 && postsDuringFlight === postsBefore + 1,
-    `inflight=${service.inflightLists}, posts ${postsBefore} → ${postsDuringFlight}`,
+    `inflight=${service.inflightLists}, posts ${postsBefore} → ${postsDuringFlight}, ` +
+      `waited ${writeArrived.elapsed}ms`,
   );
   await uiSettle(page);
   await shoot(page, 'pin-race-before-response.png');
 
   // --- 3. let the stale page land, then look at the UI -----------------------
+  // 「落地」= 在途归零、并且至少多了一次响应。**不能**写 `=== +1`：置顶确认
+  // 会让控制台再刷一次列表（`session.updated` 之后的 refresh），两次响应完全正常，
+  // 精确计数只会把正常行为判成超时。
   const landed = await waitUntil(
-    () => service.listResponses === responsesBefore + 1 && service.inflightLists === 0,
+    () => service.inflightLists === 0 && service.listResponses > responsesBefore,
   );
   runner.check(
     '390 旧响应落地（inflight → 0）',
@@ -941,7 +1020,7 @@ async function raceScenario({ runner, page, base, service }) {
   );
   if (!landed.ok) throw new Error('旧响应没有落地，竞态后半段无法断言');
   if (!(await evaluate(`document.querySelector('.sessions')?.classList.contains('is-open')`))) {
-    await openDrawer(page);
+    await showList(page);
   }
   await uiSettle(page);
 
@@ -1003,7 +1082,7 @@ async function raceScenario({ runner, page, base, service }) {
   service.pins.set(OLDER, OLDER_PINNED_AT);
   const next = await goForeground(page, service, 0);
   const landedNext = await waitUntil(
-    () => service.listResponses === next.responsesBefore + 1 && service.inflightLists === 0,
+    () => service.listResponses > next.responsesBefore && service.inflightLists === 0,
   );
   runner.check(
     '390 第二次列表响应（不延迟）正常落地',
