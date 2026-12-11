@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ErrorBanner } from '../components/ErrorBanner';
+import { FavoritesSheet } from '../components/FavoritesSheet';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
 import { AgentSheet } from '../components/AgentSheet';
 import { agentById, agentLabel, agentState, isMultiAgent } from '../agents/agents';
@@ -14,6 +15,7 @@ import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 import type { Session } from '../api/types';
+import type { FavoriteTurn } from '../favorites/api';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
 import { useSessionActions } from '../sessions/useSessionActions';
 
@@ -72,6 +74,12 @@ export function SessionsScreen({
     addProject,
     projectNotice,
     dismissProjectNotice,
+    favorites,
+    favoritesAvailable,
+    favoritesLoading,
+    loadFavorites,
+    removeFavorite,
+    clearFavorites,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const pinned = useMemo(() => pinnedSessions(state), [state]);
@@ -90,6 +98,10 @@ export function SessionsScreen({
   const [creating, setCreating] = useState(false);
   const [agentSheet, setAgentSheet] = useState(false);
   const [projectSheet, setProjectSheet] = useState(false);
+  // §38: 收藏面板 + 一行局部提示（会话已被删除时）。列表页没有全局 toast sink，
+  // 所以这一行和 `projectNotice` 共用 `Toast` 的同一个槽位。
+  const [favoritesOpen, setFavoritesOpen] = useState(false);
+  const [favoritesNotice, setFavoritesNotice] = useState<string | null>(null);
   // v1.2 §15: relay writes go through the WS, so "online" now gates them too.
   const writable = canUseRest && phase === 'online';
 
@@ -114,6 +126,29 @@ export function SessionsScreen({
     setCreating(false);
     if (id) onOpenSession(id);
   }, [createSession, onOpenSession]);
+
+  /** §38: the entry opens the panel and refreshes the list in the background. */
+  const openFavorites = useCallback(() => {
+    setFavoritesOpen(true);
+    void loadFavorites();
+  }, [loadFavorites]);
+
+  /**
+   * A favorite whose session is gone still has its text (that is the point of
+   * the snapshot), but there is nowhere to jump — say so instead of a dead tap.
+   */
+  const jumpToFavorite = useCallback(
+    (item: FavoriteTurn) => {
+      const sessionId = item.sessionId;
+      if (!sessionId || !state.sessions[sessionId]) {
+        setFavoritesNotice(t('mobile.favorites.sessionGone'));
+        return;
+      }
+      setFavoritesOpen(false);
+      onOpenSession(sessionId);
+    },
+    [onOpenSession, state.sessions],
+  );
 
   const empty = sessionEmptyCopy(writable);
   // ADR-0006: the chip (and the sheet) exist only on a multi-agent daemon.
@@ -194,6 +229,30 @@ export function SessionsScreen({
               </Text>
             </Pressable>
           ) : null}
+          {/* §38 收藏入口：星标 + 数量徽标。只在服务端宣告 `favorites`（或本地
+              已有缓存快照，离线可读）时出现；与 `+ 新建` 并列，动作簇自己收缩，
+              不会把新建按钮挤掉。 */}
+          {favoritesAvailable || favorites.length > 0 ? (
+            <Pressable
+              onPress={openFavorites}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.favorites.aria', { count: favorites.length })}
+              testID="favorites-entry"
+              style={({ pressed }) => [
+                styles.favoritesButton,
+                pressed ? styles.toolButtonPressed : null,
+              ]}
+            >
+              <Text style={styles.favoritesGlyph}>★</Text>
+              {favorites.length > 0 ? (
+                <View style={styles.favoritesBadge}>
+                  <Text style={styles.favoritesBadgeText}>
+                    {favorites.length > 99 ? '99+' : favorites.length}
+                  </Text>
+                </View>
+              ) : null}
+            </Pressable>
+          ) : null}
           <Pressable
             onPress={onCreate}
             disabled={creating || !writable}
@@ -253,8 +312,24 @@ export function SessionsScreen({
       />
 
       <Toast
-        message={projectNotice ?? toast}
-        onHide={projectNotice ? dismissProjectNotice : dismissToast}
+        message={projectNotice ?? favoritesNotice ?? toast}
+        onHide={
+          projectNotice
+            ? dismissProjectNotice
+            : favoritesNotice
+              ? () => setFavoritesNotice(null)
+              : dismissToast
+        }
+      />
+      <FavoritesSheet
+        visible={favoritesOpen}
+        onClose={() => setFavoritesOpen(false)}
+        items={favorites}
+        loading={favoritesLoading}
+        available={favoritesAvailable}
+        onJump={jumpToFavorite}
+        onRemove={removeFavorite}
+        onClear={clearFavorites}
       />
       {projectFilterVisible ? (
         <ProjectFilterSheet
@@ -354,6 +429,36 @@ const makeStyles = (colors: Palette) =>
       fontSize: 12,
       fontWeight: '700',
       color: colors.onPrimary,
+    },
+    // §38 收藏入口：星标 + 徽标。painted box 与 chips 同高（28–30pt），
+    // `flexShrink: 0` 让它在窄屏上保持一个完整 touch target。
+    favoritesButton: {
+      flexShrink: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      minHeight: 30,
+      paddingHorizontal: 8,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+    },
+    favoritesGlyph: {
+      fontSize: 14,
+      color: colors.indigoText,
+    },
+    favoritesBadge: {
+      minWidth: 16,
+      paddingHorizontal: 4,
+      paddingVertical: 1,
+      borderRadius: 8,
+      alignItems: 'center',
+      backgroundColor: colors.indigo,
+    },
+    favoritesBadgeText: {
+      fontSize: 10,
+      fontWeight: '700',
+      color: '#FFFFFF',
     },
     disabled: {
       opacity: 0.4,

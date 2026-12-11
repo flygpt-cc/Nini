@@ -1817,6 +1817,135 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '+ 新建',
     en: '+ New',
   },
+  /* 收藏（契约 §38）：回合快照，跨同一台 daemon 的客户端共享。 */
+  'mobile.favorites.title': {
+    zh: '收藏的回合',
+    en: 'Saved turns',
+  },
+  'mobile.favorites.aria': {
+    zh: '收藏（{count} 条）',
+    en: 'Saved ({count})',
+  },
+  'mobile.favorites.count': {
+    zh: '{n} / {max}',
+    en: '{n} / {max}',
+  },
+  'mobile.favorites.empty': {
+    zh: '还没有收藏。消息右上角的 ☆ 可以收藏，★ 可以取消。',
+    en: 'Nothing saved yet — the ☆ on a message saves it, ★ removes it.',
+  },
+  'mobile.favorites.loading': {
+    zh: '读取收藏…',
+    en: 'Loading saved turns…',
+  },
+  'mobile.favorites.star': {
+    zh: '收藏这条消息',
+    en: 'Save this message',
+  },
+  'mobile.favorites.unstar': {
+    zh: '取消收藏',
+    en: 'Remove from saved',
+  },
+  'mobile.favorites.jump': {
+    zh: '打开会话',
+    en: 'Open conversation',
+  },
+  'mobile.favorites.jumpAria': {
+    zh: '打开会话：{title}',
+    en: 'Open conversation: {title}',
+  },
+  'mobile.favorites.sessionGone': {
+    zh: '这条收藏对应的会话已删除',
+    en: 'The conversation for this favorite was deleted',
+  },
+  'mobile.favorites.messageGone': {
+    zh: '在会话里没有找到这条消息（可能已被压缩或删除）',
+    en: 'This message is no longer in the conversation (compacted or deleted)',
+  },
+  'mobile.favorites.remove': {
+    zh: '删除',
+    en: 'Delete',
+  },
+  'mobile.favorites.removeAria': {
+    zh: '删除这条收藏',
+    en: 'Delete this saved turn',
+  },
+  'mobile.favorites.clear': {
+    zh: '清空',
+    en: 'Clear all',
+  },
+  'mobile.favorites.clearTitle': {
+    zh: '清空收藏？',
+    en: 'Clear saved turns?',
+  },
+  'mobile.favorites.clearBody': {
+    zh: '会删除全部 {n} 条收藏，且无法撤销。',
+    en: 'This deletes all {n} saved turns and cannot be undone.',
+  },
+  'mobile.favorites.clearBodyOne': {
+    zh: '会删除这条收藏，且无法撤销。',
+    en: 'This deletes this saved turn and cannot be undone.',
+  },
+  'mobile.favorites.clearConfirm': {
+    zh: '清空',
+    en: 'Clear',
+  },
+  'mobile.favorites.copy': {
+    zh: '复制 Markdown',
+    en: 'Copy Markdown',
+  },
+  'mobile.favorites.added': {
+    zh: '已收藏',
+    en: 'Turn saved',
+  },
+  'mobile.favorites.removed': {
+    zh: '已取消收藏',
+    en: 'Removed from saved',
+  },
+  'mobile.favorites.untitled': {
+    zh: '未命名会话',
+    en: 'Untitled conversation',
+  },
+  'mobile.favorites.unknownModel': {
+    zh: '未知模型',
+    en: 'Unknown model',
+  },
+  'mobile.favorites.unavailable': {
+    zh: '当前服务不支持收藏（需要更新 daemon）',
+    en: 'This service does not support favorites (update the daemon)',
+  },
+  'mobile.favorites.limitHint': {
+    zh: '已到 {max} 条上限；再收藏会移除最早的一条。',
+    en: 'At the {max} limit — the next save drops the oldest one.',
+  },
+  'mobile.favorites.error.offline': {
+    zh: '未连接，收藏没有保存',
+    en: 'Not connected — the favorite was not saved',
+  },
+  'mobile.favorites.error.offlineWrite': {
+    zh: '未连接，改动没有保存',
+    en: 'Not connected — the change was not saved',
+  },
+  'mobile.favorites.error.unsupported': {
+    zh: '当前服务不支持收藏',
+    en: 'This service does not support favorites',
+  },
+  'mobile.favorites.error.tooLarge': {
+    zh: '这条消息太长，服务端最多保存 64 KiB',
+    en: 'This message is too large — the service caps a favorite at 64 KiB',
+  },
+  'mobile.favorites.error.invalid': {
+    zh: '这条消息没有可收藏的正文',
+    en: 'This message has no text to save',
+  },
+  'mobile.favorites.error.unauthorized': {
+    zh: '没有权限访问收藏（token 可能已失效）',
+    en: 'Not allowed to read favorites (the token may have expired)',
+  },
+  'mobile.favorites.error.failed': {
+    zh: '收藏请求失败，请再试一次',
+    en: 'The favorites request failed — try again',
+  },
   /* Design: 项目 → 会话. The filter only exists when `projects.list` is on. */
   'mobile.projects.filter.all': {
     zh: '全部项目',

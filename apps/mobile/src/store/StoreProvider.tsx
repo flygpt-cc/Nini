@@ -12,6 +12,7 @@ import {
   type ConnState,
   type CreateSessionInput,
 } from '@nini/sdk-ts';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { SearchResult } from '@nini/client-data/sqlite-core';
 import { AppState } from 'react-native';
 import {
@@ -57,6 +58,27 @@ import type { DeliveryMode } from '../composer/delivery';
 import { steerCapable } from '../composer/delivery';
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
 import { DemoTransport } from '../demo/DemoTransport';
+import {
+  FAVORITES_PATH,
+  applyFavoritesEvent,
+  favoriteBody,
+  favoriteDeletePath,
+  favoriteErrorKey,
+  favoriteFromPostResponse,
+  favoriteProblemKey,
+  hasFavoritesCapability,
+  isFavorited as isFavoritedIn,
+  isUnsupportedFavoritesError,
+  parseFavoriteTurn,
+  parseFavorites,
+  readFavoritesCache,
+  withFavorite,
+  withoutFavorite,
+  writeFavoritesCache,
+  type FavoriteInput,
+  type FavoriteTurn,
+  type FavoritesCacheStorage,
+} from '../favorites/api';
 import { t } from '../i18n';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from './pendingTurn';
 import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runtime';
@@ -185,6 +207,39 @@ function errorRetryable(error: unknown): boolean {
     return (error as { retryable?: unknown }).retryable === true;
   }
   return false;
+}
+
+/**
+ * §38 — the favorites cache, wired to the same AsyncStorage the connection
+ * record and the project pick already use.
+ *
+ * Why AsyncStorage and not the encrypted SQLite cache (T649): favorites are
+ * **client-authored text** the daemon owns authoritatively (`favorites.db`),
+ * not a projection of the conversation. Buffering them into the local
+ * conversation store would make them a second writer of a table the projection
+ * rebuilds from frames — and §38.1 explicitly keeps the two files apart for
+ * that reason. A snapshot is small (≤200 rows) and read once at boot, exactly
+ * the shape the connection record has.
+ */
+const favoritesStorage: FavoritesCacheStorage = {
+  async getItem(key) {
+    try {
+      return await AsyncStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  async setItem(key, value) {
+    await AsyncStorage.setItem(key, value);
+  },
+};
+
+/** Cache scope = the daemon this phone is dialling (two machines, two lists). */
+function favoritesScopeOf(config: ConnectionConfig | null): string {
+  if (!config) return '';
+  if (config.mode === 'direct') return config.baseUrl;
+  if (config.mode === 'relay') return config.relayUrl;
+  return '';
 }
 
 /**
@@ -393,6 +448,35 @@ export interface StoreValue {
    * POST (the service would answer 409 anyway).
    */
   startRestart(): void;
+  /* ------------------------------------------------------------ favorites (§38) */
+  /**
+   * The favorited turns, newest first — the daemon's list, mirrored here.
+   * A snapshot of the last known list is cached per daemon address so the panel
+   * still paints on a dead network.
+   */
+  favorites: FavoriteTurn[];
+  /** `/api/info` advertised `favorites` (a 404 also clears it). */
+  favoritesAvailable: boolean;
+  /** A `GET /api/favorites` is in flight. */
+  favoritesLoading: boolean;
+  /**
+   * Pull `GET /api/favorites` (coalesced). Called on connect / panel open / an
+   * `added` event for an id this device does not hold. `false` when gated,
+   * deduped or failed — an old daemon (no capability, 404) is not an error.
+   */
+  loadFavorites(): Promise<boolean>;
+  /**
+   * §38.2 `POST /api/favorites`: optimistic, idempotent by message id.
+   * `{ok:false, error}` carries a readable line (offline / too large /
+   * unsupported) after the optimistic row has been rolled back.
+   */
+  addFavorite(input: FavoriteInput): Promise<{ ok: boolean; error?: string }>;
+  /** §38.2 `DELETE /api/favorites/{id}`; `removed:false` still succeeds. */
+  removeFavorite(id: string): Promise<{ ok: boolean; error?: string }>;
+  /** §38.2 `DELETE /api/favorites` (clear all; the caller confirms first). */
+  clearFavorites(): Promise<{ ok: boolean; error?: string }>;
+  /** Star state for one message id. */
+  isFavorited(id: string): boolean;
   /**
    * `projects.list` is advertised: the session list can be scoped by project.
    * The rows of `GET /api/projects` (`last_used DESC`); always `[]` on an older
@@ -854,6 +938,200 @@ export function StoreProvider({ children }: PropsWithChildren) {
     [],
   );
 
+  /* -------------------------------------------------------- favorites (§38) */
+  /**
+   * 收藏的回合列表（会话标题 / 模型 / 时间 / 正文快照），服务端为准。
+   *
+   * Provider state（不进 reducer）：收藏与「当前会话的消息」无关，事件也不
+   * 经过会话投影；放这里与 `projects` 同一归属，且 `handleEvent` 通过 ref 读
+   * 最新值，避免把整条事件回调重建一次。
+   */
+  const [favorites, setFavorites] = useState<FavoriteTurn[]>([]);
+  const favoritesRef = useRef<FavoriteTurn[]>([]);
+  favoritesRef.current = favorites;
+  /** `/api/info` advertised `favorites`; a 404 on the routes also clears it. */
+  const [favoritesAvailable, setFavoritesAvailable] = useState(false);
+  /** A `GET /api/favorites` is in flight (the panel's first-paint spinner). */
+  const [favoritesLoading, setFavoritesLoading] = useState(false);
+  const favoritesInFlightRef = useRef(false);
+  /** Per-daemon cache key scope (see `favoritesScopeOf`). */
+  const favoritesScopeRef = useRef('');
+  favoritesScopeRef.current = favoritesScopeOf(config);
+
+  /**
+   * Adopt `items` as the list, then best-effort persist the snapshot.
+   *
+   * The cache is a *copy*, never a source of truth: a failed write is a
+   * diagnostics warning (the server already has the row), which is exactly why
+   * it is not painted over the UI.
+   */
+  const applyFavorites = useCallback(
+    (items: FavoriteTurn[]) => {
+      favoritesRef.current = items;
+      setFavorites(items);
+      void writeFavoritesCache(favoritesStorage, favoritesScopeRef.current, items).then((ok) => {
+        if (!ok) localWarn('[nini-favorites] the cache snapshot did not land');
+      });
+    },
+    [localWarn],
+  );
+
+  /** Boot-time snapshot: paint it without echoing a write back to storage. */
+  const hydrateFavorites = useCallback((items: FavoriteTurn[]) => {
+    favoritesRef.current = items;
+    setFavorites(items);
+  }, []);
+
+  /**
+   * §38.2 `GET /api/favorites` — the one full read. Coalesced (info handshake,
+   * panel open and an unknown `added` event can all ask) and silent on failure
+   * except for one diagnostics line; a 404 means "old daemon", not an error.
+   */
+  const loadFavorites = useCallback(async (): Promise<boolean> => {
+    if (!hasFavoritesCapability(capabilitiesRef.current)) return false;
+    const client = apiRef.current;
+    if (!client) return false;
+    if (favoritesInFlightRef.current) return false;
+    favoritesInFlightRef.current = true;
+    setFavoritesLoading(true);
+    try {
+      const raw = await client.transport.request<unknown>('GET', FAVORITES_PATH);
+      applyFavorites(parseFavorites(raw));
+      setFavoritesAvailable(true);
+      return true;
+    } catch (error) {
+      if (isUnsupportedFavoritesError(error)) setFavoritesAvailable(false);
+      localWarn('[nini-favorites] the list did not load', error);
+      return false;
+    } finally {
+      favoritesInFlightRef.current = false;
+      setFavoritesLoading(false);
+    }
+  }, [applyFavorites, localWarn]);
+
+  /** Offline-first read of the last snapshot for this daemon (boot / connect). */
+  useEffect(() => {
+    const scope = favoritesScopeRef.current;
+    if (!scope) return;
+    let alive = true;
+    void readFavoritesCache(favoritesStorage, scope).then((items) => {
+      if (!alive || items.length === 0) return;
+      // A live GET that already answered wins over the snapshot.
+      if (favoritesRef.current.length > 0) return;
+      hydrateFavorites(items);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [config, hydrateFavorites]);
+
+  /**
+   * §38.2 `POST /api/favorites` — optimistic, idempotent by message id.
+   *
+   * The star flips before the round-trip; the service's authoritative row
+   * (its `savedAt`) replaces the optimistic one when it lands, and a failure
+   * removes exactly this id so a concurrent `favorites.changed` is not rolled
+   * back with it. A repeated POST (`created:false`) is not an error.
+   */
+  const addFavorite = useCallback(
+    async (input: FavoriteInput): Promise<{ ok: boolean; error?: string }> => {
+      if (!hasFavoritesCapability(capabilitiesRef.current)) {
+        return { ok: false, error: t('mobile.favorites.error.unsupported') };
+      }
+      const built = favoriteBody(input);
+      if (!built.ok) return { ok: false, error: t(favoriteProblemKey(built.problem)) };
+      const optimistic = parseFavoriteTurn({
+        ...built.body,
+        savedAt: new Date().toISOString(),
+      });
+      if (optimistic === null) return { ok: false, error: t('mobile.favorites.error.invalid') };
+      const before = favoritesRef.current;
+      const previous = before.find((item) => item.id === optimistic.id);
+      applyFavorites(withFavorite(before, optimistic));
+      const rollback = () => {
+        const rest = favoritesRef.current.filter((item) => item.id !== optimistic.id);
+        applyFavorites(previous ? withFavorite(rest, previous) : rest);
+      };
+      const client = apiRef.current;
+      if (!client) {
+        rollback();
+        return { ok: false, error: t('mobile.favorites.error.offline') };
+      }
+      try {
+        const raw = await client.transport.request<unknown>('POST', FAVORITES_PATH, built.body);
+        const saved = favoriteFromPostResponse(raw);
+        if (saved) applyFavorites(withFavorite(favoritesRef.current, saved));
+        return { ok: true };
+      } catch (error) {
+        rollback();
+        if (isUnsupportedFavoritesError(error)) setFavoritesAvailable(false);
+        return { ok: false, error: t(favoriteErrorKey(error)) };
+      }
+    },
+    [applyFavorites],
+  );
+
+  /**
+   * §38.2 `DELETE /api/favorites/{id}` — optimistic, and `removed:false` (200)
+   * counts as success: the other device was simply first.
+   */
+  const removeFavorite = useCallback(
+    async (id: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!hasFavoritesCapability(capabilitiesRef.current)) {
+        return { ok: false, error: t('mobile.favorites.error.unsupported') };
+      }
+      const before = favoritesRef.current;
+      if (!isFavoritedIn(before, id)) return { ok: true };
+      applyFavorites(withoutFavorite(before, id));
+      const client = apiRef.current;
+      if (!client) {
+        applyFavorites(before);
+        return { ok: false, error: t('mobile.favorites.error.offlineWrite') };
+      }
+      try {
+        await client.transport.request<unknown>('DELETE', favoriteDeletePath(id));
+        return { ok: true };
+      } catch (error) {
+        const lost = before.find((item) => item.id === id);
+        applyFavorites(lost ? withFavorite(favoritesRef.current, lost) : before);
+        if (isUnsupportedFavoritesError(error)) setFavoritesAvailable(false);
+        return { ok: false, error: t(favoriteErrorKey(error)) };
+      }
+    },
+    [applyFavorites],
+  );
+
+  /** §38.2 `DELETE /api/favorites` — 清空（the panel already confirmed). */
+  const clearFavorites = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!hasFavoritesCapability(capabilitiesRef.current)) {
+      return { ok: false, error: t('mobile.favorites.error.unsupported') };
+    }
+    const before = favoritesRef.current;
+    if (before.length === 0) return { ok: true };
+    applyFavorites([]);
+    const restore = () =>
+      applyFavorites(before.reduce<FavoriteTurn[]>((acc, item) => withFavorite(acc, item), favoritesRef.current));
+    const client = apiRef.current;
+    if (!client) {
+      restore();
+      return { ok: false, error: t('mobile.favorites.error.offlineWrite') };
+    }
+    try {
+      await client.transport.request<unknown>('DELETE', FAVORITES_PATH);
+      return { ok: true };
+    } catch (error) {
+      restore();
+      if (isUnsupportedFavoritesError(error)) setFavoritesAvailable(false);
+      return { ok: false, error: t(favoriteErrorKey(error)) };
+    }
+  }, [applyFavorites]);
+
+  /**
+   * The star's state. Reads the ref (updated in render), so a memoised bubble
+   * sees the current answer without subscribing to the whole list.
+   */
+  const isFavorited = useCallback((id: string) => isFavoritedIn(favoritesRef.current, id), []);
+
   const reportError = useCallback((code: string, error: unknown) => {
     const nextCode = errorCode(error) ?? code;
     const message = errorMessage(error);
@@ -955,6 +1233,32 @@ export function StoreProvider({ children }: PropsWithChildren) {
               : null;
         if (sessionId !== null && sessionId === openSessionRef.current) void loadJobs(sessionId);
       }
+      // §38.3 `favorites.changed` — applied **incrementally** (no full re-pull):
+      // `removed` drops one id, `cleared` empties, and an `added` for an id we
+      // already hold (our own POST echoed back, or a replayed seq) changes
+      // nothing. Only an `added` whose row we do not have needs the content —
+      // the frame carries just the id — so that case takes one coalesced GET.
+      if (event.type === 'favorites.changed') {
+        const plan = applyFavoritesEvent(favoritesRef.current, event.data);
+        if (plan.reload) {
+          void loadFavorites();
+        } else if (!plan.ignored) {
+          applyFavorites(plan.items);
+        }
+        // The frame's `count` is the service's post-change total. When it does
+        // not match what we hold, the list has drifted — most importantly the
+        // §38.2 200-row cap: a 201st save evicts the oldest row and no
+        // `removed` frame is sent for it. One GET re-syncs instead of leaving a
+        // ghost row on screen.
+        if (
+          !plan.ignored &&
+          !plan.reload &&
+          plan.count !== null &&
+          plan.count !== favoritesRef.current.length
+        ) {
+          void loadFavorites();
+        }
+      }
       // ADR-0007 §4.3: a steer only lands at a step boundary, and a pure-text
       // turn has none — the service turns it into a queued prompt. The chip
       // changes, but nothing else tells the user their 插话 did not land. One
@@ -984,7 +1288,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         }
       }
     },
-    [loadJobs, localWarn],
+    [applyFavorites, loadFavorites, loadJobs, localWarn],
   );
 
   const handlePhase = useCallback((next: ConnectionPhase, detail: string) => {
@@ -1258,6 +1562,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // from state *after* this render — stamp it now so `start()` below
         // already sees the new daemon's bits (and drops a stale project=).
         capabilitiesRef.current = capabilities;
+        // §38: favorites live on the daemon. A capable one gets the full list
+        // pulled now (the panel may already be open on a resumed app); a daemon
+        // without the bit hides the entry and keeps whatever the cache holds
+        // for it — which is exactly the offline read.
+        if (hasFavoritesCapability(capabilities)) {
+          setFavoritesAvailable(true);
+          void loadFavorites();
+        } else {
+          setFavoritesAvailable(false);
+        }
         // A new daemon has a fresh root set — drop the previous connection's cache.
         workspaceRootsRef.current = null;
         // ADR-0006: only a daemon with the bit has a catalogue to render. Read
@@ -1279,7 +1593,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         setCapabilities(null);
       }
     },
-    [applyRestart, loadAgents, loadJobs],
+    [applyRestart, loadAgents, loadFavorites, loadJobs],
   );
 
   /**
@@ -3298,6 +3612,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // The first page in the current project scope, pin fold included
         // (`applySessionsPage`); the scope keeps its cursor authoritative.
         await projectScopeRef.current?.refresh({ fresh: true });
+        // §38: a truncated replay (`>5000` frames) is exactly the case where the
+        // favorites list may have missed `favorites.changed` frames — re-pull it
+        // together with the snapshot (gated by the capability, coalesced).
+        void loadFavorites();
       } catch (error) {
         reportError('resync', error);
       } finally {
@@ -3305,7 +3623,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         setEpoch((value) => value + 1);
       }
     })();
-  }, [state.resyncNeeded, reportError]);
+  }, [state.resyncNeeded, loadFavorites, reportError]);
 
   const searchLocal = useCallback(
     async (text: string, options?: { limit?: number; sessionId?: string }) => {
@@ -3355,6 +3673,14 @@ export function StoreProvider({ children }: PropsWithChildren) {
       canRestart: hasRestartCapability(capabilities),
       restart,
       startRestart,
+      favorites,
+      favoritesAvailable,
+      favoritesLoading,
+      loadFavorites,
+      addFavorite,
+      removeFavorite,
+      clearFavorites,
+      isFavorited,
       projects,
       projectFilterVisible: hasProjectsCapability(capabilities),
       // `workspaces` **and** a direct connection: a relay peer is not on the
@@ -3435,6 +3761,14 @@ export function StoreProvider({ children }: PropsWithChildren) {
       capabilities,
       restart,
       startRestart,
+      favorites,
+      favoritesAvailable,
+      favoritesLoading,
+      loadFavorites,
+      addFavorite,
+      removeFavorite,
+      clearFavorites,
+      isFavorited,
       projects,
       selectedProjectId,
       projectNotice,

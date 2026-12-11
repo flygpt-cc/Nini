@@ -69,6 +69,14 @@ export interface MessageBubbleProps {
   onSteerLongPress?(chip: SteerChip): void;
   /** `partId → 1-based reasoning step` (kept as data; the marker shows only 推理). */
   reasoningSteps?: Map<string, number>;
+  /**
+   * §38: is this turn in the favorites list? The ☆ / ★ sits in the same meta row
+   * as 复制 — long-press is already spoken for by native selection and the steer
+   * chips, so the entry is an explicit tap target (same reasoning as copy).
+   */
+  favorited?: boolean;
+  /** Save / unsave this turn. Absent = no star (read-only sub-sessions). */
+  onToggleFavorite?(): void;
 }
 
 export function MessageBubble({
@@ -78,6 +86,8 @@ export function MessageBubble({
   steerNow = 0,
   onSteerLongPress,
   reasoningSteps,
+  favorited = false,
+  onToggleFavorite,
 }: MessageBubbleProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -119,6 +129,22 @@ export function MessageBubble({
           {isUser ? null : <Text style={styles.role}>{t('mobile.chat.assistant')}</Text>}
           <Text style={styles.time}>{formatStamp(message.created_at)}</Text>
           {copyable ? <View style={styles.metaSpacer} /> : null}
+          {copyable && onToggleFavorite ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t(
+                favorited ? 'mobile.favorites.unstar' : 'mobile.favorites.star',
+              )}
+              hitSlop={10}
+              testID={`message-favorite-${message.id}`}
+              onPress={onToggleFavorite}
+              style={({ pressed }) => (pressed ? styles.copyPressed : null)}
+            >
+              <Text style={[styles.star, favorited ? styles.starOn : null]}>
+                {favorited ? '★' : '☆'}
+              </Text>
+            </Pressable>
+          ) : null}
           {copyable ? (
             <Pressable
               accessibilityRole="button"
@@ -225,6 +251,14 @@ const makeStyles = (colors: Palette) =>
       fontSize: 11,
       fontWeight: '600',
       color: colors.faint,
+    },
+    star: {
+      fontSize: 13,
+      lineHeight: 15,
+      color: colors.faint,
+    },
+    starOn: {
+      color: colors.warn,
     },
     copyPressed: {
       opacity: 0.6,

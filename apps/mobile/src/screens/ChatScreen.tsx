@@ -26,6 +26,7 @@ import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';impo
 import { LoopChip } from '../components/LoopChip';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { ErrorRow } from '../components/ErrorRow';
+import { FavoritesSheet } from '../components/FavoritesSheet';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
 import { ProjectFilterSheet } from '../components/ProjectFilterSheet';
@@ -101,6 +102,8 @@ import { agentById, agentLabel, sessionAgentId } from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useLang } from '../lang/useLang';
 import { setToastSink } from '../lib/toast';
+import { messageCopyText } from '../lib/copy';
+import type { FavoriteTurn } from '../favorites/api';
 import { queueLayout } from '../queue/layout';
 import { registerChatCommandHandler } from '../shortcuts/chat-commands';
 import { useStore } from '../store/StoreProvider';
@@ -239,6 +242,14 @@ export function ChatScreen({
     ensureWorkspaceRoots,
     registerProjectRoot,
     setLoop,
+    favorites,
+    favoritesAvailable,
+    favoritesLoading,
+    loadFavorites,
+    addFavorite,
+    removeFavorite,
+    clearFavorites,
+    isFavorited,
   } = useStore();
   const session = getSession(state, sessionId);
   /** 设计 §5：`/loop` 运行态（chip / sheet / 转录分隔线共用一个来源）。 */
@@ -507,6 +518,8 @@ export function ChatScreen({
   // 「进行中」收纳入口（2026-12-07）：头部图标打开面板，面板行再打开只读弹窗。
   const [runningPanelOpen, setRunningPanelOpen] = useState(false);
   const [runningChild, setRunningChild] = useState<SubagentChild | null>(null);
+  // §38 收藏：头部入口打开面板；星标状态按消息 id 从 store 读。
+  const [favoritesOpen, setFavoritesOpen] = useState(false);
   const caretRef = useRef(0);
   // docs/UPLOADS.md: direct uploads (4 × 10 MiB) or relay base64 (2 × 1.5 MiB).
   const uploadMode = transport === 'relay' ? 'relay' : 'direct';
@@ -1426,6 +1439,74 @@ export function ChatScreen({
     Alert.alert(t('mobile.context.agent.title'), t('mobile.context.agent.body'));
   }, []);
 
+  /** §38: the duplicate of the list screen's entry — open + refresh. */
+  const openFavorites = useCallback(() => {
+    setFavoritesOpen(true);
+    void loadFavorites();
+  }, [loadFavorites]);
+
+  /**
+   * A snapshot whose session is gone can still be copied, but not jumped to —
+   * one readable line instead of a tap that does nothing.
+   */
+  const jumpToFavorite = useCallback(
+    (item: FavoriteTurn) => {
+      const target = item.sessionId;
+      if (!target || !state.sessions[target]) {
+        setComposerNotice(t('mobile.favorites.sessionGone'));
+        return;
+      }
+      setFavoritesOpen(false);
+      if (onOpenSession) onOpenSession(target);
+      else void openSession(target);
+    },
+    [onOpenSession, openSession, state.sessions],
+  );
+
+  /**
+   * §38.2: the star on one message.
+   *
+   * The turn is self-contained at save time — title / model / time are copied
+   * with it, so deleting the session later does not empty the favorite. Copy
+   * feedback goes through the composer notice slot (the same place 已复制 lands
+   * when the queue toast already owns it).
+   */
+  const toggleFavorite = useCallback(
+    (message: MessageView) => {
+      void (async () => {
+        if (isFavorited(message.id)) {
+          const outcome = await removeFavorite(message.id);
+          setComposerNotice(
+            outcome.ok
+              ? t('mobile.favorites.removed')
+              : (outcome.error ?? t('mobile.favorites.error.failed')),
+          );
+          return;
+        }
+        const text = messageCopyText(message.parts);
+        if (!text) {
+          setComposerNotice(t('mobile.favorites.error.invalid'));
+          return;
+        }
+        const outcome = await addFavorite({
+          id: message.id,
+          text,
+          role: message.role,
+          sessionId: session?.id ?? sessionId,
+          sessionTitle: session?.title ?? null,
+          model: typeof session?.model === 'string' ? session.model : null,
+          at: message.created_at ?? null,
+        });
+        setComposerNotice(
+          outcome.ok
+            ? t('mobile.favorites.added')
+            : (outcome.error ?? t('mobile.favorites.error.failed')),
+        );
+      })();
+    },
+    [addFavorite, isFavorited, removeFavorite, session, sessionId],
+  );
+
   return (
     <View style={styles.flex} onLayout={onPaneLayout}>
       {/* Everything above the transcript, measured as one band. */}
@@ -1509,6 +1590,27 @@ export function ChatScreen({
               )}
             </Pressable>
           ) : null}
+          {/* §38 收藏入口：星标 + 数量。停在 Stop 之前，read-only 子会话不显示
+              （那边没有可写的东西）。 */}
+          {!readOnly && (favoritesAvailable || favorites.length > 0) ? (
+            <Pressable
+              onPress={openFavorites}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.favorites.aria', { count: favorites.length })}
+              testID="chat-favorites-entry"
+              style={({ pressed }) => [styles.favoritesEntry, pressed ? styles.pressed : null]}
+            >
+              <Text style={styles.favoritesGlyph}>★</Text>
+              {favorites.length > 0 ? (
+                <View style={styles.favoritesBadge}>
+                  <Text style={styles.favoritesBadgeText}>
+                    {favorites.length > 99 ? '99+' : favorites.length}
+                  </Text>
+                </View>
+              ) : null}
+            </Pressable>
+          ) : null}
         </View>
 
         {state.lastError ? (
@@ -1579,6 +1681,8 @@ export function ChatScreen({
                     steerNow={steerNow}
                     onSteerLongPress={openChipMenu}
                     reasoningSteps={reasoningSteps}
+                    favorited={isFavorited(message.id)}
+                    onToggleFavorite={readOnly ? undefined : () => toggleFavorite(message)}
                   />
                   <CheckpointMarker count={checkpointCounts.get(item.id) ?? 0} />
                 </View>
@@ -2142,6 +2246,18 @@ export function ChatScreen({
         }}
       />
 
+      {/* §38 收藏面板：与列表页同一个组件；点行打开对应会话。 */}
+      <FavoritesSheet
+        visible={favoritesOpen}
+        onClose={() => setFavoritesOpen(false)}
+        items={favorites}
+        loading={favoritesLoading}
+        available={favoritesAvailable}
+        onJump={jumpToFavorite}
+        onRemove={removeFavorite}
+        onClear={clearFavorites}
+      />
+
       {/* Reuses the list's sheet (same rows / grouping). Picking another
           project confirms, then PATCHes this session's `cwd`; 全部项目 and the
           current project are no-ops here. */}
@@ -2268,6 +2384,33 @@ const makeStyles = (colors: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.xs,
+    },
+    // §38 收藏入口（头部右侧，Stop 之前）：星标 + 数量徽标。
+    favoritesEntry: {
+      flexShrink: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      minHeight: 30,
+      paddingHorizontal: 6,
+      borderRadius: radius.md,
+    },
+    favoritesGlyph: {
+      fontSize: 15,
+      color: colors.indigoText,
+    },
+    favoritesBadge: {
+      minWidth: 16,
+      paddingHorizontal: 4,
+      paddingVertical: 1,
+      borderRadius: 8,
+      alignItems: 'center',
+      backgroundColor: colors.indigo,
+    },
+    favoritesBadgeText: {
+      fontSize: 10,
+      fontWeight: '700',
+      color: '#FFFFFF',
     },
     pressed: {
       opacity: 0.65,
