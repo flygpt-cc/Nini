@@ -16,6 +16,45 @@ export {
 } from './client.js';
 
 export { HttpTransport, type HttpTransportOptions } from './http-transport.js';
+export {
+  normalizeSearchRecentPage,
+  type SearchDegradedReason,
+  type SearchRecentAnchor,
+  type SearchRecentHit,
+  type SearchRecentPage,
+  type SearchRecentQuery,
+} from './search-recent.js';
+export {
+  CURSOR_MAX_CHARS,
+  decodeCursor,
+  digestOf,
+  emptyCursor,
+  encodeCursor,
+  FEDERATED_CURSOR_VERSION,
+  FEDERATED_MAX_LIMIT,
+  federatedSearch,
+  mapHostError,
+  mergePage,
+  parseInstant,
+  SEEN_LIMIT,
+  STALL_LIMIT,
+  type FederatedCursor,
+  type FederatedFailure,
+  type FederatedHit,
+  type FederatedHost,
+  type FederatedPage,
+  type FederatedSearchOptions,
+  type FederatedStatus,
+  type HostPage,
+  type HostReport,
+  type MergeOptions,
+  type MergeResult,
+  type RestartReason,
+  type SearchRecentCapable,
+  type SkippedWindow,
+  type SubState,
+  type Unanswered,
+} from './federated-search.js';
 export { E2EError, E2ESession, normalizePairingCode } from './e2e.js';
 export {
   cacheTtlFor,

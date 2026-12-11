@@ -39,3 +39,55 @@ export async function usage(client: NiniClient, q: string, opts: SearchOptions):
 // A hit must carry the whole contract shape, not a partial one.
 // @ts-expect-error `messageId` / `snippet` / `score` are required
 export const partialHit: SearchHit = { sessionId: 'ses_1' };
+
+/* --------------------------------------------------------------------------
+ * Compile-only check for T673's federated search surface (stage B): the
+ * single-store `searchRecent` wire type and the client-side merge layer.
+ * ------------------------------------------------------------------------ */
+
+import {
+  decodeCursor,
+  encodeCursor,
+  federatedSearch,
+  mergePage,
+  parseInstant,
+} from '../src/index.js';
+import type {
+  FederatedCursor,
+  FederatedHost,
+  FederatedPage,
+  SearchRecentPage,
+  SearchRecentQuery,
+} from '../src/index.js';
+
+export async function recentUsage(client: NiniClient, q: string): Promise<SearchRecentPage> {
+  // `q` + `limit` only; the anchor pair is optional and only travels together.
+  const page: SearchRecentPage = await client.searchRecent({ q, limit: 20 });
+  const more: boolean = page.hasMore;
+  const nextT: string | null = page.next ? page.next.t : null;
+  await client.searchRecent({ q, limit: 20, beforeT: page.next?.t, beforeMessageId: page.next?.messageId });
+  void [more, nextT];
+  return page;
+}
+
+export async function federatedUsage(
+  hosts: FederatedHost[],
+  cursor: string | null,
+): Promise<FederatedPage> {
+  const merged: FederatedPage = await federatedSearch(hosts, 'deploy', { limit: 20, cursor });
+  const first: string | undefined = merged.items[0]?.messageId;
+  const next: string | null = merged.cursor;
+  const state: FederatedCursor | null = cursor ? decodeCursor(cursor).cursor : null;
+  const encoded: string = state ? encodeCursor(state) : '';
+  // `mergePage` is pure: given a prior state and one round of host pages it
+  // returns the next page plus the state to persist.
+  const folded = mergePage(state, [], { q: 'deploy', limit: 20, hosts: hosts.map((h) => h.hostId) });
+  const cut: string | null = folded.state.cut ? folded.state.cut.t : null;
+  const instant: number | null = parseInstant(merged.items[0]?.createdAt ?? '');
+  void [first, next, encoded, cut, instant];
+  return merged;
+}
+
+export const recentQuery: SearchRecentQuery = { q: 'deploy', limit: 20, beforeT: null, beforeMessageId: null };
+// @ts-expect-error `q` is required
+export const emptyRecent: SearchRecentQuery = { limit: 20 };

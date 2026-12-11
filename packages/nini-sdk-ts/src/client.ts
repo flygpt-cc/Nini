@@ -20,6 +20,11 @@ import { HttpTransport, type HttpTransportOptions } from './http-transport.js';
 import { RelayTransport, type RelayTransportOptions } from './relay-transport.js';
 import type { RequestOptions } from './request-cache.js';
 import { isRetrySafe, retryOnTimeout } from './retry.js';
+import {
+  normalizeSearchRecentPage,
+  type SearchRecentPage,
+  type SearchRecentQuery,
+} from './search-recent.js';
 import type { EventOptions, PtyHandle, PtyOptions, Transport, TransportKind } from './transport.js';
 import type {
   ClientKind,
@@ -350,6 +355,67 @@ export class NiniClient {
       options,
     );
     return normalizeSearchResult(raw);
+  }
+
+  /**
+   * `GET /api/search/recent?q=&limit=[&beforeT=&beforeMessageId=]` — one
+   * **newest-first** page over every transcript the daemon holds (T673).
+   *
+   * ```ts
+   * let page = await client.searchRecent({ q, limit: 20 });
+   * while (page.hasMore && page.next) {
+   *   page = await client.searchRecent({
+   *     q, limit: 20,                     // the same page size
+   *     beforeT: page.next.t,             // verbatim — never reformat it
+   *     beforeMessageId: page.next.messageId,
+   *   });
+   * }
+   * ```
+   *
+   * This is the page a federated search merges across machines
+   * ({@link federatedSearch} does the fan-out and the merge). The ordering is
+   * `(createdAt DESC, messageId ASC)` on the **message's** time, and `next` is
+   * that same key — which is what lets several machines' pages be stitched
+   * without a second ordering to translate between.
+   *
+   * `beforeT` is compared **as a string** by the daemon, so echo `next.t` byte
+   * for byte: `…10.412Z` and `…10.412000+00:00` are the same instant but
+   * different strings, and rewriting one into the other moves the boundary.
+   *
+   * `order` is **not assumed**: an older daemon that ignores the ordering
+   * answers `200` with its bm25 page. Check `page.order === 'recent'` before
+   * merging (the federated layer maps anything else to `unsupported`).
+   */
+  async searchRecent(
+    params: SearchRecentQuery,
+    options?: RequestOptions,
+  ): Promise<SearchRecentPage> {
+    const query = (params?.q ?? '').trim();
+    if (!query) {
+      // `400 invalid_query` on the wire; also the only thing a caller can get
+      // wrong here, so fail before the round trip (same rule as `search`).
+      throw new NiniApiError(400, 'invalid_query', '搜索关键词不能为空');
+    }
+    if (params.beforeT && !params.beforeMessageId) {
+      // `beforeMessageId` is what makes an anchor exact; the wire rejects the
+      // reverse combination, and the merge layer always sends them as a pair.
+      throw new NiniApiError(400, 'invalid_cursor', 'beforeMessageId 必须与 beforeT 一起传');
+    }
+    const search = new URLSearchParams({ q: query });
+    if (params.limit !== undefined && params.limit !== null) {
+      search.set('limit', String(params.limit));
+    }
+    if (params.beforeT) {
+      search.set('beforeT', params.beforeT);
+      search.set('beforeMessageId', params.beforeMessageId ?? '');
+    }
+    const raw = await this.transport.request<unknown>(
+      'GET',
+      `/api/search/recent?${search.toString()}`,
+      undefined,
+      options,
+    );
+    return normalizeSearchRecentPage(raw);
   }
 
   /** `POST /api/sessions`. */

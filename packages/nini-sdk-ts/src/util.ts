@@ -139,6 +139,16 @@ function rotr(value: number, amount: number): number {
  * The relay only ever receives this hash, never the plaintext code.
  */
 export function sha256Base64Url(text: string): string {
+  return bytesToBase64String(sha256Bytes(text), true);
+}
+
+/** UTF-8 text -> base64url, no padding (opaque cursors: URL/CLI/logs safe). */
+export function utf8ToBase64Url(text: string): string {
+  return bytesToBase64String(utf8Bytes(text), true);
+}
+
+/** Raw SHA-256 digest bytes of `text` (the 32-byte value inside both helpers). */
+export function sha256Bytes(text: string): number[] {
   const bytes = utf8Bytes(text);
   const bitLength = bytes.length * 8;
   const padded = bytes.slice();
@@ -212,7 +222,7 @@ export function sha256Base64Url(text: string): string {
   for (const word of hash) {
     out.push((word >>> 24) & 0xff, (word >>> 16) & 0xff, (word >>> 8) & 0xff, word & 0xff);
   }
-  return bytesToBase64String(out, true);
+  return out;
 }
 
 /** UTF-8 text -> base64 (relay `frame.payload`). */
