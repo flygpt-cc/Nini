@@ -288,11 +288,12 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
    * whether they exist must too (2026-12-10 修复：远程窗口会话页没有浮球).
    *
    * It used to be `GitChip`'s `useEffect` — a chip that only exists inside the
-   * composer. The ball is rendered unconditionally (`<GitFab />` below), so
-   * any surface without a composer (the insights view) or any moment before the
-   * composer's effect ran answered "no ball" for a probe nobody had sent; on a
-   * client (remote) window the probe itself could also fire before the relay
-   * route was up and be remembered as "no git" forever.
+   * composer. The ball is laid out here rather than inside the composer (see
+   * `<GitFab />` below), so any surface without a composer (the insights view)
+   * or any moment before the composer's effect ran answered "no ball" for a
+   * probe nobody had sent; on a client (remote) window the probe itself could
+   * also fire before the relay route was up and be remembered as "no git"
+   * forever.
    *
    * `transport` is a dependency on purpose: a probe asked for before the
    * connection exists is repeated as soon as it lands (the store remembers the
@@ -781,7 +782,18 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
       <PermissionModal />
       <ConsoleLogWindow />
       <GitPanel />
-      <GitFab />
+      {/* §T709 git 浮球：宽屏照旧常驻；**窄屏只在会话详情页**出现。
+          判据是 `view`（路由视图）**加** `activeScreen`（两屏栈的当前屏），两者缺一不可：
+          `screenForView()` 把 `/settings`、`/insights`、`/search` 也映射成 `chat`
+          （它们复用 `.chat-col`），所以只看 `activeScreen === 'chat'` 会让那三页出球；
+          反过来只看 `view` 会在「对话列表那一屏」出球。`activeTab` 不用再判：娱乐 /
+          创作是列表页，那时 `activeScreen` 是 `list`（进它们只能从列表屏点底栏）。
+          窄屏列表页与这三个整页视图**整颗不渲染**（不是 `display:none`），不压行、
+          不挡点击；探测照旧由上面的 `probeGit` effect 按当前会话发一次（缓存 + 单飞），
+          不是这里的渲染分支在额外发请求。宽屏 `!isNarrow` 直接放行 —— 桌面 DOM 一个
+          节点都不少。`GitFab` 自己的 `if (!probe?.isRoot) return null;` 不变：会话 cwd
+          必须就是仓库根（子目录会话本来就没有球）。 */}
+      {(!isNarrow || (view === 'chat' && activeScreen === 'chat')) && <GitFab />}
       <GitDiffWindow />
       <FavoritesWindow />
       <Toasts />

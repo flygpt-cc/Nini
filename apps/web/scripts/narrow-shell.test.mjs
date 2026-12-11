@@ -35,6 +35,7 @@ const src = path.join(webDir, 'src');
 const read = (relative) => readFileSync(path.join(src, relative), 'utf8');
 const layoutSrc = read('components/AppLayout.tsx');
 const barSrc = read('components/NarrowTopBar.tsx');
+const gitFabSrc = read('components/GitFab.tsx');
 const css = read('index.css');
 const { MESSAGES } = await import(pathToFileURL(path.join(src, 'lib/i18n.ts')).href);
 
@@ -279,6 +280,36 @@ test('bottom tabs stay mounted below both screens (they sit outside `.main`)', (
   assert.ok(bar > main, 'tabs are rendered after the screen area');
   // 也不在 `.main` 里面：整屏化的只有两屏，底栏常驻。
   assert.match(layoutSrc, /<\/div>\n\n {6}\{\/\* §T659 娱乐 \/ 创作/);
+});
+
+test('the git ball is a detail-page control on narrow screens (T709)', () => {
+  // 宽屏照旧（`!isNarrow` 短路），窄屏**只在会话详情页**渲染：既要 `view === 'chat'`
+  // （路由视图；`/settings`、`/insights`、`/search` 都是整页详情，不出球），又要
+  // `activeScreen === 'chat'`（两屏栈的对话那一屏；列表屏 `list` 不出球）。
+  // 两条缺一不可：`screenForView()` 把那三个整页视图也映射成 `chat`（见上一条测试），
+  // 所以只看 `activeScreen` 会让设置 / 洞察 / 搜索页漏出球（T709 续修的就是这个）。
+  assert.match(
+    layoutSrc,
+    /\{\(!isNarrow \|\| \(view === 'chat' && activeScreen === 'chat'\)\) && <GitFab \/>\}/,
+  );
+  // 回归：T709 之前这里是裸的 `<GitFab />`（无条件渲染）。
+  assert.doesNotMatch(layoutSrc, /^\s*<GitFab \/>\s*$/m);
+  // 条件里两格都在：`isNarrow`（宽屏门）+ `view === 'chat'`（不是整页视图）。
+  const fabGate = layoutSrc.match(/\{[^\n]*<GitFab \/>\}/)?.[0];
+  assert.ok(fabGate, 'GitFab is still rendered by the layout');
+  assert.ok(fabGate.includes('isNarrow'), fabGate);
+  assert.ok(fabGate.includes("view === 'chat'"), fabGate);
+  assert.ok(fabGate.includes("activeScreen === 'chat'"), fabGate);
+
+  // 「git 根项目」的判定不在门控里，也不许为了「让列表页也有球」被删掉：
+  // 会话 cwd 必须就是仓库根（`git_api.py` 的 `is_root = repo top == directory`）。
+  assert.match(gitFabSrc, /if \(!probe\?\.isRoot\) return null;/);
+  // 球的数据仍来自 store 的 `gitProbe`（布局层那一次按会话的探测），不是列表页
+  // 额外 probe 出来的。
+  assert.match(gitFabSrc, /const probe = useStore\(\(state\) => state\.gitProbe\)/);
+
+  // 上下文行里的 `GitChip` 是另一件东西（输入卡里的胶囊），不受这次门控影响。
+  assert.match(read('components/ContextBar.tsx'), /<GitChip \/>/);
 });
 
 // ---------------------------------------------------------------- the CSS
