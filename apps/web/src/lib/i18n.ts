@@ -124,6 +124,20 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '正在加载这段会话…',
     en: 'Loading this conversation…',
   },
+  // T696（§7.2）：首帧收口 —— 超时未落地 / 读失败 只留一行文案 + 重试，
+  // 不再继续画骨架条。文案分开给，重试按钮单独一个字。
+  'chat.firstFrame.stalled': {
+    zh: '这段会话还没读到',
+    en: 'Not loaded yet',
+  },
+  'chat.firstFrame.failed': {
+    zh: '加载失败',
+    en: 'Load failed',
+  },
+  'chat.firstFrame.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
   // T656: 离线且本地没缓存这段会话 —— 明确文案，不是骨架转圈到永远。
   'chat.offline.unsynced': {
     zh: '离线：本地没有这段会话的缓存',
@@ -2144,6 +2158,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '缺数据：{host} 在 {from} 到 {to} 之间的结果缺失（这是「没取到」，不是「没有结果」）。',
     en: 'Missing data: results from {host} between {from} and {to} were not retrieved (this is "not fetched", not "no results").',
   },
+  // T689 §25.9.1 — a terminal host that never contributed an anchor reports a
+  // window with **both** ends unknown, which means the *whole* history is
+  // missing. Filling both with 「最新」 would read like "nothing is missing", so
+  // this case gets its own sentence instead of the range template.
+  'search.federated.skippedAll': {
+    zh: '缺数据：{host} 的整段结果都缺失（这是「没取到」，不是「没有结果」）。',
+    en: 'Missing data: all results from {host} are missing (this is "not fetched", not "no results").',
+  },
   'search.federated.edgeNewest': {
     zh: '最新',
     en: 'the newest',
@@ -2175,6 +2197,161 @@ export const MESSAGES: Record<string, Entry> = {
   'search.federated.open': {
     zh: '搜索所有主机（合并）',
     en: 'Search all hosts (merged)',
+  },
+  // T688 / R-2 — 多主机注册表（`lib/hosts.ts` + 设置页「远程主机」区）。
+  // 文案纪律（ADR §8.5）：删除 = 「从本机清单移除」，绝不写「已断开访问」；
+  // 作废凭据必须写明 `nini rotate` 会踢掉该机**全部**已配对客户端。
+  'hosts.error.invalidBaseUrl': {
+    zh: '地址要写成 http(s)://主机:端口',
+    en: 'The address must be http(s)://host:port',
+  },
+  'hosts.error.invalidRelayUrl': {
+    zh: '中继地址要写成 ws(s):// 或 http(s)://',
+    en: 'The relay address must be ws(s):// or http(s)://',
+  },
+  'hosts.error.invalidCode': {
+    zh: '配对码是 10 位（XXXXX-XXXXX）',
+    en: 'A pairing code is 10 characters (XXXXX-XXXXX)',
+  },
+  'hosts.error.unauthorized': {
+    zh: 'token 不对（401）：请在那台机上确认 token',
+    en: 'Wrong token (401): check the token on that machine',
+  },
+  'hosts.error.unreachable': {
+    zh: '连不上：地址、端口或网络不通',
+    en: 'Unreachable: check the address, port and network',
+  },
+  'hosts.error.missingUserId': {
+    zh: '这台机器版本过旧，无法稳定识别（需要 0.6 及以上的 daemon）',
+    en: 'This machine is too old to be identified reliably (needs daemon 0.6 or newer)',
+  },
+  'hosts.error.targetChanged': {
+    zh: '这台的地址从 {from} 变成了 {to}：确认替换，还是当作另一台？',
+    en: 'This host moved from {from} to {to}: replace it, or treat it as another machine?',
+  },
+  'hosts.error.hostIdConflict': {
+    zh: '主机 id 冲突（{hostId}），请报告',
+    en: 'Host id conflict ({hostId}); please report it',
+  },
+  'hosts.error.limit': {
+    zh: '清单上限 {limit} 台：先移除一台再添加',
+    en: 'The list holds at most {limit} hosts; remove one first',
+  },
+  'hosts.dropped.session': {
+    zh: '{count} 条会话级凭据已随标签关闭失效，已从清单移除',
+    en: '{count} session-scoped credential(s) expired with the closed tab and were removed',
+  },
+  'hosts.corrupt': {
+    zh: '本机主机清单无法读取，已按空清单处理（原数据未改动）',
+    en: 'The local host list could not be read; it was ignored (the stored bytes are untouched)',
+  },
+  'settings.hosts.title': {
+    zh: '远程主机',
+    en: 'Remote hosts',
+  },
+  'settings.hosts.hint': {
+    zh: '本窗口的清单（最多 8 台）。这是「额外的几台」，当前连接仍在连接页管理。',
+    en: 'This window’s list (up to 8). These are the extras; the current connection stays on the connect page.',
+  },
+  'settings.hosts.empty': {
+    zh: '还没有添加其它主机。',
+    en: 'No other hosts added yet.',
+  },
+  'settings.hosts.current': {
+    zh: '当前连接',
+    en: 'Current connection',
+  },
+  'settings.hosts.target': {
+    zh: '地址',
+    en: 'Target',
+  },
+  'settings.hosts.searchable': {
+    zh: '可合并搜索',
+    en: 'Searchable',
+  },
+  'settings.hosts.notSearchable': {
+    zh: '不支持合并搜索',
+    en: 'No merged search',
+  },
+  'settings.hosts.remove': {
+    zh: '从本机清单移除',
+    en: 'Remove from this list',
+  },
+  'settings.hosts.removeHint': {
+    zh: '只删除本机记录，远端凭据仍然有效：要作废请在那台机执行 nini rotate —— 会断开该机上所有已配对的客户端，需要重新配对。',
+    en: 'Removes the local record only; the remote credential stays valid. To revoke it, run nini rotate on that machine — it disconnects every paired client there and they must pair again.',
+  },
+  'settings.hosts.clear': {
+    zh: '清空本机所有远程凭据',
+    en: 'Forget all remote credentials on this machine',
+  },
+  'settings.hosts.clearHint': {
+    zh: '清空本窗口清单、两条秘密表与备份（不动「当前连接」）。远端凭据不会因此失效，作废方式同上。',
+    en: 'Clears this window’s list, both secret tables and the backup (the current connection stays). Remote credentials remain valid; revoke them as described above.',
+  },
+  'settings.hosts.addTitle': {
+    zh: '添加一台主机',
+    en: 'Add a host',
+  },
+  'settings.hosts.addDirect': {
+    zh: '直连',
+    en: 'Direct',
+  },
+  'settings.hosts.addRelay': {
+    zh: '配对码',
+    en: 'Pairing code',
+  },
+  'settings.hosts.baseUrl': {
+    zh: '地址（http://主机:4096）',
+    en: 'Address (http://host:4096)',
+  },
+  'settings.hosts.token': {
+    zh: 'token',
+    en: 'token',
+  },
+  'settings.hosts.relayUrl': {
+    zh: '中继地址',
+    en: 'Relay address',
+  },
+  'settings.hosts.code': {
+    zh: '配对码 XXXXX-XXXXX',
+    en: 'Pairing code XXXXX-XXXXX',
+  },
+  'settings.hosts.label': {
+    zh: '显示名（可选）',
+    en: 'Display name (optional)',
+  },
+  'settings.hosts.persistSession': {
+    zh: '凭据只留到关闭标签（会话级）',
+    en: 'Keep the credential until this tab closes (session only)',
+  },
+  'settings.hosts.add': {
+    zh: '探测并添加',
+    en: 'Probe and add',
+  },
+  'settings.hosts.adding': {
+    zh: '探测中…',
+    en: 'Probing…',
+  },
+  'settings.hosts.added': {
+    zh: '已加入清单：{label}',
+    en: 'Added to the list: {label}',
+  },
+  'settings.hosts.removed': {
+    zh: '已从本机清单移除（远端凭据仍然有效）',
+    en: 'Removed from this list (the remote credential is still valid)',
+  },
+  'settings.hosts.cleared': {
+    zh: '已清空本机远程凭据（远端凭据仍然有效）',
+    en: 'All remote credentials were forgotten here (they are still valid remotely)',
+  },
+  'settings.hosts.confirmReplace': {
+    zh: '确认替换地址',
+    en: 'Replace the address',
+  },
+  'settings.hosts.keepOther': {
+    zh: '取消',
+    en: 'Cancel',
   },
   'session.local.synced': {
     zh: '本地已同步 {count} 个会话',
@@ -4357,6 +4534,189 @@ export const MESSAGES: Record<string, Entry> = {
   'insights.empty.body': {
     zh: '在最近的时间窗口里完成几轮对话，再回来看缓存表现。',
     en: 'Finish a few turns in this window, then come back to see cache behaviour.',
+  },
+  /* 模型流速（`/api/insights/model`，T690 §3.8）。这些文案承担口径：
+   * 「长回复」≠「全部成功回复」，「样本不足」≠「0」，「没记录」≠「没有调用」。
+   * 改文案时不要把它们改得含糊——面板的诚实程度写在这里。 */
+  'insights.flow.eyebrow': {
+    zh: '模型流速',
+    en: 'Model flow',
+  },
+  'insights.flow.title': {
+    zh: '模型这几天是变快还是变慢了',
+    en: 'Is the model faster or slower these days',
+  },
+  'insights.flow.subtitle': {
+    zh: '逐次调用的速度、首字、上下文与失败数，按 UTC 日聚合。',
+    en: 'Speed, first token, context and failures per call, grouped by UTC day.',
+  },
+  'insights.flow.providers': {
+    zh: '只看 provider {provider}',
+    en: 'provider {provider} only',
+  },
+  'insights.flow.rangeAria': {
+    zh: '模型流速时间范围',
+    en: 'Model-flow time range',
+  },
+  'insights.flow.loading': {
+    zh: '正在读取模型调用记录',
+    en: 'Loading model calls',
+  },
+  'insights.flow.error.title': {
+    zh: '模型流速暂时读不出来',
+    en: 'The model-flow board is unavailable',
+  },
+  'insights.flow.error.body': {
+    zh: '这台 daemon 可能还没提供 /api/insights/model。可以重试，或升级 service。',
+    en: 'This daemon may not serve /api/insights/model yet. Retry, or upgrade the service.',
+  },
+  'insights.flow.empty.title': {
+    zh: '还没有模型调用记录',
+    en: 'No model calls yet',
+  },
+  'insights.flow.empty.body': {
+    zh: '第一次调用结束后这里开始有数据；没有调用的一天不会被画成 0。',
+    en: 'Data starts after the first finished call; a day without calls is never drawn as 0.',
+  },
+  'insights.flow.speed.title': {
+    zh: '速度 · 长回复整体',
+    en: 'Speed · long replies',
+  },
+  'insights.flow.speed.hint': {
+    zh: '长回复 ≥500 token · 含首字 · tok/s · 阴影为 p50–p90',
+    en: 'Long replies ≥500 tokens · includes the first token · tok/s · band p50–p90',
+  },
+  'insights.flow.gen.title': {
+    zh: '产出与首字',
+    en: 'Generation & first token',
+  },
+  'insights.flow.gen.hint': {
+    zh: '首字之后的速度与首个增量的延迟；v10 起才有数据。',
+    en: 'Speed after the first token, and the first delta latency; data exists only from v10.',
+  },
+  'insights.flow.genBlock.title': {
+    zh: '产出阶段',
+    en: 'Generation stage',
+  },
+  'insights.flow.genBlock.hint': {
+    zh: '首字之后 · output ≥50 token · tok/s',
+    en: 'After the first token · output ≥50 tokens · tok/s',
+  },
+  'insights.flow.ttftBlock.title': {
+    zh: '首字延迟',
+    en: 'First-token latency',
+  },
+  'insights.flow.ttftBlock.hint': {
+    zh: '首个增量到达的毫秒数（含推理增量）· p50/p90',
+    en: 'Milliseconds until the first delta, reasoning included · p50/p90',
+  },
+  'insights.flow.e2e.title': {
+    zh: '端到端与上下文',
+    en: 'End to end & context',
+  },
+  'insights.flow.e2e.hint': {
+    zh: '一次调用的实际体感耗时与喂进去的上下文规模。',
+    en: 'How a call actually felt, and how large the context fed into it was.',
+  },
+  'insights.flow.e2e.scope': {
+    zh: '注意：端到端这一块是全部成功回复（error 为空且 output>0），不是只算长回复。',
+    en: 'Note: the end-to-end block covers every successful reply (error empty and output>0), not only long ones.',
+  },
+  'insights.flow.e2eBlock.title': {
+    zh: '端到端',
+    en: 'End to end',
+  },
+  'insights.flow.e2eBlock.hint': {
+    zh: '全部成功回复 · 含首字与收尾 · tok/s',
+    en: 'Every successful reply · includes first token and teardown · tok/s',
+  },
+  'insights.flow.contextBlock.title': {
+    zh: '单请求上下文',
+    en: 'Per-request context',
+  },
+  'insights.flow.contextBlock.hint': {
+    zh: 'usage.input 已含缓存命中 · token',
+    en: 'usage.input already contains cache hits · tokens',
+  },
+  'insights.flow.coverage.from': {
+    zh: '数据自 {from} 起 · {days} 天有记录',
+    en: 'Data starts {from} · {days} days with records',
+  },
+  'insights.flow.coverage.window': {
+    zh: '窗口 {from} → {to} · {n} 天',
+    en: 'Window {from} → {to} · {n} days',
+  },
+  'insights.flow.coverage.instrumented': {
+    zh: '首字时间自 {from} 起采集；此前的日期没有生成阶段与首字延迟。',
+    en: 'First-token time is collected from {from}; earlier days have no generation or TTFT series.',
+  },
+  'insights.flow.coverage.notInstrumented': {
+    zh: 'TTFT 与产出面板从上线当天起才有数据：本库还没有记到首字时间，历史不可回填，这里不画点、不补 0。',
+    en: 'TTFT and generation panels start on the day the field shipped: this database has no first-token time yet, history cannot be backfilled, so nothing is drawn and nothing is zero-filled.',
+  },
+  'insights.flow.coverage.truncated': {
+    zh: '{n} 个会话已达 500 行上限，较早日期可能偏低。',
+    en: '{n} session(s) hit the 500-row cap, so earlier days may be under-counted.',
+  },
+  'insights.flow.coverage.gaps': {
+    zh: '只画有记录的天：没有调用的一天不连线、不补 0；日桶固定 UTC。',
+    en: 'Only days with records are drawn: a day without calls is a gap, never a 0. Days are UTC.',
+  },
+  'insights.flow.coverage.percentile': {
+    zh: '分位是服务端的 round((n-1)p/100)，与上下文面板的线性插值可能差一个样本。',
+    en: 'Percentiles are the server’s round((n-1)p/100) and can differ by one sample from the context board’s interpolation.',
+  },
+  'insights.flow.coverage.at': {
+    zh: '更新于 {time}',
+    en: 'Updated {time}',
+  },
+  'insights.flow.table.day': {
+    zh: '日期',
+    en: 'Day',
+  },
+  'insights.flow.table.n': {
+    zh: '样本',
+    en: 'n',
+  },
+  'insights.flow.samples': {
+    zh: 'n={n}',
+    en: 'n={n}',
+  },
+  'insights.flow.table.status': {
+    zh: '状态',
+    en: 'Status',
+  },
+  'insights.flow.insufficientN': {
+    zh: '样本不足（n={n}）',
+    en: 'Not enough samples (n={n})',
+  },
+  'insights.flow.insufficientNote': {
+    zh: '{n} 天样本不足（n<30），不画点也不外推。',
+    en: '{n} day(s) have fewer than 30 samples: no point is drawn and nothing is extrapolated.',
+  },
+  'insights.flow.noRecord': {
+    zh: '无记录',
+    en: 'No records',
+  },
+  'insights.flow.noPoints': {
+    zh: '窗口内没有达到 30 个样本的一天，不画点。',
+    en: 'No day in this window reaches 30 samples, so nothing is plotted.',
+  },
+  'insights.flow.notInstrumentedShort': {
+    zh: '还没有采到首字时间（v10 起），不画点也不补 0。',
+    en: 'No first-token time has been recorded yet (v10+); nothing is plotted or zero-filled.',
+  },
+  'insights.flow.p50': {
+    zh: 'p50',
+    en: 'p50',
+  },
+  'insights.flow.p75': {
+    zh: 'p75',
+    en: 'p75',
+  },
+  'insights.flow.p90': {
+    zh: 'p90',
+    en: 'p90',
   },
   /* ADR-0006 multi-agent selector. Only rendered when `/api/info` advertises
    * `agents.multi`; a single-agent daemon never sees these strings. */

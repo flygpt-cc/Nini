@@ -1,0 +1,45 @@
+{
+  "ok": false,
+  "dry_run": false,
+  "prompt": "只回复 ok",
+  "expect": "ok",
+  "expect_source": "cli",
+  "wall_ms": 41,
+  "phases_ms": {},
+  "phase_notes": {},
+  "polls": 0,
+  "stable_hits": 0,
+  "changed_vs_baseline": false,
+  "ocr_ms": [],
+  "screenshot_ms": [],
+  "nini_cu_calls": 0,
+  "first_text": "",
+  "final_text": "",
+  "window_scoped": true,
+  "screenshot_px": {
+    "first": null,
+    "last": null,
+    "window_bounds_px_expected": null,
+    "display_scale": 1,
+    "matches_window": false
+  },
+  "input_evidence": {},
+  "reply_evidence": {},
+  "new_lines": [],
+  "error": {
+    "code": 12,
+    "message": "screen is locked or not capturable",
+    "detail": {
+      "screen_locked": true
+    },
+    "hint": "screen is locked or not capturable"
+  },
+  "facts": {
+    "prompt": "只回复 ok",
+    "expect": "ok",
+    "expect_source": "cli",
+    "timeout_s": 90.0,
+    "interval_s": 1.0,
+    "window_scoped_requested": true
+  }
+}

@@ -87,6 +87,11 @@ export interface ServerInfo {
   version: string;
   protocol: number;
   workspace?: string;
+  /**
+   * R-2 / ADR §7.2 — 机器身份（`GET /api/info.user_id`，`docs/IDENTITY.md`）。
+   * 老服务不报；缺失时多主机注册表**拒绝入册**（没有回退）。
+   */
+  user_id?: string;
   capabilities?: string[];
   /** Model a *new* session will use; `model_source=echo` ⇒ 演示模型. */
   model?: string | null;

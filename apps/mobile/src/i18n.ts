@@ -945,6 +945,12 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '重命名失败，已恢复原状',
     en: 'Could not rename — the change was reverted',
   },
+  /* T701: rename replay found another writer's name (409). Neutral, not an
+     error: the service's name is adopted and the intent leaves the queue. */
+  'session.renameConflict': {
+    zh: '会话已在其它设备改名，已采用服务端的名字',
+    en: 'Renamed on another device — the service’s name is now shown',
+  },
   'session.renameInvalid': {
     zh: '标题需为 1–200 个字符',
     en: 'A title must be 1–200 characters',
@@ -2499,6 +2505,15 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '等待连接就绪…',
     en: 'Waiting for the connection…',
   },
+  /* T698 / ADR v2 §7.2：首帧收口文案（离线不出现重试，只有连接态提示）。 */
+  'mobile.chat.firstFrame.stalled': {
+    zh: '这段会话还没读到 · 重试',
+    en: 'Not loaded yet · Retry',
+  },
+  'mobile.chat.firstFrame.failed': {
+    zh: '加载失败 · 重试',
+    en: 'Load failed · Retry',
+  },
   'mobile.chat.assistant': {
     zh: 'Nini',
     en: 'Nini',
@@ -2868,6 +2883,20 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.error.notConnected.rename': {
     zh: '未连接 service，无法重命名会话',
     en: 'Not connected to the service; cannot rename the session',
+  },
+  /* T701: an intent the service refused for good (403/405/422/501, or out of
+     retry attempts). The optimistic row is rolled back — this says why once. */
+  'mobile.local.rejected.rename': {
+    zh: '服务端拒绝了这次重命名，已恢复原来的标题',
+    en: 'The service refused this rename — the previous title is back',
+  },
+  'mobile.local.rejected.pin': {
+    zh: '服务端拒绝了这次置顶，已恢复原来的状态',
+    en: 'The service refused this pin — the previous state is back',
+  },
+  'mobile.local.rejected.delete': {
+    zh: '服务端拒绝了这次删除，会话已恢复',
+    en: 'The service refused this delete — the session is back',
   },
   'mobile.error.notConnected.move': {
     zh: '未连接 service，无法移动会话',

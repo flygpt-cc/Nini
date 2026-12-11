@@ -115,26 +115,32 @@ import {
 } from '../sessions/rename';
 import type { PromptAttachment } from '../uploads/attachment';
 import { bootMobileLocal, type MobileLocalRuntime, type MobileLocalStatus } from '../local/boot';
+import { nextPersistedAnchor, planLocalBoot } from '../local/bootAnchor';
+import { readLocalBootAnchor, writeLocalBootAnchor } from '../local/bootAnchorRuntime';
 import type { MobileRetentionReport, RetentionValue } from '../local/retention';
 import { backfillLocalSession, readLocalSession, readLocalSessionRows } from '../local/read';
+import type { MobileLocalSeam } from '../local/seam';
 import {
   deletedSessionState,
   enqueueSessionDelete,
   reassertDeletedSession,
   rollbackSessionDelete,
   sessionDeleteBase,
+  sessionDeleteRequestId,
   settleSessionDelete,
 } from '../local/delete';
-import { replayPendingDeletes } from '../local/replay';
+import { replayPendingWrites } from '../local/replay';
+import type { LocalReplayOutcome, LocalReplayRequest, LocalReplaySendResult } from '../local/replay';
 import type { ProjectionRebuildRequest, ProjectionRebuildResult } from '../sync/projection';
 import { sessionsFromLocalRows } from '../local/view';
 import {
-  ackLocalWrite,
-  enqueueLocalWrite,
-  newLocalRequestId,
-  optimisticSessionDoc,
-  rejectLocalWrite,
-} from '../local/writes';
+  applyPendingOverlay,
+  authoritativeRowFrom,
+  classifyWriteFailure,
+  enqueueSessionIntent,
+  rollbackSessionIntent,
+  settleSessionIntent,
+} from '../local/intent';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
@@ -143,6 +149,15 @@ import { chipAccepted, chipBroken } from './steers';
 
 /** Messages fetched per request: the newest page on open, one older page per pull. */
 const PAGE_SIZE = 50;
+
+/**
+ * T698 / ADR v2 §7.2：首帧「等太久」阈值（两端一致）。
+ *
+ * 到点**只改文案**（`skeleton` → `stalled` + 重试），绝不清已读到的正文，也
+ * 不因为耗时把本地命中降级成骨架。计时器由 store 持有（不是组件），按会话
+ * 建立 / 清理，切走即 `clearTimeout`。
+ */
+const FIRST_FRAME_STALL_MS = 4000;
 /** Session list: 30 rows on first paint, 30 more when the list reaches the end. */
 const SESSION_PAGE = 30;
 
@@ -228,6 +243,52 @@ function mapPhase(status: ConnState): ConnectionPhase {
   }
 }
 
+/**
+ * T701 — the wire call of one queued intent, shared by the replay loop.
+ *
+ * Kept a module function (not a closure) because it needs nothing from the
+ * component: the client is passed in, and an unsupported kind is a permanent
+ * refusal (`classifyWriteFailure` reads the `status`), never a silent skip.
+ * `delete` keeps T666's 404-is-success rule (`sessions/delete.ts`).
+ */
+async function sendSessionIntent(
+  http: NiniClient,
+  request: LocalReplayRequest,
+): Promise<LocalReplaySendResult> {
+  const sessionId = request.session_id;
+  if (request.kind === 'delete') {
+    const outcome = await deleteSessionOnServer(http, sessionId);
+    if (!outcome.ok) throw outcome.error ?? new Error('the delete did not land');
+    return { row: null };
+  }
+  if (request.kind === 'rename') {
+    const title = request.payload.title;
+    if (typeof title !== 'string' || !title) {
+      throw Object.assign(new Error('a rename intent without a title'), {
+        code: 'invalid_title',
+        status: 422,
+      });
+    }
+    const row = await renameSessionOnServer(http, sessionId, title);
+    return { row: (row as Record<string, unknown> | null) ?? null };
+  }
+  if (request.kind === 'pin') {
+    const row = await pinSessionOnServer(http, sessionId, request.payload.pinned !== false);
+    return { row: (row as Record<string, unknown> | null) ?? null };
+  }
+  throw Object.assign(new Error(`unsupported intent "${request.kind}"`), {
+    code: 'unsupported_kind',
+    status: 400,
+  });
+}
+
+/** T701: milliseconds until a stored backoff stamp is due (`0` = now). */
+function delayUntil(stamp: string | null | undefined): number {
+  if (!stamp) return 0;
+  const at = Date.parse(stamp);
+  return Number.isNaN(at) ? 0 : Math.max(0, at - Date.now());
+}
+
 export interface ConnectOptions {
   /**
    * Address-book row the next successful relay token belongs to. Used by
@@ -263,8 +324,31 @@ const LOCAL_DATA_OFF: LocalDataState = {
   reason: null,
 };
 
+/**
+ * T698：一个会话的首帧状态（ADR v2 §7.2 的 store 持有口径）。
+ *
+ * 只描述「网络补读」这一段：本地命中不建条目（`messageCount > 0` 恒赢），
+ * 命中 / 快照落地 / 切走 / 删除 / 重试都会把条目清掉，绝不跨会话继承。
+ */
+export interface FirstFrameState {
+  /** `Date.now()`：这次补读开始的时间（只做遥测与排查）。 */
+  startedAt: number;
+  /** 4 s 到点且仍未落地 ⇒ `stalled` 文案 + 重试。 */
+  stalled: boolean;
+  /** 这次补读失败的错因（非空 ⇒ `failed` 文案 + 重试）。 */
+  error: string | null;
+}
+
 export interface StoreValue {
   state: ChatState;
+  /**
+   * T698：`sessionId → 首帧在等 / 已失败 / 等太久`。
+   *
+   * ADR §9.2 原写「进 reducer」，但 T698 的允许改动面不含 `store/reducer.ts`；
+   * 这里用 provider 自己的 state 承载，归属仍是 **store**（组件只读、不计时），
+   * 行为与 ADR 一致：建立 / 清理都在本文件，判据函数只拿它当入参。
+   */
+  firstFrame: Record<string, FirstFrameState>;
   phase: ConnectionPhase;
   phaseDetail: string;
   config: ConnectionConfig | null;
@@ -455,6 +539,18 @@ export interface StoreValue {
   registerProjectRoot(path: string, name: string): Promise<{ ok: boolean; error?: string }>;
   /** v1.1: cold start = one snapshot call, then WS resumes from `last_seq`. */
   openSession(sessionId: string, options?: { fresh?: boolean }): Promise<boolean>;
+  /**
+   * T698 / ADR v2 §5：本地正文优先（开机 / 打开会话前都可调）。
+   *
+   * 只读本地库：命中就 `dispatch` `session` / `messages` / `history`（与
+   * `openSession` 同形），**不看 `http` / `canRequest`**——离线、锁屏回来、
+   * 后台都照常命中，这正是「断网再打开也能首帧看到内容」的那一层。
+   *
+   * 幂等 + single-flight：同一 `sessionId` 的并发调用共用一个 Promise，且
+   * 本进程内每个会话最多读一次（命中 / 未命中都记住；删除会话时清掉）。
+   * 返回 `true` = 本地有完整正文。
+   */
+  primeSession(sessionId: string): Promise<boolean>;
   /** Pull the page before what is loaded (the inverted list's top). */
   loadOlder(sessionId: string): Promise<number>;
   /**
@@ -590,6 +686,28 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * loop on every render.
    */
   const localRef = useRef<MobileLocalRuntime | null>(null);
+  /**
+   * T700 — `server_id` of the runtime currently in `localRef`, or `null`.
+   *
+   * The runtime itself does not record it, and `boot` needs to know whether the
+   * open database belongs to the target server (skip), a switch target (close +
+   * reopen), or nothing (open). It is a ref because it is bookkeeping, not UI.
+   */
+  const localServerRef = useRef<string | null>(null);
+  /**
+   * T700 — the persisted boot anchor, read once at launch.
+   *
+   * `null` = no anchor (first install, or a corrupt/blank write): the store
+   * waits for `server.hello` exactly as before. A non-null value lets an offline
+   * cold start open the database before any handshake.
+   */
+  const [bootAnchor, setBootAnchor] = useState<string | null>(null);
+  /** Synchronous mirror of `bootAnchor` so effects never read a stale state. */
+  const bootAnchorRef = useRef<string | null>(null);
+  /** True while a boot loop is running; a second trigger only moves the target. */
+  const localBootRef = useRef<Promise<void> | null>(null);
+  /** The server the running boot loop should converge on (switch-mid-boot). */
+  const localBootTargetRef = useRef<string | null>(null);
   const [localData, setLocalData] = useState<LocalDataState>(LOCAL_DATA_OFF);
   /** Diagnostics sink: always on, and never given anything secret. */
   const localWarn = useCallback((message: string, detail?: unknown) => {
@@ -650,6 +768,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const replayRef = useRef<(() => Promise<void>) | null>(null);
   /** One replay at a time: `server.hello` and boot can both ask. */
   const replayRunRef = useRef<Promise<void> | null>(null);
+  /** T701: the single delayed replay armed by a recorded backoff stamp. */
+  const replayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** One `DELETE` per session at a time (a double tap is one intent, one send). */
   const deleteInFlightRef = useRef<Set<string>>(new Set());
   /** `pinVersion` when the session page was requested (see `applySessionsPage`). */
@@ -667,6 +787,23 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * 撤掉这个 10 s 兜底 —— agent 永不回包时停止按钮也不能卡死。
    */
   const pendingTurnTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  /**
+   * T698（ADR v2 §7.2）：首帧状态 + 4 s 计时器，按会话。
+   *
+   * 归属是 **store**：组件只读 `firstFrame[id]`，不自己计时（避免两套真相）。
+   * 只在「本地没命中、要走网络补读」时建立；落地 / 失败 / 切走 / 删除 / 重试
+   * 全部清掉，禁止跨会话继承。
+   */
+  const [firstFrame, setFirstFrame] = useState<Record<string, FirstFrameState>>({});
+  const firstFrameRef = useRef(firstFrame);
+  firstFrameRef.current = firstFrame;
+  const firstFrameTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  /** `primeSession` 的本进程去重（一个会话一次本地读）+ 并发 single-flight。 */
+  const primedRef = useRef(new Set<string>());
+  const primePendingRef = useRef(new Map<string, Promise<boolean>>());
+  /** Latest reducer state for callbacks that must not be re-created each render. */
+  const stateRef = useRef(state);
+  stateRef.current = state;
   /** Requests started by the background guard (for diagnostics/tests). */
   const canRequest = () => !pausedRef.current;
 
@@ -873,6 +1010,25 @@ export function StoreProvider({ children }: PropsWithChildren) {
     return run;
   }, [localWarn]);
 
+  /**
+   * T701 — one delayed replay, at most one outstanding.
+   *
+   * A transient failure (`retry`) records the package's backoff on the intent;
+   * this timer fires when that backoff is up so a 5xx does not wait for the next
+   * reconnect. It is *one* timer (re-arming replaces it) and the loop itself
+   * refuses intents whose stamp is still in the future — neither path can spin.
+   */
+  const scheduleLocalReplay = useCallback(
+    (delayMs: number) => {
+      if (replayTimerRef.current !== null) clearTimeout(replayTimerRef.current);
+      replayTimerRef.current = setTimeout(() => {
+        replayTimerRef.current = null;
+        void runLocalReplay();
+      }, Math.max(250, Math.min(delayMs, 30_000)));
+    },
+    [runLocalReplay],
+  );
+
   const startEvents = useCallback(
     (client: NiniClient) => {
       streamRef.current?.abort();
@@ -883,7 +1039,27 @@ export function StoreProvider({ children }: PropsWithChildren) {
       localRef.current?.projection?.resume();
       const iterable = client.events(seqRef.current, {
         signal: controller.signal,
-        onStatus: (status, detail) => handlePhase(mapPhase(status), detail ?? ''),
+        onStatus: (status, detail) => {
+          const next = mapPhase(status);
+          handlePhase(next, detail ?? '');
+          // T701: the link is back — the moment to send what was written while
+          // it was down. A cold offline start never sees a *second* hello, so
+          // the phase transition is the reliable trigger; the loop itself is
+          // coalesced and respects each intent's backoff. A new connection also
+          // re-arms intents an earlier connection parked (attempts back to 0),
+          // so a long offline window cannot spend the budget for ever.
+          if (next === 'online') {
+            void (async () => {
+              const current = localRef.current;
+              if (current?.status === 'open' && current.layer) {
+                await current.layer
+                  .rearmWrites(['rename', 'pin', 'delete'])
+                  .catch(() => undefined);
+              }
+              await runLocalReplay();
+            })();
+          }
+        },
         onHello: () => {
           if (!helloSeenRef.current) {
             helloSeenRef.current = true;
@@ -893,8 +1069,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
           // and its §28 FIFO is memory-only. Re-read the open conversation's
           // queue so ghost rows cannot survive the reconnect.
           reconcileQueueRef.current(openSessionRef.current);
-          // T666: and a delete expressed while offline is sent now, with the
-          // key it was journalled under.
+          // T701: and every intent written while offline (rename / pin / delete)
+          // is sent now, in the order it was expressed.
           void runLocalReplay();
         },
         onError: (error) => reportError('socket', error),
@@ -941,7 +1117,39 @@ export function StoreProvider({ children }: PropsWithChildren) {
     if (__DEV__) console.log('[nini] foreground · stats', requestStats());
   }, [handlePhase, startEvents]);
 
-  const tearDown = useCallback(() => {
+  /**
+   * T700 — close the local runtime and reset everything that is per-database.
+   *
+   * Extracted from `tearDown` so the boot effect can close on its own (machine
+   * switch / unmount) without touching the network state. The ghost guard and
+   * replay are seeded from the database, so they are reset with it.
+   */
+  const closeLocal = useCallback(() => {
+    const local = localRef.current;
+    localRef.current = null;
+    localServerRef.current = null;
+    deletedRef.current = new Set();
+    pendingDeleteRef.current = new Set();
+    replayRef.current = null;
+    replayRunRef.current = null;
+    // T701: a scheduled replay belongs to that database — it must not fire for
+    // the next one.
+    if (replayTimerRef.current !== null) clearTimeout(replayTimerRef.current);
+    replayTimerRef.current = null;
+    setLocalData(LOCAL_DATA_OFF);
+    if (local) void local.close();
+  }, []);
+
+  /**
+   * T700 — `keepLocal` keeps the open database across a reconnect.
+   *
+   * `connect` no longer closes it: a cold start opens the library from the
+   * anchor *before* the network attempt, and closing it inside `connect`'s
+   * `tearDown` would undo that offline read one tick later. A real machine
+   * switch is detected at `server.hello` (the boot plan re-opens the new
+   * database), and a manual disconnect still closes it (default).
+   */
+  const tearDown = useCallback((options?: { keepLocal?: boolean }) => {
     streamRef.current?.abort();
     streamRef.current = null;
     apiRef.current?.close();
@@ -980,19 +1188,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setSelectedProjectId(null);
     setProjectNotice(null);
     pausedRef.current = false;
-    // Local data belongs to the connection that opened it (the database name is
-    // derived from `server_id`), so a new connection starts from a closed one.
-    const local = localRef.current;
-    localRef.current = null;
-    // T666: the ghost guard and the replay are per-database too — the next
-    // runtime seeds them from its own rows.
-    deletedRef.current = new Set();
-    pendingDeleteRef.current = new Set();
-    replayRef.current = null;
-    replayRunRef.current = null;
-    setLocalData(LOCAL_DATA_OFF);
-    if (local) void local.close();
-  }, [setSessionAgentFilterValue]);
+    // T700: the database outlives a reconnect (`keepLocal`); only a manual
+    // disconnect or a machine switch closes it (see `closeLocal`).
+    if (!options?.keepLocal) closeLocal();
+  }, [setSessionAgentFilterValue, closeLocal]);
 
   /**
    * ADR-0006: fetch the agent catalogue. Only called after `/api/info` has
@@ -1202,7 +1401,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   const connect = useCallback(
     async (nextConfig: ConnectionConfig, options?: ConnectOptions) => {
-      tearDown();
+      // T700: keep the local library open across the reconnect so the anchor
+      // boot (below) is not immediately undone; a different `server_id` at
+      // hello re-opens the right database.
+      tearDown({ keepLocal: true });
       dispatch({ type: 'reset-all' });
       setConfig(nextConfig);
       setPhase('connecting');
@@ -1612,6 +1814,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
    *      tombstone and drains the body (`messages`, then `parts`); a failure (or
    *      a dead link with no local layer) restores the stored row, and the
    *      outbox marks the intent `failed` under its own retry rule.
+   *   4. **T701: a link failure is not a refusal.** With a durable intent, a
+   *      dropped/failed request leaves the deletion **standing** (no row comes
+   *      back, no alert) and the reconnect replay sends it. Only a verdict the
+   *      service actually made (a 4xx that is not 404) rolls back.
    *
    * A 404 counts as success (the row is gone either way), and the local
    * `session-deleted` action also runs for another client's deletion.
@@ -1631,6 +1837,20 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // between the two leaves a hidden row, never a send nobody can reconcile).
       dispatch({ type: 'session-deleted', sessionId });
       deletedRef.current.add(sessionId);
+      // T698：这条会话的本地读缓存与首帧计时都随会话一起消失（不能用一个
+      // 已删会话的标记让「下次打开」跳过本地读，也不能留一个悬着的计时器）。
+      primedRef.current.delete(sessionId);
+      const staleTimer = firstFrameTimersRef.current.get(sessionId);
+      if (staleTimer !== undefined) {
+        clearTimeout(staleTimer);
+        firstFrameTimersRef.current.delete(sessionId);
+      }
+      setFirstFrame((frames) => {
+        if (!(sessionId in frames)) return frames;
+        const next = { ...frames };
+        delete next[sessionId];
+        return next;
+      });
       // A foreground resume must not re-open a session that is gone.
       if (openSessionRef.current === sessionId) openSessionRef.current = null;
       const intent = await enqueueSessionDelete(layer, sessionId, base, localWarn);
@@ -1667,16 +1887,36 @@ export function StoreProvider({ children }: PropsWithChildren) {
         if (current) dispatch({ type: 'session', session: current });
       };
 
+      /**
+       * T701: the request failed but the deletion stands. The intent keeps its
+       * place, one attempt is recorded with the package's backoff, and a replay
+       * is scheduled when that backoff is up (never a spin).
+       */
+      const keepQueued = async (error: unknown): Promise<boolean> => {
+        const verdict = classifyWriteFailure(error);
+        if (verdict === 'pause') return true;
+        if (verdict !== 'retry') return false;
+        try {
+          const deferred = await layer?.deferWrite(sessionDeleteRequestId(sessionId), error);
+          scheduleLocalReplay(delayUntil(deferred?.next_retry_at));
+        } catch {
+          // A journal that cannot record the attempt only costs the backoff.
+        }
+        return true;
+      };
+
       try {
         let outcome: Awaited<ReturnType<typeof deleteSessionOnServer>>;
         try {
           outcome = await deleteSessionOnServer(http, sessionId);
         } catch (error) {
+          if (intent && (await keepQueued(error))) return { ok: true };
           await restoreLocal(error);
           reportError('delete', error);
           return { ok: false, error: deleteFailureMessage(error) };
         }
         if (!outcome.ok) {
+          if (intent && (await keepQueued(outcome.error))) return { ok: true };
           await restoreLocal(outcome.error);
           reportError('delete', outcome.error);
           return { ok: false, error: deleteFailureMessage(outcome.error) };
@@ -1691,168 +1931,325 @@ export function StoreProvider({ children }: PropsWithChildren) {
         deleteInFlightRef.current.delete(sessionId);
       }
     },
-    [localWarn, reportError],
+    [localWarn, reportError, scheduleLocalReplay],
   );
 
   /**
-   * Contract §32: pin / unpin with an optimistic move and a rollback.
+   * T701 — what one replayed intent does to the phone.
+   *
+   * The replay loop only talks to the transport; the *consequences* live here,
+   * because they are what the user sees and they must be identical whether the
+   * request came from a tap or from the queue:
+   *
+   *   - landed → the service's row replaces the stored one (the overlay re-applies
+   *     the intents still queued behind it), and the reducer gets that row;
+   *   - 404 → for a delete: the tombstone is written (that *is* the goal); for a
+   *     rename/pin: the pre-intent row comes back and the intent is dequeued —
+   *     no banner, no retry, and no tombstone (a spurious 404 must not hide a
+   *     live conversation for ever);
+   *   - 409 → the service's row wins, one neutral notice;
+   *   - refused → the stored row comes back and one notice says so — replaying it
+   *     again could never succeed.
+   */
+  const settleReplayedIntent = useCallback(
+    async (layer: MobileLocalSeam, sessionId: string, outcome: LocalReplayOutcome) => {
+      if (outcome.kind === 'delete') {
+        if (outcome.result === 'confirmed' || outcome.result === 'absent') {
+          // T666's settle: the tombstone becomes durable, the body leaves the phone.
+          await settleSessionDelete(layer, sessionId, localWarn);
+          pendingDeleteRef.current.delete(sessionId);
+          deletedRef.current.add(sessionId);
+          dispatch({ type: 'session-deleted', sessionId });
+          return;
+        }
+        pendingDeleteRef.current.delete(sessionId);
+        deletedRef.current.delete(sessionId);
+        await rollbackSessionDelete(layer, sessionId, outcome.error ?? 'replay failed', localWarn);
+        const restored = (await layer.readSession(sessionId).catch(() => undefined))?.session;
+        if (restored) dispatch({ type: 'session', session: restored as unknown as Session });
+        dispatch({
+          type: 'notice',
+          text: t('mobile.local.rejected.delete'),
+          reason: 'intent_rejected',
+        });
+        return;
+      }
+
+      if (outcome.result === 'confirmed' || outcome.result === 'conflict') {
+        const row = await settleSessionIntent(
+          layer,
+          { sessionId, localId: outcome.local_id, serverRow: outcome.row ?? null },
+          localWarn,
+        );
+        if (row) dispatch({ type: 'session', session: row as unknown as Session });
+        if (outcome.result === 'conflict') {
+          // Said once, dequeued: another writer's name is the truth now.
+          dispatch({
+            type: 'notice',
+            text: t('session.renameConflict'),
+            reason: 'rename_conflict',
+          });
+        }
+        return;
+      }
+
+      // 404 / refused: the request has no target (or can never land). Undo the
+      // optimistic row, keep the intents still queued behind it on top, and —
+      // only for a refusal — say so once. A 404 on a rename/pin is a no-op, not
+      // an error: the session itself is the list's/event's business (a genuine
+      // deletion elsewhere stops being listed), and tombstoning it here would
+      // turn one spurious 404 into a conversation hidden for ever.
+      await rollbackSessionIntent(
+        layer,
+        outcome.local_id,
+        outcome.error ?? 'replay failed',
+        localWarn,
+      );
+      await applyPendingOverlay(layer, sessionId, localWarn);
+      const restored = (await layer.readSession(sessionId).catch(() => undefined))?.session;
+      if (restored) dispatch({ type: 'session', session: restored as unknown as Session });
+      if (outcome.result === 'rejected') {
+        dispatch({
+          type: 'notice',
+          text: t(
+            outcome.kind === 'rename' ? 'mobile.local.rejected.rename' : 'mobile.local.rejected.pin',
+          ),
+          reason: 'intent_rejected',
+        });
+      }
+    },
+    [localWarn],
+  );
+
+  /**
+   * Contract §32: pin / unpin, T701 offline-first.
    *
    * The optimistic step is the reducer action (`pinned_at = now` / `null`), so
    * `pinnedSessions()` immediately regroups the row: pin ⇒ head of 置顶,
-   * unpin ⇒ back to the day its *unchanged* `updated_at` earns. A failure
-   * dispatches the previous value, which is why the rollback is byte-exact.
+   * unpin ⇒ back to the day its *unchanged* `updated_at` earns.
+   *
+   * T701 changes what a failure means: the intent is durable **before** the
+   * request, so a tap on a dead link is the answer (no rollback, no
+   * 「已恢复原状」) and the reconnect replay sends it. Only a verdict the service
+   * actually made — a 4xx that is not 404 — restores the previous value.
    */
-  const setPinned = useCallback(async (sessionId: string, pinned: boolean) => {
-    const http = apiRef.current;
-    if (!http) {
-      const message = t('mobile.error.notConnected.pin');
-      return { ok: false, error: message };
-    }
-    const current = stateRef.current.sessions[sessionId];
-    if (!current) {
-      return { ok: false, error: t('session.pinFailed') };
-    }
-    const previous = current.pinned_at ?? null;
-    const pinnedAt = pinned ? new Date().toISOString() : null;
-    const local = localRef.current;
-    const layer = local?.status === 'open' ? local.layer : null;
-    const stored = layer ? await local!.readSession(sessionId) : undefined;
-    const base = (stored?.session as Record<string, unknown> | undefined) ?? null;
-    const localId = `pin:${sessionId}:${newLocalRequestId()}`;
-    let writeRef: { local_id: string } | null = null;
-
-    dispatch({ type: 'session-pinned', sessionId, pinnedAt });
-    if (layer && base) {
-      writeRef = await enqueueLocalWrite(
+  const setPinned = useCallback(
+    async (sessionId: string, pinned: boolean) => {
+      const current = stateRef.current.sessions[sessionId];
+      if (!current) return { ok: false, error: t('session.pinFailed') };
+      const previous = current.pinned_at ?? null;
+      const pinnedAt = pinned ? new Date().toISOString() : null;
+      const local = localRef.current;
+      const layer = local?.status === 'open' ? local.layer : null;
+      // Durable first (tail-first rows + outbox), then the screen.
+      const intent = await enqueueSessionIntent(
         layer,
-        {
-          kind: 'pin',
-          localId,
-          sessionId,
-          clientRequestId: localId,
-          payload: { pinned },
-          rows: [{ store: 'sessions', doc: optimisticSessionDoc(base, { pinned_at: pinnedAt }) }],
-          base,
-        },
+        { kind: 'pin', sessionId, pinned, pinnedAt },
         localWarn,
       );
-    }
-    try {
-      const confirmed = await pinSessionOnServer(http, sessionId, pinned);
-      if (apiRef.current !== http) {
+      dispatch({ type: 'session-pinned', sessionId, pinnedAt });
+
+      const http = apiRef.current;
+      if (!http) {
+        if (intent) return { ok: true };
         dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
-        if (layer && writeRef) void rejectLocalWrite(layer, localId, 'stale connection', localWarn);
-        return { ok: false, error: t('session.pinFailed') };
+        return { ok: false, error: t('mobile.error.notConnected.pin') };
       }
-      // The service answers with the authoritative row: merge it onto what we
-      // hold so a re-pin keeps the first instant and no field is dropped.
-      if (confirmed && confirmed.id === sessionId) {
-        dispatch({ type: 'session', session: { ...current, ...confirmed } as Session });
+
+      const restore = async (reason: unknown): Promise<void> => {
+        dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
+        if (intent) await rollbackSessionIntent(layer, intent.local_id, reason, localWarn);
+      };
+      const failure = pinned ? t('session.pinFailed') : t('session.unpinFailed');
+
+      try {
+        const confirmed = await pinSessionOnServer(http, sessionId, pinned);
+        if (apiRef.current !== http) {
+          // A stale client is not a refusal: keep the intent queued for the next
+          // connection and leave the row where the user put it.
+          if (intent) {
+            scheduleLocalReplay(0);
+            return { ok: true };
+          }
+          await restore(new Error('stale connection'));
+          return { ok: false, error: failure };
+        }
+        // The service answers with the authoritative row: it (plus whatever is
+        // still queued behind this intent) is what the phone stores.
+        const serverRow =
+          confirmed && confirmed.id === sessionId ? (confirmed as Record<string, unknown>) : null;
+        if (intent) {
+          const row = await settleSessionIntent(
+            layer,
+            { sessionId, localId: intent.local_id, serverRow },
+            localWarn,
+          );
+          if (row) dispatch({ type: 'session', session: row as Session });
+        } else if (serverRow) {
+          dispatch({ type: 'session', session: { ...current, ...serverRow } as Session });
+        }
+        return { ok: true };
+      } catch (error) {
+        const verdict = classifyWriteFailure(error);
+        if (verdict === 'gone') {
+          // 404: nothing to pin. Undo the row locally, dequeue, no toast (T701 ④).
+          await restore(error);
+          return { ok: true };
+        }
+        if (verdict === 'conflict') {
+          // A pin has no conflict of its own: adopt whatever row the service
+          // sent and let the ordinary event/page settle the rest.
+          const serverRow = authoritativeRowFrom(error);
+          if (intent) {
+            const row = await settleSessionIntent(
+              layer,
+              { sessionId, localId: intent.local_id, serverRow },
+              localWarn,
+            );
+            if (row) dispatch({ type: 'session', session: row as Session });
+          } else {
+            await restore(error);
+            return { ok: false, error: failure };
+          }
+          return { ok: true };
+        }
+        if (intent && (verdict === 'retry' || verdict === 'pause')) {
+          if (verdict === 'retry' && layer) {
+            const deferred = await layer
+              .deferWrite(intent.local_id, error)
+              .catch(() => undefined);
+            scheduleLocalReplay(delayUntil(deferred?.next_retry_at));
+          }
+          return { ok: true };
+        }
+        // The service refused it (403/405/422/501) — replayed, it would fail
+        // again, so the row goes back and the toast only explains why.
+        await restore(error);
+        return { ok: false, error: failure };
       }
-      if (layer && writeRef) {
-        void ackLocalWrite(
-          layer,
-          localId,
-          {
-            ...(base && confirmed
-              ? { rows: [{ store: 'sessions' as const, doc: optimisticSessionDoc(base, { ...confirmed }) }] }
-              : {}),
-            server_id: confirmed?.id ?? null,
-          },
-          localWarn,
-        );
-      }
-      return { ok: true };
-    } catch (error) {
-      dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
-      // Rollback is two-sided: the reducer restores the row on screen, the
-      // outbox restores the stored row (and records why it failed).
-      if (layer && writeRef) void rejectLocalWrite(layer, localId, error, localWarn);
-      // The copy says it failed *and* that the change was reverted — the row
-      // has already moved back, so the toast only explains why.
-      const message = pinned ? t('session.pinFailed') : t('session.unpinFailed');
-      return { ok: false, error: message };
-    }
-  }, [localWarn]);
+    },
+    [localWarn, scheduleLocalReplay],
+  );
 
   /**
-   * Contract §35: rename with an optimistic title and a rollback.
+   * Contract §35: rename, T701 offline-first.
    *
    * The optimistic step is the reducer action (`session-renamed`), which only
    * rewrites `title` — `updated_at` stays, so the row neither jumps in the
-   * timeline nor leaves the 置顶 group. A failure dispatches the previous title
-   * back (byte-exact) and the caller shows the returned message as a toast.
+   * timeline nor leaves the 置顶 group.
+   *
+   * T701: the intent is durable **before** the request (T650's rule, now with
+   * the fail-forward half), so an offline rename is the answer instead of a
+   * `ConnectException` + 「已恢复原状」; the replay sends it on reconnect. A 404
+   * means the session is gone (settle, hide), a 409 means another writer won
+   * (adopt its row, one neutral notice), and only a real refusal renames back.
    */
-  const renameSession = useCallback(async (sessionId: string, title: string) => {
-    const clean = normalizeSessionTitle(title);
-    if (clean === null) return { ok: false, error: t('session.renameInvalid') };
-    const http = apiRef.current;
-    if (!http) return { ok: false, error: t('mobile.error.notConnected.rename') };
-    const current = stateRef.current.sessions[sessionId];
-    if (!current) return { ok: false, error: t('session.renameMissing') };
-    const previous = current.title ?? '';
-    if (previous === clean) return { ok: true };
+  const renameSession = useCallback(
+    async (sessionId: string, title: string) => {
+      const clean = normalizeSessionTitle(title);
+      if (clean === null) return { ok: false, error: t('session.renameInvalid') };
+      const current = stateRef.current.sessions[sessionId];
+      if (!current) return { ok: false, error: t('session.renameMissing') };
+      const previous = current.title ?? '';
+      if (previous === clean) return { ok: true };
 
-    const local = localRef.current;
-    const layer = local?.status === 'open' ? local.layer : null;
-    // The rollback target is the *stored* document (with its envelope), not the
-    // reducer's view: restoring a half-row would lose `rev` / `server_seq`.
-    const stored = layer ? await local!.readSession(sessionId) : undefined;
-    const base = (stored?.session as Record<string, unknown> | undefined) ?? null;
-    const localId = `rename:${sessionId}:${newLocalRequestId()}`;
-    let writeRef: { local_id: string } | null = null;
-
-    dispatch({ type: 'session-renamed', sessionId, title: clean });
-    // Persist the intent *before* the request (T650): a kill between tap and
-    // answer must not lose the rename, and a retry must reuse one id.
-    if (layer && base) {
-      writeRef = await enqueueLocalWrite(
+      const local = localRef.current;
+      const layer = local?.status === 'open' ? local.layer : null;
+      // Durable first (the stored row + the outbox entry), then the screen.
+      const intent = await enqueueSessionIntent(
         layer,
-        {
-          kind: 'rename',
-          localId,
-          sessionId,
-          clientRequestId: localId,
-          payload: { title: clean },
-          rows: [{ store: 'sessions', doc: optimisticSessionDoc(base, { title: clean }) }],
-          base,
-        },
+        { kind: 'rename', sessionId, title: clean },
         localWarn,
       );
-    }
-    try {
-      const confirmed = await renameSessionOnServer(http, sessionId, clean);
-      if (apiRef.current !== http) {
+      dispatch({ type: 'session-renamed', sessionId, title: clean });
+
+      const http = apiRef.current;
+      if (!http) {
+        if (intent) return { ok: true };
         dispatch({ type: 'session-renamed', sessionId, title: previous });
-        if (layer && writeRef) void rejectLocalWrite(layer, localId, 'stale connection', localWarn);
-        return { ok: false, error: t('session.renameFailed') };
+        return { ok: false, error: t('mobile.error.notConnected.rename') };
       }
-      // The service answers with the authoritative row: merge it so the title
-      // shown is exactly what it stored.
-      if (confirmed && confirmed.id === sessionId) {
-        dispatch({ type: 'session', session: { ...current, ...confirmed } as Session });
+
+      const restore = async (reason: unknown): Promise<void> => {
+        dispatch({ type: 'session-renamed', sessionId, title: previous });
+        if (intent) await rollbackSessionIntent(layer, intent.local_id, reason, localWarn);
+      };
+
+      try {
+        const confirmed = await renameSessionOnServer(http, sessionId, clean);
+        if (apiRef.current !== http) {
+          // Same rule as pin: a stale client keeps the intent for the next
+          // connection instead of undoing the user's rename.
+          if (intent) {
+            scheduleLocalReplay(0);
+            return { ok: true };
+          }
+          await restore(new Error('stale connection'));
+          return { ok: false, error: t('session.renameFailed') };
+        }
+        // The service's row is the truth; the stored row becomes exactly it
+        // (plus whatever is still queued behind this intent).
+        const serverRow =
+          confirmed && confirmed.id === sessionId ? (confirmed as Record<string, unknown>) : null;
+        if (intent) {
+          const row = await settleSessionIntent(
+            layer,
+            { sessionId, localId: intent.local_id, serverRow },
+            localWarn,
+          );
+          if (row) dispatch({ type: 'session', session: row as Session });
+        } else if (serverRow) {
+          dispatch({ type: 'session', session: { ...current, ...serverRow } as Session });
+        }
+        return { ok: true };
+      } catch (error) {
+        const verdict = classifyWriteFailure(error);
+        if (verdict === 'gone') {
+          // 404: the session is gone, so the rename has no target. Undo the row,
+          // dequeue, no banner (T701 ④). See `settleReplayedIntent` for why this
+          // does not tombstone the session.
+          await restore(error);
+          return { ok: true };
+        }
+        if (verdict === 'conflict') {
+          // Another writer named it first. The service wins: adopt its row (or
+          // drop the optimistic one and let the next page settle it), dequeue,
+          // and say so **once** — this is not an error and must not retry.
+          const serverRow = authoritativeRowFrom(error);
+          if (intent) {
+            const row = await settleSessionIntent(
+              layer,
+              { sessionId, localId: intent.local_id, serverRow },
+              localWarn,
+            );
+            if (row) dispatch({ type: 'session', session: row as Session });
+          } else if (serverRow) {
+            dispatch({ type: 'session', session: { ...current, ...serverRow } as Session });
+          } else {
+            await restore(error);
+          }
+          dispatch({
+            type: 'notice',
+            text: t('session.renameConflict'),
+            reason: 'rename_conflict',
+          });
+          return { ok: true };
+        }
+        if (intent && (verdict === 'retry' || verdict === 'pause')) {
+          if (verdict === 'retry' && layer) {
+            const deferred = await layer
+              .deferWrite(intent.local_id, error)
+              .catch(() => undefined);
+            scheduleLocalReplay(delayUntil(deferred?.next_retry_at));
+          }
+          return { ok: true };
+        }
+        await restore(error);
+        return { ok: false, error: renameFailureMessage(error) };
       }
-      if (layer && writeRef) {
-        void ackLocalWrite(
-          layer,
-          localId,
-          {
-            ...(base && confirmed
-              ? { rows: [{ store: 'sessions' as const, doc: optimisticSessionDoc(base, { ...confirmed }) }] }
-              : {}),
-            server_id: confirmed?.id ?? null,
-          },
-          localWarn,
-        );
-      }
-      return { ok: true };
-    } catch (error) {
-      dispatch({ type: 'session-renamed', sessionId, title: previous });
-      if (layer && writeRef) void rejectLocalWrite(layer, localId, error, localWarn);
-      // The copy says it failed *and* that the change was reverted.
-      return { ok: false, error: renameFailureMessage(error) };
-    }
-  }, [localWarn]);
+    },
+    [localWarn, scheduleLocalReplay],
+  );
 
   /**
    * R2.2: one project pick moves this conversation's cwd. The request is the
@@ -2056,77 +2453,152 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
 
   /**
-   * Open the encrypted store once the daemon has told us its `server_id`.
+   * T700 — open (or re-open) the encrypted store for one `server_id`.
    *
-   * Why here and not at module load: the database name is
-   * `nini-client-<sha256(server_id:mobile)>` — before `server.hello` there is no
-   * name to open, and guessing one would create a database the read path later
-   * never finds. A failed open is kept (`status: 'failed'`), never retried on
-   * every render, and never downgraded to a plaintext store.
+   * Why a loop instead of a one-shot: the target can move while a slow open is
+   * in flight — most importantly the persisted anchor boots first, then a
+   * `server.hello` for a *different* machine (an address-book switch) arrives.
+   * When that happens the freshly opened runtime is closed and the loop opens
+   * the new database, so the phone never keeps a runtime for the wrong server.
+   *
+   * A failed open is kept (`status: 'failed'`), never retried on every render,
+   * and never downgraded to a plaintext store — the same contract as before.
    */
-  const localServerId = state.hello?.server_id ?? null;
+  const startLocalBoot = useCallback(
+    (serverId: string) => {
+      localBootTargetRef.current = serverId;
+      // A loop is already converging; the target ref above steers it.
+      if (localBootRef.current) return;
+      const loop = (async () => {
+        for (;;) {
+          const desired = localBootTargetRef.current;
+          if (!desired) return;
+          if (localRef.current && localServerRef.current === desired) return;
+          // A switch: close the previous database and reset its per-db refs.
+          if (localRef.current) closeLocal();
+          const runtime = await bootMobileLocal({ serverId: desired, warn: localWarn });
+          if (localBootTargetRef.current !== desired) {
+            // The target moved while opening: discard and open the new one.
+            await runtime.close();
+            continue;
+          }
+          localRef.current = runtime;
+          localServerRef.current = desired;
+          setLocalData({
+            status: runtime.status,
+            cipherVersion: runtime.cipherVersion,
+            schemaVersion: runtime.schemaVersion,
+            searchCapability: runtime.searchCapability === 'fts5' ? 'fts5' : 'none',
+            reason: runtime.reason,
+          });
+          // T666: the ghost guard and the reconnect replay live on this runtime.
+          //   - seed `deletedRef` from the database (a deletion survives a restart);
+          //   - drop rows already painted for those ids (the list may have landed
+          //     before the database opened);
+          //   - install the replay and run it once (the boot may follow an
+          //     offline delete from a previous run).
+          void (async () => {
+            const deleted = await deletedSessionState(runtime.layer);
+            if (localServerRef.current !== desired) return;
+            for (const id of deleted.hidden) {
+              deletedRef.current.add(id);
+              dispatch({ type: 'session-deleted', sessionId: id });
+            }
+            pendingDeleteRef.current = new Set(deleted.pending);
+            replayRef.current = async () => {
+              const current = localRef.current;
+              if (!current || current.status !== 'open' || !current.layer) return;
+              const layer = current.layer;
+              await replayPendingWrites({
+                layer,
+                warn: localWarn,
+                send: async (request) => {
+                  const http = apiRef.current;
+                  if (!http) {
+                    // A paused/first-connection window: no attempt is spent, the
+                    // intent simply waits for the next `online`.
+                    throw Object.assign(new Error('not connected'), { code: 'not_connected' });
+                  }
+                  return await sendSessionIntent(http, request);
+                },
+                settle: (sessionId: string, outcome: LocalReplayOutcome) =>
+                  settleReplayedIntent(layer, sessionId, outcome),
+              });
+            };
+            void runLocalReplay();
+          })();
+          // T664: start the event projection over the same open database. Starting
+          // it is local-only (cursor read); a rebuild happens on the first gap.
+          void runtime
+            .startProjection({ rebuild: rebuildLocalProjection })
+            .catch((error: unknown) => localWarn('[nini-sync] projection did not start', error));
+          return;
+        }
+      })();
+      localBootRef.current = loop
+        .catch((error: unknown) => localWarn('[nini-local] boot failed', error))
+        .finally(() => {
+          localBootRef.current = null;
+        });
+    },
+    [closeLocal, localWarn, rebuildLocalProjection, runLocalReplay, settleReplayedIntent],
+  );
+
+  /**
+   * T700 — read the persisted anchor once, before the first boot decision.
+   *
+   * A hello may win the race (online cold start): it sets `bootAnchorRef` first,
+   * and this read then bows out rather than overwrite a fresher value.
+   */
   useEffect(() => {
-    if (!localServerId || localRef.current) return;
     let cancelled = false;
     void (async () => {
-      const runtime = await bootMobileLocal({
-        serverId: localServerId,
-        warn: localWarn,
-      });
-      if (cancelled) {
-        await runtime.close();
-        return;
-      }
-      localRef.current = runtime;
-      setLocalData({
-        status: runtime.status,
-        cipherVersion: runtime.cipherVersion,
-        schemaVersion: runtime.schemaVersion,
-        searchCapability: runtime.searchCapability === 'fts5' ? 'fts5' : 'none',
-        reason: runtime.reason,
-      });
-      // T666: the ghost guard and the reconnect replay live on this runtime.
-      //   - seed `deletedRef` from the database (a deletion survives a restart);
-      //   - drop rows already painted for those ids (the list may have landed
-      //     before the database opened);
-      //   - install the replay and run it once (the boot may follow an offline
-      //     delete from a previous run).
-      void (async () => {
-        const deleted = await deletedSessionState(runtime.layer);
-        if (cancelled) return;
-        for (const id of deleted.hidden) {
-          deletedRef.current.add(id);
-          dispatch({ type: 'session-deleted', sessionId: id });
-        }
-        pendingDeleteRef.current = new Set(deleted.pending);
-        replayRef.current = async () => {
-          const current = localRef.current;
-          if (!current || current.status !== 'open' || !current.layer) return;
-          const layer = current.layer;
-          await replayPendingDeletes({
-            layer,
-            warn: localWarn,
-            send: async (request) => {
-              const http = apiRef.current;
-              if (!http) throw new Error('not connected');
-              const outcome = await deleteSessionOnServer(http, request.session_id);
-              if (!outcome.ok) throw outcome.error ?? new Error('delete failed');
-            },
-            settle: (sessionId) => settleSessionDelete(layer, sessionId, localWarn),
-          });
-        };
-        void runLocalReplay();
-      })();
-      // T664: start the event projection over the same open database. Starting
-      // it is local-only (cursor read); a rebuild happens on the first gap.
-      void runtime
-        .startProjection({ rebuild: rebuildLocalProjection })
-        .catch((error: unknown) => localWarn('[nini-sync] projection did not start', error));
+      const stored = await readLocalBootAnchor();
+      if (cancelled || bootAnchorRef.current) return;
+      bootAnchorRef.current = stored;
+      setBootAnchor(stored);
     })();
     return () => {
       cancelled = true;
     };
-  }, [localServerId, localWarn, rebuildLocalProjection, runLocalReplay]);
+  }, []);
+
+  /**
+   * T700 — persist the anchor whenever hello names a (new) machine.
+   *
+   * This is the one write: first install, and every address-book switch. A
+   * same-machine reconnect writes nothing. Offline never reaches this effect,
+   * which is exactly why the previous anchor survives an offline launch.
+   */
+  const helloServerId = state.hello?.server_id ?? null;
+  useEffect(() => {
+    if (!helloServerId) return;
+    const next = nextPersistedAnchor(bootAnchorRef.current, helloServerId);
+    if (!next || next === bootAnchorRef.current) return;
+    bootAnchorRef.current = next;
+    setBootAnchor(next);
+    void writeLocalBootAnchor(next);
+  }, [helloServerId]);
+
+  /**
+   * T700 — the boot decision (pure `planLocalBoot`): hello wins when present,
+   * the persisted anchor is the offline fallback, and a runtime that already
+   * belongs to the target is left alone. With no anchor and no hello this is
+   * `wait` — the untouched first-install path.
+   */
+  const localBootPlan = planLocalBoot({
+    helloServerId,
+    anchorServerId: bootAnchor,
+    currentServerId: localServerRef.current,
+  });
+  const localBootTarget = localBootPlan.action === 'boot' ? localBootPlan.serverId : null;
+  useEffect(() => {
+    if (!localBootTarget) return;
+    startLocalBoot(localBootTarget);
+  }, [localBootTarget, startLocalBoot]);
+
+  /** T700 — release the database (and its per-db refs) when the provider goes. */
+  useEffect(() => () => closeLocal(), [closeLocal]);
 
   /**
    * Seed the session list from the local database — **before** the first network
@@ -2163,32 +2635,127 @@ export function StoreProvider({ children }: PropsWithChildren) {
     localWarn,
   ]);
 
+  /**
+   * T698 / ADR v2 §5：本地正文优先，**不看传输门**。
+   *
+   * 这是「手机端离线也能首帧看到内容」的关键一层：`openSession` 的
+   * `!http || !canRequest()` 守卫在它之后，`ChatScreen` 的 `phase !== 'online'`
+   * 只在它之后拦网络补读。命中即 `dispatch` 三件事（与 `openSession` 同形）：
+   * `session`（本地行）/ `messages`（正文）/ `history`（声称「历史已知」）——
+   * 同一个 tick 落地，中间不存在「切了但没正文」的帧。
+   *
+   * 幂等：本进程每个会话最多读一次（命中 / 未命中都记住），并发调用共用一
+   * 个 Promise。删除会话时由 `session-deleted` 分支清掉标记。
+   */
+  const primeSession = useCallback(
+    async (sessionId: string): Promise<boolean> => {
+      const local = localRef.current;
+      if (!local || local.status !== 'open' || !local.layer) return false;
+      if (primedRef.current.has(sessionId)) return true;
+      const pending = primePendingRef.current.get(sessionId);
+      if (pending) return pending;
+      const layer = local.layer;
+      const read = (async () => {
+        const hit = await readLocalSession({ layer, warn: localWarn }, sessionId);
+        primedRef.current.add(sessionId);
+        if (!hit) return false;
+        if (hit.history.session) dispatch({ type: 'session', session: hit.history.session });
+        dispatch({ type: 'messages', sessionId, messages: hit.history.messages });
+        // The cache may hold only a prefix: claim no more than "older may
+        // exist", so `loadOlder` is offered and the snapshot decides `hasMore`.
+        dispatch({ type: 'history', sessionId, hasMore: true, oldestSeq: null });
+        return true;
+      })();
+      primePendingRef.current.set(sessionId, read);
+      try {
+        return await read;
+      } finally {
+        primePendingRef.current.delete(sessionId);
+      }
+    },
+    [localWarn],
+  );
+
+  /* ------------------------------------------------------------ 首帧计时器 */
+
+  const clearFirstFrameTimer = useCallback((sessionId: string) => {
+    const timer = firstFrameTimersRef.current.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      firstFrameTimersRef.current.delete(sessionId);
+    }
+  }, []);
+
+  /** 网络补读开始：建条目 + 4 s 到点（只改文案，不清正文）。 */
+  const startFirstFrame = useCallback(
+    (sessionId: string) => {
+      clearFirstFrameTimer(sessionId);
+      setFirstFrame((current) => ({
+        ...current,
+        [sessionId]: { startedAt: Date.now(), stalled: false, error: null },
+      }));
+      const timer = setTimeout(() => {
+        firstFrameTimersRef.current.delete(sessionId);
+        const current = stateRef.current;
+        // 落地或已报错 ⇒ 到点也不再翻文案（一次只给一个明确状态）。
+        if (current.history[sessionId] !== undefined) return;
+        setFirstFrame((frames) => {
+          const entry = frames[sessionId];
+          if (!entry || entry.error) return frames;
+          if (entry.stalled) return frames;
+          return { ...frames, [sessionId]: { ...entry, stalled: true } };
+        });
+      }, FIRST_FRAME_STALL_MS);
+      firstFrameTimersRef.current.set(sessionId, timer);
+    },
+    [clearFirstFrameTimer],
+  );
+
+  const settleFirstFrame = useCallback(
+    (sessionId: string) => {
+      clearFirstFrameTimer(sessionId);
+      setFirstFrame((current) => {
+        if (!(sessionId in current)) return current;
+        const next = { ...current };
+        delete next[sessionId];
+        return next;
+      });
+    },
+    [clearFirstFrameTimer],
+  );
+
+  /** 卸载时停掉所有计时器（切走会话由 `settleFirstFrame` 清）。 */
+  useEffect(
+    () => () => {
+      for (const timer of firstFrameTimersRef.current.values()) clearTimeout(timer);
+      firstFrameTimersRef.current.clear();
+    },
+    [],
+  );
+
   const openSession = useCallback(
     async (sessionId: string, options?: { fresh?: boolean }) => {
-      const http = apiRef.current;
       openSessionRef.current = sessionId;
-      // Backgrounded: remember the intent, fetch when the user can see it.
-      if (!http || !canRequest()) return false;
-
       /**
-       * Local first (T649/T647): paint the transcript the cache already holds,
-       * then reconcile with the snapshot. A hit is a *complete transcript*, never
-       * a session row alone — `readLocalSession` returns `null` for a summary, so
-       * an unsynced conversation can only be filled from the network.
+       * T698（ADR v2 §5 第 ③ 层）：**先**读本地，再判传输。
+       *
+       * 顺序本身就是修法：原先是 `if (!http || !canRequest()) return false`
+       * 挡在本地读前面，离线时连缓存正文都读不到。现在守卫只挡网络补读。
        */
-      const local = localRef.current;
-      let localHit = false;
-      if (local && local.status === 'open' && local.layer) {
-        const hit = await readLocalSession({ layer: local.layer, warn: localWarn }, sessionId);
-        if (hit) {
-          localHit = true;
-          if (hit.history.session) dispatch({ type: 'session', session: hit.history.session });
-          dispatch({ type: 'messages', sessionId, messages: hit.history.messages });
-          // The cache may hold only a prefix: claim no more than "older may
-          // exist", so `loadOlder` is offered and the snapshot decides `hasMore`.
-          dispatch({ type: 'history', sessionId, hasMore: true, oldestSeq: null });
-        }
+      const primed = await primeSession(sessionId);
+      const http = apiRef.current;
+      // Backgrounded / no transport: the primed content stays; fetch when the
+      // user can see it (the foreground resume re-opens the session).
+      if (!http || !canRequest()) return primed;
+
+      if (options?.fresh) {
+        // 重试：先清在途分页标记与上一轮的首帧态，再发**一个**请求。
+        pagingRef.current.delete(sessionId);
+        settleFirstFrame(sessionId);
       }
+      // 没落地过（`history` 未知）才建首帧计时；本地命中已经在 `history` 里。
+      if (stateRef.current.history[sessionId] === undefined) startFirstFrame(sessionId);
+      const local = localRef.current;
 
       try {
         // One page, not the whole session: a 665-message conversation must not
@@ -2204,8 +2771,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // `since=last_seq` and already-snapshotted events are not replayed.
         seqRef.current = Math.max(seqRef.current, snapshot.last_seq);
         dispatch({ type: 'snapshot', snapshot });
+        settleFirstFrame(sessionId);
         // Back-fill what the network just gave us (T647's other half). Fire and
         // forget: a failed local write only means the next open reads the network.
+
         if (local && local.layer) {
           void backfillLocalSession(
             { layer: local.layer, warn: localWarn },
@@ -2221,15 +2790,38 @@ export function StoreProvider({ children }: PropsWithChildren) {
         void loadJobs(sessionId);
         return true;
       } catch (error) {
-        // A local hit already painted the conversation: an offline snapshot is
-        // 「正在显示本地缓存」, not a red banner over readable content. The next
-        // reconnect refreshes it.
-        if (localHit) return true;
+        // A primed local hit already painted the conversation: an offline
+        // snapshot is 「正在显示本地缓存」, not a red banner over readable
+        // content. The next reconnect refreshes it.
+        if (primed) {
+          settleFirstFrame(sessionId);
+          return true;
+        }
+        // 没正文可看、请求也失败：给一个明确错因（`failed` + 重试），不再假装在等。
+        clearFirstFrameTimer(sessionId);
+        const message = error instanceof Error ? error.message : String(error);
+        setFirstFrame((current) => ({
+          ...current,
+          [sessionId]: {
+            startedAt: current[sessionId]?.startedAt ?? Date.now(),
+            stalled: false,
+            error: message,
+          },
+        }));
         reportError('snapshot', error);
         return false;
       }
     },
-    [loadJobs, refreshQueue, reportError, localWarn],
+    [
+      primeSession,
+      settleFirstFrame,
+      startFirstFrame,
+      clearFirstFrameTimer,
+      loadJobs,
+      refreshQueue,
+      reportError,
+      localWarn,
+    ],
   );
 
   /* App lifecycle: background = silent, foreground = resume from `seqRef`. */
@@ -2270,9 +2862,6 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   /** Paging guard: one in-flight request per session, keyed by id. */
   const pagingRef = useRef<Set<string>>(new Set());
-  /** Latest reducer state for callbacks that must not be re-created each render. */
-  const stateRef = useRef(state);
-  stateRef.current = state;
 
   const loadOlder = useCallback(
     async (sessionId: string) => {
@@ -2810,6 +3399,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       ensureWorkspaceRoots,
       registerProjectRoot,
       openSession,
+      primeSession,
+      firstFrame,
       loadOlder,
       sendPrompt,
       abort,
@@ -2880,6 +3471,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       ensureWorkspaceRoots,
       registerProjectRoot,
       openSession,
+      primeSession,
+      firstFrame,
       loadOlder,
       sendPrompt,
       abort,

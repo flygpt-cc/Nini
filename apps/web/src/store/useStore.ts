@@ -271,6 +271,12 @@ interface StreamHandle {
 /** Relay-only callbacks; `onStatus`/`onHello` are wired in `startEvents`. */
 type StreamHooks = Pick<EventOptions, 'onFatal' | 'onMachine' | 'onHello' | 'onError'>;
 
+/** T696 §7.2: one session's first-frame clock (`stalled` is set by the store). */
+export interface FirstFrameClock {
+  startedAt: number;
+  stalled: boolean;
+}
+
 export interface WebStore extends DataState {
   /** The SDK client (direct, relay or mock transport under the hood). */
   transport: NiniClient | null;
@@ -322,6 +328,24 @@ export interface WebStore extends DataState {
    * 新首屏落地（或失败）再置回 `true`。
    */
   sessionsHydrated: boolean;
+  /**
+   * T696 §4.3 (P1-1): the row the user just tapped but whose body is not on
+   * screen yet (only during B3「延后切换」). It **drives the sidebar highlight
+   * only** — no render branch (ChatView / composer / git / queue) may read it.
+   */
+  pendingSessionId?: string;
+  /**
+   * T696 §7.2: the store-owned first-frame deadline per session
+   * (`startedAt` + whether the 4s `T_STALL` fired). Components only read it;
+   * they never start their own timer.
+   */
+  firstFrame: Record<string, FirstFrameClock>;
+  /**
+   * T696 §7.1 / P2-E: the last read failure per session (a readable error
+   * string). `placeholder` maps a non-empty entry to `failed`, which outranks
+   * `stalled` and never keeps painting skeleton rows.
+   */
+  historyError: Record<string, string>;
   /**
    * T656 — the connection scope the current list belongs to
    * (`direct:<url>` / `relay:<url>` / `mock`). It is the key of the sidebar's
@@ -688,6 +712,14 @@ export interface WebStore extends DataState {
   reloadSessions(options: { agent: string }): Promise<boolean>;
 
   selectSession(id: string): Promise<void>;
+  /**
+   * T696 §7.2: the one retry action behind the `stalled` / `failed` line.
+   *
+   * Order is load-bearing: ① `abortAll()` → ② `historyHydrating.delete(id)` →
+   * ③ clear `stalled` / `error` → ④ re-arm the deadline → ⑤ `ensureHistory`.
+   * Without ② `ensureHistory` would no-op on `historyHydrating.has(id)`.
+   */
+  retryFirstFrame(sessionId: string): Promise<void>;
   /**
    * `cache:false` forces a fresh page (foreground resume).
    *
@@ -1071,6 +1103,45 @@ const GIT_FETCH_INTERVAL_MS = 60_000;
 /** Sessions whose first page is being read right now (single-flight per id). */
 const historyHydrating = new Set<string>();
 
+/* ------------------------------------------- T696: first-frame state machine */
+
+/** A local read result — `null` means 「本地没有正文，去网络读」. */
+type LocalHistory = { provider: LocalReadProvider; messages: Message[]; parts: Part[] };
+
+/**
+ * T696 §4.3 (P1-1): monotonic generation for `selectSession`. Every `await`
+ * inside the selector re-checks it, so a slower earlier click can never land its
+ * body on top of the session the user selected afterwards (**last wins**).
+ */
+let selectionEpoch = 0;
+
+/**
+ * T696 §4.4: in-flight local probes by session id. A double click on the same
+ * row reads the database once; the promise is dropped as soon as it resolves.
+ */
+const localReadPending = new Map<string, Promise<LocalHistory | null>>();
+
+/**
+ * T696 §7.2: the first-frame deadline timers, **owned by the store** (never a
+ * component). Keyed by session id; cleared on switch-away / landing / failure /
+ * retry / delete so no timer is ever inherited across conversations.
+ */
+const firstFrameTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * T696 P2-A (safety valve): the local read gets at most this long. A hit is
+ * normally 2–5ms; if a provider hangs, the selector behaves as if the database
+ * had no body (**miss → switch + network**), and the late result is stale. This
+ * is *not* 「慢就切骨架」 — it is 「当本地没有」.
+ */
+const T_LOCAL_GUARD_MS = 2_000;
+
+/** T696 §7.2: how long a genuine miss may stay on the skeleton before `stalled`. */
+const T_STALL_MS = 4_000;
+
+/** T696 §7.2: telemetry-only threshold — never changes behaviour (§10.3 #2). */
+const T_LOCAL_SLOW_MS = 120;
+
 /* ------------------------------------------------------- local read path */
 
 /**
@@ -1194,6 +1265,53 @@ function localHistoryState(
     historyLoaded: { ...state.historyLoaded, [id]: true },
     history: { ...state.history, [id]: { hasMore: false, oldestSeq: null, loading: false } },
   };
+}
+
+/**
+ * T696 §4.4: one local probe per id. A second `selectSession` on the same row
+ * while the first read is still in flight reuses the promise instead of hitting
+ * the database twice. The entry is dropped as soon as the read resolves (hit or
+ * miss), so the *next* open is a fresh read.
+ */
+function peekLocalHistory(id: string): Promise<LocalHistory | null> {
+  const pendingRead = localReadPending.get(id);
+  if (pendingRead) return pendingRead;
+  const read = readLocalHistory(id).finally(() => {
+    if (localReadPending.get(id) === read) localReadPending.delete(id);
+  });
+  localReadPending.set(id, read);
+  return read;
+}
+
+/**
+ * T696 P2-A: race the local probe against `T_LOCAL_GUARD_MS`. A timeout is a
+ * **miss** (`hit: null`, `timedOut: true`): the caller switches and reads the
+ * network, and whatever the local read returns afterwards is stale and dropped.
+ * Nothing here changes behaviour by *speed* — only by *result*.
+ */
+function readLocalWithGuard(id: string): Promise<{
+  hit: LocalHistory | null;
+  timedOut: boolean;
+  elapsed: number;
+}> {
+  const startedAt = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guard = new Promise<{ hit: null; timedOut: true; elapsed: number }>((resolve) => {
+    timer = setTimeout(
+      () => resolve({ hit: null, timedOut: true, elapsed: Date.now() - startedAt }),
+      T_LOCAL_GUARD_MS,
+    );
+    const handle = timer as unknown as { unref?: () => void };
+    handle.unref?.();
+  });
+  const read = peekLocalHistory(id).then((hit) => ({
+    hit,
+    timedOut: false as const,
+    elapsed: Date.now() - startedAt,
+  }));
+  return Promise.race([read, guard]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
 /**
@@ -1477,6 +1595,76 @@ export const useStore = create<WebStore>()((set, get) => {
    * alone — `GET /api/sessions?project=` still worked, only create does not.
    */
   let createProjectUnsupported = false;
+
+  /* ------------------------------------------- T696: first-frame deadlines */
+
+  /** Drop one session's deadline timer (never touches store state). */
+  const clearFirstFrameTimer = (id: string): void => {
+    const timer = firstFrameTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      firstFrameTimers.delete(id);
+    }
+  };
+
+  /**
+   * T696 §7.2: clear `stalled` / `error` and the timer for one session. Called
+   * on landing, failure (after recording the error), switch-away, delete and
+   * before a retry. One set, and only when something is actually there.
+   */
+  const resetFirstFrame = (id: string): void => {
+    clearFirstFrameTimer(id);
+    set((state) => {
+      const hasClock = state.firstFrame[id] !== undefined;
+      const hasError = state.historyError[id] !== undefined;
+      if (!hasClock && !hasError) return {};
+      const firstFrame = { ...state.firstFrame };
+      delete firstFrame[id];
+      const historyError = { ...state.historyError };
+      delete historyError[id];
+      return { firstFrame, historyError };
+    });
+  };
+
+  /**
+   * T696 §7.1 / §7.4: a read failed — record the reason (`failed` outranks
+   * `stalled`) and drop the clock so no later frame flips it to `stalled`.
+   */
+  const failFirstFrame = (id: string, message: string): void => {
+    clearFirstFrameTimer(id);
+    set((state) => {
+      const firstFrame = { ...state.firstFrame };
+      delete firstFrame[id];
+      return { firstFrame, historyError: { ...state.historyError, [id]: message } };
+    });
+  };
+
+  /**
+   * T696 §7.2: arm the 4s deadline for a real network miss. The store owns the
+   * timer: it fires only while `id` is still the open session, still unloaded
+   * and not failed — then it flips `stalled` (and the component stops painting
+   * skeleton rows). `unref` keeps a node test from being held open by it.
+   */
+  const scheduleFirstFrameDeadline = (id: string): void => {
+    clearFirstFrameTimer(id);
+    const startedAt = Date.now();
+    set((state) => ({
+      firstFrame: { ...state.firstFrame, [id]: { startedAt, stalled: false } },
+    }));
+    const timer = setTimeout(() => {
+      firstFrameTimers.delete(id);
+      const state = get();
+      if (state.activeSessionId !== id) return;
+      if (state.historyLoaded[id]) return;
+      if (state.historyError[id]) return;
+      if (!state.sessions[id]) return;
+      set((current) => ({
+        firstFrame: { ...current.firstFrame, [id]: { startedAt, stalled: true } },
+      }));
+    }, T_STALL_MS);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    firstFrameTimers.set(id, timer);
+  };
 
   /* ------------------------------------------------------------- projects */
 
@@ -2459,6 +2647,16 @@ export const useStore = create<WebStore>()((set, get) => {
     const after = patch ? { ...before, ...patch } : before;
     const reconcile = reconcileIncoming(after, incomingFrames(batch), Date.now());
     if (patch || reconcile) set({ ...patch, ...reconcile });
+    // T696: an event-driven delete is not `deleteSession` — drop the store-owned
+    // clock / error / pending highlight here too, so no timer fires on a gone id.
+    for (const event of batch) {
+      if (event.type !== 'session.deleted') continue;
+      const data = rec(event.data);
+      const goneId = str(data.session_id) ?? str(event.session) ?? '';
+      if (!goneId) continue;
+      resetFirstFrame(goneId);
+      if (get().pendingSessionId === goneId) set({ pendingSessionId: undefined });
+    }
     if (resyncNeeded) void get().resync();
   };
 
@@ -2631,6 +2829,9 @@ export const useStore = create<WebStore>()((set, get) => {
     gitProbeScope = `${scope}#${gitProbeGeneration}`;
     gitProbeCache.clear();
     gitProbePending.clear();
+    // T696: a new connection invalidates every pending open — drop the deadline
+    // timers and the per-session clocks instead of letting them fire on stale ids.
+    for (const id of [...firstFrameTimers.keys()]) clearFirstFrameTimer(id);
     streamHooks = hooks;
     set({
       transport,
@@ -2669,6 +2870,10 @@ export const useStore = create<WebStore>()((set, get) => {
       loadingMoreSessions: false,
       sessionLoadError: null,
       sessionsHydrated: false,
+      // T696: a new connection starts with no pending highlight / deadline.
+      pendingSessionId: undefined,
+      firstFrame: {},
+      historyError: {},
       // T656: the key of the sidebar snapshot (see lib/sessionSnapshot.ts).
       scope,
       projects: null,
@@ -2939,6 +3144,10 @@ export const useStore = create<WebStore>()((set, get) => {
     loadingMoreSessions: false,
     sessionLoadError: null,
     sessionsHydrated: false,
+    // T696: store-owned first-frame state (see §4.3 / §7.2).
+    pendingSessionId: undefined,
+    firstFrame: {},
+    historyError: {},
     scope: null,
     localSync: null,
     localSearch: null,
@@ -3852,6 +4061,7 @@ export const useStore = create<WebStore>()((set, get) => {
       if (localRead()) {
         const local = await readLocalHistory(id);
         if (local) {
+          resetFirstFrame(id);
           set((current) => localHistoryState(current, id, local));
           touchLocalSession(local.provider, id);
           void get().refreshLocalSync();
@@ -3859,12 +4069,21 @@ export const useStore = create<WebStore>()((set, get) => {
         }
       }
       historyHydrating.add(id);
+      // T696 §7.2: this is the path a hidden-open (B5) becomes visible on, so it
+      // owns the same deadline as `selectSession`'s network branch. A failed read
+      // here must end as `failed`, never as a skeleton that spins forever.
+      scheduleFirstFrameDeadline(id);
       try {
         set(await requests.run((signal) => hydrate(id, signal)));
+        resetFirstFrame(id);
         backfillLocal(get(), id);
         void get().refreshLocalSync();
       } catch (error) {
-        if (isAbortError(error)) return;
+        if (isAbortError(error)) {
+          resetFirstFrame(id);
+          return;
+        }
+        failFirstFrame(id, errorMessage(error));
         get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
       } finally {
         historyHydrating.delete(id);
@@ -3872,71 +4091,145 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     selectSession: async (id) => {
-      if (!get().sessions[id]) return;
-      const previous = get().activeSessionId;
-      set({ activeSessionId: id });
-      // §5.1: the background row belongs to one conversation. Drop the previous
-      // session's jobs on a real switch so they cannot leak onto the new page
-      // (a switch back re-reads them: the turn may have moved a job since).
-      if (previous && previous !== id) {
-        set((state) => {
-          const jobs = { ...state.jobs };
-          const jobsLoaded = { ...state.jobsLoaded };
-          delete jobs[previous];
-          delete jobsLoaded[previous];
-          return { jobs, jobsLoaded };
-        });
+      // T696 §4.2: an ordered state machine. Invariant I1 — **any** early return
+      // happens only after the 「switch or not」 decision is already made.
+      const S = get();
+      if (!S.sessions[id]) return; // B0
+      const previous = S.activeSessionId;
+      const epoch = ++selectionEpoch; // P1-1: last click wins
+      // Only drives the sidebar highlight; never read for content (§4.3).
+      if (S.pendingSessionId !== id) set({ pendingSessionId: id });
+      const inMemory = S.historyLoaded[id] === true;
+      const hydrating = historyHydrating.has(id);
+
+      /** Switch side effects (jobs / queue / git) — run only after a real switch. */
+      const runSwitchSideEffects = (): void => {
+        if (previous && previous !== id) {
+          // §5.1: the background row belongs to one conversation. Drop the
+          // previous session's jobs on a real switch so they cannot leak onto the
+          // new page (a switch back re-reads them: the turn may have moved a job).
+          set((state) => {
+            const jobs = { ...state.jobs };
+            const jobsLoaded = { ...state.jobsLoaded };
+            delete jobs[previous];
+            delete jobsLoaded[previous];
+            return { jobs, jobsLoaded };
+          });
+          // Switching away ends the old page's first-frame interest.
+          resetFirstFrame(previous);
+        }
+        // Contract §28: the queue bar follows the open session. Only a real
+        // switch with a non-zero `queue_len` needs a fetch.
+        if (previous !== id && queueLenOf(get().sessions[id]) > 0) {
+          void get().loadQueue(id);
+        }
+        // The git ball/window follow the open conversation.
+        if (previous !== id) void get().syncGitToSession(id);
+      };
+
+      // B1 / B2 (I2 / I3): already loaded or already hydrating — switch only.
+      // No probe, no abort, no history request. (`loadJobs` stays, as today.)
+      if (inMemory || hydrating) {
+        set({ activeSessionId: id, pendingSessionId: undefined });
+        runSwitchSideEffects();
+        if (get().transport) void get().loadJobs(id);
+        return;
       }
-      // Contract §28: the queue bar follows the open session. Only a real switch
-      // with a non-zero `queue_len` needs a fetch (an idle session stays at one
-      // snapshot request, as request hygiene expects).
-      if (previous !== id && queueLenOf(get().sessions[id]) > 0) {
-        void get().loadQueue(id);
-      }
-      // The git ball/window follow the open conversation: switching replaces
-      // both (new branch, new changes) instead of keeping the old repo on screen.
-      if (previous !== id) void get().syncGitToSession(id);
-      const { transport, historyLoaded, visible } = get();
-      // Switching sessions cancels the read that belonged to the old one. Only a
-      // hydrate needs that cancellation, which keeps request hygiene unchanged
-      // for a switch back to an already loaded conversation.
-      if (transport && !historyLoaded[id] && previous && previous !== id) requests.abortAll();
-      // Local read path (slice 1, default on): a conversation the local database
-      // already holds is rendered **without** a `/snapshot` request — including
-      // with no transport at all (that is the offline win). A miss, a row with no
-      // messages and any local fault all fall through to the existing hydrate
-      // below, which then back-fills what the service returned. The synchronous
-      // guard keeps the old tick ordering when no layer is booted.
-      if (localRead() && !historyLoaded[id] && !historyHydrating.has(id)) {
-        const local = await readLocalHistory(id);
-        if (local) {
-          set((state) => localHistoryState(state, id, local));
-          touchLocalSession(local.provider, id);
-          void get().refreshLocalSync();
+
+      // B3: memory has nothing, so a probe is allowed — but the switch is
+      // deferred until the local read answers. The previous session stays on
+      // screen meanwhile (`pendingSessionId` drives the highlight only).
+      if (localRead()) {
+        const looked = await readLocalWithGuard(id);
+        // P1-1: a later click owns the epoch → drop this result entirely.
+        if (epoch !== selectionEpoch) return;
+        const current = get();
+        // The row can disappear (`session.deleted`) while we were reading.
+        if (!current.sessions[id]) {
+          if (current.pendingSessionId === id) set({ pendingSessionId: undefined });
           return;
         }
+        // P2-G: something else started a hydrate for this id while we probed —
+        // become B2 (switch only, never abort someone else's read).
+        if (historyHydrating.has(id)) {
+          set({ activeSessionId: id, pendingSessionId: undefined });
+          runSwitchSideEffects();
+          if (current.transport) void get().loadJobs(id);
+          return;
+        }
+        if (!looked.timedOut && looked.hit) {
+          // B3a — atomic set: activeSessionId + body + historyLoaded land in one
+          // write, so there is no tick with 「switched but empty」 (P2-D).
+          resetFirstFrame(id);
+          set((state) => ({
+            activeSessionId: id,
+            pendingSessionId: undefined,
+            ...localHistoryState(state, id, looked.hit as LocalHistory),
+          }));
+          runSwitchSideEffects();
+          touchLocalSession(looked.hit.provider, id);
+          void get().refreshLocalSync();
+          if (looked.elapsed > T_LOCAL_SLOW_MS) {
+            // Telemetry only (§10.3 #2): slow never changes the branch.
+            console.debug('firstFrame.localSlow', { id, ms: looked.elapsed });
+          }
+          return;
+        }
+        if (looked.timedOut) {
+          // P2-A: the guard fired → act as if the local layer had no body; the
+          // late result is stale. Not 「slow → skeleton」, but 「local miss」.
+          console.debug('firstFrame.localSlow', { id, ms: looked.elapsed, timedOut: true });
+        }
       }
-      if (!transport) return;
+
+      // B3b / B4: really switch now, then cancel the old session's in-flight
+      // read **before** the side effects (loadQueue goes through requests.run,
+      // so aborting after starting it would kill our own read — P2-C).
+      set({ activeSessionId: id, pendingSessionId: undefined });
+      const committed = get();
+      if (committed.transport && previous && previous !== id) requests.abortAll();
+      runSwitchSideEffects();
+      if (!committed.transport) return;
       // §5.1: opening a conversation pulls its jobs once; the capability gate
       // and the hidden-page gate live inside `loadJobs`.
       void get().loadJobs(id);
-      if (historyLoaded[id] || historyHydrating.has(id)) return;
-      // Hidden page: remember the intent, fetch when the user can see it.
-      if (!visible) return;
+      if (get().historyLoaded[id] || historyHydrating.has(id)) return;
+      // Hidden page (B5): remember the intent, fetch when the user can see it.
+      if (!get().visible) return;
       historyHydrating.add(id);
+      scheduleFirstFrameDeadline(id);
       try {
         set(await requests.run((signal) => hydrate(id, signal)));
-        // Back-fill **after** the merge lands: the console has the rows, and the
-        // next local read of this session is a hit. Local write only — no
-        // outbox, no gateway, the service is still the single writer.
+        resetFirstFrame(id);
+        // Back-fill **after** the merge lands: the next local read of this
+        // session is a hit. Local write only — no outbox, no gateway.
         backfillLocal(get(), id);
         // The cache grew by one body: keep 「本地已同步 N」 live for the UI.
         void get().refreshLocalSync();
       } catch (error) {
-        if (isAbortError(error)) return;
+        if (isAbortError(error)) {
+          resetFirstFrame(id);
+          return;
+        }
+        failFirstFrame(id, errorMessage(error));
         get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
       } finally {
         historyHydrating.delete(id);
+      }
+    },
+
+    retryFirstFrame: async (id) => {
+      if (!get().sessions[id]) return;
+      // §7.2 order: abort → forget the in-flight marker → clear state → re-arm →
+      // read. Skipping the marker delete would make `ensureHistory` a no-op.
+      requests.abortAll();
+      historyHydrating.delete(id);
+      resetFirstFrame(id);
+      if (get().activeSessionId === id) {
+        scheduleFirstFrameDeadline(id);
+        await get().ensureHistory(id);
+      } else {
+        await get().selectSession(id);
       }
     },
 
@@ -4620,6 +4913,9 @@ export const useStore = create<WebStore>()((set, get) => {
         ? (patch.activeSessionId ?? remaining[0])
         : state.activeSessionId;
       set({ ...patch, activeSessionId: nextActive });
+      // T696: a deleted session's clock / error / pending highlight go with it.
+      resetFirstFrame(id);
+      if (get().pendingSessionId === id) set({ pendingSessionId: undefined });
       // T656: a deleted row must not come back from the snapshot on reload.
       persistSessionSnapshot(get());
       // Opening the following session hydrates its newest page; deleting the

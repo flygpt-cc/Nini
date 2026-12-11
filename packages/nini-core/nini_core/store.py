@@ -50,10 +50,14 @@ log = logging.getLogger("nini_core.store")
 # `idx_parts_session_type` so the subagent tool-call rollup (contract §33) and
 # message-usage scans stop full-scanning `parts`. v8 adds `sessions.agent` — the
 # configured agent a session is bound to (ADR-0006), `NULL` for every session a
-# single-agent install ever writes. Migrations are additive only: an existing
-# v1..v7 database opens, gains the new columns/tables/indexes and is stamped v8
-# without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 9
+# single-agent install ever writes. v9 adds the `/consolelog` history table. v10
+# adds the three `console_calls` telemetry columns (first-token / monotonic
+# duration / provider id) the model-flow panels read; every column is nullable
+# so the 1,032 v9 rows keep their meaning and read back as `NULL`. Migrations
+# are additive only: an existing v1..v9 database opens, gains the new
+# columns/tables/indexes and is stamped v10 without touching a single row (see
+# `_migrate`).
+SCHEMA_VERSION = 10
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -283,6 +287,21 @@ _DDL_V9: list[str] = [
     " ON console_calls(session, started_at DESC)",
 ]
 
+_DDL_V10: list[str] = [
+    # Model-flow telemetry (2026-12-12, T691). Three nullable columns:
+    # `first_token_ms` is the first streaming delta's distance from `started`
+    # **in the monotonic clock** (never an absolute time: the only consumer is
+    # `duration - first_token`), `duration_ms` is the same monotonic total the
+    # in-memory record already carries (the row used to recompute it from two
+    # wall-clock ISO strings, which mixes clock domains), and `provider` is the
+    # provider id so `?provider=` can filter without reading a prefix hash.
+    # Old rows stay `NULL` — history cannot be backfilled, and the API reports
+    # `coverage.instrumented_from` instead of pretending otherwise.
+    "ALTER TABLE console_calls ADD COLUMN first_token_ms INTEGER",
+    "ALTER TABLE console_calls ADD COLUMN duration_ms INTEGER",
+    "ALTER TABLE console_calls ADD COLUMN provider TEXT",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -293,6 +312,7 @@ MIGRATIONS: dict[int, list[str]] = {
     7: _DDL_V7,
     8: _DDL_V8,
     9: _DDL_V9,
+    10: _DDL_V10,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -581,8 +601,30 @@ SEARCH_BIGRAM_BATCH_CHARS_MIN = 500
 #: it is deliberately not on a per-batch cadence).
 BIGRAM_IDLE_SLEEP_S = 0.25
 BIGRAM_REPAIR_INTERVAL_S = 300.0
-#: The indexed statement. Parameters: `?1` the MATCH phrase, `?2`/`?3` the
-#: keyset anchor (rank, rowid; both NULL on a first page), `?4` the row cap.
+#: The **title tier**, as SQL. `?2` is the query's `%literal%` LIKE pattern
+#: (built by :func:`_search_like_pattern`), and a session whose **title**
+#: contains the query sorts ahead of the rest: `0` for a title hit, `1` else.
+#:
+#: This is a *tier*, not a score offset. Measured on the 180-query set (T679,
+#: focus n=166): adding it as a leading sort key moved MRR by **+0.030**
+#: (95% paired-bootstrap CI [+0.009, +0.057]) while Recall@5 stayed flat
+#: (+0.006, CI [−0.002, +0.015]); a `rank + k*tier` variant is a different
+#: order and has not been measured, so it is not what this constant is.
+#:
+#: It is spelled once and the statement is built from it, so a test can assert
+#: `SEARCH_TITLE_TIER_SQL in SEARCH_MESSAGES_SQL` instead of retyping the CASE.
+SEARCH_TITLE_TIER_SQL = "CASE WHEN s.title LIKE ?2 ESCAPE '\\' THEN 0 ELSE 1 END"
+
+#: Identity of the ordering that :data:`SEARCH_TITLE_TIER_SQL` introduces. It
+#: travels **only** in the trigram page's cursor epoch: a cursor is a position
+#: in one ordering, so a page issued by the pre-tier order must not be resumed
+#: by the tiered one (its `(rank, rowid)` anchor has no tier to compare).
+#: A LIKE or bigram page keeps its epoch byte-for-byte — neither orders by tier.
+SEARCH_RANKER_TITLE_TIER = "ranker:v2-title"
+
+#: The indexed statement. Parameters: `?1` the MATCH phrase, `?2` the `%q%`
+#: pattern the title tier compares against, `?3`/`?4`/`?5` the keyset anchor
+#: (**tier, rank, rowid**; all NULL on a first page), `?6` the row cap.
 #:
 #: Two invariants make this pageable (T669; `LIMIT`/`OFFSET` is deliberately
 #: not used — an offset walk gets slower the deeper it goes and, under a
@@ -593,7 +635,10 @@ BIGRAM_REPAIR_INTERVAL_S = 300.0
 #:    (measured: 80 matching rows → 18 distinct bm25 values), so `ORDER BY rank`
 #:    alone leaves SQLite free to return tied rows in any order per statement —
 #:    which is how a strict `rank > cursor` page drops the rest of a tie group.
-#:    `(rank, parts.rowid)` is unique per row, so it is a stable keyset.
+#:    `(tier, rank, parts.rowid)` is unique per row, so it is a stable keyset.
+#:    The tier is *leading* on purpose: it is the whole point of the change, and
+#:    putting it after `rank` would make it a no-op (bm25 ties are the exception,
+#:    not the rule). Because it leads, the keyset has three keys, not two.
 #: 2. **One row per message.** A message can own several matching text parts
 #:    (a notice appended mid-turn); `ROW_NUMBER() … PARTITION BY message_id`
 #:    keeps its best part, so `has_more`/the cursor describe *messages*, and a
@@ -605,36 +650,58 @@ BIGRAM_REPAIR_INTERVAL_S = 300.0
 #: (`SEARCH p USING INTEGER PRIMARY KEY (rowid=?)`) instead of a second scan —
 #: `EXPLAIN QUERY PLAN` is asserted in the tests, and it still holds through
 #: the CTE (`SCAN ranked` is a scan of the materialised matches, never a
-#: `SCAN parts`).
-SEARCH_MESSAGES_SQL = """
+#: `SCAN parts`). The `LEFT JOIN sessions` that supplies the title is a second
+#: rowid lookup per match; measured as latency-neutral (T679's `A+join` control
+#: was byte-identical to `A` in every metric), and `LEFT` so a part whose
+#: session row is gone still ranks (at tier 1) instead of vanishing.
+_SEARCH_MESSAGES_TEMPLATE = """
 WITH matched AS (
     SELECT p.session AS session,
            p.message_id AS message_id,
            p.text AS body,
            bm25(search_parts_fts) AS rank,
-           p.rowid AS rowid
+           p.rowid AS rowid,
+           {tier} AS tier
       FROM search_parts_fts
       JOIN parts p ON p.rowid = search_parts_fts.rowid
+      LEFT JOIN sessions s ON s.id = p.session
      WHERE search_parts_fts MATCH ?1
 ),
 ranked AS (
-    SELECT session, message_id, body, rank, rowid,
-           ROW_NUMBER() OVER (PARTITION BY message_id ORDER BY rank, rowid) AS rn
+    SELECT session, message_id, body, rank, rowid, tier,
+           ROW_NUMBER() OVER (
+               PARTITION BY message_id ORDER BY tier, rank, rowid
+           ) AS rn
       FROM matched
 )
-SELECT session, message_id, body, rank, rowid
+SELECT session, message_id, body, rank, rowid, tier
   FROM ranked
  WHERE rn = 1
-   AND (?2 IS NULL OR rank > ?2 OR (rank = ?2 AND rowid > ?3))
- ORDER BY rank, rowid
- LIMIT ?4
+   AND (
+           ?3 IS NULL
+        OR tier > ?3
+        OR (tier = ?3 AND (rank > ?4 OR (rank = ?4 AND rowid > ?5)))
+       )
+ ORDER BY tier, rank, rowid
+ LIMIT ?6
 """
+
+
+def search_messages_sql() -> str:
+    """The trigram page: title tier, then bm25, then `parts.rowid`."""
+    return _SEARCH_MESSAGES_TEMPLATE.format(tier=SEARCH_TITLE_TIER_SQL)
+
+
+#: Module-level constant because the eval script reads statements off this
+#: module by name (`scripts/eval/search/eval_search_rank.py`).
+SEARCH_MESSAGES_SQL = search_messages_sql()
 
 #: The degraded statement: no index, newest first (a `rowid DESC` walk can stop
 #: as soon as `LIMIT` hits land; an unanchored LIKE cannot seek either way).
-#: Same four parameters as :data:`SEARCH_MESSAGES_SQL` so the store has one
-#: call shape; `?2` (the rank anchor) is unused here because a LIKE page has no
-#: ranking — its keyset is `parts.rowid` alone, descending. The
+#: Parameters: `?1` the `%q%` pattern, `?2` unused (the trigram page's rank
+#: anchor; kept so the store has one call shape), `?3` the `rowid` anchor, `?4`
+#: the row cap. A LIKE page has no ranking — its keyset is `parts.rowid` alone,
+#: descending. The
 #: `ROW_NUMBER()` representative is the message's **newest** matching part, which
 #: keeps the LIKE cursor consistent with the `rowid DESC` order.
 #:
@@ -985,11 +1052,17 @@ SEARCH_RESTART_UNREADABLE = "cursor_unreadable"
 #:
 #:   ``{"query": str, "mode": str, "epoch": str, "rank": float, "rowid": int}``
 #:
+#: plus ``"tier": int`` on a **trigram** page (T682): the tier is the leading
+#: sort key there, so the anchor needs all three of `(tier, rank, rowid)`. A
+#: LIKE/bigram/memory page has no tier and emits no key — their cursors stay
+#: byte-identical to the pre-T682 shape.
+#:
 #: `mode` is the answering path (`fts5` / `like` / `bigram` / `memory`): a cursor
 #: from one is never a page of the other. `bigram` (T683) never leaves the
 #: cursor — `/api/info.mode` keeps its three values. `epoch` is the index
 #: high-water mark (:meth:`SqliteStore._search_epoch`) — see the note there for
-#: why `built_upto` alone is not enough.
+#: why `built_upto` alone is not enough, and why the trigram epoch also carries
+#: the ranker tag.
 SearchCursor = dict[str, Any]
 
 
@@ -1052,11 +1125,18 @@ def _page_search_rows(
     """Shape one page of already-deduplicated rows: `(items, has_more, last_key)`.
 
     `rows` comes from a statement that guarantees **one row per message** and a
-    total order (`(rank, rowid)`, or `rowid DESC` for a LIKE page), and is
-    fetched with `limit + 1` rows. That extra row is the whole `has_more`
-    answer — no candidate factor, no over-fetch guess: if it exists there is
-    another message after this page, and `last_key` (the `(rank, rowid)` of the
-    last row *kept*) is exactly where the next page resumes.
+    total order (`(tier, rank, rowid)` on the trigram page, `(rank, rowid)` on
+    the bigram one, `rowid DESC` for a LIKE page), and is fetched with `limit + 1`
+    rows. That extra row is the whole `has_more` answer — no candidate factor, no
+    over-fetch guess: if it exists there is another message after this page, and
+    `last_key` (the full sort key of the last row *kept*) is exactly where the
+    next page resumes.
+
+    `last_key` carries `tier` **only when the row has one** (the trigram page
+    since T682); a LIKE/bigram/memory row has no such column, and inventing a
+    `None` there would change those cursors' bytes for no reason. Its absence is
+    also the signal the store uses to restart a pre-tier trigram cursor instead
+    of resuming it on `(rank, rowid)` alone.
 
     A row with no message/session cannot be opened by a client and is skipped;
     it must not become `last_key`, or the next page would start past a row the
@@ -1081,6 +1161,8 @@ def _page_search_rows(
             }
         )
         last_key = {"rank": float(row["rank"] or 0.0), "rowid": int(row["rowid"])}
+        if "tier" in row.keys():
+            last_key["tier"] = int(row["tier"])
     return items, False, last_key
 
 
@@ -1151,6 +1233,12 @@ def _parse_search_cursor(raw: Any) -> dict[str, Any] | None:
     the caller's business (`query`/`mode`/`epoch` are compared there). Anything
     partial, mistyped or extra is rejected wholesale — a half-understood cursor
     is how paging silently skips rows.
+
+    `tier` is **optional** and only a trigram page emits it (T682): the payload
+    is otherwise byte-identical, so a LIKE or bigram cursor keeps its exact old
+    shape. A payload that *does* carry one must carry an integer, and it is
+    surfaced as `tier` so :meth:`SqliteStore.search_messages` can tell a tiered
+    anchor from a pre-tier one — the latter has to restart, never be resumed.
     """
     if not isinstance(raw, dict):
         return None
@@ -1159,23 +1247,37 @@ def _parse_search_cursor(raw: Any) -> dict[str, Any] | None:
     epoch = raw.get("epoch")
     rank = raw.get("rank")
     rowid = raw.get("rowid")
+    tier = raw.get("tier")
     if not isinstance(query, str) or not isinstance(mode, str) or not isinstance(epoch, str):
         return None
     if isinstance(rank, bool) or not isinstance(rank, (int, float)):
         return None
     if isinstance(rowid, bool) or not isinstance(rowid, int):
         return None
-    return {
+    if tier is not None and (isinstance(tier, bool) or not isinstance(tier, int)):
+        return None
+    parsed: dict[str, Any] = {
         "query": query,
         "mode": mode,
         "epoch": epoch,
         "rank": float(rank),
         "rowid": int(rowid),
     }
+    if tier is not None:
+        parsed["tier"] = int(tier)
+    return parsed
 
 
-def statements_for(version: int, session_columns: set[str]) -> list[str]:
+def statements_for(version: int, columns: Mapping[str, set[str]]) -> list[str]:
     """`MIGRATIONS[version]`, minus `ADD COLUMN`s whose column already exists.
+
+    *columns* maps a table name to its current column set (`PRAGMA table_info`
+    of every table a migration may `ALTER`). A database can legitimately carry
+    a column while still stamped one version lower (a hand-fixed file, a
+    split-brain backup, or a resumed upgrade), and `ALTER TABLE ... ADD COLUMN`
+    is not idempotent — replaying it aborts the whole migration. Guarding on
+    ``(table, column)`` rather than "sessions only" is what lets v10 add the
+    three `console_calls` columns safely.
 
     Shared by the async store migration and the offline v5 merge
     (:mod:`nini_core.migrate`), so both use exactly one definition of what a
@@ -1183,8 +1285,8 @@ def statements_for(version: int, session_columns: set[str]) -> list[str]:
     """
     statements: list[str] = []
     for statement in MIGRATIONS[version]:
-        match = _ADD_SESSION_COLUMN_RE.match(statement.strip())
-        if match and match.group(1) in session_columns:
+        match = _ADD_COLUMN_RE.match(statement.strip())
+        if match and match.group(2) in columns.get(match.group(1), set()):
             continue
         statements.append(statement)
     return statements
@@ -1207,9 +1309,11 @@ _SESSION_FIELDS = {
 }
 _MESSAGE_FIELDS = {"content", "role", "data", "created_at"}
 
-#: ``ALTER TABLE sessions ADD COLUMN <name>`` — the statements that are not
+#: ``ALTER TABLE <table> ADD COLUMN <name>`` — the statements that are not
 #: idempotent and therefore must be skipped when the column already exists.
-_ADD_SESSION_COLUMN_RE = re.compile(r"ALTER TABLE sessions ADD COLUMN (\w+)")
+#: Every table is captured (v10 adds `console_calls` columns, not only v4's
+#: `sessions.pinned_at`), so the guard is keyed by ``(table, column)``.
+_ADD_COLUMN_RE = re.compile(r"ALTER TABLE (\w+) ADD COLUMN (\w+)")
 
 
 def _dumps(value: Any) -> str:
@@ -1251,6 +1355,7 @@ def _memory_console_row(row: dict[str, Any]) -> dict[str, Any]:
     usage = dict(data.get("usage") or {})
     tokens_in = int(usage.get("input") or 0)
     cached = int(usage.get("cached") or 0)
+    stored_duration = data.get("duration_ms")
     record = {
         "id": data["id"],
         "at": data.get("started_at"),
@@ -1264,11 +1369,21 @@ def _memory_console_row(row: dict[str, Any]) -> dict[str, Any]:
         "usage": usage,
         "response": dict(data.get("response") or {}),
         "cache_hit_rate": (cached / tokens_in) if tokens_in else None,
-        "duration_ms": _console_duration_ms(data.get("started_at"), data.get("finished_at")),
+        "duration_ms": (
+            max(0, int(stored_duration))
+            if stored_duration is not None
+            else _console_duration_ms(data.get("started_at"), data.get("finished_at"))
+        ),
         "source": "memory",
     }
     if data.get("error"):
         record["error"] = data["error"]
+    # v10 telemetry — absent for a row written before it existed (same rule as
+    # `error`: the key simply does not appear rather than showing a fake 0).
+    if data.get("first_token_ms") is not None:
+        record["first_token_ms"] = max(0, int(data["first_token_ms"]))
+    if data.get("provider"):
+        record["provider"] = str(data["provider"])
     return record
 
 
@@ -1771,7 +1886,7 @@ class SqliteStore:
                     await self.db.execute("COMMIT")
                     current = locked_version
                     continue
-                for statement in self._statements_for(version, await self._session_columns()):
+                for statement in self._statements_for(version, await self._migration_columns()):
                     await self.db.execute(statement)
                 await self.db.execute(f"PRAGMA user_version={version}")
                 await self.db.execute("COMMIT")
@@ -2444,8 +2559,8 @@ class SqliteStore:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(stop.wait(), timeout=BIGRAM_IDLE_SLEEP_S)
 
-    async def _search_epoch(self, *, bigram: bool = False) -> str:
-        """The index high-water mark a cursor is pinned to (T669, T672).
+    async def _search_epoch(self, *, bigram: bool = False, title_tier: bool = False) -> str:
+        """The index high-water mark a cursor is pinned to (T669, T672, T682).
 
         Three numbers, because none alone is enough:
 
@@ -2477,13 +2592,23 @@ class SqliteStore:
         `MAX(parts.rowid)` moves when a part is *queued*, which is before the
         index has changed. `applied_seq` moves exactly when a batch changed an
         index row, i.e. exactly when the bm25 denominators did.
+
+        A **trigram** page appends the ranker identity (`title_tier`, T682)
+        because the tier is a *leading* sort key: a cursor from before it has
+        `(rank, rowid)` and no tier, and resuming that on the tiered order would
+        skip every row of the lower tier that sorts before the anchor. The tag
+        is appended **only** on this path — LIKE and bigram pages must keep the
+        exact epoch they had, or every cursor they issued yesterday would
+        restart today for a change that does not touch them.
         """
         built = await self._search_built_upto()
         top = await self._max_parts_rowid()
         base = f"{self.search_flavor}:{built}:{top}"
-        if not bigram:
-            return base
-        return f"{base}:{SEARCH_BIGRAM_FLAVOR}:{await self._bigram_applied_seq()}"
+        if bigram:
+            return f"{base}:{SEARCH_BIGRAM_FLAVOR}:{await self._bigram_applied_seq()}"
+        if title_tier:
+            return f"{base}:{SEARCH_RANKER_TITLE_TIER}"
+        return base
 
     async def _max_parts_rowid(self) -> int:
         cursor = await self.db.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {SEARCH_SOURCE}")
@@ -2526,17 +2651,23 @@ class SqliteStore:
 
         Paging (T669): `cursor` is the payload of the previous page's
         `cursor` field (opaque to the caller, a plain dict here). The page
-        resumes **strictly after** the `(rank, parts.rowid)` of the last row it
-        returned — never with `OFFSET`, which gets slower per page and, on a
-        mutating index, repeats or drops rows.
+        resumes **strictly after** the `(tier, rank, parts.rowid)` of the last
+        row it returned — never with `OFFSET`, which gets slower per page and, on
+        a mutating index, repeats or drops rows.
 
         A cursor that no longer applies is **said out loud**, never silently
         misused: another query → `restart_reason="query_changed"`; a rebuilt or
-        grown index, or a cursor from the other answering path (fts5 ↔ LIKE) →
-        `"index_changed"`; a payload that does not even parse →
-        `"cursor_unreadable"`. Each of those answers **page 1** with
+        grown index, a cursor from the other answering path (fts5 ↔ LIKE), or a
+        **pre-tier** trigram cursor (no `tier` anchor, so it cannot be placed in
+        the tiered order) → `"index_changed"`; a payload that does not even
+        parse → `"cursor_unreadable"`. Each of those answers **page 1** with
         `restarted: True`. A missing/empty cursor is an ordinary first page and
         leaves `restarted` False.
+
+        The trigram page orders by **title tier first** (T682): a session whose
+        title contains the query precedes sessions that only match in the body,
+        and bm25 orders inside each tier. That ordering, and therefore the
+        cursor's leading `tier` key, exists on this path only.
 
         `degraded`/`degraded_reason` describe the answering path: the index
         (`False`/`None`), trigram's 3-character floor (`"short_query"`), a build
@@ -2591,10 +2722,11 @@ class SqliteStore:
                 if self.search_mode == "fts5"
                 else SEARCH_DEGRADED_NO_FTS5
             )
-        epoch = await self._search_epoch(bigram=use_bigram)
+        epoch = await self._search_epoch(bigram=use_bigram, title_tier=use_index)
 
         restarted = False
         restart_reason = None
+        after_tier: int | None = None
         after_rank: float | None = None
         after_rowid: int | None = None
         if cursor is not None:
@@ -2607,7 +2739,17 @@ class SqliteStore:
                 restarted, restart_reason = True, SEARCH_RESTART_QUERY_CHANGED
             elif parsed["mode"] != mode or parsed["epoch"] != epoch:
                 restarted, restart_reason = True, SEARCH_RESTART_INDEX_CHANGED
+            elif use_index and parsed.get("tier") is None:
+                # A trigram cursor from before the title tier: it anchors on
+                # `(rank, rowid)`, and the tiered order is led by `tier`. There
+                # is no honest way to place it ("which tier was the row in?"),
+                # and guessing one would silently skip the other tier. The epoch
+                # above already covers this (the ranker tag is new); this branch
+                # is the second lock, for a hand-built payload that copied the
+                # current epoch but omitted the key.
+                restarted, restart_reason = True, SEARCH_RESTART_INDEX_CHANGED
             else:
+                after_tier = parsed.get("tier")
                 after_rank, after_rowid = parsed["rank"], parsed["rowid"]
 
         page_params: tuple[Any, ...]
@@ -2634,11 +2776,13 @@ class SqliteStore:
                 degraded_reason = SEARCH_DEGRADED_LIKE_FALLBACK
                 if cursor is not None:
                     restarted, restart_reason = True, SEARCH_RESTART_INDEX_CHANGED
-                after_rank, after_rowid = None, None
+                after_tier, after_rank, after_rowid = None, None, None
                 epoch = await self._search_epoch(bigram=False)
         if use_index:
             page_params = (
                 _search_phrase(needle),
+                _search_like_pattern(needle),
+                after_tier,
                 after_rank,
                 after_rowid,
                 capped + 1,
@@ -2649,8 +2793,10 @@ class SqliteStore:
                 # A damaged/absent index entry can fail one query but not the
                 # search feature: answer it from the LIKE scan, say so, and
                 # stop trusting the index for the rest of this process (the
-                # next page then computes the same `mode`, so a cursor issued
-                # by this page still resumes instead of restarting forever).
+                # next page then computes the same `mode` *and* the same epoch,
+                # so a cursor issued by this page still resumes instead of
+                # restarting forever — the trigram epoch carries the ranker tag,
+                # the LIKE one does not, so it has to be recomputed here too).
                 log.warning("fts query failed (%s); /api/search downgrades to LIKE", exc)
                 self.search_mode = "like"
                 mode = "like"
@@ -2660,8 +2806,9 @@ class SqliteStore:
                     # ranks that just stopped working; without a cursor this is
                     # simply page 1 and nothing "restarted".
                     restarted, restart_reason = True, SEARCH_RESTART_INDEX_CHANGED
-                after_rank, after_rowid = None, None
+                after_tier, after_rank, after_rowid = None, None, None
                 use_index = False
+                epoch = await self._search_epoch(bigram=False)
         if not use_index and not use_bigram:
             page_params = (_search_like_pattern(needle), after_rank, after_rowid, capped + 1)
             rows = await self._search_rows(search_like_sql(self.index_reasoning), page_params)
@@ -2676,6 +2823,10 @@ class SqliteStore:
                 "rank": last_key["rank"],
                 "rowid": last_key["rowid"],
             }
+            if last_key.get("tier") is not None:
+                # Only the trigram page has a tier; adding the key elsewhere
+                # would change the LIKE/bigram cursor's bytes for nothing.
+                next_cursor["tier"] = int(last_key["tier"])
         return {
             "items": items,
             "has_more": has_more,
@@ -2791,20 +2942,36 @@ class SqliteStore:
             "built_upto": built_upto,
         }
 
-    async def _session_columns(self) -> set[str]:
-        """Column names of `sessions` (the v4 guard: `ADD COLUMN` is not idempotent)."""
-        cursor = await self.db.execute("PRAGMA table_info(sessions)")
+    async def _table_columns(self, table: str) -> set[str]:
+        """Column names of *table* (empty when the table does not exist yet)."""
+        cursor = await self.db.execute(f"PRAGMA table_info({table})")
         return {str(row[1]) for row in await cursor.fetchall()}
 
+    async def _session_columns(self) -> set[str]:
+        """Column names of `sessions` (the v4 guard: `ADD COLUMN` is not idempotent)."""
+        return await self._table_columns("sessions")
+
+    async def _console_columns(self) -> set[str]:
+        """Column names of `console_calls` (the v10 guard, same reason)."""
+        return await self._table_columns("console_calls")
+
+    async def _migration_columns(self) -> dict[str, set[str]]:
+        """Every table a migration may `ALTER` → its current columns."""
+        return {
+            "sessions": await self._session_columns(),
+            "console_calls": await self._console_columns(),
+        }
+
     @staticmethod
-    def _statements_for(version: int, columns: set[str]) -> list[str]:
+    def _statements_for(version: int, columns: Mapping[str, set[str]]) -> list[str]:
         """Migration statements for `version`, minus ones whose end state exists.
 
         A database can legitimately carry a column while still stamped one
         version lower (a hand-fixed file, a split-brain backup, or a resumed
-        v3→v4→v5 upgrade). Re-running ``ALTER TABLE ... ADD COLUMN`` would abort
-        the migration, so every added session column is checked with
-        ``PRAGMA table_info`` first (v4 `pinned_at`; v5 `project_id`/`path`).
+        upgrade). Re-running ``ALTER TABLE ... ADD COLUMN`` would abort the
+        migration, so every added column is checked with ``PRAGMA table_info``
+        first — v4 `sessions.pinned_at`, v5 `sessions.project_id`/`path`, and
+        v10's three `console_calls` telemetry columns.
         """
         return statements_for(version, columns)
 
@@ -3591,7 +3758,8 @@ class SqliteStore:
             await self.db.execute(
                 "INSERT OR REPLACE INTO console_calls(call_id, session, turn, model,"
                 " started_at, finished_at, request_json, prefix_json, usage_json,"
-                " response_json, error) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                " response_json, error, first_token_ms, duration_ms, provider)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     row["id"],
                     row["session"],
@@ -3604,6 +3772,9 @@ class SqliteStore:
                     _dumps(row.get("usage")),
                     _dumps(row.get("response")),
                     row.get("error"),
+                    row.get("first_token_ms"),
+                    row.get("duration_ms"),
+                    row.get("provider"),
                 ),
             )
             await self.db.execute(
@@ -3657,7 +3828,14 @@ class SqliteStore:
         tokens_in = int(usage.get("input") or 0)
         cached = int(usage.get("cached") or 0)
         started, finished = data.get("started_at"), data.get("finished_at")
-        duration_ms = _console_duration_ms(started, finished)
+        # v10 stores the monotonic duration; a pre-v10 row has `NULL` and falls
+        # back to the wall-clock ISO difference (the only number it ever had).
+        stored_duration = data.get("duration_ms")
+        duration_ms = (
+            max(0, int(stored_duration))
+            if stored_duration is not None
+            else _console_duration_ms(started, finished)
+        )
         record: dict[str, Any] = {
             "id": data["call_id"],
             "at": started,
@@ -3676,6 +3854,10 @@ class SqliteStore:
         }
         if data.get("error"):
             record["error"] = data["error"]
+        if data.get("first_token_ms") is not None:
+            record["first_token_ms"] = max(0, int(data["first_token_ms"]))
+        if data.get("provider"):
+            record["provider"] = str(data["provider"])
         return record
 
     # -- permissions -------------------------------------------------------

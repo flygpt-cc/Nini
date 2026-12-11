@@ -121,6 +121,9 @@ export function SessionList({
   const order = useStore((state) => state.sessionOrder);
   const pinnedIds = useStore((state) => state.pinnedIds);
   const activeId = useStore((state) => state.activeSessionId);
+  // T696 §4.3: the deferred switch (B3) highlights the target row immediately —
+  // this is the *only* consumer of `pendingSessionId`; content never reads it.
+  const pendingId = useStore((state) => state.pendingSessionId);
   const selectSession = useStore((state) => state.selectSession);
   const newSession = useStore((state) => state.newSession);
   const deleteSession = useStore((state) => state.deleteSession);
@@ -706,7 +709,7 @@ export function SessionList({
                 {group.items.map((session) => {
                   const sessionProject = projectNameOf(session.cwd);
                   const pinned = isPinnedSession(session);
-                  const active = session.id === activeId;
+                  const active = session.id === activeId || session.id === pendingId;
                   const rowPin = rowCanPin(session);
                   const rowRename = rowCanRename(session);
                   const summary = hasSessionAgentCap(agents, session, 'sessions.subagents')

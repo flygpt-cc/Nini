@@ -72,11 +72,6 @@ import { LoopDivider } from './LoopChip';
 const EMPTY_IDS: string[] = [];
 /** A stable empty list when the open session has no background jobs. */
 const EMPTY_JOBS: ShellJobLike[] = [];
-/**
- * 2026-12-11: 未读到这一页时先画的骨架行（3–4 条，见 `transcriptPlaceholder`）。
- * key 用固定字符串，避免 `map(index)` 之类的随机 key 警告。
- */
-const SKELETON_ROWS = ['a', 'b', 'c'] as const;
 
 /* ------------------------------------------------ 「继续」在途锁（缺陷 B）
  * 2026-12-10：`continuePaused` 旧实现只判 `if (!paused) return;`，按钮禁用态又只看
@@ -716,15 +711,25 @@ export function ChatView({
   const historyReady = useStore((state) =>
     state.activeSessionId ? state.historyLoaded[state.activeSessionId] === true : false,
   );
-  // 2026-12-11 用户要求：「进入对话页把加载逻辑去掉」。三态见
-  // `lib/transcriptPlaceholder.ts`：有消息 → 直接渲染；没读到 → 骨架；读完了
-  // 确实为空 → `empty.messages`；T656 补第四态：连接已断且本地没缓存 → 明确
-  // 文案（骨架会一直转下去）。整屏 `chat-loading` 空态不再存在。
+  // 2026-12-11 用户要求：「进入对话页把加载逻辑去掉」。六态见
+  // `lib/transcriptPlaceholder.ts`（T696 §7.1）：有消息 → 直接渲染；没读到 →
+  // 骨架；读完了确实为空 → `empty.messages`；T656 离线 → 明确文案；T696 补
+  // `failed`（本次读有错因）与 `stalled`（等太久）——两者都停止画骨架条，
+  // 只留一行文案 + 重试。判据函数是唯一真相，这里只传参。
   const offline = useStore((state) => state.status === 'error');
+  const historyError = useStore((state) =>
+    state.activeSessionId ? state.historyError[state.activeSessionId] : undefined,
+  );
+  const stalled = useStore((state) =>
+    state.activeSessionId ? state.firstFrame[state.activeSessionId]?.stalled === true : false,
+  );
+  const retryFirstFrame = useStore((state) => state.retryFirstFrame);
   const placeholder = transcriptPlaceholder({
     messageCount: messageIds.length,
     historyReady,
     offline,
+    failed: Boolean(historyError),
+    stalled,
   });
   // Safety net: a conversation opened while the page was hidden never read its
   // first page, and nothing else would retry — ask for it as soon as we can see.
@@ -1392,9 +1397,9 @@ export function ChatView({
           </div>
         )}
         {placeholder === 'skeleton' ? (
-          // 2026-12-11 用户要求：点会话进对话页不再给一整屏「加载中」空态。
-          // 这一页还没读到时先给骨架行，第一帧就有内容形状；缓存命中的会话走
-          // `content` 分支直接渲染 store 里的消息，既不空一帧也不发请求。
+          // T696 §8：骨架与真实消息**同构** —— 4 块 A/U 交替、880px 栏宽、14px
+          // 段距、无动画。容器不加 padding（内边距复用 `.chat-scroll`），色块静态、
+          // 无 shimmer，保证截图/回归稳定。`aria-hidden` 装饰性占位。
           <div
             className="chat-skeleton"
             data-testid="chat-skeleton"
@@ -1402,14 +1407,85 @@ export function ChatView({
             aria-busy="true"
             aria-label={t('chat.loading')}
           >
-            {SKELETON_ROWS.map((row, index) => (
-              <div
-                key={row}
-                className={clsx('chat-skeleton-row', index % 2 === 1 && 'is-short')}
-                data-testid="chat-skeleton-row"
-                aria-hidden="true"
-              />
-            ))}
+            <div
+              className="chat-skeleton-block"
+              data-role="assistant"
+              data-testid="chat-skeleton-block"
+              aria-hidden="true"
+            >
+              <span className="chat-skeleton-role" />
+              <div className="chat-skeleton-lines">
+                <span className="chat-skeleton-line" style={{ width: '100%' }} />
+                <span className="chat-skeleton-line" style={{ width: '86%' }} />
+                <span className="chat-skeleton-line" style={{ width: '62%' }} />
+              </div>
+            </div>
+            <div
+              className="chat-skeleton-block"
+              data-role="user"
+              data-testid="chat-skeleton-block"
+              aria-hidden="true"
+            >
+              <div className="chat-skeleton-bubble">
+                <span className="chat-skeleton-line" style={{ width: '100%' }} />
+                <span className="chat-skeleton-line" style={{ width: '70%' }} />
+              </div>
+            </div>
+            <div
+              className="chat-skeleton-block"
+              data-role="assistant"
+              data-testid="chat-skeleton-block"
+              aria-hidden="true"
+            >
+              <span className="chat-skeleton-role" />
+              <div className="chat-skeleton-lines">
+                <span className="chat-skeleton-line" style={{ width: '100%' }} />
+                <span className="chat-skeleton-line" style={{ width: '94%' }} />
+                <span className="chat-skeleton-line" style={{ width: '88%' }} />
+                <span className="chat-skeleton-line" style={{ width: '48%' }} />
+              </div>
+            </div>
+            <div
+              className="chat-skeleton-block"
+              data-role="user"
+              data-testid="chat-skeleton-block"
+              aria-hidden="true"
+            >
+              <div className="chat-skeleton-bubble">
+                <span className="chat-skeleton-line" style={{ width: '100%' }} />
+              </div>
+            </div>
+          </div>
+        ) : placeholder === 'stalled' ? (
+          // T696 §7.2：等太久（store 的 4s 计时器到点）—— 停止画骨架条，只留一行
+          // 文案 + 重试（一次重试只发 1 个请求）。
+          <div className="empty" data-testid="chat-first-frame-stalled">
+            <p className="muted">{t('chat.firstFrame.stalled')}</p>
+            <button
+              type="button"
+              className="btn small ghost"
+              data-testid="chat-first-frame-retry"
+              onClick={() => {
+                if (session?.id) void retryFirstFrame(session.id);
+              }}
+            >
+              {t('chat.firstFrame.retry')}
+            </button>
+          </div>
+        ) : placeholder === 'failed' ? (
+          // T696 §7.1：本次读有明确错因 —— 失败优先于超时，同样只留文案 + 重试。
+          <div className="empty" data-testid="chat-first-frame-failed">
+            <p className="muted">{t('chat.firstFrame.failed')}</p>
+            <button
+              type="button"
+              className="btn small ghost"
+              data-testid="chat-first-frame-retry"
+              onClick={() => {
+                if (session?.id) void retryFirstFrame(session.id);
+              }}
+            >
+              {t('chat.firstFrame.retry')}
+            </button>
           </div>
         ) : placeholder === 'offline' ? (
           // T656：离线且本地没缓存这段会话 —— 给一句明确的话，而不是一个会一直

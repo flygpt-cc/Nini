@@ -2600,6 +2600,13 @@ class Agent:
             started_at=started_at,
         )
         error_code: str | None = None
+        # T691: the first streaming delta of any kind (text, reasoning, or a
+        # tool call) anchors the "time to first token". It must be captured
+        # here rather than inferred later: only the stream knows when the
+        # provider actually started producing, and `Done` for an empty answer
+        # or a failed call must leave it `None` (never a 0 fallback — that
+        # would draw a completely failed call as "instant first token").
+        first_token_at: float | None = None
         # Live window: announce the request *before* it goes out, so a client can
         # show "生成中…" and the prefix attribution while the model streams. An
         # observability publish must never fail the turn.
@@ -2632,6 +2639,13 @@ class Agent:
                         turn_id=turn_id or None,
                         step=int(turn.get("steps") or 0),
                     )
+                # First delta of any class (T691) — recorded before the payload
+                # checks below, because an empty `TextDelta` still proves the
+                # provider has begun streaming.
+                if first_token_at is None and isinstance(
+                    event, (TextDelta, ReasoningDelta, ToolCallDelta)
+                ):
+                    first_token_at = time.monotonic()
                 if isinstance(event, TextDelta):
                     if not event.text:
                         continue
@@ -2709,6 +2723,14 @@ class Agent:
             raise
         finally:
             duration_ms = max(0, int((time.monotonic() - started) * 1000))
+            # Same clock domain as `duration_ms` (both `time.monotonic()`
+            # deltas), so `duration_ms - first_token_ms` is a real elapsed time
+            # and never mixes wall-clock with monotonic. `None` when no delta
+            # ever arrived (non-streaming provider, `ErrorEvent`, a failure
+            # after a retry): the row still lands, the column stays NULL.
+            first_token_ms = (
+                None if first_token_at is None else max(0, int((first_token_at - started) * 1000))
+            )
             self._finish_console_call(
                 session_id,
                 record,
@@ -2722,7 +2744,13 @@ class Agent:
             # History survives a restart (v9 `console_calls`): only finished
             # calls are written, `INSERT OR REPLACE` keeps a retry idempotent and
             # the store prunes the session to 500 rows in the same transaction.
-            await self._persist_console_call(session_id, public)
+            await self._persist_console_call(
+                session_id,
+                public,
+                duration_ms=duration_ms,
+                first_token_ms=first_token_ms,
+                provider=str(prefix_snapshot.get("provider") or "") or None,
+            )
             try:
                 await self.bus.publish(
                     "console.call.finished",
@@ -2758,7 +2786,15 @@ class Agent:
         self._state[session_id]["tool_calls"] = len(tool_calls)
         return "".join(chunks), usage, tool_calls
 
-    async def _persist_console_call(self, session_id: str, record: dict[str, Any]) -> None:
+    async def _persist_console_call(
+        self,
+        session_id: str,
+        record: dict[str, Any],
+        *,
+        duration_ms: int | None = None,
+        first_token_ms: int | None = None,
+        provider: str | None = None,
+    ) -> None:
         """Write one finished call to the store; a debug log must never kill a turn."""
         save = getattr(self.store, "save_console_call", None)
         if not callable(save):
@@ -2775,6 +2811,12 @@ class Agent:
             "usage": record.get("usage") or {},
             "response": record.get("response") or {},
             "error": record.get("error"),
+            # v10 telemetry (T691). All three are optional: a caller that never
+            # sampled them writes `NULL`, which is exactly what a pre-v10 row
+            # looks like — the panels report that as "not instrumented yet".
+            "first_token_ms": first_token_ms,
+            "duration_ms": duration_ms if duration_ms is not None else record.get("duration_ms"),
+            "provider": provider,
         }
         try:
             await save(row)

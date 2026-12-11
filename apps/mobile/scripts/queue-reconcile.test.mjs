@@ -187,7 +187,16 @@ test('resume() refreshes the open conversation queue', () => {
 /* -------------------------------------------------------------------------- */
 
 test('a reconnect refreshes the open conversation queue', () => {
-  const block = segment(PROVIDER, 'const startEvents = useCallback(', '[handleEvent, handlePhase, reportError],', 'startEvents');
+  // `runLocalReplay` joined the deps when T666 routed offline deletes through
+  // the outbox (d5120b7a); this guard is only a slice boundary, so it has to
+  // follow the real array — hence the explicit assertion below.
+  const block = segment(
+    PROVIDER,
+    'const startEvents = useCallback(',
+    '[handleEvent, handlePhase, reportError, runLocalReplay],',
+    'startEvents',
+  );
+  assert.match(block, /void runLocalReplay\(\);/);
   // Every connection gets a hello; only the later one is a reconnect.
   assert.match(block, /onHello: \(\) => \{/);
   assert.match(block, /if \(!helloSeenRef\.current\) \{\n\s+helloSeenRef\.current = true;\n\s+return;/);

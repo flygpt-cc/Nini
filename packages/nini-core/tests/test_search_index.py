@@ -325,11 +325,12 @@ async def test_memory_store_pages_without_repeating_a_message(tmp_path) -> None:
 async def test_plan_is_an_index_lookup_not_a_table_scan(tmp_path) -> None:
     store = await make_store(tmp_path)
     await store.upsert_part(part("p1", "plan check"))
-    # `(phrase, after_rank, after_rowid, limit)` — a first page anchors nothing
-    # (T669). The ROW_NUMBER() CTE and the keyset condition must not degrade the
-    # hit's metadata lookup into a second table walk.
+    # `(phrase, tier pattern, after_tier, after_rank, after_rowid, limit)` — a
+    # first page anchors nothing (T682: the title tier leads, so the anchor is
+    # three keys). The ROW_NUMBER() CTE and the keyset condition must not
+    # degrade the hit's metadata lookup into a second table walk.
     cursor = await store.db.execute(
-        "EXPLAIN QUERY PLAN " + SEARCH_MESSAGES_SQL, ('"plan"', None, None, 5)
+        "EXPLAIN QUERY PLAN " + SEARCH_MESSAGES_SQL, ('"plan"', "%plan%", None, None, None, 5)
     )
     plan = [str(row[3]) for row in await cursor.fetchall()]
     assert "search_parts_fts" in " | ".join(plan)

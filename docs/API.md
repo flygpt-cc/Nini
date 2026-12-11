@@ -404,7 +404,89 @@ Authorization: Bearer <token>
 能力位：`GET /api/info` 的 `capabilities` 含 `insights.context` 时该端点才可用。
 **adapter 模式下不声明**——事件在远端 adapter 里，本地聚合出来的是别人的日志，宁可不说。
 
-### 6.3 工作区身份文件（`identity`）
+### 6.3 聚合接口 `GET /api/insights/model`（模型流速，schema v10）
+
+只读，回答一个问题：**模型这几天是变快还是变慢了，慢在哪一段**（首字 / 生成 / 收尾 /
+上下文膨胀 / 错误）。数据源是 `console_calls`（一次模型调用一行，v9 建表；v10 补三个列，
+见 §23.5），按 `started_at` 的 **UTC 日**聚合。
+
+```
+GET /api/insights/model?days=20&provider=<provider-id>
+Authorization: Bearer <token>
+```
+
+| 参数 | 默认 | 范围 | 说明 |
+| --- | --- | --- | --- |
+| `days` | `7` | 1–90 | 时间窗（越界 422 `unprocessable`） |
+| `provider` | 无 | — | 可选 provider id。v10 之前的行 `provider` 为 `NULL`，**不匹配**任何具体 id，但 `coverage` 仍按全表算 |
+
+响应：
+
+```json
+{
+  "window_days": 20,
+  "generated_at": "2026-12-11T13:13:41.683Z",
+  "provider": null,
+  "days": [
+    {
+      "day": "2026-12-11",
+      "calls": 585,
+      "errors": 2,
+      "speed": {"p50": 183.7, "p75": 211.0, "p90": 237.0, "n": 260, "insufficient": false},
+      "gen":   {"p50": null, "n": 0, "insufficient": true},
+      "ttft":  {"p50": null, "p90": null, "n": 0, "insufficient": true},
+      "e2e":   {"p50": 140.8, "p90": 215.0, "n": 583, "insufficient": false},
+      "context": {"p50": 53887, "p90": 68467, "n": 583, "insufficient": false}
+    }
+  ],
+  "coverage": {
+    "from": "2026-12-08T13:25:17.754010+00:00",
+    "to": "2026-12-11T13:13:20.878344+00:00",
+    "window_from": "2026-11-21T13:14:27.210843+00:00",
+    "instrumented_from": null,
+    "truncated": true,
+    "truncated_sessions": 1
+  }
+}
+```
+
+字段口径：
+
+* `days[]` — **只含窗口内有记录的天**，按日期升序；没有调用的一天**不出现**（图上是断线，
+  不是 0）。`day` 是 UTC 日（`started_at` 是 UTC ISO，与 §6.2 同口径）；
+* `calls` — 当日全部调用行数（含失败）；`errors` — 其中 `error` 非空的**最终失败**行数
+  （provider 重试成功不会多一行，因此这里**不是**抖动率）；
+* `speed` — 长回复（`output >= 500`）的 `output / duration`，**含首字**，tok/s；
+  `gen` — `output / (duration - first_token)`，首字之后，tok/s，要求
+  `output >= 50` 且 `first_token_ms` 非空；`e2e` — 全部有输出的调用
+  （`output > 0`）的 `output / duration`；`ttft` — `first_token_ms` 原值（毫秒，整数）；
+  `context` — `usage.input`（**已含缓存命中**）；
+* `n` — **该指标自己的**样本数（各块独立，不等于 `calls`）；`insufficient` —
+  `n < 30` 时为 `true`，此时该块所有分位为 `null`（"样本不足"与"值为 0"是两回事）；
+* 失败行（`error` 非空）**不进** `speed` / `gen` / `e2e` / `ttft`（计时描述的是坏掉的
+  流），但**进** `calls` / `errors` / `context`（请求确实发出去了，上下文规模是真实的）；
+* 语义翻译：`output`（`completion_tokens`）**已含 `reasoning`**，`input` 已含 `cached`，
+  所以不能再相加（会分别重复计一次、把上下文放大约 2 倍）；这是 Nini adapter 与
+  Anthropic 口径的差别，见 T690 设计稿 §2.3；
+* `coverage.from` — 全表最早 `started_at`（数据真正的起点）；`window_from` — 本次窗口
+  起点；`instrumented_from` — 全表第一条 `first_token_ms` 非空的行（v10 上线日），
+  `null` 表示还没开始采集。三者不能合并：**历史不可回填**，TTFT 与生成阶段只能从
+  `instrumented_from` 起画；
+* `coverage.truncated` / `truncated_sessions` — 窗口内达到 **500 行/会话**上限的会话数
+  （`console.calls` 的保留策略，见 §23.5）。达到上限意味着该会话更早的行已被丢弃，
+  早期日桶可能偏低；本端点只**声明**，不改保留策略；
+* `duration_ms` 优先取 v10 列（单调时钟）；v10 之前的行该列为 `NULL`，退回
+  `finished_at - started_at` 的墙钟差；
+* **分位算法**：`sorted[round((n-1)*p/100)]`（Python 内置 `round`，银行家舍入）。
+  它**不是** `ceil(p*n)-1`，也**不是**插值——与 §6.2 的 `p50/p90`（线性插值）在同一天
+  可能差一个样本，这是刻意的：两套数字各自有文档。参考实现与复算见 T693 脚本；
+* 无数据（`console_calls` 不存在 / 表为空）→ `200` + `days: []` + `coverage.from: null`，
+  不是 404、不是 500。
+
+能力位：`GET /api/info` 的 `capabilities` 含 `insights.model` 时该端点才有意义。
+**adapter 模式下不声明**（调用发生在远端，本地表是空的）。
+
+### 6.4 工作区身份文件（`identity`）
 
 `GET /api/info` 的 `identity` 是**只读**信息：home 目录下
 `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md` 四个文件是否被拼进了
@@ -2117,6 +2199,11 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/agents/codebuddy"
 一句话：**历史内容 = 转录；调用指标 = `console_calls`；两者用 `turn` 关联。**
 内存 ring 同样只留计数，不留 `preview`。
 
+v10 之后从库里读回的条目还可能带两个**可选**字段（老行没有，缺省即可，不保证存在）：
+`first_token_ms`（首个流式增量距 `started` 的毫秒，单调时钟）与 `provider`（provider id）；
+`duration_ms` 也改为优先取 v10 列（老行退回 `finished_at - started_at`）。
+它们只用于 §6.3 的模型流速面板，不扩大暴露面（时长与枚举级标签，没有正文）。
+
 ### 23.2 `GET /api/sessions/{id}/console-log`
 
 ```bash
@@ -2182,7 +2269,7 @@ console.call.finished {
 （只更新，不新增卡片）。窗口关闭后不再订阅；重新打开先拉一页历史，再跟增量；
 relay 重连（`connected` 状态恢复）后重新拉一页，避免漏掉断线期间的调用。
 
-### 23.5 存储与保留（schema v9）
+### 23.5 存储与保留（schema v9 → v10）
 
 ```sql
 CREATE TABLE IF NOT EXISTS console_calls (
@@ -2200,12 +2287,26 @@ CREATE TABLE IF NOT EXISTS console_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_console_calls_session
   ON console_calls(session, started_at DESC);
+
+-- v10（全部 nullable，v9 的行原样保留、读出来是 NULL）：
+ALTER TABLE console_calls ADD COLUMN first_token_ms INTEGER;  -- 首个流式增量距 started 的毫秒（单调时钟）；NULL = 无增量/旧行
+ALTER TABLE console_calls ADD COLUMN duration_ms   INTEGER;   -- 单调时钟的调用总时长；NULL = 旧行
+ALTER TABLE console_calls ADD COLUMN provider      TEXT;      -- provider id；NULL = 旧行
 ```
 
 - 只在 `console.call.finished` 落库；`INSERT OR REPLACE` 保证重试幂等。
 - 每会话最多 **500** 条，写入时在同一事务里删最旧：
   `DELETE … WHERE session=? AND rowid NOT IN (SELECT rowid … ORDER BY started_at DESC, rowid DESC LIMIT 500)`。
-- v9 只新增表；`PRAGMA user_version` 由 8 升到 9，重复打开幂等。
+- `first_token_ms` 在流式循环里第一次收到 `TextDelta` / `ReasoningDelta` / `ToolCallDelta`
+  时采样（三类都算：推理模型先到思维链，纯工具调用可能没有正文）；**一个增量都没收到**
+  （含直接 `ErrorEvent`、重试后仍失败、非流式）就写 `NULL`，**不用 0 兜底**——0 会把
+  完全失败的调用画成"首字极快"。它与 `duration_ms` 同一时钟域（`time.monotonic()` 差值），
+  所以 `duration_ms - first_token_ms` 是真实时长。
+- v9 只新增表；v10 只给 `console_calls` 加上述三列。`PRAGMA user_version` 8→9→10，
+  迁移语句的 `ADD COLUMN` 守卫按 **(表, 列)** 判断（`statements_for`），
+  所以「列已在、版本号还停在旧版」的库也能正常打开，重复打开幂等。
+- 历史不可回填：`first_token_ms` 在 v10 之前不存在，TTFT/生成阶段只能从
+  `coverage.instrumented_from` 起画（见 §6.3）。
 
 ## 24. 上下文压缩 `/compact`（2026-12-08）
 
@@ -2469,6 +2570,11 @@ FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂�
 - 已知边界：翻页途中**删除**一条既不是 `MAX(rowid)`、也不改 `built_upto` 的行不会被发现
   （任何作用于变化中语料的 keyset 分页都有这一条）。真要强一致，就在一个游标生命周期内
   不写库，或等一轮索引重建。
+
+> **T682 起 trigram 页的排序键是 `(tier, bm25, parts.rowid)`**（`tier` = 会话标题是否命中），
+> 因此它的游标是 **三键**（多一个 `tier`）、`epoch` 多一段 `ranker:v2-title`，旧的两键游标
+> 会 `restarted` + `index_changed`。LIKE 与 bigram 页**不受影响**（仍是上面的两键 / rowid 键，
+> epoch 逐字节不变）。细节、实测数字与按 kind 分解见 **§25.11**。
 
 ### 25.6 未做
 
@@ -3000,3 +3106,95 @@ LIKE 逐条相等**（57 条 2 字 + 7 条高频词 `测试`/`用户`/`问题`/`
 - 就绪门：队列非空 → `degraded: true` + `short_query`，且**新写入的行在 LIKE 页里可见**
   （宁可慢不可少行）；队列清空的边界上，下一页 `restarted`
   （`test_the_ready_gate_falls_back_to_like_while_the_queue_is_dirty`）。
+
+### 25.11 标题命中优先：三键排序 `(tier, bm25, rowid)`（T682）
+
+`GET /api/search` 的 trigram 页现在按 **`tier, bm25, rowid`** 排序，而不是
+`bm25, rowid`：
+
+```sql
+tier = CASE WHEN s.title LIKE ? ESCAPE '\' THEN 0 ELSE 1 END
+```
+
+`tier = 0` 表示**会话标题里出现了这个查询**。同一 tier 内仍按 bm25，bm25 打平再用
+`parts.rowid`。一句话：**标题命中的会话整体排在「只在正文里命中」的会话之前**，不改变每个
+tier 内部的相关性顺序，也不改变召回集合。
+
+#### 为什么是「层级」而不是「加权/偏移」
+
+「给标题命中加一点分」可以写成 `rank + k*tier`，也可以写成「tier 作为第一排序键」。这是**两个
+不同的排序**，而只有后者被实测过（T679，180 条查询集、focus n=166）：`(tier, rank, rowid)` 让
+MRR 提升 **+0.030**（95% 配对 bootstrap CI [+0.009, +0.057]），`k*tier` 从未测过。所以生产实现
+照抄被测语义：`SEARCH_TITLE_TIER_SQL` 是**唯一**一处定义，语句由它拼出来
+（`search_messages_sql()`），测试断言的是「这个常量出现在语句里」，而不是在测试里重抄一遍 CASE。
+改这个定义就等于改被测语义，数字必须重跑。
+
+真正的按列加权 `bm25(search_parts_fts, 0.0, 1.0)` 需要 FTS 表里有一个 `title` 列、重建索引、
+换 epoch——本卡没做（那是另一张卡的规模），这里是不迁移索引的近似。
+
+#### 只作用于 trigram 路径（`use_index` 为真）
+
+| 路径 | 是否加 tier | 理由 |
+| --- | --- | --- |
+| trigram（查询 ≥ 3 字符且 `search_mode == "fts5"`） | **是** | 180 条集里 113 条走这条路径，B 的 +0.030 主要来自 identifier / phrase |
+| CJK bigram（2 字中文，T683） | **否** | 2 字查询没有在 180 条集的可比口径上测过；T683 的命中集合与 LIKE 逐条相等是它的硬门，换序会破坏那条契约 |
+| LIKE 降级（< 3 字符、无 fts5、索引坏了） | **否** | T683 文档明确这条页不动；B 在 short 上的数字是「B 也在 LIKE 页加 tier」测出来的，不能直接搬到只改索引路径的生产形态 |
+
+`/api/search/recent`（T673/T681）**完全不受影响**：它的排序键是
+`(messages.created_at DESC, messages.id ASC)`，SQL 不经过 tier，epoch 里也没有 ranker 标签。
+测试 `test_recent_is_time_ordered_and_has_no_ranker_in_its_epoch` 钉住这一点。
+
+#### 游标：从两键变三键
+
+- 载荷从 `{query, mode, epoch, rank, rowid}` 变成
+  `{query, mode, epoch, tier, rank, rowid}`，**`tier` 只在 trigram 页出现**：
+  LIKE/bigram/内存页的游标字节与 T682 之前**完全一致**（没有 `tier` 键），它们也没加 tier。
+- 续页条件变成
+  `tier > ? OR (tier = ? AND (rank > ? OR (rank = ? AND rowid > ?)))`；把 tier 放在
+  `rank` 之后再比较是**错的**（那等于没加，bm25 打平是例外不是常态）。
+- **旧游标必须重启，不能静默错页**：一个只有 `(rank, rowid)` 的锚点在「三键全序」里没有位置
+  （这一行属于哪个 tier？猜一个就会整段跳过另一个 tier）。所以：
+  1. trigram 页的 epoch 追加 ranker 段：`<flavor>:<built_upto>:<MAX(rowid)>:ranker:v2-title`。
+     旧 daemon 发的游标 epoch 没有这一段 → `restarted: true` + **`index_changed`**；
+  2. 兜底再判一次：epoch 对得上但没有 `tier` 键（手改/拼接的载荷）→ 同样
+     `restarted: true` + `index_changed`，回第一页。
+  两个分支都不产生「读到一半变了」那种含糊理由。
+- `tier` 必须是整数：`"0"`、`0.5`、`true` 都按 `cursor_unreadable` 处理（半懂的锚点就是静默
+  漏行的来源）。
+- **LIKE / bigram 的 epoch 逐字节不变**（`<flavor>:<built>:<top>` 与
+  `<flavor>:<built>:<top>:cjk-bigram-v1:<applied_seq>`）。ranker 段只在 trigram 路径追加，
+  否则 T683 的「换 flavor / 批次应用 → restart」测试会因为一个与它无关的改动全红。
+- trigram 查询 **运行期回退 LIKE** 时同时重算 epoch（与 bigram 回退一致），本页发出的 LIKE 游标
+  在下一页仍然连续。
+
+#### 实测（T679 修好后的 180 条集、同一份只读副本、limit=5、每查询 1 次预热 + 5 次取中位数）
+
+`B*` = 生产口径（tier 只在索引路径）；`B` = T679 测的两通道都加 tier，列出来只为对照。
+
+focus 视图（n=166，主判据）：
+
+| cfg | Recall@5 | Hit@5 | MRR | 零命中 | 会话序变化 | ΔRecall@5 vs A [95% CI] | ΔMRR vs A [95% CI] |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| A 现状 bm25 | 0.541 | 0.813 | 0.592 | 0 | — | — | — |
+| **B\* 生产口径** | 0.544 | 0.831 | **0.616** | 0 | 6 | +0.003 [−0.004,+0.012] | **+0.024 [+0.006,+0.048]** |
+| B 两通道（对照） | 0.547 | 0.837 | 0.622 | 0 | 8 | +0.006 [−0.002,+0.015] | +0.030 [+0.009,+0.057] |
+| C 时间 tie-break（未采纳） | 0.512 | 0.771 | 0.570 | 0 | 48 | −0.029 [−0.059,−0.002] | −0.022 [−0.047,+0.002] |
+
+- **MRR Δ 的 CI 下界 +0.006 > 0**：排得更靠前这件事在 166 条上可判别。
+- **Recall@5 不显著变差**（CI 跨 0，且上界 +1.2pp）：召回没有付出代价。
+- 6 条查询的会话顺序变了（B* 只动索引路径，所以比 B 的 8 条少 2 条：那 2 条是 short 查询，
+  在 B 里被 tier 改过，在 B* 里没动）。
+
+按 kind（focus，Recall@5 / Hit@5 / MRR）：
+
+| kind | n | A | **B\*** | B（对照） |
+| --- | ---: | --- | --- | --- |
+| identifier | 56 | 0.549 / 0.875 / 0.641 | 0.555 / **0.911** / **0.686** | 同 B* |
+| phrase | 54 | 0.702 / 0.815 / 0.650 | **0.705** / **0.833** / **0.678** | 同 B* |
+| short | 56 | **0.377** / 0.750 / 0.487 | **0.377 / 0.750 / 0.487（逐位相同）** | 0.385 / 0.768 / 0.505 |
+
+收益全部来自 identifier（MRR +0.045）与 phrase（+0.028）——正是「符号/短语常出现在标题里」的两类；
+short 在 B* 下与 A 逐位相同，这既是设计意图，也是「short 的 B 数字来自 LIKE 路径、不能搬」的实证。
+
+局限（与 T679 一起读）：绝对分数不能跨集比；单库单快照，bm25 的 IDF 与平均文档长度是全局量，
+换库要重跑；2pp 级差异仍需 ~200 条（本表 B\* MRR 的 SD=0.143，判 2pp 约需 197 条）。

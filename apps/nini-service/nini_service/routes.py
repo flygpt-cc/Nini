@@ -19,7 +19,7 @@ from nini_service import __version__
 from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supported
 from nini_service.errors import ApiError, bad_request, not_found, unprocessable
 from nini_service.files import FileService
-from nini_service.insights_api import INSIGHTS_CONTEXT, insights_available
+from nini_service.insights_api import INSIGHTS_CONTEXT, INSIGHTS_MODEL, insights_available
 from nini_service.models import Message, Session, dump
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
 from nini_service.relay import RelayError, RelayOffline
@@ -957,6 +957,10 @@ async def info(request: Request) -> dict[str, Any]:
     # where the numbers would describe someone else's log).
     if insights_available(runtime):
         capabilities.append(INSIGHTS_CONTEXT)
+        # The model-flow board reads `console_calls` from the same local
+        # database, so it has exactly the same "the data must be on this
+        # machine" requirement.
+        capabilities.append(INSIGHTS_MODEL)
     # Transcript search (`GET /api/search`, §25). The bits follow what the live
     # runtime can answer *right now* — index-backed (`fts5`), a LIKE/scan path,
     # or nothing — so a client never advertises a search box against a 500 or

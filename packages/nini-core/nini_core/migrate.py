@@ -1068,7 +1068,10 @@ def ensure_v5(conn: sqlite3.Connection) -> int:
             if locked >= version:
                 conn.execute("COMMIT")
                 continue
-            columns = set(_columns(conn, "sessions"))
+            columns = {
+                "sessions": set(_columns(conn, "sessions")),
+                "console_calls": set(_columns(conn, "console_calls")),
+            }
             for statement in statements_for(version, columns):
                 conn.execute(statement)
             conn.execute(f"PRAGMA user_version={version}")

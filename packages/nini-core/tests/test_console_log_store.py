@@ -45,7 +45,7 @@ async def test_the_v9_migration_creates_the_table_and_is_repeatable(tmp_path):
     path = tmp_path / "nini.db"
     store = SqliteStore(path)
     await store.open()
-    assert await store.schema_version() == SCHEMA_VERSION == 9
+    assert await store.schema_version() == SCHEMA_VERSION == 10
     cursor = await store.db.execute("PRAGMA table_info(console_calls)")
     columns = {row[1] for row in await cursor.fetchall()}
     assert columns == {
@@ -60,14 +60,20 @@ async def test_the_v9_migration_creates_the_table_and_is_repeatable(tmp_path):
         "usage_json",
         "response_json",
         "error",
+        # v10 model-flow telemetry — all nullable, so the v9 rows are untouched.
+        "first_token_ms",
+        "duration_ms",
+        "provider",
     }
     await store.close()
 
-    # Re-open (the migration loop may run again) and replay the v9 statements:
-    # `CREATE … IF NOT EXISTS` must make a second pass harmless.
+    # Re-open (the migration loop may run again) and replay the v9/v10
+    # statements: `CREATE … IF NOT EXISTS` and the guarded `ADD COLUMN`s must
+    # make a second pass harmless.
     store = SqliteStore(path)
     await store.open()
-    for statement in statements_for(9, await store._session_columns()):
+    assert statements_for(10, await store._migration_columns()) == [], "second pass adds nothing"
+    for statement in statements_for(9, await store._migration_columns()):
         await store.db.execute(statement)
     assert await store.schema_version() == SCHEMA_VERSION
     await store.close()
