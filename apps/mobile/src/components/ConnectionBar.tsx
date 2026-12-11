@@ -21,7 +21,6 @@ import { t } from '../i18n';
 import { composeMachineChip, topBarLayout, TOPBAR_CONTROL_SIZE } from '../layout/topbar';
 import { connectionLabelKey, transportLabel as transportText } from '../layout/details';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
-import { themeGlyph } from './ThemeMenu';
 
 function statusColor(phase: ConnectionPhase, colors: Palette): string {
   switch (phase) {
@@ -50,8 +49,6 @@ export interface ConnectionBarProps {
   machineName?: string | null;
   /** Tapping `中继 · <machine>` opens the details sheet at its address book. */
   onPressAddressBook?: () => void;
-  /** iPad-only 44pt appearance button; ignored on phones (`layout.showTheme`). */
-  onPressTheme?: () => void;
   /** Opens the `⋯` details sheet (connection, workspace, appearance). */
   onPressMenu?: () => void;
   /** 设置：顶部导航最右侧（所有页面共用）。 */
@@ -67,12 +64,11 @@ export function ConnectionBar({
   transport,
   machineName,
   onPressAddressBook,
-  onPressTheme,
   onPressMenu,
   onPressSettings,
   onPress,
 }: ConnectionBarProps) {
-  const { colors, pref, resolved } = useTheme();
+  const { colors, resolved } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { width } = useWindowDimensions();
   const layout = topBarLayout(width);
@@ -108,16 +104,6 @@ export function ConnectionBar({
   // Cool-white stroke on dark, ink stroke on light: a neutral chip, never the
   // indigo accent (focus/selected) or mint (connected dot).
   const machineBorderColor = resolved === 'dark' ? 'rgba(224,224,224,0.32)' : 'rgba(20,20,20,0.22)';
-  const themeAria = t('mobile.theme.buttonAria', {
-    pref: t(
-      pref === 'light'
-        ? 'mobile.theme.light'
-        : pref === 'dark'
-          ? 'mobile.theme.dark'
-          : 'mobile.theme.system',
-    ),
-    resolved: t(resolved === 'light' ? 'mobile.theme.light' : 'mobile.theme.dark'),
-  });
 
   return (
     <View style={[styles.wrap, { height: layout.height }]}>
@@ -171,22 +157,6 @@ export function ConnectionBar({
       ) : null}
 
       <View style={styles.spacer} />
-
-      {onPressTheme && layout.showTheme ? (
-        <Pressable
-          onPress={onPressTheme}
-          hitSlop={7}
-          testID="theme-button"
-          accessibilityRole="button"
-          accessibilityLabel={themeAria}
-          accessibilityHint={t('mobile.theme.button')}
-          style={({ pressed }) => [styles.themeButton, pressed && styles.themeButtonPressed]}
-        >
-          <Text style={styles.themeGlyph} numberOfLines={1}>
-            {themeGlyph(pref)}
-          </Text>
-        </Pressable>
-      ) : null}
 
       {onPressMenu ? (
         <Pressable
@@ -295,26 +265,6 @@ const makeStyles = (colors: Palette) =>
     spacer: {
       flex: 1,
       minWidth: spacing.sm,
-    },
-    /** 30pt painted box; `hitSlop` keeps the 44pt touch target. */
-    themeButton: {
-      width: TOPBAR_CONTROL_SIZE,
-      height: TOPBAR_CONTROL_SIZE,
-      marginLeft: spacing.sm,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderRadius: radius.sm,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.lineStrong,
-      backgroundColor: colors.elevated,
-    },
-    themeButtonPressed: {
-      backgroundColor: colors.selected,
-    },
-    themeGlyph: {
-      fontSize: 17,
-      lineHeight: 20,
-      color: colors.text,
     },
     menu: {
       width: TOPBAR_CONTROL_SIZE,

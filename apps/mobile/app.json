@@ -50,6 +50,14 @@
     "plugins": [
       "./plugins/withNetworkSecurityConfig",
       "./plugins/withBrandNativeAssets",
+      "./plugins/withUITestTarget",
+      [
+        "expo-sqlite",
+        {
+          "useSQLCipher": true,
+          "enableFTS": true
+        }
+      ],
       [
         "expo-image-picker",
         {

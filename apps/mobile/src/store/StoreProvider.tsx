@@ -12,6 +12,7 @@ import {
   type ConnState,
   type CreateSessionInput,
 } from '@nini/sdk-ts';
+import type { SearchResult } from '@nini/client-data/sqlite-core';
 import { AppState } from 'react-native';
 import {
   createContext,
@@ -113,6 +114,18 @@ import {
   renameSessionOnServer,
 } from '../sessions/rename';
 import type { PromptAttachment } from '../uploads/attachment';
+import { bootMobileLocal, type MobileLocalRuntime, type MobileLocalStatus } from '../local/boot';
+import type { MobileRetentionReport, RetentionValue } from '../local/retention';
+import { backfillLocalSession, readLocalSession, readLocalSessionRows } from '../local/read';
+import type { ProjectionRebuildRequest, ProjectionRebuildResult } from '../sync/projection';
+import { sessionsFromLocalRows } from '../local/view';
+import {
+  ackLocalWrite,
+  enqueueLocalWrite,
+  newLocalRequestId,
+  optimisticSessionDoc,
+  rejectLocalWrite,
+} from '../local/writes';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
@@ -187,6 +200,33 @@ export interface ConnectOptions {
    */
   pairingId?: string | null;
 }
+
+/**
+ * What the device's local data layer reports about itself (read-only).
+ *
+ * `status: 'off'` is the state before `server.hello` (the database name comes
+ * from `server_id`), `'failed'` means the encrypted store refused to open and
+ * the app is running on the network path — never on a plaintext database.
+ */
+export interface LocalDataState {
+  status: MobileLocalStatus;
+  /** `PRAGMA cipher_version`; `null` until opened. */
+  cipherVersion: string | null;
+  /** `meta.schema_version`; must be 5 (same number as Web/desktop/Node). */
+  schemaVersion: number | null;
+  /** The capability the storage actually probed (`fts5` on a normal build). */
+  searchCapability: 'fts5' | 'none';
+  /** Why `'failed'` (a readable line; never contains the key). */
+  reason: string | null;
+}
+
+const LOCAL_DATA_OFF: LocalDataState = {
+  status: 'off',
+  cipherVersion: null,
+  schemaVersion: null,
+  searchCapability: 'none',
+  reason: null,
+};
 
 export interface StoreValue {
   state: ChatState;
@@ -434,6 +474,28 @@ export interface StoreValue {
   clearError(): void;
   /** Dismiss the system-decision notice (contract §21). */
   clearNotice(): void;
+  /**
+   * The phone's local data layer (T649): encrypted SQLite + the package's read /
+   * write seams. Read-only diagnostics; the value never carries the key.
+   */
+  localData: LocalDataState;
+  /**
+   * Local FTS5 search over everything the cache holds. `unsupported` when the
+   * layer is off — the caller must branch on `localData.searchCapability` first.
+   */
+  searchLocal(
+    text: string,
+    options?: { limit?: number; sessionId?: string },
+  ): Promise<SearchResult>;
+  /** The shortest query the local index promises to serve (3 with FTS5). */
+  localMinChars(scope: 'session' | 'all'): number;
+  /**
+   * T665 — one **whole-session** retention sweep on the open store, with the
+   * given retention (the stored setting when omitted). `null` when the local
+   * layer is off: maintenance of a cache that does not exist is a no-op, not an
+   * error. The settings screen calls this so a new number applies immediately.
+   */
+  evictLocalBodies(retention?: RetentionValue | null): Promise<MobileRetentionReport | null>;
   api: NiniClient | null;
 }
 
@@ -482,6 +544,19 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [projectNotice, setProjectNotice] = useState<string | null>(null);
   // Foreground + pending permission: highlight the bar (no APNs in V1).
   const [permissionFlash, setPermissionFlash] = useState(0);
+  /* ------------------------------------------------------------ local data (T649) */
+  /**
+   * The device's encrypted local store, added after `server.hello` (the database
+   * name is derived from `server_id`). `null` = never opened; a `'failed'` one is
+   * kept so the diagnostics sheet can say why and so a boot is not retried in a
+   * loop on every render.
+   */
+  const localRef = useRef<MobileLocalRuntime | null>(null);
+  const [localData, setLocalData] = useState<LocalDataState>(LOCAL_DATA_OFF);
+  /** Diagnostics sink: always on, and never given anything secret. */
+  const localWarn = useCallback((message: string, detail?: unknown) => {
+    console.warn(message, detail === undefined ? '' : detail);
+  }, []);
   // `service.restart`: the flow's state, mirrored in a ref so `reportError`
   // (a stable callback) can tell "the link died because we asked it to".
   const [restart, setRestart] = useState<RestartState>(IDLE_RESTART);
@@ -629,6 +704,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
         }
       }
       dispatch({ type: 'event', event });
+      // T664: the encrypted cache follows the same stream. `feed` is queued
+      // inside the projection, so a rebuild in flight cannot reorder a live
+      // frame; a failure is a warning (the network path already rendered), never
+      // an exception into the socket loop.
+      void localRef.current?.projection?.feed(event).catch((error) => {
+        localWarn('[nini-sync] projection did not apply a frame', error);
+      });
       // Design §7: shell jobs have no event, and a job can appear or exit inside
       // the turn — so the tail row is refreshed once the turn is over. Only the
       // conversation on screen pulls: a background session's turn end must not
@@ -672,7 +754,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         }
       }
     },
-    [loadJobs],
+    [loadJobs, localWarn],
   );
 
   const handlePhase = useCallback((next: ConnectionPhase, detail: string) => {
@@ -685,6 +767,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       streamRef.current?.abort();
       const controller = new AbortController();
       streamRef.current = controller;
+      // A reconnect is the right moment to retry a projection that stalled on
+      // two consecutive gaps (the server's window may have moved again).
+      localRef.current?.projection?.resume();
       const iterable = client.events(seqRef.current, {
         signal: controller.signal,
         onStatus: (status, detail) => handlePhase(mapPhase(status), detail ?? ''),
@@ -781,6 +866,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setSelectedProjectId(null);
     setProjectNotice(null);
     pausedRef.current = false;
+    // Local data belongs to the connection that opened it (the database name is
+    // derived from `server_id`), so a new connection starts from a closed one.
+    const local = localRef.current;
+    localRef.current = null;
+    setLocalData(LOCAL_DATA_OFF);
+    if (local) void local.close();
   }, [setSessionAgentFilterValue]);
 
   /**
@@ -1421,15 +1512,35 @@ export function StoreProvider({ children }: PropsWithChildren) {
       return { ok: false, error: t('session.pinFailed') };
     }
     const previous = current.pinned_at ?? null;
-    dispatch({
-      type: 'session-pinned',
-      sessionId,
-      pinnedAt: pinned ? new Date().toISOString() : null,
-    });
+    const pinnedAt = pinned ? new Date().toISOString() : null;
+    const local = localRef.current;
+    const layer = local?.status === 'open' ? local.layer : null;
+    const stored = layer ? await local!.readSession(sessionId) : undefined;
+    const base = (stored?.session as Record<string, unknown> | undefined) ?? null;
+    const localId = `pin:${sessionId}:${newLocalRequestId()}`;
+    let writeRef: { local_id: string } | null = null;
+
+    dispatch({ type: 'session-pinned', sessionId, pinnedAt });
+    if (layer && base) {
+      writeRef = await enqueueLocalWrite(
+        layer,
+        {
+          kind: 'pin',
+          localId,
+          sessionId,
+          clientRequestId: localId,
+          payload: { pinned },
+          rows: [{ store: 'sessions', doc: optimisticSessionDoc(base, { pinned_at: pinnedAt }) }],
+          base,
+        },
+        localWarn,
+      );
+    }
     try {
       const confirmed = await pinSessionOnServer(http, sessionId, pinned);
       if (apiRef.current !== http) {
         dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
+        if (layer && writeRef) void rejectLocalWrite(layer, localId, 'stale connection', localWarn);
         return { ok: false, error: t('session.pinFailed') };
       }
       // The service answers with the authoritative row: merge it onto what we
@@ -1437,15 +1548,31 @@ export function StoreProvider({ children }: PropsWithChildren) {
       if (confirmed && confirmed.id === sessionId) {
         dispatch({ type: 'session', session: { ...current, ...confirmed } as Session });
       }
+      if (layer && writeRef) {
+        void ackLocalWrite(
+          layer,
+          localId,
+          {
+            ...(base && confirmed
+              ? { rows: [{ store: 'sessions' as const, doc: optimisticSessionDoc(base, { ...confirmed }) }] }
+              : {}),
+            server_id: confirmed?.id ?? null,
+          },
+          localWarn,
+        );
+      }
       return { ok: true };
-    } catch {
+    } catch (error) {
       dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
+      // Rollback is two-sided: the reducer restores the row on screen, the
+      // outbox restores the stored row (and records why it failed).
+      if (layer && writeRef) void rejectLocalWrite(layer, localId, error, localWarn);
       // The copy says it failed *and* that the change was reverted — the row
       // has already moved back, so the toast only explains why.
       const message = pinned ? t('session.pinFailed') : t('session.unpinFailed');
       return { ok: false, error: message };
     }
-  }, []);
+  }, [localWarn]);
 
   /**
    * Contract §35: rename with an optimistic title and a rollback.
@@ -1464,11 +1591,39 @@ export function StoreProvider({ children }: PropsWithChildren) {
     if (!current) return { ok: false, error: t('session.renameMissing') };
     const previous = current.title ?? '';
     if (previous === clean) return { ok: true };
+
+    const local = localRef.current;
+    const layer = local?.status === 'open' ? local.layer : null;
+    // The rollback target is the *stored* document (with its envelope), not the
+    // reducer's view: restoring a half-row would lose `rev` / `server_seq`.
+    const stored = layer ? await local!.readSession(sessionId) : undefined;
+    const base = (stored?.session as Record<string, unknown> | undefined) ?? null;
+    const localId = `rename:${sessionId}:${newLocalRequestId()}`;
+    let writeRef: { local_id: string } | null = null;
+
     dispatch({ type: 'session-renamed', sessionId, title: clean });
+    // Persist the intent *before* the request (T650): a kill between tap and
+    // answer must not lose the rename, and a retry must reuse one id.
+    if (layer && base) {
+      writeRef = await enqueueLocalWrite(
+        layer,
+        {
+          kind: 'rename',
+          localId,
+          sessionId,
+          clientRequestId: localId,
+          payload: { title: clean },
+          rows: [{ store: 'sessions', doc: optimisticSessionDoc(base, { title: clean }) }],
+          base,
+        },
+        localWarn,
+      );
+    }
     try {
       const confirmed = await renameSessionOnServer(http, sessionId, clean);
       if (apiRef.current !== http) {
         dispatch({ type: 'session-renamed', sessionId, title: previous });
+        if (layer && writeRef) void rejectLocalWrite(layer, localId, 'stale connection', localWarn);
         return { ok: false, error: t('session.renameFailed') };
       }
       // The service answers with the authoritative row: merge it so the title
@@ -1476,13 +1631,27 @@ export function StoreProvider({ children }: PropsWithChildren) {
       if (confirmed && confirmed.id === sessionId) {
         dispatch({ type: 'session', session: { ...current, ...confirmed } as Session });
       }
+      if (layer && writeRef) {
+        void ackLocalWrite(
+          layer,
+          localId,
+          {
+            ...(base && confirmed
+              ? { rows: [{ store: 'sessions' as const, doc: optimisticSessionDoc(base, { ...confirmed }) }] }
+              : {}),
+            server_id: confirmed?.id ?? null,
+          },
+          localWarn,
+        );
+      }
       return { ok: true };
     } catch (error) {
       dispatch({ type: 'session-renamed', sessionId, title: previous });
+      if (layer && writeRef) void rejectLocalWrite(layer, localId, error, localWarn);
       // The copy says it failed *and* that the change was reverted.
       return { ok: false, error: renameFailureMessage(error) };
     }
-  }, []);
+  }, [localWarn]);
 
   /**
    * R2.2: one project pick moves this conversation's cwd. The request is the
@@ -1612,12 +1781,180 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
   reconcileQueueRef.current = reconcileQueue;
 
+  /* --------------------------------------------------------- local data (T649) */
+
+  /**
+   * The projection's rebuild read (T664): the **unfiltered** session list plus
+   * the snapshot of the session the gap was seen on.
+   *
+   * This is deliberately the same read the screen already performs
+   * (`GET /api/sessions`, `GET /api/sessions/:id/snapshot`) — the projection only
+   * decides *when* to ask, never how to talk to the service. Every page (and the
+   * pinned block) is required: the projection tombstones local sessions the list
+   * does not contain, so a partial page would delete live conversations.
+   */
+  const rebuildLocalProjection = useCallback(
+    async (request: ProjectionRebuildRequest): Promise<ProjectionRebuildResult> => {
+      const http = apiRef.current;
+      if (!http) throw new Error('nini-sync: rebuild without a connection');
+      const sessions = new Map<string, Record<string, unknown>>();
+      let before: string | null = null;
+      // 20 × 200 is a hard ceiling, not a paging policy.
+      let exhaustive = false;
+      let pinsKnown = false;
+      for (let page = 0; page < 20; page += 1) {
+        const result = await http.listSessions({ limit: 200, before }, undefined, {
+          // A rebuild must not read a 3 s-old page: its `last_seq` anchor would
+          // be behind the frame that revealed the gap, costing a second round.
+          cache: false,
+        });
+        if (Array.isArray(result.pinned)) {
+          pinsKnown = true;
+          for (const row of result.pinned) {
+            sessions.set(row.id, row as unknown as Record<string, unknown>);
+          }
+        }
+        for (const row of result.items ?? []) {
+          sessions.set(row.id, row as unknown as Record<string, unknown>);
+        }
+        if (!result.hasMore || !result.nextBefore) {
+          exhaustive = true;
+          break;
+        }
+        before = result.nextBefore;
+      }
+      // Prefer the session the gap was seen on, then the open one, then the
+      // newest row: any of them gives a valid *global* watermark, and a rebuild
+      // with no snapshot at all could not move the cursor past the gap.
+      const target =
+        request.session_id ?? openSessionRef.current ?? sessions.keys().next().value ?? null;
+      let snapshot: ProjectionRebuildResult['snapshot'] = null;
+      if (target) {
+        const raw = await http.transport.request<SessionSnapshot>(
+          'GET',
+          `/api/sessions/${encodeURIComponent(target)}/snapshot?limit=${PAGE_SIZE}`,
+          undefined,
+          { cache: false },
+        );
+        snapshot = {
+          session_id: target,
+          last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
+          session: raw.session as unknown as Record<string, unknown>,
+          messages: (raw.messages ?? []) as unknown as Array<Record<string, unknown>>,
+        };
+      }
+      return {
+        sessions: [...sessions.values()],
+        snapshot,
+        latest: request.latest,
+        // Never tombstone from a truncated list or an unknown pinned block.
+        complete: exhaustive && pinsKnown,
+      };
+    },
+    [],
+  );
+
+  /**
+   * Open the encrypted store once the daemon has told us its `server_id`.
+   *
+   * Why here and not at module load: the database name is
+   * `nini-client-<sha256(server_id:mobile)>` — before `server.hello` there is no
+   * name to open, and guessing one would create a database the read path later
+   * never finds. A failed open is kept (`status: 'failed'`), never retried on
+   * every render, and never downgraded to a plaintext store.
+   */
+  const localServerId = state.hello?.server_id ?? null;
+  useEffect(() => {
+    if (!localServerId || localRef.current) return;
+    let cancelled = false;
+    void (async () => {
+      const runtime = await bootMobileLocal({
+        serverId: localServerId,
+        warn: localWarn,
+      });
+      if (cancelled) {
+        await runtime.close();
+        return;
+      }
+      localRef.current = runtime;
+      setLocalData({
+        status: runtime.status,
+        cipherVersion: runtime.cipherVersion,
+        schemaVersion: runtime.schemaVersion,
+        searchCapability: runtime.searchCapability === 'fts5' ? 'fts5' : 'none',
+        reason: runtime.reason,
+      });
+      // T664: start the event projection over the same open database. Starting
+      // it is local-only (cursor read); a rebuild happens on the first gap.
+      void runtime
+        .startProjection({ rebuild: rebuildLocalProjection })
+        .catch((error: unknown) => localWarn('[nini-sync] projection did not start', error));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [localServerId, localWarn, rebuildLocalProjection]);
+
+  /**
+   * Seed the session list from the local database — **before** the first network
+   * page lands, so a cold open paints rows instead of a skeleton.
+   *
+   * Deliberately narrow: only the unfiltered list (全部项目 / 所有 agent) is
+   * seeded, and only while the list is still empty. A filtered list is the
+   * service's answer; local rows carry no `project=` scope the phone can trust.
+   * The network page merges over these rows (same ids win), which is what keeps
+   * `updated_at` / `pinned_at` authoritative.
+   */
+  useEffect(() => {
+    const local = localRef.current;
+    if (!local || local.status !== 'open' || !local.layer) return;
+    if (selectedProjectId !== null || sessionAgentFilter !== null) return;
+    if (Object.keys(state.sessions).length > 0) return;
+    let cancelled = false;
+    void (async () => {
+      const rows = await readLocalSessionRows({ layer: local.layer, warn: localWarn });
+      if (cancelled) return;
+      const sessions = sessionsFromLocalRows(rows);
+      if (sessions.length > 0) dispatch({ type: 'sessions', sessions });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    localData.status,
+    selectedProjectId,
+    sessionAgentFilter,
+    state.sessions,
+    localWarn,
+  ]);
+
   const openSession = useCallback(
     async (sessionId: string, options?: { fresh?: boolean }) => {
       const http = apiRef.current;
       openSessionRef.current = sessionId;
       // Backgrounded: remember the intent, fetch when the user can see it.
       if (!http || !canRequest()) return false;
+
+      /**
+       * Local first (T649/T647): paint the transcript the cache already holds,
+       * then reconcile with the snapshot. A hit is a *complete transcript*, never
+       * a session row alone — `readLocalSession` returns `null` for a summary, so
+       * an unsynced conversation can only be filled from the network.
+       */
+      const local = localRef.current;
+      let localHit = false;
+      if (local && local.status === 'open' && local.layer) {
+        const hit = await readLocalSession({ layer: local.layer, warn: localWarn }, sessionId);
+        if (hit) {
+          localHit = true;
+          if (hit.history.session) dispatch({ type: 'session', session: hit.history.session });
+          dispatch({ type: 'messages', sessionId, messages: hit.history.messages });
+          // The cache may hold only a prefix: claim no more than "older may
+          // exist", so `loadOlder` is offered and the snapshot decides `hasMore`.
+          dispatch({ type: 'history', sessionId, hasMore: true, oldestSeq: null });
+        }
+      }
+
       try {
         // One page, not the whole session: a 665-message conversation must not
         // be shipped over the wire (or mounted) before the first frame.
@@ -1632,6 +1969,14 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // `since=last_seq` and already-snapshotted events are not replayed.
         seqRef.current = Math.max(seqRef.current, snapshot.last_seq);
         dispatch({ type: 'snapshot', snapshot });
+        // Back-fill what the network just gave us (T647's other half). Fire and
+        // forget: a failed local write only means the next open reads the network.
+        if (local && local.layer) {
+          void backfillLocalSession(
+            { layer: local.layer, warn: localWarn },
+            { session: snapshot.session, messages: snapshot.messages ?? [] },
+          );
+        }
         // §28: a cold open / reconnect has no queue events to replay, so the
         // strip re-reads the FIFO. Older services answer 404 — ignored.
         void refreshQueue(sessionId);
@@ -1641,11 +1986,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
         void loadJobs(sessionId);
         return true;
       } catch (error) {
+        // A local hit already painted the conversation: an offline snapshot is
+        // 「正在显示本地缓存」, not a red banner over readable content. The next
+        // reconnect refreshes it.
+        if (localHit) return true;
         reportError('snapshot', error);
         return false;
       }
     },
-    [loadJobs, refreshQueue, reportError],
+    [loadJobs, refreshQueue, reportError, localWarn],
   );
 
   /* App lifecycle: background = silent, foreground = resume from `seqRef`. */
@@ -2134,6 +2483,32 @@ export function StoreProvider({ children }: PropsWithChildren) {
     })();
   }, [state.resyncNeeded, reportError]);
 
+  const searchLocal = useCallback(
+    async (text: string, options?: { limit?: number; sessionId?: string }) => {
+      const local = localRef.current;
+      if (!local) return { status: 'unsupported' as const, reason: 'no-local-store' };
+      return local.search(text, options);
+    },
+    [],
+  );
+
+  const localMinChars = useCallback((scope: 'session' | 'all') => {
+    return localRef.current?.minChars(scope) ?? 1;
+  }, []);
+
+  /**
+   * T665 — run one retention sweep now. The screen hands its parsed value in, so
+   * the sweep uses the number the user just picked (the store does not re-read
+   * the preference); `null` retention means 「use whatever is stored」, which is
+   * what boot does. A storage-level failure propagates to the caller, which
+   * shows it as a notice — a save must not look like it silently did nothing.
+   */
+  const evictLocalBodies = useCallback(async (retention?: RetentionValue | null) => {
+    const local = localRef.current;
+    if (!local) return null;
+    return local.evictBodies({ retention: retention ?? null });
+  }, []);
+
   const value = useMemo<StoreValue>(
     () => ({
       state,
@@ -2213,6 +2588,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
       resolvePermission,
       clearError,
       clearNotice,
+      localData,
+      searchLocal,
+      localMinChars,
+      evictLocalBodies,
       api,
     }),
     [
@@ -2278,6 +2657,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
       resolvePermission,
       clearError,
       clearNotice,
+      localData,
+      searchLocal,
+      localMinChars,
+      evictLocalBodies,
       api,
     ],
   );

@@ -4,10 +4,12 @@
  * One row on every width. What changes at `SPLIT_MIN_WIDTH` is only *what may
  * be shown*, never the row count:
  *
- *   phone  (< 700)  dot + Online · 中继 · <machine> · model chip · ⋯     (50pt)
- *   iPad  (>= 700)  dot + Online · 中继 · machine · server · model · theme · ⋯
+ *   phone  (< 700)  dot + Online · 中继 · <machine> · ⋯ · ⚙            (50pt)
+ *   iPad  (>= 700)  dot + Online · 中继 · machine · server · ⋯ · ⚙     (52pt)
  *
- *   (52pt)
+ * Appearance does **not** get a button here any more (T658): theme and language
+ * live in Settings (`SettingsScreen`, left rail), so the bar only carries the
+ * two navigation controls `⋯` and `⚙`.
  *
  * Everything is single-line: every text slot is `numberOfLines={1}` and the
  * machine chip truncates in the middle, so "中继 · macdemac…643w" never wraps
@@ -90,14 +92,11 @@ export const TOPBAR_SERVER_MAX = 200;
 /** Gap after the machine chip / server subtitle. */
 export const TOPBAR_SERVER_GAP = 8;
 
-/** Width reserved for the iPad appearance button (44pt target + 8pt margin). */
-export const TOPBAR_THEME_SIZE = 52;
-
 /** Margin reserved for the `⋯` button (44pt target + 8pt margin). */
 export const TOPBAR_MENU_SIZE_WITH_MARGIN = 52;
 
 export interface TopBarLayout {
-  /** True below 700pt: transport badge + server subtitle + theme button are gone. */
+  /** True below 700pt: transport badge + server subtitle are gone. */
   compact: boolean;
   /** Row height in points (50 phone / 52 iPad). */
   height: number;
@@ -113,11 +112,6 @@ export interface TopBarLayout {
   showServer: boolean;
   /** Server subtitle width cap for this window width (0 when hidden). */
   serverMaxWidth: number;
-  /**
-   * The appearance glyph. Phones drop it (the `⋯` sheet owns appearance);
-   * iPad keeps it next to the chip, where there is room for chip + theme + ⋯.
-   */
-  showTheme: boolean;
   /** Model chip width cap for this window width. */
   chipMaxWidth: number;
   /** Width the fixed chrome claims (padding, dot, status, gaps, buttons). */
@@ -204,7 +198,6 @@ export function topBarLayout(width: number): TopBarLayout {
       machineChars: showMachine ? machineCharsFor(machineMaxWidth) : 0,
       showServer: false,
       serverMaxWidth: 0,
-      showTheme: false,
       chipMaxWidth,
       fixedWidth,
       usedWidth: fixedWidth + machineMaxWidth + machineGap + chipMaxWidth,
@@ -212,7 +205,7 @@ export function topBarLayout(width: number): TopBarLayout {
   }
 
   // iPad: padding + dot + gap + status + cluster gap + machine gap + server gap
-  // + chip gap + appearance button + ⋯.
+  // + chip gap + ⋯ + ⚙ (two 44pt controls).
   const fixedWidth =
     TOPBAR_PADDING_X * 2 +
     TOPBAR_DOT_SIZE +
@@ -222,7 +215,7 @@ export function topBarLayout(width: number): TopBarLayout {
     TOPBAR_MACHINE_GAP +
     TOPBAR_SERVER_GAP +
     TOPBAR_CHIP_GAP +
-    TOPBAR_THEME_SIZE +
+    TOPBAR_MENU_SIZE_WITH_MARGIN +
     TOPBAR_MENU_SIZE_WITH_MARGIN;
   const available = Math.max(0, w - fixedWidth);
   const machineMaxWidth = clamp(available - TOPBAR_CHIP_MIN, 0, TOPBAR_MACHINE_CAP_WIDE);
@@ -245,7 +238,6 @@ export function topBarLayout(width: number): TopBarLayout {
     machineChars: machineCharsFor(machineMaxWidth),
     showServer: true,
     serverMaxWidth,
-    showTheme: true,
     chipMaxWidth,
     fixedWidth,
     usedWidth: fixedWidth + machineMaxWidth + serverMaxWidth + chipMaxWidth,

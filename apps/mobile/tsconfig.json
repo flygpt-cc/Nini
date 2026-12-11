@@ -2,7 +2,11 @@
   "extends": ["expo/tsconfig.base", "../../tsconfig.base.json"],
   "compilerOptions": {
     "paths": {
-      "@nini/sdk-ts": ["../../packages/nini-sdk-ts/src/index.ts"]
+      "@nini/sdk-ts": ["../../packages/nini-sdk-ts/src/index.ts"],
+      "@nini/client-data": ["../../packages/nini-client-data/src/index.ts"],
+      "@nini/client-data/sqlite-core": [
+        "../../packages/nini-client-data/src/entries/sqlite-core.ts"
+      ]
     }
   },
   "include": ["**/*.ts", "**/*.tsx"],

@@ -19,6 +19,7 @@ import {
   type PaletteAction,
   type PaletteActionId,
 } from './src/components/CommandPalette';
+import { BottomTabs } from './src/components/BottomTabs';
 import { ConnectionBar } from './src/components/ConnectionBar';
 import { DemoBanner } from './src/components/DemoBanner';
 import { DetailsSheet } from './src/components/DetailsSheet';
@@ -27,11 +28,14 @@ import { SessionsSidebar } from './src/components/SessionsSidebar';
 import { SubagentSheet } from './src/components/SubagentSheet';
 import { SwipeBack } from './src/components/SwipeBack';
 import { ThemeMenu } from './src/components/ThemeMenu';
+import { DEFAULT_TAB, paneDisplay, type TabId } from './src/layout/bottom-tabs';
 import { resolveLayout } from './src/layout/breakpoints';
 import type { ChatTool } from './src/layout/chat-tools';
 import { EntryOverlay } from './src/launch/EntryOverlay';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
+import { CreationScreen } from './src/screens/CreationScreen';
+import { EntertainmentScreen } from './src/screens/EntertainmentScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
@@ -49,6 +53,7 @@ import { removePairing, renamePairing } from './src/pairings/runtime';
 import { pairingById, type Pairing } from './src/pairings/store';
 import { usePairings } from './src/pairings/usePairings';
 import { servicePortFrom } from './src/service/restart';
+import { runLocalSelfCheck, selfCheckMode } from './src/local/selfCheck';
 import { dispatchChatCommand } from './src/shortcuts/chat-commands';
 import { shortcutLabel, type ShortcutAction } from './src/shortcuts/keys';
 import { useHardwareShortcuts } from './src/shortcuts/useHardwareShortcuts';
@@ -132,9 +137,16 @@ function Shell() {
   } = useStore();
   const pairingState = usePairings();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
+  // 底部 tab 的**前景**选择（T659）。对话 tab 里的东西全在 `screen` 栈上：
+  // 切到娱乐再切回来时 `screen` 没动过，又因为面板是隐藏而不是卸载，会话列表
+  // 与会话页连滚动位置都还在（见 `layout/bottom-tabs.ts` 的 `paneDisplay`）。
+  const [tab, setTab] = useState<TabId>(DEFAULT_TAB);
   // 设置是从哪个页面打开的：返回时回到原处（会话顶栏 ⚙ 不该把人踢回列表）。
   const [settingsReturn, setSettingsReturn] = useState<Screen>({ name: 'sessions' });
   const openSettings = useCallback(() => {
+    // 设置属于对话那条栈：从娱乐/创作点 ⚙ 时要先把 tab 切回去，否则设置会在
+    // 被隐藏的那个面板里打开，屏幕上什么都不会发生。
+    setTab('chat');
     setSettingsReturn(screen);
     setScreen({ name: 'settings' });
   }, [screen]);
@@ -365,6 +377,8 @@ function Shell() {
    * return target.
    */
   const openTool = useCallback((tool: ChatTool) => {
+    // 文件 / 终端是对话栈里的工具：先把 tab 切回对话，否则会开在隐藏面板里。
+    setTab('chat');
     setScreen((current) => {
       const backTo: ScreenBack =
         current.name === 'chat'
@@ -377,6 +391,7 @@ function Shell() {
   }, []);
 
   const newSession = useCallback(async () => {
+    setTab('chat');
     const id = await createSession();
     if (id) setScreen({ name: 'chat', sessionId: id });
   }, [createSession]);
@@ -388,6 +403,7 @@ function Shell() {
           void newSession();
           break;
         case 'sessions':
+          setTab('chat');
           setScreen({ name: 'sessions' });
           break;
         case 'files':
@@ -520,7 +536,14 @@ function Shell() {
       return <TerminalScreen onBack={() => setScreen(screen.backTo)} />;
     }
     if (screen.name === 'settings') {
-      return <SettingsScreen onBack={() => setScreen(settingsReturn)} address={headerLabel ?? ''} />;
+      return (
+        <SettingsScreen
+          onBack={() => setScreen(settingsReturn)}
+          address={headerLabel ?? ''}
+          // 左栏「配对」：打开现有的地址簿 / 配对流程（不新写一套）。
+          onOpenPairing={() => openDetails('addressbook')}
+        />
+      );
     }
     if (screen.name === 'chat') {
       return (
@@ -560,7 +583,6 @@ function Shell() {
             transport={transport}
             machineName={currentPairing?.machine ?? null}
             onPressAddressBook={() => openDetails('addressbook')}
-            onPressTheme={() => setThemeOpen(true)}
             onPressMenu={() => openDetails(null)}
             onPressSettings={openSettings}
             onPress={() => openDetails(null)}
@@ -583,15 +605,41 @@ function Shell() {
           />
         ) : null}
         <View style={styles.main}>
-          {canGoBack ? (
-            <SwipeBack onBack={goBack} enabled>
-              {renderPane()}
-            </SwipeBack>
-          ) : (
-            renderPane()
-          )}
+          {/*
+            §T659 三 tab 的前景层。三个面板**都**渲染、都常驻：非当前 tab 只
+            丢掉布局（`display: none`），不卸载。所以从娱乐切回对话，`renderPane()`
+            还是同一棵子树 —— 会话列表的行、选中项、滚动位置都不会被重置
+            （用户在 0.5 定的口径：切换 tab 不能丢状态）。
+          */}
+          <View
+            testID="tab-pane-chat"
+            style={[styles.tabPane, { display: paneDisplay(tab === 'chat') }]}
+          >
+            {canGoBack ? (
+              <SwipeBack onBack={goBack} enabled>
+                {renderPane()}
+              </SwipeBack>
+            ) : (
+              renderPane()
+            )}
+          </View>
+          <View
+            testID="tab-pane-entertainment"
+            style={[styles.tabPane, { display: paneDisplay(tab === 'entertainment') }]}
+          >
+            <EntertainmentScreen />
+          </View>
+          <View
+            testID="tab-pane-creation"
+            style={[styles.tabPane, { display: paneDisplay(tab === 'creation') }]}
+          >
+            <CreationScreen />
+          </View>
         </View>
       </View>
+
+      {/* 常驻底栏：只有连上之后才有「对话」可切，连接页保持原样。 */}
+      {connected ? <BottomTabs active={tab} onChange={setTab} /> : null}
 
       <CommandPalette
         visible={paletteOpen}
@@ -752,6 +800,18 @@ function LangGate({ children }: { children: ReactNode }) {
 }
 
 export default function App() {
+  /**
+   * Encrypted-store self-check (T649) — compiled in only when
+   * `EXPO_PUBLIC_NINI_LOCAL_SELFCHECK` was set at bundle time, so a normal build
+   * never runs it. It needs no server: it opens a diagnostic database, proves
+   * `cipher_version`, and tries a wrong key.
+   */
+  useEffect(() => {
+    const mode = selfCheckMode();
+    if (!mode) return;
+    void runLocalSelfCheck(mode);
+  }, []);
+
   return (
     <SafeAreaProvider>
       <ThemeProvider>
@@ -789,6 +849,13 @@ const makeStyles = (colors: Palette) =>
     flex: 1,
     // Guarantees the pane never spills over the sidebar on narrow windows.
     minWidth: 0,
+  },
+  // 一个 tab 的前景层：跟 `main` 一样吃满剩余空间；隐藏时靠 `display: none`
+  // 掉出布局（子树的 state 与滚动位置都保留）。
+  tabPane: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 0,
   },
   splash: {
     alignItems: 'center',

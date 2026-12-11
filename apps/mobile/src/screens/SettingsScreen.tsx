@@ -16,6 +16,13 @@ import { formatElapsed } from '../format/time';
 import { t } from '../i18n';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
 import { useLang, useLangChoice } from '../lang/useLang';
+import {
+  MOBILE_RETENTION_DEFAULT_MONTHS,
+  RETENTION_PERMANENT,
+  parseRetentionSetting,
+  type RetentionValue,
+} from '../local/retention';
+import { readMobileRetentionSetting, saveMobileRetentionSetting } from '../local/retentionRuntime';
 import { useStore } from '../store/StoreProvider';
 import {
   mono,
@@ -26,6 +33,7 @@ import {
   type Palette,
   type ThemePref,
 } from '../theme';
+import { formatBytes } from '../uploads/limits';
 
 type Tab = 'appearance' | 'connectors' | 'import' | 'identity' | 'service';
 
@@ -62,8 +70,26 @@ const LANG_OPTIONS: readonly LangChoice[] = ['system', 'zh', 'en'];
 
 function langLabel(choice: LangChoice): string {
   if (choice === 'system') return t('settings.lang.system');
-  return choice === 'zh' ? '中文' : 'English';
+  return choice === 'zh' ? t('settings.lang.zh') : t('settings.lang.en');
 }
+
+/** Tap-to-cycle order for the two left-rail shortcuts (system first). */
+const LANG_CYCLE: readonly LangChoice[] = ['system', 'zh', 'en'];
+
+function nextLang(choice: LangChoice): LangChoice {
+  return LANG_CYCLE[(LANG_CYCLE.indexOf(choice) + 1) % LANG_CYCLE.length];
+}
+
+function nextPref(value: ThemePref): ThemePref {
+  return value === 'system' ? 'light' : value === 'light' ? 'dark' : 'system';
+}
+
+const PREF_GLYPH: Record<ThemePref, string> = { system: '◐', light: '☀', dark: '☾' };
+const PREF_KEY: Record<ThemePref, string> = {
+  system: 'settings.theme.system',
+  light: 'settings.theme.light',
+  dark: 'settings.theme.dark',
+};
 
 /**
  * The console's Settings dialog, on the phone.
@@ -80,8 +106,17 @@ function langLabel(choice: LangChoice): string {
  * 走 notice 显示，不需要第二个空态。若将来加了「断开后仍可进设置」的入口，再把
  * 降级态加回来。
  */
-export function SettingsScreen({ onBack, address }: { onBack: () => void; address: string }) {
-  const { api, state, disconnect } = useStore();
+export function SettingsScreen({
+  onBack,
+  address,
+  onOpenPairing,
+}: {
+  onBack: () => void;
+  address: string;
+  /** 左栏「配对」：打开现有的配对 / 机器流程（地址簿 + 配对码）。 */
+  onOpenPairing?: () => void;
+}) {
+  const { api, state, disconnect, evictLocalBodies } = useStore();
   const { colors, pref, setPref } = useTheme();
   const langChoice = useLangChoice();
   const styles = useThemedStyles(makeStyles);
@@ -100,6 +135,102 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
   useEffect(() => {
     setNotice(null);
   }, [tab, langChoice]);
+
+  /**
+   * T665 — how long a transcript body may stay on this device.
+   *
+   * `value` is what is in force (`3..N` months or `'permanent'`); `draft` is the
+   * text in the number box, kept **even while 永久保留 disables that box**, so
+   * turning it off restores the user's own number instead of an arbitrary one.
+   * `fallback` marks a stored value that did not survive parsing (the screen says
+   * so instead of pretending the default was the user's pick).
+   */
+  const [retention, setRetention] = useState<{
+    value: RetentionValue;
+    draft: string;
+    fallback: boolean;
+  }>({
+    value: MOBILE_RETENTION_DEFAULT_MONTHS,
+    draft: String(MOBILE_RETENTION_DEFAULT_MONTHS),
+    fallback: false,
+  });
+
+  // Read the stored preference once. `alive` guards the setState after the async
+  // read, so leaving the page mid-read cannot warn (or paint a stale value).
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const stored = await readMobileRetentionSetting();
+      if (!alive) return;
+      setRetention({
+        value: stored.retention,
+        // 永久保留 persists no month count, so the box keeps the product default
+        // (6) as the number「切回来」restores — never a number the user did not pick.
+        draft:
+          stored.retention === RETENTION_PERMANENT
+            ? String(MOBILE_RETENTION_DEFAULT_MONTHS)
+            : String(stored.retention),
+        fallback: stored.fallback === 'invalid',
+      });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  /**
+   * T665 — commit one retention value.
+   *
+   * The floor is a **reject, not a clamp** (the same rule the Web dialog
+   * applies): `parseRetentionSetting` answers `below-min` with the floor, the
+   * notice names it, and this returns **before** `saveMobileRetentionSetting`,
+   * so a rejected number is never persisted. An accepted value is saved, painted,
+   * then applied to the already-open database by one sweep — a new number takes
+   * effect without reopening the store.
+   */
+  const applyRetention = useCallback(
+    async (next: string | number) => {
+      const parsed = parseRetentionSetting(next);
+      if (!parsed.ok) {
+        setNotice({
+          ok: false,
+          text: t('settings.localRetention.belowMin', { min: parsed.minimum }),
+        });
+        return;
+      }
+      await saveMobileRetentionSetting(parsed.retention);
+      setRetention((current) => ({
+        value: parsed.retention,
+        draft:
+          parsed.retention === RETENTION_PERMANENT
+            ? current.draft
+            : String(parsed.retention),
+        fallback: false,
+      }));
+      let evicted = 0;
+      let freed = 0;
+      try {
+        const report = await evictLocalBodies(parsed.retention);
+        evicted = report?.sessions ?? 0;
+        freed = report?.bytesFreed ?? 0;
+      } catch {
+        // The preference is saved; a failed sweep is maintenance and the next
+        // boot runs it again — not a failed save.
+        evicted = 0;
+      }
+      setNotice({
+        ok: true,
+        text:
+          evicted > 0
+            ? t('settings.localRetention.evicted', {
+                sessions: evicted,
+                size: formatBytes(freed),
+              })
+            : t('settings.localRetention.saved'),
+      });
+    },
+    [evictLocalBodies],
+  );
 
   const request = useCallback(
     async (method: string, path: string, body?: unknown): Promise<unknown> => {
@@ -267,320 +398,477 @@ export function SettingsScreen({ onBack, address }: { onBack: () => void; addres
         >
           <Text style={styles.backGlyph}>‹</Text>
         </Pressable>
-        <Text style={styles.title}>{t('settings.title')}</Text>
+        <View style={styles.headerCopy}>
+          <Text style={styles.title}>{t('settings.title')}</Text>
+          <Text style={styles.subtitle} numberOfLines={2}>
+            {t('settings.subtitle')}
+          </Text>
+        </View>
         {busy ? <ActivityIndicator color={colors.muted} size="small" /> : <View style={styles.back} />}
       </View>
 
-      {/* Section strip. It *wraps* instead of scrolling sideways: in English
-          the five labels are 456pt wide, so a horizontal ScrollView hid
-          `Service` past 390pt with no affordance (QA 2026-12-10, P3). Wrapping
-          keeps every section on screen; Chinese still fits on one 302pt row,
-          so the layout is unchanged there. A plain View has `flexGrow: 0`, so
-          it can never eat the body's height again (QA P1). */}
-      <View style={styles.tabsBar} testID="settings-tabs">
-        <View style={styles.tabs}>
-          {TABS.map((item) => {
-            const active = item.key === tab;
-            return (
-              <Pressable
-                key={item.key}
-                onPress={() => setTab(item.key)}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                testID={`settings-tab-${item.key}`}
-                style={({ pressed }) => [
-                  styles.tab,
-                  active ? styles.tabActive : null,
-                  pressed ? styles.pressed : null,
-                ]}
-              >
-                <Text style={[styles.tabText, active ? styles.tabTextActive : null]}>
-                  {t(item.labelKey)}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
-
-      <ScrollView
-        style={styles.body}
-        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, spacing.lg) + 24 }}
-        keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
-        keyboardDismissMode="interactive"
-      >
-        {notice ? (
-          <Text style={[styles.notice, notice.ok ? styles.noticeOk : styles.noticeError]}>
-            {notice.text}
-          </Text>
-        ) : null}
-
-        {tab === 'appearance' ? (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>{t('settings.appearance.theme')}</Text>
-            <View style={styles.chips}>
-              {THEME_OPTIONS.map((option) => {
-                const active = option.pref === pref;
-                return (
-                  <Pressable
-                    key={option.pref}
-                    onPress={() => setPref(option.pref)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    style={({ pressed }) => [
-                      styles.chip,
-                      active ? styles.chipActive : null,
-                      pressed ? styles.pressed : null,
-                    ]}
-                  >
-                    <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
-                      {option.glyph} {t(option.key)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <Text style={[styles.sectionTitle, styles.sectionGap]}>
-              {t('settings.appearance.language')}
+      <View style={styles.layout}>
+        {/* T658 — 左栏：只有 配对 / 语言 / 主题 三个快捷项，点击区 >= 44pt。
+            配对打开现有的配对 / 机器流程；语言与主题点一下就地循环切换，
+            不弹二级页。五个分区仍在右侧内容区（沿用原来的 tab）。 */}
+        <View
+          style={styles.rail}
+          testID="settings-rail"
+          accessibilityLabel={t('settings.railAria')}
+        >
+          <Pressable
+            onPress={onOpenPairing}
+            accessibilityRole="button"
+            accessibilityLabel={t('settings.quick.pairing')}
+            accessibilityHint={t('settings.quick.pairingHint')}
+            testID="settings-quick-pairing"
+            style={({ pressed }) => [styles.quick, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.quickGlyph} numberOfLines={1}>
+              ⇄
             </Text>
-            <View style={styles.chips}>
-              {LANG_OPTIONS.map((choice) => {
-                const active = choice === langChoice;
+            <Text style={styles.quickLabel} numberOfLines={1}>
+              {t('settings.quick.pairing')}
+            </Text>
+            <Text style={styles.quickValue} numberOfLines={2}>
+              {t('settings.quick.pairingHint')}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setLangChoice(nextLang(langChoice))}
+            accessibilityRole="button"
+            accessibilityLabel={t('settings.quick.language')}
+            accessibilityValue={{ text: langLabel(langChoice) }}
+            accessibilityHint={t('settings.quick.languageHint')}
+            testID="settings-quick-language"
+            style={({ pressed }) => [styles.quick, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.quickGlyph} numberOfLines={1}>
+              文
+            </Text>
+            <Text style={styles.quickLabel} numberOfLines={1}>
+              {t('settings.quick.language')}
+            </Text>
+            <Text style={styles.quickValue} numberOfLines={2}>
+              {langLabel(langChoice)}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setPref(nextPref(pref))}
+            accessibilityRole="button"
+            accessibilityLabel={t('settings.quick.theme')}
+            accessibilityValue={{ text: t(PREF_KEY[pref]) }}
+            accessibilityHint={t('settings.quick.themeHint')}
+            testID="settings-quick-theme"
+            style={({ pressed }) => [styles.quick, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.quickGlyph} numberOfLines={1}>
+              {PREF_GLYPH[pref]}
+            </Text>
+            <Text style={styles.quickLabel} numberOfLines={1}>
+              {t('settings.quick.theme')}
+            </Text>
+            <Text style={styles.quickValue} numberOfLines={2}>
+              {t(PREF_KEY[pref])}
+            </Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.content}>
+
+          {/* Section strip. It *wraps* instead of scrolling sideways: in English
+              the five labels are 456pt wide, so a horizontal ScrollView hid
+              `Service` past 390pt with no affordance (QA 2026-12-10, P3). Wrapping
+              keeps every section on screen; Chinese still fits on one 302pt row,
+              so the layout is unchanged there. A plain View has `flexGrow: 0`, so
+              it can never eat the body's height again (QA P1). */}
+          <View style={styles.tabsBar} testID="settings-tabs">
+            <View style={styles.tabs}>
+              {TABS.map((item) => {
+                const active = item.key === tab;
                 return (
                   <Pressable
-                    key={choice}
-                    onPress={() => setLangChoice(choice)}
-                    accessibilityRole="button"
+                    key={item.key}
+                    onPress={() => setTab(item.key)}
+                    accessibilityRole="tab"
                     accessibilityState={{ selected: active }}
+                    testID={`settings-tab-${item.key}`}
                     style={({ pressed }) => [
-                      styles.chip,
-                      active ? styles.chipActive : null,
+                      styles.tab,
+                      active ? styles.tabActive : null,
                       pressed ? styles.pressed : null,
                     ]}
                   >
-                    <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
-                      {langLabel(choice)}
+                    <Text style={[styles.tabText, active ? styles.tabTextActive : null]}>
+                      {t(item.labelKey)}
                     </Text>
                   </Pressable>
                 );
               })}
             </View>
           </View>
-        ) : null}
 
-        {tab === 'connectors' ? (
-          <View style={styles.section}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.sectionTitle}>{t('settings.connectors.servers')}</Text>
-              <Pressable
-                onPress={() => void run(async () => { await loadServers(); await loadConfig(); })}
-                style={({ pressed }) => [styles.linkButton, pressed ? styles.pressed : null]}
-              >
-                <Text style={styles.link}>{t('settings.connectors.refresh')}</Text>
-              </Pressable>
-            </View>
-            {servers.length === 0 ? <Text style={styles.muted}>{t('settings.connectors.empty')}</Text> : null}
-            {servers.map((server) => (
-              <View key={server.name} style={styles.card}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.cardTitle}>{server.name}</Text>
-                  <Text style={styles.muted}>{server.state}</Text>
+          <ScrollView
+            style={styles.body}
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, spacing.lg) + 24 }}
+            keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+            keyboardDismissMode="interactive"
+          >
+            {notice ? (
+              <Text style={[styles.notice, notice.ok ? styles.noticeOk : styles.noticeError]}>
+                {notice.text}
+              </Text>
+            ) : null}
+
+            {tab === 'appearance' ? (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>{t('settings.appearance.theme')}</Text>
+                <View style={styles.chips}>
+                  {THEME_OPTIONS.map((option) => {
+                    const active = option.pref === pref;
+                    return (
+                      <Pressable
+                        key={option.pref}
+                        onPress={() => setPref(option.pref)}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        style={({ pressed }) => [
+                          styles.chip,
+                          active ? styles.chipActive : null,
+                          pressed ? styles.pressed : null,
+                        ]}
+                      >
+                        <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                          {option.glyph} {t(option.key)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
-                {server.error ? <Text style={styles.errorText}>{server.error}</Text> : null}
+
+                <Text style={[styles.sectionTitle, styles.sectionGap]}>
+                  {t('settings.appearance.language')}
+                </Text>
+                <View style={styles.chips}>
+                  {LANG_OPTIONS.map((choice) => {
+                    const active = choice === langChoice;
+                    return (
+                      <Pressable
+                        key={choice}
+                        onPress={() => setLangChoice(choice)}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        style={({ pressed }) => [
+                          styles.chip,
+                          active ? styles.chipActive : null,
+                          pressed ? styles.pressed : null,
+                        ]}
+                      >
+                        <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>
+                          {langLabel(choice)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {/* T665 — 主题 → 语言 → 本地保留期：this is where a transcript
+                    body's life on this phone is decided. Same rule as Web/desktop
+                    (`apps/web/src/lib/retentionSetting.ts`): `permanent` or 3..N
+                    months, and anything below 3 is refused rather than rounded up. */}
+                <Text style={[styles.sectionTitle, styles.sectionGap]}>
+                  {t('settings.localRetention.title')}
+                </Text>
+                <Text style={styles.muted}>{t('settings.localRetention.hint')}</Text>
+                <View style={styles.retentionRow}>
+                  <TextInput
+                    value={retention.draft}
+                    // Digits only: a pasted 「12 months」 must not reach the
+                    // parser as `invalid` (which would silently save 6).
+                    onChangeText={(text) =>
+                      setRetention((current) => ({
+                        ...current,
+                        draft: text.replace(/[^0-9]/g, ''),
+                      }))
+                    }
+                    // An empty box is 「not answered yet」, not 「6」 — same call as
+                    // the Web dialog, so a cleared field is not rewritten on blur.
+                    onBlur={() => {
+                      if (retention.draft.trim() !== '') void applyRetention(retention.draft);
+                    }}
+                    onSubmitEditing={() => void applyRetention(retention.draft)}
+                    keyboardType="number-pad"
+                    maxLength={3}
+                    editable={retention.value !== RETENTION_PERMANENT}
+                    placeholder={String(MOBILE_RETENTION_DEFAULT_MONTHS)}
+                    placeholderTextColor={colors.faint}
+                    accessibilityLabel={t('settings.localRetention.title')}
+                    style={[
+                      styles.monthInput,
+                      retention.value === RETENTION_PERMANENT ? styles.disabled : null,
+                    ]}
+                    testID="settings-retention-months"
+                  />
+                  <Text style={styles.muted}>{t('settings.localRetention.monthsUnit')}</Text>
+                  <Pressable
+                    onPress={() =>
+                      void applyRetention(
+                        retention.value === RETENTION_PERMANENT
+                          ? retention.draft.trim() || String(MOBILE_RETENTION_DEFAULT_MONTHS)
+                          : RETENTION_PERMANENT,
+                      )
+                    }
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: retention.value === RETENTION_PERMANENT }}
+                    style={({ pressed }) => [
+                      styles.chip,
+                      retention.value === RETENTION_PERMANENT ? styles.chipActive : null,
+                      pressed ? styles.pressed : null,
+                    ]}
+                    testID="settings-retention-permanent"
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        retention.value === RETENTION_PERMANENT ? styles.chipTextActive : null,
+                      ]}
+                    >
+                      {t('settings.localRetention.permanent')}
+                    </Text>
+                  </Pressable>
+                </View>
+                {retention.value === RETENTION_PERMANENT ? (
+                  <Text style={styles.muted}>{t('settings.localRetention.permanentHint')}</Text>
+                ) : null}
+                {retention.fallback ? (
+                  <Text style={styles.warnNote}>
+                    {t('settings.localRetention.invalidFallback', {
+                      months:
+                        retention.value === RETENTION_PERMANENT
+                          ? MOBILE_RETENTION_DEFAULT_MONTHS
+                          : retention.value,
+                    })}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            {tab === 'connectors' ? (
+              <View style={styles.section}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.sectionTitle}>{t('settings.connectors.servers')}</Text>
+                  <Pressable
+                    onPress={() => void run(async () => { await loadServers(); await loadConfig(); })}
+                    style={({ pressed }) => [styles.linkButton, pressed ? styles.pressed : null]}
+                  >
+                    <Text style={styles.link}>{t('settings.connectors.refresh')}</Text>
+                  </Pressable>
+                </View>
+                {servers.length === 0 ? <Text style={styles.muted}>{t('settings.connectors.empty')}</Text> : null}
+                {servers.map((server) => (
+                  <View key={server.name} style={styles.card}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.cardTitle}>{server.name}</Text>
+                      <Text style={styles.muted}>{server.state}</Text>
+                    </View>
+                    {server.error ? <Text style={styles.errorText}>{server.error}</Text> : null}
+                    <View style={styles.chips}>
+                      <Pressable
+                        onPress={() => serverAction(server.name, 'start')}
+                        style={({ pressed }) => [styles.smallButton, pressed ? styles.pressed : null]}
+                      >
+                        <Text style={styles.smallButtonText}>{t('settings.connectors.start')}</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => serverAction(server.name, 'stop')}
+                        style={({ pressed }) => [styles.smallButton, pressed ? styles.pressed : null]}
+                      >
+                        <Text style={styles.smallButtonText}>{t('settings.connectors.stop')}</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => serverAction(server.name, 'restart')}
+                        style={({ pressed }) => [styles.smallButton, pressed ? styles.pressed : null]}
+                      >
+                        <Text style={styles.smallButtonText}>{t('settings.connectors.restart')}</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ))}
+
+                <Text style={[styles.sectionTitle, styles.sectionGap]}>
+                  {t('settings.connectors.config')}
+                </Text>
+                {configPath ? <Text style={styles.muted}>{configPath}</Text> : null}
+                <TextInput
+                  value={configRaw}
+                  onChangeText={setConfigRaw}
+                  multiline
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.codeInput}
+                  testID="settings-mcp-config"
+                />
+                <Pressable
+                  onPress={saveConfig}
+                  disabled={busy}
+                  style={({ pressed }) => [
+                    styles.primaryButton,
+                    busy ? styles.disabled : null,
+                    pressed ? styles.pressed : null,
+                  ]}
+                >
+                  <Text style={styles.primaryButtonText}>{t('settings.connectors.save')}</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {tab === 'import' ? (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>{t('settings.import.status')}</Text>
+                <Text style={styles.muted}>
+                  {status?.running
+                    ? t('settings.import.running')
+                    : `${t('settings.import.last')} · ${formatElapsed(status?.last_run_at)}`}
+                </Text>
+                {status?.counts ? (
+                  <Text style={styles.muted}>
+                    {t('settings.import.counts', {
+                      sessions: status.counts.sessions ?? 0,
+                      messages: status.counts.messages ?? 0,
+                    })}
+                  </Text>
+                ) : null}
                 <View style={styles.chips}>
                   <Pressable
-                    onPress={() => serverAction(server.name, 'start')}
-                    style={({ pressed }) => [styles.smallButton, pressed ? styles.pressed : null]}
+                    onPress={scanImport}
+                    disabled={busy}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      busy ? styles.disabled : null,
+                      pressed ? styles.pressed : null,
+                    ]}
                   >
-                    <Text style={styles.smallButtonText}>{t('settings.connectors.start')}</Text>
+                    <Text style={styles.smallButtonText}>{t('settings.import.scan')}</Text>
                   </Pressable>
                   <Pressable
-                    onPress={() => serverAction(server.name, 'stop')}
-                    style={({ pressed }) => [styles.smallButton, pressed ? styles.pressed : null]}
+                    onPress={startImport}
+                    disabled={busy}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      busy ? styles.disabled : null,
+                      pressed ? styles.pressed : null,
+                    ]}
                   >
-                    <Text style={styles.smallButtonText}>{t('settings.connectors.stop')}</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => serverAction(server.name, 'restart')}
-                    style={({ pressed }) => [styles.smallButton, pressed ? styles.pressed : null]}
-                  >
-                    <Text style={styles.smallButtonText}>{t('settings.connectors.restart')}</Text>
+                    <Text style={styles.smallButtonText}>{t('settings.import.start')}</Text>
                   </Pressable>
                 </View>
               </View>
-            ))}
-
-            <Text style={[styles.sectionTitle, styles.sectionGap]}>
-              {t('settings.connectors.config')}
-            </Text>
-            {configPath ? <Text style={styles.muted}>{configPath}</Text> : null}
-            <TextInput
-              value={configRaw}
-              onChangeText={setConfigRaw}
-              multiline
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={styles.codeInput}
-              testID="settings-mcp-config"
-            />
-            <Pressable
-              onPress={saveConfig}
-              disabled={busy}
-              style={({ pressed }) => [
-                styles.primaryButton,
-                busy ? styles.disabled : null,
-                pressed ? styles.pressed : null,
-              ]}
-            >
-              <Text style={styles.primaryButtonText}>{t('settings.connectors.save')}</Text>
-            </Pressable>
-          </View>
-        ) : null}
-
-        {tab === 'import' ? (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>{t('settings.import.status')}</Text>
-            <Text style={styles.muted}>
-              {status?.running
-                ? t('settings.import.running')
-                : `${t('settings.import.last')} · ${formatElapsed(status?.last_run_at)}`}
-            </Text>
-            {status?.counts ? (
-              <Text style={styles.muted}>
-                {t('settings.import.counts', {
-                  sessions: status.counts.sessions ?? 0,
-                  messages: status.counts.messages ?? 0,
-                })}
-              </Text>
             ) : null}
-            <View style={styles.chips}>
-              <Pressable
-                onPress={scanImport}
-                disabled={busy}
-                style={({ pressed }) => [
-                  styles.smallButton,
-                  busy ? styles.disabled : null,
-                  pressed ? styles.pressed : null,
-                ]}
-              >
-                <Text style={styles.smallButtonText}>{t('settings.import.scan')}</Text>
-              </Pressable>
-              <Pressable
-                onPress={startImport}
-                disabled={busy}
-                style={({ pressed }) => [
-                  styles.smallButton,
-                  busy ? styles.disabled : null,
-                  pressed ? styles.pressed : null,
-                ]}
-              >
-                <Text style={styles.smallButtonText}>{t('settings.import.start')}</Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : null}
 
-        {tab === 'identity' ? (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>{t('settings.identity.files')}</Text>
-            <View style={styles.chips}>
-              {Object.keys(identityFiles).map((file) => {
-                const active = file === identityFile;
-                return (
+            {tab === 'identity' ? (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>{t('settings.identity.files')}</Text>
+                <View style={styles.chips}>
+                  {Object.keys(identityFiles).map((file) => {
+                    const active = file === identityFile;
+                    return (
+                      <Pressable
+                        key={file}
+                        onPress={() => {
+                          setIdentityFile(file);
+                          setIdentityDraft(identityFiles[file] ?? '');
+                        }}
+                        style={({ pressed }) => [
+                          styles.chip,
+                          active ? styles.chipActive : null,
+                          pressed ? styles.pressed : null,
+                        ]}
+                      >
+                        <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>{file}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <TextInput
+                  value={identityDraft}
+                  onChangeText={setIdentityDraft}
+                  multiline
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.codeInput}
+                  testID="settings-identity-editor"
+                />
+                <Pressable
+                  onPress={saveIdentity}
+                  disabled={busy}
+                  style={({ pressed }) => [
+                    styles.primaryButton,
+                    busy ? styles.disabled : null,
+                    pressed ? styles.pressed : null,
+                  ]}
+                >
+                  <Text style={styles.primaryButtonText}>{t('settings.identity.save')}</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {tab === 'service' ? (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>{t('settings.service.info')}</Text>
+                <View style={styles.infoRow}>
+                  <Text style={styles.muted}>{t('settings.service.name')}</Text>
+                  <Text style={styles.infoValue}>{state.hello?.name ?? '—'}</Text>
+                </View>
+                <View style={styles.infoRow}>
+                  <Text style={styles.muted}>{t('settings.service.version')}</Text>
+                  <Text style={styles.infoValue}>{state.hello?.version ?? '—'}</Text>
+                </View>
+                <View style={styles.infoRow}>
+                  <Text style={styles.muted}>{t('settings.service.workspace')}</Text>
+                  <Text style={styles.infoValue} numberOfLines={1}>
+                    {state.hello?.workspace ?? '—'}
+                  </Text>
+                </View>
+                <View style={styles.infoRow}>
+                  <Text style={styles.muted}>{t('settings.service.address')}</Text>
+                  <Text style={styles.infoValue} numberOfLines={1}>
+                    {address}
+                  </Text>
+                </View>
+
+                <View style={styles.chips}>
                   <Pressable
-                    key={file}
-                    onPress={() => {
-                      setIdentityFile(file);
-                      setIdentityDraft(identityFiles[file] ?? '');
-                    }}
+                    onPress={confirmRestart}
+                    disabled={busy}
                     style={({ pressed }) => [
-                      styles.chip,
-                      active ? styles.chipActive : null,
+                      styles.smallButton,
+                      busy ? styles.disabled : null,
                       pressed ? styles.pressed : null,
                     ]}
                   >
-                    <Text style={[styles.chipText, active ? styles.chipTextActive : null]}>{file}</Text>
+                    <Text style={styles.smallButtonText}>{t('settings.service.restart')}</Text>
                   </Pressable>
-                );
-              })}
-            </View>
-            <TextInput
-              value={identityDraft}
-              onChangeText={setIdentityDraft}
-              multiline
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={styles.codeInput}
-              testID="settings-identity-editor"
-            />
-            <Pressable
-              onPress={saveIdentity}
-              disabled={busy}
-              style={({ pressed }) => [
-                styles.primaryButton,
-                busy ? styles.disabled : null,
-                pressed ? styles.pressed : null,
-              ]}
-            >
-              <Text style={styles.primaryButtonText}>{t('settings.identity.save')}</Text>
-            </Pressable>
-          </View>
-        ) : null}
-
-        {tab === 'service' ? (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>{t('settings.service.info')}</Text>
-            <View style={styles.infoRow}>
-              <Text style={styles.muted}>{t('settings.service.name')}</Text>
-              <Text style={styles.infoValue}>{state.hello?.name ?? '—'}</Text>
-            </View>
-            <View style={styles.infoRow}>
-              <Text style={styles.muted}>{t('settings.service.version')}</Text>
-              <Text style={styles.infoValue}>{state.hello?.version ?? '—'}</Text>
-            </View>
-            <View style={styles.infoRow}>
-              <Text style={styles.muted}>{t('settings.service.workspace')}</Text>
-              <Text style={styles.infoValue} numberOfLines={1}>
-                {state.hello?.workspace ?? '—'}
-              </Text>
-            </View>
-            <View style={styles.infoRow}>
-              <Text style={styles.muted}>{t('settings.service.address')}</Text>
-              <Text style={styles.infoValue} numberOfLines={1}>
-                {address}
-              </Text>
-            </View>
-
-            <View style={styles.chips}>
-              <Pressable
-                onPress={confirmRestart}
-                disabled={busy}
-                style={({ pressed }) => [
-                  styles.smallButton,
-                  busy ? styles.disabled : null,
-                  pressed ? styles.pressed : null,
-                ]}
-              >
-                <Text style={styles.smallButtonText}>{t('settings.service.restart')}</Text>
-              </Pressable>
-              <Pressable
-                onPress={confirmDisconnect}
-                style={({ pressed }) => [
-                  styles.smallButton,
-                  styles.dangerButton,
-                  pressed ? styles.pressed : null,
-                ]}
-              >
-                <Text style={[styles.smallButtonText, styles.dangerText]}>
-                  {t('settings.service.disconnect')}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : null}
-      </ScrollView>
+                  <Pressable
+                    onPress={confirmDisconnect}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.dangerButton,
+                      pressed ? styles.pressed : null,
+                    ]}
+                  >
+                    <Text style={[styles.smallButtonText, styles.dangerText]}>
+                      {t('settings.service.disconnect')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+          </ScrollView>
+        </View>
+      </View>
     </View>
   );
 }
@@ -604,8 +892,38 @@ const makeStyles = (colors: Palette) =>
       borderRadius: radius.md,
     },
     backGlyph: { color: colors.text, fontSize: 30, lineHeight: 34 },
-    title: { flex: 1, color: colors.text, fontSize: 17, fontWeight: '700' },
+    headerCopy: { flex: 1, minWidth: 0 },
+    title: { color: colors.text, fontSize: 17, fontWeight: '700' },
+    subtitle: { marginTop: 1, color: colors.muted, fontSize: 11.5 },
     pressed: { opacity: 0.6 },
+    /* T658 — 左栏（三格快捷项）+ 右侧内容。窄栏固定宽度，内容吃满剩余空间。 */
+    layout: { flex: 1, minHeight: 0, flexDirection: 'row' },
+    rail: {
+      width: 96,
+      flexGrow: 0,
+      flexShrink: 0,
+      gap: 8,
+      paddingHorizontal: 8,
+      paddingTop: 2,
+      borderRightWidth: StyleSheet.hairlineWidth,
+      borderRightColor: colors.line,
+    },
+    quick: {
+      minHeight: 56,
+      paddingVertical: 8,
+      paddingHorizontal: 4,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 2,
+      borderRadius: radius.md,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.line,
+    },
+    quickGlyph: { color: colors.text, fontSize: 16, lineHeight: 20 },
+    quickLabel: { color: colors.text, fontSize: 11, fontWeight: '600', textAlign: 'center' },
+    quickValue: { color: colors.muted, fontSize: 9.5, textAlign: 'center' },
+    content: { flex: 1, minWidth: 0 },
     tabsBar: { flexGrow: 0, flexShrink: 0, paddingTop: 2, paddingBottom: 6 },
     tabs: {
       flexDirection: 'row',
@@ -645,6 +963,20 @@ const makeStyles = (colors: Palette) =>
     chipActive: { backgroundColor: colors.selected, borderColor: colors.indigo },
     chipText: { color: colors.muted, fontSize: 13 },
     chipTextActive: { color: colors.text },
+    /* T665 — 本地保留期：数字框 + 「个月」 + 永久保留开关（一行，窄屏可折行）。 */
+    retentionRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+    monthInput: {
+      minWidth: 72,
+      height: 36,
+      paddingHorizontal: 10,
+      textAlign: 'center',
+      color: colors.text,
+      fontSize: 14,
+      borderRadius: radius.md,
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+    },
     card: {
       padding: 12,
       gap: 8,
@@ -695,6 +1027,8 @@ const makeStyles = (colors: Palette) =>
     notice: { marginTop: 8, fontSize: 13 },
     noticeOk: { color: colors.mint },
     noticeError: { color: colors.error },
+    /* A stored-value diagnostic (not a refusal, not a failure). */
+    warnNote: { color: colors.warn, fontSize: 12 },
     errorText: { color: colors.error, fontSize: 12 },
     infoRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 2 },
     infoValue: { flex: 1, color: colors.text, fontSize: 13, textAlign: 'right' },

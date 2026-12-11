@@ -127,10 +127,15 @@ export function SessionsScreen({
 
   return (
     <View style={styles.flex}>
+      {/* T667: title and actions share **one** row. They used to live in two
+          sibling rows, so `marginLeft: 'auto'` had no title to push against and
+          `+ New` always dropped to a second line. The title never shrinks; the
+          action cluster absorbs overflow by shrinking its chips (chips are
+          `numberOfLines={1}`), never by wrapping. */}
       <View style={styles.toolbar}>
-        <Text style={styles.toolbarTitle}>{t('session.title')}</Text>
-      </View>
-      <View style={styles.toolbarRow}>
+        <Text style={styles.toolbarTitle} numberOfLines={1}>
+          {t('session.title')}
+        </Text>
         <View style={styles.toolbarActions}>
           {projectFilterVisible ? (
             <Pressable
@@ -185,7 +190,7 @@ export function SessionsScreen({
                 pressed ? styles.toolButtonPressed : null,
               ]}
             >
-              <Text style={styles.toolButtonText}>
+              <Text style={styles.toolButtonText} numberOfLines={1}>
                 {paletteLabel ?? t('mobile.sidebar.palette')}
               </Text>
             </Pressable>
@@ -202,7 +207,9 @@ export function SessionsScreen({
             {creating ? (
               <ActivityIndicator color={colors.onPrimary} size="small" />
             ) : (
-              <Text style={styles.newButtonText}>{t('mobile.sessions.new')}</Text>
+              <Text style={styles.newButtonText} numberOfLines={1}>
+                {t('mobile.sessions.new')}
+              </Text>
             )}
           </Pressable>
         </View>
@@ -292,21 +299,21 @@ const makeStyles = (colors: Palette) =>
     flex: {
       flex: 1,
     },
+    // T667: one row — title left, action cluster right. Vertical padding lives
+    // here once (`md` top + `md` bottom); the old split (toolbar `md`/`xs` +
+    // toolbarRow `md`) stacked two rows and double-counted the gap.
     toolbar: {
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: spacing.lg,
       paddingTop: spacing.md,
-      paddingBottom: spacing.xs,
+      paddingBottom: spacing.md,
       gap: spacing.sm,
     },
-    toolbarRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: spacing.lg,
-      paddingBottom: spacing.md,
-    },
     toolbarTitle: {
+      // Never shrink, never wrap: the label keeps its full width and the action
+      // cluster is what gives way when the window is narrow.
+      flexShrink: 0,
       fontSize: 20,
       fontWeight: '700',
       color: colors.text,
@@ -315,12 +322,16 @@ const makeStyles = (colors: Palette) =>
       marginLeft: 'auto',
       flexDirection: 'row',
       alignItems: 'center',
+      // Overflow is absorbed here (chips truncate); the row itself never wraps.
+      flexShrink: 1,
+      minWidth: 0,
       gap: spacing.sm,
     },
     toolButtonPressed: {
       opacity: 0.65,
     },
     toolButton: {
+      flexShrink: 1,
       paddingHorizontal: spacing.md,
       paddingVertical: 7,
       borderRadius: radius.md,
@@ -328,11 +339,15 @@ const makeStyles = (colors: Palette) =>
       borderColor: colors.line,
     },
     toolButtonText: {
+      flexShrink: 1,
       fontSize: 12,
       fontWeight: '600',
       color: colors.muted,
     },
     newButton: {
+      // The primary action is the one thing in the row that must never shrink
+      // away; the chips to its left give up width first.
+      flexShrink: 0,
       minWidth: 72,
       alignItems: 'center',
       paddingHorizontal: spacing.md,
@@ -341,6 +356,7 @@ const makeStyles = (colors: Palette) =>
       backgroundColor: colors.primary,
     },
     newButtonText: {
+      flexShrink: 0,
       fontSize: 12,
       fontWeight: '700',
       color: colors.onPrimary,
@@ -357,6 +373,7 @@ const makeStyles = (colors: Palette) =>
     agentChip: {
       flexDirection: 'row',
       alignItems: 'center',
+      flexShrink: 1,
       gap: 4,
       maxWidth: 120,
       paddingHorizontal: spacing.sm,
@@ -386,6 +403,7 @@ const makeStyles = (colors: Palette) =>
     scopeChip: {
       flexDirection: 'row',
       alignItems: 'center',
+      flexShrink: 1,
       gap: 4,
       maxWidth: 140,
       paddingHorizontal: spacing.sm,

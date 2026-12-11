@@ -6,6 +6,7 @@ const { getDefaultConfig } = require('expo/metro-config');
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, '../..');
 const sdkSrc = path.resolve(workspaceRoot, 'packages/nini-sdk-ts/src');
+const clientDataSrc = path.resolve(workspaceRoot, 'packages/nini-client-data/src');
 const config = getDefaultConfig(projectRoot);
 
 config.watchFolders = [workspaceRoot];
@@ -15,15 +16,30 @@ config.resolver.nodeModulesPaths = [
 ];
 
 /**
- * The SDK is consumed from source (the lockfile is frozen, so the workspace
- * package is not linked as a dependency). Metro needs two nudges:
+ * The SDK and the client-data package are consumed from source (the lockfile is
+ * frozen, so the workspace packages are not linked as dependencies). Metro needs
+ * a nudge for each entry:
  *  - `@nini/sdk-ts` -> packages/nini-sdk-ts/src/index.ts;
- *  - the SDK's Node-ESM style `./x.js` specifiers -> `./x.ts`.
+ *  - `@nini/client-data` -> packages/nini-client-data/src/index.ts (composition,
+ *    domain, application);
+ *  - `@nini/client-data/sqlite-core` -> the **driver-free** SQLite entry. The
+ *    `/sqlite` entry imports `node:sqlite`, which Metro cannot resolve;
+ *  - the SDK's Node-ESM style `./x.js` specifiers -> `./x.ts` (client-data uses
+ *    extensionless imports, so it needs nothing extra).
  */
 const defaultResolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
   if (moduleName === '@nini/sdk-ts') {
     return { type: 'sourceFile', filePath: path.join(sdkSrc, 'index.ts') };
+  }
+  if (moduleName === '@nini/client-data') {
+    return { type: 'sourceFile', filePath: path.join(clientDataSrc, 'index.ts') };
+  }
+  if (moduleName === '@nini/client-data/sqlite-core') {
+    return {
+      type: 'sourceFile',
+      filePath: path.join(clientDataSrc, 'entries', 'sqlite-core.ts'),
+    };
   }
   if (
     context.originModulePath &&

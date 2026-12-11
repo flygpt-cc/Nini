@@ -50,7 +50,7 @@ execFileSync(
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { setLang, t } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
+const { MESSAGES, setLang, t } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
 const { formatElapsed } = await import(
   pathToFileURL(path.join(outDir, 'format', 'time.js')).href
 );
@@ -184,4 +184,205 @@ test('the section strip wraps instead of hiding Service off-screen', () => {
   // The strip keeps `flexGrow: 0` so it cannot eat the body's height again (P1).
   assert.match(settings, /tabsBar: \{ flexGrow: 0, flexShrink: 0/);
   assert.doesNotMatch(settings, /tabsBar: \{[^}]*height: 42/);
+});
+
+// ------------------------------------------------ T658: left rail + content
+test('T658: the page is a left rail (3 shortcuts) + a content column', () => {
+  assert.match(settings, /testID="settings-rail"/);
+  for (const id of ['pairing', 'language', 'theme']) {
+    assert.match(settings, new RegExp(`testID="settings-quick-${id}"`));
+  }
+  // The five sections stay in the content column: the rail is declared first,
+  // the tab strip second.
+  assert.ok(
+    settings.indexOf('testID="settings-rail"') < settings.indexOf('testID="settings-tabs"'),
+    'rail must precede the section strip',
+  );
+  assert.match(settings, /layout: \{ flex: 1, minHeight: 0, flexDirection: 'row' \}/);
+  // Every rail cell is a >= 44pt tap target.
+  assert.match(settings, /minHeight: 56/);
+});
+
+test('T658: 语言 / 主题 cycle in place; 配对 reuses the address book', () => {
+  assert.match(settings, /setLangChoice\(nextLang\(langChoice\)\)/);
+  assert.match(settings, /setPref\(nextPref\(pref\)\)/);
+  assert.match(settings, /const LANG_CYCLE: readonly LangChoice\[\] = \['system', 'zh', 'en'\]/);
+  assert.match(settings, /PREF_GLYPH/);
+  // No second pairing implementation: the parent opens the existing sheet.
+  assert.match(app, /onOpenPairing=\{\(\) => openDetails\('addressbook'\)\}/);
+});
+
+test('T658: the top bar no longer duplicates the theme shortcut', () => {
+  assert.doesNotMatch(bar, /onPressTheme/);
+  assert.doesNotMatch(bar, /testID="theme-button"/);
+  assert.doesNotMatch(app, /onPressTheme=/);
+  // The one navigation entry (⚙) stays.
+  assert.match(bar, /testID="topbar-settings"/);
+});
+
+test('T658: shared settings keys exist in Chinese and English', () => {
+  for (const key of [
+    'settings.back',
+    'settings.subtitle',
+    'settings.railAria',
+    'settings.quick.pairing',
+    'settings.quick.language',
+    'settings.quick.theme',
+  ]) {
+    const entry = MESSAGES[key];
+    assert.ok(entry, `missing ${key}`);
+    assert.ok(entry.zh.trim().length > 0, `${key} missing zh`);
+    assert.ok(entry.en.trim().length > 0, `${key} missing en`);
+  }
+  // Same key names as the web console.
+  const webI18n = readFileSync(
+    path.resolve(repoRoot, 'apps/web/src/lib/i18n.ts'),
+    'utf8',
+  );
+  for (const key of ['settings.quick.pairing', 'settings.quick.language', 'settings.quick.theme']) {
+    assert.ok(webI18n.includes(`'${key}':`), `web is missing ${key}`);
+  }
+});
+
+// ------------------------------------------- T665: 本地保留期 on the phone
+/**
+ * The retention row lives in 外观, after 主题 and 语言, and it follows the same
+ * product rule as the Web dialog: `permanent` or 3..N months, and **anything
+ * below 3 is refused rather than rounded up**.
+ *
+ * How "a rejected value is never persisted" is proven here: there is no RN
+ * renderer in this node test, so the screen cannot be mounted. Two halves, both
+ * asserted, and each in the place it belongs:
+ *
+ *   1. **the screen** (`applyRetention`, sliced out of the source below) — the
+ *      `!parsed.ok` branch is *before* the `saveMobileRetentionSetting` call and
+ *      `return`s, and that branch contains no write of any kind. The save is
+ *      therefore unreachable for a rejected value.
+ *   2. **the module** (`parseRetentionSetting` / `saveRetentionSetting`) — the
+ *      runtime proof that a below-floor value writes nothing lives in
+ *      `scripts/retention-mobile.test.mjs` (`writes === 0`), which is asserted
+ *      below to be part of `npm test`, so the two halves always run together.
+ */
+function functionBody(source, name) {
+  const start = source.indexOf(`const ${name} = useCallback(`);
+  assert.ok(start >= 0, `missing ${name}`);
+  const open = source.indexOf('{', start + `const ${name} = useCallback(`.length);
+  let depth = 0;
+  for (let i = open; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(open, i + 1);
+    }
+  }
+  throw new Error(`unbalanced braces in ${name}`);
+}
+
+test('T665: 主题 → 语言 → 本地保留期, in the appearance section', () => {
+  const appearance = settings.slice(
+    settings.indexOf("{tab === 'appearance' ?"),
+    settings.indexOf("{tab === 'connectors' ?"),
+  );
+  assert.ok(appearance.length > 0, 'the appearance section must be found');
+  const themeAt = appearance.indexOf('settings.appearance.theme');
+  const langAt = appearance.indexOf('settings.appearance.language');
+  const retentionAt = appearance.indexOf('settings.localRetention.title');
+  assert.ok(themeAt >= 0 && langAt >= 0 && retentionAt >= 0, 'the three rows must be present');
+  assert.ok(themeAt < langAt, '主题 comes first');
+  assert.ok(langAt < retentionAt, '本地保留期 comes after 语言');
+
+  // The two controls the QA screenshots point at.
+  assert.match(appearance, /testID="settings-retention-months"/);
+  assert.match(appearance, /testID="settings-retention-permanent"/);
+  assert.match(appearance, /keyboardType="number-pad"/);
+  assert.match(appearance, /maxLength=\{3\}/);
+  // 永久保留 disables the number box **without discarding the draft**.
+  assert.match(appearance, /editable=\{retention\.value !== RETENTION_PERMANENT\}/);
+  assert.match(appearance, /accessibilityState=\{\{ selected: retention\.value === RETENTION_PERMANENT \}\}/);
+  // The explanations are shipped, not implied.
+  assert.match(appearance, /settings\.localRetention\.hint/);
+  assert.match(appearance, /settings\.localRetention\.permanentHint/);
+  assert.match(appearance, /settings\.localRetention\.invalidFallback/);
+  assert.match(appearance, /settings\.localRetention\.monthsUnit/);
+});
+
+test('T665: a below-floor value is refused and NOTHING is written', () => {
+  const body = functionBody(settings, 'applyRetention');
+  const rejectAt = body.indexOf('if (!parsed.ok)');
+  const saveAt = body.indexOf('saveMobileRetentionSetting(');
+  const evictAt = body.indexOf('evictLocalBodies(');
+  assert.ok(rejectAt >= 0, 'applyRetention must check the parse result');
+  assert.ok(saveAt >= 0, 'applyRetention must persist an accepted value');
+  assert.ok(evictAt >= 0, 'applyRetention must apply the new number immediately');
+  assert.ok(rejectAt < saveAt, 'the floor check must come BEFORE the write');
+  assert.ok(saveAt < evictAt, 'save first, then sweep');
+
+  // The reject branch: names the floor, returns, and writes nothing.
+  const branch = body.slice(rejectAt, saveAt);
+  assert.match(branch, /settings\.localRetention\.belowMin/);
+  assert.match(branch, /min: parsed\.minimum/);
+  assert.match(branch, /setNotice\(\{\s*ok: false/, 'a reject is an error notice');
+  assert.match(branch, /\breturn;/, 'the reject branch must return before the save');
+  assert.doesNotMatch(branch, /save|setItem|AsyncStorage|evictLocalBodies/, 'no write in the reject branch');
+
+  // An accepted value always goes through the parse's own retention value.
+  assert.match(body, /saveMobileRetentionSetting\(parsed\.retention\)/);
+  assert.match(body, /evictLocalBodies\(parsed\.retention\)/);
+  // `permanent` keeps the previous draft so toggling off restores the number.
+  assert.match(body, /parsed\.retention === RETENTION_PERMANENT\s*\n?\s*\? current\.draft/);
+});
+
+test('T665: the sweep is wired through the store, not called on the layer directly', () => {
+  const store = readFileSync(
+    path.resolve(here, '../src/store/StoreProvider.tsx'),
+    'utf8',
+  );
+  // The screen asks the store; it never reaches into `localRef` / boot itself.
+  assert.match(settings, /const \{ api, state, disconnect, evictLocalBodies \} = useStore\(\)/);
+  assert.doesNotMatch(settings, /from '\.\.\/local\/boot'/);
+  // Interface + implementation + memo (a value the provider forgets to return
+  // is `undefined` at the call site, which tsc catches — but not a stale one).
+  assert.match(store, /evictLocalBodies\(retention\?: RetentionValue \| null\): Promise<MobileRetentionReport \| null>;/);
+  assert.match(store, /const evictLocalBodies = useCallback\(async \(retention\?: RetentionValue \| null\) => \{/);
+  assert.match(store, /local\.evictBodies\(\{ retention: retention \?\? null \}\)/);
+  assert.ok(store.includes('      evictLocalBodies,\n      api,\n    }),'), 'missing from the memo value');
+  assert.ok(store.includes('      evictLocalBodies,\n      api,\n    ],'), 'missing from the memo deps');
+  // No runtime (the encrypted store refused to open) ⇒ `null`, never a throw.
+  assert.match(store, /if \(!local\) return null;/);
+});
+
+test('T665: the retention copy exists in both languages, and the module is tested', () => {
+  for (const key of [
+    'settings.localRetention.title',
+    'settings.localRetention.hint',
+    'settings.localRetention.monthsUnit',
+    'settings.localRetention.permanent',
+    'settings.localRetention.permanentHint',
+    'settings.localRetention.belowMin',
+    'settings.localRetention.invalidFallback',
+    'settings.localRetention.saved',
+    'settings.localRetention.evicted',
+  ]) {
+    const entry = MESSAGES[key];
+    assert.ok(entry, `missing ${key}`);
+    assert.ok(entry.zh.trim().length > 0, `${key} missing zh`);
+    assert.ok(entry.en.trim().length > 0, `${key} missing en`);
+    // English must not leak Chinese (QA rule for every new key).
+    assert.doesNotMatch(entry.en, /[\u4e00-\u9fff]/, `${key} has Chinese in en`);
+  }
+
+  // The two placeholders the evicted line renders.
+  setLang('zh');
+  assert.match(t('settings.localRetention.evicted', { sessions: 2, size: '1.5 MiB' }), /2 个会话/);
+  assert.match(t('settings.localRetention.evicted', { sessions: 2, size: '1.5 MiB' }), /1\.5 MiB/);
+  assert.match(t('settings.localRetention.belowMin', { min: 3 }), /3 个月/);
+  setLang('en');
+  assert.match(t('settings.localRetention.belowMin', { min: 3 }), /3 months/);
+  assert.match(t('settings.localRetention.evicted', { sessions: 2, size: '1.5 MiB' }), /2 sessions/);
+  setLang(null);
+
+  // Both halves of the reject proof run in `npm test`.
+  const pkg = readFileSync(path.resolve(here, '../package.json'), 'utf8');
+  assert.match(pkg, /node scripts\/retention-mobile\.test\.mjs/);
+  assert.match(pkg, /node scripts\/settings-screen\.test\.mjs/);
 });

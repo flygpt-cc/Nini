@@ -60,3 +60,6 @@ apps/mobile/android/
 
 # 架构评审临时产物（文档落 ~/skill-workstation/docs/arch-design）
 .arch-review-tmp/
+
+# XCUITest run artefacts (timestamped screenshots exported from .xcresult)
+apps/mobile/screenshots/xcuitest/

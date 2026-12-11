@@ -23,6 +23,19 @@ interface Entry {
 export const MESSAGES: Record<string, Entry> = {
   'settings.title': { zh: '设置', en: 'Settings' },
   'settings.back': { zh: '返回', en: 'Back' },
+  'settings.subtitle': {
+    zh: '配对、语言、主题与应用级设置都在这一页',
+    en: 'Pairing, language, theme and app-level settings in one page',
+  },
+  'settings.railAria': { zh: '设置快捷项', en: 'Settings shortcuts' },
+  'settings.quick.pairing': { zh: '配对', en: 'Pairing' },
+  'settings.quick.pairingHint': { zh: '机器与配对码', en: 'Machines & codes' },
+  'settings.quick.language': { zh: '语言', en: 'Language' },
+  'settings.quick.languageHint': { zh: '点击切换，立即生效', en: 'Tap to switch, applies instantly' },
+  'settings.quick.theme': { zh: '主题', en: 'Theme' },
+  'settings.quick.themeHint': { zh: '点击循环，立即生效', en: 'Tap to cycle, applies instantly' },
+  'settings.lang.zh': { zh: '中文', en: 'Chinese' },
+  'settings.lang.en': { zh: 'English', en: 'English' },
   'settings.tab.appearance': { zh: '外观', en: 'Appearance' },
   'settings.tab.connectors': { zh: '连接器', en: 'Connectors' },
   'settings.tab.import': { zh: '导入', en: 'Import' },
@@ -30,6 +43,30 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.tab.service': { zh: '服务', en: 'Service' },
   'settings.appearance.theme': { zh: '主题', en: 'Theme' },
   'settings.appearance.language': { zh: '语言', en: 'Language' },
+  'settings.localRetention.title': { zh: '本地保留期', en: 'Local retention' },
+  'settings.localRetention.hint': {
+    zh: '超过此期限未打开的会话正文会从本机清理（重开时重新同步）；已删除数据的墓碑另行按 7 天清理，不受此设置影响',
+    en: 'Transcripts not opened within this window are evicted from this device (they resync when reopened). Deletion tombstones are swept separately after 7 days, regardless of this setting',
+  },
+  'settings.localRetention.monthsUnit': { zh: '个月', en: 'months' },
+  'settings.localRetention.permanent': { zh: '永久保留', en: 'Keep permanently' },
+  'settings.localRetention.permanentHint': {
+    zh: '不按时间清理会话正文；本地体积上限仍然生效',
+    en: 'Never evict by age; the local size cap still applies',
+  },
+  'settings.localRetention.belowMin': {
+    zh: '本地保留期不能少于 {min} 个月',
+    en: 'Local retention cannot be shorter than {min} months',
+  },
+  'settings.localRetention.invalidFallback': {
+    zh: '存储的保留期无效，已按 {months} 个月处理',
+    en: 'The stored retention was invalid; using {months} months',
+  },
+  'settings.localRetention.saved': { zh: '已保存，立即生效', en: 'Saved; applies immediately' },
+  'settings.localRetention.evicted': {
+    zh: '保留期已更新，已淘汰 {sessions} 个会话（释放 {size}）',
+    en: 'Retention updated; evicted {sessions} sessions (freed {size})',
+  },
   'settings.theme.system': { zh: '跟随系统', en: 'System' },
   'settings.theme.light': { zh: '浅色', en: 'Light' },
   'settings.theme.dark': { zh: '深色', en: 'Dark' },
@@ -3522,6 +3559,42 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.loop.legacy': {
     zh: 'daemon 不支持托管，已按普通消息发送',
     en: 'This daemon has no managed loop; sent as a normal message',
+  },
+
+  // ---------------------------------------------------------------- §T659 tabs
+  // 底部三 tab（对话 / 娱乐 / 创作）。key 与 web 端同名同义，方便两端对稿。
+  // 娱乐 / 创作 只有空态骨架：标题 + 一句「即将上线」，没有任何真实功能。
+  'tabs.aria': {
+    zh: '主导航',
+    en: 'Main navigation',
+  },
+  'tabs.chat': {
+    zh: '对话',
+    en: 'Chat',
+  },
+  'tabs.entertainment': {
+    zh: '娱乐',
+    en: 'Entertainment',
+  },
+  'tabs.creation': {
+    zh: '创作',
+    en: 'Creation',
+  },
+  'entertainment.empty.title': {
+    zh: '娱乐功能即将上线',
+    en: 'Entertainment is coming soon',
+  },
+  'entertainment.empty.body': {
+    zh: '以后这里会有轻松的小游戏和轻娱乐内容，现在还没有开放。',
+    en: 'Casual games and light entertainment will live here. Nothing is open yet.',
+  },
+  'creation.empty.title': {
+    zh: '创作功能即将上线',
+    en: 'Creation is coming soon',
+  },
+  'creation.empty.body': {
+    zh: '以后这里会有图片、视频等创作工具，现在还没有开放。',
+    en: 'Image and video tools will live here. Nothing is open yet.',
   },
 };
 

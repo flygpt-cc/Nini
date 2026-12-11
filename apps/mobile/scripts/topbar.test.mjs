@@ -81,7 +81,7 @@ const { setLang, t, MESSAGES } = await import(pathToFileURL(path.join(outDir, 'i
 
 // ------------------------------------------------------------- top bar
 
-test('phone (< 700) keeps one 50pt row: no transport, no server, no theme button', () => {
+test('phone (< 700) keeps one 50pt row: no transport, no server', () => {
   for (const width of [320, 375, 390, 430, 699]) {
     const layout = topBarLayout(width);
     assert.equal(layout.compact, true, `width ${width} should be compact`);
@@ -89,7 +89,8 @@ test('phone (< 700) keeps one 50pt row: no transport, no server, no theme button
     assert.ok(layout.height >= 48 && layout.height <= 52, 'row height must be 48–52pt');
     assert.equal(layout.showTransport, false, `transport badge must be hidden at ${width}`);
     assert.equal(layout.showServer, false, `server subtitle must be hidden at ${width}`);
-    assert.equal(layout.showTheme, false, 'the appearance button lives in the sheet on phones');
+    // T658: appearance left the bar entirely — theme lives in Settings.
+    assert.equal(layout.showTheme, undefined, 'no appearance button on any width');
   }
 });
 
@@ -101,8 +102,8 @@ test('iPad (>= 700) shows transport + server on the same single row, 52pt', () =
     assert.ok(layout.height >= 48 && layout.height <= 52);
     assert.equal(layout.showTransport, true);
     assert.equal(layout.showServer, true);
-    // chip + appearance + ⋯ all stay in the row, none of them wraps.
-    assert.equal(layout.showTheme, true);
+    // ⋯ + ⚙ stay in the row; appearance lives in Settings (T658).
+    assert.equal(layout.showTheme, undefined);
   }
 });
 
@@ -174,7 +175,7 @@ test('iPad top bar: machine + model protected, server truncates first, 52pt', ()
     assert.equal(layout.height, TOPBAR_REGULAR_HEIGHT);
     assert.equal(layout.showMachine, true);
     assert.equal(layout.showServer, true);
-    assert.equal(layout.showTheme, true);
+    assert.equal(layout.showTheme, undefined);
     assert.ok(layout.machineMaxWidth <= TOPBAR_MACHINE_CAP_WIDE);
     assert.ok(
       layout.serverMaxWidth <= layout.machineMaxWidth,

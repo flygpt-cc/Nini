@@ -213,3 +213,35 @@ node apps/mobile/scripts/relay-rpc.test.mjs     # 假 relay + 假 RPC service
 `relay-rpc.test.mjs` 会用工作区 `tsc` 把 `src/api/*.ts` 编到临时目录，再起一个假 relay（`route` / base64 `frame`）
 与假 service（回 `rpc.result`），验证：id 匹配、3 并发不串、超时抛可重试错误、断线后未完成请求全部 reject、
 `rpc.result` 不会喂进事件 reducer、`/api/pty` 被拒，以及 relay `resume` 握手（首次连接不发、有游标时 100ms 内发出）。
+
+## iOS UI 测试（XCUITest）
+
+`apps/mobile/ios/` 是 `expo prebuild` 的生成物且被 git 忽略，所以 UI 测试 target
+不能手改进 pbxproj。它由 `plugins/withUITestTarget.js` 在 prebuild 时自动重建，
+实现只有一份：`scripts/lib/uitest-target.cjs`。
+
+- **全新 clone 的重放路径**：`npx expo prebuild --platform ios`（自动重建 target）→
+  `cd ios && pod install` → `pnpm -C apps/mobile uitest`。
+- **自动（推荐）**：`app.json` 的 `plugins` 已包含 `./plugins/withUITestTarget`，
+  `npx expo prebuild --platform ios` 会自动创建 `NiniUITests` target、Swift 源文件
+  引用和共享 `Nini` scheme 的 TestAction；随后的 `pod install` 不会破坏它。
+- **手动补一次**（已有 `ios/`、不想重新 prebuild）：`pnpm -C apps/mobile native:uitest`。
+  可重复执行，已存在 target 时只复用不重复添加。
+- 用例源文件在 `uitests/NiniUITests.swift`（会被复制到 `ios/NiniUITests/`）：
+
+  1. `testColdStartShowsSessionList`：冷启动进入会话列表，断言 `session-list`
+     容器与首条 `session-row-*` 存在；
+  2. `testOpenFirstSessionShowsComposer`：点击首条会话，断言 `composer-input`
+     存在。
+
+  失败时通过 `XCTAttachment` 附带截图与完整元素树。
+- **跑测试**：`pnpm -C apps/mobile uitest`（默认 Release + 当前已启动的模拟器；
+  Debug 构建不打包 JS，必须有 Metro）。指定模拟器/真机：
+
+  ```bash
+  NINI_UITEST_DEST='platform=iOS Simulator,id=<UDID>' pnpm -C apps/mobile uitest
+  NINI_UITEST_DEST='id=00008130-0001153E2110001C' NINI_UITEST_CONFIGURATION=Debug \
+    pnpm -C apps/mobile uitest DEVELOPMENT_TEAM=ALM7BYL3WW CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates
+  ```
+
+  截图与元素树从 `.xcresult` 导出到 `screenshots/xcuitest/<时间戳>/attachments/`。
