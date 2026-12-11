@@ -343,6 +343,75 @@ test('CSS: both screens fill the viewport (not half of it) and hide by visibilit
   assert.match(block, /\.shell\[data-narrow\] \.right-panel \{\n {4}position: fixed;\n {2}\}/);
 });
 
+test('CSS T708: the list status bar is hidden in the narrow shell only', () => {
+  const block = narrowBlocks(css).find((item) => item.includes('.screen-topbar'));
+  // 只在这一个 ≤900 的块里、并且带 `data-narrow`：桌面（≥901）既不匹配选择器，
+  // `data-narrow` 也根本不渲染。
+  assert.match(block, /\.shell\[data-narrow\] \.session-footer \{\n {4}display: none;\n {2}\}/);
+  // 所有以 `.session-footer` 结尾的选择器（不是 -project / -model / -status）：
+  // 只有 base 一条（display:flex）与窄屏这一条（display:none），别处不许收起来。
+  const footerRules = [
+    ...css.matchAll(/^([^\n{}]*\.session-footer(?![-a-z])[^\n{}]*)\{([^}]*)\}/gm),
+  ].map((match) => ({ selector: match[1].trim(), body: match[2] }));
+  assert.equal(
+    footerRules.filter((rule) => rule.selector === '.session-footer').length,
+    1,
+    'exactly one base `.session-footer` rule',
+  );
+  const base = footerRules.find((rule) => rule.selector === '.session-footer')?.body ?? '';
+  assert.match(base, /display: flex;/, 'the desktop footer keeps display:flex');
+  assert.match(base, /min-height: 34px;/, 'the desktop footer keeps its 34px bar');
+  assert.doesNotMatch(base, /display:\s*none/, 'the base rule never hides it');
+  const hiding = footerRules.filter((rule) => /display:\s*none/.test(rule.body));
+  assert.deepEqual(
+    hiding.map((rule) => rule.selector),
+    ['.shell[data-narrow] .session-footer'],
+    'the only rule that hides the footer is the narrow one',
+  );
+  // 只隐藏不删：footer 的 DOM / 文案 / testid 原样还在。
+  const list = read('components/SessionList.tsx');
+  assert.match(list, /<footer className="session-footer" title=\{t\('session.footer'\)\}>/);
+  assert.match(list, /<span className="session-footer-project">\{project\}<\/span>/);
+  assert.match(list, /<span className="session-footer-model">\{model\}<\/span>/);
+  // `session-scroll-tail` 只有 8px（不是给 34px 状态条让位），窄屏不动它。
+  assert.match(css, /\.session-scroll-tail \{\n {2}height: 8px;\n\}/);
+  assert.deepEqual(
+    footerRules.filter((rule) => /session-scroll-tail/.test(rule.selector)),
+    [],
+    'no footer rule touches the list tail',
+  );
+});
+
+test('CSS T708: 窄屏「加载更多」的反馈换到列表右上角，不静默丢失', () => {
+  const list = read('components/SessionList.tsx');
+  // 与 footer 里那个小圆点**共用** `.session-sync-indicator` / `.session-sync-dot`：
+  // 同一个视觉、同一个 `loadingMore` 状态，不另造一套指示器。
+  assert.match(
+    list,
+    /className=\{clsx\('session-sync-indicator', 'session-narrow-sync', loadingMore && 'is-busy'\)\}/,
+  );
+  assert.match(list, /data-testid="session-narrow-loading"/);
+  assert.match(list, /data-busy=\{loadingMore \? 'true' : 'false'\}/);
+  // 它是 footer 那个 testid 的**另一个**节点：既有 E2E / 单测仍按
+  // `session-loading` 判断「这一页拉完了」，不能被窄屏的副本顶掉。
+  assert.equal((list.match(/data-testid="session-loading"/g) ?? []).length, 1);
+  // 位置：`.session-scroll-wrap` 的定位盒里、在滚动区之前 —— 绝对定位不参与
+  // 布局，`scrollHeight` 与不渲染时完全一致（T656 的「不闪」契约）。
+  const wrap = list.indexOf('className="session-scroll-wrap"');
+  const sync = list.indexOf('session-narrow-sync');
+  const scroll = list.indexOf('data-testid="session-scroll"');
+  assert.ok(wrap > 0 && sync > wrap && scroll > sync, 'the overlay lives in the scroller positioning box');
+  // 宽屏：base 规则 `display: none`（DOM 多一个不渲染的 span，像素不变）。
+  assert.match(css, /\n\.session-narrow-sync \{\n {2}display: none;\n\}/);
+  const block = narrowBlocks(css).find((item) => item.includes('.screen-topbar'));
+  const narrowSync =
+    /\.shell\[data-narrow\] \.session-narrow-sync \{[\s\S]*?\n {2}\}/.exec(block)?.[0] ?? '';
+  assert.match(narrowSync, /display: inline-flex;/, 'the narrow copy is shown');
+  assert.match(narrowSync, /position: absolute;/, 'overlay: never touches scrollHeight');
+  assert.match(narrowSync, /pointer-events: none;/, 'it cannot swallow a row tap');
+  assert.doesNotMatch(narrowSync, /position: (static|relative|fixed)/);
+});
+
 test('CSS: 44px touch targets for the bar itself', () => {
   const block = narrowBlocks(css).find((item) => item.includes('.screen-topbar'));
   assert.match(block, /\.screen-back,\n {2}\.screen-icon-btn \{[\s\S]*?min-width: 44px;\n {4}height: 44px;/);

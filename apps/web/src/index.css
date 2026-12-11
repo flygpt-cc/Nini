@@ -2645,6 +2645,16 @@ textarea {
   }
 }
 
+/* T708 — 窄屏没有底部状态条（≤900px 里 `.session-footer` 整条 `display:none`），
+ * 「这一页还在拉」的反馈换成列表右上角**同一个**脉冲小圆点（复用
+ * `.session-sync-indicator` / `.session-sync-dot`，不另造视觉）。
+ * 宽屏这里 `display: none`：桌面 DOM 多一个不渲染的 span，布局与像素不变。
+ * 窄屏的定位见 `@media (max-width: 900px)` 里的 `.shell[data-narrow]
+ * .session-narrow-sync`（绝对定位 overlay，不参与布局、不改 scrollHeight）。 */
+.session-narrow-sync {
+  display: none;
+}
+
 /* Phase 4: 「Agent 历史」 entry, pinned just above the status footer. */
 .session-history-link {
   display: flex;
@@ -11282,6 +11292,26 @@ button.context-chip[aria-expanded='true'] {
   /* 两屏栈里没有抽屉，遮罩也不再需要。 */
   .shell[data-narrow] .drawer-backdrop {
     display: none;
+  }
+
+  /* T708 — 会话列表底部那条状态条（`[同步点] 项目 · ● 已连接 · 模型`）在窄屏整条
+     隐藏：它紧贴底部 tab 上沿，而窄屏顶栏已经有 `StatusPill`，这条是重复信息。
+     只隐藏不删：footer 的 DOM / testid / 文案原样留着，宽屏仍是它。 */
+  .shell[data-narrow] .session-footer {
+    display: none;
+  }
+
+  /* 状态条没了，「这一页还在拉」的反馈不能跟着消失（T656）。同一个脉冲小圆点
+     挂在列表右上角：绝对定位 → 不占位、不改 `scrollHeight`（不会闪）；落在行尾
+     44px 操作槽位里（窄屏右内边距 102px），不压标题 / 时间；`pointer-events:none`
+     保证它不会挡住点行。 */
+  .shell[data-narrow] .session-narrow-sync {
+    display: inline-flex;
+    position: absolute;
+    top: 6px;
+    right: 10px;
+    z-index: 3;
+    pointer-events: none;
   }
 
   /* 右栏（文件 / 终端）在窄屏必须是浮层：上面那条「给拖拽分隔线用的

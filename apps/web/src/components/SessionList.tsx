@@ -616,6 +616,26 @@ export function SessionList({
           An overlay never touches the scroll content, so `scrollTop` /
           `scrollHeight` are identical before and after `loadingMore`. */}
       <div className="session-scroll-wrap">
+        {/* T708 — 窄屏没有底部状态条（`.session-footer` 在 ≤900 整条 `display:none`），
+            所以「这一页还在拉」的反馈不能只靠 footer 里那个小圆点。这里在列表的
+            定位盒里放**同一个** `session-sync-indicator`（同一套脉冲点视觉）：
+            窄屏 `position: absolute` 挂在列表右上角（overlay，不参与布局、不改
+            `scrollHeight`，T656 的「画面不闪」契约不变），宽屏 `display: none`。
+            section 之外那条 footer 仍是桌面唯一的那一个，DOM 与文案都没动。 */}
+        <span
+          className={clsx('session-sync-indicator', 'session-narrow-sync', loadingMore && 'is-busy')}
+          data-testid="session-narrow-loading"
+          data-busy={loadingMore ? 'true' : 'false'}
+          aria-hidden={!loadingMore}
+        >
+          <span
+            className="session-sync-dot"
+            role="status"
+            aria-live="polite"
+            aria-label={t('session.sync.loading')}
+            title={t('session.sync.loading')}
+          />
+        </span>
         <div
           className="session-scroll"
           data-testid="session-scroll"

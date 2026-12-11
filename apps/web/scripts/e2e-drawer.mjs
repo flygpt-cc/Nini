@@ -539,16 +539,23 @@ async function phoneScenario({ runner, page, base, service }) {
     JSON.stringify({ add: head.add, close: head.close }),
   );
 
-  // --- search field + footer pinned to the list screen's bottom edge
+  // --- search field + T708：窄屏不再有底部状态条
+  // 用户口径（T708）：这条 `[同步点] 项目 · ● 已连接 · 模型` 在窄屏压住底部 tab，
+  // 而窄屏顶栏已经有 `StatusPill`，所以**整条 display:none**；列表底边直接贴住
+  // 底部 tab。footer 只是被隐藏，DOM / 文案仍在（不删代码），宽屏照旧是它。
   const chrome = await evaluate(`(() => {
     const input = document.querySelector('[data-testid="session-search"]');
     const footer = document.querySelector('.session-footer');
     const list = document.querySelector('.sessions').getBoundingClientRect();
+    const tabs = document.querySelector('.bottom-tabs');
     return {
       placeholder: input?.getAttribute('placeholder') ?? '',
       inputHeight: input?.getBoundingClientRect().height ?? 0,
       footerText: footer?.textContent ?? '',
-      footerBottomGap: footer ? list.bottom - footer.getBoundingClientRect().bottom : 999,
+      footerDisplay: footer ? getComputedStyle(footer).display : 'missing',
+      footerHeight: footer ? footer.getBoundingClientRect().height : -1,
+      listBottom: list.bottom,
+      tabsTop: tabs ? tabs.getBoundingClientRect().top : null,
     };
   })()`);
   runner.check(
@@ -557,9 +564,13 @@ async function phoneScenario({ runner, page, base, service }) {
     JSON.stringify(chrome),
   );
   runner.check(
-    '390 底部 项目 · 连接点 · 模型 且不悬空',
-    ['nini', '已连接', 'deepseek-flash'].every((part) => chrome.footerText.includes(part)) &&
-      Math.abs(chrome.footerBottomGap) <= 1,
+    '390 底部状态条整条隐藏（T708），列表底边贴住底部 tab',
+    chrome.footerDisplay === 'none' &&
+      chrome.footerHeight === 0 &&
+      // 只是被隐藏，文案还在 DOM 里（不删代码）
+      ['nini', '已连接', 'deepseek-flash'].every((part) => chrome.footerText.includes(part)) &&
+      chrome.tabsTop !== null &&
+      Math.abs(chrome.listBottom - chrome.tabsTop) <= 1,
     JSON.stringify(chrome),
   );
 
@@ -1071,13 +1082,18 @@ async function lightScenario({ runner, page, base }) {
 
   const surface = await evaluate(`(() => {
     const sessions = getComputedStyle(document.querySelector('.sessions')).backgroundColor;
-    const footer = getComputedStyle(document.querySelector('.session-footer')).backgroundColor;
+    const footerEl = document.querySelector('.session-footer');
+    const footer = getComputedStyle(footerEl).backgroundColor;
+    // T708：窄屏这条已经整条隐藏；这里读它的 token 只是锁 drawer-bg 没被改。
+    const footerDisplay = getComputedStyle(footerEl).display;
     const item = getComputedStyle(document.querySelector('.session-row.is-active .session-item')).backgroundColor;
-    return { sessions, footer, item };
+    return { sessions, footer, footerDisplay, item };
   })()`);
   runner.check(
-    '390 浅色列表屏用纸色 #F4F4F0（不是纯白）',
-    surface.sessions === 'rgb(244, 244, 240)' && surface.footer === 'rgb(244, 244, 240)',
+    '390 浅色列表屏用纸色 #F4F4F0（不是纯白）、状态条已隐藏（T708）',
+    surface.sessions === 'rgb(244, 244, 240)' &&
+      surface.footer === 'rgb(244, 244, 240)' &&
+      surface.footerDisplay === 'none',
     JSON.stringify(surface),
   );
   runner.check(
