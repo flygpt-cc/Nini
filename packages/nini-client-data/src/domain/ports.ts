@@ -139,9 +139,16 @@ export type SearchResult =
       shortfall?: boolean;
       reason?: string;
       /**
-       * `null` is emitted by a hybrid page and means "there is no next page":
-       * hybrid has no cross-page cursor (see `cursorUnsupported`). Keyword pages
-       * keep `string | undefined` semantics — absent means exactly that.
+       * The opaque continuation token. Absent means "there is no next page".
+       *
+       * Both modes are paginable (T639) but their cursors are **not
+       * interchangeable**: a keyword page's cursor is `v2.…` / `v1.…` (bm25 or
+       * the one-session `LIKE` keyset), a fused hybrid page's is `v3.…`
+       * (`{epoch, offset, queryHash, candidatesHash, limit, model}`). Handing one
+       * mode the other's cursor is a restart, never a silent replay. `null` is
+       * kept in the type only for older writers; this adapter always omits the
+       * field instead of emitting `null` (keyword and hybrid alike, so a degraded
+       * hybrid page is `deepEqual` to the keyword page it came from).
        */
       cursor?: string | null;
       /** §9.6 / C9: index still building for this host. */
@@ -164,10 +171,12 @@ export type SearchResult =
        * `mode: 'hybrid'` and the two lists were actually fused. Absent on a
        * degraded page: nothing was fused there, and claiming it would be a lie.
        *
-       * A fused page also uses `shortfall` for its own bounded-ness: the vector
-       * recall stops at the Top-K sessions / the page depth, and there is no
-       * hybrid cursor to continue with, so a page that *looks* complete is not
-       * (`reason: 'semantic-topk'`). A hybrid page is never silently "all of it".
+       * A fused page is a **recall window**: the vector recall stops at the
+       * Top-K sessions and each side is capped at `HYBRID_RECALL_WINDOW`, so a
+       * page that *looks* complete may still be bounded (`shortfall`,
+       * `reason: 'semantic-topk'`). Paging through the window is exact
+       * (`v3.` cursor, offset into a deterministically recomputed fusion); the
+       * bound is what stops before "all of it".
        */
       hybrid?: boolean;
       /**
@@ -182,14 +191,9 @@ export type SearchResult =
        */
       degraded?: { reason: SearchDegradedReason };
       /**
-       * `true` when `mode: 'hybrid'` was given a `cursor`.
-       *
-       * RRF scores are not comparable across pages (they are ranks of *this*
-       * query's two lists), so a hybrid cursor cannot exist and is never
-       * silently ignored: this page is page 1 again (`restarted: true`) and
-       * `cursor` is `null`. Without that signal the UI would show the first page
-       * forever while believing it paged (§12.2's "silent restart" defect, one
-       * level up).
+       * @deprecated (T639) A fused hybrid page now carries its own `v3.` cursor,
+       * so it no longer emits this. Kept in the type so a caller written against
+       * the round-3 contract still compiles; the adapter never sets it.
        */
       cursorUnsupported?: true;
     }

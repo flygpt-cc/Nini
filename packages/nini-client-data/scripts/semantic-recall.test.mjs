@@ -285,7 +285,7 @@ test('recall: a part with the best cosine but no keyword match is semantic-only 
   assert.equal(hybrid.status, 'ok');
   assert.equal(hybrid.hybrid, true);
   assert.equal(hybrid.fusion, 'rrf');
-  assert.equal(hybrid.cursor, null, 'a hybrid page has no next-page cursor');
+  assert.equal(hybrid.cursor, undefined, 'two fused hits fit one page: no next cursor');
   assert.equal(hybrid.degraded, undefined, 'it did not degrade');
   assert.equal(hybrid.shortfall, undefined, 'two sessions are the whole recall window: no shortfall');
   assert.equal(fake.calls.n, 1, 'one query embedding for one hybrid search');
@@ -769,42 +769,61 @@ test('recall is two-level: only the Top-K sessions are read — and scanAll show
  * 5. cursors
  * ======================================================================== */
 
-test('cursor: hybrid refuses one explicitly; keyword paging is unchanged', async () => {
+test('cursor: keyword paging unchanged; hybrid pages with v3 and refuses a keyword cursor', async () => {
   const DIM = 8;
   const fake = fakeProvider({ dim: DIM });
   const { storage } = await openStorage({
     semantic: { enabled: true, provider: fake.provider, monthlyTokenBudget: 10_000 },
   });
+  // Three parts: two share the query, one is semantic-only, so the fused window
+  // has enough rows for two pages at limit 1.
   await seedAndDrain(storage, [
     partDoc({ id: 'p1', session: 'ses_c', text: '检索流程第一页', seq: 1 }),
     partDoc({ id: 'p2', session: 'ses_c', text: '检索流程第二页内容', seq: 2 }),
+    partDoc({ id: 'p3', session: 'ses_s', text: 'alpha beta gamma', seq: 3 }),
   ]);
   await storage.setPartVector(HOST, 'p1', 'ses_c', fake.provider.model, axis(DIM));
+  await storage.setPartVector(HOST, 'p3', 'ses_s', fake.provider.model, axis(DIM, 0, 0.5));
 
   // Keyword paging still works, cursor and all (C1–C18 own the deep coverage).
   const page1 = await view(storage).search({ text: '检索流程', limit: 1 });
   assert.equal(page1.status, 'ok');
   assert.equal(typeof page1.cursor, 'string', 'keyword mode still returns a cursor');
+  assert.match(page1.cursor, /^v2\./, 'keyword cursor is still v2.');
   const page2 = await view(storage).search({ text: '检索流程', limit: 1, cursor: page1.cursor });
   assert.equal(page2.status, 'ok');
   assert.notEqual(page2.items[0].partId, page1.items[0].partId, 'page 2 is a different row');
 
-  // Hybrid with a cursor: page 1 again, and it says why.
-  const hybrid = await view(storage).search({
+  // A fused hybrid page now pages too: a v3 cursor, and page 2 is a new row.
+  const hybrid1 = await view(storage).search({ text: '检索流程', limit: 1, mode: 'hybrid' });
+  assert.equal(hybrid1.status, 'ok');
+  assert.equal(typeof hybrid1.cursor, 'string', 'a fused page has a next-page cursor now');
+  assert.match(hybrid1.cursor, /^v3\./, 'the hybrid cursor is a distinct v3.');
+  const hybrid2 = await view(storage).search({
+    text: '检索流程',
+    limit: 1,
+    cursor: hybrid1.cursor,
+    mode: 'hybrid',
+  });
+  assert.equal(hybrid2.status, 'ok');
+  assert.notEqual(hybrid2.items[0].partId, hybrid1.items[0].partId, 'hybrid page 2 is a new row');
+  assert.equal(hybrid2.restarted, undefined, 'a valid v3 cursor continues, it does not restart');
+
+  // A **keyword** cursor handed to hybrid cannot index into a fused ranking: the
+  // page restarts and says why (never a silent replay, never a wrong page).
+  const crossed = await view(storage).search({
     text: '检索流程',
     limit: 1,
     cursor: page1.cursor,
     mode: 'hybrid',
   });
-  assert.equal(hybrid.status, 'ok');
-  assert.equal(hybrid.cursor, null, 'no next page from a hybrid query');
-  assert.equal(hybrid.cursorUnsupported, true, 'the signal is explicit, not a silent ignore');
-  assert.equal(hybrid.restarted, true, 'and the caller knows to discard what it rendered');
-  assert.equal(hybrid.reason, 'cursor-unsupported');
+  assert.equal(crossed.status, 'ok');
+  assert.equal(crossed.restarted, true, 'the caller knows to discard what it rendered');
+  assert.equal(crossed.reason, 'cursor-unreadable');
   const fresh = await view(storage).search({ text: '检索流程', limit: 1, mode: 'hybrid' });
-  assert.deepEqual(hybrid.items, fresh.items, 'the cursor page is exactly page 1');
+  assert.deepEqual(crossed.items, fresh.items, 'the restarted page is exactly page 1');
 
-  // A degraded hybrid with a cursor keeps the same signal (nothing was fused).
+  // A consistently degraded sequence pages **exactly** like keyword mode.
   const { storage: offline } = await openStorage({
     semantic: {
       enabled: true,
@@ -812,21 +831,22 @@ test('cursor: hybrid refuses one explicitly; keyword paging is unchanged', async
       monthlyTokenBudget: 1000,
     },
   });
-  await seedAndDrain(offline, [partDoc({ id: 'q1', session: 'ses_o', text: '检索流程离线', seq: 1 })]);
-  // A stored vector, so the reason is `offline` and not `no-vectors`.
+  await seedAndDrain(offline, [
+    partDoc({ id: 'q1', session: 'ses_o', text: '检索流程离线一', seq: 1 }),
+    partDoc({ id: 'q2', session: 'ses_o', text: '检索流程离线二内容', seq: 2 }),
+  ]);
+  // A stored vector, so the reason is `offline` (provider throws) and not `no-vectors`.
   await offline.setPartVector(HOST, 'q1', 'ses_o', 'fake-8d', axis(DIM));
-  const degraded = await view(offline).search({
-    text: '检索流程',
-    limit: 1,
-    cursor: page1.cursor,
-    mode: 'hybrid',
-  });
-  assert.equal(degraded.status, 'ok');
-  assert.deepEqual(degraded.degraded, { reason: 'offline' });
-  assert.equal(degraded.cursorUnsupported, true);
-  assert.equal(degraded.cursor, null);
-  assert.equal(degraded.restarted, true);
-  console.log(`\n  cursor: hybrid → cursor=null, cursorUnsupported, restarted, cursor-unsupported\n`);
+  const kwA = await view(offline).search({ text: '检索流程', limit: 1 });
+  const hyA = await view(offline).search({ text: '检索流程', limit: 1, mode: 'hybrid' });
+  assert.deepEqual(hyA.degraded, { reason: 'offline' });
+  assert.equal(hyA.cursor, kwA.cursor, 'degraded hybrid page 1 carries the keyword cursor');
+  const kwB = await view(offline).search({ text: '检索流程', limit: 1, cursor: kwA.cursor });
+  const hyB = await view(offline).search({ text: '检索流程', limit: 1, cursor: hyA.cursor, mode: 'hybrid' });
+  assert.deepEqual(hyB.degraded, { reason: 'offline' });
+  assert.deepEqual(hyB.items, kwB.items, 'degraded hybrid page 2 == keyword page 2');
+  assert.equal(hyB.cursor, kwB.cursor, 'and the same continuation');
+  console.log(`\n  cursor: hybrid v3 pages; keyword cursor in hybrid → cursor-unreadable; degraded paging == keyword\n`);
 });
 
 /* ======================================================================== *
@@ -1000,10 +1020,23 @@ test('cost: at 200k part_vectors the level-② join is a key set, not a table sc
   assert.equal(twoLevel.value.items.length, 10, 'still a page of results');
   assert.equal(twoLevel.value.reason, 'semantic-topk', '400 sessions > K, so the window is bounded');
 
+  // (d) T639 design A: page 2 **recomputes** the same ranking window and slices
+  //     [10, 20). This is the number the card asks for: what one more page costs.
+  assert.equal(typeof twoLevel.value.cursor, 'string', 'the first page has a v3 cursor to continue');
+  const secondPage = await time(() =>
+    view(reopened).search({ text: 'semantic cost probe zzz', limit: 10, mode: 'hybrid', cursor: twoLevel.value.cursor }),
+  );
+  assert.equal(secondPage.value.status, 'ok');
+  assert.equal(secondPage.value.restarted, undefined, 'page 2 continues (the inputs did not change)');
+  assert.equal(secondPage.value.items.length, 10, 'page 2 is a full page');
+  const overlap = secondPage.value.items.filter((hit) => twoLevel.value.items.some((p1) => p1.partId === hit.partId));
+  assert.equal(overlap.length, 0, 'page 2 shares no row with page 1');
+
   console.log(
     `\n  200k part_vectors (${SESSIONS} sessions × ${PARTS} parts, dim ${DIM}):\n` +
-      `    two-level search: ${twoLevel.ms.toFixed(1)} ms ` +
+      `    two-level search (page 1): ${twoLevel.ms.toFixed(1)} ms ` +
       `(sessions ${stats.scan_sessions}, parts ${stats.scan_parts}, vectors ${stats.scan_part_vectors})\n` +
+      `    page 2 (design-A recompute + slice): ${secondPage.ms.toFixed(1)} ms — the per-page cost\n` +
       `    session→key join: ${join.ms.toFixed(1)} ms for ${join.value.length} keys ` +
       `(${join.value.length / PARTS} of ${SESSIONS} sessions)\n` +
       `    full scan + decode + dot: ${fullScan.ms.toFixed(1)} ms for ${fullScan.value.rows} rows ` +

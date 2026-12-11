@@ -274,6 +274,20 @@ const FTS_LOCAL_SPAN = 2 ** 40;
 const SEARCH_DEFAULT_LIMIT = 20;
 
 /**
+ * The recall window a **hybrid** query ranks over (T639), independent of the
+ * caller's page size.
+ *
+ * Pagination is `offset` into a ranking the adapter **recomputes** every page
+ * (design A). That is only sound if the two input lists are the *same* list on
+ * every page — so the keyword side and the semantic side are each asked for
+ * `WINDOW` rows, never for `page limit` rows: a page-2 request that re-fetched
+ * only 5 more keyword rows would fuse *different* ranks and the offset would
+ * point into a different order. It equals `clampLimit`'s ceiling on purpose
+ * (`200`): a single page can never want more than the window it pages through.
+ */
+const HYBRID_RECALL_WINDOW = 200;
+
+/**
  * Chunk sizes for the two recall levels (T625 round 3).
  *
  * `session_vector` and `parts` are asked with one `IN` per chunk so the statement
@@ -3861,46 +3875,67 @@ export class SqliteStorage implements StoragePort {
     return { ok: true, text, limit, slot };
   }
 
-  /** The pre-existing keyword route: index, or the one-session `LIKE` fallback. */
+  /**
+   * The pre-existing keyword route: index, or the one-session `LIKE` fallback.
+   *
+   * `limitOverride` exists only for the hybrid recall window (T639): a fused
+   * page must rank the same `WINDOW` rows on every page, so it asks for a fixed
+   * window rather than the caller's page size. Every other caller leaves it
+   * `undefined` and gets `gate.limit`, i.e. exactly the old behaviour.
+   */
   async #searchKeyword(
     host: HostId,
     query: SearchQuery,
     gate: { text: string; limit: number; slot: number },
+    limitOverride?: number,
   ): Promise<SearchResult> {
     const decision = shouldUseIndex(gate.text, 'fts5');
+    const limit = limitOverride ?? gate.limit;
     if (decision === 'within-session-only') {
       if (query.sessionId === undefined) {
         return { status: 'need_more_chars', minChars: minCharsFor('fts5') };
       }
-      return this.#searchSessionLike(host, query.sessionId, gate.text, gate.limit, query);
+      return this.#searchSessionLike(host, query.sessionId, gate.text, limit, query);
     }
-    return this.#searchIndex(host, gate.slot, gate.text, gate.limit, query);
+    return this.#searchIndex(host, gate.slot, gate.text, limit, query);
   }
 
   /**
    * `mode: 'hybrid'` — two-level vector recall fused with the keyword page by
-   * RRF (§14.13 #5, T625 round 3).
+   * RRF (§14.13 #5, T625 round 3), now **paginable** (T639).
    *
    * The order is the contract:
    *
-   *   1. **degrade before spending, when possible.** `#embedQuery` refuses a
-   *      query embedding for every one of the four states the card names, and a
-   *      refused embedding means the keyword page is the answer — returned by
-   *      the keyword path itself, so a degraded page is `deepEqual` to
-   *      `search({ text })` (items, order, cursor, `shortfall`, everything).
-   *   2. **keyword page and semantic list, then fuse.** Both sides contribute
-   *      one page; a document's RRF score is `Σ 1/(60 + rank)` over the lists it
-   *      appears in, and `match` says which.
-   *   3. **no hybrid cursor.** RRF scores are ranks of *this* query, so there is
-   *      no comparable continuation. A cursor handed in is not ignored: the page
-   *      is page 1 and says so (`restarted`, `cursorUnsupported`, `reason:
-   *      'cursor-unsupported'`, `cursor: null`).
-   *   4. **the page is bounded and says so.** Level ① stops at `topK` (20)
-   *      and level ② stops at the page depth, so a hybrid result is a recall
-   *      *window*; when it was cut (`reason: 'semantic-topk'`) or the keyword
-   *      side was eaten (`shortfall` from that page), the result carries
-   *      `shortfall: true`. An empty hybrid page is only empty because two empty
-   *      lists were fused — never because the window ran out silently.
+   *   1. **degrade first, and delegate the cursor.** `#embedQuery` refuses a
+   *      query embedding for each of the five states the card names, and a
+   *      refused embedding means the keyword page is the answer. The probe runs
+   *      **before** the cursor is interpreted, and the caller's cursor is passed
+   *      through to the keyword path unchanged — so a consistently degraded
+   *      hybrid sequence pages *exactly* like `search({ text })` (same items,
+   *      same `v2.`/`v1.` cursor, same order), which is what makes "降级分页 ==
+   *      关键词分页" a `deepEqual` and not a claim.
+   *   2. **recompute the full ranking window, then slice it.** The ranking is a
+   *      pure function of two lists (keyword top-`WINDOW` by bm25, semantic
+   *      top-`WINDOW` by cosine). Each page re-reads both lists for the *same*
+   *      fixed window and re-fuses them, then takes `fused[offset .. offset+limit)`.
+   *      Recomputing is what makes the page cheap to represent (a tiny cursor)
+   *      and exact: identical inputs ⇒ identical order (the cosine tie-break and
+   *      the RRF tie-break are both code-unit key order, §14.13 #5).
+   *   3. **the cursor is an offset into that ranking, guarded by its inputs.** A
+   *      `v3.` cursor carries `{epoch, offset, queryHash, candidatesHash, limit,
+   *      model}`. `candidatesHash` is a hash of the **exact two lists** that fed
+   *      RRF — the one signal that covers every change RRF can see (a keyword
+   *      rebuild *and* a vector backfill *and* a delete/merge that flips the
+   *      lists) without a second epoch. Any mismatch restarts page 1 and says
+   *      `index_changed` (or `cursor-unreadable` for a cursor of the other mode);
+   *      RRF scores themselves are never written into a cursor — they are ranks
+   *      of *this* query and are not comparable across pages.
+   *   4. **the page is bounded and says so.** Level ① stops at `topK` (20), each
+   *      side at `WINDOW` (200), so a fused result is a recall *window*; when it
+   *      was cut (`reason: 'semantic-topk'`) or a side came back full/eaten, the
+   *      result carries `shortfall: true`. An empty hybrid page is only empty
+   *      because empty lists were fused — never because the window ran out
+   *      silently.
    *
    * A 1–2 character cross-session query is `need_more_chars` here too: `minChars`
    * is the promise `search()` keeps (C3), and a hybrid mode that quietly served
@@ -3911,58 +3946,92 @@ export class SqliteStorage implements StoragePort {
     query: SearchQuery,
     gate: { text: string; limit: number; slot: number },
   ): Promise<SearchResult> {
-    const decision = shouldUseIndex(gate.text, 'fts5');
-    if (decision === 'within-session-only' && query.sessionId === undefined) {
+    if (shouldUseIndex(gate.text, 'fts5') === 'within-session-only' && query.sessionId === undefined) {
       return { status: 'need_more_chars', minChars: minCharsFor('fts5') };
     }
     const cursorGiven = query.cursor !== undefined && query.cursor !== '';
-    // A hybrid page is page 1 by construction, so the keyword side is asked for
-    // page 1 as well — never for a continuation whose ranks RRF cannot use.
     // The scan counters always describe *this* query, including a degraded one
     // that reads nothing (they must not keep the previous query's numbers).
     this.#semanticQuery.scan_sessions = 0;
     this.#semanticQuery.scan_parts = 0;
     this.#semanticQuery.scan_part_vectors = 0;
-    const keywordQuery: SearchQuery = { ...query, cursor: undefined };
-    const embed = await this.#embedQuery(host, gate.text);
-    const keywordPage =
-      decision === 'within-session-only' && query.sessionId !== undefined
-        ? await this.#searchSessionLike(host, query.sessionId, gate.text, gate.limit, keywordQuery)
-        : await this.#searchIndex(host, gate.slot, gate.text, gate.limit, keywordQuery);
 
-    if (!embed.ok) return this.#hybridDegraded(keywordPage, embed.reason, cursorGiven);
+    // 1. Degrade first. A page that continues a degraded sequence carries a
+    //    keyword cursor (`v2.`/`v1.`), and only the keyword path can honour it;
+    //    running the probe before decoding the cursor is what keeps degraded
+    //    paging byte-for-byte the keyword paging.
+    const embed = await this.#embedQuery(host, gate.text);
+    if (!embed.ok) {
+      const keywordPage = await this.#searchKeyword(host, query, gate);
+      return this.#hybridDegraded(keywordPage, embed.reason);
+    }
 
     const model = this.#embedding?.model ?? '';
+    const queryHash = hashQueryInput(gate.text, query.sessionId, model);
+
+    // 2. Recompute the same ranking window on every page. Both sides are asked
+    //    for the fixed window, never for the caller's page size, so the fused
+    //    order is independent of which page is being built.
+    const keywordWindow = await this.#searchKeyword(
+      host,
+      { ...query, cursor: undefined },
+      gate,
+      HYBRID_RECALL_WINDOW,
+    );
     const recall = await this.#semanticPartHits(
       host,
       model,
       embed.vector,
       query.sessionId,
-      gate.limit,
+      HYBRID_RECALL_WINDOW,
     );
     // Second detection point for the same condition (§14.13 #4): vectors were
     // read, and **not one of them** could be ranked because the dimension is not
     // the query's. (`#embedQuery` already refuses this before spending a token
     // when the probe sees it; this catches a table the probe could not speak
     // for — e.g. part rows written at another dimension.) Either way the answer
-    // carries `degraded: { reason: 'dim-mismatch' }`: a hybrid request that never
-    // fuses anything must not look like a hybrid that found nothing.
+    // carries `degraded: { reason: 'dim-mismatch' }`, and the cursor is the
+    // keyword one (the caller may still be paging a keyword sequence).
     if (recall.ranked === 0 && recall.dimSkipped > 0) {
-      return this.#hybridDegraded(keywordPage, 'dim-mismatch', cursorGiven);
+      const keywordPage = await this.#searchKeyword(host, query, gate);
+      return this.#hybridDegraded(keywordPage, 'dim-mismatch');
     }
+
+    const keywordHits = keywordWindow.status === 'ok' ? keywordWindow.items : [];
     const semanticHits = recall.hits;
-    const keywordHits = keywordPage.status === 'ok' ? keywordPage.items : [];
     const keywordKeys = keywordHits.map((hit) => keyOf(host, hit.partId));
-    const fused = fuseRrf(
-      keywordKeys,
-      semanticHits.map((hit) => hit.key),
-    );
+    const semanticKeys = semanticHits.map((hit) => hit.key);
+    const fused = fuseRrf(keywordKeys, semanticKeys);
+
+    // 3. Continue, or restart. `candidatesHash` is the exact-input guard; the
+    //    epoch is the existing keyword signal (bm25 comparability, §12.2), kept
+    //    so a keyword rebuild is reported even if it happened to leave the
+    //    window identical. `queryHash` binds the cursor to its query text: a
+    //    cursor for another query cannot index into this ranking.
+    const epoch = await this.#searchEpoch();
+    const candidatesHash = hashCandidateInputs(keywordKeys, semanticKeys);
+    const decoded = decodeHybridCursor(query.cursor);
+    let offset = 0;
+    let restartReason: string | undefined;
+    if (cursorGiven) {
+      if (decoded === null) restartReason = 'cursor-unreadable';
+      else if (decoded.queryHash !== queryHash) restartReason = 'cursor-unreadable';
+      else if (
+        decoded.epoch !== epoch ||
+        decoded.model !== model ||
+        decoded.candidatesHash !== candidatesHash ||
+        decoded.offset > fused.length
+      ) {
+        restartReason = 'index_changed';
+      } else offset = decoded.offset;
+    }
 
     const keywordByKey = new Map(keywordKeys.map((key, index) => [key, keywordHits[index]]));
     const semanticByKey = new Map(semanticHits.map((hit) => [hit.key, hit]));
     const items: SearchHit[] = [];
-    for (const entry of fused) {
-      if (items.length >= gate.limit) break;
+    const end = Math.min(fused.length, offset + gate.limit);
+    for (let index = offset; index < end; index += 1) {
+      const entry = fused[index];
       const keywordHit = keywordByKey.get(entry.key);
       const semanticHit = semanticByKey.get(entry.key);
       const hit = keywordHit ?? semanticHit;
@@ -3980,24 +4049,37 @@ export class SqliteStorage implements StoragePort {
       });
     }
 
+    // The next page starts where this one stopped **in the fused array** (not at
+    // `items.length`: a fused entry with no renderable row is consumed but not
+    // shown, so advancing by `items.length` would revisit it forever).
+    const nextOffset = end;
+    const next =
+      nextOffset < fused.length
+        ? encodeHybridCursor({ epoch, offset: nextOffset, limit: gate.limit, model, queryHash, candidatesHash })
+        : undefined;
+
     // `shortfall` is the same field the keyword page uses for "this page is not
-    // the whole answer": a hybrid page has **no cursor**, so a bounded recall
-    // window must not read as "that is everything". Two independent reasons:
-    // the semantic side stopped at the Top-K sessions / the page depth, or the
-    // keyword side came back short (a `building` session, orphans).
-    const keywordShort = keywordPage.status === 'ok' && keywordPage.shortfall === true;
-    const keywordReason = keywordPage.status === 'ok' ? keywordPage.reason : undefined;
+    // the whole answer": a fused page ranks a bounded window, so a window that
+    // was cut must not read as "that is everything". Three independent reasons:
+    // the semantic side stopped at the Top-K sessions / its depth, the keyword
+    // side was eaten (`shortfall` from that page), or the keyword side returned
+    // the whole window (there may be more matches beyond it).
+    const keywordShort = keywordWindow.status === 'ok' && keywordWindow.shortfall === true;
+    const keywordReason = keywordWindow.status === 'ok' ? keywordWindow.reason : undefined;
+    const keywordTruncated = keywordHits.length >= HYBRID_RECALL_WINDOW;
     // A fused page means semantic search answered: the last degradation (if any)
     // is no longer the current state.
     this.#semanticState.lastDegraded = null;
-    const shortfall = recall.truncated || keywordShort;
-    const reason = cursorGiven
-      ? 'cursor-unsupported'
-      : recall.truncated
+    const shortfall = recall.truncated || keywordShort || keywordTruncated;
+    const reason =
+      restartReason ??
+      (recall.truncated
         ? 'semantic-topk'
         : keywordShort
           ? keywordReason
-          : undefined;
+          : keywordTruncated
+            ? 'semantic-topk'
+            : undefined);
     return this.#annotate(
       host,
       {
@@ -4005,8 +4087,8 @@ export class SqliteStorage implements StoragePort {
         items,
         hybrid: true,
         fusion: 'rrf',
-        cursor: null,
-        ...(cursorGiven ? { cursorUnsupported: true as const, restarted: true } : {}),
+        ...(next === undefined ? {} : { cursor: next }),
+        ...(restartReason === undefined ? {} : { restarted: true as const }),
         ...(shortfall ? { shortfall: true } : {}),
         ...(reason === undefined ? {} : { reason }),
       },
@@ -4020,25 +4102,21 @@ export class SqliteStorage implements StoragePort {
    * `search({ text })` item by item — the property the acceptance tests assert,
    * and the reason this is a helper instead of three copies of the same spread.
    *
+   * The caller's cursor is **not** rewritten (T639): a degraded sequence pages
+   * with the keyword cursor it was given, so page N of a degraded hybrid query
+   * is exactly page N of the keyword query plus `degraded.reason`.
+   *
    * Nothing was fused, so `hybrid`/`fusion` stay absent: claiming them would make
    * a keyword page look like a two-retriever result.
    */
-  #hybridDegraded(
-    keywordPage: SearchResult,
-    reason: SearchDegradedReason,
-    cursorGiven: boolean,
-  ): SearchResult {
+  #hybridDegraded(keywordPage: SearchResult, reason: SearchDegradedReason): SearchResult {
     this.#semanticQuery.degraded_total[reason] += 1;
     // Card ⑧: `semantic_disabled_reason` must agree with the page the UI just
     // rendered. Recorded here, the one constructor every degraded hybrid page
     // goes through, so a new degradation path cannot forget it.
     this.#semanticState.lastDegraded = reason;
     if (keywordPage.status !== 'ok') return keywordPage;
-    return {
-      ...keywordPage,
-      degraded: { reason },
-      ...(cursorGiven ? { cursor: null, cursorUnsupported: true as const, restarted: true } : {}),
-    };
+    return { ...keywordPage, degraded: { reason } };
   }
 
   /* ------------------------------------------------- hybrid recall (§14.13 #5) */
@@ -5265,6 +5343,105 @@ function decodeSessionCursor(
   } catch {
     return null;
   }
+}
+
+/**
+ * A **hybrid** page cursor (T639): `{epoch, offset, limit, model, queryHash,
+ * candidatesHash}`, prefixed `v3.` so it is opaque to the UI and can never be
+ * mistaken for a keyword cursor (`v2.`/`v1.`).
+ *
+ * Design A: the cursor is an **offset** into a ranking the adapter recomputes on
+ * every page, guarded by a hash of the exact two lists that produced it. The
+ * size is therefore **independent of the candidate count** — `offset`/`limit`/
+ * `epoch` are small integers, `model` is one string, and the two hashes are
+ * fixed-width hex. RRF scores are **never** written: they are ranks of *this*
+ * query and are not comparable across pages (§14.13 #5).
+ */
+function encodeHybridCursor(input: {
+  epoch: number;
+  offset: number;
+  limit: number;
+  model: string;
+  queryHash: string;
+  candidatesHash: string;
+}): string {
+  const tuple = [input.epoch, input.offset, input.limit, input.model, input.queryHash, input.candidatesHash];
+  // `encodeURIComponent(JSON.stringify(...))` for the same reason the keyword
+  // codec uses it: a model name or hash can carry characters a `.`-join or a raw
+  // JSON string would let a value smuggle a delimiter through.
+  return `v3.${encodeURIComponent(JSON.stringify(tuple))}`;
+}
+
+/** `null` = absent, a keyword cursor, or an unreadable `v3` payload. */
+function decodeHybridCursor(cursor: string | undefined): {
+  epoch: number;
+  offset: number;
+  limit: number;
+  model: string;
+  queryHash: string;
+  candidatesHash: string;
+} | null {
+  if (cursor === undefined || cursor === '') return null;
+  if (!cursor.startsWith('v3.')) return null;
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(cursor.slice('v3.'.length)));
+    if (!Array.isArray(parsed) || parsed.length !== 6) return null;
+    const [epoch, offset, limit, model, queryHash, candidatesHash] = parsed;
+    if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch)) return null;
+    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return null;
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0) return null;
+    if (typeof model !== 'string') return null;
+    if (typeof queryHash !== 'string' || typeof candidatesHash !== 'string') return null;
+    return { epoch, offset, limit, model, queryHash, candidatesHash };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * FNV-1a, 32-bit, in the integer domain — the same value on Node, Hermes and the
+ * browser (no `BigInt`, no `crypto`, no locale). Two different seeds side by side
+ * give a 64-bit-ish digest, which is far more than enough to catch "the candidate
+ * lists changed between pages"; a collision would only ever cause a stale page,
+ * never a wrong one, and the probability is astronomically below a network
+ * glitch.
+ */
+function fnv1a(text: string, seed: number): number {
+  let hash = seed >>> 0;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/** 16 hex chars (two 32-bit FNV-1a accumulators), fixed length. */
+function hexDigest(text: string): string {
+  const low = fnv1a(text, 0x811c9dc5);
+  const high = fnv1a(text, 0x9e3779b9);
+  return low.toString(16).padStart(8, '0') + high.toString(16).padStart(8, '0');
+}
+
+/**
+ * The query a hybrid cursor is bound to: the normalized text, the session scope
+ * and the model. A cursor handed to *another* query cannot index into this
+ * ranking, so it is refused (restart) rather than misapplied. `page limit` is
+ * deliberately **not** part of it — the offset is absolute, so a caller may grow
+ * or shrink its page size mid-scroll.
+ */
+function hashQueryInput(text: string, sessionId: string | undefined, model: string): string {
+  return hexDigest(`q\u0000${text}\u0000${sessionId ?? ''}\u0000${model}`);
+}
+
+/**
+ * The exact two lists that fed RRF — keyword keys in bm25 order, then semantic
+ * keys in cosine order. This is the **one** fingerprint that covers every change
+ * a hybrid ranking can see: a keyword rebuild, a vector backfill, a delete or a
+ * merge that flips either list. `search_epoch` only speaks for the keyword side
+ * (§12.2), so this hash is what closes the semantic gap the card names.
+ */
+function hashCandidateInputs(keywordKeys: readonly string[], semanticKeys: readonly string[]): string {
+  return hexDigest(`k\u0000${keywordKeys.join('\u0001')}\u0002s\u0000${semanticKeys.join('\u0001')}`);
 }
 
 /** A message from anything that was thrown, safe to store/log. */
