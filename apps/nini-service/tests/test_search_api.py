@@ -316,12 +316,13 @@ def test_query_plan_uses_the_fts_index(tmp_path: Path, workspace: Path) -> None:
         async with core_harness(workspace, tmp_path / "home") as (_api, runtime):
             await seed(runtime, "ses_1", "msg_1", "plan assertion deploy")
             db = runtime.store.db
-            # T669: the paged statement takes `(phrase, after_rank, after_rowid,
-            # limit)`; a first page binds no anchor. The keyset condition and the
-            # ROW_NUMBER() CTE must not turn the rowid join into a table walk.
+            # T682: the paged statement takes `(phrase, tier pattern, after_tier,
+            # after_rank, after_rowid, limit)`; a first page binds no anchor. The
+            # keyset condition and the ROW_NUMBER() CTE must not turn the rowid
+            # join into a table walk.
             cursor = await db.execute(
                 "EXPLAIN QUERY PLAN " + store_module.SEARCH_MESSAGES_SQL,
-                ('"plan assertion"', None, None, 20),
+                ('"plan assertion"', "%plan assertion%", None, None, None, 20),
             )
             plan = [str(row[3]) for row in await cursor.fetchall()]
             joined = " | ".join(plan)
@@ -870,6 +871,92 @@ def test_cursor_round_trips_its_own_envelope() -> None:
     assert decode_cursor("!!!") == (None, "cursor_unreadable")
     # A payload from a future/older format is not silently accepted.
     assert decode_cursor(encode_cursor({"v": 1, **page})) == (None, "cursor_unreadable")
+
+
+def test_the_cursor_carries_the_title_tier_through_the_wire() -> None:
+    """T682's third sort key survives the envelope, and only as an integer.
+
+    The tier is *optional*: a LIKE/bigram cursor has no such key and must keep
+    its old bytes (so `decode_cursor` must not require it). A payload that does
+    carry one must carry an int — a float or a bool is a hand-edited cursor, and
+    paging on a half-understood anchor is how rows go missing.
+    """
+    tiered = {
+        "query": "交付回报",
+        "mode": "fts5",
+        "epoch": "text:0:1250:ranker:v2-title",
+        "rank": -1.0,
+        "rowid": 42,
+        "tier": 1,
+    }
+    decoded, problem = decode_cursor(encode_cursor(tiered))
+    assert problem is None and decoded == tiered
+
+    legacy = {key: value for key, value in tiered.items() if key != "tier"}
+    assert decode_cursor(encode_cursor(legacy)) == (legacy, None), "old shape still decodes"
+    for bad in ("0", 0.5, True, None):
+        payload = encode_cursor({**tiered, "tier": bad})
+        assert decode_cursor(payload) == (None, "cursor_unreadable"), bad
+
+
+def test_a_title_hit_leads_the_wire_and_a_pre_tier_cursor_restarts(
+    tmp_path: Path, workspace: Path
+) -> None:
+    """End to end: the tier is the order, and a two-key cursor is not resumed.
+
+    The title-hit session's body matches *less* than the other one's, so before
+    the tier it came second; now it leads. Its cursor names the tier it stopped
+    in — and a cursor without that key (the pre-T682 shape) restarts with
+    `index_changed` rather than being replayed on `(rank, rowid)`.
+    """
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            store = runtime.store
+            await store.insert_session(
+                {
+                    "id": "ses_head",
+                    "title": "部署验收 计划",
+                    "created_at": CREATED_AT,
+                    "updated_at": CREATED_AT,
+                }
+            )
+            await seed(runtime, "ses_head", "msg_head", "部署验收")
+            await seed(runtime, "ses_body", "msg_body", "部署验收 " * 6)
+
+            body = (await api.get("/api/search", params={"q": "部署验收"})).json()
+            assert _ids(body) == ["msg_head", "msg_body"], body
+
+            first = (await api.get("/api/search", params={"q": "部署验收", "limit": 1})).json()
+            assert first["hasMore"] is True
+            key, problem = decode_cursor(first["cursor"])
+            assert problem is None and key["tier"] == 0
+            assert key["epoch"].endswith("ranker:v2-title")
+
+            # (a) the second page resumes normally.
+            second = (
+                await api.get(
+                    "/api/search",
+                    params={"q": "部署验收", "limit": 1, "cursor": first["cursor"]},
+                )
+            ).json()
+            assert "restarted" not in second and _ids(second) == ["msg_body"]
+
+            # (b) a pre-tier cursor: no tier, and the epoch it was issued with.
+            pre_tier = {k: v for k, v in key.items() if k != "tier"}
+            pre_tier["epoch"] = key["epoch"].removesuffix(":ranker:v2-title")
+            stale = (
+                await api.get(
+                    "/api/search",
+                    params={"q": "部署验收", "limit": 1, "cursor": encode_cursor(pre_tier)},
+                )
+            ).json()
+            assert stale["restarted"] is True, stale
+            assert stale["restartReason"] == "index_changed", stale
+            fresh = (await api.get("/api/search", params={"q": "部署验收", "limit": 1})).json()
+            assert _ids(stale) == _ids(fresh)
+
+    asyncio_run(scenario())
 
 
 # ----------------------------------------------------------------- the helper

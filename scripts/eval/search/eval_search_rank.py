@@ -22,7 +22,13 @@ de-duplication; only the final ordering differs:
   ahead of the rest; bm25 order inside each tier. (FTS5's ``bm25()`` takes one
   weight per column and the index has a single ``body`` column, so *true*
   weighted bm25 needs a schema change; this is the no-migration approximation,
-  which is the only one this card is allowed to build.)
+  which is the only one this card is allowed to build.) ``B`` applies the tier
+  on **both** pages — that is what T679 measured.
+* ``B*`` production shape — the same tier as ``B``, but **only on the index
+  path**: a short query keeps A's LIKE statement verbatim (T683 pinned that
+  page and the 180-query set never measured 2-char queries through this
+  ordering). This is the configuration T682 actually ships, so its numbers are
+  the ones a release decision may rest on.
 * ``C`` recency tie-break — primary key stays bm25, ties broken by the session's
   ``updated_at`` (newest first). It never reorders two rows with different bm25.
 * ``A_join`` control — `A`'s ordering plus the ``sessions`` join B/C need, so
@@ -454,6 +460,18 @@ def like_pattern(query: str) -> str:
     return "%" + escaped + "%"
 
 
+def takes_tier_slot(sql: str) -> bool:
+    """Does this statement have the production title-tier slot (`?6`)?
+
+    Read off the SQL rather than retyped, because ``--store-source worktree``
+    measures the statement *the tree* builds: since T682 that statement is
+    six-parameter (`?2` the tier pattern, `?6` the cap), while HEAD's is still
+    the four-parameter one. A config cannot know which the file holds, so the
+    binding follows the SQL.
+    """
+    return "?6" in sql
+
+
 def fts_phrase(query: str) -> str:
     """Same quoting as `_search_phrase`."""
     return '"' + query.replace('"', '""') + '"'
@@ -503,16 +521,26 @@ def run_query(
     query: str,
     limit: int,
     use_index: bool,
-    title: bool,
+    tier: bool,
     repeats: int,
 ) -> tuple[list[dict], float]:
-    """Execute one page; return ``(rows, median_ms)``."""
+    """Execute one page; return ``(rows, median_ms)``.
+
+    ``tier`` says *this* statement takes the title pattern as one extra
+    parameter — it is per path, not per config: ``B*`` binds it on the index
+    statement and must not bind it on the (four-parameter) LIKE one.
+    """
     if use_index:
         params: tuple[Any, ...] = (fts_phrase(query), None, None, limit + 1)
     else:
         params = (like_pattern(query), None, None, limit + 1)
-    if title:
+    if tier:
         params = params + (like_pattern(query),)
+    elif use_index and takes_tier_slot(sql):
+        # The statement store.py builds *in this tree* (T682): `?1` phrase,
+        # `?2` tier pattern, `?3`/`?4`/`?5` anchor (all NULL on a first page),
+        # `?6` cap. Only reachable with `--store-source worktree`.
+        params = (fts_phrase(query), like_pattern(query), None, None, None, limit + 1)
 
     timings: list[float] = []
     rows: list[sqlite3.Row] = []
@@ -535,11 +563,22 @@ def evaluate(
     sql_like: str,
     min_chars: int,
 ) -> dict[str, dict]:
+    def cfg(sql_index: str, sql_like: str, *, index: bool, like: bool) -> dict:
+        return {
+            "sql_index": sql_index,
+            "sql_like": sql_like,
+            "tier_index": index,
+            "tier_like": like,
+        }
+
     configs = {
-        "A": {"sql_index": sql_rows, "sql_like": sql_like, "title": False},
-        "B": {"sql_index": TITLE_SQL, "sql_like": TITLE_LIKE_SQL, "title": True},
-        "C": {"sql_index": TIME_SQL, "sql_like": TIME_LIKE_SQL, "title": False},
-        "A_join": {"sql_index": JOIN_SQL, "sql_like": sql_like, "title": False},
+        "A": cfg(sql_rows, sql_like, index=False, like=False),
+        "B": cfg(TITLE_SQL, TITLE_LIKE_SQL, index=True, like=True),
+        # The shipped shape (T682): the tier is a leading sort key on the trigram
+        # page only. A short query keeps A's LIKE statement byte-for-byte.
+        "B*": cfg(TITLE_SQL, sql_like, index=True, like=False),
+        "C": cfg(TIME_SQL, TIME_LIKE_SQL, index=False, like=False),
+        "A_join": cfg(JOIN_SQL, sql_like, index=False, like=False),
     }
     rows_by_config: dict[str, dict[str, dict]] = {}
     for name, cfg in configs.items():
@@ -553,7 +592,7 @@ def evaluate(
                 query=q["query"],
                 limit=limit,
                 use_index=use_index,
-                title=cfg["title"],
+                tier=cfg["tier_index"] if use_index else cfg["tier_like"],
                 repeats=repeats,
             )
             top: list[str] = []
@@ -615,7 +654,7 @@ def evaluate(
 
         # churn + bootstrap vs A, on this view
         a = {s["id"]: s for s in results[f"{view}:A"]["per_query"]}
-        for name in ("B", "C", "A_join"):
+        for name in ("B", "B*", "C", "A_join"):
             cur = results[f"{view}:{name}"]
             churn = 0
             churn_msg = 0
@@ -647,7 +686,8 @@ def fmt_delta(value: float, ci: tuple[float, float]) -> str:
 def render(results: dict[str, dict], meta: dict) -> str:
     labels = {
         "A": "A 现状 bm25",
-        "B": "B 标题加权",
+        "B": "B 标题加权（两通道）",
+        "B*": "B* 生产口径（tier 仅索引）",
         "C": "C 时间 tie-break",
         "A_join": "A+join 对照",
     }
@@ -669,7 +709,7 @@ def render(results: dict[str, dict], meta: dict) -> str:
             "消息序变化 | ΔRecall@5 vs A [95% CI] | ΔMRR vs A [95% CI] |"
         )
         out.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |")
-        for name in ("A", "B", "C", "A_join"):
+        for name in ("A", "B", "B*", "C", "A_join"):
             r = results[f"{view}:{name}"]
             capped = STRUCTURAL_CAP[view]
             hit = f"{r['hit_at_5']:.3f}"
@@ -697,7 +737,7 @@ def render(results: dict[str, dict], meta: dict) -> str:
     out.append("| kind | cfg | n | Recall@5 | Hit@5 | MRR | 零命中 |")
     out.append("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
     for kind in ("identifier", "phrase", "short"):
-        for name in ("A", "B", "C"):
+        for name in ("A", "B", "B*", "C"):
             r = results[f"focus:{name}"]
             sub = [s for s in r["per_query"] if s["kind"] == kind]
             if not sub:
@@ -724,7 +764,7 @@ def render(results: dict[str, dict], meta: dict) -> str:
         "| cfg | 指标 | 观测 Δ | 95%CI 半宽 | SD | n@2pp 半宽 | n@3pp 半宽 | n@检出现有效应(80%) |"
     )
     out.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
-    for name in ("B", "C"):
+    for name in ("B", "B*", "C"):
         r = results[f"focus:{name}"]
         for metric, dkey, ckey in (
             ("Recall@5", "delta_recall", "delta_recall_ci"),

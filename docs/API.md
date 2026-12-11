@@ -2470,6 +2470,11 @@ FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂�
   （任何作用于变化中语料的 keyset 分页都有这一条）。真要强一致，就在一个游标生命周期内
   不写库，或等一轮索引重建。
 
+> **T682 起 trigram 页的排序键是 `(tier, bm25, parts.rowid)`**（`tier` = 会话标题是否命中），
+> 因此它的游标是 **三键**（多一个 `tier`）、`epoch` 多一段 `ranker:v2-title`，旧的两键游标
+> 会 `restarted` + `index_changed`。LIKE 与 bigram 页**不受影响**（仍是上面的两键 / rowid 键，
+> epoch 逐字节不变）。细节、实测数字与按 kind 分解见 **§25.11**。
+
 ### 25.6 未做
 
 - 跨机器聚合（一次只搜本 daemon 的库）；
@@ -3000,3 +3005,95 @@ LIKE 逐条相等**（57 条 2 字 + 7 条高频词 `测试`/`用户`/`问题`/`
 - 就绪门：队列非空 → `degraded: true` + `short_query`，且**新写入的行在 LIKE 页里可见**
   （宁可慢不可少行）；队列清空的边界上，下一页 `restarted`
   （`test_the_ready_gate_falls_back_to_like_while_the_queue_is_dirty`）。
+
+### 25.11 标题命中优先：三键排序 `(tier, bm25, rowid)`（T682）
+
+`GET /api/search` 的 trigram 页现在按 **`tier, bm25, rowid`** 排序，而不是
+`bm25, rowid`：
+
+```sql
+tier = CASE WHEN s.title LIKE ? ESCAPE '\' THEN 0 ELSE 1 END
+```
+
+`tier = 0` 表示**会话标题里出现了这个查询**。同一 tier 内仍按 bm25，bm25 打平再用
+`parts.rowid`。一句话：**标题命中的会话整体排在「只在正文里命中」的会话之前**，不改变每个
+tier 内部的相关性顺序，也不改变召回集合。
+
+#### 为什么是「层级」而不是「加权/偏移」
+
+「给标题命中加一点分」可以写成 `rank + k*tier`，也可以写成「tier 作为第一排序键」。这是**两个
+不同的排序**，而只有后者被实测过（T679，180 条查询集、focus n=166）：`(tier, rank, rowid)` 让
+MRR 提升 **+0.030**（95% 配对 bootstrap CI [+0.009, +0.057]），`k*tier` 从未测过。所以生产实现
+照抄被测语义：`SEARCH_TITLE_TIER_SQL` 是**唯一**一处定义，语句由它拼出来
+（`search_messages_sql()`），测试断言的是「这个常量出现在语句里」，而不是在测试里重抄一遍 CASE。
+改这个定义就等于改被测语义，数字必须重跑。
+
+真正的按列加权 `bm25(search_parts_fts, 0.0, 1.0)` 需要 FTS 表里有一个 `title` 列、重建索引、
+换 epoch——本卡没做（那是另一张卡的规模），这里是不迁移索引的近似。
+
+#### 只作用于 trigram 路径（`use_index` 为真）
+
+| 路径 | 是否加 tier | 理由 |
+| --- | --- | --- |
+| trigram（查询 ≥ 3 字符且 `search_mode == "fts5"`） | **是** | 180 条集里 113 条走这条路径，B 的 +0.030 主要来自 identifier / phrase |
+| CJK bigram（2 字中文，T683） | **否** | 2 字查询没有在 180 条集的可比口径上测过；T683 的命中集合与 LIKE 逐条相等是它的硬门，换序会破坏那条契约 |
+| LIKE 降级（< 3 字符、无 fts5、索引坏了） | **否** | T683 文档明确这条页不动；B 在 short 上的数字是「B 也在 LIKE 页加 tier」测出来的，不能直接搬到只改索引路径的生产形态 |
+
+`/api/search/recent`（T673/T681）**完全不受影响**：它的排序键是
+`(messages.created_at DESC, messages.id ASC)`，SQL 不经过 tier，epoch 里也没有 ranker 标签。
+测试 `test_recent_is_time_ordered_and_has_no_ranker_in_its_epoch` 钉住这一点。
+
+#### 游标：从两键变三键
+
+- 载荷从 `{query, mode, epoch, rank, rowid}` 变成
+  `{query, mode, epoch, tier, rank, rowid}`，**`tier` 只在 trigram 页出现**：
+  LIKE/bigram/内存页的游标字节与 T682 之前**完全一致**（没有 `tier` 键），它们也没加 tier。
+- 续页条件变成
+  `tier > ? OR (tier = ? AND (rank > ? OR (rank = ? AND rowid > ?)))`；把 tier 放在
+  `rank` 之后再比较是**错的**（那等于没加，bm25 打平是例外不是常态）。
+- **旧游标必须重启，不能静默错页**：一个只有 `(rank, rowid)` 的锚点在「三键全序」里没有位置
+  （这一行属于哪个 tier？猜一个就会整段跳过另一个 tier）。所以：
+  1. trigram 页的 epoch 追加 ranker 段：`<flavor>:<built_upto>:<MAX(rowid)>:ranker:v2-title`。
+     旧 daemon 发的游标 epoch 没有这一段 → `restarted: true` + **`index_changed`**；
+  2. 兜底再判一次：epoch 对得上但没有 `tier` 键（手改/拼接的载荷）→ 同样
+     `restarted: true` + `index_changed`，回第一页。
+  两个分支都不产生「读到一半变了」那种含糊理由。
+- `tier` 必须是整数：`"0"`、`0.5`、`true` 都按 `cursor_unreadable` 处理（半懂的锚点就是静默
+  漏行的来源）。
+- **LIKE / bigram 的 epoch 逐字节不变**（`<flavor>:<built>:<top>` 与
+  `<flavor>:<built>:<top>:cjk-bigram-v1:<applied_seq>`）。ranker 段只在 trigram 路径追加，
+  否则 T683 的「换 flavor / 批次应用 → restart」测试会因为一个与它无关的改动全红。
+- trigram 查询 **运行期回退 LIKE** 时同时重算 epoch（与 bigram 回退一致），本页发出的 LIKE 游标
+  在下一页仍然连续。
+
+#### 实测（T679 修好后的 180 条集、同一份只读副本、limit=5、每查询 1 次预热 + 5 次取中位数）
+
+`B*` = 生产口径（tier 只在索引路径）；`B` = T679 测的两通道都加 tier，列出来只为对照。
+
+focus 视图（n=166，主判据）：
+
+| cfg | Recall@5 | Hit@5 | MRR | 零命中 | 会话序变化 | ΔRecall@5 vs A [95% CI] | ΔMRR vs A [95% CI] |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| A 现状 bm25 | 0.541 | 0.813 | 0.592 | 0 | — | — | — |
+| **B\* 生产口径** | 0.544 | 0.831 | **0.616** | 0 | 6 | +0.003 [−0.004,+0.012] | **+0.024 [+0.006,+0.048]** |
+| B 两通道（对照） | 0.547 | 0.837 | 0.622 | 0 | 8 | +0.006 [−0.002,+0.015] | +0.030 [+0.009,+0.057] |
+| C 时间 tie-break（未采纳） | 0.512 | 0.771 | 0.570 | 0 | 48 | −0.029 [−0.059,−0.002] | −0.022 [−0.047,+0.002] |
+
+- **MRR Δ 的 CI 下界 +0.006 > 0**：排得更靠前这件事在 166 条上可判别。
+- **Recall@5 不显著变差**（CI 跨 0，且上界 +1.2pp）：召回没有付出代价。
+- 6 条查询的会话顺序变了（B* 只动索引路径，所以比 B 的 8 条少 2 条：那 2 条是 short 查询，
+  在 B 里被 tier 改过，在 B* 里没动）。
+
+按 kind（focus，Recall@5 / Hit@5 / MRR）：
+
+| kind | n | A | **B\*** | B（对照） |
+| --- | ---: | --- | --- | --- |
+| identifier | 56 | 0.549 / 0.875 / 0.641 | 0.555 / **0.911** / **0.686** | 同 B* |
+| phrase | 54 | 0.702 / 0.815 / 0.650 | **0.705** / **0.833** / **0.678** | 同 B* |
+| short | 56 | **0.377** / 0.750 / 0.487 | **0.377 / 0.750 / 0.487（逐位相同）** | 0.385 / 0.768 / 0.505 |
+
+收益全部来自 identifier（MRR +0.045）与 phrase（+0.028）——正是「符号/短语常出现在标题里」的两类；
+short 在 B* 下与 A 逐位相同，这既是设计意图，也是「short 的 B 数字来自 LIKE 路径、不能搬」的实证。
+
+局限（与 T679 一起读）：绝对分数不能跨集比；单库单快照，bm25 的 IDF 与平均文档长度是全局量，
+换库要重跑；2pp 级差异仍需 ~200 条（本表 B\* MRR 的 SD=0.143，判 2pp 约需 197 条）。

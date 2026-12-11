@@ -251,7 +251,18 @@ def decode_cursor(raw: str | None) -> tuple[dict[str, Any] | None, str | None]:
         return None, RESTART_CURSOR_UNREADABLE
     if isinstance(rowid, bool) or not isinstance(rowid, int):
         return None, RESTART_CURSOR_UNREADABLE
-    return {key: data[key] for key in ("query", "mode", "epoch", "rank", "rowid")}, None
+    keys = ("query", "mode", "epoch", "rank", "rowid")
+    payload: dict[str, Any] = {key: data[key] for key in keys}
+    # The trigram page's leading sort key (T682). Optional: a LIKE/bigram cursor
+    # has no tier and must keep its old shape, and a pre-tier trigram cursor is
+    # *supposed* to reach the store without one so it can restart with
+    # `index_changed` instead of being resumed on `(rank, rowid)` alone.
+    if "tier" in data:
+        tier = data.get("tier")
+        if isinstance(tier, bool) or not isinstance(tier, int):
+            return None, RESTART_CURSOR_UNREADABLE
+        payload["tier"] = int(tier)
+    return payload, None
 
 
 def _accepts_cursor(fn: Any) -> bool:
@@ -525,11 +536,12 @@ async def search(
 
     Paging is `cursor`-only: hand back the `cursor` of the previous answer and
     the next page resumes strictly after the last hit it returned (keyset on
-    `(bm25 rank, parts.rowid)`, or `parts.rowid` on the LIKE path) — never an
-    offset. When the cursor cannot be honoured (another query, a rebuilt or
-    grown index, a payload that does not decode) the answer is **page 1** with
-    `restarted: true` and a `restartReason`, so a client can drop what it has
-    rendered instead of stitching two incompatible orderings together.
+    `(title tier, bm25 rank, parts.rowid)` on the trigram path — the tier leads
+    since T682 — or `parts.rowid` on the LIKE path) — never an offset. When the
+    cursor cannot be honoured (another query, a rebuilt or grown index, a
+    pre-tier cursor, a payload that does not decode) the answer is **page 1**
+    with `restarted: true` and a `restartReason`, so a client can drop what it
+    has rendered instead of stitching two incompatible orderings together.
     """
     needle = (q or "").strip()
     if not needle:
