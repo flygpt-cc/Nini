@@ -8,6 +8,24 @@ Nini 的移动端远端控制台：连上 `nini-service`（直连或经 `nini-re
 - Expo SDK 58 · React Native 0.88 · React 19 · TypeScript
 - 无路由依赖（手写屏幕切换）；尚未接 `@nini/sdk-ts`（SDK 已有直连 `NiniClient`，但 relay 桥接/RPC 还没并进去，见 `src/api/client.ts` 头部 `TODO(N8)`）
 
+## 在手机上安装（OTA，不用连 USB）
+
+脚本会把 Release 包签名打包成 `.ipa`、传到服务器并刷新固定入口，手机在任何网络下
+打开链接即可安装（不需要 Mac 在旁边，也不需要手机连着电脑）：
+
+```bash
+./scripts/ios-ota.sh --device <UDID>      # 无参数时自动选第一台连着的 iPhone
+```
+
+- 固定入口：<https://nini.flygpt.cc/ios.html>（页面显示版本 / 构建号 / commit / 构建时间 / 有效期）
+- 版本号只来自 `app.json` 的 `expo.version` 与 `Info.plist` 的 `CFBundleVersion`，统一由
+  `scripts/release.sh` bump；本脚本只读不写。
+- 每次上传落到 `/dl/ios/<version>-<日期>-<短 sha>/`，重名自动 `-r2`、`-r3`，不覆盖旧包。
+- 免费个人开发者账号的 profile **7 天过期**：过期前重跑脚本，入口 URL 不变。
+- 首次安装后如提示「未受信任的开发者」：设置 → 通用 → VPN与设备管理 → 信任
+  `jerryxu521@gmail.com`。
+- `--dry-run` 只打包不上传；`--skip-build` 复用 `ios/build-release`；`--no-pointer` 只上传不切入口。
+
 ## 目录结构
 
 ```
