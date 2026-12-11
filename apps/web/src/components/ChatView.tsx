@@ -663,14 +663,42 @@ const BackgroundRow = memo(function BackgroundRow({ block }: { block: Background
   );
 });
 
+/**
+ * 窄屏（≤900）详情页的返回入口（T661，2026-12-11 17:29）。
+ *
+ * 外壳的顶栏与底部 tab 只出现在列表页，对话页没有导航 —— `‹ 会话` 必须长在会话
+ * 头部。`onBack` 只在窄屏由 `AppLayout` 传进来（宽屏根本不渲染这个节点，不是用
+ * CSS 藏起来），所以桌面 DOM 与改动前逐字相同。
+ */
+function ChatBack({ onBack }: { onBack: () => void }) {
+  return (
+    <button
+      type="button"
+      className="chat-back"
+      data-testid="chat-back"
+      title={t('narrow.backAria')}
+      aria-label={t('narrow.backAria')}
+      onClick={onBack}
+    >
+      <span className="chat-back-glyph" aria-hidden="true">
+        ‹
+      </span>
+      <span className="chat-back-label">{t('session.title')}</span>
+    </button>
+  );
+}
+
 export function ChatView({
   panel,
   onPanel,
+  onBack,
 }: {
   /** Which side panel is open (`AppLayout` owns the state). */
   panel: PanelKind | null;
   /** Same handler as `/files` / `/terminal` and the panel tabs themselves. */
   onPanel: (next: PanelKind) => void;
+  /** §T661：窄屏详情页的 `‹ 会话`（宽屏传 undefined → 节点不渲染）。 */
+  onBack?: () => void;
 }) {
   const session = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
@@ -1230,6 +1258,12 @@ export function ChatView({
   if (!session) {
     return (
       <section className="chat">
+        {/* 没有会话也是详情页：没有外壳，返回只能是页面自己的头部。 */}
+        {onBack && (
+          <header className="chat-head chat-head-empty">
+            <ChatBack onBack={onBack} />
+          </header>
+        )}
         <div className="empty">
           <h2>{t('empty.chat.title')}</h2>
           <p className="muted">{t('empty.chat.body')}</p>
@@ -1252,7 +1286,8 @@ export function ChatView({
 
   return (
     <section className="chat">
-      <header className="chat-head">
+      <header className={clsx('chat-head', onBack && 'has-back')}>
+        {onBack && <ChatBack onBack={onBack} />}
         <div className="chat-title">
           <div className="chat-title-row">
             <h2>{session.title}</h2>

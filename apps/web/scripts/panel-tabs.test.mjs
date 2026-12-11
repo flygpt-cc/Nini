@@ -70,14 +70,16 @@ test('ChatView renders the tabs and calls the shared onPanel handler', () => {
   assert.match(chat, /onClick=\{\(\) => onPanel\(tab\.kind\)\}/);
   assert.match(chat, /aria-pressed=\{panel === tab\.kind\}/);
   // The empty state returns before the header → no tabs without a session.
+  // T661：会话头部多了一个窄屏返回节点，`className` 变成 `clsx('chat-head', …)`。
   const emptyReturn = chat.indexOf('if (!session) {');
-  const header = chat.indexOf('className="chat-head"');
+  const header = chat.indexOf("<header className={clsx('chat-head'");
   assert.ok(emptyReturn > 0 && header > emptyReturn, 'the header is inside the session branch');
 });
 
 test('AppLayout owns the panel state and passes the same handler down', () => {
   const layout = read('components/AppLayout.tsx');
-  assert.match(layout, /<ChatView panel=\{panel\} onPanel=\{openPanel\} \/>/);
+  // T661：ChatView 多一个 `onBack`（窄屏详情页的 `‹ 会话`，宽屏 undefined）。
+  assert.match(layout, /<ChatView\s+panel=\{panel\}\s+onPanel=\{openPanel\}/);
   assert.match(layout, /setPanel\(\(current\) => togglePanel\(current, next\)\)/);
   // The window event behind /files and /terminal lands on the same state.
   assert.match(layout, /window\.addEventListener\('nini:open-panel', onPanel\)/);

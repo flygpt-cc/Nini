@@ -7,6 +7,12 @@ import { focusHostWindow, modeSwitchView } from '../lib/desktopMode';
 import { blankPane, DEFAULT_TAB, effectiveTab, NARROW_QUERY, type TabId } from '../lib/bottom-tabs';
 import { t } from '../lib/i18n';
 import { currentWindowMode, type WindowMode } from '../lib/mode';
+import {
+  nextScreenOnSessionChange,
+  screenForView,
+  showsNarrowChrome,
+  type NarrowScreen,
+} from '../lib/narrow-shell';
 import { togglePanel, type PanelKind } from '../lib/panelTabs';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
@@ -21,6 +27,7 @@ import { FilePanel } from './FilePanel';
 import { InsightsPage } from './InsightsPage';
 import { MachineSwitcher, ModeBadge, type RemotePrefill } from './ModeBadge';
 import { ModeSwitch } from './ModeSwitch';
+import { NarrowTopBar } from './NarrowTopBar';
 import { PermissionModal } from './PermissionModal';
 import { RemoteSheet } from './RemoteSheet';
 import { SessionList } from './SessionList';
@@ -161,6 +168,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
   const disconnect = useStore((state) => state.disconnect);
   const watchVisibility = useStore((state) => state.watchVisibility);
   const visible = useStore((state) => state.visible);
+  const activeSessionId = useStore((state) => state.activeSessionId);
   const activeSession = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
@@ -200,6 +208,45 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
   const isNarrow = useMediaQuery(NARROW_QUERY);
   const activeTab = effectiveTab(tab, isNarrow);
   const blank = blankPane(activeTab);
+  /**
+   * §T661 窄屏外壳：会话列表 ↔ 对话 的**两屏**（不是并排两栏，也不是抽屉压在
+   * 主区上面）。落地在对话屏（与改动前一致），「‹ 会话」进列表，选中 / 新建
+   * 会话回对话；返回只换屏、不清选中，所以同一个会话再点一次也能进（见
+   * `lib/narrow-shell.ts`）。
+   *
+   * 宽屏不消费这一格：`data-narrow` 不渲染、窄屏组件也不渲染，桌面 DOM 与
+   * 改动前逐字相同。
+   */
+  const [narrowScreen, setNarrowScreen] = useState<NarrowScreen>('chat');
+  const previousActiveId = useRef<string | null>(activeSessionId ?? null);
+  useEffect(() => {
+    const previous = previousActiveId.current;
+    previousActiveId.current = activeSessionId ?? null;
+    setNarrowScreen((current) =>
+      nextScreenOnSessionChange({
+        current,
+        activeId: activeSessionId ?? null,
+        previousId: previous,
+      }),
+    );
+  }, [activeSessionId]);
+  /** 设置 / 洞察这类整页渲染在 `.chat-col` 里，所以它们永远落在对话屏。 */
+  const activeScreen = screenForView(view, narrowScreen);
+  /**
+   * §T661（2026-12-11 17:29）：窄屏顶栏与底部 tab 只在**列表页**出现 —— 对话 /
+   * 娱乐 / 创作三个列表页；进了对话、`/settings`、`/insights` 这类详情页就收起来。
+   * 桌面不消费它：`BottomTabs` 的写法是 `!isNarrow || chrome`，宽屏照旧渲染
+   * （由 CSS `display:none`），DOM 与改动前逐字相同。
+   */
+  const narrowChrome = showsNarrowChrome(view, activeScreen, activeTab);
+  /**
+   * 「打开会话列表」在两种外壳里是同一个意图，落点不同：
+   * ≥901 是左栏/抽屉（`drawerOpen`）；≤900 是列表那一屏。顶栏的 `☰` 在窄屏被
+   * 收起，但 `nini:open-sessions`（`/sessions` 命令、⌘K）仍会走到这里。
+   */
+  useEffect(() => {
+    if (isNarrow && drawerOpen) setNarrowScreen('list');
+  }, [drawerOpen, isNarrow]);
   // The dragged width only applies to the desk layout: below 1024px the panel is
   // a sheet/overlay with its own width, and an inline width would break it.
   const isDesk = useMediaQuery('(min-width: 1024px)');
@@ -377,6 +424,25 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
     }, SHEET_CLOSE_MS);
   }, [isPhone]);
 
+  /**
+   * §T661 窄屏两屏的导航。选中会话 = 进对话屏（并收起 901–1023 的抽屉）；
+   * 「‹ 会话」= 回列表屏；列表头部的 `×` 也是「回对话」（同一个函数，窄屏所有
+   * 「关闭列表」的路径只有这一个实现）。
+   *
+   * **换屏不卸载任何东西**：`.chat-col` / `.sessions` 只是被 `visibility: hidden`
+   * 藏起来（见 index.css 的 900px 块），所以列表的滚动位置、筛选和选中态都还在。
+   */
+  const pickSession = useCallback(() => {
+    setDrawerOpen(false);
+    if (isNarrow) setNarrowScreen('chat');
+  }, [isNarrow]);
+
+  const backToList = useCallback(() => {
+    setNarrowScreen('list');
+    setDrawerOpen(false);
+    closePanel();
+  }, [closePanel]);
+
   useEffect(
     () => () => {
       if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
@@ -421,7 +487,9 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
       setPanel(detail);
     };
     const onSessions = () => {
-      if (window.matchMedia('(max-width: 1023.98px)').matches) setDrawerOpen(true);
+      // §T661：窄屏回列表屏；901–1023 仍是原来的抽屉。
+      if (isNarrow) setNarrowScreen('list');
+      else if (window.matchMedia('(max-width: 1023.98px)').matches) setDrawerOpen(true);
       document.querySelector<HTMLElement>('.sessions')?.focus();
     };
     window.addEventListener('nini:open-panel', onPanel);
@@ -430,7 +498,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
       window.removeEventListener('nini:open-panel', onPanel);
       window.removeEventListener('nini:open-sessions', onSessions);
     };
-  }, [cancelClose]);
+  }, [cancelClose, isNarrow]);
 
   useEffect(() => {
     if (!drawerOpen) return;
@@ -458,7 +526,20 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
       className={clsx('shell', panel !== null && 'has-panel')}
       data-panel={panel ?? 'none'}
       data-visibility={visible ? 'visible' : 'hidden'}
+      // §T661：只有窄屏才写这一格（`list` / `chat`），宽屏不渲染 → 桌面 DOM 与
+      // 改动前逐字相同。CSS 用 `.shell[data-narrow] …` 把 `.main` 变成两屏栈。
+      data-narrow={isNarrow ? activeScreen : undefined}
     >
+      {/* §T661 窄屏顶栏：● + 连接名 + ⋯ + ⚙，只在列表页渲染（对话 / 设置 /
+          洞察这类详情页没有顶栏，返回在各页自己的头部）。宽屏完全不渲染；
+          桌面那一条 `.topbar` 在 ≤900 由 CSS 收起。 */}
+      {isNarrow && narrowChrome && (
+        <NarrowTopBar
+          onOpenMachines={() => setMachinesOpen(true)}
+          onDisconnect={disconnectNow}
+          onOpenSettings={() => openSettings()}
+        />
+      )}
       <header className="topbar">
         <div className="brand">
           <span className="logo-mark sm">n</span>
@@ -578,10 +659,15 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
           onClick={() => setDrawerOpen(false)}
         />
         <aside
-          className={clsx('sessions', drawerOpen && 'is-open')}
+          // ≤900 时 `is-open` 表示「列表那一屏在前面」——两条打开路径（抽屉 /
+          // 列表屏）共用一个状态，老选择器（`.sessions.is-open`）也不会说谎。
+          className={clsx(
+            'sessions',
+            (drawerOpen || (isNarrow && activeScreen === 'list')) && 'is-open',
+          )}
           aria-label={t('app.openSessions')}
         >
-          <SessionList onPick={() => setDrawerOpen(false)} onClose={() => setDrawerOpen(false)} />
+          <SessionList onPick={pickSession} onClose={pickSession} />
         </aside>
         <main className="chat-col">
           {view === 'insights' ? (
@@ -589,7 +675,12 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
           ) : view === 'settings' ? (
             <SettingsPage onOpenPairing={() => openPairingForm()} />
           ) : (
-            <ChatView panel={panel} onPanel={openPanel} />
+            <ChatView
+              panel={panel}
+              onPanel={openPanel}
+              // 窄屏详情页没有顶栏，返回在会话头部（`‹ 会话`）；宽屏不渲染该节点。
+              onBack={isNarrow ? backToList : undefined}
+            />
           )}
         </main>
         {view === 'chat' && panel !== null && (
@@ -676,8 +767,9 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
         </section>
       )}
 
-      {/* 三 tab 常驻（窄屏）。宽屏由 CSS 收起，DOM 里不参与布局。 */}
-      <BottomTabs active={activeTab} onChange={setTab} />
+      {/* 三 tab：窄屏只在列表页出现（详情页没有导航，T661）；宽屏照旧渲染，
+          由 CSS 收起 —— `!isNarrow ||` 保证桌面 DOM 一个节点都不少。 */}
+      {(!isNarrow || narrowChrome) && <BottomTabs active={activeTab} onChange={setTab} />}
 
       <PermissionModal />
       <ConsoleLogWindow />

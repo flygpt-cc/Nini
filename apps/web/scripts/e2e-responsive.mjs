@@ -181,20 +181,89 @@ async function phoneScenario({ runner, page, viewport, base }) {
   );
   await checkNoOverflow(runner, page, label);
 
-  // --- 顶栏： [☰ 会话] [标题] [●]；文件/终端在会话头部 ------------------------
-  runner.check(`${label} 顶栏有会话抽屉按钮`, await page.evaluate(visibleExpr('.topbar-menu')));
-  runner.check(
-    `${label} 顶栏有当前会话标题`,
-    (await page.evaluate(`(document.querySelector('.topbar-title')?.textContent || '').trim()`))
-      .length > 0,
+  // §T661：窄屏落地在对话屏（与改动前一致），「‹ 会话」进列表 —— 从这里开始
+  // 先验列表那一屏，再点一行回对话。
+  await page.evaluate(clickExpression('[data-testid="chat-back"]'));
+  await must(
+    `${label} 「‹ 会话」进入列表屏`,
+    `getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'
+     && getComputedStyle(document.querySelector('.chat-col')).visibility === 'hidden'`,
+    4000,
+  );
+
+  // --- §T661 窄屏外壳：列表页 ↔ 对话页两屏栈（不是 ☰ 抽屉压在主区上） --------
+  // 顶栏收敛成手机 App 那一条：● + 连接名 + ⋯ + ⚙（对话页最左多 `‹ 会话`）。
+  // 主题/语言收在 /settings，模型在输入卡的上下文行，品牌在 390px 没有位置。
+  const slots = await page.evaluate(
+    `[...document.querySelectorAll('[data-testid="narrow-topbar"] [data-slot]')].map((el) => el.getAttribute('data-slot'))`,
   );
   runner.check(
-    `${label} 顶栏没有文件/终端入口`,
+    `${label} 顶栏 = 在线点 + 连接名 + ⋯ + ⚙`,
+    JSON.stringify(slots) === JSON.stringify(['status', 'connection', 'more', 'settings']),
+    JSON.stringify(slots),
+  );
+  runner.check(
+    `${label} 顶栏没有主题/语言/模型/品牌`,
     await page.evaluate(
-      `!document.querySelector('.topbar .panel-btn')
-       && !document.querySelector('.topbar .chat-panel-tab')
-       && !document.querySelector('.topbar-panel-btns')
-       && !document.querySelector('.topbar-panel-toggle')`,
+      `!document.querySelector('[data-testid="narrow-topbar"] .theme-toggle')
+       && !document.querySelector('[data-testid="narrow-topbar"] .lang-picker')
+       && !document.querySelector('[data-testid="narrow-topbar"] .model-picker')
+       && !document.querySelector('[data-testid="narrow-topbar"] .logo-mark')`,
+    ),
+  );
+  runner.check(
+    `${label} 旧顶栏（☰ / 标题 / 断开 / 徽标）在窄屏收起`,
+    !(await page.evaluate(visibleExpr('.topbar'))) &&
+      !(await page.evaluate(visibleExpr('.topbar-menu'))),
+  );
+  runner.check(
+    `${label} 连接状态点可见`,
+    await page.evaluate(visibleExpr('[data-testid="narrow-topbar"] .pill-dot')),
+  );
+  const listRect = await page.evaluate(rectExpr('.sessions'));
+  runner.check(
+    `${label} 列表页整屏（会话列表 = 视口宽）`,
+    Boolean(listRect) && Math.abs(listRect.w - width) <= 1 && listRect.left >= -1,
+    JSON.stringify(listRect),
+  );
+  runner.check(
+    `${label} 列表页：对话只是被藏起来（仍在 DOM 里）`,
+    (await page.evaluate(`getComputedStyle(document.querySelector('.chat-col')).visibility`)) ===
+      'hidden',
+  );
+  runner.check(
+    `${label} 列表页：‹ 会话 只在对话页可见（对话屏还是被藏起来的那一份）`,
+    !(await page.evaluate(visibleExpr('[data-testid="chat-back"]'))),
+  );
+  await checkTouchTargets(runner, page, `${label} 列表页`, '.sessions .session-item');
+  await shoot(page, `responsive-${width}-list.png`);
+
+  await page.evaluate(clickByText('.session-item', '解释事件重放机制'));
+  await must(
+    `${label} 点会话 → 对话页`,
+    `getComputedStyle(document.querySelector('.chat-col')).visibility === 'visible'
+     && getComputedStyle(document.querySelector('.sessions')).visibility === 'hidden'`,
+    5000,
+  );
+  const chatRect = await page.evaluate(rectExpr('.chat-col'));
+  runner.check(
+    `${label} 对话页整屏（= 视口宽，不是半屏）`,
+    Boolean(chatRect) && Math.abs(chatRect.w - width) <= 1,
+    JSON.stringify(chatRect),
+  );
+  runner.check(
+    `${label} 对话页有「‹ 会话」返回（会话头部）`,
+    await page.evaluate(`(() => {
+      const el = document.querySelector('[data-testid="chat-back"]');
+      return Boolean(el) && (el.textContent || '').includes('会话');
+    })()`),
+  );
+  // §T661（2026-12-11 17:29）：详情页没有导航 —— 顶栏与底部 tab 都不在 DOM 里。
+  runner.check(
+    `${label} 对话页：顶栏与底部 tab 都不渲染（详情页没有导航）`,
+    await page.evaluate(
+      `!document.querySelector('[data-testid="narrow-topbar"]')
+       && !document.querySelector('.bottom-tabs')`,
     ),
   );
   runner.check(
@@ -236,7 +305,6 @@ async function phoneScenario({ runner, page, viewport, base }) {
       !(await page.evaluate(visibleExpr('.topbar-disconnect'))) &&
       !(await page.evaluate(visibleExpr('.topbar .badge'))),
   );
-  runner.check(`${label} 连接状态点可见`, await page.evaluate(visibleExpr('.pill')));
   runner.check(
     `${label} 输入框上方没有任何文件/终端入口`,
     await page.evaluate(`!document.querySelector('.mobile-dock')`),
@@ -260,7 +328,10 @@ async function phoneScenario({ runner, page, viewport, base }) {
   const composer = await page.evaluate(rectExpr('.composer'));
   const viewportHeight = await page.evaluate('window.innerHeight');
   const bottomGap = composer ? Math.round(viewportHeight - composer.bottom) : null;
-  const expectedGap = width < 768 ? 12 : 16;
+  // T661：输入卡下面还坐着底部三 tab（T659，≤900 常驻），所以「离视口底」的
+  // 距离 = 卡片留白 + 底栏高度。留白本身仍是 12 / 16。
+  const tabsHeight = (await page.evaluate(rectExpr('.bottom-tabs')))?.h ?? 0;
+  const expectedGap = (width < 768 ? 12 : 16) + tabsHeight;
   runner.check(
     `${label} 输入框四边留白（底 ${expectedGap}px）`,
     Boolean(composer) &&
@@ -281,61 +352,22 @@ async function phoneScenario({ runner, page, viewport, base }) {
     ) >= 44,
   );
 
-  // --- 会话抽屉 -------------------------------------------------------------
-  await page.evaluate(clickExpression('.topbar-menu'));
+  // --- 返回列表 → 再进对话（换的是屏幕，不是抽屉） ---------------------------
+  // 完整的滚动位置断言在 `narrow-shell.e2e.mjs`（390×420 才滚得动）。
+  await page.evaluate(clickExpression('[data-testid="chat-back"]'));
   await must(
-    `${label} 点会话名打开抽屉`,
-    `document.querySelector('.sessions')?.classList.contains('is-open')`,
-    3000,
+    `${label} 返回列表页`,
+    `getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'
+     && getComputedStyle(document.querySelector('.chat-col')).visibility === 'hidden'`,
+    4000,
   );
-  await sleep(300);
-  runner.check(`${label} 抽屉遮罩出现`, await page.evaluate(visibleExpr('.drawer-backdrop')));
-  const drawer = await page.evaluate(rectExpr('.sessions'));
-  runner.check(
-    `${label} 抽屉滑入视口且未溢出`,
-    Boolean(drawer) &&
-      drawer.left >= -1 &&
-      drawer.right <= width + 1 &&
-      drawer.w >= 200 &&
-      drawer.h >= viewportHeight - 1,
-    JSON.stringify(drawer),
-  );
-  await checkNoOverflow(runner, page, `${label} 抽屉打开时`);
-  // 抽屉头部的新建 `+` 按设计稿固定 40px（见 docs/brand/COMPOSER.md 的
-  // 头部节奏）；其余可点区域仍必须 ≥44px。
-  await checkTouchTargets(
-    runner,
-    page,
-    `${label} 抽屉内`,
-    '.sessions button:not(.session-add), .topbar-menu',
-  );
-  await shoot(page, `responsive-${width}-drawer.png`);
-
-  // 选中会话后自动关闭
+  await checkNoOverflow(runner, page, `${label} 列表页（返回后）`);
   await page.evaluate(clickByText('.session-item', '解释事件重放机制'));
   await must(
-    `${label} 选中会话后抽屉自动关闭`,
-    `!document.querySelector('.sessions')?.classList.contains('is-open')`,
-    3000,
-  );
-  await must(
-    `${label} 会话已切换`,
-    `document.querySelector('.chat-title h2')?.textContent.includes('解释事件重放机制')`,
+    `${label} 再次进入对话页`,
+    `getComputedStyle(document.querySelector('.chat-col')).visibility === 'visible'
+     && document.querySelector('.chat-title h2')?.textContent.includes('解释事件重放机制')`,
     8000,
-  );
-
-  // 关闭按钮也能收起
-  await page.evaluate(clickExpression('.topbar-menu'));
-  await must(
-    `${label} 抽屉可再次打开`,
-    `document.querySelector('.sessions')?.classList.contains('is-open')`,
-    3000,
-  );
-  await page.evaluate(clickExpression('.session-drawer-close'));
-  await must(
-    `${label} 抽屉关闭按钮生效`,
-    `!document.querySelector('.sessions')?.classList.contains('is-open')`,
-    3000,
   );
 
   // --- 代码块横向滚动，整页不滚 ---------------------------------------------
@@ -525,44 +557,44 @@ async function phoneScenario({ runner, page, viewport, base }) {
   await shoot(page, `responsive-${width}.png`);
 }
 
-/** 平板：主区 + 左抽屉，右侧面板是浮层。 */
+/** 平板（768 ≤ 900）：同样是窄屏两屏栈，右侧面板是浮层。 */
 async function tabletScenario({ runner, page, viewport }) {
   const must = makeMust(runner, page.waitFor);
   const label = `${viewport.width}×${viewport.height}`;
   const width = viewport.width;
 
   await checkNoOverflow(runner, page, label);
-  runner.check(
-    `${label} 会话侧栏默认收起`,
-    !(await page.evaluate(`document.querySelector('.sessions')?.classList.contains('is-open')`)),
-  );
-  const closedDrawer = await page.evaluate(rectExpr('.sessions'));
-  runner.check(
-    `${label} 抽屉收起时在视口外`,
-    Boolean(closedDrawer) && closedDrawer.right <= 1,
-    JSON.stringify(closedDrawer),
-  );
-  runner.check(`${label} 顶栏有会话名按钮`, await page.evaluate(visibleExpr('.topbar-menu')));
-
-  await page.evaluate(clickExpression('.topbar-menu'));
+  // §T661：768 也落在 ≤900 的窄屏外壳里 —— 两屏栈，不是 ☰ 抽屉。落地在对话屏，
+  // 先按 `‹ 会话` 进列表那一屏。
+  await page.evaluate(clickExpression('[data-testid="chat-back"]'));
   await must(
-    `${label} 抽屉可展开`,
-    `document.querySelector('.sessions')?.classList.contains('is-open')`,
-    3000,
+    `${label} 「‹ 会话」进入列表屏`,
+    `getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'`,
+    4000,
   );
-  await sleep(300);
-  await checkNoOverflow(runner, page, `${label} 抽屉展开时`);
-  await checkTouchTargets(
-    runner,
-    page,
-    `${label} 抽屉内`,
-    '.sessions .session-item, .sessions .icon-btn:not(.session-add), .topbar-menu',
+  runner.check(
+    `${label} 窄屏顶栏（没有 ☰ 抽屉按钮）`,
+    (await page.evaluate(visibleExpr('[data-testid="narrow-topbar"]'))) &&
+      !(await page.evaluate(visibleExpr('.topbar-menu'))),
   );
+  const listRect = await page.evaluate(rectExpr('.sessions'));
+  runner.check(
+    `${label} 列表页整屏（= 视口宽）`,
+    Boolean(listRect) && Math.abs(listRect.w - width) <= 1 && listRect.left >= -1,
+    JSON.stringify(listRect),
+  );
+  await checkNoOverflow(runner, page, `${label} 列表页`);
+  await checkTouchTargets(runner, page, `${label} 列表页`, '.sessions .session-item');
   await page.evaluate(clickByText('.session-item', '解释事件重放机制'));
   await must(
-    `${label} 选中后抽屉自动关闭`,
-    `!document.querySelector('.sessions')?.classList.contains('is-open')`,
-    3000,
+    `${label} 点会话进入对话屏`,
+    `getComputedStyle(document.querySelector('.chat-col')).visibility === 'visible'
+     && getComputedStyle(document.querySelector('.sessions')).visibility === 'hidden'`,
+    5000,
+  );
+  runner.check(
+    `${label} 对话页整屏（= 视口宽）`,
+    Math.abs((await page.evaluate(rectExpr('.chat-col'))).w - width) <= 1,
   );
 
   // 右侧面板：浮层，不挤占主区（入口在会话头部）
@@ -648,9 +680,11 @@ async function desktopScenario({ runner, page, viewport }) {
   );
   const sessions = await page.evaluate(rectExpr('.sessions'));
   const right = await page.evaluate(rectExpr('.right-panel'));
+  // ≥1024 的右栏宽度来自「拖过的宽度」（inline style，默认 400），它盖掉了
+  // ≤1080 那条 340px 的 CSS —— 这是拖动功能的既有行为，不是布局回归。
   runner.check(
     `${label} 侧栏/右栏宽度与改造前一致`,
-    Math.round(sessions.w) === (narrow ? 210 : 258) && Math.round(right.w) === (narrow ? 340 : 400),
+    Math.round(sessions.w) === (narrow ? 210 : 258) && Math.round(right.w) === 400,
     JSON.stringify({ sessions: sessions.w, right: right.w }),
   );
   runner.check(

@@ -1,0 +1,148 @@
+/**
+ * 窄屏外壳（≤900px）—— 会话列表 ↔ 对话 的两屏栈（T661）。
+ *
+ * 手机 App（`apps/mobile/App.tsx`）的 `screen` 栈是这里的参照物：窄屏下「会话列表」
+ * 与「对话」是**两个整屏**，不是并排两栏，也不是抽屉压在主区上面。返回列表时列表
+ * 那一屏只是被藏起来（`visibility: hidden`），没有卸载，所以行、筛选、选中态和
+ * `scrollTop` 全都在。
+ *
+ * 三条规则（纯函数，node 测试直接 import）：
+ *
+ *   1. `screenForView()` —— 设置 / 洞察这类整页渲染在**对话那一栏**里（`/settings`
+ *      与 `/insights` 复用 `.chat-col`），所以非对话视图一律落在 chat screen；
+ *      不这样做，从列表页点 ⚙ 会把设置页渲染在被藏起来的那一屏里，屏幕上什么都不
+ *      发生。
+ *   2. `nextScreenOnSessionChange()` —— 只处理「一条会话都不剩了」：删掉最后一条
+ *      时回到列表屏，不把空白对话钉在屏幕上。进对话屏永远是显式动作
+ *      （`SessionList.onPick`：点行 / 本地搜索选中 / 新建成功），不靠 id 变化抢屏。
+ *      落地在**对话屏**：窄屏打开就是会话（与改动前一致），`‹ 会话` 进列表。
+ *   3. `narrowConnectionName()` —— 顶栏里的「连接名」：中继给机器名、直连给 host、
+ *      本机窗口给项目名、其余（浏览器 / mock）给 daemon 名。永远只有一行、可截断。
+ *
+ * **桌面（≥901px）一格不动**：这些函数只被窄屏分支调用，`NARROW_SHELL_QUERY` 与
+ * `index.css` 的 `@media (max-width: 900px)`、`lib/bottom-tabs.ts` 的 `NARROW_QUERY`
+ * 是同一个数字。
+ */
+
+import { NARROW_QUERY } from './bottom-tabs';
+import { projectBasename } from './mode';
+
+export type NarrowScreen = 'list' | 'chat';
+
+/** The three top-level surfaces the bottom bar switches between. */
+type TabName = 'chat' | 'entertainment' | 'creation';
+
+/** One breakpoint, three consumers (CSS / this module / bottom tabs). */
+export const NARROW_SHELL_QUERY = NARROW_QUERY;
+
+/** The narrow top bar's slots, left to right. Nothing else may be added. */
+export const NARROW_BAR_SLOTS = ['status', 'connection', 'more', 'settings'] as const;
+export type NarrowBarSlot = (typeof NARROW_BAR_SLOTS)[number];
+
+/**
+ * 顶栏**禁止**出现的槽位：主题 / 语言 / 模型 / 品牌。主题与语言已经收进
+ * `/settings`（T658），模型属于会话（输入卡里的上下文行），品牌在窄屏没有位置。
+ * 单测按这份清单断言「没被搬回来」。
+ */
+export const NARROW_BAR_FORBIDDEN = ['theme', 'lang', 'model', 'brand'] as const;
+
+/**
+ * 窄屏外壳（顶栏 + 底部 tab）只在三个**列表页**出现（用户 2026-12-11 17:29）：
+ *
+ *   · `/settings`、`/insights` 是整页详情 —— 进了详情就没有外壳；
+ *   · 娱乐 / 创作只有一屏空态，仍然算「列表页」，外壳照旧；
+ *   · 对话 tab 里只有**会话列表那一屏**算列表页：进了对话（详情）外壳就收起来，
+ *     靠会话头部自己的 `‹ 会话` 回去。
+ *
+ * 宽屏不消费这个判定（`AppLayout` 用 `!isNarrow || chrome` 门控 `BottomTabs`，
+ * `NarrowTopBar` 本身只在窄屏渲染）。
+ */
+export function showsNarrowChrome(
+  view: 'chat' | 'insights' | 'settings' | undefined,
+  screen: NarrowScreen,
+  tab: TabName,
+): boolean {
+  if ((view ?? 'chat') !== 'chat') return false;
+  if (tab !== 'chat') return true;
+  return screen === 'list';
+}
+
+/** Which of the two screens is in front. Non-chat pages always live in `chat`. */
+export function screenForView(
+  view: 'chat' | 'insights' | 'settings' | undefined,
+  screen: NarrowScreen,
+): NarrowScreen {
+  return (view ?? 'chat') === 'chat' ? screen : 'chat';
+}
+
+/**
+ * Screen changes for the stack. Entering 对话 is always an **explicit user action**
+ * (`SessionList.onPick`, which fires on a row tap, on a local-search pick and after
+ * a successful 新建) — never a side effect of the store hydrating. A narrow window
+ * therefore reloads onto the list (the phone does the same), even when the last
+ * conversation is still selected.
+ *
+ * The one automatic move left is losing the selection entirely: when the last
+ * session is deleted we return to 列表 instead of pinning an empty conversation.
+ */
+export function nextScreenOnSessionChange({
+  current,
+  activeId,
+  previousId,
+}: {
+  current: NarrowScreen;
+  activeId: string | null;
+  previousId: string | null;
+}): NarrowScreen {
+  if (!activeId && previousId) return 'list';
+  return current;
+}
+
+export interface ConnectionNameInput {
+  /** The desktop window's role (`host` / `client`), `null` in a plain browser. */
+  windowMode?: 'host' | 'client' | null;
+  /** What the console dialled: direct HTTP, relay WS, or the built-in mock. */
+  connectionMode?: 'direct' | 'relay' | 'mock' | null;
+  relayMachine?: string | null;
+  /** `host:port` of a direct connection. */
+  directHost?: string | null;
+  serverName?: string | null;
+  workspace?: string | null;
+}
+
+export interface ConnectionName {
+  kind: 'host' | 'relay' | 'direct' | 'server';
+  /** One line, truncatable. Empty only when nothing at all is known. */
+  name: string;
+}
+
+/**
+ * The single 「连接名」 shown in the narrow bar (the phone's `中继 · <machine>` /
+ * server name). Prefixes are deliberately dropped: at 390px the prefix eats the
+ * machine name, and the dot right next to it already says what kind of link it is.
+ */
+export function narrowConnectionName(input: ConnectionNameInput): ConnectionName {
+  const clean = (value?: string | null) => (value ?? '').trim();
+  const server = clean(input.serverName);
+  if (input.connectionMode === 'relay') {
+    return { kind: 'relay', name: clean(input.relayMachine) || server };
+  }
+  if (input.connectionMode === 'direct') {
+    return { kind: 'direct', name: clean(input.directHost) || server };
+  }
+  if (input.windowMode === 'host') {
+    return { kind: 'host', name: projectBasename(clean(input.workspace)) || server };
+  }
+  return { kind: 'server', name: server || projectBasename(clean(input.workspace)) };
+}
+
+/** `host:port` out of a direct-connection URL; the raw string when unparseable. */
+export function hostOf(value?: string | null): string {
+  const raw = (value ?? '').trim();
+  if (!raw) return '';
+  try {
+    return new URL(raw).host;
+  } catch {
+    return raw;
+  }
+}

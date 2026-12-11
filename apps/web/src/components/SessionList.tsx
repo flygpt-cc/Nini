@@ -390,9 +390,14 @@ export function SessionList({
   });
 
   const create = async () => {
+    const before = useStore.getState().activeSessionId;
     await newSession(title);
+    const after = useStore.getState().activeSessionId;
     setTitle('');
     setCreating(false);
+    // 新建成功会选中新会话。窄屏的 screen 栈不靠「id 变了」去抢屏幕（水合也会改
+    // id），所以这里显式走一次 `onPick`：列表 → 对话（T661）。
+    if (after && after !== before) onPick?.();
   };
 
   const scrollToLoadMore = useCallback(

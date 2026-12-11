@@ -2454,6 +2454,22 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '切换机器',
     en: 'Switch machine',
   },
+  'narrow.aria': {
+    zh: '窄屏顶栏',
+    en: 'Narrow top bar',
+  },
+  'narrow.backAria': {
+    zh: '返回会话列表',
+    en: 'Back to the session list',
+  },
+  'narrow.connection.unknown': {
+    zh: '未知机器',
+    en: 'Unknown machine',
+  },
+  'narrow.connection.aria': {
+    zh: '当前连接：{name}（点击切换机器）',
+    en: 'Connected to {name} (switch machine)',
+  },
   'remote.title': {
     zh: '连接远程',
     en: 'Connect to a remote machine',

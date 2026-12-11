@@ -10897,3 +10897,302 @@ button.context-chip[aria-expanded='true'] {
     color: var(--text-faint);
   }
 }
+
+/* ======================================== §T661 窄屏外壳：两屏栈（≤900px） */
+/* 外壳顺序与手机一致：顶栏 / 内容 / 底部 tab（T659 的 `.bottom-tabs`）。
+   内容区是**两屏**：`会话列表` ↔ `对话`，各占满整宽（不是并排两栏，也不是
+   86vw 的抽屉压在主区上）。参照物是 `apps/mobile/App.tsx` 的 `screen` 栈。
+
+   **隐藏而非卸载**：两屏始终在 DOM 里，不在前面的那一屏只丢 `visibility`
+   （`display: none` 会丢掉滚动盒，Chrome/Safari 都可能把 scrollTop 重置为 0）。
+   于是返回列表时行、筛选、选中态与 `scrollTop` 原样还在。
+
+   桌面（≥901px）：`data-narrow` 根本不渲染（AppLayout 用 `isNarrow` 门控），
+   下面的选择器也全部在这个断点里 —— 三栏布局一格不动。 */
+@media (max-width: 900px) {
+  /* 桌面那一条 48px 顶栏在这一档由窄屏顶栏取代。 */
+  .shell[data-narrow] .topbar {
+    display: none;
+  }
+
+  /* 顶栏：● + 连接名 + ⋯ + ⚙（对话页最左多一个 `‹ 会话`）。 */
+  .screen-topbar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    height: calc(48px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 6px 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-soft);
+    min-width: 0;
+  }
+
+  .screen-back,
+  .screen-icon-btn {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 44px;
+    height: 44px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .screen-back:hover,
+  .screen-icon-btn:hover,
+  .screen-back[aria-expanded='true'],
+  .screen-icon-btn[aria-expanded='true'] {
+    border-color: var(--line-strong);
+  }
+
+  .screen-back-glyph {
+    font-size: 20px;
+    line-height: 16px;
+  }
+
+  .screen-back-label {
+    max-width: 4em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 状态点：44px 触控面积，文字（已连接 / seq）只留在 title 与 aria 里。 */
+  .screen-status {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+  }
+
+  .screen-status .pill {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .screen-status .pill-label,
+  .screen-status .pill-seq {
+    display: none;
+  }
+
+  .screen-status .pill-dot {
+    width: 9px;
+    height: 9px;
+  }
+
+  /* 连接名：一行、可截断（中继给机器名，直连给 host，浏览器给 daemon 名）。 */
+  .screen-conn {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+    min-width: 0;
+    max-width: 46vw;
+    height: 44px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .screen-conn:hover {
+    background: var(--bg-raised-2);
+  }
+
+  .screen-conn-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .screen-spacer {
+    flex: 1;
+    min-width: 4px;
+  }
+
+  .screen-more-wrap {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+  }
+
+  .screen-menu-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    cursor: default;
+  }
+
+  .screen-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 45;
+    min-width: 184px;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: var(--bg-raised-2);
+    box-shadow: var(--shadow-menu);
+  }
+
+  .screen-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .screen-menu-item:hover {
+    background: var(--bg-selected);
+  }
+
+  .screen-menu-item.is-danger {
+    color: var(--text-muted);
+  }
+
+  .screen-menu-count {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  /* 对话页自己的返回：外壳的顶栏 / 底部 tab 在详情页收起来了（T661）。 */
+  .chat-back {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 44px;
+    height: 44px;
+    margin: 0 4px 0 0;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .chat-back:hover {
+    border-color: var(--line-strong);
+  }
+
+  .chat-back-glyph {
+    font-size: 22px;
+    line-height: 18px;
+    margin-right: 1px;
+  }
+
+  .chat-back-label {
+    max-width: 4em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 有返回时让标题和它在同一行（≤767 的 `flex: 1 1 100%` 在这里让位），
+     操作行照旧整行折下去。标题本身已是 nowrap + ellipsis，不会被压成竖排。 */
+  .chat-head.has-back {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .chat-head.has-back .chat-title {
+    flex: 1 1 auto;
+  }
+
+  .chat-head-empty {
+    border-bottom: 0;
+    padding: 4px 10px;
+  }
+
+  /* 内容区：两屏叠在同一块里，各占满整宽。 */
+  .shell[data-narrow] .main {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .shell[data-narrow] .main > .sessions,
+  .shell[data-narrow] .main > .chat-col {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+  }
+
+  .shell[data-narrow] .main > .sessions {
+    transform: none;
+    transition: none;
+    border-right: 0;
+    box-shadow: none;
+    padding-top: 0;
+    padding-bottom: 0;
+    z-index: 2;
+  }
+
+  .shell[data-narrow] .main > .chat-col {
+    z-index: 1;
+  }
+
+  /* 不在前面的那一屏：不画、不点，但仍然参与布局，scrollTop 不被重置。 */
+  .shell[data-narrow='list'] .main > .chat-col,
+  .shell[data-narrow='chat'] .main > .sessions {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  /* 两屏栈里没有抽屉，遮罩也不再需要。 */
+  .shell[data-narrow] .drawer-backdrop {
+    display: none;
+  }
+
+  /* 右栏（文件 / 终端）在窄屏必须是浮层：上面那条「给拖拽分隔线用的
+     `position: relative`」在文件末尾，会盖掉 ≤1023 各断点里的 `fixed`，让面板
+     退回文档流（实测 390px 下变成 562px 的 flex 子项，被 `.main` 的 overflow 裁掉，
+     文件/终端就打不开了）。这里只把定位补回 `fixed`，几何仍是各断点自己那一份；
+     ≥901 一点不动。 */
+  .shell[data-narrow] .right-panel {
+    position: fixed;
+  }
+}
