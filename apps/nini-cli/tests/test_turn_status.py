@@ -178,7 +178,15 @@ async def test_the_first_delta_switches_to_streaming_with_two_alternating_dots(
         row = app.turn_status.plain_text
         assert "模型输出中" in row
         assert "回合进行中" not in row
-        assert row[0] == STREAM_FRAMES[0]
+        # The glyph is a function of elapsed time since the turn started, and the
+        # 0.12 s settle above is not a frame boundary — on a loaded machine the
+        # spinner has already advanced past frame 0. Pin the clock so the
+        # assertion tests "the first delta starts the spinner", not "this
+        # machine painted quickly enough to still be on frame 0".
+        app.store.turn_started_at = time.monotonic()
+        app._sync_turn_status()
+        await pilot.pause()
+        assert app.turn_status.plain_text[0] == STREAM_FRAMES[0]
 
         # Two frames, 300 ms each: the second beat paints the other dot pair.
         app.store.turn_started_at = time.monotonic() - STREAM_FRAME_MS / 1000
