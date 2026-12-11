@@ -499,6 +499,11 @@ export function projectEvent(input: ProjectionInput): Mutation[] {
     }
 
     case 'session.deleted': {
+      // The service deletes the session's rows physically (messages, parts and
+      // the session itself, plus every descendant) and sends exactly one frame
+      // per session — there is no `message.deleted` and no per-part tombstone
+      // (T640). The client's whole transcript cascade therefore hangs off this
+      // one tombstone (`retention.ts`, `SESSION_CASCADE_STORES`).
       const id = text(data.session_id) ?? frameSession;
       if (!id) return [];
       return [put('sessions', id, { id, deleted: 1 })];
@@ -538,6 +543,13 @@ export function projectEvent(input: ProjectionInput): Mutation[] {
      * `session.deleted` uses. The id is taken from the frame data first, and the
      * session from the row that is already stored, so an out-of-order delete
      * (message before `message.created`) still lands with a session.
+     *
+     * **The service does not emit this frame today** (T640): a session delete
+     * sends one `session.deleted` and deletes the messages server-side, so the
+     * client's cascade of `messages`/`parts` runs off the *session* tombstone
+     * (`retention.ts`, `SESSION_CASCADE_STORES`). This branch is kept as the
+     * forward-compatible projection the protocol will need, and it is not the
+     * production path — do not read it as "message deletes are handled here".
      */
     case 'message.deleted': {
       const id = text(data.message_id) ?? text(record(data.message)?.id);

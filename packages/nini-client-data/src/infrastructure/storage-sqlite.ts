@@ -4903,6 +4903,7 @@ export class SqliteStorage implements StoragePort {
 function zeroPurgeCounts(): Record<PurgeStore, number> {
   return {
     parts: 0,
+    messages: 0,
     favorites: 0,
     turns: 0,
     queue_items: 0,

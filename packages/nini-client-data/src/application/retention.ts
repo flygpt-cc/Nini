@@ -14,24 +14,84 @@
  *     removal actually shrinks the database (and the trigram file, via
  *     `search_docs` + `parts_fts`).
  *   * the children of a tombstoned `sessions` / `messages` row — the event
- *     cascade above.
+ *     cascade above (a deleted session's whole transcript included, see
+ *     "`session.deleted` cascades the transcript too" below).
  *   * the `sessions` / `messages` tombstones themselves are **kept**. They carry
  *     no text (one row per deleted entity) and they are the only durable record
  *     that a deletion happened, which is what makes an out-of-order child
  *     arriving after the cascade still removable. Purging them would turn every
  *     late child into an "orphan" that needs the two watermarks to disappear.
  *
- * `message.deleted` does **not** delete the message's `parts`: a part is purged
- * by its own tombstone (the card's coverage table), and a `message_id` scan is
- * not indexed on purpose (`parts_host_message` was removed on measurement,
- * T628). If the server ever stops tombstoning parts individually, the cascade
- * list in this file is the one place to add them.
+ * `message.deleted` is projected (`application/event-apply.ts`), cascades
+ * `favorites`/`turns` and is kept for a protocol that may use it later, but
+ * **the service does not emit it today**: `delete_session` sends exactly one
+ * `session.deleted` per session and no producer of `message.deleted` exists in
+ * the repository. It is a forward-compatible shape, not a production path —
+ * nothing below depends on it for a session delete, and it deliberately does
+ * **not** delete the message's `parts`: a `message_id` scan is not indexed on
+ * purpose (`parts_host_message` was removed on measurement, T628), so a
+ * message's parts are removed by their own tombstone or by the session cascade.
+ *
+ * ## `session.deleted` cascades the transcript too (T640)
+ *
+ * The service deletes rows **physically** and the client only learns about it
+ * from the tombstone frame, so the client has to do the same:
+ * `apps/nini-service/nini_service/runtime_stub.py:delete_session()` deletes
+ * `messages`, `parts`, `sessions` (and the descendant sessions) and emits one
+ * `session.deleted` per session — never a `message.deleted`, never a
+ * per-part tombstone. Before T640 the client's `SESSION_CASCADE_STORES` listed
+ * only the four column stores, so a deleted session left its `messages`, its
+ * `parts` (**with the text**) and both vector tables behind: "deleted" grew the
+ * database. The session cascade now drains, in this order:
+ *
+ *   1. `messages` — `(host_id, session_id)` through
+ *      `messages_host_session_created`, batched, no scan;
+ *   2. `parts` — `(host_id, session_id)` through `parts_host_session`, **never**
+ *      a `message_id` scan, with the derived side (`part_vectors`,
+ *      `search_docs`, `parts_fts`) removed by `deletePartsRows` — the same
+ *      routine the own-tombstone sweep uses, not a second implementation;
+ *   3. `session_vector` — one statement per drained session: a whole-session
+ *      delete has no mean left to keep, and this is the row that would survive
+ *      if some of the session's parts never had a vector;
+ *   4. the four column stores (`queue_items`, `drafts`, `read_cursors`,
+ *      `scroll_anchors`), unchanged.
+ *
+ * Every batch is ≤500 rows and the statement count of a batch is fixed (one
+ * page read plus a bounded cleanup), never proportional to the batch's rows.
+ *
+ * ## Out of order: a late part/message cannot stay for ever (T640)
+ *
+ * The durable trace of a deletion is the session tombstone row, which is kept
+ * (rule 3). So every run also pages over the host's tombstoned sessions (500
+ * per run, keyset by `storage_key`) and asks **in one statement** whether any
+ * `parts`/`messages` row still names one of them — two `LIMIT 1` probes on
+ * `parts_host_session` / `messages_host_session_created`, not a table scan. A
+ * page of 500 deleted sessions that are all clean therefore costs one
+ * statement; a session that answers yes is drained by the same cascade an event
+ * hint uses.
+ *
+ * Consequence: a part or message that arrives **after** the cascade (a replay
+ * frame, an out-of-order sync page) is removed on the next run, never left
+ * behind. The bound is one verification cycle:
+ * `ceil(tombstoned sessions on the host / 500) × PURGE_INTERVAL_MS` (15 min by
+ * default) plus the run that finds the row — for a host with ≤500 deleted
+ * sessions, ≤ one interval and one run.
+ *
+ * The price of the page is a search of this host's `sessions` rows (the plan is
+ * `SEARCH sessions USING INDEX sessions_host_status (host_id=?)` plus a sort by
+ * `storage_key` for the keyset — a `sessions` table is thousands of rows, not
+ * the 120k of `parts`), and it is paid once per run, not per deleted session.
+ *
+ * The other option — dropping the row at write time — needs a read on the hot
+ * write path, which T631 forbids (the write path may not grow a statement for a
+ * deletion), so the reclaimer pays that cost instead, off the latency path.
  *
  * ## The three rules this file exists for (do not relax any of them)
  *
  *   1. **A cascade is driven by a server deletion event, and by nothing else.**
  *      `session.deleted` / `message.deleted` arrive as a tombstone `put` in a
- *      `commitEvents` batch (`application/event-apply.ts`). The tombstone row is
+ *      `commitEvents` batch (`application/event-apply.ts`) — the service emits
+ *      only the former today. The tombstone row is
  *      the durable trace, so the cascade may be applied later than the event
  *      (the writer only records the key in memory — the write path is not
  *      allowed one extra statement, T631), but it is applied **because an event
@@ -125,7 +185,21 @@ export const PURGE_INTERVAL_MS = 15 * 60 * 1000;
 
 /** The stores this module may physically delete rows from. */
 export type PurgeStore =
-  'parts' | 'favorites' | 'turns' | 'queue_items' | 'drafts' | 'read_cursors' | 'scroll_anchors';
+  | 'parts'
+  | 'messages'
+  | 'favorites'
+  | 'turns'
+  | 'queue_items'
+  | 'drafts'
+  | 'read_cursors'
+  | 'scroll_anchors';
+
+/**
+ * Sessions probed per run by the out-of-order verification pass ("did a part or
+ * message of a tombstoned session arrive after its cascade?"). One page is one
+ * statement, whatever the page holds — see the header.
+ */
+export const PURGE_SESSION_VERIFY_PAGE = 500;
 
 /** The parent each child store is judged against (card T624's coverage list). */
 interface ChildSpec {
@@ -141,9 +215,15 @@ interface ChildSpec {
 
 /**
  * `favorites` and `turns` hang off a message; the rest hang off a session.
- * `parts` is deliberately **not** in this list: its tombstone is its own event
- * (`part.updated` with `deleted: 1`) and its cascade parent is a message, which
- * `#drainMessageCascade` handles.
+ * `parts` and `messages` are deliberately **not** in this list:
+ *
+ *   * `parts` needs its derived side (`part_vectors`, `search_docs`,
+ *     `parts_fts`) removed with the row, so it cannot go through the generic
+ *     `DELETE … WHERE rowid IN (…)`; `deleteSessionParts` /
+ *     `deletePartsRows` own it, and the own-tombstone sweep is `sweepParts`.
+ *   * `messages` is a *session* child with no read path that needs the orphan
+ *     fallback: it is deleted by the session cascade (`deleteSessionChildren`)
+ *     and by the out-of-order verification pass, both keyed on `session_id`.
  */
 const CHILD_SPECS: readonly ChildSpec[] = [
   { store: 'favorites', parent: 'messages', column: 'message_id' },
@@ -154,25 +234,53 @@ const CHILD_SPECS: readonly ChildSpec[] = [
   { store: 'scroll_anchors', parent: 'sessions', column: null },
 ];
 
-/** Session-children deleted **immediately** by `session.deleted` (event authority). */
+/**
+ * Session-children deleted **immediately** by `session.deleted` (event
+ * authority), in this order.
+ *
+ * `messages` and `parts` are the T640 additions: the service deletes a
+ * session's transcript physically and sends only `session.deleted`, so the
+ * client's cascade is the only thing that can remove it (see the header).
+ * `parts` is dispatched to `deleteSessionParts` inside `drainSessionCascade` —
+ * it is in this list because the *order* of the cascade lives in one place, not
+ * because the generic delete handles it.
+ */
 const SESSION_CASCADE_STORES: readonly PurgeStore[] = [
+  'messages',
+  'parts',
   'queue_items',
   'drafts',
   'read_cursors',
   'scroll_anchors',
 ];
 
-/** Message-children deleted **immediately** by `message.deleted` (event authority). */
+/**
+ * Message-children deleted **immediately** by `message.deleted` (event
+ * authority).
+ *
+ * Kept for the protocol that may emit the frame later — **the service does not
+ * emit `message.deleted` today** (`delete_session` sends only
+ * `session.deleted`), so this is not a production path. Do not read its
+ * presence as "the client handles message deletes from the server"; a session
+ * delete is handled by `SESSION_CASCADE_STORES`.
+ */
 const MESSAGE_CASCADE_STORES: readonly PurgeStore[] = ['favorites', 'turns'];
 
 /** Every store the executor may delete from, in the order work is done. */
 export const PURGE_STORES: readonly PurgeStore[] = [
   'parts',
+  'messages',
   ...CHILD_SPECS.map((spec) => spec.store),
 ];
 
-/** Per-store rowid keyset; `0` = "this store's cycle starts at the beginning". */
-export type PurgeCursor = Partial<Record<PurgeStore, number>>;
+/**
+ * Per-store rowid keyset; `0` = "this store's cycle starts at the beginning".
+ *
+ * `sessionScan` is the keyset of the out-of-order verification pass over
+ * `sessions.storage_key` — a **string** (a `storage_key`, or `''` for "the
+ * cycle starts at the beginning"), not a rowid.
+ */
+export type PurgeCursor = Partial<Record<PurgeStore, number>> & { sessionScan?: string };
 
 /** Rows the writer saw become tombstones — drained first, no scan needed. */
 export interface CascadeHints {
@@ -231,6 +339,7 @@ type Doc = Record<string, unknown>;
 
 const zeroCounts = (): Record<PurgeStore, number> => ({
   parts: 0,
+  messages: 0,
   favorites: 0,
   turns: 0,
   queue_items: 0,
@@ -248,6 +357,9 @@ const zeroCounts = (): Record<PurgeStore, number> => ({
  *
  *   1. **cascades** (event authority) — a tombstoned session/message deletes
  *      its children now, with no time gate: the event is the truth;
+ *   1b. **out-of-order verification** — every tombstoned session of the host is
+ *      probed for a `parts`/`messages` row that arrived after its cascade
+ *      (T640); found work is drained by the same cascade;
  *   2. **`parts` tombstones** — retention + seq gate, and the index rows go
  *      with them;
  *   3. **child sweeps** — for each child store, a bounded keyset pass decides
@@ -303,25 +415,13 @@ export async function purgeDeletedRows(
   const pendingSessions: string[] = [];
   const pendingMessages: string[] = [];
 
-  for (const sessionId of sessionHints) {
-    if (budget <= 0) {
-      pendingSessions.push(sessionId);
-      continue;
-    }
-    for (const store of SESSION_CASCADE_STORES) {
-      if (budget <= 0) break;
-      const spent = await deleteSessionChildren(exec, host, store, sessionId, batchRows, () => {
-        if (budget <= 0) return false;
-        budget -= 1;
-        batches += 1;
-        return true;
-      });
-      purged[store] += spent;
-      cascaded[store] += spent;
-    }
-    if (budget <= 0) pendingSessions.push(sessionId);
-  }
-
+  // Message cascades run **before** the session ones, and the order is not
+  // cosmetic: `favorites` / `turns` are keyed by `message_id`, and the session
+  // cascade is about to delete the very `messages` rows they point at. Running
+  // the session cascade first would turn a `message.deleted`'s children into
+  // orphans and lose the event evidence. (A favourite whose session was deleted
+  // *without* a message event is an orphan: its parent row is gone and it must
+  // wait for both watermarks — the documented fallback, not a guess.)
   for (const messageId of messageHints) {
     if (budget <= 0) {
       pendingMessages.push(messageId);
@@ -341,6 +441,64 @@ export async function purgeDeletedRows(
       cascaded[store] += spent;
     }
     if (budget <= 0) pendingMessages.push(messageId);
+  }
+
+  for (const sessionId of sessionHints) {
+    if (budget <= 0) {
+      pendingSessions.push(sessionId);
+      continue;
+    }
+    const outcome = await drainSessionCascade(exec, host, sessionId, SESSION_CASCADE_STORES, {
+      batchRows,
+      searchSide,
+      vectorsPresent,
+      now: options.now,
+      budgetLeft: () => budget,
+      spend: () => {
+        if (budget <= 0) return false;
+        budget -= 1;
+        batches += 1;
+        return true;
+      },
+      dirtySessions,
+      onDeleted: (store, rows) => {
+        purged[store] += rows;
+        cascaded[store] += rows;
+      },
+    });
+    if (!outcome.complete) pendingSessions.push(sessionId);
+  }
+
+  /* ---------------------------- 1b. out-of-order verification (T640) */
+  // A hint is drained once and then forgotten, but the *tombstone row* is not:
+  // a `part.updated` / `message.updated` for a deleted session can still arrive
+  // after the cascade (a replay frame, an out-of-order sync page). Each run
+  // therefore pages over the host's tombstoned sessions and probes for leftovers
+  // in one statement per page, then drains whatever it finds through the same
+  // cascade. This is what makes "a late row never stays for ever" a property of
+  // the executor instead of a race the writer has to win.
+  {
+    const outcome = await verifySessionCascades(exec, host, {
+      cursor: cursor.sessionScan ?? '',
+      batchRows,
+      searchSide,
+      vectorsPresent,
+      now: options.now,
+      budgetLeft: () => budget,
+      spend: () => {
+        if (budget <= 0) return false;
+        budget -= 1;
+        batches += 1;
+        return true;
+      },
+      dirtySessions,
+      onDeleted: (store, rows) => {
+        purged[store] += rows;
+        cascaded[store] += rows;
+      },
+      onPending: (sessionId) => pendingSessions.push(sessionId),
+    });
+    cursor.sessionScan = outcome.cursor;
   }
 
   /* --------------------------------------------- 2. `parts` tombstones */
@@ -388,7 +546,12 @@ export async function purgeDeletedRows(
     if (!outcome.complete) openCycles += 1;
   }
 
-  const lag = pendingSessions.length + pendingMessages.length + openCycles;
+  // A session can be reported twice (a hint the budget could not finish *and*
+  // the verification pass that found it again); the gauge counts work, not
+  // mentions.
+  const pendingSessionIds = [...new Set(pendingSessions)];
+  const pendingMessageIds = [...new Set(pendingMessages)];
+  const lag = pendingSessionIds.length + pendingMessageIds.length + openCycles;
   const pausedReason =
     options.mode !== undefined && options.mode !== null && options.mode !== 'live'
       ? 'stream-lagging'
@@ -403,7 +566,7 @@ export async function purgeDeletedRows(
     indexRows,
     dirtySessions: [...dirtySessions],
     cursor,
-    pendingCascade: { sessions: pendingSessions, messages: pendingMessages },
+    pendingCascade: { sessions: pendingSessionIds, messages: pendingMessageIds },
     openCycles,
     lag,
     batches,
@@ -642,6 +805,186 @@ async function deleteMessageChildren(
   }
 }
 
+/** Everything one session cascade needs from the run (budget, derived side, clock). */
+interface SessionCascadeContext {
+  batchRows: number;
+  /** `true` when the search side exists: purged parts must leave `parts_fts`. */
+  searchSide: boolean;
+  /** `true` when the database has any part vector at all (probed once per run). */
+  vectorsPresent: boolean;
+  now: string;
+  budgetLeft: () => number;
+  /** `false` when the budget is gone — the caller must treat the cascade as open. */
+  spend: () => boolean;
+  /** Sessions whose index ledger is now stale (notified after the commit). */
+  dirtySessions: Set<string>;
+  onDeleted: (store: PurgeStore, rows: number) => void;
+}
+
+/**
+ * Delete one session's children through the store list, in order (T640).
+ *
+ * `parts` is dispatched to `deleteSessionParts`: the generic
+ * `DELETE … WHERE rowid IN (…)` would remove the row and leave the text's
+ * derived copies (`part_vectors`, `search_docs`, `parts_fts`) behind — a delete
+ * that keeps the body. Everything else goes through `deleteSessionChildren`.
+ *
+ * `complete === false` means the budget ran out mid-session: the caller keeps
+ * the id as a pending hint, and the next run re-reads what is left. Nothing is
+ * journalled, so a kill between batches is the same situation.
+ */
+async function drainSessionCascade(
+  exec: SqlExecutor,
+  host: string,
+  sessionId: string,
+  stores: readonly PurgeStore[],
+  context: SessionCascadeContext,
+): Promise<{ complete: boolean }> {
+  let partsDeleted = 0;
+  for (const store of stores) {
+    if (store === 'parts') {
+      const outcome = await deleteSessionParts(exec, host, sessionId, context);
+      partsDeleted += outcome.rows;
+      context.onDeleted('parts', outcome.rows);
+      if (!outcome.complete) return { complete: false };
+      continue;
+    }
+    const outcome = await deleteSessionChildren(
+      exec,
+      host,
+      store,
+      sessionId,
+      context.batchRows,
+      context.spend,
+    );
+    context.onDeleted(store, outcome.rows);
+    if (!outcome.complete) return { complete: false };
+  }
+  // The session's mean was computed from the parts that are now gone, and a
+  // whole-session delete has no mean left to keep. `deletePartVectors` already
+  // removes it when the last vector is backed out; this statement is the belt
+  // for a session some of whose parts never had a vector (a half-backfilled
+  // model would otherwise leave a `source_count = 0`-adjacent row behind).
+  // One statement per drained session, only on a build that has vectors.
+  if (context.vectorsPresent && partsDeleted > 0) {
+    await exec.run('DELETE FROM session_vector WHERE host_id = ? AND session_id = ?', [
+      host,
+      sessionId,
+    ]);
+  }
+  return { complete: true };
+}
+
+/**
+ * Delete one session's `parts`, page by page, **with** their derived side.
+ *
+ * Keyed on `(host_id, session_id)` — `parts_host_session` — and never on
+ * `message_id`: that index was removed on measurement (T628), so a message-keyed
+ * cascade would be a scan of the host partition.
+ */
+async function deleteSessionParts(
+  exec: SqlExecutor,
+  host: string,
+  sessionId: string,
+  context: SessionCascadeContext,
+): Promise<{ rows: number; complete: boolean }> {
+  let rows = 0;
+  for (;;) {
+    if (!context.spend()) return { rows, complete: false };
+    const page = await exec.all<{ storage_key: unknown }>(
+      'SELECT storage_key FROM parts WHERE host_id = ? AND session_id = ? LIMIT ?',
+      [host, sessionId, context.batchRows],
+    );
+    if (page.length === 0) return { rows, complete: true };
+    const eligible = page.map((row) => ({ key: String(row.storage_key), sessionId }));
+    await deletePartsRows(
+      exec,
+      host,
+      context.searchSide,
+      eligible,
+      context.vectorsPresent,
+      context.now,
+    );
+    rows += eligible.length;
+    context.dirtySessions.add(sessionId);
+    if (page.length < context.batchRows) return { rows, complete: true };
+  }
+}
+
+/**
+ * The out-of-order pass (T640): page over the host's tombstoned sessions and
+ * drain any whose transcript is still present.
+ *
+ * One statement per page: the page read and the two existence probes are the
+ * same query (`EXISTS` on `parts_host_session` / `messages_host_session_created`
+ * per row, a `LIMIT 1` index probe, not a scan). A page of 500 deleted sessions
+ * that are all clean therefore costs **one** statement, which is what makes
+ * "verify every deleted session, every cycle" affordable.
+ *
+ * `cursor` is the last `sessions.storage_key` seen; `''` restarts the cycle. A
+ * page that is not full ends the cycle, so the next run starts at the first
+ * tombstone again — the tombstone rows are kept for ever (rule 3), so there is
+ * nothing to "finish", only a position to move.
+ *
+ * A found session that the budget cannot drain is reported as pending (it is
+ * real work left behind, which is exactly what `purge_lag` means). A session
+ * that has not been probed yet this cycle is **not** lag: that is a position.
+ */
+async function verifySessionCascades(
+  exec: SqlExecutor,
+  host: string,
+  context: SessionCascadeContext & {
+    cursor: string;
+    onPending: (sessionId: string) => void;
+  },
+): Promise<{ cursor: string }> {
+  // `substr(storage_key, len(host) + 2)` recovers the raw id when the `id`
+  // column is missing (a hand-written row), so a probe is still addressed.
+  const offset = host.length + 2;
+  const rows = await exec.all<{
+    sk: unknown;
+    id: unknown;
+    doc: unknown;
+    has_parts: unknown;
+    has_messages: unknown;
+  }>(
+    'SELECT s.storage_key AS sk, s.id AS id, s.doc AS doc, ' +
+      'EXISTS (SELECT 1 FROM parts p WHERE p.host_id = s.host_id ' +
+      'AND p.session_id = coalesce(s.id, substr(s.storage_key, ?))) AS has_parts, ' +
+      'EXISTS (SELECT 1 FROM messages m WHERE m.host_id = s.host_id ' +
+      'AND m.session_id = coalesce(s.id, substr(s.storage_key, ?))) AS has_messages ' +
+      'FROM sessions s WHERE s.host_id = ? AND s.storage_key > ? AND s.doc LIKE \'%"deleted":1%\' ' +
+      'ORDER BY s.storage_key LIMIT ?',
+    [offset, offset, host, context.cursor, PURGE_SESSION_VERIFY_PAGE],
+  );
+  if (rows.length === 0) return { cursor: '' };
+
+  let cursor = context.cursor;
+  for (const row of rows) {
+    cursor = String(row.sk);
+    const doc = parseDoc(row.doc);
+    if (doc === null || !isTombstone(doc)) continue; // the LIKE is only a prefilter
+    // A live-looking tombstone row with no transcript left is the steady state:
+    // one page, one statement, nothing spent.
+    if (Number(row.has_parts) !== 1 && Number(row.has_messages) !== 1) continue;
+    const sessionId =
+      typeof row.id === 'string' && row.id !== '' ? row.id : String(row.sk).slice(offset - 1);
+    if (context.budgetLeft() <= 0) {
+      context.onPending(sessionId);
+      continue;
+    }
+    const outcome = await drainSessionCascade(
+      exec,
+      host,
+      sessionId,
+      ['messages', 'parts'],
+      context,
+    );
+    if (!outcome.complete) context.onPending(sessionId);
+  }
+  return { cursor: rows.length < PURGE_SESSION_VERIFY_PAGE ? '' : cursor };
+}
+
 /**
  * Delete one session's children (cascade), in batches.
  *
@@ -650,6 +993,9 @@ async function deleteMessageChildren(
  * an escaped literal. That can only ever **under**-match (a JSON escape in the
  * id), which keeps the row for the sweep's exact JSON check — never delete the
  * wrong anchor.
+ *
+ * `parts` never reaches this function: it needs its derived side removed with
+ * the row, and `deleteSessionParts` owns that (T640).
  */
 async function deleteSessionChildren(
   exec: SqlExecutor,
@@ -658,10 +1004,10 @@ async function deleteSessionChildren(
   sessionId: string,
   batchRows: number,
   spend: () => boolean,
-): Promise<number> {
+): Promise<{ rows: number; complete: boolean }> {
   let total = 0;
   for (;;) {
-    if (!spend()) return total;
+    if (!spend()) return { rows: total, complete: false };
     const changes =
       store === 'scroll_anchors'
         ? await exec.run(
@@ -675,11 +1021,16 @@ async function deleteSessionChildren(
             [host, sessionId, batchRows],
           );
     total += Number(changes ?? 0);
-    if (Number(changes ?? 0) < batchRows) return total;
+    if (Number(changes ?? 0) < batchRows) return { rows: total, complete: true };
   }
 }
 
-/** The message row a cascade hint needs (`session_id` narrows the `parts` scan). */
+/**
+ * The message row a cascade hint needs: a `message.deleted` cascades
+ * `favorites`/`turns` by `message_id`, and the row must still be a tombstone
+ * (T624). It is read **before** the session cascade deletes the session's
+ * messages, which is why message hints run first.
+ */
 async function readMessageParent(
   exec: SqlExecutor,
   host: string,
