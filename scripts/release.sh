@@ -3,12 +3,17 @@
 # release.sh — bump the monorepo version, write a CHANGELOG entry, tag and push.
 #
 # Usage:
-#   scripts/release.sh patch|minor|major [--dry-run] [--no-push] [--allow-dirty]
+#   scripts/release.sh patch|minor|major [--dry-run] [--no-push] [--allow-dirty] [--no-ios-ota]
 #
 #   patch|minor|major   semver bump applied to every package in the workspace
 #   --dry-run, -n       print every planned change and run *nothing* that writes
 #   --no-push           commit + tag locally, do not push
 #   --allow-dirty       skip the "working tree must be clean" guard
+#   --no-ios-ota        skip the iOS install page (also: NINI_SKIP_IOS_OTA=1)
+#
+# After a successful tag push this also runs scripts/ios-ota.sh to publish the
+# iPhone install page (https://nini.flygpt.cc/ios.html). That step is advisory:
+# if it fails the release is still tagged, you just re-run it by hand.
 #
 # What gets bumped (kept in lockstep so `uv sync --frozen` and `cargo --locked`
 # stay valid):
@@ -29,10 +34,11 @@ cd "$ROOT"
 DRY_RUN=0
 PUSH=1
 ALLOW_DIRTY=0
+IOS_OTA=1
 BUMP=""
 
 usage() {
-  sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -49,6 +55,7 @@ for arg in "$@"; do
     --dry-run|-n) DRY_RUN=1 ;;
     --no-push) PUSH=0 ;;
     --allow-dirty) ALLOW_DIRTY=1 ;;
+    --no-ios-ota) IOS_OTA=0 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $arg (see --help)" ;;
   esac
@@ -357,6 +364,24 @@ if [[ $PUSH -eq 1 ]]; then
   say "pushed $BRANCH and $TAG"
 else
   say "committed and tagged locally ($TAG); push skipped (--no-push)"
+fi
+
+# --- iOS install page (advisory: never fails the release) --------------------
+# Free personal teams expire after 7 days, so publishing on every release keeps
+# the phone installable. A build/upload problem must not undo a good tag: warn
+# and let the human re-run scripts/ios-ota.sh.
+if [[ $PUSH -eq 1 ]]; then
+  step "ios ota"
+  if [[ $IOS_OTA -eq 0 ]]; then
+    say "skipped (--no-ios-ota)"
+  elif [[ "${NINI_SKIP_IOS_OTA:-0}" = "1" ]]; then
+    say "skipped (NINI_SKIP_IOS_OTA=1)"
+  elif [[ -x scripts/ios-ota.sh ]]; then
+    say "publishing https://nini.flygpt.cc/ios.html (advisory — a failure is a warning)"
+    scripts/ios-ota.sh || say "warning: ios-ota failed; the tag is fine — re-run scripts/ios-ota.sh to retry"
+  else
+    say "skipped (scripts/ios-ota.sh not executable)"
+  fi
 fi
 
 step "done"
