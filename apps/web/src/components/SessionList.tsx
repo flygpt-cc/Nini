@@ -21,6 +21,7 @@ import {
   projectNameOf,
 } from '../lib/sessionGroups';
 import { sessionListPlaceholder } from '../lib/sessionListPlaceholder';
+import { localSyncNotice, type LocalSyncNotice } from '../lib/localSync';
 import {
   childElapsedMs,
   formatSpan,
@@ -41,11 +42,19 @@ import { AgentSelect } from './AgentPicker';
 import { PinIcon } from './PinIcon';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
 import { SessionFilters } from './SessionFilters';
+import { SessionLocalSearch } from './SessionLocalSearch';
 import { SessionRenameDialog } from './SessionRenameDialog';
 import { SubagentSheet, useSubagentIndex } from './SubagentSheet';
 
 /** Load the next page when the list is this close to the bottom. */
 const LOAD_MORE_THRESHOLD_PX = 120;
+
+/**
+ * T656 — the first-paint skeleton. Three rows, the same rhythm as a real row
+ * (title line + meta line), so the sidebar never draws a spinner and never
+ * jumps when the first page lands. Only shown when there is no snapshot at all.
+ */
+const SESSION_SKELETON_ROWS = ['a', 'b', 'c'] as const;
 
 /** Three rising bars: the insights board, drawn inline (no new dependency). */
 function InsightsIcon() {
@@ -55,6 +64,27 @@ function InsightsIcon() {
       <rect x="6.5" y="5" width="3" height="9.5" rx="1" />
       <rect x="11.5" y="1.5" width="3" height="13" rx="1" />
     </svg>
+  );
+}
+
+/**
+ * T654: the offline-cache line under an empty/search-empty list.
+ *
+ * It renders only when the local database actually holds at least one synced
+ * conversation (`localSyncNotice` returns `null` otherwise), so the copy can
+ * never claim `0`. The second line is the important one for 「搜不到」: it says
+ * the search window is the synced subset, not the whole history.
+ */
+function LocalSyncLine({ notice }: { notice: LocalSyncNotice }) {
+  return (
+    <p className="session-local-sync" data-testid="session-local-sync">
+      <span>{notice.count}</span>
+      {notice.offline && (
+        <span className="session-local-sync-hint" data-testid="session-local-offline">
+          {notice.offline}
+        </span>
+      )}
+    </p>
   );
 }
 
@@ -104,9 +134,16 @@ export function SessionList({
   // 用户原话「首次进入要有加载状态，不要直接显示空列表状态」。
   const hydrated = useStore((state) => state.sessionsHydrated);
   const status = useStore((state) => state.status);
+  // T654: 「本地已同步 N 个会话」 — the offline cache subset, so an empty
+  // search is never mistaken for 「这个会话不存在」.
+  const localSync = useStore((state) => state.localSync);
+  const localNotice = localSyncNotice({ synced: localSync?.sessions ?? 0, connected: status === 'connected' });
   const server = useStore((state) => state.server);
   const agents = useStore((state) => state.agents);
   const connected = status === 'connected';
+  // T656: offline and nothing cached — a sentence instead of a skeleton that
+  // would spin forever. `localNotice` (when it exists) already says more.
+  const offlineNotice = connected ? null : t('session.local.unsynced');
   // Filters: both dropdowns live **under the search box** (`SessionFilters`).
   // The empty state below needs to know whether something is filtering, so the
   // copy can say 「该过滤条件下没有会话」 instead of 「还没有会话」.
@@ -534,6 +571,10 @@ export function SessionList({
           gated inside, so an older daemon renders only what it can serve. */}
       <SessionFilters />
 
+      {/* T651: local message search over the **synced subset**, plus the
+          「联网搜索全部」 entry point. Renders nothing without a local layer. */}
+      <SessionLocalSearch query={query} onPick={onPick} />
+
       {searching && hasMore && (
         <p className="session-search-hint" data-testid="session-search-hint">
           {t('session.search.hint')}
@@ -573,17 +614,38 @@ export function SessionList({
           onScroll={(event) => scrollToLoadMore(event.currentTarget)}
         >
           {placeholder === 'loading' && (
-            // 首屏加载态：用户原话「首次进入要有加载状态，不要直接显示空列表状态」。
-            <div className="session-loading" role="status" data-testid="session-list-loading">
-              <span className="spinner session-spinner" aria-hidden="true" />
-              {t('common.loading')}
+            // T656：首屏还没读到（本地快照 / 数据库 / 网络都还没有行）时给轻量
+            // 骨架行，**不是**整行 spinner：骨架不遮布局、高度与真实行一致，
+            // 第一页一落地就换成真行。有快照时这条分支根本不会出现。
+            <div
+              className="session-skeleton"
+              role="status"
+              aria-busy="true"
+              aria-label={t('common.loading')}
+              data-testid="session-list-loading"
+            >
+              {SESSION_SKELETON_ROWS.map((row, index) => (
+                <div
+                  key={row}
+                  className={clsx('session-skeleton-row', index % 3 === 2 && 'is-short')}
+                  data-testid="session-skeleton-row"
+                  aria-hidden="true"
+                />
+              ))}
             </div>
           )}
 
           {placeholder === 'search-empty' && (
-            <p className="session-search-empty" data-testid="session-search-empty">
-              {t('session.search.empty')}
-            </p>
+            <div className="session-search-empty" data-testid="session-search-empty">
+              <p>{t('session.search.empty')}</p>
+              {localNotice ? (
+                <LocalSyncLine notice={localNotice} />
+              ) : offlineNotice ? (
+                <p className="session-local-sync" data-testid="session-offline-unsynced">
+                  {offlineNotice}
+                </p>
+              ) : null}
+            </div>
           )}
 
           {placeholder === 'filter-empty' && (
@@ -611,6 +673,13 @@ export function SessionList({
                 n
               </span>
               <p>{t('session.empty')}</p>
+              {localNotice ? (
+                <LocalSyncLine notice={localNotice} />
+              ) : offlineNotice ? (
+                <p className="session-local-sync" data-testid="session-offline-unsynced">
+                  {offlineNotice}
+                </p>
+              ) : null}
               <AgentSelect id="session-empty-agent" />
               <button
                 type="button"
@@ -885,24 +954,32 @@ export function SessionList({
               list somewhere to land when the drawer fills the screen. */}
           <div className="session-scroll-tail" aria-hidden="true" />
         </div>
-
-        {/* Overlay, **not** a list row: it must not change the scroll content
-            height, or the desktop webview visibly jumps every time a page
-            starts (用户 2026-12-11：「桌面的会话列表触发加载更多，画面闪动」).
-            Same testid / role as before — the E2E and unit tests read them. */}
-        {loadingMore && (
-          <div
-            className="session-loading session-loading-overlay"
-            role="status"
-            data-testid="session-loading"
-          >
-            <span className="spinner session-spinner" aria-hidden="true" />
-            {t('common.loading')}
-          </div>
-        )}
       </div>
 
       <footer className="session-footer" title={t('session.footer')}>
+        {/* T656：「加载更多 / 同步中」是非阻塞的小圆点，坐在 footer 的固定槽位里：
+            既不改变列表高度，也不 overlay 盖住最后一行。槽位始终存在（宽度固定），
+            所以 true→false 不会让 footer 抖一下。`data-testid` / `role` 保持不变，
+            E2E 与单测仍按它判断「这一页拉完了」。 */}
+        <span
+          className={clsx('session-sync-indicator', loadingMore && 'is-busy')}
+          data-busy={loadingMore ? 'true' : 'false'}
+          aria-hidden={!loadingMore}
+        >
+          {/* Only while a page is in flight: the E2E / unit tests read the
+              absence of this testid as 「这一页拉完了」 — the fixed-width slot
+              above is what keeps the footer from shifting. */}
+          {loadingMore && (
+            <span
+              className="session-sync-dot"
+              data-testid="session-loading"
+              role="status"
+              aria-live="polite"
+              aria-label={t('session.sync.loading')}
+              title={t('session.sync.loading')}
+            />
+          )}
+        </span>
         <span className="session-footer-project">{project}</span>
         <span className="session-footer-sep" aria-hidden="true">
           ·

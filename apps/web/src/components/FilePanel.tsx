@@ -256,7 +256,19 @@ function FileEditor({
       )}
 
       <div className="file-body">
-        {loading && <p className="muted small">{t('file.loading')}</p>}
+        {/* T656：读文件时不再把整个预览区留成一句「加载中…」。给 3 行骨架，
+            面板高度与内容形状都在，文件到了直接换文本（不是 spinner/空屏）。 */}
+        {loading && (
+          <div className="file-skeleton" role="status" aria-label={t('file.loading')} data-testid="file-skeleton">
+            {['a', 'b', 'c'].map((row, index) => (
+              <span
+                key={row}
+                className={clsx('file-skeleton-row', index === 2 && 'is-short')}
+                aria-hidden="true"
+              />
+            ))}
+          </div>
+        )}
         {!loading && mode === 'preview' && <pre className="file-preview">{content ?? ''}</pre>}
         {!loading && mode === 'edit' && unsavedOpen && unsaved && !unsaved.timedOut && (
           <DiffView patch={unsaved.patch} />
@@ -532,7 +544,18 @@ export function FilePanel() {
         </div>
       ) : null}
       {error && <div className="banner is-error">{t('file.treeError', { message: error })}</div>}
-      {nodes === null && !error && <p className="muted small">{t('file.loading')}</p>}
+      {nodes === null && !error && (
+        // T656：文件树首次读取用 3 行骨架代替一句「加载中…」（行内，不遮面板）。
+        <div className="file-skeleton" data-testid="file-tree-skeleton">
+          {['a', 'b', 'c'].map((row, index) => (
+            <span
+              key={row}
+              className={clsx('file-skeleton-row', index === 2 && 'is-short')}
+              aria-hidden="true"
+            />
+          ))}
+        </div>
+      )}
       {nodes !== null && nodes.length === 0 && !error && (
         <p className="muted small">{t('empty.files.title')}</p>
       )}

@@ -511,9 +511,17 @@ export function InsightsPage() {
       <RestartPanel />
 
       {phase === 'loading' && (
+        // T656：整页 spinner 换成骨架卡片（行内占位，不遮布局；也不阻塞滚动）。
         <div className="insights-state" role="status" data-testid="insights-loading">
-          <span className="spinner" aria-hidden="true" />
-          <p>{t('insights.state.loading')}</p>
+          <div className="insights-skeleton" aria-label={t('insights.state.loading')}>
+            {['a', 'b', 'c'].map((row, index) => (
+              <span
+                key={row}
+                className={clsx('file-skeleton-row', index === 1 && 'is-short')}
+                aria-hidden="true"
+              />
+            ))}
+          </div>
         </div>
       )}
 

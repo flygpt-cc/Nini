@@ -246,9 +246,20 @@ export function AgentHistoryDialog({ onClose }: { onClose: () => void }) {
 
         <div className="agent-history-body" data-testid="agent-history-scroll" onScroll={onScroll}>
           {phase === 'loading' && (
-            <div className="agent-history-state" role="status" data-testid="agent-history-loading">
-              <span className="spinner" aria-hidden="true" />
-              <span>{t('agentHistory.state.loading')}</span>
+            // T656：历史列表首次读取给行内骨架，不是整块 spinner。
+            <div
+              className="file-skeleton"
+              role="status"
+              aria-label={t('agentHistory.state.loading')}
+              data-testid="agent-history-loading"
+            >
+              {['a', 'b', 'c'].map((row, index) => (
+                <span
+                  key={row}
+                  className={clsx('file-skeleton-row', index === 2 && 'is-short')}
+                  aria-hidden="true"
+                />
+              ))}
             </div>
           )}
 

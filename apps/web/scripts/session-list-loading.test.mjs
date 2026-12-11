@@ -16,9 +16,11 @@
  *      一页在拉」，首屏在飞时它一直是 `false` —— 这正是旧代码闪空态的根因）；
  *   2. **占位判定** —— 0 行 + 未 hydrate ⇒ `loading`，绝不 `empty`；hydrate 后
  *      0 行才是 `empty`；搜索 / 过滤筛空各走各的分支；
- *   3. **加载更多不抖** —— `SessionList.tsx` 的 `session-loading` 必须是
- *      `.session-scroll` 之外的绝对定位 overlay（源码断言：滚动内容高度不随
- *      `loadingMore` 变化，桌面 webview 才不会跳）。
+ *   3. **首屏骨架 + 非阻塞同步点**（T656）—— 首屏不再有 spinner 行，改为
+ *      3 行骨架（`session-skeleton`，只由 `placeholder === 'loading'` 打开）；
+ *      「加载更多 / 同步中」是 footer 里**固定宽度**的小圆点，仍在滚动容器外，
+ *      所以 `scrollHeight` 不随 `loadingMore` 变化（桌面 webview 不跳），也不会
+ *      像旧 overlay 那样盖住最后一行。
  */
 
 import assert from 'node:assert/strict';
@@ -319,9 +321,9 @@ test('after the first page: 0 rows ⇒ empty, and search / filter keep their bra
   assert.equal(sessionListPlaceholder({ ...base, rowCount: 3 }), null);
 });
 
-/* ------------------------------------- 3. the desktop 「加载更多」 no longer jumps */
+/* ------------------------------------- 3. no blocking paint, no scroll jump */
 
-test('the load-more spinner is an overlay outside the scroller (no scrollHeight change)', () => {
+test('first paint is a skeleton row (no spinner) and 「加载更多」 is a footer dot', () => {
   const list = readFileSync(path.join(webDir, 'src/components/SessionList.tsx'), 'utf8');
 
   // The empty state is decided by the shared helper, not by `!loadingMore`.
@@ -336,43 +338,53 @@ test('the load-more spinner is an overlay outside the scroller (no scrollHeight 
     'the empty state must not be gated on loadingMore any more',
   );
 
-  // Markup: `.session-scroll` sits inside `.session-scroll-wrap`; the spinner
-  // is a sibling of the scroller (absolute), never a row inside it.
+  // T656: the first-paint state is a skeleton, never a spinner row. The testid
+  // is kept (E2E + this file read it) but the markup changed.
+  const firstLoad = list.indexOf('data-testid="session-list-loading"');
+  const firstPaintBlock = list.slice(firstLoad - 400, firstLoad + 900);
+  assert.ok(firstLoad > 0, 'the first-paint block must exist');
+  assert.match(firstPaintBlock, /session-skeleton/, 'the first paint is a skeleton');
+  assert.match(firstPaintBlock, /data-testid="session-skeleton-row"/, 'skeleton rows exist');
+  assert.doesNotMatch(
+    firstPaintBlock,
+    /className="spinner|session-spinner/,
+    'no spinner in the first-paint block',
+  );
+
+  // T656: 「加载更多 / 同步中」 is a fixed-slot dot in the footer, **outside**
+  // the scroller: it cannot change `scrollHeight` (the 2026-12-11 jump) and it
+  // cannot cover the last row (the old overlay did both).
   const wrap = list.indexOf('className="session-scroll-wrap"');
   const scroll = list.indexOf('className="session-scroll"');
-  const spinner = list.indexOf('data-testid="session-loading"');
-  const firstLoad = list.indexOf('data-testid="session-list-loading"');
+  const tail = list.indexOf('session-scroll-tail');
+  const indicator = list.indexOf('data-testid="session-loading"');
+  const footer = list.indexOf('className="session-footer"');
   assert.ok(wrap > 0 && scroll > wrap, 'the scroller must live inside .session-scroll-wrap');
-  assert.ok(spinner > scroll, 'the load-more spinner comes after the scroller');
-  assert.ok(
-    firstLoad > 0 && firstLoad < spinner,
-    'the first-paint row renders inside the scroller',
-  );
-  // The scroller's own children close before the overlay: the overlay is not
-  // inside `overflow-y: auto`, so it cannot change the scroll content height.
-  const scrollBlockEnd = list.indexOf('session-scroll-tail');
-  assert.ok(
-    scrollBlockEnd > 0 && scrollBlockEnd < spinner,
-    'the spinner must be outside .session-scroll (after its tail child)',
-  );
+  assert.ok(tail > scroll, 'the scroller keeps its tail child');
+  assert.ok(indicator > tail, 'the sync indicator comes after the scroller (no scrollHeight change)');
+  assert.ok(indicator > footer, 'the sync indicator sits in the footer');
+  assert.match(list, /session-sync-indicator/, 'it is the fixed-slot footer dot');
   assert.match(
     list,
-    /className="session-loading session-loading-overlay"/,
-    'the spinner row carries the overlay class',
+    /data-busy=\{loadingMore \? 'true' : 'false'\}/,
+    'the slot exists in both states (no layout shift)',
   );
-  assert.match(
-    list,
-    /role="status"[\s\S]{0,80}data-testid="session-loading"/,
-    'role="status" is kept for the existing tests',
+  assert.equal(
+    /session-loading-overlay/.test(list),
+    false,
+    'the blocking overlay is gone',
   );
 
   const css = readFileSync(path.join(webDir, 'src/index.css'), 'utf8');
-  const rule = /\.session-scroll-wrap \{[\s\S]*?\}/.exec(css)?.[0] ?? '';
-  assert.match(rule, /position:\s*relative/, '.session-scroll-wrap positions the overlay');
-  const overlay = /\.session-loading-overlay \{[\s\S]*?\}/.exec(css)?.[0] ?? '';
-  assert.match(overlay, /position:\s*absolute/, 'the overlay is out of the scroll flow');
-  assert.match(overlay, /bottom:\s*\d+px/, 'the overlay floats near the bottom of the list');
-  assert.match(overlay, /pointer-events:\s*none/, 'the overlay must not swallow row clicks');
-  // 居中小胶囊，不是整条渐变带：不会把最后一行盖住。
-  assert.match(overlay, /border-radius:\s*999px/);
+  assert.equal(
+    /\.session-loading-overlay \{/.test(css),
+    false,
+    'the overlay rule is gone too',
+  );
+  const slot = /\.session-sync-indicator \{[\s\S]*?\}/.exec(css)?.[0] ?? '';
+  assert.match(slot, /width:\s*10px/, 'a fixed width — true→false cannot shift the footer');
+  assert.match(slot, /height:\s*10px/, 'a fixed height — same reason');
+  assert.doesNotMatch(slot, /position:\s*absolute/, 'not an overlay');
+  const skeleton = /\.session-skeleton-row \{[\s\S]*?\}/.exec(css)?.[0] ?? '';
+  assert.match(skeleton, /height:\s*\d+px/, 'skeleton rows have a stable height');
 });

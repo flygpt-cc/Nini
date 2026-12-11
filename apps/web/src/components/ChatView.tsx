@@ -76,7 +76,7 @@ const EMPTY_JOBS: ShellJobLike[] = [];
  * 2026-12-11: 未读到这一页时先画的骨架行（3–4 条，见 `transcriptPlaceholder`）。
  * key 用固定字符串，避免 `map(index)` 之类的随机 key 警告。
  */
-const SKELETON_ROWS = ['a', 'b', 'c', 'd'] as const;
+const SKELETON_ROWS = ['a', 'b', 'c'] as const;
 
 /* ------------------------------------------------ 「继续」在途锁（缺陷 B）
  * 2026-12-10：`continuePaused` 旧实现只判 `if (!paused) return;`，按钮禁用态又只看
@@ -690,10 +690,13 @@ export function ChatView({
   );
   // 2026-12-11 用户要求：「进入对话页把加载逻辑去掉」。三态见
   // `lib/transcriptPlaceholder.ts`：有消息 → 直接渲染；没读到 → 骨架；读完了
-  // 确实为空 → `empty.messages`。整屏 `chat-loading` 空态不再存在。
+  // 确实为空 → `empty.messages`；T656 补第四态：连接已断且本地没缓存 → 明确
+  // 文案（骨架会一直转下去）。整屏 `chat-loading` 空态不再存在。
+  const offline = useStore((state) => state.status === 'error');
   const placeholder = transcriptPlaceholder({
     messageCount: messageIds.length,
     historyReady,
+    offline,
   });
   // Safety net: a conversation opened while the page was hidden never read its
   // first page, and nothing else would retry — ask for it as soon as we can see.
@@ -1372,6 +1375,12 @@ export function ChatView({
                 aria-hidden="true"
               />
             ))}
+          </div>
+        ) : placeholder === 'offline' ? (
+          // T656：离线且本地没缓存这段会话 —— 给一句明确的话，而不是一个会一直
+          // 转到联网为止的骨架。
+          <div className="empty" data-testid="chat-offline-unsynced">
+            <p className="muted">{t('chat.offline.unsynced')}</p>
           </div>
         ) : placeholder === 'empty' ? (
           <div className="empty">

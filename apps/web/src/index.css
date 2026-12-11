@@ -2012,6 +2012,109 @@ textarea {
   color: var(--text-muted);
 }
 
+/* T651 — 本地消息搜索块：在搜索框/筛选项下面、列表上面。整块**不遮列表**，
+ * 也不占满高度；「索引中」只是一行字（不是 spinner）。 */
+.session-local-search {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 14px 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-inset, transparent);
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.session-local-search-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.session-local-search-count,
+.session-local-search-heading {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.session-local-search-indexing {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.session-local-search-remote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-local-search-reason,
+.session-local-search-error,
+.session-local-search-offline,
+.session-local-search-hint,
+.session-local-search-degraded {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.session-local-search-results,
+.session-local-search-remote-results {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.session-local-hit-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.session-local-hit-session {
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-local-hit-session:hover {
+  text-decoration: underline;
+}
+
+.session-local-hit {
+  border: 0;
+  background: transparent;
+  padding: 1px 0 1px 8px;
+  text-align: left;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-local-hit:hover {
+  color: var(--text);
+}
+
 .session-create {
   display: flex;
   gap: 6px;
@@ -2049,11 +2152,12 @@ textarea {
   overscroll-behavior: contain;
 }
 
-/* Positioning box for the 「加载更多」 overlay (2026-12-11: 加载更多时画面闪动).
- * The spinner used to be a row **inside** `.session-scroll`; going true on
- * `loadingMore` changed `scrollHeight` and the desktop webview visibly jumped.
- * The overlay is absolutely positioned here, so the scroll content — and thus
- * `scrollTop` / `scrollHeight` — is byte-identical before and after. */
+/* Positioning box for the list (kept for the scroller layout only).
+ *
+ * T656: the 「加载更多」 indicator no longer lives here as an overlay. A floating
+ * pill is still an overlay over the rows, and the requirement is a non-blocking
+ * dot that never covers content — it now sits in the footer's fixed-width sync
+ * slot (`.session-sync-indicator`). */
 .session-scroll-wrap {
   position: relative;
   display: flex;
@@ -2062,25 +2166,46 @@ textarea {
   min-height: 0;
 }
 
-/* 「加载更多」的悬浮提示（2026-12-11：加载更多时画面闪动）。
- * 它曾经是 `.session-scroll` **内部**的一行；`loadingMore` 一翻就改变
- * `scrollHeight`，桌面 webview 于是跳一下。现在它是容器上的绝对定位浮层，
- * 不参与滚动内容，`scrollTop` / `scrollHeight` 在 true→false 前后完全一致；
- * 做成居中小胶囊（而不是整条渐变带），也不会把最后一行挡住。 */
-.session-loading-overlay {
-  position: absolute;
-  left: 50%;
-  bottom: 10px;
-  transform: translateX(-50%);
-  z-index: 2;
-  padding: 4px 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--drawer-bg);
-  box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
-  /* Never steals the pointer from the row underneath it. */
-  pointer-events: none;
-  white-space: nowrap;
+/* T656 — 首屏骨架（只在**没有任何快照**的真首次访问出现）。
+ * 三行，和真实行同一节奏（标题行 + meta 行），高度稳定：第一页落地时只换内容
+ * 不换布局，所以不会跳。不再是 `.spinner` + 「加载中…」。 */
+.session-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+}
+
+.session-skeleton-row {
+  height: 34px;
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    rgb(127 127 127 / 8%) 0%,
+    rgb(127 127 127 / 16%) 50%,
+    rgb(127 127 127 / 8%) 100%
+  );
+  background-size: 200% 100%;
+  animation: session-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+.session-skeleton-row.is-short {
+  width: 64%;
+}
+
+@keyframes session-skeleton-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-skeleton-row {
+    animation: none;
+  }
 }
 
 .session-group-head {
@@ -2363,34 +2488,15 @@ textarea {
   opacity: 1;
 }
 
-.session-loading,
 .session-retry {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   padding: 12px 14px;
   font-size: 12px;
-  color: var(--text-muted);
-}
-
-.session-retry {
-  flex-direction: column;
-  gap: 6px;
   color: var(--err);
-}
-
-.session-spinner {
-  width: 12px;
-  height: 12px;
-  border-width: 2px;
-}
-
-/* 首屏加载行（`session-list-loading`）：列表还没读到内容，把它放在空态标题
- * 首行的高度上，视觉节奏和 `.session-empty` 一致。只匹配滚动容器内的那一个 ——
- * 「加载更多」的 overlay 在容器外，不受影响。 */
-.session-scroll > .session-loading {
-  padding-top: 44px;
 }
 
 .session-scroll-tail {
@@ -2426,6 +2532,26 @@ textarea {
   text-align: center;
   font-size: 12.5px;
   color: var(--text-muted);
+}
+
+.session-search-empty p {
+  margin: 0;
+}
+
+/* T654: 「本地已同步 N 个会话」 — visible only with a non-empty local cache. */
+.session-local-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.session-local-sync-hint {
+  font-size: 11px;
+  opacity: 0.85;
 }
 
 /* 底部状态：项目 · 连接点 · 模型，钉在抽屉底边（不是浮在内容上）。 */
@@ -2470,6 +2596,53 @@ textarea {
 
 .session-footer-sep {
   color: var(--text-faint);
+}
+
+/* T656 — 「加载更多 / 同步中」的非阻塞指示。
+ * 固定宽度槽位：true→false 只改小圆点的透明度，footer 高度与其它文字位置完全
+ * 不动；它不是 overlay，永远不会盖住列表最后一行。 */
+.session-sync-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 10px;
+  height: 10px;
+}
+
+.session-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent, #5b8def);
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
+}
+
+.session-sync-indicator.is-busy .session-sync-dot {
+  opacity: 1;
+  transform: scale(1);
+  animation: session-sync-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes session-sync-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-sync-indicator.is-busy .session-sync-dot {
+    animation: none;
+    opacity: 1;
+  }
 }
 
 /* Phase 4: 「Agent 历史」 entry, pinned just above the status footer. */
@@ -4685,6 +4858,50 @@ textarea {
   padding: 10px;
 }
 
+/* T656 — 文件面板 / Agent 历史 / 洞察页的行内骨架。
+ * 只占位，不 spinner、不盖住布局；文件或数据到了就换成真内容。 */
+.file-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.file-skeleton-row {
+  display: block;
+  height: 14px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    rgb(127 127 127 / 8%) 0%,
+    rgb(127 127 127 / 16%) 50%,
+    rgb(127 127 127 / 8%) 100%
+  );
+  background-size: 200% 100%;
+  animation: session-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+.file-skeleton-row.is-short {
+  width: 62%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-skeleton-row {
+    animation: none;
+  }
+}
+
+.insights-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.insights-skeleton .file-skeleton-row {
+  height: 20px;
+}
+
 .file-preview {
   margin: 0;
   font-size: 12px;
@@ -5283,6 +5500,33 @@ kbd {
   display: grid;
   place-items: center;
   gap: 10px;
+}
+
+/* T656 — 冷启动的轻量骨架（替代原来唯一的整屏 spinner）。
+ * 只有启动门用到：本地库要等 `/api/info` 的 server_id 才能打开，所以这里确实
+ * 没有可读的数据；给形状 + 一句状态文案，比转圈更接近「马上就有内容」。 */
+.boot-skeleton {
+  justify-items: center;
+}
+
+.boot-skeleton-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.boot-skeleton-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 180px;
 }
 
 .connect-brand {
@@ -9354,6 +9598,189 @@ button.context-chip[aria-expanded='true'] {
   );
 }
 
+/* ---------------------------------------------------------------- settings
+   T658: Settings is a whole page (`/settings`), not a modal. The left rail
+   holds exactly three shortcuts (配对 / 语言 / 主题); the five sections live in
+   the content column so "left = three quick controls" stays literally true. */
+.settings-page {
+  flex: 1;
+  min-height: 0;
+  align-self: center;
+  width: 100%;
+  max-width: 1240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 22px clamp(14px, 3vw, 34px) 44px;
+}
+
+.settings-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.settings-head-copy {
+  min-width: 0;
+}
+
+.settings-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.settings-subtitle {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.settings-head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.settings-rail {
+  flex: 0 0 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+/* One shortcut cell. The painted target is >= 44px tall even when the control
+   inside it (a 28px toggle) is smaller. */
+.settings-quick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 44px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised-2);
+  color: var(--text);
+  text-align: left;
+}
+
+.settings-quick-button {
+  cursor: pointer;
+  font: inherit;
+}
+
+.settings-quick-button:hover {
+  border-color: var(--line-strong);
+  background: var(--bg-selected);
+}
+
+.settings-quick-button:focus-visible {
+  outline: none;
+  --ring-gap: var(--bg-raised-2);
+  box-shadow: var(--ring);
+}
+
+.settings-quick-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-quick-glyph {
+  font-size: 16px;
+  line-height: 1;
+  color: var(--text);
+}
+
+.settings-quick-label {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-quick-hint {
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+.settings-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+.settings-section-tab {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.settings-section-tab.is-current {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--bg-selected);
+}
+
+.settings-section-tab:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.settings-body {
+  min-width: 0;
+}
+
+/* Narrow console window: the rail folds into a three-column strip above the
+   content so the phone-width layout keeps every shortcut on screen. */
+@media (max-width: 900px) {
+  .settings-layout {
+    flex-direction: column;
+  }
+
+  .settings-rail {
+    flex: none;
+    width: 100%;
+    flex-direction: row;
+    align-items: stretch;
+  }
+
+  .settings-quick {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+}
+
 /* ------------------------------------------------------------- connectors */
 .connectors {
   width: min(780px, 94vw);
@@ -9386,6 +9813,55 @@ button.context-chip[aria-expanded='true'] {
 .settings-row-label {
   color: var(--text);
   font-size: 13px;
+}
+
+/* T655 — local retention: a number input (months) plus a "permanent" switch. */
+.settings-retention {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+}
+
+.settings-retention-input {
+  width: 76px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  text-align: right;
+}
+
+.settings-retention-input:disabled {
+  opacity: 0.5;
+}
+
+.settings-retention-permanent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.settings-inline-note {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.settings-inline-note.is-warn {
+  color: var(--warn);
+}
+
+.settings-inline-note.is-error {
+  /* No literal hex here: the composer CSS contract test forbids hard-coded
+   * colours in the tail of the stylesheet (tokens only). */
+  color: var(--danger, var(--warn));
+  font-weight: 600;
 }
 
 .connectors-head {
@@ -10320,4 +10796,104 @@ button.context-chip[aria-expanded='true'] {
    fallback, and the spinner while a page is in flight. */
 .chat-paging.is-top {
   padding: 2px 0 12px;
+}
+
+/* ------------------------------------------------ §T659 底部三 tab（窄屏） */
+/* 对话 / 娱乐 / 创作：手机宽度才有的底部导航。默认 `display: none`，只有
+   `@media (max-width: 900px)`（与 `lib/bottom-tabs.ts` 的 `NARROW_QUERY` 同一个
+   断点）里才出现。桌面宽度（≥901px）的布局、侧栏、右栏一格都不动：底栏不占位，
+   空态面板也只在窄屏由 JS 渲染。 */
+.bottom-tabs,
+.tab-blank {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .bottom-tabs {
+    display: flex;
+    flex: none;
+    align-items: stretch;
+    border-top: 1px solid var(--border);
+    background: var(--bg-soft);
+    /* iPhone home indicator：底栏自己吃掉安全区，上面的内容不被垫起来。 */
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .bottom-tab {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 7px 6px 5px;
+    border: 0;
+    background: transparent;
+    color: var(--text-faint);
+    font: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .bottom-tab-glyph {
+    font-size: 17px;
+    line-height: 20px;
+  }
+
+  .bottom-tab.is-active {
+    color: var(--text);
+  }
+
+  /* 选中态沿用「细线指示器」的语言：一道 16×2 的 indigo 竖条，不是色块。 */
+  .bottom-tab.is-active::after {
+    content: '';
+    width: 16px;
+    height: 2px;
+    margin-top: 1px;
+    border-radius: 1px;
+    background: var(--indigo);
+  }
+
+  .bottom-tab:focus-visible {
+    outline: none;
+    box-shadow: var(--ring);
+  }
+
+  .tab-blank {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 24px;
+    text-align: center;
+    background: var(--bg);
+  }
+
+  .tab-blank-glyph {
+    font-size: 34px;
+    line-height: 40px;
+    color: var(--line-strong);
+  }
+
+  .tab-blank-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .tab-blank-body {
+    margin: 0;
+    max-width: 320px;
+    font-size: 12px;
+    line-height: 19px;
+    color: var(--text-faint);
+  }
 }

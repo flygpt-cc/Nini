@@ -1,0 +1,750 @@
+/**
+ * Settings is a **page**, not a modal (T658).
+ *
+ * 用户要求（2026-12-11）：两端统一「设置 = 整页」，左侧只留 配对 / 语言 / 主题
+ * 三个快捷项。顶栏的 ⚙ 因此改成一次真实的路由跳转（`/settings`）：深链直达、
+ * 浏览器后退与「返回控制台」都由 router 负责，没有遮罩、没有 `aria-modal`。
+ *
+ * 左栏（`settings.railAria`）只有三个控件：
+ *   1. 配对 —— 打开现有的配对 / 机器流程（`MachineSwitcher` → `RemoteSheet`），
+ *      业务逻辑仍在 `ModeBadge` / `AppLayout`，这里只触发；
+ *   2. 语言 —— 复用 `LangToggle`，就地切换、立即生效；
+ *   3. 主题 —— 复用 `ThemeToggle`，就地切换、立即生效。
+ *
+ * 内容区沿用原来的五个分区（外观 / 连接器 / 导入 / 身份 / 服务），代码整体从
+ * `SettingsDialog` 搬过来，没有重写任何 daemon 交互；T655 的「本地保留期」也
+ * 原样跟着搬（`settings-retention-row` 等 testid 不变）。
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+
+import { t } from '../lib/i18n';
+import {
+  RETENTION_DEFAULT_MONTHS,
+  RETENTION_MIN_MONTHS,
+  RETENTION_PERMANENT,
+  readRetention,
+  type RetentionFallback,
+  type RetentionValue,
+} from '../lib/retentionSetting';
+import { useLang } from '../lib/useLang';
+import { useStore } from '../store/useStore';
+import { LangToggle } from './LangToggle';
+import { ThemeToggle } from './ThemeToggle';
+
+type Section = 'appearance' | 'connectors' | 'import' | 'identity' | 'service';
+
+interface SectionLink {
+  key: Section;
+  labelKey: string;
+}
+
+/** The five content sections, same order as the phone (T658: 两端一致). */
+const SECTIONS: readonly SectionLink[] = [
+  { key: 'appearance', labelKey: 'settings.tab.appearance' },
+  { key: 'connectors', labelKey: 'settings.tab.connectors' },
+  { key: 'import', labelKey: 'settings.tab.import' },
+  { key: 'identity', labelKey: 'settings.tab.identity' },
+  { key: 'service', labelKey: 'settings.tab.service' },
+];
+
+function sectionFrom(value: string | null): Section {
+  const found = SECTIONS.find((section) => section.key === value);
+  return found ? found.key : 'appearance';
+}
+
+interface McpServer {
+  name: string;
+  state: string;
+  error?: string | null;
+  tool_count?: number;
+  auto_approve?: boolean;
+}
+
+interface McpTool {
+  name: string;
+  description?: string;
+}
+
+interface ImportStatus {
+  running?: boolean;
+  last_run_at?: string | null;
+  counts?: { sessions?: number; messages?: number };
+  processed_sessions?: number;
+  processed_messages?: number;
+}
+
+export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) {
+  useLang();
+  const navigate = useNavigate();
+  // `?tab=` is how the composer's `/theme` command lands on 外观 (and how a
+  // deep link can name a section). It only sets the *initial* section; the
+  // strip below owns the live one.
+  const [params] = useSearchParams();
+  const mode = useStore((state) => state.mode);
+  const transport = useStore((state) => state.transport);
+  const [section, setSection] = useState<Section>(() => sectionFrom(params.get('tab')));
+  const [servers, setServers] = useState<McpServer[]>([]);
+  const [configPath, setConfigPath] = useState('');
+  const [configRaw, setConfigRaw] = useState('');
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [tools, setTools] = useState<McpTool[]>([]);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [status, setStatus] = useState<ImportStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [identityFiles, setIdentityFiles] = useState<Record<string, string>>({});
+  const [identityFile, setIdentityFile] = useState('SOUL.md');
+  const [identityDraft, setIdentityDraft] = useState('');
+  const [identityHome, setIdentityHome] = useState('');
+  const [logName, setLogName] = useState<'service' | 'restart'>('service');
+  const [localWorkspaces, setLocalWorkspaces] = useState<
+    { name: string; url?: string | null; running?: boolean; active?: boolean }[]
+  >([]);
+  // T655 — local retention. `draft` is what the number input shows (it may be
+  // invalid while typing); `value` is what is actually in force.
+  const [retention, setRetentionState] = useState<{
+    value: RetentionValue;
+    draft: string;
+    fallback: RetentionFallback;
+  }>(() => {
+    const { retention: value, fallback } = readRetention();
+    return { value, draft: value === 'permanent' ? '' : String(value), fallback };
+  });
+  const [retentionError, setRetentionError] = useState<string | null>(null);
+  const [retentionNotice, setRetentionNotice] = useState<string | null>(null);
+  const pollRef = useRef<number | null>(null);
+
+  // `?mock=1` is how the console boots without a daemon; the way back must
+  // carry it or the guarded shell falls back to /connect.
+  const homePath = mode === 'mock' ? '/?mock=1' : '/';
+
+  const request = useCallback(
+    async (method: string, path: string, body?: unknown): Promise<unknown> => {
+      if (!transport) throw new Error(t('connectors.notConnected'));
+      return transport.transport.request<unknown>(method, path, body);
+    },
+    [transport],
+  );
+
+  const loadServers = useCallback(async () => {
+    const raw = (await request('GET', '/api/mcp/servers')) as { items?: McpServer[] };
+    setServers(raw.items ?? []);
+  }, [request]);
+
+  const loadConfig = useCallback(async () => {
+    const raw = (await request('GET', '/api/mcp/config')) as {
+      path?: string;
+      raw?: string;
+      warnings?: string[];
+    };
+    setConfigPath(raw.path ?? '');
+    setConfigRaw(raw.raw ?? '');
+    setWarnings(raw.warnings ?? []);
+  }, [request]);
+
+  const loadIdentity = useCallback(async () => {
+    const raw = (await request('GET', '/api/identity')) as {
+      files?: Record<string, string>;
+      home?: string;
+    };
+    const files = raw.files ?? {};
+    setIdentityFiles(files);
+    setIdentityHome(raw.home ?? '');
+    setIdentityDraft(files[identityFile] ?? '');
+  }, [request, identityFile]);
+
+  const loadLogs = useCallback(
+    async (name: 'service' | 'restart') => {
+      const raw = (await request('GET', `/api/logs?name=${name}&tail=200`)) as {
+        lines?: string[];
+      };
+      setLogName(name);
+      setLogs(raw.lines ?? []);
+    },
+    [request],
+  );
+
+  const loadWorkspaces = useCallback(async () => {
+    const raw = (await request('GET', '/api/local-workspaces')) as {
+      items?: { name: string; url?: string | null; running?: boolean; active?: boolean }[];
+    };
+    setLocalWorkspaces(raw.items ?? []);
+  }, [request]);
+
+  const loadStatus = useCallback(async () => {
+    const raw = (await request('GET', '/api/import/opencode/status')) as ImportStatus;
+    setStatus(raw);
+    return raw;
+  }, [request]);
+
+  useEffect(() => {
+    void loadServers().catch(() => undefined);
+    void loadConfig().catch(() => undefined);
+    void loadStatus().catch(() => undefined);
+    void loadIdentity().catch(() => undefined);
+    void loadLogs('service').catch(() => undefined);
+    void loadWorkspaces().catch(() => undefined);
+  }, [loadServers, loadConfig, loadStatus, loadIdentity, loadLogs, loadWorkspaces]);
+
+  useEffect(
+    () => () => {
+      if (pollRef.current !== null) window.clearInterval(pollRef.current);
+    },
+    [],
+  );
+
+  const run = useCallback(async (task: () => Promise<void>) => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      await task();
+    } catch (error) {
+      setNotice({ ok: false, text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  // T655 — commit a retention value. Validation (`>= 3`, or `permanent`) and
+  // persistence live in the store action; a reject writes nothing and is shown
+  // here with the floor named. A successful change runs one purge with the new
+  // value, so it applies to the already-open database (no page reload).
+  const applyRetention = useCallback(async (next: string | number) => {
+    const result = await useStore.getState().setLocalRetention(next);
+    if (!result.ok) {
+      setRetentionError(t('settings.localRetention.belowMin', { min: result.minimum }));
+      setRetentionNotice(null);
+      return;
+    }
+    setRetentionError(null);
+    setRetentionNotice(t('settings.localRetention.saved'));
+    setRetentionState((current) => ({
+      value: result.retention,
+      // Keep the last month count while `permanent` is on, so turning it off
+      // restores the user's number instead of an arbitrary default.
+      draft: result.retention === 'permanent' ? current.draft : String(result.retention),
+      fallback: null,
+    }));
+  }, []);
+
+  const serverAction = (name: string, action: 'start' | 'stop' | 'restart') =>
+    run(async () => {
+      await request('POST', `/api/mcp/servers/${encodeURIComponent(name)}/${action}`);
+      await loadServers();
+    });
+
+  const selectServer = (name: string) =>
+    run(async () => {
+      setSelected(name);
+      const [toolRaw, logRaw] = await Promise.all([
+        request('GET', `/api/mcp/servers/${encodeURIComponent(name)}/tools`),
+        request('GET', `/api/mcp/servers/${encodeURIComponent(name)}/logs?limit=80`),
+      ]);
+      setTools(((toolRaw as { items?: McpTool[] }).items ?? []).filter(Boolean));
+      setLogs((logRaw as { lines?: string[] }).lines ?? []);
+    });
+
+  const saveConfig = () =>
+    run(async () => {
+      await request('PUT', '/api/mcp/config', { raw: configRaw });
+      await loadConfig();
+      await request('POST', '/api/mcp/reload');
+      await loadServers();
+      setNotice({ ok: true, text: t('connectors.mcp.saved') });
+    });
+
+  const startImport = () =>
+    run(async () => {
+      if (pollRef.current !== null) window.clearInterval(pollRef.current);
+      pollRef.current = window.setInterval(() => {
+        void loadStatus().catch(() => undefined);
+      }, 1000);
+      try {
+        const raw = (await request('POST', '/api/import/opencode', {
+          dry_run: false,
+          include_config: true,
+        })) as { sessions_imported?: number; messages_imported?: number };
+        await loadStatus();
+        setNotice({
+          ok: true,
+          text: t('connectors.import.done', {
+            sessions: raw.sessions_imported ?? 0,
+            messages: raw.messages_imported ?? 0,
+          }),
+        });
+      } finally {
+        if (pollRef.current !== null) window.clearInterval(pollRef.current);
+        pollRef.current = null;
+      }
+    });
+
+  const scanImport = () =>
+    run(async () => {
+      const raw = (await request('POST', '/api/import/opencode', {
+        dry_run: true,
+        include_config: false,
+      })) as { sessions_scanned?: number; messages_scanned?: number };
+      const sessions = raw.sessions_scanned ?? 0;
+      const messages = raw.messages_scanned ?? 0;
+      setNotice({
+        ok: true,
+        text: t('connectors.import.scanned', { sessions, messages }),
+      });
+    });
+
+  return (
+    <div className="settings-page" data-testid="settings-page">
+      <header className="settings-head">
+        <div className="settings-head-copy">
+          <h1 className="settings-title">{t('settings.title')}</h1>
+          <p className="settings-subtitle">{t('settings.subtitle')}</p>
+        </div>
+        <div className="settings-head-actions">
+          <button
+            type="button"
+            className="btn small ghost"
+            data-testid="settings-back"
+            onClick={() => navigate(homePath)}
+          >
+            ← {t('settings.back')}
+          </button>
+        </div>
+      </header>
+
+      <div className="settings-layout">
+        {/* Left rail: exactly three shortcuts (配对 / 语言 / 主题). The five
+            content sections live in the content column, never in this rail. */}
+        <nav className="settings-rail" aria-label={t('settings.railAria')} data-testid="settings-rail">
+          <button
+            type="button"
+            className="settings-quick settings-quick-button"
+            data-testid="settings-quick-pairing"
+            title={t('settings.quick.pairingHint')}
+            onClick={() => onOpenPairing?.()}
+          >
+            <span className="settings-quick-glyph" aria-hidden="true">
+              ⇄
+            </span>
+            <span className="settings-quick-label">{t('settings.quick.pairing')}</span>
+            <span className="settings-quick-hint">{t('settings.quick.pairingHint')}</span>
+          </button>
+          <div className="settings-quick" data-testid="settings-quick-language">
+            <span className="settings-quick-head">
+              <span className="settings-quick-glyph" aria-hidden="true">
+                文
+              </span>
+              <span className="settings-quick-label">{t('settings.quick.language')}</span>
+            </span>
+            <LangToggle />
+          </div>
+          <div className="settings-quick" data-testid="settings-quick-theme">
+            <span className="settings-quick-head">
+              <span className="settings-quick-glyph" aria-hidden="true">
+                ◐
+              </span>
+              <span className="settings-quick-label">{t('settings.quick.theme')}</span>
+            </span>
+            <ThemeToggle />
+          </div>
+        </nav>
+
+        <section className="settings-content" aria-label={t('settings.title')}>
+          <div className="settings-sections" role="tablist">
+            {SECTIONS.map((item) => {
+              const active = item.key === section;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={active ? 'settings-section-tab is-current' : 'settings-section-tab'}
+                  data-testid={`settings-tab-${item.key}`}
+                  onClick={() => setSection(item.key)}
+                >
+                  {t(item.labelKey)}
+                </button>
+              );
+            })}
+          </div>
+
+          {notice && (
+            <p className={notice.ok ? 'connectors-notice is-ok' : 'connectors-notice is-error'}>
+              {notice.text}
+            </p>
+          )}
+
+          <div className="settings-body" data-testid={`settings-section-${section}`}>
+            {section === 'appearance' && (
+              <div className="connectors-body">
+                <div className="settings-row">
+                  <div className="settings-row-text">
+                    <span className="settings-row-label">{t('settings.appearance.theme')}</span>
+                    <span className="muted small">{t('settings.appearance.themeHint')}</span>
+                  </div>
+                  <ThemeToggle />
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row-text">
+                    <span className="settings-row-label">{t('settings.appearance.language')}</span>
+                    <span className="muted small">{t('settings.appearance.languageHint')}</span>
+                  </div>
+                  <LangToggle />
+                </div>
+                <div className="settings-row" data-testid="settings-retention-row">
+                  <div className="settings-row-text">
+                    <span className="settings-row-label">{t('settings.localRetention.title')}</span>
+                    <span className="muted small">{t('settings.localRetention.hint')}</span>
+                    {retention.fallback === 'invalid' && (
+                      <span className="settings-inline-note is-warn">
+                        {t('settings.localRetention.invalidFallback', {
+                          months:
+                            typeof retention.value === 'number'
+                              ? retention.value
+                              : RETENTION_DEFAULT_MONTHS,
+                        })}
+                      </span>
+                    )}
+                    {retention.value === 'permanent' && (
+                      <span className="settings-inline-note">
+                        {t('settings.localRetention.permanentHint')}
+                      </span>
+                    )}
+                    {retentionError && (
+                      <span className="settings-inline-note is-error" data-testid="retention-error">
+                        {retentionError}
+                      </span>
+                    )}
+                    {!retentionError && retentionNotice && (
+                      <span className="settings-inline-note" data-testid="retention-saved">
+                        {retentionNotice}
+                      </span>
+                    )}
+                  </div>
+                  <div className="settings-retention">
+                    <input
+                      type="number"
+                      className="settings-retention-input"
+                      min={RETENTION_MIN_MONTHS}
+                      step={1}
+                      inputMode="numeric"
+                      value={retention.draft}
+                      disabled={retention.value === 'permanent'}
+                      aria-label={t('settings.localRetention.title')}
+                      data-testid="retention-months"
+                      onChange={(event) => {
+                        setRetentionError(null);
+                        setRetentionNotice(null);
+                        setRetentionState((current) => ({ ...current, draft: event.target.value }));
+                      }}
+                      onBlur={() => {
+                        if (retention.draft.trim() !== '') void applyRetention(retention.draft);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter') return;
+                        event.preventDefault();
+                        void applyRetention(retention.draft);
+                      }}
+                    />
+                    <label className="settings-retention-permanent">
+                      <input
+                        type="checkbox"
+                        checked={retention.value === 'permanent'}
+                        data-testid="retention-permanent"
+                        onChange={(event) => {
+                          void applyRetention(
+                            event.target.checked
+                              ? RETENTION_PERMANENT
+                              : retention.draft.trim() || RETENTION_DEFAULT_MONTHS,
+                          );
+                        }}
+                      />
+                      <span>{t('settings.localRetention.permanent')}</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {section === 'connectors' && (
+              <div className="connectors-body">
+                <div className="connectors-list">
+                  <div className="connectors-list-head">
+                    <span>{t('connectors.mcp.servers')}</span>
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      onClick={() => void run(loadServers)}
+                      disabled={busy}
+                    >
+                      {t('connectors.refresh')}
+                    </button>
+                  </div>
+                  {servers.length === 0 && (
+                    <p className="muted small">{t('connectors.mcp.empty')}</p>
+                  )}
+                  {servers.map((server) => (
+                    <div
+                      key={server.name}
+                      className={
+                        selected === server.name ? 'connectors-row is-current' : 'connectors-row'
+                      }
+                      data-testid={`mcp-server-${server.name}`}
+                    >
+                      <button
+                        type="button"
+                        className="connectors-row-main"
+                        onClick={() => void selectServer(server.name)}
+                      >
+                        <span className="connectors-row-name">{server.name}</span>
+                        <span className="connectors-row-meta">
+                          {server.state}
+                          {server.tool_count
+                            ? ` · ${server.tool_count} ${t('connectors.mcp.toolsUnit')}`
+                            : ''}
+                        </span>
+                        {server.error && <span className="connectors-row-error">{server.error}</span>}
+                      </button>
+                      <span className="connectors-row-actions">
+                        <button
+                          type="button"
+                          className="btn small ghost"
+                          disabled={busy}
+                          onClick={() => void serverAction(server.name, 'start')}
+                        >
+                          {t('connectors.mcp.start')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn small ghost"
+                          disabled={busy}
+                          onClick={() => void serverAction(server.name, 'stop')}
+                        >
+                          {t('connectors.mcp.stop')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn small ghost"
+                          disabled={busy}
+                          onClick={() => void serverAction(server.name, 'restart')}
+                        >
+                          {t('connectors.mcp.restart')}
+                        </button>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {selected && (
+                  <div className="connectors-detail">
+                    <h3>{t('connectors.mcp.tools')}</h3>
+                    {tools.length === 0 ? (
+                      <p className="muted small">{t('connectors.mcp.noTools')}</p>
+                    ) : (
+                      <ul className="connectors-tools">
+                        {tools.map((tool) => (
+                          <li key={tool.name}>
+                            <code>{tool.name}</code>
+                            {tool.description ? ` — ${tool.description}` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <h3>{t('connectors.mcp.logs')}</h3>
+                    <pre className="connectors-logs">
+                      {logs.join('\n') || t('connectors.mcp.noLogs')}
+                    </pre>
+                  </div>
+                )}
+
+                <div className="connectors-config">
+                  <h3>
+                    {t('connectors.mcp.config')} <code>{configPath}</code>
+                  </h3>
+                  {warnings.length > 0 && <p className="connectors-warn">{warnings.join(' · ')}</p>}
+                  <textarea
+                    className="connectors-config-raw"
+                    value={configRaw}
+                    spellCheck={false}
+                    onChange={(event) => setConfigRaw(event.target.value)}
+                    placeholder={'{\n  "mcpServers": {}\n}'}
+                    data-testid="mcp-config-raw"
+                  />
+                  <div className="modal-actions">
+                    <button
+                      type="button"
+                      className="btn small primary"
+                      disabled={busy}
+                      onClick={() => void saveConfig()}
+                    >
+                      {t('action.save')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {section === 'import' && (
+              <div className="connectors-body">
+                <p className="muted small">{t('connectors.import.body')}</p>
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn small ghost"
+                    disabled={busy}
+                    onClick={() => void scanImport()}
+                  >
+                    {t('connectors.import.scan')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn small primary"
+                    disabled={busy}
+                    onClick={() => void startImport()}
+                  >
+                    {t('connectors.import.run')}
+                  </button>
+                </div>
+                <dl className="connectors-status">
+                  <dt>{t('connectors.import.state')}</dt>
+                  <dd>
+                    {status?.running ? t('connectors.import.running') : t('connectors.import.idle')}
+                  </dd>
+                  <dt>{t('connectors.import.sessions')}</dt>
+                  <dd>{status?.processed_sessions ?? status?.counts?.sessions ?? 0}</dd>
+                  <dt>{t('connectors.import.messages')}</dt>
+                  <dd>{status?.processed_messages ?? status?.counts?.messages ?? 0}</dd>
+                </dl>
+              </div>
+            )}
+
+            {section === 'identity' && (
+              <div className="connectors-body">
+                <p className="muted small">{t('connectors.identity.body', { home: identityHome })}</p>
+                <div className="connectors-tabs">
+                  {['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md'].map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className={identityFile === name ? 'is-current' : ''}
+                      onClick={() => {
+                        setIdentityFile(name);
+                        setIdentityDraft(identityFiles[name] ?? '');
+                      }}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  className="connectors-config-raw"
+                  value={identityDraft}
+                  spellCheck={false}
+                  onChange={(event) => setIdentityDraft(event.target.value)}
+                  data-testid="identity-editor"
+                />
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn small primary"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        await request('PUT', '/api/identity', {
+                          file: identityFile,
+                          content: identityDraft,
+                        });
+                        setIdentityFiles((current) => ({
+                          ...current,
+                          [identityFile]: identityDraft,
+                        }));
+                        setNotice({ ok: true, text: t('connectors.identity.saved') });
+                      })
+                    }
+                  >
+                    {t('action.save')}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {section === 'service' && (
+              <div className="connectors-body">
+                <div className="connectors-tabs">
+                  {(['service', 'restart'] as const).map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className={logName === name ? 'is-current' : ''}
+                      onClick={() =>
+                        void run(async () => {
+                          await loadLogs(name);
+                        })
+                      }
+                    >
+                      {t('connectors.service.logName', { name })}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn small ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        await loadLogs(logName);
+                      })
+                    }
+                  >
+                    {t('connectors.refresh')}
+                  </button>
+                </div>
+                <pre className="connectors-logs" data-testid="service-logs">
+                  {logs.join('\n') || t('connectors.service.noLogs')}
+                </pre>
+                <h3>{t('connectors.service.workspaces')}</h3>
+                {localWorkspaces.length === 0 ? (
+                  <p className="muted small">{t('connectors.service.noWorkspaces')}</p>
+                ) : (
+                  <ul className="connectors-tools">
+                    {localWorkspaces.map((workspace) => (
+                      <li key={workspace.name}>
+                        <code>{workspace.name}</code>
+                        {workspace.active ? ` · ${t('connectors.service.active')}` : ''}
+                        {` · ${
+                          workspace.running
+                            ? t('connectors.service.running')
+                            : t('connectors.service.stopped')
+                        }`}
+                        {workspace.url ? ` · ${workspace.url}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn small ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      if (window.confirm(t('connectors.service.restartConfirm'))) {
+                        void run(async () => {
+                          await request('POST', '/api/service/restart', { wait: false });
+                          setNotice({ ok: true, text: t('connectors.service.restarting') });
+                        });
+                      }
+                    }}
+                  >
+                    {t('connectors.service.restart')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

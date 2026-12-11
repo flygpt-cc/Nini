@@ -124,6 +124,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '正在加载这段会话…',
     en: 'Loading this conversation…',
   },
+  // T656: 离线且本地没缓存这段会话 —— 明确文案，不是骨架转圈到永远。
+  'chat.offline.unsynced': {
+    zh: '离线：本地没有这段会话的缓存',
+    en: 'Offline: this conversation is not cached locally',
+  },
   'empty.messages': {
     zh: '还没有消息，发一条试试。',
     en: 'No messages yet — send one.',
@@ -1994,6 +1999,78 @@ export const MESSAGES: Record<string, Entry> = {
   'session.search.empty': {
     zh: '没有匹配的会话',
     en: 'No session matches',
+  },
+  // T651 — 本地搜索（按需索引 + 索引预算）的文案。搜索框原来的行为只是过滤
+  // 「已加载的行」，这里把「本地搜到的子集」和「联网搜全部」分开说清楚。
+  'session.search.localHeading': {
+    zh: '本地消息',
+    en: 'Local messages',
+  },
+  'session.search.all': {
+    zh: '联网搜索全部',
+    en: 'Search all online',
+  },
+  'session.search.allOffline': {
+    zh: '离线：无法联网搜索全部',
+    en: 'Offline: cannot search everything online',
+  },
+  'session.search.allUnsupported': {
+    zh: '当前服务不支持全量搜索',
+    en: 'This service does not support searching everything',
+  },
+  'session.search.allLoading': {
+    zh: '正在联网搜索…',
+    en: 'Searching online…',
+  },
+  'session.search.allFailed': {
+    zh: '联网搜索失败：{reason}',
+    en: 'Online search failed: {reason}',
+  },
+  'session.search.subsetEmpty': {
+    zh: '本地还没有同步任何会话',
+    en: 'No sessions synced locally yet',
+  },
+  'session.search.indexing': {
+    zh: '索引中 {percent}%',
+    en: 'Indexing {percent}%',
+  },
+  'session.search.degraded': {
+    zh: '部分会话超出索引预算，已改用关键字扫描',
+    en: 'Some sessions exceed the index budget and are scanned instead',
+  },
+  'session.search.tooShort': {
+    zh: '至少输入 {count} 个字符',
+    en: 'Type at least {count} characters',
+  },
+  'session.search.hitCount': {
+    zh: '本地 {count} 条',
+    en: '{count} local hits',
+  },
+  'session.search.budget': {
+    zh: '索引预算 {budget} · 已用 {used}（{measured}）',
+    en: 'Index budget {budget} · used {used} ({measured})',
+  },
+  'session.search.budgetNone': {
+    zh: '索引已用 {used}（无预算上限）',
+    en: 'Index used {used} (no ceiling)',
+  },
+  'session.local.synced': {
+    zh: '本地已同步 {count} 个会话',
+    en: '{count} sessions synced locally',
+  },
+  'session.local.offline': {
+    zh: '离线中：联网后可搜索更多',
+    en: 'Offline: reconnect to search more',
+  },
+  // T656: 离线且本地一条都没同步过 —— 明确文案，不是转圈/骨架。
+  'session.local.unsynced': {
+    zh: '离线：本地还没有可用的会话缓存',
+    en: 'Offline: no sessions cached locally yet',
+  },
+  // T656: 「加载更多 / 同步中」的非阻塞小圆点（title 文案）。
+  'session.sync.loading': {
+    zh: '正在同步更早的会话',
+    en: 'Syncing older sessions',
   },
   'session.filter.agentMenu': {
     zh: '选择 Agent',
@@ -4656,9 +4733,69 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '设置',
     en: 'Settings',
   },
+  'settings.back': {
+    zh: '返回控制台',
+    en: 'Back to console',
+  },
+  'settings.subtitle': {
+    zh: '配对、语言、主题与应用级设置都在这一页',
+    en: 'Pairing, language, theme and app-level settings in one page',
+  },
+  'settings.railAria': {
+    zh: '设置快捷项',
+    en: 'Settings shortcuts',
+  },
+  'settings.quick.pairing': {
+    zh: '配对',
+    en: 'Pairing',
+  },
+  'settings.quick.pairingHint': {
+    zh: '机器与配对码',
+    en: 'Machines & codes',
+  },
+  'settings.quick.language': {
+    zh: '语言',
+    en: 'Language',
+  },
+  'settings.quick.languageHint': {
+    zh: '立即切换',
+    en: 'Switches instantly',
+  },
+  'settings.quick.theme': {
+    zh: '主题',
+    en: 'Theme',
+  },
+  'settings.quick.themeHint': {
+    zh: '立即切换',
+    en: 'Switches instantly',
+  },
+  'settings.lang.zh': {
+    zh: '中文',
+    en: '中文',
+  },
+  'settings.lang.en': {
+    zh: 'English',
+    en: 'English',
+  },
   'settings.tab.appearance': {
     zh: '外观',
     en: 'Appearance',
+  },
+  'settings.tab.connectors': {
+    zh: '连接器',
+    en: 'Connectors',
+  },
+  'settings.tab.import': {
+    zh: '导入',
+    en: 'Import',
+  },
+  'settings.tab.identity': {
+    zh: '身份',
+    en: 'Identity',
+  },
+  'settings.tab.service': {
+    zh: '服务',
+    en: 'Service',
   },
   'settings.appearance.theme': {
     zh: '主题',
@@ -4675,6 +4812,34 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.appearance.languageHint': {
     zh: '界面语言，立即生效',
     en: 'UI language, applied immediately',
+  },
+  'settings.localRetention.title': {
+    zh: '本地保留期',
+    en: 'Local retention',
+  },
+  'settings.localRetention.hint': {
+    zh: '超过此期限未打开的会话正文会从本机清理（重开时重新同步）；已删除数据的墓碑另行按 7 天清理，不受此设置影响',
+    en: 'Transcripts not opened within this window are evicted from this device (they resync when reopened). Deletion tombstones are swept separately after 7 days, regardless of this setting',
+  },
+  'settings.localRetention.permanent': {
+    zh: '永久保留',
+    en: 'Keep permanently',
+  },
+  'settings.localRetention.permanentHint': {
+    zh: '不按时间清理会话正文；本地体积上限仍然生效',
+    en: 'Never evict by age; the local size cap still applies',
+  },
+  'settings.localRetention.belowMin': {
+    zh: '本地保留期不能少于 {min} 个月',
+    en: 'Local retention cannot be shorter than {min} months',
+  },
+  'settings.localRetention.invalidFallback': {
+    zh: '存储的保留期无效，已按 {months} 个月处理',
+    en: 'The stored retention was invalid; using {months} months',
+  },
+  'settings.localRetention.saved': {
+    zh: '已保存，立即生效',
+    en: 'Saved; applies immediately',
   },
   'connectors.short': {
     zh: '连接器',
@@ -4843,6 +5008,42 @@ export const MESSAGES: Record<string, Entry> = {
   'connectors.service.stopped': {
     zh: '未运行',
     en: 'stopped',
+  },
+
+  // ------------------------------------------------------------ §T659 底部三 tab
+  // key 与手机端同名同义。娱乐 / 创作 只有空态骨架：标题 + 一句「即将上线」，
+  // 没有任何真实功能，也不接后端。
+  'tabs.aria': {
+    zh: '主导航',
+    en: 'Main navigation',
+  },
+  'tabs.chat': {
+    zh: '对话',
+    en: 'Chat',
+  },
+  'tabs.entertainment': {
+    zh: '娱乐',
+    en: 'Entertainment',
+  },
+  'tabs.creation': {
+    zh: '创作',
+    en: 'Creation',
+  },
+  'entertainment.empty.title': {
+    zh: '娱乐功能即将上线',
+    en: 'Entertainment is coming soon',
+  },
+  'entertainment.empty.body': {
+    zh: '以后这里会有轻松的小游戏和轻娱乐内容，现在还没有开放。',
+    en: 'Casual games and light entertainment will live here. Nothing is open yet.',
+  },
+  'creation.empty.title': {
+    zh: '创作功能即将上线',
+    en: 'Creation is coming soon',
+  },
+  'creation.empty.body': {
+    zh: '以后这里会有图片、视频等创作工具，现在还没有开放。',
+    en: 'Image and video tools will live here. Nothing is open yet.',
   },
 };
 

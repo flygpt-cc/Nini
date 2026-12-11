@@ -4,12 +4,14 @@ import { useNavigate } from 'react-router-dom';
 
 import { listenDesktop } from '../lib/desktop';
 import { focusHostWindow, modeSwitchView } from '../lib/desktopMode';
+import { blankPane, DEFAULT_TAB, effectiveTab, NARROW_QUERY, type TabId } from '../lib/bottom-tabs';
 import { t } from '../lib/i18n';
 import { currentWindowMode, type WindowMode } from '../lib/mode';
 import { togglePanel, type PanelKind } from '../lib/panelTabs';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
+import { BottomTabs } from './BottomTabs';
 import { ConsoleLogWindow } from './ConsoleLogWindow';
 import { FavoritesWindow } from './FavoritesWindow';
 import { GitDiffWindow } from './GitDiffWindow';
@@ -24,7 +26,7 @@ import { RemoteSheet } from './RemoteSheet';
 import { SessionList } from './SessionList';
 import { StatusPill } from './StatusPill';
 import { TerminalPanel } from './TerminalPanel';
-import { SettingsDialog } from './SettingsDialog';
+import { SettingsPage } from './SettingsPage';
 import { Toasts } from './Toasts';
 
 type Panel = PanelKind;
@@ -145,7 +147,7 @@ function clampRightWidth(width: number): number {
   return Math.min(Math.max(Math.round(width), RIGHT_WIDTH_MIN), max);
 }
 
-export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}) {
+export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'settings' } = {}) {
   const navigate = useNavigate();
   // The layout itself owns plenty of `t()` copy (top bar, tabs, toasts); the
   // root App also subscribes, but re-rendering here keeps the shell in step even
@@ -166,7 +168,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
   // tablets start on the conversation and open the sheet/overlay on demand.
   // The insights view is session-independent: it never opens the right panel.
   const [panel, setPanel] = useState<Panel | null>(() =>
-    view === 'insights'
+    view !== 'chat'
       ? null
       : typeof window !== 'undefined' && window.matchMedia('(max-width: 1023.98px)').matches
         ? null
@@ -187,6 +189,17 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
   /** Terminal is mounted on first open and kept (see the right-body comment). */
   const [terminalMounted, setTerminalMounted] = useState(false);
   const isPhone = useMediaQuery(PHONE_QUERY);
+  /**
+   * §T659 底部三 tab（对话 / 娱乐 / 创作）。
+   *
+   * 只在窄屏（≤900px，与样式表里的 `@media (max-width: 900px)` 同一个断点）成立：
+   * `effectiveTab` 在宽屏永远给回 对话，所以 ≥901px 时不渲染空态面板、底栏也被 CSS
+   * 隐藏，桌面布局与改动前一致。切换只是本地 state，不调 `navigate()`。
+   */
+  const [tab, setTab] = useState<TabId>(DEFAULT_TAB);
+  const isNarrow = useMediaQuery(NARROW_QUERY);
+  const activeTab = effectiveTab(tab, isNarrow);
+  const blank = blankPane(activeTab);
   // The dragged width only applies to the desk layout: below 1024px the panel is
   // a sheet/overlay with its own width, and an inline width would break it.
   const isDesk = useMediaQuery('(min-width: 1024px)');
@@ -200,14 +213,25 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
   const [remotePrefill, setRemotePrefill] = useState<RemotePrefill | null>(null);
   /** 「远程机器」: the way back to an already-paired/open remote. */
   const [machinesOpen, setMachinesOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  // The composer's `/theme` command has no top-bar control to open any more:
-  // it opens Settings on the appearance tab instead.
+  // T658 — Settings is a page (`/settings`), not a modal. The composer's
+  // `/theme` command lands here on the appearance section.
+  const settingsPath = mode === 'mock' ? '/settings?mock=1' : '/settings';
+  const openSettings = useCallback(
+    (tab?: string) => {
+      if (!tab) {
+        navigate(settingsPath);
+        return;
+      }
+      const separator = settingsPath.includes('?') ? '&' : '?';
+      navigate(`${settingsPath}${separator}tab=${tab}`);
+    },
+    [navigate, settingsPath],
+  );
   useEffect(() => {
-    const open = () => setSettingsOpen(true);
+    const open = () => openSettings('appearance');
     window.addEventListener('nini:open-appearance', open);
     return () => window.removeEventListener('nini:open-appearance', open);
-  }, []);
+  }, [openSettings]);
   const favoritesCount = useStore((state) => state.favorites.length);
   const setFavoritesOpen = useStore((state) => state.setFavoritesOpen);
 
@@ -458,10 +482,16 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
           title={
             view === 'insights'
               ? t('insights.title')
-              : (activeSession?.title ?? t('app.openSessions'))
+              : view === 'settings'
+                ? t('settings.title')
+                : (activeSession?.title ?? t('app.openSessions'))
           }
         >
-          {view === 'insights' ? t('insights.title') : (activeSession?.title ?? t('app.noSession'))}
+          {view === 'insights'
+            ? t('insights.title')
+            : view === 'settings'
+              ? t('settings.title')
+              : (activeSession?.title ?? t('app.noSession'))}
         </span>
 
         {/* identity: role switch + one merged identity chip (no duplicate badges) */}
@@ -510,7 +540,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
             className="btn small ghost topbar-settings"
             data-testid="settings-open"
             title={t('settings.short')}
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettings()}
           >
             ⚙ {t('settings.short')}
           </button>
@@ -539,7 +569,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
         </div>
       )}
 
-      <div className="main">
+      <div className="main" style={blank ? { display: 'none' } : undefined}>
         {/* Kept mounted so the 180ms fade can play in both directions; below
             1024px the CSS makes it a fixed scrim, above it stays `display:none`. */}
         <div
@@ -554,7 +584,13 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
           <SessionList onPick={() => setDrawerOpen(false)} onClose={() => setDrawerOpen(false)} />
         </aside>
         <main className="chat-col">
-          {view === 'insights' ? <InsightsPage /> : <ChatView panel={panel} onPanel={openPanel} />}
+          {view === 'insights' ? (
+            <InsightsPage />
+          ) : view === 'settings' ? (
+            <SettingsPage onOpenPairing={() => openPairingForm()} />
+          ) : (
+            <ChatView panel={panel} onPanel={openPanel} />
+          )}
         </main>
         {view === 'chat' && panel !== null && (
           <>
@@ -621,6 +657,28 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
         )}
       </div>
 
+      {/* §T659 娱乐 / 创作：只有空态，没有列表、没有请求。只在窄屏且切到该 tab
+          时渲染；对话的控制台仍然挂在上面（`display: none`），所以切回来会话与
+          滚动位置都还在。 */}
+      {blank !== null && (
+        <section
+          className="tab-blank"
+          role="tabpanel"
+          aria-label={t(blank.labelKey)}
+          data-testid="tab-blank"
+          data-tab={blank.id}
+        >
+          <span className="tab-blank-glyph" aria-hidden="true">
+            {blank.glyph}
+          </span>
+          <h2 className="tab-blank-title">{t(blank.titleKey)}</h2>
+          <p className="tab-blank-body">{t(blank.bodyKey)}</p>
+        </section>
+      )}
+
+      {/* 三 tab 常驻（窄屏）。宽屏由 CSS 收起，DOM 里不参与布局。 */}
+      <BottomTabs active={activeTab} onChange={setTab} />
+
       <PermissionModal />
       <ConsoleLogWindow />
       <GitPanel />
@@ -634,7 +692,6 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
         onOpenPairing={openPairingForm}
       />
       <RemoteSheet open={remoteOpen} onClose={closeRemoteSheet} prefill={remotePrefill} />
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

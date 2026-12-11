@@ -7,15 +7,27 @@ import { HostSetup } from './components/HostSetup';
 import { loadConnection } from './lib/api';
 import { desktopBoot } from './lib/desktop';
 import { t } from './lib/i18n';
+import { startLocal } from './lib/localBoot';
+import { retentionPolicyInput } from './lib/retentionSetting';
 import { startShadow } from './lib/shadowBoot';
 import { useLang } from './lib/useLang';
 import { useStore } from './store/useStore';
 
 function Connecting({ label }: { label: string }) {
+  // T656 — the last whole-screen spinner in the console. The boot gate has no
+  // data source yet (the local database's name needs `server_id`, i.e. this very
+  // request), so there is nothing truthful to fill it with; a light skeleton
+  // beats a blocking spinner and matches the rest of the console's first paint.
   return (
     <div className="connect">
-      <div className="connect-card centered">
-        <span className="spinner" aria-hidden="true" />
+      <div className="connect-card centered boot-skeleton" role="status" aria-label={label}>
+        <span className="boot-skeleton-mark" aria-hidden="true">
+          n
+        </span>
+        <div className="boot-skeleton-lines" aria-hidden="true">
+          <span className="file-skeleton-row" />
+          <span className="file-skeleton-row is-short" />
+        </div>
         <p className="muted">{label}</p>
       </div>
     </div>
@@ -23,7 +35,7 @@ function Connecting({ label }: { label: string }) {
 }
 
 /** Boots the connection (mock or saved live config) and guards the console route. */
-function Shell({ view }: { view: 'chat' | 'insights' }) {
+function Shell({ view }: { view: 'chat' | 'insights' | 'settings' }) {
   const [params] = useSearchParams();
   // `?mock=1` must work with the plain query string (what users type), not only
   // with router-owned search params, so check both.
@@ -75,6 +87,36 @@ function Shell({ view }: { view: 'chat' | 'insights' }) {
     });
   }, [mock, status]);
 
+  // 本地读数据层（片 1）：**默认开启**，显式 `localStorage['nini.dataLayer'] =
+  // 'off'` 才关闭（`'shadow'` 只跑影子、读仍走旧路径）。与影子层同构：连接成功
+  // 拿到 server_id 之后启动一次，动态 import + 开 `nini-client-<accountKey>`；
+  // 任何一步失败都只 console.warn 一次并降级回网络读，绝不影响渲染与请求。
+  // `lastSeq` 作为锚点：本地库落后于接入位置时前进到该位置（覆盖率标记）。
+  useEffect(() => {
+    if (mock || status !== 'connected') return;
+    const state = useStore.getState();
+    void startLocal({
+      serverId: state.server?.server_id ?? null,
+      anchorSeq: state.lastSeq,
+      // T655: the user's local retention rides into the policy the database
+      // opens with (the only moment the layer reads it). A later change is
+      // applied by `pruneLocalBodies`/`setLocalRetention` — no reload.
+      syncPolicy: retentionPolicyInput(),
+    }).then((result) => {
+      if (result.status !== 'running') return;
+      // T656: the list painted before the database opened (memory snapshot /
+      // skeleton). Reconcile with the database now — merge local rows by
+      // `updated_at`, then re-save the snapshot. Local read only, no request.
+      void useStore.getState().reconcileLocalSessions();
+      // T654: the first list page predates the database, so it is written now
+      // (summary only, no request); then the cache counters and one eviction
+      // pass (retention + size) run without blocking paint.
+      void useStore.getState().primeLocalSummaries();
+      void useStore.getState().refreshLocalSync();
+      void useStore.getState().pruneLocalBodies();
+    });
+  }, [mock, status]);
+
   if (needsProject) return <HostSetup />;
 
   // A failed *bootstrap* (no transport) goes back to the connect form. A live
@@ -102,6 +144,9 @@ export default function App() {
       <Routes>
         <Route path="/connect" element={<ConnectPage />} />
         <Route path="/insights" element={<Shell view="insights" />} />
+        {/* T658 — Settings is a page: deep-linkable, and the browser's back
+            button leaves it exactly like any other route in the console. */}
+        <Route path="/settings" element={<Shell view="settings" />} />
         <Route path="/" element={<Shell view="chat" />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

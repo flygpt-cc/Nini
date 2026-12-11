@@ -4,8 +4,15 @@
     "types": ["vite/client"],
     "paths": {
       "@nini/sdk-ts": ["../../packages/nini-sdk-ts/src/index.ts"],
-      "@nini/client-data": ["../../packages/nini-client-data/src/index.ts"]
+      "@nini/client-data": ["../../packages/nini-client-data/src/index.ts"],
+      "@nini/client-data/sqlite": ["../../packages/nini-client-data/src/entries/sqlite-node.ts"],
+      "@nini/client-data/sqlite/executor": [
+        "../../packages/nini-client-data/src/infrastructure/sqlite/executor.ts"
+      ],
+      "@nini/client-data/storage-sqlite": [
+        "../../packages/nini-client-data/src/infrastructure/storage-sqlite.ts"
+      ]
     }
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "scripts/sqlite-wasm-smoke", "vite.config.ts"]
 }

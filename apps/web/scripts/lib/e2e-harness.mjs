@@ -90,6 +90,9 @@ const MIME = {
   '.woff2': 'font/woff2',
   '.json': 'application/json',
   '.map': 'application/json',
+  // SQLite WASM (`apps/web/src/lib/sqliteWasm`) is fetched as a binary asset;
+  // `WebAssembly.instantiateStreaming` rejects a wrong type outright.
+  '.wasm': 'application/wasm',
 };
 
 /**

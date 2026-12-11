@@ -113,6 +113,62 @@ export function outboundFilePartId(messageId: string, index: number): string {
   return `${messageId}:a${index}`;
 }
 
+/** One document the local database materialises before the send. */
+export interface OutboundLocalRow {
+  store: 'messages' | 'parts';
+  doc: Record<string, unknown>;
+}
+
+/**
+ * Slice 2 (local write path): the optimistic message + parts, as the local
+ * database's own documents (`session_id`, not `session`).
+ *
+ * The temporary id is `entry.id` (`local:<uuid>`); `ackWrite` removes exactly
+ * these rows when the server names the message, so one send can never leave a
+ * second row behind. `session_id` is carried because the local read path filters
+ * per session.
+ */
+export function outboundLocalRows(entry: OutboundMessage): OutboundLocalRow[] {
+  const rows: OutboundLocalRow[] = [
+    {
+      store: 'messages',
+      doc: {
+        id: entry.id,
+        session_id: entry.session,
+        role: 'user',
+        created_at: entry.created_at,
+        status: 'completed',
+        parts: null,
+      },
+    },
+  ];
+  if (entry.text) {
+    rows.push({
+      store: 'parts',
+      doc: {
+        id: optimisticPartId(entry.id),
+        message_id: entry.id,
+        session_id: entry.session,
+        type: 'text',
+        text: entry.text,
+      },
+    });
+  }
+  (entry.attachments ?? []).forEach((attachment, index) => {
+    rows.push({
+      store: 'parts',
+      doc: {
+        id: outboundFilePartId(entry.id, index),
+        message_id: entry.id,
+        session_id: entry.session,
+        type: 'file',
+        state: attachmentState(attachment),
+      },
+    });
+  });
+  return rows;
+}
+
 export interface CreateOutboundInput {
   id: string;
   session: string;

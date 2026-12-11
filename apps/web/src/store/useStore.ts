@@ -45,6 +45,7 @@ import {
   parseSession,
   parseSnapshot,
   rec,
+  str,
   type SessionsPage,
 } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
@@ -92,6 +93,35 @@ import {
 } from '../lib/gitPanel';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
+import {
+  historyToLocalWrite,
+  localBundleToHistory,
+  localSessionRowsToList,
+} from '../lib/localRead';
+import {
+  dedupeLocalHits,
+  emptyLocalSearchState,
+  groupLocalHits,
+  parseRemoteSearch,
+  type LocalSearchState,
+} from '../lib/localSearch';
+import {
+  localRead,
+  localWrite,
+  publishLocalFrame,
+  type LocalReadProvider,
+  type LocalWriteProvider,
+} from '../lib/localTap';
+import {
+  readRetention,
+  saveRetention,
+  type RetentionSaveResult,
+} from '../lib/retentionSetting';
+import {
+  clearSessionSnapshot,
+  loadSessionSnapshot,
+  saveSessionSnapshot,
+} from '../lib/sessionSnapshot';
 import { publishShadowFrame } from '../lib/shadowTap';
 import { useLoopStore } from './loop';
 import {
@@ -171,11 +201,13 @@ import {
   incomingFrames,
   insertOutboundRow,
   newLocalMessageId,
+  outboundLocalRows,
   reconcileIncoming,
   removeOutboundRow,
   renameOutboundRow,
   restoreOutboundRows,
   updateOutboundRow,
+  type OutboundMessage,
   type OutboundStatus,
 } from './outbound';
 
@@ -277,6 +309,73 @@ export interface WebStore extends DataState {
    * 新首屏落地（或失败）再置回 `true`。
    */
   sessionsHydrated: boolean;
+  /**
+   * T656 — the connection scope the current list belongs to
+   * (`direct:<url>` / `relay:<url>` / `mock`). It is the key of the sidebar's
+   * in-memory / `sessionStorage` snapshot, so a list painted before the first
+   * page landed can never be borrowed by another service.
+   */
+  scope: string | null;
+  /**
+   * T656 — re-read the local database for the current scope and merge it into
+   * the list, then persist the merged list as the snapshot. Called once after
+   * the local layer opened (the database only exists after `/api/info`), which
+   * is the 「DB 打开后对账」 half of the memory-first paint. Local read only: no
+   * network request.
+   */
+  reconcileLocalSessions(): Promise<void>;
+  /**
+   * T654 — what the local cache actually holds (`null` = no local layer).
+   * `sessions` counts conversations with a **body** on disk, not list rows: it
+   * is the number an offline user may open without a network. The sidebar's
+   * empty/search-empty states print it, so 「搜不到」 is never mistaken for
+   * 「不存在」.
+   */
+  localSync: { sessions: number; bytes: number } | null;
+  /** Re-read the local cache counters (never throws; silent when off). */
+  refreshLocalSync(): Promise<void>;
+  /**
+   * T651 — local search over the **synced subset** (`null` = no local layer or
+   * an older layer without the search surface). `hits`/`groups` are the local
+   * FTS5 page (or the budget-degraded substring scan), never the whole history:
+   * 「联网搜索全部」 is a separate action the user triggers.
+   */
+  localSearch: LocalSearchState | null;
+  /** Query the local index. Debounced by the caller; no network, ever. */
+  searchLocal(query: string): Promise<void>;
+  /** Clear hits; keeps the capability and the index indicator. */
+  resetLocalSearch(): void;
+  /** Re-read the non-blocking 「索引中 N%」 state (never throws). */
+  refreshLocalIndex(): Promise<void>;
+  /** Ask the on-demand indexer for one session. Fire-and-forget, no build wait. */
+  requestLocalIndex(sessionId: string): void;
+  /**
+   * T651 — 「联网搜索全部」: ask the **service** for the whole history. Never
+   * writes the local index (a full-history index is exactly what this slice
+   * refuses to build). Offline ⇒ an explicit reason, never a silent no-op.
+   */
+  searchAllRemote(query: string): Promise<void>;
+  /**
+   * T654 — write the **currently loaded list rows** as summaries. The boot uses
+   * it once, after the local layer opened: the first page was fetched before
+   * the database existed, so without this a fresh cache would offer an empty
+   * offline list until the next reconnect. No network request.
+   */
+  primeLocalSummaries(): Promise<void>;
+  /**
+   * T654 — run one eviction pass and reset the loaded state of every evicted
+   * conversation, so opening it again goes through `hydrate` (a cache miss
+   * refills from the service). Returns how many conversations were evicted.
+   */
+  pruneLocalBodies(): Promise<number>;
+  /**
+   * T655 — write the local retention setting and make it apply **in this run**:
+   * the layer's policy is fixed at `open()`, so the new value is handed to one
+   * eviction pass instead of restarting the database (no reload, no blank
+   * transcript). `< 3` is rejected and nothing is written — the package's
+   * 3-month clamp is a backstop, never the answer the user sees.
+   */
+  setLocalRetention(value: string | number): Promise<RetentionSaveResult>;
   /**
    * `GET /api/projects` — **`null` means “this daemon has no project picker”**
    * (no `projects.list` capability, old service, or the read has not landed).
@@ -783,7 +882,7 @@ function exposeStats(): void {
   };
 }
 
-const emptyData: Omit<DataState, 'lastSeq'> = {
+const emptyData: Omit<DataState, 'lastSeq' | 'scope'> = {
   sessions: {},
   sessionOrder: [],
   pinnedIds: [],
@@ -835,6 +934,14 @@ const INITIAL_PAGE = 100;
 const OLDER_PAGE = 50;
 /** Session list: 30 rows on first paint, 30 more per scroll-to-bottom. */
 const SESSION_PAGE = 30;
+/**
+ * T651 — how many local hits one page shows. The local page is one FTS query;
+ * 30 is the same size as a list page, so the sidebar's result block never
+ * renders more rows than the list above it.
+ */
+const LOCAL_SEARCH_LIMIT = 30;
+/** 「联网搜索全部」 page size — the service's own result window. */
+const REMOTE_SEARCH_LIMIT = 25;
 /**
  * `host + session → probe` for the git panel. One cheap `rev-parse` per session
  * per connection: switching back to a conversation never re-runs git discovery,
@@ -909,6 +1016,195 @@ const GIT_FETCH_INTERVAL_MS = 60_000;
 /** Sessions whose first page is being read right now (single-flight per id). */
 const historyHydrating = new Set<string>();
 
+/* ------------------------------------------------------- local read path */
+
+/**
+ * Providers we already warned about. One `console.warn` per provider (i.e. per
+ * boot), not per read: a broken local database must not turn every session
+ * switch into a console line, and a *new* provider (after a reconnect) deserves
+ * its own warning. The store never throws because of this.
+ */
+const warnedLocalProviders = new WeakSet<object>();
+
+/**
+ * T656 — scopes whose memory snapshot was already painted **in this page load**.
+ *
+ * The snapshot exists for exactly one window: the first connect after the page
+ * loaded, when `/api/info` is in flight and the local database (whose name needs
+ * `server_id`) is not open yet. Painting it again on a later reconnect would be
+ * a second, stale source of truth — the database read (`fillSessionsFromLocal`)
+ * and the network page own that moment. One paint per scope per page load is
+ * also what keeps a reconnected console honest: after `disconnect()` the list is
+ * cleared, and only a real read fills it.
+ */
+const snapshotPaintedScopes = new Set<string>();
+
+function warnLocalOnce(provider: object, error: unknown): void {
+  if (warnedLocalProviders.has(provider)) return;
+  warnedLocalProviders.add(provider);
+  console.warn('[nini-local] 本地读路径失败，本次连接已回退到网络读', error);
+}
+
+/** Same rule for the write seam: one warning per layer, never per action. */
+const warnedLocalWriters = new WeakSet<object>();
+
+function warnLocalWriteOnce(writer: object, error: unknown, where = 'write'): void {
+  if (warnedLocalWriters.has(writer)) return;
+  warnedLocalWriters.add(writer);
+  console.warn(`[nini-local] 本地写路径失败（${where}），本次连接已回退到纯网络写`, error);
+}
+
+/**
+ * T656 — remember the accepted list for this scope.
+ *
+ * Called after every set() that changed the rows (first page, older page, local
+ * fill, rename / pin / delete / create), so the next cold frame paints what the
+ * user last saw. Empty list ⇒ the snapshot is dropped (a deleted or filtered-out
+ * row must not resurrect from it).
+ */
+function persistSessionSnapshot(state: {
+  scope: string | null;
+  sessions: Record<string, Session>;
+  sessionOrder: string[];
+  pinnedIds: string[];
+}): void {
+  if (!state.scope) return;
+  const rows = state.sessionOrder
+    .map((id) => state.sessions[id])
+    .filter((row): row is Session => Boolean(row));
+  if (rows.length === 0) {
+    clearSessionSnapshot(state.scope);
+    return;
+  }
+  saveSessionSnapshot(state.scope, {
+    sessions: rows,
+    pinnedIds: state.pinnedIds,
+    order: state.sessionOrder,
+  });
+}
+
+/**
+ * One local conversation, or `null` = 「本地没有内容，去网络读」.
+ *
+ * A session **row** without messages is a miss on purpose: a row can exist from
+ * a `session.created` frame whose messages never landed, and rendering it as a
+ * loaded transcript would pin an empty conversation to the screen (`/snapshot`
+ * would never be asked for). Only real message rows count as a hit.
+ */
+async function readLocalHistory(
+  sessionId: string,
+): Promise<{ provider: LocalReadProvider; messages: Message[]; parts: Part[] } | null> {
+  const provider = localRead();
+  if (!provider) return null;
+  try {
+    const bundle = await provider.readSession(sessionId);
+    if (!bundle) return null;
+    const history = localBundleToHistory(bundle, sessionId);
+    if (history.messages.length === 0) return null;
+    // T651: reading a session locally is exactly the browser's on-demand index
+    // trigger. Fire-and-forget — the build runs in background segments, so the
+    // transcript below paints without waiting for it.
+    const request = provider.requestIndex;
+    if (request) {
+      try {
+        void Promise.resolve(request(sessionId)).catch(() => undefined);
+      } catch {
+        // An index request can never fail a read.
+      }
+    }
+    return { provider, messages: history.messages, parts: history.parts };
+  } catch (error) {
+    warnLocalOnce(provider, error);
+    return null;
+  }
+}
+
+/**
+ * The partial state a transcript read from local storage produces.
+ *
+ * `history.hasMore: false` is honest and deliberate: the local database does not
+ * know the server's window position, and `loadOlder` would use
+ * `oldestSeq ?? messages[0]` as the `before=` cursor — a message id, which the
+ * service does not accept. Paging stays off for this view until the next
+ * foreground `refreshActiveTail()` re-reads the server page (which restores
+ * `hasMore`/`oldestSeq`), and no request is made just to learn the cursor now.
+ */
+function localHistoryState(
+  state: DataState,
+  id: string,
+  history: { messages: Message[]; parts: Part[] },
+) {
+  return {
+    ...mergeHistory(state, id, history.messages, history.parts),
+    historyLoaded: { ...state.historyLoaded, [id]: true },
+    history: { ...state.history, [id]: { hasMore: false, oldestSeq: null, loading: false } },
+  };
+}
+
+/**
+ * Back-fill what the service just returned into the local database.
+ *
+ * **Local write only** — no outbox, no gateway, no request: the service stays
+ * the single writer of user intent. Fire-and-forget by design (the console must
+ * not wait for IndexedDB), and a failure is one warning, never a toast.
+ */
+function backfillLocal(state: DataState, id: string): void {
+  const provider = localRead();
+  if (!provider) return;
+  const messages = (state.messages[id] ?? [])
+    .map((mid) => state.messageById[mid])
+    .filter((message): message is Message => Boolean(message));
+  if (messages.length === 0) return;
+  // Every part of every message written, in message order — `mergeHistory` keeps
+  // one order per message, so this cannot duplicate a part.
+  const parts = messages
+    .flatMap((message) => (state.parts[message.id] ?? []).map((pid) => state.partById[pid]))
+    .filter((part): part is Part => Boolean(part));
+  void provider
+    .writeSession(
+      historyToLocalWrite({
+        session: state.sessions[id] ?? null,
+        messages,
+        parts,
+      }),
+    )
+    .catch((error: unknown) => warnLocalOnce(provider, error));
+}
+
+/**
+ * T654 — **list pages sync summaries only**.
+ *
+ * The page the user just saw is written as `sessions` rows and nothing else: no
+ * `/snapshot`, no `/messages`, no messages/parts rows. The body arrives when the
+ * conversation is opened (`selectSession`), which is what keeps a 75-session
+ * sidebar from pulling 75 transcripts.
+ *
+ * Awaited (not fire-and-forget) because the caller is a page load and 30 small
+ * rows are cheap; a failure is one warn and the network behaviour is unchanged.
+ */
+async function syncSummaryPage(rows: ReadonlyArray<Session>): Promise<void> {
+  const provider = localRead();
+  if (!provider?.writeSummaries) return;
+  const docs = rows
+    .map((row) => row as unknown as Record<string, unknown>)
+    .filter((row) => typeof row.id === 'string' && row.id);
+  if (docs.length === 0) return;
+  try {
+    await provider.writeSummaries(docs);
+  } catch (error) {
+    warnLocalOnce(provider, error);
+  }
+}
+
+/**
+ * T654 — one conversation was opened from the local cache: stamp the access so
+ * retention counts *use*, not just server updates. Fire-and-forget: the stamp is
+ * advisory and must never delay a render.
+ */
+function touchLocalSession(provider: LocalReadProvider, id: string): void {
+  if (!provider.touchSession) return;
+  void provider.touchSession(id).catch((error: unknown) => warnLocalOnce(provider, error));
+}
 
 /** In-flight probes by `gitProbeKey`: two rapid switches share one request. */
 const gitProbePending = new Map<string, Promise<GitProbe | null>>();
@@ -1564,6 +1860,160 @@ export const useStore = create<WebStore>()((set, get) => {
     if (text) set({ draftRefill: { sessionId, text, nonce: Date.now() } });
   };
 
+  /* --------------------------------------------------- local write path */
+
+  /**
+   * Fire-and-forget local write. **Never** awaited by the UI, never throws into
+   * an action, one warning per layer: with a broken local database the console
+   * must behave exactly like the plain network build.
+   */
+  const localWriteOnce = (
+    where: string,
+    run: (writer: LocalWriteProvider) => Promise<unknown>,
+  ): void => {
+    const writer = localWrite();
+    if (!writer) return;
+    try {
+      void run(writer).catch((error: unknown) => warnLocalWriteOnce(writer, error, where));
+    } catch (error) {
+      warnLocalWriteOnce(writer, error, where);
+    }
+  };
+
+  /** The canonical user-message row written in place of the temporary one. */
+  const localMessageRow = (entry: OutboundMessage, serverId: string) => ({
+    store: 'messages' as const,
+    doc: {
+      id: serverId,
+      session_id: entry.session,
+      role: 'user',
+      created_at: entry.created_at,
+      status: 'completed',
+      parts: null,
+    },
+  });
+
+  /**
+   * Local-first half of a send: rows **and** the outbox intent, before the
+   * request leaves. Awaited by `sendTo` (the strict §7.2 order) but wrapped so a
+   * local failure only warns — it can never stop the message.
+   */
+  const enqueuePromptLocal = async (entry: OutboundMessage): Promise<void> => {
+    const writer = localWrite();
+    if (!writer) return;
+    try {
+      await writer.enqueueWrite({
+        kind: 'prompt',
+        local_id: entry.id,
+        session_id: entry.session,
+        client_request_id: entry.clientRequestId,
+        payload: {
+          text: entry.text,
+          ...(entry.attachments && entry.attachments.length > 0
+            ? { attachments: entry.attachments }
+            : {}),
+        },
+        rows: outboundLocalRows(entry),
+      });
+    } catch (error) {
+      warnLocalWriteOnce(writer, error);
+    }
+  };
+
+  /** Ack: the temporary message row is renamed to the server id (one row). */
+  const ackPromptLocal = (entry: OutboundMessage, serverId: string): void => {
+    localWriteOnce('ackWrite', (writer) =>
+      writer.ackWrite(entry.id, {
+        server_id: serverId,
+        rows: [localMessageRow(entry, serverId)],
+      }),
+    );
+  };
+
+  /** The prompt moved into the FIFO (`202`): the local message row is withdrawn. */
+  const settlePromptLocal = (entry: OutboundMessage): void => {
+    localWriteOnce('settleWrite', (writer) => writer.settleWrite(entry.id));
+  };
+
+  /** Failure / refusal: drop the optimistic rows (the UI keeps its own copy). */
+  const rejectPromptLocal = (entry: OutboundMessage, reason: unknown): void => {
+    localWriteOnce('rejectWrite', (writer) => writer.rejectWrite(entry.id, reason));
+  };
+
+  /**
+   * Rename / pin / delete, local-first: the session row (or tombstone) is
+   * written **with** the intent, so a reload while offline still shows what the
+   * user asked for. `base` is the row to restore if the service refuses.
+   */
+  const enqueueSessionLocal = async (input: {
+    kind: 'rename' | 'pin' | 'delete';
+    id: string;
+    base: Session;
+    doc: Session;
+    payload: Record<string, unknown>;
+  }): Promise<void> => {
+    const writer = localWrite();
+    if (!writer) return;
+    try {
+      await writer.enqueueWrite({
+        kind: input.kind,
+        local_id: input.id,
+        session_id: input.id,
+        payload: input.payload,
+        rows: [{ store: 'sessions', doc: { ...input.doc } }],
+        base: { ...input.base },
+      });
+    } catch (error) {
+      warnLocalWriteOnce(writer, error);
+    }
+  };
+
+  /** Ack: the server's session row replaces the optimistic one. */
+  const ackSessionLocal = (id: string, session?: Session | null): void => {
+    localWriteOnce('ackWrite', (writer) =>
+      writer.ackWrite(id, {
+        server_id: id,
+        ...(session
+          ? { rows: [{ store: 'sessions', doc: { ...session } as unknown as Record<string, unknown> }] }
+          : {}),
+      }),
+    );
+  };
+
+  /** Refusal / failure: restore the row before the intent (or un-tombstone). */
+  const rejectSessionLocal = (id: string, reason: unknown): void => {
+    localWriteOnce('rejectWrite', (writer) => writer.rejectWrite(id, reason));
+  };
+
+  /**
+   * Stream-driven ack (slice 2): a `session.*` frame is the service's own word
+   * that the intent landed, so a pending rename/pin/delete stops being replayed.
+   * Prompt messages carry no `client_request_id` on the wire (F2) — their ack is
+   * the HTTP response, never a guessed frame.
+   */
+  const ackLocalFromEvent = (event: NiniEvent): void => {
+    const writer = localWrite();
+    if (!writer) return;
+    const data = rec(event.data);
+    if (event.type === 'session.deleted') {
+      const id = str(data.session_id) ?? str(event.session) ?? '';
+      if (id) localWriteOnce('ackWrite', () => writer.ackWrite(id, { server_id: id }));
+      return;
+    }
+    if (event.type === 'session.created' || event.type === 'session.updated') {
+      const session = parseSession(data.session, '');
+      if (!session) return;
+      localWriteOnce('ackWrite', () =>
+        writer.ackWrite(session.id, {
+          server_id: session.id,
+          // A frame that merely reports a session must not re-write its row.
+          only_if_pending: true,
+          rows: [{ store: 'sessions', doc: { ...session } as unknown as Record<string, unknown> }],
+        }),
+      );
+    }
+  };
+
   /**
    * Local-first send: paint the row → one request → the queued / steer / break /
    * busy / rejected / failed exits (requirements §14.14).
@@ -1591,21 +2041,33 @@ export const useStore = create<WebStore>()((set, get) => {
     // ① 先回显（同一帧）：请求还没发出去，这条消息已经在会话里，状态 `sending`。
     const clientRequestId = attempt.clientRequestId ?? newClientRequestId();
     const localId = attempt.localId ?? newLocalMessageId(uuid());
-    if (get().outbound[localId]) {
+    const existingRow = get().outbound[localId];
+    if (existingRow) {
       markOutbound(localId, 'sending', { stale: false });
     } else {
-      const entry = createOutboundMessage({
-        id: localId,
-        session: sessionId,
-        text,
-        clientRequestId,
-        now: Date.now(),
-        attachments,
-      });
-      set(insertOutboundRow(get(), entry));
+      set(
+        insertOutboundRow(
+          get(),
+          createOutboundMessage({
+            id: localId,
+            session: sessionId,
+            text,
+            clientRequestId,
+            now: Date.now(),
+            attachments,
+          }),
+        ),
+      );
     }
-    // >5 s without an ack must not sit silently on `sending` (§14.14).
+    // ② 本地先写（片 2）：临时 message/part 行 + outbox intent 落库，**然后**
+    // 才发请求。本地库坏了只 warn 一次并继续发（纯网络回退）。
+    // >5 s without an ack must not sit silently on `sending` (§14.14) — arm it
+    // before the first `await` so a mocked clock still sees the timer.
     armOutboundTimer(localId);
+    const entry = get().outbound[localId];
+    // No local writer → stay on the old synchronous path (the request is
+    // already in flight by the time `sendPrompt` returns).
+    if (entry && localWrite()) await enqueuePromptLocal(entry);
     const settle = (): void => {
       clearOutboundTimer(localId);
       set({ sending: { ...get().sending, [sessionId]: false } });
@@ -1638,6 +2100,8 @@ export const useStore = create<WebStore>()((set, get) => {
         settle();
         restoreStatus();
         removeLocalOutbound(localId);
+        // The intent moved to the FIFO: no message row, no outbox row.
+        settlePromptLocal(entry);
         const item: QueueItem = {
           queue_id: result.queue_id ?? `${sessionId}:${Date.now().toString(36)}`,
           position: result.position ?? 1,
@@ -1661,6 +2125,7 @@ export const useStore = create<WebStore>()((set, get) => {
         restoreStatus();
         if (result.message_id) {
           insertOptimisticUser(sessionId, result.message_id, text);
+          ackPromptLocal(entry, result.message_id);
           set((state) => ({
             breakLines: {
               ...(state.breakLines ?? {}),
@@ -1675,6 +2140,7 @@ export const useStore = create<WebStore>()((set, get) => {
           // No id means the row cannot be reconciled with the mirror: drop the
           // local echo rather than leaving a duplicate when the frame lands.
           removeLocalOutbound(localId);
+          settlePromptLocal(entry);
         }
         return 'sent';
       }
@@ -1686,6 +2152,7 @@ export const useStore = create<WebStore>()((set, get) => {
           ...(result.turn_id ? { steer_of: result.turn_id } : {}),
           steer_state: 'pending',
         });
+        ackPromptLocal(entry, result.message_id);
         // 「点了没反应」: the chip alone is easy to miss, so say out loud that
         // the steer is accepted and takes effect at the next step. A later
         // `turn.steer_dropped{outcome:"queued"}` (no tool boundary in this turn)
@@ -1701,6 +2168,8 @@ export const useStore = create<WebStore>()((set, get) => {
       // the turn's mirror before the row appeared: 用户反馈「插队投递消息不上屏」.
       if (result.message_id) insertOptimisticUser(sessionId, result.message_id, text);
       else removeLocalOutbound(localId);
+      if (result.message_id) ackPromptLocal(entry, result.message_id);
+      else settlePromptLocal(entry);
       //
       // 2026-12-08：请求态在这里结束，但回合态才刚开始 —— `sending` 马上变 false，
       // 而 `turn.started` 还要晚到几百毫秒（agent 会话更久）。这一段由
@@ -1728,6 +2197,7 @@ export const useStore = create<WebStore>()((set, get) => {
         // Readable banner + abort action; never `发送失败：<session>（HTTP 409）`.
         // The attachments ride along so the retry resends the same turn.
         removeLocalOutbound(localId);
+        rejectPromptLocal(entry, error);
         set({ busyNotice: { sessionId, text, seconds: busy.seconds, attachments } });
         return 'busy';
       }
@@ -1737,6 +2207,7 @@ export const useStore = create<WebStore>()((set, get) => {
         // model), never the raw provider 400 body. The text goes back to the
         // composer so the user can drop the image and resend.
         rejectLocalOutbound(localId, text, sessionId);
+        rejectPromptLocal(entry, error);
         set({ imageNotice: { ...image, sessionId } });
         return 'failed';
       }
@@ -1750,6 +2221,7 @@ export const useStore = create<WebStore>()((set, get) => {
       if (isQueueFull(status, errorCodeOf(error))) {
         // §28.1: the FIFO holds 10. Keep the draft — this is not a send failure.
         removeLocalOutbound(localId);
+        rejectPromptLocal(entry, error);
         get().notify(t('queue.full', { n: QUEUE_MAX }), 'error');
         return 'queue-full';
       }
@@ -1758,14 +2230,110 @@ export const useStore = create<WebStore>()((set, get) => {
         // 正文还给输入框 —— 绝不留一条服务端不存在的消息冒充已发送。
         const failure = failureToast({ ok: false, message: errorMessage(error) }, '');
         rejectLocalOutbound(localId, text, sessionId);
+        rejectPromptLocal(entry, error);
         get().notify(failure?.text ?? t('chat.send.rejected'), 'error');
         return 'failed';
       }
       // 网络中断 / 超时（无状态码或 5xx）：行留在会话里转 `failed`，可重试。
       markOutbound(localId, 'failed', { stale: false, error: errorMessage(error) });
+      // 片 2 的「失败回滚」= 本地库里的临时行消失；会话里的 `failed` 行仍可按
+      // 原 `client_request_id` 重试（重试会重新落一行，服务端按 key 去重）。
+      rejectPromptLocal(entry, error);
       const failure = failureToast({ ok: false, message: errorMessage(error) }, '发送失败：');
       if (failure) get().notify(failure.text, failure.kind);
       return 'failed';
+    }
+  };
+
+  /**
+   * Reconnect catch-up (slice 2): resend pending intents in enqueue order.
+   *
+   * The store owns the wire, the layer owns the journal: prompts go back
+   * through the *same* `sendTo` (same `client_request_id`, so the service
+   * returns the original `message_id` instead of a second message), while
+   * rename / pin / delete replay their idempotent verb directly. A transient
+   * failure leaves the intent pending for the next reconnect; a 4xx refusal
+   * rolls the optimistic row back.
+   */
+  let localReplaying = false;
+  const localReplayRetryable = (error: unknown): boolean => {
+    const raw =
+      error instanceof NiniApiError
+        ? error.status
+        : (error as { status?: unknown } | null)?.status;
+    const status = typeof raw === 'number' ? raw : undefined;
+    return status === undefined || status >= 500;
+  };
+
+  const replayLocalPending = async (transport: NiniClient): Promise<void> => {
+    const writer = localWrite();
+    if (!writer || localReplaying) return;
+    localReplaying = true;
+    try {
+      const pending = await writer.pendingWrites();
+      if (pending.length === 0) return;
+      await writer.replayPending(async (command) => {
+        if (get().transport !== transport) return 'retry';
+        const id = command.session_id ?? '';
+        if (command.kind === 'prompt') {
+          if (!id) return 'retry';
+          const payload = command.payload;
+          const text = typeof payload.text === 'string' ? payload.text : '';
+          const attachments = Array.isArray(payload.attachments)
+            ? (payload.attachments as PromptAttachment[])
+            : undefined;
+          if (!text && (!attachments || attachments.length === 0)) return 'retry';
+          await sendTo(id, text, transport, attachments, false, undefined, {
+            clientRequestId: command.client_request_id,
+            localId: command.local_id,
+          });
+          return 'handled';
+        }
+        if (!id) return 'retry';
+        try {
+          if (command.kind === 'rename') {
+            const title = typeof command.payload.title === 'string' ? command.payload.title : '';
+            if (!title) return 'retry';
+            const raw = await renameSessionOnServer(transport, id, title);
+            const session = raw ? parseSession(raw, id) : null;
+            return {
+              server_id: id,
+              ...(session
+                ? { rows: [{ store: 'sessions', doc: { ...session } as unknown as Record<string, unknown> }] }
+                : {}),
+            };
+          }
+          if (command.kind === 'pin') {
+            const pinned = command.payload.pinned !== false;
+            const raw = await transport.transport.request<unknown>(
+              pinned ? 'POST' : 'DELETE',
+              `/api/sessions/${encodeURIComponent(id)}/pin`,
+              pinned ? {} : undefined,
+            );
+            const session = parseSession(rec(raw).session, id);
+            return {
+              server_id: id,
+              ...(session
+                ? { rows: [{ store: 'sessions', doc: { ...session } as unknown as Record<string, unknown> }] }
+                : {}),
+            };
+          }
+          // delete: a 404 means it is already gone, which is success here.
+          try {
+            await transport.deleteSession(id);
+          } catch (error) {
+            if (!isSessionGoneError(error)) throw error;
+          }
+          return { server_id: id };
+        } catch (error) {
+          if (localReplayRetryable(error)) return 'retry';
+          throw error;
+        }
+      });
+    } catch (error) {
+      warnLocalWriteOnce(writer, error);
+    } finally {
+      localReplaying = false;
     }
   };
 
@@ -1870,6 +2438,63 @@ export const useStore = create<WebStore>()((set, get) => {
     return { close: () => controller.abort() };
   };
 
+  /**
+   * Local first paint (default-on read path): rows the database already has,
+   * written **before** the network page is requested.
+   *
+   * Two rules make this a merge, not a reset:
+   *
+   *   - an empty local database is a **miss**, not 「没有会话」 — returning early
+   *     keeps an already-loaded sidebar from flipping to empty on a reconnect;
+   *   - a row already on screen wins when it is newer (`updated_at`), so a local
+   *     copy can never roll back a rename/pin/`updated_at` the service already
+   *     told us about. The network fold below then applies server truth over
+   *     this, keeping local rows the page does not carry (`locals` → `older`).
+   */
+  const fillSessionsFromLocal = async (): Promise<void> => {
+    const provider = localRead();
+    if (!provider) return;
+    try {
+      const list = localSessionRowsToList(await provider.readSessions());
+      if (list.order.length === 0) return;
+      set((state) => {
+        const sessions = { ...state.sessions };
+        for (const row of list.sessions) {
+          const existing = sessions[row.id];
+          if (existing && existing.updated_at >= row.updated_at) continue;
+          sessions[row.id] = row;
+        }
+        const pinnedIds = state.pinnedIds.length > 0 ? state.pinnedIds : list.pinnedIds;
+        const pinnedSet = new Set(pinnedIds);
+        const ids = new Set([...state.sessionOrder, ...list.order]);
+        const rest = [...ids]
+          .filter((id) => sessions[id] && !pinnedSet.has(id))
+          .sort((a, b) => {
+            const left = sessions[a]?.updated_at ?? '';
+            const right = sessions[b]?.updated_at ?? '';
+            if (left !== right) return left < right ? 1 : -1;
+            return a < b ? -1 : a > b ? 1 : 0;
+          });
+        const order = [...pinnedIds.filter((id) => sessions[id]), ...rest];
+        const active = state.activeSessionId;
+        return {
+          sessions,
+          pinnedIds,
+          sessionOrder: order,
+          activeSessionId: active && sessions[active] ? active : order[0],
+          // We have rows on screen: the skeleton/「还没有会话」 state is settled,
+          // and a failed list request must not erase what the user can read.
+          sessionsHydrated: true,
+        };
+      });
+      // T656: the rows the database just produced are now the last known list —
+      // persist them so the next cold frame paints without a skeleton.
+      persistSessionSnapshot(get());
+    } catch (error) {
+      warnLocalOnce(provider, error);
+    }
+  };
+
   /** Snapshot-first hydration (contract v1.1 §11.2); older services fall back to messages. */
   const hydrate = async (id: string, signal?: AbortSignal): Promise<Partial<WebStore>> => {
     const transport = get().transport;
@@ -1972,6 +2597,8 @@ export const useStore = create<WebStore>()((set, get) => {
       loadingMoreSessions: false,
       sessionLoadError: null,
       sessionsHydrated: false,
+      // T656: the key of the sidebar snapshot (see lib/sessionSnapshot.ts).
+      scope,
       projects: null,
       projectsError: undefined,
       workspaceRoots: null,
@@ -1987,6 +2614,34 @@ export const useStore = create<WebStore>()((set, get) => {
       gitDiff: null,
       ...emptyData,
     });
+    // T656 — **memory-first list.** Paint the rows the user last saw for this
+    // scope before the first request goes out. This is the window that used to
+    // skeleton: `/api/info` is in flight, the local database is not open yet
+    // (its name needs `server_id`), and the network page has not landed. With a
+    // snapshot the first frame is the real list — zero skeleton, zero extra
+    // request; the first page then merges over it below (`applyPinPage`).
+    const snapshot = snapshotPaintedScopes.has(scope) ? null : loadSessionSnapshot(scope);
+    if (snapshot) {
+      snapshotPaintedScopes.add(scope);
+      const rows: Record<string, Session> = {};
+      for (const row of snapshot.sessions) rows[row.id] = row;
+      const order = snapshot.order.filter((id) => rows[id]);
+      set({
+        sessions: rows,
+        sessionOrder: order,
+        pinnedIds: snapshot.pinnedIds.filter((id) => rows[id]),
+        sessionsHydrated: true,
+        // Deliberately **not** choosing the open session here: the snapshot is
+        // for the list's first frame, and which conversation opens is the first
+        // page's answer (bootstrap sets it once the page lands). Picking order[0]
+        // here would silently switch the conversation on every reconnect.
+      });
+    } else if (localRead()) {
+      // Same-tab reconnect: the database is already open, so its rows are the
+      // same first paint (still no network request). A truly first visit has
+      // neither, and the skeleton below is then the honest state.
+      await fillSessionsFromLocal();
+    }
     try {
       // `/api/info` is the reachability *and* auth probe: a separate `/health`
       // would be a second request saying the same thing (and relay maps health
@@ -2022,18 +2677,39 @@ export const useStore = create<WebStore>()((set, get) => {
       );
       const activeSessionId = sessionOrder[0];
       const paging = sessionPageState(sessions);
-      set({
-        server: info,
-        sessions: index,
-        sessionOrder,
-        pinnedIds,
-        activeSessionId,
-        sessionHasMore: paging.hasMore,
-        sessionCursor: paging.cursor,
-        // The first page of this scope has landed — 0 rows here now really
-        // means 「还没有会话」, so the sidebar may draw its empty state.
-        sessionsHydrated: true,
+      set((current) => {
+        // T656: the first page is a **merge** over the snapshot painted above,
+        // not a reset. It keeps rows the page does not carry (a pinned-off-page
+        // row, a locally known older one) as `older`, exactly like
+        // `refreshSessions`, so a snapshot can never flash away a row the user
+        // is reading when the network page comes back narrower.
+        const merged = { ...current.sessions, ...index };
+        const pageIds = new Set(sessionOrder);
+        const older = current.sessionOrder
+          .filter((id) => !pageIds.has(id) && merged[id])
+          .sort((a, b) => {
+            const left = merged[a]?.updated_at ?? '';
+            const right = merged[b]?.updated_at ?? '';
+            if (left !== right) return left < right ? 1 : -1;
+            return a < b ? -1 : a > b ? 1 : 0;
+          });
+        const order = [...sessionOrder, ...older];
+        const active = current.activeSessionId;
+        return {
+          server: info,
+          sessions: merged,
+          sessionOrder: order,
+          pinnedIds,
+          activeSessionId: active && merged[active] ? active : activeSessionId,
+          sessionHasMore: paging.hasMore,
+          sessionCursor: paging.cursor,
+          // The first page of this scope has landed — 0 rows here now really
+          // means 「还没有会话」, so the sidebar may draw its empty state.
+          sessionsHydrated: true,
+        };
       });
+      // T656: this page is now the last known list for the scope.
+      persistSessionSnapshot(get());
       // Contract §28: restore the FIFO for the session that is now open. Only a
       // non-zero `queue_len` is worth the read (silent on an older service).
       if (activeSessionId && queueLenOf(index[activeSessionId]) > 0) {
@@ -2083,6 +2759,10 @@ export const useStore = create<WebStore>()((set, get) => {
             historyLoaded: { ...state.historyLoaded, [activeSessionId]: true },
             history: { ...state.history, [activeSessionId]: page.history },
           }));
+          // Seed the local database with the cold-start snapshot: this is the
+          // request every connect already makes, so the local copy is complete
+          // without adding traffic. Local write only (no outbox / gateway).
+          backfillLocal(get(), activeSessionId);
         } else {
           set(await requests.run((signal) => hydrate(activeSessionId, signal)));
           get().notify('service 未提供 snapshot，已回退到消息列表接口', 'info');
@@ -2095,6 +2775,9 @@ export const useStore = create<WebStore>()((set, get) => {
         statusDetail: undefined,
         booted: true,
       });
+      // Reconnected: replay whatever the outbox could not deliver while we were
+      // offline, in enqueue order (same `client_request_id`, so no duplicates).
+      void replayLocalPending(transport);
       // A probe asked for while there was no transport is owed now. Only the
       // conversation this daemon actually opened is worth asking (a deferred id
       // from the previous machine would just be a 404). The layout also re-asks
@@ -2175,6 +2858,9 @@ export const useStore = create<WebStore>()((set, get) => {
     loadingMoreSessions: false,
     sessionLoadError: null,
     sessionsHydrated: false,
+    scope: null,
+    localSync: null,
+    localSearch: null,
     projects: null,
     projectsError: undefined,
     workspaceRoots: null,
@@ -2332,6 +3018,7 @@ export const useStore = create<WebStore>()((set, get) => {
         loadingMoreSessions: false,
         sessionLoadError: null,
         sessionsHydrated: false,
+        scope: null,
         ...emptyData,
       });
     },
@@ -2419,6 +3106,9 @@ export const useStore = create<WebStore>()((set, get) => {
       // deliberately not fetched here: they load when the user scrolls up.
       const openId = get().activeSessionId;
       if (openId && !get().historyLoaded[openId]) await get().ensureHistory(openId);
+      // The page was hidden, not necessarily offline — but this is the same
+      // "we are back" moment, so pending intents get their retry here too.
+      void replayLocalPending(transport);
     },
 
     loadProviders: async () => {
@@ -3073,9 +3763,24 @@ export const useStore = create<WebStore>()((set, get) => {
       const state = get();
       if (!state.transport || state.historyLoaded[id] || historyHydrating.has(id)) return;
       if (!state.visible) return;
+      // Local read path (default on): the same rule as `selectSession` — a
+      // conversation the database already holds is filled without `/snapshot`.
+      // This is the path `bootstrap` uses after a reload, so without it the first
+      // open of a reconnect would still cost one snapshot despite the local copy.
+      if (localRead()) {
+        const local = await readLocalHistory(id);
+        if (local) {
+          set((current) => localHistoryState(current, id, local));
+          touchLocalSession(local.provider, id);
+          void get().refreshLocalSync();
+          return;
+        }
+      }
       historyHydrating.add(id);
       try {
         set(await requests.run((signal) => hydrate(id, signal)));
+        backfillLocal(get(), id);
+        void get().refreshLocalSync();
       } catch (error) {
         if (isAbortError(error)) return;
         get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
@@ -3110,11 +3815,26 @@ export const useStore = create<WebStore>()((set, get) => {
       // both (new branch, new changes) instead of keeping the old repo on screen.
       if (previous !== id) void get().syncGitToSession(id);
       const { transport, historyLoaded, visible } = get();
-      if (!transport) return;
       // Switching sessions cancels the read that belonged to the old one. Only a
       // hydrate needs that cancellation, which keeps request hygiene unchanged
       // for a switch back to an already loaded conversation.
-      if (!historyLoaded[id] && previous && previous !== id) requests.abortAll();
+      if (transport && !historyLoaded[id] && previous && previous !== id) requests.abortAll();
+      // Local read path (slice 1, default on): a conversation the local database
+      // already holds is rendered **without** a `/snapshot` request — including
+      // with no transport at all (that is the offline win). A miss, a row with no
+      // messages and any local fault all fall through to the existing hydrate
+      // below, which then back-fills what the service returned. The synchronous
+      // guard keeps the old tick ordering when no layer is booted.
+      if (localRead() && !historyLoaded[id] && !historyHydrating.has(id)) {
+        const local = await readLocalHistory(id);
+        if (local) {
+          set((state) => localHistoryState(state, id, local));
+          touchLocalSession(local.provider, id);
+          void get().refreshLocalSync();
+          return;
+        }
+      }
+      if (!transport) return;
       // §5.1: opening a conversation pulls its jobs once; the capability gate
       // and the hidden-page gate live inside `loadJobs`.
       void get().loadJobs(id);
@@ -3124,6 +3844,12 @@ export const useStore = create<WebStore>()((set, get) => {
       historyHydrating.add(id);
       try {
         set(await requests.run((signal) => hydrate(id, signal)));
+        // Back-fill **after** the merge lands: the console has the rows, and the
+        // next local read of this session is a hit. Local write only — no
+        // outbox, no gateway, the service is still the single writer.
+        backfillLocal(get(), id);
+        // The cache grew by one body: keep 「本地已同步 N」 live for the UI.
+        void get().refreshLocalSync();
       } catch (error) {
         if (isAbortError(error)) return;
         get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
@@ -3237,7 +3963,310 @@ export const useStore = create<WebStore>()((set, get) => {
       await reloadListForFilterChange();
     },
 
+    refreshLocalSync: async () => {
+      const provider = localRead();
+      // No local layer (kill switch / degraded / older build): the UI shows no
+      // count at all, never a fabricated 0.
+      if (!provider?.syncStats) {
+        if (get().localSync !== null) set({ localSync: null });
+        return;
+      }
+      try {
+        const stats = await provider.syncStats();
+        set({ localSync: { sessions: stats.sessions, bytes: stats.bytes } });
+      } catch (error) {
+        warnLocalOnce(provider, error);
+        set({ localSync: null });
+      }
+    },
+
+    /* ------------------------------------------------- T651: local search */
+
+    searchLocal: async (query) => {
+      const provider = localRead();
+      // No layer / an older layer without `search`: no local search box at all.
+      // Rendering an empty result set would be the 「搜不到 = 不存在」 defect.
+      if (!provider?.search) {
+        if (get().localSearch !== null) set({ localSearch: null });
+        return;
+      }
+      const capability =
+        typeof provider.searchCapability === 'string' ? provider.searchCapability : 'none';
+      const text = query.trim();
+      const previous = get().localSearch ?? emptyLocalSearchState(capability);
+      if (text === '') {
+        set({
+          localSearch: {
+            ...previous,
+            capability,
+            status: 'idle',
+            query: '',
+            hits: [],
+            groups: [],
+            degradedScan: false,
+            minChars: null,
+            error: null,
+            remote: { status: 'idle', items: [], error: null },
+          },
+        });
+        return;
+      }
+      set({
+        localSearch: {
+          ...previous,
+          capability,
+          status: 'searching',
+          query: text,
+          minChars: null,
+          error: null,
+          remote: { status: 'idle', items: [], error: null },
+        },
+      });
+      try {
+        const page = await provider.search({ text, limit: LOCAL_SEARCH_LIMIT });
+        // A newer keystroke won the race: its answer is the one on screen.
+        if (get().localSearch?.query !== text) return;
+        if (page.status === 'unsupported') {
+          set((state) =>
+            state.localSearch
+              ? {
+                  localSearch: {
+                    ...state.localSearch,
+                    status: 'unsupported',
+                    hits: [],
+                    groups: [],
+                    error: page.reason,
+                  },
+                }
+              : {},
+          );
+          return;
+        }
+        if (page.status === 'need_more_chars') {
+          set((state) =>
+            state.localSearch
+              ? {
+                  localSearch: {
+                    ...state.localSearch,
+                    status: 'ok',
+                    hits: [],
+                    groups: [],
+                    minChars: page.minChars,
+                    error: null,
+                  },
+                }
+              : {},
+          );
+          return;
+        }
+        const hits = dedupeLocalHits(page.items);
+        set((state) =>
+          state.localSearch
+            ? {
+                localSearch: {
+                  ...state.localSearch,
+                  status: 'ok',
+                  hits,
+                  // 会话级 → 消息级：只把服务顺序分块，不在这里二次排序。
+                  groups: groupLocalHits(hits),
+                  degradedScan: page.degraded_scan === true,
+                  minChars: null,
+                  error: null,
+                },
+              }
+            : {},
+        );
+      } catch (error) {
+        warnLocalOnce(provider, error);
+        if (get().localSearch?.query !== text) return;
+        set((state) =>
+          state.localSearch
+            ? { localSearch: { ...state.localSearch, status: 'error', error: errorMessage(error) } }
+            : {},
+        );
+      }
+    },
+
+    resetLocalSearch: () => {
+      const current = get().localSearch;
+      if (!current) return;
+      set({
+        localSearch: {
+          ...current,
+          status: 'idle',
+          query: '',
+          hits: [],
+          groups: [],
+          degradedScan: false,
+          minChars: null,
+          error: null,
+          remote: { status: 'idle', items: [], error: null },
+        },
+      });
+    },
+
+    refreshLocalIndex: async () => {
+      const provider = localRead();
+      if (!provider?.searchProgress) return;
+      try {
+        const progress = await provider.searchProgress();
+        const current = get().localSearch;
+        if (!current) {
+          if (progress) {
+            set({ localSearch: { ...emptyLocalSearchState(progress.capability), indexing: progress } });
+          }
+          return;
+        }
+        set({ localSearch: { ...current, indexing: progress } });
+      } catch {
+        // The indicator is advisory: a failed read must not disturb search.
+      }
+    },
+
+    requestLocalIndex: (sessionId) => {
+      const provider = localRead();
+      const request = provider?.requestIndex;
+      if (!request) return;
+      // Fire-and-forget by contract: the indexer builds in background segments,
+      // so the open session paints immediately. A failure is one warning.
+      void Promise.resolve(request(sessionId)).catch((error: unknown) => {
+        warnLocalOnce(provider, error);
+      });
+    },
+
+    searchAllRemote: async (query) => {
+      const text = query.trim();
+      const current = get().localSearch;
+      if (!current || text === '') return;
+      if (get().status !== 'connected' || !get().transport) {
+        set({
+          localSearch: {
+            ...current,
+            remote: { status: 'error', items: [], error: t('session.search.allOffline') },
+          },
+        });
+        return;
+      }
+      const client = get().transport;
+      if (!client) return;
+      set({
+        localSearch: {
+          ...current,
+          remote: { status: 'searching', items: [], error: null },
+        },
+      });
+      try {
+        // The service's own search. **No local write**: 「联网搜索全部」 must not
+        // grow the on-demand index — the card's whole point is "search the
+        // subset locally, ask the service for everything else".
+        const raw = await client.transport.request<unknown>(
+          'GET',
+          `/api/search?q=${encodeURIComponent(text)}&limit=${REMOTE_SEARCH_LIMIT}`,
+        );
+        const items = parseRemoteSearch(raw, REMOTE_SEARCH_LIMIT);
+        set((state) =>
+          state.localSearch
+            ? {
+                localSearch: {
+                  ...state.localSearch,
+                  remote: { status: 'ok', items, error: null },
+                },
+              }
+            : {},
+        );
+      } catch (error) {
+        // Never silent: the remote panel prints the reason (offline, 404, 500).
+        set((state) =>
+          state.localSearch
+            ? {
+                localSearch: {
+                  ...state.localSearch,
+                  remote: {
+                    status: 'error',
+                    items: [],
+                    error: t('session.search.allFailed', { reason: errorMessage(error) }),
+                  },
+                },
+              }
+            : {},
+        );
+      }
+    },
+
+    primeLocalSummaries: async () => {
+      const state = get();
+      const rows = state.sessionOrder
+        .map((id) => state.sessions[id])
+        .filter((row): row is Session => Boolean(row));
+      await syncSummaryPage(rows);
+    },
+
+    reconcileLocalSessions: async () => {
+      // T656 — 「DB 打开后对账」: the local layer only exists after `/api/info`
+      // (the database name is derived from `server_id`), so the first paint ran
+      // on the snapshot. This is the reconcile half: read the database for this
+      // scope, merge it by `updated_at` (never rolling a newer row back), and
+      // persist the result. Local read only — it adds no network request, and
+      // the network page keeps its own merge.
+      if (localRead()) await fillSessionsFromLocal();
+      persistSessionSnapshot(get());
+    },
+
+    pruneLocalBodies: async () => {
+      const provider = localRead();
+      if (!provider?.evictBodies) return 0;
+      let evicted: string[] = [];
+      try {
+        // T655: the setting in force *now*, not the one the database opened
+        // with. Same pass, same reentrancy guard — only the age cutoff moves.
+        // No setting ⇒ the layer's own policy stands (the boot already injected
+        // the default, so nothing is invented here).
+        const setting = readRetention();
+        const report = await provider.evictBodies(
+          setting.configured ? { policy: { retentionMonths: setting.retention } } : undefined,
+        );
+        evicted = Array.isArray(report?.evicted) ? report.evicted : [];
+      } catch (error) {
+        warnLocalOnce(provider, error);
+        return 0;
+      }
+      // 淘汰后 `historyLoaded` 必须被重置：否则下次打开会认为正文还在，跳过
+      // `hydrate`，屏幕上就是一场「已加载但没有消息」的空会话。消息仍在内存
+      // 里保留（不把正在读的对话瞬间清空），重新打开时由 hydrate 补齐，按 id
+      // 合并因此不会出现重复行。
+      if (evicted.length > 0) {
+        set((state) => {
+          const historyLoaded = { ...state.historyLoaded };
+          const history = { ...state.history };
+          for (const id of evicted) {
+            delete historyLoaded[id];
+            delete history[id];
+          }
+          return { historyLoaded, history };
+        });
+      }
+      await get().refreshLocalSync();
+      return evicted.length;
+    },
+
+    setLocalRetention: async (value) => {
+      const saved = saveRetention(value);
+      if (!saved.ok) return { ok: false, reason: saved.reason, minimum: saved.minimum };
+      // Take effect immediately: one purge with the new number. Nothing is
+      // restarted, so the open transcript and the local connection stay as
+      // they are; only bodies past the new cutoff go (they refill on reopen).
+      await get().pruneLocalBodies();
+      return { ok: true, retention: saved.retention };
+    },
+
     refreshSessions: async (options) => {
+      // Local read path (default on): paint what the database already has
+      // before — and without waiting for — the network. An empty local database
+      // writes nothing, so a first install still shows the network list exactly
+      // as before. The synchronous `localRead()` guard matters: with no layer
+      // booted (kill switch, tests, first tick) this action keeps its old tick
+      // ordering and issues its request immediately.
+      if (localRead()) await fillSessionsFromLocal();
       const transport = get().transport;
       if (!transport) return;
       const listVersion = get().pinVersion;
@@ -3282,6 +4311,13 @@ export const useStore = create<WebStore>()((set, get) => {
             sessionsHydrated: true,
           };
         });
+        // T656: keep the snapshot in step with the accepted page.
+        persistSessionSnapshot(get());
+        // T654: **summary sync only** — this page's rows are written locally,
+        // and no transcript is pulled here. `selectSession` is the only trigger
+        // for a body.
+        await syncSummaryPage(sessions);
+        void get().refreshLocalSync();
       } catch (error) {
         if (isAbortError(error)) return;
         // A failed first page settles the flag too: the inline toast says what
@@ -3336,6 +4372,13 @@ export const useStore = create<WebStore>()((set, get) => {
             sessionCursor: fresh.length ? paging.cursor : null,
           };
         });
+        // T656: the second page is part of what the user now knows.
+        persistSessionSnapshot(get());
+        // T654: one page per scroll = one adjacent page of summaries. This is
+        // the whole prefetch budget (`SyncPolicy.prefetchPages: 1`); nothing
+        // chains a second page here, which is why scrolling page 2 can never
+        // pull page 3 on its own.
+        await syncSummaryPage(page);
       } catch (error) {
         if (isAbortError(error)) {
           set({ loadingMoreSessions: false });
@@ -3423,6 +4466,8 @@ export const useStore = create<WebStore>()((set, get) => {
         activeSessionId: session.id,
         historyLoaded: { ...state.historyLoaded, [session.id]: true },
       }));
+      // T656: a new session is part of the row list the next cold frame paints.
+      persistSessionSnapshot(get());
       // Same flow on every surface: **insert the response row, then calibrate in
       // the background.** The row above is visible immediately (no flash, no
       // scroll jump); a filed create under an active filter then re-reads the
@@ -3443,16 +4488,32 @@ export const useStore = create<WebStore>()((set, get) => {
       // that followed the deleted one is what the console should open next.
       const before = get();
       const wasActive = before.activeSessionId === id;
+      const previousSession = before.sessions[id];
+      // Local first: a **tombstone**, never a physical delete. If the service
+      // refuses, `rejectWrite` puts the row back; the user is told inline by the
+      // dialog's failure result.
+      if (previousSession) {
+        await enqueueSessionLocal({
+          kind: 'delete',
+          id,
+          base: previousSession,
+          doc: { ...previousSession, deleted: 1 } as unknown as Session,
+          payload: {},
+        });
+      }
       try {
         await transport.deleteSession(id);
       } catch (error) {
         // A 404 is success: another client deleted it, or a retry after a lost
         // response. Anything else is a real failure the dialog reports inline.
         if (!isSessionGoneError(error)) {
+          if (previousSession) rejectSessionLocal(id, error);
           return { ok: false, code: errorCodeOf(error), message: errorMessage(error) };
         }
       }
       const state = get();
+      // The tombstone is the truth now; settle the intent.
+      if (previousSession) ackSessionLocal(id);
       const patch = forgetSession(state, id);
       const remaining = patch.sessionOrder ?? state.sessionOrder;
       // `forgetSession` already picked the follower when the deleted id was the
@@ -3461,6 +4522,8 @@ export const useStore = create<WebStore>()((set, get) => {
         ? (patch.activeSessionId ?? remaining[0])
         : state.activeSessionId;
       set({ ...patch, activeSessionId: nextActive });
+      // T656: a deleted row must not come back from the snapshot on reload.
+      persistSessionSnapshot(get());
       // Opening the following session hydrates its newest page; deleting the
       // last one leaves the console on the empty state.
       if (wasActive && nextActive && !get().historyLoaded[nextActive]) {
@@ -3487,6 +4550,14 @@ export const useStore = create<WebStore>()((set, get) => {
         sessionOrder: pinned
           ? before.sessionOrder
           : insertByUpdatedAt(before.sessionOrder, optimistic.sessions, id),
+      });
+      // Local first: the row is already where the user asked for it.
+      await enqueueSessionLocal({
+        kind: 'pin',
+        id,
+        base: previousSession,
+        doc: optimistic.sessions[id] ?? previousSession,
+        payload: { pinned },
       });
       try {
         const raw = await transport.transport.request<unknown>(
@@ -3517,6 +4588,9 @@ export const useStore = create<WebStore>()((set, get) => {
             };
           });
         }
+        ackSessionLocal(id, session);
+        // T656: pin/unpin is part of the row list the next cold frame paints.
+        persistSessionSnapshot(get());
         get().notify(
           t(pinned ? 'session.pinDone' : 'session.unpinDone', { title: previousSession.title }),
           'success',
@@ -3530,6 +4604,7 @@ export const useStore = create<WebStore>()((set, get) => {
           sessions[id] = previousSession;
           return { sessions, pinnedIds: previous.pinnedIds };
         });
+        rejectSessionLocal(id, error);
         get().notify(
           t(pinned ? 'session.pinFailed' : 'session.unpinFailed', {
             message: errorMessage(error),
@@ -3552,13 +4627,23 @@ export const useStore = create<WebStore>()((set, get) => {
       if ((previousSession.title ?? '') === clean) return { ok: true };
       // Optimistic: the new title shows now; `updated_at` is untouched, so the
       // row keeps its slot in the timeline and in the pin block.
+      const optimisticSession = withSessionTitle(previousSession, clean);
       set((state) => ({
-        sessions: { ...state.sessions, [id]: withSessionTitle(previousSession, clean) },
+        sessions: { ...state.sessions, [id]: optimisticSession },
       }));
+      // Local first: the title (and its intent) survives a reload.
+      await enqueueSessionLocal({
+        kind: 'rename',
+        id,
+        base: previousSession,
+        doc: optimisticSession,
+        payload: { title: clean },
+      });
       try {
         const confirmed = await renameSessionOnServer(transport, id, clean);
         if (get().transport !== transport) {
           set((state) => ({ sessions: { ...state.sessions, [id]: previousSession } }));
+          rejectSessionLocal(id, 'stale');
           return { ok: false, code: 'stale' };
         }
         const session = confirmed ? parseSession(confirmed, id) : null;
@@ -3567,12 +4652,16 @@ export const useStore = create<WebStore>()((set, get) => {
           // may normalise); merge it so the console shows exactly what it stored.
           set((state) => ({ sessions: { ...state.sessions, [id]: session } }));
         }
+        ackSessionLocal(id, session);
+        // T656: rename is part of the row list the next cold frame paints.
+        persistSessionSnapshot(get());
         get().notify(t('session.renameDone', { title: session?.title ?? clean }), 'success');
         return { ok: true };
       } catch (error) {
         if (isAbortError(error)) return { ok: false, code: 'aborted' };
         // Roll back just this row (other rows may have changed meanwhile).
         set((state) => ({ sessions: { ...state.sessions, [id]: previousSession } }));
+        rejectSessionLocal(id, error);
         const message = renameFailureMessage(error);
         get().notify(t('session.renameFailed', { message }), 'error');
         return { ok: false, code: errorCodeOf(error), message };
@@ -3761,6 +4850,9 @@ export const useStore = create<WebStore>()((set, get) => {
       set({
         history: { ...get().history, [sessionId]: { ...page, loading: true } },
       });
+      // T654 — one adjacent page per scroll: this request is `OLDER_PAGE`
+      // messages and there is no loop/chained prefetch below (`SyncPolicy.
+      // prefetchPages: 1`). Background sweeping history stays forbidden.
       try {
         const raw = await requests.run((signal) =>
           transport.transport.request<unknown>(
@@ -4005,6 +5097,14 @@ export const useStore = create<WebStore>()((set, get) => {
       // 开关未开时这里是一次 `if` 判断，不开库、不订阅、不排队；任何异常都在
       // `shadowBoot` 内部降级，绝不影响下面的 reducer 与渲染。
       publishShadowFrame(event);
+      // 本地读数据层（片 1）：把**同一批**帧喂给生产库（`nini-client-*`）的
+      // 物化层。默认开启；只有显式 off 才是零成本（`localTap` 一次判断）。
+      // 未接上 sink 时帧在 `localTap` 里排队（最多 500），开库失败则在
+      // `localBoot` 内部降级并清空，绝不影响 reducer 与渲染。
+      publishLocalFrame(event);
+      // 片 2：`session.*` 帧是服务端对本地意图的话。收到的帧把对应的
+      // rename/pin/delete 从 outbox 里结掉，重连时不会再重放一条已经生效的意图。
+      ackLocalFromEvent(event);
       // `/loop`（设计 §5）：运行态 chip 与转录分隔线的唯一来源。只合并
       // `loop.*` 帧，其它事件原样穿过（这里绝不按事件写会话切片）。
       useLoopStore.getState().applyEvent(event);
@@ -4184,6 +5284,9 @@ export const useStore = create<WebStore>()((set, get) => {
           lastSeq: since,
           historyLoaded,
         });
+        // Same catch-up after a rebuild: the intent journal is independent of
+        // the event cursor (`applied_seq` is untouched by the outbox).
+        void replayLocalPending(transport);
         // The rebuild dropped every local row (a snapshot cannot carry the FIFO),
         // and the daemon's memory may have been emptied by a restart: re-read
         // once so the bar can never show a ghost after `resync.required`.
