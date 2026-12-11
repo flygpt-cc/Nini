@@ -2184,6 +2184,161 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '搜索所有主机（合并）',
     en: 'Search all hosts (merged)',
   },
+  // T688 / R-2 — 多主机注册表（`lib/hosts.ts` + 设置页「远程主机」区）。
+  // 文案纪律（ADR §8.5）：删除 = 「从本机清单移除」，绝不写「已断开访问」；
+  // 作废凭据必须写明 `nini rotate` 会踢掉该机**全部**已配对客户端。
+  'hosts.error.invalidBaseUrl': {
+    zh: '地址要写成 http(s)://主机:端口',
+    en: 'The address must be http(s)://host:port',
+  },
+  'hosts.error.invalidRelayUrl': {
+    zh: '中继地址要写成 ws(s):// 或 http(s)://',
+    en: 'The relay address must be ws(s):// or http(s)://',
+  },
+  'hosts.error.invalidCode': {
+    zh: '配对码是 10 位（XXXXX-XXXXX）',
+    en: 'A pairing code is 10 characters (XXXXX-XXXXX)',
+  },
+  'hosts.error.unauthorized': {
+    zh: 'token 不对（401）：请在那台机上确认 token',
+    en: 'Wrong token (401): check the token on that machine',
+  },
+  'hosts.error.unreachable': {
+    zh: '连不上：地址、端口或网络不通',
+    en: 'Unreachable: check the address, port and network',
+  },
+  'hosts.error.missingUserId': {
+    zh: '这台机器版本过旧，无法稳定识别（需要 0.6 及以上的 daemon）',
+    en: 'This machine is too old to be identified reliably (needs daemon 0.6 or newer)',
+  },
+  'hosts.error.targetChanged': {
+    zh: '这台的地址从 {from} 变成了 {to}：确认替换，还是当作另一台？',
+    en: 'This host moved from {from} to {to}: replace it, or treat it as another machine?',
+  },
+  'hosts.error.hostIdConflict': {
+    zh: '主机 id 冲突（{hostId}），请报告',
+    en: 'Host id conflict ({hostId}); please report it',
+  },
+  'hosts.error.limit': {
+    zh: '清单上限 {limit} 台：先移除一台再添加',
+    en: 'The list holds at most {limit} hosts; remove one first',
+  },
+  'hosts.dropped.session': {
+    zh: '{count} 条会话级凭据已随标签关闭失效，已从清单移除',
+    en: '{count} session-scoped credential(s) expired with the closed tab and were removed',
+  },
+  'hosts.corrupt': {
+    zh: '本机主机清单无法读取，已按空清单处理（原数据未改动）',
+    en: 'The local host list could not be read; it was ignored (the stored bytes are untouched)',
+  },
+  'settings.hosts.title': {
+    zh: '远程主机',
+    en: 'Remote hosts',
+  },
+  'settings.hosts.hint': {
+    zh: '本窗口的清单（最多 8 台）。这是「额外的几台」，当前连接仍在连接页管理。',
+    en: 'This window’s list (up to 8). These are the extras; the current connection stays on the connect page.',
+  },
+  'settings.hosts.empty': {
+    zh: '还没有添加其它主机。',
+    en: 'No other hosts added yet.',
+  },
+  'settings.hosts.current': {
+    zh: '当前连接',
+    en: 'Current connection',
+  },
+  'settings.hosts.target': {
+    zh: '地址',
+    en: 'Target',
+  },
+  'settings.hosts.searchable': {
+    zh: '可合并搜索',
+    en: 'Searchable',
+  },
+  'settings.hosts.notSearchable': {
+    zh: '不支持合并搜索',
+    en: 'No merged search',
+  },
+  'settings.hosts.remove': {
+    zh: '从本机清单移除',
+    en: 'Remove from this list',
+  },
+  'settings.hosts.removeHint': {
+    zh: '只删除本机记录，远端凭据仍然有效：要作废请在那台机执行 nini rotate —— 会断开该机上所有已配对的客户端，需要重新配对。',
+    en: 'Removes the local record only; the remote credential stays valid. To revoke it, run nini rotate on that machine — it disconnects every paired client there and they must pair again.',
+  },
+  'settings.hosts.clear': {
+    zh: '清空本机所有远程凭据',
+    en: 'Forget all remote credentials on this machine',
+  },
+  'settings.hosts.clearHint': {
+    zh: '清空本窗口清单、两条秘密表与备份（不动「当前连接」）。远端凭据不会因此失效，作废方式同上。',
+    en: 'Clears this window’s list, both secret tables and the backup (the current connection stays). Remote credentials remain valid; revoke them as described above.',
+  },
+  'settings.hosts.addTitle': {
+    zh: '添加一台主机',
+    en: 'Add a host',
+  },
+  'settings.hosts.addDirect': {
+    zh: '直连',
+    en: 'Direct',
+  },
+  'settings.hosts.addRelay': {
+    zh: '配对码',
+    en: 'Pairing code',
+  },
+  'settings.hosts.baseUrl': {
+    zh: '地址（http://主机:4096）',
+    en: 'Address (http://host:4096)',
+  },
+  'settings.hosts.token': {
+    zh: 'token',
+    en: 'token',
+  },
+  'settings.hosts.relayUrl': {
+    zh: '中继地址',
+    en: 'Relay address',
+  },
+  'settings.hosts.code': {
+    zh: '配对码 XXXXX-XXXXX',
+    en: 'Pairing code XXXXX-XXXXX',
+  },
+  'settings.hosts.label': {
+    zh: '显示名（可选）',
+    en: 'Display name (optional)',
+  },
+  'settings.hosts.persistSession': {
+    zh: '凭据只留到关闭标签（会话级）',
+    en: 'Keep the credential until this tab closes (session only)',
+  },
+  'settings.hosts.add': {
+    zh: '探测并添加',
+    en: 'Probe and add',
+  },
+  'settings.hosts.adding': {
+    zh: '探测中…',
+    en: 'Probing…',
+  },
+  'settings.hosts.added': {
+    zh: '已加入清单：{label}',
+    en: 'Added to the list: {label}',
+  },
+  'settings.hosts.removed': {
+    zh: '已从本机清单移除（远端凭据仍然有效）',
+    en: 'Removed from this list (the remote credential is still valid)',
+  },
+  'settings.hosts.cleared': {
+    zh: '已清空本机远程凭据（远端凭据仍然有效）',
+    en: 'All remote credentials were forgotten here (they are still valid remotely)',
+  },
+  'settings.hosts.confirmReplace': {
+    zh: '确认替换地址',
+    en: 'Replace the address',
+  },
+  'settings.hosts.keepOther': {
+    zh: '取消',
+    en: 'Cancel',
+  },
   'session.local.synced': {
     zh: '本地已同步 {count} 个会话',
     en: '{count} sessions synced locally',

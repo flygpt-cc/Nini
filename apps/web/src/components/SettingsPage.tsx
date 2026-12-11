@@ -19,6 +19,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
+import {
+  DEFAULT_BASE_URL,
+  DEFAULT_RELAY_URL,
+  loadConnectionForm,
+  normalizeRelayCode,
+} from '../lib/connection';
 import { t } from '../lib/i18n';
 import {
   CACHE_DEFAULT_MIB,
@@ -81,6 +87,16 @@ interface ImportStatus {
   processed_messages?: number;
 }
 
+/** 本窗口清单的一行（渲染层形状；秘密永不进入这里，§8.4）。 */
+interface HostRow {
+  hostId: string;
+  userId: string;
+  label: string;
+  target: string;
+  persist: 'local' | 'session';
+  searchRecent: boolean;
+}
+
 export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) {
   useLang();
   const navigate = useNavigate();
@@ -133,6 +149,21 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   const [cacheError, setCacheError] = useState<string | null>(null);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
+
+  /* ---- T688 / R-2 远程主机（本窗口清单；注册表逻辑全在 lib/hosts.ts） ---- */
+  const server = useStore((state) => state.server);
+  const [hostRows, setHostRows] = useState<HostRow[] | null>(null);
+  const [hostNotice, setHostNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [hostBusy, setHostBusy] = useState(false);
+  const [hostMode, setHostMode] = useState<'direct' | 'relay'>('direct');
+  const [hostBaseUrl, setHostBaseUrl] = useState(DEFAULT_BASE_URL);
+  const [hostToken, setHostToken] = useState('');
+  const [hostRelayUrl, setHostRelayUrl] = useState(DEFAULT_RELAY_URL);
+  const [hostCode, setHostCode] = useState('');
+  const [hostLabel, setHostLabel] = useState('');
+  const [hostPersistSession, setHostPersistSession] = useState(false);
+  const [hostPending, setHostPending] = useState<string | null>(null);
+  const [currentHostId, setCurrentHostId] = useState<string | null>(null);
 
   // `?mock=1` is how the console boots without a daemon; the way back must
   // carry it or the guarded shell falls back to /connect.
@@ -327,6 +358,131 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
         text: t('connectors.import.scanned', { sessions, messages }),
       });
     });
+
+  /* ---------------------------- T688 / R-2 远程主机 ---------------------------- */
+
+  // 清单读数与「当前连接」身份。`lib/hosts.ts` 一律**动态 import**（§6.1 M-3）。
+  const refreshHosts = useCallback(async () => {
+    const mod = await import('../lib/hosts');
+    const loaded = mod.loadHosts(mod.browserHostsDeps());
+    setHostRows(
+      loaded.entries.map((entry) => ({
+        hostId: entry.hostId,
+        userId: entry.userId,
+        label: entry.label,
+        target: mod.targetKey(entry.config),
+        persist: entry.persist,
+        searchRecent: entry.probe?.searchRecent ?? false,
+      })),
+    );
+    const userId = mod.userIdOf(server);
+    setCurrentHostId(userId ? mod.hostIdFor(userId) : null);
+    if (loaded.corrupt) {
+      setHostNotice({ ok: false, text: t('hosts.corrupt') });
+    } else if (loaded.droppedForMissingSecret > 0) {
+      setHostNotice({
+        ok: false,
+        text: t('hosts.dropped.session', { count: loaded.droppedForMissingSecret }),
+      });
+    }
+  }, [server]);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const mod = await import('../lib/hosts');
+      if (!alive) return;
+      // `?e2e=1` 接缝：静态 dist 直接可用，`add` 走真的 addHost（含 G-ADD 探测）。
+      if (new URLSearchParams(window.location.search).get('e2e') === '1') {
+        mod.installE2eHostsSeam();
+      }
+      await refreshHosts();
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [refreshHosts]);
+
+  const submitHost = useCallback(
+    async (confirmTargetChange: boolean) => {
+      setHostBusy(true);
+      setHostNotice(null);
+      setHostPending(null);
+      try {
+        const mod = await import('../lib/hosts');
+        const config =
+          hostMode === 'direct'
+            ? { mode: 'direct' as const, baseUrl: hostBaseUrl.trim(), token: hostToken }
+            : {
+                mode: 'relay' as const,
+                relayUrl: hostRelayUrl.trim(),
+                code: normalizeRelayCode(hostCode),
+              };
+        const result = await mod.addHost({
+          config,
+          label: hostLabel,
+          persist: hostPersistSession ? 'session' : 'local',
+          confirmTargetChange,
+        });
+        if (result.ok) {
+          setHostToken('');
+          setHostCode('');
+          setHostLabel('');
+          await refreshHosts();
+          setHostNotice({
+            ok: true,
+            text: t('settings.hosts.added', { label: result.entry.label }),
+          });
+          return;
+        }
+        if (result.code === 'target_changed') {
+          // G-ADD #4b：不静默覆盖，先问「替换地址」还是「当作另一台」。
+          setHostPending(result.message);
+          return;
+        }
+        setHostNotice({ ok: false, text: result.message });
+      } finally {
+        setHostBusy(false);
+      }
+    },
+    [
+      hostMode,
+      hostBaseUrl,
+      hostToken,
+      hostRelayUrl,
+      hostCode,
+      hostLabel,
+      hostPersistSession,
+      refreshHosts,
+    ],
+  );
+
+  const removeHostRow = useCallback(
+    async (hostId: string) => {
+      const mod = await import('../lib/hosts');
+      mod.removeHost(hostId);
+      await refreshHosts();
+      setHostNotice({ ok: true, text: t('settings.hosts.removed') });
+    },
+    [refreshHosts],
+  );
+
+  const clearHostRows = useCallback(async () => {
+    const mod = await import('../lib/hosts');
+    mod.clearHosts();
+    await refreshHosts();
+    setHostNotice({ ok: true, text: t('settings.hosts.cleared') });
+  }, [refreshHosts]);
+
+  // 当前连接以**只读行**出现（Q3：用户看得到「我连着哪台」，而注册表只有一个写入者）。
+  const currentForm = loadConnectionForm();
+  const currentTarget = currentForm
+    ? currentForm.mode === 'direct'
+      ? currentForm.baseUrl
+      : currentForm.relayUrl
+    : '';
+  const showCurrentRow =
+    currentHostId !== null && !(hostRows ?? []).some((row) => row.hostId === currentHostId);
 
   return (
     <div className="settings-page" data-testid="settings-page">
@@ -678,6 +834,240 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                     >
                       {t('action.save')}
                     </button>
+                  </div>
+                </div>
+
+                {/* T688 / R-2 — 远程主机清单（本窗口；ADR §10.5 的接缝之外唯一入口）。
+                    文案纪律（§8.5）：删除 = 「从本机清单移除」，绝不暗示远端凭据失效。 */}
+                <div className="connectors-list" data-testid="settings-hosts">
+                  <div className="connectors-list-head">
+                    <span>{t('settings.hosts.title')}</span>
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      data-testid="hosts-refresh"
+                      disabled={hostBusy}
+                      onClick={() => void refreshHosts()}
+                    >
+                      {t('connectors.refresh')}
+                    </button>
+                  </div>
+                  <p className="muted small">{t('settings.hosts.hint')}</p>
+
+                  {hostNotice && (
+                    <p
+                      className={
+                        hostNotice.ok ? 'connectors-notice is-ok' : 'connectors-notice is-error'
+                      }
+                      data-testid="hosts-notice"
+                    >
+                      {hostNotice.text}
+                    </p>
+                  )}
+
+                  <div data-testid="settings-hosts-list">
+                    {showCurrentRow && (
+                      <div
+                        className="connectors-row is-current"
+                        data-testid="hosts-current-row"
+                        data-host={currentHostId ?? ''}
+                      >
+                        <span className="connectors-row-main">
+                          <span className="connectors-row-name">
+                            {server?.name || t('settings.hosts.current')}
+                          </span>
+                          <span className="connectors-row-meta">
+                            {currentTarget || currentHostId} · {t('settings.hosts.current')}
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                    {(hostRows ?? []).map((row) => (
+                      <div
+                        key={row.hostId}
+                        className="connectors-row"
+                        data-testid="host-row"
+                        data-host={row.hostId}
+                        data-persist={row.persist}
+                      >
+                        <span className="connectors-row-main">
+                          <span className="connectors-row-name">{row.label}</span>
+                          <span className="connectors-row-meta">
+                            {row.target} · {row.hostId}
+                          </span>
+                          <span className="connectors-row-meta">
+                            {row.searchRecent
+                              ? t('settings.hosts.searchable')
+                              : t('settings.hosts.notSearchable')}
+                            {' · '}
+                            {row.persist === 'session'
+                              ? t('settings.hosts.persistSession')
+                              : 'local'}
+                          </span>
+                        </span>
+                        <span className="connectors-row-actions">
+                          <button
+                            type="button"
+                            className="btn small ghost"
+                            data-testid="hosts-remove"
+                            data-host={row.hostId}
+                            disabled={hostBusy}
+                            onClick={() => void removeHostRow(row.hostId)}
+                          >
+                            {t('settings.hosts.remove')}
+                          </button>
+                        </span>
+                      </div>
+                    ))}
+                    {hostRows !== null && hostRows.length === 0 && (
+                      <p className="muted small" data-testid="hosts-empty">
+                        {t('settings.hosts.empty')}
+                      </p>
+                    )}
+                  </div>
+
+                  <p className="muted small">{t('settings.hosts.removeHint')}</p>
+                  <div className="modal-actions">
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      data-testid="hosts-clear"
+                      disabled={hostBusy}
+                      onClick={() => void clearHostRows()}
+                    >
+                      {t('settings.hosts.clear')}
+                    </button>
+                  </div>
+                  <p className="muted small">{t('settings.hosts.clearHint')}</p>
+
+                  <div className="connectors-config" data-testid="settings-hosts-add">
+                    <h3>{t('settings.hosts.addTitle')}</h3>
+                    <div className="connectors-tabs">
+                      <button
+                        type="button"
+                        data-testid="hosts-mode-direct"
+                        className={hostMode === 'direct' ? 'is-current' : ''}
+                        onClick={() => setHostMode('direct')}
+                      >
+                        {t('settings.hosts.addDirect')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="hosts-mode-relay"
+                        className={hostMode === 'relay' ? 'is-current' : ''}
+                        onClick={() => setHostMode('relay')}
+                      >
+                        {t('settings.hosts.addRelay')}
+                      </button>
+                    </div>
+
+                    {hostMode === 'direct' ? (
+                      <>
+                        <label className="field">
+                          <span>{t('settings.hosts.baseUrl')}</span>
+                          <input
+                            data-testid="hosts-base-url"
+                            value={hostBaseUrl}
+                            onChange={(event) => setHostBaseUrl(event.target.value)}
+                            spellCheck={false}
+                            autoComplete="off"
+                          />
+                        </label>
+                        <label className="field">
+                          <span>{t('settings.hosts.token')}</span>
+                          <input
+                            data-testid="hosts-token"
+                            type="password"
+                            value={hostToken}
+                            onChange={(event) => setHostToken(event.target.value)}
+                            spellCheck={false}
+                            autoComplete="off"
+                          />
+                        </label>
+                      </>
+                    ) : (
+                      <>
+                        <label className="field">
+                          <span>{t('settings.hosts.relayUrl')}</span>
+                          <input
+                            data-testid="hosts-relay-url"
+                            value={hostRelayUrl}
+                            onChange={(event) => setHostRelayUrl(event.target.value)}
+                            spellCheck={false}
+                            autoComplete="off"
+                          />
+                        </label>
+                        <label className="field">
+                          <span>{t('settings.hosts.code')}</span>
+                          <input
+                            data-testid="hosts-code"
+                            value={hostCode}
+                            onChange={(event) => setHostCode(event.target.value)}
+                            spellCheck={false}
+                            autoComplete="off"
+                          />
+                        </label>
+                      </>
+                    )}
+
+                    <label className="field">
+                      <span>{t('settings.hosts.label')}</span>
+                      <input
+                        data-testid="hosts-label"
+                        value={hostLabel}
+                        onChange={(event) => setHostLabel(event.target.value)}
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                    </label>
+
+                    <label className="settings-row-text">
+                      <input
+                        type="checkbox"
+                        data-testid="hosts-persist-session"
+                        checked={hostPersistSession}
+                        onChange={(event) => setHostPersistSession(event.target.checked)}
+                      />
+                      <span className="muted small">{t('settings.hosts.persistSession')}</span>
+                    </label>
+
+                    <div className="modal-actions">
+                      <button
+                        type="button"
+                        className="btn small primary"
+                        data-testid="hosts-add-submit"
+                        disabled={hostBusy}
+                        onClick={() => void submitHost(false)}
+                      >
+                        {hostBusy ? t('settings.hosts.adding') : t('settings.hosts.add')}
+                      </button>
+                    </div>
+
+                    {hostPending && (
+                      <div data-testid="hosts-pending">
+                        <p className="connectors-warn">{hostPending}</p>
+                        <div className="modal-actions">
+                          <button
+                            type="button"
+                            className="btn small primary"
+                            data-testid="hosts-confirm"
+                            disabled={hostBusy}
+                            onClick={() => void submitHost(true)}
+                          >
+                            {t('settings.hosts.confirmReplace')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn small ghost"
+                            data-testid="hosts-keep"
+                            disabled={hostBusy}
+                            onClick={() => setHostPending(null)}
+                          >
+                            {t('settings.hosts.keepOther')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>

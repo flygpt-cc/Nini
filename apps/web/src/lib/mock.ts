@@ -31,6 +31,12 @@ import type {
 
 const WORKSPACE = '/Users/example/demo/nini-app';
 const MOCK_SERVER_ID = 'srv_mock_01';
+/**
+ * R-2：mock 的机器身份（hostId `h_5527eb65`，冻结向量见
+ * `scripts/hosts.test.mjs`）。做成常量而不是随机值 —— 演示/截图里 current
+ * 的 hostId 才能被断言。
+ */
+const MOCK_USER_ID = 'u_mock_demo_0001';
 const FILE_PREVIEW_LIMIT = 8 * 1024 * 1024;
 
 /**
@@ -1039,6 +1045,9 @@ export class MockTransport implements Transport {
         version: '0.1.0-mock',
         protocol: 1,
         workspace: WORKSPACE,
+        // R-2 / 复审 P2-4：mock 必须能表达「当前连接」的身份，否则多主机注册表
+        // 在 demo 里永远没有 current（R2-13 无从落测）。
+        user_id: MOCK_USER_ID,
         capabilities: [
           'files',
           'files.search',

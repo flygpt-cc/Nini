@@ -225,6 +225,11 @@ export interface ServerInfo {
   protocol: number;
   workspace: string;
   capabilities: string[];
+  /**
+   * Machine identity (`docs/IDENTITY.md`, `GET /api/info.user_id`). Older
+   * services omit it; the multi-host registry refuses such a host (no fallback).
+   */
+  user_id?: string;
   [key: string]: unknown;
 }
 

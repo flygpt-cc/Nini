@@ -3,10 +3,9 @@
  *
  * 这一层只做两件事，且都尽量与 React / DOM 无关：
  *
- *   1. **扇出**（`buildFederatedHosts` / `runFederatedPage`）：把一份**注入的**
- *      主机清单变成 SDK 的 `FederatedHost[]`，调 `federatedSearch` 取一页合并结果。
- *      Web 目前**没有**多 host 数据源（只有一个 `NiniClient` 连接），所以这里不造
- *      数据源——主机清单一律由调用方注入；缺的那部分见报告里的阶段 D 待办。
+ *   1. **扇出**（`buildFederatedHosts` / `runFederatedPage`）：把一份主机清单
+ *      （R-2 起来自 `lib/hosts.ts` 的注册表；测试/旧路径可注入）变成 SDK 的
+ *      `FederatedHost[]`，调 `federatedSearch` 取一页合并结果。
  *   2. **展示模型**（`accumulateFederatedPage` 及若干文案函数）：把一页（可多页累加）
  *      变成「合并行 + 每台状态 + 空窗 + 重复提示」的纯结构，让组件只负责画。
  *
@@ -27,41 +26,132 @@ import type {
   SearchRecentCapable,
 } from '@nini/sdk-ts';
 
+import { createClient, type ConnectionConfig } from './connection';
 import { t } from './i18n';
 
-/** 合并至少需要两台；一台走今天的单机路径（零变化）。 */
-export const FEDERATED_MIN_HOSTS = 2;
-
 /**
- * 一台参与合并的主机。
+ * 一台参与合并的主机（R-2 形状，ADR §7.2）。
  *
- * 真实运行用 `baseUrl` + `token`（每台一条 `NiniClient.direct`）；测试可以塞一个
+ * 真实运行带 `config`（direct 与 relay 统一走 `createClient`）；测试可以塞一个
  * 现成的 `client`，于是不必真的起 HTTP——但仍走**真的** `federatedSearch`。
+ * `client` 优先：当前连接的就是 `store.transport`（同一对象，§7.1 分支 1）。
  */
 export interface FederatedHostSpec {
   hostId: string;
-  baseUrl?: string;
-  token?: string;
+  /** 显示名（`hostId → label` 映射用；进不进 cursor 由 hostId 决定，I2）。 */
+  label?: string;
+  /** 身份（只用于「这台是不是当前连接」的判定；不构成信任，I10）。 */
+  userId?: string;
+  config?: ConnectionConfig;
   client?: SearchRecentCapable;
+  /** `/api/info` 的 `search.recent` 位；false ⇒ SDK 直接判 unsupported。 */
+  supported?: boolean;
+  pageable?: boolean;
+  /**
+   * @deprecated R-2 起用 `config`（direct/relay 统一）。保留是为了**注入路径向后
+   * 兼容**：`e2e-federated-search.mjs`（T681）仍注入 `{hostId, baseUrl, token}`，
+   * 而 R2-10 要求那张卡的场景全绿（ADR §10.2）。
+   */
+  baseUrl?: string;
+  /** @deprecated 同 `baseUrl`：只给旧的注入路径用。 */
+  token?: string;
 }
 
-/** 少于一页（或没有多 host 数据源）→ 调用方应继续用单机路径。 */
-export function isFederated(hosts: readonly FederatedHostSpec[] | null | undefined): boolean {
-  return (hosts?.length ?? 0) >= FEDERATED_MIN_HOSTS;
+/**
+ * 参与合并的判据（ADR §4.4 表，复审 P2-9 改了签名）：
+ * **至少一台「不是当前连接」**。`hosts=[]` 恒 false —— 这是 I1 的根。
+ *
+ * 当前连接不可表达（老 daemon 没有 `user_id`）时传 `currentHostId = null`：
+ * 配了一台 B 就该联邦，而不是「界面什么都不出现」。
+ */
+export function isFederated(
+  hosts: readonly FederatedHostSpec[] | null | undefined,
+  currentHostId: string | null = null,
+): boolean {
+  if (!hosts || hosts.length === 0) return false;
+  return hosts.some((host) => host.hostId !== currentHostId);
 }
 
-/** 注入清单 → SDK 的 host 列表。每台一个 `NiniClient.direct`（或测试注入的 client）。 */
+/** 清单 → SDK 的 host 列表。优先用已解析的 client（当前连接 = 活体 transport）。 */
 export function buildFederatedHosts(specs: readonly FederatedHostSpec[]): FederatedHost[] {
   return specs.map((spec) => ({
     hostId: spec.hostId,
-    client:
-      spec.client ??
-      NiniClient.direct({
-        baseUrl: spec.baseUrl ?? '',
-        token: spec.token ?? '',
-        clientKind: 'web',
-      }),
+    client: spec.client ?? clientOfSpec(spec),
+    supported: spec.supported,
+    pageable: spec.pageable,
   }));
+}
+
+function clientOfSpec(spec: FederatedHostSpec): SearchRecentCapable {
+  if (spec.config) return createClient(spec.config);
+  // 旧注入路径（T681 e2e）：`{hostId, baseUrl, token}` 仍然要能跑（R2-10）。
+  return NiniClient.direct({
+    baseUrl: spec.baseUrl ?? '',
+    token: spec.token ?? '',
+    clientKind: 'web',
+  });
+}
+
+/* --------------------------------------------- 注册表 → 扇出规格（纯函数） */
+
+/** 注册表条目里参与扇出的字段（`HostEntry` 满足它）。 */
+export interface RegistryHostLike {
+  hostId: string;
+  userId: string;
+  label: string;
+  config: ConnectionConfig;
+  probe: { searchRecent: boolean; pageable: boolean } | null;
+}
+
+/** 当前连接（`store.transport` 活体；永不 close，I9）。 */
+export interface CurrentHostLike {
+  hostId: string;
+  client: SearchRecentCapable;
+  label?: string;
+  userId?: string;
+  supported?: boolean;
+  pageable?: boolean;
+}
+
+/**
+ * `hostsForFederation`（ADR §4.4 真值表）：清单为空 ⇒ `[]`（**不是** `[current]`）；
+ * 否则当前连接打头，清单里同一 hostId 的条目让位给活体 transport（凭据不覆盖）。
+ */
+export function hostsForFederation(input: {
+  registry: readonly RegistryHostLike[];
+  current: CurrentHostLike | null;
+}): FederatedHostSpec[] {
+  const { registry, current } = input;
+  if (registry.length === 0) return [];
+  const currentEntry = current
+    ? registry.find((entry) => entry.hostId === current.hostId) ?? null
+    : null;
+
+  const specs: FederatedHostSpec[] = [];
+  if (current) {
+    specs.push({
+      hostId: current.hostId,
+      label: currentEntry?.label ?? current.label,
+      userId: currentEntry?.userId ?? current.userId,
+      client: current.client,
+      supported: current.supported ?? currentEntry?.probe?.searchRecent,
+      pageable: current.pageable ?? currentEntry?.probe?.pageable,
+    });
+  }
+  for (const entry of registry) {
+    if (current && entry.hostId === current.hostId) continue;
+    // S3 的兜底：同一 hostId（同 userId）在清单里最多出现一次。
+    if (specs.some((spec) => spec.hostId === entry.hostId)) continue;
+    specs.push({
+      hostId: entry.hostId,
+      label: entry.label,
+      userId: entry.userId,
+      config: entry.config,
+      supported: entry.probe?.searchRecent,
+      pageable: entry.probe?.pageable,
+    });
+  }
+  return specs;
 }
 
 /** 取一页合并结果。`opts` 只透传 `limit` / `cursor` / `budgetMs`。 */

@@ -97,7 +97,6 @@ const {
   skipWindowText,
   duplicateNotice,
   hostBadge,
-  FEDERATED_MIN_HOSTS,
 } = federated;
 const { setLang } = i18n;
 const { NiniApiError } = sdk;
@@ -166,17 +165,20 @@ const specOf = (host) => ({ hostId: host.hostId, client: host });
 /* ------------------------------------------------ 1. single-host gate (hard) */
 
 test('single host (or none) never federates — the today path is kept', () => {
-  assert.equal(FEDERATED_MIN_HOSTS, 2);
+  // R2-15 / ADR §4.4：判据从「≥2 台」改成「≥1 台不是当前连接」。
   assert.equal(isFederated([]), false);
   assert.equal(isFederated(null), false);
-  assert.equal(isFederated([{ hostId: 'only' }]), false, 'one host → single path, zero new UI');
-  assert.equal(isFederated([{ hostId: 'a' }, { hostId: 'b' }]), true);
+  assert.equal(isFederated([{ hostId: 'only' }], 'only'), false, 'only itself → single path');
+  assert.equal(isFederated([{ hostId: 'a' }, { hostId: 'b' }], 'a'), true);
+  assert.equal(isFederated([{ hostId: 'b' }], 'a'), true, 'one extra host is federated');
+  // 当前连接不可表达（老 daemon）⇒ 传 null，配了一台其它主机就是联邦（复审 P2-9）。
+  assert.equal(isFederated([{ hostId: 'only' }], null), true);
 });
 
 test('buildFederatedHosts keeps the ids in order', () => {
   const hosts = buildFederatedHosts([
-    { hostId: 'mac-a', baseUrl: 'http://127.0.0.1:1' },
-    { hostId: 'mac-b', baseUrl: 'http://127.0.0.1:2' },
+    { hostId: 'mac-a', config: { mode: 'direct', baseUrl: 'http://127.0.0.1:1', token: 't' } },
+    { hostId: 'mac-b', config: { mode: 'direct', baseUrl: 'http://127.0.0.1:2', token: 't' } },
   ]);
   assert.deepEqual(hosts.map((h) => h.hostId), ['mac-a', 'mac-b']);
   assert.equal(typeof hosts[0].client.searchRecent, 'function');
