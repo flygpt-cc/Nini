@@ -879,6 +879,11 @@ async def info(request: Request) -> dict[str, Any]:
         # R1: workspace ∪ projects.path is what a client may set as `cwd`
         # (`GET/POST /api/workspaces`).
         "workspaces",
+        # Contract §38: `GET/POST/DELETE /api/favorites` + the server-pushed
+        # `favorites.changed` event. A client checks this bit before it offers
+        # "sync favourites across devices" (an older daemon has no such route,
+        # and the web client keeps its localStorage list instead).
+        "favorites",
         # R2.1: `/api/files/*` accepts `?root=<abs path>` from the same set.
         "files.roots",
         # Remote restart: `POST /api/service/restart` (any paired client may ask

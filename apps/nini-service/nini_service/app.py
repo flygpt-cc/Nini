@@ -23,6 +23,8 @@ from nini_service.agents_api import router as agents_router
 from nini_service.browse_api import router as browse_router
 from nini_service.config import Settings, TokenStore
 from nini_service.errors import install_error_handlers
+from nini_service.favorites_api import FavoriteStore
+from nini_service.favorites_api import router as favorites_router
 from nini_service.files import FileService
 from nini_service.git_api import router as git_router
 from nini_service.identity_api import router as identity_router
@@ -91,6 +93,9 @@ def create_app(
     # R1 writable roots = workspace ∪ projects.path; the registry is also what
     # the session route and the PTY validate a caller's cwd against.
     app.state.workspaces = WorkspaceRegistry(settings.workspace, runtime)
+    # Contract §38: favourites are daemon state (one list per machine, fanned out
+    # as `favorites.changed`), not a per-browser localStorage entry any more.
+    app.state.favorites = FavoriteStore(settings.favorites_path)
     # R2.1: `?root=` on `/api/files/*` resolves through the same set; without
     # it (no parameter) the service is the workspace one, exactly as before.
     app.state.files = FileService(settings.workspace, roots=app.state.workspaces.root_set)
@@ -147,6 +152,9 @@ def create_app(
     app.include_router(insights_router)
     app.include_router(restart_router)
     app.include_router(workspaces_router)
+    # `GET/POST/DELETE /api/favorites` (§38): the shared favourite list. Path does
+    # not collide with anything in `api_router` (no `/api/favorites` there).
+    app.include_router(favorites_router)
     app.include_router(providers_router)
     app.include_router(mcp_router)
     app.include_router(identity_router)
@@ -173,6 +181,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     settings.ensure_home()
     await stream.start()
+    await state.favorites.start()
     state.started_at = time.monotonic()
     with contextlib.suppress(Exception):
         await state.relay.start()
@@ -231,6 +240,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await state.mcp.stop()
         with contextlib.suppress(Exception):
             await state.runtime.stop()
+        with contextlib.suppress(Exception):
+            await state.favorites.stop()
         with contextlib.suppress(Exception):
             await stream.stop()
 

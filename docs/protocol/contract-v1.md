@@ -1537,3 +1537,141 @@ upsert `projects` 行并刷新 `last_used`，所以新会话立刻出现在 `GET
 2. **输入框新建会话若客户端未指定 `cwd`，会落到守护进程的 workspace 项目**。`cwd` 缺省时
    `RootSet.resolve` 回落到 `--workspace`，会话因此归档到 workspace 那个项目，而不是用户
    正在看的项目——客户端要在新建请求里显式传 `cwd` 才能落到想要的项目。
+
+## 38. 收藏：回合快照跨端共享（增量，向后兼容）
+
+收藏的对象是**一个回合**：该回合的原文 + 会话标题 + 模型 + 两个时间戳，不引用会话行或消息行，
+所以会话被删除、被导入到别处都不影响它。v1.3 之前这条列表只存在于 web 的 `localStorage`
+（key `nini.web.favorites`，上限 200），同一台守护进程的浏览器与 App 因此各有一份互不相干的
+数据。§38 把列表搬到守护进程，并用事件实时推送——客户端不需要轮询，也不需要重开面板才看到
+另一端的写入。
+
+存储是**独立 sqlite 文件** `<NINI_HOME>/favorites.db`（WAL），不与会话库混用：收藏是客户端
+自己写的文本，导入/清理会话不能碰到它。鉴权沿用 §5 的 `TokenAuthMiddleware`（Bearer token /
+`?token=`），**没有** loopback 例外，本机 CLI 与远端客户端同一口径。
+
+### 38.1 数据模型
+
+```sql
+CREATE TABLE favorites (
+    id            TEXT PRIMARY KEY,   -- message id，同时是幂等键
+    session_id    TEXT,
+    session_title TEXT,
+    role          TEXT NOT NULL,
+    text          TEXT NOT NULL,
+    model         TEXT,
+    at            TEXT,               -- 消息本身的时间（客户端给，可空）
+    saved_at      TEXT NOT NULL       -- 收藏时间（**服务端**写，不可客户端覆盖）
+);
+CREATE INDEX favorites_saved_at_idx ON favorites (saved_at);
+```
+
+线上形状 camelCase，与 web 的 `FavoriteTurn` 完全相同（web 可原样存取）：
+
+```jsonc
+FavoriteTurn {
+  id: string,            // message id，唯一
+  sessionId: string | null,
+  sessionTitle: string | null,
+  role: string,          // 缺省 "assistant"
+  text: string,          // 原文，必须非空白
+  model: string | null,
+  at: string | null,     // 消息时间
+  savedAt: string        // 收藏时间（服务端写；客户端传了也忽略）
+}
+```
+
+- `role` 缺省 `"assistant"`；`sessionId` / `sessionTitle` / `model` / `at` 传空串或纯空白时
+  落库为 `null`（客户端显示"未知"而不是空标签）。
+- `id`：`strip()` 后非空且 ≤ 256 字符。
+- `text`：`strip()` 后非空；**UTF-8 编码后 ≤ 65536 字节（64 KiB）**，超出拒绝（不截断）。
+
+### 38.2 端点
+
+前缀 `/api`，全部要求认证。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/favorites` | → `{items: [FavoriteTurn], total}`；`savedAt` 倒序，同刻按 `id` 倒序 |
+| POST | `/api/favorites` | body = `FavoriteTurn`（`savedAt` 由服务端写）→ `{ok, favorite, created, total}` |
+| DELETE | `/api/favorites/{id}` | 删单条 → `{ok, removed, total}`；不存在 = 200 + `removed:false` |
+| DELETE | `/api/favorites` | 清空 → `{ok, removed}` |
+
+```jsonc
+// POST /api/favorites     首次
+{"id":"msg_01H...","sessionId":"ses_01H...","sessionTitle":"周报整理",
+ "role":"assistant","text":"……","model":"gpt-5","at":"2026-12-12T08:00:00.000Z"}
+// → 200
+{"ok":true,"created":true,"total":3,
+ "favorite":{"id":"msg_01H...","sessionId":"ses_01H...","sessionTitle":"周报整理",
+             "role":"assistant","text":"……","model":"gpt-5",
+             "at":"2026-12-12T08:00:00.000Z","savedAt":"2026-12-12T09:31:02.418Z"}}
+
+// DELETE /api/favorites/msg_01H...（第二次，已被另一端删掉）
+// → 200 {"ok":true,"removed":false,"total":2}
+```
+
+**幂等（按 `id`）**：
+
+- POST 同一 `id` 第二次：**不覆盖、不改 `saved_at`**，返回第一次存下的行 + `created:false`，
+  `total` 不变。也就是"第一次保存的文本和收藏时间胜出"。
+- DELETE 幂等：不存在的 id 返回 **200** `{"ok":true,"removed":false,"total":n}`，**不是 404**
+  ——另一台设备已经删过时，重试的 DELETE 必须算成功，客户端不弹错。
+- 清空一个空列表 = `{"ok":true,"removed":0}`。
+
+**上限 200 与淘汰**：每次**真正新增**（`created:true`）后若 `COUNT(*) > 200`，按
+`ORDER BY saved_at ASC, id ASC` 删除最旧的前若干行直到回到 200。同毫秒批量写入时按 `id`
+定序，因此每次运行淘汰的是同一批行（确定性）。**刚插入的这一行不参与本次淘汰**——它是
+`saved_at` 最大者，本来也轮不到；把它排除是为了让"同一毫秒批量写入"也不会出现"插入即消失"。
+
+### 38.3 事件 `favorites.changed`
+
+每次**真实变更**发一条（走 `/ws` 主通道，§1 信封）：
+
+```jsonc
+{"type":"favorites.changed",
+ "data":{"action":"added"|"removed"|"cleared","id":"<message id>"|null,"count":5}}
+```
+
+| action | `id` | `count` | 何时发 |
+|---|---|---|---|
+| `added` | 新收藏的 message id | 变更后总数 | POST 第一次写入（`created:true`） |
+| `removed` | 被删的 message id | 变更后总数 | DELETE 单条真正删掉了一行 |
+| `cleared` | `null` | `0` | `DELETE /api/favorites` 至少删掉一行 |
+
+- **幂等重复的 POST 不产生事件**（`created:false` 没有任何变化，两端不必刷新）。
+- 删不存在的 id、清空空列表同样**不发**事件。
+- `count` 是事件提交后的当前总数，客户端可据此校准角标而不必再 GET。
+- 事件进 §1 的事件日志（参与 `seq` 与 `?since=` 补发），所以重连的客户端会按序收到离线期间的
+  变更；**首次连接仍应 `GET /api/favorites` 取一次全量**，补发超过 5000 条时会被
+  `resync.required` 截断（§1）。
+
+### 38.4 校验与错误码
+
+| 情况 | 状态 | `code` |
+|---|---|---|
+| 缺 token / token 错 | 401 | `unauthorized` |
+| body 不是 JSON 或缺 `id` / `text` 字段 | 422 | `validation_error` |
+| `id` 为空或纯空白 | 422 | `unprocessable` |
+| `id` 超过 256 字符 | 422 | `unprocessable` |
+| `text` 为空或纯空白 | 422 | `unprocessable` |
+| `text` UTF-8 超过 64 KiB | 422 | `favorite_too_large`（`details: {limit, actual}`） |
+
+校验失败**不落库、不发事件**。
+
+### 38.5 能力位
+
+`GET /api/info.capabilities` 含 `"favorites"`（位置挨着 `"workspaces"`）。没有该位的是老
+daemon（没有这四个路由），客户端保持自己的本地列表，不要盲发请求（web 旧数据的迁移见 T711）。
+
+### 38.6 已知限制
+
+1. **"跨端"= 跨同一守护进程的客户端，不是跨机器**。收藏住在 `NINI_HOME/favorites.db`，
+   两台机器各自 `nini serve` 就有两份互不相关的列表；想让两台机器共享，必须让客户端连
+   同一个 daemon（relay 指向同一台机器）。
+2. **200 条上限对用户是硬约束**：第 201 条会静默淘汰最旧的一条（不提示）。这是沿用 web
+   原有限制；客户端应当在列表满时提示"再收藏会移除最早的一条"，而不是让用户事后发现。
+3. **同毫秒批量写入**：`saved_at` 是毫秒精度，同一毫秒内写入的若干条按 `id` 定序淘汰；刚插入
+   的那一条被显式排除，不会"插入即消失"。正常人工收藏不可能触发，批量脚本才会遇到。
+4. **没有分用户**：一个 daemon 一份列表，与本机的多会话/多 workspace 无关；与 §33 的子代理、
+   §37 的项目都不产生关联。

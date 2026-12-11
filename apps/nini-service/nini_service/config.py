@@ -201,6 +201,15 @@ class Settings:
         return self.home / "service-events.db"
 
     @property
+    def favorites_path(self) -> Path:
+        """Favourited turns (contract §38) — client-authored text, not sessions.
+
+        A separate file on purpose: purging/importing sessions must never touch
+        the list, and the list is what two clients share across devices.
+        """
+        return self.home / "favorites.db"
+
+    @property
     def token_path(self) -> Path:
         return self.home / "token"
 
