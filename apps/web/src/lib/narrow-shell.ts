@@ -36,7 +36,7 @@ type TabName = 'chat' | 'entertainment' | 'creation';
 export const NARROW_SHELL_QUERY = NARROW_QUERY;
 
 /** The narrow top bar's slots, left to right. Nothing else may be added. */
-export const NARROW_BAR_SLOTS = ['status', 'connection', 'more', 'settings'] as const;
+export const NARROW_BAR_SLOTS = ['status', 'connection', 'favorites', 'more', 'settings'] as const;
 export type NarrowBarSlot = (typeof NARROW_BAR_SLOTS)[number];
 
 /**

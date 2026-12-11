@@ -11281,6 +11281,46 @@ button.context-chip[aria-expanded='true'] {
     color: var(--text-muted);
   }
 
+  /* T711: 收藏入口直接站在顶栏上，数量是右上角的角标。 */
+  .screen-icon-btn[data-slot='favorites'] {
+    position: relative;
+  }
+
+  .screen-icon-badge {
+    position: absolute;
+    top: 3px;
+    right: 1px;
+    min-width: 15px;
+    padding: 0 3px;
+    border-radius: 8px;
+    background: var(--line-strong);
+    color: var(--text);
+    font-size: 10px;
+    line-height: 15px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* T711: 收藏浮窗现在能从窄屏顶栏直接打开，所以它自己也要在 390 宽下能用：
+     标题占一整行，两个动作按钮按内容宽（默认的 flex:1 会把它们拉成两倍宽）。 */
+  .favorites-modal {
+    width: 94vw;
+    max-height: 86vh;
+  }
+
+  .favorites-title {
+    max-width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .favorites-item-head .btn {
+    flex: none;
+    /* 浮窗里的行内动作，不是主要导航：36px 可点即可，44px 会把一行拆成三行。 */
+    min-height: 36px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
   /* 对话页自己的返回：外壳的顶栏 / 底部 tab 在详情页收起来了（T661）。 */
   .chat-back {
     display: inline-flex;

@@ -1,11 +1,11 @@
 /**
  * 窄屏顶栏（≤900px）—— 与手机 App 的 `ConnectionBar` 同一副骨架（T661）。
  *
- *       列表页：  ●  连接名 ..........  ⋯  ⚙
+ *       列表页：  ●  连接名 ..........  ★  ⋯  ⚙
  *
- * 只有这四样（`NARROW_BAR_SLOTS`）：在线状态点 + 连接名（可截断）+ `⋯` + `⚙`。
- * 主题 / 语言收在 `/settings`（T658），模型在输入卡的上下文行里，品牌在 390px
- * 没有位置 —— 都不会在这个顶栏里出现。
+ * 只有这五样（`NARROW_BAR_SLOTS`）：在线状态点 + 连接名（可截断）+ 收藏 + `⋯` +
+ * `⚙`。主题 / 语言收在 `/settings`（T658），模型在输入卡的上下文行里，品牌在
+ * 390px 没有位置 —— 都不会在这个顶栏里出现。
  *
  * 顶栏**只在列表页**出现（T661，2026-12-11 17:29：详情页没有导航）：对话页 /
  * `/settings` / `/insights` 都没有它，返回在这些页面自己的头部（会话头部与设置页
@@ -14,8 +14,9 @@
  * 这个组件**只在窄屏列表页渲染**（`AppLayout` 用 `isNarrow && narrowChrome`
  * 门控），所以桌面窗口的 DOM 与改动前逐字相同：没有任何新节点，也没有新 class。
  *
- * `⋯` 里的三项是窄屏唯一还够不着的入口（桌面顶栏里它们各自有按钮）：
- * 远程机器 / 收藏 / 断开。文件、终端在会话头部，模型切换在输入卡里。
+ * `⋯` 里剩下两项：远程机器 / 断开。收藏（T711）从 `⋯` 里搬到了顶栏上直接可见
+ * —— 星标 + 数量徽标，与桌面顶栏的 `★ 收藏` 同一个入口，不再是一次多余的展开。
+ * 文件、终端在会话头部，模型切换在输入卡里。
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -36,14 +37,10 @@ export interface NarrowTopBarProps {
 /** `⋯` 菜单 —— 同 `TopbarMoreMenu` 的交互（Esc / 点外面关闭），只服务于窄屏。 */
 function NarrowMoreMenu({
   onOpenMachines,
-  onOpenFavorites,
   onDisconnect,
-  favoritesCount,
 }: {
   onOpenMachines(): void;
-  onOpenFavorites(): void;
   onDisconnect(): void;
-  favoritesCount: number;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -99,16 +96,6 @@ function NarrowMoreMenu({
               onClick={() => run(onOpenMachines)}
             >
               {t('app.moreMachine')}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="screen-menu-item"
-              data-testid="narrow-favorites"
-              onClick={() => run(onOpenFavorites)}
-            >
-              {t('favorites.short')}
-              {favoritesCount > 0 && <span className="screen-menu-count">{favoritesCount}</span>}
             </button>
             <button
               type="button"
@@ -170,12 +157,24 @@ export function NarrowTopBar({ onOpenMachines, onDisconnect, onOpenSettings }: N
         <span className="screen-conn-name">{name}</span>
       </button>
       <span className="screen-spacer" />
-      <NarrowMoreMenu
-        onOpenMachines={onOpenMachines}
-        onOpenFavorites={() => setFavoritesOpen(true)}
-        onDisconnect={onDisconnect}
-        favoritesCount={favoritesCount}
-      />
+      {/* T711: 收藏是顶栏上的一等入口（星标 + 数量），不再藏在 `⋯` 里。 */}
+      <button
+        type="button"
+        className="screen-icon-btn"
+        data-slot="favorites"
+        data-testid="narrow-favorites"
+        title={t('favorites.title')}
+        aria-label={t('favorites.title')}
+        onClick={() => setFavoritesOpen(true)}
+      >
+        <span aria-hidden="true">{favoritesCount > 0 ? '★' : '☆'}</span>
+        {favoritesCount > 0 && (
+          <span className="screen-icon-badge" data-testid="narrow-favorites-count">
+            {favoritesCount}
+          </span>
+        )}
+      </button>
+      <NarrowMoreMenu onOpenMachines={onOpenMachines} onDisconnect={onDisconnect} />
       <button
         type="button"
         className="screen-icon-btn"

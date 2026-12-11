@@ -1,14 +1,17 @@
 /**
  * 收藏 window: the turns the user kept, each exportable as Markdown.
  *
- * 用户要求（2026-12-09）：「每个回合会话文本结果的收藏和 md 下载」。列表来自
- * `state.favorites`（localStorage），这里只负责展示、导出和删除；不做服务端
- * 存储，因此换机器不会带着收藏走 —— 需要跨端时再补 `/api/favorites`。
+ * 用户要求（2026-12-09）：「每个回合会话文本结果的收藏和 md 下载」；2026-12-12
+ * （T711）起列表改由守护进程持有（`/api/favorites`，契约 §38），同一个 daemon 的
+ * 浏览器与 App 共享一份，另一端的写入由 `favorites.changed` 实时推过来。没有
+ * 该能力位的老 daemon 仍读本地 `localStorage` —— 这里只消费 `state.favorites`，
+ * 两种来源对它是透明的；`localStorage` 退化为离线可读的缓存。
  */
 
 import { useEffect } from 'react';
 
 import { FAVORITES_LIMIT } from '../lib/favorites';
+import { favoriteLimitHintDue } from '../lib/favoritesApi';
 import { t } from '../lib/i18n';
 import { downloadTurn, stamp } from '../lib/messageExport';
 import { useLang } from '../lib/useLang';
@@ -82,6 +85,13 @@ export function FavoritesWindow() {
             ×
           </button>
         </header>
+        {favoriteLimitHintDue(favorites) && (
+          // 契约 §38.6：第 201 条会**静默**淘汰最旧一条，所以提示放在这里，
+          // 而不是让用户事后发现少了一条。
+          <p className="muted small favorites-limit" data-testid="favorites-limit-hint">
+            {t('favorites.limitHint', { max: FAVORITES_LIMIT })}
+          </p>
+        )}
         {favorites.length === 0 ? (
           <p className="muted small favorites-empty">{t('favorites.empty')}</p>
         ) : (

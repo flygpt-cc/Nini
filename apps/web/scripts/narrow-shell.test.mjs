@@ -159,16 +159,28 @@ test('one truncatable connection name: machine / host / project / daemon', () =>
 
 // --------------------------------------------------------- the narrow bar
 
-test('the bar carries exactly ● · connection · ⋯ · ⚙ (and nothing else)', () => {
+test('the bar carries exactly ● · connection · ★ · ⋯ · ⚙ (and nothing else)', () => {
   const body = barSrc.slice(barSrc.indexOf('export function NarrowTopBar'));
   const slots = [...body.matchAll(/data-slot="([a-z]+)"/g)].map((match) => match[1]);
-  // 从左到右：状态点 → 连接名 → ⋯ 菜单 → ⚙。返回不在顶栏里：详情页没有顶栏，
-  // 返回长在会话头部（见 ChatView 的 `.chat-back`）。
-  assert.deepEqual(slots, ['status', 'connection', 'settings']);
+  // 从左到右：状态点 → 连接名 → 收藏 → ⋯ 菜单 → ⚙。返回不在顶栏里：详情页没有
+  // 顶栏，返回长在会话头部（见 ChatView 的 `.chat-back`）。收藏是 T711 从 ⋯ 里
+  // 搬出来的**直接入口**（星标 + 数量徽标）。
+  assert.deepEqual(slots, ['status', 'connection', 'favorites', 'settings']);
   const connectionAt = body.indexOf('data-slot="connection"');
+  const favoritesAt = body.indexOf('data-slot="favorites"');
   const moreAt = body.indexOf('<NarrowMoreMenu');
   const settingsAt = body.indexOf('data-slot="settings"');
-  assert.ok(connectionAt > 0 && moreAt > connectionAt && settingsAt > moreAt, 'left→right order');
+  assert.ok(
+    connectionAt > 0 &&
+      favoritesAt > connectionAt &&
+      moreAt > favoritesAt &&
+      settingsAt > moreAt,
+    'left→right order',
+  );
+  // 收藏入口直达浮窗，并且带数量徽标（0 条时不画徽标，避免一个空圈）。
+  assert.match(barSrc, /data-testid="narrow-favorites"/);
+  assert.match(barSrc, /data-testid="narrow-favorites-count"/);
+  assert.match(barSrc, /setFavoritesOpen\(true\)/);
   // `⋯` 自己是一个按钮，槽位名在子组件里。
   assert.match(barSrc, /data-slot="more"/);
   // 这个组件只在列表页渲染，自己没有返回按钮。
@@ -183,7 +195,13 @@ test('the bar carries exactly ● · connection · ⋯ · ⚙ (and nothing else)
   // ⚙ 沿用桌面顶栏的 testid，e2e 的选择器不分端。
   assert.match(barSrc, /data-testid="settings-open"/);
   // 顺序常量与组件一致（同一个清单，两处消费者：这里与测试）。
-  assert.deepEqual([...shell.NARROW_BAR_SLOTS], ['status', 'connection', 'more', 'settings']);
+  assert.deepEqual([...shell.NARROW_BAR_SLOTS], [
+    'status',
+    'connection',
+    'favorites',
+    'more',
+    'settings',
+  ]);
 });
 
 test('theme / language / model / brand never come back to the narrow bar', () => {
@@ -199,10 +217,11 @@ test('theme / language / model / brand never come back to the narrow bar', () =>
 });
 
 test('⋯ keeps every entry the narrow bar has no room for', () => {
-  // 桌面顶栏里各自有按钮的三项：远程机器 / 收藏 / 断开。
+  // 桌面顶栏里各自有按钮的两项：远程机器 / 断开。收藏（T711）已有自己的槽位，
+  // 菜单里那条被删掉 —— 同一个入口只留一处，不是两处都能点。
   assert.match(barSrc, /t\('app\.moreMachine'\)/);
-  assert.match(barSrc, /t\('favorites\.short'\)/);
   assert.match(barSrc, /t\('app\.disconnectShort'\)/);
+  assert.doesNotMatch(barSrc, /t\('favorites\.short'\)/, 'favorites is not in ⋯ any more');
   assert.match(barSrc, /role="menu"/);
   // 文件 / 终端在会话头部、模型在输入卡里 → 不许往 ⋯ 里塞。
   assert.doesNotMatch(barSrc, /files\.title|terminal\.title/);

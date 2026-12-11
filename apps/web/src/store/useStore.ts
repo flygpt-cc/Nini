@@ -80,11 +80,31 @@ import {
 } from '../lib/projectAdd';
 import { mergeModels } from '../lib/providerSetup';
 import {
+  FAVORITES_LIMIT,
   loadFavorites,
   saveFavorites,
   toggleFavorite as toggleFavoriteTurn,
   type FavoriteTurn,
 } from '../lib/favorites';
+import {
+  applyFavoritesPlan,
+  bySavedAtDesc,
+  favoriteLimitHintDue,
+  favoriteReadFailureCopy,
+  favoriteRequestBody,
+  favoriteWriteFailureCopy,
+  favoritesBackend,
+  mergeFavorites,
+  parseFavoriteCreated,
+  parseFavoriteRemoved,
+  parseFavoritesEvent,
+  parseFavoritesList,
+  planFavoritesEvent,
+  readFavoritesRemote,
+  runFavoritesMigration,
+  writeFavoritesRemote,
+  type FavoritesPort,
+} from '../lib/favoritesApi';
 import {
   parseGitProbe,
   parseGitStatus,
@@ -602,15 +622,30 @@ export interface WebStore extends DataState {
    */
   agentPresets: AgentPresetCatalogue | null;
   /**
-   * Favorite turns (收藏) — one entry per message id, kept in localStorage so a
-   * turn survives its session being deleted. The message row and the favorites
-   * window read the same list.
+   * Favorite turns (收藏, contract §38) — one entry per message id, so a turn
+   * survives its session being deleted.
+   *
+   * The **source** depends on the daemon: `/api/info.capabilities` carrying
+   * `favorites` ⇒ the list lives on the daemon (`/api/favorites`, pushed live by
+   * `favorites.changed`); without the bit (old daemon, 404 routes) it stays in
+   * `localStorage`, byte-identical to the pre-§38 client. `favoritesRemote`
+   * records that this browser has seen a daemon that owns the list: a write
+   * made before `/api/info` lands is then refused with a readable error instead
+   * of silently landing in a cache the next read would overwrite.
    */
   favorites: FavoriteTurn[];
   favoritesOpen: boolean;
+  /** The daemon owns the list (capability seen, remembered across reloads). */
+  favoritesRemote: boolean;
   toggleFavorite(turn: Omit<FavoriteTurn, 'savedAt'>): void;
   removeFavorite(id: string): void;
   setFavoritesOpen(open: boolean): void;
+  /**
+   * Pull the authoritative list (`GET /api/favorites`), after moving the old
+   * `localStorage` rows up once. Capability-gated: without the bit this is a
+   * no-op and the local list stays the truth. Never throws (toast on failure).
+   */
+  loadFavorites(): Promise<void>;
   /**
    * Jump from the favorites window to the turn itself: open its session, page
    * back until the message is loaded, then hand ChatView a `reveal` target.
@@ -1666,7 +1701,156 @@ export const useStore = create<WebStore>()((set, get) => {
     firstFrameTimers.set(id, timer);
   };
 
-  /* ------------------------------------------------------------- projects */
+  /* ------------------------------------------------------------ favorites */
+
+  /** `localStorage` or `null` (node, private mode where access throws). */
+  const favoritesStorage = (): Storage | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage;
+    } catch {
+      return null;
+    }
+  };
+
+  /** The four §38 calls over the current transport (one place, one shape). */
+  const favoritesPort = (client: NiniClient): FavoritesPort => {
+    const wire = client.transport;
+    return {
+      list: async () => parseFavoritesList(await wire.request<unknown>('GET', '/api/favorites')),
+      create: async (turn) =>
+        parseFavoriteCreated(
+          await wire.request<unknown>('POST', '/api/favorites', favoriteRequestBody(turn)),
+        ),
+      remove: async (id) =>
+        parseFavoriteRemoved(
+          await wire.request<unknown>('DELETE', `/api/favorites/${encodeURIComponent(id)}`),
+        ),
+      clear: async () => {
+        const raw = await wire.request<unknown>('DELETE', '/api/favorites');
+        const removed = Number(rec(raw).removed);
+        return { removed: Number.isFinite(removed) && removed > 0 ? Math.trunc(removed) : 0 };
+      },
+    };
+  };
+
+  /**
+   * Does the daemon own the list? The capability bit is the answer once
+   * `/api/info` has landed; before that (cold boot, mid-reconnect) the
+   * remembered bit keeps a click from writing into a cache that would be
+   * overwritten — such a click is refused with a readable error instead.
+   */
+  const serverFavorites = (state: WebStore): boolean =>
+    favoritesBackend(state.server?.capabilities) === 'server' || state.favoritesRemote;
+
+  /** Writes are allowed only on a live socket; offline ⇒ readable refusal. */
+  const favoritesWritable = (state: WebStore): boolean =>
+    Boolean(state.transport) && state.status === 'connected';
+
+  /**
+   * One successful write: publish the new list + refresh the offline cache in
+   * the same turn (the cache is the **server** list, never a second source).
+   */
+  const commitFavorites = (items: FavoriteTurn[]): void => {
+    set({ favorites: items });
+    const storage = favoritesStorage();
+    if (storage) saveFavorites(storage, items);
+  };
+
+  /** Single-flight: a burst of `refetch` plans collapses into one GET. */
+  let favoritesFetchInFlight: Promise<void> | null = null;
+  let favoritesRefetchQueued = false;
+  /** One 「旧收藏还没同步」 notice per session — the retry is automatic. */
+  let favoritesMigrateToasted = false;
+
+  /**
+   * §38: `favorites.changed` is a **delta**. The plan is pure
+   * (`favoritesApi.ts#planFavoritesEvent`); this only applies it.
+   */
+  const applyFavoritesFrame = (items: FavoriteTurn[], data: unknown): FavoriteTurn[] => {
+    const plan = planFavoritesEvent(parseFavoritesEvent(data), items);
+    // A full read is owed only when the frame cannot be applied locally (an
+    // `added` id we do not hold, or a `count` that disagrees) — never per event.
+    if (plan.refetch) void get().loadFavorites();
+    return applyFavoritesPlan(items, plan);
+  };
+
+  /**
+   * §38 add: optimistic row, then `POST /api/favorites`. The daemon is
+   * idempotent by `id`, so a retried click (or a double-click) cannot create a
+   * second row; the response carries the **server** `savedAt`, which replaces
+   * the optimistic one so two tabs show the same timestamp.
+   */
+  const addFavoriteRemote = async (turn: Omit<FavoriteTurn, 'savedAt'>): Promise<void> => {
+    const state = get();
+    if (!favoritesWritable(state)) {
+      get().notify(t('favorites.offline'), 'error');
+      return;
+    }
+    const transport = state.transport as NiniClient;
+    const before = get().favorites;
+    // §38.6: the daemon evicts the oldest row silently at the cap — say it
+    // *before* the write, not after the row disappears.
+    const atCap = favoriteLimitHintDue(before);
+    if (atCap) get().notify(t('favorites.limitHint', { max: FAVORITES_LIMIT }), 'info');
+    const optimistic: FavoriteTurn = { ...turn, savedAt: new Date().toISOString() };
+    commitFavorites(
+      [optimistic, ...before.filter((item) => item.id !== turn.id)].slice(0, FAVORITES_LIMIT),
+    );
+    try {
+      const result = await favoritesPort(transport).create(optimistic);
+      if (get().transport !== transport) return;
+      const saved = result.favorite ?? optimistic;
+      const items = [saved, ...get().favorites.filter((item) => item.id !== saved.id)]
+        .sort(bySavedAtDesc)
+        .slice(0, FAVORITES_LIMIT);
+      commitFavorites(items);
+      // A cap write can evict a row we did not pick (same-ms ties sort by id):
+      // read the truth once instead of guessing which row went.
+      if (atCap || (result.total >= 0 && result.total !== items.length)) {
+        void get().loadFavorites();
+      }
+      get().notify(t('favorites.added'), 'success');
+    } catch (error) {
+      if (isAbortError(error) || get().transport !== transport) return;
+      commitFavorites(before);
+      get().notify(favoriteWriteFailureCopy(error), 'error');
+    }
+  };
+
+  /**
+   * §38 delete: optimistic filter, then `DELETE /api/favorites/{id}`.
+   * `removed:false` is a **success** (another device already deleted it — the
+   * contract makes retried DELETEs idempotent so the client never pops an
+   * error); a real failure rolls the row back with a readable message.
+   */
+  const removeFavoriteRemote = async (
+    id: string,
+    options: { quiet?: boolean } = {},
+  ): Promise<void> => {
+    const state = get();
+    if (!favoritesWritable(state)) {
+      get().notify(t('favorites.offline'), 'error');
+      return;
+    }
+    const transport = state.transport as NiniClient;
+    const before = get().favorites;
+    commitFavorites(before.filter((item) => item.id !== id));
+    try {
+      const result = await favoritesPort(transport).remove(id);
+      if (get().transport !== transport) return;
+      if (result.total >= 0 && result.total !== get().favorites.length) {
+        void get().loadFavorites();
+      }
+      if (!options.quiet) get().notify(t('favorites.removed'), 'success');
+    } catch (error) {
+      if (isAbortError(error) || get().transport !== transport) return;
+      commitFavorites(before);
+      get().notify(favoriteWriteFailureCopy(error), 'error');
+    }
+  };
+
+  /* -------------------------------------------------------------- projects */
 
   /**
    * The `?project=` scope for the next read.
@@ -2657,6 +2841,31 @@ export const useStore = create<WebStore>()((set, get) => {
       resetFirstFrame(goneId);
       if (get().pendingSessionId === goneId) set({ pendingSessionId: undefined });
     }
+    // §38: `favorites.changed` is a **delta** over a list the console also
+    // writes itself (a favorite is client-authored, not a server state slice),
+    // so it folds here rather than in `applyEvent` — one `set` for the batch.
+    // The monotonic guard mirrors `applyEvents`: a replayed frame (`seq <=
+    // lastSeq`) must not apply twice.
+    let favorites = get().favorites;
+    let favoritesChanged = false;
+    let favoritesSeq = before.lastSeq;
+    for (const event of batch) {
+      if (event.type !== 'favorites.changed') continue;
+      const seq = typeof event.seq === 'number' ? event.seq : 0;
+      if (seq > 0 && seq <= favoritesSeq) continue;
+      if (seq > 0) favoritesSeq = seq;
+      const next = applyFavoritesFrame(favorites, event.data);
+      if (next !== favorites) {
+        favorites = next;
+        favoritesChanged = true;
+      }
+    }
+    if (favoritesChanged) {
+      // One write for the whole batch, and the cache follows it.
+      set({ favorites, favoritesRemote: true });
+      const storage = favoritesStorage();
+      if (storage) saveFavorites(storage, favorites);
+    }
     if (resyncNeeded) void get().resync();
   };
 
@@ -3018,6 +3227,17 @@ export const useStore = create<WebStore>()((set, get) => {
       // Projects: only a daemon that advertises `projects.list` has the list;
       // without it the sidebar stays exactly as it was (`projects: null`).
       if (hasProjectsCapability(info.capabilities)) void get().loadProjects();
+      // §38: a daemon with the `favorites` bit owns the list — read it once
+      // (which also moves the old local rows up, see `loadFavorites`). Without
+      // the bit nothing is sent: the `localStorage` list stays the truth, and a
+      // remembered bit from an earlier session is forgotten (daemon downgrade).
+      if (favoritesBackend(info.capabilities) === 'server') {
+        void get().loadFavorites();
+      } else if (get().favoritesRemote) {
+        const storage = favoritesStorage();
+        if (storage) writeFavoritesRemote(storage, false);
+        set({ favoritesRemote: false });
+      }
 
       // Cold start: snapshot first, then attach the event stream at `last_seq`.
       let since = 0;
@@ -3179,6 +3399,10 @@ export const useStore = create<WebStore>()((set, get) => {
         ? []
         : loadFavorites(window.localStorage),
     favoritesOpen: false,
+    // Seeded from storage: a reload that lands mid-`connecting` must not write
+    // a favorite into the cache when the previous session proved the daemon owns
+    // the list. `/api/info` clears it again if the bit is gone (downgrade).
+    favoritesRemote: typeof window !== 'undefined' && readFavoritesRemote(window.localStorage),
     reveal: null,
 
     connectLive: async (config) => {
@@ -3200,6 +3424,9 @@ export const useStore = create<WebStore>()((set, get) => {
             // the header on 空闲 while the daemon is still running a turn.
             void refreshActiveTail();
             void get().refreshSessions({ cache: false, silent: true });
+            // §38: replay covers the gap, but a `resync.required` truncation
+            // can drop `favorites.changed` frames — one read restores the list.
+            void get().loadFavorites();
           }
         },
         onMachine: (machine) => set({ relayMachine: machine }),
@@ -3471,17 +3698,84 @@ export const useStore = create<WebStore>()((set, get) => {
       await reloadListForFilterChange();
     },
 
+    loadFavorites: async () => {
+      const transport = get().transport;
+      // Old daemon (no `favorites` bit) or not connected yet: the local list is
+      // the truth and **not one request** is sent — the pre-§38 behaviour.
+      if (!transport || !serverFavorites(get())) return;
+      if (favoritesFetchInFlight) {
+        // A burst of `favorites.changed` frames owes one read, not one each.
+        favoritesRefetchQueued = true;
+        return favoritesFetchInFlight;
+      }
+      const run = (async () => {
+        const storage = favoritesStorage();
+        const port = favoritesPort(transport);
+        // 1. Move the old `localStorage` rows up — once. The marker is the fast
+        //    path; a failure leaves it unset so the next connect retries, and
+        //    the union below keeps the rows on screen until then.
+        const local = loadFavorites(storage);
+        const migration = await runFavoritesMigration(storage, port, local);
+        if (get().transport !== transport) return;
+        if (!migration.ok && !favoritesMigrateToasted) {
+          favoritesMigrateToasted = true;
+          get().notify(t('favorites.migrateFailed'), 'error');
+        }
+        // 2. The authoritative list (`savedAt` DESC, capped at 200 by the daemon).
+        try {
+          const list = await port.list();
+          if (get().transport !== transport) return;
+          const items = migration.migrated ? list.items : mergeFavorites(list.items, local);
+          set({ favorites: items, favoritesRemote: true });
+          if (storage) {
+            saveFavorites(storage, items);
+            writeFavoritesRemote(storage, true);
+          }
+        } catch (error) {
+          if (isAbortError(error)) return;
+          // Offline / 404: keep the cached rows readable and say why they may
+          // be stale — never a silent empty list.
+          set({ favoritesRemote: true });
+          if (storage) writeFavoritesRemote(storage, true);
+          get().notify(favoriteReadFailureCopy(error), 'error');
+        }
+      })();
+      favoritesFetchInFlight = run;
+      try {
+        await run;
+      } finally {
+        if (favoritesFetchInFlight === run) favoritesFetchInFlight = null;
+        if (favoritesRefetchQueued) {
+          favoritesRefetchQueued = false;
+          void get().loadFavorites();
+        }
+      }
+    },
+
     toggleFavorite: (turn) => {
-      const { items, added } = toggleFavoriteTurn(get().favorites, turn, new Date().toISOString());
+      const state = get();
+      if (serverFavorites(state)) {
+        const existing = state.favorites.some((item) => item.id === turn.id);
+        void (existing ? removeFavoriteRemote(turn.id) : addFavoriteRemote(turn));
+        return;
+      }
+      const { items, added } = toggleFavoriteTurn(state.favorites, turn, new Date().toISOString());
       set({ favorites: items });
-      if (typeof window !== 'undefined') saveFavorites(window.localStorage, items);
+      const storage = favoritesStorage();
+      if (storage) saveFavorites(storage, items);
       get().notify(t(added ? 'favorites.added' : 'favorites.removed'), 'success');
     },
 
     removeFavorite: (id) => {
+      if (serverFavorites(get())) {
+        // The favorites window is the quiet caller (same as the local path).
+        void removeFavoriteRemote(id, { quiet: true });
+        return;
+      }
       const items = get().favorites.filter((item) => item.id !== id);
       set({ favorites: items });
-      if (typeof window !== 'undefined') saveFavorites(window.localStorage, items);
+      const storage = favoritesStorage();
+      if (storage) saveFavorites(storage, items);
     },
 
     setFavoritesOpen: (open) => set({ favoritesOpen: open }),
@@ -5685,6 +5979,9 @@ export const useStore = create<WebStore>()((set, get) => {
         // and the daemon's memory may have been emptied by a restart: re-read
         // once so the bar can never show a ghost after `resync.required`.
         if (active) void get().loadQueue(active);
+        // §38: same catch-up for favourites — the replay window may have
+        // truncated the `favorites.changed` frames that were missed.
+        void get().loadFavorites();
       } catch (error) {
         if (isAbortError(error)) return;
         const message = errorMessage(error);

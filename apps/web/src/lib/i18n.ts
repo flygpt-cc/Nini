@@ -1746,6 +1746,38 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '下载失败：当前环境不支持保存文件',
     en: 'Download failed: this environment cannot save files',
   },
+  'favorites.limitHint': {
+    zh: '已经收藏满 {max} 条，再收藏会移除最早的一条',
+    en: 'At the {max}-turn cap — saving another removes the oldest one',
+  },
+  'favorites.offline': {
+    zh: '还没有连上守护进程，这次收藏改动没有保存',
+    en: 'Not connected to the daemon — that change was not saved',
+  },
+  'favorites.unauthorized': {
+    zh: '登录已失效，收藏没有保存',
+    en: 'Session expired — the favorite was not saved',
+  },
+  'favorites.tooLarge': {
+    zh: '这段文本太长，无法收藏（上限 64 KiB）',
+    en: 'This turn is too long to save (64 KiB limit)',
+  },
+  'favorites.rejected': {
+    zh: '服务端拒绝了这次收藏（内容为空或格式不对）',
+    en: 'The daemon rejected this favorite (empty or malformed)',
+  },
+  'favorites.writeFailed': {
+    zh: '收藏保存失败：{message}',
+    en: 'Could not save the favorite: {message}',
+  },
+  'favorites.readFailed': {
+    zh: '读取收藏失败：{message}（显示的是本机缓存）',
+    en: 'Could not read saved turns: {message} (showing the local cache)',
+  },
+  'favorites.migrateFailed': {
+    zh: '部分旧收藏还没同步到守护进程，稍后会自动重试',
+    en: 'Some saved turns are not on the daemon yet — they will be retried',
+  },
   'file.preview.title': {
     zh: '预览 {path}',
     en: 'Preview {path}',

@@ -1,11 +1,18 @@
 /**
  * Favorites: conversation turns the user kept, and their Markdown export.
  *
- * 用户要求（2026-12-09）：「每个回合会话文本结果的收藏和 md 下载」。
+ * 用户要求（2026-12-09）：「每个回合会话文本结果的收藏和 md 下载」。一条收藏 =
+ * 该回合的**原文** + 会话标题 + 模型 + 时间，因此即使会话被删除或换了机器，导出
+ * 仍然完整。写入是幂等的（同一消息 id 只会有一条），并限制总数（200），避免无限
+ * 增长。
  *
- * 收藏存在本机（`localStorage`），桌面端先落地：一条收藏 = 该回合的**原文** +
- * 会话标题 + 模型 + 时间，因此即使会话被删除或换了机器，导出仍然完整。写入是
- * 幂等的（同一消息 id 只会有一条），并限制总数，避免无限增长。
+ * T711（契约 §38）之后这个模块有两种角色：
+ *
+ *   1. **老 daemon（没有 `favorites` 能力位）** —— 仍然是数据源，行为与之前逐字
+ *      相同：`localStorage['nini.web.favorites']`、200 条上限、幂等 toggle。
+ *   2. **有能力的 daemon** —— 列表住在守护进程（`favoritesApi.ts` 负责线上形状、
+ *      迁移与事件）；这里的 `saveFavorites` 只是**离线可读的缓存**，读它的人
+ *      （`loadFavorites`）不区分来源。权威顺序见 `favoritesApi.ts#mergeFavorites`。
  */
 
 export interface FavoriteTurn {
@@ -33,7 +40,12 @@ function text(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
-function parseFavorite(raw: unknown): FavoriteTurn | null {
+/**
+ * One row from either source (the §38 wire or the old `localStorage` array).
+ * Exported because `favoritesApi.ts#parseFavoritesList` must accept exactly the
+ * rows this module writes — two parsers would drift.
+ */
+export function parseFavoriteTurn(raw: unknown): FavoriteTurn | null {
   const data = asRecord(raw);
   const id = text(data.id);
   const body = text(data.text);
@@ -56,7 +68,7 @@ export function parseFavorites(raw: string | null): FavoriteTurn[] {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .map(parseFavorite)
+      .map(parseFavoriteTurn)
       .filter((item): item is FavoriteTurn => item !== null)
       .sort((a, b) => (a.savedAt < b.savedAt ? 1 : -1));
   } catch {
