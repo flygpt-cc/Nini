@@ -2291,10 +2291,6 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '加载更多失败',
     en: "Couldn't load more",
   },
-  'mobile.sessions.relayHint': {
-    zh: 'relay 模式：事件走 WS 推送，新建 / 删除 / 发消息 / 审批全部经 WS RPC 转发（契约 v1.2 §15）。',
-    en: 'Relay mode: events are pushed over the WS; create, delete, send and approve all go through WS RPC (contract v1.2 §15).',
-  },
   'mobile.sessions.waiting.title': {
     zh: '等待连接',
     en: 'Waiting for connection',

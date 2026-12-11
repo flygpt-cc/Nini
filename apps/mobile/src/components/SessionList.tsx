@@ -72,8 +72,6 @@ export interface SessionListProps {
   inset?: number;
   emptyTitle: string;
   emptyBody: string;
-  /** Rendered above the rows, inside the scroll view (relay hint etc.). */
-  header?: React.ReactNode;
 }
 
 function sectionLabel(section: SessionSection<Session>): string {
@@ -119,7 +117,6 @@ export function SessionList({
   inset = spacing.lg,
   emptyTitle,
   emptyBody,
-  header,
 }: SessionListProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -238,7 +235,6 @@ export function SessionList({
         onEndReached={hasMore && !loadMoreError ? () => onLoadMore() : undefined}
         // ~120pt from the bottom on a phone list; a fraction, not a fixed px.
         onEndReachedThreshold={0.2}
-        ListHeaderComponent={header ? <>{header}</> : undefined}
         ListFooterComponent={
           footer === 'retry' ? (
             <View style={styles.footerRow}>

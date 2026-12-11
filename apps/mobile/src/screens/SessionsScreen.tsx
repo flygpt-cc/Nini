@@ -51,7 +51,6 @@ export function SessionsScreen({
     state,
     phase,
     canUseRest,
-    transport,
     refreshSessions,
     loadMoreSessions,
     sessionHasMore,
@@ -241,11 +240,6 @@ export function SessionsScreen({
         loadMoreError={sessionLoadMoreError}
         emptyTitle={empty.title}
         emptyBody={empty.body}
-        header={
-          transport === 'relay' ? (
-            <Text style={styles.relayHint}>{t('mobile.sessions.relayHint')}</Text>
-          ) : null
-        }
       />
 
       {/* Contract §35: the rename sheet lives with the list so both layouts
@@ -363,12 +357,6 @@ const makeStyles = (colors: Palette) =>
     },
     disabled: {
       opacity: 0.4,
-    },
-    relayHint: {
-      marginBottom: spacing.sm,
-      fontSize: 11,
-      lineHeight: 16,
-      color: colors.faint,
     },
     agentChip: {
       flexDirection: 'row',
