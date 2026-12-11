@@ -35,6 +35,7 @@ is re-read when it changes, so a rotated token takes effect without a restart.
 | DELETE | `/api/sessions/{id}`          | –                                 | `{ok,session_id}`                                                  |
 | GET    | `/api/sessions/{id}/messages` | `limit=200`                       | `{items: Message[]}` (with `parts`)                                |
 | GET    | `/api/sessions/{id}/snapshot` | –                                 | `{session, messages, last_seq}`                                    |
+| GET    | `/api/search`                 | `q=` (required), `limit=20` (max 50) | `{items:[{sessionId,messageId,snippet,score}],hasMore,degraded}` (own history only; like fallback sets `degraded`) |
 | POST   | `/api/sessions/{id}/prompt`   | `{text,attachments?,client_request_id?}` | `{session,message_id}` (same id for a replayed `client_request_id`) |
 | POST   | `/api/sessions/{id}/abort`    | –                                 | `{ok,session_id,aborted}` (`aborted:false` ⇒ nothing was running, no event) |
 | POST   | `/api/permissions/{id}`       | `{decision:"allow"\|"deny", by?}` | `{ok,request_id,decision,status,by}` (the *effective* state) |

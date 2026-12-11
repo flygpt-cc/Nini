@@ -5,6 +5,21 @@
 //! `part_seq` / `identity_key` and sends plain SQL + parameters; nothing here
 //! knows what a part or a session is.
 //!
+//! ## The file is encrypted (T648)
+//!
+//! `nini-client-db` is built against **SQLCipher**
+//! (`bundled-sqlcipher-vendored-openssl`): `Db::open` sets
+//! `PRAGMA key = "x'<64 hex>'"` from a raw 32-byte key and refuses to continue if
+//! `PRAGMA cipher_version` is empty. There is no plaintext mode.
+//!
+//! The key is the macOS Keychain item `cc.flygpt.nini.client-data` / `db-key`
+//! (created on first launch). A pre-T648 **plaintext** store — or a keychain item
+//! that was deleted/replaced — makes `Db::open` fail with
+//! `EncryptedStoreMismatch`. This module deliberately does **not** delete or
+//! migrate that file: the failure is kept in `DbState` (so every command returns
+//! the explicit error) and the UI decides what to tell the user. Automatic
+//! migration is a later card.
+//!
 //! ## Where the file lives
 //!
 //! `app_data_dir()/client-data.sqlite3` — e.g.
@@ -85,10 +100,16 @@ pub fn init(app: &AppHandle) {
 
     match &inner {
         Ok(db) => match db.schema_version() {
-            Ok(version) => eprintln!(
-                "[nini-desktop] client-data db {} (schema v{version})",
-                path.display()
-            ),
+            Ok(version) => match db.cipher_version() {
+                Ok(cipher) => eprintln!(
+                    "[nini-desktop] client-data db {} (schema v{version}, SQLCipher {cipher})",
+                    path.display()
+                ),
+                Err(error) => eprintln!(
+                    "[nini-desktop] client-data db {} (schema v{version}, cipher unreadable: {error})",
+                    path.display()
+                ),
+            },
             Err(error) => eprintln!(
                 "[nini-desktop] client-data db {} (schema version unreadable: {error})",
                 path.display()
@@ -162,6 +183,18 @@ pub fn db_batch(stmts: Vec<Stmt>, state: State<'_, DbState>) -> Result<u64, Stri
 #[tauri::command(async)]
 pub fn db_schema_version(state: State<'_, DbState>) -> Result<i64, String> {
     state.guard()?.schema_version().map_err(flatten)
+}
+
+/// `PRAGMA cipher_version` of the open store, e.g. `"4.20.0 community"`.
+///
+/// Exposed so the web layer can self-check at boot (T648): a blank value means
+/// this build is not SQLCipher, and the local layer must not run over it. The
+/// command is also how the UI learns *why* the store is unavailable — when the
+/// open failed with `EncryptedStoreMismatch` (legacy plaintext file, or a
+/// keychain item that changed), `guard()` returns that error here verbatim.
+#[tauri::command(async)]
+pub fn db_cipher(state: State<'_, DbState>) -> Result<String, String> {
+    state.guard()?.cipher_version().map_err(flatten)
 }
 
 /// Where the database file is (diagnostics + unit tests; no command exposes it).

@@ -37,6 +37,7 @@ from nini_service.relay import RelayClient
 from nini_service.restart_api import router as restart_router
 from nini_service.routes import router as api_router
 from nini_service.runtime import DisabledPty, create_runtime, pty_manager_for
+from nini_service.search_api import router as search_router
 from nini_service.security import TokenAuthMiddleware
 from nini_service.shelljobs import ShellJobManager
 from nini_service.skills_api import router as skills_router
@@ -129,6 +130,10 @@ def create_app(
         max_age=600,
     )
     app.include_router(api_router)
+    # `GET /api/search` (transcript full-text search). Its own module because it
+    # needs a store-level index, not another CRUD route; the path is new, so it
+    # collides with nothing in `api_router`.
+    app.include_router(search_router)
     # `agents.manage`: GET /api/agents/presets, POST /api/agents,
     # DELETE /api/agents/{id}. `GET /api/agents` (the catalogue) stays in
     # `api_router`; none of these paths collide with it.

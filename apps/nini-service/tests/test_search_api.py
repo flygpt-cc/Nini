@@ -1,0 +1,450 @@
+"""`GET /api/search`: full-text search over the daemon's **own** transcript.
+
+Two runtimes are covered on purpose:
+
+* the real `nini_core` runtime (sqlite + FTS5) — the index, the query plan, the
+  character-safe snippet, the 5 k-message latency budget and the LIKE fallback;
+* the in-service stub — the wire shape, the `400`, and the bounded fallback for
+  a runtime that only speaks the contract's nine methods (the adapter case).
+
+Every assertion about *what a caller can reach* is an isolation assertion: the
+route takes `q`/`limit` only, so a second daemon's database is unreachable from
+the first one's URL space. The tests prove that by searching two homes.
+"""
+
+from __future__ import annotations
+
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from nini_service.app import create_app
+from nini_service.config import Settings
+from nini_service.runtime_stub import MemoryRuntime
+from nini_service.search_api import (
+    SEARCH_DEFAULT_LIMIT,
+    SEARCH_MAX_LIMIT,
+    SNIPPET_AFTER,
+    SNIPPET_BEFORE,
+    snippet,
+)
+
+CREATED_AT = "2026-12-01T00:00:00+00:00"
+
+
+# --------------------------------------------------------------------- helpers
+@asynccontextmanager
+async def core_harness(workspace: Path, home: Path):
+    """A real `SqliteRuntime` behind the app, in one event loop with the test."""
+    core_api = pytest.importorskip("nini_core.api")
+    runtime = core_api.SqliteRuntime(db_path=home / "nini.db", workspace=workspace)
+    settings = Settings(home=home, workspace=workspace, watch_files=False, e2e="off")
+    app = create_app(settings=settings, runtime=runtime)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://nini.test",
+            headers={"Authorization": f"Bearer {app.state.token}"},
+        ) as api:
+            yield api, runtime
+
+
+async def seed(
+    runtime: Any,
+    session_id: str,
+    message_id: str,
+    text: str,
+    *,
+    role: str = "user",
+    kind: str = "text",
+) -> None:
+    """One message with one part — the shape the engine writes (content + part)."""
+    store = runtime.store
+    if await store.get_session(session_id) is None:
+        await store.insert_session(
+            {
+                "id": session_id,
+                "title": session_id,
+                "created_at": CREATED_AT,
+                "updated_at": CREATED_AT,
+            }
+        )
+    await store.insert_message(
+        {
+            "id": message_id,
+            "session": session_id,
+            "role": role,
+            "content": text,
+            "data": {},
+            "created_at": CREATED_AT,
+        }
+    )
+    await store.upsert_part(
+        {
+            "id": f"{message_id}_p0",
+            "message_id": message_id,
+            "session": session_id,
+            "idx": 0,
+            "type": kind,
+            "text": text,
+            "created_at": CREATED_AT,
+        }
+    )
+
+
+def _ids(body: dict[str, Any]) -> list[str]:
+    return [item["messageId"] for item in body["items"]]
+
+
+class _ContractOnlyRuntime:
+    """A runtime with the nine contract methods and nothing else (adapter case)."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.workspace = inner.workspace
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "search_messages":
+            # `getattr(runtime, "search_messages", None)` must see a missing
+            # attribute, exactly like a remote agent built before this feature.
+            raise AttributeError(name)
+        return getattr(self._inner, name)
+
+
+# ------------------------------------------------------------------ the route
+def test_empty_query_is_400(client: TestClient) -> None:
+    """No query is a client mistake, not a full-history dump behind a search URL."""
+    for params in ({"q": ""}, {"q": "   "}, {}):
+        response = client.get("/api/search", params=params)
+        assert response.status_code == 400, response.text
+        assert response.json()["code"] == "invalid_query"
+
+
+def test_route_is_authenticated(app: Any) -> None:
+    """/api/search sits behind the daemon-wide bearer gate (like every route)."""
+    with TestClient(app) as anonymous:
+        assert anonymous.get("/api/search", params={"q": "hello"}).status_code == 401
+    with TestClient(app) as authorized:
+        authorized.headers["Authorization"] = f"Bearer {app.state.token}"
+        assert authorized.get("/api/search", params={"q": "hello"}).status_code == 200
+
+
+def test_answer_shape_is_items_with_camel_case_keys(tmp_path: Path, workspace: Path) -> None:
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            await seed(runtime, "ses_1", "msg_1", "实现完成，以下是交付回报。")
+            body = (await api.get("/api/search", params={"q": "交付回报"})).json()
+
+            assert body["hasMore"] is False
+            assert body["degraded"] is False
+            assert len(body["items"]) == 1
+            hit = body["items"][0]
+            assert set(hit) == {"sessionId", "messageId", "snippet", "score"}
+            assert hit["sessionId"] == "ses_1"
+            assert hit["messageId"] == "msg_1"
+            assert "交付回报" in hit["snippet"]
+            assert isinstance(hit["score"], float) and hit["score"] > 0
+
+    asyncio_run(scenario())
+
+
+def test_no_match_is_an_empty_list(tmp_path: Path, workspace: Path) -> None:
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            await seed(runtime, "ses_1", "msg_1", "hello world")
+            body = (await api.get("/api/search", params={"q": "zzzzz"})).json()
+            assert body["items"] == [] and body["hasMore"] is False
+
+    asyncio_run(scenario())
+
+
+def test_reasoning_and_tool_text_are_not_conversation_text(tmp_path: Path, workspace: Path) -> None:
+    """Only `text` parts are indexed: a chain-of-thought is not searchable."""
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            await seed(runtime, "ses_1", "msg_1", "秘密推理过程", kind="reasoning")
+            body = (await api.get("/api/search", params={"q": "秘密推理过程"})).json()
+            assert body["items"] == []
+
+    asyncio_run(scenario())
+
+
+def test_limit_is_clamped_not_rejected(tmp_path: Path, workspace: Path) -> None:
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            for index in range(60):
+                await seed(runtime, "ses_1", f"msg_{index:03d}", f"批量消息 第 {index} 条")
+
+            huge = (await api.get("/api/search", params={"q": "批量消息", "limit": 10_000})).json()
+            assert len(huge["items"]) == SEARCH_MAX_LIMIT
+            assert huge["hasMore"] is True
+
+            small = (await api.get("/api/search", params={"q": "批量消息", "limit": 3})).json()
+            assert len(small["items"]) == 3 and small["hasMore"] is True
+
+            for params in ({"limit": 0}, {"limit": -7}):
+                one = (await api.get("/api/search", params={"q": "批量消息", **params})).json()
+                assert len(one["items"]) == 1, params
+
+            default = (await api.get("/api/search", params={"q": "批量消息"})).json()
+            assert len(default["items"]) == SEARCH_DEFAULT_LIMIT
+
+    asyncio_run(scenario())
+
+
+def test_cjk_hit_uses_a_character_window(tmp_path: Path, workspace: Path) -> None:
+    """CJK is matched inside a run of ideographs and cut by characters."""
+    body = "前置说明。" * 20 + "部署完成后的验收结论" + "后置说明。" * 20
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            await seed(runtime, "ses_1", "msg_1", body)
+            hit = (await api.get("/api/search", params={"q": "部署完成后的验收结论"})).json()[
+                "items"
+            ][0]
+            text = hit["snippet"]
+            assert "部署完成后的验收结论" in text
+            assert text.startswith("…") and text.endswith("…")
+            # Char-based, not byte-based: the window is bounded in characters
+            # while its UTF-8 form is three times as long. A byte slice would
+            # break a codepoint (and the assertion below would fail).
+            assert len(text) <= SNIPPET_BEFORE + len("部署完成后的验收结论") + SNIPPET_AFTER + 2
+            assert len(text.encode("utf-8")) > 3 * len(text) // 2
+
+    asyncio_run(scenario())
+
+
+def test_short_query_degrades_to_like(tmp_path: Path, workspace: Path) -> None:
+    """Trigram needs 3 characters; two-character CJK is still answered."""
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            await seed(runtime, "ses_1", "msg_1", "你好世界，这是测试")
+            body = (await api.get("/api/search", params={"q": "世界"})).json()
+            assert [item["messageId"] for item in body["items"]] == ["msg_1"]
+            assert body["degraded"] is True, "a LIKE answer must say it is not index-backed"
+
+    asyncio_run(scenario())
+
+
+def test_index_failure_degrades_instead_of_500(
+    tmp_path: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SQLite build without fts5 must still answer (LIKE), never crash."""
+    store_module = pytest.importorskip("nini_core.store")
+    monkeypatch.setattr(
+        store_module,
+        "_SEARCH_DDL",
+        ("CREATE VIRTUAL TABLE search_parts_fts USING definitely_not_fts5(body)",),
+    )
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            assert runtime.store.search_mode == "like"
+            await seed(runtime, "ses_1", "msg_1", "hello world without an index")
+            body = (await api.get("/api/search", params={"q": "without an index"})).json()
+            assert [item["messageId"] for item in body["items"]] == ["msg_1"]
+            assert body["degraded"] is True
+
+    asyncio_run(scenario())
+
+
+def test_two_daemons_never_see_each_other(tmp_path: Path, workspace: Path) -> None:
+    """Scope is the runtime's own database; no parameter can widen it."""
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home-a") as (api_a, runtime_a):
+            async with core_harness(workspace, tmp_path / "home-b") as (api_b, runtime_b):
+                await seed(runtime_a, "ses_a", "msg_a", "alpha project deploy alpha")
+                await seed(runtime_b, "ses_b", "msg_b", "beta project deploy beta")
+
+                a = (await api_a.get("/api/search", params={"q": "project deploy"})).json()
+                b = (await api_b.get("/api/search", params={"q": "project deploy"})).json()
+                assert _ids(a) == ["msg_a"]
+                assert _ids(b) == ["msg_b"]
+
+                # No caller-supplied scope: these parameters do not exist, and
+                # FastAPI ignores them rather than following them somewhere.
+                widened = await api_a.get(
+                    "/api/search",
+                    params={
+                        "q": "project deploy",
+                        "root": str(tmp_path / "home-b"),
+                        "db": str(tmp_path / "home-b" / "nini.db"),
+                        "session": "ses_b",
+                        "home": str(tmp_path / "home-b"),
+                    },
+                )
+                assert _ids(widened.json()) == ["msg_a"]
+
+    asyncio_run(scenario())
+
+
+def test_query_plan_uses_the_fts_index(tmp_path: Path, workspace: Path) -> None:
+    """`EXPLAIN QUERY PLAN` proves the search is an index lookup, not a scan."""
+    store_module = pytest.importorskip("nini_core.store")
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (_api, runtime):
+            await seed(runtime, "ses_1", "msg_1", "plan assertion deploy")
+            db = runtime.store.db
+            cursor = await db.execute(
+                "EXPLAIN QUERY PLAN " + store_module.SEARCH_MESSAGES_SQL,
+                ('"plan assertion"', 20),
+            )
+            plan = [str(row[3]) for row in await cursor.fetchall()]
+            joined = " | ".join(plan)
+            assert "search_parts_fts" in joined, joined
+            # `p` is the parts alias in SEARCH_MESSAGES_SQL: the hit's metadata
+            # comes from a rowid lookup, not from a second table walk.
+            assert "SEARCH p USING INTEGER PRIMARY KEY" in joined, joined
+            assert not any(line.startswith("SCAN parts") for line in plan), joined
+
+            # The degraded statement is the contrast: an unanchored LIKE cannot
+            # seek, which is exactly why it is the fallback and not the default.
+            cursor = await db.execute(
+                "EXPLAIN QUERY PLAN " + store_module.SEARCH_MESSAGES_LIKE_SQL, ("%deploy%", 20)
+            )
+            like_plan = " | ".join(str(row[3]) for row in await cursor.fetchall())
+            assert "SCAN parts" in like_plan, like_plan
+
+    asyncio_run(scenario())
+
+
+def test_p95_latency_under_200ms_for_5k_messages(tmp_path: Path, workspace: Path) -> None:
+    """The documented budget: 5 000 messages, p95 < 200 ms per query."""
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            store = runtime.store
+            await store.insert_session(
+                {
+                    "id": "ses_bulk",
+                    "title": "bulk",
+                    "created_at": CREATED_AT,
+                    "updated_at": CREATED_AT,
+                }
+            )
+            # Bulk insert through the store's own connection so the seeding cost
+            # does not dominate the measurement (the triggers still fire per row,
+            # i.e. every message really is indexed).
+            messages = [
+                (
+                    f"msg_bulk_{index:05d}",
+                    "ses_bulk",
+                    "user",
+                    f"bulk message {index}",
+                    "{}",
+                    CREATED_AT,
+                )
+                for index in range(5000)
+            ]
+            parts = [
+                (
+                    f"msg_bulk_{index:05d}_p0",
+                    f"msg_bulk_{index:05d}",
+                    "ses_bulk",
+                    0,
+                    "text",
+                    f"会话正文第 {index} 条，其中约四分之一提到部署与回滚验收 index {index}",
+                    "{}",
+                    CREATED_AT,
+                )
+                for index in range(5000)
+            ]
+            await store.db.executemany(
+                "INSERT INTO messages(id, session, role, content, data, created_at)"
+                " VALUES(?,?,?,?,?,?)",
+                messages,
+            )
+            await store.db.executemany(
+                "INSERT INTO parts(id, message_id, session, idx, type, text, data, created_at)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                parts,
+            )
+            await store.db.commit()
+
+            queries = ["部署", "回滚验收", "会话正文第 4321 条", "deploy", "index 999", "四分之一"]
+            for query in queries[:3]:  # warm the page cache / FTS structures
+                await api.get("/api/search", params={"q": query, "limit": 20})
+
+            samples: list[float] = []
+            for round_index in range(40):
+                query = queries[round_index % len(queries)]
+                started = time.perf_counter()
+                response = await api.get("/api/search", params={"q": query, "limit": 20})
+                samples.append(time.perf_counter() - started)
+                assert response.status_code == 200
+
+            samples.sort()
+            p95 = samples[max(0, int(round(0.95 * len(samples))) - 1)]
+            assert p95 < 0.2, f"p95={p95 * 1000:.1f}ms over {len(samples)} queries"
+
+    asyncio_run(scenario())
+
+
+# ------------------------------------------------------------------ the stub
+def test_stub_runtime_answers_the_same_shape(tmp_path: Path, workspace: Path) -> None:
+    """The in-process double (default test runtime) implements the extension."""
+    runtime = MemoryRuntime(workspace=workspace)
+    settings = Settings(home=tmp_path / "home", workspace=workspace, watch_files=False, e2e="off")
+    app = create_app(settings=settings, runtime=runtime)
+    with TestClient(app) as client:
+        client.headers["Authorization"] = f"Bearer {app.state.token}"
+        session_id = client.post("/api/sessions", json={"title": "search"}).json()["id"]
+        client.post(f"/api/sessions/{session_id}/prompt", json={"text": "stub-search-needle"})
+
+        body = client.get("/api/search", params={"q": "stub-search-needle"}).json()
+        assert body["items"], body
+        hit = body["items"][0]
+        assert hit["sessionId"] == session_id
+        assert "stub-search-needle" in hit["snippet"]
+        assert body["degraded"] is False
+
+
+def test_contract_only_runtime_falls_back_to_a_bounded_scan(
+    tmp_path: Path, workspace: Path
+) -> None:
+    """An adapter runtime has no `search_messages`; the route scans, bounded."""
+    runtime = _ContractOnlyRuntime(MemoryRuntime(workspace=workspace))
+    settings = Settings(home=tmp_path / "home", workspace=workspace, watch_files=False, e2e="off")
+    app = create_app(settings=settings, runtime=runtime)
+    with TestClient(app) as client:
+        client.headers["Authorization"] = f"Bearer {app.state.token}"
+        session_id = client.post("/api/sessions", json={"title": "adapter"}).json()["id"]
+        client.post(f"/api/sessions/{session_id}/prompt", json={"text": "adapter-only-needle"})
+
+        body = client.get("/api/search", params={"q": "adapter-only-needle"}).json()
+        assert [item["sessionId"] for item in body["items"]], body
+        assert body["degraded"] is True, "a contract scan is not index-backed"
+
+
+# ----------------------------------------------------------------- the helper
+def test_snippet_windows_by_characters() -> None:
+    body = "甲" * 100 + "目标词" + "乙" * 100
+    text = snippet(body, "目标词")
+    assert "目标词" in text
+    assert text.startswith("…") and text.endswith("…")
+    assert len(text) == SNIPPET_BEFORE + len("目标词") + SNIPPET_AFTER + 2
+    # Every character survived the cut: the snippet is valid UTF-8 with exactly
+    # as many codepoints as it has characters (a byte slice of CJK would not be).
+    assert len(text.encode("utf-8")) == 3 * len(text)
+
+
+def test_snippet_collapses_newlines_and_falls_back_to_the_head() -> None:
+    assert snippet("first line\n\nsecond  line", "second") == "first line second line"
+    # A hit the query cannot locate (case-folded away) still yields context
+    # instead of an empty string.
+    assert snippet("Deploy done", "deploy").startswith("Deploy")
+
+
+def asyncio_run(coroutine: Any) -> None:
+    """Run one harness scenario (`pytest-asyncio` is not used in this suite)."""
+    import asyncio
+
+    asyncio.run(coroutine)

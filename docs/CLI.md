@@ -313,6 +313,22 @@ python scripts/migrate_v5.py --apply --yes --target /tmp/merged/nini.db
 - 默认值只存在于代码里，`nini config set relay.url default` 会**删除** `machine.json`
   里的 `relay_url` 而不是把官方地址钉死，官方域名变更时不需要迁移。
 
+### 本地保留期（local_retention）
+
+- 客户端设置，写 `~/.nini/config.toml` 顶层（与 `theme` 同级）；也可用
+  `NINI_LOCAL_RETENTION` 覆盖（env 优先）。取值 `permanent` 或 3..N 个月，**默认 6**。
+- `< 3` 直接拒绝并给下限文案（`nini config set local_retention 2` 退出码 2，不写文件），
+  **不会静默抬到 3**；`permanent` 只关时间规则，体积/数量上限仍生效。
+- TUI 的 transcript 只在内存里（落盘 body 归 daemon），所以该值作用于 TUI 的内存缓存：
+  超过保留期的会话在下一次打开/激活（下一次 purge）时释放，重开时从服务重新拉取。
+
+  ```bash
+  nini config show                            # retention 行：当前值 + 来源（default/file/env）
+  nini config set local_retention 12          # 12 个月
+  nini config set local_retention permanent   # permanent（体积上限仍生效）
+  nini config set local_retention 2           # 拒绝：低于下限
+  ```
+
 ### MCP 连接器
 
 - 分层：`nini-core` 的 `McpManager` 管进程与工具注册表；`nini-service` 的

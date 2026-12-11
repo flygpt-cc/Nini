@@ -40,12 +40,18 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from nini_cli import loop_ui
 from nini_cli.i18n import error_title, t
+from nini_cli.retention import (
+    RETENTION_DEFAULT_MONTHS,
+    RetentionValue,
+    parse_retention,
+    retention_cutoff_seconds,
+)
 from nini_cli.tui.models import (
     TEXT_PART_TYPES,
     Change,
@@ -238,6 +244,8 @@ class TuiStore:
         cache_size: int = DEFAULT_CACHE_SIZE,
         message_limit: int = DEFAULT_SESSION_LIMIT,
         page_size: int = DEFAULT_PAGE_SIZE,
+        retention: RetentionValue = RETENTION_DEFAULT_MONTHS,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.last_seq: int = 0
         self.server: dict = {}
@@ -318,6 +326,20 @@ class TuiStore:
         self.cache_size = max(1, int(cache_size))
         self.message_limit = max(1, int(message_limit))
         self.page_size = max(1, int(page_size))
+        #: `local_retention` from `~/.nini/config.toml`: a transcript untouched
+        #: for longer than this (30-day months) is dropped on the next cache
+        #: touch. `"permanent"` turns the age rule off; `cache_size` /
+        #: `message_limit` (the in-memory size bound) still apply, exactly as the
+        #: package keeps `maxBytes` under a permanent retention.
+        parsed = parse_retention(retention)
+        self.retention: RetentionValue = (
+            parsed.value if parsed.ok and parsed.fallback is None else RETENTION_DEFAULT_MONTHS
+        )
+        #: Injectable for tests; monotonic so a wall-clock jump cannot expire a
+        #: transcript that is still in use.
+        self._clock: Callable[[], float] = clock or time.monotonic
+        #: ``session -> last cache touch`` (monotonic seconds), pruned on drop.
+        self._touched_at: dict[str, float] = {}
         #: ``session -> window`` for every session whose transcript is in memory.
         self.windows: dict[str, TranscriptWindow] = {}
         #: Most-recently-opened first; ``cache_size`` entries at most.
@@ -371,19 +393,46 @@ class TuiStore:
     def _touch_cache(self, session_id: str) -> list[str]:
         """Mark ``session_id`` as most-recently-used; returns the evicted ids."""
 
+        now = self._clock()
+        self._touched_at[session_id] = now
+        evicted: list[str] = self._expire(now)
         if session_id in self.cache_order:
             self.cache_order.remove(session_id)
         self.cache_order.insert(0, session_id)
-        evicted: list[str] = []
         while len(self.cache_order) > self.cache_size:
-            evicted.append(self.cache_order.pop())
-        for sid in evicted:
+            sid = self.cache_order.pop()
             self._drop_transcript(sid)
+            evicted.append(sid)
         return evicted
+
+    def purge_expired(self) -> list[str]:
+        """Drop transcripts untouched past ``local_retention``; returns their ids.
+
+        The TUI keeps transcripts **in memory only** (the daemon owns the stored
+        bodies), so there is no scheduled disk purge here: the value is applied
+        on the next cache touch — opening or activating a session. `permanent`
+        makes this a no-op, exactly like the package's age cutoff.
+        """
+
+        return self._expire(self._clock())
+
+    def _expire(self, now: float) -> list[str]:
+        """Age half of the cache bound (``cache_size`` is the size half)."""
+
+        cutoff = retention_cutoff_seconds(self.retention, now)
+        if cutoff is None:
+            return []
+        expired = [sid for sid, touched in self._touched_at.items() if touched < cutoff]
+        for sid in expired:
+            if sid in self.cache_order:
+                self.cache_order.remove(sid)
+            self._drop_transcript(sid)
+        return expired
 
     def _drop_transcript(self, session_id: str) -> None:
         """Release one session's messages/parts (the session row stays)."""
 
+        self._touched_at.pop(session_id, None)
         for mid in self.messages.pop(session_id, []):
             self._drop_message(mid)
         self.messages.pop(session_id, None)

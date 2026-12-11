@@ -14,6 +14,18 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from nini_cli.retention import (
+    RETENTION_CONFIG_KEY,
+    RETENTION_DEFAULT_MONTHS,
+    RETENTION_ENV_VAR,
+    RETENTION_MIN_MONTHS,
+    RETENTION_PERMANENT,
+    RetentionValue,
+    encode_retention,
+    parse_retention,
+    toml_literal,
+)
+
 DEFAULT_SERVICE_URL = "http://127.0.0.1:4096"
 #: ``nini serve --detach`` records the daemon it started here (see
 #: :mod:`nini_cli.commands.serve`). When no explicit URL is configured, this
@@ -157,6 +169,15 @@ class Config:
     #: ``0`` = off). ``None`` keeps the default (:data:`SPLASH_MS_DEFAULT`);
     #: ``NINI_SPLASH_MS`` wins at runtime. A bad value warns and keeps 1400.
     appearance_splash_ms: int | None = None
+    #: How long a transcript body may stay on this machine: ``local_retention``
+    #: (months) or ``"permanent"``. Six months by default; below
+    #: :data:`RETENTION_MIN_MONTHS` is rejected with the floor named (never
+    #: clamped to 3). ``NINI_LOCAL_RETENTION`` wins over the file.
+    local_retention: RetentionValue = RETENTION_DEFAULT_MONTHS
+    #: Where the effective :attr:`local_retention` came from:
+    #: ``default`` | ``file`` | ``env``. A rejected file/env value keeps the
+    #: previous source, because the previous value is what stays in force.
+    local_retention_source: str = "default"
     #: Non-fatal problems (e.g. an unknown ``[appearance].theme`` value).
     warnings: list[str] = field(default_factory=list)
     #: Start `nini serve --detach` from commands that need the service
@@ -294,6 +315,35 @@ def _appearance(data: dict[str, object], source: Path, config: Config) -> None:
             config.appearance_splash_ms = clamped
 
 
+def _local_retention(value: object, source: str, config: Config) -> None:
+    """Apply one ``local_retention`` candidate, or warn and keep the current value.
+
+    Below the floor is a **reject**, not a clamp: saying "3 months" when the
+    file said "1 month" would be the CLI inventing a number the user never
+    chose. The previous value stays in force and the floor is named in the
+    warning (``nini config set`` refuses the write outright).
+    """
+
+    parsed = parse_retention(value)
+    if not parsed.ok:
+        config.warnings.append(
+            f"{source}: `{RETENTION_CONFIG_KEY}` must be at least "
+            f"{RETENTION_MIN_MONTHS} months (got {value!r}) — keeping "
+            f"{encode_retention(config.local_retention)}; values below the floor are "
+            "not clamped"
+        )
+        return
+    if parsed.fallback == "invalid":
+        config.warnings.append(
+            f"{source}: `{RETENTION_CONFIG_KEY}` must be `{RETENTION_PERMANENT}` or a "
+            f"whole number of months >= {RETENTION_MIN_MONTHS} (got {value!r}) — using "
+            f"{encode_retention(config.local_retention)}"
+        )
+        return
+    config.local_retention = parsed.value
+    config.local_retention_source = source
+
+
 def load_config(path: str | Path | None = None) -> Config:
     """Read the config file (if any) and apply environment overrides."""
     resolved = Path(path).expanduser() if path else config_path()
@@ -324,6 +374,8 @@ def load_config(path: str | Path | None = None) -> Config:
         config.auto_start = _bool(raw, "auto_start", resolved, config.auto_start)
         _service_section(raw, resolved, config)
         _appearance(raw, resolved, config)
+        if RETENTION_CONFIG_KEY in raw:
+            _local_retention(raw[RETENTION_CONFIG_KEY], str(resolved), config)
 
     env_url = os.environ.get("NINI_SERVICE_URL") or os.environ.get("NINI_URL")
     if env_url:
@@ -335,6 +387,9 @@ def load_config(path: str | Path | None = None) -> Config:
     env_relay = os.environ.get("NINI_RELAY_URL")
     if env_relay is not None:
         _apply_relay(config, env_relay, "env")
+    env_retention = os.environ.get(RETENTION_ENV_VAR)
+    if env_retention is not None and env_retention.strip():
+        _local_retention(env_retention, "env", config)
 
     # An explicitly configured URL (file/env) is a contract and always wins.
     # Otherwise the daemon that `nini serve --detach` recorded in service.json
@@ -447,6 +502,49 @@ def set_appearance_language(value: str, path: str | Path | None = None) -> Path:
         raise ConfigError(f"cannot read {target}: {exc}") from exc
 
     updated = _rewrite_appearance_language(text, language_mode)
+    _write_toml_text(target, updated, permissions)
+    return target
+
+
+def _rewrite_top_level(text: str, key: str, entry: str) -> str:
+    """Replace or insert a **top-level** key, touching no other byte.
+
+    Same rules as :func:`_rewrite_appearance_language`: line-based, comments and
+    key order preserved, inline comment on the replaced line not kept. The key
+    is only looked for *above* the first ``[section]`` header, so a same-named
+    key inside a table is never rewritten by accident.
+    """
+
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines()
+    if not lines:
+        return entry + newline
+
+    header = next(
+        (index for index, line in enumerate(lines) if _SECTION_RE.match(line)),
+        len(lines),
+    )
+    pattern = re.compile(rf"^(?P<indent>[ \t]*){re.escape(key)}[ \t]*=.*$")
+    for index in range(header):
+        match = pattern.match(lines[index])
+        if match is not None:
+            lines[index] = f"{match.group('indent')}{entry}"
+            break
+    else:
+        # Keep any blank separator that already precedes the first section by
+        # inserting the key after the last non-blank top-level line.
+        insert_at = header
+        while insert_at > 0 and not lines[insert_at - 1].strip():
+            insert_at -= 1
+        lines.insert(insert_at, entry)
+
+    trailing = newline if text.endswith(("\n", "\r")) else ""
+    return newline.join(lines) + trailing
+
+
+def _write_toml_text(target: Path, updated: str, permissions: int | None) -> None:
+    """Validate, then atomically replace ``target`` (0600 stays 0600)."""
+
     try:
         tomllib.loads(updated)
     except tomllib.TOMLDecodeError as exc:  # pragma: no cover - defensive
@@ -463,6 +561,39 @@ def set_appearance_language(value: str, path: str | Path | None = None) -> Path:
         os.replace(temporary, target)
     except OSError as exc:
         raise ConfigError(f"cannot write {target}: {exc}") from exc
+
+
+def set_local_retention(value: object, path: str | Path | None = None) -> Path:
+    """Persist ``local_retention`` and return the file that was written.
+
+    Validation is :func:`nini_cli.retention.parse_retention` — the same reject
+    the web console uses. A value below the floor raises ``ValueError`` and
+    **writes nothing**, so ``nini config set local_retention 2`` cannot leave a
+    silently-clamped ``3`` behind.
+    """
+
+    parsed = parse_retention(value)
+    if not parsed.ok:
+        raise ValueError(f"local retention must be at least {parsed.minimum} months")
+    if parsed.fallback is not None:
+        raise ValueError(
+            f"local retention must be `{RETENTION_PERMANENT}` or a whole number "
+            f"of months >= {RETENTION_MIN_MONTHS}"
+        )
+
+    target = Path(path).expanduser() if path else config_path()
+    try:
+        text = target.read_text(encoding="utf-8")
+        permissions: int | None = stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        text = ""
+        permissions = None
+    except OSError as exc:
+        raise ConfigError(f"cannot read {target}: {exc}") from exc
+
+    entry = f"{RETENTION_CONFIG_KEY} = {toml_literal(parsed.value)}"
+    updated = _rewrite_top_level(text, RETENTION_CONFIG_KEY, entry)
+    _write_toml_text(target, updated, permissions)
     return target
 
 
@@ -486,4 +617,5 @@ __all__ = [
     "service_address_from_record",
     "service_url_from_state",
     "set_appearance_language",
+    "set_local_retention",
 ]

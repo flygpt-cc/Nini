@@ -729,6 +729,25 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "修改在 nini-service 重启后生效（文件：{path}）",
         "takes effect after nini-service restarts (file: {path})",
     ),
+    "cli.config.retentionMonths": (
+        "{months} 个月",
+        "{months} months",
+    ),
+    "cli.config.retentionPermanent": (
+        "永久（体积上限仍生效）",
+        "permanent (size cap still applies)",
+    ),
+    "cli.config.retentionSet": (
+        "本地保留期已设为 {value}（文件：{path}），下次清理生效。",
+        "local retention set to {value} (file: {path}); the next purge uses it.",
+    ),
+    "cli.config.retentionBad": (
+        "本地保留期必须是 `permanent` 或 ≥ {minimum} 的整数月（收到 `{value}`）；"
+        "未修改，不会把低于下限的值静默抬到 {minimum}。",
+        "local retention must be `permanent` or a whole number of months ≥ "
+        "{minimum} (got `{value}`); nothing changed — values below the floor "
+        "are never silently raised to {minimum}.",
+    ),
     # ------------------------------------------------------- CLI: agent
     "cli.agent.added": (
         "已{action} agent {id}（{path}）",

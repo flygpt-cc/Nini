@@ -1,17 +1,23 @@
-"""``nini config`` — show the effective config and set the service relay URL.
+"""``nini config`` — show the effective config, set the relay URL or retention.
 
 The relay is **on by default** (``wss://relay.flygpt.cc``); this module is the
-smallest entry point for the two documented exceptions:
+smallest entry point for the documented exceptions:
 
 * ``nini config set relay.url wss://my.relay.example`` — self-hosted relay;
 * ``nini config set relay.url off`` — no relay at all;
 * ``nini config set relay.url default`` — back to the built-in official relay.
 
-The URL is written to the daemon's ``machine.json`` (``$NINI_HOME/machine.json``,
-0600) because that is the file ``nini-service`` reads. ``off`` writes
-``"relay_url": null``; ``default`` removes the key instead of pinning the
-official URL, so a future official-domain move needs no migration. The file is
-read at daemon start: restart ``nini-service`` after a change.
+The relay URL is written to the daemon's ``machine.json``
+(``$NINI_HOME/machine.json``, 0600) because that is the file ``nini-service``
+reads. ``off`` writes ``"relay_url": null``; ``default`` removes the key instead
+of pinning the official URL, so a future official-domain move needs no
+migration. The file is read at daemon start: restart ``nini-service`` after a
+change.
+
+``local_retention`` is the **client**'s preference (``~/.nini/config.toml``,
+next to ``theme``): how long a transcript body may stay on this machine —
+``permanent`` or 3..N months, six by default. ``nini config set
+local_retention 2`` is rejected with the floor named; it is never clamped to 3.
 """
 
 from __future__ import annotations
@@ -28,8 +34,14 @@ import typer
 
 from nini_cli import relay_api, ui
 from nini_cli.cli_util import config as load_cli_config
-from nini_cli.config import Config, nini_home, relay_off
+from nini_cli.config import Config, ConfigError, nini_home, relay_off, set_local_retention
 from nini_cli.i18n import t
+from nini_cli.retention import (
+    RETENTION_MIN_MONTHS,
+    RETENTION_PERMANENT,
+    RetentionValue,
+    parse_retention,
+)
 
 app = typer.Typer(
     help="Show or edit config (relay included).",
@@ -40,6 +52,8 @@ app = typer.Typer(
 
 #: Keys `nini config set` understands. One is enough to keep the surface tiny.
 RELAY_KEY = "relay.url"
+#: The client-side retention key written to ``~/.nini/config.toml``.
+RETENTION_KEY = "local_retention"
 #: `set relay.url default` (aliases) removes the pin and restores the official URL.
 RESET_VALUES = frozenset({"default", "official", "reset", "auto"})
 
@@ -56,6 +70,7 @@ async def _show(cfg: Config) -> int:
     pairs: list[tuple[str, str]] = [
         ("service", cfg.service_url),
         ("config", cfg.describe_source()),
+        ("retention", f"{_retention_text(cfg.local_retention)} ({cfg.local_retention_source})"),
     ]
     if status is not None:
         pairs.append(("relay", _service_relay_cell(status)))
@@ -83,18 +98,37 @@ def _service_relay_cell(status: dict[str, Any]) -> str:
     return f"{url} ({source}) · {t('cli.status.relayWaitingShort')}"
 
 
+def _retention_text(value: RetentionValue) -> str:
+    """The copy for a retention value (``6 months`` / ``permanent``)."""
+
+    if value == RETENTION_PERMANENT:
+        return t("cli.config.retentionPermanent")
+    return t("cli.config.retentionMonths", months=value)
+
+
 @app.command("set")
 def set_value(
-    key: Annotated[str, typer.Argument(help="Setting name; currently `relay.url`.")],
+    key: Annotated[str, typer.Argument(help="Setting name: `relay.url` or `local_retention`.")],
     value: Annotated[
         str,
-        typer.Argument(help="Relay URL (ws:// or wss://), `off`, or `default`."),
+        typer.Argument(
+            help="Relay URL / `off` / `default`, or a retention value (`permanent`, or months ≥ 3)."
+        ),
     ],
 ) -> None:
+    """Set `relay.url` (machine.json) or `local_retention` (config.toml)."""
+    if key == RELAY_KEY:
+        _set_relay_url(value)
+        return
+    if key == RETENTION_KEY:
+        _set_retention(value)
+        return
+    ui.error(t("cli.config.unknownKey", key=key, allowed=f"{RELAY_KEY}, {RETENTION_KEY}"))
+    raise typer.Exit(2)
+
+
+def _set_relay_url(value: str) -> None:
     """Set `relay.url` in the daemon's machine.json."""
-    if key != RELAY_KEY:
-        ui.error(t("cli.config.unknownKey", key=key, allowed=RELAY_KEY))
-        raise typer.Exit(2)
     path = machine_path()
     data = _read_machine(path)
     if relay_off(value):
@@ -113,6 +147,21 @@ def set_value(
     _write_machine(path, data)
     ui.ok(applied)
     ui.line(t("cli.config.restart", path=path), style="dim")
+
+
+def _set_retention(value: str) -> None:
+    """Validate and persist `local_retention`; a below-floor value writes nothing."""
+
+    parsed = parse_retention(value)
+    if not parsed.ok or parsed.fallback is not None:
+        ui.error(t("cli.config.retentionBad", value=value, minimum=RETENTION_MIN_MONTHS))
+        raise typer.Exit(2)
+    try:
+        path = set_local_retention(parsed.value)
+    except (ConfigError, ValueError) as exc:
+        ui.error(str(exc))
+        raise typer.Exit(2) from exc
+    ui.ok(t("cli.config.retentionSet", value=_retention_text(parsed.value), path=path))
 
 
 def machine_path() -> Path:
@@ -161,4 +210,4 @@ def _valid_relay_url(value: str) -> str | None:
     return cleaned
 
 
-__all__ = ["RELAY_KEY", "app", "machine_path"]
+__all__ = ["RELAY_KEY", "RETENTION_KEY", "app", "machine_path"]

@@ -29,6 +29,7 @@ def env_for(tmp_path: Path, base: str = BASE, **extra: str) -> dict[str, str]:
         "NO_COLOR": "1",
         "NINI_SERVICE_URL": base,
         "NINI_NO_AUTO_START": "1",
+        "NINI_LOCAL_RETENTION": "",
     }
     env.update(extra)
     return env
@@ -112,7 +113,7 @@ def test_set_relay_url_default_removes_the_pin(tmp_path: Path) -> None:
 def test_set_rejects_an_unknown_key(tmp_path: Path) -> None:
     result = runner.invoke(app, ["config", "set", "relay.port", "1"], env=env_for(tmp_path))
     assert result.exit_code == 2
-    assert t("cli.config.unknownKey", key="relay.port", allowed="relay.url") in (
+    assert t("cli.config.unknownKey", key="relay.port", allowed="relay.url, local_retention") in (
         result.stdout + result.stderr
     )
 
@@ -123,3 +124,45 @@ def test_set_rejects_a_non_websocket_url(tmp_path: Path) -> None:
     )
     assert result.exit_code == 2
     assert not (tmp_path / "machine.json").exists()
+
+
+# ------------------------------------------------------- local retention
+def test_show_reports_local_retention_and_its_source(respx_mock, tmp_path: Path) -> None:
+    respx_mock.get(f"{BASE}/api/relay/status").mock(side_effect=httpx.ConnectError("nobody home"))
+    (tmp_path / "config.toml").write_text("local_retention = 12\n", encoding="utf-8")
+    result = runner.invoke(app, ["config", "show"], env=env_for(tmp_path))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert t("cli.config.retentionMonths", months=12) in result.stdout
+    assert str(tmp_path / "config.toml") in result.stdout
+
+
+def test_show_defaults_to_six_months(respx_mock, tmp_path: Path) -> None:
+    respx_mock.get(f"{BASE}/api/relay/status").mock(side_effect=httpx.ConnectError("nobody home"))
+    result = runner.invoke(app, ["config", "show"], env=env_for(tmp_path))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert t("cli.config.retentionMonths", months=6) + " (default)" in result.stdout
+
+
+def test_set_local_retention_writes_config_toml(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["config", "set", "local_retention", "9"], env=env_for(tmp_path))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert (tmp_path / "config.toml").read_text(encoding="utf-8") == "local_retention = 9\n"
+
+
+def test_set_local_retention_accepts_permanent(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, ["config", "set", "local_retention", "permanent"], env=env_for(tmp_path)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert (tmp_path / "config.toml").read_text(encoding="utf-8") == (
+        'local_retention = "permanent"\n'
+    )
+
+
+def test_set_local_retention_below_floor_is_rejected_without_writing(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["config", "set", "local_retention", "2"], env=env_for(tmp_path))
+    assert result.exit_code == 2
+    output = result.stdout + result.stderr
+    assert "at least 3 months" in output or "≥ 3" in output, output
+    assert "never silently raised" in output or "静默抬到" in output, output
+    assert not (tmp_path / "config.toml").exists()

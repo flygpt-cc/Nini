@@ -117,6 +117,10 @@ class Runtime(Protocol):
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[Message]: ...
 
+    async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]:
+        """Additive (non-contract) extension — see `nini_core.runtime`."""
+        ...
+
     async def snapshot(self, session_id: str) -> dict[str, Any]:
         """One-shot cold-start payload: session + every message with its parts."""
         session = await self.get_session(session_id)
@@ -605,6 +609,41 @@ class MemoryRuntime:
         if limit and len(messages) > limit:
             messages = messages[-limit:]
         return messages
+
+    async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]:
+        """Substring search over the live in-memory transcript.
+
+        Same answer shape as `nini_core.store`: `{items, has_more, degraded}`
+        with `{session, message_id, body, score}` per hit, best/newest first.
+        Only `text` parts are searched (a reasoning trace or a tool call is not
+        conversation text), and each message contributes at most one hit.
+        """
+        needle = (query or "").strip()
+        capped = max(1, min(int(limit or 20), 50))
+        if not needle:
+            return {"items": [], "has_more": False, "degraded": False}
+        folded = needle.casefold()
+        hits: list[dict[str, Any]] = []
+        for session_id, messages in self._messages.items():
+            for message in messages:
+                for part in message.parts:
+                    text = part.text or ""
+                    if part.type != "text" or not text:
+                        continue
+                    if folded in text.casefold():
+                        hits.append(
+                            {
+                                "session": session_id,
+                                "message_id": message.id,
+                                "body": text,
+                                "score": 0.0,
+                            }
+                        )
+                        break
+        # `_messages` holds the newest message last, so reverse for newest-first
+        # (the in-memory double has no index to rank by).
+        hits.reverse()
+        return {"items": hits[:capped], "has_more": len(hits) > capped, "degraded": False}
 
     async def snapshot(self, session_id: str) -> dict[str, Any]:
         """One-shot cold-start payload: session + every message with its parts."""

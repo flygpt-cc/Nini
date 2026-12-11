@@ -2336,3 +2336,80 @@ context.compacted {
 
 daemon 重启后照旧生效（引擎在每回合开始时从库里读一次）。`floor` 指向的消息如果
 被删除了：**忽略 floor**（摘要照旧注入，日志里 `log.warning` 一次），不回退成崩。
+
+## 25. 全文搜索本机历史（`GET /api/search`）
+
+「联网搜索全部」的服务端。Web 控制台本地只索引**已加载**的会话，所以「搜索全部」
+必须问持有完整历史的机器——就是 daemon 自己。
+
+```
+GET /api/search?q=<关键词>&limit=<1..50>      Authorization: Bearer <token>
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `q` | 必填。去空白后为空 → `400 invalid_query`（不做「空查询返回全库」的傻事） |
+| `limit` | 可选，默认 20，上限 50，**钳制**不报错（`0`/负数 → 1） |
+
+响应：
+
+```json
+{
+  "items": [
+    { "sessionId": "ses_…", "messageId": "msg_…", "snippet": "…上下文片段…", "score": 0.83 }
+  ],
+  "hasMore": true,
+  "degraded": false
+}
+```
+
+### 25.1 查什么、不查什么
+
+索引的正文是 `parts` 里 `type='text'` 的行（用户提问、助手答复、引擎通知）。
+不索引：
+
+- `messages.content`：它是同一段文本的镜像列（引擎写正文时同时写 part），再索引
+  一遍等于把每句话存两次。真实库实测 19 270 条非空 `content` **全部**有对应的
+  非空 text part，所以不漏内容；
+- `reasoning`：真实库上占 132 MB（正文只有 12 MB），且没有人翻历史找思考过程；
+- `tool` / `file`：没有 `text`。
+
+### 25.2 索引与降级
+
+FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂等建表并回填**，
+之后由 `parts` 上的三个触发器维护（插入 / 流式 upsert / 删除），索引行的 `rowid`
+就是 `parts.rowid`，所以查询是 `SEARCH parts USING INTEGER PRIMARY KEY (rowid=?)`
+而不是二次扫表（测试里有 `EXPLAIN QUERY PLAN` 断言）。
+
+`trigram` 是 SQLite 内置分词器里唯一能做 **CJK 子串**匹配的（`unicode61` 会把
+一整串汉字当一个 token，搜「世界」永远匹配不到「你好世界」）。代价是它的 3 字符
+下限：更短的查询无法走索引，改用 `LIKE` 新→旧扫描，并回 `degraded: true`。
+运行环境的 SQLite 没有 fts5 时同样降级（**不 500**）。
+
+### 25.3 作用域
+
+路由只有 `q` / `limit` 两个入参：没有 `path` / `root` / `db` / `session`，
+调用方无法把搜索指向另一个 `$NINI_HOME`、另一个 OS 账号的库或另一台机器；请求也
+不会被中继聚合到别的机器。鉴权与其它 `/api/**` 一致（`TokenAuthMiddleware`，
+缺 token → 401）。
+
+### 25.4 实测
+
+| 场景 | p50 | p95 |
+| --- | --- | --- |
+| 5 000 条消息，FTS 命中 | 1.7 ms | **5.7 ms** |
+| 50 000 条消息，命中全部文档的最坏查询 | 1.7 ms | 39.9 ms |
+| 真实库副本（19 270 条可索引正文，1.2 GB） | 0.3–1.6 ms | — |
+| 真实库副本，2 字符 CJK（LIKE 降级） | 22–41 ms | — |
+
+真实库副本首次打开（v6→v9 迁移 + 回填 210 k 条 part）耗时 **4.9 s**，文件增长约
+7%（1283 MB → 1370 MB）；第二次打开 0.00 s（`search_index_meta` 记录了已回填的
+`rowid` 高水位）。已知边界：在 210 k 条 **每条都命中** 的极端查询上 p95 约 283 ms
+——`bm25` 要对全部命中排序，这是排序权重层面的取舍，未做优化（见 §25.5）。
+
+### 25.5 未做
+
+- 分页游标（`hasMore` 只表示「还有」，没有 `before`/`next`）；
+- 跨机器聚合（一次只搜本 daemon 的库）；
+- 排序权重调优（bm25 原样，跨 part 类型不再加权）；
+- 客户端 SDK 封装（`nini-client` 尚无 `search` 方法，Web 直接打 HTTP）。

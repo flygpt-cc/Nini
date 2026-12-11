@@ -41,6 +41,7 @@ from textual.widgets import Input, Static
 
 from nini_cli import compact_ui, loop_ui
 from nini_cli.i18n import t
+from nini_cli.retention import RETENTION_DEFAULT_MONTHS
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash as motion
 from nini_cli.tui.agent_caps import agent_id_of, feature_supported
@@ -364,7 +365,9 @@ class NiniTUIApp(App[None]):
         self._splash_active = False
         self._splash_screen: Any | None = None
 
-        self.store = TuiStore()
+        self.store = TuiStore(
+            retention=getattr(config, "local_retention", RETENTION_DEFAULT_MONTHS)
+        )
         #: `/loop`（设计 §5）：运行态存在 `store.loop_state`（事件 + 响应）；
         #: 这里只放「待确认动作」—— 输入 `yes` 之前绝不发请求。
         self._loop_session: str | None = None

@@ -125,6 +125,7 @@ fn main() {
             db::db_run,
             db::db_batch,
             db::db_schema_version,
+            db::db_cipher,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
