@@ -2144,6 +2144,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '缺数据：{host} 在 {from} 到 {to} 之间的结果缺失（这是「没取到」，不是「没有结果」）。',
     en: 'Missing data: results from {host} between {from} and {to} were not retrieved (this is "not fetched", not "no results").',
   },
+  // T689 §25.9.1 — a terminal host that never contributed an anchor reports a
+  // window with **both** ends unknown, which means the *whole* history is
+  // missing. Filling both with 「最新」 would read like "nothing is missing", so
+  // this case gets its own sentence instead of the range template.
+  'search.federated.skippedAll': {
+    zh: '缺数据：{host} 的整段结果都缺失（这是「没取到」，不是「没有结果」）。',
+    en: 'Missing data: all results from {host} are missing (this is "not fetched", not "no results").',
+  },
   'search.federated.edgeNewest': {
     zh: '最新',
     en: 'the newest',

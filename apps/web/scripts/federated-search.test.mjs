@@ -233,6 +233,73 @@ test('two real hosts: merged order, shared row once with hostCount 2, per-host s
   assert.match(text, /不是「没有结果」|not "no results"/, 'missing ≠ empty is spelled out');
 });
 
+test('a terminal host that never answered: null/null is whole-range, null/cut is a real range', async () => {
+  // T689 §25.9.1 — the SDK's `{from: null, to: null}` means "this host is missing
+  // entirely" and only appears when the page has **no cut** (nobody returned a
+  // row). When another host consumed a row there *is* a cut, and the same host is
+  // `{from: null, to: cut}` — "newest → cut". Both are asserted here through the
+  // real `federatedSearch`, so the helper is never tested against invented shapes.
+  const oldDaemon = {
+    hostId: 'mac-c',
+    async searchRecent() {
+      throw new NiniApiError(404, 'unsupported', 'this daemon does not serve /api/search/recent');
+    },
+  };
+
+  // A) nothing on this page at all + one host that cannot be asked → {null, null}
+  const specsA = [specOf(new FakeHost('mac-a', [])), { hostId: 'mac-c', client: oldDaemon }];
+  const orderA = specsA.map((spec) => spec.hostId);
+  const pageA = await runFederatedPage(specsA, 'deploy', { limit: 5, budgetMs: 5000 });
+  const viewA = accumulateFederatedPage(emptyFederatedView('deploy', orderA), pageA, orderA);
+
+  assert.equal(viewA.statuses['mac-c'].status, 'unsupported', '404 → unsupported, not offline');
+  const whole = viewA.skipped.find((window) => window.host === 'mac-c');
+  assert.ok(whole, 'the terminal host is disclosed as a gap');
+  assert.equal(whole.fromT, null);
+  assert.equal(whole.toT, null, 'no cut on the page → the whole range is the gap');
+
+  setLang('zh');
+  const zhAll = skipWindowText(whole);
+  assert.match(zhAll, /mac-c 的整段结果都缺失/);
+  assert.doesNotMatch(zhAll, /最新/, '「最新 到 最新」 would read as a zero-width gap');
+  assert.doesNotMatch(zhAll, /到.*之间/);
+  assert.match(zhAll, /不是「没有结果」/);
+  setLang('en');
+  assert.match(skipWindowText(whole), /all results from mac-c are missing/);
+  assert.match(skipWindowText(whole), /not "no results"/);
+
+  // B) another host consumed a row → the gap has a real end: {null, cut}
+  const specsB = [specOf(new FakeHost('mac-a', [hit('ses_1', 'msg_1', micro(T(9)))])), { hostId: 'mac-c', client: oldDaemon }];
+  const orderB = specsB.map((spec) => spec.hostId);
+  const pageB = await runFederatedPage(specsB, 'deploy', { limit: 5, budgetMs: 5000 });
+  const viewB = accumulateFederatedPage(emptyFederatedView('deploy', orderB), pageB, orderB);
+  const ranged = viewB.skipped.find((window) => window.host === 'mac-c');
+  assert.ok(ranged);
+  assert.equal(ranged.fromT, null, 'the host never answered, so the newer end is unknown');
+  assert.equal(ranged.toT, micro(T(9)), 'the page cut is the older end');
+
+  setLang('zh');
+  const zhRanged = skipWindowText(ranged);
+  assert.match(zhRanged, /在 最新 到 2026-12-01T00:00:09\.000000\+00:00 之间/, 'one unknown end still reads as a range');
+  assert.doesNotMatch(zhRanged, /整段结果都缺失/, 'only both-null claims the whole range');
+  setLang('en');
+  assert.match(skipWindowText(ranged), /between the newest and 2026-12-01T00:00:09/);
+  setLang('zh');
+
+  // Opt-in evidence dump: `PRINT_SKIP_COPY=1 node scripts/federated-search.test.mjs`
+  // prints the three shapes exactly as the page renders them (for the fix report).
+  if (process.env.PRINT_SKIP_COPY === '1') {
+    const anchor = '2026-12-01T00:00:09.000000+00:00';
+    for (const window of [
+      { host: 'mac-a', fromT: null, toT: null },
+      { host: 'mac-a', fromT: null, toT: anchor },
+      { host: 'mac-a', fromT: anchor, toT: null },
+    ]) {
+      console.log(`COPY ${JSON.stringify(window)} => ${skipWindowText(window)}`);
+    }
+  }
+});
+
 /* --------------------------------------------- 3. accumulate de-dupes by id */
 
 test('accumulate folds a repeated identity and unions hostIds', () => {
@@ -290,5 +357,37 @@ test('status and skipped copy exist in both languages', () => {
   assert.equal(hostStatusText({ hostId: 'h', status: 'timeout' }), 'Timed out');
   assert.match(skipWindowText({ host: 'h', fromT: 'A', toT: 'B' }), /not "no results"/);
   assert.match(hostStatusText({ hostId: 'h', status: 'ok', degraded: true, degradedReason: 'short_query' }), /short query/);
+  setLang('zh');
+});
+
+/* ------------------- 5. a both-ends-null window is "whole range", never a no-op */
+
+test('both ends null says the whole range is missing, not 「最新 到 最新」', () => {
+  // T689 §25.9.1: a terminal host that never contributed an anchor reports
+  // `{from: null, to: null}`. Both ends are *unknown*, so the range template
+  // would collapse to 「最新 到 最新」 — a zero-width gap that reads like
+  // "nothing is missing". That is the misreading this test forbids.
+  setLang('zh');
+  const allZh = skipWindowText({ host: 'mac-a', fromT: null, toT: null });
+  assert.match(allZh, /mac-a/);
+  assert.match(allZh, /整段结果都缺失/, 'says the whole history is missing');
+  assert.doesNotMatch(allZh, /最新/, 'never mentions 「最新」 at all');
+  assert.doesNotMatch(allZh, /到.*之间/, 'never uses the between-range template');
+  assert.match(allZh, /不是「没有结果」/, 'missing ≠ empty stays spelled out');
+
+  // One end known: the existing semantics are untouched.
+  const toNewest = skipWindowText({ host: 'mac-a', fromT: null, toT: '2026-12-01T00:00:00.000000+00:00' });
+  assert.match(toNewest, /在 最新 到 2026-12-01T00:00:00\.000000\+00:00 之间/, 'from unknown → 「最新 → anchor」');
+  const fromNewest = skipWindowText({ host: 'mac-a', fromT: '2026-12-01T00:00:09.000000+00:00', toT: null });
+  assert.match(fromNewest, /在 2026-12-01T00:00:09\.000000\+00:00 到 最新 之间/, 'to unknown → 「anchor → 最新」');
+
+  setLang('en');
+  const allEn = skipWindowText({ host: 'mac-a', fromT: null, toT: null });
+  assert.match(allEn, /all results from mac-a are missing/);
+  assert.doesNotMatch(allEn, /the newest and the newest/, 'no zero-width range in English either');
+  assert.match(allEn, /not "no results"/, 'missing ≠ empty in English');
+
+  const oneEn = skipWindowText({ host: 'mac-a', fromT: null, toT: 'T1' });
+  assert.match(oneEn, /between the newest and T1/, 'one end known still reads as a range');
   setLang('zh');
 });

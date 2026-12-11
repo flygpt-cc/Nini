@@ -230,6 +230,13 @@ function degradedReasonText(reason: string | undefined): string {
 
 /** 「某台在 from 到 to 之间缺数据」（from/to 为 null 时落到「最新」）。 */
 export function skipWindowText(window: SkippedView): string {
+  // Both ends unknown = the host never answered at all (terminal status with no
+  // anchor, T689 §25.9.1). Rendering 「最新 到 最新」 here would claim a zero-width
+  // gap — i.e. "nothing is missing" — which is exactly the misreading this helper
+  // exists to prevent.
+  if (window.fromT === null && window.toT === null) {
+    return t('search.federated.skippedAll', { host: window.host });
+  }
   const newest = t('search.federated.edgeNewest');
   return t('search.federated.skipped', {
     host: window.host,

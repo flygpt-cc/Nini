@@ -114,6 +114,15 @@ function json(res, status, body) {
  */
 async function handleRequest(req, res, url) {
   const pathname = url.pathname;
+  // A query with no hit anywhere (`zzz…`): every answering host returns an empty
+  // page, so the merge has no cut. Combined with mac-c (terminal, 404) this is the
+  // `{from: null, to: null}` shape — "that host is missing entirely".
+  if (url.searchParams.get('q')?.startsWith('zzz')) {
+    if (pathname === '/api/search/recent' || pathname === '/b/api/search/recent') {
+      json(res, 200, { order: 'recent', items: [], hasMore: false, next: null, degraded: false, partial: false });
+      return true;
+    }
+  }
   if (req.method === 'GET' && pathname === '/api/search/recent') {
     const body = pageFor(ROWS_A, url);
     body.degraded = true;
@@ -128,6 +137,13 @@ async function handleRequest(req, res, url) {
       await sleep(3200);
     }
     json(res, 200, pageFor(ROWS_B, url));
+    return true;
+  }
+  if (req.method === 'GET' && pathname === '/c/api/search/recent') {
+    // T689 §25.9.1 — a *terminal* host that never contributes an anchor: this old
+    // daemon has no `search.recent`, so it answers 404 → `unsupported`, and its
+    // skipped window is `{from: null, to: null}` (the whole range is missing).
+    json(res, 404, { error: { code: 'unsupported', message: 'no search.recent here' } });
     return true;
   }
   return false;
@@ -187,6 +203,9 @@ try {
   const injectedHosts = [
     { hostId: 'mac-a', baseUrl: base, token: 'e2e' },
     { hostId: 'mac-b', baseUrl: `${base}/b`, token: 'e2e' },
+    // mac-c is an old daemon (404) — terminal, never contributes an anchor, so its
+    // skipped window is `{from: null, to: null}`: "this host is missing entirely".
+    { hostId: 'mac-c', baseUrl: `${base}/c`, token: 'e2e' },
   ];
   await page.send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__niniFederatedHosts = ${JSON.stringify(injectedHosts)};`,
@@ -274,9 +293,47 @@ try {
     JSON.stringify(skipped),
   );
 
+  // mac-c is terminal (unsupported) and never contributed an anchor, but this page
+  // *does* have a cut (mac-a returned rows), so its gap is `{from: null, to: cut}`:
+  // "newest → cut". It must read as a real range, not as the whole history.
+  const rangedGap = skipped.find((s) => s.host === 'mac-c');
+  runner.check(
+    'mac-c 有 cut 时读「最新 → cut」，不说整段缺失',
+    rangedGap !== undefined &&
+      /最新/.test(rangedGap.text) &&
+      /到.*之间/.test(rangedGap.text) &&
+      !/整段结果都缺失/.test(rangedGap.text) &&
+      /不是「没有结果」/.test(rangedGap.text),
+    JSON.stringify(rangedGap),
+  );
+
   const partial = await page.evaluate(`!!document.querySelector('[data-testid="federated-partial"]')`);
   runner.check('出现「部分结果」提示', Boolean(partial));
   await screenshot(page, 't681-federated-timeout-1360.png');
+
+  // ---- B2. T689 §25.9.1 — no cut anywhere → `{from: null, to: null}` ---------
+  // A query with no hit on any answering host leaves the page cutless, so mac-c's
+  // gap has *both* ends unknown: "the whole history is missing". This is the case
+  // that used to render 「最新 到 最新」.
+  await page.evaluate(setterExpression('[data-testid="federated-search-input"]', 'zzz-no-hits'));
+  await page.evaluate(clickExpression('[data-testid="federated-search-submit"]'));
+  const wholeGap = await page.waitFor(
+    `(() => {
+      const el = document.querySelector('[data-testid="federated-skipped-item"][data-host="mac-c"]');
+      return el ? el.textContent : null;
+    })()`,
+    12000,
+  );
+  log(`· 全程缺失文案：${JSON.stringify(wholeGap)}`);
+  runner.check(
+    '无 cut 时 mac-c 读「整段结果都缺失」，不出现「最新 到 最新」',
+    typeof wholeGap === 'string' &&
+      /整段结果都缺失/.test(wholeGap) &&
+      !/最新/.test(wholeGap) &&
+      !/到.*之间/.test(wholeGap) &&
+      /不是「没有结果」/.test(wholeGap),
+    JSON.stringify(wholeGap),
+  );
 
   // ---- C. single-host: new UI never mounts (DOM structure comparison) -------
   await page.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
