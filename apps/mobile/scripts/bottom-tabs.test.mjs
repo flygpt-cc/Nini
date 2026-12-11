@@ -135,8 +135,10 @@ test('leaving 对话 hides its pane instead of unmounting it', () => {
   assert.doesNotMatch(app, /onChange=\{[^}]*setScreen/, 'a tab tap must not move the screen stack');
 });
 
-test('the bar is permanent on the connected shell and respects the safe area', () => {
-  assert.match(app, /\{connected \? <BottomTabs active=\{tab\} onChange=\{setTab\} \/> : null\}/);
+test('the bar belongs to the list pages and respects the safe area', () => {
+  // 2026-12-11：底栏不再「连上就常驻」—— 和顶栏同一个 `chrome` 门控，只在
+  // 三个列表页出现（详情页整屏归页面自己）。真值表见 nav-chrome.test.mjs。
+  assert.match(app, /\{chrome \? <BottomTabs active=\{tab\} onChange=\{setTab\} \/> : null\}/);
   assert.match(bar, /useSafeAreaInsets\(\)/);
   assert.match(bar, /paddingBottom: insets\.bottom/);
   assert.match(bar, /testID=\{TABS_TEST_ID\}/);

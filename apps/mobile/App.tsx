@@ -28,7 +28,13 @@ import { SessionsSidebar } from './src/components/SessionsSidebar';
 import { SubagentSheet } from './src/components/SubagentSheet';
 import { SwipeBack } from './src/components/SwipeBack';
 import { ThemeMenu } from './src/components/ThemeMenu';
-import { DEFAULT_TAB, paneDisplay, type TabId } from './src/layout/bottom-tabs';
+import {
+  DEFAULT_TAB,
+  paneDisplay,
+  showsAppChrome,
+  type ScreenName,
+  type TabId,
+} from './src/layout/bottom-tabs';
 import { resolveLayout } from './src/layout/breakpoints';
 import type { ChatTool } from './src/layout/chat-tools';
 import { EntryOverlay } from './src/launch/EntryOverlay';
@@ -83,13 +89,26 @@ interface ReadOnlyCrumb {
   label: string;
 }
 
-type Screen =
-  | { name: 'connect'; updatePairingId?: string }
-  | { name: 'sessions' }
-  | { name: 'chat'; sessionId: string; readOnly?: ReadOnlyCrumb }
-  | { name: 'files'; backTo: ScreenBack }
-  | { name: 'terminal'; backTo: ScreenBack }
-  | { name: 'settings' };
+/**
+ * Per-screen payload. Keyed by `ScreenName` (owned by `layout/bottom-tabs.ts`),
+ * so the shell's screen union and the app-chrome rule (`showsAppChrome`) cannot
+ * drift apart: a new screen name has to be added to the pure module first, and
+ * then this map fails to compile until the payload is declared here.
+ */
+interface ScreenPayloads {
+  connect: { updatePairingId?: string };
+  sessions: undefined;
+  chat: { sessionId: string; readOnly?: ReadOnlyCrumb };
+  files: { backTo: ScreenBack };
+  terminal: { backTo: ScreenBack };
+  settings: undefined;
+}
+
+type Screen = {
+  [Name in ScreenName]: ScreenPayloads[Name] extends undefined
+    ? { name: Name }
+    : { name: Name } & ScreenPayloads[Name];
+}[ScreenName];
 
 /**
  * Shell layout.
@@ -503,6 +522,10 @@ function Shell() {
 
   const connected = screen.name !== 'connect';
   const showSidebar = layout.showSidebar && connected;
+  // 顶栏 + 底栏是一件事（用户口径：详情页「都没有」），所以只算**一个**变量：
+  // 三个列表页（会话列表 / 娱乐 / 创作）才有 app chrome，任何详情页整屏归它
+  // 自己；iPad 双栏形态恒有。返回列表时自动恢复 —— 纯推导，没有手动开关标志。
+  const chrome = connected && showsAppChrome(tab, screen.name, showSidebar);
   const activeSessionId = screen.name === 'chat' ? screen.sessionId : null;
   // A turn routes from the **session row's** `model` (contract §35.5), so the
   // sheet's ✓ and its PATCH target come from that row, not the global default.
@@ -573,9 +596,11 @@ function Shell() {
   return (
     <View style={styles.root}>
       <StatusBar style={resolved === 'dark' ? 'light' : 'dark'} />
+      {/* 安全区：即使顶栏不渲染（详情页）这一层也保留，否则内容会顶到刘海；
+          详情页自己不叠加 `insets.top`，所以不会出现双倍 padding。 */}
       <View style={{ paddingTop: insets.top }}>
         {config?.mode === 'demo' ? <DemoBanner onExit={() => void disconnect()} /> : null}
-        {connected ? (
+        {chrome ? (
           <ConnectionBar
             phase={phase}
             serverName={state.hello?.name ?? null}
@@ -638,8 +663,8 @@ function Shell() {
         </View>
       </View>
 
-      {/* 常驻底栏：只有连上之后才有「对话」可切，连接页保持原样。 */}
-      {connected ? <BottomTabs active={tab} onChange={setTab} /> : null}
+      {/* 底栏与顶栏同一个 `chrome` 门控：三个列表页才有，详情页整屏留给页面自己。 */}
+      {chrome ? <BottomTabs active={tab} onChange={setTab} /> : null}
 
       <CommandPalette
         visible={paletteOpen}

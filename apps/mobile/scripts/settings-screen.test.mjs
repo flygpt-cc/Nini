@@ -165,8 +165,12 @@ test('no unreachable "not connected" branch is left in Settings', () => {
   // screen is not `connect`; `config === null` is forced back to the connect
   // screen. So `!api` inside the body is dead UI and must not come back
   // without an entry that makes it reachable (QA 2026-12-10, P3).
+  // 2026-12-11: the bar is gated by `chrome` (= connected && showsAppChrome),
+  // which is `false` on the connect screen too — 设置 页本身现在是整屏详情页,
+  // 它的入口搬到了详情页自己的 header，见 scripts/nav-chrome.test.mjs。
   assert.match(app, /const connected = screen\.name !== 'connect'/);
-  assert.match(app, /connected \? \(\s*<ConnectionBar/);
+  assert.match(app, /const chrome = connected && showsAppChrome\(tab, screen\.name, showSidebar\)/);
+  assert.match(app, /chrome \? \(\s*<ConnectionBar/);
   assert.match(app, /if \(config === null && !switchingRef\.current\) setScreen\(\{ name: 'connect' \}\)/);
   assert.doesNotMatch(settings, /\{!api \?/);
   assert.doesNotMatch(settings, /<Text style=\{styles\.muted\}>\{t\('settings\.notConnected'\)\}/);
