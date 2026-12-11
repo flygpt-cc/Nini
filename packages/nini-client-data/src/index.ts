@@ -238,6 +238,56 @@ export type {
 export { createWebDataLayer, shadowDatabaseName } from './composition/web';
 
 export type {
+  LocalAckInput,
+  LocalAckResult,
+  LocalEvictionReport,
+  LocalPendingWrite,
+  LocalRejectResult,
+  LocalReplayOutcome,
+  LocalReplayReport,
+  LocalSessionWrite,
+  LocalSyncStats,
+  LocalWebLayer,
+  LocalWebLayerOptions,
+  LocalWebMode,
+  LocalWebStatus,
+  LocalWriteHandle,
+  LocalWriteInput,
+  LocalWriteKind,
+  LocalWriteRow,
+} from './composition/local-web';
+export {
+  LOCAL_WRITE_KINDS,
+  LOCAL_WRITE_META_KEY,
+  createLocalWebLayer,
+  isLocalWritableStore,
+  localDatabaseName,
+} from './composition/local-web';
+
+/* ------------------------------------------------------ application/sync-policy */
+export type {
+  BodyEvictionPlan,
+  BodyEvictionReason,
+  SessionBodyStat,
+  SyncPolicy,
+  SyncPolicyInput,
+  SyncRetention,
+  SyncScope,
+} from './application/sync-policy';
+export {
+  DEFAULT_SYNC_POLICY,
+  SYNC_DEFAULT_MAX_BYTES,
+  SYNC_DEFAULT_RETENTION_MONTHS,
+  SYNC_MAX_PREFETCH_PAGES,
+  SYNC_MIN_RETENTION_MONTHS,
+  SYNC_MONTH_MS,
+  SYNC_SCOPE_OPEN_ONLY,
+  planBodyEviction,
+  resolveSyncPolicy,
+  syncRetentionCutoffMs,
+} from './application/sync-policy';
+
+export type {
   ControllableStats,
   ControllableTransportOptions,
   TransportTimer,

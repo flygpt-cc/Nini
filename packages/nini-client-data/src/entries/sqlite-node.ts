@@ -24,6 +24,8 @@ import type { HostSlotEvent } from '../application/host-registry';
 
 export type { SqliteStorageOptions, SearchIndexOptions, SearchScope, SearchReconcileOptions, SearchReconcileStats } from '../infrastructure/storage-sqlite';
 export { SqliteStorage } from '../infrastructure/storage-sqlite';
+/** T651: the Web `onDemand` ceiling — the app shell hands it to `SqliteStorage`. */
+export { SEARCH_INDEX_BUDGET_BYTES } from '../infrastructure/storage-sqlite';
 
 /**
  * The derived-asset indexer and its budget/scheduler constants (§9). Exported so

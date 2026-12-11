@@ -706,16 +706,48 @@ test('onDemand: no history enumeration, requestIndex indexes exactly one session
   assert.equal(after.items[0].sessionId, 'ses_hist');
 });
 
-test('onDemand: over the 64 MB budget the end says unsupported, not an empty ok', async () => {
+test('onDemand: over the 64 MB budget the session is scanned, not refused (T651)', async () => {
   const over = await openSqlite({
     searchScope: 'onDemand',
     searchIndex: { debounceMs: 0, yieldMs: 0 },
     indexFootprint: () => 65 * 1024 * 1024,
   });
-  const refused = await over.storage.for('host0').search({ text: '任何查询' });
-  console.log(`  [onDemand] over budget → status=${refused.status} reason=${refused.reason}`);
-  assert.equal(refused.status, 'unsupported');
-  assert.match(refused.reason, /^on-demand-budget-exceeded:/);
+  const doc = partDoc({
+    id: 'prt_over',
+    messageId: 'msg_over',
+    sessionId: 'ses_over',
+    text: '超出预算的会话仍会被关键字扫描命中',
+  });
+  seq += 1;
+  await over.storage
+    .for('host0')
+    .commitEvents([{ op: 'put', store: 'parts', key: doc.id, doc }], seq);
+  await waitFor(
+    async () => {
+      const row = await over.db.get(
+        "SELECT count(*) AS n FROM search_sessions WHERE status = 'over_budget'",
+      );
+      return Number(row.n) === 1 ? true : null;
+    },
+    { label: 'the budget to stop the session' },
+  );
+  const page = await over.storage.for('host0').search({ text: '关键字扫描命中' });
+  console.log(
+    `  [onDemand] over budget → status=${page.status} items=${page.items?.length} degraded_scan=${page.degraded_scan}`,
+  );
+  assert.equal(page.status, 'ok', 'a spent budget must not read as "unsupported"');
+  assert.equal(page.degraded_scan, true, 'the page says it was served by the scan');
+  assert.equal(page.items.length, 1, 'the session is still searchable');
+  assert.equal(page.items[0].sessionId, 'ses_over');
+  const indexed = Number(
+    (await over.db.get('SELECT count(*) AS n FROM search_docs')).n,
+  );
+  assert.equal(indexed, 0, 'nothing was written into the index past the ceiling');
+  const budget = await over.storage.searchBudgetStats();
+  assert.equal(budget.scope, 'onDemand');
+  assert.equal(budget.budget_bytes, 64 * 1024 * 1024);
+  assert.equal(budget.measured_by, 'injected');
+  assert.equal(budget.over_budget_sessions, 1);
   await over.storage.close();
 
   const inside = await openSqlite({
@@ -737,6 +769,7 @@ test('onDemand: over the 64 MB budget the end says unsupported, not an empty ok'
   const served = await inside.storage.for('host0').search({ text: '预算之内' });
   assert.equal(served.status, 'ok', 'inside the budget the same scope searches normally');
   assert.equal(served.items.length, 1);
+  assert.equal(served.degraded_scan, undefined, 'no scan happened, so no claim of one');
   console.log(`  [onDemand] inside budget (32 MB) → status=${served.status} items=${served.items.length}`);
   await inside.storage.close();
 });

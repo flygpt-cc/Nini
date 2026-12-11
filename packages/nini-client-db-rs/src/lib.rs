@@ -24,6 +24,21 @@
 //! assert_eq!(rows[0]["key"], json!("k"));
 //! ```
 //!
+//! ## Encryption (T648)
+//!
+//! The store is **SQLCipher**, not plaintext SQLite: `rusqlite` is built with
+//! `bundled-sqlcipher-vendored-openssl`, every open runs
+//! `PRAGMA key = "x'<64 hex>'"` with a raw 32-byte key, and
+//! [`Db::cipher_version`] returning empty is an error — there is no plaintext
+//! fallback anywhere in this crate.
+//!
+//! The key is a macOS Keychain item (`cc.flygpt.nini.client-data` / `db-key`,
+//! see `src/key.rs`); a platform without a keychain binding fails to open rather
+//! than silently writing an unencrypted file. A pre-T648 plaintext database is
+//! **not** migrated or deleted here: opening it with a key yields
+//! [`Error::EncryptedStoreMismatch`] and leaves the file untouched, so the UI can
+//! ask the user.
+//!
 //! ## Schema
 //!
 //! [`SCHEMA_SQL`] is `include_str!` of the file `build.rs` copied out of
@@ -45,12 +60,13 @@
 
 mod b64;
 mod error;
+mod key;
 mod value;
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 pub use error::{Error, Result};
@@ -81,37 +97,141 @@ pub struct Db {
 }
 
 impl Db {
-    /// Open (creating) the database at `path`, making parent directories and
-    /// applying the store pragmas. Does **not** apply the schema — call
-    /// [`Db::apply_schema`] once at startup.
+    /// Open (creating) the encrypted database at `path`, making parent
+    /// directories and applying the store pragmas. Does **not** apply the schema
+    /// — call [`Db::apply_schema`] once at startup.
+    ///
+    /// The key is the macOS Keychain item owned by [`mod@key`]
+    /// (`cc.flygpt.nini.client-data` / `db-key`): created on first launch, read
+    /// on every later one. On a platform with no keychain binding this returns
+    /// [`Error::KeyUnavailable`] — it never falls back to plaintext.
+    ///
+    /// Fails with [`Error::EncryptedStoreMismatch`] when the file exists but is
+    /// not decryptable with that key (a pre-T648 plaintext store, or a keychain
+    /// item that was replaced). The file is **left exactly as it is**.
     pub fn open(path: &str) -> Result<Db> {
+        let key_hex = key::load_or_create_key()?;
+        Db::open_with_key(path, &key_hex)
+    }
+
+    /// Open (creating) the encrypted database at `path` with an **explicit** key.
+    ///
+    /// This is the injection point: tests, a migration tool, and a shell that
+    /// already holds the key. Production desktop startup uses [`Db::open`].
+    pub fn open_with_key(path: &str, key_hex: &str) -> Result<Db> {
+        let key_hex = key::validate_hex_key(key_hex)?;
         if let Some(parent) = Path::new(path).parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
         }
+        // Recorded before the file is opened: a SQLite file can only be non-empty
+        // because something wrote a header, and that is exactly the case where a
+        // failed read means "wrong key / plaintext" rather than "fresh file".
+        let existing_bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
         let conn = Connection::open(path)?;
         let db = Db {
             conn: Mutex::new(conn),
         };
+        db.install_key(key_hex)?;
+        db.verify_cipher()?;
+        db.verify_readable(path, existing_bytes)?;
         db.apply_pragmas()?;
         Ok(db)
     }
 
     /// An in-memory database — tests, and a throwaway mirror while a real path
-    /// is unavailable. Pragmas are applied too (`journal_mode=WAL` is accepted
-    /// and stays `memory`, which is what SQLite reports for `:memory:`).
+    /// is unavailable. Encrypted with a fresh random key (never plaintext, even
+    /// in memory: a code path that only works unencrypted is a code path that
+    /// will run unencrypted in production).
     pub fn open_in_memory() -> Result<Db> {
+        let key_hex = key::random_hex_key()?;
+        Db::open_in_memory_with_key(&key_hex)
+    }
+
+    /// In-memory database with an explicit key (tests that need two connections
+    /// to the same key, or an exact key).
+    pub fn open_in_memory_with_key(key_hex: &str) -> Result<Db> {
+        let key_hex = key::validate_hex_key(key_hex)?;
         let conn = Connection::open_in_memory()?;
         let db = Db {
             conn: Mutex::new(conn),
         };
+        db.install_key(key_hex)?;
+        db.verify_cipher()?;
+        db.verify_readable(":memory:", 0)?;
+        // Pragmas are applied too (`journal_mode=WAL` is accepted and stays
+        // `memory`, which is what SQLite reports for `:memory:`).
         db.apply_pragmas()?;
         Ok(db)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| Error::Poisoned)
+    }
+
+    /// `PRAGMA key` with the raw-key form (`x'<64 hex>'`), so SQLCipher uses the
+    /// bytes directly instead of running a KDF over a passphrase.
+    ///
+    /// A `PRAGMA` cannot be parameterised, hence the [`key::validate_hex_key`]
+    /// shape check before the string is built.
+    fn install_key(&self, key_hex: &str) -> Result<()> {
+        let conn = self.lock()?;
+        conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))?;
+        Ok(())
+    }
+
+    /// Prove the linked SQLite really is SQLCipher.
+    ///
+    /// `PRAGMA cipher_version` returns zero rows on a plain SQLite build, and an
+    /// empty/blank string on a broken one. Either way the store must not open:
+    /// a "successful" open of a plaintext file is the exact failure T648 exists
+    /// to prevent.
+    fn verify_cipher(&self) -> Result<()> {
+        let conn = self.lock()?;
+        let version: Option<String> = conn
+            .query_row("PRAGMA cipher_version", [], |row| row.get(0))
+            .optional()?;
+        match version {
+            Some(text) if !text.trim().is_empty() => Ok(()),
+            _ => Err(Error::CipherUnavailable),
+        }
+    }
+
+    /// Force the first real read: setting a key does not touch the file header,
+    /// so this is what tells a fresh database apart from a file the key cannot
+    /// decrypt (`SQLITE_NOTADB`, primary code 26).
+    ///
+    /// Only a **non-empty** file can be reported as [`Error::EncryptedStoreMismatch`];
+    /// on a fresh file the same SQLite error is the real error and is returned.
+    fn verify_readable(&self, path: &str, existing_bytes: u64) -> Result<()> {
+        let conn = self.lock()?;
+        match conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)) {
+            Ok(_) => Ok(()),
+            Err(error) if existing_bytes > 0 && is_not_a_database(&error) => {
+                Err(Error::EncryptedStoreMismatch {
+                    path: path.to_string(),
+                    detail: error.to_string(),
+                })
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The SQLCipher library version this build linked (e.g. `"4.20.0 community"`).
+    ///
+    /// Exposed through the desktop `db_cipher` command so the web layer can
+    /// self-check at boot; empty means "not SQLCipher", which `Db::open*` already
+    /// refuses — this is for the *already open* store and for diagnostics.
+    pub fn cipher_version(&self) -> Result<String> {
+        let conn = self.lock()?;
+        let version: Option<String> = conn
+            .query_row("PRAGMA cipher_version", [], |row| row.get(0))
+            .optional()?;
+        match version {
+            Some(text) if !text.trim().is_empty() => Ok(text),
+            _ => Err(Error::CipherUnavailable),
+        }
     }
 
     /// Apply the connection pragmas.
@@ -248,6 +368,15 @@ impl Db {
         tx.commit()?;
         Ok(changed)
     }
+}
+
+/// `SQLITE_NOTADB` (primary code 26): SQLCipher's answer for a file the key does
+/// not decrypt, and SQLite's for a file that is not a database at all.
+fn is_not_a_database(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(code, _) if code.code == rusqlite::ErrorCode::NotADatabase
+    )
 }
 
 #[cfg(test)]

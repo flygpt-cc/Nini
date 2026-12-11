@@ -406,9 +406,40 @@ export type SearchIndexEvent =
       attempts: number;
     }
   | { type: 'session_skipped'; host_id: string; session_id: string; reason: string }
+  /**
+   * T651: the on-demand budget stopped this session **before** the next segment
+   * was written. `rows` are the fully committed rows it keeps; the search path
+   * serves the rest of that session with a substring scan.
+   */
+  | {
+      type: 'session_over_budget';
+      host_id: string;
+      session_id: string;
+      bytes: number;
+      budget_bytes: number;
+      rows: number;
+    }
   | { type: 'paused'; reason: string }
   | { type: 'resumed' }
   | { type: 'idle' };
+
+/**
+ * T651 — the on-demand index budget (design §11, Web: **64 MB**).
+ *
+ * The check runs at **segment boundaries only**: a page that would push the
+ * index past `bytes` is not written at all (no half segment), the session is
+ * marked `over_budget` in the ledger and its leftovers are served by the search
+ * path's substring scan. `footprint` is injectable for the same reason the
+ * storage's `indexFootprint` is: the honest per-index number needs a byte
+ * counter the driver may not expose, and a test must be able to cross the
+ * ceiling without writing 64 MB.
+ */
+export interface SearchIndexBudget {
+  /** Ceiling in bytes. `<= 0` disables indexing (every session is over it). */
+  bytes: number;
+  /** Live index bytes; omitted ⇒ the file's live bytes (an upper bound). */
+  footprint?: () => number | Promise<number>;
+}
 
 export interface SearchIndexerOptions {
   /** The one executor the storage talks to. Never a second connection. */
@@ -433,6 +464,12 @@ export interface SearchIndexerOptions {
   yieldMs?: number;
   /** Asset list; `[FTS_ASSET]` today, one entry per derived artefact later. */
   assets?: readonly DerivedAsset[];
+  /**
+   * T651: stop building at a segment boundary once the index footprint crosses
+   * this ceiling. Omitted ⇒ no byte ceiling (the `full` scope's limit is the
+   * disk threshold, not a byte count).
+   */
+  budget?: SearchIndexBudget;
   onEvent?: (event: SearchIndexEvent) => void;
 }
 
@@ -453,6 +490,14 @@ export interface SearchIndexStats {
   search_index_paused_reason: string | null;
   search_hot_backoff_total: number;
   search_slot_mismatch_total: number;
+  /**
+   * T651 budget diagnostics: `null` = no byte ceiling configured; `footprint`
+   * is the last measurement (0 until the first segment boundary was checked).
+   */
+  search_index_budget_bytes: number | null;
+  search_index_footprint_bytes: number;
+  /** Sessions stopped by the ceiling (each one is served by the scan path). */
+  search_index_over_budget_total: number;
   /**
    * Reserved for the reconciler (D11). Wired into the gauge but **always 0 in
    * this slice**: the D1–D13 reconciler is its own card, and a counter that
@@ -495,6 +540,9 @@ export class SearchIndexer {
   readonly #onEvent?: (event: SearchIndexEvent) => void;
   readonly #segmentBytes: number;
   readonly #segmentRows: number;
+  /** T651: byte ceiling (`null` = none) and how to measure the footprint. */
+  readonly #budgetBytes: number | null;
+  readonly #footprint: (() => number | Promise<number>) | undefined;
   readonly #debounceMs: number;
   readonly #hotWindowMs: number;
   readonly #hotThreshold: number;
@@ -522,6 +570,9 @@ export class SearchIndexer {
   #slotMismatches = 0;
   #missingRows = 0;
   #lastBuildMs = 0;
+  /** T651 budget counters (see `SearchIndexStats`). */
+  #budgetFootprint = 0;
+  #overBudget = 0;
 
   constructor(options: SearchIndexerOptions) {
     this.#exec = options.executor;
@@ -533,6 +584,17 @@ export class SearchIndexer {
     const fts = this.#assets[0] ?? FTS_ASSET;
     this.#segmentBytes = normalizePositive(options.segmentBytes, fts.batchBytes);
     this.#segmentRows = normalizePositive(options.segmentRows, fts.batchRows, 200);
+    // `0` is a legal ceiling ("index nothing, scan everything"): the card's test
+    // seam. A negative / NaN value is a caller bug and falls back to "no budget"
+    // rather than silently disabling search.
+    const budget = options.budget;
+    this.#budgetBytes =
+      budget === undefined
+        ? null
+        : Number.isFinite(budget.bytes) && budget.bytes >= 0
+          ? Math.floor(budget.bytes)
+          : null;
+    this.#footprint = budget?.footprint;
     this.#debounceMs = normalizeNonNegative(options.debounceMs, SEARCH_INDEX_DEFAULTS.debounceMs);
     this.#hotWindowMs = normalizePositive(options.hotWindowMs, SEARCH_INDEX_DEFAULTS.hotWindowMs);
     this.#hotThreshold = normalizePositive(options.hotThreshold, SEARCH_INDEX_DEFAULTS.hotThreshold);
@@ -721,6 +783,9 @@ export class SearchIndexer {
       search_hot_backoff_total: this.#hotBackoffs,
       search_slot_mismatch_total: this.#slotMismatches,
       search_fts_missing_rows_total: this.#missingRows,
+      search_index_budget_bytes: this.#budgetBytes,
+      search_index_footprint_bytes: this.#budgetFootprint,
+      search_index_over_budget_total: this.#overBudget,
     };
   }
 
@@ -889,6 +954,14 @@ export class SearchIndexer {
           await this.#sleep(Math.max(1, this.#yieldMs));
           continue;
         }
+        // T651: the byte ceiling is checked **between** segments, never inside
+        // one. A segment is therefore either committed whole or not written at
+        // all — "停在段边界" is this line, not a rollback of a half segment.
+        const over = await this.#overBudgetEvidence();
+        if (over !== null) {
+          await this.#stopOverBudget(entry, over);
+          return;
+        }
         const page = await this.#run(() =>
           asset.extract(this.#exec, entry.host as HostId, entry.session, after, this.#segmentRows, this.#segmentBytes),
         );
@@ -1000,6 +1073,72 @@ export class SearchIndexer {
       if (attempts >= 3) this.#pending.delete(key);
       else this.#requeue(entry);
     }
+  }
+
+  /**
+   * T651 — the budget measurement, or `null` when there is no ceiling or the
+   * measurement failed ("cannot measure" is never "over budget": that would
+   * turn a diagnostics gap into a disabled index).
+   */
+  async #overBudgetEvidence(): Promise<{ bytes: number } | null> {
+    if (this.#budgetBytes === null) return null;
+    let bytes: number;
+    try {
+      bytes = this.#footprint ? await this.#footprint() : await this.#fileBytes();
+    } catch {
+      return null;
+    }
+    if (!Number.isFinite(bytes)) return null;
+    this.#budgetFootprint = bytes;
+    return bytes > this.#budgetBytes ? { bytes } : null;
+  }
+
+  /** `(page_count - freelist_count) * page_size` — same口径 as the storage's. */
+  async #fileBytes(): Promise<number> {
+    const pages = Number((await this.#exec.get('PRAGMA page_count'))?.page_count ?? 0);
+    const free = Number((await this.#exec.get('PRAGMA freelist_count'))?.freelist_count ?? 0);
+    const size = Number((await this.#exec.get('PRAGMA page_size'))?.page_size ?? 0);
+    return Math.max(0, pages - free) * size;
+  }
+
+  /**
+   * The session stays at the last **committed** segment (no half row), is marked
+   * `over_budget` so the query side routes it to the substring scan, and leaves
+   * the queue. Its `search_dirty` mark goes too: there is nothing left to build
+   * until the budget changes, and a dirty mark would rebuild it forever.
+   */
+  async #stopOverBudget(entry: PendingSession, evidence: { bytes: number }): Promise<void> {
+    const key = pendingKey(entry.host, entry.session);
+    const rows = await this.#run(async () => {
+      await this.#exec.run(
+        "UPDATE search_sessions SET status = 'over_budget', last_error = ? " +
+          'WHERE host_id = ? AND session_id = ?',
+        [`over-budget:${Math.floor(evidence.bytes)}>${this.#budgetBytes ?? 0}`, entry.host, entry.session],
+      );
+      await this.#exec.run('DELETE FROM search_dirty WHERE host_id = ? AND session_id = ?', [
+        entry.host,
+        entry.session,
+      ]);
+      return Number(
+        (
+          await this.#exec.get<{ n: unknown }>(
+            'SELECT count(*) AS n FROM search_docs WHERE host_id = ? AND session_id = ?',
+            [entry.host, entry.session],
+          )
+        )?.n ?? 0,
+      );
+    });
+    this.#watermarks.delete(key);
+    this.#pending.delete(key);
+    this.#overBudget += 1;
+    this.#onEvent?.({
+      type: 'session_over_budget',
+      host_id: entry.host,
+      session_id: entry.session,
+      bytes: evidence.bytes,
+      budget_bytes: this.#budgetBytes ?? 0,
+      rows,
+    });
   }
 
   /** Delete the session's asset rows in bounded batches, yielding between. */

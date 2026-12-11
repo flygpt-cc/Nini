@@ -2,7 +2,7 @@
 
 离线优先的客户端本地数据库。一份 schema、一个 `StoragePort` 接口，所有语义（键映射、按机器分区、游标、身份合并、分块写）都写在 JavaScript 里，平台只提供"怎么执行 SQL、怎么存取"。
 
-本仓库里已经有三个可跑的 `StoragePort` 实现：内存、IndexedDB、SQLite（SQLite 那个还没接上 `exports`，见平台矩阵）。业务代码只认接口，换平台不改调用方。
+本仓库里已经有三个可跑的 `StoragePort` 实现：内存、IndexedDB、SQLite。业务代码只认接口，换平台不改调用方。
 
 ## 安装
 
@@ -13,7 +13,7 @@ pnpm add @nini/client-data
 ```
 
 - Node ≥ 20 可用：core、`/memory`、以及全部应用层（查询、写入流水、同步引擎）。
-- `./sqlite` 子路径要用 Node ≥ 22.5（内置 `node:sqlite`），当前版本**尚未导出**，见下面的平台矩阵。
+- `./sqlite` 子路径要用 Node ≥ 22.5（内置 `node:sqlite`）；Node 20 上这个入口能 import，但建不了连接，用 `/memory` 或桌面/浏览器入口。
 
 ## 快速上手（Node）
 
@@ -51,8 +51,8 @@ import { createWebDataLayer } from '@nini/client-data/web';
 | --- | --- | --- |
 | 浏览器 / WebView | `@nini/client-data` + `/indexeddb` + `/web` | 可用：本包内实现，包测试覆盖 |
 | Node（测试、SSR、CLI） | `@nini/client-data` + `/memory` | 可用：参考实现，纯 JS，零依赖 |
-| Node / 嵌入式 SQLite | `@nini/client-data/sqlite` | **规划中**：`src/` 里已有 SQLite 适配器与 `SqlExecutor`，但还没加进 `exports`，下一版开放 |
-| 桌面（Tauri / Rust） | 复用同一份 `schema.sql`，执行器在 `packages/nini-client-db-rs` | 仓库内已落地（Rust crate + Tauri 命令）；不随这个 npm 包发布，npm 侧还没有入口 |
+| Node / 嵌入式 SQLite | `@nini/client-data/sqlite` | 可用：`createNodeSqliteStorage()` 自带 `node:sqlite` 驱动（Node ≥ 22.5），Node 与桌面共用同一个 `SqlExecutor`；包测试与 pack 门禁覆盖 |
+| 桌面（Tauri / Rust） | 复用同一份 `schema.sql`，执行器在 `packages/nini-client-db-rs` | 仓库内已落地（Rust crate + Tauri 命令）；不随这个 npm 包发布，桌面用 Tauri 命令实现 `SqlExecutor`，JS 侧走 `/sqlite` |
 | React Native | 需要一个新的 `SqlExecutor` | 规划中：还没有实现 |
 
 SQLite 适配器的意义不在"多一个后端"，而在证明这个接口够用：`SqlExecutor` 只有七个方法，Node 那份实现（`src/infrastructure/sqlite/executor-node.ts`）就是照着 `node:sqlite` 写的样板。要接一个新平台，写一个执行器即可，语义层不用复制。做法见 [ADAPTERS.md](https://github.com/flygpt-cc/Nini/blob/main/packages/nini-client-data/ADAPTERS.md)。

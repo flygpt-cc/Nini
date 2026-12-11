@@ -12,6 +12,10 @@
  *   5. sub-path isolation        → the core entry's module closure contains no
  *                                  IndexedDB / BroadcastChannel code, and the
  *                                  browser adapters only load when imported
+ *   6. `/sqlite`                 → the export mapping is in the *installed*
+ *                                  manifest and every target exists in the
+ *                                  tarball; then open → put → get → close on a
+ *                                  temp file, stamped with `SCHEMA_VERSION`
  *
  * Any failure exits non-zero and prints the real stderr.
  */
@@ -150,11 +154,14 @@ import type { AccountScope, HostStorage, StoragePort, StoreName } from '${PKG}';
 import { DB_VERSION, IndexedDbStorage } from '${PKG}/indexeddb';
 import type { IndexedDbStorageOptions, IndexSpec } from '${PKG}/indexeddb';
 import { MemoryStorage } from '${PKG}/memory';
+import { createNodeSqliteStorage } from '${PKG}/sqlite';
+import type { NodeSqliteStorageOptions } from '${PKG}/sqlite';
 
 const store: StoreName = 'sessions';
 const scope: AccountScope = { server_id: 'srv', user_id: 'u', account_key: 'acct' };
 const options: IndexedDbStorageOptions = { databaseName: 'consumer' };
 const index: IndexSpec = { name: 'host_updated', keyPath: ['host_id', 'updated_at'] };
+const sqliteOptions: NodeSqliteStorageOptions = { path: ':memory:' };
 
 export function touch(port: StoragePort): HostStorage {
   return port.for(HOST0);
@@ -169,6 +176,7 @@ export const summary = {
   indexes: [index.name],
   memory: new MemoryStorage(),
   idb: (): IndexedDbStorage => new IndexedDbStorage(options),
+  sqlite: (): StoragePort => createNodeSqliteStorage(sqliteOptions),
 };
 `;
 
@@ -343,6 +351,83 @@ process.stdout.write(
 step = 'node isolation.cjs';
 const isolationOut = run(process.execPath, ['isolation.cjs'], { cwd: consumerDir });
 
+/* -------------------------------------------------- 6. the /sqlite entry */
+step = 'sqlite export';
+// The mapping is asserted against the *installed* manifest, not the repo one:
+// `npm pack` drops files `files` does not list, and a mapping to a file the
+// tarball never carried is an import that fails only after publish.
+const installedManifest = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8'));
+const sqliteExport = installedManifest.exports?.['./sqlite'];
+if (!sqliteExport) fail('the installed package.json has no "./sqlite" export');
+const sqliteConditions = Object.keys(sqliteExport).sort().join(',');
+if (sqliteConditions !== 'import,require,types') {
+  fail(`exports["./sqlite"] must carry exactly types/import/require, got ${sqliteConditions}`);
+}
+for (const [condition, target] of Object.entries(sqliteExport)) {
+  if (typeof target !== 'string') fail(`exports["./sqlite"].${condition} is not a path`);
+  if (!existsSync(path.join(installed, target))) {
+    fail(`exports["./sqlite"].${condition} points at a file the tarball does not carry: ${target}`);
+  }
+}
+
+writeFileSync(
+  path.join(consumerDir, 'sqlite.mjs'),
+  `import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// 'node:sqlite' is the driver the entry needs, not a dependency: Node < 22.5
+// ships neither. The file assertions above already proved the export is in the
+// tarball; here we only skip the *runtime* proof. CI runs this matrix on Node 20.
+try {
+  await import('node:sqlite');
+} catch {
+  console.log('sqlite skipped — ' + process.version + ' has no node:sqlite');
+  process.exit(0);
+}
+
+const { HOST0, SCHEMA_VERSION } = await import('${PKG}');
+const { createNodeSqliteStorage, NodeSqlExecutor } = await import('${PKG}/sqlite');
+
+assert.equal(typeof createNodeSqliteStorage, 'function', '/sqlite must export createNodeSqliteStorage');
+assert.equal(typeof NodeSqlExecutor, 'function', '/sqlite must export NodeSqlExecutor');
+
+const dir = mkdtempSync(path.join(os.tmpdir(), 'nini-sqlite-smoke-'));
+const file = path.join(dir, 'smoke.db');
+
+const storage = createNodeSqliteStorage({ path: file });
+await storage.open({ server_id: 'srv-local', user_id: 'u-1', account_key: 'smoke' });
+const host = storage.for(HOST0);
+await host.put('sessions', [{ id: 'ses_1', rev: 1, title: 'sqlite smoke' }]);
+const row = await host.get('sessions', 'ses_1');
+assert.equal(row?.id, 'ses_1', 'get() returns the key that was written');
+assert.equal(row?.title, 'sqlite smoke', 'the document survives the round trip');
+await storage.close();
+
+// Read the stamp back through the driver the package ships (no new dependency
+// and no direct 'node:sqlite' import here): user_version is what a bare
+// sqlite3 shell sees, meta.schema_version is the runtime contract.
+const probe = new NodeSqlExecutor({ path: file });
+const userVersion = Number(probe.get('PRAGMA user_version')?.user_version);
+const metaVersion = Number(
+  probe.get("SELECT value FROM meta WHERE key = 'schema_version'")?.value,
+);
+probe.close();
+rmSync(dir, { recursive: true, force: true });
+
+assert.equal(userVersion, SCHEMA_VERSION, 'PRAGMA user_version must equal the packaged SCHEMA_VERSION');
+assert.equal(metaVersion, SCHEMA_VERSION, 'meta.schema_version must agree with user_version');
+console.log(
+  'sqlite ok — open/put/get/close on a temp file, user_version=' +
+    userVersion +
+    '=SCHEMA_VERSION',
+);
+`,
+);
+step = 'node sqlite.mjs';
+const sqliteOut = run(process.execPath, ['sqlite.mjs'], { cwd: consumerDir });
+
 /* ------------------------------------------------------------------ report */
 console.log(`pack-smoke: tarball      ${tgz}`);
 console.log(`pack-smoke: ${esmOut.trim()}`);
@@ -351,6 +436,7 @@ console.log(
   `pack-smoke: types ok     tsc --noEmit: ${bundler}, ${nodenext}, ${noDom} (no DOM lib)`,
 );
 console.log(`pack-smoke: ${isolationOut.trim()}`);
+console.log(`pack-smoke: ${sqliteOut.trim()}`);
 console.log(
   `pack-smoke: PASS — core closure ${coreClosure.size} files, 0 platform tokens, 0 DOM modules`,
 );

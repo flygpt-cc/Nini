@@ -191,6 +191,13 @@ export type SearchResult =
        */
       degraded?: { reason: SearchDegradedReason };
       /**
+       * T651 — this page also served sessions the index budget stopped, via the
+       * substring (`LIKE`) scan. Their hits are **appended** after the ranked
+       * page (deduplicated by part id), because bm25 and a scan order are not
+       * comparable. Absent on a host with no `over_budget` session.
+       */
+      degraded_scan?: boolean;
+      /**
        * @deprecated (T639) A fused hybrid page now carries its own `v3.` cursor,
        * so it no longer emits this. Kept in the type so a caller written against
        * the round-3 contract still compiles; the adapter never sets it.

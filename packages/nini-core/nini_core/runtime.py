@@ -1900,6 +1900,19 @@ class RuntimeBase:
             raise SessionNotFound(session_id)
         return await self._messages_with_parts(session_id, limit)
 
+    async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]:
+        """Transcript search across **every** session this runtime owns.
+
+        Additive, non-contract extension (see `api.py`): the service calls it
+        through `getattr` and keeps working with a runtime that does not have
+        it. The answer is `{items, has_more, degraded}` where each item is
+        `{session, message_id, body, score}` — raw text, best hit first, so the
+        service can build the client's snippet without the store knowing about
+        the wire format. Scope is the store's own database: there is no
+        path/session argument a caller could point somewhere else with.
+        """
+        return await self.store.search_messages(query, limit)
+
     async def compact(self, session_id: str, keep: int = 6) -> dict[str, Any]:
         """`/compact`: fold the older transcript into one summary (2026-12-08).
 

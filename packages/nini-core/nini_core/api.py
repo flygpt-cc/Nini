@@ -15,8 +15,8 @@ degrades to the v1 call when they are missing:
   one bus critical section, so a `/ws` client never sees an event twice.
 
 Additional (non-contract) conveniences implemented by the runtimes — `latest_seq`,
-`list_parts`, `info`, `workspace` — are documented in `runtime.py`; service must
-treat them as optional (`getattr`).
+`list_parts`, `info`, `workspace`, `search_messages` — are documented in
+`runtime.py`; service must treat them as optional (`getattr`).
 """
 
 from __future__ import annotations

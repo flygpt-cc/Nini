@@ -34,6 +34,32 @@ pub enum Error {
     },
     /// The mutex around the `Connection` was poisoned by a panicking caller.
     Poisoned,
+    /// The crate was linked against a SQLite build **without** SQLCipher:
+    /// `PRAGMA cipher_version` came back empty.
+    ///
+    /// Returned instead of continuing, because continuing would write a
+    /// plaintext file and silently break the promise this store makes (T648:
+    /// the client-data mirror is encrypted at rest, always).
+    CipherUnavailable,
+    /// An existing, non-empty database file could not be decrypted with the
+    /// configured key.
+    ///
+    /// Two situations look identical from here and are both reported this way
+    /// on purpose: a **legacy plaintext store** written before T648, and a file
+    /// encrypted with a *different* key (e.g. the keychain item was deleted).
+    /// Neither is deleted or overwritten automatically — the UI must tell the
+    /// user (migrate or start fresh) rather than a startup path guessing.
+    EncryptedStoreMismatch {
+        /// The file that failed to open.
+        path: String,
+        /// What SQLite said (`file is not a database`, …).
+        detail: String,
+    },
+    /// No usable database key: the OS keychain could not be read/written, or the
+    /// platform has no keychain implementation yet (non-macOS).
+    KeyUnavailable(String),
+    /// The supplied key is not a 32-byte hex string (see `key::validate_hex_key`).
+    InvalidKey(String),
 }
 
 impl fmt::Display for Error {
@@ -51,6 +77,18 @@ impl fmt::Display for Error {
             ),
             Error::UnsupportedParameter(text) => write!(f, "unsupported parameter: {text}"),
             Error::Poisoned => f.write_str("connection mutex poisoned"),
+            Error::CipherUnavailable => f.write_str(
+                "this SQLite build has no SQLCipher (PRAGMA cipher_version is empty); \
+                 refusing to open the client-data store unencrypted",
+            ),
+            Error::EncryptedStoreMismatch { path, detail } => write!(
+                f,
+                "client-data database at {path} cannot be decrypted with the configured \
+                 key ({detail}); it is either a legacy plaintext store or was encrypted \
+                 with another key — it was left untouched",
+            ),
+            Error::KeyUnavailable(text) => write!(f, "database key unavailable: {text}"),
+            Error::InvalidKey(text) => write!(f, "invalid database key: {text}"),
         }
     }
 }

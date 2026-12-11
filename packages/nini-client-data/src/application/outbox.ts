@@ -32,6 +32,8 @@ export const OUTBOX_KINDS = [
   'cwd',
   'permission',
   'create_session',
+  /** Destructive intent, kept durable until the service confirms the tombstone. */
+  'delete',
 ] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 

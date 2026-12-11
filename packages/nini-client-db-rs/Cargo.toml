@@ -13,14 +13,31 @@ license = "MIT"
 publish = false
 
 [dependencies]
-# `bundled` compiles the SQLite amalgamation into the crate: no system libsqlite3,
-# no version drift between macOS / Windows / Linux builds.
+# T648: **SQLCipher, not plaintext SQLite.** `bundled-sqlcipher-vendored-openssl`
+# compiles the SQLCipher amalgamation *and* a vendored OpenSSL into the crate, so
+# the on-disk store is encrypted on every platform with no system libsqlite3 /
+# libcrypto to drift against. `bundled` is mutually exclusive with the sqlcipher
+# flags (both bring their own `libsqlite3-sys` build), so it is gone.
 # `default-features = false`: rusqlite 0.43's default set includes
 # `ffi-sqlite-wasm-rs` (a wasm shim we do not want in a native build); `cache`
 # is re-enabled explicitly because `batch()` uses `prepare_cached`.
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "0.43", default-features = false, features = [
+    "bundled-sqlcipher-vendored-openssl",
+    "cache",
+] }
 # Parameters/rows are `serde_json::Value`; the crate itself only needs serde_json.
 serde_json = "1"
+# OS entropy for the SQLCipher key (`PRAGMA key = "x'<64 hex>'"` is a raw 32-byte
+# key, so it must be generated, never derived from a password). Small, no build
+# script; the same crate the desktop shell already uses on Windows.
+getrandom = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# T648: the database key lives in the macOS Keychain (service
+# `cc.flygpt.nini.client-data`, account `db-key`). Keychain access is the only
+# platform-specific piece; see `src/key.rs` for what other platforms do (nothing
+# yet — they refuse to open rather than fall back to plaintext).
+security-framework = "3"
 
 [dev-dependencies]
 # `#[derive(Serialize, Deserialize)]` for the IPC wire-format structs in tests.

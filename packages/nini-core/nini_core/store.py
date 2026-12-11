@@ -21,6 +21,7 @@ Canonical row shapes (all dicts, timestamps are ISO strings):
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from collections.abc import Iterable, Sequence
@@ -32,6 +33,8 @@ import aiosqlite
 
 from ._compat import to_iso
 from .errors import DuplicateEvent, PromptKeyConflict
+
+log = logging.getLogger("nini_core.store")
 
 # v2 adds `prompt_keys` (idempotency for POST .../prompt). v3 adds the import
 # provenance columns (`source`/`source_id` on sessions/messages/parts) and the
@@ -305,6 +308,175 @@ _REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
         " ON console_calls(session, started_at DESC)",
     ),
 )
+
+
+# ---------------------------------------------------------------------------
+# Transcript search (`GET /api/search`)
+#
+# The visible text of a conversation lives in `parts.text` for `type='text'`
+# rows, **not** in `messages.content`: the runtime writes the prompt and the
+# answer as a part as well, and `messages.content` is the mirror that REST
+# history and the next turn's transcript fall back to. Measured on a real
+# 753-session database (111 k messages, 211 k parts): every one of the 19 k
+# messages with a non-empty `content` has a non-empty text part, i.e. indexing
+# both columns would double the index for the same sentence. So the index
+# follows `parts` only.
+#
+# `reasoning` parts are excluded on purpose: they are the biggest text class on
+# real data (132 MB against 12 MB of answers) and a chain-of-thought is not
+# something a user searches their history for. `tool`/`file` parts carry no
+# `text` at all.
+#
+# The index is FTS5 with the **trigram** tokenizer (SQLite 3.34+), the only
+# built-in tokenizer that matches substrings of CJK text: `unicode61` treats a
+# run of ideographs as one token, so `世界` would never match `你好世界`. The
+# price is trigram's documented 3-character floor — a shorter query cannot use
+# the index and is answered by a LIKE scan (reported as `degraded`), exactly
+# like a SQLite build without fts5.
+# ---------------------------------------------------------------------------
+
+#: FTS5 table + maintenance triggers, created on every open (`IF NOT EXISTS`).
+#: The rowid of an indexed row **is** the `parts.rowid`, so a write, an upsert
+#: (`ON CONFLICT(id) DO UPDATE`) and a delete each touch exactly one index row,
+#: and the join back to `parts` for the hit's metadata is a rowid lookup.
+_SEARCH_DDL: tuple[str, ...] = (
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS search_parts_fts USING fts5(
+        body,
+        tokenize='trigram'
+    )
+    """,
+    # Back-fill bookkeeping: the highest `parts.rowid` already indexed, so a
+    # re-open only catches up on rows written while the index was absent.
+    """
+    CREATE TABLE IF NOT EXISTS search_index_meta (
+        source     TEXT PRIMARY KEY,
+        built_upto INTEGER NOT NULL DEFAULT 0,
+        built_at   TEXT
+    )
+    """,
+    # One trigger per event, and the update is a *single* statement: two
+    # triggers would fire in an unspecified order, and an insert that runs
+    # before its delete collides with the existing rowid (`constraint failed`).
+    """
+    CREATE TRIGGER IF NOT EXISTS parts_search_insert AFTER INSERT ON parts
+    WHEN new.type = 'text' AND new.text IS NOT NULL AND length(new.text) > 0
+    BEGIN
+        INSERT INTO search_parts_fts(rowid, body) VALUES (new.rowid, new.text);
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS parts_search_update
+    AFTER UPDATE OF text, type ON parts
+    BEGIN
+        DELETE FROM search_parts_fts WHERE rowid = old.rowid;
+        INSERT INTO search_parts_fts(rowid, body) SELECT new.rowid, new.text
+         WHERE new.type = 'text' AND new.text IS NOT NULL AND length(new.text) > 0;
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS parts_search_delete AFTER DELETE ON parts
+    BEGIN
+        DELETE FROM search_parts_fts WHERE rowid = old.rowid;
+    END
+    """,
+)
+
+#: Source table of the index and its bookkeeping key in `search_index_meta`.
+SEARCH_SOURCE = "parts"
+#: The virtual table itself (also spelled out in `_SEARCH_DDL`).
+SEARCH_FTS_TABLE = "search_parts_fts"
+#: The indexed statement. `?1` is the MATCH phrase, `?2` the row cap; `bm25()`
+#: is *lower is better*, so `ORDER BY rank` puts the best hit first and the
+#: service flips the sign on the wire. The rowid join is what makes this a
+#: lookup (`SEARCH parts USING INTEGER PRIMARY KEY (rowid=?)`) instead of a
+#: second scan — `EXPLAIN QUERY PLAN` is asserted in the tests.
+SEARCH_MESSAGES_SQL = """
+SELECT p.session AS session,
+       p.message_id AS message_id,
+       p.text AS body,
+       bm25(search_parts_fts) AS rank
+  FROM search_parts_fts
+  JOIN parts p ON p.rowid = search_parts_fts.rowid
+ WHERE search_parts_fts MATCH ?
+ ORDER BY rank
+ LIMIT ?
+"""
+
+#: The degraded statement: no index, newest first (a `rowid DESC` walk can stop
+#: as soon as `LIMIT` hits land; an unanchored LIKE cannot seek either way).
+SEARCH_MESSAGES_LIKE_SQL = """
+SELECT session AS session,
+       message_id AS message_id,
+       text AS body,
+       0.0 AS rank
+  FROM parts
+ WHERE type = 'text' AND text LIKE ? ESCAPE '\\'
+ ORDER BY rowid DESC
+ LIMIT ?
+"""
+
+#: Trigram queries shorter than this cannot use the index (SQLite floor).
+SEARCH_MIN_CHARS = 3
+#: Service-facing bounds, mirrored by `GET /api/search` (`limit` clamp).
+SEARCH_LIMIT_DEFAULT = 20
+SEARCH_LIMIT_MAX = 50
+#: Candidate rows fetched before de-duplicating by message: one message can own
+#: several text parts (a notice appended mid-turn), and `has_more` must describe
+#: *messages*, not parts.
+_SEARCH_CANDIDATE_FACTOR = 3
+_SEARCH_CANDIDATE_CAP = 150
+#: Rows added to: rewritten per back-fill statement, so a first open of a large
+#: database grows the WAL in bounded chunks instead of one huge transaction.
+_SEARCH_BACKFILL_CHUNK = 5000
+
+
+def _search_phrase(query: str) -> str:
+    """`query` as an FTS5 phrase literal.
+
+    A bare user string is FTS5 *syntax* (`-`, `*`, `OR`, `NEAR`, `"`…): an
+    unbalanced quote or a stray operator raises `OperationalError` instead of
+    matching nothing. Quoting it turns every character into data.
+    """
+    return '"' + str(query).replace('"', '""') + '"'
+
+
+def _search_like_pattern(query: str) -> str:
+    """`%query%` with LIKE's metacharacters escaped (`ESCAPE '\\'`)."""
+    escaped = str(query).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _merge_search_hits(rows: Iterable[Any], limit: int) -> tuple[list[dict[str, Any]], bool]:
+    """Best row per message, in the order the SQL returned them.
+
+    `rows` arrives already ranked (best first, or newest first for the LIKE
+    scan), so the first row seen for a message id is the one to keep. Returns
+    `(items, has_more)`; `has_more` is "a further message matched", which is
+    what a paging client would need.
+    """
+    seen: set[str] = set()
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        message_id = row["message_id"]
+        session = row["session"]
+        if not message_id or not session or message_id in seen:
+            # An index row without its message/session cannot be opened by a
+            # client; dropping it beats handing out a dead link.
+            continue
+        seen.add(message_id)
+        score = -float(row["rank"] or 0.0)
+        items.append(
+            {
+                "session": str(session),
+                "message_id": str(message_id),
+                "body": str(row["body"] or ""),
+                # bm25 is negative and lower-is-better; report the inverse so
+                # `score` reads "higher is better" on the wire (0.0 for LIKE).
+                "score": 0.0 if score == 0 else round(score, 6),
+            }
+        )
+    return items[:limit], len(items) > limit
 
 
 def statements_for(version: int, session_columns: set[str]) -> list[str]:
@@ -678,6 +850,10 @@ class Store(Protocol):
     async def update_message(self, message_id: str, **fields: Any) -> None: ...
     async def reset_running_sessions(self) -> list[str]: ...
 
+    # transcript search (`GET /api/search`): `{items, has_more, degraded}`,
+    # items = `{session, message_id, body, score}`, best hit first.
+    async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]: ...
+
     # parts
     async def upsert_part(self, row: dict[str, Any]) -> None: ...
 
@@ -793,6 +969,9 @@ class SqliteStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path).expanduser()
         self._db: aiosqlite.Connection | None = None
+        #: How `search_messages` answers: `"fts5"` once the index is up,
+        #: `"like"` when this build's SQLite cannot create it. Filled by `open`.
+        self.search_mode = "unavailable"
 
     # -- lifecycle ---------------------------------------------------------
     async def open(self) -> None:
@@ -806,6 +985,7 @@ class SqliteStore:
         await self._db.execute("PRAGMA foreign_keys=ON")
         await self._db.execute("PRAGMA busy_timeout=5000")
         await self._migrate()
+        await self._ensure_search_index()
 
     async def close(self) -> None:
         if self._db is not None:
@@ -873,6 +1053,112 @@ class SqliteStore:
         cursor = await self.db.execute("PRAGMA user_version")
         row = await cursor.fetchone()
         return int(row[0]) if row else 0
+
+    # -- search index ------------------------------------------------------
+    async def _ensure_search_index(self) -> None:
+        """Create, repair and back-fill the FTS5 index; never fail the open.
+
+        Deliberately *not* a `MIGRATIONS` entry: `CREATE VIRTUAL TABLE … USING
+        fts5` fails on a SQLite build without the fts5 module (or without the
+        trigram tokenizer, 3.34+), and a versioned migration that raises would
+        abort the open of a perfectly good database. The index is derived data,
+        so it is created here behind a try: a build that cannot have it keeps
+        working and `search_messages` answers with a LIKE scan (`degraded`).
+
+        Idempotent: `IF NOT EXISTS` for the DDL, and `search_index_meta`
+        remembers the highest `parts.rowid` already indexed, so a re-open only
+        catches up on the rows that arrived while the index was absent (a first
+        open of a legacy database, a crash between two back-fill chunks). The
+        triggers keep it current in between.
+        """
+        if not await self._has_table(SEARCH_SOURCE):
+            # A hand-built or pre-v1 database: nothing to index yet.
+            self.search_mode = "unavailable"
+            return
+        try:
+            for statement in _SEARCH_DDL:
+                await self.db.execute(statement)
+        except sqlite3.OperationalError as exc:  # no fts5 / no trigram tokenizer
+            log.warning("search index unavailable (%s); /api/search uses LIKE", exc)
+            self.search_mode = "like"
+            return
+        self.search_mode = "fts5"
+        await self._backfill_search_index()
+
+    async def _has_table(self, name: str) -> bool:
+        cursor = await self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        )
+        return await cursor.fetchone() is not None
+
+    async def _backfill_search_index(self) -> None:
+        """Index whatever `search_index_meta` has not covered yet.
+
+        No meta row (`built_upto = 0`) means "never built". An index table that
+        exists but holds no row while the meta claims a build means somebody
+        dropped it, and that also restarts from zero — both checks are one
+        `LIMIT 1` probe, never a `COUNT(*)` over the index.
+        """
+        cursor = await self.db.execute(
+            "SELECT built_upto FROM search_index_meta WHERE source=?", (SEARCH_SOURCE,)
+        )
+        row = await cursor.fetchone()
+        built = int(row[0]) if row else 0
+        if built:
+            cursor = await self.db.execute(f"SELECT 1 FROM {SEARCH_FTS_TABLE} LIMIT 1")
+            if await cursor.fetchone() is None:
+                built = 0
+        cursor = await self.db.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {SEARCH_SOURCE}")
+        row = await cursor.fetchone()
+        top = int(row[0]) if row else 0
+        while built < top:
+            upper = built + _SEARCH_BACKFILL_CHUNK
+            # `OR REPLACE`: a row may already be indexed (the trigger wrote it,
+            # or a previous chunk committed before a crash), and FTS5 raises
+            # `constraint failed` on a plain duplicate rowid insert.
+            await self.db.execute(
+                f"INSERT OR REPLACE INTO {SEARCH_FTS_TABLE}(rowid, body)"
+                f" SELECT rowid, text FROM {SEARCH_SOURCE}"
+                " WHERE rowid > ? AND rowid <= ? AND type = 'text'"
+                "   AND text IS NOT NULL AND length(text) > 0",
+                (built, upper),
+            )
+            built = upper
+        await self.db.execute(
+            "INSERT OR REPLACE INTO search_index_meta(source, built_upto, built_at)"
+            " VALUES(?, ?, ?)",
+            (SEARCH_SOURCE, top, to_iso(datetime.now(UTC))),
+        )
+
+    async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]:
+        """Full-text search over the transcript: `{items, has_more, degraded}`.
+
+        `items` are `{session, message_id, body, score}` ordered best-first and
+        de-duplicated per message (one message can own several text parts).
+        `degraded` is True when the answer did **not** come from the index —
+        either this SQLite build has no fts5, or the query is shorter than
+        trigram's 3-character floor. `body` is the raw text; the service turns
+        it into the client's snippet so the wire format stays out of the store.
+        """
+        needle = str(query or "").strip()
+        capped = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
+        if not needle:
+            return {"items": [], "has_more": False, "degraded": False}
+        if self.search_mode == "unavailable":
+            # A database without `parts` (hand-built, pre-v1): there is nothing
+            # to search and nothing to scan, so answer empty instead of raising
+            # an `OperationalError` out of the route.
+            return {"items": [], "has_more": False, "degraded": True}
+        candidates = min(max(capped * _SEARCH_CANDIDATE_FACTOR, capped + 8), _SEARCH_CANDIDATE_CAP)
+        use_index = self.search_mode == "fts5" and len(needle) >= SEARCH_MIN_CHARS
+        if use_index:
+            sql, params = SEARCH_MESSAGES_SQL, (_search_phrase(needle), candidates)
+        else:
+            sql, params = SEARCH_MESSAGES_LIKE_SQL, (_search_like_pattern(needle), candidates)
+        cursor = await self.db.execute(sql, params)
+        rows = await cursor.fetchall()
+        items, has_more = _merge_search_hits(rows, capped)
+        return {"items": items, "has_more": has_more, "degraded": not use_index}
 
     async def _session_columns(self) -> set[str]:
         """Column names of `sessions` (the v4 guard: `ADD COLUMN` is not idempotent)."""
@@ -2076,6 +2362,10 @@ class MemoryStore:
     #: Nothing survives a restart (the `/consolelog` page says "memory").
     persistent = False
 
+    #: `search_messages` reads the live dicts: there is no index to consult and
+    #: no index to be degraded from (`SqliteStore` reports `fts5`/`like`).
+    search_mode = "memory"
+
     def __init__(self) -> None:
         self.sessions: dict[str, dict[str, Any]] = {}
         self.messages: dict[str, dict[str, Any]] = {}
@@ -2512,6 +2802,43 @@ class MemoryStore:
         if row is None:
             return
         row.update({k: v for k, v in fields.items() if k in _MESSAGE_FIELDS})
+
+    async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]:
+        """Exact substring search over the in-memory parts (no index, no floor).
+
+        The double keeps the same answer shape as :class:`SqliteStore`; both are
+        complete for the rows this process holds, so `degraded` stays False.
+        Python's `casefold()` is used so the CJK and Latin answers agree with the
+        sqlite implementation.
+        """
+        needle = str(query or "").strip()
+        capped = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
+        if not needle:
+            return {"items": [], "has_more": False, "degraded": False}
+        folded = needle.casefold()
+        rows = []
+        # Newest first: `_part_order` is insertion order, so walk it backwards.
+        for part_id in reversed(self._part_order):
+            part = self.parts[part_id]
+            if part.get("type") != "text":
+                continue
+            text = part.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+            if folded not in text.casefold():
+                continue
+            rows.append(
+                {
+                    "session": part.get("session"),
+                    "message_id": part.get("message_id"),
+                    "body": text,
+                    "rank": 0.0,
+                }
+            )
+            if len(rows) > capped * _SEARCH_CANDIDATE_FACTOR:
+                break
+        items, has_more = _merge_search_hits(rows, capped)
+        return {"items": items, "has_more": has_more, "degraded": False}
 
     # parts
     async def upsert_part(self, row: dict[str, Any]) -> None:

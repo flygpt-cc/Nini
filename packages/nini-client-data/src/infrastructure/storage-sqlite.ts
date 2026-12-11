@@ -305,8 +305,22 @@ const SEMANTIC_KEY_CHUNK = 400;
  * §11: the Web `onDemand` index budget. A **product constant**, not a
  * measurement: what is measured is `indexFootprint`, and this is the line it is
  * compared against. 64 MB is the design's ≈20–30 medium sessions.
+ *
+ * Exported (T651) because the browser's `SqliteStorage` is constructed by the
+ * app shell (`localBoot.ts`), which must hand in the same number the search UI
+ * prints — one constant, two readers, no second copy.
  */
-const ON_DEMAND_BUDGET_BYTES = 64 * 1024 * 1024;
+export const SEARCH_INDEX_BUDGET_BYTES = 64 * 1024 * 1024;
+
+/** Kept for the existing call sites inside this module. */
+const ON_DEMAND_BUDGET_BYTES = SEARCH_INDEX_BUDGET_BYTES;
+
+/**
+ * T651: sessions per `IN (…)` in the budget-degraded scan. The ceiling stops a
+ * handful of sessions in practice; 64 keeps the statement small even when a
+ * caller's budget is `0` and every session is degraded.
+ */
+const DEGRADED_SESSION_CHUNK = 64;
 
 /** `meta` key of the global data epoch (`needs_resync` predicate, §13.6). */
 const DATA_EPOCH_META_KEY = 'data_epoch';
@@ -384,6 +398,39 @@ const MAX_WRITE_QUARANTINE_SAMPLES = 100;
 
 /** The product switch of §6.2. `off` means "probe, but never create the table". */
 export type SearchScope = 'full' | 'onDemand' | 'off';
+
+/**
+ * T651 — the index budget as the UI and the ops gate read it.
+ *
+ * `footprint_bytes` is measured with the same口径 the gate uses:
+ *   - `injected` — the caller's `indexFootprint()` (the wasm/OPFS counter);
+ *   - `file`     — `(page_count - freelist_count) * page_size`, the live file
+ *                  size, which is an **upper bound** on `parts_fts` because the
+ *                  index shares the file with the business tables.
+ *
+ * `budget_bytes` is `null` for a scope that has no byte ceiling (`full` / `off`).
+ */
+export interface SearchBudgetStats {
+  scope: SearchScope;
+  budget_bytes: number | null;
+  footprint_bytes: number;
+  measured_by: 'injected' | 'file';
+  /** Sessions the ceiling stopped; the query side serves them by substring scan. */
+  over_budget_sessions: number;
+}
+
+/** T651 — what the sidebar's non-blocking 「索引中」 indicator renders. */
+export interface SearchProgress {
+  capability: string;
+  /** A rebuild is queued or running for this host (the 「索引中」 signal). */
+  building: boolean;
+  partial: boolean;
+  indexedRows: number;
+  totalRows: number;
+  /** `indexedRows / totalRows`, integer 0–100. */
+  percent: number;
+  over_budget_sessions: number;
+}
 
 /**
  * Everything the indexer takes from the storage itself. A caller may override
@@ -1305,6 +1352,16 @@ export class SqliteStorage implements StoragePort {
       runExclusive: (run) => this.#exclusive(run, false),
       writeDepth: () => this.#writeDepth,
       now: this.#now,
+      // T651: the on-demand ceiling is enforced by the indexer itself, at the
+      // segment boundary. The `full` scope has no byte ceiling (§11).
+      ...(this.#searchScope === 'onDemand'
+        ? {
+            budget: {
+              bytes: this.#onDemandBudgetBytes,
+              ...(this.#indexFootprint ? { footprint: this.#indexFootprint } : {}),
+            },
+          }
+        : {}),
     });
     this.#indexer = indexer;
     try {
@@ -1744,6 +1801,9 @@ export class SqliteStorage implements StoragePort {
         search_index_queued_sessions: 0,
         search_index_paused_reason: null,
         search_hot_backoff_total: 0,
+        search_index_budget_bytes: this.#searchScope === 'onDemand' ? this.#onDemandBudgetBytes : null,
+        search_index_footprint_bytes: 0,
+        search_index_over_budget_total: 0,
         ...reconcile,
       };
     }
@@ -1757,6 +1817,74 @@ export class SqliteStorage implements StoragePort {
   /** Query-side counters (§15): page shortfalls and slot violations. */
   get searchQueryStats(): { page_shortfall_total: number; slot_violation_total: number } {
     return { ...this.#searchCounters };
+  }
+
+  /**
+   * T651 — the budget, measured. `search_index_budget_bytes` et al. on
+   * `searchIndexStats()` are the indexer's view; this one answers the two
+   * questions a diagnostics page (and the card's test) asks: *how big is the
+   * index, by which口径*, and *how many sessions did the ceiling stop*.
+   */
+  async searchBudgetStats(): Promise<SearchBudgetStats> {
+    this.#assertOpen();
+    let bytes = 0;
+    try {
+      bytes = this.#indexFootprint ? await this.#indexFootprint() : await this.#fileBytes();
+    } catch {
+      // "Cannot measure" is not a number; report 0 rather than pretend a size.
+      bytes = 0;
+    }
+    const over = await this.#exec.get<{ n: unknown }>(
+      "SELECT count(*) AS n FROM search_sessions WHERE status = 'over_budget'",
+    );
+    return {
+      scope: this.#searchScope,
+      budget_bytes: this.#searchScope === 'onDemand' ? this.#onDemandBudgetBytes : null,
+      footprint_bytes: Number.isFinite(bytes) ? Math.max(0, bytes) : 0,
+      measured_by: this.#indexFootprint ? 'injected' : 'file',
+      over_budget_sessions: Number(over?.n ?? 0),
+    };
+  }
+
+  /**
+   * T651 — 「索引中」 without a spinner: how far this host's index has got, and
+   * how many of its sessions the ceiling moved to the scan path. One cheap
+   * aggregate per call (`#indexProgress` is the C9 logic the search page already
+   * uses) — the sidebar polls this while a session it opened is being indexed.
+   */
+  async searchProgress(host: HostId): Promise<SearchProgress> {
+    this.#assertOpen();
+    if (this.#capability !== 'fts5') {
+      return {
+        capability: this.#capability,
+        building: false,
+        partial: false,
+        indexedRows: 0,
+        totalRows: 0,
+        percent: 0,
+        over_budget_sessions: 0,
+      };
+    }
+    const progress = await this.#indexProgress(host);
+    const hostId = String(host);
+    const building = await this.#exec.get(
+      "SELECT 1 AS one FROM search_sessions WHERE host_id = ? " +
+        "AND status IN ('pending', 'building', 'requested') LIMIT 1",
+      [hostId],
+    );
+    const over = await this.#exec.get<{ n: unknown }>(
+      "SELECT count(*) AS n FROM search_sessions WHERE host_id = ? AND status = 'over_budget'",
+      [hostId],
+    );
+    return {
+      capability: this.#capability,
+      building: building !== undefined,
+      partial: progress.partial,
+      indexedRows: progress.indexedRows,
+      totalRows: progress.totalRows,
+      percent: progress.percent,
+      over_budget_sessions: Number(over?.n ?? 0),
+    };
   }
 
   /**
@@ -3845,10 +3973,10 @@ export class SqliteStorage implements StoragePort {
     if (this.#capability !== 'fts5') {
       return { ok: false, result: { status: 'unsupported', reason: this.#capabilityReason ?? 'fts5 unavailable' } };
     }
-    // §11: `onDemand` says so out loud when its budget is spent. Degrading to an
-    // empty `ok` would read as "no matches" and hide a policy decision.
-    const overBudget = await this.#onDemandOverBudget();
-    if (overBudget !== null) return { ok: false, result: { status: 'unsupported', reason: overBudget } };
+    // T651: the on-demand ceiling deliberately does **not** refuse the query any
+    // more. A spent budget means "some sessions are not indexed", not "search is
+    // unavailable": those sessions are served by the substring scan below, so
+    // the answer stays a normal page (`degraded_scan: true`).
     const text = normalizeSearchText(query.text ?? '');
     const decision = shouldUseIndex(text, 'fts5');
     if (decision === 'unsupported') {
@@ -3897,7 +4025,81 @@ export class SqliteStorage implements StoragePort {
       }
       return this.#searchSessionLike(host, query.sessionId, gate.text, limit, query);
     }
-    return this.#searchIndex(host, gate.slot, gate.text, limit, query);
+    // T651: a session the byte ceiling stopped has no index rows for the text
+    // beyond its last segment, so the ranked page alone would answer "not
+    // found". Those sessions are scanned (LIKE) and their hits are appended,
+    // deduplicated by part id — the first page keeps the service's bm25 order
+    // and the scan only fills in what the index could not hold.
+    const scanned =
+      this.#searchScope === 'onDemand' ? await this.#overBudgetSessions(host) : [];
+    const cursorGiven = query.cursor !== undefined && query.cursor !== '';
+    // Page 1 only: the scan's order is not the bm25 cursor's order, so appending
+    // it to a continuation page would repeat rows. A hybrid recall window is
+    // also left alone — it must rank one fixed candidate set, not a scan.
+    if (scanned.length === 0 || cursorGiven || limitOverride !== undefined) {
+      return this.#searchIndex(host, gate.slot, gate.text, limit, query);
+    }
+    const page = await this.#searchIndex(host, gate.slot, gate.text, limit, query);
+    if (page.status !== 'ok') return page;
+    const extra = await this.#searchDegradedScan(host, gate.text, scanned, limit, query.sessionId);
+    if (extra.items.length === 0) return { ...page, degraded_scan: true };
+    const seen = new Set(page.items.map((hit) => hit.partId));
+    const items = [...page.items];
+    for (const hit of extra.items) {
+      if (items.length >= limit) break;
+      if (seen.has(hit.partId)) continue;
+      items.push(hit);
+    }
+    return {
+      ...page,
+      items,
+      degraded_scan: true,
+      ...(extra.truncated ? { shortfall: true, reason: 'degraded-scan' } : {}),
+    };
+  }
+
+  /** Sessions the on-demand ceiling stopped (they are served by the scan). */
+  async #overBudgetSessions(host: HostId): Promise<string[]> {
+    const rows = await this.#exec.all<{ session_id: unknown }>(
+      "SELECT session_id FROM search_sessions WHERE host_id = ? AND status = 'over_budget'",
+      [String(host)],
+    );
+    return rows.map((row) => String(row.session_id));
+  }
+
+  /**
+   * The keyword-scan degrade (§11, T651): the same `LIKE` the one-session
+   * fallback uses, over the sessions the ceiling stopped, ordered by the same
+   * total order (`session_id, message_id, part_seq, id`) so a page is
+   * deterministic. Not an error path: hitting `limit` only says the scan was
+   * truncated (`shortfall`), which the caller must not read as "nothing else".
+   */
+  async #searchDegradedScan(
+    host: HostId,
+    text: string,
+    sessions: readonly string[],
+    limit: number,
+    sessionId: string | undefined,
+  ): Promise<{ items: SearchHit[]; truncated: boolean }> {
+    const wanted = sessionId === undefined ? sessions : sessions.filter((id) => id === sessionId);
+    if (wanted.length === 0) return { items: [], truncated: false };
+    const items: SearchHit[] = [];
+    let truncated = false;
+    for (let at = 0; at < wanted.length && items.length < limit; at += DEGRADED_SESSION_CHUNK) {
+      const chunk = wanted.slice(at, at + DEGRADED_SESSION_CHUNK);
+      const holes = chunk.map(() => '?').join(', ');
+      const room = limit - items.length;
+      const rows = await this.#exec.all<Doc>(
+        'SELECT * FROM parts WHERE host_id = ? AND session_id IN (' +
+          holes +
+          ") AND text IS NOT NULL AND text LIKE ? ESCAPE '\\' " +
+          'ORDER BY session_id, message_id, part_seq IS NULL, coalesce(part_seq, -1), id LIMIT ?',
+        [String(host), ...chunk, `%${escapeLike(text)}%`, room],
+      );
+      for (const row of rows) items.push(this.#hitFromPart(host, hydratePart(row)));
+      if (rows.length === room) truncated = true;
+    }
+    return { items, truncated };
   }
 
   /**
@@ -4796,25 +4998,40 @@ export class SqliteStorage implements StoragePort {
    * table), so it inserts the ledger row as `requested` and hands the id to the
    * indexer. A `full` scope is a no-op ("everything is indexed anyway", §13.1).
    *
-   * Over budget the request is **refused observably**: the ledger row is not
-   * created and the caller's next `search()` says `on-demand-budget-exceeded`
-   * (`#onDemandOverBudget`). Silently indexing past a hard budget would be the
-   * defect; refusing to grow is the documented behaviour (§11 ③).
+   * Over budget (**T651**) the session is marked `over_budget` instead of being
+   * silently indexed past the ceiling: it is not built, and the query side
+   * serves it with a substring scan. Search stays usable — it never turns into
+   * `unsupported` just because the ceiling was reached.
    */
   async #requestIndex(host: HostId, sessionId: string): Promise<void> {
     this.#assertOpen();
     if (this.#capability !== 'fts5') return;
     if (this.#searchScope === 'full') return;
-    if (await this.#onDemandOverBudget()) return;
+    const over = await this.#onDemandOverBudget();
+    if (over !== null) {
+      await this.#markOverBudget(host, sessionId, over);
+      return;
+    }
     await this.#exclusive(async () => {
       await this.#exec.run(
         'INSERT INTO search_sessions (host_id, session_id, status) VALUES (?, ?, ?) ' +
           "ON CONFLICT(host_id, session_id) DO UPDATE SET status = 'requested' " +
-          "WHERE search_sessions.status IN ('pending', 'evicted', 'error')",
+          "WHERE search_sessions.status IN ('pending', 'evicted', 'error', 'over_budget')",
         [String(host), sessionId, 'requested'],
       );
     }, false);
     this.#indexer?.notify(host, [sessionId]);
+  }
+
+  /** Record "this session will not be indexed" — the scan path owns it now. */
+  async #markOverBudget(host: HostId, sessionId: string, reason: string): Promise<void> {
+    await this.#exclusive(async () => {
+      await this.#exec.run(
+        'INSERT INTO search_sessions (host_id, session_id, status, last_error) VALUES (?, ?, ?, ?) ' +
+          "ON CONFLICT(host_id, session_id) DO UPDATE SET status = 'over_budget', last_error = excluded.last_error",
+        [String(host), sessionId, 'over_budget', reason],
+      );
+    }, false);
   }
 
   /**
