@@ -149,6 +149,7 @@ function Shell() {
     connect,
     disconnect,
     api,
+    primeSession,
     selectedProjectId,
     canRestart,
     restart,
@@ -317,8 +318,23 @@ function Shell() {
     [anyRunning, connect, currentPairingId, disconnect, openUpdateCode],
   );
 
+  /**
+   * T698（ADR v2 §5 第 ① 层）：点会话**先读本地正文，再导航**。
+   *
+   * 这一步不能等 `ChatScreen` 的 effect：它挂载后还要过 `phase === 'online'`
+   * 的门，离线时根本不会读本地（`Store#openSession` 也就不会被调用）。在
+   * Shell 里 prime 一次，本地命中就直接进对话页、首帧就是内容。
+   *
+   * 两个 crumb 分支（只读子会话）走同一个 prime：`readOnly` 只影响发送能力，
+   * 不影响读。`openSessionSeq` 保证连点两次时只有最后一次导航生效。
+   */
+  const openSessionSeq = useRef(0);
   const openSession = useCallback(
-    (sessionId: string, crumb?: ReadOnlyCrumb) => {
+    async (sessionId: string, crumb?: ReadOnlyCrumb) => {
+      const seq = ++openSessionSeq.current;
+      await primeSession(sessionId);
+      // A newer tap already took over: this (older) navigation must not land.
+      if (seq !== openSessionSeq.current) return;
       if (crumb) {
         setScreen({ name: 'chat', sessionId, readOnly: crumb });
         return;
@@ -342,7 +358,7 @@ function Shell() {
       }
       setScreen({ name: 'chat', sessionId });
     },
-    [state.sessions],
+    [state.sessions, primeSession],
   );
 
   /** Inline child row / sheet row: open the read-only sub-session view. */

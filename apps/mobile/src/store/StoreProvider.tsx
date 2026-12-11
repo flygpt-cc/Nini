@@ -143,6 +143,15 @@ import { chipAccepted, chipBroken } from './steers';
 
 /** Messages fetched per request: the newest page on open, one older page per pull. */
 const PAGE_SIZE = 50;
+
+/**
+ * T698 / ADR v2 §7.2：首帧「等太久」阈值（两端一致）。
+ *
+ * 到点**只改文案**（`skeleton` → `stalled` + 重试），绝不清已读到的正文，也
+ * 不因为耗时把本地命中降级成骨架。计时器由 store 持有（不是组件），按会话
+ * 建立 / 清理，切走即 `clearTimeout`。
+ */
+const FIRST_FRAME_STALL_MS = 4000;
 /** Session list: 30 rows on first paint, 30 more when the list reaches the end. */
 const SESSION_PAGE = 30;
 
@@ -263,8 +272,31 @@ const LOCAL_DATA_OFF: LocalDataState = {
   reason: null,
 };
 
+/**
+ * T698：一个会话的首帧状态（ADR v2 §7.2 的 store 持有口径）。
+ *
+ * 只描述「网络补读」这一段：本地命中不建条目（`messageCount > 0` 恒赢），
+ * 命中 / 快照落地 / 切走 / 删除 / 重试都会把条目清掉，绝不跨会话继承。
+ */
+export interface FirstFrameState {
+  /** `Date.now()`：这次补读开始的时间（只做遥测与排查）。 */
+  startedAt: number;
+  /** 4 s 到点且仍未落地 ⇒ `stalled` 文案 + 重试。 */
+  stalled: boolean;
+  /** 这次补读失败的错因（非空 ⇒ `failed` 文案 + 重试）。 */
+  error: string | null;
+}
+
 export interface StoreValue {
   state: ChatState;
+  /**
+   * T698：`sessionId → 首帧在等 / 已失败 / 等太久`。
+   *
+   * ADR §9.2 原写「进 reducer」，但 T698 的允许改动面不含 `store/reducer.ts`；
+   * 这里用 provider 自己的 state 承载，归属仍是 **store**（组件只读、不计时），
+   * 行为与 ADR 一致：建立 / 清理都在本文件，判据函数只拿它当入参。
+   */
+  firstFrame: Record<string, FirstFrameState>;
   phase: ConnectionPhase;
   phaseDetail: string;
   config: ConnectionConfig | null;
@@ -455,6 +487,18 @@ export interface StoreValue {
   registerProjectRoot(path: string, name: string): Promise<{ ok: boolean; error?: string }>;
   /** v1.1: cold start = one snapshot call, then WS resumes from `last_seq`. */
   openSession(sessionId: string, options?: { fresh?: boolean }): Promise<boolean>;
+  /**
+   * T698 / ADR v2 §5：本地正文优先（开机 / 打开会话前都可调）。
+   *
+   * 只读本地库：命中就 `dispatch` `session` / `messages` / `history`（与
+   * `openSession` 同形），**不看 `http` / `canRequest`**——离线、锁屏回来、
+   * 后台都照常命中，这正是「断网再打开也能首帧看到内容」的那一层。
+   *
+   * 幂等 + single-flight：同一 `sessionId` 的并发调用共用一个 Promise，且
+   * 本进程内每个会话最多读一次（命中 / 未命中都记住；删除会话时清掉）。
+   * 返回 `true` = 本地有完整正文。
+   */
+  primeSession(sessionId: string): Promise<boolean>;
   /** Pull the page before what is loaded (the inverted list's top). */
   loadOlder(sessionId: string): Promise<number>;
   /**
@@ -667,6 +711,23 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * 撤掉这个 10 s 兜底 —— agent 永不回包时停止按钮也不能卡死。
    */
   const pendingTurnTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  /**
+   * T698（ADR v2 §7.2）：首帧状态 + 4 s 计时器，按会话。
+   *
+   * 归属是 **store**：组件只读 `firstFrame[id]`，不自己计时（避免两套真相）。
+   * 只在「本地没命中、要走网络补读」时建立；落地 / 失败 / 切走 / 删除 / 重试
+   * 全部清掉，禁止跨会话继承。
+   */
+  const [firstFrame, setFirstFrame] = useState<Record<string, FirstFrameState>>({});
+  const firstFrameRef = useRef(firstFrame);
+  firstFrameRef.current = firstFrame;
+  const firstFrameTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  /** `primeSession` 的本进程去重（一个会话一次本地读）+ 并发 single-flight。 */
+  const primedRef = useRef(new Set<string>());
+  const primePendingRef = useRef(new Map<string, Promise<boolean>>());
+  /** Latest reducer state for callbacks that must not be re-created each render. */
+  const stateRef = useRef(state);
+  stateRef.current = state;
   /** Requests started by the background guard (for diagnostics/tests). */
   const canRequest = () => !pausedRef.current;
 
@@ -1631,6 +1692,20 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // between the two leaves a hidden row, never a send nobody can reconcile).
       dispatch({ type: 'session-deleted', sessionId });
       deletedRef.current.add(sessionId);
+      // T698：这条会话的本地读缓存与首帧计时都随会话一起消失（不能用一个
+      // 已删会话的标记让「下次打开」跳过本地读，也不能留一个悬着的计时器）。
+      primedRef.current.delete(sessionId);
+      const staleTimer = firstFrameTimersRef.current.get(sessionId);
+      if (staleTimer !== undefined) {
+        clearTimeout(staleTimer);
+        firstFrameTimersRef.current.delete(sessionId);
+      }
+      setFirstFrame((frames) => {
+        if (!(sessionId in frames)) return frames;
+        const next = { ...frames };
+        delete next[sessionId];
+        return next;
+      });
       // A foreground resume must not re-open a session that is gone.
       if (openSessionRef.current === sessionId) openSessionRef.current = null;
       const intent = await enqueueSessionDelete(layer, sessionId, base, localWarn);
@@ -2163,32 +2238,127 @@ export function StoreProvider({ children }: PropsWithChildren) {
     localWarn,
   ]);
 
+  /**
+   * T698 / ADR v2 §5：本地正文优先，**不看传输门**。
+   *
+   * 这是「手机端离线也能首帧看到内容」的关键一层：`openSession` 的
+   * `!http || !canRequest()` 守卫在它之后，`ChatScreen` 的 `phase !== 'online'`
+   * 只在它之后拦网络补读。命中即 `dispatch` 三件事（与 `openSession` 同形）：
+   * `session`（本地行）/ `messages`（正文）/ `history`（声称「历史已知」）——
+   * 同一个 tick 落地，中间不存在「切了但没正文」的帧。
+   *
+   * 幂等：本进程每个会话最多读一次（命中 / 未命中都记住），并发调用共用一
+   * 个 Promise。删除会话时由 `session-deleted` 分支清掉标记。
+   */
+  const primeSession = useCallback(
+    async (sessionId: string): Promise<boolean> => {
+      const local = localRef.current;
+      if (!local || local.status !== 'open' || !local.layer) return false;
+      if (primedRef.current.has(sessionId)) return true;
+      const pending = primePendingRef.current.get(sessionId);
+      if (pending) return pending;
+      const layer = local.layer;
+      const read = (async () => {
+        const hit = await readLocalSession({ layer, warn: localWarn }, sessionId);
+        primedRef.current.add(sessionId);
+        if (!hit) return false;
+        if (hit.history.session) dispatch({ type: 'session', session: hit.history.session });
+        dispatch({ type: 'messages', sessionId, messages: hit.history.messages });
+        // The cache may hold only a prefix: claim no more than "older may
+        // exist", so `loadOlder` is offered and the snapshot decides `hasMore`.
+        dispatch({ type: 'history', sessionId, hasMore: true, oldestSeq: null });
+        return true;
+      })();
+      primePendingRef.current.set(sessionId, read);
+      try {
+        return await read;
+      } finally {
+        primePendingRef.current.delete(sessionId);
+      }
+    },
+    [localWarn],
+  );
+
+  /* ------------------------------------------------------------ 首帧计时器 */
+
+  const clearFirstFrameTimer = useCallback((sessionId: string) => {
+    const timer = firstFrameTimersRef.current.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      firstFrameTimersRef.current.delete(sessionId);
+    }
+  }, []);
+
+  /** 网络补读开始：建条目 + 4 s 到点（只改文案，不清正文）。 */
+  const startFirstFrame = useCallback(
+    (sessionId: string) => {
+      clearFirstFrameTimer(sessionId);
+      setFirstFrame((current) => ({
+        ...current,
+        [sessionId]: { startedAt: Date.now(), stalled: false, error: null },
+      }));
+      const timer = setTimeout(() => {
+        firstFrameTimersRef.current.delete(sessionId);
+        const current = stateRef.current;
+        // 落地或已报错 ⇒ 到点也不再翻文案（一次只给一个明确状态）。
+        if (current.history[sessionId] !== undefined) return;
+        setFirstFrame((frames) => {
+          const entry = frames[sessionId];
+          if (!entry || entry.error) return frames;
+          if (entry.stalled) return frames;
+          return { ...frames, [sessionId]: { ...entry, stalled: true } };
+        });
+      }, FIRST_FRAME_STALL_MS);
+      firstFrameTimersRef.current.set(sessionId, timer);
+    },
+    [clearFirstFrameTimer],
+  );
+
+  const settleFirstFrame = useCallback(
+    (sessionId: string) => {
+      clearFirstFrameTimer(sessionId);
+      setFirstFrame((current) => {
+        if (!(sessionId in current)) return current;
+        const next = { ...current };
+        delete next[sessionId];
+        return next;
+      });
+    },
+    [clearFirstFrameTimer],
+  );
+
+  /** 卸载时停掉所有计时器（切走会话由 `settleFirstFrame` 清）。 */
+  useEffect(
+    () => () => {
+      for (const timer of firstFrameTimersRef.current.values()) clearTimeout(timer);
+      firstFrameTimersRef.current.clear();
+    },
+    [],
+  );
+
   const openSession = useCallback(
     async (sessionId: string, options?: { fresh?: boolean }) => {
-      const http = apiRef.current;
       openSessionRef.current = sessionId;
-      // Backgrounded: remember the intent, fetch when the user can see it.
-      if (!http || !canRequest()) return false;
-
       /**
-       * Local first (T649/T647): paint the transcript the cache already holds,
-       * then reconcile with the snapshot. A hit is a *complete transcript*, never
-       * a session row alone — `readLocalSession` returns `null` for a summary, so
-       * an unsynced conversation can only be filled from the network.
+       * T698（ADR v2 §5 第 ③ 层）：**先**读本地，再判传输。
+       *
+       * 顺序本身就是修法：原先是 `if (!http || !canRequest()) return false`
+       * 挡在本地读前面，离线时连缓存正文都读不到。现在守卫只挡网络补读。
        */
-      const local = localRef.current;
-      let localHit = false;
-      if (local && local.status === 'open' && local.layer) {
-        const hit = await readLocalSession({ layer: local.layer, warn: localWarn }, sessionId);
-        if (hit) {
-          localHit = true;
-          if (hit.history.session) dispatch({ type: 'session', session: hit.history.session });
-          dispatch({ type: 'messages', sessionId, messages: hit.history.messages });
-          // The cache may hold only a prefix: claim no more than "older may
-          // exist", so `loadOlder` is offered and the snapshot decides `hasMore`.
-          dispatch({ type: 'history', sessionId, hasMore: true, oldestSeq: null });
-        }
+      const primed = await primeSession(sessionId);
+      const http = apiRef.current;
+      // Backgrounded / no transport: the primed content stays; fetch when the
+      // user can see it (the foreground resume re-opens the session).
+      if (!http || !canRequest()) return primed;
+
+      if (options?.fresh) {
+        // 重试：先清在途分页标记与上一轮的首帧态，再发**一个**请求。
+        pagingRef.current.delete(sessionId);
+        settleFirstFrame(sessionId);
       }
+      // 没落地过（`history` 未知）才建首帧计时；本地命中已经在 `history` 里。
+      if (stateRef.current.history[sessionId] === undefined) startFirstFrame(sessionId);
+      const local = localRef.current;
 
       try {
         // One page, not the whole session: a 665-message conversation must not
@@ -2204,8 +2374,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // `since=last_seq` and already-snapshotted events are not replayed.
         seqRef.current = Math.max(seqRef.current, snapshot.last_seq);
         dispatch({ type: 'snapshot', snapshot });
+        settleFirstFrame(sessionId);
         // Back-fill what the network just gave us (T647's other half). Fire and
         // forget: a failed local write only means the next open reads the network.
+
         if (local && local.layer) {
           void backfillLocalSession(
             { layer: local.layer, warn: localWarn },
@@ -2221,15 +2393,38 @@ export function StoreProvider({ children }: PropsWithChildren) {
         void loadJobs(sessionId);
         return true;
       } catch (error) {
-        // A local hit already painted the conversation: an offline snapshot is
-        // 「正在显示本地缓存」, not a red banner over readable content. The next
-        // reconnect refreshes it.
-        if (localHit) return true;
+        // A primed local hit already painted the conversation: an offline
+        // snapshot is 「正在显示本地缓存」, not a red banner over readable
+        // content. The next reconnect refreshes it.
+        if (primed) {
+          settleFirstFrame(sessionId);
+          return true;
+        }
+        // 没正文可看、请求也失败：给一个明确错因（`failed` + 重试），不再假装在等。
+        clearFirstFrameTimer(sessionId);
+        const message = error instanceof Error ? error.message : String(error);
+        setFirstFrame((current) => ({
+          ...current,
+          [sessionId]: {
+            startedAt: current[sessionId]?.startedAt ?? Date.now(),
+            stalled: false,
+            error: message,
+          },
+        }));
         reportError('snapshot', error);
         return false;
       }
     },
-    [loadJobs, refreshQueue, reportError, localWarn],
+    [
+      primeSession,
+      settleFirstFrame,
+      startFirstFrame,
+      clearFirstFrameTimer,
+      loadJobs,
+      refreshQueue,
+      reportError,
+      localWarn,
+    ],
   );
 
   /* App lifecycle: background = silent, foreground = resume from `seqRef`. */
@@ -2270,9 +2465,6 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   /** Paging guard: one in-flight request per session, keyed by id. */
   const pagingRef = useRef<Set<string>>(new Set());
-  /** Latest reducer state for callbacks that must not be re-created each render. */
-  const stateRef = useRef(state);
-  stateRef.current = state;
 
   const loadOlder = useCallback(
     async (sessionId: string) => {
@@ -2810,6 +3002,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       ensureWorkspaceRoots,
       registerProjectRoot,
       openSession,
+      primeSession,
+      firstFrame,
       loadOlder,
       sendPrompt,
       abort,
@@ -2880,6 +3074,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       ensureWorkspaceRoots,
       registerProjectRoot,
       openSession,
+      primeSession,
+      firstFrame,
       loadOlder,
       sendPrompt,
       abort,

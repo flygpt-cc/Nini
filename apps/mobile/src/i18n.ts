@@ -2499,6 +2499,15 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '等待连接就绪…',
     en: 'Waiting for the connection…',
   },
+  /* T698 / ADR v2 §7.2：首帧收口文案（离线不出现重试，只有连接态提示）。 */
+  'mobile.chat.firstFrame.stalled': {
+    zh: '这段会话还没读到 · 重试',
+    en: 'Not loaded yet · Retry',
+  },
+  'mobile.chat.firstFrame.failed': {
+    zh: '加载失败 · 重试',
+    en: 'Load failed · Retry',
+  },
   'mobile.chat.assistant': {
     zh: 'Nini',
     en: 'Nini',

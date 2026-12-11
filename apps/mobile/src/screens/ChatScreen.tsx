@@ -139,8 +139,9 @@ import {
 } from '../transcript/view-stability';
 import { reasoningStepMap } from '../transcript/reasoning';
 import { turnPhase } from '../transcript/turn-status';
-import { emptyTranscriptKind } from '../transcript/placeholder';
+import { emptyTranscriptKind, type EmptyTranscript } from '../transcript/placeholder';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
+import { bubbleMaxWidth } from '../layout/bubble';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 import { useImageAttachments } from '../uploads/useImageAttachments';
 import { imageConnectionFrom } from '../uploads/render';
@@ -170,10 +171,21 @@ const SEND_INK = '#FFFFFF';
 const COPY_TOAST_LIFT = 44;
 
 /**
- * 2026-12-11：还没读到这一页时先画的骨架行（3–4 条）。key 用固定字符串，
- * 与 `transcript/placeholder.ts` 的 `'skeleton'` 分支一一对应。
+ * 2026-12-12（T698 / ADR v2 §8.1）：还没读到这一页时先画的骨架块。
+ *
+ * 4 块 A/U 交替，与真实消息布局同构：助手是「无容器 + 8px 角色标签条 +
+ * 3–4 条文本」，用户是「填充气泡 + 2 条文本」。百分比是**文本条在本块内**的
+ * 占比；块本身的宽度由 `layout/bubble.ts` 的 `bubbleMaxWidth` 决定（助手
+ * 0.92，用户单栏 0.88 / 分栏 0.78），与真实气泡同一个真相。
+ *
+ * 不画头像：两端真实消息都没有头像（设计原则 3），用标签条代替角色行。
  */
-const CHAT_SKELETON_ROWS = ['a', 'b', 'c', 'd'] as const;
+const CHAT_SKELETON_BLOCKS = [
+  { role: 'assistant', lines: ['100%', '92%', '64%'] },
+  { role: 'user', lines: ['100%', '70%'] },
+  { role: 'assistant', lines: ['100%', '94%', '88%', '48%'] },
+  { role: 'user', lines: ['100%'] },
+] as const;
 
 interface FileHit {
   path: string;
@@ -215,6 +227,8 @@ export function ChatScreen({
     canUseRest,
     transport,
     openSession,
+    primeSession,
+    firstFrame,
     loadOlder,
     permissionFlash,
     sendPrompt,
@@ -358,17 +372,51 @@ export function ChatScreen({
    * `waitReady` 的文案只说「还没连上」，与「这一页读没读到」分开（2026-12-11）。
    */
   const ready = canUseRest && phase === 'online';
+  /** T698：本会话的首帧态（store 持有，组件只读）。 */
+  const firstFrameState = firstFrame[sessionId];
   /**
    * 2026-12-11 用户要求：「进入对话页把加载逻辑去掉」。列表为空时画什么由
-   * `transcript/placeholder.ts` 决定：有缓存消息 → 什么都不画（正常渲染）；
-   * 未连接 → waitReady（连接态，保留）；已连接但这一页还没读到 → 骨架行，
-   * 而不是「还没有消息」；读完了确实为空 → empty.messages。
+   * `transcript/placeholder.ts` 决定（2026-12-12 T698 扩为六态）：
+   * 有缓存消息 → 什么都不画（正常渲染）；未连接 → waitReady（连接态，保留）；
+   * 已连接但这一页还没读到 → 骨架块；读失败 / 等太久 → 文案 + 重试；
+   * 读完了确实为空 → empty.messages。
    */
   const emptyKind = emptyTranscriptKind({
     ready,
     messageCount: newestFirst.length,
     historyKnown: history !== undefined,
+    failed: firstFrameState?.error != null,
+    stalled: firstFrameState?.stalled === true,
   });
+  /**
+   * T698 验收钩子（Release 也能取）：把「这次打开的首帧判据 + 之后每次变化」
+   * 挂到 `globalThis.__niniFirstFrame`，同时打一条 logcat（tag `ReactNativeJS`）。
+   * 只记录，不参与任何渲染判断。
+   *
+   *   adb logcat -s ReactNativeJS | grep firstFrame
+   *
+   * 每次挂载（回列表再进、切会话）都重新开一条，所以「同 run 再次打开」也有
+   * 自己的记录，不会被上一次的 `kinds` 混在一起。
+   */
+  const probeOpened = useRef<{ sessionId: string } | null>(null);
+  useEffect(() => {
+    const host = globalThis as unknown as {
+      __niniFirstFrame?: { sessionId: string; kinds: Array<EmptyTranscript> };
+    };
+    const opened = probeOpened.current;
+    if (!opened || opened.sessionId !== sessionId) {
+      probeOpened.current = { sessionId };
+      host.__niniFirstFrame = { sessionId, kinds: [emptyKind] };
+      console.log('[nini] firstFrame', JSON.stringify(host.__niniFirstFrame));
+      return;
+    }
+    const current = host.__niniFirstFrame;
+    if (!current) return;
+    if (current.kinds[current.kinds.length - 1] === emptyKind) return;
+    if (current.kinds.length >= 8) return;
+    current.kinds.push(emptyKind);
+    console.log('[nini] firstFrame', JSON.stringify(current));
+  }, [sessionId, emptyKind]);
   /** `id → message` for the rows that own a bubble (message/system blocks). */
   const messageById = useMemo(() => {
     const map = new Map<string, MessageView>();
@@ -508,10 +556,15 @@ export function ChatScreen({
   // v1.1 §11: cold start loads the snapshot (messages already carry parts),
   // and `epoch` bumps after a resync.required so we rebuild the same way.
   // v1.2 §15: in relay mode the snapshot is an RPC, so wait for the channel.
+  //
+  // T698（ADR v2 §5 第 ② 层）：这道门只包住**网络补读**。先无条件
+  // `primeSession`（读本地，离线也能命中），`phase !== 'online'` 只决定要不要
+  // 发网络请求 —— 离线既不请求，也**不清空** ① 已经 prime 出来的正文。
   useEffect(() => {
+    void primeSession(sessionId);
     if (phase !== 'online') return;
     void openSession(sessionId);
-  }, [sessionId, epoch, phase, openSession]);
+  }, [sessionId, epoch, phase, openSession, primeSession]);
 
   // Switching sessions (iPad pane, palette, or the open session being deleted
   // and the shell moving to the next one) must not carry the previous draft,
@@ -1535,7 +1588,13 @@ export function ChatScreen({
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={
             newestFirst.length === 0
-              ? [styles.emptyContainer, { paddingBottom: listBottomInset }]
+              ? [
+                  // 骨架从列表顶部开始（与 web 的 `.chat-skeleton` 一样在内容流里
+                  // 顺序排），不居中：ADR §8.3 只管骨架容器自身的内边距；居中会让
+                  // 第 4 块落到浮动输入框后面，看起来像「内容错位」。
+                  emptyKind === 'skeleton' ? styles.skeletonContainer : styles.emptyContainer,
+                  { paddingBottom: listBottomInset },
+                ]
               : // `inverted`: the content container's *top* padding is the gap the
                 // reader sees under the newest message, so the floating card's
                 // height is reserved there (the `paddingBottom` end is history).
@@ -1559,19 +1618,42 @@ export function ChatScreen({
           }
           ListEmptyComponent={
             emptyKind === 'skeleton' ? (
-              // 2026-12-11：这一页还没读到 → 骨架行（第一帧就有内容形状），
-              // 不再先画「还没有消息」再被消息替换。
-              <View style={styles.chatSkeleton} testID="chat-skeleton">
-                {CHAT_SKELETON_ROWS.map((row, index) => (
-                  <View
-                    key={row}
-                    style={[
-                      styles.chatSkeletonRow,
-                      index % 2 === 1 ? styles.chatSkeletonRowShort : null,
-                    ]}
-                    testID="chat-skeleton-row"
-                  />
-                ))}
+              // 2026-12-12（T698 / ADR v2 §8）：这一页**本地确实没有正文**，
+              // 画与真实布局同构的 4 块骨架（A/U 交替、无头像、无动画）。
+              <View
+                style={styles.chatSkeleton}
+                testID="chat-skeleton"
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+              >
+                {CHAT_SKELETON_BLOCKS.map((block, index) => {
+                  const user = block.role === 'user';
+                  // 与真实气泡同一个栏宽真相（助手 92%，用户 88% / 78%）。
+                  const share = user
+                    ? bubbleMaxWidth('user', windowWidth)
+                    : bubbleMaxWidth('assistant', windowWidth);
+                  return (
+                    <View
+                      key={`${index}-${block.role}`}
+                      style={[
+                        user ? styles.chatSkeletonUser : styles.chatSkeletonAssistant,
+                        { width: `${Math.round(share * 100)}%` },
+                      ]}
+                      testID="chat-skeleton-block"
+                    >
+                      {user ? null : <View style={styles.chatSkeletonLabel} />}
+                      <View style={user ? styles.chatSkeletonUserBubble : styles.chatSkeletonLines}>
+                        {block.lines.map((width, lineIndex) => (
+                          <View
+                            key={lineIndex}
+                            style={[styles.chatSkeletonLine, { width }]}
+                            testID="chat-skeleton-row"
+                          />
+                        ))}
+                      </View>
+                    </View>
+                  );
+                })}
               </View>
             ) : emptyKind === 'empty' ? (
               <View style={styles.empty} testID="chat-empty">
@@ -1581,6 +1663,26 @@ export function ChatScreen({
               // 连接态提示：未连接时才有，保留原语义（不是历史加载态）。
               <View style={styles.empty} testID="chat-wait-ready">
                 <Text style={styles.emptyText}>{t('mobile.chat.waitReady')}</Text>
+              </View>
+            ) : emptyKind === 'failed' ? (
+              // ADR §7.4：失败不再画骨架条，只留一行 muted 文案 + 重试。
+              <View style={styles.empty} testID="chat-first-frame-failed">
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void openSession(sessionId, { fresh: true })}
+                >
+                  <Text style={styles.emptyText}>{t('mobile.chat.firstFrame.failed')}</Text>
+                </Pressable>
+              </View>
+            ) : emptyKind === 'stalled' ? (
+              // 4 s 到点仍未落地：同一行文案 + 重试（先清在途，再发 1 个请求）。
+              <View style={styles.empty} testID="chat-first-frame-stalled">
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void openSession(sessionId, { fresh: true })}
+                >
+                  <Text style={styles.emptyText}>{t('mobile.chat.firstFrame.stalled')}</Text>
+                </Pressable>
               </View>
             ) : undefined
           }
@@ -2186,6 +2288,13 @@ const makeStyles = (colors: Palette) =>
       flexGrow: 1,
       justifyContent: 'center',
     },
+    /* T698：骨架在内容流里顺序排，避免最后一块被浮动输入框吃掉。
+       列表是 `inverted` 的，主轴的 `flex-end` 才是**视觉顶部**。 */
+    skeletonContainer: {
+      flexGrow: 1,
+      justifyContent: 'flex-end',
+      paddingBottom: spacing.lg,
+    },
     empty: {
       alignItems: 'center',
     },
@@ -2193,21 +2302,47 @@ const makeStyles = (colors: Palette) =>
       fontSize: 12,
       color: colors.faint,
     },
-    /* 2026-12-11：未读到的会话先画骨架行（替代「空白 → 内容」的中间空屏）。 */
+    /* 2026-12-12（T698 / ADR v2 §8.3）：骨架与真实消息同构。
+       竖直 padding = 0：真实 row 只有 `paddingHorizontal` + `marginBottom`，
+       竖直内边距由块间距（12）承担，避免「切过去换布局」的跳变。 */
     chatSkeleton: {
       paddingHorizontal: spacing.lg,
-      paddingVertical: spacing.md,
-      gap: spacing.sm,
+      paddingVertical: 0,
+      gap: spacing.md,
     },
-    chatSkeletonRow: {
-      height: 38,
-      borderRadius: 8,
-      backgroundColor: colors.surface,
+    chatSkeletonAssistant: {
+      alignSelf: 'flex-start',
+    },
+    chatSkeletonUser: {
+      alignSelf: 'flex-end',
+    },
+    /* 8px 角色标签条：与文本条同色 + 60% 透明度（不新增主题 token）。 */
+    chatSkeletonLabel: {
+      width: 24,
+      height: 8,
+      borderRadius: 4,
+      backgroundColor: colors.line,
+      opacity: 0.6,
+      marginBottom: spacing.sm,
+    },
+    chatSkeletonLines: {
+      gap: 12,
+    },
+    chatSkeletonLine: {
+      height: 10,
+      borderRadius: 5,
+      backgroundColor: colors.line,
+    },
+    /* 用户块：真实气泡的填充 / 描边 / 圆角 / 内边距（r16，右上 8）。 */
+    chatSkeletonUserBubble: {
+      gap: 12,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.lg,
+      borderTopRightRadius: radius.sm,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.line,
-    },
-    chatSkeletonRowShort: {
-      width: '62%',
+      borderColor: colors.lineStrong,
+      backgroundColor: colors.surface,
     },
     protocolNotice: {
       marginHorizontal: spacing.md,
