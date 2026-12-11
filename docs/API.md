@@ -2407,6 +2407,10 @@ FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂�
 `degradedReason: "short_query"`（Web 据此提示「关键词太短，这是慢的那条路」）。
 运行环境的 SQLite 没有 fts5 时同样降级（**不 500**），理由是 `no_fts5`。
 
+**例外（T683，§25.10）**：**2 个 CJK 字**的查询由一张独立的 bigram 派生表回答，
+走 `bm25` 排序、毫秒级、`degraded: false`。ASCII / 标点 / 中英混排的 2 字查询、
+1 字查询仍是上面的 LIKE 降级；3 字及以上完全不变。
+
 ### 25.3 作用域
 
 路由只有 `q` / `limit` / `cursor` 三个入参：没有 `path` / `root` / `db` / `session`，
@@ -2425,6 +2429,7 @@ FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂�
 | 50 000 条消息，命中全部文档的最坏查询 | 1.7 ms | 39.9 ms |
 | 真实库副本（19 270 条可索引正文，1.2 GB） | 0.3–1.6 ms | — |
 | 真实库副本，2 字符 CJK（LIKE 降级） | 22–41 ms | — |
+| 真实库副本，2 字符 CJK（T683 bigram，57 条查询） | **0.19–0.23 ms** | **0.32–0.41 ms** |
 
 第 1 页与第 6 页同一量级是 keyset 的定义性质（没有 `OFFSET` 起身成本）：只要命中集合
 不变，第 N 页的代价与第 1 页相同。5000 条那张表比旧语句（1.7 / 5.7 ms）略高，
@@ -2492,6 +2497,14 @@ FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂�
 | `search.degraded` | 一页可能合法地是降级结果（`degraded: true` + `degradedReason`）——索引可用时是短于 `minChars` 的查询，无索引时是每一页 | 不会出现降级页 |
 | `search.recent` | `GET /api/search/recent`（按消息时间翻页，T673，§25.9）能应答时出现 | 端点不存在或本机 runtime 不实现 `search_recent`（适配器/stub）→ 不参与跨机时间序搜索 |
 
+**T683 没有新增能力位**（有意为之）：2 字 CJK 走不走索引，客户端唯一能据以行动的
+问句是「最短的索引查询几个字」，而那已经由 `minChars` 一个表达回答（就绪 2 / 否则 3）。
+再加一个 `search.bigram` 就是同一个问句的第二个拼写，正是 T670 立的规矩要防的东西；
+`mode` 的枚举（`fts5` / `like` / `null`）同样不动——它回答「**有没有**索引」，
+不回答「**哪张**索引」。哪张索引只活在游标里（`mode: "bigram"`，§25.10）。
+**归属**：这份词汇表仍归 T670；T683 的结论是「不新增」，依据写在这里，避免下一轮
+又有人加一个与 `minChars` 同义的位。
+
 **归属（别让两张卡各写一半）**：`search` 对象的形状与上面这份能力位**词汇表**归 T670；
 `search.recent` 置不置 1 **只由「recent 端点是否存在」决定**——两道闸都在
 `nini_service.search_api`：`SEARCH_RECENT_ROUTE_READY`（T673 与路由同一提交里翻成 `True`）
@@ -2506,7 +2519,7 @@ FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂�
 | --- | --- |
 | `available` | 是否有搜索能力（`false` 时能力位里不会出现任何 `search*`） |
 | `mode` | `"fts5"`＝本机 trigram 索引；`"like"`＝非索引路径（LIKE 扫描 / 内存 dict 扫描 / 适配器或契约扫描）；没有搜索能力时 `null` |
-| `minChars` | 走 LIKE 降级的长度阈值＝`nini_core.store.SEARCH_MIN_CHARS`（trigram 下限，当前 3）；**读同一处常量**，不是第二个数 |
+| `minChars` | 走索引的最短查询长度。**T683 起是活的**：CJK bigram 索引就绪且队列清空时是 2，否则是 3（`SqliteStore.search_min_chars()`，常量 `SEARCH_BIGRAM_MIN_CHARS` / `SEARCH_MIN_CHARS` 兜底）。读到 3 只说明「2 字现在还得走慢路径」，不说明这台机器永远不行；`mode: "like"` 时永远是 3 |
 | `maxLimit` | `limit` 钳制上限＝`nini_service.search_api.SEARCH_MAX_LIMIT`（当前 50，与 `clamp_limit` 同一来源） |
 
 **老 daemon（0.5.0 及更早的发布版）没有 `search` 对象、也没有这几位能力位**，客户端按此降级：
@@ -2683,3 +2696,226 @@ created_at < :beforeT OR (created_at = :beforeT AND message_id > :beforeMessageI
 排序键是消息级的，建在 `parts` 上会让 keyset 与排序键再次不同构。LIKE 降级页也走这个索引
 （`SCAN m USING INDEX idx_messages_created`，每条消息用 `idx_parts_message` 探一次 parts，
 命中即停），所以**降级页与索引页翻的是同一把键**——否则跨机合并会漏行。
+
+### 25.10 2 字中文查询：CJK bigram 派生索引（T683）
+
+`trigram` 对 2 字查询返回 **0 行**而不是「慢一点」（实测：`MATCH '"检索"'` 与
+`MATCH '检索*'` 都是 0 行——分词器按 3 字切 token，2 字没有 token）。所以 0.5.0 起
+这类查询走 `LIKE '%q%'` 全表扫描：真实库副本上 p50 **170–200 ms**，而且顺序是
+「写入先后」，与相关度无关。T683 给**这一种形状**（两个 CJK 字）加了第二条派生索引，
+其余查询一个字都没动。
+
+#### 索引路径
+
+| 对象 | 作用 |
+| --- | --- |
+| `search_bigram_fts`（FTS5，`tokenize='unicode61'`） | 正文不是原文，而是原文里**相邻 CJK-CJK 字对**（`今天我们来检索短查询` → `今天 天我 … 检索 索短 …`）。一个 2 字查询因此是**一个 token**，命中即「原文包含这个相邻对」，与 LIKE 的匹配集合**逐条相等** |
+| `search_bigram_map(part_rowid)` | 「这个 part 已经被 worker 处理过」。对账的 ANTI JOIN 打在它上面：它是 index-only 小表，不依赖 FTS 影子表的读放大；没有 CJK 字对的行（纯英文正文）也要有这一行，否则每次对账都会重新入队 → 永久抖动 |
+| `search_bigram_queue(part_rowid, enqueued_at)` | 写入侧 outbox。`parts` 的触发器**只入队**，同一 part 反复入队只留一行 |
+| `search_index_meta(source='parts:bigram')` | 自己的一行：`built_upto`（最后一次全量入队时的 `MAX(parts.rowid)`）、`flavor`（判据版本）、`applied_seq`（worker 真的改过索引行的次数） |
+
+**写入路径只入队。** 在 `parts` 触发器里同步生成 bigram 是设计的第一版：160 字的
+part 0.16 ms，**8 KB 的 part 191 ms**（递归 CTE + `group_concat` + 一次长 FTS 写），
+而 SQLite 只有一个写者——粘贴一段日志就把所有写入堵 191 ms。现在：
+
+| 触发 | 动作 | 实测 |
+| --- | --- | --- |
+| `AFTER INSERT ON parts` | `INSERT … SELECT new.rowid WHERE NOT EXISTS(队列里已有这一行)` | 微秒级（见下方实测） |
+| `AFTER UPDATE OF text, type` | 同上，且 `WHEN old.text IS NOT new.text OR old.type IS NOT new.type`：流式 upsert 每 token 重写同一个 part，值没变就不入队，否则空批次会让游标反复 restart | 同上 |
+| `AFTER DELETE ON parts` | **同步**删 FTS 行 + map + 队列行（O(1)，不产生长事务） | 与原来同量级 |
+
+> 触发器里用 `WHERE NOT EXISTS` 而**不是** `INSERT OR IGNORE`：**`AFTER UPDATE` 那一条**
+> （流式重写在 `ON CONFLICT(id) DO UPDATE` 的 update 分支上触发）体内若写 `OR IGNORE`，
+> SQLite 会用**外层语句**的冲突策略覆盖它，`OR IGNORE` 变成 ABORT —— 队列里那一行还在
+> pending 时，同一条 part 第二次流式重写就 `UNIQUE constraint failed`。实测四分矩阵（同一
+> 条 upsert 序列、只换触发器的写法）：insert 用 IGNORE + update 用 GUARD → 通过；insert 用
+> GUARD + update 用 IGNORE → 必失败；两条都是 GUARD → 通过。所以守卫是「让重复不可能」，
+> 不是「请求忽略重复」。（`test_insert_upsert_and_delete_keep_the_index_in_sync`
+> 是它的回归测试：连续两次 upsert、中间不 drain。）
+
+**worker**（`SqliteStore.run_bigram_indexer`；daemon 在 `_lifespan` 里起一个任务，
+`finally` cancel）：每批 **≤ 200 行 / ≤ 4 000 字**，整批一个 `BEGIN IMMEDIATE`；
+批内先读正文、与已索引的 body 比对，**相同就只清队列、只补 map**（不写 FTS、不推进
+`applied_seq`）；一批里至少一条真变更才 `applied_seq + 1`（单调递增）。单批超过 8 ms
+就把字符预算减半（500 字地板）。没有 worker 的进程（CLI / 测试）用
+`await store.drain_bigram()`，语义与 worker 完全相同。
+
+**对账**走集合差，不是行数（行数拿不到 rowid，还会被「缺一个 + 多一个」抵消）：正向
+`parts` 有、`map` 与 `queue` 都没有 → 重新入队；反向 `map` 有、`parts` 已删或不再
+可索引 → 删 map + FTS 行（真删了才推 `applied_seq`）。三处 predicate（入队 / worker /
+正向对账）是**同一份** `type IN (…) AND text IS NOT NULL AND text <> ''`。对账**不进
+`open()`**（副本实测冷 671 ms / 热 139 ms 的全表扫描）：worker 空闲轮（每 300 s 一次）
+或手工 `await store.repair_bigram()`。
+
+**体积**：bigram ≈ trigram × CJK 字占比（每「被索引的字符」成本几乎相同，见 §25.8 的
+10.6 B/字符）。
+
+#### `mode` 的边界（写死）
+
+- `/api/info.mode` 的枚举**还是三个值**：`fts5` / `like` / `null`，`bigram`
+  **永远不会**出现在这里。`mode` 回答「有没有索引」，不回答「哪张索引」；2 字 CJK 页的
+  `degraded` 是 `false`，不会再出现 `short_query`。
+- `mode: "bigram"` 只活在**游标**里（与 `fts5` / `like` 并列的第四个取值）。旧 daemon
+  收到它走 `mode != mode` 分支 → `restarted: true` + `index_changed`，这正是
+  「不认得就不接着用」。因此**不需要**升游标 `v`。
+- 页的形状不变：排序键与游标键仍是 `(bm25 rank ASC, parts.rowid ASC)`，
+  `ROW_NUMBER() PARTITION BY message_id` 在 keyset 过滤**之前**，`_page_search_rows`
+  与游标编解码全部复用。候选行额外用 `p.text LIKE ? ESCAPE '\'` 复核一次：判据漂移造成
+  的假阳性进不了页（假阴性靠差分测试与对账）。
+
+#### 就绪门（宁可慢，不可少行）
+
+```
+bigram_ready = 索引已建 且 flavor 匹配 且 (SELECT COUNT(*) FROM search_bigram_queue) == 0
+```
+
+- **队列非空 → 2 字回落 LIKE**，`degraded: true` + `degradedReason: "short_query"`，
+  与今天的语义一模一样。理由：队列里恰好是最新写入的行，而「搜我刚说的话」是最频繁的
+  短查询；为了快一点而返回半份结果不可接受。
+- 升级后第一次 `open()` 只做「建表 + 一次性全量入队」（25 264 行实测 **108.7–141 ms**，
+  两次 run，页缓存热，含 DDL，只跑一次；口径见下方实测表），worker 在后台追平；这段时间
+  2 字是 LIKE 而不是半份结果。
+- `/api/info.search.minChars` 因此是**活数**：就绪 2，未就绪 3。客户端**不要**把
+  `minChars` 当「2 字一定慢」的判据——就绪后 2 字是快的。
+
+#### restart 语义
+
+`epoch` 追加两段：`f"{flavor}:{built_upto}:{MAX(rowid)}:{SEARCH_BIGRAM_FLAVOR}:{applied_seq}"`。
+
+- `applied_seq` 变（worker 真改过索引行）→ 旧游标 `index_changed` → 显式 restart。
+  这和今天「写一行 part 就让 `MAX(rowid)` 变 → restart」是同一类契约，只是触发点从
+  「写」挪到「建」。`MAX(rowid)` 在**入队**那一刻就变了，但索引还没变，所以不能只看它。
+- 改判据（CJK 集合 / 字对规则）→ 换 `SEARCH_BIGRAM_FLAVOR` → 清表 + 重新全量入队 →
+  老游标 restart。
+- **不做**「只在 mode 切换时才失效」：`applied_seq` 变了就是 bm25 的分母/IDF 变了，
+  不 restart 必然重演 T673 的跨页重复/漏行。
+- 实测：没有后台写的正常历史翻页，restart 为 **0**；有一批被应用时必须 restart。
+- 浮点边界照旧：锚点用 SQLite 返回的原始 double，Python → JSON → Python 逐位相等；
+  wire 上的 `score` 是给人看的 6 位小数，**不能**当锚点。
+
+#### 做不到 / 没做
+
+- **不覆盖 3 字及以上**：仍走 trigram，索引组成与 bm25 参数一个字没动（identifier /
+  phrase 的评测行应与 A 逐位相同）。多打一个字会换算法，两种分数不可比——可接受，因为
+  2 字原来的排序是「写入先后」。
+- **不覆盖 ASCII / 标点 / 中英混排的 2 字**：保持 LIKE。生成端与查询端用**同一个**
+  CJK 判据（`SEARCH_CJK_RANGES`：CJK 统一表意 + Extension A + B–F + 兼容表意 + 假名 +
+  半角假名 + 谚文 + 谚文字母）。漏一个块不会有任何报错，只会静默少行，所以差分测试是硬门。
+- **`GET /api/search/recent` 本期不改**：聚合路径上的 2 字查询**仍然是 LIKE 慢路径**
+  （`short_query`）。所以「搜索整体变快了」不成立，只有 `/api/search` 的 2 字 CJK 页快。
+- **会话限槽（一页里同一会话只占一个槽）没有做**：那是召回的另一半，要游标携带已展示
+  会话集合，另开卡（T684）。本卡只承诺**延迟**与**排序信号**，不承诺召回提升。
+- **没有新增能力位**：故 §25.7 的能力位词汇表不变，理由写在那里。
+
+#### 实测（真实库只读副本，2026-12-11）
+
+环境：`~/.nini/workspaces/default/nini.db` 的 `.backup` 副本（2.41 GB、261 955 个 part，
+其中 25 264 个可索引 `text` part），Python 3.12 + SQLite 3.53.1，macOS arm64。
+所有数字都在**副本**上测；正式 daemon（4096 端口）未触碰。
+
+| 项 | 值 |
+| --- | --- |
+| bigram FTS 字节 | **31.5 MB**（`search_bigram_map` 0.21 MB、队列 0.004 MB） |
+| 占 trigram 的比例 | 21.8%（同一副本 trigram 144.8 MB） |
+| 文件增长 | 2 412 → 2 454 MB（**+42 MB，+1.7%**）；设计阈值 +60 MB，未触及 |
+| 被索引行 | 22 071（含 CJK 字对的 part）/ 25 264 已处理（map） |
+| 一次性全量入队（= `open()` 总计，含 DDL） | 25 264 行 **108.7–141 ms**：两次 run 走同一条升级路径（同一副本、同一条语句、页缓存热），差异是当时的机器负载与缓存状态，未再单独隔离；冷缓存首次触盘时同语句 1.58 s。**引用这个数就用这个区间，不要只挑一端** |
+| 全量追平（worker） | 25 264 行 / 3 890 批 / **5.7 s**（≈4 400 行/s） |
+| worker 单批持锁 | p50 **0.65 ms** / p95 **1.78 ms** / p99 7.21 / max 22.79 ms（512 批，4 批 > 8 ms，全部是 `commit`；见下方分阶段表）。机器负载高时同代码量到 p50 1.05 / p95 3.04 / max 39.4 ms——**跑分随机器负载漂，所以判据是分阶段比例不是绝对值** |
+| 单次 `parts` 写入（含 trigram + 入队） | p50 **108 µs** / p95 321 µs；同库去掉 bigram 触发器 p50 89 µs → **入队开销 ≈ 19 µs** |
+| 8 KB part 写入 | p50 **0.47 ms** / p95 0.92 ms（同步建 bigram 时是 191 ms） |
+
+单批耗时按**三个阶段**拆开（`lock wait` = `BEGIN IMMEDIATE` 等写锁；`statements` = 批内语句，
+生成算在这里；`commit` = 提交，含 fsync 与本次提交要跑的 WAL checkpoint）：
+
+| 跑批（真实副本，25 310 行 / 512 批） | p50 | p95 | p99 | max |
+| --- | ---: | ---: | ---: | ---: |
+| 整批 | 0.65 ms | 1.78 ms | 7.21 ms | 22.79 ms |
+| `lock wait` | **0.023** | 0.03 | — | **0.10** |
+| `statements` | **0.42** | 0.67 | — | **1.10** |
+| `commit` | 0.20 | 1.24 | — | **22.47** |
+
+**结论：超过 8 ms 的批次全部是 `commit` 主导**（22.47 / 12.13 / 11.06 / 9.36 ms 都在提交里，
+同一批的语句只有 0.25–0.66 ms）；等锁与索引计算在 512 批里最大分别是 **0.10 ms** 和
+**1.10 ms**。也就是说：**长尾是文件系统（WAL 落盘 / checkpoint），不是索引计算，也不是
+part 太长**——判据只看上面的分阶段比例，别看批耗时绝对值。
+
+> 试过并**回滚**：给 worker 连接加 `PRAGMA synchronous=NORMAL`（它只写派生表，掉一次提交
+> 由对账重排即可）。实测长尾没变（仍是 21 ms），因为瓶颈是 checkpoint 的**写 I/O** 而不是
+> commit 的 fsync。留着就是白降持久性，所以代码里只保留 `busy_timeout`，注释写明了原因。
+
+**首次大写入**（升级后回填 25 k 行）会连续提交几百批，其中注定有几次撞上 WAL checkpoint：
+**可能有一次几十 ms 的 `commit` 抖动，来源是 WAL 提交/checkpoint 的落盘 I/O（`wal_autocheckpoint`
+默认每约 4 MB WAL 触发一次），不是索引计算**，也不阻塞用户写入超过那几十 ms。
+
+### 25.10.1 日志里那条 `bigram batch held the write lock for …` 怎么读
+
+它是唯一需要人看的运行时信号，三个数字直接指向三种不同的负责人：
+
+| 日志里 `mostly` 后面是 | 含义 | 去查什么 |
+| --- | --- | --- |
+| `commit N ms` | 提交时磁盘慢（fsync / WAL checkpoint 落盘） | 磁盘 / 本机 I/O；不是索引 |
+| `lock wait N ms` | `BEGIN IMMEDIATE` 等锁：另一连接正持写锁，**或**事件循环被阻塞（BEGIN 的 await 在飞时整个循环停了） | 同库的另一个写者（另一个进程/第二个 store 的 open 与回填），或同进程里阻塞事件循环的同步代码（`time.sleep`、大 `json.dumps`、阻塞文件 IO） |
+| `statements N ms` | 批内语句（FTS 写 + 生成） | 行数/字符数、超大 part；负载高时 WAL 追加也会算在这里 |
+
+判据是**同一批的三段比例**，不是绝对时间。实测两种形状（都是 60 条 8 字 fixture、真实 store
++ 后台 worker，唯一变量是「写 fixture 的那段代码做什么」）：
+
+| 条件 | 批耗时 | wait | statements | commit |
+| --- | ---: | ---: | ---: | ---: |
+| 每次写后 `await asyncio.sleep(60ms)`（让出循环） | p50 1.94 / max 6.00 ms | 0.19–4.4 | 1.2–3.9 | 0.4–1.6 |
+| 每次写后 `time.sleep(60ms)`（**阻塞**循环） | p50 65.9 / max 74.1 ms | **60.7–67.0** | 0.5–7.9 | 0.3–2.7 |
+| 每次写后第二个 `SqliteStore.open()`（抢写锁） | p50 0.81 / max 0.96 ms | 0.03–0.05 | 0.6 | 0.1–0.3 |
+| 同盘并发 1.5 GB `dd` | p50 1.6 / max 10.9 ms | 3.7–9.2 | 0.3–1.0 | 0.5–2.3 |
+
+**没有任何 DDL 在锁内。** 三张表与三个触发器只在 `open()` 的 `_ensure_bigram_index()` 里建
+（与 trigram 同一处），批内只有 `SELECT`/`INSERT`/`UPDATE`/`DELETE`，查询路径也不建表
+（`_bigram_usable()` 只探一次队列）。所以「首次查询触发 `CREATE VIRTUAL TABLE`、落在锁路径上」
+这条路径**不存在**；表若被外部删掉，批内语句抛 `OperationalError`，本进程标记 bigram 不可用
+并回落 LIKE（回退三态见上文）。
+
+读法：**一个 8 字 part 的索引计算是 µs 级**（上表 statements 全程 ≤ 8 ms，p50 0.42 ms/批），
+所以任何「单条 8 字 part 占锁 60 ms」都只能是 wait 或 commit；`wait` 又被上面第二、三行区分开
+——**60 ms 级的 wait 且 statements/commit 都是亚毫秒，就是事件循环被同步代码堵住了**（阻塞期间
+事务还开着，写锁确实被占着），不是 SQLite、不是索引、也不是 budget 调小了就能好的事。
+
+延迟（同一副本、同一批 57 条 2 字查询、每条 5 次取中位数）：
+
+| 路径 | limit=5 p50 | p95 | limit=20 p50 | p95 |
+| --- | ---: | ---: | ---: | ---: |
+| LIKE（现状） | 167.2 ms | 222.4 ms | 155.1 ms | 201.4 ms |
+| bigram（本卡） | **0.19 ms** | **0.32 ms** | **0.23 ms** | **0.41 ms** |
+
+召回（focus 视图，53 条有 gold 的 2 字查询；官方 `--limit 5` 口径：前 5 行按消息去重、
+再按会话去重）：
+
+| 排序 | Recall@5 |
+| --- | ---: |
+| LIKE（现状） | **0.380** |
+| bigram（bm25） | **0.395**（Δ +0.016，95% CI **[−0.074, +0.103]**，SD 0.321） |
+
+**这就是全部能说的：没有可检出的变化。** 在这套标签上判 2pp 需要约 **990** 条查询（本集
+n=53，CI 半宽约 ±9pp），所以「持平」与「小幅提升」不可区分；本卡**不**报告召回提升。
+能写死的只有两条非统计结论：**延迟从 150–170 ms 降到 0.2–0.4 ms**，以及**命中集合与
+LIKE 逐条相等**（57 条 2 字 + 7 条高频词 `测试`/`用户`/`问题`/`代码`/`文件`/`现在`/`可以`，
+最大 df 5 311 条消息，全量命中集合比对 **0 条不一致**）。
+
+差分门为什么必须是硬门：生成端与查询端只要差一个字符块（Extension A、假名、谚文），受影响的
+2 字查询会**静默返回 0 行**——不报错、不降级、`degraded` 还是 `false`，只是少行。所以判据
+只在 `SEARCH_CJK_RANGES` 一处定义，生成器（正则）与路由（码点判断）都从它派生，测试逐块
+比对两侧。
+
+#### 翻页与失效（实测）
+
+- 24 条**完全相同正文**的 part（bm25 全平局）上，`limit ∈ {1, 2, 5}` 逐页拼接的结果与
+  `limit=50` 单页**逐位相同**：24 条、无重复、无遗漏、顺序一致，且正常历史翻页 **0 restart**
+  （`test_paging_over_bm25_ties_is_exact`）。
+- bigram 游标喂给 3 字查询 → `restarted`；喂给「队列非空时的 LIKE 页」→ `restarted` +
+  `index_changed`；反向同理（`test_a_bigram_cursor_is_bound_to_its_mode`、
+  `test_a_bigram_cursor_is_not_resumed_by_a_like_page`）。
+- worker 应用了一批 → `applied_seq` 变 → 旧游标 `index_changed`
+  （`test_applied_seq_moves_the_epoch_and_restarts_the_cursor`）；换 `flavor` 重建 → 同样
+  restart（`test_a_rebuild_moves_the_epoch`）。
+- 就绪门：队列非空 → `degraded: true` + `short_query`，且**新写入的行在 LIKE 页里可见**
+  （宁可慢不可少行）；队列清空的边界上，下一页 `restarted`
+  （`test_the_ready_gate_falls_back_to_like_while_the_queue_is_dirty`）。

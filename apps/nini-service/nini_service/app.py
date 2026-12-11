@@ -114,6 +114,12 @@ def create_app(
     app.state.importer = ImportManager(settings, getattr(runtime, "core_runtime", runtime))
     app.state.started_at = None
     app.state.protocol_version = PROTOCOL_VERSION
+    # Background search-index maintenance (T683's bigram outbox). On by default
+    # — without it a queued part is never built, so 2-char CJK queries would
+    # stay on the LIKE path forever. A test that wants a deterministic LIKE
+    # answer (or a deterministic backlog) turns it off before the lifespan
+    # starts instead of racing the worker.
+    app.state.background_search_indexer = True
     # The relay dials out (contract §14). Disabled unless a relay_url is configured.
     relay_client = relay if relay is not None else RelayClient(settings)
     app.state.relay = relay_client.bind(app)
@@ -187,9 +193,24 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         watcher = asyncio.create_task(
             watch_workspace(settings.workspace, stream, stop_event=stop_watch)
         )
+    # The CJK 2-char index (T683) is built *behind* the writer, never in it: a
+    # `parts` write only queues a rowid (≈19 µs), and this task pays the body
+    # generation in ≤ 8 ms batches. Without it the queue never drains, which is
+    # correct but slow — 2-char queries would stay on the LIKE path forever, so
+    # a runtime that cannot run it (adapter, stub) simply has no bigram index.
+    stop_index = asyncio.Event()
+    indexer: asyncio.Task[None] | None = None
+    run_indexer = getattr(getattr(state.runtime, "store", None), "run_bigram_indexer", None)
+    if callable(run_indexer) and getattr(state, "background_search_indexer", True):
+        indexer = asyncio.create_task(run_indexer(stop_index))
     try:
         yield
     finally:
+        stop_index.set()
+        if indexer is not None:
+            indexer.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await indexer
         stop_watch.set()
         if watcher is not None:
             watcher.cancel()

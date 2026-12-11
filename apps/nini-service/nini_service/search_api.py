@@ -18,9 +18,15 @@ rather than being followed anywhere. Authentication is the daemon-wide bearer
 gate (`TokenAuthMiddleware`): the path starts with `/api`, so the middleware
 answers 401 before this module runs.
 
-The index (FTS5, trigram) lives in `nini_core.store` next to the schema it
-indexes; this module owns the wire shape: the `limit` clamp, the character-safe
-snippet, the opaque cursor envelope, and the camelCase keys the Web client reads.
+The index lives in `nini_core.store` next to the schema it indexes: a trigram
+FTS5 table for queries of 3+ characters, plus (T683) a derived **CJK bigram**
+table that answers a 2-character query in milliseconds instead of a LIKE scan.
+This module owns the wire shape: the `limit` clamp, the character-safe snippet,
+the opaque cursor envelope, and the camelCase keys the Web client reads. The
+answering path is **not** part of that shape: `/api/info.mode` keeps its three
+values (`fts5` / `like` / `null`), and the `bigram` path only ever appears
+*inside* the cursor, where it stops one path's keyset from being resumed as
+another's.
 """
 
 from __future__ import annotations
@@ -394,7 +400,9 @@ def _search_path(runtime: Any) -> tuple[str | None, bool]:
     Probed from the same attributes :func:`search_transcript` reads, so the
     advertisement and the request cannot drift apart:
 
-    * a store with `search_mode == "fts5"` — the trigram index is up;
+    * a store with `search_mode == "fts5"` — an index answers (trigram, plus the
+      CJK bigram table for 2-character queries; `mode` still reports `fts5`,
+      because it answers "is there an index", not "which one");
     * a store answering `"like"` / `"memory"` — no usable index, but search
       still works (LIKE scan / in-memory substring walk);
     * a store answering `"unavailable"` — no `parts` table: nothing to search;
@@ -423,25 +431,47 @@ def _search_path(runtime: Any) -> tuple[str | None, bool]:
     return None, False
 
 
-def search_status(runtime: Any) -> dict[str, Any]:
+async def search_status(runtime: Any) -> dict[str, Any]:
     """`GET /api/info`'s `search` object, computed from the live runtime (T670).
 
     A client should not have to try a search and guess: `mode` says which path
-    will answer, `minChars` is the trigram floor below which even an index-backed
-    daemon degrades to LIKE, and `maxLimit` is the `limit` clamp the route
-    applies. The two numbers are **read from the code that enforces them**
-    (`nini_core.store.SEARCH_MIN_CHARS`, this module's `SEARCH_MAX_LIMIT`) at
-    call time — never re-typed here, so they cannot drift from the behaviour.
+    will answer, `minChars` is the shortest query that path can take **right
+    now**, and `maxLimit` is the `limit` clamp the route applies. The two
+    numbers are read from the code that enforces them
+    (`nini_core.store.SqliteStore.search_min_chars` /
+    `nini_core.store.SEARCH_MIN_CHARS`, this module's `SEARCH_MAX_LIMIT`) at
+    call time — never re-typed here, so they cannot drift.
+
+    `minChars` is 2 on a daemon whose CJK bigram index is built and caught up
+    (T683), 3 otherwise; it is *not* a claim that every 2-character query is
+    fast, only that 2-character CJK ones can be answered from an index. A
+    `mode` of `like` never reports 2: there is no index behind it.
     """
     mode, _ = _search_path(runtime)
     return {
         "available": mode is not None,
         "mode": mode,
-        # The store owns the trigram floor; a hard-coded copy here would be a
-        # second truth that silently keeps advertising a stale threshold.
-        "minChars": int(_core_store.SEARCH_MIN_CHARS),
+        "minChars": await _advertised_min_chars(runtime),
         "maxLimit": int(SEARCH_MAX_LIMIT),
     }
+
+
+async def _advertised_min_chars(runtime: Any) -> int:
+    """The **live** floor, asked of the store that enforces it (T683).
+
+    Read from a method rather than the constant because the answer depends on
+    state the constant cannot see: the bigram index exists *and* has nothing
+    queued. A store without such a method (the in-memory one, an adapter) keeps
+    the trigram floor.
+    """
+    store = getattr(runtime, "store", None)
+    probe = getattr(store, "search_min_chars", None)
+    if callable(probe):
+        try:
+            return int(await probe())
+        except Exception as exc:  # noqa: BLE001 - /api/info must not fail on a probe
+            log.info("search_min_chars probe failed (%s); advertising the trigram floor", exc)
+    return int(_core_store.SEARCH_MIN_CHARS)
 
 
 def search_recent_supported(runtime: Any) -> bool:

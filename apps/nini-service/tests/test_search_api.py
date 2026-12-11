@@ -40,12 +40,20 @@ CREATED_AT = "2026-12-01T00:00:00+00:00"
 
 # --------------------------------------------------------------------- helpers
 @asynccontextmanager
-async def core_harness(workspace: Path, home: Path):
-    """A real `SqliteRuntime` behind the app, in one event loop with the test."""
+async def core_harness(workspace: Path, home: Path, *, indexer: bool = True):
+    """A real `SqliteRuntime` behind the app, in one event loop with the test.
+
+    `indexer=False` keeps the background bigram indexer (T683) from starting, so
+    a test that asserts the **LIKE** answer for a 2-char CJK query cannot race
+    the worker that would move the same query onto the index. Tests about the
+    bigram path either drain explicitly (`await runtime.store.drain_bigram()`)
+    or leave the indexer on and wait for the queue to empty.
+    """
     core_api = pytest.importorskip("nini_core.api")
     runtime = core_api.SqliteRuntime(db_path=home / "nini.db", workspace=workspace)
     settings = Settings(home=home, workspace=workspace, watch_files=False, e2e="off")
     app = create_app(settings=settings, runtime=runtime)
+    app.state.background_search_indexer = indexer
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -222,10 +230,15 @@ def test_cjk_hit_uses_a_character_window(tmp_path: Path, workspace: Path) -> Non
 
 
 def test_short_query_degrades_to_like(tmp_path: Path, workspace: Path) -> None:
-    """Trigram needs 3 characters; two-character CJK is still answered."""
+    """Trigram needs 3 characters; a 2-char CJK query is still answered.
+
+    The bigram indexer is off on purpose: with it running, the same query would
+    be index-backed (and not degraded) as soon as the worker drained its queue —
+    that path has its own test below. Here the subject is the *fallback*.
+    """
 
     async def scenario() -> None:
-        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+        async with core_harness(workspace, tmp_path / "home", indexer=False) as (api, runtime):
             await seed(runtime, "ses_1", "msg_1", "你好世界，这是测试")
             body = (await api.get("/api/search", params={"q": "世界"})).json()
             assert [item["messageId"] for item in body["items"]] == ["msg_1"]
@@ -707,11 +720,12 @@ def test_a_short_query_pages_through_the_like_scan(tmp_path: Path, workspace: Pa
     """Trigram's 3-character floor must not cost paging (T669 #3).
 
     A two-character CJK query takes the LIKE path — keyset on `parts.rowid`
-    descending — and still resumes, still without gaps or repeats.
+    descending — and still resumes, still without gaps or repeats. The bigram
+    indexer is off so the page cannot move to the index mid-test.
     """
 
     async def scenario() -> None:
-        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+        async with core_harness(workspace, tmp_path / "home", indexer=False) as (api, runtime):
             for index in range(9):
                 await seed(runtime, "ses_1", f"msg_{index:03d}", f"你好世界 第 {index} 条")
 
@@ -742,6 +756,97 @@ def test_a_short_query_pages_through_the_like_scan(tmp_path: Path, workspace: Pa
 
             # The LIKE keyset is `rowid DESC`: newest first, like the first page.
             assert ids == expected, (ids, expected)
+
+    asyncio_run(scenario())
+
+
+def test_a_two_character_cjk_query_is_answered_by_the_bigram_index(
+    tmp_path: Path, workspace: Path
+) -> None:
+    """T683 on the wire: 2-char CJK goes from `short_query` to an index page.
+
+    Two states of the *same* daemon, separated by one explicit worker run: the
+    queue is what decides, which is exactly the readiness gate the design asks
+    for (`pending > 0` → LIKE, `pending == 0` → index).
+    """
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home", indexer=False) as (api, runtime):
+            for index in range(3):
+                await seed(runtime, "ses_1", f"msg_{index:03d}", f"检索短查询 第 {index} 条")
+
+            queued = (await api.get("/api/info")).json()["search"]
+            assert queued["minChars"] == pytest.importorskip("nini_core.store").SEARCH_MIN_CHARS
+            slow = (await api.get("/api/search", params={"q": "检索"})).json()
+            assert slow["degraded"] is True and slow["degradedReason"] == "short_query"
+            assert len(slow["items"]) == 3
+
+            await runtime.store.drain_bigram()
+
+            ready = (await api.get("/api/info")).json()["search"]
+            assert ready["minChars"] == (
+                pytest.importorskip("nini_core.store").SEARCH_BIGRAM_MIN_CHARS
+            )
+            fast = (await api.get("/api/search", params={"q": "检索"})).json()
+            assert "degradedReason" not in fast
+            assert fast["degraded"] is False
+            assert _ids(fast) and len(_ids(fast)) == 3
+            # A real bm25 score, not the LIKE path's constant 0.0.
+            assert all(item["score"] > 0 for item in fast["items"]), fast["items"]
+            # 3+ characters never route through the bigram table.
+            three = (await api.get("/api/search", params={"q": "检索短"})).json()
+            assert three["degraded"] is False and _ids(three)
+
+    asyncio_run(scenario())
+
+
+def test_a_bigram_cursor_is_not_resumed_by_a_like_page(tmp_path: Path, workspace: Path) -> None:
+    """The cursor's `mode` is the fence: a page turn across the gate restarts."""
+    import base64
+    import json as json_module
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home", indexer=False) as (api, runtime):
+            for index in range(4):
+                await seed(runtime, "ses_1", f"msg_{index:03d}", f"检索短查询 第 {index} 条")
+            await runtime.store.drain_bigram()
+
+            first = (await api.get("/api/search", params={"q": "检索", "limit": 2})).json()
+            assert first["hasMore"] is True and first["cursor"]
+            payload = json_module.loads(
+                base64.urlsafe_b64decode(first["cursor"] + "=" * (-len(first["cursor"]) % 4))
+            )
+            # `bigram` lives in the cursor only — never in /api/info.mode.
+            assert payload["mode"] == "bigram"
+
+            # The index can no longer answer (a write queued a row): same query,
+            # another answering path → page 1 + a restart, never a splice.
+            await seed(runtime, "ses_1", "msg_late", "检索短查询 第 9 条")
+            stale = (
+                await api.get(
+                    "/api/search", params={"q": "检索", "limit": 2, "cursor": first["cursor"]}
+                )
+            ).json()
+            assert stale["restarted"] is True and stale["restartReason"] == "index_changed"
+            assert stale["degraded"] is True and stale["degradedReason"] == "short_query"
+
+    asyncio_run(scenario())
+
+
+def test_the_daemon_drains_its_own_queue(tmp_path: Path, workspace: Path) -> None:
+    """The background indexer is what makes the upgrade invisible, so pin it."""
+    import asyncio
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            await seed(runtime, "ses_1", "msg_1", "检索短查询 一条")
+            for _ in range(200):
+                if await runtime.store.bigram_queue_size() == 0:
+                    break
+                await asyncio.sleep(0.01)
+            assert await runtime.store.bigram_queue_size() == 0
+            body = (await api.get("/api/search", params={"q": "检索"})).json()
+            assert body["degraded"] is False and _ids(body) == ["msg_1"]
 
     asyncio_run(scenario())
 
@@ -807,12 +912,15 @@ def test_info_advertises_the_index_and_its_floor(tmp_path: Path, workspace: Path
         async with core_harness(workspace, tmp_path / "home") as (api, runtime):
             assert runtime.store.search_mode == "fts5"
             body = (await api.get("/api/info")).json()
+            # T683: the live floor is the bigram floor. `SEARCH_MIN_CHARS` stays
+            # the *trigram* floor and is what an unbuilt/queued index reports.
             assert body["search"] == {
                 "available": True,
                 "mode": "fts5",
-                "minChars": store_module.SEARCH_MIN_CHARS,
+                "minChars": store_module.SEARCH_BIGRAM_MIN_CHARS,
                 "maxLimit": SEARCH_MAX_LIMIT,
             }
+            assert store_module.SEARCH_BIGRAM_MIN_CHARS < store_module.SEARCH_MIN_CHARS
             caps = body["capabilities"]
             assert {"search", "search.cursor", "search.degraded"} <= set(caps)
 
@@ -830,7 +938,10 @@ def test_info_reads_the_constants_it_advertises(
     store_module = pytest.importorskip("nini_core.store")
     import nini_service.search_api as search_api_module
 
-    monkeypatch.setattr(store_module, "SEARCH_MIN_CHARS", 7)
+    # The ready path answers with the bigram floor; patch *that* constant (and
+    # the fallback), so a re-typed literal here would show up.
+    monkeypatch.setattr(store_module, "SEARCH_BIGRAM_MIN_CHARS", 7)
+    monkeypatch.setattr(store_module, "SEARCH_MIN_CHARS", 9)
     monkeypatch.setattr(search_api_module, "SEARCH_MAX_LIMIT", 33)
 
     async def scenario() -> None:

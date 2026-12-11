@@ -20,11 +20,14 @@ Canonical row shapes (all dicts, timestamps are ISO strings):
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import os
 import re
 import sqlite3
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -445,6 +448,139 @@ def _search_ddl(reasoning: bool = False) -> tuple[str, ...]:
 SEARCH_SOURCE = "parts"
 #: The virtual table itself (also spelled out in `_search_ddl`).
 SEARCH_FTS_TABLE = "search_parts_fts"
+
+
+# ---------------------------------------------------------------------------
+# CJK 2-char bigram index (T683)
+#
+# `trigram` cannot answer a 2-character query at all: the tokenizer emits one
+# token per 3 characters, so `检索` is *zero* tokens and `MATCH '"检索"'` returns
+# 0 rows without an error (measured; see the design doc §2). Those queries are
+# answered today by a full `LIKE '%q%'` scan — 170–200 ms on the real database,
+# 300–600× the indexed path — ordered by write time, i.e. by nothing.
+#
+# This second derived table fixes both halves for exactly one shape of query:
+# **two CJK characters**. Its body is not the text but the text's adjacent
+# CJK-CJK pairs (`今天我们来检索短查询` → `今天 天我 … 检索 索短 …`), written
+# through `unicode61`, so each pair is one token and "does this text contain
+# `检索`" is an exact token match. `bm25()` then supplies a real relevance
+# signal (term frequency + length normalisation), and the page keeps the
+# `(rank, parts.rowid)` keyset the trigram page already uses.
+#
+# Deliberate limits, each one a decision rather than an omission:
+#
+# * **CJK-CJK pairs only.** Generating a pair per character of a 10 KB English
+#   log would inflate the index for a query nobody measured to be slow; ASCII
+#   and punctuated 2-char queries keep the LIKE path, unchanged.
+# * **Not a replacement for trigram.** `unicode61` does no substring matching,
+#   so `messages`/`ssage`-style identifier queries must keep going to trigram.
+# * **The write path only enqueues** (`search_bigram_queue`): building the body
+#   synchronously in the `parts` trigger holds SQLite's single write lock for
+#   191 ms on an 8 KB part. A background worker builds it in short batches.
+# * **Derived data, not schema.** Like `search_parts_fts`, the tables live in
+#   `_ensure_search_index()`, so a SQLite build without fts5 still opens the
+#   database; rollback is three `DROP TABLE`s and one `DELETE FROM meta`.
+# ---------------------------------------------------------------------------
+
+#: The character blocks a bigram covers. **One definition, two readers**: the
+#: generator (`_bigram_body`) and the query router (`_is_cjk_pair`) both derive
+#: from this tuple, and the test suite pins them against the same sample. A
+#: hand-written SQL range list is how `Extension A` / kana / hangul queries end
+#: up silently returning zero rows — there is no error, just missing hits.
+SEARCH_CJK_RANGES: tuple[tuple[int, int], ...] = (
+    (0x1100, 0x11FF),  # Hangul Jamo (compatibility block)
+    (0x3040, 0x30FF),  # Hiragana + Katakana
+    (0x31F0, 0x31FF),  # Katakana phonetic extensions
+    (0x3400, 0x4DBF),  # CJK Unified Ideographs Extension A
+    (0x4E00, 0x9FFF),  # CJK Unified Ideographs
+    (0xAC00, 0xD7AF),  # Hangul syllables
+    (0xF900, 0xFAFF),  # CJK compatibility ideographs
+    (0xFF66, 0xFF9F),  # Halfwidth Katakana
+    (0x20000, 0x2FA1F),  # CJK Extensions B–F + compatibility supplement
+)
+
+
+def _cjk_char_class() -> str:
+    """`SEARCH_CJK_RANGES` as a regex character-class body (`\\U00003400-\\U00004DBF`)."""
+    return "".join(f"\\U{low:08x}-\\U{high:08x}" for low, high in SEARCH_CJK_RANGES)
+
+
+#: Runs of CJK characters. Built once from the tuple above; `finditer` walks a
+#: body at C speed, which is what keeps generation inside the worker's batch
+#: budget: the SQL `WITH RECURSIVE` version of the same thing measured 190 ms for
+#: 4 000 characters against 0.7 ms here (design doc §3.4 measured the trigger
+#: version, i.e. what made an 8 KB part hold the write lock for 191 ms).
+_BIGRAM_RUN = re.compile(f"[{_cjk_char_class()}]+")
+
+
+def _is_cjk_char(char: str) -> bool:
+    """Is `char` inside the bigram's alphabet? (`SEARCH_CJK_RANGES`, nothing else)"""
+    if len(char) != 1:
+        return False
+    codepoint = ord(char)
+    return any(low <= codepoint <= high for low, high in SEARCH_CJK_RANGES)
+
+
+def _is_cjk_pair(query: str) -> bool:
+    """Should this query take the bigram index? Exactly two CJK characters."""
+    return len(query) == SEARCH_BIGRAM_MIN_CHARS and all(_is_cjk_char(ch) for ch in query)
+
+
+def _bigram_body(text: str) -> str:
+    """`text`'s adjacent CJK-CJK pairs, space separated (the FTS5 body).
+
+    Pairs never straddle a non-CJK character: `检索 abc 短查询` yields
+    `检索 短查 查询`, which is what makes "bigram hit ⇔ the text contains the
+    pair" true, and therefore what makes the differential test in §6.2 a hard
+    gate instead of a statistical one.
+    """
+    if not text:
+        return ""
+    pairs: list[str] = []
+    for match in _BIGRAM_RUN.finditer(text):
+        run = match.group()
+        if len(run) > 1:
+            pairs.extend(run[index : index + 2] for index in range(len(run) - 1))
+    return " ".join(pairs)
+
+
+#: Bookkeeping key of the bigram index in `search_index_meta` (its own row).
+SEARCH_BIGRAM_SOURCE = "parts:bigram"
+SEARCH_BIGRAM_FTS_TABLE = "search_bigram_fts"
+#: `map` = "this part has been processed by the worker". The reconcile ANTI JOIN
+#: reads it instead of the FTS shadow tables: it is a small index-only table
+#: (25 k rows ≈ 200 KB), and a part whose text has no CJK pair still needs a row
+#: here — otherwise every open would re-enqueue it forever.
+SEARCH_BIGRAM_MAP_TABLE = "search_bigram_map"
+#: The outbox: a `parts` write only inserts a rowid here (guarded by
+#: `WHERE NOT EXISTS`, so a part rewritten five times queues once). Measured
+#: ≈19 µs on top of a 108 µs `parts` write on the real copy.
+SEARCH_BIGRAM_QUEUE_TABLE = "search_bigram_queue"
+#: Version tag of the bigram criterion. Changing the alphabet or the pair rule
+#: changes what a token means, so it changes this tag: the index is wiped, the
+#: corpus re-enqueued, and every `bigram` cursor is restarted (T683 §5.4).
+SEARCH_BIGRAM_FLAVOR = "cjk-bigram-v1"
+#: The shortest query the bigram index can answer. `SEARCH_MIN_CHARS` stays the
+#: trigram floor: lowering it to 2 would route 2-char queries into a tokenizer
+#: that returns zero rows for them (measured), i.e. an empty page instead of a
+#: slow one. Two facts, two names.
+SEARCH_BIGRAM_MIN_CHARS = 2
+#: The cursor `mode` value of a bigram page. **Never** reported by
+#: `/api/info.mode`, whose vocabulary is `fts5` / `like` / `null` — this value
+#: only travels inside the opaque cursor, where it stops a bigram anchor from
+#: being resumed as a trigram (or LIKE) page.
+SEARCH_BIGRAM_MODE = "bigram"
+#: `BEGIN IMMEDIATE` budgets for one worker batch (design §3.4).
+SEARCH_BIGRAM_BATCH_ROWS = 200
+SEARCH_BIGRAM_BATCH_CHARS = 4000
+#: Floor of the adaptive character budget: after an overrunning batch the budget
+#: halves, but never below this (a batch must still make progress).
+SEARCH_BIGRAM_BATCH_CHARS_MIN = 500
+#: Idle behaviour of the background indexer: park on `stop` for this long, and
+#: reconcile every this-many seconds (the only scan of `parts` in the design, so
+#: it is deliberately not on a per-batch cadence).
+BIGRAM_IDLE_SLEEP_S = 0.25
+BIGRAM_REPAIR_INTERVAL_S = 300.0
 #: The indexed statement. Parameters: `?1` the MATCH phrase, `?2`/`?3` the
 #: keyset anchor (rank, rowid; both NULL on a first page), `?4` the row cap.
 #:
@@ -534,6 +670,183 @@ def search_like_sql(reasoning: bool = False) -> str:
 
 
 SEARCH_MESSAGES_LIKE_SQL = search_like_sql(False)
+
+
+def _bigram_ddl(reasoning: bool = False) -> tuple[str, ...]:
+    """Tables and triggers of the CJK 2-char index (T683).
+
+    Three tables, three triggers, and not one of them may fail the open: a
+    SQLite build without fts5 (or without `unicode61`) simply keeps answering
+    2-char queries from LIKE, i.e. exactly what 0.5.0 did.
+
+    The triggers **only enqueue**. Building the pair body inside the `parts`
+    trigger was the first design: measured 0.16 ms on a 160-char part but
+    **191 ms on an 8 KB one** (recursive CTE + `group_concat` + one long FTS
+    write), and SQLite has a single writer, so one pasted log held every other
+    write for 191 ms. Enqueueing costs ≈19 µs and the tail is paid by the worker
+    in its own short transactions.
+
+    `AFTER UPDATE` carries `WHEN old.text IS NOT new.text OR old.type IS NOT
+    new.type`: the streaming upsert (`ON CONFLICT(id) DO UPDATE`) rewrites the
+    same part on every token, and without the guard each rewrite would enqueue
+    an empty batch and move `applied_seq` — i.e. restart every open cursor for
+    no change at all.
+    """
+    types = _search_type_sql(reasoning)
+    eligible = f"new.type IN ({types}) AND new.text IS NOT NULL AND new.text <> ''"
+    was_eligible = f"old.type IN ({types}) AND old.text IS NOT NULL AND old.text <> ''"
+    #: `INSERT … WHERE NOT EXISTS`, **not** `INSERT OR IGNORE`: inside a trigger
+    #: fired by `INSERT … ON CONFLICT(id) DO UPDATE`, SQLite applies the *outer*
+    #: statement's conflict policy to the trigger body, so `OR IGNORE` becomes
+    #: ABORT and the streaming upsert raises `UNIQUE constraint failed` the first
+    #: time it rewrites a part whose queue row is still pending. The guard makes
+    #: the duplicate impossible instead of asking to have it ignored.
+    enqueue = (
+        f"INSERT INTO {SEARCH_BIGRAM_QUEUE_TABLE}(part_rowid, enqueued_at)"
+        " SELECT new.rowid, datetime('now')"
+        f" WHERE NOT EXISTS (SELECT 1 FROM {SEARCH_BIGRAM_QUEUE_TABLE}"
+        " WHERE part_rowid = new.rowid)"
+    )
+    return (
+        # `unicode61` on a body that is already space-separated 2-char tokens:
+        # a query of two CJK characters is then exactly one token.
+        f"""
+        CREATE VIRTUAL TABLE IF NOT EXISTS {SEARCH_BIGRAM_FTS_TABLE} USING fts5(
+            body,
+            tokenize='unicode61'
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS {SEARCH_BIGRAM_MAP_TABLE} (
+            part_rowid INTEGER PRIMARY KEY
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS {SEARCH_BIGRAM_QUEUE_TABLE} (
+            part_rowid  INTEGER PRIMARY KEY,
+            enqueued_at TEXT NOT NULL
+        )
+        """,
+        "DROP TRIGGER IF EXISTS parts_bigram_insert",
+        f"""
+        CREATE TRIGGER parts_bigram_insert AFTER INSERT ON parts
+        WHEN {eligible}
+        BEGIN
+            {enqueue};
+        END
+        """,
+        "DROP TRIGGER IF EXISTS parts_bigram_update",
+        # No type filter on the *new* side: a part that stops being indexed
+        # (`text` → `tool`, or the text emptied) still has to lose its index
+        # row, so the worker must hear about it. The `OR` below enqueues only
+        # when one of the two states is indexable, so a tool part's streaming
+        # updates do not fill the queue.
+        f"""
+        CREATE TRIGGER parts_bigram_update
+        AFTER UPDATE OF text, type ON parts
+        WHEN (old.text IS NOT new.text OR old.type IS NOT new.type)
+         AND ({eligible} OR {was_eligible})
+        BEGIN
+            {enqueue};
+        END
+        """,
+        # Deletes are O(1), so they stay inside the writer's transaction: a
+        # surviving index row for a deleted part is a dead link that would eat
+        # a top-5 slot even though `_hit` drops it.
+        "DROP TRIGGER IF EXISTS parts_bigram_delete",
+        f"""
+        CREATE TRIGGER parts_bigram_delete AFTER DELETE ON parts
+        BEGIN
+            DELETE FROM {SEARCH_BIGRAM_FTS_TABLE} WHERE rowid = old.rowid;
+            DELETE FROM {SEARCH_BIGRAM_MAP_TABLE} WHERE part_rowid = old.rowid;
+            DELETE FROM {SEARCH_BIGRAM_QUEUE_TABLE} WHERE part_rowid = old.rowid;
+        END
+        """,
+    )
+
+
+#: The bigram page. Same five-parameter shape as :data:`SEARCH_MESSAGES_SQL`
+#: plus `?5` (the `%q%` re-check), and the same total order
+#: `(bm25 ASC, parts.rowid ASC)` with `ROW_NUMBER()` over messages taken
+#: **before** the keyset filter — a message with two matching parts must not be
+#: listed twice across a page boundary (T669/T673).
+#:
+#: `p.text LIKE ?5` re-checks each candidate against the raw text: if the
+#: generator and the query ever disagree (a missed character block), the pair
+#: body can contain a token the text does not, and this line keeps that false
+#: positive out of the page. It cannot catch the opposite (a missing index row);
+#: that is what the differential test and the reconcile are for.
+_SEARCH_MESSAGES_BIGRAM_TEMPLATE = """
+WITH matched AS (
+    SELECT p.session AS session,
+           p.message_id AS message_id,
+           p.text AS body,
+           bm25(search_bigram_fts) AS rank,
+           p.rowid AS rowid
+      FROM search_bigram_fts
+      JOIN parts p ON p.rowid = search_bigram_fts.rowid
+     WHERE search_bigram_fts MATCH ?1
+       AND p.type IN ({types})
+       AND p.text LIKE ?5 ESCAPE '\\'
+),
+ranked AS (
+    SELECT session, message_id, body, rank, rowid,
+           ROW_NUMBER() OVER (PARTITION BY message_id ORDER BY rank, rowid) AS rn
+      FROM matched
+)
+SELECT session, message_id, body, rank, rowid
+  FROM ranked
+ WHERE rn = 1
+   AND (?2 IS NULL OR rank > ?2 OR (rank = ?2 AND rowid > ?3))
+ ORDER BY rank, rowid
+ LIMIT ?4
+"""
+
+
+def search_bigram_sql(reasoning: bool = False) -> str:
+    """The bigram page statement for one corpus definition."""
+    return _SEARCH_MESSAGES_BIGRAM_TEMPLATE.format(types=_search_type_sql(reasoning))
+
+
+#: Module-level constant because the eval script reads statements off this
+#: module by name (`scripts/eval/search/eval_search_rank.py`).
+SEARCH_MESSAGES_BIGRAM_SQL = search_bigram_sql(False)
+
+
+def _bigram_eligible_sql(types: str, prefix: str = "") -> str:
+    """The "this part belongs in the index" predicate, as SQL.
+
+    One spelling, used by the one-shot enqueue and by both directions of the
+    reconcile; the worker applies the same predicate to the same columns
+    (`type in types and text is not None and text != ""`). If it were wider
+    here than in the worker, every reconcile would re-enqueue rows the worker
+    refuses to build: the queue would never drain and 2-char queries would stay
+    on LIKE forever (design §3.4, rule 1).
+    """
+    return f"{prefix}type IN ({types}) AND {prefix}text IS NOT NULL AND {prefix}text <> ''"
+
+
+def search_bigram_missing_sql(reasoning: bool = False) -> str:
+    """Forward ANTI JOIN: rows that should be indexed but are in neither table."""
+    types = _search_type_sql(reasoning)
+    return f"""
+SELECT p.rowid
+  FROM parts p
+ WHERE {_bigram_eligible_sql(types, "p.")}
+   AND NOT EXISTS (SELECT 1 FROM {SEARCH_BIGRAM_MAP_TABLE} m WHERE m.part_rowid = p.rowid)
+   AND NOT EXISTS (SELECT 1 FROM {SEARCH_BIGRAM_QUEUE_TABLE} q WHERE q.part_rowid = p.rowid)
+"""
+
+
+def search_bigram_orphan_sql(reasoning: bool = False) -> str:
+    """Backward ANTI JOIN: map rows whose part is gone or no longer indexable."""
+    types = _search_type_sql(reasoning)
+    return f"""
+SELECT m.part_rowid
+  FROM {SEARCH_BIGRAM_MAP_TABLE} m
+  LEFT JOIN parts p ON p.rowid = m.part_rowid
+ WHERE p.rowid IS NULL OR p.type NOT IN ({types}) OR p.text IS NULL OR p.text = ''
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -632,7 +945,11 @@ def search_recent_like_sql(reasoning: bool = False) -> str:
 
 SEARCH_RECENT_LIKE_SQL = search_recent_like_sql(False)
 
-#: Trigram queries shorter than this cannot use the index (SQLite floor).
+#: Trigram queries shorter than this cannot use the index (SQLite floor). Kept
+#: as the trigram floor on purpose: the 2-character CJK case is answered by the
+#: bigram table (`SEARCH_BIGRAM_MIN_CHARS`), never by lowering this to 2 — a
+#: 2-character MATCH against a trigram index returns **zero rows** (measured),
+#: i.e. an empty page instead of a slow one.
 SEARCH_MIN_CHARS = 3
 #: Service-facing bounds, mirrored by `GET /api/search` (`limit` clamp).
 SEARCH_LIMIT_DEFAULT = 20
@@ -668,10 +985,11 @@ SEARCH_RESTART_UNREADABLE = "cursor_unreadable"
 #:
 #:   ``{"query": str, "mode": str, "epoch": str, "rank": float, "rowid": int}``
 #:
-#: `mode` is the answering path (`fts5` / `like` / `memory`): a cursor from one
-#: is never a page of the other. `epoch` is the index high-water mark
-#: (:meth:`SqliteStore._search_epoch`) — see the note there for why `built_upto`
-#: alone is not enough.
+#: `mode` is the answering path (`fts5` / `like` / `bigram` / `memory`): a cursor
+#: from one is never a page of the other. `bigram` (T683) never leaves the
+#: cursor — `/api/info.mode` keeps its three values. `epoch` is the index
+#: high-water mark (:meth:`SqliteStore._search_epoch`) — see the note there for
+#: why `built_upto` alone is not enough.
 SearchCursor = dict[str, Any]
 
 
@@ -1377,6 +1695,27 @@ class SqliteStore:
         self.index_reasoning = (
             search_index_reasoning() if index_reasoning is None else bool(index_reasoning)
         )
+        #: The CJK 2-char index is built and describes the current alphabet.
+        #: False means "not created" (no fts5/unicode61) or "wiped and waiting
+        #: for the worker": either way 2-char CJK queries answer from LIKE.
+        self._bigram_index = False
+        #: The indexer's own connection (see `_bigram_connection`); `None` until
+        #: the first batch, and never used for a `:memory:` database.
+        self._bigram_conn: aiosqlite.Connection | None = None
+        #: Hard ceiling for one worker batch's write lock (design §3.4: 5 ms
+        #: target, 8 ms hard). Exceeding it is logged; it never spams.
+        self.bigram_batch_budget_ms = 8.0
+        #: Durations of the most recent batches, for the budget test and for a
+        #: look at what the indexer actually costs after the fact.
+        self.bigram_batch_times_ms: list[float] = []
+        #: `(lock wait, statements, commit, rows)` per batch: ms for the three
+        #: phases, then how many queue rows the batch held. A slow batch is only
+        #: diagnosable with this split — waiting for the writer, a commit that
+        #: had to fsync, and one oversized row look identical from outside.
+        self.bigram_batch_phases_ms: list[tuple[float, float, float, int]] = []
+        self._bigram_char_budget = SEARCH_BIGRAM_BATCH_CHARS
+        self._bigram_next_repair = 0.0
+        self._bigram_age_warned_at = 0.0
 
     @property
     def search_flavor(self) -> str:
@@ -1398,6 +1737,9 @@ class SqliteStore:
         await self._ensure_search_index()
 
     async def close(self) -> None:
+        if self._bigram_conn is not None:
+            await self._bigram_conn.close()
+            self._bigram_conn = None
         if self._db is not None:
             await self._db.close()
             self._db = None
@@ -1495,6 +1837,10 @@ class SqliteStore:
             return
         self.search_mode = "fts5"
         await self._backfill_search_index()
+        # Its own try: a bigram table that cannot be created (no `unicode61`, a
+        # database mid-upgrade) must leave the trigram index — and the daemon —
+        # exactly as they were.
+        await self._ensure_bigram_index()
 
     async def _ensure_search_meta_flavor(self) -> None:
         """Add `search_index_meta.flavor` to a database created before T672.
@@ -1503,11 +1849,19 @@ class SqliteStore:
         upgraded file keeps its three columns; the guard is one pragma, and the
         `ALTER` runs once. A missing value means "built by a text-only daemon"
         (see :meth:`_backfill_search_index`).
+
+        `applied_seq` (T683) rides along: the bigram index needs a counter that
+        moves only when a batch really changed an index row, which is a column
+        on the same bookkeeping row rather than a second meta table.
         """
         cursor = await self.db.execute("PRAGMA table_info(search_index_meta)")
         columns = {str(row[1]) for row in await cursor.fetchall()}
         if "flavor" not in columns:
             await self.db.execute("ALTER TABLE search_index_meta ADD COLUMN flavor TEXT")
+        if "applied_seq" not in columns:
+            await self.db.execute(
+                "ALTER TABLE search_index_meta ADD COLUMN applied_seq INTEGER NOT NULL DEFAULT 0"
+            )
 
     async def _has_table(self, name: str) -> bool:
         cursor = await self.db.execute(
@@ -1566,7 +1920,531 @@ class SqliteStore:
             (SEARCH_SOURCE, top, to_iso(datetime.now(UTC)), flavor),
         )
 
-    async def _search_epoch(self) -> str:
+    # -- bigram index (T683) ----------------------------------------------
+    async def _ensure_bigram_index(self) -> None:
+        """Create/repair the CJK 2-char index; never fail the open.
+
+        Two questions, in this order:
+
+        1. **Do the tables exist?** `IF NOT EXISTS` handles a first open of any
+           database. A table that was *dropped* behind our back is detected by
+           looking at `sqlite_master` **before** the DDL runs: `CREATE … IF NOT
+           EXISTS` would otherwise recreate it empty while `search_bigram_map`
+           still claimed every row was built, and 2-char queries would silently
+           return nothing (the reconcile cannot see that difference — its
+           forward pass asks "is it mapped", and it is).
+        2. **Does the bookkeeping describe this alphabet?** A missing/flipped
+           `flavor` means the tokens mean something else: wipe and re-enqueue.
+
+        The re-enqueue is a single `INSERT … SELECT` over the corpus (25 264
+        rows: 109 ms measured on a warm real-database copy, 1.58 s on the first
+        cold touch of the file). It runs **once**, at the first open after an
+        upgrade — never on a normal open, and never on the query path — and the
+        worker drains it in the background while 2-char queries keep answering
+        from LIKE.
+        """
+        tables_before = await self._has_table(SEARCH_BIGRAM_FTS_TABLE)
+        try:
+            for statement in _bigram_ddl(self.index_reasoning):
+                await self.db.execute(statement)
+            await self._reconcile_bigram_meta(existed=tables_before)
+        except sqlite3.OperationalError as exc:  # no fts5 / no unicode61
+            log.warning("bigram index unavailable (%s); 2-char CJK queries use LIKE", exc)
+            self._bigram_index = False
+            return
+        self._bigram_index = True
+
+    async def _reconcile_bigram_meta(self, *, existed: bool) -> None:
+        """Wipe-and-enqueue when the bookkeeping does not fit the built tables."""
+        cursor = await self.db.execute(
+            "SELECT built_upto, flavor FROM search_index_meta WHERE source=?",
+            (SEARCH_BIGRAM_SOURCE,),
+        )
+        row = await cursor.fetchone()
+        stored = str(row[1]) if row is not None and row[1] else None
+        if existed and row is not None and stored == SEARCH_BIGRAM_FLAVOR:
+            # Everything the worker built is still there and still means the
+            # same thing: incremental writes are already queued by the triggers.
+            return
+        types = _search_type_sql(self.index_reasoning)
+        top = await self._max_parts_rowid()
+        for statement in (
+            f"DELETE FROM {SEARCH_BIGRAM_FTS_TABLE}",
+            f"DELETE FROM {SEARCH_BIGRAM_MAP_TABLE}",
+            f"DELETE FROM {SEARCH_BIGRAM_QUEUE_TABLE}",
+            f"INSERT OR IGNORE INTO {SEARCH_BIGRAM_QUEUE_TABLE}(part_rowid, enqueued_at)"
+            f" SELECT rowid, datetime('now') FROM parts WHERE {_bigram_eligible_sql(types)}",
+        ):
+            await self.db.execute(statement)
+        await self.db.execute(
+            "INSERT OR REPLACE INTO search_index_meta(source, built_upto, built_at, flavor,"
+            " applied_seq) VALUES(?, ?, ?, ?, 0)",
+            (SEARCH_BIGRAM_SOURCE, top, to_iso(datetime.now(UTC)), SEARCH_BIGRAM_FLAVOR),
+        )
+
+    async def _bigram_connection(self) -> aiosqlite.Connection:
+        """The connection the indexer writes through.
+
+        A **dedicated** connection for a file-backed database: the store's own
+        connection is shared with every request, and a batch's
+        `BEGIN IMMEDIATE … COMMIT` spans several awaits — another coroutine's
+        `INSERT INTO parts` would join that transaction and be rolled back with
+        it if the batch failed. Two connections also let the writer keep its own
+        `busy_timeout` (5 s) while a batch waits for the lock.
+
+        `:memory:` has no second connection to give, so a batch runs on the
+        store's one. Tests drain explicitly (`await store.drain_bigram()`) and
+        the daemon never serves an in-memory store, so nothing interleaves.
+        """
+        if str(self.path) == ":memory:":
+            return self.db
+        if self._bigram_conn is None:
+            connection = await aiosqlite.connect(str(self.path), isolation_level=None)
+            connection.row_factory = aiosqlite.Row
+            await connection.execute("PRAGMA busy_timeout=5000")
+            # NOTE: `synchronous=NORMAL` was tried here and **reverted**: on a
+            # real copy it did not move the tail at all (still 21 ms), because
+            # the tail is the WAL write / checkpoint I/O, not the commit fsync.
+            # `busy_timeout` (5 s) is the only pragma this connection needs; the
+            # writer's connection keeps SQLite's default durability.
+            self._bigram_conn = connection
+        return self._bigram_conn
+
+    async def bigram_queue_size(self) -> int:
+        """Rows waiting to be indexed. Non-zero ⇒ 2-char queries answer from LIKE."""
+        if not self._bigram_index:
+            return 0
+        cursor = await self.db.execute(f"SELECT COUNT(*) FROM {SEARCH_BIGRAM_QUEUE_TABLE}")
+        row = await cursor.fetchone()
+        return int(row[0]) if row else 0
+
+    async def _bigram_pending(self) -> bool:
+        """Is anything queued? One b-tree probe — safe on the query path."""
+        if not self._bigram_index:
+            return False
+        cursor = await self.db.execute(f"SELECT 1 FROM {SEARCH_BIGRAM_QUEUE_TABLE} LIMIT 1")
+        return await cursor.fetchone() is not None
+
+    async def _bigram_applied_seq(self) -> int:
+        if not self._bigram_index:
+            return 0
+        try:
+            cursor = await self.db.execute(
+                "SELECT applied_seq FROM search_index_meta WHERE source=?",
+                (SEARCH_BIGRAM_SOURCE,),
+            )
+            row = await cursor.fetchone()
+            return int(row[0]) if row is not None and row[0] is not None else 0
+        except sqlite3.OperationalError:  # a file whose DDL never created the column
+            return 0
+
+    async def search_min_chars(self) -> int:
+        """The shortest query that can be answered by an index, right now.
+
+        `SEARCH_MIN_CHARS` stays the trigram floor; this is the *live* number a
+        client should be told (`/api/info.search.minChars`). It is 2 only when
+        the bigram index is built **and** its queue is empty: while it catches
+        up, a 2-char page is still a LIKE scan, and saying "2" would promise a
+        fast path that does not exist yet.
+        """
+        if self.search_mode != "fts5" or not self._bigram_index:
+            return SEARCH_MIN_CHARS
+        return SEARCH_MIN_CHARS if await self._bigram_pending() else SEARCH_BIGRAM_MIN_CHARS
+
+    async def _bigram_usable(self) -> bool:
+        """May this process answer a 2-char CJK query from the bigram index?"""
+        if self.search_mode != "fts5" or not self._bigram_index:
+            return False
+        try:
+            return not await self._bigram_pending()
+        except sqlite3.OperationalError as exc:
+            # The table went away under us: stop trusting it for this process
+            # and let the query fall back to LIKE (correct, just slow).
+            log.warning("bigram index unreadable (%s); 2-char CJK queries use LIKE", exc)
+            self._bigram_index = False
+            return False
+
+    async def drain_bigram(
+        self,
+        *,
+        max_batches: int | None = None,
+        deadline_ms: float | None = None,
+    ) -> int:
+        """Apply queued rows. Returns the number of queue rows consumed.
+
+        The CLI/tests call this directly; `app.py` runs :meth:`run_bigram_indexer`
+        in the background instead. Both go through the same batch, so the write
+        lock budget is measured on the code that actually serves writes.
+
+        `max_batches` / `deadline_ms` exist so a caller can stay inside an
+        interactive budget (one batch ≈ ≤ 8 ms of write lock) instead of
+        draining a 25 k-row backlog in one blocking call.
+        """
+        if not self._bigram_index:
+            return 0
+        started = time.monotonic()
+        total = 0
+        batches = 0
+        while True:
+            if max_batches is not None and batches >= max_batches:
+                break
+            if deadline_ms is not None and (time.monotonic() - started) * 1000 >= deadline_ms:
+                break
+            consumed = await self._drain_bigram_batch()
+            batches += 1
+            total += consumed
+            if not consumed:
+                break
+            await self._log_bigram_backlog()
+        return total
+
+    async def _drain_bigram_batch(self) -> int:
+        """One `BEGIN IMMEDIATE`: queued rowids in, index rows out.
+
+        Order of operations matters:
+
+        1. read **rowids and lengths** outside the lock (a length never needs
+           the text, and the budget must be decided before we write);
+        2. `BEGIN IMMEDIATE`, then read the texts **inside** it, so the body we
+           write corresponds to the text a reader can see — a text read before
+           the lock could be rewritten in between, leaving an index row that
+           describes a previous version of the part until the next batch;
+        3. compare the new body with the one already indexed (`SELECT body`
+           by rowid) and skip the write when they are equal: an unchanged part
+           must not move `applied_seq`, or `WHEN`-guarded no-op updates would
+           still restart every open cursor (design P2-1);
+        4. bump `applied_seq` **once per batch**, and only when an index row
+           was really added or removed.
+        """
+        connection = await self._bigram_connection()
+        cursor = await connection.execute(
+            f"SELECT q.part_rowid AS part_rowid, length(p.text) AS size"
+            f"  FROM {SEARCH_BIGRAM_QUEUE_TABLE} q"
+            f"  LEFT JOIN parts p ON p.rowid = q.part_rowid"
+            f" ORDER BY q.part_rowid LIMIT ?",
+            (SEARCH_BIGRAM_BATCH_ROWS,),
+        )
+        queued = list(await cursor.fetchall())
+        if not queued:
+            return 0
+        batch: list[int] = []
+        chars = 0
+        for row in queued:
+            size = int(row["size"] or 0)
+            # The first row always joins: a single part longer than the whole
+            # budget must still make progress, one batch at a time.
+            if batch and chars + size > self._bigram_char_budget:
+                break
+            batch.append(int(row["part_rowid"]))
+            chars += size
+
+        types = ("text", "reasoning") if self.index_reasoning else ("text",)
+        placeholders = ",".join("?" * len(batch))
+        began = time.perf_counter()
+        after_begin = began
+        after_work = began
+        changed = False
+        try:
+            await connection.execute("BEGIN IMMEDIATE")
+            after_begin = time.perf_counter()
+            cursor = await connection.execute(
+                f"SELECT rowid, text, type FROM parts WHERE rowid IN ({placeholders})",
+                tuple(batch),
+            )
+            rows = {int(row["rowid"]): row for row in await cursor.fetchall()}
+            cursor = await connection.execute(
+                f"SELECT rowid, body FROM {SEARCH_BIGRAM_FTS_TABLE}"
+                f" WHERE rowid IN ({placeholders})",
+                tuple(batch),
+            )
+            indexed = {int(row["rowid"]): row["body"] for row in await cursor.fetchall()}
+
+            write: list[tuple[int, str]] = []
+            mapped: list[tuple[int]] = []
+            unmap: list[tuple[int]] = []
+            unindex: list[tuple[int]] = []
+            for rowid in batch:
+                row = rows.get(rowid)
+                text = None if row is None else row["text"]
+                kind = None if row is None else row["type"]
+                eligible = kind in types and text is not None and text != ""
+                body = _bigram_body(text) if eligible else ""
+                old = indexed.get(rowid)
+                if not eligible:
+                    # Gone, or no longer part of the corpus: the map row must go
+                    # too, or the reconcile would keep seeing an orphan.
+                    if old is not None:
+                        unindex.append((rowid,))
+                        changed = True
+                    unmap.append((rowid,))
+                elif not body:
+                    # Processed, but there is no CJK pair to index. The mapping
+                    # still has to exist: the reconcile's forward pass asks "has
+                    # this part been processed", and without a row here every
+                    # run would re-enqueue it forever (design §3.4, rule 1).
+                    if old is not None:
+                        unindex.append((rowid,))
+                        changed = True
+                    mapped.append((rowid,))
+                elif body != old:
+                    write.append((rowid, body))
+                    mapped.append((rowid,))
+                    changed = True
+                else:
+                    # Already indexed with exactly this body: only the mapping
+                    # needs to exist (this is the path a re-enqueued row takes).
+                    mapped.append((rowid,))
+            # One statement per *kind* rather than per row: each `execute` is a
+            # thread hop, and 5 of them per row is how a 10-row batch spends
+            # more time in the queue than in SQLite.
+            if write:
+                await connection.executemany(
+                    f"INSERT OR REPLACE INTO {SEARCH_BIGRAM_FTS_TABLE}(rowid, body) VALUES(?, ?)",
+                    write,
+                )
+            if unindex:
+                await connection.executemany(
+                    f"DELETE FROM {SEARCH_BIGRAM_FTS_TABLE} WHERE rowid = ?", unindex
+                )
+            if mapped:
+                await connection.executemany(
+                    f"INSERT OR REPLACE INTO {SEARCH_BIGRAM_MAP_TABLE}(part_rowid) VALUES(?)",
+                    mapped,
+                )
+            if unmap:
+                await connection.executemany(
+                    f"DELETE FROM {SEARCH_BIGRAM_MAP_TABLE} WHERE part_rowid = ?", unmap
+                )
+            await connection.executemany(
+                f"DELETE FROM {SEARCH_BIGRAM_QUEUE_TABLE} WHERE part_rowid = ?",
+                [(rowid,) for rowid in batch],
+            )
+            if changed:
+                await connection.execute(
+                    "UPDATE search_index_meta SET applied_seq = applied_seq + 1 WHERE source = ?",
+                    (SEARCH_BIGRAM_SOURCE,),
+                )
+            after_work = time.perf_counter()
+            await connection.execute("COMMIT")
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await connection.execute("ROLLBACK")
+            raise
+        finished = time.perf_counter()
+        elapsed_ms = (finished - began) * 1000
+        # Split the window into the only three things it can be: waiting for the
+        # writer, our own statements (generation included), and the commit
+        # (fsync, plus any WAL checkpoint this commit had to run). Without this,
+        # a slow batch is unattributable and the log ends up guessing — which is
+        # exactly what a 62.9 ms / 8-char batch would be.
+        wait_ms = (after_begin - began) * 1000
+        work_ms = (after_work - after_begin) * 1000
+        commit_ms = (finished - after_work) * 1000
+        self.bigram_batch_phases_ms.append((wait_ms, work_ms, commit_ms, len(batch)))
+        del self.bigram_batch_phases_ms[:-512]
+        self.bigram_batch_times_ms.append(elapsed_ms)
+        del self.bigram_batch_times_ms[:-512]
+        if elapsed_ms > self.bigram_batch_budget_ms:
+            # Name the phase, never the cause: the same 60 ms shows up in `wait`
+            # whether another connection held the lock or the event loop was
+            # blocked while the BEGIN was outstanding (measured both ways), and
+            # only the reader of the log can tell those apart.
+            culprit = (
+                f"lock wait {wait_ms:.1f} (another writer, or a blocked event loop)"
+                if wait_ms >= max(work_ms, commit_ms)
+                else (
+                    f"commit {commit_ms:.1f} (fsync / WAL checkpoint I/O, not the index)"
+                    if commit_ms >= work_ms
+                    else f"statements {work_ms:.1f} (index work + generation)"
+                )
+            )
+            if len(batch) > 1:
+                # The design's answer to an overrunning batch is a smaller batch,
+                # never a synchronous rebuild. Measured cost is dominated by the
+                # commit and by waiting for the writer, which a smaller batch
+                # does not fix — but it does bound the work in one window.
+                leaner = max(SEARCH_BIGRAM_BATCH_CHARS_MIN, self._bigram_char_budget // 2)
+                if leaner < self._bigram_char_budget:
+                    self._bigram_char_budget = leaner
+                    log.warning(
+                        "bigram batch held the write lock for %.1f ms (budget %.1f ms, %d rows,"
+                        " %d chars; mostly %s); character budget lowered to %d",
+                        elapsed_ms,
+                        self.bigram_batch_budget_ms,
+                        len(batch),
+                        chars,
+                        culprit,
+                        leaner,
+                    )
+                else:
+                    log.warning(
+                        "bigram batch held the write lock for %.1f ms (budget %.1f ms, %d rows;"
+                        " mostly %s); character budget already at its floor of %d",
+                        elapsed_ms,
+                        self.bigram_batch_budget_ms,
+                        len(batch),
+                        culprit,
+                        SEARCH_BIGRAM_BATCH_CHARS_MIN,
+                    )
+            else:
+                log.warning(
+                    "bigram batch held the write lock for %.1f ms (budget %.1f ms): 1 row of"
+                    " %d chars, mostly %s",
+                    elapsed_ms,
+                    self.bigram_batch_budget_ms,
+                    chars,
+                    culprit,
+                )
+        elif (
+            self._bigram_char_budget < SEARCH_BIGRAM_BATCH_CHARS
+            and elapsed_ms < self.bigram_batch_budget_ms / 2
+        ):
+            # Recover from a shrink: the budget is a rate limit, not a sentence.
+            self._bigram_char_budget = min(SEARCH_BIGRAM_BATCH_CHARS, self._bigram_char_budget * 2)
+        return len(batch)
+
+    async def _log_bigram_backlog(self) -> None:
+        """Warn (once per second) when the queue is older than 2 s.
+
+        Sustained writing does not guarantee the worker gets the lock; the
+        promise is "2-char queries stay correct, just slow", so a growing queue
+        is a metric, not an error — but it must be visible.
+        """
+        now = time.monotonic()
+        if now - self._bigram_age_warned_at < 1.0:
+            return
+        connection = await self._bigram_connection()
+        cursor = await connection.execute(
+            f"SELECT MIN(enqueued_at) FROM {SEARCH_BIGRAM_QUEUE_TABLE}"
+        )
+        row = await cursor.fetchone()
+        oldest = None if row is None else row[0]
+        if not oldest:
+            return
+        try:
+            enqueued = datetime.strptime(str(oldest), "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+        except ValueError:
+            return
+        age = (datetime.now(UTC) - enqueued).total_seconds()
+        if age > 2.0:
+            self._bigram_age_warned_at = now
+            log.info("bigram index backlog: oldest queued row is %.1f s old", age)
+
+    async def repair_bigram(self) -> dict[str, int]:
+        """Reconcile the index with `parts` by **set difference** (§3.4).
+
+        Row counts are only a suspicious signal: they cannot name the row and
+        one missing + one orphan cancel out. Two ANTI JOINs, both with the
+        worker's own eligibility predicate:
+
+        * forward — indexable, in neither map nor queue → enqueue it (the worker
+          builds it and decides whether anything really changed);
+        * backward — mapped, but the part is gone or no longer indexable → drop
+          the map row and the index row (an orphan in the index is a dead link
+          that occupies a page slot).
+
+        Never on the `open()` path: measured 671 ms cold / 139 ms warm on the
+        real copy (a full `parts` scan with no usable index). The indexer calls
+        it on an idle round; tests and CLIs call it directly.
+        """
+        if not self._bigram_index:
+            return {"enqueued": 0, "orphans": 0}
+        connection = await self._bigram_connection()
+        cursor = await connection.execute(search_bigram_missing_sql(self.index_reasoning))
+        missing = [int(row[0]) for row in await cursor.fetchall()]
+        for rowid in missing:
+            await connection.execute(
+                f"INSERT OR IGNORE INTO {SEARCH_BIGRAM_QUEUE_TABLE}(part_rowid, enqueued_at)"
+                " VALUES(?, datetime('now'))",
+                (rowid,),
+            )
+        cursor = await connection.execute(search_bigram_orphan_sql(self.index_reasoning))
+        orphans = [int(row[0]) for row in await cursor.fetchall()]
+        if orphans:
+            await connection.execute("BEGIN IMMEDIATE")
+            removed = False
+            try:
+                for rowid in orphans:
+                    probe = await connection.execute(
+                        f"SELECT 1 FROM {SEARCH_BIGRAM_FTS_TABLE} WHERE rowid = ?", (rowid,)
+                    )
+                    if await probe.fetchone() is not None:
+                        await connection.execute(
+                            f"DELETE FROM {SEARCH_BIGRAM_FTS_TABLE} WHERE rowid = ?", (rowid,)
+                        )
+                        removed = True
+                    await connection.execute(
+                        f"DELETE FROM {SEARCH_BIGRAM_MAP_TABLE} WHERE part_rowid = ?", (rowid,)
+                    )
+                    await connection.execute(
+                        f"DELETE FROM {SEARCH_BIGRAM_QUEUE_TABLE} WHERE part_rowid = ?", (rowid,)
+                    )
+                if removed:
+                    # The index lost rows; a cursor anchored on its ranks must
+                    # not be resumed. (`applied_seq` stays the only signal.)
+                    await connection.execute(
+                        "UPDATE search_index_meta SET applied_seq = applied_seq + 1"
+                        " WHERE source = ?",
+                        (SEARCH_BIGRAM_SOURCE,),
+                    )
+                await connection.execute("COMMIT")
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    await connection.execute("ROLLBACK")
+                raise
+        if missing or orphans:
+            log.info(
+                "bigram reconcile: %d re-enqueued, %d orphan(s) removed", len(missing), len(orphans)
+            )
+        return {"enqueued": len(missing), "orphans": len(orphans)}
+
+    async def run_bigram_indexer(self, stop: asyncio.Event | None = None) -> None:
+        """Background indexer: drain the outbox until `stop` is set (T683).
+
+        Shape borrowed from the event pump (`app.py` `_lifespan`): one task,
+        cancelled in `finally`. While the queue is empty it sleeps on `stop`
+        with a timeout (no busy loop, no poll interval to tune) and occasionally
+        runs the reconcile, which is the only place a lost row is found.
+
+        A failing batch is logged and retried after a short pause: the index is
+        derived data, so a bad batch must never take the daemon (or the writer)
+        down with it.
+        """
+        if not self._bigram_index:
+            return
+        stop = stop or asyncio.Event()
+        pending = await self.bigram_queue_size()
+        if pending:
+            log.info(
+                "bigram index is catching up (%d parts queued); 2-char CJK queries answer from"
+                " LIKE until it drains",
+                pending,
+            )
+        while not stop.is_set():
+            try:
+                consumed = await self.drain_bigram(max_batches=4)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - derived data must not kill the daemon
+                log.warning("bigram batch failed (%s); retrying", exc)
+                consumed = 0
+            if consumed:
+                await asyncio.sleep(0)  # yield to request handlers
+                continue
+            now = time.monotonic()
+            if now >= self._bigram_next_repair:
+                self._bigram_next_repair = now + BIGRAM_REPAIR_INTERVAL_S
+                try:
+                    await self.repair_bigram()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("bigram reconcile failed (%s)", exc)
+                continue
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=BIGRAM_IDLE_SLEEP_S)
+
+    async def _search_epoch(self, *, bigram: bool = False) -> str:
         """The index high-water mark a cursor is pinned to (T669, T672).
 
         Three numbers, because none alone is enough:
@@ -1592,12 +2470,25 @@ class SqliteStore:
 
         A LIKE page (no fts5, or a short query) pins the same shape with an
         epoch of `0` for the build mark: there is no index to rebuild.
+
+        A **bigram** page appends two more segments (T683): the bigram flavor
+        and `applied_seq`. The trigram numbers cannot see a bigram rebuild or a
+        worker batch — the corpus has not moved, only the derived table — and
+        `MAX(parts.rowid)` moves when a part is *queued*, which is before the
+        index has changed. `applied_seq` moves exactly when a batch changed an
+        index row, i.e. exactly when the bm25 denominators did.
         """
         built = await self._search_built_upto()
+        top = await self._max_parts_rowid()
+        base = f"{self.search_flavor}:{built}:{top}"
+        if not bigram:
+            return base
+        return f"{base}:{SEARCH_BIGRAM_FLAVOR}:{await self._bigram_applied_seq()}"
+
+    async def _max_parts_rowid(self) -> int:
         cursor = await self.db.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {SEARCH_SOURCE}")
         row = await cursor.fetchone()
-        top = int(row[0]) if row else 0
-        return f"{self.search_flavor}:{built}:{top}"
+        return int(row[0]) if row else 0
 
     async def _search_built_upto(self) -> int:
         """`search_index_meta.built_upto`, or `0` on a database without it.
@@ -1652,6 +2543,13 @@ class SqliteStore:
         without fts5 (`"no_fts5"`), a broken index caught per query
         (`"like_fallback"`), or a database with no `parts` at all
         (`"unavailable"`).
+
+        A **two-character CJK** query is answered from the bigram index when it
+        is built and caught up (`mode="bigram"` in the cursor, `degraded` false,
+        a real bm25 `score`), and from the LIKE scan otherwise — the answer is
+        never a *partial* index page: a non-empty queue means the newest writes
+        are not in the index yet, and "search what I just said" is the most
+        frequent short query there is.
         """
         needle = str(query or "").strip()
         capped = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
@@ -1673,15 +2571,27 @@ class SqliteStore:
             return {**empty, "degraded": True, "degraded_reason": SEARCH_DEGRADED_UNAVAILABLE}
 
         use_index = self.search_mode == "fts5" and len(needle) >= SEARCH_MIN_CHARS
-        mode = "fts5" if use_index else "like"
+        # Two CJK characters: one bigram token, so the index can answer it.
+        # Everything else below `SEARCH_MIN_CHARS` (1 char, ASCII, punctuation)
+        # stays on the LIKE path — the bigram index only covers CJK-CJK pairs.
+        use_bigram = (
+            not use_index
+            and self.search_mode == "fts5"
+            and _is_cjk_pair(needle)
+            and await self._bigram_usable()
+        )
+        if use_bigram:
+            mode = SEARCH_BIGRAM_MODE
+        else:
+            mode = "fts5" if use_index else "like"
         degraded_reason = None
-        if not use_index:
+        if not (use_index or use_bigram):
             degraded_reason = (
                 SEARCH_DEGRADED_SHORT_QUERY
                 if self.search_mode == "fts5"
                 else SEARCH_DEGRADED_NO_FTS5
             )
-        epoch = await self._search_epoch()
+        epoch = await self._search_epoch(bigram=use_bigram)
 
         restarted = False
         restart_reason = None
@@ -1701,6 +2611,31 @@ class SqliteStore:
                 after_rank, after_rowid = parsed["rank"], parsed["rowid"]
 
         page_params: tuple[Any, ...]
+        if use_bigram:
+            page_params = (
+                _search_phrase(needle),
+                after_rank,
+                after_rowid,
+                capped + 1,
+                _search_like_pattern(needle),
+            )
+            try:
+                rows = await self._search_rows(search_bigram_sql(self.index_reasoning), page_params)
+            except sqlite3.OperationalError as exc:
+                # Same contract as the trigram path: one broken derived table
+                # costs this query its speed, not its answer. `mode` becomes
+                # `like` *and* the epoch is recomputed for it, so the cursor
+                # this page hands out is a LIKE cursor (the old bigram cursor
+                # cannot be mistaken for one: the mode differs, so it restarts).
+                log.warning("bigram query failed (%s); /api/search downgrades to LIKE", exc)
+                self._bigram_index = False
+                use_bigram = False
+                mode = "like"
+                degraded_reason = SEARCH_DEGRADED_LIKE_FALLBACK
+                if cursor is not None:
+                    restarted, restart_reason = True, SEARCH_RESTART_INDEX_CHANGED
+                after_rank, after_rowid = None, None
+                epoch = await self._search_epoch(bigram=False)
         if use_index:
             page_params = (
                 _search_phrase(needle),
@@ -1727,7 +2662,7 @@ class SqliteStore:
                     restarted, restart_reason = True, SEARCH_RESTART_INDEX_CHANGED
                 after_rank, after_rowid = None, None
                 use_index = False
-        if not use_index:
+        if not use_index and not use_bigram:
             page_params = (_search_like_pattern(needle), after_rank, after_rowid, capped + 1)
             rows = await self._search_rows(search_like_sql(self.index_reasoning), page_params)
 
@@ -1744,8 +2679,8 @@ class SqliteStore:
         return {
             "items": items,
             "has_more": has_more,
-            "degraded": not use_index,
-            "degraded_reason": None if use_index else degraded_reason,
+            "degraded": not (use_index or use_bigram),
+            "degraded_reason": None if (use_index or use_bigram) else degraded_reason,
             "restarted": restarted,
             "restart_reason": restart_reason,
             "cursor": next_cursor,

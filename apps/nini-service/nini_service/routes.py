@@ -1022,7 +1022,7 @@ async def info(request: Request) -> dict[str, Any]:
         # Transcript search, as the runtime serves it *now* (§25.7, T670):
         # `{available, mode, minChars, maxLimit}`. Computed per request, never
         # cached, so a daemon that fell back to LIKE says so.
-        "search": search_status(runtime),
+        "search": await search_status(runtime),
         "runtime": request.app.state.runtime_source,
         # Why an adapter fell back to the stub (null when nothing failed). Contract §25:
         # a degraded runtime must say so instead of pretending the agent is live.
