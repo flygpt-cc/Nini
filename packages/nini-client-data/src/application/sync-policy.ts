@@ -49,6 +49,17 @@ export const SYNC_MIN_RETENTION_MONTHS = 3;
  */
 export const SYNC_DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
 
+/**
+ * Smallest cap a **settings screen** accepts: 32 MiB.
+ *
+ * The resolver deliberately stays permissive — `resolveSyncPolicy({ maxBytes: 1 })`
+ * is how the eviction tests force a sweep — so this floor belongs to the layer
+ * that reads a number typed by a user, not to `resolveSyncPolicy`. Below 32 MiB
+ * a single long conversation can exceed the whole budget, which turns "keep my
+ * recent history" into "keep nothing".
+ */
+export const SYNC_MIN_MAX_BYTES = 32 * 1024 * 1024;
+
 /** `prefetchPages` is a one-page budget; anything above it is clamped down. */
 export const SYNC_MAX_PREFETCH_PAGES = 1;
 
