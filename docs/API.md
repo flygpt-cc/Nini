@@ -2490,12 +2490,13 @@ FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂�
 | `search` | 本 daemon 会应答 `GET /api/search`（索引、LIKE 扫描、内存扫描或契约扫描皆可） | 没有可搜的语料（库里没有 `parts`） |
 | `search.cursor` | `cursor` 能翻页：应答实现接受 T669 的 `cursor` 关键字 | 只能取第一页；带 `cursor` 会回 `restarted: true` / `cursor_unsupported` |
 | `search.degraded` | 一页可能合法地是降级结果（`degraded: true` + `degradedReason`）——索引可用时是短于 `minChars` 的查询，无索引时是每一页 | 不会出现降级页 |
-| `search.recent` | **预留**：`GET /api/search/recent`（按时间翻页，T673）存在时才会出现 | 端点不存在，故现在任何 daemon 都不发这一位 |
+| `search.recent` | `GET /api/search/recent`（按消息时间翻页，T673，§25.9）能应答时出现 | 端点不存在或本机 runtime 不实现 `search_recent`（适配器/stub）→ 不参与跨机时间序搜索 |
 
 **归属（别让两张卡各写一半）**：`search` 对象的形状与上面这份能力位**词汇表**归 T670；
 `search.recent` 置不置 1 **只由「recent 端点是否存在」决定**——两道闸都在
 `nini_service.search_api`：`SEARCH_RECENT_ROUTE_READY`（T673 与路由同一提交里翻成 `True`）
-且运行时真的实现了 `search_recent`；任一不满足就不发这一位（现在两道都不满足）。
+且运行时真的实现了 `search_recent`；任一不满足就不发这一位（T673 起第一道恒为真，
+所以现在**取决于 runtime**：真库 daemon 发，适配器/stub 不发）。
 因此这里**没有 `orders: ["recent","relevance"]` 之类第二个说法**：
 「能不能按时间搜」只有 `search.recent` 一个表达，`mode` 只描述 fts5/like 应答通道。
 
@@ -2587,3 +2588,98 @@ NINI_SEARCH_INDEX_REASONING=1     # 1 / true / yes / on（大小写不敏感）
 想搜思考过程的人可以显式打开（代价是首开 ~35 s 重建、索引约大 7 倍）；这也正是它必须是
 **显式开关**、而不是默认值的原因。
 
+
+### 25.9 时间序翻页：`GET /api/search/recent`（T673，跨机合并的服务端一半）
+
+「一次查询覆盖多台机器」的合并序是**时间**（跨库唯一可比、可解释、可无状态续页的量）。
+这条路由就是它的服务端一半：**排序键与翻页键是同一把全序**
+`(messages.created_at DESC, messages.id ASC)`，所以合并层可以「恰好排除已经发出的行」，
+而不必在两套顺序之间翻译。
+
+```
+GET /api/search/recent?q=<关键词>&limit=<1..50>&beforeT=<ISO>&beforeMessageId=<msg_…>
+Authorization: Bearer <token>
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `q` | 必填。去空白后为空 → `400 invalid_query` |
+| `limit` | 可选，默认 20，上限 50，**钳制**不报错（与 §25 同一个 `clamp_limit`） |
+| `beforeT` | 可选。上一页 `next.t`（或任一 `items[].createdAt`）**原样**回传；缺省 = 最新一页 |
+| `beforeMessageId` | 可选。上一页 `next.messageId`。**必须与 `beforeT` 同时传**；只传它 → `400 invalid_cursor` |
+
+续页条件是严格「排在后面」，与排序方向完全一致：
+
+```sql
+created_at < :beforeT OR (created_at = :beforeT AND message_id > :beforeMessageId)
+```
+
+- `createdAt` 取 **`messages.created_at`**（消息时间），不是命中 part 的时间：一条消息只有
+  一个排序键，与命中哪个 part 无关，否则同一条消息会随命中 part 在时间轴上跳位；
+- 只传 `beforeT` 是**允许**的（人工调试），语义是 `created_at < :beforeT`——它会把同一毫秒
+  剩下的行**跳过**；聚合层（客户端）**永远两个一起传**；
+- `beforeMessageId` 单独出现只能表示「忽略锚点、重新给第一页」，那正是这条路由要防的重复，
+  所以是 `400`；
+- `beforeT` **不做格式归一化**：它和 `messages.created_at` 是同一个字符串比较。
+  `…10.412Z` 与 `…10.412+00:00` 是同一时刻但不同字符串，改写任何一边都会移动页边界。
+  客户端原样回传即可；手打一个另一种拼写的 `beforeT`，得到的是「字典序更旧」而不是
+  「时间更旧」。
+
+响应：
+
+```json
+{
+  "order": "recent",
+  "items": [
+    { "sessionId": "ses_a", "messageId": "msg_0192f3a1c0", "snippet": "…deploy gateway…",
+      "score": 1.93, "createdAt": "2026-12-11T03:22:10.412000+00:00" }
+  ],
+  "hasMore": true,
+  "next": { "t": "2026-12-11T03:22:10.412000+00:00", "messageId": "msg_0192f3a1c0" },
+  "degraded": false,
+  "partial": false,
+  "epoch": "text:210000:210000",
+  "builtUpto": 210000
+}
+```
+
+| 字段 | 语义 |
+| --- | --- |
+| `order` | 恒为 `"recent"`。**它是被报出来的，不是被假设的**：聚合层读到 `200` 但 `order` 不是这个值，必须判 `unsupported`，不能把它的页混进时间轴（老 daemon 可能静默忽略排序参数） |
+| `items[]` | `{sessionId, messageId, snippet, score, createdAt}`，按 `createdAt DESC, messageId ASC`。`score` 是 bm25，**只用于展示**（库内量纲，跨库不可比） |
+| `hasMore` | 还有下一页。**末页 `next: null`**；`hasMore: true` 而 `next: null` 只有一种解释：应答方不能翻页 |
+| `next` | `{t, messageId}` = 本页最后一条的**合并键**，直接当下一页的 `beforeT` / `beforeMessageId`；末页是 `null` |
+| `degraded` / `degradedReason` | **只装「答了但走了慢路径」**：`short_query`（trigram 3 字符下限）、`no_fts5`（这个 SQLite 构建没有 fts5）、`like_fallback`（索引查询报错，本页降级为扫描）。命中集合在 `hasMore` 语义内是完整的 |
+| `partial` / `partialReason` | **装「这一页答不全」**：`unavailable`（库里没有 `parts` 表——**不是**「没搜到」）。与 `degraded` 是硬边界，互不冒充 |
+| `epoch` | 索引高水位的字符串形式（同 §25.5 的三段：`<flavor>:<built_upto>:<MAX(parts.rowid)>`）。**时间序翻页不看它**——时间锚点跨索引重建、跨 fts5↔LIKE 都仍然有效；报出来只是让客户端能提示「索引还在回填」 |
+| `builtUpto` | `search_index_meta.built_upto`（索引已覆盖到的 `parts.rowid` 高水位）。同上，只是信息，不使锚点失效 |
+
+**错误码**
+
+| 状态 | `code` | 触发 |
+| --- | --- | --- |
+| 400 | `invalid_query` | `q` 去空白后为空 |
+| 400 | `invalid_cursor` | `beforeMessageId` 没有配 `beforeT`；或 `beforeT` 不是 ISO-8601 |
+| 401 | `unauthorized` | 缺 token（与所有 `/api/**` 一致） |
+| 404 | `unsupported` | 本机 runtime 不实现 `search_recent`（适配器 / stub）。**注意**：路由存在但答不了时给 404，与「老 daemon 根本没有这条路由」是同一个信号 |
+| 500 | — | 未预期的库错误（索引查询失败会先降级为 LIKE 并标 `like_fallback`，不是 500） |
+
+**老 daemon 降级（客户端顺序）**
+
+1. **首选 `/api/info` 能力位**：没有 `search.recent`（§25.7）→ 直接判 `unsupported`，一次探测、
+   不发注定 404 的搜索请求。`search.cursor` **不能**替代它——那只说明「能翻 bm25 页」，
+   不说明「能按时间翻页」；
+2. **兜底路径探测**：`GET /api/search/recent` 返回 `404/405/501` → `unsupported`；
+3. **`200` 但 `order !== "recent"`** → 也判 `unsupported`：那台机器的页不是时间序，
+   混进合并列表会让用户看到的顺序既不是时间也不是相关度。
+
+加了一位 `search.recent` 不代表老 bm25 端点变了：`/api/search` 的 `cursor`、`epoch`、
+`restarted` 与短查询降级一个字都没动（T674 的基线数字依赖它）。两类游标**不互通**：
+`/api/search` 的游标锚在 `(bm25 rank, parts.rowid)`，这里的锚是 `(created_at, message_id)`；
+拿错游标的结果是「同一毫秒重复或漏行」，而且在返回体里**不会变红**。
+
+**索引**：`messages(created_at DESC, id ASC)`（`idx_messages_created`），在 store 打开时
+幂等创建（`_REQUIRED_INDEXES`，已标记版本的库也能补上）。建在 `messages` 上而不是 `parts` 上：
+排序键是消息级的，建在 `parts` 上会让 keyset 与排序键再次不同构。LIKE 降级页也走这个索引
+（`SCAN m USING INDEX idx_messages_created`，每条消息用 `idx_parts_message` 探一次 parts，
+命中即停），所以**降级页与索引页翻的是同一把键**——否则跨机合并会漏行。

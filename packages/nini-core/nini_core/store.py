@@ -297,6 +297,17 @@ MIGRATIONS: dict[int, list[str]] = {
 #: hand-edited file, a `DROP INDEX`, a VACUUM/replace restore). Checked against
 #: `PRAGMA index_list` so re-opening is a no-op rather than a rebuild.
 _REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
+    # T673: the sort key of `GET /api/search/recent` is *message-level*
+    # (`messages.created_at`, `messages.id`), so the index must be too. Building
+    # it on `parts` (one message = many parts) would give the page a different
+    # total order than the one it pages on — the exact defect the design fixed.
+    # Created here rather than in a versioned migration so a database already
+    # stamped at the current version still gets it (one pragma on a normal open).
+    (
+        "messages",
+        "idx_messages_created",
+        "CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at DESC, id ASC)",
+    ),
     (
         "parts",
         "idx_parts_session_type",
@@ -524,6 +535,103 @@ def search_like_sql(reasoning: bool = False) -> str:
 
 SEARCH_MESSAGES_LIKE_SQL = search_like_sql(False)
 
+
+# ---------------------------------------------------------------------------
+# Newest-first search (`GET /api/search/recent`, T673)
+#
+# A federated page merges several machines on **one** quantity that exists and
+# is comparable everywhere: time. So this endpoint's sort key and its paging key
+# are the same total order, `(messages.created_at DESC, messages.id ASC)` —
+# `created_at` is the *message's* (not the matching part's) time, so a message
+# sorts in one place no matter which of its parts matched.
+#
+# The bm25 cursor of `/api/search` (`(rank, parts.rowid)`) is deliberately **not**
+# reused: its anchor is not the merge order, so two hits inside one millisecond
+# would repeat or vanish across a page boundary. This is a separate keyset, and
+# the two cursors never cross (`/api/search` keeps its wire shape untouched).
+#
+# SQLITE text: `created_at` is written by `to_iso`, so both the column and the
+# anchor are the same ISO-UTC string and the comparison is a plain string
+# compare. A client must echo `next.t` verbatim; re-formatting it (`Z` vs
+# `+00:00`, dropped milliseconds) is a different string and therefore a
+# different instant in a lexicographic order.
+# ---------------------------------------------------------------------------
+
+#: The indexed page. Parameters: `?1` MATCH phrase, `?2`/`?3` the keyset anchor
+#: (`before_t`, `before_message_id`; `?2` NULL on a first page), `?4` row cap
+#: (`limit + 1`, the extra row is `has_more`).
+#:
+#: `ROW_NUMBER()` picks **one** row per message (lowest part `idx`) *before* the
+#: keyset filter: filtering first would let two parts of one message straddle a
+#: page boundary and list the message twice. The representative part supplies
+#: the snippet; `messages.created_at` supplies the sort key.
+SEARCH_RECENT_SQL = """
+WITH matched AS (
+    SELECT p.message_id AS message_id,
+           p.session AS session,
+           p.text AS body,
+           m.created_at AS created_at,
+           bm25(search_parts_fts) AS rank,
+           p.idx AS part_idx,
+           p.rowid AS part_rowid
+      FROM search_parts_fts
+      JOIN parts p    ON p.rowid = search_parts_fts.rowid
+      JOIN messages m ON m.id = p.message_id
+     WHERE search_parts_fts MATCH ?1
+),
+best AS (
+    SELECT message_id, session, body, created_at, rank,
+           ROW_NUMBER() OVER (PARTITION BY message_id
+                              ORDER BY part_idx, part_rowid) AS rn
+      FROM matched
+)
+SELECT message_id, session, body, created_at, rank
+  FROM best
+ WHERE rn = 1
+   AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND message_id > ?3))
+ ORDER BY created_at DESC, message_id ASC
+ LIMIT ?4
+"""
+
+#: The degraded page (short query, no fts5, or a broken index). Driven from
+#: `messages` so the *same* `(created_at DESC, id ASC)` index walks it in page
+#: order and `LIMIT` can stop early; each message probes its own parts once
+#: (the `EXISTS`) and the representative text is read only for rows that survive
+#: the `LIMIT`. Anchored on the same `(created_at, message_id)` pair as the
+#: indexed page — a degraded machine must still be mergeable, so its cursor may
+#: not be a `rowid DESC` (that is `/api/search`'s LIKE cursor, a different
+#: order, and crossing the two is how rows go missing).
+_SEARCH_RECENT_LIKE_TEMPLATE = """
+SELECT m.id AS message_id,
+       m.session AS session,
+       m.created_at AS created_at,
+       0.0 AS rank,
+       (SELECT p.text
+          FROM parts p
+         WHERE p.message_id = m.id
+           AND p.type IN ({types})
+           AND p.text LIKE ?1 ESCAPE '\\'
+         ORDER BY p.idx, p.rowid
+         LIMIT 1) AS body
+  FROM messages m
+ WHERE (?2 IS NULL OR m.created_at < ?2 OR (m.created_at = ?2 AND m.id > ?3))
+   AND EXISTS (SELECT 1
+                 FROM parts p
+                WHERE p.message_id = m.id
+                  AND p.type IN ({types})
+                  AND p.text LIKE ?1 ESCAPE '\\')
+ ORDER BY m.created_at DESC, m.id ASC
+ LIMIT ?4
+"""
+
+
+def search_recent_like_sql(reasoning: bool = False) -> str:
+    """The newest-first LIKE/downgrade page statement for one corpus definition."""
+    return _SEARCH_RECENT_LIKE_TEMPLATE.format(types=_search_type_sql(reasoning))
+
+
+SEARCH_RECENT_LIKE_SQL = search_recent_like_sql(False)
+
 #: Trigram queries shorter than this cannot use the index (SQLite floor).
 SEARCH_MIN_CHARS = 3
 #: Service-facing bounds, mirrored by `GET /api/search` (`limit` clamp).
@@ -656,6 +764,66 @@ def _page_search_rows(
         )
         last_key = {"rank": float(row["rank"] or 0.0), "rowid": int(row["rowid"])}
     return items, False, last_key
+
+
+def _page_recent_rows(
+    rows: Iterable[Any], limit: int
+) -> tuple[list[dict[str, Any]], bool, dict[str, str] | None]:
+    """Shape one newest-first page: `(items, has_more, last_key)`.
+
+    The T673 twin of :func:`_page_search_rows`, and different in exactly the way
+    that matters: `last_key` is the *merge* key `{"t": created_at, "message_id":
+    id}` — the same total order the page is sorted by — so the next page resumes
+    strictly after the last row this page **kept**, with no second ordering to
+    translate between.
+
+    `rows` is fetched with `limit + 1` rows for the `has_more` answer, already
+    one row per message and sorted `(created_at DESC, message_id ASC)`. A row
+    without message/session is dropped and can never become `last_key`.
+    """
+    items: list[dict[str, Any]] = []
+    last_key: dict[str, str] | None = None
+    for row in rows:
+        message_id = row["message_id"]
+        session = row["session"]
+        if not message_id or not session:
+            continue
+        if len(items) >= limit:
+            return items, True, last_key
+        score = -float(row["rank"] or 0.0)
+        created_at = str(row["created_at"] or "")
+        items.append(
+            {
+                "session": str(session),
+                "message_id": str(message_id),
+                "body": str(row["body"] or ""),
+                "created_at": created_at,
+                # bm25 is negative and lower-is-better; report the inverse so
+                # `score` reads "higher is better" (0.0 on the LIKE path).
+                "score": 0.0 if score == 0 else round(score, 6),
+            }
+        )
+        last_key = {"t": created_at, "message_id": str(message_id)}
+    return items, False, last_key
+
+
+def _after_recent_anchor(
+    created_at: str, message_id: str, before_t: str | None, before_message_id: str | None
+) -> bool:
+    """Is `(created_at, message_id)` strictly *after* the anchor in merge order?
+
+    `(created_at DESC, message_id ASC)` means "later in the list" = older time,
+    or the same time and a bigger id. This is the in-Python twin of the SQL
+    condition, used by :class:`MemoryStore`; the two must agree or the fake and
+    the real store page differently.
+    """
+    if before_t is None:
+        return True
+    if created_at < before_t:
+        return True
+    if created_at == before_t and before_message_id is not None:
+        return message_id > before_message_id
+    return False
 
 
 def _parse_search_cursor(raw: Any) -> dict[str, Any] | None:
@@ -1070,6 +1238,20 @@ class Store(Protocol):
         self, query: str, limit: int = 20, *, cursor: SearchCursor | None = None
     ) -> dict[str, Any]: ...
 
+    # newest-first search (`GET /api/search/recent`, T673): one keyset page on
+    # the merge order `(messages.created_at DESC, messages.id ASC)` —
+    # `{items, has_more, degraded, degraded_reason, partial, partial_reason,
+    # next, epoch, built_upto}`, items = `{session, message_id, body,
+    # created_at, score}`. `next` = `{t, message_id}` of the last row kept.
+    async def search_recent(
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        before_t: str | None = None,
+        before_message_id: str | None = None,
+    ) -> dict[str, Any]: ...
+
     # parts
     async def upsert_part(self, row: dict[str, Any]) -> None: ...
 
@@ -1411,19 +1593,27 @@ class SqliteStore:
         A LIKE page (no fts5, or a short query) pins the same shape with an
         epoch of `0` for the build mark: there is no index to rebuild.
         """
-        built = 0
+        built = await self._search_built_upto()
+        cursor = await self.db.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {SEARCH_SOURCE}")
+        row = await cursor.fetchone()
+        top = int(row[0]) if row else 0
+        return f"{self.search_flavor}:{built}:{top}"
+
+    async def _search_built_upto(self) -> int:
+        """`search_index_meta.built_upto`, or `0` on a database without it.
+
+        Split out of :meth:`_search_epoch` because T673's newest-first page
+        reports the mark to the client as its own number (`builtUpto`), and two
+        copies of this query would be two truths about the same row.
+        """
         try:
             cursor = await self.db.execute(
                 "SELECT built_upto FROM search_index_meta WHERE source=?", (SEARCH_SOURCE,)
             )
             row = await cursor.fetchone()
-            built = int(row[0]) if row else 0
+            return int(row[0]) if row else 0
         except sqlite3.OperationalError:  # a file whose DDL never created the meta table
-            built = 0
-        cursor = await self.db.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {SEARCH_SOURCE}")
-        row = await cursor.fetchone()
-        top = int(row[0]) if row else 0
-        return f"{self.search_flavor}:{built}:{top}"
+            return 0
 
     async def _search_rows(self, sql: str, params: tuple[Any, ...]) -> list[Any]:
         cursor = await self.db.execute(sql, params)
@@ -1559,6 +1749,111 @@ class SqliteStore:
             "restarted": restarted,
             "restart_reason": restart_reason,
             "cursor": next_cursor,
+        }
+
+    async def search_recent(
+        self,
+        query: str,
+        limit: int = SEARCH_LIMIT_DEFAULT,
+        *,
+        before_t: str | None = None,
+        before_message_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Newest-first search, one keyset page on the **merge** order (T673).
+
+        `items` are `{session, message_id, body, created_at, score}` sorted
+        `(messages.created_at DESC, messages.id ASC)` and de-duplicated per
+        message. `created_at` is the *message's* time, not the matching part's,
+        so a message sorts in exactly one place no matter which part matched —
+        which is what makes this order comparable across machines.
+
+        Paging is the same key as the ordering: `before_t` / `before_message_id`
+        (the previous page's `next`) mean
+        `created_at < t OR (created_at = t AND message_id > m)`. Passing only
+        `before_t` is allowed and means "strictly older", which deliberately
+        skips the rest of that millisecond; the aggregation layer always passes
+        both. There is no `restarted` here and no epoch check: a time anchor
+        stays valid across an index rebuild or a path change (`fts5` → `like`),
+        which is precisely why this endpoint does not reuse the bm25 cursor.
+
+        `degraded`/`degraded_reason` are limited to the three "answered, but
+        slowly": `short_query` (trigram floor), `no_fts5` (no fts5 in this
+        build), `like_fallback` (the index raised and this page scanned). A page
+        that cannot be complete is **not** degraded — it is `partial` with a
+        `partial_reason`: `unavailable` (no `parts` table, so *not* "no hits").
+        The caller must keep the two apart (T673 §5.2).
+
+        `epoch` / `built_upto` are reported for a client that wants to warn
+        "the index is still back-filling"; they do not invalidate an anchor.
+        """
+        needle = str(query or "").strip()
+        capped = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
+        page: dict[str, Any] = {
+            "items": [],
+            "has_more": False,
+            "degraded": False,
+            "degraded_reason": None,
+            "partial": False,
+            "partial_reason": None,
+            "next": None,
+            "epoch": f"{self.search_flavor}:0:0",
+            "built_upto": 0,
+        }
+        if not needle:
+            return page
+        if self.search_mode == "unavailable":
+            # A database without `parts` (hand-built, pre-v1): nothing to search.
+            # This is `unavailable`, never "searched and found nothing" — the two
+            # must stay distinguishable all the way to the "no results" copy.
+            return {**page, "partial": True, "partial_reason": SEARCH_DEGRADED_UNAVAILABLE}
+
+        epoch = await self._search_epoch()
+        built_upto = await self._search_built_upto()
+        anchor_t = before_t or None
+        anchor_id = before_message_id or None
+        use_index = self.search_mode == "fts5" and len(needle) >= SEARCH_MIN_CHARS
+        degraded_reason = None
+        if not use_index:
+            degraded_reason = (
+                SEARCH_DEGRADED_SHORT_QUERY
+                if self.search_mode == "fts5"
+                else SEARCH_DEGRADED_NO_FTS5
+            )
+        rows: list[Any]
+        if use_index:
+            params: tuple[Any, ...] = (_search_phrase(needle), anchor_t, anchor_id, capped + 1)
+            try:
+                rows = await self._search_rows(SEARCH_RECENT_SQL, params)
+            except sqlite3.OperationalError as exc:
+                # A damaged/absent index entry fails one query, not the feature.
+                # Unlike the bm25 page this needs no `restarted`: the anchor is a
+                # time, so it still describes the same place on the LIKE path.
+                log.warning(
+                    "fts recent query failed (%s); /api/search/recent downgrades to LIKE", exc
+                )
+                self.search_mode = "like"
+                use_index = False
+                degraded_reason = SEARCH_DEGRADED_LIKE_FALLBACK
+        if not use_index:
+            rows = await self._search_rows(
+                search_recent_like_sql(self.index_reasoning),
+                (_search_like_pattern(needle), anchor_t, anchor_id, capped + 1),
+            )
+
+        items, has_more, last_key = _page_recent_rows(rows, capped)
+        next_key: dict[str, str] | None = None
+        if has_more and last_key is not None:
+            next_key = {"t": last_key["t"], "messageId": last_key["message_id"]}
+        return {
+            "items": items,
+            "has_more": has_more,
+            "degraded": not use_index,
+            "degraded_reason": None if use_index else degraded_reason,
+            "partial": False,
+            "partial_reason": None,
+            "next": next_key,
+            "epoch": epoch,
+            "built_upto": built_upto,
         }
 
     async def _session_columns(self) -> set[str]:
@@ -3317,6 +3612,92 @@ class MemoryStore:
             "restart_reason": restart_reason,
             "cursor": next_cursor,
         }
+
+    async def search_recent(
+        self,
+        query: str,
+        limit: int = SEARCH_LIMIT_DEFAULT,
+        *,
+        before_t: str | None = None,
+        before_message_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Newest-first page over the in-memory dicts (T673 twin).
+
+        Same keyset, same ordering and same answer shape as
+        :meth:`SqliteStore.search_recent`, so a test double and a real daemon
+        page identically: `(messages.created_at DESC, messages.id ASC)`, one row
+        per message (lowest part `idx`), `unavailable` never happens here (this
+        store always has `parts`), and `degraded` stays False — there is no
+        index to be degraded from, so every page is complete.
+        """
+        needle = str(query or "").strip()
+        capped = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
+        flavor = SEARCH_FLAVOR_REASONING if self.index_reasoning else SEARCH_FLAVOR_TEXT
+        page: dict[str, Any] = {
+            "items": [],
+            "has_more": False,
+            "degraded": False,
+            "degraded_reason": None,
+            "partial": False,
+            "partial_reason": None,
+            "next": None,
+            "epoch": f"{flavor}:0:{len(self._part_order)}",
+            "built_upto": 0,
+        }
+        if not needle:
+            return page
+        accepted = ("text", "reasoning") if self.index_reasoning else ("text",)
+        folded = needle.casefold()
+        representatives: dict[str, dict[str, Any]] = {}
+        for part_id in self._part_order:
+            part = self.parts[part_id]
+            if part.get("type") not in accepted:
+                continue
+            text = part.get("text")
+            if not isinstance(text, str) or not text or folded not in text.casefold():
+                continue
+            message_id = part.get("message_id")
+            if not message_id:
+                continue
+            idx = int(part.get("idx") or 0)
+            current = representatives.get(str(message_id))
+            if current is None or idx < current["idx"]:
+                # Representative = the message's lowest-`idx` matching part, the
+                # same choice the SQL's `ROW_NUMBER()` makes.
+                representatives[str(message_id)] = {
+                    "idx": idx,
+                    "session": part.get("session"),
+                    "body": text,
+                    "message_id": str(message_id),
+                }
+        rows: list[dict[str, Any]] = []
+        for message_id, hit in representatives.items():
+            message = self.messages.get(message_id) or {}
+            rows.append(
+                {
+                    "message_id": message_id,
+                    "session": hit["session"] or message.get("session"),
+                    "created_at": str(message.get("created_at") or ""),
+                    "body": hit["body"],
+                    "rank": 0.0,
+                }
+            )
+        # `(created_at DESC, message_id ASC)`: two stable passes, because a
+        # single `reverse=True` sort would also reverse the id tiebreak.
+        rows.sort(key=lambda row: row["message_id"])
+        rows.sort(key=lambda row: row["created_at"], reverse=True)
+        rows = [
+            row
+            for row in rows
+            if _after_recent_anchor(
+                row["created_at"], row["message_id"], before_t or None, before_message_id or None
+            )
+        ]
+        items, has_more, last_key = _page_recent_rows(rows[: capped + 1], capped)
+        next_key: dict[str, str] | None = None
+        if has_more and last_key is not None:
+            next_key = {"t": last_key["t"], "messageId": last_key["message_id"]}
+        return {**page, "items": items, "has_more": has_more, "next": next_key}
 
     # parts
     async def upsert_part(self, row: dict[str, Any]) -> None:

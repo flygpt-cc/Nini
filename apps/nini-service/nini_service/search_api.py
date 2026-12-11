@@ -30,12 +30,13 @@ import binascii
 import inspect
 import json
 import logging
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Request
 from nini_core import store as _core_store
 
-from nini_service.errors import bad_request
+from nini_service.errors import ApiError, bad_request
 
 log = logging.getLogger("nini_service.search")
 
@@ -71,7 +72,7 @@ SEARCH_RECENT_CAPABILITY = "search.recent"
 #: same change that routes `GET /api/search/recent`.** Even a runtime that
 #: happens to expose a `search_recent` method cannot make `/api/info` promise a
 #: route that is not there — the bit needs both gates.
-SEARCH_RECENT_ROUTE_READY = False
+SEARCH_RECENT_ROUTE_READY = True
 
 #: Version tag inside the opaque cursor envelope. A payload from another format
 #: (`v` missing or different) is *not* a cursor of this one: it is reported as
@@ -87,6 +88,25 @@ DEGRADED_CONTRACT_SCAN = "contract_scan"
 #: the vocabulary of `packages/nini-client-data/src/domain/ports.ts` (§12.2).
 RESTART_CURSOR_UNREADABLE = "cursor_unreadable"
 RESTART_CURSOR_UNSUPPORTED = "cursor_unsupported"
+
+#: `GET /api/search/recent`'s `order`. It is reported rather than assumed so a
+#: merge layer can refuse a page its server sorted another way (T673 §5.4:
+#: `200` with another order is `unsupported`, not "the newest page").
+SEARCH_RECENT_ORDER = "recent"
+
+#: Why a newest-first page **cannot be complete** — the counterpart of
+#: `degraded`, which only ever means "answered, but slowly" (T673 §5.2).
+#:
+#: The boundary is hard and one-directional: `degraded` holds exactly
+#: `short_query` / `no_fts5` / `like_fallback`; anything that means "a slice of
+#: the answer is missing" is `partial` + one of these. `unavailable` = the store
+#: has no `parts` at all (**not** "no hits").
+#:
+#: There is no `contract_scan` here on purpose: a runtime that could only scan a
+#: bounded window does not implement `search_recent` at all, so it answers `404`
+#: and never advertises the bit — a half-page of another ordering must not be
+#: merged into a time axis (T673 §4.6, last bullet).
+PARTIAL_UNAVAILABLE = "unavailable"
 
 
 #: Snippet window, in **characters** (never bytes): context on both sides of the
@@ -155,6 +175,20 @@ def _hit(row: dict[str, Any], query: str) -> dict[str, Any] | None:
         "snippet": snippet(str(row.get("body") or ""), query),
         "score": float(row.get("score") or 0.0),
     }
+
+
+def _recent_hit(row: dict[str, Any], query: str) -> dict[str, Any] | None:
+    """A newest-first hit: `_hit` plus the `createdAt` the merge layer needs.
+
+    Kept separate from :func:`_hit` on purpose: `/api/search`'s wire shape is
+    frozen (T674's numbers are measured against it), so the time-ordered page
+    adds the field here instead of widening the bm25 hit shape.
+    """
+    hit = _hit(row, query)
+    if hit is None:
+        return None
+    hit["createdAt"] = str(row.get("created_at") or "")
+    return hit
 
 
 # ------------------------------------------------------------------- the cursor
@@ -411,13 +445,12 @@ def search_status(runtime: Any) -> dict[str, Any]:
 
 
 def search_recent_supported(runtime: Any) -> bool:
-    """Is a newest-first search page served on this daemon? (T673, reserved)
+    """Is a newest-first search page served on this daemon? (T673)
 
-    The vocabulary bit (`SEARCH_RECENT_CAPABILITY`) exists from T670 on, but it
-    must never be advertised before the endpoint does: "info says yes, the
-    request 404s" is exactly the drift this reservation prevents. Two gates, both
-    off today — `SEARCH_RECENT_ROUTE_READY` (T673 flips it with the route) and a
-    runtime that actually serves `search_recent`.
+    The vocabulary bit (`SEARCH_RECENT_CAPABILITY`) is emitted only when both
+    gates are open: `SEARCH_RECENT_ROUTE_READY` (T673 flips it with the route)
+    *and* a runtime that actually serves `search_recent`. "info says yes, the
+    request 404s" is exactly the drift this reservation prevents.
     """
     if not SEARCH_RECENT_ROUTE_READY:
         return False
@@ -433,7 +466,8 @@ def search_capabilities(runtime: Any) -> list[str]:
     page may legitimately come back `degraded: true` with a `degradedReason`
     (queries shorter than `minChars` on an indexed daemon, every page on a
     non-indexed one), so a client may render the "slow path" hint.
-    `search.recent` is reserved and stays absent until the route exists.
+    `search.recent` is advertised only once the route and the runtime both
+    serve it — see :func:`search_recent_supported`.
     """
     mode, paged = _search_path(runtime)
     if mode is None:
@@ -491,15 +525,164 @@ async def search(
     return body
 
 
+def _normalise_recent(page: Any) -> dict[str, Any]:
+    """A store's newest-first page in the one shape the route reads.
+
+    Same defensive defaulting as :func:`_normalise`: a double (or an older
+    store) reports "no page, nothing partial" instead of raising a `KeyError`
+    out of the route.
+    """
+    if not isinstance(page, dict):
+        return {
+            "items": [],
+            "has_more": False,
+            "degraded": False,
+            "degraded_reason": None,
+            "partial": False,
+            "partial_reason": None,
+            "next": None,
+            "epoch": None,
+            "built_upto": None,
+        }
+    next_key = page.get("next")
+    valid_next = (
+        next_key
+        if isinstance(next_key, dict) and next_key.get("t") and next_key.get("message_id")
+        else None
+    )
+    return {
+        "items": list(page.get("items") or []),
+        "has_more": bool(page.get("has_more")),
+        "degraded": bool(page.get("degraded")),
+        "degraded_reason": page.get("degraded_reason"),
+        "partial": bool(page.get("partial")),
+        "partial_reason": page.get("partial_reason"),
+        "next": valid_next,
+        "epoch": page.get("epoch"),
+        "built_upto": page.get("built_upto"),
+    }
+
+
+def _valid_timestamp(value: str) -> bool:
+    """Is `value` an ISO-8601 instant we are willing to compare against?
+
+    Only a shape check. The comparison itself is a plain string compare against
+    `messages.created_at`, so the anchor is **not** re-formatted: `…10.412Z` and
+    `…10.412+00:00` are the same instant but different strings, and silently
+    rewriting one into the other would move the page boundary. A client echoes
+    `next.t` verbatim; a hand-typed `beforeT` in another spelling is answered
+    by "strictly older" in lexicographic order, which is why the aggregation
+    layer always echoes.
+    """
+    text = (value or "").strip()
+    if not text:
+        return False
+    candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        datetime.fromisoformat(candidate)
+    except ValueError:
+        return False
+    return True
+
+
+@router.get("/search/recent")
+async def search_recent(
+    request: Request,
+    q: str = "",
+    limit: int | None = None,
+    beforeT: str = "",
+    beforeMessageId: str = "",
+) -> dict[str, Any]:
+    """One **newest-first** page: `{order, items, hasMore, next, degraded, partial, epoch}`.
+
+    The server half of a federated search (T673). Its sort key and its paging
+    key are the *same* total order, `(messages.createdAt DESC, messageId ASC)`:
+    `beforeT` / `beforeMessageId` resume strictly after the last row a page kept
+    (`created_at < t OR (created_at = t AND message_id > m)`), so a merge layer
+    can stitch pages from several machines without a second ordering to
+    translate between. `createdAt` is the **message's** time, not the matching
+    part's — a message sorts in one place however many of its parts matched.
+
+    `beforeT` alone is allowed and means "strictly older" (it skips the rest of
+    that millisecond); `beforeMessageId` without `beforeT` is a `400
+    invalid_cursor`, because the only thing it could mean is "ignore the anchor
+    and give me page 1 again", which is exactly the duplicate this endpoint
+    exists to prevent.
+
+    `degraded` is the slow-path flag (`short_query` / `no_fts5` /
+    `like_fallback`); `partial` says the page cannot be complete (`unavailable`
+    — the store has no `parts`, so this is *not* "no hits"). A runtime whose
+    `search_recent` does not exist answers `404 unsupported` — the same fallback
+    signal as a daemon too old to have this route at all.
+    """
+    needle = (q or "").strip()
+    if not needle:
+        raise bad_request("q must not be empty", code="invalid_query")
+    capped = clamp_limit(limit)
+    anchor_t = (beforeT or "").strip() or None
+    anchor_message = (beforeMessageId or "").strip() or None
+    if anchor_message is not None and anchor_t is None:
+        raise bad_request("beforeMessageId requires beforeT", code="invalid_cursor")
+    if anchor_t is not None and not _valid_timestamp(anchor_t):
+        raise bad_request("beforeT must be an ISO-8601 timestamp", code="invalid_cursor")
+
+    searcher = getattr(request.app.state.runtime, "search_recent", None)
+    if not callable(searcher):
+        # The route exists but this runtime cannot serve it. 404 is the signal a
+        # client already reads as "this machine cannot take part" (§4.6); a
+        # client that read `/api/info` saw no `search.recent` bit either, so the
+        # two advertisements agree and nothing promised a route that is absent.
+        raise ApiError(404, "unsupported", "this daemon does not serve GET /api/search/recent")
+
+    page = _normalise_recent(
+        await searcher(needle, capped, before_t=anchor_t, before_message_id=anchor_message)
+    )
+    items = [item for item in (_recent_hit(row, needle) for row in page["items"]) if item]
+    items = items[:capped]
+    body: dict[str, Any] = {
+        "order": SEARCH_RECENT_ORDER,
+        "items": items,
+        "hasMore": bool(page["has_more"]),
+        # `next` is derived from the rows the client actually received, so the
+        # anchor and the rendered page can never disagree (a store that reports
+        # `has_more` without a key would otherwise strand the caller).
+        "next": (
+            {"t": items[-1]["createdAt"], "messageId": items[-1]["messageId"]}
+            if page["has_more"] and items
+            else (
+                {
+                    "t": str(page["next"]["t"]),
+                    "messageId": str(page["next"]["message_id"]),
+                }
+                if page["next"]
+                else None
+            )
+        ),
+        "degraded": bool(page["degraded"]),
+        "partial": bool(page["partial"]),
+    }
+    if page.get("degraded_reason"):
+        body["degradedReason"] = str(page["degraded_reason"])
+    if page.get("partial_reason"):
+        body["partialReason"] = str(page["partial_reason"])
+    if page.get("epoch") is not None:
+        body["epoch"] = str(page["epoch"])
+    if page.get("built_upto") is not None:
+        body["builtUpto"] = int(page["built_upto"])
+    return body
+
+
 __all__ = [
     "CURSOR_MAX_CHARS",
     "DEGRADED_CONTRACT_SCAN",
+    "PARTIAL_UNAVAILABLE",
     "SEARCH_CURSOR_VERSION",
     "SEARCH_DEFAULT_LIMIT",
     "SEARCH_MAX_LIMIT",
     "SEARCH_MODE_FTS5",
     "SEARCH_MODE_LIKE",
     "SEARCH_RECENT_CAPABILITY",
+    "SEARCH_RECENT_ORDER",
     "clamp_limit",
     "decode_cursor",
     "encode_cursor",

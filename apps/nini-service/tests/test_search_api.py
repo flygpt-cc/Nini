@@ -926,13 +926,15 @@ def test_stub_daemon_advertises_search_but_not_cursor_paging(client: TestClient)
     assert "search.cursor" not in caps
 
 
-# ---------------------------------- T673 reservation: `search.recent` vocabulary
-def test_search_recent_is_reserved_and_off_without_the_endpoint(client: TestClient) -> None:
-    """The bit exists in the vocabulary but is never advertised before the route.
+# ---------------------------------- T673: `search.recent` (route + capability bit)
+def test_search_recent_is_not_advertised_by_a_runtime_that_cannot_serve_it(
+    client: TestClient,
+) -> None:
+    """The bit follows the *runtime*, not the build.
 
-    T670 owns the `/api/info` shape; T673 owns `GET /api/search/recent`. The bit
-    therefore stays absent (not `false`, not an `orders` array) until the route
-    answers — "info says yes, the request 404s" is the drift this prevents.
+    The default fixture is an adapter-shaped stub: it answers `search_messages`
+    from its dicts but has no newest-first page, so advertising `search.recent`
+    would promise a route that answers 404 on this daemon.
     """
     from nini_service.search_api import SEARCH_RECENT_CAPABILITY
 
@@ -947,7 +949,12 @@ def test_search_recent_is_reserved_and_off_without_the_endpoint(client: TestClie
 def test_search_recent_lights_up_only_when_both_gates_are_open(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two gates: the route must exist (T673 flips the flag) *and* the runtime serve it."""
+    """Two gates: the route must exist (T673 flipped it) *and* the runtime serve it.
+
+    T673 ships both gates open, so this drives each one closed in turn instead of
+    relying on the old pre-flip default — otherwise flipping the flag would
+    quietly turn a two-gate test into a one-gate one.
+    """
     import nini_service.search_api as search_api_module
     from nini_service.search_api import search_capabilities
 
@@ -957,12 +964,15 @@ def test_search_recent_lights_up_only_when_both_gates_are_open(
 
     runtime = Paged()
     base = ["search", "search.cursor", "search.degraded"]
+    assert search_api_module.SEARCH_RECENT_ROUTE_READY is True
+    # Route ready, runtime cannot serve it → no bit.
     assert search_capabilities(runtime) == base
 
-    # A runtime method alone is not enough: the route is not there yet.
+    # A runtime method alone is not enough: close the route gate again.
     runtime.search_recent = lambda: None
+    monkeypatch.setattr(search_api_module, "SEARCH_RECENT_ROUTE_READY", False)
     assert search_capabilities(runtime) == base
 
-    # T673's flip (route exists) plus a serving runtime = the bit lights up.
+    # Both gates open = the bit (which is what a real sqlite daemon gets).
     monkeypatch.setattr(search_api_module, "SEARCH_RECENT_ROUTE_READY", True)
     assert search_capabilities(runtime) == [*base, "search.recent"]

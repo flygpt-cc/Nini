@@ -1913,6 +1913,27 @@ class RuntimeBase:
         """
         return await self.store.search_messages(query, limit)
 
+    async def search_recent(
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        before_t: str | None = None,
+        before_message_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Newest-first transcript search, one keyset page (T673).
+
+        Additive, non-contract extension like :meth:`search_messages`: the
+        service reaches it through `getattr`, and `/api/info` only advertises
+        `search.recent` when this method exists **and** the route does. The page
+        is ordered by the message's own time, and `before_t` /
+        `before_message_id` are that same key, so a client can merge pages from
+        several machines without translating between two orderings.
+        """
+        return await self.store.search_recent(
+            query, limit, before_t=before_t, before_message_id=before_message_id
+        )
+
     async def compact(self, session_id: str, keep: int = 6) -> dict[str, Any]:
         """`/compact`: fold the older transcript into one summary (2026-12-08).
 
