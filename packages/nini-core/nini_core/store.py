@@ -386,34 +386,83 @@ _SEARCH_DDL: tuple[str, ...] = (
 SEARCH_SOURCE = "parts"
 #: The virtual table itself (also spelled out in `_SEARCH_DDL`).
 SEARCH_FTS_TABLE = "search_parts_fts"
-#: The indexed statement. `?1` is the MATCH phrase, `?2` the row cap; `bm25()`
-#: is *lower is better*, so `ORDER BY rank` puts the best hit first and the
-#: service flips the sign on the wire. The rowid join is what makes this a
-#: lookup (`SEARCH parts USING INTEGER PRIMARY KEY (rowid=?)`) instead of a
-#: second scan — `EXPLAIN QUERY PLAN` is asserted in the tests.
+#: The indexed statement. Parameters: `?1` the MATCH phrase, `?2`/`?3` the
+#: keyset anchor (rank, rowid; both NULL on a first page), `?4` the row cap.
+#:
+#: Two invariants make this pageable (T669; `LIMIT`/`OFFSET` is deliberately
+#: not used — an offset walk gets slower the deeper it goes and, under a
+#: mutating index, silently repeats or skips rows):
+#:
+#: 1. **A total order.** `bm25()` is *lower is better* and ties are the rule,
+#:    not the exception: two messages with the same text score exactly the same
+#:    (measured: 80 matching rows → 18 distinct bm25 values), so `ORDER BY rank`
+#:    alone leaves SQLite free to return tied rows in any order per statement —
+#:    which is how a strict `rank > cursor` page drops the rest of a tie group.
+#:    `(rank, parts.rowid)` is unique per row, so it is a stable keyset.
+#: 2. **One row per message.** A message can own several matching text parts
+#:    (a notice appended mid-turn); `ROW_NUMBER() … PARTITION BY message_id`
+#:    keeps its best part, so `has_more`/the cursor describe *messages*, and a
+#:    later page can never re-list a message an earlier page already showed.
+#:    (Two parts of one message straddling a page boundary is exactly the
+#:    duplicate that per-page de-duplication cannot see.)
+#:
+#: The rowid join is what makes this a lookup
+#: (`SEARCH p USING INTEGER PRIMARY KEY (rowid=?)`) instead of a second scan —
+#: `EXPLAIN QUERY PLAN` is asserted in the tests, and it still holds through
+#: the CTE (`SCAN ranked` is a scan of the materialised matches, never a
+#: `SCAN parts`).
 SEARCH_MESSAGES_SQL = """
-SELECT p.session AS session,
-       p.message_id AS message_id,
-       p.text AS body,
-       bm25(search_parts_fts) AS rank
-  FROM search_parts_fts
-  JOIN parts p ON p.rowid = search_parts_fts.rowid
- WHERE search_parts_fts MATCH ?
- ORDER BY rank
- LIMIT ?
+WITH matched AS (
+    SELECT p.session AS session,
+           p.message_id AS message_id,
+           p.text AS body,
+           bm25(search_parts_fts) AS rank,
+           p.rowid AS rowid
+      FROM search_parts_fts
+      JOIN parts p ON p.rowid = search_parts_fts.rowid
+     WHERE search_parts_fts MATCH ?1
+),
+ranked AS (
+    SELECT session, message_id, body, rank, rowid,
+           ROW_NUMBER() OVER (PARTITION BY message_id ORDER BY rank, rowid) AS rn
+      FROM matched
+)
+SELECT session, message_id, body, rank, rowid
+  FROM ranked
+ WHERE rn = 1
+   AND (?2 IS NULL OR rank > ?2 OR (rank = ?2 AND rowid > ?3))
+ ORDER BY rank, rowid
+ LIMIT ?4
 """
 
 #: The degraded statement: no index, newest first (a `rowid DESC` walk can stop
 #: as soon as `LIMIT` hits land; an unanchored LIKE cannot seek either way).
+#: Same four parameters as :data:`SEARCH_MESSAGES_SQL` so the store has one
+#: call shape; `?2` (the rank anchor) is unused here because a LIKE page has no
+#: ranking — its keyset is `parts.rowid` alone, descending. The
+#: `ROW_NUMBER()` representative is the message's **newest** matching part, which
+#: keeps the LIKE cursor consistent with the `rowid DESC` order.
 SEARCH_MESSAGES_LIKE_SQL = """
-SELECT session AS session,
-       message_id AS message_id,
-       text AS body,
-       0.0 AS rank
-  FROM parts
- WHERE type = 'text' AND text LIKE ? ESCAPE '\\'
+WITH matched AS (
+    SELECT session AS session,
+           message_id AS message_id,
+           text AS body,
+           0.0 AS rank,
+           rowid AS rowid
+      FROM parts
+     WHERE type = 'text' AND text LIKE ?1 ESCAPE '\\'
+),
+best AS (
+    SELECT session, message_id, body, rank, rowid,
+           ROW_NUMBER() OVER (PARTITION BY message_id ORDER BY rowid DESC) AS rn
+      FROM matched
+)
+SELECT session, message_id, body, rank, rowid
+  FROM best
+ WHERE rn = 1
+   AND (?3 IS NULL OR rowid < ?3)
  ORDER BY rowid DESC
- LIMIT ?
+ LIMIT ?4
 """
 
 #: Trigram queries shorter than this cannot use the index (SQLite floor).
@@ -421,14 +470,42 @@ SEARCH_MIN_CHARS = 3
 #: Service-facing bounds, mirrored by `GET /api/search` (`limit` clamp).
 SEARCH_LIMIT_DEFAULT = 20
 SEARCH_LIMIT_MAX = 50
-#: Candidate rows fetched before de-duplicating by message: one message can own
-#: several text parts (a notice appended mid-turn), and `has_more` must describe
-#: *messages*, not parts.
-_SEARCH_CANDIDATE_FACTOR = 3
-_SEARCH_CANDIDATE_CAP = 150
 #: Rows added to: rewritten per back-fill statement, so a first open of a large
 #: database grows the WAL in bounded chunks instead of one huge transaction.
 _SEARCH_BACKFILL_CHUNK = 5000
+
+#: Why a page was *not* answered by the index (T669). It travels next to
+#: `degraded: true` so the client can say something better than "slow": a
+#: two-character CJK query is answered this way by design (`short_query`), a
+#: SQLite build without fts5 is answered this way forever (`no_fts5`), and a
+#: single broken query that fell back is `like_fallback`. `None` means the page
+#: came from the index.
+SEARCH_DEGRADED_SHORT_QUERY = "short_query"
+SEARCH_DEGRADED_NO_FTS5 = "no_fts5"
+SEARCH_DEGRADED_LIKE_FALLBACK = "like_fallback"
+SEARCH_DEGRADED_UNAVAILABLE = "unavailable"
+
+#: Why a supplied cursor could not be used, so the answer is page 1 again
+#: (`restarted: true`). Same vocabulary as the client-data port (§12.2):
+#: a rebuilt/grown index makes bm25 scores incomparable (`index_changed`), a
+#: cursor for another query is not a page of this one (`query_changed`), and an
+#: undecodable payload is `cursor_unreadable`. An **absent** cursor is none of
+#: these — it is a normal first page and must not set `restarted`.
+SEARCH_RESTART_QUERY_CHANGED = "query_changed"
+SEARCH_RESTART_INDEX_CHANGED = "index_changed"
+SEARCH_RESTART_UNREADABLE = "cursor_unreadable"
+
+#: Keyset cursor payload. Deliberately a plain JSON-able dict: the opaque
+#: base64 envelope belongs to the wire layer (`nini_service.search_api`), which
+#: must not have to import this package to encode it.
+#:
+#:   ``{"query": str, "mode": str, "epoch": str, "rank": float, "rowid": int}``
+#:
+#: `mode` is the answering path (`fts5` / `like` / `memory`): a cursor from one
+#: is never a page of the other. `epoch` is the index high-water mark
+#: (:meth:`SqliteStore._search_epoch`) — see the note there for why `built_upto`
+#: alone is not enough.
+SearchCursor = dict[str, Any]
 
 
 def _search_phrase(query: str) -> str:
@@ -454,6 +531,11 @@ def _merge_search_hits(rows: Iterable[Any], limit: int) -> tuple[list[dict[str, 
     scan), so the first row seen for a message id is the one to keep. Returns
     `(items, has_more)`; `has_more` is "a further message matched", which is
     what a paging client would need.
+
+    Paged reads (:meth:`SqliteStore.search_messages`) use
+    :func:`_page_search_rows` instead: they also need the key of the last row
+    they kept, and they order rows so that a message appears once *across*
+    pages, not merely within one.
     """
     seen: set[str] = set()
     items: list[dict[str, Any]] = []
@@ -477,6 +559,74 @@ def _merge_search_hits(rows: Iterable[Any], limit: int) -> tuple[list[dict[str, 
             }
         )
     return items[:limit], len(items) > limit
+
+
+def _page_search_rows(
+    rows: Iterable[Any], limit: int
+) -> tuple[list[dict[str, Any]], bool, dict[str, float | int] | None]:
+    """Shape one page of already-deduplicated rows: `(items, has_more, last_key)`.
+
+    `rows` comes from a statement that guarantees **one row per message** and a
+    total order (`(rank, rowid)`, or `rowid DESC` for a LIKE page), and is
+    fetched with `limit + 1` rows. That extra row is the whole `has_more`
+    answer — no candidate factor, no over-fetch guess: if it exists there is
+    another message after this page, and `last_key` (the `(rank, rowid)` of the
+    last row *kept*) is exactly where the next page resumes.
+
+    A row with no message/session cannot be opened by a client and is skipped;
+    it must not become `last_key`, or the next page would start past a row the
+    caller never saw.
+    """
+    items: list[dict[str, Any]] = []
+    last_key: dict[str, float | int] | None = None
+    for row in rows:
+        message_id = row["message_id"]
+        session = row["session"]
+        if not message_id or not session:
+            continue
+        if len(items) >= limit:
+            return items, True, last_key
+        score = -float(row["rank"] or 0.0)
+        items.append(
+            {
+                "session": str(session),
+                "message_id": str(message_id),
+                "body": str(row["body"] or ""),
+                "score": 0.0 if score == 0 else round(score, 6),
+            }
+        )
+        last_key = {"rank": float(row["rank"] or 0.0), "rowid": int(row["rowid"])}
+    return items, False, last_key
+
+
+def _parse_search_cursor(raw: Any) -> dict[str, Any] | None:
+    """A cursor payload, or `None` when it cannot be trusted.
+
+    Shape-only validation: whether the payload still *fits* this query/index is
+    the caller's business (`query`/`mode`/`epoch` are compared there). Anything
+    partial, mistyped or extra is rejected wholesale — a half-understood cursor
+    is how paging silently skips rows.
+    """
+    if not isinstance(raw, dict):
+        return None
+    query = raw.get("query")
+    mode = raw.get("mode")
+    epoch = raw.get("epoch")
+    rank = raw.get("rank")
+    rowid = raw.get("rowid")
+    if not isinstance(query, str) or not isinstance(mode, str) or not isinstance(epoch, str):
+        return None
+    if isinstance(rank, bool) or not isinstance(rank, (int, float)):
+        return None
+    if isinstance(rowid, bool) or not isinstance(rowid, int):
+        return None
+    return {
+        "query": query,
+        "mode": mode,
+        "epoch": epoch,
+        "rank": float(rank),
+        "rowid": int(rowid),
+    }
 
 
 def statements_for(version: int, session_columns: set[str]) -> list[str]:
@@ -850,9 +1000,16 @@ class Store(Protocol):
     async def update_message(self, message_id: str, **fields: Any) -> None: ...
     async def reset_running_sessions(self) -> list[str]: ...
 
-    # transcript search (`GET /api/search`): `{items, has_more, degraded}`,
-    # items = `{session, message_id, body, score}`, best hit first.
-    async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]: ...
+    # transcript search (`GET /api/search`): one keyset page —
+    # `{items, has_more, degraded, degraded_reason, restarted, restart_reason,
+    # cursor}`, items = `{session, message_id, body, score}`, best hit first.
+    # `cursor` is the previous page's payload: the page resumes strictly after
+    # the `(rank, rowid)` it names (`LIMIT`/`OFFSET` is never used), and a
+    # cursor that no longer fits the query/index is answered with
+    # `restarted=True` + a reason, never silently.
+    async def search_messages(
+        self, query: str, limit: int = 20, *, cursor: SearchCursor | None = None
+    ) -> dict[str, Any]: ...
 
     # parts
     async def upsert_part(self, row: dict[str, Any]) -> None: ...
@@ -1130,35 +1287,178 @@ class SqliteStore:
             (SEARCH_SOURCE, top, to_iso(datetime.now(UTC))),
         )
 
-    async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]:
-        """Full-text search over the transcript: `{items, has_more, degraded}`.
+    async def _search_epoch(self) -> str:
+        """The index high-water mark a cursor is pinned to (T669).
+
+        Two numbers, because neither alone is enough:
+
+        * `search_index_meta.built_upto` — the highest `parts.rowid` the
+          **back-fill** has covered. It moves when the index is (re)built, so a
+          cursor issued before a rebuild cannot be resumed after it.
+        * `MAX(parts.rowid)` — the corpus high-water mark. The maintenance
+          triggers index new rows **without** touching `built_upto`, so a part
+          written mid-paging leaves `built_upto` unchanged while the corpus
+          grows. bm25 is only comparable inside one corpus (its IDF and average
+          document length are global), so an appended row moves every score and
+          a keyset anchored on the old numbers would silently skip hits.
+
+        `MAX(rowid)` is a single b-tree seek, not a scan. A **delete** that
+        leaves both numbers unchanged is not detected; that is the standing
+        caveat of keyset pagination over a mutating table and is documented in
+        `docs/API.md` §25.
+
+        A LIKE page (no fts5, or a short query) pins the same shape with an
+        epoch of `0` for the build mark: there is no index to rebuild.
+        """
+        built = 0
+        try:
+            cursor = await self.db.execute(
+                "SELECT built_upto FROM search_index_meta WHERE source=?", (SEARCH_SOURCE,)
+            )
+            row = await cursor.fetchone()
+            built = int(row[0]) if row else 0
+        except sqlite3.OperationalError:  # a file whose DDL never created the meta table
+            built = 0
+        cursor = await self.db.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {SEARCH_SOURCE}")
+        row = await cursor.fetchone()
+        top = int(row[0]) if row else 0
+        return f"{built}:{top}"
+
+    async def _search_rows(self, sql: str, params: tuple[Any, ...]) -> list[Any]:
+        cursor = await self.db.execute(sql, params)
+        return list(await cursor.fetchall())
+
+    async def search_messages(
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        cursor: SearchCursor | None = None,
+    ) -> dict[str, Any]:
+        """Full-text search over the transcript, one **keyset page** at a time.
 
         `items` are `{session, message_id, body, score}` ordered best-first and
         de-duplicated per message (one message can own several text parts).
-        `degraded` is True when the answer did **not** come from the index —
-        either this SQLite build has no fts5, or the query is shorter than
-        trigram's 3-character floor. `body` is the raw text; the service turns
-        it into the client's snippet so the wire format stays out of the store.
+        `body` is the raw text; the service turns it into the client's snippet so
+        the wire format stays out of the store.
+
+        Paging (T669): `cursor` is the payload of the previous page's
+        `cursor` field (opaque to the caller, a plain dict here). The page
+        resumes **strictly after** the `(rank, parts.rowid)` of the last row it
+        returned — never with `OFFSET`, which gets slower per page and, on a
+        mutating index, repeats or drops rows.
+
+        A cursor that no longer applies is **said out loud**, never silently
+        misused: another query → `restart_reason="query_changed"`; a rebuilt or
+        grown index, or a cursor from the other answering path (fts5 ↔ LIKE) →
+        `"index_changed"`; a payload that does not even parse →
+        `"cursor_unreadable"`. Each of those answers **page 1** with
+        `restarted: True`. A missing/empty cursor is an ordinary first page and
+        leaves `restarted` False.
+
+        `degraded`/`degraded_reason` describe the answering path: the index
+        (`False`/`None`), trigram's 3-character floor (`"short_query"`), a build
+        without fts5 (`"no_fts5"`), a broken index caught per query
+        (`"like_fallback"`), or a database with no `parts` at all
+        (`"unavailable"`).
         """
         needle = str(query or "").strip()
         capped = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
+        empty = {
+            "items": [],
+            "has_more": False,
+            "degraded": False,
+            "degraded_reason": None,
+            "restarted": False,
+            "restart_reason": None,
+            "cursor": None,
+        }
         if not needle:
-            return {"items": [], "has_more": False, "degraded": False}
+            return empty
         if self.search_mode == "unavailable":
             # A database without `parts` (hand-built, pre-v1): there is nothing
             # to search and nothing to scan, so answer empty instead of raising
             # an `OperationalError` out of the route.
-            return {"items": [], "has_more": False, "degraded": True}
-        candidates = min(max(capped * _SEARCH_CANDIDATE_FACTOR, capped + 8), _SEARCH_CANDIDATE_CAP)
+            return {**empty, "degraded": True, "degraded_reason": SEARCH_DEGRADED_UNAVAILABLE}
+
         use_index = self.search_mode == "fts5" and len(needle) >= SEARCH_MIN_CHARS
+        mode = "fts5" if use_index else "like"
+        degraded_reason = None
+        if not use_index:
+            degraded_reason = (
+                SEARCH_DEGRADED_SHORT_QUERY
+                if self.search_mode == "fts5"
+                else SEARCH_DEGRADED_NO_FTS5
+            )
+        epoch = await self._search_epoch()
+
+        restarted = False
+        restart_reason = None
+        after_rank: float | None = None
+        after_rowid: int | None = None
+        if cursor is not None:
+            parsed = _parse_search_cursor(cursor)
+            if parsed is None:
+                restarted, restart_reason = True, SEARCH_RESTART_UNREADABLE
+            elif parsed["query"] != needle:
+                # Same index, another question: a rank from that query means
+                # nothing here, so this is page 1 of *this* query.
+                restarted, restart_reason = True, SEARCH_RESTART_QUERY_CHANGED
+            elif parsed["mode"] != mode or parsed["epoch"] != epoch:
+                restarted, restart_reason = True, SEARCH_RESTART_INDEX_CHANGED
+            else:
+                after_rank, after_rowid = parsed["rank"], parsed["rowid"]
+
+        page_params: tuple[Any, ...]
         if use_index:
-            sql, params = SEARCH_MESSAGES_SQL, (_search_phrase(needle), candidates)
-        else:
-            sql, params = SEARCH_MESSAGES_LIKE_SQL, (_search_like_pattern(needle), candidates)
-        cursor = await self.db.execute(sql, params)
-        rows = await cursor.fetchall()
-        items, has_more = _merge_search_hits(rows, capped)
-        return {"items": items, "has_more": has_more, "degraded": not use_index}
+            page_params = (
+                _search_phrase(needle),
+                after_rank,
+                after_rowid,
+                capped + 1,
+            )
+            try:
+                rows = await self._search_rows(SEARCH_MESSAGES_SQL, page_params)
+            except sqlite3.OperationalError as exc:
+                # A damaged/absent index entry can fail one query but not the
+                # search feature: answer it from the LIKE scan, say so, and
+                # stop trusting the index for the rest of this process (the
+                # next page then computes the same `mode`, so a cursor issued
+                # by this page still resumes instead of restarting forever).
+                log.warning("fts query failed (%s); /api/search downgrades to LIKE", exc)
+                self.search_mode = "like"
+                mode = "like"
+                degraded_reason = SEARCH_DEGRADED_LIKE_FALLBACK
+                if cursor is not None:
+                    # There *was* a page to resume and it was anchored on index
+                    # ranks that just stopped working; without a cursor this is
+                    # simply page 1 and nothing "restarted".
+                    restarted, restart_reason = True, SEARCH_RESTART_INDEX_CHANGED
+                after_rank, after_rowid = None, None
+                use_index = False
+        if not use_index:
+            page_params = (_search_like_pattern(needle), after_rank, after_rowid, capped + 1)
+            rows = await self._search_rows(SEARCH_MESSAGES_LIKE_SQL, page_params)
+
+        items, has_more, last_key = _page_search_rows(rows, capped)
+        next_cursor: SearchCursor | None = None
+        if has_more and last_key is not None:
+            next_cursor = {
+                "query": needle,
+                "mode": mode,
+                "epoch": epoch,
+                "rank": last_key["rank"],
+                "rowid": last_key["rowid"],
+            }
+        return {
+            "items": items,
+            "has_more": has_more,
+            "degraded": not use_index,
+            "degraded_reason": None if use_index else degraded_reason,
+            "restarted": restarted,
+            "restart_reason": restart_reason,
+            "cursor": next_cursor,
+        }
 
     async def _session_columns(self) -> set[str]:
         """Column names of `sessions` (the v4 guard: `ADD COLUMN` is not idempotent)."""
@@ -2803,22 +3103,63 @@ class MemoryStore:
             return
         row.update({k: v for k, v in fields.items() if k in _MESSAGE_FIELDS})
 
-    async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]:
+    async def search_messages(
+        self,
+        query: str,
+        limit: int = 20,
+        *,
+        cursor: SearchCursor | None = None,
+    ) -> dict[str, Any]:
         """Exact substring search over the in-memory parts (no index, no floor).
 
-        The double keeps the same answer shape as :class:`SqliteStore`; both are
-        complete for the rows this process holds, so `degraded` stays False.
-        Python's `casefold()` is used so the CJK and Latin answers agree with the
-        sqlite implementation.
+        The double keeps the same answer shape and the same paging semantics as
+        :class:`SqliteStore`; both are complete for the rows this process holds,
+        so `degraded` stays False. Python's `casefold()` is used so the CJK and
+        Latin answers agree with the sqlite implementation.
+
+        Keyset anchor: the walk is newest-first over `_part_order`, so a part's
+        position in that list stands in for `parts.rowid` (`rowid = index + 1`)
+        and the cursor resumes strictly after it. `epoch` is the part count:
+        appending a part changes it, so a cursor from before the write is
+        reported as `index_changed` instead of being resumed over a corpus whose
+        ordering it no longer describes.
         """
         needle = str(query or "").strip()
         capped = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
+        empty = {
+            "items": [],
+            "has_more": False,
+            "degraded": False,
+            "degraded_reason": None,
+            "restarted": False,
+            "restart_reason": None,
+            "cursor": None,
+        }
         if not needle:
-            return {"items": [], "has_more": False, "degraded": False}
+            return empty
+        mode = self.search_mode
+        epoch = f"0:{len(self._part_order)}"
+        restarted = False
+        restart_reason = None
+        after_rowid: int | None = None
+        if cursor is not None:
+            parsed = _parse_search_cursor(cursor)
+            if parsed is None:
+                restarted, restart_reason = True, SEARCH_RESTART_UNREADABLE
+            elif parsed["query"] != needle:
+                restarted, restart_reason = True, SEARCH_RESTART_QUERY_CHANGED
+            elif parsed["mode"] != mode or parsed["epoch"] != epoch:
+                restarted, restart_reason = True, SEARCH_RESTART_INDEX_CHANGED
+            else:
+                after_rowid = parsed["rowid"]
+
         folded = needle.casefold()
-        rows = []
+        rows: list[dict[str, Any]] = []
+        representatives: list[dict[str, Any]] = []
+        seen: set[str] = set()
         # Newest first: `_part_order` is insertion order, so walk it backwards.
-        for part_id in reversed(self._part_order):
+        for position, part_id in enumerate(reversed(self._part_order), start=1):
+            rowid = len(self._part_order) - position + 1
             part = self.parts[part_id]
             if part.get("type") != "text":
                 continue
@@ -2827,18 +3168,43 @@ class MemoryStore:
                 continue
             if folded not in text.casefold():
                 continue
-            rows.append(
+            message_id = part.get("message_id")
+            if message_id in seen:
+                # One row per message, like the SQL's ROW_NUMBER(): the newest
+                # matching part wins. This pass covers the **whole** match set,
+                # not just the page: picking per page would let a message whose
+                # older part sorts after the page break appear a second time.
+                continue
+            seen.add(message_id)
+            representatives.append(
                 {
                     "session": part.get("session"),
-                    "message_id": part.get("message_id"),
+                    "message_id": message_id,
                     "body": text,
                     "rank": 0.0,
+                    "rowid": rowid,
                 }
             )
-            if len(rows) > capped * _SEARCH_CANDIDATE_FACTOR:
-                break
-        items, has_more = _merge_search_hits(rows, capped)
-        return {"items": items, "has_more": has_more, "degraded": False}
+        rows = [row for row in representatives if after_rowid is None or row["rowid"] < after_rowid]
+        items, has_more, last_key = _page_search_rows(rows[: capped + 1], capped)
+        next_cursor: SearchCursor | None = None
+        if has_more and last_key is not None:
+            next_cursor = {
+                "query": needle,
+                "mode": mode,
+                "epoch": epoch,
+                "rank": last_key["rank"],
+                "rowid": last_key["rowid"],
+            }
+        return {
+            "items": items,
+            "has_more": has_more,
+            "degraded": False,
+            "degraded_reason": None,
+            "restarted": restarted,
+            "restart_reason": restart_reason,
+            "cursor": next_cursor,
+        }
 
     # parts
     async def upsert_part(self, row: dict[str, Any]) -> None:

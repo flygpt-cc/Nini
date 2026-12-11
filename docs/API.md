@@ -2343,13 +2343,14 @@ daemon 重启后照旧生效（引擎在每回合开始时从库里读一次）�
 必须问持有完整历史的机器——就是 daemon 自己。
 
 ```
-GET /api/search?q=<关键词>&limit=<1..50>      Authorization: Bearer <token>
+GET /api/search?q=<关键词>&limit=<1..50>&cursor=<上一页的 cursor>   Authorization: Bearer <token>
 ```
 
 | 参数 | 说明 |
 | --- | --- |
 | `q` | 必填。去空白后为空 → `400 invalid_query`（不做「空查询返回全库」的傻事） |
 | `limit` | 可选，默认 20，上限 50，**钳制**不报错（`0`/负数 → 1） |
+| `cursor` | 可选。上一页响应里的 `cursor` 原样带回。缺省/空串 = 正常第一页；带了但不认（另一条查询、索引变过、解不开）→ 从第一页重来并带 `restarted: true` |
 
 响应：
 
@@ -2359,9 +2360,27 @@ GET /api/search?q=<关键词>&limit=<1..50>      Authorization: Bearer <token>
     { "sessionId": "ses_…", "messageId": "msg_…", "snippet": "…上下文片段…", "score": 0.83 }
   ],
   "hasMore": true,
-  "degraded": false
+  "degraded": true,
+  "cursor": "eyJlcG9jaCI6IjIxMDAwMDoyMTAwMDAiLCJtb2RlIjoiZnRzNSIsInF1ZXJ5IjoiXHU0ZWE0XHU0ZWQ4XHU1NmRlXHU2MmE1IiwicmFuayI6LTEuMTI1NzAxNjA1NTM0NTI1N2UtMDYsInJvd2lkIjo0MiwidiI6Mn0",
+  "degradedReason": "short_query",
+  "restarted": true,
+  "restartReason": "index_changed"
 }
 ```
+
+上例把四件「可选」的事一次列全了（真实一页不会既是 `short_query` 又 `restarted/index_changed`
+——这里只是为了把字段形状写在一处）。游标解开是
+`{"v":2,"query":"交付回报","mode":"fts5","epoch":"210000:210000","rank":-1.1257016055345257e-06,"rowid":42}`
+——**这是实现细节，不是契约**：客户端只许原样回传，解析它等于把内部排序键写进 UI。
+
+`items` / `hasMore` / `degraded` 必有；其余是增量字段（老 daemon 不返回，客户端读到就用）：
+
+| 字段 | 语义 |
+| --- | --- |
+| `cursor` | 不透明续页游标（base64url(JSON)，**客户端不许解析**）。本端点**总是**带这个键：还有下一页时是字符串，最后一页是 `null`。唯一的例外是运行时根本不能翻页（适配器：`degradedReason: contract_scan`），此时是 `hasMore: true` + `cursor: null`，循环条件请写成 `hasMore && cursor` |
+| `degradedReason` | 仅在 `degraded: true` 时出现，说明为什么没走索引：`short_query`（trigram 3 字符下限，短查询按设计走 LIKE）、`no_fts5`（这个 SQLite 构建没有 fts5）、`like_fallback`（索引查询报错，这一页降级为 LIKE）、`contract_scan`（适配器模式，只有契约 9 方法的运行时，改走有界扫描）、`unavailable`（库里没有 `parts` 表） |
+| `restarted` | 只在**带了 cursor 但用不上**时出现（`true`）。含义是「这一页是第一页，把已渲染的先清掉重画」；空/缺省 cursor 是正常第一页，**不会**出现这个字段 |
+| `restartReason` | 与 `restarted` 同时出现：`query_changed`（游标属于另一条查询）、`index_changed`（索引重建/新增了正文，bm25 分数不可比）、`cursor_unreadable`（解不开、被截断、格式版本不符）、`cursor_unsupported`（运行时没有可翻页的 `search_messages`，如适配器） |
 
 ### 25.1 查什么、不查什么
 
@@ -2383,33 +2402,70 @@ FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂�
 
 `trigram` 是 SQLite 内置分词器里唯一能做 **CJK 子串**匹配的（`unicode61` 会把
 一整串汉字当一个 token，搜「世界」永远匹配不到「你好世界」）。代价是它的 3 字符
-下限：更短的查询无法走索引，改用 `LIKE` 新→旧扫描，并回 `degraded: true`。
-运行环境的 SQLite 没有 fts5 时同样降级（**不 500**）。
+下限：更短的查询无法走索引，改用 `LIKE` 新→旧扫描，并回 `degraded: true` +
+`degradedReason: "short_query"`（Web 据此提示「关键词太短，这是慢的那条路」）。
+运行环境的 SQLite 没有 fts5 时同样降级（**不 500**），理由是 `no_fts5`。
 
 ### 25.3 作用域
 
-路由只有 `q` / `limit` 两个入参：没有 `path` / `root` / `db` / `session`，
+路由只有 `q` / `limit` / `cursor` 三个入参：没有 `path` / `root` / `db` / `session`，
 调用方无法把搜索指向另一个 `$NINI_HOME`、另一个 OS 账号的库或另一台机器；请求也
-不会被中继聚合到别的机器。鉴权与其它 `/api/**` 一致（`TokenAuthMiddleware`，
-缺 token → 401）。
+不会被中继聚合到别的机器。`cursor` 是同一条查询在**本 daemon 索引**里的位置，不是一个
+「从哪儿读」的地址——认不出来时它只会让这一页变成第一页（`restarted`），不会去别处取数。
+鉴权与其它 `/api/**` 一致（`TokenAuthMiddleware`，缺 token → 401）。
 
 ### 25.4 实测
 
 | 场景 | p50 | p95 |
 | --- | --- | --- |
-| 5 000 条消息，FTS 命中 | 1.7 ms | **5.7 ms** |
+| 5 000 条消息，FTS 命中（`limit=20`，T669 分页语句） | 3.8 ms | **7.0 ms** |
+| 同上，翻到第 6 页（keyset 续页，深度无关） | 6.9 ms | 7.0 ms |
+| 1 字符 CJK（LIKE 降级） | 6.9 ms | — |
 | 50 000 条消息，命中全部文档的最坏查询 | 1.7 ms | 39.9 ms |
 | 真实库副本（19 270 条可索引正文，1.2 GB） | 0.3–1.6 ms | — |
 | 真实库副本，2 字符 CJK（LIKE 降级） | 22–41 ms | — |
 
+第 1 页与第 6 页同一量级是 keyset 的定义性质（没有 `OFFSET` 起身成本）：只要命中集合
+不变，第 N 页的代价与第 1 页相同。5000 条那张表比旧语句（1.7 / 5.7 ms）略高，
+差在 `ROW_NUMBER()` 取「每条消息最好的那行」——换来的是**消息不会横跨页边界重复**。
+
 真实库副本首次打开（v6→v9 迁移 + 回填 210 k 条 part）耗时 **4.9 s**，文件增长约
 7%（1283 MB → 1370 MB）；第二次打开 0.00 s（`search_index_meta` 记录了已回填的
 `rowid` 高水位）。已知边界：在 210 k 条 **每条都命中** 的极端查询上 p95 约 283 ms
-——`bm25` 要对全部命中排序，这是排序权重层面的取舍，未做优化（见 §25.5）。
+——`bm25` 要对全部命中排序，这是排序权重层面的取舍，未做优化（见 §25.6）。
 
-### 25.5 未做
+### 25.5 翻页游标（keyset，无 OFFSET）
 
-- 分页游标（`hasMore` 只表示「还有」，没有 `before`/`next`）；
+`hasMore` 只说「还有」，`cursor` 说「从哪接着翻」。翻页是**keyset**，不是 `OFFSET`：
+偏移量越翻越慢，而且在索引被写入时会重复或漏掉行。
+
+- 排序键 = `(bm25 rank ASC, parts.rowid ASC)`。**rowid 不是可选的**：bm25 打平时它才是
+  唯一的次序——实测 80 条命中只有 18 个不同的 bm25 值，只按 `rank` 续页会把整个平局组
+  丢掉或重复。`rowid` 每行唯一，所以 `(rank, rowid)` 是全序。
+- 续页条件是严格`(rank > ?) OR (rank = ? AND rowid > ?)`；`rank = ?` 的等值比较在
+  IEEE-754 double 上往返无损（游标里的 float 由 Python `repr` 序列化）。
+- **一条消息一页只出现一次**：一条消息可能有多个命中的 text part（回合中途追加的通知）。
+  SQL 用 `ROW_NUMBER() OVER (PARTITION BY message_id ORDER BY rank, rowid)` 先取每条消息
+  最好的那行，所以消息不会横跨页边界被列两次（页内去重看不到这种情况）。
+- 降级路径同样可翻：LIKE 分支的 keyset 是 `parts.rowid DESC`（新→旧），代表行取该消息
+  **最新**的命中 part。
+- 游标绑定三样东西：**查询串**、**应答通道**（`fts5` / `like`）、**索引高水位**
+  `epoch = "<search_index_meta.built_upto>:<MAX(parts.rowid)>"`。
+  - `built_upto` 变（索引重建/回填）→ 旧游标作废；
+  - `MAX(parts.rowid)` 变（**触发器**新索引的行不会动 `built_upto`，这是两个数都要的原因）
+    → 语料变了，bm25 的 IDF / 平均文档长度跟着变，分数不可比，旧游标同样作废；
+  - 两者任一变化 → `restarted: true` + `index_changed`，回到第一页，**不静默返回错乱结果**。
+- 游标解不开（截断、手改、`v` 版本不符、字段类型不对、超长）→ 同样 `restarted` +
+  `cursor_unreadable`，HTTP 仍是 200。
+- 保证：把一条查询**分页取完**的序列与**一次性大 limit** 的序列**逐位相同**（不只是集合
+  相同）——`apps/nini-service/tests/test_search_api.py` 里有 `[10, 10, 5]` 三页并集等于全量、
+  且无重复的断言。
+- 已知边界：翻页途中**删除**一条既不是 `MAX(rowid)`、也不改 `built_upto` 的行不会被发现
+  （任何作用于变化中语料的 keyset 分页都有这一条）。真要强一致，就在一个游标生命周期内
+  不写库，或等一轮索引重建。
+
+### 25.6 未做
+
 - 跨机器聚合（一次只搜本 daemon 的库）；
 - 排序权重调优（bm25 原样，跨 part 类型不再加权）；
 - 客户端 SDK 封装（`nini-client` 尚无 `search` 方法，Web 直接打 HTTP）。

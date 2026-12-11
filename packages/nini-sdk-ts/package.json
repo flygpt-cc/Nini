@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "tsc --noEmit -p tsconfig.json && node scripts/test.mjs && node scripts/request-hygiene.test.mjs",
+    "test": "tsc --noEmit -p tsconfig.types.json && node scripts/test.mjs && node scripts/request-hygiene.test.mjs",
     "test:unit": "node scripts/test.mjs && node scripts/request-hygiene.test.mjs"
   },
   "devDependencies": {

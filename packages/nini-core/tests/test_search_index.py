@@ -68,11 +68,12 @@ async def make_store(tmp_path) -> SqliteStore:
 async def test_index_is_created_on_open(tmp_path) -> None:
     store = await make_store(tmp_path)
     assert store.search_mode == "fts5"
-    assert await store.search_messages("anything") == {
-        "items": [],
-        "has_more": False,
-        "degraded": False,
-    }
+    empty = await store.search_messages("anything")
+    # The wire-level page fields (T669) are additive; the three the store has
+    # always answered with keep their meaning, and a miss is not a degradation.
+    assert (empty["items"], empty["has_more"], empty["degraded"]) == ([], False, False)
+    assert empty["degraded_reason"] is None
+    assert empty["cursor"] is None and empty["restarted"] is False
     await store.close()
 
 
@@ -171,14 +172,169 @@ async def test_hits_are_deduped_per_message_and_capped(tmp_path) -> None:
     await store.close()
 
 
+async def test_paged_reads_are_exact_over_bm25_ties(tmp_path) -> None:
+    """`(rank, rowid)` is the keyset: tied scores must not shift between pages.
+
+    The bodies are identical, so every row scores the same bm25 — the case a
+    `rank`-only cursor gets wrong by dropping/duplicating the tie group.
+    """
+    store = await make_store(tmp_path)
+    for index in range(12):
+        await store.db.execute(
+            "INSERT INTO parts(id, message_id, session, idx, type, text, data, created_at)"
+            " VALUES(?, ?, 'ses_1', 0, 'text', '同样的正文 部署验收', '{}', 'x')",
+            (f"px{index}", f"msg_x{index}"),
+        )
+    await store.db.commit()
+
+    whole = await store.search_messages("同样", 50)
+    assert len(whole["items"]) == 12 and whole["has_more"] is False
+
+    seen: list[str] = []
+    cursor = None
+    while True:
+        page = await store.search_messages("同样", 5, cursor=cursor)
+        assert page["restarted"] is False
+        seen.extend(item["message_id"] for item in page["items"])
+        if not page["has_more"]:
+            assert page["cursor"] is None
+            break
+        assert page["cursor"] is not None
+        cursor = page["cursor"]
+
+    assert seen == [item["message_id"] for item in whole["items"]], "order must match"
+    assert len(seen) == len(set(seen)) == 12
+    await store.close()
+
+
+async def test_a_part_written_mid_paging_restarts_the_cursor(tmp_path) -> None:
+    """`MAX(parts.rowid)` is part of the epoch: triggers index writes silently."""
+    store = await make_store(tmp_path)
+    for index in range(6):
+        await store.db.execute(
+            "INSERT INTO parts(id, message_id, session, idx, type, text, data, created_at)"
+            " VALUES(?, ?, 'ses_1', 0, 'text', '翻页正文 部署验收', '{}', 'x')",
+            (f"py{index}", f"msg_y{index}"),
+        )
+    await store.db.commit()
+
+    first = await store.search_messages("翻页正文", 2)
+    assert first["has_more"] is True and first["cursor"]
+
+    await store.upsert_part(part("pz", "翻页正文 新增的一条", message_id="msg_z"))
+
+    stale = await store.search_messages("翻页正文", 2, cursor=first["cursor"])
+    assert stale["restarted"] is True
+    assert stale["restart_reason"] == "index_changed"
+    # The build mark in `search_index_meta` did **not** move (the trigger wrote
+    # the index), which is exactly why the epoch also carries MAX(rowid).
+    cursor = await store.db.execute("SELECT built_upto FROM search_index_meta WHERE source='parts'")
+    built = (await cursor.fetchone())[0]
+    assert built == 0, "a trigger-written row must not touch the back-fill high-water mark"
+    await store.close()
+
+
+async def test_duplicate_or_foreign_cursors_are_reported(tmp_path) -> None:
+    store = await make_store(tmp_path)
+    for index in range(4):
+        await store.db.execute(
+            "INSERT INTO parts(id, message_id, session, idx, type, text, data, created_at)"
+            " VALUES(?, ?, 'ses_1', 0, 'text', '游标正文 部署验收', '{}', 'x')",
+            (f"pw{index}", f"msg_w{index}"),
+        )
+    await store.db.commit()
+
+    first = await store.search_messages("游标正文", 2)
+    key = first["cursor"]
+
+    # Same query, but the index high-water mark moved (a rebuild/grow): the
+    # bm25 numbers in the cursor are no longer comparable.
+    stale_epoch = await store.search_messages("游标正文", 2, cursor={**key, "epoch": "0:0"})
+    assert (stale_epoch["restarted"], stale_epoch["restart_reason"]) == (True, "index_changed")
+
+    # A cursor from the other answering path is not a page of this one either.
+    other_mode = await store.search_messages("游标正文", 2, cursor={**key, "mode": "like"})
+    assert (other_mode["restarted"], other_mode["restart_reason"]) == (True, "index_changed")
+
+    # Another query is its own restart reason: the cursor is simply not about it.
+    wrong_query = await store.search_messages("游标正文 部署", 2, cursor=key)
+    assert (wrong_query["restarted"], wrong_query["restart_reason"]) == (
+        True,
+        "query_changed",
+    )
+
+    unknown = await store.search_messages("游标正文", 2, cursor={"query": "游标正文"})
+    assert (unknown["restarted"], unknown["restart_reason"]) == (True, "cursor_unreadable")
+
+    # An empty cursor is a normal first page, never a restart.
+    plain = await store.search_messages("游标正文", 2, cursor=None)
+    assert plain["restarted"] is False and plain["restart_reason"] is None
+    await store.close()
+
+
+async def test_memory_store_pages_without_repeating_a_message(tmp_path) -> None:
+    """The double pages like the SQL: one row per message, keyset on rowid.
+
+    The trap (and why this test exists): the message with the *newest* matching
+    part also owns an older one. De-duplicating per page would list it again
+    after the page break, so the representative has to be chosen over the whole
+    match set.
+    """
+    memory = MemoryStore()
+    await memory.open()
+    await memory.insert_session(SESSION)
+    for index in range(7):
+        message_id = f"mm{index}"
+        await memory.insert_message(
+            {
+                "id": message_id,
+                "session": "ses_1",
+                "role": "user",
+                "content": "",
+                "created_at": "2026-12-02T00:00:00+00:00",
+            }
+        )
+        await memory.upsert_part(
+            part(f"mp{index}", f"内存翻页 needle {index}", message_id=message_id)
+        )
+    await memory.upsert_part(part("mp0b", "内存翻页 needle 追记", message_id="mm0"))
+
+    whole = await memory.search_messages("内存翻页", 50)
+    assert whole["has_more"] is False and whole["cursor"] is None
+    expected = [item["message_id"] for item in whole["items"]]
+    assert len(expected) == 7
+
+    seen: list[str] = []
+    cursor = None
+    while True:
+        page = await memory.search_messages("内存翻页", 3, cursor=cursor)
+        assert page["restarted"] is False
+        seen.extend(item["message_id"] for item in page["items"])
+        if not page["has_more"]:
+            break
+        cursor = page["cursor"]
+
+    assert seen == expected, "paging must reproduce the single-page answer"
+    assert len(seen) == len(set(seen))
+    await memory.close()
+
+
 async def test_plan_is_an_index_lookup_not_a_table_scan(tmp_path) -> None:
     store = await make_store(tmp_path)
     await store.upsert_part(part("p1", "plan check"))
-    cursor = await store.db.execute("EXPLAIN QUERY PLAN " + SEARCH_MESSAGES_SQL, ('"plan"', 5))
+    # `(phrase, after_rank, after_rowid, limit)` — a first page anchors nothing
+    # (T669). The ROW_NUMBER() CTE and the keyset condition must not degrade the
+    # hit's metadata lookup into a second table walk.
+    cursor = await store.db.execute(
+        "EXPLAIN QUERY PLAN " + SEARCH_MESSAGES_SQL, ('"plan"', None, None, 5)
+    )
     plan = [str(row[3]) for row in await cursor.fetchall()]
     assert "search_parts_fts" in " | ".join(plan)
+    assert "SEARCH p USING INTEGER PRIMARY KEY" in " | ".join(plan), plan
     assert not any(line.startswith("SCAN parts") for line in plan), plan
-    cursor = await store.db.execute("EXPLAIN QUERY PLAN " + SEARCH_MESSAGES_LIKE_SQL, ("%p%", 5))
+    cursor = await store.db.execute(
+        "EXPLAIN QUERY PLAN " + SEARCH_MESSAGES_LIKE_SQL, ("%p%", None, None, 5)
+    )
     assert "SCAN parts" in " | ".join(str(row[3]) for row in await cursor.fetchall())
     await store.close()
 

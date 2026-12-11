@@ -365,6 +365,27 @@ async function startFakeHttp(options = {}) {
       if ('sessionsPinned' in options) page.pinned = options.sessionsPinned;
       return json(200, page);
     }
+    if (url.pathname === '/api/search') {
+      // `GET /api/search?q=&limit=[&cursor=]`: `nothing` yields an empty page,
+      // `searchExtras` models a newer daemon's additive fields.
+      if (url.searchParams.get('q') === 'nothing') {
+        return json(200, { items: [], hasMore: false, degraded: false });
+      }
+      const page = {
+        items: [
+          {
+            sessionId: 'ses_1',
+            messageId: 'msg_1',
+            snippet: '…deploy the gateway…',
+            score: 0.5,
+          },
+        ],
+        hasMore: url.searchParams.get('cursor') ? false : true,
+        degraded: false,
+      };
+      if (options.searchExtras) Object.assign(page, options.searchExtras);
+      return json(200, page);
+    }
     return json(404, { code: 'not_found', message: 'nope' });
   };
 
@@ -498,6 +519,118 @@ test('a page without a pinned key reports undefined, an explicit [] stays [] (§
   }
 });
 
+test('search sends q/limit and returns the contract shape (GET /api/search)', async () => {
+  const http = await startFakeHttp();
+  const client = NiniClient.direct({ baseUrl: http.baseUrl, token: 'secret' });
+  try {
+    const result = await client.search('  deploy gateway  ', { limit: 25 });
+    assert.equal(result.items.length, 1);
+    const hit = result.items[0];
+    assert.deepEqual(
+      { sessionId: hit.sessionId, messageId: hit.messageId, score: hit.score },
+      { sessionId: 'ses_1', messageId: 'msg_1', score: 0.5 },
+    );
+    assert.equal(typeof hit.snippet, 'string');
+    assert.equal(result.hasMore, true);
+    assert.equal(result.degraded, false);
+    // Optional fields stay *absent* — a daemon that predates cursors answered.
+    assert.equal('cursor' in result, false);
+    assert.equal('restarted' in result, false);
+    assert.equal('degradedReason' in result, false);
+
+    const query = http.requests.filter((r) => r.path === '/api/search').at(-1).query;
+    assert.match(query, /q=deploy\+gateway/, 'the keyword is trimmed before it goes out');
+    assert.match(query, /limit=25/);
+    assert.doesNotMatch(query, /cursor=/, 'no cursor is invented for the first page');
+
+    // An empty page is a successful answer with an empty item array.
+    const empty = await client.search('nothing');
+    assert.deepEqual(empty.items, []);
+    assert.equal(empty.hasMore, false);
+    const emptyQuery = http.requests.filter((r) => r.path === '/api/search').at(-1).query;
+    assert.doesNotMatch(emptyQuery, /limit=/, 'limit is omitted, the service picks its default');
+  } finally {
+    client.close();
+    http.close();
+  }
+});
+
+test('search passes cursor through and keeps the additive fields it is given (v-next)', async () => {
+  // The newer daemon: `cursor` / `restarted` / `restartReason` / `degradedReason`
+  // on the wire.
+  const http = await startFakeHttp({
+    searchExtras: {
+      cursor: 'CURSOR2',
+      restarted: true,
+      restartReason: 'cursor_unreadable',
+      degradedReason: 'like-scan',
+    },
+  });
+  const client = NiniClient.direct({ baseUrl: http.baseUrl, token: 'secret' });
+  try {
+    const first = await client.search('deploy', { limit: 1 });
+    assert.equal(first.cursor, 'CURSOR2');
+    assert.equal(first.restarted, true);
+    assert.equal(first.restartReason, 'cursor_unreadable');
+    assert.equal(first.degradedReason, 'like-scan');
+
+    const second = await client.search('deploy', { limit: 1, cursor: first.cursor });
+    assert.equal(second.hasMore, false, 'the last page says so');
+    const query = http.requests.filter((r) => r.path === '/api/search').at(-1).query;
+    assert.match(query, /cursor=CURSOR2/, 'the opaque cursor is sent back verbatim');
+
+    // An explicit `cursor: null` is the last page, and the key stays present so
+    // a caller can tell "cannot page" from "nothing more to page".
+    const last = await startFakeHttp({ searchExtras: { cursor: null } });
+    const lastClient = NiniClient.direct({ baseUrl: last.baseUrl, token: 'secret' });
+    try {
+      const page = await lastClient.search('deploy');
+      assert.equal('cursor' in page, true);
+      assert.equal(page.cursor, null);
+    } finally {
+      lastClient.close();
+      last.close();
+    }
+
+    // A degraded answer is a successful answer, not an error.
+    const degraded = await startFakeHttp({ searchExtras: { degraded: true } });
+    const degradedClient = NiniClient.direct({ baseUrl: degraded.baseUrl, token: 'secret' });
+    try {
+      const page = await degradedClient.search('deploy');
+      assert.equal(page.degraded, true);
+      assert.equal(page.items.length, 1);
+    } finally {
+      degradedClient.close();
+      degraded.close();
+    }
+  } finally {
+    client.close();
+    http.close();
+  }
+});
+
+test('search refuses an empty keyword before any request is sent', async () => {
+  const http = await startFakeHttp();
+  const client = NiniClient.direct({ baseUrl: http.baseUrl, token: 'secret' });
+  try {
+    for (const q of ['', '   ']) {
+      await assert.rejects(client.search(q), (error) => {
+        assert.ok(error instanceof NiniApiError);
+        assert.equal(error.code, 'invalid_query');
+        return true;
+      });
+    }
+    assert.equal(
+      http.requests.filter((r) => r.path === '/api/search').length,
+      0,
+      'the route would answer 400 invalid_query; the SDK does not spend a round trip',
+    );
+  } finally {
+    client.close();
+    http.close();
+  }
+});
+
 test('direct client sends the bearer token and unwraps {items}', async () => {
   const http = await startFakeHttp();
   const client = NiniClient.direct({ baseUrl: http.baseUrl, token: 'secret' });
@@ -620,6 +753,7 @@ test('direct and relay clients expose the same business surface', async () => {
       'health',
       'info',
       'listSessions',
+      'search',
       'createSession',
       'getSession',
       'updateSession',

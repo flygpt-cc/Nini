@@ -38,6 +38,9 @@ import type {
   PromptResult,
   PtyCreateInput,
   PtyCreateResult,
+  SearchHit,
+  SearchOptions,
+  SearchResult,
   ServerHelloData,
   ServerInfo,
   Session,
@@ -87,6 +90,44 @@ function unwrapItems<T>(body: Items<T> | T[] | unknown): T[] {
     }
   }
   return [];
+}
+
+/**
+ * `GET /api/search` body → {@link SearchResult}.
+ *
+ * `items` / `hasMore` / `degraded` are normalised (a missing flag is `false`,
+ * a missing array is `[]`); the additive fields are copied **only when the
+ * service actually sent them**, so `'cursor' in result` tells a caller whether
+ * this daemon can page (an older one simply omits the key), while a paging
+ * daemon's explicit `cursor: null` is preserved as the last page.
+ */
+function normalizeSearchResult(raw: unknown): SearchResult {
+  const record =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const items = Array.isArray(raw)
+    ? (raw as SearchHit[])
+    : Array.isArray(record.items)
+      ? (record.items as SearchHit[])
+      : [];
+  const result: SearchResult = {
+    items,
+    hasMore: record.hasMore === true || record.has_more === true,
+    degraded: record.degraded === true,
+  };
+  if ('cursor' in record) {
+    result.cursor =
+      typeof record.cursor === 'string' && record.cursor.length > 0 ? record.cursor : null;
+  }
+  if (typeof record.restarted === 'boolean') result.restarted = record.restarted;
+  if (typeof record.restartReason === 'string' && record.restartReason) {
+    result.restartReason = record.restartReason;
+  }
+  if (typeof record.degradedReason === 'string' && record.degradedReason) {
+    result.degradedReason = record.degradedReason;
+  }
+  return result;
 }
 
 function normalizeFileTree(raw: unknown, path: string, depth: number): FileTree {
@@ -264,6 +305,51 @@ export class NiniClient {
     }
     Object.defineProperties(page, descriptors);
     return page;
+  }
+
+  /**
+   * `GET /api/search?q=&limit=[&cursor=]` — full-text search over every
+   * transcript the daemon holds (`nini.db` under its `NINI_HOME`).
+   *
+   * ```ts
+   * let page = await client.search('deploy gateway', { limit: 25 });
+   * while (page.hasMore && page.cursor) page = await client.search(q, { cursor: page.cursor });
+   * ```
+   *
+   * Scope is structural: the route takes the keyword (and paging) and nothing
+   * else, so a search can never be aimed at another home or another machine.
+   * The service clamps `limit` into `1..50` (default 20); pass a value and let
+   * it decide rather than duplicating the bounds here.
+   *
+   * `cursor` / `restarted` / `degradedReason` are **optional** (additive
+   * fields): an older service does not send them, and a key the service omitted
+   * stays *absent* from the result. A paging daemon always includes `cursor`
+   * and sends `null` on the last page, so `while (page.hasMore && page.cursor)`
+   * is the loop; `degraded` means the answer came from a bounded scan, so
+   * `hasMore === false` is not proof that nothing else matches.
+   */
+  async search(
+    q: string,
+    opts: SearchOptions = {},
+    options?: RequestOptions,
+  ): Promise<SearchResult> {
+    const query = (q ?? '').trim();
+    if (!query) {
+      // The route answers `400 invalid_query`; fail here, before the round trip
+      // (a full-history dump behind a search URL is exactly what it refuses).
+      throw new NiniApiError(400, 'invalid_query', '搜索关键词不能为空');
+    }
+    const params = new URLSearchParams({ q: query });
+    if (opts.limit !== undefined && opts.limit !== null) {
+      params.set('limit', String(opts.limit));
+    }
+    if (opts.cursor) params.set('cursor', opts.cursor);const raw = await this.transport.request<unknown>(
+      'GET',
+      `/api/search?${params.toString()}`,
+      undefined,
+      options,
+    );
+    return normalizeSearchResult(raw);
   }
 
   /** `POST /api/sessions`. */

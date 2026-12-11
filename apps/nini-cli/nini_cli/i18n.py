@@ -649,6 +649,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "cli.help.status": ("查看 daemon 健康状态与信息。", "Show daemon health and info."),
     "cli.help.ls": ("列出会话。", "List sessions."),
+    "cli.help.search": (
+        "在全部会话正文里全文搜索（服务端索引）。",
+        "Full-text search across every session transcript (server side).",
+    ),
     "cli.help.new": ("新建一个会话。", "Create a session."),
     "cli.help.run": ("发送一条 prompt 并流式接收回复。", "Send one prompt and stream the reply."),
     "cli.help.attach": ("接入一个会话并对话。", "Attach to a session and chat."),
@@ -1195,6 +1199,52 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.sessions.empty": (
         '还没有会话 —— 用 `nini new` 或 `nini run "..."` 建一个',
         'no sessions yet — create one with `nini new` or `nini run "..."`',
+    ),
+    # ------------------------------------------------------------- CLI: search
+    "cli.search.empty": (
+        "没有匹配「{query}」的内容（已搜索全部会话正文）",
+        "no matches for “{query}” (searched every session transcript)",
+    ),
+    "cli.search.badQuery": (
+        "关键词不能为空：`nini search \"部署网关\"`",
+        'the query must not be empty: `nini search "deploy gateway"`',
+    ),
+    "cli.search.unauthorized": (
+        "服务拒绝了 token（HTTP 401）—— CLI 与 service 必须读同一个 NINI_HOME/工作区",
+        "the service rejected the token (HTTP 401) — the CLI and the service must "
+        "read the same NINI_HOME/workspace",
+    ),
+    "cli.search.failed": (
+        "搜索失败（HTTP {status}）：{detail}",
+        "search failed (HTTP {status}): {detail}",
+    ),
+    "cli.search.badBody": (
+        "服务返回了无法解析的搜索响应（不是 JSON 对象）",
+        "the service returned an unparseable search response (not a JSON object)",
+    ),
+    "cli.search.degraded": (
+        "服务端降级：没有全文索引，结果来自有界扫描",
+        "degraded: no full-text index; results come from a bounded scan",
+    ),
+    "cli.search.degradedWhy": (
+        "服务端降级：{reason}",
+        "degraded: {reason}",
+    ),
+    "cli.search.restarted": (
+        "服务端重启过搜索索引，本次结果可能不完整",
+        "the service restarted its search index; these results may be incomplete",
+    ),
+    "cli.search.restartedWhy": (
+        "服务端重置了搜索结果（原因：{reason}），请从第一页重新渲染",
+        "the service reset the result set ({reason}); re-render from the first page",
+    ),
+    "cli.search.more": (
+        "还有更多结果：加 --cursor {cursor} 看下一页",
+        "more results: pass --cursor {cursor} for the next page",
+    ),
+    "cli.search.moreNoCursor": (
+        "还有更多结果：这台 daemon 不支持翻页，调大 --limit（上限 {max}）",
+        "more results: this daemon cannot page; raise --limit (max {max})",
     ),
     "cli.provider.imported": (
         "导入完成（{source}）：{added} 新增 / {updated} 更新 / {skipped} 跳过 · {models} 个模型",

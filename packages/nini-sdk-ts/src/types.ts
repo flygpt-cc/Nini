@@ -271,6 +271,64 @@ export interface ListSessionsOptions {
   before?: string | null;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Transcript search (`GET /api/search`)                                      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One hit from `GET /api/search`: the message a keyword landed in, plus one
+ * character-safe line of context around the match (`snippet`, never cut
+ * mid-codepoint) and its relevance `score`.
+ */
+export interface SearchHit {
+  sessionId: string;
+  messageId: string;
+  snippet: string;
+  score: number;
+  [key: string]: unknown;
+}
+
+export interface SearchOptions {
+  /**
+   * Page size. Omitted → the service's default (20). The service clamps
+   * `1..50` (0/negative → 1), the same rule the CLI applies before asking.
+   */
+  limit?: number;
+  /**
+   * Opaque cursor from an earlier page's `cursor`. Omit for the first page.
+   * A service that predates cursors ignores it and answers the first page.
+   */
+  cursor?: string;
+}
+
+/**
+ * Body of `GET /api/search?q=&limit=[&cursor=]` (daemon-side transcript index).
+ *
+ * `items` / `hasMore` / `degraded` are always on the wire. The rest is
+ * **additive and optional** (a newer service ships them, an older one does not):
+ * read them when present, never require them. `degraded` means the answer came
+ * from a bounded scan (no FTS5 index) rather than the full-text index, so
+ * `hasMore: false` is not proof that nothing else matches.
+ */
+export interface SearchResult {
+  items: SearchHit[];
+  hasMore: boolean;
+  degraded: boolean;
+  /**
+   * Opaque next-page cursor. A paging service always includes the key and sends
+   * `null` when this is the last page; a service that predates cursors omits it
+   * entirely, so absence means "this daemon cannot page", never "last page".
+   */
+  cursor?: string | null;
+  /** True when the service restarted its index and this answer may be partial. */
+  restarted?: boolean;
+  /** Why the service restarted (`cursor_unreadable`, `cursor_unsupported`…). */
+  restartReason?: string;
+  /** Why the answer is `degraded` (e.g. `like_scan`); absent when not degraded. */
+  degradedReason?: string;
+  [key: string]: unknown;
+}
+
 export interface CreateSessionInput {
   title?: string;
   cwd?: string;

@@ -30,6 +30,8 @@ from nini_service.search_api import (
     SEARCH_MAX_LIMIT,
     SNIPPET_AFTER,
     SNIPPET_BEFORE,
+    decode_cursor,
+    encode_cursor,
     snippet,
 )
 
@@ -228,6 +230,8 @@ def test_short_query_degrades_to_like(tmp_path: Path, workspace: Path) -> None:
             body = (await api.get("/api/search", params={"q": "世界"})).json()
             assert [item["messageId"] for item in body["items"]] == ["msg_1"]
             assert body["degraded"] is True, "a LIKE answer must say it is not index-backed"
+            # T669: not just "degraded" — the client is told *why* it is slow.
+            assert body["degradedReason"] == "short_query"
 
     asyncio_run(scenario())
 
@@ -250,6 +254,10 @@ def test_index_failure_degrades_instead_of_500(
             body = (await api.get("/api/search", params={"q": "without an index"})).json()
             assert [item["messageId"] for item in body["items"]] == ["msg_1"]
             assert body["degraded"] is True
+            # No fts5 at all is a different story from a short query: the client
+            # must be able to tell "no index on this build" apart from "type 3
+            # characters".
+            assert body["degradedReason"] == "no_fts5"
 
     asyncio_run(scenario())
 
@@ -293,9 +301,12 @@ def test_query_plan_uses_the_fts_index(tmp_path: Path, workspace: Path) -> None:
         async with core_harness(workspace, tmp_path / "home") as (_api, runtime):
             await seed(runtime, "ses_1", "msg_1", "plan assertion deploy")
             db = runtime.store.db
+            # T669: the paged statement takes `(phrase, after_rank, after_rowid,
+            # limit)`; a first page binds no anchor. The keyset condition and the
+            # ROW_NUMBER() CTE must not turn the rowid join into a table walk.
             cursor = await db.execute(
                 "EXPLAIN QUERY PLAN " + store_module.SEARCH_MESSAGES_SQL,
-                ('"plan assertion"', 20),
+                ('"plan assertion"', None, None, 20),
             )
             plan = [str(row[3]) for row in await cursor.fetchall()]
             joined = " | ".join(plan)
@@ -308,12 +319,20 @@ def test_query_plan_uses_the_fts_index(tmp_path: Path, workspace: Path) -> None:
             # The degraded statement is the contrast: an unanchored LIKE cannot
             # seek, which is exactly why it is the fallback and not the default.
             cursor = await db.execute(
-                "EXPLAIN QUERY PLAN " + store_module.SEARCH_MESSAGES_LIKE_SQL, ("%deploy%", 20)
+                "EXPLAIN QUERY PLAN " + store_module.SEARCH_MESSAGES_LIKE_SQL,
+                ("%deploy%", None, None, 20),
             )
             like_plan = " | ".join(str(row[3]) for row in await cursor.fetchall())
             assert "SCAN parts" in like_plan, like_plan
 
     asyncio_run(scenario())
+
+
+def test_the_paged_statements_never_use_offset(tmp_path: Path, workspace: Path) -> None:
+    """Keyset only: an `OFFSET` walk gets slower per page and can repeat rows."""
+    store_module = pytest.importorskip("nini_core.store")
+    for sql in (store_module.SEARCH_MESSAGES_SQL, store_module.SEARCH_MESSAGES_LIKE_SQL):
+        assert "OFFSET" not in sql.upper(), sql
 
 
 def test_p95_latency_under_200ms_for_5k_messages(tmp_path: Path, workspace: Path) -> None:
@@ -422,6 +441,328 @@ def test_contract_only_runtime_falls_back_to_a_bounded_scan(
         body = client.get("/api/search", params={"q": "adapter-only-needle"}).json()
         assert [item["sessionId"] for item in body["items"]], body
         assert body["degraded"] is True, "a contract scan is not index-backed"
+        assert body["degradedReason"] == "contract_scan"
+
+        # The scan cannot be continued. A cursor handed to it must not be
+        # ignored silently: the client is told this is page 1 again.
+        stale = encode_cursor(
+            {
+                "query": "adapter-only-needle",
+                "mode": "memory",
+                "epoch": "0:1",
+                "rank": 0.0,
+                "rowid": 1,
+            }
+        )
+        restarted = client.get(
+            "/api/search",
+            params={"q": "adapter-only-needle", "cursor": stale},
+        ).json()
+        assert restarted["restarted"] is True
+        assert restarted["restartReason"] == "cursor_unsupported"
+        assert restarted["cursor"] is None
+
+
+# --------------------------------------------------------------- paging (T669)
+async def _page_all(
+    api: Any, query: str, limit: int, *, cursor: Any = None, max_pages: int = 40
+) -> list[dict[str, Any]]:
+    """Follow `cursor` until `hasMore` is False, asserting the invariant on the way."""
+    seen: list[dict[str, Any]] = []
+    while True:
+        params: dict[str, Any] = {"q": query, "limit": limit}
+        if cursor:
+            params["cursor"] = cursor
+        body = (await api.get("/api/search", params=params)).json()
+        assert "restarted" not in body, body
+        assert body["hasMore"] is (body["cursor"] is not None), body
+        seen.extend(body["items"])
+        cursor = body["cursor"]
+        max_pages -= 1
+        if not body["hasMore"]:
+            return seen
+        assert max_pages > 0, "paging did not terminate"
+
+
+def test_three_pages_cover_the_result_exactly(tmp_path: Path, workspace: Path) -> None:
+    """Page 3-of-3 ∪ page 2 ∪ page 1 == one big page — no gap, no duplicate.
+
+    The seeded bodies are *identical* on purpose: that is where bm25 ties, and
+    a pager that resumes on `rank` alone drops the rest of a tie group.
+    """
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            for index in range(25):
+                await seed(runtime, "ses_1", f"msg_{index:03d}", f"批量消息 第 {index} 条")
+
+            whole = (
+                await api.get("/api/search", params={"q": "批量消息", "limit": SEARCH_MAX_LIMIT})
+            ).json()
+            assert whole["hasMore"] is False, "25 hits must fit one maximum-size page"
+            expected = _ids(whole)
+            assert len(expected) == 25
+
+            paged = await _page_all(api, "批量消息", 10)
+            ids = [item["messageId"] for item in paged]
+            assert len(ids) == len(set(ids)), f"duplicate across pages: {ids}"
+            assert set(ids) == set(expected), (ids, expected)
+            # Same *order*, too: keyset paging must reproduce the single-shot
+            # ranking, not merely the same set.
+            assert ids == expected, (ids, expected)
+
+            # Spelled out as three pages so the count is a fact, not a guess.
+            first = (await api.get("/api/search", params={"q": "批量消息", "limit": 10})).json()
+            second = (
+                await api.get(
+                    "/api/search",
+                    params={"q": "批量消息", "limit": 10, "cursor": first["cursor"]},
+                )
+            ).json()
+            third = (
+                await api.get(
+                    "/api/search",
+                    params={"q": "批量消息", "limit": 10, "cursor": second["cursor"]},
+                )
+            ).json()
+            assert [len(page["items"]) for page in (first, second, third)] == [10, 10, 5]
+            assert [page["hasMore"] for page in (first, second, third)] == [True, True, False]
+            union = _ids(first) + _ids(second) + _ids(third)
+            assert len(union) == 25 and set(union) == set(expected)
+
+    asyncio_run(scenario())
+
+
+def test_a_message_with_two_matching_parts_is_never_repeated_across_pages(
+    tmp_path: Path, workspace: Path
+) -> None:
+    """One message, two matching parts: the message appears once, on one page.
+
+    Per-page de-duplication cannot see this: the second part sorts *after* the
+    page boundary the first part created. The statement keeps one row per
+    message, so a message can never straddle a break.
+    """
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            for index in range(6):
+                await seed(runtime, "ses_1", f"msg_{index:03d}", f"批量消息 第 {index} 条")
+            # `msg_003` gets a second matching text part (a notice appended
+            # mid-turn), written straight into `parts` so it lands on a later
+            # rowid than everything above.
+            await runtime.store.db.execute(
+                "INSERT INTO parts(id, message_id, session, idx, type, text, data, created_at)"
+                " VALUES('msg_003_p1', 'msg_003', 'ses_1', 1, 'text', '批量消息 追记', '{}', ?)",
+                (CREATED_AT,),
+            )
+            await runtime.store.db.commit()
+
+            ids = [item["messageId"] for item in await _page_all(api, "批量消息", 2)]
+            assert sorted(ids) == [f"msg_{index:03d}" for index in range(6)], ids
+            assert len(ids) == len(set(ids)), ids
+
+    asyncio_run(scenario())
+
+
+def test_a_new_message_mid_paging_restarts_instead_of_misordering(
+    tmp_path: Path, workspace: Path
+) -> None:
+    """A write mid-paging makes old rank anchors incomparable → page 1 again.
+
+    bm25 scores depend on the whole corpus (IDF, average document length), so
+    after an insert every score moves: resuming on the old `(rank, rowid)`
+    would silently skip hits. The daemon must say `restarted`, not pretend.
+    """
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            for index in range(12):
+                await seed(runtime, "ses_1", f"msg_{index:03d}", f"批量消息 第 {index} 条")
+
+            first = (await api.get("/api/search", params={"q": "批量消息", "limit": 5})).json()
+            assert first["hasMore"] is True and first["cursor"]
+
+            await seed(runtime, "ses_9", "msg_new", "批量消息 翻页途中新增的一条")
+
+            stale = (
+                await api.get(
+                    "/api/search",
+                    params={"q": "批量消息", "limit": 5, "cursor": first["cursor"]},
+                )
+            ).json()
+            assert stale["restarted"] is True, stale
+            assert stale["restartReason"] == "index_changed"
+            # Page 1 again — and it must be *exactly* what a fresh call answers,
+            # including the row that arrived mid-paging.
+            fresh = (await api.get("/api/search", params={"q": "批量消息", "limit": 5})).json()
+            assert _ids(stale) == _ids(fresh)
+            assert len(stale["items"]) == 5
+            assert stale["cursor"] and stale["cursor"] != first["cursor"]
+
+    asyncio_run(scenario())
+
+
+def test_a_broken_index_query_falls_back_to_like_and_says_so(
+    tmp_path: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A query-time index failure degrades that page instead of 500-ing.
+
+    The DDL path already covers "this build has no fts5"; this is the other
+    half — an index that *exists* but cannot answer (a corrupted/malformed
+    index image). The page comes from the LIKE scan and names itself
+    `like_fallback`, so "slow" is explained rather than mysterious.
+    """
+    store_module = pytest.importorskip("nini_core.store")
+    import sqlite3
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            await seed(runtime, "ses_1", "msg_1", "索引坏了也要能搜 deploy gateway")
+            original = store_module.SqliteStore._search_rows
+
+            async def broken(self: Any, sql: str, params: tuple[Any, ...]) -> Any:
+                if sql is store_module.SEARCH_MESSAGES_SQL:
+                    raise sqlite3.OperationalError("database disk image is malformed")
+                return await original(self, sql, params)
+
+            monkeypatch.setattr(store_module.SqliteStore, "_search_rows", broken)
+            body = (await api.get("/api/search", params={"q": "deploy"})).json()
+            assert [item["messageId"] for item in body["items"]] == ["msg_1"]
+            assert body["degraded"] is True
+            assert body["degradedReason"] == "like_fallback"
+            # No cursor was supplied, so nothing "restarted": a broken index on
+            # a first page is a degradation, not a restart.
+            assert "restarted" not in body
+            # The store stops trusting the index for the rest of the process, so
+            # the *next* page of a cursor issued here still resumes.
+            assert runtime.store.search_mode == "like"
+
+    asyncio_run(scenario())
+
+
+def test_a_cursor_from_another_query_restarts(tmp_path: Path, workspace: Path) -> None:
+    """A rank belongs to a query; reusing it under another one is not a page."""
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            for index in range(8):
+                await seed(runtime, "ses_1", f"msg_a_{index}", f"部署验收 第 {index} 条")
+                await seed(runtime, "ses_2", f"msg_b_{index}", f"回滚演练 第 {index} 条")
+
+            first = (await api.get("/api/search", params={"q": "部署验收", "limit": 3})).json()
+            crossed = (
+                await api.get(
+                    "/api/search",
+                    params={"q": "回滚演练", "limit": 3, "cursor": first["cursor"]},
+                )
+            ).json()
+            assert crossed["restarted"] is True, crossed
+            assert crossed["restartReason"] == "query_changed"
+            fresh = (await api.get("/api/search", params={"q": "回滚演练", "limit": 3})).json()
+            assert _ids(crossed) == _ids(fresh)
+
+    asyncio_run(scenario())
+
+
+def test_an_unreadable_cursor_is_a_restart_not_a_500(tmp_path: Path, workspace: Path) -> None:
+    """A truncated/hand-edited cursor: 200 + `restarted`, never an error page."""
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            for index in range(5):
+                await seed(runtime, "ses_1", f"msg_{index:03d}", f"批量消息 第 {index} 条")
+
+            fresh = (await api.get("/api/search", params={"q": "批量消息", "limit": 2})).json()
+            for junk in ("not-a-cursor", "eyJ2IjoyfQ", fresh["cursor"][:-6], "é" * 8, "A" * 5000):
+                response = await api.get(
+                    "/api/search", params={"q": "批量消息", "limit": 2, "cursor": junk}
+                )
+                assert response.status_code == 200, (junk, response.text)
+                body = response.json()
+                assert body["restarted"] is True, (junk, body)
+                assert body["restartReason"] == "cursor_unreadable", (junk, body)
+                assert _ids(body) == _ids(fresh), junk
+
+    asyncio_run(scenario())
+
+
+def test_an_empty_cursor_is_a_normal_first_page(tmp_path: Path, workspace: Path) -> None:
+    """`cursor=""` is not a restart: an absent cursor must leave `restarted` undefined."""
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            await seed(runtime, "ses_1", "msg_1", "唯一的命中 交付回报")
+            for params in ({"cursor": ""}, {"cursor": "   "}, {}):
+                body = (await api.get("/api/search", params={"q": "交付回报", **params})).json()
+                assert "restarted" not in body, body
+                assert "restartReason" not in body, body
+                assert body["cursor"] is None and body["hasMore"] is False
+
+    asyncio_run(scenario())
+
+
+def test_a_short_query_pages_through_the_like_scan(tmp_path: Path, workspace: Path) -> None:
+    """Trigram's 3-character floor must not cost paging (T669 #3).
+
+    A two-character CJK query takes the LIKE path — keyset on `parts.rowid`
+    descending — and still resumes, still without gaps or repeats.
+    """
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            for index in range(9):
+                await seed(runtime, "ses_1", f"msg_{index:03d}", f"你好世界 第 {index} 条")
+
+            whole = (
+                await api.get("/api/search", params={"q": "世界", "limit": SEARCH_MAX_LIMIT})
+            ).json()
+            assert whole["degraded"] is True and whole["degradedReason"] == "short_query"
+            expected = _ids(whole)
+            assert len(expected) == 9
+
+            first = (await api.get("/api/search", params={"q": "世界", "limit": 4})).json()
+            assert first["hasMore"] is True and first["cursor"]
+            second = (
+                await api.get(
+                    "/api/search", params={"q": "世界", "limit": 4, "cursor": first["cursor"]}
+                )
+            ).json()
+            third = (
+                await api.get(
+                    "/api/search", params={"q": "世界", "limit": 4, "cursor": second["cursor"]}
+                )
+            ).json()
+            assert third["hasMore"] is False and third["cursor"] is None
+            assert third["degraded"] is True and third["degradedReason"] == "short_query"
+            ids = _ids(first) + _ids(second) + _ids(third)
+            assert len(ids) == 9 and len(set(ids)) == 9, ids
+            assert set(ids) == set(expected)
+
+            # The LIKE keyset is `rowid DESC`: newest first, like the first page.
+            assert ids == expected, (ids, expected)
+
+    asyncio_run(scenario())
+
+
+def test_cursor_round_trips_its_own_envelope() -> None:
+    """The wire token is opaque base64 but a *self-consistent* envelope."""
+    page = {
+        "query": "交付回报",
+        "mode": "fts5",
+        "epoch": "1234:1250",
+        "rank": -1.1257016055345257e-06,
+        "rowid": 42,
+    }
+    token = encode_cursor(page)
+    assert token and "=" not in token and " " not in token
+    decoded, problem = decode_cursor(token)
+    assert problem is None
+    assert decoded == page, "a float rank must survive the round trip bit-exactly"
+    assert decode_cursor("") == (None, None)
+    assert decode_cursor(None) == (None, None)
+    assert decode_cursor("!!!") == (None, "cursor_unreadable")
+    # A payload from a future/older format is not silently accepted.
+    assert decode_cursor(encode_cursor({"v": 1, **page})) == (None, "cursor_unreadable")
 
 
 # ----------------------------------------------------------------- the helper

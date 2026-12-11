@@ -18,6 +18,7 @@
 | 能力 | CLI 命令 | 桌面入口（Tauri 2） | Web 控制台 | 移动端（RN） |
 | --- | --- | --- | --- | --- |
 | 会话 / 流式 | ✅ `nini ls` / `new` / `run` / `attach`；`run --json` 输出 NDJSON；需要服务时自动启动（`auto_start`，见下） | ✅ 会话列表 + 对话面板（内嵌 web） | ✅ `SessionList` + `ChatView`（WS 事件流） | ✅ `SessionsScreen` + `ChatScreen`（WS 事件流） |
+| 全文搜索（`GET /api/search`） | ✅ `nini search "<关键词>" [--limit N] [--cursor C] [--json]`（服务端索引，**不**自动启动 daemon） | ✅ 内嵌 web 的「联网搜索全部」（与 Web 同一条路径） | ✅ `SessionLocalSearch`：本地子集 + 「联网搜索全部」走 `/api/search` | ⚠️ 仅本地搜索（`apps/mobile` 无 `/api/search` 调用） |
 | 中途投递（`queue` / `steer` / `break`，契约 §36） | ✅ 运行中 `Enter` = 插话、`ctrl+x Enter` = 强制排队、`Esc`（有文本）= 打断、`↑`（空输入）取回待投递消息；芯片五态见下 | ✅ 内嵌 web 的 `Composer`：`Enter` 插话、`ctrl+Enter` 排队、`Stop`（有文本）打断、芯片切换 / 撤回 | ✅ `Composer`：`Enter` 插话、`ctrl+Enter` 排队、`Stop` 打断、`SteerChip` 切换 / 撤回 | ✅ 点发送（有草稿）插话、长按发送排队、`Stop`（有文本）打断、`SteerChip` 切换 / 撤回 |
 | 审批 | ✅ `run` / `attach` 交互式 allow/deny，以及 `a`/`t`/`A` 三种批量授权（契约 §23）；`--yes` 全放行、`--no-input` 全拒绝 | ✅ `PermissionModal` + `notification` 横幅 | ✅ `PermissionModal`（`permission.requested` → 决策） | ✅ `PermissionBar` |
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
@@ -109,6 +110,73 @@
   NDJSON 逐行输出，便于管道处理。首次使用不需要先跑 `nini serve`（见上方「自动启动」）。
 - 三端同一条 WS 事件流，事件带单调 `seq`，断线用 `since=seq` 重放。
 - 桌面端不重写协议，直接内嵌 `apps/web` 的控制台。
+
+### 全文搜索（`nini search`）
+
+端点：`GET /api/search?q=&limit=[&cursor=]`（`apps/nini-service/nini_service/search_api.py`）。
+daemon 手里是完整历史（`nini.db`），所以「搜索全部会话正文」必须问它，而不是问只加载了局部索引的
+Web 控制台。路由只收 `q` / `limit` / `cursor`，没有 `db` / `root` / `path`，因此一次搜索**不能**
+指向别的 home、别的 OS 账号或别的机器。
+
+响应（camelCase，Web / SDK / CLI 共用）：
+
+```json
+{
+  "items": [{"sessionId": "ses_…", "messageId": "msg_…", "snippet": "…deploy the gateway…", "score": 0.87}],
+  "hasMore": true,
+  "degraded": false,
+  "cursor": "eyJ2IjoxLCJ…",
+  "restarted": true,
+  "restartReason": "cursor_unreadable",
+  "degradedReason": "like_scan"
+}
+```
+
+`items` / `hasMore` / `degraded` 是**必有**字段；其余是**增量可选**字段，客户端读到就用、
+读不到不许当成错误：`cursor` 缺失 = 这台 daemon 不支持翻页，`cursor: null` = 已到最后一页，
+`restarted` 只在库/游标被重置时出现（此时把它当「从第一页重新渲染」，不是失败），
+`degraded: true` 表示没有全文索引、结果来自有界扫描（因此 `hasMore: false` 不等于「没有更多」）。
+
+```bash
+nini search "部署网关"                 # 人读：SESSION / SCORE / SNIPPET；空结果有明确文案
+nini search "deploy" --limit 50        # 页大小（默认 20）
+nini search "deploy" --cursor eyJ2…    # 上一页返回的 cursor，翻下一页
+nini search "deploy" --json            # 端点原始 payload，逐字段不改名、不丢字段
+```
+
+| 参数 | 语义 |
+| --- | --- |
+| `query` | 关键词；`nini search ""` 是**用法错误**（本地 exit 2，不发请求；服务端对空 `q` 也是 `400 invalid_query`） |
+| `-n, --limit` | 页大小。与服务端同一套钳制：省略 → 20，`0` / 负数 → 1，超过 50 → 50（CLI 先钳好再发，输出里的数字就是实际服务的数字） |
+| `--cursor` | 上一页的 `cursor`；**只在给了才发**，老 daemon 不会收到它不认识的参数 |
+| `--json` | 原样打印端点的 payload（包括 `cursor: null`、`restarted`、`degradedReason`、以及以后新增的字段）；故障时 stdout 保持为空，提示走 stderr |
+
+退出码：
+
+- `0` —— 请求成功。**空结果是成功**（有一行明确文案），不是失败；
+- `1` —— 没连上 daemon / token 被拒（401）/ HTTP 错误（提示可操作的一行 + `hint:`，
+  不打印 traceback）；
+- `2` —— 用法错误（空关键词）。
+
+**不做自动启动**：搜索是只读查询，为了查一条历史顺手拉起 daemon 是意外副作用（`nini status`
+同样不启动）。daemon 没起时给一行「怎么起」的提示并非零退出；需要自动启动的命令见上方
+「自动启动」。
+
+SDK（`packages/nini-sdk-ts`）：
+
+```ts
+const client = NiniClient.direct({ baseUrl, token });
+let page = await client.search('deploy gateway', { limit: 25 });
+while (page.hasMore && page.cursor) {
+  page = await client.search('deploy gateway', { limit: 25, cursor: page.cursor });
+}
+// page.items: {sessionId, messageId, snippet, score}[]
+```
+
+`search(q, opts?: {limit?, cursor?})` → `SearchResult`：四个命中字段是必填，`cursor` /
+`restarted` / `restartReason` / `degradedReason` 是可选（服务端没上就不出现在返回对象里，
+`'cursor' in page` 因此能区分「不能翻页」与「最后一页」）。空关键词在 SDK 层就抛
+`NiniApiError(400, 'invalid_query')`，不花一次往返。
 
 ### 中途投递（steer / queue / break）
 

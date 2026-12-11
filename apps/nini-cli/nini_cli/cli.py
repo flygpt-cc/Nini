@@ -55,6 +55,7 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("upgrade", "nini_cli.commands.upgrade", "upgrade", "cli.help.upgrade", False),
     ("status", "nini_cli.commands.status", "status", "cli.help.status", False),
     ("ls", "nini_cli.commands.sessions", "ls", "cli.help.ls", False),
+    ("search", "nini_cli.commands.search", "search", "cli.help.search", False),
     ("new", "nini_cli.commands.sessions", "new", "cli.help.new", False),
     ("run", "nini_cli.commands.run", "run", "cli.help.run", False),
     ("attach", "nini_cli.commands.attach", "attach", "cli.help.attach", False),
