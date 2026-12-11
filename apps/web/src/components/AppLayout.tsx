@@ -34,6 +34,7 @@ import { SessionList } from './SessionList';
 import { StatusPill } from './StatusPill';
 import { TerminalPanel } from './TerminalPanel';
 import { SettingsPage } from './SettingsPage';
+import { FederatedSearchPage } from './FederatedSearchPage';
 import { Toasts } from './Toasts';
 
 type Panel = PanelKind;
@@ -154,7 +155,7 @@ function clampRightWidth(width: number): number {
   return Math.min(Math.max(Math.round(width), RIGHT_WIDTH_MIN), max);
 }
 
-export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'settings' } = {}) {
+export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'settings' | 'search' } = {}) {
   const navigate = useNavigate();
   // The layout itself owns plenty of `t()` copy (top bar, tabs, toasts); the
   // root App also subscribes, but re-rendering here keeps the shell in step even
@@ -565,14 +566,18 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
               ? t('insights.title')
               : view === 'settings'
                 ? t('settings.title')
-                : (activeSession?.title ?? t('app.openSessions'))
+                : view === 'search'
+                  ? t('search.federated.title')
+                  : (activeSession?.title ?? t('app.openSessions'))
           }
         >
           {view === 'insights'
             ? t('insights.title')
             : view === 'settings'
               ? t('settings.title')
-              : (activeSession?.title ?? t('app.noSession'))}
+              : view === 'search'
+                ? t('search.federated.title')
+                : (activeSession?.title ?? t('app.noSession'))}
         </span>
 
         {/* identity: role switch + one merged identity chip (no duplicate badges) */}
@@ -674,6 +679,8 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
             <InsightsPage />
           ) : view === 'settings' ? (
             <SettingsPage onOpenPairing={() => openPairingForm()} />
+          ) : view === 'search' ? (
+            <FederatedSearchPage />
           ) : (
             <ChatView
               panel={panel}

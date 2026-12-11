@@ -58,7 +58,7 @@ export const NARROW_BAR_FORBIDDEN = ['theme', 'lang', 'model', 'brand'] as const
  * `NarrowTopBar` 本身只在窄屏渲染）。
  */
 export function showsNarrowChrome(
-  view: 'chat' | 'insights' | 'settings' | undefined,
+  view: 'chat' | 'insights' | 'settings' | 'search' | undefined,
   screen: NarrowScreen,
   tab: TabName,
 ): boolean {
@@ -69,7 +69,7 @@ export function showsNarrowChrome(
 
 /** Which of the two screens is in front. Non-chat pages always live in `chat`. */
 export function screenForView(
-  view: 'chat' | 'insights' | 'settings' | undefined,
+  view: 'chat' | 'insights' | 'settings' | 'search' | undefined,
   screen: NarrowScreen,
 ): NarrowScreen {
   return (view ?? 'chat') === 'chat' ? screen : 'chat';

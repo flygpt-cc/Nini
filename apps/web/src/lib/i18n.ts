@@ -2054,6 +2054,128 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '索引已用 {used}（无预算上限）',
     en: 'Index used {used} (no ceiling)',
   },
+  // T681-C — federated search page (multi-host). Every status is a 「这台怎么了」
+  // claim, never 「没有结果」: `partial` + `skipped` say the list is short, not empty.
+  'search.federated.title': {
+    zh: '搜索所有主机',
+    en: 'Search all hosts',
+  },
+  'search.federated.placeholder': {
+    zh: '在每台主机上搜同一句话',
+    en: 'Search the same phrase on every host',
+  },
+  'search.federated.submit': {
+    zh: '合并搜索',
+    en: 'Merged search',
+  },
+  'search.federated.heading': {
+    zh: '合并结果',
+    en: 'Merged results',
+  },
+  'search.federated.hostCount': {
+    zh: '{count} 台',
+    en: '{count} hosts',
+  },
+  'search.federated.statusBar': {
+    zh: '主机状态',
+    en: 'Host status',
+  },
+  'search.federated.status.ok': {
+    zh: '正常',
+    en: 'OK',
+  },
+  'search.federated.status.unavailable': {
+    zh: '不可用',
+    en: 'Unavailable',
+  },
+  'search.federated.status.exhausted': {
+    zh: '仅单页扫描',
+    en: 'Single-page scan',
+  },
+  'search.federated.status.truncated': {
+    zh: '已截断',
+    en: 'Truncated',
+  },
+  'search.federated.status.timeout': {
+    zh: '超时',
+    en: 'Timed out',
+  },
+  'search.federated.status.unsupported': {
+    zh: '不支持',
+    en: 'Unsupported',
+  },
+  'search.federated.status.unauthorized': {
+    zh: '未授权',
+    en: 'Unauthorized',
+  },
+  'search.federated.status.offline': {
+    zh: '离线',
+    en: 'Offline',
+  },
+  'search.federated.status.stuck': {
+    zh: '翻页失效',
+    en: 'Stuck',
+  },
+  'search.federated.status.error': {
+    zh: '出错',
+    en: 'Error',
+  },
+  'search.federated.degraded': {
+    zh: '{status}（降级：{reason}）',
+    en: '{status} (degraded: {reason})',
+  },
+  'search.federated.degraded.short_query': {
+    zh: '关键词过短',
+    en: 'short query',
+  },
+  'search.federated.degraded.no_fts5': {
+    zh: '无全文索引',
+    en: 'no full-text index',
+  },
+  'search.federated.degraded.like_fallback': {
+    zh: '回退子串匹配',
+    en: 'substring fallback',
+  },
+  'search.federated.partial': {
+    zh: '部分结果：有主机没有完整作答，下面的空窗说明了缺的是哪台、哪段时间。',
+    en: 'Partial results: some hosts did not answer fully. The gaps below say which host and which time range is missing.',
+  },
+  'search.federated.skipped': {
+    zh: '缺数据：{host} 在 {from} 到 {to} 之间的结果缺失（这是「没取到」，不是「没有结果」）。',
+    en: 'Missing data: results from {host} between {from} and {to} were not retrieved (this is "not fetched", not "no results").',
+  },
+  'search.federated.edgeNewest': {
+    zh: '最新',
+    en: 'the newest',
+  },
+  'search.federated.duplicates': {
+    zh: '更早的页可能会出现重复（已隐藏 {suppressed} 条重复，另有 {dropped} 条旧摘要被淘汰）。',
+    en: 'Earlier pages may repeat (hid {suppressed} duplicate(s); {dropped} old digest(s) evicted).',
+  },
+  'search.federated.empty': {
+    zh: '各台都没有匹配。',
+    en: 'No matches on any host.',
+  },
+  'search.federated.loading': {
+    zh: '合并中…',
+    en: 'Merging…',
+  },
+  'search.federated.more': {
+    zh: '加载更多',
+    en: 'Load more',
+  },
+  'search.federated.error': {
+    zh: '合并搜索失败：{reason}',
+    en: 'Federated search failed: {reason}',
+  },
+  'search.federated.needHosts': {
+    zh: '还没有配置多台主机（至少两台才合并）。',
+    en: 'No multi-host setup yet (merging needs at least two hosts).',
+  },
+  'search.federated.open': {
+    zh: '搜索所有主机（合并）',
+    en: 'Search all hosts (merged)',
+  },
   'session.local.synced': {
     zh: '本地已同步 {count} 个会话',
     en: '{count} sessions synced locally',

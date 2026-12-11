@@ -38,7 +38,7 @@ function Connecting({ label }: { label: string }) {
 }
 
 /** Boots the connection (mock or saved live config) and guards the console route. */
-function Shell({ view }: { view: 'chat' | 'insights' | 'settings' }) {
+function Shell({ view }: { view: 'chat' | 'insights' | 'settings' | 'search' }) {
   const [params] = useSearchParams();
   // `?mock=1` must work with the plain query string (what users type), not only
   // with router-owned search params, so check both.
@@ -152,6 +152,8 @@ export default function App() {
         {/* T658 — Settings is a page: deep-linkable, and the browser's back
             button leaves it exactly like any other route in the console. */}
         <Route path="/settings" element={<Shell view="settings" />} />
+        {/* T681-C — 多 host 合并搜索页：非 chat 视图，窄屏天然没有顶栏/底栏（T661）。 */}
+        <Route path="/search" element={<Shell view="search" />} />
         <Route path="/" element={<Shell view="chat" />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

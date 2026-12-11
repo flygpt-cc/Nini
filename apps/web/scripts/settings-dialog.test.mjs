@@ -38,7 +38,7 @@ test('the settings route is real: deep link + browser back', () => {
   assert.match(app, /<Route path="\/settings" element=\{<Shell view="settings" \/>\} \/>/);
   assert.match(
     app,
-    /function Shell\(\{ view \}: \{ view: 'chat' \| 'insights' \| 'settings' \}\)/,
+    /function Shell\(\{ view \}: \{ view: 'chat' \| 'insights' \| 'settings' \| 'search' \}\)/,
   );
 });
 
