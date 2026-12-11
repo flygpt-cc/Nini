@@ -44,21 +44,27 @@ export const SYNC_DEFAULT_RETENTION_MONTHS = 6;
 export const SYNC_MIN_RETENTION_MONTHS = 3;
 
 /**
- * Default body cap: 256 MiB of serialised transcript. Generous for a browser
- * cache and small enough to stay inside a typical origin quota.
+ * Default body cap: 1 GiB of serialised transcript. Local transcript bodies are
+ * text, so this is far more history than most people will ever page through,
+ * while still being a number a settings screen can show.
  */
-export const SYNC_DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
+export const SYNC_DEFAULT_MAX_BYTES = 1024 * 1024 * 1024;
 
 /**
- * Smallest cap a **settings screen** accepts: 32 MiB.
+ * Smallest cap a **settings screen** accepts: 256 MiB.
  *
  * The resolver deliberately stays permissive — `resolveSyncPolicy({ maxBytes: 1 })`
  * is how the eviction tests force a sweep — so this floor belongs to the layer
- * that reads a number typed by a user, not to `resolveSyncPolicy`. Below 32 MiB
- * a single long conversation can exceed the whole budget, which turns "keep my
- * recent history" into "keep nothing".
+ * that reads a number typed by a user, not to `resolveSyncPolicy`. Below 256 MiB
+ * a sync of a few long conversations can exceed the whole budget, which turns
+ * "keep my recent history" into "keep almost nothing".
+ *
+ * There is **no upper bound**: a machine with a large disk may keep whatever it
+ * wants, and the size cap is a policy of the app, not a platform limit. (A
+ * browser still runs into the origin quota first, and says so in diagnostics
+ * rather than pretending the ceiling was ours.)
  */
-export const SYNC_MIN_MAX_BYTES = 32 * 1024 * 1024;
+export const SYNC_MIN_MAX_BYTES = 256 * 1024 * 1024;
 
 /** `prefetchPages` is a one-page budget; anything above it is clamped down. */
 export const SYNC_MAX_PREFETCH_PAGES = 1;
@@ -125,7 +131,7 @@ function resolveRetention(value: SyncRetention | undefined): SyncRetention {
   return Math.max(SYNC_MIN_RETENTION_MONTHS, months);
 }
 
-/** The product default (`scope:'open-only'`, 6 months, 256 MiB). */
+/** The product default (`scope:'open-only'`, 6 months, 1 GiB). */
 export const DEFAULT_SYNC_POLICY: SyncPolicy = resolveSyncPolicy();
 
 /**

@@ -405,17 +405,17 @@ test('锚点：落后于接入位置的库被前进到接入位置（覆盖率�
 
 /* ------------------------------------------------- T654: sync / eviction */
 
-test('T654 策略：默认 open-only / 1 页 / 6 个月 / 256MiB，越界落到文档值', () => {
+test('T654 策略：默认 open-only / 1 页 / 6 个月 / 1GiB，越界落到文档值', () => {
   const policy = resolveSyncPolicy();
   assert.equal(policy.scope, 'open-only');
   assert.equal(policy.prefetchPages, 1, 'a scroll pulls one adjacent page at most');
   assert.equal(policy.retentionMonths, 6);
-  assert.equal(policy.maxBytes, 256 * 1024 * 1024);
+  assert.equal(policy.maxBytes, 1024 * 1024 * 1024);
   assert.equal(resolveSyncPolicy({ prefetchPages: 5 }).prefetchPages, 1, 'clamped to one page');
   assert.equal(resolveSyncPolicy({ prefetchPages: -1 }).prefetchPages, 0);
   assert.equal(resolveSyncPolicy({ retentionMonths: 1 }).retentionMonths, 3, 'minimum 3 months');
   assert.equal(resolveSyncPolicy({ retentionMonths: 'permanent' }).retentionMonths, 'permanent');
-  assert.equal(resolveSyncPolicy({ maxBytes: 0 }).maxBytes, 256 * 1024 * 1024, 'a bad cap is not 0');
+  assert.equal(resolveSyncPolicy({ maxBytes: 0 }).maxBytes, 1024 * 1024 * 1024, 'a bad cap is not 0');
 });
 
 test('T654 计划：先按保留期，再按体积淘汰整会话（最旧优先）', () => {

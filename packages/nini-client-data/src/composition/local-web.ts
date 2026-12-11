@@ -324,7 +324,7 @@ export interface LocalWebLayerOptions {
   anchorSeq?: number;
   /**
    * T654 — what is synced and what is evicted. Omitted ⇒ the product default
-   * (`open-only`, 1 prefetch page, 6 months, 256 MiB). T655 reads the user's
+   * (`open-only`, 1 prefetch page, 6 months, 1 GiB). T655 reads the user's
    * setting and passes it here; nothing else needs a second default.
    */
   policy?: SyncPolicyInput | null;

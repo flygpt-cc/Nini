@@ -292,12 +292,12 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 /* ============================================================ A. 包层策略 */
 
-test('A1. 策略默认值：open-only / 1 页 / 6 个月 / 256MiB', () => {
+test('A1. 策略默认值：open-only / 1 页 / 6 个月 / 1GiB', () => {
   const policy = resolveSyncPolicy();
   assert.equal(policy.scope, 'open-only');
   assert.equal(policy.prefetchPages, 1, '翻页只预取相邻一页');
   assert.equal(policy.retentionMonths, 6);
-  assert.equal(policy.maxBytes, 256 * 1024 * 1024);
+  assert.equal(policy.maxBytes, 1024 * 1024 * 1024);
   assert.equal(resolveSyncPolicy({ prefetchPages: 9 }).prefetchPages, 1, '不允许后台连拉');
   assert.equal(resolveSyncPolicy({ retentionMonths: 1 }).retentionMonths, 3, '最小 3 个月');
   assert.equal(resolveSyncPolicy({ retentionMonths: 'permanent' }).retentionMonths, 'permanent');

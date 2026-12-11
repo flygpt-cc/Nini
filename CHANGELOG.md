@@ -36,6 +36,59 @@
   budget, offline, no vectors, dimension mismatch) returns the keyword page and
   says so in `degraded.reason` rather than looking like "no matches"
 
+- the **web app keeps its own copy of the local mirror in real SQLite**
+  (`@sqlite.org/sqlite-wasm` on the OPFS `opfs-sahpool` VFS, worker-owned
+  connection, FTS5 enabled). IndexedDB stays as the fallback when the worker or
+  OPFS is unavailable, and a second tab (the pool allows one writer) degrades to
+  IndexedDB with a single warning instead of breaking the first tab. Cross-origin
+  isolation is **not** required (measured, not assumed), so deployment does not
+  need COOP/COEP on every cross-origin request
+
+- the **desktop shell encrypts that mirror with SQLCipher** (`rusqlite` with
+  `bundled-sqlcipher-vendored-openssl`): a 32-byte key generated with the OS RNG
+  lives in the macOS Keychain and is passed as `PRAGMA key = "x'…'"`. A build
+  without `cipher_version`, or a database that is not ciphertext, refuses to
+  open — it does not fall back to plaintext, and an existing plaintext file is
+  reported as a mismatch rather than deleted
+
+- **local writes survive a dropped connection**: prompt / rename / pin / delete
+  land in the same local database first, tagged with a `client_request_id`, and
+  an outbox replays them after reconnect. An acknowledgement renames the row, a
+  failure rolls it back, so a retry cannot duplicate a message
+
+- **syncing is on demand, not a full mirror**: a session list page writes
+  summaries only, opening a session syncs that session's parts, and paging
+  prefetches exactly one adjacent page. Eviction works on whole sessions (never
+  half a conversation), tombstones are never counted as body, and the delete
+  watermark (7 days + `applied_seq`) is untouched. Offline, the UI says
+  「本地已同步 N 个会话」 instead of letting "no results" read as "nothing exists"
+
+- **first paint is snapshot-first**: the last session list is drawn from memory /
+  sessionStorage before `/api/info` returns, then reconciled against the local
+  database without a request. Blocking spinners on list, chat, file panel, agent
+  history and insights are gone; a light skeleton appears only when the local
+  copy really has nothing
+
+- the shell has **three destinations** — 对话 / 娱乐 / 创作 — and the app-level
+  chrome (top bar and tab bar) appears **only on the three list pages**. Opening
+  a conversation, the file panel, the terminal or settings hands that page the
+  whole screen, and each of those pages carries its own way back. 娱乐 and 创作
+  are skeletons in this release: an empty state, no data, no requests. Tabs hide
+  instead of unmounting, so returning to 对话 keeps the list's rows, selection
+  and scroll offset
+
+- **settings is a page**, not a dialog: `/settings` with 配对 / 语言 / 主题 as
+  the only entries on the left, the same three on the phone. The header keeps
+  `⋯` and `⚙`, and theme and language move out of the top bar
+
+- the **local retention window and the size cap are both settable**: `nini config
+  set local_retention 12`, and the console / phone settings carry a 容量 row next
+  to it. Three months is the retention floor, six is the default, and `permanent`
+  switches the time rule off — the size cap still applies, since it turns off
+  ageing rather than the disk. The cap defaults to 1 GiB and may be raised
+  without a ceiling; below 256 MiB it is refused rather than clamped. Lowering
+  either value purges on the spot instead of reopening the database
+
 ### Removed
 
 - the `relay-image` release job (and the one-off `relay-public` workflow): a GHCR
