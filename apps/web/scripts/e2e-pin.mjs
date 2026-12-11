@@ -23,6 +23,10 @@
  *      inside that window must survive the stale page (no dropped block, no
  *      nulled `pinned_at`, no duplicate row), and the next authoritative page
  *      must place the block in the service's order.
+ *   H. T680 — another client unpins while this client holds the pin: the block
+ *      and the row's `pinned_at` must be reconciled (the row wins), so the row
+ *      is not rendered under 置顶 with a menu that offers 「置顶」, and nothing
+ *      re-posts the pin. See `reconcileScenario`.
  *
  * Exit code 0 only when every check passes.
  */
@@ -98,6 +102,31 @@ class FakeService {
     this.listResponses = 0;
     /** What the last list snapshot contained — proves a delayed body was stale. */
     this.lastListSnapshot = null;
+    /** Every list page this stub answered, in order (timing + what it carried). */
+    this.listLog = [];
+    /**
+     * T680 — answer `GET /api/sessions` **without** a `pinned` key. That is the
+     * shape contract §32 allows when the service's pin lookup is unavailable:
+     * absence means *unknown*, so the client keeps whatever block it holds and
+     * the row's own `pinned_at` is the only evidence left.
+     */
+    this.omitPinnedKey = false;
+    /**
+     * T680 — a manual gate for the next `GET /api/sessions` answer. Unlike
+     * `delayNextListMs` (a timer, which a second request can consume) this is
+     * resolved by the test, so "the first paint is still the snapshot" is a
+     * fact, not a race.
+     */
+    this.listGate = null;
+  }
+
+  /** Hold the next list answer until the returned release is called. */
+  holdNextList() {
+    let release = () => {};
+    this.listGate = new Promise((resolve) => {
+      release = () => resolve();
+    });
+    return release;
   }
 
   sessions() {
@@ -118,7 +147,10 @@ class FakeService {
     const items = this.sessions().filter((session) => !pinnedIds.has(session.id));
     const tail = items.slice(start, start + limit);
     const next = start + limit < items.length ? `off:${start + limit}` : null;
-    return { items: tail, pinned, has_more: next !== null, next_before: next };
+    const page = { items: tail, pinned, has_more: next !== null, next_before: next };
+    // §32: a degraded pin lookup omits the key instead of inventing `[]`.
+    if (this.omitPinnedKey) delete page.pinned;
+    return page;
   }
 
   async handle(req, res, url) {
@@ -173,9 +205,19 @@ class FakeService {
       const page = this.pageOf(url.searchParams.get('limit'), url.searchParams.get('before'));
       const delay = Math.max(0, Number(this.delayNextListMs) || 0);
       this.delayNextListMs = 0;
+      const gate = this.listGate;
+      this.listGate = null;
+      this.listLog.push({
+        at: Date.now(),
+        pinned: Array.isArray(page.pinned) ? page.pinned.map((x) => x.id) : 'OMITTED',
+        items: page.items.map((x) => `${x.id}:${x.pinned_at ? 'P' : 'n'}`),
+        delay,
+        gate: Boolean(gate),
+      });
       this.lastListSnapshot = {
         delay,
-        pinned: page.pinned.map((session) => session.id),
+        // `null` = the key was omitted (T680's degraded shape), not "empty".
+        pinned: Array.isArray(page.pinned) ? page.pinned.map((session) => session.id) : null,
       };
       this.inflightLists += 1;
       const answer = () => {
@@ -183,7 +225,8 @@ class FakeService {
         this.listResponses += 1;
         this.json(res, 200, page);
       };
-      if (delay > 0) setTimeout(answer, delay);
+      if (gate) gate.then(answer);
+      else if (delay > 0) setTimeout(answer, delay);
       else answer();
       return true;
     }
@@ -438,18 +481,24 @@ async function togglePin(page, sessionId) {
 /**
  * 把「屏幕上还挂着的置顶」按产品路径清掉（见 `raceScenario` 的注释）。
  * 返回 `true` 表示起点已经没有任何置顶组。
+ *
+ * T680 起每次点的是**置顶组的第一行**，不是固定的 `TARGET`：上一屏可能留下两条
+ * 置顶，盯着同一条来回点只会把它 pin/unpin 循环（组一直在），永远清不完。
+ * 行与块现在由 `reconcilePinList` 对账，点一次就真的少一条。
  */
 async function clearStalePin(page, service) {
-  const pinned = () =>
-    `[...document.querySelectorAll('.session-group-head')].some((el) => el.textContent.trim() === '置顶')`;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (!(await page.evaluate(pinned()))) return true;
+  const pinnedIds = () =>
+    `[...document.querySelectorAll('.session-group[data-group="pinned"] .session-row')].map((row) => row.getAttribute('data-session-id'))`;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const ids = await page.evaluate(pinnedIds());
+    if (ids.length === 0) return true;
     const writesBefore = pinWrites(service).length;
-    await togglePin(page, TARGET.id);
+    await togglePin(page, ids[0]);
+    // 本地优先写入 ⇒ 等请求到站，再用两帧确认 UI 已落。
     await waitUntil(() => pinWrites(service).length > writesBefore, 3000);
-    await page.waitFor(`!${pinned()}`, 3000);
+    await uiSettle(page);
   }
-  return !(await page.evaluate(pinned()));
+  return (await page.evaluate(pinnedIds())).length === 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -953,9 +1002,11 @@ async function raceScenario({ runner, page, base, service }) {
   // 起点必须真的「什么都没置顶」。上一屏（lightScenario）在 stub 和**本地库**
   // 里都留下了这条置顶，而控制台冷启动会先画本地快照 / 本地库（T656
   // `fillSessionsFromLocal`）：只清 `service.pins` 是伪造起点，屏幕会诚实地继续
-  // 画它本地记住的置顶。更麻烦的是这时行可能「在置顶组里、`pinned_at` 却已为
-  // null」（本地库的 pinnedIds 与首个网络页的行字段打架），菜单给的仍是「置顶」，
-  // 点一下会再 POST 一次。所以用产品自己的入口点到组消失为止（最多 3 次）。
+  // 画它本地记住的置顶。所以用产品自己的入口点到组消失为止。
+  //
+  // （T680 之前这里还兼着一条：本地块里的 id 与首个网络页的行字段打架时，行会
+  // 「在置顶组里、`pinned_at` 却是 null」，菜单给「置顶」、点一下再 POST 一次。
+  // 现在块每写一次都按行对账，那种状态不再存在，见 `reconcileScenario`。）
   const clearedStart = await clearStalePin(page, service);
   if (!clearedStart) throw new Error('起点的置顶没能清掉');
 
@@ -1127,6 +1178,216 @@ async function raceScenario({ runner, page, base, service }) {
 }
 
 // ---------------------------------------------------------------------------
+// H. T680 — another client unpins; this client's first paint must agree with
+//    the rows instead of the block it happens to hold
+// ---------------------------------------------------------------------------
+
+/**
+ * The reported bug (§32): the pin block (`pinnedIds`) and each row's
+ * `pinned_at` are two copies of one fact, and the block used to win outright
+ * (`state.pinnedIds.length > 0 ? state.pinnedIds : local.pinnedIds`). B unpins
+ * `TARGET` on another device; A cold-starts with a block it already held, so the
+ * row rendered under 置顶 while its row menu — which reads the row — offered
+ * 「置顶」, and clicking it posted the same pin a second time. Nothing looked
+ * broken; the state was.
+ *
+ * Getting there is the interesting part, and it is deterministic:
+ *
+ *   1. A pins TARGET through the row menu (block, snapshot and local row agree);
+ *   2. B unpins on the stub (`service.pins.delete`) *and* the next
+ *      `GET /api/sessions` omits `pinned` — §32's "unknown" shape, a failed pin
+ *      lookup. That is what lets a block survive a page: R1 keeps the local
+ *      block because the response says nothing about it, while the response's
+ *      own row for TARGET says `pinned_at: null`;
+ *   3. A foreground resume (the product path: `visibilitychange`) folds that
+ *      page in and persists the list — the drift, if any, is now in the
+ *      snapshot;
+ *   4. A cold-starts (`Page.navigate`): the first paint is the snapshot, so the
+ *      persisted drift is what the user sees;
+ *   5. assert: ① no 置顶 group and no pinned row, ② the row menu says 「置顶」,
+ *      and ③ no second POST/DELETE was sent (the fix is local — it never
+ *      re-asserts a pin).
+ *
+ * Step 3 + 4 matter together: `reconcilePinList` runs at every place a block is
+ * written (local fill, every page fold, the snapshot paint), so the drift is
+ * corrected before it can be persisted *and* healed if an older build persisted
+ * one. Only the fold/page half would still fail step 4 on a stale snapshot, and
+ * only the snapshot half would show the drift for a whole session.
+ */
+async function reconcileScenario({ runner, page, base, service }) {
+  const { evaluate } = page;
+  service.pins.clear();
+  service.omitPinnedKey = false;
+  service.delayNextListMs = 0;
+  service.requests.length = 0;
+  await freezeClock(page);
+  await setViewport(page, 390, 844, true);
+  await bootConsole(page, base, 'dark');
+  await showList(page);
+
+  // 上一屏（raceScenario）在 stub 和本地都留了两条置顶：先按产品入口清干净。
+  const cleared = await clearStalePin(page, service);
+  if (!cleared) throw new Error('起点置顶没清掉');
+  runner.check(
+    'T680 起点：没有任何置顶组',
+    JSON.stringify(await evaluate(groupHeads())) === JSON.stringify(['今天']),
+    JSON.stringify(await evaluate(groupHeads())),
+  );
+
+  // --- 1. A pins TARGET through the product path ---------------------------
+  const postsBeforePin = pinWrites(service).length;
+  await togglePin(page, TARGET.id);
+  const pinnedNow = await page.waitFor(
+    `document.querySelector('.session-group[data-group="pinned"] .session-row[data-session-id="${TARGET.id}"]') !== null`,
+    5000,
+  );
+  const pinLanded = await waitUntil(() => pinWrites(service).length === postsBeforePin + 1);
+  runner.check(
+    'T680 A 端置顶 TARGET（块 + 行 + 本地写入，POST 到站）',
+    pinnedNow === true && pinLanded.ok,
+    `pinned=${pinnedNow}, waiting ${pinLanded.elapsed}ms`,
+  );
+  if (!pinnedNow || !pinLanded.ok) throw new Error('T680 前置置顶失败，无法构造场景');
+
+  // --- 2. B unpins on the stub; the pin lookup then degrades ----------------
+  service.pins.delete(TARGET.id);
+  service.omitPinnedKey = true;
+
+  // --- 3. A reconnects (foreground resume) ---------------------------------
+  // The SDK caches a list for 3s; a resume inside that window is answered from
+  // the cache and never reaches the stub, so nothing gets folded.
+  await sleep(3200);
+  const pagesBefore = service.listLog.length;
+  await goForeground(page, service, 0);
+  const resumedPage = await waitUntil(
+    () =>
+      service.listLog.length > pagesBefore &&
+      service.inflightLists === 0 &&
+      service.lastListSnapshot?.pinned === null,
+  );
+  await uiSettle(page);
+  runner.check(
+    'T680 A 端重连后的列表页落地，且这次 `pinned` 缺失（§32 的「未知」形状）',
+    resumedPage.ok && service.lastListSnapshot?.pinned === null,
+    JSON.stringify({ landed: resumedPage.ok, pages: service.listLog.length, snapshot: service.lastListSnapshot }),
+  );
+  if (!resumedPage.ok) throw new Error('T680 重连后的列表页没有落地');
+
+  // --- 4. the UI: block and rows must agree --------------------------------
+  const view = await evaluate(`(() => {
+    const group = document.querySelector('.session-group[data-group="pinned"]');
+    const row = document.querySelector('.session-row[data-session-id=${JSON.stringify(TARGET.id)}]');
+    return {
+      heads: [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim()),
+      pinnedIds: group
+        ? [...group.querySelectorAll('.session-row')].map((el) => el.getAttribute('data-session-id'))
+        : [],
+      inPinnedGroup: Boolean(group && group.querySelector('.session-row[data-session-id=${JSON.stringify(TARGET.id)}]')),
+      rowPinned: row ? (row.getAttribute('data-pinned') ?? 'none') : 'missing',
+      total: document.querySelectorAll('.session-item').length,
+    };
+  })()`);
+  runner.check(
+    'T680 ① 置顶组里没有 TARGET（也没有任何置顶组），行回到时间线且不带置顶标记',
+    JSON.stringify(view.heads) === JSON.stringify(['今天']) &&
+      view.pinnedIds.length === 0 &&
+      view.inPinnedGroup === false &&
+      view.rowPinned !== 'true' &&
+      view.total === SESSIONS.length,
+    JSON.stringify(view),
+  );
+
+  // The row menu reads the ROW: it must agree with where the row now is.
+  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] .session-dots`));
+  const menuOpen = await page.waitFor(
+    `!!document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]')`,
+    3000,
+  );
+  const label = await evaluate(
+    `document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]')?.getAttribute('title') ?? ''`,
+  );
+  runner.check(
+    'T680 ② 行菜单给的是「置顶」（与行字段一致，不是「取消置顶」）',
+    menuOpen === true && label === `置顶会话「${TARGET.title}」`,
+    JSON.stringify({ menuOpen, label }),
+  );
+  await shoot(page, 'pin-reconcile-after-reconnect.png');
+  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] .session-dots`));
+  await page.waitFor(
+    `document.querySelectorAll('[data-session-id="${TARGET.id}"] [role="menu"]').length === 0`,
+    3000,
+  );
+
+  // ③ The fix is a local reconciliation: it must never re-assert the pin. Give
+  // the console a full toast/refresh window, then count the writes.
+  await sleep(800);
+  const writesAfterReconnect = pinWrites(service).length;
+  runner.check(
+    'T680 ③ 重连没有产生第二次 POST/DELETE（stub 写入计数不变）',
+    writesAfterReconnect === postsBeforePin + 1,
+    `writes ${postsBeforePin + 1} → ${writesAfterReconnect}（${JSON.stringify(pinWrites(service).slice(-2))}）`,
+  );
+
+  // --- 5. cold start: what the next boot paints ----------------------------
+  const writesBeforeBoot = pinWrites(service).length;
+  const releaseList = service.holdNextList();
+  await page.send('Page.navigate', { url: `${base}/` });
+  const held = await waitUntil(() => service.inflightLists === 1, 8000);
+  const persisted = await evaluate(`(() => {
+    const key = Object.keys(sessionStorage).find((item) => item.includes('sessionSnapshot'));
+    const raw = key ? JSON.parse(sessionStorage.getItem(key)) : null;
+    const block = raw?.pinnedIds ?? [];
+    const rows = raw?.sessions ?? [];
+    const drifted = block.filter((id) => {
+      const row = rows.find((item) => item.id === id);
+      return !row || !row.pinned_at;
+    });
+    return { block, drifted, target: rows.find((row) => row.id === ${JSON.stringify(TARGET.id)})?.pinned_at ?? null };
+  })()`);
+  runner.check(
+    'T680 冷启动（首个列表页在途，判的是本地首帧的数据）之前：快照里没有「块有 id / 行却是 null」的对子',
+    held.ok && persisted.drifted.length === 0 && persisted.target === null,
+    JSON.stringify({ inflight: service.inflightLists, persisted }),
+  );
+  releaseList();
+  const landed = await waitUntil(() => service.inflightLists === 0 && service.listResponses > 0, 8000);
+  await page.waitFor(`!!document.querySelector('.sessions .session-item')`, 15000);
+  await uiSettle(page);
+  if (!(await evaluate(`document.querySelector('.sessions')?.classList.contains('is-open')`))) {
+    await showList(page);
+  }
+  await uiSettle(page);
+  const after = await evaluate(`(() => {
+    const group = document.querySelector('.session-group[data-group="pinned"]');
+    return {
+      heads: [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim()),
+      pinnedIds: group
+        ? [...group.querySelectorAll('.session-row')].map((el) => el.getAttribute('data-session-id'))
+        : [],
+      total: document.querySelectorAll('.session-item').length,
+      row: document.querySelector('.session-row[data-session-id=${JSON.stringify(TARGET.id)}]')?.getAttribute('data-pinned') ?? 'none',
+    };
+  })()`);
+  runner.check(
+    'T680 冷启动落地后仍没有置顶组，8 行不重不漏',
+    landed.ok &&
+      JSON.stringify(after.heads) === JSON.stringify(['今天']) &&
+      after.pinnedIds.length === 0 &&
+      after.total === SESSIONS.length &&
+      after.row !== 'true',
+    JSON.stringify({ landed: landed.ok, after }),
+  );
+  await sleep(600);
+  runner.check(
+    'T680 冷启动也没有二次写入；服务端仍是「没置顶」（证据：stub 数据库）',
+    pinWrites(service).length === writesBeforeBoot && !service.pins.has(TARGET.id),
+    `${writesBeforeBoot} → ${pinWrites(service).length}, pins=${JSON.stringify([...service.pins.entries()])}`,
+  );
+  await shoot(page, 'pin-reconcile-cold-start.png');
+  service.omitPinnedKey = false;
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
@@ -1163,6 +1424,10 @@ async function main() {
     await cdp.send('Target.closeTarget', { targetId: page.targetId });
     page = await openPage(cdp, 'about:blank');
     await raceScenario({ runner, page, base, service });
+
+    await cdp.send('Target.closeTarget', { targetId: page.targetId });
+    page = await openPage(cdp, 'about:blank');
+    await reconcileScenario({ runner, page, base, service });
   } catch (error) {
     log(`· 场景中断：${error.message}`);
     if (page) await captureFailure(cdp, page.sessionId);

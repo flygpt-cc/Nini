@@ -612,6 +612,134 @@ test('B5. ensureHistory（重连后的首次打开）也走本地 → 0 次 /sna
   resetTap();
 });
 
+/* ------------------------------------ B6~B8. 置顶块与行字段对账（T680） */
+
+/** 一行会话（本地库/内存的 `Session` 形状，只写断言用到的字段）。 */
+function sessionRowFor(id, updated_at, pinned_at) {
+  const row = {
+    id,
+    title: `会话 ${id}`,
+    cwd: null,
+    model: null,
+    status: 'idle',
+    created_at: updated_at,
+    updated_at,
+    queue_len: 0,
+  };
+  if (pinned_at !== undefined) row.pinned_at = pinned_at;
+  return row;
+}
+
+const PINNED_AT = '2026-12-03T09:00:00.000Z';
+
+/**
+ * 用户反馈（T680）：另一台客户端取消置顶后，本地库该行已是 `pinned_at: null`，
+ * 但内存 `pinnedIds` 整份优先把 id 留在块里 —— 行出现在【置顶】组，行菜单却按行
+ * 字段给「置顶」，点一下又 POST 一次置顶。界面对，状态错。
+ *
+ * 这条用例驱动真实的 `refreshSessions`（无 transport ⇒ 只跑本地首帧）：内存说
+ * `ses_local_1` 置顶，本地库这条更新更晚且 `pinned_at: null` ⇒ 对账后必须退出块，
+ * 而且不能再出现在 `sessionOrder` 的置顶段。
+ */
+test('B6. 行 pinned_at:null ⇒ 该 id 退出 pinnedIds 与 sessionOrder 置顶段', async () => {
+  resetTap();
+  const OTHER = 'ses_local_2';
+  const fake = fakeProvider({
+    sessions: [
+      sessionRowFor(OTHER, '2026-12-02T10:00:00.000Z', PINNED_AT),
+      // 本地库：这条已被另一台客户端取消置顶（更新更晚 ⇒ 合并时覆盖内存行）。
+      sessionRowFor(SESSION, '2026-12-10T00:00:00.000Z', null),
+    ],
+  });
+  tap.setLocalReadProvider(fake.provider);
+
+  resetStore({ transport: null });
+  useStore.setState({
+    sessions: {
+      [SESSION]: sessionRowFor(SESSION, '2026-12-09T00:00:00.000Z', PINNED_AT),
+      [OTHER]: sessionRowFor(OTHER, '2026-12-02T10:00:00.000Z', PINNED_AT),
+    },
+    // 内存块里两条都在（bug 的起点）。
+    pinnedIds: [SESSION, OTHER],
+    sessionOrder: [SESSION, OTHER],
+    activeSessionId: SESSION,
+  });
+
+  await useStore.getState().refreshSessions({ cache: false });
+  const state = useStore.getState();
+  assert.equal(state.sessions[SESSION].pinned_at, null, '合并后该行确实没有置顶');
+  assert.deepEqual(state.pinnedIds, [OTHER], 'null 行必须退出块，真置顶保留');
+  assert.equal(state.sessionOrder[0], OTHER, '置顶段只剩真置顶');
+  assert.ok(state.sessionOrder.indexOf(SESSION) > 0, '被取消的行走时间线');
+  assert.ok(fake.calls.readSessions >= 1, '确实读了本地库');
+  resetTap();
+});
+
+/**
+ * 「缺失」不等于「没置顶」：本地行没有 `pinned_at` 字段时它是**未知**，
+ * 只能保持原成员资格 —— 既不新增也不删除（不许因为未知把真置顶丢掉）。
+ */
+test('B7. 行 pinned_at 缺失 ⇒ 保持原成员资格（不新增、不删除）', async () => {
+  resetTap();
+  const OTHER = 'ses_local_2';
+  const noPinKey = sessionRowFor(SESSION, '2026-12-10T00:00:00.000Z'); // 无 pinned_at
+  assert.equal('pinned_at' in noPinKey, false, '本地行确实没有该字段');
+  const fake = fakeProvider({
+    sessions: [noPinKey, sessionRowFor(OTHER, '2026-12-02T10:00:00.000Z', null)],
+  });
+  tap.setLocalReadProvider(fake.provider);
+
+  resetStore({ transport: null });
+  useStore.setState({
+    sessions: {
+      [SESSION]: sessionRowFor(SESSION, '2026-12-09T00:00:00.000Z', PINNED_AT),
+      [OTHER]: sessionRowFor(OTHER, '2026-12-02T10:00:00.000Z'),
+    },
+    pinnedIds: [SESSION],
+    sessionOrder: [SESSION, OTHER],
+    activeSessionId: SESSION,
+  });
+
+  await useStore.getState().refreshSessions({ cache: false });
+  const state = useStore.getState();
+  assert.deepEqual(state.pinnedIds, [SESSION], '未知 ⇒ 保持成员资格');
+  assert.equal(state.sessionOrder[0], SESSION, '仍然在置顶段');
+  resetTap();
+
+  // 反例：同一个未知行若本来不在块里，也不能因为「未知」被塞进块。
+  resetTap();
+  const fake2 = fakeProvider({ sessions: [sessionRowFor(SESSION, '2026-12-10T00:00:00.000Z')] });
+  tap.setLocalReadProvider(fake2.provider);
+  resetStore({ transport: null });
+  useStore.setState({ pinnedIds: [], sessionOrder: [], sessions: {} });
+  await useStore.getState().refreshSessions({ cache: false });
+  assert.deepEqual(useStore.getState().pinnedIds, [], '未知不入块');
+  resetTap();
+});
+
+/** 真置顶行（内存块为空、本地库有 pinned_at）仍要进块并按 pinned_at 倒序。 */
+test('B8. 本地库的置顶行进块，顺序 pinned_at 倒序', async () => {
+  resetTap();
+  const A = 'ses_pin_a';
+  const B = 'ses_pin_b';
+  const fake = fakeProvider({
+    sessions: [
+      sessionRowFor(A, '2026-12-01T00:00:00.000Z', '2026-12-01T09:00:00.000Z'),
+      sessionRowFor(B, '2026-12-02T00:00:00.000Z', '2026-12-02T09:00:00.000Z'),
+      sessionRowFor(SESSION, '2026-12-10T00:00:00.000Z', null),
+    ],
+  });
+  tap.setLocalReadProvider(fake.provider);
+  resetStore({ transport: null });
+  useStore.setState({ sessions: {}, pinnedIds: [], sessionOrder: [], sessionsHydrated: false });
+
+  await useStore.getState().refreshSessions({ cache: false });
+  const state = useStore.getState();
+  assert.deepEqual(state.pinnedIds, [B, A], 'pinned_at 倒序');
+  assert.deepEqual(state.sessionOrder.slice(0, 2), [B, A], '顺序落到置顶段');
+  resetTap();
+});
+
 /* ====================================================== C. 数据库名隔离 */
 
 test('C1. local 与 shadow 的数据库名不同（nini-client-* vs nini-shadow-*）', () => {

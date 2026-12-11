@@ -86,27 +86,70 @@ export function pinIdsOf(rows: readonly { id: string }[]): string[] {
 }
 
 /**
+ * The pin block, reconciled against the rows we hold (T680).
+ *
+ * The bug this fixes: the block (`pinnedIds`) and the row's `pinned_at` are two
+ * copies of the same fact, and the block used to win outright
+ * (`state.pinnedIds.length > 0 ? state.pinnedIds : local.pinnedIds`). One
+ * unpin on another client updated the row — locally and over the wire — while a
+ * block the client already held kept the id, so the row rendered under `置顶`
+ * with `pinned_at: null`; the row menu reads the *row* and therefore offered
+ * 「置顶」, and clicking it posted the same pin a second time. Visually nothing
+ * looked broken; the state was.
+ *
+ * Three rules, one direction — the row is the truth:
+ *
+ *   - `pinned_at` is a non-empty string ⇒ the id **must be** in the block (this
+ *     is also what keeps a >50 overflow pin, which the service leaves in
+ *     `items`, in the pin group);
+ *   - `pinned_at === null` ⇒ the id **must not be** in the block;
+ *   - `pinned_at` missing (`undefined`) ⇒ *unknown*, so the id keeps the
+ *     membership it already had — never added, never dropped. An unknown row
+ *     must not throw away a real pin (a response that says nothing about a row
+ *     is not a response that says it is unpinned).
+ *
+ * `unknownPinnedIds` lets a caller pass that "the source never said" evidence
+ * for rows whose `pinned_at` was already normalised to `null` on the way in
+ * (`parseSession` folds a missing key to `null`, contract §32's "absent = not
+ * pinned" for the wire); the local read path carries it for the raw rows.
+ *
+ * Order is always `pinned_at DESC`, `updated_at DESC`, `id` (`comparePinned`),
+ * so the block is a total order even when the caller's list was not.
+ */
+export function reconcilePinList<S extends PinRow>(
+  pinnedIds: readonly string[],
+  sessions: Record<string, S | undefined>,
+  unknownPinnedIds?: ReadonlySet<string>,
+): string[] {
+  const wasMember = new Set<string>(pinnedIds ?? []);
+  const rows: S[] = [];
+  for (const [id, row] of Object.entries(sessions)) {
+    if (!row) continue;
+    const at = row.pinned_at;
+    if (typeof at === 'string' && at.length > 0) {
+      rows.push(row);
+      continue;
+    }
+    const unknown = at === undefined || unknownPinnedIds?.has(id) === true;
+    if (unknown && wasMember.has(id)) rows.push(row);
+    // A known `null` / `''` means "not pinned" ⇒ out of the block.
+  }
+  return rows.sort(comparePinned).map((row) => row.id);
+}
+
+/**
  * Re-derive the pin index from the sessions we hold.
  *
- * Every row carrying `pinned_at` is in the block (this is also what keeps a
- * >50 overflow pin, which the service leaves in `items`, in the pin group), and
- * rows whose `pinned_at` was cleared drop out. The order is always
- * `pinned_at DESC` — the same order the service promises.
+ * Same rule as `reconcilePinList`: every row carrying `pinned_at` is in the
+ * block, and rows whose `pinned_at` was cleared drop out (an `undefined` row
+ * keeps its membership — see above). The order is always `pinned_at DESC` —
+ * the same order the service promises.
  */
 export function pinListAfterUpdate<S extends PinRow>(
   pinnedIds: string[],
   sessions: Record<string, S | undefined>,
 ): string[] {
-  const candidates = new Set(pinnedIds ?? []);
-  for (const [id, session] of Object.entries(sessions)) {
-    if (session && pinnedAtOf(session)) candidates.add(id);
-  }
-  return [...candidates]
-    .filter((id) => {
-      const session = sessions[id];
-      return Boolean(session && pinnedAtOf(session));
-    })
-    .sort((a, b) => comparePinned(sessions[a] as S, sessions[b] as S));
+  return reconcilePinList(pinnedIds, sessions);
 }
 
 /**

@@ -39,6 +39,7 @@ const {
   insertByUpdatedAt,
   pinListAfterUpdate,
   pinIdsOf,
+  reconcilePinList,
   sortPinned,
 } = await build.load('lib/sessionPin.js');
 const { applyEvent } = await build.load('store/events.js');
@@ -326,4 +327,81 @@ test('a session.updated event with pinned_at:null still drops the pin', () => {
   });
   assert.deepEqual(patch.pinnedIds, []);
   assert.equal(patch.sessions.b.pinned_at, null);
+});
+
+/* --------------- the block follows the rows (T680: reconcilePinList) ------- */
+
+/**
+ * The reported bug: another client unpins `b`, so the row's `pinned_at` is
+ * `null` locally and on the wire — while a block the client already held still
+ * lists `b`. The row renders under 置顶 (the block decides the group) but its
+ * row menu reads the row and offers 「置顶」, so a click posts the pin again.
+ */
+
+test('T680: a row with pinned_at:null leaves the block, a real pin stays', () => {
+  const sessions = {
+    pinned: row('pinned', at(3, 9, 0), { pinned_at: '2026-12-03T10:00:00.000Z' }),
+    unpinned: row('unpinned', at(3, 8, 0), { pinned_at: null }),
+  };
+  // Memory said both were pinned; the rows say only one is.
+  assert.deepEqual(reconcilePinList(['unpinned', 'pinned'], sessions), ['pinned']);
+  // A truthy row joins even when the block never learned it (an overflow pin).
+  assert.deepEqual(reconcilePinList([], sessions), ['pinned']);
+  // An id with no row cannot render ⇒ it is not in the block either.
+  assert.deepEqual(reconcilePinList(['ghost', 'pinned'], sessions), ['pinned']);
+});
+
+test('T680: a missing pinned_at is unknown — membership is kept, never added', () => {
+  const unknown = { id: 'x', updated_at: at(3, 9, 0) };
+  assert.equal('pinned_at' in unknown, false, 'the row really carries no pin field');
+  // A member stays a member: an absent field must not throw a real pin away.
+  assert.deepEqual(reconcilePinList(['x'], { x: unknown }), ['x']);
+  // …but it is not evidence *for* a pin either: a non-member is not added.
+  assert.deepEqual(reconcilePinList([], { x: unknown }), []);
+  // `null` is evidence of the opposite kind: not pinned, out.
+  assert.deepEqual(reconcilePinList(['x'], { x: { ...unknown, pinned_at: null } }), []);
+});
+
+test('T680: rows the source never described keep membership via unknownPinnedIds', () => {
+  // `parseSession` folds a missing key to `null` (contract §32 on the wire), so
+  // the local read path has to hand the "no evidence" fact over explicitly.
+  const parsed = row('x', at(3, 9, 0), { pinned_at: null });
+  const unknown = new Set(['x']);
+  assert.deepEqual(reconcilePinList(['x'], { x: parsed }, unknown), ['x']);
+  assert.deepEqual(reconcilePinList([], { x: parsed }, unknown), []);
+  // Without the evidence it is a plain "not pinned".
+  assert.deepEqual(reconcilePinList(['x'], { x: parsed }), []);
+});
+
+test('T680: block order is pinned_at DESC, then updated_at DESC, then id', () => {
+  const sessions = {
+    older: row('older', at(3, 9, 0), { pinned_at: '2026-12-03T09:00:00.000Z' }),
+    newest: row('newest', at(1, 9, 0), { pinned_at: '2026-12-03T11:00:00.000Z' }),
+    // Same instant ⇒ the newer `updated_at` wins…
+    tie_newer: row('tie_newer', at(3, 10, 0), { pinned_at: '2026-12-03T10:00:00.000Z' }),
+    tie_older: row('tie_older', at(2, 10, 0), { pinned_at: '2026-12-03T10:00:00.000Z' }),
+    // …then the id, ascending, so the order is total.
+    same_b: row('same_b', at(3, 9, 0), { pinned_at: '2026-12-03T10:00:00.000Z' }),
+    same_a: row('same_a', at(3, 9, 0), { pinned_at: '2026-12-03T10:00:00.000Z' }),
+  };
+  assert.deepEqual(reconcilePinList(Object.keys(sessions), sessions), [
+    'newest',
+    'tie_newer',
+    // 10:00 tie: 12-03 09:00 rows outrank 12-02 10:00, and the identical pair
+    // falls back to the id.
+    'same_a',
+    'same_b',
+    'tie_older',
+    'older',
+  ]);
+});
+
+test('T680: the event path uses the same rule (pinListAfterUpdate)', () => {
+  // Kept for the promise in the doc: a row whose `pinned_at` was cleared drops
+  // out, and an unknown row (no field at all) keeps its membership.
+  const pinned = row('p', at(3, 9, 0), { pinned_at: '2026-12-03T10:00:00.000Z' });
+  const unknown = { id: 'u', updated_at: at(3, 8, 0) };
+  assert.deepEqual(pinListAfterUpdate(['p', 'u'], { p: pinned, u: unknown }), ['p', 'u']);
+  assert.deepEqual(pinListAfterUpdate(['u'], { u: unknown }), ['u']);
+  assert.deepEqual(pinListAfterUpdate(['p'], { p: { ...pinned, pinned_at: null } }), []);
 });

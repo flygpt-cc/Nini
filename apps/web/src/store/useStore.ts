@@ -92,7 +92,14 @@ import {
   type GitStatus,
 } from '../lib/gitPanel';
 import { isSessionGoneError } from '../lib/sessionDelete';
-import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
+import {
+  applyPinIntent,
+  applyPinPage,
+  insertByUpdatedAt,
+  reconcilePinList,
+  type PinLists,
+  type PinPageResult,
+} from '../lib/sessionPin';
 import {
   historyToLocalWrite,
   localBundleToHistory,
@@ -866,6 +873,32 @@ function indexSessions(sessions: Session[]): {
     order.push(session.id);
   }
   return { sessions: map, sessionOrder: order };
+}
+
+/**
+ * Fold one `GET /api/sessions` page, then make the pin block agree with the
+ * rows (T680).
+ *
+ * `applyPinPage` owns the *version* rules (R1 no `pinned` key ⇒ the block is
+ * not cleared; R2 a stale page cannot replace it; R3 a stale page cannot null a
+ * locally pinned row). Those stay exactly as they are — but they all talk about
+ * "the local block", and the block and each row's `pinned_at` are two copies of
+ * one fact. A block the client already held (R1), or a page whose rows carry a
+ * pin the block never learned (an overflow pin, another device's pin), could
+ * leave the two disagreeing: the row renders under 置顶 while the row menu —
+ * which reads the row — offers 「置顶」, and clicking it posts the pin again.
+ *
+ * So every accepted page ends the same way: the row's `pinned_at` is the truth
+ * (`reconcilePinList`). This is the single place a page writes the block.
+ */
+function foldPinPage(
+  current: PinLists<Session>,
+  page: SessionsPage,
+  requestVersion: number,
+  currentVersion: number,
+): PinPageResult<Session> {
+  const folded = applyPinPage<Session>(current, page, requestVersion, currentVersion);
+  return { ...folded, pinnedIds: reconcilePinList(folded.pinnedIds, folded.sessions) };
 }
 
 /**
@@ -2469,8 +2502,20 @@ export const useStore = create<WebStore>()((set, get) => {
     const provider = localRead();
     if (!provider) return;
     try {
-      const list = localSessionRowsToList(await provider.readSessions());
+      const rows = await provider.readSessions();
+      const list = localSessionRowsToList(rows);
       if (list.order.length === 0) return;
+      // T680: the local rows are the *evidence* for the pin block — `parseSession`
+      // folds a missing `pinned_at` to `null`, so a database row that never had
+      // the key would otherwise read as "definitely not pinned" and strip a real
+      // pin. Kept here as the 「unknown」 set: keep membership, never add/drop.
+      const unknownPinnedIds = new Set<string>();
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue;
+        const raw = row as { id?: unknown; pinned_at?: unknown };
+        if (typeof raw.id !== 'string') continue;
+        if (!('pinned_at' in raw) || raw.pinned_at === undefined) unknownPinnedIds.add(raw.id);
+      }
       set((state) => {
         const sessions = { ...state.sessions };
         for (const row of list.sessions) {
@@ -2478,7 +2523,12 @@ export const useStore = create<WebStore>()((set, get) => {
           if (existing && existing.updated_at >= row.updated_at) continue;
           sessions[row.id] = row;
         }
-        const pinnedIds = state.pinnedIds.length > 0 ? state.pinnedIds : list.pinnedIds;
+        // T680: never let memory win outright. The block and each row's
+        // `pinned_at` are two copies of one fact, and the row is the truth —
+        // otherwise a row unpinned elsewhere (local row + wire say `null`, a
+        // block we already held keeps the id) renders under 置顶 while its row
+        // menu offers 「置顶」, and a click posts the same pin twice.
+        const pinnedIds = reconcilePinList(state.pinnedIds, sessions, unknownPinnedIds);
         const pinnedSet = new Set(pinnedIds);
         const ids = new Set([...state.sessionOrder, ...list.order]);
         const rest = [...ids]
@@ -2639,11 +2689,20 @@ export const useStore = create<WebStore>()((set, get) => {
       snapshotPaintedScopes.add(scope);
       const rows: Record<string, Session> = {};
       for (const row of snapshot.sessions) rows[row.id] = row;
-      const order = snapshot.order.filter((id) => rows[id]);
+      // T680: a snapshot written by a build that had drifted (a block entry
+      // whose row said `null`) must not paint the same drift again — the row is
+      // the truth here too, and the block is rebuilt as the head of the order so
+      // `sessionOrder` and `pinnedIds` cannot disagree either.
+      const pinnedIds = reconcilePinList(snapshot.pinnedIds, rows);
+      const block = new Set(pinnedIds);
+      const order = [
+        ...pinnedIds,
+        ...snapshot.order.filter((id) => rows[id] && !block.has(id)),
+      ];
       set({
         sessions: rows,
         sessionOrder: order,
-        pinnedIds: snapshot.pinnedIds.filter((id) => rows[id]),
+        pinnedIds,
         sessionsHydrated: true,
         // Deliberately **not** choosing the open session here: the snapshot is
         // for the list's first frame, and which conversation opens is the first
@@ -2683,7 +2742,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // Cold start has no local pin intent to protect (`pinVersion` is 0), but
       // the same fold keeps the rules in one place: an older service omitting
       // `pinned` leaves the (empty) block alone instead of inventing one.
-      const { sessions: index, pinnedIds } = applyPinPage(
+      const { sessions: index, pinnedIds } = foldPinPage(
         { sessions: {}, pinnedIds: [] },
         sessions,
         listVersion,
@@ -4313,7 +4372,7 @@ export const useStore = create<WebStore>()((set, get) => {
           // started before a local pin/unpin keeps the local block and that
           // row's `pinned_at` (R2/R3); an absent `pinned` never clears it (R1);
           // a version-equal response still applies an unpin made elsewhere.
-          const { sessions: merged, pinnedIds } = applyPinPage(
+          const { sessions: merged, pinnedIds } = foldPinPage(
             { sessions: current.sessions, pinnedIds: current.pinnedIds },
             sessions,
             listVersion,
@@ -4382,7 +4441,7 @@ export const useStore = create<WebStore>()((set, get) => {
           // Contract §32: same fold as `refreshSessions`. An older page that
           // started before a local pin/unpin cannot replace the block or clear
           // the row's `pinned_at`; an absent `pinned` leaves the block alone.
-          const { sessions, pinnedIds } = applyPinPage(
+          const { sessions, pinnedIds } = foldPinPage(
             { sessions: current.sessions, pinnedIds: current.pinnedIds },
             page,
             listVersion,
@@ -5243,7 +5302,7 @@ export const useStore = create<WebStore>()((set, get) => {
         );
         if (get().transport !== transport) return;
         const { sessionOrder } = indexSessions(sessions);
-        const folded = applyPinPage(
+        const folded = foldPinPage(
           { sessions: get().sessions, pinnedIds: get().pinnedIds },
           sessions,
           listVersion,
