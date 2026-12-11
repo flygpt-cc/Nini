@@ -1,7 +1,15 @@
-"""``GET /api/insights/context`` — which budget trimmed the transcript, aggregated.
+"""Insights boards — read-only aggregates over the daemon's own history.
 
-Why this exists
----------------
+Two endpoints live here, and they read **different** stores on purpose:
+
+* ``GET /api/insights/context`` (+ ``/api/insights/delivery``) fold the
+  persisted ``events`` log (``message.completed``, ``turn.*``);
+* ``GET /api/insights/model`` folds ``console_calls`` (schema v10), one row per
+  finished provider call.
+
+Context board — which budget trimmed the transcript
+---------------------------------------------------
+
 ``message.completed`` now carries ``extra["context"]`` (see
 :func:`nini_core.context.assemble_context`): how many stored messages were sent,
 how many were dropped by the **count window** vs the **char budget**, and a
@@ -29,19 +37,49 @@ semantics belong to another client, and one 2 870-step import was enough to wash
 out every native session on a real daemon. The dropped steps are reported as
 ``excluded_imported`` so the board can say what it left out.
 
-Everything is read-only: no table is created, no index is added, no row is
-written. Percentiles are computed in Python (``statistics``); SQL only returns
-the per-step numbers it can extract from the JSON payloads.
+Model board — is the model getting slower, and where
+----------------------------------------------------
+
+``/api/insights/model`` folds the v10 ``console_calls`` telemetry (one row per
+finished provider call: timings, usage, error code, provider id) into one
+metric block per UTC day:
+
+* ``speed`` / ``e2e`` — ``output / duration`` for long (``output >= 500``) and
+  all calls respectively; both **include** the first token;
+* ``gen`` — ``output / (duration - first_token)``, the generation phase only;
+* ``ttft`` — ``first_token_ms`` as-is (milliseconds);
+* ``context`` — ``usage.input``, which already contains the cache hit
+  (``input + cached`` would double the context, and ``output`` already contains
+  reasoning — see the T690 design, §2.3);
+* ``calls`` / ``errors`` — volume and final failures.
+
+Nothing is backfilled: the three columns arrived in schema v10, so the report
+carries ``coverage.instrumented_from`` (the first row that actually has a first
+token) and only returns days that have rows. A day without data is **absent**,
+never a 0 — "no measurement" and "measured zero" are different claims. The
+500-row per-session cap is reported as ``coverage.truncated``; it is not changed
+here.
+
+Percentiles: this board uses ``_rank_percentile`` (``round((n-1)*p/100)``,
+banker's rounding) because that is the rule the reference panel was recomputed
+with (T693 §4). The older ``_percentile`` (linear interpolation) is left alone:
+it serves the documented numbers of ``/insights/context`` and
+``/insights/delivery``, and switching algorithms would silently rewrite them.
+
+Everything here is read-only: no table is created, no index is added, no row is
+written. Percentiles are computed in Python; SQL only returns the per-row
+numbers it can extract.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import statistics
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -60,8 +98,32 @@ router = APIRouter(prefix="/api")
 #: events live on the far side of the adapter, so the numbers would be a lie).
 INSIGHTS_CONTEXT = "insights.context"
 
+#: Capability string for the model-flow board (`/api/insights/model`). Same rule
+#: as above: only a runtime that owns the `console_calls` table on this machine
+#: may advertise it — in adapter mode the calls happened elsewhere.
+INSIGHTS_MODEL = "insights.model"
+
 DAYS_MIN, DAYS_MAX, DAYS_DEFAULT = 1, 90, 7
 LIMIT_MIN, LIMIT_MAX, LIMIT_DEFAULT = 1, 200, 50
+
+#: Below this many samples a model metric withholds its percentiles
+#: (`insufficient: true`, values `null`). 30 is the smallest n where at least
+#: three samples sit above p90, so one outlier cannot own the top of the curve.
+#: T690 §3.6; distinct from :data:`DELIVERY_MIN_SAMPLE` (20) on purpose.
+MODEL_MIN_SAMPLE = 30
+
+#: Long-reply threshold for the `speed` block (T690 §3.1). `output` already
+#: contains reasoning (measured: 0 rows with reasoning > output), so this is the
+#: whole visible + thinking reply, not just the answer text.
+MODEL_LONG_REPLY = 500
+
+#: The per-session row cap `store.save_console_call(retain=500)` enforces. Kept
+#: as a constant (not imported from core) because this module only reports on
+#: it: a session at the cap has lost its oldest rows, so early days of an active
+#: session are systematically under-counted. Changing the policy is not this
+#: endpoint's job — `coverage.truncated` is the honest announcement.
+CONSOLE_RETAIN = 500
+
 
 #: The four values :func:`nini_core.context.trim_trigger` can produce. Anything
 #: else — a missing ``context`` block (pre-instrumentation data), a missing
@@ -230,6 +292,28 @@ def _percentile(values: list[float], fraction: float) -> float:
     cuts = statistics.quantiles([float(value) for value in values], n=100, method="inclusive")
     index = max(0, min(len(cuts) - 1, round(fraction * 100) - 1))
     return float(cuts[index])
+
+
+def _rank_percentile(values: Sequence[float], percent: float) -> float | None:
+    """The ``percent``-th (0..100) percentile by rank, not by interpolation.
+
+    Index rule: ``sorted[round((n-1) * p / 100)]`` with the builtin `round`
+    (**banker's rounding**). This is the rule the reference panel (T693) was
+    recomputed with, 380/380 points included; it is neither ``ceil(p*n)-1``
+    (nearest-rank) nor linear interpolation. On an even ``n`` the two rank rules
+    disagree by one sample:
+
+    * n=202, p50 → ``(202-1)*50/100 = 100.5`` → ``round`` = **100**;
+    * ``ceil(0.5*202)-1`` = **101**.
+
+    Returns ``None`` for an empty sample so "no data" cannot masquerade as 0.
+    """
+    ordered = sorted(float(value) for value in values)
+    if not ordered:
+        return None
+    index = round((len(ordered) - 1) * percent / 100)
+    index = max(0, min(len(ordered) - 1, index))
+    return ordered[index]
 
 
 def _ratio(cached: int, input_tokens: int) -> float:
@@ -662,6 +746,247 @@ async def build_delivery_report(runtime: Any, settings: Any, *, days: int) -> di
     return _delivery_aggregate(rows, window_days=days, generated_at=iso(at))
 
 
+# ------------------------------------------------------------------ model flow
+# T691: the five-panel "model flow" board. One row per finished provider call
+# already exists in `console_calls` (v9); v10 added the three columns this board
+# needs (`first_token_ms`, `duration_ms`, `provider`). Everything below is a
+# read-only fold of that table into per-UTC-day metric blocks.
+#
+# Semantics that are easy to get wrong, and are therefore stated once here:
+#
+# * `output` is `completion_tokens`, which **already contains reasoning** — do
+#   not add `reasoning` (measured on a real database: 0 rows with reasoning >
+#   output). `input` already contains the cache hit — do not add `cached`
+#   (that would lift 2026-12-11's context p50 from 53k to ~107k).
+# * Speed is always `output / duration_ms`; `gen` is
+#   `output / (duration_ms - first_token_ms)`.
+# * A failed row (`error` non-empty) never enters speed/gen/e2e/ttft — its
+#   timing describes a broken stream, not the model. It **does** enter
+#   `calls` / `errors` / `context`: the request really went out.
+# * `duration_ms` column wins; a pre-v10 row has NULL there and falls back to
+#   `finished_at - started_at` (the only number that row ever had).
+
+_CONSOLE_SQL = """
+SELECT started_at,
+       finished_at,
+       usage_json,
+       error,
+       first_token_ms,
+       duration_ms,
+       provider
+  FROM console_calls
+ WHERE started_at >= ?
+"""
+_CONSOLE_PROVIDER_SQL = _CONSOLE_SQL + "   AND provider = ?\n"
+_COVERAGE_SQL = "SELECT MIN(started_at), MAX(started_at) FROM console_calls"
+_INSTRUMENTED_SQL = "SELECT MIN(started_at) FROM console_calls WHERE first_token_ms IS NOT NULL"
+_TRUNCATION_SQL = (
+    "SELECT session, COUNT(*) AS calls FROM console_calls WHERE started_at >= ? GROUP BY session"
+)
+
+
+def _iso_duration_ms(started_at: Any, finished_at: Any) -> int:
+    """Wall-clock fallback for a pre-v10 row (no `duration_ms` column value)."""
+    if not started_at or not finished_at:
+        return 0
+    try:
+        delta = datetime.fromisoformat(str(finished_at)) - datetime.fromisoformat(str(started_at))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, int(delta.total_seconds() * 1000))
+
+
+class _Call:
+    """One `console_calls` row, normalised to what the model board needs."""
+
+    __slots__ = ("day", "error", "input_tokens", "output_tokens", "first_token_ms", "duration_ms")
+
+    def __init__(self, row: Any) -> None:
+        self.day = str(row[0] or "")[:10]
+        usage = _loads_usage(row[2])
+        self.input_tokens = max(_as_int(usage.get("input")), 0)
+        self.output_tokens = max(_as_int(usage.get("output")), 0)
+        self.error = str(row[3] or "")
+        # `first_token_ms` is the first delta's distance from `started`, in the
+        # monotonic clock. NULL is a real state ("no delta ever arrived"), so it
+        # stays `None` — never coerced to 0, which would plot an instant TTFT.
+        self.first_token_ms = None if row[4] is None else max(_as_int(row[4]), 0)
+        stored = row[5]
+        self.duration_ms = (
+            max(_as_int(stored), 0) if stored is not None else _iso_duration_ms(row[0], row[1])
+        )
+
+
+def _loads_usage(raw: Any) -> dict[str, Any]:
+    """`usage_json` → dict; a corrupt/empty value reads as all-zero usage."""
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _metric_block(
+    values: list[float], *, percentiles: tuple[int, ...], digits: int | None
+) -> dict[str, Any]:
+    """One metric block: the requested percentiles, `n`, and `insufficient`.
+
+    Under :data:`MODEL_MIN_SAMPLE` samples every percentile is `null` while `n`
+    still reports the truth — "0.0 tok/s" and "we do not know yet" must not be
+    the same JSON value. `digits=None` keeps the unit an integer (ms, tokens).
+    """
+    count = len(values)
+    insufficient = count < MODEL_MIN_SAMPLE
+    block: dict[str, Any] = {}
+    for percent in percentiles:
+        value = None if insufficient else _rank_percentile(values, percent)
+        if value is None:
+            block[f"p{percent}"] = None
+        elif digits is None:
+            block[f"p{percent}"] = int(round(value))
+        else:
+            block[f"p{percent}"] = round(float(value), digits)
+    block["n"] = count
+    block["insufficient"] = insufficient
+    return block
+
+
+def _model_aggregate(
+    calls: list[_Call],
+    *,
+    window_days: int,
+    provider: str | None,
+    generated_at: str,
+    coverage: dict[str, Any],
+) -> dict[str, Any]:
+    """Fold the call rows into the `/api/insights/model` body (pure; no I/O).
+
+    Only days that actually carry rows appear: a day with no call is absent
+    from `days[]`, which the board draws as a gap. That is the difference
+    between "not measured" and "measured 0".
+    """
+    by_day: dict[str, list[_Call]] = {}
+    for call in calls:
+        by_day.setdefault(call.day, []).append(call)
+
+    days: list[dict[str, Any]] = []
+    for day in sorted(by_day):
+        rows = by_day[day]
+        speed: list[float] = []
+        gen: list[float] = []
+        e2e: list[float] = []
+        ttft: list[float] = []
+        context: list[float] = []
+        for call in rows:
+            # Context includes failed rows on purpose: the request was sent, so
+            # the prompt size is a real measurement even when the stream broke.
+            if call.input_tokens > 0:
+                context.append(float(call.input_tokens))
+            if call.error:
+                continue
+            if call.first_token_ms is not None:
+                ttft.append(float(call.first_token_ms))
+            if call.duration_ms <= 0:
+                continue
+            rate = call.output_tokens / (call.duration_ms / 1000)
+            if call.output_tokens >= MODEL_LONG_REPLY:
+                speed.append(rate)
+            if call.output_tokens > 0:
+                e2e.append(rate)
+            generating_ms = call.duration_ms - (call.first_token_ms or 0)
+            if call.first_token_ms is not None and generating_ms > 0:
+                if call.output_tokens >= 50:
+                    gen.append(call.output_tokens / (generating_ms / 1000))
+        days.append(
+            {
+                "day": day,
+                "calls": len(rows),
+                "errors": sum(1 for call in rows if call.error),
+                "speed": _metric_block(speed, percentiles=(50, 75, 90), digits=1),
+                "gen": _metric_block(gen, percentiles=(50,), digits=1),
+                "ttft": _metric_block(ttft, percentiles=(50, 90), digits=None),
+                "e2e": _metric_block(e2e, percentiles=(50, 90), digits=1),
+                "context": _metric_block(context, percentiles=(50, 90), digits=None),
+            }
+        )
+
+    return {
+        "window_days": window_days,
+        "generated_at": generated_at,
+        "provider": provider,
+        "days": days,
+        "coverage": coverage,
+    }
+
+
+def _model_coverage(
+    coverage_rows: list[Any],
+    instrumented_rows: list[Any],
+    truncation_rows: list[Any],
+    *,
+    window_from: str,
+) -> dict[str, Any]:
+    """Where the data really starts, and whether the 500-row cap skewed it.
+
+    Three dates, never merged: `from` is the first row this database ever held,
+    `window_from` is where the requested window starts (it can be earlier than
+    any row), and `instrumented_from` is the first row that actually carries a
+    first token — before that, TTFT / generation panels have no data at all.
+    """
+    first = coverage_rows[0][0] if coverage_rows else None
+    last = coverage_rows[0][1] if coverage_rows else None
+    instrumented = instrumented_rows[0][0] if instrumented_rows else None
+    truncated_sessions = sum(1 for row in truncation_rows if _as_int(row[1]) >= CONSOLE_RETAIN)
+    return {
+        "from": first,
+        "to": last,
+        "window_from": window_from,
+        "instrumented_from": instrumented,
+        "truncated": truncated_sessions > 0,
+        "truncated_sessions": truncated_sessions,
+    }
+
+
+async def build_model_report(
+    runtime: Any, settings: Any, *, days: int, provider: str | None = None
+) -> dict[str, Any]:
+    """Read `console_calls` and fold it into the `/api/insights/model` body.
+
+    `provider` narrows the *rows* only. `coverage` is always computed over the
+    whole table: selecting a provider whose older rows are all `NULL` must show
+    an empty series, not a fake "the database starts today".
+    """
+    at = now()
+    # Match the stored `started_at` format exactly (`…+00:00`, microseconds):
+    # the window predicate is a string comparison, and mixing `Z` with
+    # `+00:00` only sorts correctly by luck.
+    window_from = (at - timedelta(days=days)).isoformat()
+    async with _reader(runtime, settings) as connection:
+        if provider:
+            rows = await _fetch(connection, _CONSOLE_PROVIDER_SQL, (window_from, provider))
+        else:
+            rows = await _fetch(connection, _CONSOLE_SQL, (window_from,))
+        coverage_rows = await _fetch(connection, _COVERAGE_SQL, ())
+        instrumented_rows = await _fetch(connection, _INSTRUMENTED_SQL, ())
+        truncation_rows = await _fetch(connection, _TRUNCATION_SQL, (window_from,))
+
+    coverage = _model_coverage(
+        coverage_rows,
+        instrumented_rows,
+        truncation_rows,
+        window_from=window_from,
+    )
+    return _model_aggregate(
+        [_Call(row) for row in rows],
+        window_days=days,
+        provider=provider,
+        generated_at=iso(at),
+        coverage=coverage,
+    )
+
+
 # ----------------------------------------------------------------------- route
 @router.get("/insights/delivery")
 async def insights_delivery(request: Request, days: int = DAYS_DEFAULT):
@@ -679,6 +1004,31 @@ async def insights_delivery(request: Request, days: int = DAYS_DEFAULT):
     if runtime is None:
         raise unprocessable("no runtime is attached to this daemon")
     return await build_delivery_report(runtime, request.app.state.settings, days=days)
+
+
+@router.get("/insights/model")
+async def insights_model(request: Request, days: int = DAYS_DEFAULT, provider: str | None = None):
+    """``GET /api/insights/model?days=20&provider=<id>`` — read-only model board.
+
+    * ``days`` — 1..90 (422 otherwise), the window over ``console_calls.started_at``;
+    * ``provider`` — optional provider id. Rows written before v10 carry no
+      provider and therefore do not match a specific id; ``coverage`` still
+      describes the whole table.
+
+    A fresh home, or a database older than v9 (no ``console_calls`` table), is
+    not an error: ``days`` is empty and ``coverage.from`` is ``null``.
+    """
+    if not DAYS_MIN <= days <= DAYS_MAX:
+        raise unprocessable(f"days must be between {DAYS_MIN} and {DAYS_MAX}")
+    runtime = getattr(request.app.state, "runtime", None)
+    if runtime is None:
+        raise unprocessable("no runtime is attached to this daemon")
+    return await build_model_report(
+        runtime,
+        request.app.state.settings,
+        days=days,
+        provider=(provider or None),
+    )
 
 
 @router.get("/insights/context")
@@ -702,10 +1052,15 @@ async def insights_context(request: Request, days: int = DAYS_DEFAULT, limit: in
 
 
 __all__ = [
+    "CONSOLE_RETAIN",
     "DELIVERY_MIN_SAMPLE",
     "EVICT_WARN_RATIO",
     "INSIGHTS_CONTEXT",
+    "INSIGHTS_MODEL",
+    "MODEL_LONG_REPLY",
+    "MODEL_MIN_SAMPLE",
     "build_delivery_report",
+    "build_model_report",
     "build_report",
     "event_db_path",
     "insights_available",

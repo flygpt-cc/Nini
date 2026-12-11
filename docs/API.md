@@ -404,7 +404,89 @@ Authorization: Bearer <token>
 能力位：`GET /api/info` 的 `capabilities` 含 `insights.context` 时该端点才可用。
 **adapter 模式下不声明**——事件在远端 adapter 里，本地聚合出来的是别人的日志，宁可不说。
 
-### 6.3 工作区身份文件（`identity`）
+### 6.3 聚合接口 `GET /api/insights/model`（模型流速，schema v10）
+
+只读，回答一个问题：**模型这几天是变快还是变慢了，慢在哪一段**（首字 / 生成 / 收尾 /
+上下文膨胀 / 错误）。数据源是 `console_calls`（一次模型调用一行，v9 建表；v10 补三个列，
+见 §23.5），按 `started_at` 的 **UTC 日**聚合。
+
+```
+GET /api/insights/model?days=20&provider=<provider-id>
+Authorization: Bearer <token>
+```
+
+| 参数 | 默认 | 范围 | 说明 |
+| --- | --- | --- | --- |
+| `days` | `7` | 1–90 | 时间窗（越界 422 `unprocessable`） |
+| `provider` | 无 | — | 可选 provider id。v10 之前的行 `provider` 为 `NULL`，**不匹配**任何具体 id，但 `coverage` 仍按全表算 |
+
+响应：
+
+```json
+{
+  "window_days": 20,
+  "generated_at": "2026-12-11T13:13:41.683Z",
+  "provider": null,
+  "days": [
+    {
+      "day": "2026-12-11",
+      "calls": 585,
+      "errors": 2,
+      "speed": {"p50": 183.7, "p75": 211.0, "p90": 237.0, "n": 260, "insufficient": false},
+      "gen":   {"p50": null, "n": 0, "insufficient": true},
+      "ttft":  {"p50": null, "p90": null, "n": 0, "insufficient": true},
+      "e2e":   {"p50": 140.8, "p90": 215.0, "n": 583, "insufficient": false},
+      "context": {"p50": 53887, "p90": 68467, "n": 583, "insufficient": false}
+    }
+  ],
+  "coverage": {
+    "from": "2026-12-08T13:25:17.754010+00:00",
+    "to": "2026-12-11T13:13:20.878344+00:00",
+    "window_from": "2026-11-21T13:14:27.210843+00:00",
+    "instrumented_from": null,
+    "truncated": true,
+    "truncated_sessions": 1
+  }
+}
+```
+
+字段口径：
+
+* `days[]` — **只含窗口内有记录的天**，按日期升序；没有调用的一天**不出现**（图上是断线，
+  不是 0）。`day` 是 UTC 日（`started_at` 是 UTC ISO，与 §6.2 同口径）；
+* `calls` — 当日全部调用行数（含失败）；`errors` — 其中 `error` 非空的**最终失败**行数
+  （provider 重试成功不会多一行，因此这里**不是**抖动率）；
+* `speed` — 长回复（`output >= 500`）的 `output / duration`，**含首字**，tok/s；
+  `gen` — `output / (duration - first_token)`，首字之后，tok/s，要求
+  `output >= 50` 且 `first_token_ms` 非空；`e2e` — 全部有输出的调用
+  （`output > 0`）的 `output / duration`；`ttft` — `first_token_ms` 原值（毫秒，整数）；
+  `context` — `usage.input`（**已含缓存命中**）；
+* `n` — **该指标自己的**样本数（各块独立，不等于 `calls`）；`insufficient` —
+  `n < 30` 时为 `true`，此时该块所有分位为 `null`（"样本不足"与"值为 0"是两回事）；
+* 失败行（`error` 非空）**不进** `speed` / `gen` / `e2e` / `ttft`（计时描述的是坏掉的
+  流），但**进** `calls` / `errors` / `context`（请求确实发出去了，上下文规模是真实的）；
+* 语义翻译：`output`（`completion_tokens`）**已含 `reasoning`**，`input` 已含 `cached`，
+  所以不能再相加（会分别重复计一次、把上下文放大约 2 倍）；这是 Nini adapter 与
+  Anthropic 口径的差别，见 T690 设计稿 §2.3；
+* `coverage.from` — 全表最早 `started_at`（数据真正的起点）；`window_from` — 本次窗口
+  起点；`instrumented_from` — 全表第一条 `first_token_ms` 非空的行（v10 上线日），
+  `null` 表示还没开始采集。三者不能合并：**历史不可回填**，TTFT 与生成阶段只能从
+  `instrumented_from` 起画；
+* `coverage.truncated` / `truncated_sessions` — 窗口内达到 **500 行/会话**上限的会话数
+  （`console.calls` 的保留策略，见 §23.5）。达到上限意味着该会话更早的行已被丢弃，
+  早期日桶可能偏低；本端点只**声明**，不改保留策略；
+* `duration_ms` 优先取 v10 列（单调时钟）；v10 之前的行该列为 `NULL`，退回
+  `finished_at - started_at` 的墙钟差；
+* **分位算法**：`sorted[round((n-1)*p/100)]`（Python 内置 `round`，银行家舍入）。
+  它**不是** `ceil(p*n)-1`，也**不是**插值——与 §6.2 的 `p50/p90`（线性插值）在同一天
+  可能差一个样本，这是刻意的：两套数字各自有文档。参考实现与复算见 T693 脚本；
+* 无数据（`console_calls` 不存在 / 表为空）→ `200` + `days: []` + `coverage.from: null`，
+  不是 404、不是 500。
+
+能力位：`GET /api/info` 的 `capabilities` 含 `insights.model` 时该端点才有意义。
+**adapter 模式下不声明**（调用发生在远端，本地表是空的）。
+
+### 6.4 工作区身份文件（`identity`）
 
 `GET /api/info` 的 `identity` 是**只读**信息：home 目录下
 `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md` 四个文件是否被拼进了
@@ -2117,6 +2199,11 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/agents/codebuddy"
 一句话：**历史内容 = 转录；调用指标 = `console_calls`；两者用 `turn` 关联。**
 内存 ring 同样只留计数，不留 `preview`。
 
+v10 之后从库里读回的条目还可能带两个**可选**字段（老行没有，缺省即可，不保证存在）：
+`first_token_ms`（首个流式增量距 `started` 的毫秒，单调时钟）与 `provider`（provider id）；
+`duration_ms` 也改为优先取 v10 列（老行退回 `finished_at - started_at`）。
+它们只用于 §6.3 的模型流速面板，不扩大暴露面（时长与枚举级标签，没有正文）。
+
 ### 23.2 `GET /api/sessions/{id}/console-log`
 
 ```bash
@@ -2182,7 +2269,7 @@ console.call.finished {
 （只更新，不新增卡片）。窗口关闭后不再订阅；重新打开先拉一页历史，再跟增量；
 relay 重连（`connected` 状态恢复）后重新拉一页，避免漏掉断线期间的调用。
 
-### 23.5 存储与保留（schema v9）
+### 23.5 存储与保留（schema v9 → v10）
 
 ```sql
 CREATE TABLE IF NOT EXISTS console_calls (
@@ -2200,12 +2287,26 @@ CREATE TABLE IF NOT EXISTS console_calls (
 );
 CREATE INDEX IF NOT EXISTS idx_console_calls_session
   ON console_calls(session, started_at DESC);
+
+-- v10（全部 nullable，v9 的行原样保留、读出来是 NULL）：
+ALTER TABLE console_calls ADD COLUMN first_token_ms INTEGER;  -- 首个流式增量距 started 的毫秒（单调时钟）；NULL = 无增量/旧行
+ALTER TABLE console_calls ADD COLUMN duration_ms   INTEGER;   -- 单调时钟的调用总时长；NULL = 旧行
+ALTER TABLE console_calls ADD COLUMN provider      TEXT;      -- provider id；NULL = 旧行
 ```
 
 - 只在 `console.call.finished` 落库；`INSERT OR REPLACE` 保证重试幂等。
 - 每会话最多 **500** 条，写入时在同一事务里删最旧：
   `DELETE … WHERE session=? AND rowid NOT IN (SELECT rowid … ORDER BY started_at DESC, rowid DESC LIMIT 500)`。
-- v9 只新增表；`PRAGMA user_version` 由 8 升到 9，重复打开幂等。
+- `first_token_ms` 在流式循环里第一次收到 `TextDelta` / `ReasoningDelta` / `ToolCallDelta`
+  时采样（三类都算：推理模型先到思维链，纯工具调用可能没有正文）；**一个增量都没收到**
+  （含直接 `ErrorEvent`、重试后仍失败、非流式）就写 `NULL`，**不用 0 兜底**——0 会把
+  完全失败的调用画成"首字极快"。它与 `duration_ms` 同一时钟域（`time.monotonic()` 差值），
+  所以 `duration_ms - first_token_ms` 是真实时长。
+- v9 只新增表；v10 只给 `console_calls` 加上述三列。`PRAGMA user_version` 8→9→10，
+  迁移语句的 `ADD COLUMN` 守卫按 **(表, 列)** 判断（`statements_for`），
+  所以「列已在、版本号还停在旧版」的库也能正常打开，重复打开幂等。
+- 历史不可回填：`first_token_ms` 在 v10 之前不存在，TTFT/生成阶段只能从
+  `coverage.instrumented_from` 起画（见 §6.3）。
 
 ## 24. 上下文压缩 `/compact`（2026-12-08）
 

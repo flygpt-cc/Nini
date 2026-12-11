@@ -50,10 +50,14 @@ log = logging.getLogger("nini_core.store")
 # `idx_parts_session_type` so the subagent tool-call rollup (contract §33) and
 # message-usage scans stop full-scanning `parts`. v8 adds `sessions.agent` — the
 # configured agent a session is bound to (ADR-0006), `NULL` for every session a
-# single-agent install ever writes. Migrations are additive only: an existing
-# v1..v7 database opens, gains the new columns/tables/indexes and is stamped v8
-# without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 9
+# single-agent install ever writes. v9 adds the `/consolelog` history table. v10
+# adds the three `console_calls` telemetry columns (first-token / monotonic
+# duration / provider id) the model-flow panels read; every column is nullable
+# so the 1,032 v9 rows keep their meaning and read back as `NULL`. Migrations
+# are additive only: an existing v1..v9 database opens, gains the new
+# columns/tables/indexes and is stamped v10 without touching a single row (see
+# `_migrate`).
+SCHEMA_VERSION = 10
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -283,6 +287,21 @@ _DDL_V9: list[str] = [
     " ON console_calls(session, started_at DESC)",
 ]
 
+_DDL_V10: list[str] = [
+    # Model-flow telemetry (2026-12-12, T691). Three nullable columns:
+    # `first_token_ms` is the first streaming delta's distance from `started`
+    # **in the monotonic clock** (never an absolute time: the only consumer is
+    # `duration - first_token`), `duration_ms` is the same monotonic total the
+    # in-memory record already carries (the row used to recompute it from two
+    # wall-clock ISO strings, which mixes clock domains), and `provider` is the
+    # provider id so `?provider=` can filter without reading a prefix hash.
+    # Old rows stay `NULL` — history cannot be backfilled, and the API reports
+    # `coverage.instrumented_from` instead of pretending otherwise.
+    "ALTER TABLE console_calls ADD COLUMN first_token_ms INTEGER",
+    "ALTER TABLE console_calls ADD COLUMN duration_ms INTEGER",
+    "ALTER TABLE console_calls ADD COLUMN provider TEXT",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -293,6 +312,7 @@ MIGRATIONS: dict[int, list[str]] = {
     7: _DDL_V7,
     8: _DDL_V8,
     9: _DDL_V9,
+    10: _DDL_V10,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -1248,8 +1268,16 @@ def _parse_search_cursor(raw: Any) -> dict[str, Any] | None:
     return parsed
 
 
-def statements_for(version: int, session_columns: set[str]) -> list[str]:
+def statements_for(version: int, columns: Mapping[str, set[str]]) -> list[str]:
     """`MIGRATIONS[version]`, minus `ADD COLUMN`s whose column already exists.
+
+    *columns* maps a table name to its current column set (`PRAGMA table_info`
+    of every table a migration may `ALTER`). A database can legitimately carry
+    a column while still stamped one version lower (a hand-fixed file, a
+    split-brain backup, or a resumed upgrade), and `ALTER TABLE ... ADD COLUMN`
+    is not idempotent — replaying it aborts the whole migration. Guarding on
+    ``(table, column)`` rather than "sessions only" is what lets v10 add the
+    three `console_calls` columns safely.
 
     Shared by the async store migration and the offline v5 merge
     (:mod:`nini_core.migrate`), so both use exactly one definition of what a
@@ -1257,8 +1285,8 @@ def statements_for(version: int, session_columns: set[str]) -> list[str]:
     """
     statements: list[str] = []
     for statement in MIGRATIONS[version]:
-        match = _ADD_SESSION_COLUMN_RE.match(statement.strip())
-        if match and match.group(1) in session_columns:
+        match = _ADD_COLUMN_RE.match(statement.strip())
+        if match and match.group(2) in columns.get(match.group(1), set()):
             continue
         statements.append(statement)
     return statements
@@ -1281,9 +1309,11 @@ _SESSION_FIELDS = {
 }
 _MESSAGE_FIELDS = {"content", "role", "data", "created_at"}
 
-#: ``ALTER TABLE sessions ADD COLUMN <name>`` — the statements that are not
+#: ``ALTER TABLE <table> ADD COLUMN <name>`` — the statements that are not
 #: idempotent and therefore must be skipped when the column already exists.
-_ADD_SESSION_COLUMN_RE = re.compile(r"ALTER TABLE sessions ADD COLUMN (\w+)")
+#: Every table is captured (v10 adds `console_calls` columns, not only v4's
+#: `sessions.pinned_at`), so the guard is keyed by ``(table, column)``.
+_ADD_COLUMN_RE = re.compile(r"ALTER TABLE (\w+) ADD COLUMN (\w+)")
 
 
 def _dumps(value: Any) -> str:
@@ -1325,6 +1355,7 @@ def _memory_console_row(row: dict[str, Any]) -> dict[str, Any]:
     usage = dict(data.get("usage") or {})
     tokens_in = int(usage.get("input") or 0)
     cached = int(usage.get("cached") or 0)
+    stored_duration = data.get("duration_ms")
     record = {
         "id": data["id"],
         "at": data.get("started_at"),
@@ -1338,11 +1369,21 @@ def _memory_console_row(row: dict[str, Any]) -> dict[str, Any]:
         "usage": usage,
         "response": dict(data.get("response") or {}),
         "cache_hit_rate": (cached / tokens_in) if tokens_in else None,
-        "duration_ms": _console_duration_ms(data.get("started_at"), data.get("finished_at")),
+        "duration_ms": (
+            max(0, int(stored_duration))
+            if stored_duration is not None
+            else _console_duration_ms(data.get("started_at"), data.get("finished_at"))
+        ),
         "source": "memory",
     }
     if data.get("error"):
         record["error"] = data["error"]
+    # v10 telemetry — absent for a row written before it existed (same rule as
+    # `error`: the key simply does not appear rather than showing a fake 0).
+    if data.get("first_token_ms") is not None:
+        record["first_token_ms"] = max(0, int(data["first_token_ms"]))
+    if data.get("provider"):
+        record["provider"] = str(data["provider"])
     return record
 
 
@@ -1845,7 +1886,7 @@ class SqliteStore:
                     await self.db.execute("COMMIT")
                     current = locked_version
                     continue
-                for statement in self._statements_for(version, await self._session_columns()):
+                for statement in self._statements_for(version, await self._migration_columns()):
                     await self.db.execute(statement)
                 await self.db.execute(f"PRAGMA user_version={version}")
                 await self.db.execute("COMMIT")
@@ -2901,20 +2942,36 @@ class SqliteStore:
             "built_upto": built_upto,
         }
 
-    async def _session_columns(self) -> set[str]:
-        """Column names of `sessions` (the v4 guard: `ADD COLUMN` is not idempotent)."""
-        cursor = await self.db.execute("PRAGMA table_info(sessions)")
+    async def _table_columns(self, table: str) -> set[str]:
+        """Column names of *table* (empty when the table does not exist yet)."""
+        cursor = await self.db.execute(f"PRAGMA table_info({table})")
         return {str(row[1]) for row in await cursor.fetchall()}
 
+    async def _session_columns(self) -> set[str]:
+        """Column names of `sessions` (the v4 guard: `ADD COLUMN` is not idempotent)."""
+        return await self._table_columns("sessions")
+
+    async def _console_columns(self) -> set[str]:
+        """Column names of `console_calls` (the v10 guard, same reason)."""
+        return await self._table_columns("console_calls")
+
+    async def _migration_columns(self) -> dict[str, set[str]]:
+        """Every table a migration may `ALTER` → its current columns."""
+        return {
+            "sessions": await self._session_columns(),
+            "console_calls": await self._console_columns(),
+        }
+
     @staticmethod
-    def _statements_for(version: int, columns: set[str]) -> list[str]:
+    def _statements_for(version: int, columns: Mapping[str, set[str]]) -> list[str]:
         """Migration statements for `version`, minus ones whose end state exists.
 
         A database can legitimately carry a column while still stamped one
         version lower (a hand-fixed file, a split-brain backup, or a resumed
-        v3→v4→v5 upgrade). Re-running ``ALTER TABLE ... ADD COLUMN`` would abort
-        the migration, so every added session column is checked with
-        ``PRAGMA table_info`` first (v4 `pinned_at`; v5 `project_id`/`path`).
+        upgrade). Re-running ``ALTER TABLE ... ADD COLUMN`` would abort the
+        migration, so every added column is checked with ``PRAGMA table_info``
+        first — v4 `sessions.pinned_at`, v5 `sessions.project_id`/`path`, and
+        v10's three `console_calls` telemetry columns.
         """
         return statements_for(version, columns)
 
@@ -3701,7 +3758,8 @@ class SqliteStore:
             await self.db.execute(
                 "INSERT OR REPLACE INTO console_calls(call_id, session, turn, model,"
                 " started_at, finished_at, request_json, prefix_json, usage_json,"
-                " response_json, error) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                " response_json, error, first_token_ms, duration_ms, provider)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     row["id"],
                     row["session"],
@@ -3714,6 +3772,9 @@ class SqliteStore:
                     _dumps(row.get("usage")),
                     _dumps(row.get("response")),
                     row.get("error"),
+                    row.get("first_token_ms"),
+                    row.get("duration_ms"),
+                    row.get("provider"),
                 ),
             )
             await self.db.execute(
@@ -3767,7 +3828,14 @@ class SqliteStore:
         tokens_in = int(usage.get("input") or 0)
         cached = int(usage.get("cached") or 0)
         started, finished = data.get("started_at"), data.get("finished_at")
-        duration_ms = _console_duration_ms(started, finished)
+        # v10 stores the monotonic duration; a pre-v10 row has `NULL` and falls
+        # back to the wall-clock ISO difference (the only number it ever had).
+        stored_duration = data.get("duration_ms")
+        duration_ms = (
+            max(0, int(stored_duration))
+            if stored_duration is not None
+            else _console_duration_ms(started, finished)
+        )
         record: dict[str, Any] = {
             "id": data["call_id"],
             "at": started,
@@ -3786,6 +3854,10 @@ class SqliteStore:
         }
         if data.get("error"):
             record["error"] = data["error"]
+        if data.get("first_token_ms") is not None:
+            record["first_token_ms"] = max(0, int(data["first_token_ms"]))
+        if data.get("provider"):
+            record["provider"] = str(data["provider"])
         return record
 
     # -- permissions -------------------------------------------------------
