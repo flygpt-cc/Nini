@@ -7,13 +7,16 @@ What is measured
 as the total order (``SEARCH_MESSAGES_SQL`` in
 ``packages/nini-core/nini_core/store.py``). Two candidate changes are on the
 table — **title weighting** and a **recency tie-break** — and this script asks
-whether either retrieves better on 48 real queries (``queries.json``).
+whether either retrieves better on the frozen eval set (``queries.json``; 180
+real queries since T679, up from 48).
 
 Configurations — same corpus, same candidate rows, same per-message
 de-duplication; only the final ordering differs:
 
-* ``A`` baseline — ``SEARCH_MESSAGES_SQL`` **verbatim**, read out of the store
-  module by AST. It is never retyped here, so if production changes, `A`
+* ``A`` baseline — ``SEARCH_MESSAGES_SQL`` and ``SEARCH_MESSAGES_LIKE_SQL``
+  **verbatim**, computed from the store module's source by AST (a literal via
+  ``literal_eval``, a call such as ``search_like_sql(False)`` via its minimal
+  dependency slice). It is never retyped here, so if production changes, `A`
   changes with it (that is the point of the control).
 * ``B`` title-boost — sessions whose **title** contains the query are promoted
   ahead of the rest; bm25 order inside each tier. (FTS5's ``bm25()`` takes one
@@ -36,9 +39,13 @@ Two label views (see ``build_queries.py``)
 
 Sample size
 -----------
-48 queries (34 with a focus label) is small. Every difference against the
+180 queries (166 with a focus label) since T679. Every difference against the
 baseline is reported with a **paired bootstrap 95% CI** over queries; a CI that
-straddles zero is printed as "indistinguishable", never as an improvement.
+straddles zero is printed as "indistinguishable", never as an improvement. A
+"判别力" block at the end backs that up with the *measured* per-query variance:
+it prints the sample size needed to shrink the CI half-width to 2pp / 3pp, and
+the size needed to detect the observed effect at 80% power. That is how a "still
+cannot tell" verdict states what it would take, instead of hedging.
 
 Nothing is written: the connection is opened ``query_only`` and the script
 refuses the live workspace database unless ``--allow-live`` (use a copy — the
@@ -56,6 +63,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import math
 import random
 import sqlite3
 import statistics
@@ -269,29 +277,176 @@ def read_store_source(path: Path, source: str) -> str:
     return result.stdout
 
 
+def git_rev() -> str:
+    result = subprocess.run(
+        ["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 else "unknown"
+
+
+WANTED_CONSTANTS = ("SEARCH_MESSAGES_SQL", "SEARCH_MESSAGES_LIKE_SQL", "SEARCH_MIN_CHARS")
+
+
+def _module_defs(tree: ast.Module) -> dict[str, ast.AST]:
+    """Names assigned (or defined) at module level, in source order."""
+    defs: dict[str, ast.AST] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    defs[target.id] = node
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            defs[node.target.id] = node
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defs[node.name] = node
+    return defs
+
+
+def _needed_nodes(tree: ast.Module, wanted: tuple[str, ...]) -> list[ast.AST]:
+    """The minimal slice of module-level statements needed to compute ``wanted``.
+
+    Only its own dependencies are pulled in (a constant whose value is a literal,
+    a helper function it calls, a template it formats). Everything else — the
+    ``from datetime import UTC`` that a 3.9 interpreter cannot even import, the
+    ``aiosqlite`` dependency, the whole store class — is left out, so this never
+    executes store code or touches a database. That is what lets the baseline be
+    *computed from HEAD source* without importing the package.
+    """
+    defs = _module_defs(tree)
+    needed: set[int] = set()
+    seen: set[str] = set()
+    stack = list(wanted)
+    while stack:
+        name = stack.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        node = defs.get(name)
+        if node is None:
+            continue
+        needed.add(id(node))
+        for child in ast.walk(node):
+            if isinstance(child, ast.Name) and child.id not in seen:
+                stack.append(child.id)
+    return [node for node in tree.body if id(node) in needed]
+
+
+def _eval_store_constants(
+    src: str, origin: str, wanted: tuple[str, ...] = WANTED_CONSTANTS
+) -> dict[str, Any]:
+    """Compute the wanted module-level constants from store source.
+
+    Supports both shapes the store has used: a literal
+    (``SEARCH_MESSAGES_SQL = \"\"\"…\"\"\"``) and a call
+    (``SEARCH_MESSAGES_LIKE_SQL = search_like_sql(False)``, since T672 /
+    c239ce48). ``ast.literal_eval`` only handled the first and raised
+    ``ValueError: malformed node or string: <ast.Call ...>`` on the second — the
+    script simply could not run against a post-T672 tree. Literals still go
+    through ``literal_eval``; non-literals are evaluated from a minimal slice of
+    the same source, so the value is still *computed from HEAD*, never retyped.
+    """
+    tree = ast.parse(src, filename=origin)
+    defs = _module_defs(tree)
+    found: dict[str, Any] = {}
+    for name in wanted:
+        node = defs.get(name)
+        if node is None:
+            continue
+        value_node = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+        if value_node is None:
+            continue
+        try:
+            found[name] = ast.literal_eval(value_node)
+        except (ValueError, SyntaxError):
+            # Not a literal: evaluate the dependency slice. Done once for all
+            # non-literal names below so a helper is defined before use.
+            pass
+    pending = [n for n in wanted if n not in found]
+    if pending:
+        slice_nodes = _needed_nodes(tree, tuple(pending))
+        module = ast.Module(body=slice_nodes, type_ignores=[])
+        ast.fix_missing_locations(module)
+        namespace: dict[str, Any] = {"__name__": "nini_eval_store", "__builtins__": __builtins__}
+        try:
+            # The slice is our own AST of HEAD source, not arbitrary input.
+            exec(compile(module, origin, "exec"), namespace)
+        except Exception as exc:  # pragma: no cover - loud, never silent
+            raise SystemExit(
+                f"{origin}: cannot evaluate {pending} from store source "
+                f"({type(exc).__name__}: {exc}); "
+                "the constant is neither a literal nor a self-contained call"
+            ) from exc
+        for name in pending:
+            if name not in namespace:
+                raise SystemExit(f"{origin}: {name} not defined by the evaluated slice")
+            found[name] = namespace[name]
+    missing = set(wanted) - found.keys()
+    if missing:
+        raise SystemExit(f"{origin}: missing constants {sorted(missing)}")
+    return found
+
+
 def load_store_sql(path: Path, source: str = "head") -> tuple[str, str, int]:
     """Read the production statements out of `store.py` without importing it.
 
-    Importing would drag in ``aiosqlite``; parsing the module's top-level
-    constant assignments yields the *same string* and fails loudly (never
-    silently falls back to a copy) if the names move.
+    Importing would drag in ``aiosqlite`` (and, on a 3.9 interpreter,
+    ``from datetime import UTC`` which does not exist there); parsing the
+    module's top-level statements and evaluating just the dependency slice
+    yields the *same string* and fails loudly (never silently falls back to a
+    copy) if the names move. Handles both a literal and a ``Call`` value — the
+    LIKE statement has been ``search_like_sql(False)`` since T672.
     """
-    tree = ast.parse(read_store_source(path, source))
-    wanted = {"SEARCH_MESSAGES_SQL", "SEARCH_MESSAGES_LIKE_SQL", "SEARCH_MIN_CHARS"}
-    found: dict[str, Any] = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-            if isinstance(target, ast.Name) and target.id in wanted:
-                found[target.id] = ast.literal_eval(node.value)
-    missing = wanted - found.keys()
-    if missing:
-        raise SystemExit(f"{path}: missing constants {sorted(missing)}")
-    return (
-        found["SEARCH_MESSAGES_SQL"],
-        found["SEARCH_MESSAGES_LIKE_SQL"],
-        found["SEARCH_MIN_CHARS"],
-    )
+    origin = f"{source}:{path}"
+    src = read_store_source(path, source)
+    found = _eval_store_constants(src, origin)
+    sql_rows = found["SEARCH_MESSAGES_SQL"]
+    sql_like = found["SEARCH_MESSAGES_LIKE_SQL"]
+    min_chars = found["SEARCH_MIN_CHARS"]
+    for name, value in (("SEARCH_MESSAGES_SQL", sql_rows), ("SEARCH_MESSAGES_LIKE_SQL", sql_like)):
+        if not isinstance(value, str):
+            raise SystemExit(f"{origin}: {name} is {type(value).__name__}, expected str")
+    if not isinstance(min_chars, int):
+        raise SystemExit(f"{origin}: SEARCH_MIN_CHARS is {type(min_chars).__name__}, expected int")
+    return sql_rows, sql_like, min_chars
+
+
+def check_sources(path: Path) -> int:
+    """Prove the two sources agree byte-for-byte, and say which one drifts if not.
+
+    ``head`` is authoritative for the evaluation; ``worktree`` is what
+    ``--store-source worktree`` would measure. When they differ the output names
+    every constant that differs, so a dirty tree can never masquerade as the
+    baseline.
+    """
+    head_src = read_store_source(path, "head")
+    work_src = read_store_source(path, "worktree")
+    head = _eval_store_constants(head_src, "head")
+    work = _eval_store_constants(work_src, "worktree")
+
+    def fingerprint(value: Any) -> str:
+        import hashlib
+
+        return hashlib.sha256(repr(value).encode("utf-8")).hexdigest()[:16]
+
+    ok = True
+    print(f"HEAD = {git_rev()}")
+    for name in WANTED_CONSTANTS:
+        h, w = head.get(name), work.get(name)
+        same = h == w
+        ok = ok and same
+        print(
+            f"{'OK  ' if same else 'DIFF'} {name}: head={fingerprint(h)} worktree={fingerprint(w)}"
+        )
+    if not ok:
+        print(
+            "worktree store.py differs from HEAD for the constants above; "
+            "the eval baseline stays on HEAD unless --store-source worktree is passed"
+        )
+    else:
+        print("worktree and HEAD produce byte-identical baseline SQL")
+    return 0 if ok else 1
 
 
 def like_pattern(query: str) -> str:
@@ -302,6 +457,10 @@ def like_pattern(query: str) -> str:
 def fts_phrase(query: str) -> str:
     """Same quoting as `_search_phrase`."""
     return '"' + query.replace('"', '""') + '"'
+
+
+def n_diffs_gt1(values: list[float]) -> int:
+    return 1 if len(values) > 1 else 0
 
 
 def pct(values: list[float], p: float) -> float:
@@ -316,7 +475,16 @@ def pct(values: list[float], p: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (k - lo)
 
 
-def bootstrap_ci(diffs: list[float], seed: int = 20261211, rounds: int = 4000) -> tuple[float, float]:
+def n_for_halfwidth(sd: float, half: float) -> str:
+    """Sample size to shrink a CI half-width to ``half`` given per-query SD."""
+    if sd <= 0 or half <= 0:
+        return "—"
+    return f"{math.ceil((1.96 * sd / half) ** 2):,}"
+
+
+def bootstrap_ci(
+    diffs: list[float], seed: int = 20261211, rounds: int = 10000
+) -> tuple[float, float]:
     """Paired bootstrap 95% CI of the mean difference over queries."""
     if not diffs:
         return (float("nan"), float("nan"))
@@ -465,6 +633,8 @@ def evaluate(
             cur["delta_recall_ci"] = bootstrap_ci(d_recall)
             cur["delta_mrr"] = statistics.mean(d_mrr)
             cur["delta_mrr_ci"] = bootstrap_ci(d_mrr)
+            cur["delta_recall_sd"] = statistics.pstdev(d_recall) if n_diffs_gt1(d_recall) else 0.0
+            cur["delta_mrr_sd"] = statistics.pstdev(d_mrr) if n_diffs_gt1(d_mrr) else 0.0
     return results
 
 
@@ -475,17 +645,29 @@ def fmt_delta(value: float, ci: tuple[float, float]) -> str:
 
 
 def render(results: dict[str, dict], meta: dict) -> str:
-    labels = {"A": "A 现状 bm25", "B": "B 标题加权", "C": "C 时间 tie-break", "A_join": "A+join 对照"}
+    labels = {
+        "A": "A 现状 bm25",
+        "B": "B 标题加权",
+        "C": "C 时间 tie-break",
+        "A_join": "A+join 对照",
+    }
     out: list[str] = []
     out.append(
         f"n = {meta['n']} 条查询（focus 视图 {meta['n_focus']} 条）· limit = {meta['limit']} · "
         f"repeats = {meta['repeats']} · 索引行 = {meta['index_rows']} · db = {meta['db']}"
     )
-    for view, (field, desc) in LABELS.items():
+    out.append(
+        f"baseline = {meta.get('store_source', 'head')} @ {meta.get('store_rev', '?')} · "
+        f"SEARCH_MIN_CHARS = {meta['min_chars']}"
+    )
+    for view, (_field, desc) in LABELS.items():
         out.append("")
         out.append(f"### 视图 {view} — {desc}")
         out.append("")
-        out.append("| cfg | Recall@5 | Hit@5 | MRR | 零命中 | p50 ms | p95 ms | 会话序变化 | 消息序变化 | ΔRecall@5 vs A [95% CI] | ΔMRR vs A [95% CI] |")
+        out.append(
+            "| cfg | Recall@5 | Hit@5 | MRR | 零命中 | p50 ms | p95 ms | 会话序变化 | "
+            "消息序变化 | ΔRecall@5 vs A [95% CI] | ΔMRR vs A [95% CI] |"
+        )
         out.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |")
         for name in ("A", "B", "C", "A_join"):
             r = results[f"{view}:{name}"]
@@ -501,11 +683,14 @@ def render(results: dict[str, dict], meta: dict) -> str:
             d_mrr = "—" if name == "A" else fmt_delta(r["delta_mrr"], r["delta_mrr_ci"])
             out.append(
                 f"| {labels[name]} | {r['recall_at_5']:.3f} | {hit} | {mrr} | {r['zero_hit']} | "
-                f"{r['p50_ms']:.2f} | {r['p95_ms']:.2f} | {churn} | {churn_msg} | {d_recall} | {d_mrr} |"
+                f"{r['p50_ms']:.2f} | {r['p95_ms']:.2f} | {churn} | {churn_msg} | "
+                f"{d_recall} | {d_mrr} |"
             )
         if capped:
             out.append("")
-            out.append("`*` 该视图下这两列是**构造恒等**（任何 MATCH 行都含该字面量），不是测量结果。")
+            out.append(
+                "`*` 该视图下这两列是**构造恒等**（任何 MATCH 行都含该字面量），不是测量结果。"
+            )
     out.append("")
     out.append("### focus 视图按 kind 分解（Recall@5 / Hit@5 / MRR，n）")
     out.append("")
@@ -520,15 +705,49 @@ def render(results: dict[str, dict], meta: dict) -> str:
             n = len(sub)
             out.append(
                 f"| {kind} | {name} | {n} | {sum(s['recall'] for s in sub) / n:.3f} | "
-                f"{sum(1 for s in sub if s['hit']) / n:.3f} | {sum(s['mrr'] for s in sub) / n:.3f} | "
+                f"{sum(1 for s in sub if s['hit']) / n:.3f} | "
+                f"{sum(s['mrr'] for s in sub) / n:.3f} | "
                 f"{sum(1 for s in sub if s['rows'] == 0)} |"
+            )
+
+    # Discriminability: turn the measured variance into a sample-size statement.
+    out.append("")
+    out.append("### 判别力 — 用实测每查询差值的 SD 反推需要多少条（focus 视图）")
+    out.append("")
+    out.append(
+        "n 是把 CI 半宽压到 2pp / 3pp 所需的查询数（`(1.96·SD/半宽)²`）；"
+        "「检出现有效应」是按 80% 功效、当前观测 |Δ| 所需的 n（`((1.96+0.84)·SD/|Δ|)²`）。"
+        "SD 是逐查询配对差值的样本标准差。"
+    )
+    out.append("")
+    out.append(
+        "| cfg | 指标 | 观测 Δ | 95%CI 半宽 | SD | n@2pp 半宽 | n@3pp 半宽 | n@检出现有效应(80%) |"
+    )
+    out.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for name in ("B", "C"):
+        r = results[f"focus:{name}"]
+        for metric, dkey, ckey in (
+            ("Recall@5", "delta_recall", "delta_recall_ci"),
+            ("MRR", "delta_mrr", "delta_mrr_ci"),
+        ):
+            effect = r[dkey]
+            lo, hi = r[ckey]
+            sd = r[f"{dkey}_sd"]
+            half = (hi - lo) / 2.0
+            detect = "∞"
+            if sd > 0 and abs(effect) > 0:
+                val = ((1.96 + 0.8416) * sd / abs(effect)) ** 2
+                detect = f"{math.ceil(val):,}"
+            out.append(
+                f"| {name} | {metric} | {effect:+.3f} | {half:.3f} | {sd:.3f} | "
+                f"{n_for_halfwidth(sd, 0.02)} | {n_for_halfwidth(sd, 0.03)} | {detect} |"
             )
     return "\n".join(out)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--db", required=True, type=Path)
+    ap.add_argument("--db", type=Path, default=None, help="copy of nini.db (never the live file)")
     ap.add_argument("--queries", type=Path, default=DEFAULT_QUERIES)
     ap.add_argument("--store", type=Path, default=DEFAULT_STORE)
     ap.add_argument(
@@ -540,9 +759,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--json", type=Path, default=None)
-    ap.add_argument("--allow-live", action="store_true", help="permit the live workspace db (don't)")
+    ap.add_argument(
+        "--check-sources",
+        action="store_true",
+        help="compare HEAD vs worktree baseline SQL (byte-for-byte) and exit; no database needed",
+    )
+    ap.add_argument(
+        "--allow-live",
+        action="store_true",
+        help="permit the live workspace db (don't)",
+    )
     args = ap.parse_args(argv)
 
+    # The source self-check does not touch a database; run it before the db guard
+    # so it can be used (and in CI) without a snapshot.
+    if args.check_sources:
+        return check_sources(args.store)
+
+    if args.db is None:
+        print("--db is required (a copy of the workspace database)", file=sys.stderr)
+        return 2
     db = args.db.resolve()
     if db == LIVE_DB.resolve() and not args.allow_live:
         print(
@@ -556,6 +792,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     sql_rows, sql_like, min_chars = load_store_sql(args.store, args.store_source)
+    rev = git_rev()  # pinned once: HEAD can move while a 5-minute run is in flight
+    if args.store_source == "head":
+        try:
+            head_src = read_store_source(args.store, "head")
+            if args.store.exists() and args.store.read_text(encoding="utf-8") != head_src:
+                print(
+                    f"note: {args.store} differs from HEAD ({rev}); the baseline is still "
+                    "HEAD (pass --store-source worktree to measure the working tree)",
+                    file=sys.stderr,
+                )
+        except OSError:
+            pass
     payload = json.loads(args.queries.read_text(encoding="utf-8"))
     queries = payload["queries"]
 
@@ -591,7 +839,10 @@ def main(argv: list[str] | None = None) -> int:
         "index_rows": indexed,
         "min_chars": min_chars,
         "store_source": args.store_source,
-        "kinds": {k: sum(1 for q in queries if q["kind"] == k) for k in ("identifier", "phrase", "short")},
+        "store_rev": rev,
+        "kinds": {
+            k: sum(1 for q in queries if q["kind"] == k) for k in ("identifier", "phrase", "short")
+        },
     }
     print(render(results, meta))
     if args.json:

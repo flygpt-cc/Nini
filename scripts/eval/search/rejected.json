@@ -2,7 +2,470 @@
   {
     "query": "search_messages",
     "kind": "identifier",
+    "source": "curated",
     "df": 0,
     "reason": "coverage df=0 outside [1,30]"
+  },
+  {
+    "query": "match_02_card_photos",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 34,
+    "reason": "coverage df=34 outside [1,30]"
+  },
+  {
+    "query": "apk_hash",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 62,
+    "reason": "coverage df=62 outside [1,30]"
+  },
+  {
+    "query": "gateway",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 132,
+    "reason": "coverage df=132 outside [1,30]"
+  },
+  {
+    "query": "harness",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 70,
+    "reason": "coverage df=70 outside [1,30]"
+  },
+  {
+    "query": "compile",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 138,
+    "reason": "coverage df=138 outside [1,30]"
+  },
+  {
+    "query": "subscribe",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 40,
+    "reason": "coverage df=40 outside [1,30]"
+  },
+  {
+    "query": "combined_sha256",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 35,
+    "reason": "coverage df=35 outside [1,30]"
+  },
+  {
+    "query": "options",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 72,
+    "reason": "coverage df=72 outside [1,30]"
+  },
+  {
+    "query": "theme",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 39,
+    "reason": "coverage df=39 outside [1,30]"
+  },
+  {
+    "query": "spawn",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 718,
+    "reason": "coverage df=718 outside [1,30]"
+  },
+  {
+    "query": "Pixel_7_API_36",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 36,
+    "reason": "coverage df=36 outside [1,30]"
+  },
+  {
+    "query": "swiping",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 33,
+    "reason": "coverage df=33 outside [1,30]"
+  },
+  {
+    "query": "deep",
+    "kind": "identifier",
+    "source": "auto:user-identifier",
+    "df": 72,
+    "reason": "coverage df=72 outside [1,30]"
+  },
+  {
+    "query": "提供",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 150,
+    "reason": "coverage df=150 outside [1,30]"
+  },
+  {
+    "query": "暴露",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 161,
+    "reason": "coverage df=161 outside [1,30]"
+  },
+  {
+    "query": "小改",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 52,
+    "reason": "coverage df=52 outside [1,30]"
+  },
+  {
+    "query": "实施",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 35,
+    "reason": "coverage df=35 outside [1,30]"
+  },
+  {
+    "query": "异步",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 51,
+    "reason": "coverage df=51 outside [1,30]"
+  },
+  {
+    "query": "参照",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 31,
+    "reason": "coverage df=31 outside [1,30]"
+  },
+  {
+    "query": "观测",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 93,
+    "reason": "coverage df=93 outside [1,30]"
+  },
+  {
+    "query": "绕开",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 41,
+    "reason": "coverage df=41 outside [1,30]"
+  },
+  {
+    "query": "改走",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 45,
+    "reason": "coverage df=45 outside [1,30]"
+  },
+  {
+    "query": "一份",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 208,
+    "reason": "coverage df=208 outside [1,30]"
+  },
+  {
+    "query": "关联",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 50,
+    "reason": "coverage df=50 outside [1,30]"
+  },
+  {
+    "query": "首启",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 31,
+    "reason": "coverage df=31 outside [1,30]"
+  },
+  {
+    "query": "剔除",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 45,
+    "reason": "coverage df=45 outside [1,30]"
+  },
+  {
+    "query": "沙箱",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 31,
+    "reason": "coverage df=31 outside [1,30]"
+  },
+  {
+    "query": "掩盖",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 78,
+    "reason": "coverage df=78 outside [1,30]"
+  },
+  {
+    "query": "分工",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 37,
+    "reason": "coverage df=37 outside [1,30]"
+  },
+  {
+    "query": "重算",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 67,
+    "reason": "coverage df=67 outside [1,30]"
+  },
+  {
+    "query": "像素",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 38,
+    "reason": "coverage df=38 outside [1,30]"
+  },
+  {
+    "query": "推进",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 102,
+    "reason": "coverage df=102 outside [1,30]"
+  },
+  {
+    "query": "毫秒",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 31,
+    "reason": "coverage df=31 outside [1,30]"
+  },
+  {
+    "query": "才算",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 83,
+    "reason": "coverage df=83 outside [1,30]"
+  },
+  {
+    "query": "推断",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 66,
+    "reason": "coverage df=66 outside [1,30]"
+  },
+  {
+    "query": "开源",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 32,
+    "reason": "coverage df=32 outside [1,30]"
+  },
+  {
+    "query": "省略",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 40,
+    "reason": "coverage df=40 outside [1,30]"
+  },
+  {
+    "query": "总结",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 61,
+    "reason": "coverage df=61 outside [1,30]"
+  },
+  {
+    "query": "比较",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 65,
+    "reason": "coverage df=65 outside [1,30]"
+  },
+  {
+    "query": "归零",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 55,
+    "reason": "coverage df=55 outside [1,30]"
+  },
+  {
+    "query": "早于",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 53,
+    "reason": "coverage df=53 outside [1,30]"
+  },
+  {
+    "query": "卡页",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 89,
+    "reason": "coverage df=89 outside [1,30]"
+  },
+  {
+    "query": "测绘",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 55,
+    "reason": "coverage df=55 outside [1,30]"
+  },
+  {
+    "query": "批量",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 110,
+    "reason": "coverage df=110 outside [1,30]"
+  },
+  {
+    "query": "表单",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 46,
+    "reason": "coverage df=46 outside [1,30]"
+  },
+  {
+    "query": "聚焦",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 46,
+    "reason": "coverage df=46 outside [1,30]"
+  },
+  {
+    "query": "一旦",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 56,
+    "reason": "coverage df=56 outside [1,30]"
+  },
+  {
+    "query": "刚才",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 77,
+    "reason": "coverage df=77 outside [1,30]"
+  },
+  {
+    "query": "同层",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 39,
+    "reason": "coverage df=39 outside [1,30]"
+  },
+  {
+    "query": "大概",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 78,
+    "reason": "coverage df=78 outside [1,30]"
+  },
+  {
+    "query": "孤儿",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 36,
+    "reason": "coverage df=36 outside [1,30]"
+  },
+  {
+    "query": "限制",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 126,
+    "reason": "coverage df=126 outside [1,30]"
+  },
+  {
+    "query": "改写",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 144,
+    "reason": "coverage df=144 outside [1,30]"
+  },
+  {
+    "query": "之一",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 61,
+    "reason": "coverage df=61 outside [1,30]"
+  },
+  {
+    "query": "风格",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 111,
+    "reason": "coverage df=111 outside [1,30]"
+  },
+  {
+    "query": "认证",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 53,
+    "reason": "coverage df=53 outside [1,30]"
+  },
+  {
+    "query": "透传",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 42,
+    "reason": "coverage df=42 outside [1,30]"
+  },
+  {
+    "query": "高度",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 55,
+    "reason": "coverage df=55 outside [1,30]"
+  },
+  {
+    "query": "照常",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 37,
+    "reason": "coverage df=37 outside [1,30]"
+  },
+  {
+    "query": "概念",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 44,
+    "reason": "coverage df=44 outside [1,30]"
+  },
+  {
+    "query": "体系",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 43,
+    "reason": "coverage df=43 outside [1,30]"
+  },
+  {
+    "query": "头部",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 66,
+    "reason": "coverage df=66 outside [1,30]"
+  },
+  {
+    "query": "抽象",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 36,
+    "reason": "coverage df=36 outside [1,30]"
+  },
+  {
+    "query": "存储",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 74,
+    "reason": "coverage df=74 outside [1,30]"
+  },
+  {
+    "query": "构成",
+    "kind": "short",
+    "source": "auto:user-cjk2",
+    "df": 62,
+    "reason": "coverage df=62 outside [1,30]"
+  },
+  {
+    "query": "架构文档",
+    "kind": "phrase",
+    "source": "auto:user-cjk4-6",
+    "df": 48,
+    "reason": "coverage df=48 outside [1,30]"
   }
 ]

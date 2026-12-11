@@ -8,11 +8,18 @@
     1,
     30
   ],
+  "discovery_seed": 20261211,
+  "kind_targets": {
+    "identifier": 60,
+    "phrase": 60,
+    "short": 60
+  },
   "queries": [
     {
       "id": "q01",
       "query": "holdout-sessions",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dbf87af23ffeFXfu6PB4p0BRD3",
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
@@ -27,6 +34,7 @@
       "id": "q02",
       "query": "replay_context",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
         "oc_ses_dbf87af23ffeFXfu6PB4p0BRD3",
@@ -42,6 +50,7 @@
       "id": "q03",
       "query": "cost_split",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dbfbf0b33ffe8OCToRB72i6FXu",
         "oc_ses_dbfc4bafaffeVqK3g3Y91C0o4R",
@@ -57,6 +66,7 @@
       "id": "q04",
       "query": "delivery_state",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcf984338ffeFJEPutU17MgYR5",
         "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8"
@@ -70,6 +80,7 @@
       "id": "q05",
       "query": "subagent_summaries",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
         "oc_ses_dc04236cfffe3Qtn0OfElDOaMv",
@@ -87,6 +98,7 @@
       "id": "q06",
       "query": "prompt_keys",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc3c48523ffe1htVPrv78zALAi",
         "oc_ses_dc4a6de97ffejIjS50I575P244",
@@ -105,6 +117,7 @@
       "id": "q07",
       "query": "import_state",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc507afc1ffe8c3XTjfzjQCr9Q",
         "oc_ses_dc975fd56ffeBaK8p5jTQnADE6",
@@ -123,6 +136,7 @@
       "id": "q08",
       "query": "lazy-load",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc5c6d90fffeKmHHccGCTf25hi",
         "oc_ses_dc61339e2ffeOUxa7OPWA2MBVk"
@@ -134,6 +148,7 @@
       "id": "q09",
       "query": "EXPLAIN QUERY PLAN",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc04236cfffe3Qtn0OfElDOaMv",
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU"
@@ -147,6 +162,7 @@
       "id": "q10",
       "query": "keyset",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc5b47f08fferJrqCmYc3WCLD2",
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
@@ -163,6 +179,7 @@
       "id": "q11",
       "query": "FFmpeg",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_ded24af14ffet6udzn9RfQXabY",
         "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
@@ -178,6 +195,7 @@
       "id": "q12",
       "query": "WebdriverIO",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e64a0e312ffev1z08wHSzJlitK",
         "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
@@ -196,6 +214,7 @@
       "id": "q13",
       "query": "VACUUM",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc9abc6c9ffemIt5QA14t1TPft",
         "ses_001a24e3d217f948ae016"
@@ -207,6 +226,7 @@
       "id": "q14",
       "query": "base64url",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc5b47f08fferJrqCmYc3WCLD2",
         "oc_ses_dca7a3118ffeh9ShIsAcf02Qr6",
@@ -230,6 +250,7 @@
       "id": "q15",
       "query": "tie-break",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e4544a11effemvC13RV7HEG4wE",
         "oc_ses_e453f4858ffe4yusCavxOXQ4wp",
@@ -246,6 +267,7 @@
       "id": "q16",
       "query": "Recall@5",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dd5abde16ffeOKpv1On4gBuCRG"
       ],
@@ -256,6 +278,7 @@
       "id": "q17",
       "query": "sample_sessions",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
         "oc_ses_dbf87af23ffeFXfu6PB4p0BRD3",
@@ -276,6 +299,7 @@
       "id": "q18",
       "query": "SwiftUI",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
         "oc_ses_e03ffbbe0ffeTnTZ7NH5S3JiFx",
@@ -309,6 +333,7 @@
       "id": "q19",
       "query": "p95",
       "kind": "identifier",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
         "oc_ses_e12f2251cffeilu7Ow4VMoKquM",
@@ -352,6 +377,7 @@
       "id": "q20",
       "query": "用例复跑",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e0748cbe4ffenYbqow34MszqCm"
       ],
@@ -364,6 +390,7 @@
       "id": "q21",
       "query": "左滑震动",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e360890e0ffejEyVs3M4pzkKrG",
         "oc_ses_e3b0d8e98ffe1eETwcBG2gNgeS"
@@ -375,6 +402,7 @@
       "id": "q22",
       "query": "会话假故障",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e64a0e312ffev1z08wHSzJlitK"
       ],
@@ -385,6 +413,7 @@
       "id": "q23",
       "query": "版本缓存",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e0806adffffetvVTGT1euO2Urz",
         "oc_ses_e03cc044ffferceGO4uVfIfPem",
@@ -400,6 +429,7 @@
       "id": "q24",
       "query": "分页游标",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc0535821ffe8VbBOrfGTu33wM",
         "oc_ses_e0401e6c1ffeXwoFuFIJBjELuy"
@@ -413,6 +443,7 @@
       "id": "q25",
       "query": "索引回填",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e04093a1dffeJGbNRp8x3WHHUa"
       ],
@@ -423,6 +454,7 @@
       "id": "q26",
       "query": "蒸馏收编",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dbffb078affeS7C7vZeAiJI9tv",
         "oc_ses_dbf976a59ffePdWWaZqY4ZMf38",
@@ -438,6 +470,7 @@
       "id": "q27",
       "query": "门禁修复",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
         "oc_ses_de948e77dffeiiZqBLqtz6Mnc6"
@@ -449,6 +482,7 @@
       "id": "q28",
       "query": "会话重命名",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
         "oc_ses_dbf670239ffecX2cbpSn7ujJVz",
@@ -465,6 +499,7 @@
       "id": "q29",
       "query": "事件重放",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
         "oc_ses_dc3c48523ffe1htVPrv78zALAi",
@@ -478,6 +513,7 @@
       "id": "q30",
       "query": "上下文压缩",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dbfe23883ffelpZL96W6G7MzF6",
         "oc_ses_dc02fe9fcffesw0nkCT1xZ3v64",
@@ -496,6 +532,7 @@
       "id": "q31",
       "query": "桌面端配对",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU"
       ],
@@ -508,6 +545,7 @@
       "id": "q32",
       "query": "token 统计",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dbffb078affeS7C7vZeAiJI9tv",
         "oc_ses_dc3c48523ffe1htVPrv78zALAi",
@@ -520,6 +558,7 @@
       "id": "q33",
       "query": "样本量",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dbf93e079ffeDlUlvcxlsnjeov",
         "oc_ses_dbf9ab3c1ffebgFDVQrCCB70my",
@@ -537,6 +576,7 @@
       "id": "q34",
       "query": "幂等键",
       "kind": "phrase",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcf984338ffeFJEPutU17MgYR5",
         "oc_ses_dcfcf54b8ffeIRMzSulDQGoYMV",
@@ -560,6 +600,7 @@
       "id": "q35",
       "query": "截屏",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc3c48523ffe1htVPrv78zALAi",
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
@@ -579,6 +620,7 @@
       "id": "q36",
       "query": "闪退",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc55f5622ffe4JsbqiuQNin81V",
         "oc_ses_dc56974edffexP6fJ39hg6OQmr",
@@ -599,6 +641,7 @@
       "id": "q37",
       "query": "打点",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e3c964408ffe4Nt5zZzCk4GzmE",
         "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
@@ -612,6 +655,7 @@
       "id": "q38",
       "query": "切页",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc9403a7affeuKwuKSaqLb0R3J",
         "oc_ses_df856e96bffeVt2hVbnMZA4EJ4",
@@ -627,6 +671,7 @@
       "id": "q39",
       "query": "串谋",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_de3c09bcfffeLU6V2R99h7LZ3E",
         "oc_ses_de3bd946bffePh2IPsxSxKvVv7",
@@ -642,6 +687,7 @@
       "id": "q40",
       "query": "快慢",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e0806adffffetvVTGT1euO2Urz",
         "oc_ses_e5129186bffe0XG9nb0AR7E02x",
@@ -657,6 +703,7 @@
       "id": "q41",
       "query": "漏检",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc9003afeffewyE8E7HLwA5Phm",
         "oc_ses_de3ca356affeX0hCyEhwp5UsXp",
@@ -672,6 +719,7 @@
       "id": "q42",
       "query": "句柄",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
         "oc_ses_dc9e4697fffeM5XNUixoA5qSrc",
@@ -691,6 +739,7 @@
       "id": "q43",
       "query": "白屏",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
         "oc_ses_dc3c48523ffe1htVPrv78zALAi",
@@ -722,6 +771,7 @@
       "id": "q44",
       "query": "压测",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dbfb0e2e4ffeck5BCowOOhjYAd",
         "oc_ses_dc9877358ffeVUSA9uMriNHiSD",
@@ -745,6 +795,7 @@
       "id": "q45",
       "query": "时间轴",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dc0d5a0e9ffe9iyVFw6bod4ZxP",
         "oc_ses_dc44548f0ffeUxTs9N6plCB3mm",
@@ -764,6 +815,7 @@
       "id": "q46",
       "query": "哨兵",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dedf265deffezavTbc4NnmxyNU",
         "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
@@ -781,6 +833,7 @@
       "id": "q47",
       "query": "序列号",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
         "oc_ses_e54a5aaa2ffejCB2WHhN9fQsx4",
@@ -797,6 +850,7 @@
       "id": "q48",
       "query": "触发器",
       "kind": "short",
+      "source": "curated",
       "expected_session_ids": [
         "oc_ses_dca40d20effebgcI0pLC8J0iYW",
         "ses_001a24ff04f5d01745f35",
@@ -810,6 +864,3476 @@
         "oc_ses_dc7e2d558ffea6VaaVDgxvBHAY"
       ],
       "note": "3 字 → FTS；索引维护触发器。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=7，命中 11 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：测试问题清单：视频、chat、划卡、feed | Auto-app | N64 输入框 / 与 @ | 核查feed数据展示问题 | App store compliance repo | 架构设计skill的多agent与loop能力 | arch-reviewer"
+    },
+    {
+      "id": "q49",
+      "query": "Playwright",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "ses_001a25a128959ea286ae7",
+        "oc_ses_e5df3e9c2ffeKJvTz30KHYxxwy",
+        "oc_ses_dc65231e8ffejmqGC4aKIrO0LY",
+        "oc_ses_dd0054bffffeiuDFabSG1oaPQ9",
+        "oc_ses_dd5090533ffeHUF0sOb8OagU9W",
+        "oc_ses_e594eec07ffewlMy4swQ2jvcWh",
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE",
+        "oc_ses_e5e79e131ffePN2mBjOFCYYsDI",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
+        "ses_001a24ff04f5d01745f35",
+        "oc_ses_dc81450acffeYjP161IIL92tFF",
+        "oc_ses_dcaed900affeRDPRupv3US9noH",
+        "oc_ses_dcb24a955ffe7zocAPZI08Hbrh",
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_e08029856ffeTEl3KeCqBbs5H4"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcb24a955ffe7zocAPZI08Hbrh",
+        "oc_ses_dd0054bffffeiuDFabSG1oaPQ9",
+        "oc_ses_dd5090533ffeHUF0sOb8OagU9W",
+        "oc_ses_e08029856ffeTEl3KeCqBbs5H4",
+        "oc_ses_e5df3e9c2ffeKJvTz30KHYxxwy"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=15，命中 33 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：test-wow | 全栈开发 harness 测试报告 | 清理 Mac 磁盘空间 | 分析 n8n-io/nod 仓库 | 导航移到左侧边栏 | 评审多 agent 协作层 ADR | fullstack-dev 多任务协作冲突 | iOS与Android模拟器并行测试任务 | Skill管理工作站 | Auto-app | N62 Runtime Adapter | N6 web 控制台 | P0b 审批+审计+守卫+UI | Workstation agent 重构 | 修 Graph 卡片对比度"
+    },
+    {
+      "id": "q50",
+      "query": "config.ini",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE",
+        "oc_ses_df2e93747ffeBuwxUf2dbJV7eR",
+        "oc_ses_e31d02b9fffelvabpa0P1C0QiG",
+        "oc_ses_e4bb04a6cfferuSl4IzW9OcsQr",
+        "oc_ses_de2c704d1ffe5LhQj4MdVXib7I",
+        "oc_ses_ded22638affeKQ3T4QykXYA6Jz",
+        "oc_ses_ded667c89ffeCTpVVyfD7GTQ4F",
+        "oc_ses_e082e383fffeKWzE4wpwEqbEij",
+        "oc_ses_e18a95b65ffe0aeq7afnQLQTyQ",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e31d19f03ffe1VyGLM5XVFOZlk",
+        "oc_ses_e3c964408ffe4Nt5zZzCk4GzmE",
+        "oc_ses_e40b2bb80ffeHuVEoPaQ5S2tCX"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE",
+        "oc_ses_ded667c89ffeCTpVVyfD7GTQ4F"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=14，命中 33 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：leno 分组最新运行根因分析 | rebase 到最新 main 并重验 | 探测 macminis 根分区可用空间 | ADB、AVD、模拟器与 Appium 关系 | 按本地 AVD 数量自动预热预装 | 补充安卓需求边界 case | 冻结 ce_10 改动并交接 | 修 ce_10 转场等待 | 任务看板 | leno-04-chat 重装与 login match ce | Blush device id missing emulator-5558 | AVD PIXEL_7_PRO image mismatch | testwow-case-gen 跨应用用例迁移 | 客户端与C端API梳理"
+    },
+    {
+      "id": "q51",
+      "query": "supervisor",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dc81a6989ffey91R8kJFHCevR3",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dc68d46b9ffew86g3NfQpQ0YHS",
+        "oc_ses_dcacc83ebffeqhcc9A3FwIQ6Q9",
+        "oc_ses_dcf92d4fdffejfuprk13xE1yJJ",
+        "oc_ses_dd46b6681ffe2VGch4pO6M7w0x",
+        "oc_ses_dd4a1b368ffedNMicEVItsAOrI",
+        "ses_001a2472195818ead170a"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc81a6989ffey91R8kJFHCevR3",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W",
+        "oc_ses_dd46b6681ffe2VGch4pO6M7w0x"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=10，命中 14 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：写「驱动流水线终局判定」到 ops-runbook | aitest ci 蒸馏 运维面 | Nini 远程控制三端架构 | 分析刚克隆的两个项目 | 反思轮 1（一周档） | aitest ci 蒸馏 step1-8 | 实现批次执行与节点守护 | 生成交付闭环架构候选 | Post-engine web supplements | 优化"
+    },
+    {
+      "id": "q52",
+      "query": "ensure_login.py",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e0e6f7779ffeh0owOS62Ru1XQ4",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e0d1ba575ffeYnvVWq66RcIaTI",
+        "oc_ses_e0d68e82cffea0PdgywDbx1ur0",
+        "oc_ses_e0da85ff1ffe3L5to5h2unw3h8",
+        "oc_ses_de2b1f21cffe7y9QzSHr6rJO6z",
+        "oc_ses_e07862ae0ffeDUjyAr4rr7B698",
+        "oc_ses_e0dfe52e4ffeOr1Qaq2A2qbPVx"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de2b1f21cffe7y9QzSHr6rJO6z",
+        "oc_ses_e0d1ba575ffeYnvVWq66RcIaTI",
+        "oc_ses_e0d68e82cffea0PdgywDbx1ur0",
+        "oc_ses_e0da85ff1ffe3L5to5h2unw3h8",
+        "oc_ses_e0dfe52e4ffeOr1Qaq2A2qbPVx",
+        "oc_ses_e0e6f7779ffeh0owOS62Ru1XQ4"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=9，命中 22 条 part）；focus = 其中该字面量出现在 user 消息里的会话（6 个）。命中会话标题：本地交替验证 flicker/leno | 多设备用例耗时最优分配 | Blush device id missing emulator-5558 | 本地复跑失败用例 | 本地验证 leno chat | 验证 leno device_id 修复 | 生成 login 新增边界用例 | 验证APP识别逻辑 | leno device_id 兜底修复"
+    },
+    {
+      "id": "q53",
+      "query": "SwipeHiAction",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e0360e2beffeIGUYyFUBt9ifL3",
+        "oc_ses_e06a9242affeKonn2OxByRTkSP",
+        "oc_ses_e06b3faebffej3EuttjqjdPlip",
+        "oc_ses_e3b0d8e98ffe1eETwcBG2gNgeS",
+        "oc_ses_e03784313ffehC51CGRFDOeLId",
+        "oc_ses_e0c433d61ffe3q58tF17RqXSv4"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e0360e2beffeIGUYyFUBt9ifL3",
+        "oc_ses_e06a9242affeKonn2OxByRTkSP",
+        "oc_ses_e06b3faebffej3EuttjqjdPlip"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=7，命中 13 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：leno 分组最新运行根因分析 | 修haoping的Hi锚点 | 补Hi进会话后的Back | match_13改用例锚点 | 各 App 的 login/match/chat/ce 用例差异 | 修Hi选择器 | 生成好评引导用例"
+    },
+    {
+      "id": "q54",
+      "query": "makespans",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=1，命中 3 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：多设备用例耗时最优分配"
+    },
+    {
+      "id": "q55",
+      "query": "urllib.request.Request",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e03638413ffeVg9JCHSG85ncBY",
+        "oc_ses_e16f3f641ffekP4RSmGzlsAW4M",
+        "oc_ses_e3de8f427ffeoiirI3qBFZaN8C",
+        "oc_ses_e3de8f428ffdOBNTHYCF3pDmjL",
+        "oc_ses_e3de8f428ffegehESPaY32J6Kj"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e16f3f641ffekP4RSmGzlsAW4M",
+        "oc_ses_e3de8f427ffeoiirI3qBFZaN8C",
+        "oc_ses_e3de8f428ffdOBNTHYCF3pDmjL",
+        "oc_ses_e3de8f428ffegehESPaY32J6Kj"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=5，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：补齐版本号并复验 | 修复 open_tab.py UI dump 缺陷 | 复跑 chat_13 线程头 | 复跑 chat_23 复制红线 | 复跑 chat_04 收尾"
+    },
+    {
+      "id": "q56",
+      "query": "seed_liker",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e173e91b6ffeagq4l5bl87eGJF",
+        "oc_ses_e062d9b46ffeSfWxxEHeje3rIS",
+        "oc_ses_e06aafe97ffe20QASofIU0LDfx",
+        "oc_ses_ddc6a3578ffeixhLOM82uE5h0x",
+        "oc_ses_e06564fd4ffeGKVMY3oHSQXD4u",
+        "oc_ses_ddcc9bb6dffeb4PqcxqQC3yvM2",
+        "oc_ses_de2b1f21dffeFQwjXG6Sz0nGrJ",
+        "oc_ses_e06ce5f3cffebok9hee2aw3l3O",
+        "oc_ses_e087d1c6fffehLsSMC0K82DuXi",
+        "oc_ses_e0cee7c06ffeN8FKr80dhUWH4Y",
+        "oc_ses_e1244c1f8ffe0NXBBnK98GjFoM",
+        "oc_ses_e1c012009ffeTqQ5QYQTZ2pAZh",
+        "oc_ses_e3f0a0a6cffeREWUjux1l54BOn",
+        "oc_ses_e5129186bffe0XG9nb0AR7E02x"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_ddc6a3578ffeixhLOM82uE5h0x",
+        "oc_ses_e062d9b46ffeSfWxxEHeje3rIS",
+        "oc_ses_e06564fd4ffeGKVMY3oHSQXD4u",
+        "oc_ses_e06aafe97ffe20QASofIU0LDfx",
+        "oc_ses_e173e91b6ffeagq4l5bl87eGJF"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=16，命中 41 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：leno 分组最新运行根因分析 | Blush device id missing emulator-5558 | 修复 flicker chat/ce 确定性 bug | 验证blush种子逻辑 | 查seed-like报错真因 | 批次④ chat 51 条 | 重跑leno全量1.5.1 | 批次③ login/haoping/tongzhi/yindao | 生成 report/block 与头像引导用例 | 适配composer改版 | CE 会话准备链路排查 | 修种子类失败用例 | match+chat 合并发布复跑 loop | testwow 的测试用例能力 | 修 chat_14 假通过 | 运行用例失败原因分析"
+    },
+    {
+      "id": "q57",
+      "query": "loopback",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dbf293adbffeYHpoQ8bxmv4GWM",
+        "oc_ses_dbf445ed6ffepbK7EZ8bXAFkpS",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_dc90d05c8ffeBa0XzUcPf75HyN",
+        "oc_ses_dca0933ddffeCUFnCGKqZGUql8",
+        "oc_ses_dca49e287ffeQy78P7adN9b0MJ",
+        "oc_ses_dca74e684ffetO9Xsw1ttXSpp8",
+        "oc_ses_deac34237ffeNezCZJ3GUgS85x",
+        "oc_ses_e08000bb7ffeQkKM7j0pN93Xrn",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbf293adbffeYHpoQ8bxmv4GWM",
+        "oc_ses_dbf445ed6ffepbK7EZ8bXAFkpS",
+        "oc_ses_deac34237ffeNezCZJ3GUgS85x"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=11，命中 16 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：Nini 远程控制三端架构 | RootSet R2+R4 收尾 | 可写根集合 R1 | 自建边界 case 通过率 | N17 开源社区文件 | N22b 连接器市场 | N26 iOS 审核演示模式 | N15 Tauri 桌面端 | login 断网期硬化 | Inventory social-android compliance surface | leno 分组最新运行根因分析"
+    },
+    {
+      "id": "q58",
+      "query": "infra.port.identity",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dd596cfafffdzvSSFR515bT65s",
+        "oc_ses_dd59f3418ffeQkrLf4X6ZoYLrn",
+        "oc_ses_dd5a65568ffeV7m6L1Lh219EyL",
+        "oc_ses_dd5a94f65ffeLKOrh9OkGaD2Hi",
+        "oc_ses_dd5af7781ffeDo5ybrqTho0oSg",
+        "oc_ses_dd5b2d051ffeLjLVbP8TMTpzV6",
+        "oc_ses_de3bd946bffePh2IPsxSxKvVv7",
+        "oc_ses_de3c09bcfffeLU6V2R99h7LZ3E"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dd59f3418ffeQkrLf4X6ZoYLrn",
+        "oc_ses_dd5a65568ffeV7m6L1Lh219EyL",
+        "oc_ses_dd5af7781ffeDo5ybrqTho0oSg",
+        "oc_ses_de3bd946bffePh2IPsxSxKvVv7"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 8 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：v4.3最终评分 | v4.3收口最后一条P0 | v4.2收口口径与门槛 | 复评v4.1修订 | 修订v4.1闭合评审P0 | 评审v4受托加工架构 | 修补v3架构缺口 | 评审v2开放P2P架构"
+    },
+    {
+      "id": "q59",
+      "query": "region",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dd5abde16ffeOKpv1On4gBuCRG",
+        "oc_ses_dc9d99f83ffeacrfwA29zh1V1C",
+        "oc_ses_e3b0d8e98ffe1eETwcBG2gNgeS",
+        "oc_ses_dc044b9ccffeJlaQEogh1TxYCr",
+        "oc_ses_dc6449d9fffe0c22V5KWLUkmBA",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dd5a65568ffeV7m6L1Lh219EyL",
+        "oc_ses_dd5a94f65ffeLKOrh9OkGaD2Hi",
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_de2b1f21cffe7y9QzSHr6rJO6z",
+        "oc_ses_de3d26772ffe3CHNXbsyOPMLiU",
+        "oc_ses_de3fecf88ffeNJGf6XWaBpk0Ie",
+        "oc_ses_de487c83fffeeX5ue4rAEGmy0C",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_ded88d533ffeM8o0esgH1R3Ghg",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_dee6812f0ffeixVK5guLLoC3JI",
+        "oc_ses_df4868c02ffeM5pfM0coOHbaH1",
+        "oc_ses_e019c6838ffeU9exU8Mgnaaywf",
+        "oc_ses_e07dfb34cffe1woIP2VHTCDwBx",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e087d1c6fffehLsSMC0K82DuXi",
+        "oc_ses_e17beb3b2ffeFpLrg6V6NkSSxg",
+        "oc_ses_e1bc876a1ffeh6BPOyTi47rBnM",
+        "oc_ses_e31d02b9fffelvabpa0P1C0QiG"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc9d99f83ffeacrfwA29zh1V1C",
+        "oc_ses_dd5a65568ffeV7m6L1Lh219EyL",
+        "oc_ses_dd5abde16ffeOKpv1On4gBuCRG",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_ded88d533ffeM8o0esgH1R3Ghg",
+        "oc_ses_e31d02b9fffelvabpa0P1C0QiG"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=25，命中 30 条 part）；focus = 其中该字面量出现在 user 消息里的会话（6 个）。命中会话标题：workstation 接入火山引擎 mem0 | N23 computer-use MCP | 各 App 的 login/match/chat/ce 用例差异 | TUI 输入区对齐规范 | N72 TUI 性能修复 | Nini 远程控制三端架构 | v4.2收口口径与门槛 | 复评v4.1修订 | Workstation agent 重构 | 生成 login 新增边界用例 | Mac mini 集群分布式算力 | 模型效果诊断调参 skill | progress-audit 止损与 RSI 诊断 | 分析决策执行三机技能 | 跑一轮 core 出通过率 | 自建边界 case 通过率 | 像素定位改选择器 | workstation 后端日志分析 skill | 验注册套件6条 | Risk review: Dora Elsewhere Playpen | App store compliance repo | CE 会话准备链路排查 | Chat + Login/Onboarding UI semantics | 会话头像跳转 profile 后加等待截图 | ADB、AVD、模拟器与 Appium 关系"
+    },
+    {
+      "id": "q60",
+      "query": "dns-ok",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_de9cf0ad9ffe7hAf3TOBSq87QI",
+        "oc_ses_ded672341ffe09epVEU2aRZKNa",
+        "oc_ses_de4793919ffeoIxkfrY6voCIls",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de4793919ffeoIxkfrY6voCIls",
+        "oc_ses_de9cf0ad9ffe7hAf3TOBSq87QI",
+        "oc_ses_ded672341ffe09epVEU2aRZKNa"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 8 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：yindao 8 条收敛 | ce_boundary 10 条收敛100% | 单分支推进边界 77 条 100% | 自建边界 case 通过率"
+    },
+    {
+      "id": "q61",
+      "query": "py-ok",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_de44db1e4ffek9pTiI3wk2eMCA",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "oc_ses_dedf617c7ffeeq5Uf3gGyvEiJ3",
+        "oc_ses_de465abfeffe0iN52sE8nSuvLw"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de44db1e4ffek9pTiI3wk2eMCA",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "oc_ses_dedf617c7ffeeq5Uf3gGyvEiJ3"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=5，命中 9 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：Fix ce and review selectors | iOS 用例生成器 Fav.app 路径 | aitest 文档深度重构 | 迁移合并为 aitest skill | Fix chat case selectors"
+    },
+    {
+      "id": "q62",
+      "query": "install_cli.sh",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dbfa5d73dffefd9dzgsHFq6tTw",
+        "oc_ses_dbfad5a8cffeAZgRRQB8N7vkem",
+        "oc_ses_dbfb2d2feffeKqmlCc4b3n6fJu",
+        "oc_ses_dbfbec925ffeIyVX6BVpffD0sM",
+        "oc_ses_e1bc876a1ffeh6BPOyTi47rBnM"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfad5a8cffeAZgRRQB8N7vkem",
+        "oc_ses_dbfb2d2feffeKqmlCc4b3n6fJu"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=5，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：蒸馏新建 build/stability/lanes/audit 四篇 | 盘点四源码库全量功能面 | 改版 aitest SKILL.md 六大能力域 | 审计 aitest skill 过期与不一致 | 会话头像跳转 profile 后加等待截图"
+    },
+    {
+      "id": "q63",
+      "query": "StaticText",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_de45aeb68fferg7dDCOcdkwM0H",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dd4b4e6daffevIAWez3wF4Szbn",
+        "oc_ses_de465abfeffe0iN52sE8nSuvLw",
+        "oc_ses_de48fdbb1ffe8bXz3OoTb10JNA",
+        "oc_ses_de51efed6ffexE2WIVW1pK6h2i",
+        "oc_ses_de79f4442ffeNTcL07FxhwnnlP",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de45aeb68fferg7dDCOcdkwM0H",
+        "oc_ses_de465abfeffe0iN52sE8nSuvLw"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 9 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：Fix match case selectors | 分析刚克隆的两个项目 | 串行跑 19 组边界用例 | Fix chat case selectors | Collect match lane failures | Monitor fav group run | Fav chat/match/ce unify helpers | iOS 用例生成器 Fav.app 路径"
+    },
+    {
+      "id": "q64",
+      "query": "rotate-key",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dcaae06d9ffeybZVNlhnb1xQf3",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcaae06d9ffeybZVNlhnb1xQf3"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=3，命中 7 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：N11 配对码与 registry | Nini 远程控制三端架构 (fork #1) | Nini 远程控制三端架构"
+    },
+    {
+      "id": "q65",
+      "query": "ai-test-platform",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG",
+        "oc_ses_e5fc966aaffeOHI3RBWbjzkl6O",
+        "oc_ses_e5f9ae15affeMXv8PjVONPuCar",
+        "oc_ses_e5f9b5248ffePevYlwjZzaJLBh",
+        "oc_ses_e5f9c1c64ffeypOEoyH9JtneS0",
+        "oc_ses_e5fa45c47ffenNNgsdzM1fj55X",
+        "oc_ses_e5fb4bf7bffe4U2RjOMPclldCT",
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e5f9ae15affeMXv8PjVONPuCar",
+        "oc_ses_e5f9b5248ffePevYlwjZzaJLBh",
+        "oc_ses_e5f9c1c64ffeypOEoyH9JtneS0",
+        "oc_ses_e5fa45c47ffenNNgsdzM1fj55X",
+        "oc_ses_e5fb4bf7bffe4U2RjOMPclldCT",
+        "oc_ses_e5fc966aaffeOHI3RBWbjzkl6O",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 14 条 part）；focus = 其中该字面量出现在 user 消息里的会话（7 个）。命中会话标题：生成AI测试平台架构方案 | 评审AI测试平台架构方案 | 主观维度打分输出JSON | 主观维度打分输出JSON | 主观维度打分输出JSON | 三轮验证N1修复与回归检查 | 二轮评审修订后架构方案 | 技术调研"
+    },
+    {
+      "id": "q66",
+      "query": "leno-login-boundary-6",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_deac34237ffeNezCZJ3GUgS85x",
+        "oc_ses_de990f2a3ffeaOw2aedh2o82H2",
+        "oc_ses_de4793919ffeoIxkfrY6voCIls",
+        "oc_ses_de97e2b09ffeVamZ6X11LhiC50",
+        "oc_ses_de985d9deffeAAkLnyhLkv0q79"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de4793919ffeoIxkfrY6voCIls",
+        "oc_ses_de97e2b09ffeVamZ6X11LhiC50",
+        "oc_ses_de990f2a3ffeaOw2aedh2o82H2",
+        "oc_ses_deac34237ffeNezCZJ3GUgS85x"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 15 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：自建边界 case 通过率 | login 断网期硬化 | 合并 5 个边界分支进 main | 单分支推进边界 77 条 100% | 重做分支：提交剔除 docs | 撤回 main 上的 docs 22 文件"
+    },
+    {
+      "id": "q67",
+      "query": "work.sh",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE",
+        "oc_ses_dd5af29c0ffeH8znSlWqe2pbne",
+        "oc_ses_e06832126ffeUsaayNtZLeWdps",
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_e019c6838ffeU9exU8Mgnaaywf",
+        "oc_ses_e01f841daffeEK8MnWkUKKGxIP",
+        "oc_ses_e54a5aaa2ffejCB2WHhN9fQsx4",
+        "ses_001a2405386419c75ffae"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dd5af29c0ffeH8znSlWqe2pbne"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 19 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：fullstack-dev 多任务协作冲突 | 重构 agents 为 Harness 四层 | 远端全量跑1.5.1 | Workstation agent 重构 | 验注册套件6条 | 全量验证1.5.26 | testwow CLI 用例生成 skill | Nini Skill工作站！"
+    },
+    {
+      "id": "q68",
+      "query": "compliance-relevant",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e08000bb7ffeQkKM7j0pN93Xrn",
+        "oc_ses_e082ba033ffe48zFM1b4uBuIk3"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e08000bb7ffeQkKM7j0pN93Xrn",
+        "oc_ses_e082ba033ffe48zFM1b4uBuIk3"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：Inventory social-android compliance surface | Inventory nabo compliance surface"
+    },
+    {
+      "id": "q69",
+      "query": "Moon-debug.apk",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_df9b7698fffe6NTZ3aG59UigCc",
+        "oc_ses_df9a1ad48ffeueAjrCPHYAD2UZ",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_df9b7698fffe6NTZ3aG59UigCc",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=3，命中 4 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：Moon克隆Round0-2 | 统一版本和UA | leno 分组最新运行根因分析"
+    },
+    {
+      "id": "q70",
+      "query": "past",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dd4d31dddffeQIfsprFN3jAfEo",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dc9fbb14cffeAl05S0n3DHcjaf",
+        "oc_ses_dcac61adcffe9nHi6KoZa4LydZ",
+        "oc_ses_dc0fbcbdfffeO2psLuN3GBEJOU",
+        "oc_ses_dc4c37d40ffepNa1U64b2A5Aqc",
+        "oc_ses_dc5926c3fffel0zOZ7o7D9kVUe",
+        "oc_ses_de768226effe09yZtmUsLyZJhe",
+        "oc_ses_ded672341ffe09epVEU2aRZKNa",
+        "oc_ses_e07d5e21affe863WwrrS9IUklN",
+        "oc_ses_e07d69d34ffeYA3NKcZHf0QLAH",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
+        "oc_ses_dc5a6ef5effey5skHKKOAgfeJ5",
+        "oc_ses_dc9acc9dcffe1Zsat6xbzRsak5",
+        "oc_ses_dca35c3a9ffeZqMExc6EHPzn4M",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dd4b4e6daffevIAWez3wF4Szbn",
+        "oc_ses_dd4c19af9ffeiu6fXGlnJ6wO2M",
+        "oc_ses_dd4c1ddb1ffejuTxK5Z5byEH3o",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_deef2b636ffe2VaiUE9oIAcLNk",
+        "oc_ses_def415c76ffe5s2wkbhJgHSPNC",
+        "oc_ses_def61f4e1ffe0ND2wG7spoUO9X",
+        "oc_ses_e07c4a260ffe5YjILL01Dcl99T",
+        "oc_ses_e1393f69effefEpfwn5aG5MTDD",
+        "oc_ses_e17beb3b2ffeFpLrg6V6NkSSxg",
+        "oc_ses_e3b0d8e98ffe1eETwcBG2gNgeS",
+        "oc_ses_e3ed3b19cffeTJYdPvD1CsDPEQ",
+        "ses_001a2464ecc5adf1eadce"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc0fbcbdfffeO2psLuN3GBEJOU",
+        "oc_ses_dc4c37d40ffepNa1U64b2A5Aqc",
+        "oc_ses_dc5926c3fffel0zOZ7o7D9kVUe",
+        "oc_ses_dc5a6ef5effey5skHKKOAgfeJ5",
+        "oc_ses_dc9acc9dcffe1Zsat6xbzRsak5",
+        "oc_ses_dc9fbb14cffeAl05S0n3DHcjaf",
+        "oc_ses_dd4c1ddb1ffejuTxK5Z5byEH3o",
+        "oc_ses_de768226effe09yZtmUsLyZJhe",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_ded672341ffe09epVEU2aRZKNa",
+        "oc_ses_def415c76ffe5s2wkbhJgHSPNC",
+        "oc_ses_e07d5e21affe863WwrrS9IUklN",
+        "oc_ses_e07d69d34ffeYA3NKcZHf0QLAH",
+        "ses_001a2464ecc5adf1eadce"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=30，命中 53 条 part）；focus = 其中该字面量出现在 user 消息里的会话（14 个）。命中会话标题：Fav-boundary-1.3 克隆边界用例 | iOS 用例生成器 Fav.app 路径 | leno 分组最新运行根因分析 | 修 chat 三条遗留红 | 更新最新代码 | 桌面图片上传打通 | N112 TUI 复制/鼠标/点外关闭 | N76 Web @ Skills | Onboarding resume helper | ce_boundary 10 条收敛100% | Risk review: blok Encore therethere luka | Risk review: SITIN Somora Sprig Tapln | Skill管理工作站 | N86 Web 图片上传 | chat 全组回归（helper 变更后） | fav chat 组回归 | Nini 远程控制三端架构 | 串行跑 19 组边界用例 | 生成 login_boundary 群 | 生成 chat_boundary 群 | 分析决策执行三机技能 | ce_07 ④-B 接 23010 | ce_07 三轮验证并收敛 | ce_07 面板不弹出定性 | 补齐时区时钟preflight | 统一本地验证 match+ce 修复 | Chat + Login/Onboarding UI semantics | 各 App 的 login/match/chat/ce 用例差异 | 验证 chat_23 复制红线 | eslint-run"
+    },
+    {
+      "id": "q71",
+      "query": "cite-map.txt",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_de8f1b149ffe85qOq1DGUzbX4w",
+        "oc_ses_de8f1b1a2ffe1xeMweUDRJjgk2",
+        "oc_ses_de8f1b1a3ffek14j5He9TLTqjw",
+        "oc_ses_de8f1b1abffendXIhIy61io7YG",
+        "oc_ses_de8f1b1dfffeL9XMUBDV05o09g",
+        "oc_ses_de8f1b1e0ffewA4PI2qBIESDXe",
+        "oc_ses_de8f1b1e2ffegO3zTQTCnu9nZv",
+        "oc_ses_de8f1b14dffeXUYiEICzU6Okdv",
+        "oc_ses_de8f1b1a5ffeMJwBdvboLmvYgu",
+        "oc_ses_de8f1b1a8ffeR8okaiiYGz2e0E",
+        "oc_ses_de8f1b1a9ffe3kUfhbjd52STpN",
+        "oc_ses_de8f1b1e5ffehIWfsq7uoboHFE",
+        "oc_ses_de8f47c78ffe6jiCQZvzphwJzE"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de8f1b149ffe85qOq1DGUzbX4w",
+        "oc_ses_de8f1b14dffeXUYiEICzU6Okdv",
+        "oc_ses_de8f1b1a2ffe1xeMweUDRJjgk2",
+        "oc_ses_de8f1b1a3ffek14j5He9TLTqjw",
+        "oc_ses_de8f1b1a5ffeMJwBdvboLmvYgu",
+        "oc_ses_de8f1b1a8ffeR8okaiiYGz2e0E",
+        "oc_ses_de8f1b1a9ffe3kUfhbjd52STpN",
+        "oc_ses_de8f1b1abffendXIhIy61io7YG",
+        "oc_ses_de8f1b1dfffeL9XMUBDV05o09g",
+        "oc_ses_de8f1b1e0ffewA4PI2qBIESDXe",
+        "oc_ses_de8f1b1e2ffegO3zTQTCnu9nZv",
+        "oc_ses_de8f1b1e5ffehIWfsq7uoboHFE"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=13，命中 20 条 part）；focus = 其中该字面量出现在 user 消息里的会话（12 个）。命中会话标题：翻译 12 附录C | 翻译 10 挑战与结论 | 翻译 09 产业实践 | 翻译 05 L2/L3 章 | 翻译 04 L1 章 | 翻译 03 B0 章 | 翻译 02 背景 | 翻译 11 附录A/B | 翻译 08 应用域概览 | 翻译 07 L5+综述 | 翻译 06 L4 章 | 翻译 01 引言 | ArXiv 2609.11873 翻译成中文"
+    },
+    {
+      "id": "q72",
+      "query": "stability",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dbfa5d739ffe07mWE7wcDvGqnF",
+        "oc_ses_dbfa5d73dffefd9dzgsHFq6tTw",
+        "oc_ses_dc9dc8324ffeHQTvc0EFKOtZQS",
+        "oc_ses_dbfb0e2e4ffeck5BCowOOhjYAd",
+        "oc_ses_dbffb078affeS7C7vZeAiJI9tv",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dbf976a59ffePdWWaZqY4ZMf38",
+        "oc_ses_dbfc707c2ffeotKQW9fXbfxg8s",
+        "oc_ses_dc0238ec5ffeC6oG5c3GTcc8sG",
+        "oc_ses_dc109cd2cffekhvbObFvCZUz5m",
+        "oc_ses_dc583ed6bffertn1Gz4rKkv71M",
+        "oc_ses_dc833f93cffeHp60Bx5oOCz7OV",
+        "oc_ses_dc8d7ae80ffeg66qoHlu2XkemU",
+        "oc_ses_dc9060d7affeotpmhFnAEELsIT",
+        "oc_ses_ddb3f3e34ffem2ecZDcdbZouRz",
+        "oc_ses_e3c964408ffe4Nt5zZzCk4GzmE",
+        "oc_ses_e3de8f428ffegehESPaY32J6Kj",
+        "oc_ses_e3f0a0a6bffdRSk1Za5LtB0CA3",
+        "oc_ses_e3f0a0a6cffeREWUjux1l54BOn",
+        "oc_ses_e542f9761ffeD1IEVMt9hwFgvs"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbf976a59ffePdWWaZqY4ZMf38",
+        "oc_ses_dbfa5d739ffe07mWE7wcDvGqnF",
+        "oc_ses_dbfa5d73dffefd9dzgsHFq6tTw",
+        "oc_ses_dbfb0e2e4ffeck5BCowOOhjYAd"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=21，命中 36 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：Nini 远程控制三端架构 | macminis/ios-upstream 补全与 SKILL 接线 | 蒸馏新建 build/stability/lanes/audit 四篇 | N35 修 React #185 | 计划补每阶段数据对比与数据不足规则 | opencode token 用量统计与费用折算 | Nini 远程控制三端架构 (fork #1) | 蒸馏收编交叉抽查验收 | 制定运行时开工计划 | 修订运行时架构（P0×4） | Web 对话降噪 | N90 非视觉模型提示 | N60 Web/App 文案落地 | N50 请求卫生与后台静默 | N49 会话尾部加载与回底 | 修 4 条非预期红 | testwow-case-gen 跨应用用例迁移 | 复跑 chat_04 收尾 | 验证 chat_20 站内横幅 | 修 chat_14 假通过 | 安卓核心 Case 用例生成"
+    },
+    {
+      "id": "q73",
+      "query": "likes_57",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_df7a33126ffecKwhSZkvhSkzqi",
+        "oc_ses_e3aaeb688ffeGRZzDh8BZ47vJl",
+        "oc_ses_df7f1ed67ffegJg807wYQM30oU",
+        "oc_ses_e00f9f830ffe4P1PTCNpmq6Wv7",
+        "oc_ses_e3bb61d8fffe1t6ocAf8q2GIBK"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_df7a33126ffecKwhSZkvhSkzqi",
+        "oc_ses_e3aaeb688ffeGRZzDh8BZ47vJl"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 20 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：leno 分组最新运行根因分析 | leno-core 近两轮 RCA | Static-fix likes + visitors | leno三轮验证RCA | 双组各跑两遍 | Rewrite leno feeds cases"
+    },
+    {
+      "id": "q74",
+      "query": "compatibility",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e4bb04a6cfferuSl4IzW9OcsQr",
+        "oc_ses_de3fecf88ffeNJGf6XWaBpk0Ie",
+        "oc_ses_de3fd3465ffebpVO4w9z3fIcMH",
+        "oc_ses_dcaed900dffelHx1mnFwkrl7G5",
+        "oc_ses_de97e2b09ffeVamZ6X11LhiC50",
+        "ses_001a23aabb312882084f4"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de3fd3465ffebpVO4w9z3fIcMH",
+        "oc_ses_e4bb04a6cfferuSl4IzW9OcsQr"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 12 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：按本地 AVD 数量自动预热预装 | 模型效果诊断调参 skill | 实现 model-diagnostics skill | N2b core 引擎 | 重做分支：提交剔除 docs | Queue demo · 队列"
+    },
+    {
+      "id": "q75",
+      "query": "arch-reviewer",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dd5af29c0ffeH8znSlWqe2pbne",
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE",
+        "oc_ses_e60a75666ffeB5PR3CXF0DZL7e",
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_dbfb0e2e4ffeck5BCowOOhjYAd",
+        "oc_ses_dbfc707c2ffeotKQW9fXbfxg8s",
+        "oc_ses_dc0017061ffe3NV8BT6ptKwSSw",
+        "oc_ses_dc0066f7bffetnx6gsm1g5529c",
+        "oc_ses_dc00da994ffeYr7EKHC5kpFvxU",
+        "oc_ses_dc0175b7affegT4Ws3KoQ8Ch20",
+        "oc_ses_dc0238ec5ffeC6oG5c3GTcc8sG",
+        "oc_ses_dc02fe9fcffesw0nkCT1xZ3v64",
+        "oc_ses_dcf984338ffeFJEPutU17MgYR5",
+        "oc_ses_dd46b6681ffe2VGch4pO6M7w0x",
+        "oc_ses_dd530cda3ffekmiy8II6N41upq",
+        "oc_ses_dd59f3418ffeQkrLf4X6ZoYLrn",
+        "oc_ses_dd5a65568ffeV7m6L1Lh219EyL",
+        "oc_ses_e5954b3d0ffe0sBP9jU79KWhr2",
+        "oc_ses_e5b8b347affeFyTscS3Djno6oC",
+        "oc_ses_e5b93b9e8ffe0iamauP5uKgmwU",
+        "oc_ses_e5e79e131ffePN2mBjOFCYYsDI",
+        "oc_ses_e5fa40800ffeymZGE9Vy97na43",
+        "oc_ses_e5faff52affeV4znw5Qgs9SaFr",
+        "oc_ses_e5fbb29e1ffeGkEeiNIjlP0NmU",
+        "ses_001a2504c1ec65cee53ee",
+        "ses_001a2504e4a50afcbcd8e",
+        "ses_001a2505149ac6a4d35f0",
+        "ses_001a25085fc82cbb575ed",
+        "ses_001a250868409e4c0e6e5"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dd5af29c0ffeH8znSlWqe2pbne",
+        "oc_ses_e5b8b347affeFyTscS3Djno6oC",
+        "oc_ses_e5b93b9e8ffe0iamauP5uKgmwU",
+        "oc_ses_e5fa40800ffeymZGE9Vy97na43",
+        "oc_ses_e5faff52affeV4znw5Qgs9SaFr",
+        "oc_ses_e5fbb29e1ffeGkEeiNIjlP0NmU",
+        "ses_001a2504c1ec65cee53ee",
+        "ses_001a2504e4a50afcbcd8e",
+        "ses_001a2505149ac6a4d35f0",
+        "ses_001a25085fc82cbb575ed",
+        "ses_001a250868409e4c0e6e5"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=30，命中 49 条 part）；focus = 其中该字面量出现在 user 消息里的会话（11 个）。命中会话标题：分析刚克隆的两个项目 | 重构 agents 为 Harness 四层 | fullstack-dev 多任务协作冲突 | 架构设计skill的多agent与loop能力 | Workstation agent 重构 | 计划补每阶段数据对比与数据不足规则 | 制定运行时开工计划 | 架构加入行业对照与三条修正 | 架构 R5 恢复判据修正 | 架构 R4 终稿收口 | 架构 R3 收口 Stage B | 修订运行时架构（P0×4） | Nini 运行时架构设计文档 | 设计 nod 能力吸收方案 | 生成交付闭环架构候选 | 复审 v2 边界用例架构 | v4.3收口最后一条P0 | v4.2收口口径与门槛 | skill-workstation PR 代码审查 skill | 复审设备池并行架构方案 | 评审设备池并行架构方案 | iOS与Android模拟器并行测试任务 | 终审架构方案（第2轮迭代） | 复审架构方案（第1轮迭代） | 评审自主进化测试系统架构 | arch-reviewer | reviewer-r2 | subagent | arch-reviewer | arch-reviewer"
+    },
+    {
+      "id": "q76",
+      "query": "production.",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e07da4b19ffeTfHuAonIWYwnRI",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e16e9d3ffffecfxPuBEBh4xe9b",
+        "oc_ses_dcaf89853ffe2l0OWdGl1MoaKe",
+        "oc_ses_e03932c48ffeMQpBooj5rCeDdU",
+        "oc_ses_e03ffbbe0ffeTnTZ7NH5S3JiFx",
+        "oc_ses_e07d09246ffegYZrjT1c5nWzEN",
+        "oc_ses_e082ba033ffe48zFM1b4uBuIk3"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e07d09246ffegYZrjT1c5nWzEN",
+        "oc_ses_e07da4b19ffeTfHuAonIWYwnRI"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 11 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：Risk review: Joylo Meepl Mellow | App store compliance repo | XK 仓库本地复现 flicker 失败 | Nini M0 骨架搭建 | 取证 Joylo/Meepl/Mellow/Sprig | app-store-compliance repo | Risk review: social-android social-flutter leno | Inventory nabo compliance surface"
+    },
+    {
+      "id": "q77",
+      "query": "idb_client.py",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_de79f4442ffeNTcL07FxhwnnlP",
+        "oc_ses_dc9acc9dcffe1Zsat6xbzRsak5",
+        "oc_ses_dc9fbb14cffeAl05S0n3DHcjaf",
+        "oc_ses_dcaafb62dffexJxq1MJfCll4A7",
+        "oc_ses_dd4b4e6daffevIAWez3wF4Szbn",
+        "oc_ses_de44db1e4ffek9pTiI3wk2eMCA"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc9acc9dcffe1Zsat6xbzRsak5",
+        "oc_ses_dcaafb62dffexJxq1MJfCll4A7",
+        "oc_ses_dd4b4e6daffevIAWez3wF4Szbn",
+        "oc_ses_de44db1e4ffek9pTiI3wk2eMCA",
+        "oc_ses_de79f4442ffeNTcL07FxhwnnlP"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=7，命中 15 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：iOS 用例生成器 Fav.app 路径 | Fav chat/match/ce unify helpers | chat 全组回归（helper 变更后） | 修 chat 三条遗留红 | 修复 fav-1.3 核心用例反馈 | 串行跑 19 组边界用例 | Fix ce and review selectors"
+    },
+    {
+      "id": "q78",
+      "query": "step7",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e019c6838ffeU9exU8Mgnaaywf",
+        "oc_ses_df691d1a5ffeL7nS4VhY1OXoi3",
+        "oc_ses_df7168e89ffeRsWLu63chfnM2n",
+        "oc_ses_dc68d46b9ffew86g3NfQpQ0YHS",
+        "oc_ses_dcac580c1ffeOzgUK2iBNUs4yI",
+        "oc_ses_dcacc83ebffeqhcc9A3FwIQ6Q9",
+        "oc_ses_df6a0bbd4ffeH8p3WeAt7FFUAT",
+        "oc_ses_df6aa57f5ffeXWEJ5mCR5Fy8SP",
+        "oc_ses_df6c8abaaffe0RC3bdqOfwsle9",
+        "oc_ses_e025ab1ffffe7lKYiDmh0yIVqk",
+        "oc_ses_e029b2828ffeLgGf4eU3d6jM7E",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W",
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_de94604e5ffeGWKGcWlmUpAK2h",
+        "oc_ses_df1524931ffe77uzOeDQWc5r3R",
+        "oc_ses_df7449258ffeeX6bteti2FJa2u",
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg",
+        "oc_ses_df9d08cd5ffe6WPmZPrs6zFNHT",
+        "oc_ses_e02b2a7e7ffeJFKyVUP5E8wmzB",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc68d46b9ffew86g3NfQpQ0YHS",
+        "oc_ses_dcac580c1ffeOzgUK2iBNUs4yI",
+        "oc_ses_dcacc83ebffeqhcc9A3FwIQ6Q9",
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_df691d1a5ffeL7nS4VhY1OXoi3",
+        "oc_ses_df6a0bbd4ffeH8p3WeAt7FFUAT",
+        "oc_ses_df6aa57f5ffeXWEJ5mCR5Fy8SP",
+        "oc_ses_df6c8abaaffe0RC3bdqOfwsle9",
+        "oc_ses_df7168e89ffeRsWLu63chfnM2n",
+        "oc_ses_e019c6838ffeU9exU8Mgnaaywf",
+        "oc_ses_e025ab1ffffe7lKYiDmh0yIVqk",
+        "oc_ses_e029b2828ffeLgGf4eU3d6jM7E"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=22，命中 104 条 part）；focus = 其中该字面量出现在 user 消息里的会话（12 个）。命中会话标题：分析刚克隆的两个项目 | leno 分组最新运行根因分析 | 验注册套件6条 | 边界用例快速修复loop | 本地验证 ce_boundary 8 条 | 反思轮 1（一周档） | aitest 接线 SKILL.md + doc_lint | aitest ci 蒸馏 step1-8 | 修 step75 和 step44 | 把 grant 提到 launch 前 | 按实测文案校正 ce 断言 | 合并发1.5.26 | 修startup和zip兜底 | aitest ci 蒸馏 运维面 | 更新 nell-1.1.0-ci 分支并运行模拟器 | 远程边界组 3 轮跟踪分析 | 修 20 处 launch clear_data | leno 集群失败根因分析 | leno login+haoping验证 | 边界组根因分析 | 三机验证1.5.25 | 多设备用例耗时最优分配"
+    },
+    {
+      "id": "q79",
+      "query": "step26",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e0366c7a2ffeC41If8RJUBhQQB",
+        "oc_ses_e03726a53ffevLJLlh3Swicohw"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e0366c7a2ffeC41If8RJUBhQQB",
+        "oc_ses_e03726a53ffevLJLlh3Swicohw"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=3，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：leno 分组最新运行根因分析 | 修login4条 | 验证leno登录模块"
+    },
+    {
+      "id": "q80",
+      "query": "ContextImpl.java",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e18a95b65ffe0aeq7afnQLQTyQ",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e18a95b65ffe0aeq7afnQLQTyQ",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：leno-04-chat 重装与 login match ce | 多设备用例耗时最优分配"
+    },
+    {
+      "id": "q81",
+      "query": "emulator-5578",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=1，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：rebase 到最新 main 并重验"
+    },
+    {
+      "id": "q82",
+      "query": "ops-runbook.md",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dca678a5affeRF8L4yKBaD5yM1",
+        "oc_ses_dc5d2a394ffeH97689YWlSBuBx",
+        "oc_ses_dc81a6989ffey91R8kJFHCevR3",
+        "oc_ses_dcac580c1ffeOzgUK2iBNUs4yI",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc5d2a394ffeH97689YWlSBuBx",
+        "oc_ses_dc81a6989ffey91R8kJFHCevR3",
+        "oc_ses_dca678a5affeRF8L4yKBaD5yM1",
+        "oc_ses_dcac580c1ffeOzgUK2iBNUs4yI",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 24 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：分析刚克隆的两个项目 | 补 job token 403 到 ops-runbook | aitest 补 xbot 实战坑 | 写「驱动流水线终局判定」到 ops-runbook | aitest 接线 SKILL.md + doc_lint | aitest ci 蒸馏 运维面"
+    },
+    {
+      "id": "q83",
+      "query": "opencode.json",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e60a75666ffeB5PR3CXF0DZL7e",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcac61adcffe9nHi6KoZa4LydZ",
+        "oc_ses_de3fd3465ffebpVO4w9z3fIcMH",
+        "oc_ses_de3fecf88ffeNJGf6XWaBpk0Ie",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
+        "oc_ses_dc96f47d7ffeGJN5PFtJmL3w4L",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_de40b584affeWmXroDBor7g365",
+        "oc_ses_de4793919ffeoIxkfrY6voCIls",
+        "oc_ses_de487c83fffeeX5ue4rAEGmy0C",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc96f47d7ffeGJN5PFtJmL3w4L",
+        "oc_ses_de3fd3465ffebpVO4w9z3fIcMH"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=16，命中 46 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：架构设计skill的多agent与loop能力 | Nini 远程控制三端架构 | Nini 远程控制三端架构 (fork #1) | 更新最新代码 | 实现 model-diagnostics skill | 模型效果诊断调参 skill | Skill管理工作站 | N44 provider 配置与导入 | iOS 用例生成器 Fav.app 路径 | 分析刚克隆的两个项目 | 口径确认：不配 holdout | 单分支推进边界 77 条 100% | progress-audit 止损与 RSI 诊断 | 自建边界 case 通过率 | 技术调研 | Auto-app"
+    },
+    {
+      "id": "q84",
+      "query": "loops",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_dcaf5e51affeGNmh1Gue181PiG",
+        "oc_ses_dcb2df124ffeLF4cKMT1pagEZW",
+        "oc_ses_dcf984338ffeFJEPutU17MgYR5",
+        "oc_ses_de948e77dffeiiZqBLqtz6Mnc6",
+        "oc_ses_dee4213deffewqwLczaur1OVSm",
+        "oc_ses_e080acc2effekXzdTwQEwzqp4S",
+        "oc_ses_e1dbf15e2ffepoZLIlOT0mvEjH",
+        "oc_ses_dcb1960bdffe1kSlO7xd09A9iV",
+        "oc_ses_dcb38200bffepTMwNeBMw8K3qi",
+        "oc_ses_dd5090533ffeHUF0sOb8OagU9W",
+        "oc_ses_de7f111faffewVYKHTHdyna2Lm",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_ded95e29cffeByaDIQ2u8p1bP9",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e082e383fffeKWzE4wpwEqbEij",
+        "oc_ses_e3fecf86dffewMXkogJNE5fvrq",
+        "oc_ses_dbffb078affeS7C7vZeAiJI9tv",
+        "oc_ses_dd4a4e4ddffeZfo8VNwus4Y0Ry",
+        "oc_ses_de487c83fffeeX5ue4rAEGmy0C",
+        "oc_ses_de7f1a56dffei3WEihGqvs7j7n",
+        "oc_ses_de8036fb9ffe7Za2t1U8AC9ceu",
+        "oc_ses_de8adf630ffeAPyqShxm6PlPLE",
+        "oc_ses_de8f1b1e5ffehIWfsq7uoboHFE",
+        "oc_ses_de8f47c78ffe6jiCQZvzphwJzE",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_de9cf0ad9ffe7hAf3TOBSq87QI",
+        "oc_ses_e07c4a260ffe5YjILL01Dcl99T",
+        "oc_ses_e07e173e0ffegy7ESeJSDiOalu"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcaf5e51affeGNmh1Gue181PiG",
+        "oc_ses_dcb1960bdffe1kSlO7xd09A9iV",
+        "oc_ses_dcb2df124ffeLF4cKMT1pagEZW",
+        "oc_ses_dcb38200bffepTMwNeBMw8K3qi",
+        "oc_ses_dcf984338ffeFJEPutU17MgYR5",
+        "oc_ses_dd5090533ffeHUF0sOb8OagU9W",
+        "oc_ses_de7f111faffewVYKHTHdyna2Lm",
+        "oc_ses_de948e77dffeiiZqBLqtz6Mnc6",
+        "oc_ses_ded95e29cffeByaDIQ2u8p1bP9"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=30，命中 65 条 part）；focus = 其中该字面量出现在 user 消息里的会话（9 个）。命中会话标题：Workstation agent 重构 | P0 切换后全量回归 | P0a-2 delivery 规范化 | 设计 nod 能力吸收方案 | 新增任务卡点质问技能 | 项目管理 AI 工具补充 skill | 删除所有任务 | testwow/macminis CLI 自动化测试 skill | P0c CLI 改 DB 优先 | P0a-1 Postgres 引导与 DDL | 导航移到左侧边栏 | T236 通用 loop skill | 自建边界 case 通过率 | 统一任务=目标loop模型 | leno 分组最新运行根因分析 | 任务看板 | fliker 用例运行耗时分析 | opencode token 用量统计与费用折算 | Pre-engine web research RSI | progress-audit 止损与 RSI 诊断 | CE 9 条刷新策略收敛 loop | 本地修3条选择器并3连验 | T230 loop eval 判据 | 翻译 01 引言 | ArXiv 2609.11873 翻译成中文 | 分析决策执行三机技能 | iOS 用例生成器 Fav.app 路径 | yindao 8 条收敛 | 补齐时区时钟preflight | 提交 Graph/delivery 前端"
+    },
+    {
+      "id": "q85",
+      "query": "deviceKey",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e5e79e131ffePN2mBjOFCYYsDI",
+        "oc_ses_e5b989c03ffeY05BsSgByluXNi",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e5b989c03ffeY05BsSgByluXNi",
+        "oc_ses_e5e79e131ffePN2mBjOFCYYsDI"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=3，命中 7 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：iOS与Android模拟器并行测试任务 | 生成设备池并行架构候选方案 | Skill管理工作站"
+    },
+    {
+      "id": "q86",
+      "query": "FullMockMode",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dca40d20effebgcI0pLC8J0iYW",
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_dc9f1ebbbffeA5AQQ8RekVmYPr",
+        "oc_ses_dca434ca7ffepJuimdr1TrFG3D",
+        "oc_ses_dca3fb5ffffeC02pz8X22Tm2bQ",
+        "oc_ses_dca3fb602ffe5TIle6GGOwRgrQ"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc9f1ebbbffeA5AQQ8RekVmYPr",
+        "oc_ses_dca40d20effebgcI0pLC8J0iYW"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 20 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：测试问题清单：视频、chat、划卡、feed | 更新 nell-1.1.0-ci 分支并运行模拟器 | 真机安装非mock Debug包 | 取消任务报告，增加预览页面 | 核查chat消息与展示问题 | 核查视频相关问题"
+    },
+    {
+      "id": "q87",
+      "query": "binding",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dc007d8afffehjl97L40TOCzLi",
+        "oc_ses_dc96e4928ffeKHp8qHbvqcz1PO",
+        "oc_ses_e45560fbfffe37r7jOFaNOYnBL",
+        "oc_ses_e45715221ffexgVvfrcmN3K1g1",
+        "oc_ses_e458114f2ffeJBgdNzOAQYn8gz",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q",
+        "oc_ses_dbf671c36ffe1a2gIHDdI8UAyP",
+        "oc_ses_dc00da994ffeYr7EKHC5kpFvxU",
+        "oc_ses_dc42c84c9ffeJ2yzuS6UiLVHiH",
+        "oc_ses_dc6449d9fffe0c22V5KWLUkmBA",
+        "oc_ses_dca3fb5fdffes2BsiePgQJA4yv",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dd0054bffffeiuDFabSG1oaPQ9",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_e03932c46ffeb5DpZxxdm13RZv",
+        "oc_ses_e18a95b65ffe0aeq7afnQLQTyQ",
+        "oc_ses_e1bc876a1ffeh6BPOyTi47rBnM",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e454b19e1ffeKydLvydk4mq8Ob",
+        "oc_ses_e455f026bffebABXZ0ofBbLAE1",
+        "oc_ses_e45a86f5effeVxn5PeA55Qy1Qk",
+        "ses_001a2472195818ead170a",
+        "ses_001a2504c1ec618d92257"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc007d8afffehjl97L40TOCzLi",
+        "oc_ses_dc96e4928ffeKHp8qHbvqcz1PO",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_e18a95b65ffe0aeq7afnQLQTyQ",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e454b19e1ffeKydLvydk4mq8Ob",
+        "oc_ses_e45560fbfffe37r7jOFaNOYnBL",
+        "oc_ses_e45715221ffexgVvfrcmN3K1g1",
+        "oc_ses_e458114f2ffeJBgdNzOAQYn8gz",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=25，命中 31 条 part）；focus = 其中该字面量出现在 user 消息里的会话（10 个）。命中会话标题：架构 R4 增量评分 | N46 TUI 交互对齐 | R4 第三次终审 | R4 架构复审 | R3 架构复审 | 修订翻译机架构 R3 | TUI 三段式侧栏与置顶搜索 | 架构 R4 终稿收口 | N127 TUI 运行时 /lang | N72 TUI 性能修复 | 核查划卡相关问题 | Nini 远程控制三端架构 | 分析 n8n-io/nod 仓库 | 分析刚克隆的两个项目 | Workstation agent 重构 | 分析决策执行三机技能 | 取证 nabo/social-flutter | leno-04-chat 重装与 login match ce | 会话头像跳转 profile 后加等待截图 | 多设备用例耗时最优分配 | R4 终审后评分 | R4 复审复核 | 评审翻译机候选架构 | 优化 | arch-scorer"
+    },
+    {
+      "id": "q88",
+      "query": "relay.flygpt.cc",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dc3fcc103ffeQSPVYbtr7VsRkV",
+        "oc_ses_dc40407deffeiW6Db2s4xfTRZu",
+        "oc_ses_dbfbf0b33ffe8OCToRB72i6FXu",
+        "oc_ses_dc4238fcbffeO4h20AKtEAj5Q3",
+        "oc_ses_dc4453608ffeK2feTeGFiqGDll",
+        "oc_ses_dc45fbfc6ffeGgZwkn3CSmYvMr",
+        "oc_ses_dc4602791ffewX28yBlcwWwhGc",
+        "ses_001a24e50e4a69cda9041",
+        "ses_001a24e3d217f948ae016"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfbf0b33ffe8OCToRB72i6FXu",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dc3fcc103ffeQSPVYbtr7VsRkV",
+        "oc_ses_dc40407deffeiW6Db2s4xfTRZu",
+        "oc_ses_dc4238fcbffeO4h20AKtEAj5Q3",
+        "oc_ses_dc4453608ffeK2feTeGFiqGDll",
+        "oc_ses_dc45fbfc6ffeGgZwkn3CSmYvMr",
+        "oc_ses_dc4602791ffewX28yBlcwWwhGc",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=11，命中 95 条 part）；focus = 其中该字面量出现在 user 消息里的会话（9 个）。命中会话标题：Nini 远程控制三端架构 | Nini 远程控制三端架构 (fork #1) | App 多中继列表 | 桌面远程记录丢失修复 | Day1 门禁修复与 0.3.1 | 仓库脱敏：IP/后台/隐私 | N129 桌面原生 chrome 双语 | N131 客户端中继预填 | N130 默认官方中继 | Nini 问题 | NiNi工作台"
+    },
+    {
+      "id": "q89",
+      "query": "Vertex",
+      "kind": "identifier",
+      "source": "auto:user-identifier",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_df91885faffeKm3EcT7mskn6q2",
+        "oc_ses_dd0054bffffeiuDFabSG1oaPQ9",
+        "oc_ses_df90cb1faffe0u56lOQBJvXPvt"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_df91885faffeKm3EcT7mskn6q2",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz"
+      ],
+      "note": "自动采样：用户消息里的 ASCII 标识符（形状过滤后按种子随机取）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 8 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：leno 分组最新运行根因分析 | 19006取证+补齐Params | 分析 n8n-io/nod 仓库 | 19006后端源码溯源"
+    },
+    {
+      "id": "q90",
+      "query": "超限",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc07c5918ffe1xgaIThCy6XmPO",
+        "oc_ses_dc0ecd4eaffeW2bR0xFJm1KRyl",
+        "oc_ses_dc0fbcbdfffeO2psLuN3GBEJOU",
+        "oc_ses_dca3f181effeB7X2R2Je1hYtGI",
+        "oc_ses_dca4b8403ffeleeEMXfIlp6EXO",
+        "oc_ses_dcaed900cffebFb1Mvggon4Xgx",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_de2c3701effeRChmR3WtkxA8Kp",
+        "oc_ses_ded8d4b4effeN5WfvLrejC96AP",
+        "oc_ses_df2cba718ffe0FSlgAZ0EPJsBh",
+        "oc_ses_dc592c5dbffe7j7mUskfgp409y",
+        "oc_ses_dc5a6ef5effey5skHKKOAgfeJ5",
+        "oc_ses_dc61339e2ffeOUxa7OPWA2MBVk",
+        "oc_ses_dca5035f1ffenibwE0tpShQ86g",
+        "oc_ses_dca57d4e3ffeeqhsPu9raxltUi",
+        "oc_ses_dcad58297ffeZ2yhMo3tVijPBS",
+        "oc_ses_dcaed900dffelHx1mnFwkrl7G5",
+        "oc_ses_dcf92d4fdffejfuprk13xE1yJJ",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_df4a60fccffevB3MLrIgwOVi77",
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e455f026bffebABXZ0ofBbLAE1",
+        "ses_001a244cb19f80c173221"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc07c5918ffe1xgaIThCy6XmPO",
+        "oc_ses_dc0ecd4eaffeW2bR0xFJm1KRyl",
+        "oc_ses_dc0fbcbdfffeO2psLuN3GBEJOU",
+        "oc_ses_dc592c5dbffe7j7mUskfgp409y",
+        "oc_ses_dca4b8403ffeleeEMXfIlp6EXO",
+        "oc_ses_dca57d4e3ffeeqhsPu9raxltUi",
+        "oc_ses_dcaed900cffebFb1Mvggon4Xgx",
+        "oc_ses_dcf92d4fdffejfuprk13xE1yJJ",
+        "oc_ses_de2c3701effeRChmR3WtkxA8Kp",
+        "oc_ses_df4a60fccffevB3MLrIgwOVi77"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=25，命中 37 条 part）；focus = 其中该字面量出现在 user 消息里的会话（10 个）。命中会话标题：Nini 远程控制三端架构 | 检查点+自动继续（后端） | App 图片上传（标准接口） | 桌面图片上传打通 | N30 中继 IP 最小化 | N13b PTY 过中继 | N5 relay 公网中继 | 分析刚克隆的两个项目 | 生成划卡边界用例 | task-management 核心用例稳定性 | chat_boundary 大用例按主题拆分 | N85b 视觉消息转译 | N86 Web 图片上传 | N74 TUI 渐进加载 | N22a core MCP 客户端 | 实现报告预览页 T348 | N9 service relay + RPC | N2b core 引擎 | 实现批次执行与节点守护 | 自建边界 case 通过率 | 8 条命令补 ensure+hygiene | app-store-compliance 规则与流程梳理 | 多设备用例耗时最优分配 | R4 复审复核 | 产品运营"
+    },
+    {
+      "id": "q91",
+      "query": "记得",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e304a0537fferwRs2Jg1cPnHmD",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dd4d31dddffeQIfsprFN3jAfEo",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
+        "ses_001a24ff04f5d01745f35",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dc56974edffexP6fJ39hg6OQmr",
+        "oc_ses_dc85d7109ffe19TjTboH1eCvbE",
+        "oc_ses_dca40d20effebgcI0pLC8J0iYW",
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_dd5abde16ffeOKpv1On4gBuCRG",
+        "oc_ses_de8b0e614ffeaKcDAE01cypFk6",
+        "oc_ses_ded672341ffe09epVEU2aRZKNa",
+        "oc_ses_df34a54c9ffe0hm7yoNvgDGBXm",
+        "oc_ses_df6b3cce9ffei2MoNtAtfFD0hA",
+        "oc_ses_df7168e89ffeRsWLu63chfnM2n",
+        "oc_ses_e17bfacf9ffeXM6CcNYdlVZnAl",
+        "oc_ses_e5fdf4a82ffewxgGjyMoH7IT1T",
+        "ses_001a238054c3d0cfd8df2"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc85d7109ffe19TjTboH1eCvbE",
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_dd4d31dddffeQIfsprFN3jAfEo",
+        "oc_ses_de8b0e614ffeaKcDAE01cypFk6",
+        "oc_ses_ded672341ffe09epVEU2aRZKNa",
+        "oc_ses_df7168e89ffeRsWLu63chfnM2n",
+        "oc_ses_e17bfacf9ffeXM6CcNYdlVZnAl",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e304a0537fferwRs2Jg1cPnHmD",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=23，命中 42 条 part）；focus = 其中该字面量出现在 user 消息里的会话（10 个）。命中会话标题：leno 分组最新运行根因分析 | Nini 远程控制三端架构 | 多设备用例耗时最优分配 | AI agent 使用 macminis-cli | 分析刚克隆的两个项目 | Fav-boundary-1.3 克隆边界用例 | Blush device id missing emulator-5558 | Skill管理工作站 | Auto-app | Nini 远程控制三端架构 (fork #1) | XBot 真机运行成功 | xbot seed/shards + 发 kit + 探路 | 测试问题清单：视频、chat、划卡、feed | 更新 nell-1.1.0-ci 分支并运行模拟器 | workstation 接入火山引擎 mem0 | T227 match blush 对齐 | ce_boundary 10 条收敛100% | 修复 testwow CI verify 两处红 | 复制 api.py 隔离边界 | 本地验证 ce_boundary 8 条 | GP Dora 1.3.0 用例生成 | workbuddy自定义模型支持 | 同步"
+    },
+    {
+      "id": "q92",
+      "query": "帮助",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dbfb2d2faffeciJnBwYRgOWpEx",
+        "oc_ses_dc42c84c9ffeJ2yzuS6UiLVHiH",
+        "oc_ses_dc5ea69b6ffeHAqbpg5jhj8tNo",
+        "oc_ses_dc833f93bffeLMIoRPg9z3MiGm",
+        "oc_ses_dc9a07515ffeUn6rnaMs4YbO1I",
+        "oc_ses_dca0933dbffeURkvHrygGwWqOy",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "ses_001a2447f7679b90fdac5",
+        "oc_ses_dc7652da4ffe5TLsI0mLJ6NY50",
+        "oc_ses_dc9546cc7ffeFtI81Qd15jo58z",
+        "oc_ses_dc96e4928ffeKHp8qHbvqcz1PO",
+        "oc_ses_dca678a5affeRF8L4yKBaD5yM1",
+        "oc_ses_dcac006abffeSNRwWbYRbe32nU",
+        "oc_ses_dd5abde16ffeOKpv1On4gBuCRG",
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_de3d26772ffe3CHNXbsyOPMLiU",
+        "oc_ses_de3fecf88ffeNJGf6XWaBpk0Ie",
+        "oc_ses_de487c83fffeeX5ue4rAEGmy0C",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "oc_ses_e0389dd65ffeaO08NaLLSmnCC9",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e173e91b6ffeagq4l5bl87eGJF",
+        "oc_ses_e1bc876a1ffeh6BPOyTi47rBnM",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "ses_001a244cb19f80c173221"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfb2d2faffeciJnBwYRgOWpEx",
+        "oc_ses_dc42c84c9ffeJ2yzuS6UiLVHiH",
+        "oc_ses_dc5ea69b6ffeHAqbpg5jhj8tNo",
+        "oc_ses_dc833f93bffeLMIoRPg9z3MiGm",
+        "oc_ses_dc9a07515ffeUn6rnaMs4YbO1I",
+        "oc_ses_dca0933dbffeURkvHrygGwWqOy",
+        "oc_ses_dca678a5affeRF8L4yKBaD5yM1",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "ses_001a2447f7679b90fdac5"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=29，命中 44 条 part）；focus = 其中该字面量出现在 user 消息里的会话（10 个）。命中会话标题：Nini 远程控制三端架构 (fork #1) | Nini 远程控制三端架构 | 修复 aitest references 口径与过期 | N127 TUI 运行时 /lang | N75 TUI 输入与 Skills | N61 CLI/TUI 文案落地 | N41 全屏 TUI | N24 CLI 工作区与 MCP | iOS 用例生成器 Fav.app 路径 | App store compliance repo | backfill-inventory | 移植 wait_ready 超集并适配 flicker | N47 TUI 视觉重做 | N46 TUI 交互对齐 | 补 job token 403 到 ops-runbook | 代码跟随新经济口径 | workstation 接入火山引擎 mem0 | Workstation agent 重构 | Mac mini 集群分布式算力 | 模型效果诊断调参 skill | progress-audit 止损与 RSI 诊断 | 自建边界 case 通过率 | aitest 文档深度重构 | PrivacyInfo.xcprivacy 是什么 | leno 分组最新运行根因分析 | 修复 flicker chat/ce 确定性 bug | 会话头像跳转 profile 后加等待截图 | 多设备用例耗时最优分配 | 产品运营"
+    },
+    {
+      "id": "q93",
+      "query": "误红",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dc04236cfffe3Qtn0OfElDOaMv",
+        "oc_ses_dc7ea3f24ffeVUsDKzZS7wLJpb",
+        "oc_ses_dca8d5716ffeJUbXaaJxB5dTDN",
+        "oc_ses_de45aeb68fferg7dDCOcdkwM0H",
+        "oc_ses_de48ed87fffevBbFS6va66XdLL",
+        "oc_ses_de8036fb9ffe7Za2t1U8AC9ceu",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_dee8e50f3ffehHL1tuewZ0JLbW",
+        "oc_ses_dee8f23feffeJ7yazpLwnjgxQg",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dee8e50f3ffehHL1tuewZ0JLbW",
+        "oc_ses_dee8f23feffeJ7yazpLwnjgxQg"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=10，命中 10 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：core: parts 索引修复摘要性能 | 移植 13 个组内 helper | N13a 超时语义与打包 | Fix match case selectors | Lane D：login_02 + subscribe | 本地修3条选择器并3连验 | 自建边界 case 通过率 | 修 match 两条红 | 修 ce_07 步22 断言 | leno 分组最新运行根因分析"
+    },
+    {
+      "id": "q94",
+      "query": "边数",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "ses_001a238054c3d0cfd8df2",
+        "oc_ses_dd5a94f65ffeLKOrh9OkGaD2Hi",
+        "oc_ses_dc00da994ffeYr7EKHC5kpFvxU",
+        "oc_ses_dd5a281d2ffebIorbIFKQndz6b",
+        "oc_ses_dd5a281d3ffeY9IO3dd3ROxcKX",
+        "oc_ses_dd5b2d051ffeLjLVbP8TMTpzV6",
+        "oc_ses_e5fa45c47ffenNNgsdzM1fj55X",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dd5a94f65ffeLKOrh9OkGaD2Hi",
+        "oc_ses_e5fa45c47ffenNNgsdzM1fj55X",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 11 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：同步 | 复评v4.1修订 | 架构 R4 终稿收口 | 终评v4.2评分 | 终评v4.2口径收口 | 评审v4受托加工架构 | 三轮验证N1修复与回归检查 | 生成AI测试平台架构方案"
+    },
+    {
+      "id": "q95",
+      "query": "若步",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_de2126511ffe9yDU2pp6vnHkqw",
+        "oc_ses_dee8f23feffeJ7yazpLwnjgxQg"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de2126511ffe9yDU2pp6vnHkqw",
+        "oc_ses_dee8f23feffeJ7yazpLwnjgxQg"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：跑第三批 7 条边界用例 | 修 ce_07 步22 断言"
+    },
+    {
+      "id": "q96",
+      "query": "接缝",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dc0175b7affegT4Ws3KoQ8Ch20",
+        "ses_001a237efb9a0510b3a47",
+        "ses_001a259ea47b176e2c57c",
+        "oc_ses_dbffb078affeS7C7vZeAiJI9tv",
+        "oc_ses_dc01883e3ffeR56OW6XRMf0Bnz",
+        "oc_ses_dc028067fffeOWdKozrjFArAWf",
+        "oc_ses_dc02fe9fcffesw0nkCT1xZ3v64",
+        "oc_ses_dcaed900dffelHx1mnFwkrl7G5",
+        "oc_ses_dcaed900effeDnRJqvKQ4NFRQN",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "ses_001a2504c1ec65cee53ee"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc0175b7affegT4Ws3KoQ8Ch20",
+        "oc_ses_dcaed900dffelHx1mnFwkrl7G5",
+        "ses_001a2504c1ec65cee53ee"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=13，命中 21 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：Nini 远程控制三端架构 | Nini 远程控制三端架构 (fork #1) | 架构 R3 收口 Stage B | 调研 | Android-module | opencode token 用量统计与费用折算 | 评分运行时架构 R2 | 评审运行时架构文档 | Nini 运行时架构设计文档 | N2b core 引擎 | N2a protocol + TS SDK | 分析刚克隆的两个项目 | arch-reviewer"
+    },
+    {
+      "id": "q97",
+      "query": "型号",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e5e79e131ffePN2mBjOFCYYsDI",
+        "oc_ses_e5b989c03ffeY05BsSgByluXNi",
+        "oc_ses_e5b93b9e8ffe0iamauP5uKgmwU",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
+        "oc_ses_e3c964408ffe4Nt5zZzCk4GzmE",
+        "oc_ses_e5b93b9e4ffezQ5jCrPn9vvBn5",
+        "oc_ses_dc6740927ffe2Dfgx9dqF6H6YX",
+        "oc_ses_dca434ca7ffepJuimdr1TrFG3D",
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_dd5abde16ffeOKpv1On4gBuCRG",
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_de3d26772ffe3CHNXbsyOPMLiU",
+        "oc_ses_de3fecf88ffeNJGf6XWaBpk0Ie",
+        "oc_ses_de487c83fffeeX5ue4rAEGmy0C",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e325a78f0ffeXTH3DQtwkXudOw",
+        "oc_ses_e5a614049ffe1j0W2NmFdUwNPK",
+        "oc_ses_e5b8b347affds2r0wI7owPr3z3",
+        "oc_ses_e5b8b347affeFyTscS3Djno6oC",
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc6740927ffe2Dfgx9dqF6H6YX",
+        "oc_ses_e5b8b347affds2r0wI7owPr3z3",
+        "oc_ses_e5b93b9e4ffezQ5jCrPn9vvBn5",
+        "oc_ses_e5b93b9e8ffe0iamauP5uKgmwU",
+        "oc_ses_e5b989c03ffeY05BsSgByluXNi",
+        "oc_ses_e5e79e131ffePN2mBjOFCYYsDI"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=21，命中 70 条 part）；focus = 其中该字面量出现在 user 消息里的会话（6 个）。命中会话标题：iOS与Android模拟器并行测试任务 | 生成设备池并行架构候选方案 | 评审设备池并行架构方案 | Skill管理工作站 | testwow-case-gen 跨应用用例迁移 | 主观打分设备池并行方案 | N66 iPad 布局 | 取消任务报告，增加预览页面 | 更新 nell-1.1.0-ci 分支并运行模拟器 | workstation 接入火山引擎 mem0 | Workstation agent 重构 | Mac mini 集群分布式算力 | 模型效果诊断调参 skill | progress-audit 止损与 RSI 诊断 | 自建边界 case 通过率 | leno 分组最新运行根因分析 | SSH to presence@192.168.88.81 | 启动 testcase 项目 | 复审主观打分设备池方案 | 复审设备池并行架构方案 | 技术调研"
+    },
+    {
+      "id": "q98",
+      "query": "成环",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e4fe60dcdffer5mamk9ZMzXreW",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dcb2df124ffeLF4cKMT1pagEZW",
+        "oc_ses_e40b2bb80ffeHuVEoPaQ5S2tCX",
+        "oc_ses_e40d920b0ffeT5IkKYmMHhAr1U",
+        "oc_ses_e54a5aaa2ffejCB2WHhN9fQsx4",
+        "oc_ses_e5b989c03ffeY05BsSgByluXNi",
+        "oc_ses_e5fb4bf7bffe4U2RjOMPclldCT",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG",
+        "oc_ses_dcf984338ffeFJEPutU17MgYR5",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dd533afd8ffemuh43nOZDpWvGd",
+        "oc_ses_dd5b2d051ffeLjLVbP8TMTpzV6",
+        "oc_ses_ddd69370fffexkYapuby746Ki8",
+        "oc_ses_ded8d4b4effeN5WfvLrejC96AP",
+        "oc_ses_e08936290ffekrqyf64kEYrQz4",
+        "oc_ses_e1dbf15e2ffepoZLIlOT0mvEjH",
+        "oc_ses_e45b05c3effeXa3ipENoCANYn1",
+        "oc_ses_e4bb04a6cfferuSl4IzW9OcsQr",
+        "oc_ses_e5129186bffe0XG9nb0AR7E02x",
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE",
+        "oc_ses_e5fc966aaffeOHI3RBWbjzkl6O",
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK",
+        "ses_001a2506a94d561eaf4f9",
+        "ses_001a250885d4eb72984f3",
+        "ses_001a259ea47b176e2c57c"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcb2df124ffeLF4cKMT1pagEZW",
+        "oc_ses_dcf984338ffeFJEPutU17MgYR5",
+        "oc_ses_e5b989c03ffeY05BsSgByluXNi",
+        "oc_ses_e5fb4bf7bffe4U2RjOMPclldCT",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=27，命中 38 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：blush_chat_01_welcome_message 报错修复 | Nini 远程控制三端架构 (fork #1) | Nini 远程控制三端架构 | P0a-2 delivery 规范化 | 客户端与C端API梳理 | testwow 蒸馏为 aitesting-skill | testwow CLI 用例生成 skill | 生成设备池并行架构候选方案 | 二轮评审修订后架构方案 | 生成AI测试平台架构方案 | 设计 nod 能力吸收方案 | 分析刚克隆的两个项目 | 评审边界用例架构设计 | 评审v4受托加工架构 | 对齐规格后跑批次① | task-management 核心用例稳定性 | Workstation 任务管理 skill 迭代 | testwow/macminis CLI 自动化测试 skill | 生成翻译机候选架构 | 按本地 AVD 数量自动预热预装 | 运行用例失败原因分析 | fullstack-dev 多任务协作冲突 | 评审AI测试平台架构方案 | 技术调研 | arch-scorer-r5 | arch-reviewer2 | Android-module"
+    },
+    {
+      "id": "q99",
+      "query": "旧名",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dedf617c7ffeeq5Uf3gGyvEiJ3",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dd5af29c0ffeH8znSlWqe2pbne",
+        "oc_ses_dc7652da4ffe5TLsI0mLJ6NY50",
+        "oc_ses_dc978eeb1ffesJcibND1m1sn8i",
+        "oc_ses_dca1af68affep7gO0NNHQrIYSg",
+        "oc_ses_dcad58296ffecywpyFSSWvIBc9",
+        "oc_ses_dcaed900cffebFb1Mvggon4Xgx",
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_dea12cfa5ffeEpwQtVbtIcUIE1",
+        "oc_ses_dedd32b4affdHW7PqkwcpYDONf",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "oc_ses_df9d08cd5ffe6WPmZPrs6zFNHT",
+        "oc_ses_e18a95b65ffe0aeq7afnQLQTyQ",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dd5af29c0ffeH8znSlWqe2pbne",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "oc_ses_dedf617c7ffeeq5Uf3gGyvEiJ3"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=16，命中 27 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：leno 分组最新运行根因分析 | 迁移合并为 aitest skill | 分析刚克隆的两个项目 | 重构 agents 为 Harness 四层 | 移植 wait_ready 超集并适配 flicker | xbot 构建身份对齐 | N32 Web 配色对齐品牌 | N10b mobile relay RPC | N5 relay 公网中继 | Workstation agent 重构 | 蒸馏 iOS 用例生成器进 aitest | 写 doc_lint 文档自检脚本 | aitest 文档深度重构 | 边界组根因分析 | leno-04-chat 重装与 login match ce | 多设备用例耗时最优分配"
+    },
+    {
+      "id": "q100",
+      "query": "六行",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_df7f1ed67ffegJg807wYQM30oU",
+        "oc_ses_df8c6a947ffey7KUk171KQebv0",
+        "oc_ses_df8d43e52ffecf1de9OVIvsVkc",
+        "oc_ses_df8d9b249ffeg5miLXY4T5ppk5",
+        "oc_ses_dc833f93cffeHp60Bx5oOCz7OV",
+        "oc_ses_dc9a9f522ffevfMAhto4Atse97",
+        "oc_ses_dcac63d37ffeS7XOLU5nyNz39b",
+        "oc_ses_df2cba718ffe0FSlgAZ0EPJsBh",
+        "oc_ses_df7e50e64ffeQC8Q4hcc5U4JGW",
+        "oc_ses_df852d598ffezJ0pVsg2i3gzFe",
+        "oc_ses_df856e96bffeVt2hVbnMZA4EJ4",
+        "oc_ses_df8677feeffeTQeh0lu4zldCn5",
+        "oc_ses_df8a88afeffetJMjHns4KpmBWS",
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_df7e50e64ffeQC8Q4hcc5U4JGW",
+        "oc_ses_df7f1ed67ffegJg807wYQM30oU",
+        "oc_ses_df852d598ffezJ0pVsg2i3gzFe",
+        "oc_ses_df856e96bffeVt2hVbnMZA4EJ4",
+        "oc_ses_df8677feeffeTQeh0lu4zldCn5",
+        "oc_ses_df8a88afeffetJMjHns4KpmBWS",
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg",
+        "oc_ses_df8c6a947ffey7KUk171KQebv0",
+        "oc_ses_df8d43e52ffecf1de9OVIvsVkc",
+        "oc_ses_df8d9b249ffeg5miLXY4T5ppk5"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=14，命中 18 条 part）；focus = 其中该字面量出现在 user 消息里的会话（10 个）。命中会话标题：leno三轮验证RCA | 卡片就绪等待下沉 | leno login00/04修复 | E-M12判定+match组 | N60 Web/App 文案落地 | N40 导入 CLI 与桌面 | 修正四份文档的经济学口径 | chat_boundary 大用例按主题拆分 | wait_ready修+全量验证 | 生成ce边界用例 | 生成CHAT-*边界用例 | 修chat_24额度循环 | leno match+chat验证 | leno login+haoping验证"
+    },
+    {
+      "id": "q101",
+      "query": "传值",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e1c012009ffeTqQ5QYQTZ2pAZh",
+        "oc_ses_dc5d4f3d7ffec6NgO1jAIomMY7",
+        "oc_ses_e1106e1ecffec0K72KkJe8gNWm",
+        "oc_ses_e111332f8ffeuD6sNA5RYuGfRR",
+        "oc_ses_e1141dddeffe5HfInfBAiZ6vJr",
+        "oc_ses_e3b0d8e98ffe1eETwcBG2gNgeS"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e1106e1ecffec0K72KkJe8gNWm",
+        "oc_ses_e111332f8ffeuD6sNA5RYuGfRR",
+        "oc_ses_e1141dddeffe5HfInfBAiZ6vJr"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 7 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：testwow 的测试用例能力 | N68 iOS Markdown+终端 | leno 注册用例生成+4worker验证100% | leno 用例重生成（新分组逻辑） | leno 全量用例生成+验证收敛 | 各 App 的 login/match/chat/ce 用例差异"
+    },
+    {
+      "id": "q102",
+      "query": "绘制",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_ded8d4b4effeN5WfvLrejC96AP",
+        "ses_001a24ff04f5d01745f35",
+        "oc_ses_dc3f5d0fdffec4DXZyvYgdn2g5",
+        "oc_ses_dc7ea3f24ffeVUsDKzZS7wLJpb",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_de48fdbb1ffe8bXz3OoTb10JNA",
+        "oc_ses_de9d038e0ffe8a2qVMz16q89eK",
+        "oc_ses_dea2f63baffefumjYjl9VB7qXi",
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE",
+        "oc_ses_e03932c3dffeKzkSuUhHCj38CY",
+        "oc_ses_e03932c48ffeMQpBooj5rCeDdU",
+        "oc_ses_e0800ff8effenA9gYL7a2UlKLV",
+        "oc_ses_e0814b242ffegU1o7JLZKvZ304",
+        "oc_ses_e082e383fffeKWzE4wpwEqbEij",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e08936290ffekrqyf64kEYrQz4",
+        "oc_ses_e1dbf15e2ffepoZLIlOT0mvEjH"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de9d038e0ffe8a2qVMz16q89eK",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=17，命中 19 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：task-management 核心用例稳定性 | Auto-app | TUI 会话列表全量时间线 | 移植 13 个组内 helper | Nini 远程控制三端架构 | Collect match lane failures | match_01 换不依赖卡片节点的滑法 | 远端 core 复跑 1.9.68 | rebase 到最新 main 并重验 | 取证 leno/social-android/Tapln/therethere | 取证 Joylo/Meepl/Mellow/Sprig | 看板显示执行者 | T17 me_86/87 内联断言 | 任务看板 | App store compliance repo | Workstation 任务管理 skill 迭代 | testwow/macminis CLI 自动化测试 skill"
+    },
+    {
+      "id": "q103",
+      "query": "滑窗",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc01883e3ffeR56OW6XRMf0Bnz",
+        "oc_ses_dc0238ec5ffeC6oG5c3GTcc8sG",
+        "oc_ses_dc6740927ffe2Dfgx9dqF6H6YX",
+        "oc_ses_dca3f181effeB7X2R2Je1hYtGI",
+        "oc_ses_dbfc707c2ffeotKQW9fXbfxg8s",
+        "oc_ses_dbfef7789ffe3brs9SraEWc3tE",
+        "oc_ses_dc028067fffeOWdKozrjFArAWf",
+        "oc_ses_de48ed87fffevBbFS6va66XdLL",
+        "ses_001a2472195818ead170a"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc01883e3ffeR56OW6XRMf0Bnz",
+        "oc_ses_dc0238ec5ffeC6oG5c3GTcc8sG",
+        "oc_ses_dc6740927ffe2Dfgx9dqF6H6YX"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=10，命中 16 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：Nini 远程控制三端架构 | 评分运行时架构 R2 | 修订运行时架构（P0×4） | N66 iPad 布局 | N30 中继 IP 最小化 | 制定运行时开工计划 | 指标+评测集+汇总文档 | 评审运行时架构文档 | Lane D：login_02 + subscribe | 优化"
+    },
+    {
+      "id": "q104",
+      "query": "仅当",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dc0535821ffe8VbBOrfGTu33wM",
+        "oc_ses_dc451aa5cffewymRQUVpg6dzDB",
+        "oc_ses_dc4ba78bbffenU12FX4vC0ih3T",
+        "oc_ses_dc4df2ac3ffeUZFcibjdDNQSSh",
+        "oc_ses_dc56cf393ffeIfenDSTISWoEeM",
+        "oc_ses_dc64003f7ffemt3H0DxjMtsSED",
+        "oc_ses_dc95e1026ffe7rlRYJ4mSBO3U9",
+        "oc_ses_dca2f9c16ffeV8buXy2UIrJCfj",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_de4907003ffeQ9DPPuh360Yw3K",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_df2d6b22affe70rSWjVcRQk0y2",
+        "oc_ses_e03ffbbe0ffeTnTZ7NH5S3JiFx",
+        "oc_ses_e0401e6c1ffeXwoFuFIJBjELuy",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc4df2ac3ffeUZFcibjdDNQSSh",
+        "oc_ses_dc64003f7ffemt3H0DxjMtsSED",
+        "oc_ses_dc95e1026ffe7rlRYJ4mSBO3U9",
+        "oc_ses_dca2f9c16ffeV8buXy2UIrJCfj",
+        "oc_ses_df2d6b22affe70rSWjVcRQk0y2"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=17，命中 17 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：relay sessions.list 补齐字段 | N126 App 中英切换 | N120 设备用户ID | N114 会话置顶后端 | N93 Web 队列与插队 | N73 模型归一与 409 | 修返工终态与override审计 | N31 消除测试 flake | 分析刚克隆的两个项目 | Lane B：3 条便宜红 3 连验 | iOS 用例生成器 Fav.app 路径 | CE 边界系统性失败定位修复 | app-store-compliance repo | 定位后端回归提交 | leno 分组最新运行根因分析 | App store compliance repo | Blush device id missing emulator-5558"
+    },
+    {
+      "id": "q105",
+      "query": "人名",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e12f2251cffeilu7Ow4VMoKquM",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q",
+        "oc_ses_de45aeb68fferg7dDCOcdkwM0H",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_e031fd9d6ffe1hBEre6Tv8kkDs",
+        "oc_ses_e12f61e64ffe8Skgu0ds715pg2",
+        "oc_ses_e174cbcbaffea7UuHewzAO7FOA",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e3c964408ffe4Nt5zZzCk4GzmE",
+        "oc_ses_e458114f2ffeJBgdNzOAQYn8gz",
+        "oc_ses_e45a86f5effeVxn5PeA55Qy1Qk"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de45aeb68fferg7dDCOcdkwM0H",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_e031fd9d6ffe1hBEre6Tv8kkDs",
+        "oc_ses_e12f2251cffeilu7Ow4VMoKquM",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=12，命中 16 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：E2B 沙箱 30 天计划 | 修订翻译机架构 R3 | Fix match case selectors | 分析决策执行三机技能 | iOS 用例生成器 Fav.app 路径 | 修05a越界和ce10断言 | 任务下发与进度跟踪 | 排查后端接口耗时 | 多设备用例耗时最优分配 | testwow-case-gen 跨应用用例迁移 | R3 架构复审 | 评审翻译机候选架构"
+    },
+    {
+      "id": "q106",
+      "query": "纸白",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dc3cd9f2affeRiIYoHiExrwLtH",
+        "oc_ses_dc3d0b698ffe1uLssaAh136Jmf",
+        "oc_ses_dc3fcc103ffeQSPVYbtr7VsRkV",
+        "oc_ses_dc42356fbffejDyQkr2YWynNBC"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc3cd9f2affeRiIYoHiExrwLtH",
+        "oc_ses_dc3d0b698ffe1uLssaAh136Jmf",
+        "oc_ses_dc3fcc103ffeQSPVYbtr7VsRkV",
+        "oc_ses_dc42356fbffejDyQkr2YWynNBC"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 4 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：桌面顶栏重做+远程切换 | App 会话页加通讯录入口 | App 多中继列表 | admin 安装手册"
+    },
+    {
+      "id": "q107",
+      "query": "仅限",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_ded9d33f2ffe8leZuThU8afcFi",
+        "oc_ses_dc0fbcbdfffeO2psLuN3GBEJOU",
+        "oc_ses_dc9e4697fffeM5XNUixoA5qSrc",
+        "oc_ses_dde023af1ffeAV0Kv41nb4ZtWX",
+        "oc_ses_de4900f7cffelgpuVmdjf2Ywy8",
+        "oc_ses_ded94e3cbffems2MeasRUkpe7a",
+        "oc_ses_ded9ea906ffeGe1qo5x0fJjOvB",
+        "oc_ses_dee39d54fffeOh857I5GlM25dZ",
+        "oc_ses_df7f1ed67ffegJg807wYQM30oU",
+        "oc_ses_df8c6a947ffey7KUk171KQebv0",
+        "oc_ses_e0814b244ffe6kurXtTkAWWHUT",
+        "oc_ses_e3aaeb68bffeDuPvlkHKtNr1D2",
+        "oc_ses_e3bb5e5f8ffeptspnxNW35pNrv",
+        "oc_ses_e3e58b80affej3D1fXPOrYmfQq",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dde023af1ffeAV0Kv41nb4ZtWX",
+        "oc_ses_de4900f7cffelgpuVmdjf2Ywy8",
+        "oc_ses_ded94e3cbffems2MeasRUkpe7a",
+        "oc_ses_ded9d33f2ffe8leZuThU8afcFi",
+        "oc_ses_ded9ea906ffeGe1qo5x0fJjOvB",
+        "oc_ses_dee39d54fffeOh857I5GlM25dZ",
+        "oc_ses_df7f1ed67ffegJg807wYQM30oU",
+        "oc_ses_e0814b244ffe6kurXtTkAWWHUT",
+        "oc_ses_e3aaeb68bffeDuPvlkHKtNr1D2"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=15，命中 16 条 part）；focus = 其中该字面量出现在 user 消息里的会话（9 个）。命中会话标题：write hub RCA into aitest skill | 桌面图片上传打通 | 修复feed冷启动不刷新 | 分组回归 8 个新边界目录 | Collect login lane results | fix swipe edge gesture | multi-executor task model | 修每日礼包弹层 | leno三轮验证RCA | 卡片就绪等待下沉 | T15 修 open_tab | Static-fix ce group | Rewrite leno match+ce cases | 验证 chat_04 红点同步 | Skill管理工作站"
+    },
+    {
+      "id": "q108",
+      "query": "紧跟",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_dc040d30effe53LEqBhiMVrEeo",
+        "oc_ses_dc65231e8ffejmqGC4aKIrO0LY",
+        "oc_ses_e304a0537fferwRs2Jg1cPnHmD",
+        "oc_ses_e3c964408ffe4Nt5zZzCk4GzmE",
+        "oc_ses_dc68d46b9ffew86g3NfQpQ0YHS",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W",
+        "oc_ses_dd4c1ddb1ffejuTxK5Z5byEH3o",
+        "oc_ses_dde7d80feffent1Wr337R3K5TD",
+        "oc_ses_ded667c89ffeCTpVVyfD7GTQ4F",
+        "oc_ses_ded672341ffe09epVEU2aRZKNa",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "oc_ses_deee40071ffe7iHGPYpzjtVfUA",
+        "oc_ses_df0d60f7fffersIBWcWXjjct2Z",
+        "oc_ses_df1524931ffe77uzOeDQWc5r3R",
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg",
+        "oc_ses_e029f0303ffevWGnCNPlJYWSpZ",
+        "oc_ses_e031fd9d6ffe1hBEre6Tv8kkDs",
+        "oc_ses_e0366c7a2ffeC41If8RJUBhQQB",
+        "oc_ses_e03b968b2ffesXCC26H4MVlmsi",
+        "oc_ses_e03cc044ffferceGO4uVfIfPem",
+        "oc_ses_e06c463d4ffecj05EtAT085xuS",
+        "oc_ses_e07e0cfb8ffeGZno3zTEf0K4c6",
+        "oc_ses_e2b2a66d1ffeFHHeDbcWBJU3JZ",
+        "oc_ses_e360890e0ffejEyVs3M4pzkKrG",
+        "oc_ses_e5129186bffe0XG9nb0AR7E02x"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc040d30effe53LEqBhiMVrEeo",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "oc_ses_df0d60f7fffersIBWcWXjjct2Z",
+        "oc_ses_df1524931ffe77uzOeDQWc5r3R",
+        "oc_ses_e029f0303ffevWGnCNPlJYWSpZ",
+        "oc_ses_e03b968b2ffesXCC26H4MVlmsi",
+        "oc_ses_e03cc044ffferceGO4uVfIfPem",
+        "oc_ses_e06c463d4ffecj05EtAT085xuS",
+        "oc_ses_e07e0cfb8ffeGZno3zTEf0K4c6"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=28，命中 47 条 part）；focus = 其中该字面量出现在 user 消息里的会话（10 个）。命中会话标题：leno 分组最新运行根因分析 | fullstack-dev 多任务协作冲突 | iOS 用例生成器 Fav.app 路径 | App Markdown 表格渲染 | 清理 Mac 磁盘空间 | AI agent 使用 macminis-cli | testwow-case-gen 跨应用用例迁移 | 反思轮 1（一周档） | aitest ci 蒸馏 运维面 | 生成 chat_boundary 群 | 修 MR 评审高危项 | 修 ce_10 转场等待 | ce_boundary 10 条收敛100% | aitest 文档深度重构 | boundary 补身份链路 | wipe 后补 bootstrap-login | 修 20 处 launch clear_data | leno login+haoping验证 | 修05b06b的Skip竞态 | 修05a越界和ce10断言 | 修login4条 | blush和flicker补版本 | helper补app_version | match_11改视觉断言 | 实现交付物字段 | emulator-5558 Swipe 未找到 | Flicker、Leno、Blush 的 match chat ce 差异 | 运行用例失败原因分析"
+    },
+    {
+      "id": "q109",
+      "query": "圆角",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dc9877358ffeVUSA9uMriNHiSD",
+        "oc_ses_dc044d9b7ffeTRrmFwoEpc6W0G",
+        "oc_ses_dc0450030ffeMjFyYLk46au6RW",
+        "oc_ses_dc4e6a8a1ffeTufWqqpHEFgH9s",
+        "oc_ses_dc4fbfa22ffeJHZgxH8n42nK3E",
+        "oc_ses_dc5a40999ffeJyHSJD4EGohRmX",
+        "oc_ses_dc5a6ef5effey5skHKKOAgfeJ5",
+        "oc_ses_dc5c6d90fffeKmHHccGCTf25hi",
+        "oc_ses_dca5f4e80ffeEWI6nQDPL6kxfL",
+        "oc_ses_dc044b9ccffeJlaQEogh1TxYCr",
+        "oc_ses_dc07c41c1ffeIfADTmcqsBg7mH",
+        "oc_ses_dc42356fbffejDyQkr2YWynNBC",
+        "oc_ses_dc44548f0ffeUxTs9N6plCB3mm",
+        "oc_ses_dc49c9dacffes532O7auuR1szt",
+        "oc_ses_dc4dc1c00ffeGuSAwqnjLYmETg",
+        "oc_ses_dc508375bffeRKUsnaTohTLtwN",
+        "oc_ses_dc57d540affeSAvo8JnWzTyZlb",
+        "oc_ses_dc5c133b6ffeUwbQIjRSG7AZ7I",
+        "oc_ses_dc8033dd7ffecdu2Cd6MCT0UDR",
+        "oc_ses_dd5090533ffeHUF0sOb8OagU9W",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc044b9ccffeJlaQEogh1TxYCr",
+        "oc_ses_dc044d9b7ffeTRrmFwoEpc6W0G",
+        "oc_ses_dc0450030ffeMjFyYLk46au6RW",
+        "oc_ses_dc42356fbffejDyQkr2YWynNBC",
+        "oc_ses_dc49c9dacffes532O7auuR1szt",
+        "oc_ses_dc4dc1c00ffeGuSAwqnjLYmETg",
+        "oc_ses_dc4e6a8a1ffeTufWqqpHEFgH9s",
+        "oc_ses_dc4fbfa22ffeJHZgxH8n42nK3E",
+        "oc_ses_dc508375bffeRKUsnaTohTLtwN",
+        "oc_ses_dc57d540affeSAvo8JnWzTyZlb",
+        "oc_ses_dc5a40999ffeJyHSJD4EGohRmX",
+        "oc_ses_dc5a6ef5effey5skHKKOAgfeJ5",
+        "oc_ses_dc5c6d90fffeKmHHccGCTf25hi",
+        "oc_ses_dc8033dd7ffecdu2Cd6MCT0UDR",
+        "oc_ses_dc9877358ffeVUSA9uMriNHiSD",
+        "oc_ses_dca5f4e80ffeEWI6nQDPL6kxfL",
+        "oc_ses_dd5090533ffeHUF0sOb8OagU9W"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=23，命中 46 条 part）；focus = 其中该字面量出现在 user 消息里的会话（17 个）。命中会话标题：Nini 远程控制三端架构 | Nini 远程控制三端架构 (fork #1) | N43 Web 响应式 | App 输入区对齐规范 | 输入区设计规范+Web | N111 App 输入区统一 | N107 Web 输入区统一 | N88 App 输入区交互 | N86 Web 图片上传 | N77 TUI 视觉收敛 | N16 品牌视觉系统 | TUI 输入区对齐规范 | Web 检查点标记 | admin 安装手册 | App 图标与启动动画 | N123 桌面连接远程入口 | N109 Web 抽屉时间线分页 | N103 TUI 进场动画 | N92 TUI 排队发送 | N79 Web 主题入口 | N65 Windows 桌面支持 | 导航移到左侧边栏 | Auto-app"
+    },
+    {
+      "id": "q110",
+      "query": "加油",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：Nini 远程控制三端架构 | 分析刚克隆的两个项目"
+    },
+    {
+      "id": "q111",
+      "query": "缺省",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dc57d9bdaffeBX4CvvNZcgFF6O",
+        "oc_ses_dc64e36a1ffeFn40hJu78E7SyJ",
+        "oc_ses_dc96f47d7ffeGJN5PFtJmL3w4L",
+        "oc_ses_dbf6d40a5ffehws55kiAyc5rG9",
+        "oc_ses_dc040d30effe53LEqBhiMVrEeo",
+        "oc_ses_dc07c41c1ffeIfADTmcqsBg7mH",
+        "oc_ses_dc07c5918ffe1xgaIThCy6XmPO",
+        "oc_ses_dc3e0c072ffej72NGWBmxxdf5X",
+        "oc_ses_dc4848a18ffebiTmBbfwmjd3yt",
+        "oc_ses_dc59b3858ffea7WdW1TvtM6v7v",
+        "oc_ses_dc65293d0ffesvfXZBoISkfrSl",
+        "oc_ses_dc9403a7affeuKwuKSaqLb0R3J",
+        "oc_ses_dcad58297ffeZ2yhMo3tVijPBS",
+        "oc_ses_dcaed900effeDnRJqvKQ4NFRQN",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_ddfe7514affeWDrX2I4MkC6eJ2",
+        "oc_ses_de2b1f21dffdcJwA3R11h06X8A",
+        "oc_ses_de8adf630ffeAPyqShxm6PlPLE",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e4bb04a6cfferuSl4IzW9OcsQr",
+        "oc_ses_e5b8b347affeFyTscS3Djno6oC",
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK",
+        "ses_001a2405386419c75ffae",
+        "ses_001a2472195818ead170a"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc3e0c072ffej72NGWBmxxdf5X",
+        "oc_ses_dc57d9bdaffeBX4CvvNZcgFF6O",
+        "oc_ses_dc64e36a1ffeFn40hJu78E7SyJ",
+        "oc_ses_dc9403a7affeuKwuKSaqLb0R3J",
+        "oc_ses_dc96f47d7ffeGJN5PFtJmL3w4L",
+        "oc_ses_dcad58297ffeZ2yhMo3tVijPBS",
+        "oc_ses_de2b1f21dffdcJwA3R11h06X8A"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=25，命中 28 条 part）；focus = 其中该字面量出现在 user 消息里的会话（7 个）。命中会话标题：N91 服务端提示队列 | N70 Provider 管理 API | N44 provider 配置与导入 | 补事件版本与队列埋点 | App Markdown 表格渲染 | Web 检查点标记 | 检查点+自动继续（后端） | 子代理会话：协议+服务端 | N122 CLI 单实例复用 | N85a 图片上传 API | N69c TUI 明暗主题 | 更新最新代码 | N9 service relay + RPC | N2a protocol + TS SDK | Nini 远程控制三端架构 | 更新 nell-1.1.0-ci 分支并运行模拟器 | 跑 chat 7 条边界用例 | 生成 chat 新增边界用例 | T230 loop eval 判据 | leno 分组最新运行根因分析 | 按本地 AVD 数量自动预热预装 | 复审设备池并行架构方案 | 技术调研 | Nini Skill工作站！ | 优化"
+    },
+    {
+      "id": "q112",
+      "query": "自调",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e0720cb03ffeYsKk0KVu01UIkZ",
+        "oc_ses_e082e383fffeKWzE4wpwEqbEij",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_e081462efffeHBOQ1FSkZ8ZKbJ",
+        "oc_ses_e08221ae1ffe4KG2PI0szZOCG2",
+        "oc_ses_e50a68006ffeZauw8ESC56Xyia"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e0720cb03ffeYsKk0KVu01UIkZ",
+        "oc_ses_e081462efffeHBOQ1FSkZ8ZKbJ"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=7，命中 13 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：leno 分组最新运行根因分析 | CE崩溃根因结合源码 | 任务看板 | iOS 用例生成器 Fav.app 路径 | T20 崩溃取证包 | T14 12 条失败根因分析 | testwow-case-gen skill refinement"
+    },
+    {
+      "id": "q113",
+      "query": "传入",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
+        "ses_001a244cb19f80c173221",
+        "oc_ses_ded95e29cffeByaDIQ2u8p1bP9",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dbf293adbffeYHpoQ8bxmv4GWM",
+        "oc_ses_dc3d0b698ffe1uLssaAh136Jmf",
+        "oc_ses_dc45fbfc6ffeGgZwkn3CSmYvMr",
+        "oc_ses_dc55ebb9dffeBTQKF8WuuTQVri",
+        "oc_ses_dc8d7ae80ffeg66qoHlu2XkemU",
+        "oc_ses_dc9f1ebbbffeA5AQQ8RekVmYPr",
+        "oc_ses_dca434ca7ffepJuimdr1TrFG3D",
+        "oc_ses_dca57d4e3ffeeqhsPu9raxltUi",
+        "oc_ses_dcaafb62dffexJxq1MJfCll4A7",
+        "oc_ses_dcaf13a49ffexgeYCL4WYVCclX",
+        "oc_ses_dd4b4e6daffevIAWez3wF4Szbn",
+        "oc_ses_ddb3f3e34ffem2ecZDcdbZouRz",
+        "oc_ses_ded9ea906ffeGe1qo5x0fJjOvB",
+        "oc_ses_dedf265deffezavTbc4NnmxyNU",
+        "oc_ses_df7168e89ffeRsWLu63chfnM2n",
+        "oc_ses_df856e96bffeVt2hVbnMZA4EJ4",
+        "oc_ses_df91885faffeKm3EcT7mskn6q2",
+        "oc_ses_e03932c43ffeMuqbXLbTTFfNeV",
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q",
+        "oc_ses_e5f68635dffeLuAP0df7dOzxl5",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbf293adbffeYHpoQ8bxmv4GWM",
+        "oc_ses_dc3d0b698ffe1uLssaAh136Jmf",
+        "oc_ses_dca57d4e3ffeeqhsPu9raxltUi",
+        "oc_ses_dcaafb62dffexJxq1MJfCll4A7",
+        "oc_ses_dcaf13a49ffexgeYCL4WYVCclX",
+        "oc_ses_dd4b4e6daffevIAWez3wF4Szbn",
+        "oc_ses_ded9ea906ffeGe1qo5x0fJjOvB",
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=29，命中 37 条 part）；focus = 其中该字面量出现在 user 消息里的会话（10 个）。命中会话标题：Nini 远程控制三端架构 | Skill管理工作站 | 产品运营 | 统一任务=目标loop模型 | leno 分组最新运行根因分析 | RootSet R2+R4 收尾 | App 会话页加通讯录入口 | N131 客户端中继预填 | N95 回合状态与空响应 | N50 请求卫生与后台静默 | 真机安装非mock Debug包 | 取消任务报告，增加预览页面 | 实现报告预览页 T348 | 修复 fav-1.3 核心用例反馈 | 实现成本台账与日报 | 串行跑 19 组边界用例 | 修 4 条非预期红 | multi-executor task model | leno-core-v1.1-jerry three runs | 本地验证 ce_boundary 8 条 | 生成CHAT-*边界用例 | 19006取证+补齐Params | 取证 blok/hush/luka | app-store-compliance 规则与流程梳理 | App store compliance repo | Blush device id missing emulator-5558 | 修订翻译机架构 R3 | 盘点testcase项目功能清单 | Auto-app"
+    },
+    {
+      "id": "q114",
+      "query": "点位",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dee6812f0ffeixVK5guLLoC3JI",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "ses_001a25a128959ea286ae7",
+        "oc_ses_ddd69370fffexkYapuby746Ki8",
+        "oc_ses_de2126511ffe9yDU2pp6vnHkqw",
+        "oc_ses_de2c3701dffdyhlXQG9KPWl2m3",
+        "oc_ses_de768226effe09yZtmUsLyZJhe",
+        "oc_ses_dede44b7bffeinqmNgLEUNrIv6",
+        "oc_ses_dedf265deffezavTbc4NnmxyNU",
+        "oc_ses_dee8e50f3ffehHL1tuewZ0JLbW",
+        "oc_ses_df691d1a5ffeL7nS4VhY1OXoi3",
+        "oc_ses_df7168e89ffeRsWLu63chfnM2n",
+        "oc_ses_e06832126ffeUsaayNtZLeWdps"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dee6812f0ffeixVK5guLLoC3JI",
+        "oc_ses_df691d1a5ffeL7nS4VhY1OXoi3",
+        "oc_ses_df7168e89ffeRsWLu63chfnM2n"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=14，命中 26 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：leno 分组最新运行根因分析 | 像素定位改选择器 | iOS 用例生成器 Fav.app 路径 | test-wow | 对齐规格后跑批次① | 跑第三批 7 条边界用例 | 生成新手引导/匹配弹窗用例 | Onboarding resume helper | rewrite match_01 tutorial case | leno-core-v1.1-jerry three runs | 修 match 两条红 | 边界用例快速修复loop | 本地验证 ce_boundary 8 条 | 远端全量跑1.5.1"
+    },
+    {
+      "id": "q115",
+      "query": "杨广",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "ses_001a24ff04f5d01745f35",
+        "oc_ses_e45ba30ffffeS2fddRfl9FLwVY"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e45ba30ffffeS2fddRfl9FLwVY",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：Auto-app | 安卓多包翻译机闭环"
+    },
+    {
+      "id": "q116",
+      "query": "封禁",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e40b2bb80ffeHuVEoPaQ5S2tCX"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=5，命中 10 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：leno 分组最新运行根因分析 | Skill管理工作站 | app-store-compliance 规则与流程梳理 | App store compliance repo | 客户端与C端API梳理"
+    },
+    {
+      "id": "q117",
+      "query": "简洁",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE",
+        "ses_001a2405386419c75ffae",
+        "oc_ses_dd5af29c0ffeH8znSlWqe2pbne",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "oc_ses_dede44b7bffeinqmNgLEUNrIv6",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e3f23019affegTAxIXXJRobEiv",
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dd5af29c0ffeH8znSlWqe2pbne",
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE",
+        "oc_ses_dedd32b4affeSGI4iSRXvKUd8K",
+        "oc_ses_dede44b7bffeinqmNgLEUNrIv6",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e3f23019affegTAxIXXJRobEiv",
+        "ses_001a2405386419c75ffae"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=10，命中 14 条 part）；focus = 其中该字面量出现在 user 消息里的会话（9 个）。命中会话标题：Nini 远程控制三端架构 (fork #1) | Nini 远程控制三端架构 | rebase 到最新 main 并重验 | Nini Skill工作站！ | 重构 agents 为 Harness 四层 | aitest 文档深度重构 | rewrite match_01 tutorial case | Blush device id missing emulator-5558 | 分析已跑用例日志 | fullstack-dev 多任务协作冲突"
+    },
+    {
+      "id": "q118",
+      "query": "装配",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_e5fc314c7ffeiIhQv1Y2Sq3V64",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG",
+        "ses_001a24ff04f5d01745f35",
+        "oc_ses_dbfc707c2ffeotKQW9fXbfxg8s",
+        "oc_ses_e594eec07ffewlMy4swQ2jvcWh",
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
+        "oc_ses_dc0238ec5ffeC6oG5c3GTcc8sG",
+        "oc_ses_dc592c5dbffe7j7mUskfgp409y",
+        "oc_ses_dca74e684ffetO9Xsw1ttXSpp8",
+        "oc_ses_ded22638affeKQ3T4QykXYA6Jz",
+        "oc_ses_e03ffbbe0ffeTnTZ7NH5S3JiFx",
+        "oc_ses_e45715221ffexgVvfrcmN3K1g1",
+        "oc_ses_e5fa407ffffe4hH1swFaznZQQS",
+        "oc_ses_e5fa40800ffeymZGE9Vy97na43",
+        "oc_ses_e5fa45c47ffenNNgsdzM1fj55X",
+        "oc_ses_e5faff529ffe1JmPDE1BPp38oK",
+        "oc_ses_e5faff52affeV4znw5Qgs9SaFr",
+        "oc_ses_e5fb4bf7bffe4U2RjOMPclldCT",
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK",
+        "ses_001a2472195818ead170a",
+        "ses_001a2504c1ec65cee53ee",
+        "ses_001a25085fc82cbb575ed",
+        "ses_001a250885d4eb72984f3"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfc707c2ffeotKQW9fXbfxg8s",
+        "oc_ses_e594eec07ffewlMy4swQ2jvcWh",
+        "oc_ses_e5fc314c7ffeiIhQv1Y2Sq3V64",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG",
+        "ses_001a25085fc82cbb575ed"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=25，命中 42 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：Nini 远程控制三端架构 | 设计自主进化测试系统架构 | 生成AI测试平台架构方案 | Auto-app | 制定运行时开工计划 | 评审多 agent 协作层 ADR | fullstack-dev 多任务协作冲突 | Skill管理工作站 | 修订运行时架构（P0×4） | N85b 视觉消息转译 | N15 Tauri 桌面端 | 冻结 ce_10 改动并交接 | app-store-compliance repo | R4 架构复审 | 终审主观打分（第2轮迭代） | 终审架构方案（第2轮迭代） | 三轮验证N1修复与回归检查 | 复审主观打分（第1轮迭代） | 复审架构方案（第1轮迭代） | 二轮评审修订后架构方案 | 技术调研 | 优化 | arch-reviewer | arch-reviewer | arch-reviewer2"
+    },
+    {
+      "id": "q119",
+      "query": "选卡",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE",
+        "oc_ses_de9ff7bafffebGXnpd5dw9zoBO",
+        "oc_ses_dea4b8840ffeGrP0JwF28f4407",
+        "oc_ses_ded8d4b4effeN5WfvLrejC96AP",
+        "oc_ses_dc4c37d40ffepNa1U64b2A5Aqc",
+        "oc_ses_dea2f63baffefumjYjl9VB7qXi"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de9ff7bafffebGXnpd5dw9zoBO",
+        "oc_ses_dea2f63baffefumjYjl9VB7qXi",
+        "oc_ses_dea4b8840ffeGrP0JwF28f4407",
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 12 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：rebase 到最新 main 并重验 | 基于最新 main 重发 1.9.73 | 重建于最新 main 并重验 | task-management 核心用例稳定性 | N112 TUI 复制/鼠标/点外关闭 | 远端 core 复跑 1.9.68"
+    },
+    {
+      "id": "q120",
+      "query": "白色",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e649c16f6ffeRIQ51t7Us39IKg",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dc9546cc7ffeFtI81Qd15jo58z",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dde7d80feffent1Wr337R3K5TD",
+        "oc_ses_dc44548f0ffeUxTs9N6plCB3mm",
+        "oc_ses_e64989e45ffeUooVgLxA5r6Ngu",
+        "oc_ses_e6498d5b6ffeUpGv3cxANEZjnZ"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc9546cc7ffeFtI81Qd15jo58z",
+        "oc_ses_dde7d80feffent1Wr337R3K5TD",
+        "oc_ses_e64989e45ffeUooVgLxA5r6Ngu",
+        "oc_ses_e6498d5b6ffeUpGv3cxANEZjnZ"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 15 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：20261102-154454.jpeg 去除水印 | Nini 远程控制三端架构 (fork #1) | N47 TUI 视觉重做 | Nini 远程控制三端架构 | 修 MR 评审高危项 | App 图标与启动动画 | 定位图片水印 | 定位图片水印"
+    },
+    {
+      "id": "q121",
+      "query": "双端",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "ses_001a25a128959ea286ae7",
+        "ses_001a24ff04f5d01745f35",
+        "ses_001a2405386419c75ffae",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG",
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK",
+        "ses_001a25046ce8176b8601f",
+        "ses_001a2504c1ec618d92257",
+        "ses_001a2504c1ec65cee53ee",
+        "ses_001a2504e4a50afcbcd8e",
+        "ses_001a25050827a55003410",
+        "ses_001a2506a94d561eaf4f9",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dd4c1bd06ffeAs0HIQ5Uht1kFf",
+        "oc_ses_de2c704d1ffe5LhQj4MdVXib7I",
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e5f9ae15affeMXv8PjVONPuCar",
+        "oc_ses_e5f9b5248ffePevYlwjZzaJLBh",
+        "oc_ses_e5f9c1c64ffeypOEoyH9JtneS0",
+        "oc_ses_e5fc966aaffeOHI3RBWbjzkl6O",
+        "ses_001a2505149ac6a4d35f0",
+        "ses_001a2506b6f295e1f24ed",
+        "ses_001a25085fc82cbb575ed",
+        "ses_001a250868409e4c0e6e5"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e5f9ae15affeMXv8PjVONPuCar",
+        "oc_ses_e5f9b5248ffePevYlwjZzaJLBh",
+        "oc_ses_e5f9c1c64ffeypOEoyH9JtneS0",
+        "oc_ses_e5fc966aaffeOHI3RBWbjzkl6O",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG",
+        "ses_001a25046ce8176b8601f",
+        "ses_001a2504c1ec618d92257",
+        "ses_001a2504c1ec65cee53ee",
+        "ses_001a2504e4a50afcbcd8e",
+        "ses_001a25050827a55003410",
+        "ses_001a2505149ac6a4d35f0",
+        "ses_001a2506a94d561eaf4f9",
+        "ses_001a2506b6f295e1f24ed",
+        "ses_001a25085fc82cbb575ed",
+        "ses_001a250868409e4c0e6e5"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=25，命中 58 条 part）；focus = 其中该字面量出现在 user 消息里的会话（15 个）。命中会话标题：test-wow | Auto-app | Nini Skill工作站！ | Nini 远程控制三端架构 | 生成AI测试平台架构方案 | 技术调研 | arch-designer | arch-scorer | arch-reviewer | reviewer-r2 | scorer-r2 | arch-scorer-r5 | Nini 远程控制三端架构 (fork #1) | 分析刚克隆的两个项目 | 生成 ce_boundary 群 | 补充安卓需求边界 case | app-store-compliance 规则与流程梳理 | 主观维度打分输出JSON | 主观维度打分输出JSON | 主观维度打分输出JSON | 评审AI测试平台架构方案 | subagent | subagent | arch-reviewer | arch-reviewer"
+    },
+    {
+      "id": "q122",
+      "query": "录屏",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dc0fbcbdfffeO2psLuN3GBEJOU",
+        "oc_ses_dc109b08cffeQjpUrV17LtA1iU",
+        "oc_ses_dca530279ffeQZ6kPhH0QG9L6k",
+        "oc_ses_dca5f4e7effeqhIbqFG0z3a2Yc",
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_e03ffbbe0ffeTnTZ7NH5S3JiFx",
+        "oc_ses_e12f2251cffeilu7Ow4VMoKquM",
+        "oc_ses_e31d02b9fffelvabpa0P1C0QiG",
+        "oc_ses_e4fe60dcdffer5mamk9ZMzXreW",
+        "ses_001a244cb19f80c173221",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc0fbcbdfffeO2psLuN3GBEJOU",
+        "oc_ses_dc109b08cffeQjpUrV17LtA1iU",
+        "oc_ses_dca530279ffeQZ6kPhH0QG9L6k",
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e12f2251cffeilu7Ow4VMoKquM",
+        "oc_ses_e4fe60dcdffer5mamk9ZMzXreW",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=14，命中 18 条 part）；focus = 其中该字面量出现在 user 消息里的会话（8 个）。命中会话标题：App store compliance repo | app-store-compliance 规则与流程梳理 | leno 分组最新运行根因分析 | 桌面图片上传打通 | App 子代理折叠推广 | N19 上架物料与合规 | N20 市场宣传文案 | 更新 nell-1.1.0-ci 分支并运行模拟器 | app-store-compliance repo | E2B 沙箱 30 天计划 | ADB、AVD、模拟器与 Appium 关系 | blush_chat_01_welcome_message 报错修复 | 产品运营 | Auto-app"
+    },
+    {
+      "id": "q123",
+      "query": "背压",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc02fe9fcffesw0nkCT1xZ3v64",
+        "oc_ses_dbfb0e2e4ffeck5BCowOOhjYAd",
+        "oc_ses_dbfc707c2ffeotKQW9fXbfxg8s",
+        "oc_ses_dc0175b7affegT4Ws3KoQ8Ch20",
+        "oc_ses_dc01883e3ffeR56OW6XRMf0Bnz",
+        "oc_ses_dc0238ec5ffeC6oG5c3GTcc8sG",
+        "oc_ses_dc028067fffeOWdKozrjFArAWf"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfb0e2e4ffeck5BCowOOhjYAd",
+        "oc_ses_dbfc707c2ffeotKQW9fXbfxg8s",
+        "oc_ses_dc01883e3ffeR56OW6XRMf0Bnz",
+        "oc_ses_dc0238ec5ffeC6oG5c3GTcc8sG",
+        "oc_ses_dc02fe9fcffesw0nkCT1xZ3v64"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 15 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：Nini 远程控制三端架构 | Nini 运行时架构设计文档 | 计划补每阶段数据对比与数据不足规则 | 制定运行时开工计划 | 架构 R3 收口 Stage B | 评分运行时架构 R2 | 修订运行时架构（P0×4） | 评审运行时架构文档"
+    },
+    {
+      "id": "q124",
+      "query": "仿照",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e304a0537fferwRs2Jg1cPnHmD",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e60a75666ffeB5PR3CXF0DZL7e",
+        "oc_ses_dcaa3c85affeVl3UHEAi7fKWGh",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_e07862ae0ffeDUjyAr4rr7B698",
+        "oc_ses_e07dfb34cffe1woIP2VHTCDwBx",
+        "oc_ses_e31a359fcffenj7wR0YWXO1w3S",
+        "oc_ses_e360890e0ffejEyVs3M4pzkKrG",
+        "oc_ses_e512e9467ffezF4IR5rqyOwEGk",
+        "oc_ses_e542f9761ffeD1IEVMt9hwFgvs",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcaa3c85affeVl3UHEAi7fKWGh",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e304a0537fferwRs2Jg1cPnHmD",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e31a359fcffenj7wR0YWXO1w3S",
+        "oc_ses_e360890e0ffejEyVs3M4pzkKrG",
+        "oc_ses_e512e9467ffezF4IR5rqyOwEGk",
+        "oc_ses_e542f9761ffeD1IEVMt9hwFgvs",
+        "oc_ses_e60a75666ffeB5PR3CXF0DZL7e",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=17，命中 33 条 part）；focus = 其中该字面量出现在 user 消息里的会话（15 个）。命中会话标题：多设备用例耗时最优分配 | Blush device id missing emulator-5558 | AI agent 使用 macminis-cli | Nini 远程控制三端架构 (fork #1) | Nini 远程控制三端架构 | leno 分组最新运行根因分析 | 架构设计skill的多agent与loop能力 | 收尾 T323 owner token | 分析刚克隆的两个项目 | iOS 用例生成器 Fav.app 路径 | 验证APP识别逻辑 | Risk review: Dora Elsewhere Playpen | 基于 run-login.sh 生成 run-{match,chat,ce}.sh | Flicker、Leno、Blush 的 match chat ce 差异 | 生成安卓 Chats 模块 cases | 安卓核心 Case 用例生成 | Skill管理工作站"
+    },
+    {
+      "id": "q125",
+      "query": "终审",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e5fa40800ffeymZGE9Vy97na43",
+        "ses_001a24ff04f5d01745f35",
+        "oc_ses_e454b19e1ffeKydLvydk4mq8Ob",
+        "oc_ses_e45560fbfffe37r7jOFaNOYnBL",
+        "oc_ses_e455f026bffebABXZ0ofBbLAE1",
+        "oc_ses_e5fa407ffffe4hH1swFaznZQQS"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e454b19e1ffeKydLvydk4mq8Ob",
+        "oc_ses_e45560fbfffe37r7jOFaNOYnBL",
+        "oc_ses_e5fa407ffffe4hH1swFaznZQQS",
+        "oc_ses_e5fa40800ffeymZGE9Vy97na43",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 8 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：终审架构方案（第2轮迭代） | Auto-app | R4 终审后评分 | R4 第三次终审 | R4 复审复核 | 终审主观打分（第2轮迭代）"
+    },
+    {
+      "id": "q126",
+      "query": "铁律",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE",
+        "oc_ses_dca3bc7c7ffeF9IxW09H17efaW",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_dda80cc3fffem1qQSaO7zrAKiY",
+        "oc_ses_dda80cc40ffeA8Hm9ZLw82xe45",
+        "oc_ses_ddbcc1fe9ffeTJLc9fP8IdVqnA",
+        "oc_ses_ddc1b7868ffe7V39Z6aPEPmW6o",
+        "oc_ses_ddc6a3578ffeixhLOM82uE5h0x",
+        "oc_ses_ddcc9bb6dffeb4PqcxqQC3yvM2",
+        "oc_ses_ddd16866dffeyPlcOCNIsqxLEb",
+        "oc_ses_de4793919ffeoIxkfrY6voCIls",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_e0389dd65ffeaO08NaLLSmnCC9",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W",
+        "oc_ses_dda80cc3fffem1qQSaO7zrAKiY",
+        "oc_ses_dda80cc40ffeA8Hm9ZLw82xe45",
+        "oc_ses_ddbcc1fe9ffeTJLc9fP8IdVqnA",
+        "oc_ses_ddc1b7868ffe7V39Z6aPEPmW6o",
+        "oc_ses_ddc6a3578ffeixhLOM82uE5h0x",
+        "oc_ses_ddcc9bb6dffeb4PqcxqQC3yvM2",
+        "oc_ses_ddd16866dffeyPlcOCNIsqxLEb",
+        "oc_ses_de4793919ffeoIxkfrY6voCIls"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=17，命中 18 条 part）；focus = 其中该字面量出现在 user 消息里的会话（9 个）。命中会话标题：fullstack-dev 多任务协作冲突 | N27 LICENSE 与文档一致性 | aitest ci 蒸馏 运维面 | 分析刚克隆的两个项目 | 落地 #5头像 + #3弹窗 + #1video + #6superhi | 落地 #4 report_block + #8 CE | 全量验证 127 条边界用例 | 批次⑤ ce 10 条 | 批次④ chat 51 条 | 批次③ login/haoping/tongzhi/yindao | 批次② video/swipe/superhi/boost | 单分支推进边界 77 条 100% | 自建边界 case 通过率 | PrivacyInfo.xcprivacy 是什么 | leno 分组最新运行根因分析 | App store compliance repo | Blush device id missing emulator-5558"
+    },
+    {
+      "id": "q127",
+      "query": "秒查",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dbfbf0b33ffe8OCToRB72i6FXu",
+        "oc_ses_e0879a145ffeIqvJuJbaUeKe0T",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfbf0b33ffe8OCToRB72i6FXu"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 8 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：leno 分组最新运行根因分析 | Day1 门禁修复与 0.3.1 | 远端分组跑完整理失败用例 | 多设备用例耗时最优分配"
+    },
+    {
+      "id": "q128",
+      "query": "移植",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dc9403a7affeuKwuKSaqLb0R3J",
+        "oc_ses_dc92d47e3ffe1XPCzE2Szs0ldH",
+        "oc_ses_e03ffbbe0ffeTnTZ7NH5S3JiFx",
+        "oc_ses_dc7652da4ffe5TLsI0mLJ6NY50",
+        "oc_ses_dc8424e72ffeLZtNaO1ZB3BVK5",
+        "oc_ses_dc8c2aefeffe8lAjjAOhPQiRmX",
+        "oc_ses_df4868c02ffeM5pfM0coOHbaH1",
+        "oc_ses_dc4e6a8a1ffeTufWqqpHEFgH9s",
+        "oc_ses_dc7ea3f24ffeVUsDKzZS7wLJpb",
+        "oc_ses_dc816e6a2ffevvUsvvkPO5OIcB",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dd473e47fffecMBzr3pUfOihZb",
+        "oc_ses_de3b936f5ffe8OsU9QyzdQJLSJ",
+        "oc_ses_dece0abeeffeJWPCuRCKDV65NE",
+        "oc_ses_ded89d7ddffe0eRakTWw69FNW7",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e12f2251cffeilu7Ow4VMoKquM",
+        "oc_ses_e3b0d8e98ffe1eETwcBG2gNgeS",
+        "oc_ses_e3f87e3a2ffeqrwjyOu5daWSjP",
+        "ses_001a244cb19f80c173221"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc7652da4ffe5TLsI0mLJ6NY50",
+        "oc_ses_dc7ea3f24ffeVUsDKzZS7wLJpb",
+        "oc_ses_dc816e6a2ffevvUsvvkPO5OIcB",
+        "oc_ses_dc8424e72ffeLZtNaO1ZB3BVK5",
+        "oc_ses_dc8c2aefeffe8lAjjAOhPQiRmX",
+        "oc_ses_de3b936f5ffe8OsU9QyzdQJLSJ",
+        "oc_ses_ded89d7ddffe0eRakTWw69FNW7",
+        "oc_ses_e03ffbbe0ffeTnTZ7NH5S3JiFx"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=21，命中 54 条 part）；focus = 其中该字面量出现在 user 消息里的会话（8 个）。命中会话标题：更新最新代码 | leno→flicker 边界用例 Round1+2 克隆 | app-store-compliance repo | 移植 wait_ready 超集并适配 flicker | 移植 match_api 缺失 13 符号 | 移植 18 个缺失 common helper 到 flicker | workstation 后端日志分析 skill | N111 App 输入区统一 | 移植 13 个组内 helper | 移植 13 个缺失组内 helper | Nini 远程控制三端架构 | 分析刚克隆的两个项目 | Build ai-daily-digest skill | rebase 到最新 main 并重验 | chat_boundary 27 条回跑收敛 | 自建边界 case 通过率 | leno 分组最新运行根因分析 | E2B 沙箱 30 天计划 | 各 App 的 login/match/chat/ce 用例差异 | 静态修复 flicker 的测试用例 | 产品运营"
+    },
+    {
+      "id": "q129",
+      "query": "女包",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG",
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e5f9ae15affeMXv8PjVONPuCar",
+        "oc_ses_e5f9b5248ffePevYlwjZzaJLBh",
+        "oc_ses_e5f9c1c64ffeypOEoyH9JtneS0",
+        "oc_ses_e5fc966aaffeOHI3RBWbjzkl6O"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e077ec7fdffeGfqRe35IXEBYat",
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e5f9ae15affeMXv8PjVONPuCar",
+        "oc_ses_e5f9b5248ffePevYlwjZzaJLBh",
+        "oc_ses_e5f9c1c64ffeypOEoyH9JtneS0",
+        "oc_ses_e5fc966aaffeOHI3RBWbjzkl6O",
+        "oc_ses_e5fdab3dfffejsi1JdF11w88KG",
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 11 条 part）；focus = 其中该字面量出现在 user 消息里的会话（8 个）。命中会话标题：技术调研 | 生成AI测试平台架构方案 | app-store-compliance 规则与流程梳理 | App store compliance repo | 主观维度打分输出JSON | 主观维度打分输出JSON | 主观维度打分输出JSON | 评审AI测试平台架构方案"
+    },
+    {
+      "id": "q130",
+      "query": "组头",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc4a9ade5ffeaxfe6nFaOKYSME",
+        "oc_ses_dc4c33c64ffeCNjLIpNsiqQPZQ",
+        "oc_ses_dc4dc1c00ffeGuSAwqnjLYmETg",
+        "oc_ses_dc4797490ffedlAFdRSGc7fCEz",
+        "oc_ses_dc5926c3fffel0zOZ7o7D9kVUe"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc4a9ade5ffeaxfe6nFaOKYSME",
+        "oc_ses_dc4c33c64ffeCNjLIpNsiqQPZQ",
+        "oc_ses_dc4dc1c00ffeGuSAwqnjLYmETg"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=7，命中 16 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：Nini 远程控制三端架构 (fork #1) | Nini 远程控制三端架构 | N110 App 会话时间线与分页 | N116 Web 会话置顶 | N109 Web 抽屉时间线分页 | N117 App 会话置顶 | N76 Web @ Skills"
+    },
+    {
+      "id": "q131",
+      "query": "优秀",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e5b8b347affds2r0wI7owPr3z3",
+        "oc_ses_e5b93b9e4ffezQ5jCrPn9vvBn5",
+        "oc_ses_dd5a94f65ffd302VVS7u5YduO4",
+        "oc_ses_dd5b2d050ffe1QUcpoCG61xNr4",
+        "oc_ses_de3c09bcfffdVSxNBlipV1jsue",
+        "oc_ses_de3ca356affdYS1XWURWKX0xGO",
+        "oc_ses_e4544a11effemvC13RV7HEG4wE",
+        "oc_ses_e454b19e1ffeKydLvydk4mq8Ob",
+        "oc_ses_e5f9ae15affeMXv8PjVONPuCar",
+        "oc_ses_e5f9b5248ffePevYlwjZzaJLBh",
+        "oc_ses_e5f9c1c64ffeypOEoyH9JtneS0",
+        "oc_ses_e5fa407ffffe4hH1swFaznZQQS",
+        "oc_ses_e5faff529ffe1JmPDE1BPp38oK",
+        "oc_ses_e5fbb29d9ffeEh1Te74nL5osQp",
+        "ses_001a2504c1ec618d92257",
+        "ses_001a25050827a55003410"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dd5a94f65ffd302VVS7u5YduO4",
+        "oc_ses_dd5b2d050ffe1QUcpoCG61xNr4",
+        "oc_ses_de3c09bcfffdVSxNBlipV1jsue",
+        "oc_ses_de3ca356affdYS1XWURWKX0xGO",
+        "oc_ses_e454b19e1ffeKydLvydk4mq8Ob",
+        "oc_ses_e5b8b347affds2r0wI7owPr3z3",
+        "oc_ses_e5b93b9e4ffezQ5jCrPn9vvBn5",
+        "oc_ses_e5f9ae15affeMXv8PjVONPuCar",
+        "oc_ses_e5f9b5248ffePevYlwjZzaJLBh",
+        "oc_ses_e5f9c1c64ffeypOEoyH9JtneS0",
+        "oc_ses_e5fa407ffffe4hH1swFaznZQQS",
+        "oc_ses_e5faff529ffe1JmPDE1BPp38oK",
+        "oc_ses_e5fbb29d9ffeEh1Te74nL5osQp",
+        "ses_001a2504c1ec618d92257",
+        "ses_001a25050827a55003410"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=16，命中 18 条 part）；focus = 其中该字面量出现在 user 消息里的会话（15 个）。命中会话标题：复审主观打分设备池方案 | 主观打分设备池并行方案 | 复评v4.1评分 | 评分v4受托加工架构 | 评分v2开放P2P架构 | 评分蒸馏工厂架构 | v0.6 复评 | R4 终审后评分 | 主观维度打分输出JSON | 主观维度打分输出JSON | 主观维度打分输出JSON | 终审主观打分（第2轮迭代） | 复审主观打分（第1轮迭代） | 主观打分自主进化测试系统架构 | arch-scorer | scorer-r2"
+    },
+    {
+      "id": "q132",
+      "query": "逆向",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e5129186bffe0XG9nb0AR7E02x",
+        "oc_ses_e17cd1166ffeduhTnSE42eK93h",
+        "oc_ses_e3aaeb688ffeGRZzDh8BZ47vJl",
+        "oc_ses_e3aaeb68affek3XRORtotGy6X4",
+        "oc_ses_e3b0d8e98ffe1eETwcBG2gNgeS",
+        "oc_ses_e3c3101c5ffeFpNZfwHv78vh4Z",
+        "oc_ses_de3b936f5ffe8OsU9QyzdQJLSJ",
+        "oc_ses_de3d540b6ffe0VOy6bXoro20Ek",
+        "oc_ses_df8c8a9edffePODh78Rco6zcAx",
+        "oc_ses_df94c9dd6ffe1DnVKfhndAuvNC",
+        "oc_ses_df99bf541ffeiu20JlzoFttH9z",
+        "oc_ses_e00f9f830ffe4P1PTCNpmq6Wv7",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e0879a145ffeIqvJuJbaUeKe0T",
+        "oc_ses_e136867a6ffecKDM8jVkZiBk0p",
+        "oc_ses_e16ae31f3ffeo77nVbl5qwacW8",
+        "oc_ses_e16e1d00dffe30GrzrYcKJdEyb",
+        "oc_ses_e360890e0ffejEyVs3M4pzkKrG",
+        "oc_ses_e3bb61d8fffe1t6ocAf8q2GIBK",
+        "oc_ses_e3c964408ffe4Nt5zZzCk4GzmE",
+        "oc_ses_e45ba30ffffeS2fddRfl9FLwVY"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de3b936f5ffe8OsU9QyzdQJLSJ",
+        "oc_ses_df8c8a9edffePODh78Rco6zcAx",
+        "oc_ses_e136867a6ffecKDM8jVkZiBk0p",
+        "oc_ses_e16ae31f3ffeo77nVbl5qwacW8",
+        "oc_ses_e17cd1166ffeduhTnSE42eK93h",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e3aaeb688ffeGRZzDh8BZ47vJl",
+        "oc_ses_e3aaeb68affek3XRORtotGy6X4",
+        "oc_ses_e3bb61d8fffe1t6ocAf8q2GIBK",
+        "oc_ses_e45ba30ffffeS2fddRfl9FLwVY"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=22，命中 39 条 part）；focus = 其中该字面量出现在 user 消息里的会话（10 个）。命中会话标题：多设备用例耗时最优分配 | 运行用例失败原因分析 | 修复 flicker login/match/chat/ce | Static-fix likes + visitors | Static-fix iap + third_party_pay | 各 App 的 login/match/chat/ce 用例差异 | leno 用例首轮快速验证 | Build ai-daily-digest skill | GitHub 与 Hugging Face 热门 AI 项目 | Nullifier组级跑批 | Moon Round3 | Nullifier Round3 | 双组各跑两遍 | leno 分组最新运行根因分析 | 远端分组跑完整理失败用例 | 远程跑 flicker+leno 出诊断报告 | 运行 flicker 分组并出报告 | flicker-leno 分组运行与报告 | Flicker、Leno、Blush 的 match chat ce 差异 | Rewrite leno feeds cases | testwow-case-gen 跨应用用例迁移 | 安卓多包翻译机闭环"
+    },
+    {
+      "id": "q133",
+      "query": "双签",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e45560fbfffe37r7jOFaNOYnBL",
+        "oc_ses_e45715221ffexgVvfrcmN3K1g1",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q",
+        "oc_ses_de3bd946bffePh2IPsxSxKvVv7",
+        "oc_ses_e081462efffeHBOQ1FSkZ8ZKbJ",
+        "oc_ses_e455f026bffebABXZ0ofBbLAE1",
+        "oc_ses_e458114f2ffeJBgdNzOAQYn8gz",
+        "oc_ses_e45a27273ffexGjz7pNg5BVAMQ",
+        "oc_ses_e45a86f5effeVxn5PeA55Qy1Qk"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de3bd946bffePh2IPsxSxKvVv7",
+        "oc_ses_e081462efffeHBOQ1FSkZ8ZKbJ",
+        "oc_ses_e45560fbfffe37r7jOFaNOYnBL",
+        "oc_ses_e45715221ffexgVvfrcmN3K1g1",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=9，命中 12 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：R4 第三次终审 | R4 架构复审 | 修订翻译机架构 R3 | 修补v3架构缺口 | T20 崩溃取证包 | R4 复审复核 | R3 架构复审 | 修订翻译机架构 R2 | 评审翻译机候选架构"
+    },
+    {
+      "id": "q134",
+      "query": "加粗",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_dc040d30effe53LEqBhiMVrEeo",
+        "oc_ses_dc5d4f3d7ffec6NgO1jAIomMY7",
+        "oc_ses_dc9546cc7ffeFtI81Qd15jo58z",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_de8f1b1a8ffeR8okaiiYGz2e0E",
+        "oc_ses_de8f1b1a9ffe3kUfhbjd52STpN",
+        "oc_ses_de8f1b1abffendXIhIy61io7YG",
+        "oc_ses_de8f1b1e0ffewA4PI2qBIESDXe",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc040d30effe53LEqBhiMVrEeo",
+        "oc_ses_dc5d4f3d7ffec6NgO1jAIomMY7",
+        "oc_ses_dc9546cc7ffeFtI81Qd15jo58z"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=11，命中 15 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：App Markdown 表格渲染 | N68 iOS Markdown+终端 | N47 TUI 视觉重做 | Nini 远程控制三端架构 | Nini 远程控制三端架构 (fork #1) | 翻译 07 L5+综述 | 翻译 06 L4 章 | 翻译 05 L2/L3 章 | 翻译 03 B0 章 | leno 分组最新运行根因分析 | Skill管理工作站"
+    },
+    {
+      "id": "q135",
+      "query": "逐页",
+      "kind": "short",
+      "source": "auto:user-cjk2",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e3c964408ffe4Nt5zZzCk4GzmE",
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_dedf265deffezavTbc4NnmxyNU",
+        "oc_ses_df94c9dd6ffe1DnVKfhndAuvNC",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcf6f8148ffeHIHNzKDKa34MZt",
+        "oc_ses_df94c9dd6ffe1DnVKfhndAuvNC"
+      ],
+      "note": "自动采样：用户消息里被标点/空格分隔的 2 字中文词（走 LIKE 降级路径）。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 8 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：leno 分组最新运行根因分析 | testwow-case-gen 跨应用用例迁移 | 更新 nell-1.1.0-ci 分支并运行模拟器 | leno-core-v1.1-jerry three runs | Moon Round3 | 多设备用例耗时最优分配"
+    },
+    {
+      "id": "q136",
+      "query": "断言改成",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_de465abfeffe0iN52sE8nSuvLw",
+        "oc_ses_df2cba718ffe0FSlgAZ0EPJsBh",
+        "oc_ses_df691d1a5ffeL7nS4VhY1OXoi3",
+        "oc_ses_e1bc876a1ffeh6BPOyTi47rBnM",
+        "oc_ses_de326727fffeDe9N23Ttu6mDXv",
+        "oc_ses_de45aeb68fferg7dDCOcdkwM0H",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_deac34237ffeNezCZJ3GUgS85x",
+        "oc_ses_dee6812f0ffeixVK5guLLoC3JI",
+        "oc_ses_df6f9aba3ffeJCIbxS2PJN2enF",
+        "oc_ses_df72f6cc4ffeC1douF3vcCy4oX",
+        "oc_ses_df7449258ffeeX6bteti2FJa2u",
+        "oc_ses_e029f0303ffevWGnCNPlJYWSpZ",
+        "oc_ses_e02f9e53cffeuJtT9fOjNRVyHK",
+        "oc_ses_e031fd9d6ffe1hBEre6Tv8kkDs",
+        "oc_ses_e070b6070ffeKoajMN97y5YUMT",
+        "oc_ses_e0cee7c06ffeN8FKr80dhUWH4Y",
+        "oc_ses_e0cef81faffeoD2W5Dn3iR6gd1",
+        "oc_ses_e179bf430ffek6hKELzrO3d5hx",
+        "oc_ses_e17cd1166ffeduhTnSE42eK93h",
+        "oc_ses_e18a95b65ffe0aeq7afnQLQTyQ",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e360890e0ffejEyVs3M4pzkKrG",
+        "oc_ses_e3b0d8e98ffe1eETwcBG2gNgeS",
+        "oc_ses_e3bb60075ffeMf6hLzn65oHBh2",
+        "oc_ses_e3bb652b1ffeHjotsbI70M0uSi",
+        "oc_ses_e40783a96ffeMdQTfX531zcyK7",
+        "oc_ses_e4078555dffe924jHydIVw11W8",
+        "oc_ses_e5129186bffe0XG9nb0AR7E02x"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de45aeb68fferg7dDCOcdkwM0H",
+        "oc_ses_de465abfeffe0iN52sE8nSuvLw",
+        "oc_ses_deac34237ffeNezCZJ3GUgS85x",
+        "oc_ses_dee6812f0ffeixVK5guLLoC3JI",
+        "oc_ses_df2cba718ffe0FSlgAZ0EPJsBh",
+        "oc_ses_df691d1a5ffeL7nS4VhY1OXoi3",
+        "oc_ses_df6f9aba3ffeJCIbxS2PJN2enF",
+        "oc_ses_df72f6cc4ffeC1douF3vcCy4oX",
+        "oc_ses_e029f0303ffevWGnCNPlJYWSpZ",
+        "oc_ses_e02f9e53cffeuJtT9fOjNRVyHK",
+        "oc_ses_e031fd9d6ffe1hBEre6Tv8kkDs",
+        "oc_ses_e070b6070ffeKoajMN97y5YUMT",
+        "oc_ses_e0cee7c06ffeN8FKr80dhUWH4Y",
+        "oc_ses_e0cef81faffeoD2W5Dn3iR6gd1",
+        "oc_ses_e179bf430ffek6hKELzrO3d5hx",
+        "oc_ses_e17cd1166ffeduhTnSE42eK93h",
+        "oc_ses_e3bb60075ffeMf6hLzn65oHBh2",
+        "oc_ses_e3bb652b1ffeHjotsbI70M0uSi",
+        "oc_ses_e40783a96ffeMdQTfX531zcyK7",
+        "oc_ses_e4078555dffe924jHydIVw11W8"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=30，命中 39 条 part）；focus = 其中该字面量出现在 user 消息里的会话（20 个）。命中会话标题：leno 分组最新运行根因分析 | Fix chat case selectors | chat_boundary 大用例按主题拆分 | 边界用例快速修复loop | 会话头像跳转 profile 后加等待截图 | Monitor unified fav group run | Fix match case selectors | iOS 用例生成器 Fav.app 路径 | login 断网期硬化 | 像素定位改选择器 | ce_boundary 第二轮断言修正 | 对齐核心用法修边界用例 | leno 集群失败根因分析 | 修05b06b的Skip竞态 | 注册套件改年龄滚轮 | 修05a越界和ce10断言 | 修ce_10选择器 | 修种子类失败用例 | 修 selector 类失败用例 | 修复 flicker CE 时序 | 修复 flicker login/match/chat/ce | leno-04-chat 重装与 login match ce | 多设备用例耗时最优分配 | Flicker、Leno、Blush 的 match chat ce 差异 | 各 App 的 login/match/chat/ce 用例差异 | Rewrite leno pay+login cases | Rewrite leno me cases | 静态改造 Chat 用例 | 静态改造 CE 用例 | 运行用例失败原因分析"
+    },
+    {
+      "id": "q137",
+      "query": "分层架构",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e5fbb29e1ffeGkEeiNIjlP0NmU",
+        "oc_ses_e5fa407ffffe4hH1swFaznZQQS",
+        "oc_ses_e5fa40800ffeymZGE9Vy97na43",
+        "oc_ses_e5faff529ffe1JmPDE1BPp38oK",
+        "oc_ses_e5faff52affeV4znw5Qgs9SaFr",
+        "oc_ses_e5fbb29d9ffeEh1Te74nL5osQp",
+        "oc_ses_e5fc314c7ffeiIhQv1Y2Sq3V64",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e0850e3fdffeRcTrBZOgPUmk2X",
+        "oc_ses_e5fa407ffffe4hH1swFaznZQQS",
+        "oc_ses_e5fa40800ffeymZGE9Vy97na43",
+        "oc_ses_e5faff529ffe1JmPDE1BPp38oK",
+        "oc_ses_e5faff52affeV4znw5Qgs9SaFr",
+        "oc_ses_e5fbb29d9ffeEh1Te74nL5osQp",
+        "oc_ses_e5fbb29e1ffeGkEeiNIjlP0NmU",
+        "oc_ses_e5fc314c7ffeiIhQv1Y2Sq3V64",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=9，命中 11 条 part）；focus = 其中该字面量出现在 user 消息里的会话（9 个）。命中会话标题：App store compliance repo | 评审自主进化测试系统架构 | 终审主观打分（第2轮迭代） | 终审架构方案（第2轮迭代） | 复审主观打分（第1轮迭代） | 复审架构方案（第1轮迭代） | 主观打分自主进化测试系统架构 | 设计自主进化测试系统架构 | Auto-app"
+    },
+    {
+      "id": "q138",
+      "query": "客户端接入",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dcaed900cffebFb1Mvggon4Xgx",
+        "oc_ses_dc5b47f08fferJrqCmYc3WCLD2",
+        "oc_ses_dcaed9009ffe036wqsAisfTWLD",
+        "oc_ses_dcaed900affeRDPRupv3US9noH"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc5b47f08fferJrqCmYc3WCLD2",
+        "oc_ses_dcaed9009ffe036wqsAisfTWLD",
+        "oc_ses_dcaed900affeRDPRupv3US9noH",
+        "oc_ses_dcaed900cffebFb1Mvggon4Xgx"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：N5 relay 公网中继 | N53 会话列表游标分页 | N7 mobile Expo 端 | N6 web 控制台"
+    },
+    {
+      "id": "q139",
+      "query": "报错退出",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e304a0537fferwRs2Jg1cPnHmD",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_e07029889ffeet2GurIswkNGsM",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dc8465d85ffeAIYK5A3PcZQU7y",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dcb1960bdffe1kSlO7xd09A9iV",
+        "oc_ses_dcb38200bffepTMwNeBMw8K3qi",
+        "oc_ses_dde7d80feffent1Wr337R3K5TD",
+        "oc_ses_ded95e29cffeByaDIQ2u8p1bP9",
+        "oc_ses_e06a4e43dffeLINyU7q7geLKaq",
+        "oc_ses_e06ae8ff9ffe1CvgPdxpy86WfA",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_e360890e0ffejEyVs3M4pzkKrG",
+        "oc_ses_e3b99ed11ffeA5dvfGelJUku9R",
+        "oc_ses_e3f87e3a2ffeqrwjyOu5daWSjP",
+        "oc_ses_e5129186bffe0XG9nb0AR7E02x",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc8465d85ffeAIYK5A3PcZQU7y",
+        "oc_ses_dcb1960bdffe1kSlO7xd09A9iV",
+        "oc_ses_dde7d80feffent1Wr337R3K5TD",
+        "oc_ses_ded95e29cffeByaDIQ2u8p1bP9",
+        "oc_ses_e07029889ffeet2GurIswkNGsM"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=19，命中 24 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：AI agent 使用 macminis-cli | iOS 用例生成器 Fav.app 路径 | leno-01加sha条件安装 | leno 分组最新运行根因分析 | Nini 远程控制三端架构 (fork #1) | N58 CLI 自动启动服务 | Nini 远程控制三端架构 | P0c CLI 改 DB 优先 | P0a-1 Postgres 引导与 DDL | 修 MR 评审高危项 | 统一任务=目标loop模型 | 时间评估模型进脚本 | 看板加时间评估 | Blush device id missing emulator-5558 | Flicker、Leno、Blush 的 match chat ce 差异 | tewtwow 指定配置文件运行 | 静态修复 flicker 的测试用例 | 运行用例失败原因分析 | Auto-app"
+    },
+    {
+      "id": "q140",
+      "query": "逐段完整翻译",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_de8f1b1abffendXIhIy61io7YG",
+        "oc_ses_de8f47c78ffe6jiCQZvzphwJzE",
+        "oc_ses_de8f1b149ffe85qOq1DGUzbX4w",
+        "oc_ses_de8f1b14dffeXUYiEICzU6Okdv",
+        "oc_ses_de8f1b1a2ffe1xeMweUDRJjgk2",
+        "oc_ses_de8f1b1a3ffek14j5He9TLTqjw",
+        "oc_ses_de8f1b1a5ffeMJwBdvboLmvYgu",
+        "oc_ses_de8f1b1a8ffeR8okaiiYGz2e0E",
+        "oc_ses_de8f1b1a9ffe3kUfhbjd52STpN",
+        "oc_ses_de8f1b1dfffeL9XMUBDV05o09g",
+        "oc_ses_de8f1b1e0ffewA4PI2qBIESDXe",
+        "oc_ses_de8f1b1e2ffegO3zTQTCnu9nZv",
+        "oc_ses_de8f1b1e5ffehIWfsq7uoboHFE",
+        "oc_ses_de910e6c2ffeAXYBPZyuI9SuTK",
+        "oc_ses_de910e6c3ffecsjFqEWri2M2I2",
+        "oc_ses_de948e77dffeiiZqBLqtz6Mnc6",
+        "oc_ses_de99cf4a2ffenIxFFigGtfUdbc",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_de9cf0ad9ffe7hAf3TOBSq87QI",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_e082e383fffeKWzE4wpwEqbEij"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de8f1b149ffe85qOq1DGUzbX4w",
+        "oc_ses_de8f1b14dffeXUYiEICzU6Okdv",
+        "oc_ses_de8f1b1a2ffe1xeMweUDRJjgk2",
+        "oc_ses_de8f1b1a3ffek14j5He9TLTqjw",
+        "oc_ses_de8f1b1a5ffeMJwBdvboLmvYgu",
+        "oc_ses_de8f1b1a8ffeR8okaiiYGz2e0E",
+        "oc_ses_de8f1b1a9ffe3kUfhbjd52STpN",
+        "oc_ses_de8f1b1abffendXIhIy61io7YG",
+        "oc_ses_de8f1b1dfffeL9XMUBDV05o09g",
+        "oc_ses_de8f1b1e0ffewA4PI2qBIESDXe",
+        "oc_ses_de8f1b1e2ffegO3zTQTCnu9nZv",
+        "oc_ses_de8f1b1e5ffehIWfsq7uoboHFE"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=21，命中 23 条 part）；focus = 其中该字面量出现在 user 消息里的会话（12 个）。命中会话标题：翻译 05 L2/L3 章 | ArXiv 2609.11873 翻译成中文 | 翻译 12 附录C | 翻译 11 附录A/B | 翻译 10 挑战与结论 | 翻译 09 产业实践 | 翻译 08 应用域概览 | 翻译 07 L5+综述 | 翻译 06 L4 章 | 翻译 04 L1 章 | 翻译 03 B0 章 | 翻译 02 背景 | 翻译 01 引言 | T226 chat blush 对齐 | T225 login blush 对齐 | 新增任务卡点质问技能 | 分析决策执行三机技能 | iOS 用例生成器 Fav.app 路径 | yindao 8 条收敛 | 自建边界 case 通过率 | 任务看板"
+    },
+    {
+      "id": "q141",
+      "query": "禁止臆造",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dbfb2d2faffeciJnBwYRgOWpEx",
+        "oc_ses_dc7ea3f24ffeVUsDKzZS7wLJpb",
+        "oc_ses_dc816e6a2ffevvUsvvkPO5OIcB",
+        "oc_ses_dc8424e72ffeLZtNaO1ZB3BVK5",
+        "oc_ses_dc92206c4ffeEJ2ZNbMKle2XeI",
+        "oc_ses_e06ce5f3cffebok9hee2aw3l3O",
+        "oc_ses_e1106e1ecffec0K72KkJe8gNWm",
+        "oc_ses_e111332f8ffeuD6sNA5RYuGfRR",
+        "oc_ses_e1141dddeffe5HfInfBAiZ6vJr",
+        "oc_ses_e1678baefffetpq8KjlZaSHQ9n",
+        "oc_ses_e54a5aaa2ffejCB2WHhN9fQsx4"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfb2d2faffeciJnBwYRgOWpEx",
+        "oc_ses_dc7ea3f24ffeVUsDKzZS7wLJpb",
+        "oc_ses_dc816e6a2ffevvUsvvkPO5OIcB",
+        "oc_ses_dc8424e72ffeLZtNaO1ZB3BVK5",
+        "oc_ses_dc92206c4ffeEJ2ZNbMKle2XeI",
+        "oc_ses_e06ce5f3cffebok9hee2aw3l3O",
+        "oc_ses_e1106e1ecffec0K72KkJe8gNWm",
+        "oc_ses_e111332f8ffeuD6sNA5RYuGfRR",
+        "oc_ses_e1141dddeffe5HfInfBAiZ6vJr",
+        "oc_ses_e1678baefffetpq8KjlZaSHQ9n"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=11，命中 11 条 part）；focus = 其中该字面量出现在 user 消息里的会话（10 个）。命中会话标题：修复 aitest references 口径与过期 | 移植 13 个组内 helper | 移植 13 个缺失组内 helper | 移植 match_api 缺失 13 符号 | 构建 leno→flicker 选择器映射表 | 适配composer改版 | leno 注册用例生成+4worker验证100% | leno 用例重生成（新分组逻辑） | leno 全量用例生成+验证收敛 | 生成 leno v1.3 用例 | testwow CLI 用例生成 skill"
+    },
+    {
+      "id": "q142",
+      "query": "无需手动",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e136867a6ffecKDM8jVkZiBk0p",
+        "oc_ses_e16ae31f3ffeo77nVbl5qwacW8",
+        "oc_ses_e16e1d00dffe30GrzrYcKJdEyb",
+        "oc_ses_e353ce340ffeNV3xRQgPG92LIs",
+        "oc_ses_e5129186bffe0XG9nb0AR7E02x"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e136867a6ffecKDM8jVkZiBk0p",
+        "oc_ses_e16ae31f3ffeo77nVbl5qwacW8"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 7 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：多设备用例耗时最优分配 | 远程跑 flicker+leno 出诊断报告 | 运行 flicker 分组并出报告 | flicker-leno 分组运行与报告 | Mac 内存清理命令 | 运行用例失败原因分析"
+    },
+    {
+      "id": "q143",
+      "query": "备份保留",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dcf984338ffeFJEPutU17MgYR5",
+        "oc_ses_dd5b6e0b1ffefADQZaPlq4Iyz8",
+        "oc_ses_dd5b2d051ffeLjLVbP8TMTpzV6",
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE",
+        "ses_001a2405386419c75ffae"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcf984338ffeFJEPutU17MgYR5"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=5，命中 9 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：设计 nod 能力吸收方案 | Workstation agent 重构 | 评审v4受托加工架构 | fullstack-dev 多任务协作冲突 | Nini Skill工作站！"
+    },
+    {
+      "id": "q144",
+      "query": "跑批模板",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_de8b0e613ffeQBNhumEQc4Vn5g",
+        "oc_ses_de8b0e614ffeaKcDAE01cypFk6",
+        "oc_ses_de910e6c2ffeAXYBPZyuI9SuTK"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de8b0e613ffeQBNhumEQc4Vn5g",
+        "oc_ses_de8b0e614ffeaKcDAE01cypFk6",
+        "oc_ses_de910e6c2ffeAXYBPZyuI9SuTK"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=3，命中 3 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：T228 ce blush 对齐 | T227 match blush 对齐 | T226 chat blush 对齐"
+    },
+    {
+      "id": "q145",
+      "query": "源码双证",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg",
+        "oc_ses_df8c8a9edffePODh78Rco6zcAx",
+        "oc_ses_df90ee239ffeqzXxjclLGLJVsN",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg",
+        "oc_ses_df8c8a9edffePODh78Rco6zcAx",
+        "oc_ses_df90ee239ffeqzXxjclLGLJVsN"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 4 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：leno login+haoping验证 | Nullifier组级跑批 | Moon剩余组跑批 | leno 分组最新运行根因分析"
+    },
+    {
+      "id": "q146",
+      "query": "单测全绿",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dc56c8b59ffeQp5AUTuJYCCsBt",
+        "oc_ses_dc5b56490ffeftZckvACy3zdfB",
+        "oc_ses_dc5d4f3d7ffec6NgO1jAIomMY7",
+        "oc_ses_dc8465d85ffeAIYK5A3PcZQU7y",
+        "oc_ses_e64a0e312ffev1z08wHSzJlitK"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc5b56490ffeftZckvACy3zdfB",
+        "oc_ses_dc5d4f3d7ffec6NgO1jAIomMY7"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=5，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：N94 App 队列与插队 | N69b App 明暗主题 | N68 iOS Markdown+终端 | N58 CLI 自动启动服务 | 技术调研"
+    },
+    {
+      "id": "q147",
+      "query": "零输出重排",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dc0066f7bffetnx6gsm1g5529c",
+        "oc_ses_dc007d8afffehjl97L40TOCzLi",
+        "oc_ses_dc00fe600ffeY7ewKaOlElGi4d",
+        "oc_ses_dc0175b7affegT4Ws3KoQ8Ch20",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc0066f7bffetnx6gsm1g5529c",
+        "oc_ses_dc00fe600ffeY7ewKaOlElGi4d"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=5，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：架构 R5 恢复判据修正 | 架构 R4 增量评分 | 评分运行时架构 R3 | 架构 R3 收口 Stage B | Nini 远程控制三端架构"
+    },
+    {
+      "id": "q148",
+      "query": "查清远端",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e087cf3a7ffebnjInqrVTcfafS",
+        "oc_ses_e087d08d6ffeQBMlBZv4wPLsHU",
+        "oc_ses_e087d1c6fffehLsSMC0K82DuXi",
+        "ses_001a24ff04f5d01745f35"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e087cf3a7ffebnjInqrVTcfafS",
+        "oc_ses_e087d08d6ffeQBMlBZv4wPLsHU",
+        "oc_ses_e087d1c6fffehLsSMC0K82DuXi"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 4 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：Me 超时排查 | Match 卡片锚点排查 | CE 会话准备链路排查 | Auto-app"
+    },
+    {
+      "id": "q149",
+      "query": "自动重判",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e134cb88bffen2F9oKFK6UCs2u",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e16e1d00dffe30GrzrYcKJdEyb"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e134cb88bffen2F9oKFK6UCs2u"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=3，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：本地通过线上失败根因归纳 | 多设备用例耗时最优分配 | flicker-leno 分组运行与报告"
+    },
+    {
+      "id": "q150",
+      "query": "必须出现",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e3ed3b19bffeaDYeE3dLLTeRtK",
+        "oc_ses_dc001141cffe9o0I9fS7B3BtpE",
+        "oc_ses_de2c3701fffeq2tMdrV5lMyrIx",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_de9d038e0ffe8a2qVMz16q89eK",
+        "oc_ses_ded8d4b4effeN5WfvLrejC96AP",
+        "oc_ses_df2cba718ffe0FSlgAZ0EPJsBh",
+        "oc_ses_df8c6a947ffey7KUk171KQebv0",
+        "oc_ses_e07e0cfb8ffeGZno3zTEf0K4c6",
+        "oc_ses_e3de8f428ffdOBNTHYCF3pDmjL",
+        "oc_ses_e3ed3b19cffeTJYdPvD1CsDPEQ",
+        "oc_ses_e3ed3b19dffeX3ZXahUWCM6XQ2",
+        "oc_ses_e3f0a0a6bffdRSk1Za5LtB0CA3",
+        "oc_ses_e3f1f3d66ffeXrTfeBZkqEmJlh",
+        "oc_ses_e3f87e3a2ffeqrwjyOu5daWSjP",
+        "oc_ses_e458114f2ffeJBgdNzOAQYn8gz",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc001141cffe9o0I9fS7B3BtpE",
+        "oc_ses_de9d038e0ffe8a2qVMz16q89eK",
+        "oc_ses_e07e0cfb8ffeGZno3zTEf0K4c6",
+        "oc_ses_e3de8f428ffdOBNTHYCF3pDmjL",
+        "oc_ses_e3ed3b19bffeaDYeE3dLLTeRtK",
+        "oc_ses_e3ed3b19cffeTJYdPvD1CsDPEQ",
+        "oc_ses_e3f1f3d66ffeXrTfeBZkqEmJlh"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=19，命中 25 条 part）；focus = 其中该字面量出现在 user 消息里的会话（7 个）。命中会话标题：多设备用例耗时最优分配 | leno 分组最新运行根因分析 | 跑 chat_02 红线失败证据 | 0.3.0 发布与四端装机 | 生成 video_match 边界用例 | iOS 用例生成器 Fav.app 路径 | match_01 换不依赖卡片节点的滑法 | task-management 核心用例稳定性 | chat_boundary 大用例按主题拆分 | 卡片就绪等待下沉 | 实现交付物字段 | 复跑 chat_23 复制红线 | 验证 chat_23 复制红线 | 验证 chat_22 联系方式拦截 | 验证 chat_20 站内横幅 | 验证 chat_17 表情用例 | 静态修复 flicker 的测试用例 | R3 架构复审 | Skill管理工作站"
+    },
+    {
+      "id": "q151",
+      "query": "代码工程",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dbfc707c2ffeotKQW9fXbfxg8s",
+        "oc_ses_dc02fe9fcffesw0nkCT1xZ3v64"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfc707c2ffeotKQW9fXbfxg8s",
+        "oc_ses_dc02fe9fcffesw0nkCT1xZ3v64",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=3，命中 9 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：Nini 远程控制三端架构 | 制定运行时开工计划 | Nini 运行时架构设计文档"
+    },
+    {
+      "id": "q152",
+      "query": "连接级失败",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e134cb88bffen2F9oKFK6UCs2u",
+        "oc_ses_e1350d98effe7Y9OGJPk1jskRw",
+        "oc_ses_e136867a6ffecKDM8jVkZiBk0p",
+        "oc_ses_e16ae31f3ffeo77nVbl5qwacW8",
+        "oc_ses_e16e9d3ffffecfxPuBEBh4xe9b"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e134cb88bffen2F9oKFK6UCs2u",
+        "oc_ses_e1350d98effe7Y9OGJPk1jskRw",
+        "oc_ses_e16ae31f3ffeo77nVbl5qwacW8"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 8 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：多设备用例耗时最优分配 | 本地通过线上失败根因归纳 | 归纳本地通过线上失败根因 | 远程跑 flicker+leno 出诊断报告 | 运行 flicker 分组并出报告 | XK 仓库本地复现 flicker 失败"
+    },
+    {
+      "id": "q153",
+      "query": "源码缺失",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_df9b1a5c2ffeFAnomjX5GhQVOV",
+        "oc_ses_df9b7698fffe6NTZ3aG59UigCc",
+        "oc_ses_e1106e1ecffec0K72KkJe8gNWm",
+        "oc_ses_e111332f8ffeuD6sNA5RYuGfRR",
+        "oc_ses_e1141dddeffe5HfInfBAiZ6vJr",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e3aaeb68dffeU8MWHfBAzhl0vV"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_df9b1a5c2ffeFAnomjX5GhQVOV",
+        "oc_ses_df9b7698fffe6NTZ3aG59UigCc",
+        "oc_ses_e1106e1ecffec0K72KkJe8gNWm",
+        "oc_ses_e111332f8ffeuD6sNA5RYuGfRR",
+        "oc_ses_e1141dddeffe5HfInfBAiZ6vJr",
+        "oc_ses_e3aaeb68dffeU8MWHfBAzhl0vV"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=7，命中 7 条 part）；focus = 其中该字面量出现在 user 消息里的会话（6 个）。命中会话标题：Nullifier克隆Round0-2 | Moon克隆Round0-2 | leno 注册用例生成+4worker验证100% | leno 用例重生成（新分组逻辑） | leno 全量用例生成+验证收敛 | 多设备用例耗时最优分配 | Static-fix match group"
+    },
+    {
+      "id": "q154",
+      "query": "失败暴露变慢",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_df8a88afeffetJMjHns4KpmBWS",
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg",
+        "oc_ses_df8c6a947ffey7KUk171KQebv0",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_df8a88afeffetJMjHns4KpmBWS",
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：leno match+chat验证 | leno login+haoping验证 | 卡片就绪等待下沉 | leno 分组最新运行根因分析"
+    },
+    {
+      "id": "q155",
+      "query": "任务简报",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e0c433d60ffeSi0DIUAr4COKma",
+        "oc_ses_e0c433d61ffe3q58tF17RqXSv4",
+        "oc_ses_e0c433d60ffdy6KEdDcKVxQBJk",
+        "oc_ses_e3bb652b1ffeHjotsbI70M0uSi"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e0c433d60ffdy6KEdDcKVxQBJk",
+        "oc_ses_e0c433d60ffeSi0DIUAr4COKma",
+        "oc_ses_e0c433d61ffe3q58tF17RqXSv4"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 6 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：生成通知权限引导用例 | 生成好评引导用例 | 生成引导完善资料用例 | Rewrite leno me cases"
+    },
+    {
+      "id": "q156",
+      "query": "输出全绿",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_df7168e89ffeRsWLu63chfnM2n"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_df7168e89ffeRsWLu63chfnM2n"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=1，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：本地验证 ce_boundary 8 条"
+    },
+    {
+      "id": "q157",
+      "query": "汇总计数",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dc80ca471ffe16WwXn4sE75msq",
+        "oc_ses_dedb0631fffeINuTvNcfyQlW8X"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc80ca471ffe16WwXn4sE75msq",
+        "oc_ses_dedb0631fffeINuTvNcfyQlW8X"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 4 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：N63 对话噪音治理 | RCA failed jobs R1 R3"
+    },
+    {
+      "id": "q158",
+      "query": "远程验证",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_dedf265deffezavTbc4NnmxyNU",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_dc8ff8391ffeLGDrZasV18EpBX",
+        "oc_ses_dc92206c4ffeEJ2ZNbMKle2XeI",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_ded9ea906ffeGe1qo5x0fJjOvB",
+        "oc_ses_e12daf372ffe5EAVt4F1hjRdQI",
+        "oc_ses_e1350d98effe7Y9OGJPk1jskRw"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc8ff8391ffeLGDrZasV18EpBX",
+        "oc_ses_dc92206c4ffeEJ2ZNbMKle2XeI",
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_e12daf372ffe5EAVt4F1hjRdQI",
+        "oc_ses_e1350d98effe7Y9OGJPk1jskRw",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=10，命中 44 条 part）；focus = 其中该字面量出现在 user 消息里的会话（7 个）。命中会话标题：leno 分组最新运行根因分析 | 多设备用例耗时最优分配 | leno-core-v1.1-jerry three runs | 自建边界 case 通过率 | Round 3 套用映射表+残留清零 | 构建 leno→flicker 选择器映射表 | iOS 用例生成器 Fav.app 路径 | multi-executor task model | chat 本地修复验证 | 归纳本地通过线上失败根因"
+    },
+    {
+      "id": "q159",
+      "query": "源码仓库",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_df9b7698fffe6NTZ3aG59UigCc",
+        "oc_ses_e310e0933ffejo4ldMtUKjqEZt",
+        "oc_ses_dbfbec925ffeIyVX6BVpffD0sM",
+        "oc_ses_dc55ce6f6ffeJMKDkeFoXut4m0",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_df98de4f1ffe3CsfBVysV6lIky",
+        "oc_ses_df9a59f89ffeR4EKhWjNStGoTk",
+        "oc_ses_df9b1a5c2ffeFAnomjX5GhQVOV",
+        "oc_ses_e03ffbbe0ffeTnTZ7NH5S3JiFx",
+        "oc_ses_e0720cb03ffeYsKk0KVu01UIkZ",
+        "oc_ses_e174cbcbaffea7UuHewzAO7FOA",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD",
+        "oc_ses_e40781d40ffeGqecrXZCYKpozC",
+        "oc_ses_e40783a96ffeMdQTfX531zcyK7",
+        "oc_ses_e4078555dffe924jHydIVw11W8",
+        "oc_ses_e4bb04a6cfferuSl4IzW9OcsQr",
+        "oc_ses_e5129186bffe0XG9nb0AR7E02x",
+        "oc_ses_e54a5aaa2ffejCB2WHhN9fQsx4"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfbec925ffeIyVX6BVpffD0sM",
+        "oc_ses_df9a59f89ffeR4EKhWjNStGoTk",
+        "oc_ses_df9b1a5c2ffeFAnomjX5GhQVOV",
+        "oc_ses_df9b7698fffe6NTZ3aG59UigCc",
+        "oc_ses_e0720cb03ffeYsKk0KVu01UIkZ",
+        "oc_ses_e40781d40ffeGqecrXZCYKpozC",
+        "oc_ses_e40783a96ffeMdQTfX531zcyK7",
+        "oc_ses_e4078555dffe924jHydIVw11W8"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=18，命中 20 条 part）；focus = 其中该字面量出现在 user 消息里的会话（8 个）。命中会话标题：Moon克隆Round0-2 | Blush device id missing emulator-5558 | 审计 aitest skill 过期与不一致 | 蒸馏 auto-app 到 aitest skill | iOS 用例生成器 Fav.app 路径 | moon版本改回1.0.0 | datingnow克隆Round0-2 | Nullifier克隆Round0-2 | app-store-compliance repo | CE崩溃根因结合源码 | 排查后端接口耗时 | 多设备用例耗时最优分配 | 静态改造 IAP/Setting 用例 | 静态改造 Chat 用例 | 静态改造 CE 用例 | 按本地 AVD 数量自动预热预装 | 运行用例失败原因分析 | testwow CLI 用例生成 skill"
+    },
+    {
+      "id": "q160",
+      "query": "自动化构建",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dbfbec925ffeIyVX6BVpffD0sM",
+        "oc_ses_dbffb078affeS7C7vZeAiJI9tv"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbfbec925ffeIyVX6BVpffD0sM",
+        "oc_ses_dbffb078affeS7C7vZeAiJI9tv"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 3 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：审计 aitest skill 过期与不一致 | opencode token 用量统计与费用折算"
+    },
+    {
+      "id": "q161",
+      "query": "本地运行进展",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e0806adffffetvVTGT1euO2Urz"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=1，命中 3 条 part）；focus = 其中该字面量出现在 user 消息里的会话（1 个）。命中会话标题：leno 分组最新运行根因分析"
+    },
+    {
+      "id": "q162",
+      "query": "机器掉线",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dedf265deffezavTbc4NnmxyNU",
+        "oc_ses_e0806adffffetvVTGT1euO2Urz",
+        "oc_ses_dca3f181effeB7X2R2Je1hYtGI",
+        "oc_ses_dedb0631fffeINuTvNcfyQlW8X",
+        "oc_ses_e136867a6ffecKDM8jVkZiBk0p",
+        "oc_ses_e16ae31f3ffeo77nVbl5qwacW8"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dedb0631fffeINuTvNcfyQlW8X",
+        "oc_ses_e136867a6ffecKDM8jVkZiBk0p",
+        "oc_ses_e16ae31f3ffeo77nVbl5qwacW8"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 10 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：leno-core-v1.1-jerry three runs | leno 分组最新运行根因分析 | N30 中继 IP 最小化 | RCA failed jobs R1 R3 | 远程跑 flicker+leno 出诊断报告 | 运行 flicker 分组并出报告"
+    },
+    {
+      "id": "q163",
+      "query": "步编号迁移",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "ses_001a2504c1ec618d92257",
+        "ses_001a2504c1ec65cee53ee"
+      ],
+      "expected_focus_session_ids": [
+        "ses_001a2504c1ec618d92257",
+        "ses_001a2504c1ec65cee53ee"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：arch-scorer | arch-reviewer"
+    },
+    {
+      "id": "q164",
+      "query": "猪脑子呀",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_e3f87e3a2ffeqrwjyOu5daWSjP"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_e3f87e3a2ffeqrwjyOu5daWSjP"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 3 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：自建边界 case 通过率 | 静态修复 flicker 的测试用例"
+    },
+    {
+      "id": "q165",
+      "query": "返工闭环",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_de3d26772ffe3CHNXbsyOPMLiU",
+        "oc_ses_dcf7cb732ffekIsndBTQ0be1Si",
+        "oc_ses_dcaf54b48ffe1koxepqiY742cF",
+        "oc_ses_dcf852ad1fferYNHwXgbk3YZpl"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcaf54b48ffe1koxepqiY742cF",
+        "oc_ses_dcf7cb732ffekIsndBTQ0be1Si"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 9 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：Mac mini 集群分布式算力 | 实现返工闭环与规则库 | 实现交付包与对账 | 实现质量闸门后端"
+    },
+    {
+      "id": "q166",
+      "query": "计分自相矛盾",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e458114f2ffeJBgdNzOAQYn8gz",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_e458114f2ffeJBgdNzOAQYn8gz",
+        "oc_ses_e45930d53ffe8b6Ke3aM9vjo4Q"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：R3 架构复审 | 修订翻译机架构 R3"
+    },
+    {
+      "id": "q167",
+      "query": "平台画像",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "ses_001a2504c1ec65cee53ee",
+        "ses_001a2504c1ec618d92257",
+        "ses_001a25050827a55003410"
+      ],
+      "expected_focus_session_ids": [
+        "ses_001a2504c1ec618d92257",
+        "ses_001a2504c1ec65cee53ee",
+        "ses_001a25050827a55003410"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=3，命中 4 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：arch-reviewer | arch-scorer | scorer-r2"
+    },
+    {
+      "id": "q168",
+      "query": "闭合核验",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dd5a281d3ffeY9IO3dd3ROxcKX",
+        "oc_ses_dd5a94f65ffeLKOrh9OkGaD2Hi"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dd5a281d3ffeY9IO3dd3ROxcKX",
+        "oc_ses_dd5a94f65ffeLKOrh9OkGaD2Hi"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 4 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：终评v4.2口径收口 | 复评v4.1修订"
+    },
+    {
+      "id": "q169",
+      "query": "明确指出",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dc978eeb1ffesJcibND1m1sn8i",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg",
+        "oc_ses_e00f9f830ffe4P1PTCNpmq6Wv7",
+        "oc_ses_e087d1c6fffehLsSMC0K82DuXi"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc978eeb1ffesJcibND1m1sn8i",
+        "oc_ses_df8ab4be7ffek1CuxTphHUzUTg",
+        "oc_ses_e00f9f830ffe4P1PTCNpmq6Wv7",
+        "oc_ses_e087d1c6fffehLsSMC0K82DuXi"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=5，命中 5 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：xbot 构建身份对齐 | Nini 远程控制三端架构 | leno login+haoping验证 | 双组各跑两遍 | CE 会话准备链路排查"
+    },
+    {
+      "id": "q170",
+      "query": "冻结契约",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_ded95b889ffeg6kiA492OfdIG1",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dc56c8b59ffeQp5AUTuJYCCsBt",
+        "oc_ses_dc56cf393ffeIfenDSTISWoEeM",
+        "oc_ses_dc57d540affeSAvo8JnWzTyZlb",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_de4793919ffeoIxkfrY6voCIls",
+        "oc_ses_dc00fe600ffeY7ewKaOlElGi4d",
+        "oc_ses_dc9a9f522ffevfMAhto4Atse97",
+        "oc_ses_dca0933dbffeURkvHrygGwWqOy",
+        "oc_ses_dca0933ddffeCUFnCGKqZGUql8",
+        "oc_ses_dcaae06d9ffeybZVNlhnb1xQf3",
+        "oc_ses_dcac41006ffe7Qe60VDtGpbok0",
+        "oc_ses_e59597212ffeLkjuQt4xmvx4EE"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc56c8b59ffeQp5AUTuJYCCsBt",
+        "oc_ses_dc56cf393ffeIfenDSTISWoEeM",
+        "oc_ses_dc57d540affeSAvo8JnWzTyZlb",
+        "oc_ses_dca0933dbffeURkvHrygGwWqOy",
+        "oc_ses_de4793919ffeoIxkfrY6voCIls"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=14，命中 23 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：自建边界 case 通过率 | Nini 远程控制三端架构 (fork #1) | N94 App 队列与插队 | N93 Web 队列与插队 | N92 TUI 排队发送 | Nini 远程控制三端架构 | 单分支推进边界 77 条 100% | 评分运行时架构 R3 | N40 导入 CLI 与桌面 | N24 CLI 工作区与 MCP | N22b 连接器市场 | N11 配对码与 registry | N8 三端联调与交付 | fullstack-dev 多任务协作冲突"
+    },
+    {
+      "id": "q171",
+      "query": "判定基准",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_e07cc0b6affefJ41lTK3CPeW7g",
+        "oc_ses_de3c09bcfffeLU6V2R99h7LZ3E",
+        "oc_ses_de3ca356affdYS1XWURWKX0xGO",
+        "oc_ses_de3ca356affeX0hCyEhwp5UsXp",
+        "oc_ses_e07cfec78ffe7zCQmq8apnjBP9"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de3c09bcfffeLU6V2R99h7LZ3E",
+        "oc_ses_de3ca356affdYS1XWURWKX0xGO",
+        "oc_ses_de3ca356affeX0hCyEhwp5UsXp",
+        "oc_ses_e07cc0b6affefJ41lTK3CPeW7g"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=5，命中 6 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：删06对齐步骤 | 评审v2开放P2P架构 | 评分蒸馏工厂架构 | 评审蒸馏工厂架构 | 核查模拟器时区"
+    },
+    {
+      "id": "q172",
+      "query": "未结案率",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dd5af7781ffeDo5ybrqTho0oSg",
+        "oc_ses_dcaf13a49ffexgeYCL4WYVCclX",
+        "oc_ses_dcf852ad1fferYNHwXgbk3YZpl",
+        "oc_ses_dd5a65568ffeV7m6L1Lh219EyL",
+        "oc_ses_dd5a94f65ffd302VVS7u5YduO4",
+        "oc_ses_dd5a94f65ffeLKOrh9OkGaD2Hi",
+        "oc_ses_de3d26772ffe3CHNXbsyOPMLiU"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcaf13a49ffexgeYCL4WYVCclX",
+        "oc_ses_dd5a65568ffeV7m6L1Lh219EyL",
+        "oc_ses_dd5af7781ffeDo5ybrqTho0oSg"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=7，命中 8 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：修订v4.1闭合评审P0 | 实现成本台账与日报 | 实现质量闸门后端 | v4.2收口口径与门槛 | 复评v4.1评分 | 复评v4.1修订 | Mac mini 集群分布式算力"
+    },
+    {
+      "id": "q173",
+      "query": "编排系统",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "ses_001a25085fc82cbb575ed",
+        "ses_001a250868409e4c0e6e5"
+      ],
+      "expected_focus_session_ids": [
+        "ses_001a25085fc82cbb575ed",
+        "ses_001a250868409e4c0e6e5"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：arch-reviewer | arch-reviewer"
+    },
+    {
+      "id": "q174",
+      "query": "改完直接回报",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dc5b47f08fferJrqCmYc3WCLD2",
+        "oc_ses_e0814b244ffe6kurXtTkAWWHUT"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc5b47f08fferJrqCmYc3WCLD2",
+        "oc_ses_e0814b244ffe6kurXtTkAWWHUT"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=2，命中 2 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：N53 会话列表游标分页 | T15 修 open_tab"
+    },
+    {
+      "id": "q175",
+      "query": "跑批记录",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dbf93e079ffeDlUlvcxlsnjeov",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_df4bd3aa6ffedMqhu6vZSvHBvM",
+        "oc_ses_de910e6c2ffeAXYBPZyuI9SuTK",
+        "oc_ses_deac3551fffeXAmFDY7eU19gv4",
+        "oc_ses_e360890e0ffejEyVs3M4pzkKrG"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dbf93e079ffeDlUlvcxlsnjeov",
+        "oc_ses_df4bd3aa6ffedMqhu6vZSvHBvM"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=6，命中 9 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：采集器头部只看 Nini 原生 | Nini 远程控制三端架构 | 探索可改用例的死点 | T226 chat blush 对齐 | haoping 断网期硬化 | Flicker、Leno、Blush 的 match chat ce 差异"
+    },
+    {
+      "id": "q176",
+      "query": "删除确认",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dc451aa5cffewymRQUVpg6dzDB",
+        "oc_ses_dc3fcc103ffeQSPVYbtr7VsRkV",
+        "oc_ses_dc5435d57ffeA4WUjCLM6Dt3Le",
+        "oc_ses_dc645d92cffeov7AjsHeKcy07Q",
+        "oc_ses_dc96e4928ffeKHp8qHbvqcz1PO",
+        "oc_ses_e00f9f830ffe4P1PTCNpmq6Wv7",
+        "oc_ses_e0349959bffeIWyJflx0T7RR9p",
+        "oc_ses_e0814b242ffegU1o7JLZKvZ304"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc3fcc103ffeQSPVYbtr7VsRkV",
+        "oc_ses_dc451aa5cffewymRQUVpg6dzDB",
+        "oc_ses_dc645d92cffeov7AjsHeKcy07Q"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=10，命中 17 条 part）；focus = 其中该字面量出现在 user 消息里的会话（3 个）。命中会话标题：Nini 远程控制三端架构 (fork #1) | Nini 远程控制三端架构 | N126 App 中英切换 | App 多中继列表 | N96 项目即目录 | N71 Web 模型配置 UI | N46 TUI 交互对齐 | 双组各跑两遍 | 全量验证1.5.24 | T17 me_86/87 内联断言"
+    },
+    {
+      "id": "q177",
+      "query": "静态锚点",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_de44db1e4ffek9pTiI3wk2eMCA",
+        "oc_ses_de45aeb68fferg7dDCOcdkwM0H",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_de44db1e4ffek9pTiI3wk2eMCA",
+        "oc_ses_de45aeb68fferg7dDCOcdkwM0H"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=3，命中 3 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：Fix ce and review selectors | Fix match case selectors | iOS 用例生成器 Fav.app 路径"
+    },
+    {
+      "id": "q178",
+      "query": "顶部提示",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dc10903a7ffecsxzoPcBywzMcm",
+        "oc_ses_dc5c6d90fffeKmHHccGCTf25hi",
+        "oc_ses_dca49e287ffeQy78P7adN9b0MJ",
+        "oc_ses_e2c36cce6ffehk93j9uqHswhqD"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dc10903a7ffecsxzoPcBywzMcm",
+        "oc_ses_dc5c6d90fffeKmHHccGCTf25hi"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=4，命中 4 条 part）；focus = 其中该字面量出现在 user 消息里的会话（2 个）。命中会话标题：TUI 子代理折叠 | N77 TUI 视觉收敛 | N26 iOS 审核演示模式 | 多设备用例耗时最优分配"
+    },
+    {
+      "id": "q179",
+      "query": "自动生成",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_e64a52441ffegyDVMlS7CH5Gjy",
+        "oc_ses_dc3c48523ffe1htVPrv78zALAi",
+        "ses_001a24ff04f5d01745f35",
+        "oc_ses_dcac63d37ffeS7XOLU5nyNz39b",
+        "oc_ses_e06a4e43dffeLINyU7q7geLKaq",
+        "oc_ses_e12f2251cffeilu7Ow4VMoKquM",
+        "oc_ses_dc9403a7affeuKwuKSaqLb0R3J",
+        "oc_ses_dca434ca7ffepJuimdr1TrFG3D",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W",
+        "oc_ses_dcf7cb732ffekIsndBTQ0be1Si",
+        "oc_ses_dcface422ffeDk6jEo5bs9A5iP",
+        "oc_ses_de2c3701fffeq2tMdrV5lMyrIx",
+        "oc_ses_de9c8caa6ffepoPZ9nRbxLCzah",
+        "oc_ses_dee4213deffewqwLczaur1OVSm",
+        "oc_ses_e1106e1ecffec0K72KkJe8gNWm",
+        "oc_ses_e1dbf15e2ffepoZLIlOT0mvEjH",
+        "oc_ses_e5fc966aaffeOHI3RBWbjzkl6O"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcac63d37ffeS7XOLU5nyNz39b",
+        "oc_ses_dcacc4a00ffehhA2krZeBpmu0W",
+        "oc_ses_dcface422ffeDk6jEo5bs9A5iP",
+        "oc_ses_e06a4e43dffeLINyU7q7geLKaq"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=18，命中 36 条 part）；focus = 其中该字面量出现在 user 消息里的会话（4 个）。命中会话标题：Nini 远程控制三端架构 | Skill管理工作站 | Nini 远程控制三端架构 (fork #1) | Auto-app | 修正四份文档的经济学口径 | 时间评估模型进脚本 | E2B 沙箱 30 天计划 | 更新最新代码 | 取消任务报告，增加预览页面 | aitest ci 蒸馏 运维面 | 实现返工闭环与规则库 | 接入llama.cpp真后端 | 生成 video_match 边界用例 | iOS 用例生成器 Fav.app 路径 | 项目管理 AI 工具补充 skill | leno 注册用例生成+4worker验证100% | testwow/macminis CLI 自动化测试 skill | 评审AI测试平台架构方案"
+    },
+    {
+      "id": "q180",
+      "query": "执行失败",
+      "kind": "phrase",
+      "source": "auto:user-cjk4-6",
+      "expected_session_ids": [
+        "oc_ses_dcac61adcffe9nHi6KoZa4LydZ",
+        "oc_ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+        "oc_ses_dcb24a955ffe7zocAPZI08Hbrh",
+        "oc_ses_df7449258ffeeX6bteti2FJa2u",
+        "oc_ses_e00f9f830ffe4P1PTCNpmq6Wv7",
+        "oc_ses_e1bbaffb8ffeVL5ocbdRxlMEcK",
+        "oc_ses_e1c012009ffeTqQ5QYQTZ2pAZh",
+        "oc_ses_e4fe60dcdffer5mamk9ZMzXreW"
+      ],
+      "expected_focus_session_ids": [
+        "oc_ses_dcac61adcffe9nHi6KoZa4LydZ",
+        "oc_ses_df7449258ffeeX6bteti2FJa2u",
+        "oc_ses_e1bbaffb8ffeVL5ocbdRxlMEcK",
+        "oc_ses_e1c012009ffeTqQ5QYQTZ2pAZh",
+        "oc_ses_e4fe60dcdffer5mamk9ZMzXreW"
+      ],
+      "note": "自动采样：用户消息里被分隔的 4–6 字中文短语。标注口径：coverage = 正文 parts.type='text' 中含该字面量的全部会话（LIKE 复算，df=8，命中 9 条 part）；focus = 其中该字面量出现在 user 消息里的会话（5 个）。命中会话标题：更新最新代码 | Nini 远程控制三端架构 | P0b 审批+审计+守卫+UI | leno 集群失败根因分析 | 双组各跑两遍 | CE/Chat/Leno/Match 用例反馈 | testwow 的测试用例能力 | blush_chat_01_welcome_message 报错修复"
     }
   ]
 }
