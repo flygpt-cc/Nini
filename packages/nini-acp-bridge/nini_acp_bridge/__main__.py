@@ -22,6 +22,7 @@ from .bridge import (
     DEFAULT_ABORT_TIMEOUT,
     DEFAULT_AUTH_TIMEOUT,
     DEFAULT_PERMISSION_TIMEOUT,
+    DEFAULT_PROMPT_IDLE_TIMEOUT,
     DEFAULT_REQUEST_TIMEOUT,
     AcpBridge,
 )
@@ -78,7 +79,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--request-timeout",
         type=float,
         default=DEFAULT_REQUEST_TIMEOUT,
-        help="seconds to wait for one ACP request (default: 30)",
+        help=(
+            "seconds to wait for one ACP request (default: 30). Applies to the "
+            "short calls (initialize, session/new, session/load, ...); a turn "
+            "(session/prompt) is governed by --prompt-timeout instead"
+        ),
+    )
+    parser.add_argument(
+        "--prompt-timeout",
+        type=float,
+        default=DEFAULT_PROMPT_IDLE_TIMEOUT,
+        metavar="SECONDS",
+        help=(
+            "idle seconds a turn may go without progress before it fails "
+            "(default: 120). The clock restarts on every session/update frame "
+            "for that session, so a long turn that keeps streaming (a model "
+            "thinking, tools running) is never cut off; only real silence fails "
+            "it. 0 disables the idle check (a turn then waits indefinitely)"
+        ),
     )
     parser.add_argument(
         "--permission-timeout",
@@ -241,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
         name=args.name,
         version=args.adapter_version,
         request_timeout=args.request_timeout,
+        prompt_timeout=args.prompt_timeout,
         permission_timeout=args.permission_timeout,
         abort_timeout=args.abort_timeout,
         default_model=args.model,

@@ -47,6 +47,7 @@ from typing import Any
 import httpx
 
 from .transport import (
+    DEFAULT_PROMPT_IDLE_TIMEOUT,
     JSONRPC,
     AcpError,
     AcpProcessExited,
@@ -97,6 +98,7 @@ class AcpHttpTransport:
         connect_path: str | None = None,
         headers: Mapping[str, str] | None = None,
         timeout: float = 30.0,
+        prompt_idle_timeout: float = DEFAULT_PROMPT_IDLE_TIMEOUT,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.path = _join_path(path) or DEFAULT_HTTP_PATH
@@ -108,6 +110,10 @@ class AcpHttpTransport:
             str(name).lower(): str(value) for name, value in dict(headers or {}).items()
         }
         self.request_timeout = float(timeout)
+        self.prompt_idle_timeout = float(prompt_idle_timeout)
+        """Idle budget for a streamed call (``session/prompt``): a hard wall would
+        cut a healthy turn off at 30s, so the HTTP transport instead bounds the
+        *silence between bytes* on the SSE stream."""
 
         self.on_notification: NotificationHandler | None = None
         self.on_request: RequestHandler | None = None
@@ -225,8 +231,14 @@ class AcpHttpTransport:
         params: Mapping[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        idle_timeout: float | None = None,
     ) -> Any:
-        """Post one request and return its result (or raise an ACP error)."""
+        """Post one request and return its result (or raise an ACP error).
+
+        ``idle_timeout`` (used by ``session/prompt``) drops the wall clock and
+        bounds the gap between two SSE events instead: a turn that keeps
+        streaming is never cut off, a silent one fails after ``idle_timeout``.
+        """
         if not self.alive:
             raise AcpProcessExited(self._exit_reason or "ACP HTTP transport is not running")
         request_id = self._new_id()
@@ -237,7 +249,8 @@ class AcpHttpTransport:
             "params": dict(params or {}),
         }
         budget = self.request_timeout if timeout is None else float(timeout)
-        return await self._post(frame, budget=budget, want_id=request_id, method=method)
+        idle = None if idle_timeout is None else float(idle_timeout)
+        return await self._post(frame, budget=budget, want_id=request_id, method=method, idle=idle)
 
     async def notify(self, method: str, params: Mapping[str, Any] | None = None) -> None:
         """Post one notification (no id, no result awaited)."""
@@ -286,19 +299,30 @@ class AcpHttpTransport:
         budget: float,
         want_id: int | None,
         method: str,
+        idle: float | None = None,
     ) -> Any:
         client = self._client
         if client is None or self._closed:
             raise AcpProcessExited(self._exit_reason or "ACP HTTP transport is not running")
         url = self._url(self.path)
+        # `idle` set → no wall clock at all; httpx's *read* timeout is the idle
+        # window, and it restarts on every byte the server sends (each SSE
+        # event, and ACP streams `session/update` continuously through a turn).
+        wall: float | None = None if idle is not None else budget
+        if idle is None:
+            stream_timeout = httpx.Timeout(budget)  # flat: one deadline for all
+        elif idle > 0:
+            stream_timeout = httpx.Timeout(None, read=idle)  # only the silence is bounded
+        else:
+            stream_timeout = httpx.Timeout(None)  # 0 = no turn limit at all
         try:
-            async with asyncio.timeout(budget):
+            async with asyncio.timeout(wall):
                 async with client.stream(
                     "POST",
                     url,
                     json=frame,
                     headers=self._headers(),
-                    timeout=httpx.Timeout(budget),
+                    timeout=stream_timeout,
                 ) as response:
                     if response.status_code >= 400:
                         await self._raise_status(method, response)
@@ -326,11 +350,20 @@ class AcpHttpTransport:
                         )
                     return value
         except TimeoutError:
+            if idle is not None and idle > 0:
+                raise AcpTimeout(
+                    f"ACP {method} made no progress for {idle:g}s (idle budget)"
+                    + (f" (last HTTP error: {self.stderr_text(3)})" if self._errors else "")
+                ) from None
             raise AcpTimeout(
                 f"ACP {method} did not answer within {budget:g}s"
                 + (f" (last HTTP error: {self.stderr_text(3)})" if self._errors else "")
             ) from None
         except httpx.TimeoutException:
+            if idle is not None and idle > 0:
+                raise AcpTimeout(
+                    f"ACP {method} made no progress for {idle:g}s (idle budget, httpx timeout)"
+                ) from None
             raise AcpTimeout(
                 f"ACP {method} did not answer within {budget:g}s (httpx timeout)"
             ) from None

@@ -48,6 +48,7 @@ from .childproc import (
 )
 from .http_transport import DEFAULT_HTTP_PATH, AcpHttpTransport
 from .transport import (
+    DEFAULT_PROMPT_IDLE_TIMEOUT,
     PROTOCOL_VERSION,
     AcpProcessExited,
     AcpTransport,
@@ -99,6 +100,7 @@ class AcpSupervisor:
         http_connect: str | None = None,
         http_headers: Mapping[str, str] | None = None,
         request_timeout: float = 30.0,
+        prompt_idle_timeout: float = DEFAULT_PROMPT_IDLE_TIMEOUT,
         client_capabilities: Mapping[str, Any] | None = None,
         max_restarts: int = DEFAULT_MAX_RESTARTS,
         restart_window: float = DEFAULT_RESTART_WINDOW,
@@ -122,6 +124,9 @@ class AcpSupervisor:
         self.http_connect = http_connect
         self.http_headers = dict(http_headers or {})
         self.request_timeout = float(request_timeout)
+        self.prompt_idle_timeout = float(prompt_idle_timeout)
+        """Idle budget handed to the transport for ``session/prompt`` (see
+        :data:`nini_acp_bridge.transport.DEFAULT_PROMPT_IDLE_TIMEOUT`)."""
         self.client_capabilities = dict(client_capabilities or {})
         self.max_restarts = max(0, int(max_restarts))
         self.restart_window = max(0.0, float(restart_window))
@@ -218,19 +223,24 @@ class AcpSupervisor:
         params: Mapping[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        idle_timeout: float | None = None,
         retry: bool = True,
     ) -> Any:
         """One request; when the process died, restart once and retry."""
         transport = await self.ensure()
         try:
-            return await transport.request(method, params, timeout=timeout)
+            return await transport.request(
+                method, params, timeout=timeout, idle_timeout=idle_timeout
+            )
         except AcpProcessExited:
             if not retry:
                 raise
             log.warning("ACP agent died during %s; restarting", method)
             await self._restart_after_exit()
             assert self.transport is not None
-            return await self.transport.request(method, params, timeout=timeout)
+            return await self.transport.request(
+                method, params, timeout=timeout, idle_timeout=idle_timeout
+            )
 
     async def notify(self, method: str, params: Mapping[str, Any] | None = None) -> bool:
         """Best-effort notification; ``False`` means the agent was not reachable."""
@@ -252,6 +262,7 @@ class AcpSupervisor:
                 connect_path=self.http_connect,
                 headers=self.http_headers,
                 timeout=self.request_timeout,
+                prompt_idle_timeout=self.prompt_idle_timeout,
             )
         else:
             assert self.command is not None
@@ -261,6 +272,7 @@ class AcpSupervisor:
                 cwd=self.cwd,
                 env=self.env,
                 request_timeout=self.request_timeout,
+                prompt_idle_timeout=self.prompt_idle_timeout,
             )
         transport.on_notification = self.on_notification
         transport.on_request = self.on_request

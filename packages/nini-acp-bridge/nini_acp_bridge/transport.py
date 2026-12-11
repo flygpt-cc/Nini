@@ -11,7 +11,9 @@ Responsibilities:
 * dispatch ``session/update`` notifications to :attr:`on_notification`;
 * answer agent→client requests (``session/request_permission``, ``fs/*``) through
   :attr:`on_request`, returning either a result or a JSON-RPC error;
-* a per-request timeout (30s by default);
+* a per-request timeout (30s by default), plus an *idle* budget for long calls
+  (``session/prompt``): the clock restarts every time the agent shows progress
+  for that session (any inbound frame carrying its ``sessionId``);
 * a shutdown that leaves nothing behind: close stdin, then SIGTERM the child's
   **whole process group** (the agent may have spawned helpers), wait up to
   ``close_grace`` (3s), then SIGKILL the group.
@@ -40,6 +42,14 @@ PROTOCOL_VERSION = 1
 """ACP protocol version this client speaks (`initialize.protocolVersion`)."""
 
 DEFAULT_REQUEST_TIMEOUT = 30.0
+DEFAULT_PROMPT_IDLE_TIMEOUT = 120.0
+"""Idle budget for one ``session/prompt``: a turn that keeps streaming
+``session/update`` frames is making progress and must not be cut off by the flat
+30s request clock. Only *silence* for this many seconds fails the turn.
+
+Rationale: a real turn ("model thinks, then runs tools") routinely outlives 30s
+while never being stuck — the old flat budget turned that into
+``ACP_ERROR ACP session/prompt did not answer within 30s`` on the app."""
 STDERR_TAIL = 100
 CLOSE_GRACE = 3.0
 """SIGTERM → SIGKILL budget for the agent's process group on shutdown."""
@@ -107,6 +117,22 @@ def _group_exists(pgid: int) -> bool:
     return True
 
 
+def _session_key(params: Mapping[str, Any] | None) -> str | None:
+    """The ``sessionId`` a frame belongs to, if it names one.
+
+    Used to tie agent→client traffic (``session/update``, and
+    ``session/request_permission`` while a turn is in flight) to the *waiting*
+    ``session/prompt`` so that progress renews its idle clock.
+    """
+    if not isinstance(params, Mapping):
+        return None
+    for key in ("sessionId", "session_id"):
+        value = params.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 class AcpTransport:
     """One ACP agent child process, spoken to over stdin/stdout NDJSON."""
 
@@ -117,6 +143,7 @@ class AcpTransport:
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        prompt_idle_timeout: float = DEFAULT_PROMPT_IDLE_TIMEOUT,
         stderr_tail: int = STDERR_TAIL,
         close_grace: float = CLOSE_GRACE,
     ) -> None:
@@ -124,6 +151,10 @@ class AcpTransport:
         self.cwd = cwd
         self.env = dict(env or {})
         self.request_timeout = float(request_timeout)
+        self.prompt_idle_timeout = float(prompt_idle_timeout)
+        """Idle budget used when a caller passes ``idle_timeout`` to
+        :meth:`request` (``session/prompt``). ``request_timeout`` stays the flat
+        30s budget for every other method."""
         self.close_grace = float(close_grace)
         self.stderr_tail: deque[str] = deque(maxlen=max(1, int(stderr_tail)))
 
@@ -133,6 +164,8 @@ class AcpTransport:
 
         self._proc: asyncio.subprocess.Process | None = None
         self._pending: dict[int | str, asyncio.Future[Any]] = {}
+        self._progress: dict[str, set[asyncio.Event]] = {}
+        """session id → idle clocks waiting for that session's next frame."""
         self._write_lock = asyncio.Lock()
         self._next_id = 0
         self._reader_task: asyncio.Task[None] | None = None
@@ -275,14 +308,29 @@ class AcpTransport:
         params: Mapping[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        idle_timeout: float | None = None,
     ) -> Any:
-        """Send one request and await its result (or raise :class:`AcpError`)."""
+        """Send one request and await its result (or raise :class:`AcpError`).
+
+        ``timeout`` is a flat wall-clock budget (defaults to
+        :attr:`request_timeout`). ``idle_timeout`` is the alternative used for
+        ``session/prompt``: instead of one deadline for the whole call, the clock
+        is re-armed every time the agent sends a frame for that session, so only
+        ``idle_timeout`` seconds of *silence* fail the call. ``None`` means
+        "no idle budget" and keeps the flat behaviour.
+        """
         if not self.alive:
             raise AcpProcessExited(self._exit_reason or "ACP agent is not running")
         request_id = self._new_id()
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         budget = self.request_timeout if timeout is None else float(timeout)
+        idle = None if idle_timeout is None else float(idle_timeout)
+        key = _session_key(params) if idle is not None else None
+        progress: asyncio.Event | None = None
+        if key is not None:
+            progress = asyncio.Event()
+            self._progress.setdefault(key, set()).add(progress)
         try:
             await self._write(
                 {
@@ -292,14 +340,61 @@ class AcpTransport:
                     "params": dict(params or {}),
                 }
             )
-            return await asyncio.wait_for(future, timeout=budget)
+            if progress is None or idle is None:
+                return await asyncio.wait_for(future, timeout=budget)
+            return await self._await_progress(future, progress, idle)
         except TimeoutError:
+            if progress is not None and idle is not None and idle > 0:
+                # Say the budget that actually expired: reporting 30s here was
+                # the misleading part of the original bug.
+                reason = f"ACP {method} made no progress for {idle:g}s"
+            else:
+                reason = f"ACP {method} did not answer within {budget:g}s"
             raise AcpTimeout(
-                f"ACP {method} did not answer within {budget:g}s"
-                + (f" (stderr: {self.stderr_text(5)})" if self.stderr_tail else "")
+                reason + (f" (stderr: {self.stderr_text(5)})" if self.stderr_tail else "")
             ) from None
         finally:
             self._pending.pop(request_id, None)
+            if progress is not None and key is not None:
+                waiters = self._progress.get(key)
+                if waiters is not None:
+                    waiters.discard(progress)
+                    if not waiters:
+                        self._progress.pop(key, None)
+
+    async def _await_progress(
+        self, future: asyncio.Future[Any], progress: asyncio.Event, idle: float
+    ) -> Any:
+        """Await *future*, restarting the ``idle`` clock on every progress signal.
+
+        ``idle <= 0`` means "no idle check" (an operator asked for no turn limit).
+        """
+        window: float | None = idle if idle > 0 else None
+        while True:
+            if future.done():
+                return future.result()  # result, or the error the agent sent
+            renewal = asyncio.ensure_future(progress.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    {future, renewal}, timeout=window, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                renewal.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await renewal
+            if future in done:
+                return future.result()
+            if not done:
+                raise TimeoutError
+            progress.clear()  # a frame arrived: a new idle window starts
+
+    def _note_progress(self, params: Mapping[str, Any] | None) -> None:
+        """Re-arm the idle clock of every request waiting on this session."""
+        key = _session_key(params)
+        if key is None:
+            return
+        for event in self._progress.get(key, ()):
+            event.set()
 
     async def notify(self, method: str, params: Mapping[str, Any] | None = None) -> None:
         """Send one notification (no id, no reply)."""
@@ -354,6 +449,9 @@ class AcpTransport:
         if isinstance(method, str):
             raw_params = frame.get("params")
             params: JsonObject = dict(raw_params) if isinstance(raw_params, Mapping) else {}
+            # Any frame about a session — a `session/update` chunk, or the agent
+            # asking us for permission mid-turn — proves the turn is alive.
+            self._note_progress(params)
             if "id" in frame:
                 await self._handle_request(frame.get("id"), method, params)
             else:
@@ -454,6 +552,7 @@ class AcpTransport:
 
 
 __all__ = [
+    "DEFAULT_PROMPT_IDLE_TIMEOUT",
     "DEFAULT_REQUEST_TIMEOUT",
     "JSONRPC",
     "PROTOCOL_VERSION",

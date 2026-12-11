@@ -13,6 +13,9 @@ Modes
 ``fail``        prompt answers ``-32000 Authentication required``
 ``not_found``   prompt answers ``-32602 Invalid params: session not found: <id>``
                 (what opencode answers for an id its process does not hold)
+``slow``        prompt "thinks" for ``--prompt-delay`` seconds, emitting one
+                ``session/update`` every ``--progress-interval`` seconds, then
+                answers — a healthy turn that outlives the flat request budget
 ``silent``      prompt (and unknown methods) never answer — for timeout tests
 ``exit``        the process exits immediately after spawn
 
@@ -47,6 +50,8 @@ Auth flags (WorkBuddy / CodeBuddy Code shape)
 ``--auth-fail``            ``authenticate`` answers ``-32000`` (login rejected)
 ``--reject-prompts N``     reject the first N prompts with the auth error even when
                            authenticated (a credential that expired mid-flight)
+``--silent-methods LIST``  comma-separated methods that never answer (a stall
+                           on one method only, e.g. ``session/new``)
 ``--record-calls PATH``    append one received method name per line, in order
 """
 
@@ -203,6 +208,11 @@ class FakeAcpAgent:
         if self.args.record_calls:
             with open(self.args.record_calls, "a", encoding="utf-8") as handle:
                 handle.write(method + "\n")
+        silent = {
+            item.strip() for item in (self.args.silent_methods or "").split(",") if item.strip()
+        }
+        if method in silent:
+            return
         handlers = {
             "initialize": self.on_initialize,
             "authenticate": self.on_authenticate,
@@ -397,6 +407,14 @@ class FakeAcpAgent:
                 request_id, -32000, "Authentication required: provider authentication required"
             )
             return
+        if mode == "slow":
+            self.work_slowly(session_id)
+            self.emit_prompt_updates(session_id)
+            self.result(
+                request_id,
+                {"stopReason": "end_turn", "usage": {"inputTokens": 7, "outputTokens": 2}},
+            )
+            return
         if mode == "cancel":
             self.pending_prompt = {
                 "request_id": request_id,
@@ -455,6 +473,35 @@ class FakeAcpAgent:
                 },
             },
         )
+
+    def work_slowly(self, session_id: str) -> None:
+        """Burn ``--prompt-delay`` seconds without silence.
+
+        ACP streams progress *during* a turn, so a real agent is never quiet for
+        a whole turn; this reproduces that (a model thinking / tools running)
+        while the flat request timeout would already have expired.
+        """
+        total = max(0.0, float(self.args.prompt_delay))
+        interval = float(self.args.progress_interval or 0.0)
+        started = time.monotonic()
+        ticks = 0
+        if interval <= 0:
+            time.sleep(total)  # a stall: no frames at all
+            return
+        while True:
+            remaining = total - (time.monotonic() - started)
+            if remaining <= 0:
+                return
+            time.sleep(min(interval, remaining))
+            ticks += 1
+            self.update(
+                session_id,
+                {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "messageId": "msg_slow_1",
+                    "content": {"type": "text", "text": f"working {ticks} "},
+                },
+            )
 
     def emit_prompt_updates(self, session_id: str, text: str = "ok") -> None:
         self.update(
@@ -582,6 +629,7 @@ def build_parser() -> argparse.ArgumentParser:
             "permission",
             "fail",
             "silent",
+            "slow",
             "exit",
             "reasoning",
             "not_found",
@@ -608,6 +656,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--auth-delay", type=float, default=0.0)
     parser.add_argument("--auth-fail", action="store_true")
     parser.add_argument("--reject-prompts", type=int, default=0)
+    parser.add_argument(
+        "--prompt-delay",
+        type=float,
+        default=0.0,
+        help="``slow`` mode: how long the 'model' works before answering",
+    )
+    parser.add_argument(
+        "--progress-interval",
+        type=float,
+        default=0.0,
+        help="``slow`` mode: seconds between two agent_thought_chunk frames (0 = silent)",
+    )
+    parser.add_argument(
+        "--silent-methods",
+        default=None,
+        help="comma-separated methods that never answer",
+    )
     parser.add_argument("--record-calls", default=None)
     return parser
 

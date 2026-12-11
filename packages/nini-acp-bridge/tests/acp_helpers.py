@@ -40,6 +40,9 @@ def fake_command(
     auth_delay: float = 0.0,
     auth_fail: bool = False,
     reject_prompts: int = 0,
+    prompt_delay: float = 0.0,
+    progress_interval: float = 0.0,
+    silent_methods: str | None = None,
     record_calls: Path | None = None,
 ) -> list[str]:
     command = [sys.executable, str(FAKE_AGENT), "--mode", mode, "--log", str(log)]
@@ -83,6 +86,12 @@ def fake_command(
         command.append("--auth-fail")
     if reject_prompts:
         command.extend(["--reject-prompts", str(reject_prompts)])
+    if prompt_delay:
+        command.extend(["--prompt-delay", str(prompt_delay)])
+    if progress_interval:
+        command.extend(["--progress-interval", str(progress_interval)])
+    if silent_methods:
+        command.extend(["--silent-methods", silent_methods])
     if record_calls is not None:
         command.extend(["--record-calls", str(record_calls)])
     return command

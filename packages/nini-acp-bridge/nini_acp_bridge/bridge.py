@@ -129,6 +129,7 @@ from .session_index import SESSION_INDEX_CAPACITY, SessionIndex
 from .supervisor import AcpSupervisor
 from .transcript import SessionState, TranscriptStore
 from .transport import (
+    DEFAULT_PROMPT_IDLE_TIMEOUT,
     AcpError,
     AcpProcessExited,
     AcpRpcError,
@@ -139,6 +140,18 @@ from .transport import (
 log = logging.getLogger("nini_acp_bridge.bridge")
 
 DEFAULT_REQUEST_TIMEOUT = 30.0
+"""Flat budget for one ACP request — short calls only (see the turn budget)."""
+
+# ``DEFAULT_PROMPT_IDLE_TIMEOUT`` (how long a **turn** may stay silent before it
+# fails, ``--prompt-timeout``, re-exported below) is imported from `.transport`:
+#
+# ``request_timeout`` (30s) is the right budget for the short calls that back the
+# UI (``initialize``, ``session/new``, ``session/load``, ``sessions.list``), but it
+# is the wrong budget for ``session/prompt``: a normal turn ("model thinks, then
+# runs tools") routinely outlives 30s *without* being stuck, and ACP keeps sending
+# ``session/update`` frames all the way through. So a prompt is bounded by
+# **silence**, not by the wall clock: every frame about that session re-arms the
+# clock, and only that many seconds of no-progress fails the turn.
 DEFAULT_PERMISSION_TIMEOUT = 120.0
 """With no answer from any client, deny after this (same budget as host approvals)."""
 DEFAULT_ABORT_TIMEOUT = 10.0
@@ -331,6 +344,7 @@ class AcpBridge(AdapterServer):
         name: str = "OpenCode (ACP)",
         version: str = "0.1.0",
         request_timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        prompt_timeout: float = DEFAULT_PROMPT_IDLE_TIMEOUT,
         permission_timeout: float = DEFAULT_PERMISSION_TIMEOUT,
         abort_timeout: float = DEFAULT_ABORT_TIMEOUT,
         default_model: str | None = None,
@@ -364,6 +378,11 @@ class AcpBridge(AdapterServer):
         )
         self.command = command
         self.request_timeout = float(request_timeout)
+        self.prompt_timeout = float(prompt_timeout)
+        """Idle budget for one turn (``--prompt-timeout``): the clock restarts on
+        every ``session/update`` for that session, so a long turn that keeps
+        making progress is never cut off. ``request_timeout`` still applies to
+        every other ACP method."""
         self.permission_timeout = float(permission_timeout)
         self.abort_timeout = float(abort_timeout)
         self.default_model = default_model
@@ -460,6 +479,7 @@ class AcpBridge(AdapterServer):
             http_connect=http_connect,
             http_headers=http_headers,
             request_timeout=request_timeout,
+            prompt_idle_timeout=prompt_timeout,
             client_capabilities=self._client_capabilities(),
             max_restarts=max_restarts,
             restart_window=restart_window,
@@ -798,6 +818,7 @@ class AcpBridge(AdapterServer):
         params: Mapping[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        idle_timeout: float | None = None,
         auth_wait: float | None = None,
         allow_auth: bool = False,
     ) -> Any:
@@ -808,9 +829,15 @@ class AcpBridge(AdapterServer):
         else — the passive reads that back the UI — gets an ``auth_required`` that
         says "send a message to sign in" instead of a login request nobody asked
         for.
+
+        ``idle_timeout`` is the turn budget: only ``session/prompt`` passes it, so
+        a turn is bounded by *silence* while every other method keeps the flat
+        ``request_timeout``.
         """
         try:
-            return await self.supervisor.call(method, params, timeout=timeout)
+            return await self.supervisor.call(
+                method, params, timeout=timeout, idle_timeout=idle_timeout
+            )
         except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
             if not self.auth_method or not _is_auth_error(exc):
                 raise
@@ -830,7 +857,9 @@ class AcpBridge(AdapterServer):
             )
             await self._wait_for_auth(limit=auth_wait)
             try:
-                return await self.supervisor.call(method, params, timeout=timeout)
+                return await self.supervisor.call(
+                    method, params, timeout=timeout, idle_timeout=idle_timeout
+                )
             except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as retry_exc:
                 if not _is_auth_error(retry_exc):
                     raise
@@ -2022,6 +2051,10 @@ class AcpBridge(AdapterServer):
                     "sessionId": turn.session_id,
                     "prompt": [{"type": "text", "text": text}],
                 },
+                # A turn is bounded by silence, not by the 30s request clock: ACP
+                # streams `session/update` throughout, so `--prompt-timeout`
+                # (default 120s of no progress) is what decides a hung turn.
+                idle_timeout=self.prompt_timeout,
                 allow_auth=True,
             )
         except asyncio.CancelledError:
@@ -2854,6 +2887,7 @@ __all__ = [
     "DEFAULT_AUTH_RETRY_WAIT",
     "DEFAULT_AUTH_TIMEOUT",
     "DEFAULT_PERMISSION_TIMEOUT",
+    "DEFAULT_PROMPT_IDLE_TIMEOUT",
     "DEFAULT_SESSION_NEW_AUTH_WAIT",
     "DEFAULT_SESSION_PAGE",
     "AcpAuthRequired",

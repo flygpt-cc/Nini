@@ -38,7 +38,7 @@ class FakeAcpHttp:
         self.connects = 0
         self.requests: list[dict[str, Any]] = []
         self.headers: list[dict[str, str]] = []
-        self.mode = "normal"  # normal | 406 | 500 | slow
+        self.mode = "normal"  # normal | 406 | 500 | slow | trickle | stall
         self.next_session = 1
 
 
@@ -102,6 +102,61 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"0\r\n\r\n")
         self.wfile.flush()
 
+    def _stream_prompt(self, raw: bytes, *, mode: str) -> None:
+        """A turn that outlives the flat request budget while staying alive.
+
+        ``trickle``: one ``session/update`` every 0.1s for ~0.6s, then the result.
+        ``stall``:  open the stream, send nothing at all.
+        """
+        frame = json.loads(raw or b"{}")
+        request_id = frame.get("id")
+        session_id = frame["params"]["sessionId"]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+
+        def event(payload: dict[str, Any]) -> None:
+            text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+            block = b"event: message\ndata: " + text.encode("utf-8") + b"\n\n"
+            self.wfile.write(f"{len(block):X}\r\n".encode("ascii") + block + b"\r\n")
+            self.wfile.flush()
+
+        try:
+            self.wfile.write(b"5\r\n:ok\n\n\r\n")
+            self.wfile.flush()
+            if mode == "stall":
+                time.sleep(3.0)  # a dead turn: never a byte, never a result
+                return
+            for index in range(6):
+                time.sleep(0.1)
+                event(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_thought_chunk",
+                                "messageId": "msg_trickle_1",
+                                "content": {"type": "text", "text": f"work {index} "},
+                            },
+                        },
+                    }
+                )
+            event(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {"stopReason": "end_turn", "usage": {"inputTokens": 3}},
+                }
+            )
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the client gave up (that is what ``stall`` asserts)
+
     # ------------------------------------------------------------------ post
     def do_POST(self) -> None:  # noqa: N802 - stdlib name
         length = int(self.headers.get("content-length") or 0)
@@ -127,6 +182,15 @@ class _Handler(BaseHTTPRequestHandler):
         if self.fake.mode == "slow":
             time.sleep(1.0)
             self._json(200, {"jsonrpc": "2.0", "id": 1, "result": {}})
+            return
+
+        frame_method = None
+        try:
+            frame_method = json.loads(raw or b"{}").get("method")
+        except json.JSONDecodeError:
+            frame_method = None
+        if self.fake.mode in ("trickle", "stall") and frame_method == "session/prompt":
+            self._stream_prompt(raw, mode=self.fake.mode)
             return
 
         accept = self.headers.get("accept") or ""
@@ -362,6 +426,50 @@ async def test_sse_done_marker_is_handled() -> None:
     assert transport._finish_stream(value, want_id=None, method="notify") is None
     with pytest.raises(AcpError):
         transport._finish_stream(value, want_id=7, method="initialize")
+
+
+async def test_prompt_idle_budget_survives_a_long_streaming_turn(
+    http_server: tuple[str, FakeAcpHttp],
+) -> None:
+    """Same rule over HTTP: progress extends the turn, the wall clock does not."""
+    url, fake = http_server
+    transport = _transport(url, timeout=0.2)  # flat budget far below the turn
+    try:
+        await transport.start()
+        created = await transport.request("session/new", {"cwd": "/tmp", "mcpServers": []})
+        fake.mode = "trickle"  # ~0.6s of streamed progress
+        result = await transport.request(
+            "session/prompt",
+            {"sessionId": created["sessionId"], "prompt": [{"type": "text", "text": "go"}]},
+            idle_timeout=0.5,
+        )
+        assert result["stopReason"] == "end_turn"
+    finally:
+        fake.mode = "normal"
+        await transport.close()
+
+
+async def test_prompt_idle_budget_fails_a_silent_stream_with_its_own_number(
+    http_server: tuple[str, FakeAcpHttp],
+) -> None:
+    url, fake = http_server
+    transport = _transport(url, timeout=5.0)
+    try:
+        await transport.start()
+        created = await transport.request("session/new", {"cwd": "/tmp", "mcpServers": []})
+        fake.mode = "stall"
+        with pytest.raises(AcpTimeout) as excinfo:
+            await transport.request(
+                "session/prompt",
+                {"sessionId": created["sessionId"], "prompt": [{"type": "text", "text": "go"}]},
+                idle_timeout=0.2,
+            )
+    finally:
+        fake.mode = "normal"
+        await transport.close()
+    message = str(excinfo.value)
+    assert "no progress for 0.2s" in message, message
+    assert "did not answer within" not in message, message
 
 
 async def test_timeout_maps_to_acp_timeout(http_server: tuple[str, FakeAcpHttp]) -> None:
