@@ -4535,6 +4535,189 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '在最近的时间窗口里完成几轮对话，再回来看缓存表现。',
     en: 'Finish a few turns in this window, then come back to see cache behaviour.',
   },
+  /* 模型流速（`/api/insights/model`，T690 §3.8）。这些文案承担口径：
+   * 「长回复」≠「全部成功回复」，「样本不足」≠「0」，「没记录」≠「没有调用」。
+   * 改文案时不要把它们改得含糊——面板的诚实程度写在这里。 */
+  'insights.flow.eyebrow': {
+    zh: '模型流速',
+    en: 'Model flow',
+  },
+  'insights.flow.title': {
+    zh: '模型这几天是变快还是变慢了',
+    en: 'Is the model faster or slower these days',
+  },
+  'insights.flow.subtitle': {
+    zh: '逐次调用的速度、首字、上下文与失败数，按 UTC 日聚合。',
+    en: 'Speed, first token, context and failures per call, grouped by UTC day.',
+  },
+  'insights.flow.providers': {
+    zh: '只看 provider {provider}',
+    en: 'provider {provider} only',
+  },
+  'insights.flow.rangeAria': {
+    zh: '模型流速时间范围',
+    en: 'Model-flow time range',
+  },
+  'insights.flow.loading': {
+    zh: '正在读取模型调用记录',
+    en: 'Loading model calls',
+  },
+  'insights.flow.error.title': {
+    zh: '模型流速暂时读不出来',
+    en: 'The model-flow board is unavailable',
+  },
+  'insights.flow.error.body': {
+    zh: '这台 daemon 可能还没提供 /api/insights/model。可以重试，或升级 service。',
+    en: 'This daemon may not serve /api/insights/model yet. Retry, or upgrade the service.',
+  },
+  'insights.flow.empty.title': {
+    zh: '还没有模型调用记录',
+    en: 'No model calls yet',
+  },
+  'insights.flow.empty.body': {
+    zh: '第一次调用结束后这里开始有数据；没有调用的一天不会被画成 0。',
+    en: 'Data starts after the first finished call; a day without calls is never drawn as 0.',
+  },
+  'insights.flow.speed.title': {
+    zh: '速度 · 长回复整体',
+    en: 'Speed · long replies',
+  },
+  'insights.flow.speed.hint': {
+    zh: '长回复 ≥500 token · 含首字 · tok/s · 阴影为 p50–p90',
+    en: 'Long replies ≥500 tokens · includes the first token · tok/s · band p50–p90',
+  },
+  'insights.flow.gen.title': {
+    zh: '产出与首字',
+    en: 'Generation & first token',
+  },
+  'insights.flow.gen.hint': {
+    zh: '首字之后的速度与首个增量的延迟；v10 起才有数据。',
+    en: 'Speed after the first token, and the first delta latency; data exists only from v10.',
+  },
+  'insights.flow.genBlock.title': {
+    zh: '产出阶段',
+    en: 'Generation stage',
+  },
+  'insights.flow.genBlock.hint': {
+    zh: '首字之后 · output ≥50 token · tok/s',
+    en: 'After the first token · output ≥50 tokens · tok/s',
+  },
+  'insights.flow.ttftBlock.title': {
+    zh: '首字延迟',
+    en: 'First-token latency',
+  },
+  'insights.flow.ttftBlock.hint': {
+    zh: '首个增量到达的毫秒数（含推理增量）· p50/p90',
+    en: 'Milliseconds until the first delta, reasoning included · p50/p90',
+  },
+  'insights.flow.e2e.title': {
+    zh: '端到端与上下文',
+    en: 'End to end & context',
+  },
+  'insights.flow.e2e.hint': {
+    zh: '一次调用的实际体感耗时与喂进去的上下文规模。',
+    en: 'How a call actually felt, and how large the context fed into it was.',
+  },
+  'insights.flow.e2e.scope': {
+    zh: '注意：端到端这一块是全部成功回复（error 为空且 output>0），不是只算长回复。',
+    en: 'Note: the end-to-end block covers every successful reply (error empty and output>0), not only long ones.',
+  },
+  'insights.flow.e2eBlock.title': {
+    zh: '端到端',
+    en: 'End to end',
+  },
+  'insights.flow.e2eBlock.hint': {
+    zh: '全部成功回复 · 含首字与收尾 · tok/s',
+    en: 'Every successful reply · includes first token and teardown · tok/s',
+  },
+  'insights.flow.contextBlock.title': {
+    zh: '单请求上下文',
+    en: 'Per-request context',
+  },
+  'insights.flow.contextBlock.hint': {
+    zh: 'usage.input 已含缓存命中 · token',
+    en: 'usage.input already contains cache hits · tokens',
+  },
+  'insights.flow.coverage.from': {
+    zh: '数据自 {from} 起 · {days} 天有记录',
+    en: 'Data starts {from} · {days} days with records',
+  },
+  'insights.flow.coverage.window': {
+    zh: '窗口 {from} → {to} · {n} 天',
+    en: 'Window {from} → {to} · {n} days',
+  },
+  'insights.flow.coverage.instrumented': {
+    zh: '首字时间自 {from} 起采集；此前的日期没有生成阶段与首字延迟。',
+    en: 'First-token time is collected from {from}; earlier days have no generation or TTFT series.',
+  },
+  'insights.flow.coverage.notInstrumented': {
+    zh: 'TTFT 与产出面板从上线当天起才有数据：本库还没有记到首字时间，历史不可回填，这里不画点、不补 0。',
+    en: 'TTFT and generation panels start on the day the field shipped: this database has no first-token time yet, history cannot be backfilled, so nothing is drawn and nothing is zero-filled.',
+  },
+  'insights.flow.coverage.truncated': {
+    zh: '{n} 个会话已达 500 行上限，较早日期可能偏低。',
+    en: '{n} session(s) hit the 500-row cap, so earlier days may be under-counted.',
+  },
+  'insights.flow.coverage.gaps': {
+    zh: '只画有记录的天：没有调用的一天不连线、不补 0；日桶固定 UTC。',
+    en: 'Only days with records are drawn: a day without calls is a gap, never a 0. Days are UTC.',
+  },
+  'insights.flow.coverage.percentile': {
+    zh: '分位是服务端的 round((n-1)p/100)，与上下文面板的线性插值可能差一个样本。',
+    en: 'Percentiles are the server’s round((n-1)p/100) and can differ by one sample from the context board’s interpolation.',
+  },
+  'insights.flow.coverage.at': {
+    zh: '更新于 {time}',
+    en: 'Updated {time}',
+  },
+  'insights.flow.table.day': {
+    zh: '日期',
+    en: 'Day',
+  },
+  'insights.flow.table.n': {
+    zh: '样本',
+    en: 'n',
+  },
+  'insights.flow.samples': {
+    zh: 'n={n}',
+    en: 'n={n}',
+  },
+  'insights.flow.table.status': {
+    zh: '状态',
+    en: 'Status',
+  },
+  'insights.flow.insufficientN': {
+    zh: '样本不足（n={n}）',
+    en: 'Not enough samples (n={n})',
+  },
+  'insights.flow.insufficientNote': {
+    zh: '{n} 天样本不足（n<30），不画点也不外推。',
+    en: '{n} day(s) have fewer than 30 samples: no point is drawn and nothing is extrapolated.',
+  },
+  'insights.flow.noRecord': {
+    zh: '无记录',
+    en: 'No records',
+  },
+  'insights.flow.noPoints': {
+    zh: '窗口内没有达到 30 个样本的一天，不画点。',
+    en: 'No day in this window reaches 30 samples, so nothing is plotted.',
+  },
+  'insights.flow.notInstrumentedShort': {
+    zh: '还没有采到首字时间（v10 起），不画点也不补 0。',
+    en: 'No first-token time has been recorded yet (v10+); nothing is plotted or zero-filled.',
+  },
+  'insights.flow.p50': {
+    zh: 'p50',
+    en: 'p50',
+  },
+  'insights.flow.p75': {
+    zh: 'p75',
+    en: 'p75',
+  },
+  'insights.flow.p90': {
+    zh: 'p90',
+    en: 'p90',
+  },
   /* ADR-0006 multi-agent selector. Only rendered when `/api/info` advertises
    * `agents.multi`; a single-agent daemon never sees these strings. */
   'agents.label': {

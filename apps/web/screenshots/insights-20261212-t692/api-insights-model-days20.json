@@ -1,0 +1,120 @@
+{
+  "window_days": 20,
+  "generated_at": "2026-12-11T14:08:41.229Z",
+  "provider": null,
+  "days": [
+    {
+      "day": "2026-12-08",
+      "calls": 2,
+      "errors": 0,
+      "speed": {
+        "p50": null,
+        "p75": null,
+        "p90": null,
+        "n": 2,
+        "insufficient": true
+      },
+      "gen": {
+        "p50": null,
+        "n": 0,
+        "insufficient": true
+      },
+      "ttft": {
+        "p50": null,
+        "p90": null,
+        "n": 0,
+        "insufficient": true
+      },
+      "e2e": {
+        "p50": null,
+        "p90": null,
+        "n": 2,
+        "insufficient": true
+      },
+      "context": {
+        "p50": null,
+        "p90": null,
+        "n": 2,
+        "insufficient": true
+      }
+    },
+    {
+      "day": "2026-12-09",
+      "calls": 422,
+      "errors": 8,
+      "speed": {
+        "p50": 183.3,
+        "p75": 201.8,
+        "p90": 219.9,
+        "n": 82,
+        "insufficient": false
+      },
+      "gen": {
+        "p50": null,
+        "n": 0,
+        "insufficient": true
+      },
+      "ttft": {
+        "p50": null,
+        "p90": null,
+        "n": 0,
+        "insufficient": true
+      },
+      "e2e": {
+        "p50": 135.4,
+        "p90": 192.1,
+        "n": 414,
+        "insufficient": false
+      },
+      "context": {
+        "p50": 43315,
+        "p90": 63647,
+        "n": 414,
+        "insufficient": false
+      }
+    },
+    {
+      "day": "2026-12-11",
+      "calls": 610,
+      "errors": 2,
+      "speed": {
+        "p50": 200.9,
+        "p75": 234.2,
+        "p90": 265.5,
+        "n": 315,
+        "insufficient": false
+      },
+      "gen": {
+        "p50": null,
+        "n": 0,
+        "insufficient": true
+      },
+      "ttft": {
+        "p50": null,
+        "p90": null,
+        "n": 0,
+        "insufficient": true
+      },
+      "e2e": {
+        "p50": 168.1,
+        "p90": 251.1,
+        "n": 608,
+        "insufficient": false
+      },
+      "context": {
+        "p50": 57475,
+        "p90": 73792,
+        "n": 608,
+        "insufficient": false
+      }
+    }
+  ],
+  "coverage": {
+    "from": "2026-12-08T13:25:17.754010+00:00",
+    "to": "2026-12-11T14:08:23.284915+00:00",
+    "window_from": "2026-11-21T14:08:41.229817+00:00",
+    "instrumented_from": null,
+    "truncated": true,
+    "truncated_sessions": 1
+  }
+}

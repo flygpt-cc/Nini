@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { isAbortError } from '../lib/api';
 import {
@@ -38,6 +38,15 @@ import {
 } from '../lib/insights';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
+import { ModelFlowBlock } from './ModelFlowPanels';
+import {
+  FLOW_RANGES,
+  hasModelFlowCapability,
+  modelFlowPath,
+  parseModelFlow,
+  type FlowPhase,
+  type ModelFlowData,
+} from './modelFlow';
 import { RestartPanel } from './RestartPanel';
 
 /** Fixed chart box; the SVG scales, the coordinate system does not. */
@@ -415,6 +424,19 @@ export function InsightsPage() {
   // daemon 404s the route): the whole column is hidden, never shown as zeros.
   const [delivery, setDelivery] = useState<DeliveryData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The model-flow board has its own source (`console_calls`), its own window
+  // (`[7,20,30]`, T690 §3.8) and its own three states. Keeping it separate means
+  // a daemon without `/api/insights/model` hides one section instead of failing
+  // the cache board, and an adapter-mode console never even fires the request.
+  const flowSupported = hasModelFlowCapability(capabilities);
+  const [flowRange, setFlowRange] = useState<number>(FLOW_RANGES[1]);
+  const [flowReload, setFlowReload] = useState(0);
+  const [flowPhase, setFlowPhase] = useState<FlowPhase>(
+    flowSupported ? 'loading' : 'unsupported',
+  );
+  const [flowData, setFlowData] = useState<ModelFlowData | null>(null);
+  const [searchParams] = useSearchParams();
+  const providerFilter = searchParams.get('provider')?.trim() || null;
 
   useEffect(() => {
     if (!supported) {
@@ -459,6 +481,39 @@ export function InsightsPage() {
     })();
     return () => controller.abort();
   }, [supported, transport, range, reload]);
+
+  useEffect(() => {
+    if (!flowSupported) {
+      setFlowPhase('unsupported');
+      setFlowData(null);
+      return;
+    }
+    if (!transport) {
+      setFlowPhase('loading');
+      return;
+    }
+    const controller = new AbortController();
+    setFlowPhase('loading');
+    void (async () => {
+      try {
+        const raw = await transport.transport.request<unknown>(
+          'GET',
+          modelFlowPath(flowRange, providerFilter),
+          undefined,
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        setFlowData(parseModelFlow(raw));
+        setFlowPhase('ready');
+      } catch (cause) {
+        // No raw message is kept: for an old daemon the text reads
+        // `NOT_FOUND /api/insights/model`, which is not user-facing copy.
+        if (controller.signal.aborted || isAbortError(cause)) return;
+        setFlowPhase('error');
+      }
+    })();
+    return () => controller.abort();
+  }, [flowSupported, transport, flowRange, flowReload, providerFilter]);
 
   const openSession = async (session: InsightsSession) => {
     try {
@@ -685,6 +740,17 @@ export function InsightsPage() {
           </section>
         </>
       )}
+
+      {/* Model flow (`/api/insights/model`) is a different data source from the
+          cache board, so it renders in every page phase — including "no turns
+          yet" — and hides itself when the capability is absent. */}
+      <ModelFlowBlock
+        phase={flowPhase}
+        data={flowData}
+        range={flowRange}
+        onRangeChange={setFlowRange}
+        onRetry={() => setFlowReload((value) => value + 1)}
+      />
     </div>
   );
 }
