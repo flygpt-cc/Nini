@@ -15,10 +15,13 @@
 //! The key is the macOS Keychain item `cc.flygpt.nini.client-data` / `db-key`
 //! (created on first launch). A pre-T648 **plaintext** store — or a keychain item
 //! that was deleted/replaced — makes `Db::open` fail with
-//! `EncryptedStoreMismatch`. This module deliberately does **not** delete or
-//! migrate that file: the failure is kept in `DbState` (so every command returns
-//! the explicit error) and the UI decides what to tell the user. Automatic
-//! migration is a later card.
+//! `EncryptedStoreMismatch`. A keychain item that was replaced keeps that
+//! behaviour (the file is left untouched), but the pre-T648 plaintext file is
+//! **converted in place** before this module opens it: see [`crate::db_migrate`].
+//! The conversion runs once, only for a file whose header is a SQLite 3 header,
+//! and keeps the original as `client-data.sqlite3.plaintext-<stamp>.bak`; every
+//! other unreadable file still reaches the UI as the explicit error (the failure
+//! is kept in `DbState` so every command returns it, and the app still starts).
 //!
 //! ## Where the file lives
 //!
@@ -91,6 +94,13 @@ impl DbState {
 pub fn init(app: &AppHandle) {
     let path = resolve_path(app);
     let path_text = path.to_string_lossy().into_owned();
+
+    // T675: a pre-T648 plaintext store is converted to SQLCipher here, before
+    // anything tries to open it with the key (which would refuse it). Every
+    // outcome is logged; a refusal or a failure leaves the file alone and the
+    // open below reports it exactly as before.
+    report(&crate::db_migrate::prepare(&path), &path);
+
     let inner = Db::open(&path_text)
         .and_then(|db| {
             db.apply_schema()?;
@@ -122,6 +132,62 @@ pub fn init(app: &AppHandle) {
     }
 
     app.manage(DbState { db: inner, path });
+}
+
+/// Log what [`crate::db_migrate::prepare`] decided (T675).
+///
+/// The success line is the one operators grep for:
+/// `client-data migrated: sessions=N messages=M parts=P → encrypted (schema v5)`.
+/// Every other outcome says why the file was left alone, so a support log is
+/// enough to tell "old plaintext store" from "different key" from "no store".
+fn report(outcome: &crate::db_migrate::Outcome, path: &Path) {
+    for line in migration_log(outcome, path) {
+        eprintln!("{line}");
+    }
+}
+
+/// The lines [`report`] prints. Split out so the wording is unit-tested — a
+/// success line nobody can grep for is not a log.
+fn migration_log(outcome: &crate::db_migrate::Outcome, path: &Path) -> Vec<String> {
+    use crate::db_migrate::Outcome;
+    match outcome {
+        Outcome::NotPlaintext => Vec::new(),
+        Outcome::Migrated {
+            backup, counts, ..
+        } => vec![
+            format!(
+                "[nini-desktop] client-data migrated: sessions={} messages={} parts={} \
+                 → encrypted (schema v{})",
+                counts.sessions,
+                counts.messages,
+                counts.parts,
+                nini_client_db::SCHEMA_VERSION,
+            ),
+            format!(
+                "[nini-desktop] client-data plaintext backup kept at {}",
+                backup.display()
+            ),
+        ],
+        Outcome::EmptySchemaMoved { backup } => vec![format!(
+            "[nini-desktop] client-data: {} has no schema; kept as {} and starting a fresh \
+             encrypted store",
+            path.display(),
+            backup.display()
+        )],
+        Outcome::Conflict { backup } => vec![format!(
+            "[nini-desktop] client-data: detected two data sets (encrypted store + plaintext \
+             backup {}), skipping migration; using the encrypted store",
+            backup.display()
+        )],
+        Outcome::Refused { reason } => vec![format!(
+            "[nini-desktop] client-data migration skipped: {reason} ({} left untouched)",
+            path.display()
+        )],
+        Outcome::Failed { reason } => vec![format!(
+            "[nini-desktop] client-data migration failed: {reason} ({} left untouched)",
+            path.display()
+        )],
+    }
 }
 
 fn resolve_path(app: &AppHandle) -> PathBuf {
@@ -240,5 +306,44 @@ mod tests {
         };
         assert_eq!(database_path(&state).to_string_lossy(), "/tmp/x/client-data.sqlite3");
         assert!(state.guard().is_err());
+    }
+
+    /// T675: the success line is a contract with whoever reads a support log.
+    #[test]
+    fn the_migration_log_names_the_counts_and_the_schema_version() {
+        use crate::db_migrate::{Counts, Outcome};
+
+        let lines = super::migration_log(
+            &Outcome::Migrated {
+                backup: std::path::PathBuf::from("/tmp/client-data.sqlite3.plaintext-20261211-172342.bak"),
+                counts: Counts {
+                    sessions: 2,
+                    messages: 3,
+                    parts: 4,
+                },
+                source_version: 4,
+            },
+            std::path::Path::new("/tmp/client-data.sqlite3"),
+        );
+        assert_eq!(
+            lines[0],
+            "[nini-desktop] client-data migrated: sessions=2 messages=3 parts=4 → encrypted \
+             (schema v5)"
+        );
+        assert!(lines[1].contains("plaintext backup kept at"));
+        assert!(lines[1].ends_with(".bak"));
+
+        let failure = super::migration_log(
+            &Outcome::Failed {
+                reason: "simulated".to_string(),
+            },
+            std::path::Path::new("/tmp/client-data.sqlite3"),
+        );
+        assert_eq!(failure.len(), 1);
+        assert!(failure[0].contains("migration failed: simulated"));
+        assert!(failure[0].contains("left untouched"));
+
+        // Nothing to say about a store that was never ours to touch.
+        assert!(super::migration_log(&Outcome::NotPlaintext, std::path::Path::new("/x")).is_empty());
     }
 }

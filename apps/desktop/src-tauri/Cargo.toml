@@ -39,6 +39,19 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = [
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 url = "2"
 
+[dev-dependencies]
+# T675: `db_migrate`'s tests author and inspect **plaintext** SQLite fixtures (the
+# pre-T648 on-disk shape). `nini-client-db` never opens a plaintext file — that is
+# the whole point of T648 — so the fixtures have to be built with `rusqlite`
+# directly. This is the same crate/version/feature set `nini-client-db` already
+# puts in the graph (`cargo tree -i rusqlite`), so it compiles nothing new; the
+# alternative, shelling out to `/usr/bin/sqlite3`, would make the tests depend on
+# a system binary that CI is not guaranteed to have.
+rusqlite = { version = "0.43", default-features = false, features = [
+    "bundled-sqlcipher-vendored-openssl",
+    "cache",
+] }
+
 [target.'cfg(windows)'.dependencies]
 # OS entropy for the workspace token: there is no `/dev/urandom` on Windows.
 getrandom = "0.2"

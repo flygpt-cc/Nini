@@ -10,6 +10,7 @@ mod commands;
 mod connectors;
 mod copy;
 mod db;
+mod db_migrate;
 mod http_util;
 mod import_window;
 mod lang;
