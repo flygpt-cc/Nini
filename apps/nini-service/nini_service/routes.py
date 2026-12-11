@@ -25,6 +25,7 @@ from nini_service.paging import InvalidCursor, decode_before, encode_session_cur
 from nini_service.relay import RelayError, RelayOffline
 from nini_service.restart_api import RESTART_CAPABILITY, restart_info
 from nini_service.runtime_stub import Runtime
+from nini_service.search_api import search_capabilities, search_status
 
 log = logging.getLogger("nini_service.routes")
 
@@ -956,6 +957,11 @@ async def info(request: Request) -> dict[str, Any]:
     # where the numbers would describe someone else's log).
     if insights_available(runtime):
         capabilities.append(INSIGHTS_CONTEXT)
+    # Transcript search (`GET /api/search`, §25). The bits follow what the live
+    # runtime can answer *right now* — index-backed (`fts5`), a LIKE/scan path,
+    # or nothing — so a client never advertises a search box against a 500 or
+    # guesses the mode/threshold. T670.
+    capabilities.extend(search_capabilities(runtime))
     # A capability must be advertised once. Several rules above append a bit the
     # base list already carries (background shell jobs are the historical case:
     # `shell.background` sits in the base list *and* the `shelljobs` guard used
@@ -1013,6 +1019,10 @@ async def info(request: Request) -> dict[str, Any]:
             "chars": int((runtime_info.get("identity") or {}).get("chars") or 0),
         },
         "capabilities": capabilities,
+        # Transcript search, as the runtime serves it *now* (§25.7, T670):
+        # `{available, mode, minChars, maxLimit}`. Computed per request, never
+        # cached, so a daemon that fell back to LIKE says so.
+        "search": search_status(runtime),
         "runtime": request.app.state.runtime_source,
         # Why an adapter fell back to the stub (null when nothing failed). Contract §25:
         # a degraded runtime must say so instead of pretending the agent is live.

@@ -2390,7 +2390,8 @@ GET /api/search?q=<关键词>&limit=<1..50>&cursor=<上一页的 cursor>   Autho
 - `messages.content`：它是同一段文本的镜像列（引擎写正文时同时写 part），再索引
   一遍等于把每句话存两次。真实库实测 19 270 条非空 `content` **全部**有对应的
   非空 text part，所以不漏内容；
-- `reasoning`：真实库上占 132 MB（正文只有 12 MB），且没有人翻历史找思考过程；
+- `reasoning`：默认不索引。真实库上它占 132.7 MB（正文只有 12 MB），且没有人翻历史找
+  思考过程；想要的人用 `NINI_SEARCH_INDEX_REASONING=1` 显式打开（§25.8，含实测代价）；
 - `tool` / `file`：没有 `text`。
 
 ### 25.2 索引与降级
@@ -2469,3 +2470,120 @@ FTS5 虚表 `search_parts_fts`（`tokenize='trigram'`），**首次打开时幂�
 - 跨机器聚合（一次只搜本 daemon 的库）；
 - 排序权重调优（bm25 原样，跨 part 类型不再加权）；
 - 客户端 SDK 封装（`nini-client` 尚无 `search` 方法，Web 直接打 HTTP）。
+
+### 25.7 `/api/info` 的搜索能力位与 `search` 对象（T670）
+
+客户端不该「先搜一次再猜」这台 daemon 能不能搜、走哪条路、最短几个字、`limit` 封顶多少。
+`GET /api/info` 因此多了两组**从真实状态算出来**的字段（不是常量抄写）：
+
+```json
+{
+  "capabilities": ["sessions", "…", "search", "search.cursor", "search.degraded"],
+  "search": { "available": true, "mode": "fts5", "minChars": 3, "maxLimit": 50 }
+}
+```
+
+能力位（沿用现有字符串风格，**都只在真的支持时才出现**）：
+
+| 位 | 语义 | 缺省含义 |
+| --- | --- | --- |
+| `search` | 本 daemon 会应答 `GET /api/search`（索引、LIKE 扫描、内存扫描或契约扫描皆可） | 没有可搜的语料（库里没有 `parts`） |
+| `search.cursor` | `cursor` 能翻页：应答实现接受 T669 的 `cursor` 关键字 | 只能取第一页；带 `cursor` 会回 `restarted: true` / `cursor_unsupported` |
+| `search.degraded` | 一页可能合法地是降级结果（`degraded: true` + `degradedReason`）——索引可用时是短于 `minChars` 的查询，无索引时是每一页 | 不会出现降级页 |
+| `search.recent` | **预留**：`GET /api/search/recent`（按时间翻页，T673）存在时才会出现 | 端点不存在，故现在任何 daemon 都不发这一位 |
+
+**归属（别让两张卡各写一半）**：`search` 对象的形状与上面这份能力位**词汇表**归 T670；
+`search.recent` 置不置 1 **只由「recent 端点是否存在」决定**——两道闸都在
+`nini_service.search_api`：`SEARCH_RECENT_ROUTE_READY`（T673 与路由同一提交里翻成 `True`）
+且运行时真的实现了 `search_recent`；任一不满足就不发这一位（现在两道都不满足）。
+因此这里**没有 `orders: ["recent","relevance"]` 之类第二个说法**：
+「能不能按时间搜」只有 `search.recent` 一个表达，`mode` 只描述 fts5/like 应答通道。
+
+`search` 对象（每个请求现算，不缓存）：
+
+| 字段 | 语义 |
+| --- | --- |
+| `available` | 是否有搜索能力（`false` 时能力位里不会出现任何 `search*`） |
+| `mode` | `"fts5"`＝本机 trigram 索引；`"like"`＝非索引路径（LIKE 扫描 / 内存 dict 扫描 / 适配器或契约扫描）；没有搜索能力时 `null` |
+| `minChars` | 走 LIKE 降级的长度阈值＝`nini_core.store.SEARCH_MIN_CHARS`（trigram 下限，当前 3）；**读同一处常量**，不是第二个数 |
+| `maxLimit` | `limit` 钳制上限＝`nini_service.search_api.SEARCH_MAX_LIMIT`（当前 50，与 `clamp_limit` 同一来源） |
+
+**老 daemon（0.5.0 及更早的发布版）没有 `search` 对象、也没有这几位能力位**，客户端按此降级：
+
+1. `search` 缺失或 `search.available !== true` → 不渲染「搜索全部」入口（或只给本地搜索）；
+2. 有 `search` 但 `mode === "like"` → 搜索照用，但别承诺「快/按相关度」，可提示「慢路径」；
+3. `minChars` 缺失 → 按 3 处理（老 daemon 的 trigram 下限也确实是 3）；`maxLimit` 缺失 → 按 50 处理再靠 `400`/钳制兜底；
+4. 能力位是**增量**的：老 daemon 的 `capabilities` 里没有 `search*` 不代表搜索一定不能用（它可能只是没声明），
+   所以「入口显不显示」的判据是 `search.available`（新）**或** `search` 位（旧），两者取或。
+
+### 25.8 reasoning 是否入索引：`NINI_SEARCH_INDEX_REASONING`（T672）
+
+索引的语料是 `parts` 里 `type IN (...)` 的行；默认 `('text')`，与 0.5.0 完全一致。
+`reasoning`（思考过程）默认**不进索引**。如果想要，显式打开：
+
+```
+NINI_SEARCH_INDEX_REASONING=1     # 1 / true / yes / on（大小写不敏感）
+```
+
+- **默认关闭**，任何拼写错误/空值/`0` 都保持默认（不会因为一个 typo 改变索引内容）；
+- 打开后：索引与 LIKE 降级路径的语料同步变成 `text` + `reasoning`（短查询不会看到两套答案）；
+  `nini_core.MemoryStore`（内存库，供测试和 `MemoryRuntime` 用）跟随同一开关，保证两套实现的
+  答案一致；daemon 的 in-process stub 没有索引，开关对它无意义；
+- **切换会让 `epoch` 变**：epoch 现在是 `"<flavor>:<built_upto>:<MAX(parts.rowid)>"`，
+  `flavor` 为 `text` / `text+reasoning`。只靠两个 rowid 数字看不出「语料换了」——完全重建后
+  `built_upto` 与 `MAX(rowid)` 可能碰巧相同，所以语料标签是 epoch 的一部分，旧游标一律
+  `restarted: true` + `index_changed`；
+- 切换是一次重启（开关在 store 构造时读一次）；索引会**自动重建**：`search_index_meta.flavor`
+  与当前语料不符时先清空 `search_parts_fts` 再回填，两个方向都对称（开→关也会把 reasoning 行清掉）；
+- 打开后索引体积与延迟代价见下表。实测环境：真实库 `~/.nini/nini.db` 的
+  `sqlite3.backup` 副本（753 会话 / 111 296 条消息 / 210 747 个 part），
+  Python 3.12 + SQLite 3.53.1（fts5 trigram），macOS 24 核；两种语料各用同一份副本、
+  同一批 14 条查询。
+
+| 语料（真实库 753 会话 / 111 296 条消息） | 索引行数 | FTS 索引字节 | 文件体积 | 首开耗时 |
+| --- | --- | --- | --- | --- |
+| 默认：`text`（19 273 个 part，12.0 MB 正文） | 19 270 | 75 677 696（75.7 MB） | 1.37 GB | 0.02 s（沿用已有索引） |
+| 打开：`text` + `reasoning`（+76 980 个 part，132.7 MB） | 96 244 | 587 702 272（587.7 MB） | 1.88 GB | 34.81 s（整库重建） |
+| 变化 | +76 974（+399%） | **+512 024 576（+676.6%）** | +513 MB（+37.5%） | — |
+
+延迟（每条查询 15 次、`limit=20` 第一页、预热后计时，单位 ms）：
+
+| 指标 | 默认（text） | 打开（+reasoning） | 变化 |
+| --- | --- | --- | --- |
+| 全部 210 次 p50 | 0.46 | 0.95 | +0.49 |
+| 全部 210 次 p95 | 8.05 | **447.18** | +439.13 |
+| 高频宽查询（`Let me` / `request`）p50 | 4.19 | 81.77 | +77.58 |
+| 同上 p95 | 8.58 | **549.67** | +541.09 |
+
+召回（命中**消息数**，按同一批关键词）：
+
+| 查询 | 默认 | 打开 | 变化 |
+| --- | --- | --- | --- |
+| `代码质量`（对照，几乎只在正文） | 12 | 12 | 0 |
+| `网关请求` | 3 | 4 | +1 |
+| `实现方式` | 19 | 28 | +9 |
+| `文件内容` | 23 | 37 | +14 |
+| `需要检查` | 3 | 22 | +19 |
+| `测试结果` | 23 | 54 | +31 |
+| `让我看看` | 0 | 62 | +62 |
+| `确认一下` | 75 | 146 | +71 |
+| `function` | 67 | 4 339 | +4 272 |
+| `should be` | 12 | 6 792 | +6 780 |
+| `request` | 488 | 6 178 | +5 690 |
+| `the user` | 39 | 12 201 | +12 162 |
+| `Let me` | 664 | **59 831** | +59 167 |
+
+**结论：默认不进索引（保持 0.5.0 行为）。** 依据三条实测：
+
+1. **体积**：索引 +512 MB（+676.6%），整个库 +37.5%；索引从「正文的 6.3 倍」变成
+   「正文的 49 倍」——132.7 MB 的思考过程被 trigram 放大成 512 MB 索引；
+2. **延迟**：高频宽查询 p50 4.19 → 81.77 ms、p95 8.58 → 549.67 ms（`Let me` 命中 6 万行，
+   `bm25` 要对整组排序）。日常短词不受影响，但最容易被用户试的那类「常见词」直接慢 20–60 倍；
+3. **召回**：增量几乎全是英文思考碎片（`Let me` 一条涨 59 167 条），中文查询只涨个位数到
+   几十条；同时高频思考词会把正文命中的 `bm25` 排名压下去（语料从 1.9 万篇变成 9.6 万篇，
+   IDF 被稀释）。换句话说，多付 6.8 倍索引体积，换来的是把「翻历史找答案」变成「搜到一堆
+   Let me」。
+
+想搜思考过程的人可以显式打开（代价是首开 ~35 s 重建、索引约大 7 倍）；这也正是它必须是
+**显式开关**、而不是默认值的原因。
+

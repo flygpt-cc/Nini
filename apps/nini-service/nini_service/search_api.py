@@ -33,6 +33,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Request
+from nini_core import store as _core_store
 
 from nini_service.errors import bad_request
 
@@ -44,6 +45,33 @@ router = APIRouter(prefix="/api")
 #: is useless, and a bigger one buys nothing the client can render.
 SEARCH_DEFAULT_LIMIT = 20
 SEARCH_MAX_LIMIT = 50
+
+#: The two answering modes a client sees in `/api/info` (T670). `fts5` means the
+#: page came from the daemon's own trigram index; `like` is the honest name for
+#: "not index-backed" (a LIKE scan, the in-memory store's substring walk, or a
+#: delegated/contract-scan runtime). There is no third value: a daemon without
+#: any search reports `mode: null` and `available: false` instead.
+#:
+#: **`mode` is not an ordering vocabulary.** "Can I page newest-first?" is a
+#: separate capability bit (`SEARCH_RECENT_CAPABILITY`), not a third mode and not
+#: an `orders` array — one question, one spelling, so a client can never read
+#: "available" from `/api/info` and then hit a 404 on a route that is not there.
+SEARCH_MODE_FTS5 = "fts5"
+SEARCH_MODE_LIKE = "like"
+
+#: Reserved capability string for a **time-ordered** page (`GET /api/search/recent`,
+#: T673). The vocabulary entry lives here from T670 on, but the bit is only
+#: advertised when the endpoint actually exists — see
+#: :func:`search_recent_supported`. Keeping the name in one place is what stops
+#: the `/api/info` card and the `/api/search/recent` card from each inventing
+#: half of the answer (T670 owns the shape + vocabulary; T673 owns the switch).
+SEARCH_RECENT_CAPABILITY = "search.recent"
+
+#: Belt and braces for the reservation above: **T673 flips this to `True` in the
+#: same change that routes `GET /api/search/recent`.** Even a runtime that
+#: happens to expose a `search_recent` method cannot make `/api/info` promise a
+#: route that is not there — the bit needs both gates.
+SEARCH_RECENT_ROUTE_READY = False
 
 #: Version tag inside the opaque cursor envelope. A payload from another format
 #: (`v` missing or different) is *not* a cursor of this one: it is reported as
@@ -326,6 +354,99 @@ async def search_transcript(
     return page
 
 
+def _search_path(runtime: Any) -> tuple[str | None, bool]:
+    """`(mode, paged)` for the path `GET /api/search` will actually take (T670).
+
+    Probed from the same attributes :func:`search_transcript` reads, so the
+    advertisement and the request cannot drift apart:
+
+    * a store with `search_mode == "fts5"` — the trigram index is up;
+    * a store answering `"like"` / `"memory"` — no usable index, but search
+      still works (LIKE scan / in-memory substring walk);
+    * a store answering `"unavailable"` — no `parts` table: nothing to search;
+    * no store at all (adapter / stub runtime) — the page comes from the
+      runtime's own `search_messages`, or from the bounded contract scan when
+      it has none. Neither is this daemon's index, so the mode is `like`.
+    * `paged` is the T669 question: does that implementation accept a cursor?
+    """
+    store = getattr(runtime, "store", None)
+    pager = getattr(store, "search_messages", None)
+    if callable(pager):
+        state = getattr(store, "search_mode", None)
+        paged = _accepts_cursor(pager)
+        if state == "unavailable":
+            return None, paged
+        return (SEARCH_MODE_FTS5 if state == SEARCH_MODE_FTS5 else SEARCH_MODE_LIKE), paged
+    searcher = getattr(runtime, "search_messages", None)
+    if callable(searcher):
+        return SEARCH_MODE_LIKE, _accepts_cursor(searcher)
+    if callable(getattr(runtime, "list_sessions", None)) and callable(
+        getattr(runtime, "list_messages", None)
+    ):
+        # The bounded contract scan still answers (`degradedReason:
+        # contract_scan`), so search exists — it just never touches an index.
+        return SEARCH_MODE_LIKE, False
+    return None, False
+
+
+def search_status(runtime: Any) -> dict[str, Any]:
+    """`GET /api/info`'s `search` object, computed from the live runtime (T670).
+
+    A client should not have to try a search and guess: `mode` says which path
+    will answer, `minChars` is the trigram floor below which even an index-backed
+    daemon degrades to LIKE, and `maxLimit` is the `limit` clamp the route
+    applies. The two numbers are **read from the code that enforces them**
+    (`nini_core.store.SEARCH_MIN_CHARS`, this module's `SEARCH_MAX_LIMIT`) at
+    call time — never re-typed here, so they cannot drift from the behaviour.
+    """
+    mode, _ = _search_path(runtime)
+    return {
+        "available": mode is not None,
+        "mode": mode,
+        # The store owns the trigram floor; a hard-coded copy here would be a
+        # second truth that silently keeps advertising a stale threshold.
+        "minChars": int(_core_store.SEARCH_MIN_CHARS),
+        "maxLimit": int(SEARCH_MAX_LIMIT),
+    }
+
+
+def search_recent_supported(runtime: Any) -> bool:
+    """Is a newest-first search page served on this daemon? (T673, reserved)
+
+    The vocabulary bit (`SEARCH_RECENT_CAPABILITY`) exists from T670 on, but it
+    must never be advertised before the endpoint does: "info says yes, the
+    request 404s" is exactly the drift this reservation prevents. Two gates, both
+    off today — `SEARCH_RECENT_ROUTE_READY` (T673 flips it with the route) and a
+    runtime that actually serves `search_recent`.
+    """
+    if not SEARCH_RECENT_ROUTE_READY:
+        return False
+    return callable(getattr(runtime, "search_recent", None))
+
+
+def search_capabilities(runtime: Any) -> list[str]:
+    """The `search*` capability strings `GET /api/info` may advertise (T670).
+
+    Nothing is advertised unconditionally: a daemon with no searchable corpus
+    (`unavailable`) advertises none of them. `search.cursor` follows the T669
+    paging support of the answering implementation; `search.degraded` means a
+    page may legitimately come back `degraded: true` with a `degradedReason`
+    (queries shorter than `minChars` on an indexed daemon, every page on a
+    non-indexed one), so a client may render the "slow path" hint.
+    `search.recent` is reserved and stays absent until the route exists.
+    """
+    mode, paged = _search_path(runtime)
+    if mode is None:
+        return []
+    bits = ["search"]
+    if paged:
+        bits.append("search.cursor")
+    bits.append("search.degraded")
+    if search_recent_supported(runtime):
+        bits.append(SEARCH_RECENT_CAPABILITY)
+    return bits
+
+
 @router.get("/search")
 async def search(
     request: Request,
@@ -376,10 +497,16 @@ __all__ = [
     "SEARCH_CURSOR_VERSION",
     "SEARCH_DEFAULT_LIMIT",
     "SEARCH_MAX_LIMIT",
+    "SEARCH_MODE_FTS5",
+    "SEARCH_MODE_LIKE",
+    "SEARCH_RECENT_CAPABILITY",
     "clamp_limit",
     "decode_cursor",
     "encode_cursor",
     "router",
+    "search_capabilities",
+    "search_recent_supported",
+    "search_status",
     "search_transcript",
     "snippet",
 ]

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import pytest
 from nini_core.store import (
+    SEARCH_FLAVOR_REASONING,
+    SEARCH_FLAVOR_TEXT,
     SEARCH_LIMIT_MAX,
     SEARCH_MESSAGES_LIKE_SQL,
     SEARCH_MESSAGES_SQL,
@@ -25,6 +27,7 @@ from nini_core.store import (
     _merge_search_hits,
     _search_like_pattern,
     _search_phrase,
+    search_index_reasoning,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -141,8 +144,8 @@ async def test_without_fts5_the_store_degrades_to_like(tmp_path, monkeypatch) ->
     store = await make_store(tmp_path)
     await store.close()
     monkeypatch.setattr(
-        "nini_core.store._SEARCH_DDL",
-        ("CREATE VIRTUAL TABLE search_parts_fts USING not_a_module(body)",),
+        "nini_core.store._search_ddl",
+        lambda reasoning: ("CREATE VIRTUAL TABLE search_parts_fts USING not_a_module(body)",),
     )
     degraded = SqliteStore(tmp_path / "store.db")
     await degraded.open()
@@ -378,3 +381,144 @@ async def test_limit_bounds_are_stable() -> None:
     assert (await store.search_messages("x", 1000))["items"] == []
     assert SEARCH_LIMIT_MAX == 50
     await store.close()
+
+
+# ------------------------------------------------- T672: reasoning in the index
+async def test_reasoning_joins_the_index_only_when_asked(tmp_path) -> None:
+    """The switch's two sides: default corpus = `text`, opt-in adds `reasoning`."""
+    default = await make_store(tmp_path / "off")
+    await default.upsert_part(part("p1", "这是推理过程 chain", kind="reasoning"))
+    await default.upsert_part(part("p2", "这是最终答复 answer", kind="text"))
+    assert default.index_reasoning is False
+    assert (await default.search_messages("推理过程", 10))["items"] == []
+    assert len((await default.search_messages("最终答复", 10))["items"]) == 1
+    rows = await default.db.execute(
+        "SELECT COUNT(*) FROM search_parts_fts WHERE body LIKE '%推理过程%'"
+    )
+    assert (await rows.fetchone())[0] == 0, "no reasoning row in the FTS table"
+    await default.close()
+
+    opt_in = SqliteStore(tmp_path / "on" / "store.db", index_reasoning=True)
+    await opt_in.open()
+    await opt_in.insert_session(SESSION)
+    await opt_in.insert_message(
+        {
+            "id": "msg_1",
+            "session": "ses_1",
+            "role": "user",
+            "content": "",
+            "created_at": "2026-12-02T00:00:00+00:00",
+        }
+    )
+    await opt_in.upsert_part(part("p1", "这是推理过程 chain", kind="reasoning"))
+    await opt_in.upsert_part(part("p2", "这是最终答复 answer", kind="text"))
+    assert opt_in.index_reasoning is True
+    assert len((await opt_in.search_messages("推理过程", 10))["items"]) == 1
+    assert len((await opt_in.search_messages("最终答复", 10))["items"]) == 1
+    rows = await opt_in.db.execute(
+        "SELECT COUNT(*) FROM search_parts_fts WHERE body LIKE '%推理过程%'"
+    )
+    assert (await rows.fetchone())[0] == 1, "the reasoning part is indexed when on"
+    # The LIKE (short-query) path must answer from the same corpus, or a 2-char
+    # query would silently disagree with the indexed one.
+    short = await opt_in.search_messages("推理", 10)
+    assert short["degraded"] is True and short["degraded_reason"] == "short_query"
+    assert len(short["items"]) == 1
+    await opt_in.close()
+
+
+async def test_flipping_the_switch_rebuilds_and_moves_the_epoch(tmp_path) -> None:
+    """A cursor from the other corpus must not be resumed (T669 × T672)."""
+    path = tmp_path / "store.db"
+    off = SqliteStore(path)
+    await off.open()
+    await off.insert_session(SESSION)
+    for index in range(4):
+        await off.insert_message(
+            {
+                "id": f"msg_{index}",
+                "session": "ses_1",
+                "role": "user",
+                "content": "",
+                "created_at": "2026-12-02T00:00:00+00:00",
+            }
+        )
+        await off.upsert_part(
+            part(f"pt{index}", f"共同正文 部署验收 {index}", message_id=f"msg_{index}")
+        )
+        await off.upsert_part(
+            part(
+                f"pr{index}",
+                f"思考过程 needle {index}",
+                kind="reasoning",
+                message_id=f"msg_{index}",
+            )
+        )
+    first = await off.search_messages("共同正文", 2)
+    assert first["has_more"] is True and first["cursor"] is not None
+    epoch_off = await off._search_epoch()
+    assert epoch_off.startswith(f"{SEARCH_FLAVOR_TEXT}:")
+    # The default corpus cannot see the reasoning rows.
+    assert (await off.search_messages("思考过程", 10))["items"] == []
+    await off.close()
+
+    on = SqliteStore(path, index_reasoning=True)
+    await on.open()
+    epoch_on = await on._search_epoch()
+    assert epoch_on != epoch_off, "the corpus tag is part of the epoch"
+    assert epoch_on.startswith(f"{SEARCH_FLAVOR_REASONING}:")
+    # The rebuild covered the previously-excluded rows...
+    hits = await on.search_messages("思考过程", 10)
+    assert len(hits["items"]) == 4
+    # ...and the cursor issued over the text-only corpus is not a page of this one.
+    stale = await on.search_messages("共同正文", 2, cursor=first["cursor"])
+    assert (stale["restarted"], stale["restart_reason"]) == (True, "index_changed")
+    meta = await on.db.execute("SELECT flavor FROM search_index_meta WHERE source='parts'")
+    assert (await meta.fetchone())[0] == SEARCH_FLAVOR_REASONING
+    await on.close()
+
+    # Flipping back must not keep the reasoning rows: the rebuild is symmetric.
+    back = SqliteStore(path)
+    await back.open()
+    epoch_back = await back._search_epoch()
+    assert epoch_back.startswith(f"{SEARCH_FLAVOR_TEXT}:") and epoch_back != epoch_on
+    assert (await back.search_messages("思考过程", 10))["items"] == []
+    assert len((await back.search_messages("共同正文", 10))["items"]) == 4
+    await back.close()
+
+
+async def test_the_switch_is_read_from_the_documented_environment_variable(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.delenv("NINI_SEARCH_INDEX_REASONING", raising=False)
+    assert search_index_reasoning() is False
+    assert SqliteStore(tmp_path / "a.db").index_reasoning is False
+    for value in ("1", "true", "YES", " on "):
+        monkeypatch.setenv("NINI_SEARCH_INDEX_REASONING", value)
+        assert search_index_reasoning() is True
+        assert SqliteStore(tmp_path / "b.db").index_reasoning is True
+    for value in ("", "0", "off", "no", "reasoning"):
+        monkeypatch.setenv("NINI_SEARCH_INDEX_REASONING", value)
+        assert search_index_reasoning() is False
+
+
+async def test_memory_store_honours_the_same_switch_and_epoch(tmp_path) -> None:
+    off = MemoryStore()
+    await off.open()
+    await off.insert_session(SESSION)
+    await off.insert_message(
+        {"id": "msg_1", "session": "ses_1", "role": "user", "content": "", "created_at": "x"}
+    )
+    await off.upsert_part(part("p1", "内存推理过程", kind="reasoning"))
+    assert (await off.search_messages("内存推理", 10))["items"] == []
+    await off.close()
+
+    on = MemoryStore(index_reasoning=True)
+    await on.open()
+    await on.insert_session(SESSION)
+    await on.insert_message(
+        {"id": "msg_1", "session": "ses_1", "role": "user", "content": "", "created_at": "x"}
+    )
+    await on.upsert_part(part("p1", "内存推理过程", kind="reasoning"))
+    assert len((await on.search_messages("内存推理", 10))["items"]) == 1
+    await on.close()

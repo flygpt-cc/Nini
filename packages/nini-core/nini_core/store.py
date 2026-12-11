@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -322,10 +323,12 @@ _REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
 # both columns would double the index for the same sentence. So the index
 # follows `parts` only.
 #
-# `reasoning` parts are excluded on purpose: they are the biggest text class on
+# `reasoning` parts are excluded by default: they are the biggest text class on
 # real data (132 MB against 12 MB of answers) and a chain-of-thought is not
-# something a user searches their history for. `tool`/`file` parts carry no
-# `text` at all.
+# something a user searches their history for. `NINI_SEARCH_INDEX_REASONING=1`
+# (`SqliteStore(index_reasoning=True)`) widens the corpus to `text` +
+# `reasoning` for anyone who does want it; docs/API.md §25.8 has the measured
+# size/latency/recall cost. `tool`/`file` parts carry no `text` at all.
 #
 # The index is FTS5 with the **trigram** tokenizer (SQLite 3.34+), the only
 # built-in tokenizer that matches substrings of CJK text: `unicode61` treats a
@@ -335,56 +338,101 @@ _REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
 # like a SQLite build without fts5.
 # ---------------------------------------------------------------------------
 
-#: FTS5 table + maintenance triggers, created on every open (`IF NOT EXISTS`).
-#: The rowid of an indexed row **is** the `parts.rowid`, so a write, an upsert
-#: (`ON CONFLICT(id) DO UPDATE`) and a delete each touch exactly one index row,
-#: and the join back to `parts` for the hit's metadata is a rowid lookup.
-_SEARCH_DDL: tuple[str, ...] = (
+#: Switch for T672. Off unless set to an explicit truthy value — a typo must not
+#: silently change what the index contains (and therefore what a search finds).
+SEARCH_INDEX_REASONING_ENV = "NINI_SEARCH_INDEX_REASONING"
+
+#: The corpus definition, as a stable tag. It is written into the bookkeeping row
+#: and into the cursor `epoch`: flipping the switch changes the set of indexed
+#: documents, so an old cursor must be rejected (`index_changed`) instead of
+#: resuming over a corpus it was never computed against (T669 + T672).
+SEARCH_FLAVOR_TEXT = "text"
+SEARCH_FLAVOR_REASONING = "text+reasoning"
+
+
+def search_index_reasoning(environ: Mapping[str, str] | None = None) -> bool:
+    """Does the environment ask for `reasoning` parts in the index? (T672)
+
+    `1` / `true` / `yes` / `on` (case-insensitive) turns it on; unset, empty,
+    `0` and anything unrecognised keep the 0.5.0 default (text only). The switch
+    is read once per store, at construction — flipping it is a restart, which is
+    also what makes the cursor epoch change.
     """
-    CREATE VIRTUAL TABLE IF NOT EXISTS search_parts_fts USING fts5(
-        body,
-        tokenize='trigram'
+    source = os.environ if environ is None else environ
+    raw = (source.get(SEARCH_INDEX_REASONING_ENV) or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _search_type_sql(reasoning: bool) -> str:
+    """The indexed `parts.type` set as an SQL literal list (never user input)."""
+    return "'text','reasoning'" if reasoning else "'text'"
+
+
+def _search_ddl(reasoning: bool = False) -> tuple[str, ...]:
+    """FTS5 table, bookkeeping and sync triggers for one corpus definition.
+
+    The rowid of an indexed row **is** the `parts.rowid`, so a write, an upsert
+    (`ON CONFLICT(id) DO UPDATE`) and a delete each touch exactly one index row,
+    and the join back to `parts` for the hit's metadata is a rowid lookup.
+
+    The triggers are dropped and recreated on every open because the type
+    predicate is part of what "the index" means: a daemon that flips the
+    reasoning switch must not keep indexing the old type set through a trigger
+    created by `IF NOT EXISTS`.
+    """
+    types = _search_type_sql(reasoning)
+    return (
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS search_parts_fts USING fts5(
+            body,
+            tokenize='trigram'
+        )
+        """,
+        # Back-fill bookkeeping: the highest `parts.rowid` already indexed, so a
+        # re-open only catches up on rows written while the index was absent.
+        # `flavor` records the corpus those rows were selected with.
+        """
+        CREATE TABLE IF NOT EXISTS search_index_meta (
+            source     TEXT PRIMARY KEY,
+            built_upto INTEGER NOT NULL DEFAULT 0,
+            built_at   TEXT,
+            flavor     TEXT
+        )
+        """,
+        "DROP TRIGGER IF EXISTS parts_search_insert",
+        # One trigger per event, and the update is a *single* statement: two
+        # triggers would fire in an unspecified order, and an insert that runs
+        # before its delete collides with the existing rowid (`constraint failed`).
+        f"""
+        CREATE TRIGGER parts_search_insert AFTER INSERT ON parts
+        WHEN new.type IN ({types}) AND new.text IS NOT NULL AND length(new.text) > 0
+        BEGIN
+            INSERT INTO search_parts_fts(rowid, body) VALUES (new.rowid, new.text);
+        END
+        """,
+        "DROP TRIGGER IF EXISTS parts_search_update",
+        f"""
+        CREATE TRIGGER parts_search_update
+        AFTER UPDATE OF text, type ON parts
+        BEGIN
+            DELETE FROM search_parts_fts WHERE rowid = old.rowid;
+            INSERT INTO search_parts_fts(rowid, body) SELECT new.rowid, new.text
+             WHERE new.type IN ({types}) AND new.text IS NOT NULL AND length(new.text) > 0;
+        END
+        """,
+        "DROP TRIGGER IF EXISTS parts_search_delete",
+        """
+        CREATE TRIGGER parts_search_delete AFTER DELETE ON parts
+        BEGIN
+            DELETE FROM search_parts_fts WHERE rowid = old.rowid;
+        END
+        """,
     )
-    """,
-    # Back-fill bookkeeping: the highest `parts.rowid` already indexed, so a
-    # re-open only catches up on rows written while the index was absent.
-    """
-    CREATE TABLE IF NOT EXISTS search_index_meta (
-        source     TEXT PRIMARY KEY,
-        built_upto INTEGER NOT NULL DEFAULT 0,
-        built_at   TEXT
-    )
-    """,
-    # One trigger per event, and the update is a *single* statement: two
-    # triggers would fire in an unspecified order, and an insert that runs
-    # before its delete collides with the existing rowid (`constraint failed`).
-    """
-    CREATE TRIGGER IF NOT EXISTS parts_search_insert AFTER INSERT ON parts
-    WHEN new.type = 'text' AND new.text IS NOT NULL AND length(new.text) > 0
-    BEGIN
-        INSERT INTO search_parts_fts(rowid, body) VALUES (new.rowid, new.text);
-    END
-    """,
-    """
-    CREATE TRIGGER IF NOT EXISTS parts_search_update
-    AFTER UPDATE OF text, type ON parts
-    BEGIN
-        DELETE FROM search_parts_fts WHERE rowid = old.rowid;
-        INSERT INTO search_parts_fts(rowid, body) SELECT new.rowid, new.text
-         WHERE new.type = 'text' AND new.text IS NOT NULL AND length(new.text) > 0;
-    END
-    """,
-    """
-    CREATE TRIGGER IF NOT EXISTS parts_search_delete AFTER DELETE ON parts
-    BEGIN
-        DELETE FROM search_parts_fts WHERE rowid = old.rowid;
-    END
-    """,
-)
+
 
 #: Source table of the index and its bookkeeping key in `search_index_meta`.
 SEARCH_SOURCE = "parts"
-#: The virtual table itself (also spelled out in `_SEARCH_DDL`).
+#: The virtual table itself (also spelled out in `_search_ddl`).
 SEARCH_FTS_TABLE = "search_parts_fts"
 #: The indexed statement. Parameters: `?1` the MATCH phrase, `?2`/`?3` the
 #: keyset anchor (rank, rowid; both NULL on a first page), `?4` the row cap.
@@ -442,7 +490,10 @@ SELECT session, message_id, body, rank, rowid
 #: ranking — its keyset is `parts.rowid` alone, descending. The
 #: `ROW_NUMBER()` representative is the message's **newest** matching part, which
 #: keeps the LIKE cursor consistent with the `rowid DESC` order.
-SEARCH_MESSAGES_LIKE_SQL = """
+#:
+#: `{types}` is the corpus's `parts.type` literal list (`_search_type_sql`), so a
+#: daemon that indexes reasoning degrades to exactly the same set of documents.
+_SEARCH_MESSAGES_LIKE_TEMPLATE = """
 WITH matched AS (
     SELECT session AS session,
            message_id AS message_id,
@@ -450,7 +501,7 @@ WITH matched AS (
            0.0 AS rank,
            rowid AS rowid
       FROM parts
-     WHERE type = 'text' AND text LIKE ?1 ESCAPE '\\'
+     WHERE type IN ({types}) AND text LIKE ?1 ESCAPE '\\'
 ),
 best AS (
     SELECT session, message_id, body, rank, rowid,
@@ -464,6 +515,14 @@ SELECT session, message_id, body, rank, rowid
  ORDER BY rowid DESC
  LIMIT ?4
 """
+
+
+def search_like_sql(reasoning: bool = False) -> str:
+    """The LIKE/downgrade page statement for one corpus definition."""
+    return _SEARCH_MESSAGES_LIKE_TEMPLATE.format(types=_search_type_sql(reasoning))
+
+
+SEARCH_MESSAGES_LIKE_SQL = search_like_sql(False)
 
 #: Trigram queries shorter than this cannot use the index (SQLite floor).
 SEARCH_MIN_CHARS = 3
@@ -1123,12 +1182,24 @@ class SqliteStore:
     #: History survives a process restart (the `/consolelog` page says "db").
     persistent = True
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, index_reasoning: bool | None = None) -> None:
         self.path = Path(path).expanduser()
         self._db: aiosqlite.Connection | None = None
         #: How `search_messages` answers: `"fts5"` once the index is up,
         #: `"like"` when this build's SQLite cannot create it. Filled by `open`.
         self.search_mode = "unavailable"
+        #: Whether the index also holds `reasoning` parts (T672). Read from
+        #: `NINI_SEARCH_INDEX_REASONING` unless the constructor says otherwise;
+        #: fixed for the lifetime of this store, because the corpus it describes
+        #: is baked into the index rows and the cursor epoch.
+        self.index_reasoning = (
+            search_index_reasoning() if index_reasoning is None else bool(index_reasoning)
+        )
+
+    @property
+    def search_flavor(self) -> str:
+        """The corpus tag written to `search_index_meta` and the cursor epoch."""
+        return SEARCH_FLAVOR_REASONING if self.index_reasoning else SEARCH_FLAVOR_TEXT
 
     # -- lifecycle ---------------------------------------------------------
     async def open(self) -> None:
@@ -1233,14 +1304,28 @@ class SqliteStore:
             self.search_mode = "unavailable"
             return
         try:
-            for statement in _SEARCH_DDL:
+            for statement in _search_ddl(self.index_reasoning):
                 await self.db.execute(statement)
+            await self._ensure_search_meta_flavor()
         except sqlite3.OperationalError as exc:  # no fts5 / no trigram tokenizer
             log.warning("search index unavailable (%s); /api/search uses LIKE", exc)
             self.search_mode = "like"
             return
         self.search_mode = "fts5"
         await self._backfill_search_index()
+
+    async def _ensure_search_meta_flavor(self) -> None:
+        """Add `search_index_meta.flavor` to a database created before T672.
+
+        `CREATE TABLE IF NOT EXISTS` leaves an existing table alone, so an
+        upgraded file keeps its three columns; the guard is one pragma, and the
+        `ALTER` runs once. A missing value means "built by a text-only daemon"
+        (see :meth:`_backfill_search_index`).
+        """
+        cursor = await self.db.execute("PRAGMA table_info(search_index_meta)")
+        columns = {str(row[1]) for row in await cursor.fetchall()}
+        if "flavor" not in columns:
+            await self.db.execute("ALTER TABLE search_index_meta ADD COLUMN flavor TEXT")
 
     async def _has_table(self, name: str) -> bool:
         cursor = await self.db.execute(
@@ -1255,12 +1340,24 @@ class SqliteStore:
         exists but holds no row while the meta claims a build means somebody
         dropped it, and that also restarts from zero — both checks are one
         `LIMIT 1` probe, never a `COUNT(*)` over the index.
+
+        `flavor` decides *what* is covered: a row written under the other corpus
+        definition (the reasoning switch was flipped) does not describe this one,
+        so the index is wiped and rebuilt. A missing flavor is a pre-T672 build,
+        which only ever indexed `text` — adopting it is safe for the default
+        flavor, and triggers the rebuild when reasoning was just turned on.
         """
+        flavor = self.search_flavor
+        types = _search_type_sql(self.index_reasoning)
         cursor = await self.db.execute(
-            "SELECT built_upto FROM search_index_meta WHERE source=?", (SEARCH_SOURCE,)
+            "SELECT built_upto, flavor FROM search_index_meta WHERE source=?", (SEARCH_SOURCE,)
         )
         row = await cursor.fetchone()
         built = int(row[0]) if row else 0
+        stored_flavor = str(row[1]) if row is not None and row[1] else SEARCH_FLAVOR_TEXT
+        if row is not None and stored_flavor != flavor:
+            await self.db.execute(f"DELETE FROM {SEARCH_FTS_TABLE}")
+            built = 0
         if built:
             cursor = await self.db.execute(f"SELECT 1 FROM {SEARCH_FTS_TABLE} LIMIT 1")
             if await cursor.fetchone() is None:
@@ -1276,22 +1373,26 @@ class SqliteStore:
             await self.db.execute(
                 f"INSERT OR REPLACE INTO {SEARCH_FTS_TABLE}(rowid, body)"
                 f" SELECT rowid, text FROM {SEARCH_SOURCE}"
-                " WHERE rowid > ? AND rowid <= ? AND type = 'text'"
+                f" WHERE rowid > ? AND rowid <= ? AND type IN ({types})"
                 "   AND text IS NOT NULL AND length(text) > 0",
                 (built, upper),
             )
             built = upper
         await self.db.execute(
-            "INSERT OR REPLACE INTO search_index_meta(source, built_upto, built_at)"
-            " VALUES(?, ?, ?)",
-            (SEARCH_SOURCE, top, to_iso(datetime.now(UTC))),
+            "INSERT OR REPLACE INTO search_index_meta(source, built_upto, built_at, flavor)"
+            " VALUES(?, ?, ?, ?)",
+            (SEARCH_SOURCE, top, to_iso(datetime.now(UTC)), flavor),
         )
 
     async def _search_epoch(self) -> str:
-        """The index high-water mark a cursor is pinned to (T669).
+        """The index high-water mark a cursor is pinned to (T669, T672).
 
-        Two numbers, because neither alone is enough:
+        Three numbers, because none alone is enough:
 
+        * the **corpus flavor** (`text` / `text+reasoning`) — flipping the
+          reasoning switch changes which parts are indexed without moving any
+          rowid, so a rebuild that lands on the same `(built_upto, MAX(rowid))`
+          must still invalidate a cursor computed over the other corpus.
         * `search_index_meta.built_upto` — the highest `parts.rowid` the
           **back-fill** has covered. It moves when the index is (re)built, so a
           cursor issued before a rebuild cannot be resumed after it.
@@ -1322,7 +1423,7 @@ class SqliteStore:
         cursor = await self.db.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {SEARCH_SOURCE}")
         row = await cursor.fetchone()
         top = int(row[0]) if row else 0
-        return f"{built}:{top}"
+        return f"{self.search_flavor}:{built}:{top}"
 
     async def _search_rows(self, sql: str, params: tuple[Any, ...]) -> list[Any]:
         cursor = await self.db.execute(sql, params)
@@ -1438,7 +1539,7 @@ class SqliteStore:
                 use_index = False
         if not use_index:
             page_params = (_search_like_pattern(needle), after_rank, after_rowid, capped + 1)
-            rows = await self._search_rows(SEARCH_MESSAGES_LIKE_SQL, page_params)
+            rows = await self._search_rows(search_like_sql(self.index_reasoning), page_params)
 
         items, has_more, last_key = _page_search_rows(rows, capped)
         next_cursor: SearchCursor | None = None
@@ -2666,7 +2767,13 @@ class MemoryStore:
     #: no index to be degraded from (`SqliteStore` reports `fts5`/`like`).
     search_mode = "memory"
 
-    def __init__(self) -> None:
+    def __init__(self, *, index_reasoning: bool | None = None) -> None:
+        #: Same T672 switch as :class:`SqliteStore`, resolved the same way: the
+        #: double has no index, but it must agree with the real store about what
+        #: the corpus *is* or the two answer different questions.
+        self.index_reasoning = (
+            search_index_reasoning() if index_reasoning is None else bool(index_reasoning)
+        )
         self.sessions: dict[str, dict[str, Any]] = {}
         self.messages: dict[str, dict[str, Any]] = {}
         self.parts: dict[str, dict[str, Any]] = {}
@@ -3138,7 +3245,12 @@ class MemoryStore:
         if not needle:
             return empty
         mode = self.search_mode
-        epoch = f"0:{len(self._part_order)}"
+        # The flavor is part of the epoch for the same reason the sqlite store
+        # carries it (T672): flipping the switch changes the corpus without
+        # moving any part, so an old cursor must not be resumed over it.
+        flavor = SEARCH_FLAVOR_REASONING if self.index_reasoning else SEARCH_FLAVOR_TEXT
+        epoch = f"{flavor}:0:{len(self._part_order)}"
+        accepted = ("text", "reasoning") if self.index_reasoning else ("text",)
         restarted = False
         restart_reason = None
         after_rowid: int | None = None
@@ -3161,7 +3273,7 @@ class MemoryStore:
         for position, part_id in enumerate(reversed(self._part_order), start=1):
             rowid = len(self._part_order) - position + 1
             part = self.parts[part_id]
-            if part.get("type") != "text":
+            if part.get("type") not in accepted:
                 continue
             text = part.get("text")
             if not isinstance(text, str) or not text:

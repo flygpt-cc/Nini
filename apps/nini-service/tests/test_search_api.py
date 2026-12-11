@@ -243,8 +243,10 @@ def test_index_failure_degrades_instead_of_500(
     store_module = pytest.importorskip("nini_core.store")
     monkeypatch.setattr(
         store_module,
-        "_SEARCH_DDL",
-        ("CREATE VIRTUAL TABLE search_parts_fts USING definitely_not_fts5(body)",),
+        "_search_ddl",
+        lambda reasoning: (
+            "CREATE VIRTUAL TABLE search_parts_fts USING definitely_not_fts5(body)",
+        ),
     )
 
     async def scenario() -> None:
@@ -789,3 +791,178 @@ def asyncio_run(coroutine: Any) -> None:
     import asyncio
 
     asyncio.run(coroutine)
+
+
+# ------------------------------------------------- T670: the `/api/info` bits
+def test_info_advertises_the_index_and_its_floor(tmp_path: Path, workspace: Path) -> None:
+    """`search` describes the *live* index: fts5, the trigram floor, the clamp.
+
+    The two numbers are asserted against the modules that enforce them (not
+    against a literal here), which is what keeps this contract honest when
+    either constant moves.
+    """
+    store_module = pytest.importorskip("nini_core.store")
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            assert runtime.store.search_mode == "fts5"
+            body = (await api.get("/api/info")).json()
+            assert body["search"] == {
+                "available": True,
+                "mode": "fts5",
+                "minChars": store_module.SEARCH_MIN_CHARS,
+                "maxLimit": SEARCH_MAX_LIMIT,
+            }
+            caps = body["capabilities"]
+            assert {"search", "search.cursor", "search.degraded"} <= set(caps)
+
+    asyncio_run(scenario())
+
+
+def test_info_reads_the_constants_it_advertises(
+    tmp_path: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Move the constants and `/api/info` moves with them — one source of truth.
+
+    If the route ever re-typed `3`/`50` (or copied them at import time), this
+    test turns red and the advertisement is exposed as a second truth.
+    """
+    store_module = pytest.importorskip("nini_core.store")
+    import nini_service.search_api as search_api_module
+
+    monkeypatch.setattr(store_module, "SEARCH_MIN_CHARS", 7)
+    monkeypatch.setattr(search_api_module, "SEARCH_MAX_LIMIT", 33)
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, _runtime):
+            body = (await api.get("/api/info")).json()
+            assert body["search"]["minChars"] == 7
+            assert body["search"]["maxLimit"] == 33
+
+    asyncio_run(scenario())
+
+
+def test_info_reports_like_when_the_index_cannot_be_built(
+    tmp_path: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No fts5 (or no trigram): the daemon says `like`, and says it can degrade."""
+    monkeypatch.setattr(
+        "nini_core.store._search_ddl",
+        lambda reasoning: ("CREATE VIRTUAL TABLE search_parts_fts USING not_a_module(body)",),
+    )
+
+    async def scenario() -> None:
+        async with core_harness(workspace, tmp_path / "home") as (api, runtime):
+            assert runtime.store.search_mode == "like"
+            body = (await api.get("/api/info")).json()
+            assert body["search"]["available"] is True
+            assert body["search"]["mode"] == "like"
+            caps = body["capabilities"]
+            # The LIKE path still pages (keyset on `parts.rowid`), so cursor is
+            # advertised; every page is degraded, so is `search.degraded`.
+            assert {"search", "search.cursor", "search.degraded"} <= set(caps)
+
+    asyncio_run(scenario())
+
+
+def test_info_reports_no_search_when_there_is_no_corpus(tmp_path: Path, workspace: Path) -> None:
+    """A database without `parts` has nothing to search — and says so."""
+    store_module = pytest.importorskip("nini_core.store")
+    db_path = tmp_path / "home" / "nini.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    async def strip_parts() -> None:
+        store = store_module.SqliteStore(db_path)
+        await store.open()
+        await store.close()
+        # What a hand-built / pre-v1 file looks like: schema stamped current,
+        # no `parts` table (`search_mode` becomes `unavailable` on the next open).
+        import aiosqlite
+
+        async with aiosqlite.connect(str(db_path)) as db:
+            await db.execute("DROP TABLE IF EXISTS parts")
+            await db.commit()
+
+    asyncio_run(strip_parts())
+
+    async def scenario() -> None:
+        core_api = pytest.importorskip("nini_core.api")
+        runtime = core_api.SqliteRuntime(db_path=db_path, workspace=workspace)
+        settings = Settings(
+            home=tmp_path / "home", workspace=workspace, watch_files=False, e2e="off"
+        )
+        app = create_app(settings=settings, runtime=runtime)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://nini.test",
+                headers={"Authorization": f"Bearer {app.state.token}"},
+            ) as api:
+                assert runtime.store.search_mode == "unavailable"
+                body = (await api.get("/api/info")).json()
+                assert body["search"]["available"] is False
+                assert body["search"]["mode"] is None
+                caps = body["capabilities"]
+                assert not [bit for bit in caps if bit == "search" or bit.startswith("search.")]
+
+    asyncio_run(scenario())
+
+
+def test_stub_daemon_advertises_search_but_not_cursor_paging(client: TestClient) -> None:
+    """The stub answers search from its dicts (2-arg): no cursor, still search.
+
+    An adapter runtime is the same story — `search_messages` without the T669
+    `cursor` keyword cannot be paged, so the daemon must not advertise it.
+    """
+    body = client.get("/api/info").json()
+    assert body["search"] == {
+        "available": True,
+        "mode": "like",
+        "minChars": pytest.importorskip("nini_core.store").SEARCH_MIN_CHARS,
+        "maxLimit": SEARCH_MAX_LIMIT,
+    }
+    caps = body["capabilities"]
+    assert "search" in caps and "search.degraded" in caps
+    assert "search.cursor" not in caps
+
+
+# ---------------------------------- T673 reservation: `search.recent` vocabulary
+def test_search_recent_is_reserved_and_off_without_the_endpoint(client: TestClient) -> None:
+    """The bit exists in the vocabulary but is never advertised before the route.
+
+    T670 owns the `/api/info` shape; T673 owns `GET /api/search/recent`. The bit
+    therefore stays absent (not `false`, not an `orders` array) until the route
+    answers — "info says yes, the request 404s" is the drift this prevents.
+    """
+    from nini_service.search_api import SEARCH_RECENT_CAPABILITY
+
+    assert SEARCH_RECENT_CAPABILITY == "search.recent"
+    body = client.get("/api/info").json()
+    assert SEARCH_RECENT_CAPABILITY not in body["capabilities"]
+    # And no second spelling of the same question sneaks into the object.
+    assert "orders" not in body["search"]
+    assert set(body["search"]) == {"available", "mode", "minChars", "maxLimit"}
+
+
+def test_search_recent_lights_up_only_when_both_gates_are_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two gates: the route must exist (T673 flips the flag) *and* the runtime serve it."""
+    import nini_service.search_api as search_api_module
+    from nini_service.search_api import search_capabilities
+
+    class Paged:
+        async def search_messages(self, query: str, limit: int = 20, *, cursor=None):
+            return {}
+
+    runtime = Paged()
+    base = ["search", "search.cursor", "search.degraded"]
+    assert search_capabilities(runtime) == base
+
+    # A runtime method alone is not enough: the route is not there yet.
+    runtime.search_recent = lambda: None
+    assert search_capabilities(runtime) == base
+
+    # T673's flip (route exists) plus a serving runtime = the bit lights up.
+    monkeypatch.setattr(search_api_module, "SEARCH_RECENT_ROUTE_READY", True)
+    assert search_capabilities(runtime) == [*base, "search.recent"]
