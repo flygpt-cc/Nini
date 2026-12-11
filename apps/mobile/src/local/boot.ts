@@ -30,7 +30,7 @@
  * `startProjection`.
  */
 
-import { HOST0, type SyncRetention, type SessionBundle } from '@nini/client-data';
+import { HOST0, type SyncPolicyInput, type SyncRetention, type SessionBundle } from '@nini/client-data';
 import {
   SQLITE_SCHEMA_VERSION,
   SqliteStorage,
@@ -48,6 +48,7 @@ import { mobileAccountScope, mobileDatabaseName } from './scope';
 import { createMobileSqliteStorage } from './store';
 import { createMobileLocalSeam, type MobileLocalSeam } from './seam';
 import {
+  readCacheCapSetting,
   readRetentionSetting,
   runMobileRetention,
   type MobileRetentionReport,
@@ -79,6 +80,14 @@ export interface MobileLocalBootOptions {
   retention?: SyncRetention | null;
   /** The settings store the retention is read from (defaults to AsyncStorage). */
   retentionSetting?: RetentionSettingStorage | null;
+  /**
+   * T677 — the local **body cap** for this run, in bytes. Omitted ⇒ read from
+   * the same settings store (`nini.localCacheMb`), and the package default
+   * (the package default, 1 GiB) when nothing is stored. Tests inject it directly.
+   */
+  cacheCapBytes?: number | null;
+  /** The store the cap is read from (defaults to the retention store). */
+  cacheCapSetting?: RetentionSettingStorage | null;
   /** Where the one structured sweep line goes (defaults to `console.log`). */
   retentionLog?: RetentionLog;
   /* ---------------------------------------------------- test / self-check seams */
@@ -140,6 +149,8 @@ export interface MobileLocalRuntime {
    */
   evictBodies(options?: {
     retention?: SyncRetention | null;
+    /** T677 — wall-clock-free cap override (bytes); omitted ⇒ the stored cap. */
+    maxBytes?: number | null;
     nowMs?: number;
     signal?: AbortSignal;
   }): Promise<MobileRetentionReport | null>;
@@ -202,9 +213,13 @@ export function createMobileLocalRuntime(
       cipherVersion = opened.cipherVersion;
 
       const executor = createExpoSqlExecutor(db);
+      // T677 — `quota()` is diagnostics, and it must report the cap the sweeps
+      // enforce (the user's setting, default 1 GiB), not the old fixed 256 MiB.
+      const quotaBytes = await effectiveCacheCapBytes(options.cacheCapBytes);
       const created = createMobileSqliteStorage({
         executor,
         searchScope,
+        quotaBytes,
         onClose: () => db?.closeAsync() ?? Promise.resolve(),
       });
       await created.open(scope);
@@ -316,6 +331,10 @@ export function createMobileLocalRuntime(
   const retentionSetting: RetentionSettingStorage | null =
     options.retentionSetting === undefined ? mobileRetentionStorage : options.retentionSetting;
 
+  /** T677 — the same store (one AsyncStorage adapter for both preferences). */
+  const cacheCapSetting: RetentionSettingStorage | null =
+    options.cacheCapSetting === undefined ? retentionSetting : options.cacheCapSetting;
+
   /**
    * The retention to sweep with: the explicit value when given, otherwise the
    * stored one, otherwise the package default. A stored value below the floor
@@ -332,6 +351,36 @@ export function createMobileLocalRuntime(
     return read.retention;
   }
 
+  /**
+   * T677 — the body cap to sweep with, in bytes. Same rule as the retention: an
+   * explicit value wins, then the stored one, then the package default (1 GiB).
+   * A stored value below the 256 MiB floor reads as the default and says so.
+   */
+  async function effectiveCacheCapBytes(explicit?: number | null): Promise<number> {
+    if (explicit !== undefined && explicit !== null) return explicit;
+    const read = await readCacheCapSetting(cacheCapSetting);
+    if (read.fallback === 'invalid') {
+      warn('[nini-local] stored local cache cap was invalid; using the default', {
+        mib: read.mib,
+      });
+    }
+    return read.bytes;
+  }
+
+  /**
+   * The **one** policy input a sweep hands to `resolveSyncPolicy`: both numbers
+   * land in the same object, so the retention and the cap are resolved together
+   * (never two policies that could disagree about which one is in force).
+   */
+  async function sweepPolicyInput(
+    sweep: { retention?: SyncRetention | null; maxBytes?: number | null } = {},
+  ): Promise<SyncPolicyInput> {
+    return {
+      retentionMonths: await effectiveRetention(sweep.retention),
+      maxBytes: await effectiveCacheCapBytes(sweep.maxBytes),
+    };
+  }
+
   /** One sweep at a time: boot and a settings change share the running pass. */
   let retentionRun: Promise<MobileRetentionReport | null> | null = null;
 
@@ -342,14 +391,22 @@ export function createMobileLocalRuntime(
    */
   function runRetentionOnce(
     store: SqliteStorage,
-    sweep: { retention?: SyncRetention | null; nowMs?: number; signal?: AbortSignal } = {},
+    sweep: {
+      retention?: SyncRetention | null;
+      maxBytes?: number | null;
+      nowMs?: number;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<MobileRetentionReport | null> {
     if (retentionRun) return retentionRun;
     const run = (async () => {
       try {
+        // T677 — retention + cap go into **one** policy input; `runMobileRetention`
+        // resolves it once, so a sweep can never run with one and log the other.
+        const policyInput = await sweepPolicyInput(sweep);
         return await runMobileRetention({
           view: store.for(HOST0),
-          retention: await effectiveRetention(sweep.retention),
+          policy: policyInput,
           ...(sweep.nowMs === undefined ? {} : { nowMs: sweep.nowMs }),
           ...(sweep.signal === undefined ? {} : { signal: sweep.signal }),
           ...(options.retentionLog === undefined ? {} : { log: options.retentionLog }),
@@ -369,7 +426,10 @@ export function createMobileLocalRuntime(
 
   async function sweepRetention(store: SqliteStorage): Promise<MobileRetentionReport | null> {
     if (status !== 'open' || storage !== store) return null;
-    return runRetentionOnce(store, { retention: options.retention });
+    return runRetentionOnce(store, {
+      retention: options.retention,
+      maxBytes: options.cacheCapBytes,
+    });
   }
 
   async function search(

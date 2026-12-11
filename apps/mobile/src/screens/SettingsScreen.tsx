@@ -17,12 +17,20 @@ import { t } from '../i18n';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
 import { useLang, useLangChoice } from '../lang/useLang';
 import {
+  MOBILE_CACHE_CAP_DEFAULT_MIB,
+  MOBILE_CACHE_CAP_MIN_MIB,
   MOBILE_RETENTION_DEFAULT_MONTHS,
   RETENTION_PERMANENT,
+  parseCacheCapSetting,
   parseRetentionSetting,
   type RetentionValue,
 } from '../local/retention';
-import { readMobileRetentionSetting, saveMobileRetentionSetting } from '../local/retentionRuntime';
+import {
+  readMobileCacheCap,
+  readMobileRetentionSetting,
+  saveMobileCacheCap,
+  saveMobileRetentionSetting,
+} from '../local/retentionRuntime';
 import { useStore } from '../store/StoreProvider';
 import {
   mono,
@@ -155,12 +163,31 @@ export function SettingsScreen({
     fallback: false,
   });
 
-  // Read the stored preference once. `alive` guards the setState after the async
+  /**
+   * T677 — how much transcript body may stay on this device (MiB). `mib` is the
+   * value in force, `draft` the text in the box (kept so a cleared field is not
+   * rewritten on blur), `fallback` marks a stored value that did not survive
+   * parsing.
+   */
+  const [cacheCap, setCacheCap] = useState<{
+    mib: number;
+    draft: string;
+    fallback: boolean;
+  }>({
+    mib: MOBILE_CACHE_CAP_DEFAULT_MIB,
+    draft: String(MOBILE_CACHE_CAP_DEFAULT_MIB),
+    fallback: false,
+  });
+
+  // Read the stored preferences once. `alive` guards the setState after the async
   // read, so leaving the page mid-read cannot warn (or paint a stale value).
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const stored = await readMobileRetentionSetting();
+      const [stored, storedCap] = await Promise.all([
+        readMobileRetentionSetting(),
+        readMobileCacheCap(),
+      ]);
       if (!alive) return;
       setRetention({
         value: stored.retention,
@@ -171,6 +198,11 @@ export function SettingsScreen({
             ? String(MOBILE_RETENTION_DEFAULT_MONTHS)
             : String(stored.retention),
         fallback: stored.fallback === 'invalid',
+      });
+      setCacheCap({
+        mib: storedCap.mib,
+        draft: String(storedCap.mib),
+        fallback: storedCap.fallback === 'invalid',
       });
     })();
     return () => {
@@ -232,6 +264,55 @@ export function SettingsScreen({
     [evictLocalBodies],
   );
 
+  /**
+   * T677 — commit one cache cap (MiB).
+   *
+   * Same rule as the retention above: the floor/ceiling are a **reject, not a
+   * clamp**, so `parseCacheCapSetting`'s `!parsed.ok` branch names the bound and
+   * returns **before** `saveMobileCacheCap`, and a refused number is never
+   * persisted. An accepted value is saved, painted, then applied to the already
+   * open database by one sweep — `evictLocalBodies()` with no arguments makes
+   * boot re-read both stored preferences, so the new cap takes effect without
+   * reopening the store (and without a second policy resolution here).
+   */
+  const applyCacheCap = useCallback(
+    async (next: string | number) => {
+      const parsed = parseCacheCapSetting(next);
+      if (!parsed.ok) {
+        const text =
+          parsed.reason === 'below-min'
+            ? t('settings.localCache.belowMin', { min: parsed.minimumMib })
+            : t('settings.localCache.notNumber', { min: parsed.minimumMib });
+        setNotice({ ok: false, text });
+        return;
+      }
+      await saveMobileCacheCap(parsed.mib);
+      setCacheCap({ mib: parsed.mib, draft: String(parsed.mib), fallback: false });
+      let evicted = 0;
+      let freed = 0;
+      try {
+        const report = await evictLocalBodies();
+        evicted = report?.sessions ?? 0;
+        freed = report?.bytesFreed ?? 0;
+      } catch {
+        // The preference is saved; a failed sweep is maintenance and the next
+        // boot runs it again — not a failed save.
+        evicted = 0;
+      }
+      setNotice({
+        ok: true,
+        text:
+          evicted > 0
+            ? t('settings.localCache.evicted', {
+                sessions: evicted,
+                size: formatBytes(freed),
+              })
+            : t('settings.localCache.saved', { mib: parsed.mib }),
+      });
+    },
+    [evictLocalBodies],
+  );
+
   const request = useCallback(
     async (method: string, path: string, body?: unknown): Promise<unknown> => {
       if (!api) throw new Error(t('settings.notConnected'));
@@ -239,7 +320,6 @@ export function SettingsScreen({
     },
     [api],
   );
-
   const run = useCallback(async (task: () => Promise<void>) => {
     setBusy(true);
     setNotice(null);
@@ -650,6 +730,73 @@ export function SettingsScreen({
                         retention.value === RETENTION_PERMANENT
                           ? MOBILE_RETENTION_DEFAULT_MONTHS
                           : retention.value,
+                    })}
+                  </Text>
+                ) : null}
+
+                {/* T677 — 本地保留期下面一行：本地容量（同样的元素结构：标签 +
+                    数字框 + 单位 + 保存 / 恢复默认）。留期问「多久」，容量问
+                    「多大」，两者共用 boot 里的同一次 policy 解析。 */}
+                <Text style={[styles.sectionTitle, styles.sectionGap]}>
+                  {t('settings.localCache.title')}
+                </Text>
+                <Text style={styles.muted}>
+                  {t('settings.localCache.hint', {
+                    def: MOBILE_CACHE_CAP_DEFAULT_MIB,
+                    min: MOBILE_CACHE_CAP_MIN_MIB,
+                  })}
+                </Text>
+                <View style={styles.retentionRow}>
+                  <TextInput
+                    value={cacheCap.draft}
+                    // Digits and a dot: 「512.9」 is floored to whole MiB by the
+                    // parser, and a pasted 「512 MiB」 must not reach it as
+                    // `not-a-number`.
+                    onChangeText={(text) =>
+                      setCacheCap((current) => ({
+                        ...current,
+                        draft: text.replace(/[^0-9.]/g, ''),
+                      }))
+                    }
+                    // An empty box is 「not answered yet」, not 「256」.
+                    onBlur={() => {
+                      if (cacheCap.draft.trim() !== '') void applyCacheCap(cacheCap.draft);
+                    }}
+                    onSubmitEditing={() => void applyCacheCap(cacheCap.draft)}
+                    keyboardType="numbers-and-punctuation"
+                    maxLength={8}
+                    placeholder={String(MOBILE_CACHE_CAP_DEFAULT_MIB)}
+                    placeholderTextColor={colors.faint}
+                    accessibilityLabel={t('settings.localCache.title')}
+                    style={styles.monthInput}
+                    testID="settings-cache-cap"
+                  />
+                  <Text style={styles.muted}>{t('settings.localCache.unit')}</Text>
+                  <Pressable
+                    onPress={() =>
+                      void applyCacheCap(
+                        cacheCap.draft.trim() || String(MOBILE_CACHE_CAP_DEFAULT_MIB),
+                      )
+                    }
+                    accessibilityRole="button"
+                    style={({ pressed }) => [styles.chip, pressed ? styles.pressed : null]}
+                    testID="settings-cache-cap-save"
+                  >
+                    <Text style={styles.chipText}>{t('settings.localCache.save')}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => void applyCacheCap(String(MOBILE_CACHE_CAP_DEFAULT_MIB))}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [styles.chip, pressed ? styles.pressed : null]}
+                    testID="settings-cache-cap-default"
+                  >
+                    <Text style={styles.chipText}>{t('settings.localCache.restoreDefault')}</Text>
+                  </Pressable>
+                </View>
+                {cacheCap.fallback ? (
+                  <Text style={styles.warnNote}>
+                    {t('settings.localCache.invalidFallback', {
+                      mib: MOBILE_CACHE_CAP_DEFAULT_MIB,
                     })}
                   </Text>
                 ) : null}

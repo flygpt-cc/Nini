@@ -10,8 +10,10 @@
  *     instead of the desktop 150 KB / 96 (§9.2: SQLCipher + a weaker CPU);
  *   - `searchScope: 'full'` — a phone indexes everything it has, so no
  *     `requestIndex` call is needed on open;
- *   - a 256 MiB quota hint for `quota()` (diagnostics; the eviction policy is
- *     owned by the composition layer, not here).
+ *   - a reported quota hint for `quota()` (diagnostics). It is **not** a policy:
+ *     the boot passes the user's effective cap (默认 1 GiB) so the number shown
+ *     is the number the sweeps enforce; the eviction policy itself is owned by
+ *     the composition layer, not here.
  *
  * `sqlite-core` rather than `sqlite`: the `sqlite` entry imports the Node driver
  * (`node:sqlite`), which a Metro bundle cannot resolve. It is the **same**
@@ -40,7 +42,15 @@ export const MOBILE_SEARCH_INDEX: SearchIndexOptions = {
   segmentRows: MOBILE_SEGMENT.batchRows,
 };
 
-/** `quota()`'s reported ceiling for the phone cache (bytes). */
+/**
+ * `quota()`'s reported ceiling for the phone cache — **diagnostics only**.
+ *
+ * This is the fallback for a caller that passes no `quotaBytes`; `boot.ts`
+ * always passes the **effective cap** (the user's 本地容量, default
+ * `SYNC_DEFAULT_MAX_BYTES` = 1 GiB), so in the running app `quota()` reports the
+ * number the sweeps actually enforce. This constant is not a policy and no
+ * eviction reads it.
+ */
 export const MOBILE_LOCAL_QUOTA_BYTES = 256 * 1024 * 1024;
 
 export interface MobileSqliteStorageOptions {

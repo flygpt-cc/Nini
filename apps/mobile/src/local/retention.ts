@@ -3,16 +3,19 @@
  * this device, and what is evicted when the cache is too big.
  *
  * The policy itself is the package's (`application/sync-policy`): the number
- * line (`permanent | 3..N months`, default 6, 256 MiB cap) and the eviction
+ * line (`permanent | 3..N months`, default 6, and the package's body cap) and
+ * the eviction
  * plan (`planBodyEviction` — whole sessions, oldest touch first, age pass
  * before size pass) are **imported, never re-stated**. This file contributes
  * exactly two things the package cannot:
  *
- *   1. **The settings half** — reading the user's choice out of AsyncStorage.
- *      The package documents a 3-month floor as an internal backstop that
- *      *clamps*; the product forbids silently turning 「1 个月」 into 「3 个月」.
- *      So the reject lives here (the same rule the Web dialog applies in
- *      `apps/web/src/lib/retentionSetting.ts`), and the accepted value is
+ *   1. **The settings half** — reading the user's choice out of AsyncStorage:
+ *      the retention (T665) and, on the same rule, the **body cap in MiB**
+ *      (T677). The package documents a 3-month floor as an internal backstop
+ *      that *clamps*; the product forbids silently turning 「1 个月」 into
+ *      「3 个月」 — and likewise refuses a cap below `SYNC_MIN_MAX_BYTES`. So the
+ *      rejects live here (the same rule the Web dialog applies in
+ *      `apps/web/src/lib/retentionSetting.ts`), and the accepted values are
  *      handed straight to `resolveSyncPolicy` — there is no second set of
  *      numbers and no second eviction algorithm.
  *   2. **The mobile body statistics + deletion** — the Web layer measures its
@@ -50,6 +53,7 @@
 import {
   SYNC_DEFAULT_MAX_BYTES,
   SYNC_DEFAULT_RETENTION_MONTHS,
+  SYNC_MIN_MAX_BYTES,
   SYNC_MIN_RETENTION_MONTHS,
   SYNC_MONTH_MS,
   isTombstone,
@@ -81,7 +85,8 @@ export const MOBILE_RETENTION_DEFAULT_MONTHS = SYNC_DEFAULT_RETENTION_MONTHS;
 /** Hard floor — below this a value is **rejected**, never clamped. */
 export const MOBILE_RETENTION_MIN_MONTHS = SYNC_MIN_RETENTION_MONTHS;
 
-/** Default body cap (256 MiB), re-exported so callers do not re-type it. */
+/** Default body cap (`SYNC_DEFAULT_MAX_BYTES`, 1 GiB), re-exported so callers
+ * do not re-type it. */
 export const MOBILE_RETENTION_MAX_BYTES = SYNC_DEFAULT_MAX_BYTES;
 
 /** Why a stored value did not survive parsing (`null` = used as given). */
@@ -200,6 +205,137 @@ export function retentionPolicyInput(
   maxBytes?: number,
 ): SyncPolicyInput {
   return { retentionMonths: retention, ...(maxBytes === undefined ? {} : { maxBytes }) };
+}
+
+/* -------------------------------------------------------- local cache cap */
+
+/**
+ * T677 — the **size** half of the same setting: how much transcript body this
+ * phone may keep, in MiB (the retention above decides how *old* it may be).
+ *
+ * The package owns the numbers (`SYNC_DEFAULT_MAX_BYTES` = 1 GiB,
+ * `SYNC_MIN_MAX_BYTES` = 256 MiB) and the resolver stays permissive on purpose —
+ * the eviction tests force a sweep with `maxBytes: 1`. So, exactly like the
+ * retention floor, the **reject** lives here, in the layer that reads a number
+ * typed by a user, and the accepted value is handed straight to
+ * `resolveSyncPolicy`.
+ *
+ * A cap below the floor is **rejected, never clamped**: a screen that answered
+ * 「256 MiB」 for a user who asked for 「64 MiB」 would be lying about what it
+ * saved. There is **no upper bound** — a phone with a big disk may keep whatever
+ * it likes, and the platform quota (if any) is reported in diagnostics rather
+ * than pretended to be our ceiling.
+ */
+
+/** AsyncStorage key — decimal integer MiB (the unit the screen shows). */
+export const MOBILE_CACHE_CAP_STORAGE_KEY = 'nini.localCacheMb';
+
+/** One MiB in bytes; the setting is stored in MiB, the policy takes bytes. */
+export const BYTES_PER_MIB = 1024 * 1024;
+
+/** Product default (the package's 1 GiB, expressed in the setting's unit). */
+export const MOBILE_CACHE_CAP_DEFAULT_MIB = SYNC_DEFAULT_MAX_BYTES / BYTES_PER_MIB;
+
+/** Hard floor, in MiB (the package's `SYNC_MIN_MAX_BYTES`) — reject, not clamp. */
+export const MOBILE_CACHE_CAP_MIN_MIB = SYNC_MIN_MAX_BYTES / BYTES_PER_MIB;
+
+/** Why a candidate was refused; the screen names the floor in its notice. */
+export type CacheCapRejectReason = 'below-min' | 'not-a-number';
+
+export type CacheCapParse =
+  | { ok: true; mib: number; bytes: number }
+  /** `minimumMib` is always carried so the copy can name it. */
+  | { ok: false; reason: CacheCapRejectReason; minimumMib: number };
+
+/** Trailing unit a text field may carry (`256 MiB`, `256mb`, `256 m`). */
+const CACHE_CAP_PATTERN = /^(\d+(?:\.\d+)?)(?:\s*(?:mib|mb|m))?$/;
+
+/**
+ * Parse one candidate cap. Accepts a number or a numeric string, with or
+ * without a MiB suffix (`"256"`, `256`, `"256 MiB"`, `"0.5"`). Fractions are
+ * floored to an integer MiB and never rounded down to 0 (a 0-byte cap is
+ * 「keep nothing」, which the floor already refuses).
+ *
+ * Rejects — it never clamps — for: empty / non-numeric / negative
+ * (`not-a-number`) and below 256 MiB (`below-min`). There is no upper bound.
+ */
+export function parseCacheCapSetting(raw: unknown): CacheCapParse {
+  let value: number;
+  if (typeof raw === 'number') {
+    value = raw;
+  } else if (typeof raw === 'string') {
+    const match = CACHE_CAP_PATTERN.exec(raw.trim().toLowerCase());
+    if (!match) return cacheCapReject('not-a-number');
+    value = Number(match[1]);
+  } else {
+    return cacheCapReject('not-a-number');
+  }
+
+  // `<= 0` is a cleared/typo'd field, not a request to keep nothing.
+  if (!Number.isFinite(value) || value <= 0) return cacheCapReject('not-a-number');
+
+  // Floor to whole MiB, but a positive fraction under 1 MiB becomes 1 MiB and
+  // is then refused by the floor (never silently turned into「keep nothing」).
+  const mib = Math.max(1, Math.floor(value));
+  if (mib < MOBILE_CACHE_CAP_MIN_MIB) return cacheCapReject('below-min');
+  return { ok: true, mib, bytes: mib * BYTES_PER_MIB };
+}
+
+function cacheCapReject(reason: CacheCapRejectReason): CacheCapParse {
+  return { ok: false, reason, minimumMib: MOBILE_CACHE_CAP_MIN_MIB };
+}
+
+/** Canonical stored text: the integer MiB as digits (no unit, no decimals). */
+export function encodeCacheCapSetting(mib: number): string {
+  return String(mib);
+}
+
+/**
+ * The cap in force on this device: storage, then the default. Never throws —
+ * an unreadable/absent store is 「no choice made」, which is 1 GiB.
+ *
+ * A stored value below the floor is reported as `invalid` and replaced by the
+ * default (the stored text is left untouched so a later build with a different
+ * floor can still read it, exactly like the retention setting).
+ */
+export async function readCacheCapSetting(
+  storage: RetentionSettingStorage | null,
+): Promise<{ mib: number; bytes: number; fallback: RetentionFallback; configured: boolean }> {
+  let stored: string | null = null;
+  try {
+    stored = storage ? await storage.getItem(MOBILE_CACHE_CAP_STORAGE_KEY) : null;
+  } catch {
+    stored = null;
+  }
+  const asDefault = (fallback: RetentionFallback, configured: boolean) => ({
+    mib: MOBILE_CACHE_CAP_DEFAULT_MIB,
+    bytes: MOBILE_CACHE_CAP_DEFAULT_MIB * BYTES_PER_MIB,
+    fallback,
+    configured,
+  });
+  if (stored === null) return asDefault(null, false);
+  const parsed = parseCacheCapSetting(stored);
+  if (!parsed.ok) return asDefault('invalid', true);
+  return { mib: parsed.mib, bytes: parsed.bytes, fallback: null, configured: true };
+}
+
+/**
+ * Validate **and** persist. A rejected value writes nothing, so the previous
+ * cap stays in force — the screen shows the bound instead of a wrong number.
+ */
+export async function saveCacheCapSetting(
+  raw: unknown,
+  storage: RetentionSettingStorage | null,
+): Promise<CacheCapParse> {
+  const parsed = parseCacheCapSetting(raw);
+  if (!parsed.ok) return parsed;
+  try {
+    await storage?.setItem?.(MOBILE_CACHE_CAP_STORAGE_KEY, encodeCacheCapSetting(parsed.mib));
+  } catch {
+    // Storage unavailable: the caller still applies it to this session; only the
+    // preference does not survive a reload.
+  }
+  return parsed;
 }
 
 /* ---------------------------------------------------------- body statistics */

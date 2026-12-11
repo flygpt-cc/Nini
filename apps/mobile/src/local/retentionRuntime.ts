@@ -17,8 +17,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
   MOBILE_RETENTION_STORAGE_KEY,
+  readCacheCapSetting,
   readRetentionSetting,
+  saveCacheCapSetting,
   saveRetentionSetting,
+  type CacheCapParse,
   type RetentionSettingParse,
   type RetentionSettingStorage,
 } from './retention';
@@ -38,5 +41,29 @@ export function readMobileRetentionSetting(): ReturnType<typeof readRetentionSet
 export function saveMobileRetentionSetting(raw: unknown): Promise<RetentionSettingParse> {
   return saveRetentionSetting(raw, mobileRetentionStorage);
 }
+
+/* ------------------------------------------------------ T677: cache cap */
+
+/**
+ * The body cap in force (`configured: false` = the 1 GiB default). Read and
+ * write go through the **same** AsyncStorage adapter as the retention setting,
+ * so there is still exactly one place that knows the store is AsyncStorage.
+ */
+export function readMobileCacheCap(): ReturnType<typeof readCacheCapSetting> {
+  return readCacheCapSetting(mobileRetentionStorage);
+}
+
+/** Validate **and** persist the cap; a rejected value writes nothing. */
+export function saveMobileCacheCap(raw: unknown): Promise<CacheCapParse> {
+  return saveCacheCapSetting(raw, mobileRetentionStorage);
+}
+
+export {
+  MOBILE_CACHE_CAP_STORAGE_KEY,
+  MOBILE_CACHE_CAP_DEFAULT_MIB,
+  MOBILE_CACHE_CAP_MIN_MIB,
+  BYTES_PER_MIB,
+  parseCacheCapSetting,
+} from './retention';
 
 export { MOBILE_RETENTION_STORAGE_KEY };

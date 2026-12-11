@@ -67,6 +67,34 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '保留期已更新，已淘汰 {sessions} 个会话（释放 {size}）',
     en: 'Retention updated; evicted {sessions} sessions (freed {size})',
   },
+  'settings.localCache.title': { zh: '本地容量', en: 'Local cache size' },
+  'settings.localCache.hint': {
+    zh: '本机最多保留的会话正文（默认 {def} MiB（1 GiB），最小 {min} MiB，不设上限）；超出后按最久未打开优先淘汰，重开时重新同步',
+    en: 'Most transcript text kept on this phone (default {def} MiB / 1 GiB, minimum {min} MiB, no upper limit). Beyond it the least recently opened sessions are evicted first and resync when reopened',
+  },
+  'settings.localCache.unit': { zh: 'MiB', en: 'MiB' },
+  'settings.localCache.save': { zh: '保存', en: 'Save' },
+  'settings.localCache.restoreDefault': { zh: '恢复默认', en: 'Reset' },
+  'settings.localCache.belowMin': {
+    zh: '本地容量不能小于 {min} MiB',
+    en: 'Local cache cannot be smaller than {min} MiB',
+  },
+  'settings.localCache.notNumber': {
+    zh: '请输入一个数字（最少 {min} MiB）',
+    en: 'Enter a number (at least {min} MiB)',
+  },
+  'settings.localCache.invalidFallback': {
+    zh: '存储的容量值无效，已按 {mib} MiB 处理',
+    en: 'The stored cache size was invalid; using {mib} MiB',
+  },
+  'settings.localCache.saved': {
+    zh: '本地容量已设为 {mib} MiB，立即生效',
+    en: 'Local cache set to {mib} MiB; applies immediately',
+  },
+  'settings.localCache.evicted': {
+    zh: '本地容量已更新，已淘汰 {sessions} 个会话（释放 {size}）',
+    en: 'Cache size updated; evicted {sessions} sessions (freed {size})',
+  },
   'settings.theme.system': { zh: '跟随系统', en: 'System' },
   'settings.theme.light': { zh: '浅色', en: 'Light' },
   'settings.theme.dark': { zh: '深色', en: 'Dark' },
