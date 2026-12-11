@@ -9823,6 +9823,23 @@ button.context-chip[aria-expanded='true'] {
   flex: 0 0 auto;
 }
 
+/* T677 — local cache cap: number input + unit + save / restore-default. At
+   phone width the controls wrap instead of squeezing the label column. */
+.settings-cache-cap {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.settings-cache-unit {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .settings-retention-input {
   width: 76px;
   padding: 4px 8px;
