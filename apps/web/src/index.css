@@ -4630,27 +4630,80 @@ textarea {
   margin: 0 0 4px;
 }
 
-/* 2026-12-11：未读到的会话先画骨架行，替代原来的整屏「正在加载…」空态。
- * 静态色块（无 shimmer）—— 截图/回归稳定，且它不是「进度」而只是占位。 */
+/* 2026-12-12（T696 §8）：未读到的会话画**与真实消息同构**的骨架 —— 4 块 A/U
+ * 交替、880px 栏宽、14px 段距、无动画（截图/回归稳定，且它不是「进度」而只是
+ * 占位）。容器**不设 padding**：内边距复用 `.chat-scroll` 的 18/24（窄屏 14/14），
+ * 避免双重内边距（P1-5）。色条只用已有层级色（--muted 14%），不新增主题 token。 */
 .chat-skeleton {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 18px 20px;
+  gap: 14px;
+  max-width: 880px;
+  margin: 0 auto 14px;
 }
 
-.chat-skeleton-row {
-  height: 38px;
-  border-radius: 8px;
+.chat-skeleton-block {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+/* 用户块贴右：与 `.msg-user .msg-frame` 的 78% 同源（窄屏 88%）。 */
+.chat-skeleton-block[data-role='user'] {
+  width: 78%;
+  margin-left: auto;
+}
+
+/* 角色行：真实布局没有头像，用 8px 标签条代替（同色 + opacity .6）。 */
+.chat-skeleton-role {
+  width: 28px;
+  height: 8px;
+  margin-bottom: 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+  opacity: 0.6;
+}
+
+.chat-skeleton-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+/* 文本条：10px 高 + 12px 间距 = 22px 行盒（14px × 1.55）。 */
+.chat-skeleton-line {
+  height: 10px;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--muted) 14%, transparent);
 }
 
-.chat-skeleton-row.is-short {
-  width: 62%;
+/* 用户气泡：填充 + 1px 描边 + r12，与真实气泡一致。 */
+.chat-skeleton-bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 13px;
+  background: var(--bg-raised-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
 }
 
-.chat-skeleton-row:nth-child(3) {
-  background: color-mix(in srgb, var(--muted) 9%, transparent);
+:root[data-theme='light'] .chat-skeleton-bubble {
+  background: var(--bg-raised);
+}
+
+@media (max-width: 767px) {
+  /* 窄屏：用户气泡 88%、行盒 23 → 条间距 13。 */
+  .chat-skeleton-block[data-role='user'] {
+    width: 88%;
+  }
+
+  .chat-skeleton-lines,
+  .chat-skeleton-bubble {
+    gap: 13px;
+  }
 }
 
 /* ----------------------------------------------------------------- panels */

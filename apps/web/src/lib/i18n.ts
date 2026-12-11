@@ -124,6 +124,20 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '正在加载这段会话…',
     en: 'Loading this conversation…',
   },
+  // T696（§7.2）：首帧收口 —— 超时未落地 / 读失败 只留一行文案 + 重试，
+  // 不再继续画骨架条。文案分开给，重试按钮单独一个字。
+  'chat.firstFrame.stalled': {
+    zh: '这段会话还没读到',
+    en: 'Not loaded yet',
+  },
+  'chat.firstFrame.failed': {
+    zh: '加载失败',
+    en: 'Load failed',
+  },
+  'chat.firstFrame.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
   // T656: 离线且本地没缓存这段会话 —— 明确文案，不是骨架转圈到永远。
   'chat.offline.unsynced': {
     zh: '离线：本地没有这段会话的缓存',
