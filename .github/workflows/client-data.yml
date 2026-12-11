@@ -110,6 +110,10 @@ jobs:
           test -f packages/nini-client-data/dist/esm/entries/core.js
           test -f packages/nini-client-data/dist/esm/entries/core.d.ts
           test -f packages/nini-client-data/dist/cjs/entries/core.js
+          # `exports["./sqlite"]` points here; the pack smoke executes it too.
+          test -f packages/nini-client-data/dist/esm/entries/sqlite-node.js
+          test -f packages/nini-client-data/dist/esm/entries/sqlite-node.d.ts
+          test -f packages/nini-client-data/dist/cjs/entries/sqlite-node.js
           ls -1 packages/nini-client-data/dist/esm/entries
 
       - name: Pack smoke (pack → install → ESM/CJS/types/isolation)
