@@ -4604,6 +4604,109 @@ textarea {
   background: transparent;
 }
 
+/* ------------------------------------------- 窄屏（≤900px）输入行：与 App 同一行
+ * 2026-12-12 T662：对齐 `apps/mobile/src/composer/{card-layout,row-layout}.ts`。
+ * App 的一行是 `[＋] [输入] [↑] [↵]`：`＋` 28 视觉 / 44 热区，`↵` 32 圆 / 44 热区，
+ * 控件之间一律 `COMPOSER_ROW_GAP = 8`。Web 窄屏照抄这一行：
+ *
+ *   · `＋` 从右侧的「＋ ▧ 图片」胶囊搬到**输入左侧**，胶囊的那两段文案下线。
+ *     `.composer-actions` 在这个断点里 `display: contents` 摊平，`＋` 靠
+ *     `order: -1` 排到最前 —— **节点顺序不动**，所以键盘 Tab 顺序（输入 → ＋ →
+ *     发送）与宽屏一致，也不需要两个按钮；
+ *   · 发送圆视觉仍是 32（不再放大到 44），44 热区由透明的 `::after` 撑开。
+ *     这就是 App 的 `COMPOSER_SEND_SIZE = 32 / COMPOSER_SEND_HIT = 44`（hitSlop 6）
+ *     与 `COMPOSER_ATTACH_HEIGHT = 28 / _HIT = 44`（hitSlop 8）在 CSS 里的等价物：
+ *     视觉尺寸 = 文档口径，命中区 = 平台触控口径。
+ *     伪元素只往按钮盒外扩，左侧 `＋` 外扩 8px、右侧圆外扩 6px，都只落在 8px 的
+ *     行距里（那里没有别的控件），不会偷输入框的点击。
+ *   · **宽屏（≥901px）一条规则都不受影响**：`display` / `order` / 尺寸 / 热区全部
+ *     只写在这个断点里。 */
+@media (max-width: 900px) {
+  .composer-body {
+    /* App `COMPOSER_ROW_GAP = 8`。 */
+    gap: 8px;
+  }
+
+  .composer-actions {
+    display: contents;
+  }
+
+  /* 左侧 `＋`：28×28 幽灵按钮（无底无边），44 热区见下面的 `::after`。 */
+  .composer-attach {
+    position: relative;
+    order: -1;
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    padding: 0;
+    /* 与 28 高的按钮在 44 高的输入行里光学居中：8 + 28 + 8。 */
+    margin-bottom: 8px;
+    border: 0;
+    border-radius: 8px;
+  }
+
+  /* 窄屏只留一个 `＋`：胶囊里的 `▧` 与「图片」下线（App 没有这两个字）。 */
+  .composer-attach-glyph,
+  .composer-attach-text {
+    display: none;
+  }
+
+  /* 字号 / 字重对齐 App 的 `＋`（15 / 700）；颜色仍走弱化色 —— 静息不上品牌色
+   * 是这张卡的语言（品牌色只给焦点与激活态）。 */
+  .composer-attach-plus {
+    font-size: 15px;
+    font-weight: 700;
+    opacity: 1;
+  }
+
+  /* 28 + 2 × 8 = 44 命中区（App `hitSlop` 8）。 */
+  .composer-attach::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+    border-radius: 50%;
+  }
+
+  /* 发送圆：视觉 32（App `COMPOSER_SEND_SIZE`），不再放大到 44。
+   * `min-height` 必须显式压回 32：手机档有一条全局 `.btn { min-height: 44px }`
+   * （触控目标），而 `min-height` 会盖掉 `height`。 */
+  .composer .composer-send {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    /* 32 在 44 行里居中：6 + 32 + 6。 */
+    margin-bottom: 6px;
+    /* 字形仍用手机档已上线的 16（App 是 17：字体族不同，逐像素追 1px 没有收益）。 */
+    font-size: 16px;
+  }
+
+  /* 32 → 44 的命中区（App `COMPOSER_SEND_HIT`，hitSlop 6）。用绝对尺寸居中而不是
+   * `inset: -6px`：伪元素的包含块是**内边距盒**，减去 1px 边框后只剩 30，写 -6
+   * 会得到 42。44×44 居中才是准的。 */
+  .composer .composer-send::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+  }
+
+  /* 运行中的 `esc 中断` 与 32 圆同一条中线。 */
+  .composer-stop-hint {
+    align-self: center;
+  }
+
+  /* 输入行与 App 一致：没有 `›` 提示符（App 的 row 只有 `＋` + 输入）。 */
+  .composer-prompt {
+    display: none;
+  }
+}
+
 /* The bottom band: queue strip + banners (审批 / 暂停 / 队列) + the floating
  * card, absolutely positioned inside `.chat`. It is opaque and owns the page
  * background, so the transcript can scroll behind it without showing through
@@ -6212,30 +6315,8 @@ kbd {
     min-height: 44px;
   }
 
-  .composer-actions {
-    gap: 8px;
-    padding-bottom: 4px;
-  }
-
-  /* 触控目标 ≥44px（手机）：同一个圆形按钮的放大版。 */
-  .composer .composer-send {
-    width: 44px;
-    height: 44px;
-    min-width: 44px;
-    border-radius: 50%;
-    font-size: 16px;
-  }
-
-  .composer-attach {
-    min-width: 44px;
-    width: 44px;
-    height: 44px;
-    padding: 0;
-  }
-
-  .composer-prompt {
-    display: none;
-  }
+  /* 发送圆 / `＋` 的尺寸与 44 热区见 `@media (max-width: 900px)` 的输入行块：
+   * 那一档已经覆盖手机（视觉 32 / 28，热区 44），这里不再放大视觉尺寸。 */
 
   .attach-chip {
     max-width: 100%;

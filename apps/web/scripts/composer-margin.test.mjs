@@ -190,8 +190,15 @@ test('card anatomy: 22px radius, 32px circle send, 56px chip', () => {
   assert.match(chip, /min-height: 56px/);
   assert.match(chip, /border-radius: 8px/);
 
-  // Phones: the same circle grows to the 44px touch target.
-  assert.match(norm(ruleBody(narrowBlock(), '.composer .composer-send')), /width: 44px/);
+  // Phones: the circle keeps its **32px visual** and gets the 44px touch area
+  // from a transparent `::after` (T662 — the old 44px visual override is gone;
+  // `docs/brand/COMPOSER.md` § Send button carries the same wording).
+  const row = mediaBodies(CSS, '@media (max-width: 900px)').find((body) =>
+    ruleBody(body, '.composer-body'),
+  );
+  assert.ok(row, '找不到 ≤900 的输入行规则块');
+  assert.match(norm(ruleBody(row, '.composer .composer-send')), /width: 32px/);
+  assert.match(norm(ruleBody(row, '.composer .composer-send::after')), /width: 44px/);
 });
 
 // --------------------------------------------------------------------------
@@ -236,7 +243,9 @@ test('spec table carries the same geometry as the CSS', () => {
   const send = docRow('Send button');
   assert.match(send, /32×32/, '发送键是 32px 圆形（见 composer-state.test.mjs）');
   assert.match(send, /circle|50%/, '发送键要写清楚是圆形');
-  assert.match(send, /44×44/);
+  // T662：手机档不再把**视觉**放大到 44 —— 视觉恒为 32，44 是命中区。
+  assert.match(send, /44/, '触控目标仍是 44');
+  assert.doesNotMatch(send, /<768px` → 44×44/, '旧的「手机放大到 44 视觉」必须删掉');
 
   const context = docRow('Context row (项目 · agent · 模型)');
   assert.match(context, /inside the card/, '上下文行已搬进卡片');
