@@ -380,15 +380,30 @@ test('F2. 保存后立即 purge：同一 policy 同时带 retentionMonths 与 ma
 
 const readSource = (relative) => readFileSync(path.resolve(webDir, relative), 'utf8');
 
-test('D1. useStore：purge policy 带 maxBytes；setLocalCacheCap 先解析再保存再 prune', () => {
+test('D1. useStore：purge 复用同一个组装函数（带 maxBytes），不再手写第二套', () => {
   const store = readSource('src/store/useStore.ts');
 
   const pruneAt = store.indexOf('pruneLocalBodies: async');
   const pruneSlice = store.slice(pruneAt, store.indexOf('setLocalRetention: async', pruneAt));
   assert.ok(pruneAt >= 0, 'pruneLocalBodies 存在');
-  assert.match(pruneSlice, /readCacheCap\(\)/, 'purge 时读容量设置');
-  assert.match(pruneSlice, /cacheCapBytes\(cacheSetting\.mib\)/, 'MiB 换算成字节');
+  assert.match(pruneSlice, /syncPolicyInput\(\)/, 'purge 与开库注入用同一个函数');
   assert.match(pruneSlice, /maxBytes/, 'policy 里确实带 maxBytes');
+  assert.doesNotMatch(
+    pruneSlice,
+    /readCacheCap\(|cacheCapBytes\(/,
+    'purge 里不再手写第二套容量组装（防漂移）',
+  );
+
+  // 组装函数本体：两项各读一次，maxBytes 由 MiB 换算而来。
+  const lib = readSource('src/lib/retentionSetting.ts');
+  const fnAt = lib.indexOf('export function syncPolicyInput');
+  const fnSlice = lib.slice(fnAt, lib.indexOf('export const retentionPolicyInput', fnAt));
+  assert.ok(fnAt >= 0, 'syncPolicyInput 存在');
+  assert.match(fnSlice, /readRetentionValue\(/, '读保留期');
+  assert.match(fnSlice, /readCacheValue\(/, '读容量帽');
+  assert.match(fnSlice, /maxBytes/, '组装结果带 maxBytes');
+  assert.match(fnSlice, /cacheCapBytes\(/, 'MiB 换算成字节');
+  assert.match(fnSlice, /configured/, '未设置的字段不出现，让包默认值说了算');
 
   const capAt = store.indexOf('setLocalCacheCap: async');
   const capSlice = store.slice(capAt, store.indexOf('refreshSessions: async', capAt));
@@ -401,6 +416,58 @@ test('D1. useStore：purge policy 带 maxBytes；setLocalCacheCap 先解析再�
   assert.ok(pruneCallAt >= 0, '写完立即跑一次 purge');
   assert.ok(rejectAt < saveAt, '拒绝发生在写存储之前');
   assert.ok(saveAt < pruneCallAt, '写存储发生在 purge 之前');
+});
+
+test('D4. App.tsx：开库注入用的是同时含 maxBytes 的 syncPolicyInput', () => {
+  const app = readSource('src/App.tsx');
+  assert.match(
+    app,
+    /import \{ syncPolicyInput as retentionPolicyInput \} from '\.\/lib\/retentionSetting'/,
+    'boot 导入的是组合函数（本地别名保持历史调用名）',
+  );
+  assert.match(app, /syncPolicy: retentionPolicyInput\(\)/, 'syncPolicy: 注入的就是它');
+  assert.equal(
+    retention.retentionPolicyInput,
+    retention.syncPolicyInput,
+    '历史别名与组合函数是同一个对象（不会各说各话）',
+  );
+});
+
+test('D5. 开库注入的实际值：设了 2 GiB 就是 2 GiB（fake storage，不走浏览器）', () => {
+  const storage = fakeStorage();
+  cache.saveCacheCap(2048, storage);
+  retention.saveRetention(3, storage);
+  // 清掉模块级镜像，逼组装函数真的从 fake storage 读。
+  cache.resetCacheForTests();
+  retention.resetRetentionForTests();
+
+  assert.deepEqual(retention.syncPolicyInput({}, storage), {
+    retentionMonths: 3,
+    maxBytes: 2048 * MIB,
+  });
+
+  // 两项都没设置：一个字段都不传，让包默认值说了算。
+  cache.resetCacheForTests();
+  retention.resetRetentionForTests();
+  assert.deepEqual(retention.syncPolicyInput({}, fakeStorage()), {});
+});
+
+test('D6. 一次解析：每次组装 readRetention / readCacheCap 各只调用一次', () => {
+  let retentionCalls = 0;
+  let cacheCalls = 0;
+  const input = retention.syncPolicyInput({
+    readRetention: () => {
+      retentionCalls += 1;
+      return { retention: 3, fallback: null, configured: true };
+    },
+    readCacheCap: () => {
+      cacheCalls += 1;
+      return { mib: 2048, fallback: null, configured: true };
+    },
+  });
+  assert.deepEqual(input, { retentionMonths: 3, maxBytes: 2048 * MIB });
+  assert.equal(retentionCalls, 1, 'readRetention 只被调用一次');
+  assert.equal(cacheCalls, 1, 'readCacheCap 只被调用一次');
 });
 
 test('D2. 设置页：保留期行下面有容量行（输入 / 保存 / 恢复默认）', () => {

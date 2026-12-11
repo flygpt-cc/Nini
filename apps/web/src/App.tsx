@@ -8,7 +8,10 @@ import { loadConnection } from './lib/api';
 import { desktopBoot } from './lib/desktop';
 import { t } from './lib/i18n';
 import { startLocal } from './lib/localBoot';
-import { retentionPolicyInput } from './lib/retentionSetting';
+// T677: `syncPolicyInput` assembles retention + cache cap in one parse. The
+// local alias keeps the historical call-site name (pinned by the retention
+// regression); the value is the same function object.
+import { syncPolicyInput as retentionPolicyInput } from './lib/retentionSetting';
 import { startShadow } from './lib/shadowBoot';
 import { useLang } from './lib/useLang';
 import { useStore } from './store/useStore';
@@ -98,9 +101,11 @@ function Shell({ view }: { view: 'chat' | 'insights' | 'settings' }) {
     void startLocal({
       serverId: state.server?.server_id ?? null,
       anchorSeq: state.lastSeq,
-      // T655: the user's local retention rides into the policy the database
-      // opens with (the only moment the layer reads it). A later change is
-      // applied by `pruneLocalBodies`/`setLocalRetention` — no reload.
+      // T655/T677: the user's local retention **and cache size cap** ride into
+      // the policy the database opens with (the only moment the layer reads
+      // it) — one parse for both. A later change is applied by
+      // `pruneLocalBodies` / `setLocalRetention` / `setLocalCacheCap` — no
+      // reload.
       syncPolicy: retentionPolicyInput(),
     }).then((result) => {
       if (result.status !== 'running') return;

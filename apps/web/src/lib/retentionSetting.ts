@@ -7,6 +7,10 @@
  * other half: the preference, its three-layer validation, and the "next purge
  * uses the new number without a page reload" contract.
  *
+ * T677 added the sibling **cache size cap** (`./cacheSetting`). The boot and
+ * every eviction pass now read both through {@link syncPolicyInput} — one
+ * assembly, so the two numbers cannot drift into separate code paths.
+ *
  * ## The number line
  *
  *   - `'permanent'` — never evict a body by age. The size cap still applies:
@@ -30,6 +34,8 @@
  *
  * Nothing here imports the package: the console resolves nothing at runtime.
  */
+
+import { cacheCapBytes, noteCacheFallback, readCacheCap } from './cacheSetting';
 
 /** Months, or `'permanent'` — the same shape the package's `SyncRetention` has. */
 export type RetentionValue = number | 'permanent';
@@ -200,12 +206,52 @@ export function noteRetentionFallback(fallback: RetentionFallback): void {
   );
 }
 
-/** What the boot injects into `LocalBootDeps.syncPolicy`. */
-export function retentionPolicyInput(): { retentionMonths: RetentionValue } {
-  const { retention, fallback } = readRetention();
-  noteRetentionFallback(fallback);
-  return { retentionMonths: retention };
+/**
+ * The policy input the console hands to the layer. **One assembly for both
+ * settings** (T655 retention + T677 cache cap): each value is read exactly
+ * once, and a field is only present when the user actually chose something —
+ * an unset field keeps the package's documented default.
+ *
+ * The boot injects this into `LocalBootDeps.syncPolicy`; every eviction pass
+ * calls it again for the values in force *now*. Sharing this function is what
+ * keeps "open the database" and "change a setting" from growing two slightly
+ * different policies.
+ */
+export interface SyncPolicySettingsInput {
+  retentionMonths?: RetentionValue;
+  maxBytes?: number;
 }
+
+/** Injectable readers (tests count calls; the defaults are the real ones). */
+export interface SyncPolicyReaders {
+  readRetention?: typeof readRetention;
+  readCacheCap?: typeof readCacheCap;
+}
+
+export function syncPolicyInput(
+  readers: SyncPolicyReaders = {},
+  storage?: RetentionStorage | null,
+): SyncPolicySettingsInput {
+  const readRetentionValue = readers.readRetention ?? readRetention;
+  const readCacheValue = readers.readCacheCap ?? readCacheCap;
+
+  const retentionSetting = readRetentionValue(storage);
+  noteRetentionFallback(retentionSetting.fallback);
+  const cacheSetting = readCacheValue(storage);
+  noteCacheFallback(cacheSetting.fallback);
+
+  const input: SyncPolicySettingsInput = {};
+  if (retentionSetting.configured) input.retentionMonths = retentionSetting.retention;
+  if (cacheSetting.configured) input.maxBytes = cacheCapBytes(cacheSetting.mib);
+  return input;
+}
+
+/**
+ * Historical name of {@link syncPolicyInput} (the boot call site and the
+ * retention regression keep this spelling). Same function object, so the two
+ * entry points can never disagree.
+ */
+export const retentionPolicyInput = syncPolicyInput;
 
 /** Tests only: forget the session mirror and the one-time warning. */
 export function resetRetentionForTests(): void {

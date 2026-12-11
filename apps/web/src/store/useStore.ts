@@ -113,15 +113,12 @@ import {
   type LocalWriteProvider,
 } from '../lib/localTap';
 import {
-  readRetention,
   saveRetention,
+  syncPolicyInput,
   type RetentionSaveResult,
 } from '../lib/retentionSetting';
 import {
-  cacheCapBytes,
-  noteCacheFallback,
   parseCacheCap,
-  readCacheCap,
   saveCacheCap,
   type CacheSaveResult,
 } from '../lib/cacheSetting';
@@ -4234,17 +4231,15 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!provider?.evictBodies) return 0;
       let evicted: string[] = [];
       try {
-        // T655/T677: both settings in force *now*, not the ones the database
-        // opened with — one policy object, one pass. A field the user has not
-        // set is left out, so the layer's own (boot-injected) value stands.
-        const retentionSetting = readRetention();
-        const cacheSetting = readCacheCap();
-        noteCacheFallback(cacheSetting.fallback);
-        const policy: { retentionMonths?: number | 'permanent'; maxBytes?: number } = {};
-        if (retentionSetting.configured) policy.retentionMonths = retentionSetting.retention;
-        if (cacheSetting.configured) policy.maxBytes = cacheCapBytes(cacheSetting.mib);
+        // T655/T677: one assembly for both settings (retention + cache cap),
+        // read once each. Fields the user has not set are left out, so the
+        // layer's own (boot-injected) value stands. The same function feeds the
+        // boot policy in `App.tsx` — one code path, no drift.
+        const policy = syncPolicyInput();
         const report = await provider.evictBodies(
-          retentionSetting.configured || cacheSetting.configured ? { policy } : undefined,
+          policy.retentionMonths !== undefined || policy.maxBytes !== undefined
+            ? { policy }
+            : undefined,
         );
         evicted = Array.isArray(report?.evicted) ? report.evicted : [];
       } catch (error) {
