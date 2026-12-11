@@ -31,6 +31,11 @@
  *    the same rows is indistinguishable from one whose rows merely lost the
  *    merge, so it gets the bounded 8-page stall → `truncated` + `partial`
  *    instead. `stuck` is reserved for a host that says it cannot page at all.
+ * 3. **Fold a 0.5 daemon's page into the time axis.** A machine without
+ *    `search.recent` is `unsupported` (T689): its `/api/search` page is bm25,
+ *    its items carry no `createdAt`, and its cursor is anchored in
+ *    `(rank, rowid)` — mixing it in would make the list neither time nor
+ *    relevance. It is reported, never merged, and never asked twice.
  */
 
 import { NiniApiError } from './errors.js';
@@ -107,7 +112,16 @@ export interface SubState {
   pageable?: boolean;
 }
 
-/** A window this cursor did not cover, in merge order (`from` newer, `to` older). */
+/**
+ * A window this cursor did not cover, in merge order (`from` newer, `to` older).
+ *
+ * `from: null` = the host never emitted a row, so the window starts at the
+ * newest message; `to: null` = there was no `cut` yet (this page rendered
+ * nothing), so it runs to the oldest. **Both `null` = the whole range**: the
+ * host is terminal (`unsupported` / `unavailable` / `exhausted`) and nothing it
+ * holds will ever appear in this cursor. A renderer must show that as "this
+ * machine is missing entirely", never as "this machine has no hits" (T689).
+ */
 export interface SkippedWindow {
   host: string;
   from: SearchRecentAnchor | null;
@@ -229,6 +243,8 @@ export interface FederatedHost {
   /**
    * `/api/info` said `search.recent`? `false` skips the request entirely (no
    * point spending a 404), `undefined` means "try it" (info not read / stale).
+   * Build it with {@link searchRecentSupport} rather than reading the field by
+   * hand: a 0.5 daemon has no `search` object at all.
    */
   supported?: boolean;
   /** `/api/info` said `search.cursor`? Unknown → derived from the answer. */
@@ -691,7 +707,14 @@ export function mergePage(
       const status: FederatedStatus =
         entry?.status ?? (entry?.page ? 'unsupported' : 'offline');
       const from = anchorBefore;
-      if (from || state.cut) {
+      // A terminal status means this host will never take part in this cursor,
+      // so its window is disclosed even on a page with no anchor and no `cut`
+      // (`{from: null, to: null}` = the whole range, "这台全程缺失"). A
+      // transient failure on an otherwise empty page is *not* disclosed: nothing
+      // has been skipped yet and the host is asked again on the next page.
+      const terminal =
+        status === 'unsupported' || status === 'unavailable' || status === 'exhausted';
+      if (from || state.cut || terminal) {
         const window: SkippedWindow = {
           host: hostId,
           from: from ? { ...from } : null,
@@ -816,7 +839,11 @@ export function mergePage(
 
     if (status !== 'ok') {
       const from = anchorBefore;
-      if ((from || state.cut) && !skippedNow.has(hostId)) {
+      // Every non-`ok` status here is terminal (`unavailable` / `error` /
+      // `exhausted` / `stuck` / `truncated` all set `done`), so the window is
+      // always worth disclosing — including the first page, where `from` and
+      // `cut` can both be null (see `SkippedWindow`: that is the whole range).
+      if (!skippedNow.has(hostId)) {
         // Window of what this host will never contribute to this cursor. `from`
         // is the anchor *before* this page moved it, `to` is the page's `cut`.
         const window: SkippedWindow = {
@@ -932,6 +959,88 @@ export function mapHostError(error: unknown): { status: FederatedFailure; reason
     return { status: 'error', reason };
   }
   return { status: 'error', reason: error instanceof Error ? error.message : String(error) };
+}
+
+/* --------------------------------------------- capability bits (`/api/info`) */
+
+/**
+ * What `GET /api/info` says about the newest-first page, in the three values
+ * {@link FederatedHost} wants (T689).
+ *
+ * The two client versions answer this question differently, and that difference
+ * is the whole mixed-version story:
+ *
+ * * **0.6** advertises `search.recent` in `capabilities` **and** ships the
+ *   `search` object (`available` / `mode` / `minChars` / `maxLimit`, §25.7);
+ * * **0.5** has no `search` object and no `search*` capability bits at all — the
+ *   route does not exist, so a request would only buy a 404.
+ *
+ * Reading that by hand is how a client ends up throwing on `info.search.mode`;
+ * this function only ever reads, never assumes a key exists. `undefined` is a
+ * first-class answer: "info does not decide", i.e. probe the route once and let
+ * the 404 (`mapHostError` → `unsupported`) settle it.
+ */
+export interface SearchRecentSupport {
+  /**
+   * `true` = advertises `search.recent`; `false` = info *proves* the route
+   * cannot be served (0.5, or a 0.6 runtime without `search_recent` — an
+   * adapter/stub); `undefined` = unknown, try the route.
+   */
+  supported: boolean | undefined;
+  /** `search.cursor` bit, same three-valued meaning. */
+  pageable: boolean | undefined;
+}
+
+const SEARCH_VOCABULARY = new Set(['search', 'search.cursor', 'search.degraded']);
+
+/** Capability names from either wire shape (string list or `{name: bool}`), or `null`. */
+function capabilitySet(raw: unknown): Set<string> | null {
+  if (Array.isArray(raw)) {
+    return new Set(raw.filter((bit): bit is string => typeof bit === 'string'));
+  }
+  if (raw && typeof raw === 'object') {
+    const names = Object.entries(raw as Record<string, unknown>)
+      .filter(([, value]) => value === true || (typeof value === 'number' && value !== 0))
+      .map(([name]) => name);
+    return new Set(names);
+  }
+  return null;
+}
+
+/**
+ * `/api/info` → `{supported, pageable}` for one host.
+ *
+ * Never throws, whatever the payload is (`null`, a string, a 0.5 body with no
+ * `search` object). The decision order matters:
+ *
+ * 1. `search.recent` present → `true`;
+ * 2. any other `search*` bit present, but not `search.recent` → `false`: the
+ *    daemon speaks the T670 vocabulary and still does not serve the route
+ *    (adapter / stub / route switched off). This is the "capability 位缺失"
+ *    signal — do **not** fall back to its bm25 page;
+ * 3. no `search*` bit and no `search` object → `false`: a 0.5 daemon, whose
+ *    route does not exist;
+ * 4. no `search*` bit but a `search` object exists → `undefined`: a 0.6 daemon
+ *    with no searchable corpus still has the route, and the truthful answer is
+ *    `200 partial: unavailable`, not "upgrade this machine" — probe instead;
+ * 5. no capability list at all → `undefined`: cannot tell, probe.
+ */
+export function searchRecentSupport(info: unknown): SearchRecentSupport {
+  const record =
+    info && typeof info === 'object' && !Array.isArray(info) ? (info as Record<string, unknown>) : null;
+  const bits = capabilitySet(record?.capabilities);
+  const pageable = bits === null ? undefined : bits.has('search.cursor');
+  if (bits === null) return { supported: undefined, pageable };
+  if (bits.has('search.recent')) return { supported: true, pageable };
+  if ([...SEARCH_VOCABULARY].some((bit) => bits.has(bit))) {
+    return { supported: false, pageable };
+  }
+  const search = record?.search;
+  if (search && typeof search === 'object' && !Array.isArray(search)) {
+    // 0.6 with an empty corpus: the route answers `partial: unavailable`.
+    return { supported: undefined, pageable };
+  }
+  return { supported: false, pageable: false };
 }
 
 /**

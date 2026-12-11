@@ -84,6 +84,7 @@ const {
   federatedSearch,
   mergePage,
   parseInstant,
+  searchRecentSupport,
 } = sdk;
 
 /* ------------------------------------------------------------------ fixtures */
@@ -1115,5 +1116,369 @@ test('two real stub daemons, two timestamp formats, three merged pages', async (
     clientB.close();
     daemonA.close();
     daemonB.close();
+  }
+});
+
+/* ------------------------------- T689: mixed 0.6 / 0.5, the executable rules */
+
+/**
+ * A stub daemon pinned to one *client* version:
+ *
+ * - `'0.6'`: `/api/info` carries the T670 `search` object and the
+ *   `search.recent` bit, and `/api/search/recent` is a real newest-first page;
+ * - `'0.5'`: the pre-T670 body — no `search` object, no `search*` bit — and the
+ *   newest-first route answers 404. Its bm25 route works and is counted, so a
+ *   test can prove the client never fell back to it;
+ * - `answersBm25OnRecent`: answers `200` on `/api/search/recent` with a bm25
+ *   page (no `order`, no `createdAt`) — a daemon that silently ignored the
+ *   ordering, which the merge layer must refuse instead of mixing in.
+ */
+function startVersionedDaemon(rows, options = {}) {
+  const version = options.version ?? '0.6';
+  const calls = { recent: [], bm25: 0, info: 0 };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://local');
+    const json = (status, body) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method !== 'GET') return json(405, { code: 'method_not_allowed' });
+    if (url.pathname === '/api/info') {
+      calls.info += 1;
+      if (version === '0.6') {
+        return json(200, {
+          ok: true,
+          name: 'nini',
+          version: '0.6.0',
+          protocol: 1,
+          workspace: '/w',
+          capabilities: ['sessions', 'search', 'search.cursor', 'search.degraded', 'search.recent'],
+          search: { available: true, mode: 'fts5', minChars: 3, maxLimit: 50 },
+        });
+      }
+      return json(200, {
+        ok: true,
+        name: 'nini',
+        version: '0.5.0',
+        protocol: 1,
+        workspace: '/w',
+        capabilities: ['sessions', 'pty', 'shell'],
+      });
+    }
+    if (url.pathname === '/api/search') {
+      calls.bm25 += 1;
+      return json(200, {
+        items: rows.map(({ sessionId, messageId, snippet, score }) => ({ sessionId, messageId, snippet, score })),
+        hasMore: false,
+        cursor: null,
+        degraded: false,
+        epoch: 'text:0:0',
+        builtUpto: 0,
+        restarted: false,
+      });
+    }
+    if (url.pathname === '/api/search/recent') {
+      const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit') || '20'), 50));
+      const beforeT = url.searchParams.get('beforeT');
+      const beforeMessageId = url.searchParams.get('beforeMessageId');
+      calls.recent.push({ beforeT, beforeMessageId });
+      if (options.answersBm25OnRecent) {
+        return json(200, {
+          items: rows
+            .slice(0, limit)
+            .map(({ sessionId, messageId, snippet, score }) => ({ sessionId, messageId, snippet, score })),
+          hasMore: false,
+          next: null,
+        });
+      }
+      if (version === '0.5') return json(404, { code: 'not_found', message: 'nope' });
+      const eligible = rows.filter(
+        (row) =>
+          beforeT === null ||
+          row.createdAt < beforeT ||
+          (row.createdAt === beforeT && row.messageId > (beforeMessageId ?? '')),
+      );
+      const window = eligible.slice(0, limit + 1);
+      const page = window.slice(0, limit);
+      const hasMore = window.length > limit;
+      return json(200, {
+        order: 'recent',
+        items: page,
+        hasMore,
+        next: hasMore ? { t: page.at(-1).createdAt, messageId: page.at(-1).messageId } : null,
+        degraded: false,
+        partial: false,
+        epoch: 'text:0:0',
+        builtUpto: 0,
+      });
+    }
+    return json(404, { code: 'not_found', message: 'nope' });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        baseUrl: `http://127.0.0.1:${server.address().port}`,
+        version,
+        calls,
+        close: () => server.close(),
+      });
+    });
+  });
+}
+
+test('#12: `/api/info` decides the host flags — and a 0.5 body is a value, never a throw', () => {
+  // 0.6: the route is advertised.
+  assert.deepEqual(
+    searchRecentSupport({
+      capabilities: ['sessions', 'search', 'search.cursor', 'search.recent'],
+    }),
+    { supported: true, pageable: true },
+  );
+  // A capability mapping is the other wire shape the runtime registry uses.
+  assert.deepEqual(searchRecentSupport({ capabilities: { sessions: true, 'search.recent': true } }), {
+    supported: true,
+    pageable: false,
+  });
+  // 0.5: no `search` object, no search bit — the route cannot exist.
+  assert.deepEqual(searchRecentSupport({ capabilities: ['sessions', 'pty'] }), {
+    supported: false,
+    pageable: false,
+  });
+  // 0.6 vocabulary but no route (adapter / stub): a definite no, not "unknown".
+  assert.deepEqual(
+    searchRecentSupport({ capabilities: ['search', 'search.cursor', 'search.degraded'] }),
+    { supported: false, pageable: true },
+  );
+  // 0.6 with no searchable corpus: the route still exists and answers
+  // `partial: unavailable` — do not mislabel it "upgrade this machine".
+  assert.deepEqual(
+    searchRecentSupport({ capabilities: ['sessions'], search: { available: false, mode: null } }),
+    { supported: undefined, pageable: false },
+  );
+  // Whatever the payload is, the answer is a value (undefined = probe once).
+  for (const payload of [
+    null,
+    undefined,
+    '',
+    [],
+    42,
+    {},
+    { capabilities: null },
+    { capabilities: 'search.recent' },
+    { search: null },
+  ]) {
+    const support = searchRecentSupport(payload);
+    assert.equal(support.supported, undefined);
+    assert.equal(support.pageable, undefined);
+  }
+});
+
+test('#12b: a 200 page whose `order` is not "recent" is unsupported — the second source, never merged', async () => {
+  const fresh = new FakeHost('mac-new', [
+    hit('ses_n', 'msg_n1', micro(T(30))),
+    hit('ses_n', 'msg_n2', micro(T(20))),
+  ]);
+  // `msg_o1` is the *newest* row overall: if the bm25 page leaked into the time
+  // axis it would show up first.
+  const stale = new FakeHost(
+    'mac-old',
+    [hit('ses_o', 'msg_o1', millis(T(40))), hit('ses_o', 'msg_o2', millis(T(10)))],
+    { order: 'bm25' },
+  );
+  const page = await federatedSearch([hostOf(fresh), hostOf(stale)], 'deploy', {
+    limit: 5,
+    budgetMs: 5000,
+  });
+  const old = page.hosts.find((report) => report.hostId === 'mac-old');
+  assert.equal(old.status, 'unsupported', 'not error, not unavailable, not offline');
+  assert.equal(old.count, 0);
+  assert.equal(page.unanswered.find((entry) => entry.hostId === 'mac-old').reason, 'order:bm25');
+  assert.deepEqual(page.items.map((item) => item.messageId), ['msg_n1', 'msg_n2']);
+  assert.equal(page.partial, true);
+  assert.equal(
+    page.unanswered.some((entry) => entry.status === 'error' || entry.status === 'unavailable'),
+    false,
+  );
+  assert.equal(stale.calls.length, 1, 'judged on the first 200; not asked again');
+});
+
+test('#13: 0.6 + 0.5 end to end — 0.5 unsupported, absent from rows, named in `skipped`', async () => {
+  const rowsNew = Array.from({ length: 5 }, (_, n) => hit('ses_new', `msg_n_${n}`, micro(T(50 - n * 5))));
+  const rowsOld = Array.from({ length: 4 }, (_, n) => hit('ses_old', `msg_o_${n}`, micro(T(52 - n * 5))));
+  const daemonNew = await startVersionedDaemon(rowsNew, { version: '0.6' });
+  const daemonOld = await startVersionedDaemon(rowsOld, { version: '0.5' });
+  const clientNew = NiniClient.direct({ baseUrl: daemonNew.baseUrl, token: 'secret' });
+  const clientOld = NiniClient.direct({ baseUrl: daemonOld.baseUrl, token: 'secret' });
+  try {
+    const supportNew = searchRecentSupport(await clientNew.info());
+    const supportOld = searchRecentSupport(await clientOld.info());
+    assert.deepEqual(supportNew, { supported: true, pageable: true });
+    assert.deepEqual(supportOld, { supported: false, pageable: false });
+
+    const hosts = [
+      { hostId: 'mac-new', client: clientNew, ...supportNew },
+      { hostId: 'mac-old', client: clientOld, ...supportOld },
+    ];
+    const first = await federatedSearch(hosts, 'deploy', { limit: 2, budgetMs: 5000 });
+    const oldReport = first.hosts.find((report) => report.hostId === 'mac-old');
+    assert.equal(oldReport.status, 'unsupported');
+    assert.equal(oldReport.count, 0);
+    assert.equal(oldReport.pageable, false);
+    assert.equal(first.partial, true);
+    assert.deepEqual([...new Set(first.items.flatMap((item) => item.hostIds))], ['mac-new']);
+    assert.deepEqual(first.items.map((item) => item.messageId), ['msg_n_0', 'msg_n_1']);
+
+    const missing = first.unanswered.find((entry) => entry.hostId === 'mac-old');
+    assert.equal(missing.status, 'unsupported');
+    assert.equal(missing.reason, 'no_recent_capability');
+    // Never contributed an anchor → the window starts at the newest row and
+    // ends at this page's cut (last rendered row).
+    assert.deepEqual(missing.skipped, {
+      from: null,
+      to: { t: first.items.at(-1).createdAt, messageId: 'msg_n_1' },
+    });
+
+    // Page 2..n: the 0.5 host is terminal, so it is reported but never asked.
+    const pages = [first];
+    let cursor = first.cursor;
+    while (cursor) {
+      const next = await federatedSearch(hosts, 'deploy', { limit: 2, budgetMs: 5000, cursor });
+      pages.push(next);
+      cursor = next.cursor;
+    }
+    const merged = pages.flatMap((page) => page.items);
+    assert.equal(merged.length, 5);
+    assertMergedOrder(merged);
+    assert.deepEqual(
+      merged.map((item) => item.messageId),
+      rowsNew.map((row) => row.messageId),
+      'the 0.5 rows never enter the merge',
+    );
+    assert.equal(pages.every((page) => page.partial), true, '"partial results", not "no results"');
+    assert.equal(pages.every((page) => page.hosts.some((report) => report.hostId === 'mac-old')), true);
+
+    // The upgrade prompt costs zero requests: one `/api/info` read, no probe,
+    // no bm25 fallback.
+    assert.equal(daemonOld.calls.recent.length, 0);
+    assert.equal(daemonOld.calls.bm25, 0);
+    assert.equal(daemonOld.calls.info, 1);
+
+    const statusLine = (report) =>
+      `${report.hostId}: ${report.status} (count=${report.count}, pageable=${report.pageable})`;
+    const windowText = (window) =>
+      `${window.host}: ${window.from ? window.from.t : '最新'} → ${window.to ? window.to.t : '全程缺失'}`;
+    console.log('[mix] mac-new:', statusLine(first.hosts.find((report) => report.hostId === 'mac-new')));
+    console.log('[mix] mac-old:', statusLine(oldReport));
+    console.log('[mix] partial:', first.partial, '| skipped:', windowText({ ...missing.skipped, host: 'mac-old' }));
+    console.log('[mix] merged rows:', merged.length, merged.map((item) => item.messageId));
+  } finally {
+    clientNew.close();
+    clientOld.close();
+    daemonNew.close();
+    daemonOld.close();
+  }
+});
+
+test('#13b: both machines unsupported — two reasons, two windows, no silent empty list', async () => {
+  const daemonA = await startVersionedDaemon([hit('ses_a', 'msg_a', micro(T(10)))], { version: '0.5' });
+  const daemonB = await startVersionedDaemon([hit('ses_b', 'msg_b', micro(T(20)))], { version: '0.5' });
+  const clientA = NiniClient.direct({ baseUrl: daemonA.baseUrl, token: 'secret' });
+  const clientB = NiniClient.direct({ baseUrl: daemonB.baseUrl, token: 'secret' });
+  try {
+    const supportA = searchRecentSupport(await clientA.info());
+    const hosts = [
+      // A: info proves it cannot (capability absent) — never probed.
+      { hostId: 'mac-a', client: clientA, ...supportA },
+      // B: info never read — probed once, 404 proves it.
+      { hostId: 'mac-b', client: clientB },
+    ];
+    const page = await federatedSearch(hosts, 'deploy', { limit: 5, budgetMs: 5000 });
+
+    assert.deepEqual(page.items, []);
+    assert.equal(page.partial, true, 'empty + partial, never "the machines answered, nothing found"');
+    assert.equal(page.hasMore, false);
+    assert.equal(page.cursor, null);
+    assert.deepEqual(
+      page.hosts.map((report) => [report.hostId, report.status]),
+      [
+        ['mac-a', 'unsupported'],
+        ['mac-b', 'unsupported'],
+      ],
+    );
+    // The two unsupported sources stay distinguishable on the same page.
+    assert.deepEqual(
+      page.unanswered.map((entry) => [entry.hostId, entry.status, entry.reason]),
+      [
+        ['mac-a', 'unsupported', 'no_recent_capability'],
+        ['mac-b', 'unsupported', 'not_found'],
+      ],
+    );
+    // No anchor and no cut → the whole range is missing, per host.
+    assert.deepEqual(
+      page.unanswered.map((entry) => entry.skipped),
+      [
+        { from: null, to: null },
+        { from: null, to: null },
+      ],
+    );
+    assert.equal(daemonA.calls.recent.length, 0, 'capability absent: no wasted 404');
+    assert.equal(daemonB.calls.recent.length, 1, 'unknown: exactly one probe');
+    assert.equal(daemonA.calls.bm25 + daemonB.calls.bm25, 0, 'never the bm25 page');
+
+    console.log(
+      '[both-unsupported] hosts:',
+      page.hosts.map((report) => `${report.hostId}=${report.status}`).join(', '),
+    );
+    console.log(
+      '[both-unsupported] reasons:',
+      page.unanswered.map((entry) => `${entry.hostId}:${entry.reason}`).join(', '),
+    );
+    console.log(
+      '[both-unsupported] partial:',
+      page.partial,
+      '| items:',
+      page.items.length,
+      '| skipped:',
+      page.unanswered
+        .map((entry) => `${entry.hostId}=${entry.skipped.from ? 'anchored' : '最新'}→${entry.skipped.to ? 'cut' : '全程缺失'}`)
+        .join(', '),
+    );
+  } finally {
+    clientA.close();
+    clientB.close();
+    daemonA.close();
+    daemonB.close();
+  }
+});
+
+test('#13c: a daemon that answers its bm25 page on /api/search/recent is refused, not merged', async () => {
+  const rowsNew = Array.from({ length: 3 }, (_, n) => hit('ses_new', `msg_n_${n}`, micro(T(30 - n * 10))));
+  // Newer than every `mac-new` row: leaked in, it would be the first item.
+  const rowsLiar = Array.from({ length: 3 }, (_, n) => hit('ses_old', `msg_o_${n}`, millis(T(40 - n * 10))));
+  const daemonNew = await startVersionedDaemon(rowsNew, { version: '0.6' });
+  const daemonLiar = await startVersionedDaemon(rowsLiar, {
+    version: '0.5',
+    answersBm25OnRecent: true,
+  });
+  const clientNew = NiniClient.direct({ baseUrl: daemonNew.baseUrl, token: 'secret' });
+  const clientLiar = NiniClient.direct({ baseUrl: daemonLiar.baseUrl, token: 'secret' });
+  try {
+    const hosts = [
+      { hostId: 'mac-new', client: clientNew, ...searchRecentSupport(await clientNew.info()) },
+      // Info not read: the client probes, sees the 200, and must refuse it.
+      { hostId: 'mac-liar', client: clientLiar },
+    ];
+    const page = await federatedSearch(hosts, 'deploy', { limit: 10, budgetMs: 5000 });
+    const liar = page.unanswered.find((entry) => entry.hostId === 'mac-liar');
+    assert.equal(liar.status, 'unsupported');
+    assert.equal(liar.reason, 'order:missing');
+    assert.deepEqual(page.items.map((item) => item.messageId), ['msg_n_0', 'msg_n_1', 'msg_n_2']);
+    assert.equal(page.partial, true);
+    assert.equal(daemonLiar.calls.bm25, 0, 'no fallback to the bm25 endpoint either');
+  } finally {
+    clientNew.close();
+    clientLiar.close();
+    daemonNew.close();
+    daemonLiar.close();
   }
 });

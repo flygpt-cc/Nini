@@ -2697,6 +2697,87 @@ created_at < :beforeT OR (created_at = :beforeT AND message_id > :beforeMessageI
 （`SCAN m USING INDEX idx_messages_created`，每条消息用 `idx_parts_message` 探一次 parts，
 命中即停），所以**降级页与索引页翻的是同一把键**——否则跨机合并会漏行。
 
+#### 25.9.1 新旧版本并存：选择规则、混合版本判据与回退语义（T689）
+
+**一句话**：`/api/search` 回答"按相关度找到一条"，`/api/search/recent` 回答"按时间翻页、可跨机合并"。
+客户端按**要回答的问句**选路由，不按"哪条先成功"选；两条路由的游标**不互通**。
+
+**一次搜索走哪条**
+
+| 场景 | 路由 | 判据 |
+| --- | --- | --- |
+| 单机搜自己的历史（结果页 / 命令面板命中列表） | `/api/search` | 只有一个 host，相关度有用，`cursor` 在同一索引内可翻页 |
+| 多机「搜索全部」（≥2 台，结果合成一张列表） | `/api/search/recent` | 合并需要一把跨库可比的键＝消息时间；bm25 分数不可跨库比较 |
+| 单机但要**时间序**（"最近聊了什么"） | `/api/search/recent` | 问句是时间不是相关度；`search.recent` 位在就优先它 |
+| 0.5 主机（无 `search.recent`） | 不参与联邦；单机路径仍是 `/api/search` | `/api/info` 无 `search` 对象、无 `search*` 位 |
+
+**不得混用**：不能把 `/api/search` 的一页按 `createdAt` 塞进时间轴——0.5 的命中项根本没有 `createdAt`；
+即便补上，它的第二页锚是 `(bm25 rank, parts.rowid)`，与时间序不同构。拿错游标不会在返回体里变红，
+只会重复或漏行（§25.5 的两类游标不互通）。
+
+**为什么 `recent` 不需要 `mode` 围栏**
+
+`mode` / `minChars` / `epoch` 描述的是"这条 bm25 页是怎么算出来的"，而 `/api/search` 的游标锚在
+`(rank, parts.rowid)` 上：索引重建、`built_upto` 前进、fts5 与 LIKE 互换都会让旧游标失效，所以那条
+路由必须带上索引代次的围栏（§25.5）。
+
+`recent` 的锚是 `(messages.created_at, messages.id)`——**它是数据，不是索引**：
+
+- 重建索引、回填、fts5↔LIKE 互换，时间键不变，旧锚仍有效；
+- 两台机器各自的 `mode` 可以不同（一台 fts5、一台 like），合并只看时间、不看分数，
+  `degraded` 只是逐台展示"这页走了慢路径"，命中集合在 `hasMore` 语义内仍然完整，**不影响合并正确性**；
+- 因此 `epoch` / `builtUpto` 只做信息展示，**不参与**锚点校验。
+  需要围栏的仍然是**顺序本身**：`order !== "recent"` 必须判 `unsupported`（见本节上方
+  「老 daemon 降级」第 3 条），因为那等于应答方说"我忽略了你按时间的要求"。
+
+**0.5 主机能不能贡献「最新消息」：不能**
+
+1. 它没有这条路由：`/api/info` 无 `search.recent`，`/api/search/recent` 返回 404/405/501；
+2. 它的 `/api/search` 命中项只有 `{sessionId, messageId, snippet, score}`，**没有 `createdAt`**；
+3. bm25 首页是"相关度最高的一页"，**不是最新的一页**；当成最新会把两套顺序混成一列，
+   用户看到的既不是时间也不是相关度；
+4. 它没有时间锚，无法续页，合并层"恰好排除已发出行"的前提不成立。
+
+结论：标 `unsupported`（**不是** `unavailable`、**不是** `error`），**不请求、不合并**，
+UI 明确提示升级这台机器；同一游标内只判定一次，后续页只列状态、不再发请求。
+
+**混合版本的端到端判据（可执行）**
+
+一台 0.6 + 一台 0.5，一次联邦搜索必须同时满足：
+
+1. `hosts[]`：0.5 那台 `status:"unsupported"`、`count:0`、`pageable:false`；
+2. `unanswered[]` 带 `reason`，三种来源可区分：能力位缺失 `no_recent_capability` /
+   路由 404 `not_found`（或服务端给的 `unsupported`）/ 200 但顺序不符 `order:<值>`（缺省键为 `order:missing`）；
+3. `items[].hostIds` 只含 0.6 那台；
+4. 顶层 `partial:true`——用户看到的是"部分结果"，不是"没有结果"；
+5. `unanswered[].skipped` 说清"哪台、哪一段"：该台从未贡献锚点时 `from:null`（从最新起），
+   本页 `cut` 为 `to`；**两台都不可用且一页都没展示过时 `{from:null,to:null}` = 全程缺失**
+   （渲染成"这台机器整段缺失"，不得渲染成"这台没有命中"）；
+6. 0.5 那台只被 `/api/info` 读一次：`supported:false` 时零请求、零 404；`supported:undefined`
+   时最多一次探测；任何情况下都不请求它的 `/api/search`。
+
+`/api/info` → host 标志的三值规则（SDK `searchRecentSupport(info)`，任何载荷都不抛）：
+
+| `/api/info` 形状 | `supported` | 含义 |
+| --- | --- | --- |
+| `capabilities` 含 `search.recent` | `true` | 0.6 真库 daemon |
+| 有其它 `search*` 位但无 `search.recent` | `false` | 0.6 的适配器 / stub：会说话但不服务这条路由 |
+| 无 `search*` 位且**无** `search` 对象 | `false` | 0.5：路由不存在 |
+| 无 `search*` 位但**有** `search` 对象 | `undefined` | 0.6 但无索引语料：路由在，答案应是 `partial:"unavailable"`，不要误判"该升级" |
+| 没有可用的 `capabilities` | `undefined` | 不知道：探一次，404 定案 |
+
+`supported:false` = 不发请求、直接 `unsupported`；`supported:undefined` = 照旧发一次请求，
+由 `mapHostError`（404/405/501 → `unsupported`）定案。`pageable` 同规则取 `search.cursor` 位。
+
+**升级顺序：先升 daemon，再升客户端**
+
+- **daemon 先升**：旧客户端根本不调 `recent`，`/api/search` 一个字没变（§25.10 的基线不受影响）；
+- **客户端先升**：0.6 主机正常贡献，0.5 主机被标 `unsupported`；若**两台都还是 0.5**，
+  联邦页是 `items:[] + partial:true + 两台 unsupported + 全程缺失窗口`——是"已解释的不可用"，
+  不是"没有结果"；单机路径（`/api/search`）仍在，UI 不应因联邦页为空就隐藏搜索框；
+- 因此"两台都不可用"只会出现在"客户端先升 + 全组都是 0.5 + UI 只走联邦路径"这一种组合里，
+  且是**有解释的**；发布建议仍是 daemon 先行、客户端同一窗口跟进。
+
 ### 25.10 2 字中文查询：CJK bigram 派生索引（T683）
 
 `trigram` 对 2 字查询返回 **0 行**而不是「慢一点」（实测：`MATCH '"检索"'` 与
@@ -2753,8 +2834,8 @@ part 0.16 ms，**8 KB 的 part 191 ms**（递归 CTE + `group_concat` + 一次�
 #### `mode` 的边界（写死）
 
 - `/api/info.mode` 的枚举**还是三个值**：`fts5` / `like` / `null`，`bigram`
-  **永远不会**出现在这里。`mode` 回答「有没有索引」，不回答「哪张索引」；2 字 CJK 页的
-  `degraded` 是 `false`，不会再出现 `short_query`。
+  **永远不会**出现在这里。`mode` 回答「有没有索引」，不回答「哪张索引」；`/api/search`
+  的 2 字 CJK 页 `degraded` 是 `false`，不会再出现 `short_query`。
 - `mode: "bigram"` 只活在**游标**里（与 `fts5` / `like` 并列的第四个取值）。旧 daemon
   收到它走 `mode != mode` 分支 → `restarted: true` + `index_changed`，这正是
   「不认得就不接着用」。因此**不需要**升游标 `v`。

@@ -51,6 +51,7 @@ import {
   federatedSearch,
   mergePage,
   parseInstant,
+  searchRecentSupport,
 } from '../src/index.js';
 import type {
   FederatedCursor,
@@ -58,6 +59,7 @@ import type {
   FederatedPage,
   SearchRecentPage,
   SearchRecentQuery,
+  SearchRecentSupport,
 } from '../src/index.js';
 
 export async function recentUsage(client: NiniClient, q: string): Promise<SearchRecentPage> {
@@ -91,3 +93,16 @@ export async function federatedUsage(
 export const recentQuery: SearchRecentQuery = { q: 'deploy', limit: 20, beforeT: null, beforeMessageId: null };
 // @ts-expect-error `q` is required
 export const emptyRecent: SearchRecentQuery = { limit: 20 };
+
+/**
+ * Compile-only check for T689: `/api/info` (any payload, including a 0.5 body
+ * with no `search` object) maps onto the three-valued host flags without a
+ * presence check at the call site.
+ */
+export function supportUsage(info: unknown, hosts: FederatedHost[]): FederatedHost[] {
+  const support: SearchRecentSupport = searchRecentSupport(info);
+  const supported: boolean | undefined = support.supported;
+  const pageable: boolean | undefined = support.pageable;
+  void [supported, pageable];
+  return hosts.map((host) => ({ ...host, ...support }));
+}
