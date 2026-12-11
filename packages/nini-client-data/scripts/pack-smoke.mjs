@@ -258,8 +258,12 @@ const coreEntry = path.join(distDir, 'esm', 'entries', 'core.js');
 const coreClosure = closure(coreEntry);
 const relative = (file) => path.relative(distDir, file).split(path.sep).join('/');
 
+// `kernel/` belongs here: it is the innermost layer (order -1), pure by
+// construction, and domain/application may import it. It was missing from this
+// allow-list until the timer helper moved there (T638) — the check then reported
+// the pristine kernel modules as "non-core", which is the opposite of the fact.
 const strayModules = [...coreClosure].filter(
-  (file) => !/^esm\/(domain|application|entries)\//.test(relative(file)),
+  (file) => !/^esm\/(kernel|domain|application|entries)\//.test(relative(file)),
 );
 if (strayModules.length > 0) {
   fail(`core entry pulls non-core modules: ${strayModules.map(relative).join(', ')}`);
@@ -284,8 +288,10 @@ if (![...idbClosure].some((file) => relative(file).endsWith('storage-indexeddb.j
 // Everything /indexeddb adds on top of core must be an adapter module; the
 // shared domain/application files are expected (core owns them).
 const idbExtra = [...idbClosure].filter((file) => !coreClosure.has(file));
+// `kernel/` is allowed for the same reason as in the core closure: an adapter may
+// pull a pure kernel helper the core entry happens not to use (search-text here).
 const idbStray = idbExtra.filter(
-  (file) => !/^esm\/(infrastructure|composition|entries)\//.test(relative(file)),
+  (file) => !/^esm\/(kernel|infrastructure|composition|entries)\//.test(relative(file)),
 );
 if (idbExtra.length === 0) fail('/indexeddb adds no module on top of core');
 if (idbStray.length > 0) {
@@ -318,7 +324,10 @@ const seen = new Set(coreOnly);
 const { IndexedDbStorage, DB_VERSION } = require('${PKG}/indexeddb');
 const idbOnly = loadedNow().filter((file) => !seen.has(file));
 assert.equal(typeof IndexedDbStorage, 'function');
-assert.equal(DB_VERSION, 3);
+// Compare with the published constant, not a literal: this assertion said 3
+// while the schema had already moved to 4, then 5. A version check that has to
+// be hand-edited is a version check that goes stale silently.
+assert.equal(DB_VERSION, require('${PKG}').SCHEMA_VERSION);
 assert.ok(
   idbOnly.some((file) => file.includes('storage-indexeddb')),
   '/indexeddb must load storage-indexeddb only now',
