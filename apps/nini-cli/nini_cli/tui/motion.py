@@ -22,10 +22,9 @@ never fill with control characters.  Colour is not decided here; callers paint
 the glyph with ``token_ink("running")`` (brand), exactly as before.
 
 Composer rail: **deleted, not ported** (2026-12-08, docs/brand/COMPOSER.md).
-The input card no longer draws a left rail whose pulse would have lived here;
-its active state is one whole-box border painted by ``PromptArea`` CSS (edge →
-brand → faint), which a terminal shows as a still colour.  There is therefore
-no composer animation constant in this module — do not add one back.
+The input card's state is its one round border (edge → brand → faint), plus the
+static ``↵`` send badge; a terminal shows both as still colours, so there is no
+composer animation constant here — do not add one back.
 """
 
 from __future__ import annotations

@@ -2392,6 +2392,14 @@ class TranscriptView(ScrollView):
 
         if not self._earlier_armed:
             return
+        if self._partial:
+            # ``virtual_size`` still covers only the measured tail, so the offset
+            # is a layout clamp (``scroll_end`` reading a temporary max), not the
+            # reader reaching the top.  Paging on that clamp is what made a
+            # 1000-message session open with two pages whenever the first frame
+            # missed its window; ``_earlier_armed`` stays True for the next real
+            # scroll.
+            return
         store = self.store
         if store is None or not store.has_more_older():
             return
@@ -3062,16 +3070,38 @@ class ApprovalBar(Static):
 class PromptArea(TextArea):
     """Multi-line prompt; every key decision comes from :class:`Keymap`.
 
-    Chrome is a **floating rounded card** (2026-12-08): page shows on all four
-    sides (2 columns, 1 row), the plate is ``$nini-overlay`` (lifted above the
-    page), and one ``round`` border carries the state — ``edge`` at rest,
-    ``brand`` on focus / while a turn runs, ``faint`` when the socket is down.
-    A terminal has no transition, so the three states are told apart by colour
-    alone; the left rail the card used to carry is gone.
+    Chrome is the **floating card** from docs/brand/COMPOSER.md (2026-12-08):
+    page shows on all four sides (2 columns, 1 row), the plate is
+    ``$nini-overlay`` (lifted above the page), and the one ``round`` border *is*
+    the state signal — ``edge`` at rest, ``brand`` on focus / while a turn runs,
+    ``faint`` when the socket is down.  A terminal has no transition, so the
+    card is simply one of those colours.
+
+    The right margin of the first row carries the ``↵`` **send badge** (COMPOSER
+    States): faint on an empty draft, filled ``$nini-brand`` with an ink glyph
+    the moment there is something to send, ``■`` in ``$nini-warn`` while a turn
+    runs, faint again when offline.  It is the only chrome this widget adds.
     """
 
     GLYPH_WIDTH = 2
     """Two cells for ``› `` — the TextArea gutter, so the caret lines up."""
+
+    BADGE_WIDTH = 2
+    """Cells the send badge paints (one keycap: a space + the glyph)."""
+
+    BADGE_GAP = 1
+    """One plate cell between the draft and the badge."""
+
+    BADGE_MIN_WIDTH = 24
+    """Below this content width the badge would eat the draft: drop it instead.
+
+    The slot costs three cells; on a narrow split (a 48-column terminal leaves
+    the prompt ~7 cells) reserving it would wrap one character per row, so the
+    badge degrades away and the draft keeps the width.
+    """
+
+    BADGE_GLYPHS = {"idle": "↵", "ready": "↵", "running": "■", "offline": "↵"}
+    """What the badge shows per :attr:`send_badge_state`."""
 
     DEFAULT_CSS = """
     PromptArea {
@@ -3123,6 +3153,11 @@ class PromptArea(TextArea):
             )
         )
         self.theme = "nini-quiet"
+        # State the CSS cannot know: a live turn (which must stay lit while the
+        # caret is elsewhere) and a dropped socket.  The badge reads the same
+        # two flags, so they are kept on the widget, not only as classes.
+        self._running = False
+        self._offline = False
         # Archive look: a **steady** caret, not a blinking one.  A solid indigo
         # block on paper is calm, and a still frame always shows where typing
         # lands (a blinking caret is invisible half the time in a screenshot).
@@ -3143,16 +3178,63 @@ class PromptArea(TextArea):
         self.theme = "nini-quiet"
 
     def set_chrome(self, *, running: bool, offline: bool) -> None:
-        """Paint the whole-box border from live state (the TUI's only motion).
+        """Paint the card's border from live state (the TUI's only motion).
 
         ``:focus`` already paints brand; these two classes cover what CSS cannot
         see — a running turn while the caret is elsewhere, and a dropped socket
-        (which must outrank focus).  A terminal has no transition, so the box
-        simply *is* one of three colours; the old rail's pulse is not ported.
+        (which must outrank focus).  A terminal has no transition, so the card
+        simply *is* one of three colours (docs/brand/COMPOSER.md).  The send
+        badge reads the same flags, so the widget remembers them and repaints
+        itself when they flip.
         """
 
-        self.set_class(running and not offline, "running")
+        running = bool(running) and not offline
+        offline = bool(offline)
+        changed = (running, offline) != (self._running, self._offline)
+        self._running = running
+        self._offline = offline
+        self.set_class(running, "running")
         self.set_class(offline, "offline")
+        if changed:
+            # The badge is drawn by ``render_line`` from the same two flags; a
+            # class swap alone does not redraw the row, so repaint — but only on
+            # a real flip, never on every status poll.
+            self.refresh()
+
+    # -- send badge ------------------------------------------------------
+    @property
+    def send_badge_state(self) -> str:
+        """``idle`` (nothing to send) | ``ready`` | ``running`` | ``offline``.
+
+        ``ready`` mirrors :meth:`NiniTUIApp.action_submit`: a draft of pure
+        whitespace is *not* sendable, so it keeps the badge faint.
+        """
+
+        if self._offline:
+            return "offline"
+        if self._running:
+            return "running"
+        return "ready" if self.text.strip() else "idle"
+
+    @property
+    def badge_glyph(self) -> str:
+        """``↵`` while a send is possible, ``■`` while a turn runs."""
+
+        return self.BADGE_GLYPHS[self.send_badge_state]
+
+    def badge_style(self) -> Style:
+        """The badge's colours, straight from the active palette.
+
+        Weak (idle / offline) = faint glyph on the plate; live = ink glyph on
+        ``$nini-brand``, which is the one accent the empty→draft step may spend.
+        """
+
+        state = self.send_badge_state
+        if state == "running":
+            return Style(color=pal.INK, bgcolor=pal.WARN)
+        if state == "ready":
+            return Style(color=pal.INK, bgcolor=pal.BRAND)
+        return Style(color=pal.FAINT, bgcolor=pal.OVERLAY)
 
     # -- chrome ----------------------------------------------------------
     @property
@@ -3161,22 +3243,53 @@ class PromptArea(TextArea):
 
         return self.GLYPH_WIDTH
 
-    def render_line(self, y: int) -> Strip:
-        """Draw ``› `` in the reserved gutter (and indent continuation lines).
+    @property
+    def badge_visible(self) -> bool:
+        """True when the plate is wide enough to spend three cells on the badge."""
 
-        Every cell gets an explicit background: the prompt is bare paper, and a
-        ``style=None`` padding cell would fall through to the widget layer (a
-        grey hole under the placeholder, and a white one on a light terminal).
+        return self.size.width >= self.BADGE_MIN_WIDTH
+
+    @property
+    def wrap_width(self) -> int:
+        """Wrap three cells early: the badge margin is never text.
+
+        Without this the last cells of a wrapped row would sit under the badge
+        and typing would hide characters behind the keycap.
+        """
+
+        if not self.badge_visible:
+            return super().wrap_width
+        reserved = self.BADGE_WIDTH + self.BADGE_GAP
+        return max(1, super().wrap_width - reserved)
+
+    def _badge_segments(self) -> list[Segment]:
+        """One plate cell of gap, then the two-cell keycap."""
+
+        return [
+            Segment(" ", Style(bgcolor=pal.OVERLAY)),
+            Segment(f" {self.badge_glyph}", self.badge_style()),
+        ]
+
+    def render_line(self, y: int) -> Strip:
+        """Draw ``› `` in the reserved gutter and the badge at the right.
+
+        Every cell gets an explicit background: the prompt is a lifted plate,
+        and a ``style=None`` padding cell would fall through to the widget layer
+        (a grey hole under the placeholder, and a white one on a light terminal).
         """
 
         strip = super().render_line(y)
         first = int(self.scroll_offset.y) + y == 0
-        # The card floats on a lifted plate: every cell (glyph, padding, text)
-        # carries the overlay colour, never the page colour underneath.
         ink = Style(bgcolor=pal.OVERLAY)
         style = Style.parse(pal.BRAND if self.has_focus else pal.FAINT) + ink
         glyph = "› " if first else "  "
         inner_width = max(0, self.size.width - self.GLYPH_WIDTH)
+        if y == 0 and self.badge_visible:
+            # The top row ends in the send badge, so the draft is cropped one
+            # badge-slot short of the plate's right edge.
+            text_width = max(0, inner_width - self.BADGE_WIDTH - self.BADGE_GAP)
+            inner = strip.crop(0, text_width).extend_cell_length(text_width, ink)
+            return Strip([Segment(glyph, style), *inner, *self._badge_segments()])
         inner = strip.crop(0, inner_width).extend_cell_length(inner_width, ink)
         return Strip([Segment(glyph, style), *inner])
 

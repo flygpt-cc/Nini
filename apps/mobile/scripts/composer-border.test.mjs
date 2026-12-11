@@ -209,7 +209,8 @@ test('TUI: PromptArea is a floating rounded card, with no rail column', () => {
   assert.doesNotMatch(prompt, /│/);
 
   // The widget turns live state into those two classes…
-  assert.match(prompt, /self\.set_class\(running and not offline, "running"\)/);
+  assert.match(prompt, /running = bool\(running\) and not offline/);
+  assert.match(prompt, /self\.set_class\(running, "running"\)/);
   assert.match(prompt, /self\.set_class\(offline, "offline"\)/);
   // …and the app feeds it the turn + socket state on every refresh.
   const app = cliSource('nini_cli/tui/app.py');

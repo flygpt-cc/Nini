@@ -137,6 +137,12 @@ PromptArea {
     background: $nini-overlay;
     color: $nini-text;
     padding: 0 1;
+    /* No scrollbar gutter: Textual reserves two cells on the right as soon as
+       the draft overflows (1-row viewport), which both clipped the send badge
+       and painted the theme's scrollbar plate into the card.  The wheel and the
+       caret keep scrolling the draft. */
+    scrollbar-size-vertical: 0;
+    scrollbar-size-horizontal: 0;
     margin: 1 2 1 2;
 }
 

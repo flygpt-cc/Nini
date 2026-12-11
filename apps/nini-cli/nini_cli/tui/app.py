@@ -1189,7 +1189,8 @@ class NiniTUIApp(App[None]):
 
         ``:focus`` in the widget's CSS already paints the active state; the two
         classes here cover what CSS cannot see.  There is no transition in a
-        terminal — the box is simply one of three colours (docs/brand/COMPOSER.md).
+        terminal — the box is simply one of three colours, and the send badge
+        rides the same two flags (docs/brand/COMPOSER.md).
         """
 
         try:
