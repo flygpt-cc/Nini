@@ -1,3 +1,4 @@
+import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import {
@@ -7,6 +8,7 @@ import {
   MENU_ROW_HEIGHT,
   sheetPanelMaxHeight,
 } from '../composer/menu-layout';
+import type { ComposerRow } from '../composer/menu-rows';
 import { t } from '../i18n';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
@@ -25,16 +27,7 @@ import { radius, spacing, useThemedStyles, type Palette } from '../theme';
  * keyboard open (`keyboardShouldPersistTaps`).
  */
 
-export interface ComposerRow {
-  key: string;
-  kind: 'command' | 'file' | 'hint';
-  label: string;
-  detail?: string;
-  icon?: string;
-  commandId?: string;
-  path?: string;
-  pathKind?: 'file' | 'dir';
-}
+export { type ComposerRow };
 
 export interface ComposerMenuProps {
   title: string;
@@ -44,14 +37,33 @@ export interface ComposerMenuProps {
   maxHeight: number;
   /** Panel width in points; 0 = full width minus gutters. */
   width?: number;
+  /**
+   * Called when the list is scrolled to its last row: the Skills group appends
+   * one more page (web parity — same page size, same "keep scrolling" trigger).
+   */
+  onLoadMore?(): void;
 }
 
-export function ComposerMenu({ title, rows, onPick, maxHeight, width }: ComposerMenuProps) {
+export function ComposerMenu({
+  title,
+  rows,
+  onPick,
+  maxHeight,
+  width,
+  onLoadMore,
+}: ComposerMenuProps) {
   const styles = useThemedStyles(makeStyles);
   // Snap the panel to whole rows: a half-clipped row reads as a rendering bug,
   // a clean edge reads as "the list scrolls".
   const panelMax = sheetPanelMaxHeight(maxHeight);
   const listHeight = Math.max(MENU_ROW_HEIGHT, panelMax - MENU_CAPTION_HEIGHT);
+  /** Reaching the last row asks for one more Skills page (never on a short list). */
+  const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!onLoadMore) return;
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    if (contentSize.height <= layoutMeasurement.height) return;
+    if (contentOffset.y + layoutMeasurement.height >= contentSize.height - 8) onLoadMore();
+  };
   if (panelMax <= 0) return null;
   return (
     <View
@@ -70,15 +82,29 @@ export function ComposerMenu({ title, rows, onPick, maxHeight, width }: Composer
         keyboardShouldPersistTaps="always"
         keyboardDismissMode="none"
         bounces={false}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
       >
-        {rows.map((row) =>
-          row.kind === 'hint' ? (
-            <View key={row.key} style={styles.hintRow} testID={`composer-row-${row.key}`}>
-              <Text style={styles.hint} numberOfLines={1}>
-                {row.label}
-              </Text>
-            </View>
-          ) : (
+        {rows.map((row) => {
+          // A group header: not selectable, just names the block below it
+          // (`Skills · 共 12 个`).
+          if (row.kind === 'group')
+            return (
+              <View key={row.key} style={styles.groupRow} testID={`composer-row-${row.key}`}>
+                <Text style={styles.group} numberOfLines={1}>
+                  {row.label}
+                </Text>
+              </View>
+            );
+          if (row.kind === 'hint')
+            return (
+              <View key={row.key} style={styles.hintRow} testID={`composer-row-${row.key}`}>
+                <Text style={styles.hint} numberOfLines={1}>
+                  {row.label}
+                </Text>
+              </View>
+            );
+          return (
             <Pressable
               key={row.key}
               testID={`composer-row-${row.key}`}
@@ -90,18 +116,25 @@ export function ComposerMenu({ title, rows, onPick, maxHeight, width }: Composer
               {/* Commands carry their own `/` in the label, so only file rows
                   (which have a language glyph) get a glyph column. */}
               {row.icon ? <Text style={styles.icon}>{row.icon}</Text> : null}
-              <Text style={styles.label} numberOfLines={1}>
-                <Text style={styles.trigger}>{row.label.slice(0, 1)}</Text>
-                {row.label.slice(1)}
-              </Text>
+              {row.kind === 'skill' ? (
+                // A skill name is not a path: no faint trigger character.
+                <Text style={styles.label} numberOfLines={1}>
+                  {row.label}
+                </Text>
+              ) : (
+                <Text style={styles.label} numberOfLines={1}>
+                  <Text style={styles.trigger}>{row.label.slice(0, 1)}</Text>
+                  {row.label.slice(1)}
+                </Text>
+              )}
               {row.detail ? (
                 <Text style={styles.detail} numberOfLines={1}>
                   {row.detail}
                 </Text>
               ) : null}
             </Pressable>
-          ),
-        )}
+          );
+        })}
       </ScrollView>
     </View>
   );
@@ -155,6 +188,20 @@ const makeStyles = (colors: Palette) =>
     hint: {
       fontSize: 12,
       color: colors.muted,
+    },
+    groupRow: {
+      minHeight: 22,
+      justifyContent: 'center',
+      paddingHorizontal: spacing.md,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line,
+      backgroundColor: colors.surface,
+    },
+    group: {
+      fontSize: 9,
+      letterSpacing: 0.6,
+      textTransform: 'uppercase',
+      color: colors.faint,
     },
     icon: {
       width: 14,

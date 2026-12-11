@@ -2367,6 +2367,38 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '目录',
     en: 'dir',
   },
+  'mobile.composer.menu.groupSkills': {
+    zh: 'Skills',
+    en: 'Skills',
+  },
+  'mobile.composer.skills.loading': {
+    zh: '加载 Skills…',
+    en: 'Loading skills…',
+  },
+  'mobile.composer.skills.unavailable': {
+    zh: 'Skills 不可用（服务版本过旧或已断开）',
+    en: 'Skills unavailable (older service or disconnected)',
+  },
+  'mobile.composer.skills.empty': {
+    zh: '未安装 Skills',
+    en: 'No skills installed',
+  },
+  'mobile.composer.skills.noMatch': {
+    zh: '没有匹配的 Skills',
+    en: 'No matching skills',
+  },
+  'mobile.composer.skills.noDescription': {
+    zh: '无描述',
+    en: 'No description',
+  },
+  'mobile.composer.skills.more': {
+    zh: '还有 {n} 个 · 继续滚动',
+    en: '{n} more · keep scrolling',
+  },
+  'mobile.composer.skills.total': {
+    zh: '共 {n} 个',
+    en: '{n} total',
+  },
   'mobile.composer.help.body': {
     zh: '/new 新建会话 · /model 切换模型 · /stop 停止 · /compact 压缩上下文 · /files 文件 · /clear 清空 · @ 引用文件',
     en: '/new session · /model switch model · /stop stop · /compact compact context · /files · /clear · @ to reference a file',

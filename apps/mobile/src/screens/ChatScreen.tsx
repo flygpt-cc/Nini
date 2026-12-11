@@ -22,8 +22,7 @@ import { AttachmentChips } from '../components/AttachmentChips';
 import { BackgroundRow } from '../components/BackgroundRow';
 import { CheckpointBar } from '../components/CheckpointBar';
 import { CheckpointMarker } from '../components/CheckpointMarker';
-import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';
-import { ContextBar } from '../components/ContextBar';
+import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';import { ContextBar } from '../components/ContextBar';
 import { LoopChip } from '../components/LoopChip';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { ErrorRow } from '../components/ErrorRow';
@@ -48,6 +47,8 @@ import {
   type DeliveryMode,
 } from '../composer/delivery';
 import { composerLayout, chromeMaxHeight, menuWidth } from '../composer/menu-layout';
+import { atMenuRows } from '../composer/menu-rows';
+import { normalizeSkills, skillInsertion, skillQuery, type SkillHit } from '../composer/skills';
 import { composerHintKey, composerVisual } from '../composer/state';
 import {
   COMPOSER_PRIORITY_WIDTH,
@@ -190,21 +191,6 @@ const CHAT_SKELETON_BLOCKS = [
 interface FileHit {
   path: string;
   kind: 'file' | 'dir';
-}
-
-/** Same glyph vocabulary as the web console. */
-function fileGlyph(hit: FileHit): string {
-  if (hit.kind === 'dir') return '▤';
-  const name = hit.path.split('/').pop() ?? hit.path;
-  const ext = name.includes('.') ? name.split('.').pop()?.toLowerCase() : '';
-  if (
-    ['ts', 'tsx', 'js', 'jsx', 'py', 'go', 'rs', 'java', 'rb', 'c', 'cpp', 'sh'].includes(ext ?? '')
-  )
-    return '‹›';
-  if (['md', 'mdx', 'txt'].includes(ext ?? '')) return '¶';
-  if (ext === 'json' || ext === 'yaml' || ext === 'yml' || ext === 'toml') return '{}';
-  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(ext ?? '')) return '▧';
-  return '·';
 }
 
 export function ChatScreen({
@@ -505,6 +491,16 @@ export function ChatScreen({
   const [hits, setHits] = useState<FileHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchFailed, setSearchFailed] = useState(false);
+  /**
+   * `GET /api/skills`: `null` = the one-shot fetch has not answered yet, `[]`
+   * = none installed. Fetched once per composer mount, the first time `@` opens
+   * the panel (web parity; an older daemon's 404 degrades to files only).
+   */
+  const [skills, setSkills] = useState<SkillHit[] | null>(null);
+  const [skillsFailed, setSkillsFailed] = useState(false);
+  /** Pages of skills appended so far; reset whenever the query changes. */
+  const [skillPage, setSkillPage] = useState(0);
+  const skillsRequested = useRef(false);
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
   /** The project picker under the composer (moves this session's cwd). */
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
@@ -577,6 +573,7 @@ export function ChatScreen({
     setHits([]);
     setSearching(false);
     setSearchFailed(false);
+    setSkillPage(0);
     setComposerNotice(null);
     uploads.clear();
     // `uploads` is intentionally out of the deps: `clear` is stable and the
@@ -1041,12 +1038,14 @@ export function ChatScreen({
   // ---------------------------------------------------- completion behaviour
   // 150 ms debounce, same as the web console; a newer keystroke invalidates the
   // older answer through `searchSeq` so a slow response cannot overwrite it.
+  // `@sk` / `@skill:` asked for skills alone — do not spend a file search.
   useEffect(() => {
     if (trigger?.kind !== 'at' || !api) return;
     const query = trigger.query.trim();
-    if (!query) {
+    if (skillQuery(trigger.query).skillsOnly || !query) {
       setHits([]);
       setSearching(false);
+      setSearchFailed(false);
       return;
     }
     setSearching(true);
@@ -1076,6 +1075,48 @@ export function ChatScreen({
     return () => clearTimeout(timer);
   }, [trigger, api]);
 
+  // Skills: one lazy fetch the first time `@` opens the panel. A daemon that
+  // predates `/api/skills` (404) or a network failure degrades to files only —
+  // no retry, no toast; the panel shows one readable hint instead of a blank.
+  useEffect(() => {
+    if (trigger?.kind !== 'at' || skillsRequested.current || !api) return;
+    skillsRequested.current = true;
+    void (async () => {
+      try {
+        const body = await api.transport.request<{ items: unknown }>(
+          'GET',
+          '/api/skills',
+          undefined,
+          { cache: false },
+        );
+        setSkills(normalizeSkills(body?.items));
+      } catch {
+        setSkillsFailed(true);
+        setSkills([]);
+      }
+    })();
+  }, [trigger?.kind, api]);
+
+  // A new trigger (typing, or clicking into another `@`) rewinds skills paging:
+  // `@` → `@sk` → `@skill:xxx` always starts at the first page.
+  useEffect(() => {
+    setSkillPage(0);
+  }, [trigger?.kind, trigger?.start, trigger?.query]);
+
+  const atMenu = useMemo(() => {
+    if (!trigger || trigger.kind !== 'at') return null;
+    return atMenuRows({
+      query: trigger.query,
+      files: hits,
+      searching,
+      searchFailed,
+      skills,
+      skillsFailed,
+      page: skillPage,
+    });
+    // Copy inside (`t()`), so the rows rebuild when the language flips.
+  }, [trigger, hits, searching, searchFailed, skills, skillsFailed, skillPage, lang]);
+
   const menuRows = useMemo<ComposerRow[]>(() => {
     if (!trigger) return [];
     if (trigger.kind === 'slash') {
@@ -1093,29 +1134,16 @@ export function ChatScreen({
         commandId: command.id,
       }));
     }
-    if (trigger.query.trim().length === 0) {
-      return [{ key: 'hint:type', kind: 'hint', label: t('mobile.composer.menu.filesHint') }];
-    }
-    if (searching) {
-      return [{ key: 'hint:loading', kind: 'hint', label: t('mobile.composer.menu.searching') }];
-    }
-    if (searchFailed) {
-      return [{ key: 'hint:error', kind: 'hint', label: t('mobile.composer.menu.searchFailed') }];
-    }
-    if (hits.length === 0) {
-      return [{ key: 'hint:none', kind: 'hint', label: t('mobile.composer.menu.noFiles') }];
-    }
-    return hits.map((hit) => ({
-      key: `file:${hit.path}`,
-      kind: 'file' as const,
-      label: hit.path,
-      icon: fileGlyph(hit),
-      detail: hit.kind === 'dir' ? t('mobile.composer.menu.dirTag') : undefined,
-      path: hit.path,
-      pathKind: hit.kind,
-    }));
+    // `@`: files + the Skills group, merged by the pure builder (web parity).
+    return atMenu?.rows ?? [];
     // Copy inside (`t()`), so the rows rebuild when the language flips.
-  }, [trigger, hits, searching, searchFailed, lang]);
+  }, [trigger, atMenu, lang]);
+
+  /** Reaching the last row appends one more page of ranked skills. */
+  const loadMoreSkills = useCallback(() => {
+    if (!atMenu?.hasMore) return;
+    setSkillPage((page) => page + 1);
+  }, [atMenu]);
 
   const menuOpen = trigger !== null && menuRows.length > 0;
 
@@ -1137,6 +1165,22 @@ export function ChatScreen({
       caretRef.current = next.caret;
       // A file closes the sheet; a directory keeps it open on `@dir/`.
       setTrigger(kind === 'dir' ? findTrigger(next.text, next.caret) : null);
+      setHits([]);
+    },
+    [text, trigger],
+  );
+
+  const insertSkill = useCallback(
+    (name: string) => {
+      const caret = caretRef.current;
+      const live = findTrigger(text, caret) ?? trigger;
+      if (!live) return;
+      const next = applyCompletion(text, caret, live, skillInsertion(name));
+      textRef.current = next.text;
+      setText(next.text);
+      caretRef.current = next.caret;
+      // A pick closes the sheet (the trailing space keeps it shut).
+      setTrigger(null);
       setHits([]);
     },
     [text, trigger],
@@ -1190,11 +1234,15 @@ export function ChatScreen({
         insertFile(row.path, row.pathKind ?? 'file');
         return;
       }
+      if (row.kind === 'skill' && row.skill) {
+        insertSkill(row.skill.name);
+        return;
+      }
       if (row.kind === 'command' && row.commandId) {
         void runCommand(row.commandId);
       }
     },
-    [insertFile, runCommand],
+    [insertFile, insertSkill, runCommand],
   );
 
   // Bottom padding = real keyboard overlap (0 when hidden / floating), so the
@@ -1724,10 +1772,13 @@ export function ChatScreen({
             title={
               trigger?.kind === 'slash'
                 ? t('mobile.composer.menu.commands')
-                : t('mobile.composer.menu.files')
+                : atMenu?.skillsOnly
+                  ? t('mobile.composer.menu.groupSkills')
+                  : t('mobile.composer.menu.files')
             }
             rows={menuRows}
             onPick={pickRow}
+            onLoadMore={loadMoreSkills}
             maxHeight={stack.menuMaxHeight}
             width={sheetWidth}
           />
