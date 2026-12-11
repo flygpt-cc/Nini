@@ -66,7 +66,7 @@ const {
   sessionModelPath,
   switchSessionModelOnServer,
 } = await build.load('sessionModel.js');
-const i18n = await import(new URL(`file://${path.join(build.outDir, 'i18n.js')}`).href);
+const i18n = await import(new URL(`file://${path.join(build.outDir, 'apps/web/src/lib/i18n.js')}`).href);
 
 test.after(() => build.cleanup());
 

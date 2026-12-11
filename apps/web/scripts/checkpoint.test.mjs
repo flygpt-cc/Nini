@@ -56,7 +56,7 @@ const {
   markerTitle,
   pauseText,
 } = await build.load('lib/checkpoint.js');
-const { setLang } = await import(new URL(`file://${path.join(build.outDir, 'lib/i18n.js')}`).href);
+const { setLang } = await import(new URL(`file://${path.join(build.outDir, 'apps/web/src/lib/i18n.js')}`).href);
 
 test.after(() => build.cleanup());
 

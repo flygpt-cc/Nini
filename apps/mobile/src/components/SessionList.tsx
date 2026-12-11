@@ -25,6 +25,7 @@ import {
   type SubagentChild,
   type SubagentSummary,
 } from '../sessions/subagents';
+import { sessionListPlaceholder } from '../sessions/listPlaceholder';
 import { formatDayKey } from '../store/selectors';
 import { spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { SessionRow } from './SessionRow';
@@ -54,6 +55,15 @@ export interface SessionListProps {
   onLoadMore(): void;
   /** Footer spinner while a page request is in flight. */
   loadingMore?: boolean;
+  /**
+   * Has the **first** page of the current scope finished (landed or failed)?
+   *
+   * 用户原话（2026-12-11）：「首次进入要有加载状态，不要直接显示空列表状态」。
+   * `false` ⇒ `ListEmptyComponent` 画加载行，**不画** `emptyTitle`。
+   * 与 {@link loadingMore} 无关：那个只描述「更旧的一页在拉」，首屏在飞时它是
+   * `false`，拿它判断就会直接闪出空态。
+   */
+  hydrated: boolean;
   /** Inline retry row; while set, scrolling must not re-request on its own. */
   loadMoreError?: string | null;
   /** Sidebar rows are tighter than the phone list. */
@@ -103,6 +113,7 @@ export function SessionList({
   hasMore,
   onLoadMore,
   loadingMore = false,
+  hydrated,
   loadMoreError = null,
   compact = false,
   inset = spacing.lg,
@@ -138,6 +149,18 @@ export function SessionList({
   const empty = searching
     ? { title: t('sessions.search.empty'), body: t('sessions.search.emptyBody') }
     : { title: emptyTitle, body: emptyBody };
+  /**
+   * 「没有行可画时画什么」（`sessions/listPlaceholder.ts`，有单测）：
+   * 首屏请求还在飞 ⇒ 加载行；落地且确实 0 条 ⇒ 空态；搜索筛没 ⇒ 搜索空态。
+   * 这里绝不用 `loadingMore` 判断首屏。
+   */
+  const placeholder = sessionListPlaceholder({
+    rowCount: filtered.sessions.length + filtered.pinned.length,
+    // 没连上（`writable === false`）时根本没有首屏请求在飞：那时画「等待连接」，
+    // 不要转圈。
+    firstPageInFlight: !hydrated && writable,
+    searching,
+  });
 
   // A failed page parks here: no automatic retry, only the explicit button.
   const footer = loadMoreError
@@ -257,10 +280,23 @@ export function SessionList({
           />
         }
         ListEmptyComponent={
-          <View style={styles.empty}>
-            <Text style={styles.emptyTitle}>{empty.title}</Text>
-            <Text style={styles.emptyText}>{empty.body}</Text>
-          </View>
+          placeholder === 'loading' ? (
+            // 首屏加载态：用户原话「首次进入要有加载状态，不要直接显示空列表状态」。
+            // 文案刻意不是 emptyTitle —— 那会被读成「你还没有会话」。
+            <View style={styles.loadingRow} testID="session-list-loading">
+              <ActivityIndicator color={colors.muted} />
+              <Text style={styles.loadingText}>{t('sessions.loadingFirst')}</Text>
+            </View>
+          ) : (
+            <View style={styles.empty}>
+              <Text style={styles.emptyTitle}>
+                {placeholder === 'search-empty' ? empty.title : emptyTitle}
+              </Text>
+              <Text style={styles.emptyText}>
+                {placeholder === 'search-empty' ? empty.body : emptyBody}
+              </Text>
+            </View>
+          )
         }
         testID="session-list"
       />
@@ -350,6 +386,16 @@ const makeStyles = (colors: Palette) =>
     flexGrow: 1,
     justifyContent: 'center',
     padding: spacing.xl,
+  },
+  // 首屏加载行：不是空态，所以没有 emptyTitle 的规格（15/600 字重）。
+  loadingRow: {
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingTop: spacing.xl,
+  },
+  loadingText: {
+    fontSize: 12,
+    color: colors.muted,
   },
   empty: {
     alignItems: 'center',

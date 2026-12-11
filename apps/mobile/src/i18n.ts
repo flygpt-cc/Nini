@@ -2208,6 +2208,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '正在加载更早的会话…',
     en: 'Loading older sessions…',
   },
+  'sessions.loadingFirst': {
+    zh: '正在加载会话…',
+    en: 'Loading sessions…',
+  },
   'sessions.moreHint': {
     zh: '继续下滑加载更早的会话',
     en: 'Scroll for older sessions',

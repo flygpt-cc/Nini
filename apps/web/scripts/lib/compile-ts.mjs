@@ -25,6 +25,12 @@ export const repoRoot = path.resolve(webDir, '../..');
  */
 export async function compileForNode(entries, prefix = 'nini-web-test-') {
   const outDir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  // `store/events.ts` imports the part-identity rule from the client-data
+  // package by relative path, so the emit root must be the repo for in-repo
+  // entries. Temp-file entries (a `// @pure:` slice with no repo imports) keep
+  // tsc's inferred root (`load` below tries every layout).
+  const insideRepo = entries.every((entry) => !path.relative(repoRoot, entry).startsWith('..'));
+  const rootDirArgs = insideRepo ? ['--rootDir', repoRoot] : [];
   execFileSync(
     path.join(repoRoot, 'node_modules', '.bin', 'tsc'),
     [
@@ -42,19 +48,31 @@ export async function compileForNode(entries, prefix = 'nini-web-test-') {
       '--ignoreDeprecations',
       '6.0',
       '--ignoreConfig',
+      ...rootDirArgs,
     ],
     { stdio: ['ignore', 'ignore', 'inherit'] },
   );
   return {
     outDir,
     /**
-     * `tsc` infers `rootDir` from the entries it was given, so the emitted tree
-     * may be flat (`errorCopy.js`) or nested (`lib/errorCopy.js`); try both.
+     * Resolve an emitted module. With `--rootDir repoRoot` a web source file
+     * maps to `outDir/apps/web/src/<rel>`; older call sites still pass the
+     * pre-change shapes (nested by `src`, or flat), so try all of them.
      */
     load: (rel) => {
-      const nested = path.join(outDir, rel);
-      const flat = path.join(outDir, path.basename(rel));
-      return import(pathToFileURL(existsSync(nested) ? nested : flat).href);
+      const candidates = [
+        path.join(outDir, rel),
+        path.join(outDir, 'apps/web/src', rel),
+        // A bare file name is usually `src/lib/<name>.ts` (older call sites
+        // compiled a single `lib` entry and got a flat emit).
+        path.join(outDir, 'apps/web/src/lib', rel),
+        path.join(outDir, path.basename(rel)),
+      ];
+      const found = candidates.find((candidate) => existsSync(candidate));
+      if (!found) {
+        throw new Error(`emitted module not found for ${rel}: ${candidates.join(', ')}`);
+      }
+      return import(pathToFileURL(found).href);
     },
     cleanup: () => rmSync(outDir, { recursive: true, force: true }),
   };

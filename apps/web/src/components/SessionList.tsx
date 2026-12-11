@@ -20,6 +20,7 @@ import {
   isPinnedSession,
   projectNameOf,
 } from '../lib/sessionGroups';
+import { sessionListPlaceholder } from '../lib/sessionListPlaceholder';
 import {
   childElapsedMs,
   formatSpan,
@@ -99,6 +100,9 @@ export function SessionList({
   const hasMore = useStore((state) => state.sessionHasMore);
   const loadingMore = useStore((state) => state.loadingMoreSessions);
   const loadError = useStore((state) => state.sessionLoadError);
+  // 首屏是否已经落地（成功或失败）。**不是** `loadingMore` 的别名：
+  // 用户原话「首次进入要有加载状态，不要直接显示空列表状态」。
+  const hydrated = useStore((state) => state.sessionsHydrated);
   const status = useStore((state) => state.status);
   const server = useStore((state) => state.server);
   const agents = useStore((state) => state.agents);
@@ -331,6 +335,22 @@ export function SessionList({
   // boundary (plus a language switch) is always current.
   const groups = groupSessionList({ pinned: shownPinned, items: shown });
   const loadedCount = new Set([...roots, ...pinnedRoots].map((session) => session.id)).size;
+  /**
+   * 「没有行可画时画什么」的唯一判定（`lib/sessionListPlaceholder.ts`，有单测）：
+   *  - 首屏请求还在飞 ⇒ `loading`（`sessionsHydrated === false` 且连接仍在），
+   *    **不画**空态；
+   *  - 请求完成且确实 0 条 ⇒ `empty`；
+   *  - 搜索 / 过滤筛空了 ⇒ 各自的空态文案。
+   * 这里绝不用 `loadingMore` 判断首屏：它只说明「更旧的一页在拉」。
+   */
+  const placeholder = sessionListPlaceholder({
+    rowCount: groups.length,
+    // 断线了就没有「首屏在飞」这回事：那时该显示原来的空态而不是转圈。
+    firstPageInFlight:
+      !hydrated && status !== 'error' && status !== 'disconnected' && status !== 'idle',
+    searching,
+    filtersActive,
+  });
 
   const create = async () => {
     await newSession(title);
@@ -540,18 +560,33 @@ export function SessionList({
         </div>
       )}
 
-      <div
-        className="session-scroll"
-        data-testid="session-scroll"
-        onScroll={(event) => scrollToLoadMore(event.currentTarget)}
-      >
-        {groups.length === 0 &&
-          !loadingMore &&
-          (searching ? (
+      {/* The scroller sits inside its own positioning box so the 「加载更多」
+          spinner can be an **overlay** instead of a row: a spinner row inside
+          `overflow-y: auto` changes `scrollHeight` the moment a page starts,
+          which is what 用户 2026-12-11 报的「触发加载更多，画面闪动」.
+          An overlay never touches the scroll content, so `scrollTop` /
+          `scrollHeight` are identical before and after `loadingMore`. */}
+      <div className="session-scroll-wrap">
+        <div
+          className="session-scroll"
+          data-testid="session-scroll"
+          onScroll={(event) => scrollToLoadMore(event.currentTarget)}
+        >
+          {placeholder === 'loading' && (
+            // 首屏加载态：用户原话「首次进入要有加载状态，不要直接显示空列表状态」。
+            <div className="session-loading" role="status" data-testid="session-list-loading">
+              <span className="spinner session-spinner" aria-hidden="true" />
+              {t('common.loading')}
+            </div>
+          )}
+
+          {placeholder === 'search-empty' && (
             <p className="session-search-empty" data-testid="session-search-empty">
               {t('session.search.empty')}
             </p>
-          ) : filtersActive ? (
+          )}
+
+          {placeholder === 'filter-empty' && (
             // A filter is on and this page came back empty: say *that*, never
             // 「还没有会话」 — the user has sessions, just not under this scope.
             <div className="session-empty" data-testid="session-filter-empty">
@@ -568,7 +603,9 @@ export function SessionList({
                 {t('session.filter.clearAll')}
               </button>
             </div>
-          ) : (
+          )}
+
+          {placeholder === 'empty' && (
             <div className="session-empty" data-testid="session-empty">
               <span className="session-empty-mark" aria-hidden="true">
                 n
@@ -584,270 +621,285 @@ export function SessionList({
                 {t('action.newSession')}
               </button>
             </div>
-          ))}
+          )}
 
-        {groups.map((group) => (
-          <section className="session-group" key={group.key} data-group={group.key}>
-            <h2 className="session-group-head">
-              <span>{group.label}</span>
-            </h2>
-            <ul className="session-items">
-              {group.items.map((session) => {
-                const sessionProject = projectNameOf(session.cwd);
-                const pinned = isPinnedSession(session);
-                const active = session.id === activeId;
-                const rowPin = rowCanPin(session);
-                const rowRename = rowCanRename(session);
-                const summary = hasSessionAgentCap(agents, session, 'sessions.subagents')
-                  ? (summaries.get(session.id) ?? null)
-                  : null;
-                const unfoldedHere = Boolean(unfolded[session.id]);
-                const inlineChildren = summary ? inlineChildList(summary) : [];
-                return (
-                  <Fragment key={session.id}>
-                    <li
-                      className={clsx(
-                        'session-row',
-                        active && 'is-active',
-                        actionsFor === session.id && 'is-actions',
-                      )}
-                      data-session-id={session.id}
-                      data-pinned={pinned ? 'true' : undefined}
-                      data-can-rename={rowRename ? 'true' : undefined}
-                      data-subagents={summary ? summary.total : undefined}
-                    >
-                      <button
-                        type="button"
-                        className={clsx('session-item', active && 'is-active')}
-                        aria-current={active ? 'true' : undefined}
-                        onClick={() => {
-                          void selectSession(session.id);
-                          onPick?.();
-                        }}
+          {groups.map((group) => (
+            <section className="session-group" key={group.key} data-group={group.key}>
+              <h2 className="session-group-head">
+                <span>{group.label}</span>
+              </h2>
+              <ul className="session-items">
+                {group.items.map((session) => {
+                  const sessionProject = projectNameOf(session.cwd);
+                  const pinned = isPinnedSession(session);
+                  const active = session.id === activeId;
+                  const rowPin = rowCanPin(session);
+                  const rowRename = rowCanRename(session);
+                  const summary = hasSessionAgentCap(agents, session, 'sessions.subagents')
+                    ? (summaries.get(session.id) ?? null)
+                    : null;
+                  const unfoldedHere = Boolean(unfolded[session.id]);
+                  const inlineChildren = summary ? inlineChildList(summary) : [];
+                  return (
+                    <Fragment key={session.id}>
+                      <li
+                        className={clsx(
+                          'session-row',
+                          active && 'is-active',
+                          actionsFor === session.id && 'is-actions',
+                        )}
+                        data-session-id={session.id}
+                        data-pinned={pinned ? 'true' : undefined}
+                        data-can-rename={rowRename ? 'true' : undefined}
+                        data-subagents={summary ? summary.total : undefined}
                       >
-                        <span className="session-title" title={session.title}>
-                          {pinned && (
-                            <span className="session-pin" aria-hidden="true">
-                              <PinIcon filled size={11} />
-                            </span>
-                          )}
-                          {isSubagentSession(session) ? '↳ ' : ''}
-                          {session.title}
-                        </span>
-                        <span className="session-meta">
-                          <span
-                            className={clsx('dot', `dot-${session.status}`)}
-                            aria-hidden="true"
-                          />
-                          <span className="session-time">{formatClock(session.updated_at)}</span>
-                          {sessionProject && (
-                            <span className="session-project">{sessionProject}</span>
-                          )}
-                        </span>
-                      </button>
-                      {/* 行尾只有一个入口：置顶 / 重命名 / 删除都收进这个菜单
+                        <button
+                          type="button"
+                          className={clsx('session-item', active && 'is-active')}
+                          aria-current={active ? 'true' : undefined}
+                          onClick={() => {
+                            void selectSession(session.id);
+                            onPick?.();
+                          }}
+                        >
+                          <span className="session-title" title={session.title}>
+                            {pinned && (
+                              <span className="session-pin" aria-hidden="true">
+                                <PinIcon filled size={11} />
+                              </span>
+                            )}
+                            {isSubagentSession(session) ? '↳ ' : ''}
+                            {session.title}
+                          </span>
+                          <span className="session-meta">
+                            <span
+                              className={clsx('dot', `dot-${session.status}`)}
+                              aria-hidden="true"
+                            />
+                            <span className="session-time">{formatClock(session.updated_at)}</span>
+                            {sessionProject && (
+                              <span className="session-project">{sessionProject}</span>
+                            )}
+                          </span>
+                        </button>
+                        {/* 行尾只有一个入口：置顶 / 重命名 / 删除都收进这个菜单
                           （用户 2026-12-10 原话「操作图标统一收起变成 tooltip 下拉」）。
                           每一项都是真正的 `<button role="menuitem">`，所以
                           Enter / Space / Tab 走浏览器原生语义；`title` 与
                           `aria-label` 就是需求里的 tooltip。 */}
-                      <button
-                        type="button"
-                        className="session-action session-dots"
-                        title={t('session.actions')}
-                        aria-label={t('session.actions')}
-                        aria-haspopup="menu"
-                        aria-expanded={actionsFor === session.id}
-                        data-testid={`session-actions-${session.id}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          toggleActions(session, event.currentTarget);
-                        }}
-                      >
-                        ⋯
-                      </button>
-                      {actionsFor === session.id && (
-                        <div
-                          ref={actionsMenuRef}
-                          className="session-actions-menu"
-                          role="menu"
+                        <button
+                          type="button"
+                          className="session-action session-dots"
+                          title={t('session.actions')}
                           aria-label={t('session.actions')}
-                          data-side={actionsUp ? 'up' : 'down'}
-                          data-testid={`session-actions-menu-${session.id}`}
-                          onClick={(event) => event.stopPropagation()}
+                          aria-haspopup="menu"
+                          aria-expanded={actionsFor === session.id}
+                          data-testid={`session-actions-${session.id}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            toggleActions(session, event.currentTarget);
+                          }}
                         >
-                          {rowPin && (
+                          ⋯
+                        </button>
+                        {actionsFor === session.id && (
+                          <div
+                            ref={actionsMenuRef}
+                            className="session-actions-menu"
+                            role="menu"
+                            aria-label={t('session.actions')}
+                            data-side={actionsUp ? 'up' : 'down'}
+                            data-testid={`session-actions-menu-${session.id}`}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            {rowPin && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="session-actions-item"
+                                title={
+                                  pinned
+                                    ? t('session.unpinAria', { title: session.title })
+                                    : t('session.pinAria', { title: session.title })
+                                }
+                                aria-label={
+                                  pinned
+                                    ? t('session.unpinAria', { title: session.title })
+                                    : t('session.pinAria', { title: session.title })
+                                }
+                                data-testid={`session-pin-${session.id}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  closeActions();
+                                  void setSessionPinned(session.id, !pinned);
+                                }}
+                              >
+                                <span className="session-actions-glyph" aria-hidden="true">
+                                  <PinIcon filled={pinned} size={13} />
+                                </span>
+                                <span>{pinned ? t('session.unpin') : t('session.pin')}</span>
+                              </button>
+                            )}
+                            {rowRename && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="session-actions-item"
+                                title={t('session.renameAria', { title: session.title })}
+                                aria-label={t('session.renameAria', { title: session.title })}
+                                data-testid={`session-rename-${session.id}`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  const anchor = actionsTriggerRef.current;
+                                  closeActions();
+                                  // 锚点必须是 `⋯` 而不是菜单项：菜单马上卸载，
+                                  // 弹窗按这个元素定位，焦点也回到它。
+                                  openRename(session, anchor ?? event.currentTarget);
+                                }}
+                              >
+                                <span className="session-actions-glyph" aria-hidden="true">
+                                  ✎
+                                </span>
+                                <span>{t('session.rename')}</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               role="menuitem"
-                              className="session-actions-item"
-                              title={
-                                pinned
-                                  ? t('session.unpinAria', { title: session.title })
-                                  : t('session.pinAria', { title: session.title })
-                              }
-                              aria-label={
-                                pinned
-                                  ? t('session.unpinAria', { title: session.title })
-                                  : t('session.pinAria', { title: session.title })
-                              }
-                              data-testid={`session-pin-${session.id}`}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                closeActions();
-                                void setSessionPinned(session.id, !pinned);
-                              }}
-                            >
-                              <span className="session-actions-glyph" aria-hidden="true">
-                                <PinIcon filled={pinned} size={13} />
-                              </span>
-                              <span>{pinned ? t('session.unpin') : t('session.pin')}</span>
-                            </button>
-                          )}
-                          {rowRename && (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="session-actions-item"
-                              title={t('session.renameAria', { title: session.title })}
-                              aria-label={t('session.renameAria', { title: session.title })}
-                              data-testid={`session-rename-${session.id}`}
+                              className="session-actions-item is-danger"
+                              title={t('session.deleteAria', { title: session.title })}
+                              aria-label={t('session.deleteAria', { title: session.title })}
+                              data-testid={`session-delete-${session.id}`}
                               onClick={(event) => {
                                 event.stopPropagation();
                                 const anchor = actionsTriggerRef.current;
                                 closeActions();
-                                // 锚点必须是 `⋯` 而不是菜单项：菜单马上卸载，
-                                // 弹窗按这个元素定位，焦点也回到它。
-                                openRename(session, anchor ?? event.currentTarget);
+                                openDelete(session, anchor ?? event.currentTarget);
                               }}
                             >
                               <span className="session-actions-glyph" aria-hidden="true">
-                                ✎
+                                ⌫
                               </span>
-                              <span>{t('session.rename')}</span>
+                              <span>{t('session.delete')}</span>
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="session-actions-item is-danger"
-                            title={t('session.deleteAria', { title: session.title })}
-                            aria-label={t('session.deleteAria', { title: session.title })}
-                            data-testid={`session-delete-${session.id}`}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              const anchor = actionsTriggerRef.current;
-                              closeActions();
-                              openDelete(session, anchor ?? event.currentTarget);
-                            }}
-                          >
-                            <span className="session-actions-glyph" aria-hidden="true">
-                              ⌫
-                            </span>
-                            <span>{t('session.delete')}</span>
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                    {summary && (
-                      <li
-                        className="session-subagents"
-                        data-testid={`session-subagents-${session.id}`}
-                        data-subagent-parent={session.id}
-                      >
-                        <button
-                          type="button"
-                          className={clsx('subagent-fold-toggle', unfoldedHere && 'is-open')}
-                          aria-expanded={unfoldedHere}
-                          aria-label={copy.badgeAria(summary.total, summary.running)}
-                          data-testid={`session-subagents-toggle-${session.id}`}
-                          onClick={() =>
-                            setUnfolded((current) => ({
-                              ...current,
-                              [session.id]: !current[session.id],
-                            }))
-                          }
-                        >
-                          <span className="subagent-fold-caret" aria-hidden="true">
-                            {unfoldedHere ? '▾' : '▸'}
-                          </span>
-                          <span className="subagent-fold-label">{copy.badge(summary.total)}</span>
-                          {summary.running > 0 && (
-                            <span className="subagent-fold-running">
-                              {summary.running} {copy.status('running')}
-                            </span>
-                          )}
-                        </button>
-                        {unfoldedHere && (
-                          <ul
-                            className="subagent-inline"
-                            aria-label={copy.inlineListAria(session.title)}
-                          >
-                            {inlineChildren.map((child) => (
-                              <li key={child.id}>
-                                <button
-                                  type="button"
-                                  className="subagent-inline-item"
-                                  data-testid={`subagent-inline-${child.id}`}
-                                  title={`${session.title} › ${child.label} · ${copy.meta(child)}`}
-                                  onClick={() => openSheet(session, summary, child.id)}
-                                >
-                                  <span
-                                    className={clsx('dot', statusDotClass(child.status))}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="subagent-inline-label">{child.label}</span>
-                                  <span className="subagent-inline-meta">{inlineSpan(child)}</span>
-                                  <span className="subagent-inline-tools" title={copy.meta(child)}>
-                                    ⚙{child.tool_calls}
-                                  </span>
-                                </button>
-                              </li>
-                            ))}
-                            {hasOverflowChildren(summary) && (
-                              <li>
-                                <button
-                                  type="button"
-                                  className="subagent-inline-all"
-                                  data-testid={`subagent-viewall-${session.id}`}
-                                  onClick={() => openSheet(session, summary, null)}
-                                >
-                                  {copy.viewAll(summary.total)}
-                                </button>
-                              </li>
-                            )}
-                          </ul>
+                          </div>
                         )}
                       </li>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </ul>
-          </section>
-        ))}
+                      {summary && (
+                        <li
+                          className="session-subagents"
+                          data-testid={`session-subagents-${session.id}`}
+                          data-subagent-parent={session.id}
+                        >
+                          <button
+                            type="button"
+                            className={clsx('subagent-fold-toggle', unfoldedHere && 'is-open')}
+                            aria-expanded={unfoldedHere}
+                            aria-label={copy.badgeAria(summary.total, summary.running)}
+                            data-testid={`session-subagents-toggle-${session.id}`}
+                            onClick={() =>
+                              setUnfolded((current) => ({
+                                ...current,
+                                [session.id]: !current[session.id],
+                              }))
+                            }
+                          >
+                            <span className="subagent-fold-caret" aria-hidden="true">
+                              {unfoldedHere ? '▾' : '▸'}
+                            </span>
+                            <span className="subagent-fold-label">{copy.badge(summary.total)}</span>
+                            {summary.running > 0 && (
+                              <span className="subagent-fold-running">
+                                {summary.running} {copy.status('running')}
+                              </span>
+                            )}
+                          </button>
+                          {unfoldedHere && (
+                            <ul
+                              className="subagent-inline"
+                              aria-label={copy.inlineListAria(session.title)}
+                            >
+                              {inlineChildren.map((child) => (
+                                <li key={child.id}>
+                                  <button
+                                    type="button"
+                                    className="subagent-inline-item"
+                                    data-testid={`subagent-inline-${child.id}`}
+                                    title={`${session.title} › ${child.label} · ${copy.meta(child)}`}
+                                    onClick={() => openSheet(session, summary, child.id)}
+                                  >
+                                    <span
+                                      className={clsx('dot', statusDotClass(child.status))}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="subagent-inline-label">{child.label}</span>
+                                    <span className="subagent-inline-meta">
+                                      {inlineSpan(child)}
+                                    </span>
+                                    <span
+                                      className="subagent-inline-tools"
+                                      title={copy.meta(child)}
+                                    >
+                                      ⚙{child.tool_calls}
+                                    </span>
+                                  </button>
+                                </li>
+                              ))}
+                              {hasOverflowChildren(summary) && (
+                                <li>
+                                  <button
+                                    type="button"
+                                    className="subagent-inline-all"
+                                    data-testid={`subagent-viewall-${session.id}`}
+                                    onClick={() => openSheet(session, summary, null)}
+                                  >
+                                    {copy.viewAll(summary.total)}
+                                  </button>
+                                </li>
+                              )}
+                            </ul>
+                          )}
+                        </li>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
 
+          {!loadingMore && loadError && (
+            <div className="session-retry" role="alert" data-testid="session-retry">
+              <span>{t('session.loadFailed')}</span>
+              <button
+                type="button"
+                className="btn small ghost"
+                data-testid="session-retry-btn"
+                onClick={() => void loadMoreSessions()}
+              >
+                {t('action.retry')}
+              </button>
+            </div>
+          )}
+          {/* Keeps the last row clear of the footer and gives the bottom of the
+              list somewhere to land when the drawer fills the screen. */}
+          <div className="session-scroll-tail" aria-hidden="true" />
+        </div>
+
+        {/* Overlay, **not** a list row: it must not change the scroll content
+            height, or the desktop webview visibly jumps every time a page
+            starts (用户 2026-12-11：「桌面的会话列表触发加载更多，画面闪动」).
+            Same testid / role as before — the E2E and unit tests read them. */}
         {loadingMore && (
-          <div className="session-loading" role="status" data-testid="session-loading">
+          <div
+            className="session-loading session-loading-overlay"
+            role="status"
+            data-testid="session-loading"
+          >
             <span className="spinner session-spinner" aria-hidden="true" />
             {t('common.loading')}
           </div>
         )}
-        {!loadingMore && loadError && (
-          <div className="session-retry" role="alert" data-testid="session-retry">
-            <span>{t('session.loadFailed')}</span>
-            <button
-              type="button"
-              className="btn small ghost"
-              data-testid="session-retry-btn"
-              onClick={() => void loadMoreSessions()}
-            >
-              {t('action.retry')}
-            </button>
-          </div>
-        )}
-        {/* Keeps the last row clear of the footer and gives the bottom of the
-            list somewhere to land when the drawer fills the screen. */}
-        <div className="session-scroll-tail" aria-hidden="true" />
       </div>
 
       <footer className="session-footer" title={t('session.footer')}>

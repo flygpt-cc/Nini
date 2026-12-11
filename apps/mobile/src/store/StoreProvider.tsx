@@ -316,6 +316,14 @@ export interface StoreValue {
   /** A page request is in flight (footer row spinner). */
   sessionLoadingMore: boolean;
   /**
+   * Has the **first** session page of the current scope landed (or failed)?
+   *
+   * 用户原话（2026-12-11）：「首次进入要有加载状态，不要直接显示空列表状态」。
+   * `false` ⇒ 列表画加载行，绝不画「还没有会话」。与 `sessionLoadingMore`
+   * 无关（那个只描述「更旧的一页在拉」）。
+   */
+  sessionsHydrated: boolean;
+  /**
    * Last `loadMoreSessions` failure. The list shows it as an inline retry row
    * instead of re-requesting on every scroll frame (no automatic retry).
    */
@@ -464,6 +472,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [sessionHasMore, setSessionHasMore] = useState(false);
   const [sessionLoadingMore, setSessionLoadingMore] = useState(false);
   const [sessionLoadMoreError, setSessionLoadMoreError] = useState<string | null>(null);
+  // 首屏是否已落地（成功或失败）。独立于 `sessionLoadingMore`：后者只描述
+  // 「更旧的一页在拉」，首屏在飞时它是 false —— 拿它冒充首屏就会闪空态。
+  const [sessionsHydrated, setSessionsHydrated] = useState(false);
   // `projects.list`: the rows of `GET /api/projects` and the scoped pick.
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
@@ -759,6 +770,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setSessionHasMore(false);
     setSessionLoadingMore(false);
     setSessionLoadMoreError(null);
+    // A new connection is a new first paint: 「首屏加载中」 until it lands.
+    setSessionsHydrated(false);
     // The next connection may be a different daemon: no session owns jobs, and
     // the project pick is re-read from storage by the next `start()`.
     jobsRef.current?.reset();
@@ -1187,14 +1200,27 @@ export function StoreProvider({ children }: PropsWithChildren) {
       onAgentSelection: (agentId) => setSessionAgentFilterValue(agentId),
       // Every switch starts from an empty list: rows of the previous project
       // must never sit under the new scope while the first page is in flight.
-      onReset: () => dispatch({ type: 'sessions-reset' }),
-      onPage: (page, info) => applySessionsPage(page as SessionPage<Session>, info),
+      onReset: () => {
+        dispatch({ type: 'sessions-reset' });
+        // New scope (or the very first read): the list is 「首屏加载中」 again.
+        setSessionsHydrated(false);
+      },
+      onPage: (page, info) => {
+        applySessionsPage(page as SessionPage<Session>, info);
+        // First page of this scope landed: 0 rows now really means 「没有会话」.
+        setSessionsHydrated(true);
+      },
       onHasMore: (hasMore) => setSessionHasMore(hasMore),
       onLoadingMore: (loading) => setSessionLoadingMore(loading),
       onMoreError: (error) => setSessionLoadMoreError(errorMessage(error)),
       onProjectGone: (project) =>
         setProjectNotice(t('mobile.projects.gone', { name: project.name })),
-      onError: (error) => reportError('sessions', error),
+      onError: (error) => {
+        // A failed first page settles the flag too: the error banner says what
+        // went wrong, and the list must not spin forever behind it.
+        setSessionsHydrated(true);
+        reportError('sessions', error);
+      },
     });
   }
 
@@ -2163,6 +2189,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       sessionHasMore,
       sessionLoadingMore,
       sessionLoadMoreError,
+      sessionsHydrated,
       permissionFlash,
       createSession,
       deleteSession,
@@ -2228,6 +2255,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       sessionHasMore,
       sessionLoadingMore,
       sessionLoadMoreError,
+      sessionsHydrated,
       permissionFlash,
       createSession,
       deleteSession,

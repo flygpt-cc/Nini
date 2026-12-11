@@ -28,6 +28,7 @@ import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
 import { turnIsRunning } from '../lib/pendingTurn';
 import { growthAction, shouldStick } from '../lib/stableView';
+import { transcriptPlaceholder } from '../lib/transcriptPlaceholder';
 import { stepMapOf, type ReasoningPartLike, type ReasoningSource } from '../lib/reasoningPane';
 import {
   formatToolDuration,
@@ -71,6 +72,11 @@ import { LoopDivider } from './LoopChip';
 const EMPTY_IDS: string[] = [];
 /** A stable empty list when the open session has no background jobs. */
 const EMPTY_JOBS: ShellJobLike[] = [];
+/**
+ * 2026-12-11: 未读到这一页时先画的骨架行（3–4 条，见 `transcriptPlaceholder`）。
+ * key 用固定字符串，避免 `map(index)` 之类的随机 key 警告。
+ */
+const SKELETON_ROWS = ['a', 'b', 'c', 'd'] as const;
 
 /* ------------------------------------------------ 「继续」在途锁（缺陷 B）
  * 2026-12-10：`continuePaused` 旧实现只判 `if (!paused) return;`，按钮禁用态又只看
@@ -677,11 +683,18 @@ export function ChatView({
   const messageIds = useStore((state) =>
     state.activeSessionId ? (state.messages[state.activeSessionId] ?? EMPTY_IDS) : EMPTY_IDS,
   );
-  // 切会话时旧消息立刻消失、新消息还没到：这一段给一个明确的「加载中」行，
+  // 切会话时旧消息立刻消失、新消息还没到：这一段由骨架行担住（2026-12-11），
   // 而不是让页面看起来像被截断/丢了几条（用户反馈：「顶上消息丢失」）。
   const historyReady = useStore((state) =>
     state.activeSessionId ? state.historyLoaded[state.activeSessionId] === true : false,
   );
+  // 2026-12-11 用户要求：「进入对话页把加载逻辑去掉」。三态见
+  // `lib/transcriptPlaceholder.ts`：有消息 → 直接渲染；没读到 → 骨架；读完了
+  // 确实为空 → `empty.messages`。整屏 `chat-loading` 空态不再存在。
+  const placeholder = transcriptPlaceholder({
+    messageCount: messageIds.length,
+    historyReady,
+  });
   // Safety net: a conversation opened while the page was hidden never read its
   // first page, and nothing else would retry — ask for it as soon as we can see.
   const visibleNow = useStore((state) => state.visible);
@@ -1340,11 +1353,27 @@ export function ChatView({
             </button>
           </div>
         )}
-        {!historyReady && messageIds.length === 0 ? (
-          <div className="chat-loading" data-testid="chat-loading" role="status">
-            <p className="muted">{t('chat.loading')}</p>
+        {placeholder === 'skeleton' ? (
+          // 2026-12-11 用户要求：点会话进对话页不再给一整屏「加载中」空态。
+          // 这一页还没读到时先给骨架行，第一帧就有内容形状；缓存命中的会话走
+          // `content` 分支直接渲染 store 里的消息，既不空一帧也不发请求。
+          <div
+            className="chat-skeleton"
+            data-testid="chat-skeleton"
+            role="status"
+            aria-busy="true"
+            aria-label={t('chat.loading')}
+          >
+            {SKELETON_ROWS.map((row, index) => (
+              <div
+                key={row}
+                className={clsx('chat-skeleton-row', index % 2 === 1 && 'is-short')}
+                data-testid="chat-skeleton-row"
+                aria-hidden="true"
+              />
+            ))}
           </div>
-        ) : messageIds.length === 0 ? (
+        ) : placeholder === 'empty' ? (
           <div className="empty">
             <p className="muted">{t('empty.messages')}</p>
           </div>

@@ -139,6 +139,7 @@ import {
 } from '../transcript/view-stability';
 import { reasoningStepMap } from '../transcript/reasoning';
 import { turnPhase } from '../transcript/turn-status';
+import { emptyTranscriptKind } from '../transcript/placeholder';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 import { useImageAttachments } from '../uploads/useImageAttachments';
@@ -167,6 +168,12 @@ const SEND_INK = '#FFFFFF';
 
 /** How far the copy toast lifts when the §28 queue toast already owns the slot. */
 const COPY_TOAST_LIFT = 44;
+
+/**
+ * 2026-12-11：还没读到这一页时先画的骨架行（3–4 条）。key 用固定字符串，
+ * 与 `transcript/placeholder.ts` 的 `'skeleton'` 分支一一对应。
+ */
+const CHAT_SKELETON_ROWS = ['a', 'b', 'c', 'd'] as const;
 
 interface FileHit {
   path: string;
@@ -346,6 +353,22 @@ export function ChatScreen({
   /** `/loop` 分隔线：插在 owning block 前，结束行在尾部（不是用户消息）。 */
   const rows = useMemo(() => injectLoopDividers(blocks, loopState), [blocks, loopState]);
   const newestFirst = useMemo(() => reverseBlocks(rows), [rows]);
+  /**
+   * `ready` = 连接态（REST 可用 + 频道在线），**不是**历史加载态：
+   * `waitReady` 的文案只说「还没连上」，与「这一页读没读到」分开（2026-12-11）。
+   */
+  const ready = canUseRest && phase === 'online';
+  /**
+   * 2026-12-11 用户要求：「进入对话页把加载逻辑去掉」。列表为空时画什么由
+   * `transcript/placeholder.ts` 决定：有缓存消息 → 什么都不画（正常渲染）；
+   * 未连接 → waitReady（连接态，保留）；已连接但这一页还没读到 → 骨架行，
+   * 而不是「还没有消息」；读完了确实为空 → empty.messages。
+   */
+  const emptyKind = emptyTranscriptKind({
+    ready,
+    messageCount: newestFirst.length,
+    historyKnown: history !== undefined,
+  });
   /** `id → message` for the rows that own a bubble (message/system blocks). */
   const messageById = useMemo(() => {
     const map = new Map<string, MessageView>();
@@ -622,7 +645,6 @@ export function ChatScreen({
    * The transcript no longer prints per-step progress at all.
    */
   const liveTurn = useMemo(() => turnPhase(messages, session?.status), [messages, session?.status]);
-  const ready = canUseRest && phase === 'online';
   const hasDraft = text.trim().length > 0;
   const canSend = ready && hasDraft && !uploads.busy;
   const canPick = ready && !uploads.busy && uploads.count < uploads.maxImages;
@@ -1536,11 +1558,31 @@ export function ChatScreen({
             ) : undefined
           }
           ListEmptyComponent={
-            <View style={styles.empty}>
-              <Text style={styles.emptyText}>
-                {ready ? t('empty.messages') : t('mobile.chat.waitReady')}
-              </Text>
-            </View>
+            emptyKind === 'skeleton' ? (
+              // 2026-12-11：这一页还没读到 → 骨架行（第一帧就有内容形状），
+              // 不再先画「还没有消息」再被消息替换。
+              <View style={styles.chatSkeleton} testID="chat-skeleton">
+                {CHAT_SKELETON_ROWS.map((row, index) => (
+                  <View
+                    key={row}
+                    style={[
+                      styles.chatSkeletonRow,
+                      index % 2 === 1 ? styles.chatSkeletonRowShort : null,
+                    ]}
+                    testID="chat-skeleton-row"
+                  />
+                ))}
+              </View>
+            ) : emptyKind === 'empty' ? (
+              <View style={styles.empty} testID="chat-empty">
+                <Text style={styles.emptyText}>{t('empty.messages')}</Text>
+              </View>
+            ) : emptyKind === 'wait-ready' ? (
+              // 连接态提示：未连接时才有，保留原语义（不是历史加载态）。
+              <View style={styles.empty} testID="chat-wait-ready">
+                <Text style={styles.emptyText}>{t('mobile.chat.waitReady')}</Text>
+              </View>
+            ) : undefined
           }
         />
         <Animated.View
@@ -2150,6 +2192,22 @@ const makeStyles = (colors: Palette) =>
     emptyText: {
       fontSize: 12,
       color: colors.faint,
+    },
+    /* 2026-12-11：未读到的会话先画骨架行（替代「空白 → 内容」的中间空屏）。 */
+    chatSkeleton: {
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+      gap: spacing.sm,
+    },
+    chatSkeletonRow: {
+      height: 38,
+      borderRadius: 8,
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+    },
+    chatSkeletonRowShort: {
+      width: '62%',
     },
     protocolNotice: {
       marginHorizontal: spacing.md,

@@ -49,11 +49,15 @@ execFileSync(
     '--ignoreDeprecations',
     '6.0',
     '--ignoreConfig',
+    // `events.ts` imports the part-identity rule from the client-data package,
+    // so the emit root is the repo (see `apps/web/src/...` import below).
+    '--rootDir',
+    repoRoot,
   ],
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { applyEvents } = await import(pathToFileURL(path.join(outDir, 'store/events.js')).href);
+const { applyEvents } = await import(pathToFileURL(path.join(outDir, 'apps/web/src/store/events.js')).href);
 const {
   buildPermissionBody,
   permissionKeyAction,
@@ -61,7 +65,7 @@ const {
   policyScopeName,
   policySummaryText,
   turnApprovalLabel,
-} = await import(pathToFileURL(path.join(outDir, 'lib/permissionScope.js')).href);
+} = await import(pathToFileURL(path.join(outDir, 'apps/web/src/lib/permissionScope.js')).href);
 
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 

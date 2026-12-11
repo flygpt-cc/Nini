@@ -267,6 +267,17 @@ export interface WebStore extends DataState {
   /** Why the last "load more" failed; renders an inline retry row (no toast). */
   sessionLoadError: string | null;
   /**
+   * Has the **first** session page of the current scope finished (landed or
+   * failed)? `false` is the sidebar's 「首屏加载中」.
+   *
+   * 用户原话（2026-12-11）：「首次进入要有加载状态，不要直接显示空列表状态」。
+   * 必须是独立标志：{@link loadingMoreSessions} 只描述「更旧的一页在拉」，
+   * 首屏在飞时它是 `false`，拿它当首屏状态就会在列表还是空的时候直接画
+   * 「还没有会话」。过滤 / 项目切换会把行清空，所以它同时回到 `false`，
+   * 新首屏落地（或失败）再置回 `true`。
+   */
+  sessionsHydrated: boolean;
+  /**
    * `GET /api/projects` — **`null` means “this daemon has no project picker”**
    * (no `projects.list` capability, old service, or the read has not landed).
    * The sidebar renders no switcher for `null`, and no session-list request
@@ -1166,6 +1177,7 @@ export const useStore = create<WebStore>()((set, get) => {
       sessionCursor: null,
       loadingMoreSessions: false,
       sessionLoadError: null,
+      sessionsHydrated: false,
     });
     get().notify(t('project.gone', { name }), 'info');
   };
@@ -1228,6 +1240,9 @@ export const useStore = create<WebStore>()((set, get) => {
       sessionCursor: null,
       loadingMoreSessions: false,
       sessionLoadError: null,
+      // The rows of the old filter are gone: the new first page is in flight,
+      // so the list is 「首屏加载中」 until it lands (never 「还没有会话」).
+      sessionsHydrated: false,
     });
     await get().refreshSessions({ cache: false });
     const state = get();
@@ -1956,6 +1971,7 @@ export const useStore = create<WebStore>()((set, get) => {
       sessionCursor: null,
       loadingMoreSessions: false,
       sessionLoadError: null,
+      sessionsHydrated: false,
       projects: null,
       projectsError: undefined,
       workspaceRoots: null,
@@ -2014,6 +2030,9 @@ export const useStore = create<WebStore>()((set, get) => {
         activeSessionId,
         sessionHasMore: paging.hasMore,
         sessionCursor: paging.cursor,
+        // The first page of this scope has landed — 0 rows here now really
+        // means 「还没有会话」, so the sidebar may draw its empty state.
+        sessionsHydrated: true,
       });
       // Contract §28: restore the FIFO for the session that is now open. Only a
       // non-zero `queue_len` is worth the read (silent on an older service).
@@ -2155,6 +2174,7 @@ export const useStore = create<WebStore>()((set, get) => {
     sessionCursor: null,
     loadingMoreSessions: false,
     sessionLoadError: null,
+    sessionsHydrated: false,
     projects: null,
     projectsError: undefined,
     workspaceRoots: null,
@@ -2311,6 +2331,7 @@ export const useStore = create<WebStore>()((set, get) => {
         sessionCursor: null,
         loadingMoreSessions: false,
         sessionLoadError: null,
+        sessionsHydrated: false,
         ...emptyData,
       });
     },
@@ -3256,10 +3277,16 @@ export const useStore = create<WebStore>()((set, get) => {
             activeSessionId: active && merged[active] ? active : order[0],
             sessionHasMore: paging.hasMore,
             sessionCursor: paging.cursor,
+            // Covers the reconnect rebuild and the post-filter read: once this
+            // first page answered, an empty list is a real 「还没有会话」.
+            sessionsHydrated: true,
           };
         });
       } catch (error) {
         if (isAbortError(error)) return;
+        // A failed first page settles the flag too: the inline toast says what
+        // went wrong, and the list must not spin forever behind it.
+        set({ sessionsHydrated: true });
         // Background calibration reads (`silent`) fail quietly: the row the user
         // is looking at was already inserted, so a toast would report a problem
         // they cannot see.
@@ -4105,6 +4132,8 @@ export const useStore = create<WebStore>()((set, get) => {
           activeSessionId: active,
           sessionHasMore: paging.hasMore,
           sessionCursor: paging.cursor,
+          // A rebuilt list is a landed first page as well (same rule).
+          sessionsHydrated: true,
         });
 
         let since = 0;

@@ -60,12 +60,16 @@ execFileSync(
     '6.0',
     // TS >= 6 refuses to mix a discovered tsconfig.json with explicit files.
     '--ignoreConfig',
+    // `events.ts` now imports the identity rule from the client-data package by
+    // relative path, so the emit root is the repo, not `apps/web/src`.
+    '--rootDir',
+    repoRoot,
   ],
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
 const { applyEvents, mergeHistory } = await import(
-  pathToFileURL(path.join(outDir, 'store/events.js')).href
+  pathToFileURL(path.join(outDir, 'apps/web/src/store/events.js')).href
 );
 
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
@@ -237,6 +241,126 @@ test('snapshot + replay overlap keeps counts, merges by id and keeps the longer 
   };
   assert.deepEqual(again.messages[SESSION], merged.messages[SESSION]);
   assert.equal(again.partById.pa.text, merged.partById.pa.text);
+});
+
+/* ------------------------------------------------- same text, two part ids */
+
+/**
+ * 用户反馈（web/桌面）：「同一段文字在同一条消息里出现两次」。
+ *
+ * 根因：ACP 适配器有两条写 part 的路径 —— 实时 SSE `part.delta` 用随机 hex id，
+ * REST/快照 `message_of()` 用 `<message_id>:<type>:<index>`。同一条助手消息的
+ * 同一段文字因此有两套 id；`mergeHistory` 只按 `id` 合并，不同 id 就追加成两行。
+ * 身份规则 = (host, message_id, type[, call_id])：先到者保留 id，loser 进
+ * `alias_ids`，更长文本胜出（`nini-client-data/src/domain/types.ts`）。
+ */
+
+const assistant = (mid) => ({
+  id: mid,
+  session: SESSION,
+  role: 'assistant',
+  created_at: 'x',
+});
+
+test('A. live delta (random id) then a history snapshot of the same reasoning text stays one part', () => {
+  const mid = 'msg_dup_reasoning';
+  let { state } = apply(emptyState(), [
+    envelope(1, 'message.created', { message: assistant(mid) }),
+    envelope(2, 'part.updated', {
+      message_id: mid,
+      part: { id: 'live_r1', message_id: mid, type: 'reasoning', text: '' },
+    }),
+    envelope(3, 'part.delta', { message_id: mid, part_id: 'live_r1', delta: 'let me think' }),
+  ]);
+  assert.deepEqual(state.parts[mid], ['live_r1']);
+
+  state = {
+    ...state,
+    ...mergeHistory(
+      state,
+      SESSION,
+      [assistant(mid)],
+      [{ id: `${mid}:reasoning:0`, message_id: mid, type: 'reasoning', text: 'let me think' }],
+    ),
+  };
+
+  assert.equal(
+    state.parts[mid].length,
+    1,
+    `the snapshot must fold into the streamed row, got ${JSON.stringify(state.parts[mid])}`,
+  );
+  const copy = state.parts[mid].map((id) => state.partById[id].text).join('\n\n');
+  assert.equal(copy, 'let me think', 'the copy button must not repeat the paragraph');
+});
+
+test('B. snapshot first, then a random-id delta appends to the snapshot row', () => {
+  const mid = 'msg_dup_text';
+  let { state } = apply(emptyState(), [
+    envelope(1, 'message.created', { message: assistant(mid) }),
+    envelope(2, 'part.updated', {
+      message_id: mid,
+      part: { id: `${mid}:text:1`, message_id: mid, type: 'text', text: 'abc' },
+    }),
+  ]);
+  ({ state } = apply(state, [
+    envelope(3, 'part.delta', { message_id: mid, part_id: 'live_t1', delta: 'def' }),
+  ]));
+
+  const textIds = state.parts[mid].filter((id) => state.partById[id]?.type === 'text');
+  assert.equal(
+    textIds.length,
+    1,
+    `a re-minted delta id must not open a second text part, got ${JSON.stringify(state.parts[mid])}`,
+  );
+  assert.equal(state.partById[textIds[0]].text, 'abcdef', 'the delta is appended, not replaced');
+});
+
+test('C. a shorter snapshot never truncates the same-id streamed text', () => {
+  const mid = 'msg_dup_longer';
+  const state = {
+    ...emptyState(),
+    lastSeq: 3,
+    messages: { [SESSION]: [mid] },
+    messageById: { [mid]: assistant(mid) },
+    parts: { [mid]: ['prt_c'] },
+    partById: { prt_c: { id: 'prt_c', message_id: mid, type: 'text', text: 'streamed answer' } },
+  };
+  const merged = {
+    ...state,
+    ...mergeHistory(state, SESSION, [assistant(mid)], [
+      { id: 'prt_c', message_id: mid, type: 'text', text: 'streamed' },
+    ]),
+  };
+  assert.deepEqual(merged.parts[mid], ['prt_c']);
+  assert.equal(merged.partById.prt_c.text, 'streamed answer', 'longer text wins');
+});
+
+test('D. an id that was merged away still appends to the keeper row', () => {
+  const mid = 'msg_dup_alias';
+  let { state } = apply(emptyState(), [
+    envelope(1, 'message.created', { message: assistant(mid) }),
+    envelope(2, 'part.updated', {
+      message_id: mid,
+      part: { id: 'live_a1', message_id: mid, type: 'text', text: '' },
+    }),
+    envelope(3, 'part.delta', { message_id: mid, part_id: 'live_a1', delta: 'hello ' }),
+  ]);
+  state = {
+    ...state,
+    ...mergeHistory(state, SESSION, [], [
+      { id: `${mid}:text:0`, message_id: mid, type: 'text', text: 'hello ' },
+    ]),
+  };
+  assert.deepEqual(state.parts[mid], ['live_a1'], 'the snapshot id folded into the live row');
+  assert.deepEqual(state.partById.live_a1.alias_ids, [`${mid}:text:0`], 'the loser id is parked');
+
+  // A later frame still addresses the merged-away id: it must resolve to the
+  // keeper, not open a third row.
+  ({ state } = apply(state, [
+    envelope(4, 'part.delta', { message_id: mid, part_id: `${mid}:text:0`, delta: 'world' }),
+  ]));
+  assert.deepEqual(state.parts[mid], ['live_a1'], 'no new row for the alias id');
+  assert.equal(state.partById.live_a1.text, 'hello world');
 });
 
 test('duplicate file.changed frames for one path bump the version once inside the window', async () => {

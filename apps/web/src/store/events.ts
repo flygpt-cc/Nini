@@ -53,6 +53,18 @@ import type {
 import type { SteerState, TurnPhase } from '../lib/steer';
 import type { ShellJobLike } from '../lib/transcript';
 import type { OutboundMessage, OutboundMismatch } from './outbound';
+// One logical part reaches the console under **two ids**: the live SSE random
+// hex id (`opencode_http.py#_delta`) and the REST/snapshot `<message>:<type>:<n>`
+// (`opencode_http.py#message_of`). Folding them by `id` alone put the same
+// sentence twice in one bubble. The identity rule (message + type / call id /
+// file ref, first arrival keeps the id, losers parked in `alias_ids`) already
+// exists and is tested in the client-data store; reuse it verbatim instead of
+// growing a second, drifting implementation here.
+import {
+  HOST0,
+  mergePartIdentity,
+  partIdentityKey,
+} from '../../../../packages/nini-client-data/src/domain/types';
 
 export type ToastKind = 'info' | 'success' | 'error';
 
@@ -365,64 +377,215 @@ function withoutSupersededPlaceholder(
   return superseded ? order.filter((id) => id !== placeholder) : null;
 }
 
+/**
+ * The web store is single-host (one tab, one account): identity only has to be
+ * unique *inside this store*, so a constant partition is correct. `alias_ids`
+ * resolution never leaves the message it was merged into.
+ */
+type PartRow = Part & { alias_ids?: string[] };
+
+const asRow = (part: Part): Record<string, unknown> => part as unknown as Record<string, unknown>;
+
+/** The identity of a part, or `null` when it has none (a bare tool name). */
+function partIdentity(part: Part): string | null {
+  return partIdentityKey(HOST0, asRow(part));
+}
+
+function aliasList(part: Part | undefined): string[] {
+  const ids = (part as PartRow | undefined)?.alias_ids;
+  return Array.isArray(ids) ? ids : [];
+}
+
+/** Incoming wins every field it carries; earlier alias history survives. */
+function replaceRow(existing: Part, incoming: Part): Part {
+  const row = { ...incoming } as PartRow;
+  const aliases = new Set<string>([...aliasList(existing), ...aliasList(incoming)]);
+  aliases.delete(row.id);
+  if (aliases.size > 0) row.alias_ids = [...aliases];
+  else delete row.alias_ids;
+  return row;
+}
+
+/** Keep `row` as-is (it already carries the longer text); only fold aliases in. */
+function keepRow(row: Part, other: Part): Part {
+  const aliases = new Set<string>([...aliasList(row), ...aliasList(other)]);
+  aliases.delete(row.id);
+  const copy = { ...row } as PartRow;
+  if (aliases.size > 0) copy.alias_ids = [...aliases];
+  else delete copy.alias_ids;
+  return copy;
+}
+
+/**
+ * `existing` and `incoming` are the same logical part under two ids: the first
+ * arrival keeps its id, the loser joins `alias_ids`, the longer text wins.
+ */
+function foldRow(existing: Part, incoming: Part, identityKey: string): Part {
+  const merged = mergePartIdentity(
+    asRow(existing),
+    asRow(incoming),
+    identityKey,
+  ) as unknown as PartRow;
+  // `identity_key` is a storage column, not part of the render model.
+  delete (merged as { identity_key?: unknown }).identity_key;
+  return merged;
+}
+
+function rowText(part: Part): string {
+  const value = (part as { text?: unknown }).text;
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * Pick which existing row a second id belongs to. One candidate is
+ * unambiguous. A message can (in principle) hold two text blocks, so with
+ * several candidates only a text overlap identifies the twin — otherwise the
+ * rows stay separate instead of silently dropping a block.
+ */
+function pickTwin(candidates: Part[], incoming: Part): Part | null {
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) {
+    const only = candidates[0]!;
+    // Two blocks that have not streamed a character yet are not provably the
+    // same one; never collapse them.
+    if (!rowText(incoming) && !rowText(only)) return null;
+    return only;
+  }
+  const text = rowText(incoming);
+  if (!text) return null;
+  const related = candidates.filter((row) => {
+    const other = rowText(row);
+    return other.length > 0 && (other === text || other.startsWith(text) || text.startsWith(other));
+  });
+  if (related.length === 0) return null;
+  const exact = related.find((row) => rowText(row) === text);
+  if (exact) return exact;
+  return related.reduce((a, b) => (rowText(a).length >= rowText(b).length ? a : b));
+}
+
+/** The row that already owns `incoming`'s identity (different id), if any. */
+function identityTwin(
+  partById: Record<string, Part>,
+  order: readonly string[],
+  incoming: Part,
+): Part | null {
+  const key = partIdentity(incoming);
+  if (key === null) return null;
+  const candidates: Part[] = [];
+  for (const id of order) {
+    if (id === incoming.id) continue;
+    const row = partById[id];
+    if (!row) continue;
+    if (partIdentity(row) === key) candidates.push(row);
+  }
+  return pickTwin(candidates, incoming);
+}
+
+/** Resolve a part id to its row, following ids that were merged away. */
+function resolvePartRow(
+  state: DataState,
+  messageId: string,
+  partId: string,
+): Part | undefined {
+  const direct = state.partById[partId];
+  if (direct) return direct;
+  for (const id of state.parts[messageId] ?? []) {
+    const row = state.partById[id];
+    if (row && aliasList(row).includes(partId)) return row;
+  }
+  return undefined;
+}
+
+/**
+ * Where a `part.delta` should land: the row this id names (directly or through
+ * an alias), else the single text / reasoning row already in the message whose
+ * identity a re-minted id belongs to. More than one candidate means the frame
+ * cannot say *which* block it belongs to (the wire drops the adapter's
+ * `ordinal`), so it must not be guessed into an existing block.
+ */
+function deltaTarget(state: DataState, messageId: string, partId: string): Part | undefined {
+  const owner = resolvePartRow(state, messageId, partId);
+  if (owner) return owner;
+  const placeholder = optimisticPartId(messageId);
+  const candidates: Part[] = [];
+  for (const id of state.parts[messageId] ?? []) {
+    if (id === placeholder) continue;
+    const row = state.partById[id];
+    if (row && (row.type === 'text' || row.type === 'reasoning')) candidates.push(row);
+  }
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
 function upsertPart(state: DataState, part: Part): Partial<DataState> {
-  const order = state.parts[part.message_id] ?? [];
+  const messageId = part.message_id;
+  const order = state.parts[messageId] ?? [];
+  const partById: Record<string, Part> = { ...state.partById };
+
+  // 1) A delta / snapshot that still addresses an id merged away earlier lands
+  //    on the keeper row. The delta path resolves aliases too, but `part.updated`
+  //    (a full snapshot repeating the old id) must not resurrect a second row.
+  const owner = resolvePartRow(state, messageId, part.id);
+  if (owner && owner.id !== part.id) {
+    const key = partIdentity(owner) ?? partIdentity(part);
+    partById[owner.id] = key ? foldRow(owner, part, key) : replaceRow(owner, part);
+    return { partById };
+  }
+
   const known = order.includes(part.id);
+  if (known && partById[part.id]) {
+    // Same id: the incoming update is authoritative for what it carries (a
+    // `part.updated` full snapshot), but alias history from earlier merges must
+    // survive, or one streamed frame would erase the two-ids-one-row record.
+    partById[part.id] = replaceRow(partById[part.id]!, part);
+    return { partById };
+  }
 
   // A tool / file / reasoning part says nothing about the prompt's text: never
   // touch the placeholder from here (that is how a message carrying an
   // attachment keeps its own sentence).
   if (part.type !== 'text') {
+    const twin = identityTwin(partById, order, part);
+    if (twin) {
+      partById[twin.id] = foldRow(twin, part, partIdentity(part)!);
+      return { partById };
+    }
     return {
-      partById: { ...state.partById, [part.id]: part },
-      parts: known ? state.parts : { ...state.parts, [part.message_id]: [...order, part.id] },
+      partById: { ...partById, [part.id]: part },
+      parts: known ? state.parts : { ...state.parts, [messageId]: [...order, part.id] },
     };
   }
 
   // The incoming snapshot is itself evidence that the placeholder is redundant,
   // so it joins `partById` / the order before the checks below.
-  let partById: Record<string, Part> = { ...state.partById, [part.id]: part };
+  partById[part.id] = part;
   let nextOrder = known ? order : [...order, part.id];
 
   // 1) the optimistic placeholder yields to the message's real text
   //    (`optimisticPartId`); a snapshot part always carries an id of its own, so
   //    this can only ever remove the `:p0` row, never a real part.
-  const superseded = withoutSupersededPlaceholder(partById, nextOrder, part.message_id);
+  const superseded = withoutSupersededPlaceholder(partById, nextOrder, messageId);
   if (superseded) {
     nextOrder = superseded;
-    const nextById = { ...partById };
-    delete nextById[optimisticPartId(part.message_id)];
-    partById = nextById;
+    delete partById[optimisticPartId(messageId)];
   }
 
   if (known) {
     return superseded
-      ? { partById, parts: { ...state.parts, [part.message_id]: nextOrder } }
+      ? { partById, parts: { ...state.parts, [messageId]: nextOrder } }
       : { partById };
   }
 
-  // 2) last-resort dedupe: the same sentence under two ids (a synthetic and a
-  //    real part, or a transport that re-minted a part id) stays one row, first
-  //    arrival wins. Only a *new* snapshot with text is folded away — a known
-  //    part is never removed, and an empty one is exempt (two blocks that are
-  //    still streaming are both legitimately `''`).
-  if (part.text.length > 0) {
-    const twin = nextOrder.some((id) => {
-      if (id === part.id) return false;
-      const other = partById[id];
-      return other?.type === 'text' && other.text === part.text;
-    });
-    if (twin) {
-      const nextById = { ...partById };
-      delete nextById[part.id];
-      return {
-        partById: nextById,
-        parts: { ...state.parts, [part.message_id]: nextOrder.filter((id) => id !== part.id) },
-      };
-    }
+  // 2) Same identity under a second id (the live random id vs the snapshot's
+  //    `<mid>:<type>:<n>`): fold into the first arrival instead of appending a
+  //    second bubble. The loser id stays addressable through `alias_ids`.
+  const twin = identityTwin(partById, nextOrder, part);
+  if (twin) {
+    partById[twin.id] = foldRow(twin, part, partIdentity(part)!);
+    delete partById[part.id];
+    return { partById, parts: { ...state.parts, [messageId]: nextOrder.filter((id) => id !== part.id) } };
   }
 
-  return { partById, parts: { ...state.parts, [part.message_id]: nextOrder } };
+  return { partById, parts: { ...state.parts, [messageId]: nextOrder } };
 }
 
 /**
@@ -648,19 +811,32 @@ export function mergeHistory(
   };
   for (const part of parts) {
     const known = partById[part.id];
-    // Events append deltas; a history snapshot should not overwrite a longer
-    // streaming text with the shorter persisted copy.
-    if (
-      !known ||
-      (known.type === 'text' && part.type === 'text' && part.text.length > known.text.length)
-    ) {
-      partById[part.id] = part;
-    }
     const seen = seenFor(part.message_id);
-    if (!seen.has(part.id)) {
-      seen.add(part.id);
+    let target = part.id;
+    if (known) {
+      // Events append deltas; a history snapshot should not overwrite a longer
+      // streaming text with the shorter persisted copy.
+      partById[part.id] =
+        known.type === 'text' && part.type === 'text' && part.text.length > known.text.length
+          ? replaceRow(known, part)
+          : keepRow(known, part);
+    } else {
+      // The same logical part under a second id (live random id vs the
+      // snapshot's `<message>:<type>:<n>`): fold into the row already on screen
+      // instead of appending a duplicate. The snapshot id becomes an alias so a
+      // later frame still addresses the keeper.
+      const twin = identityTwin(partById, [...seen], part);
+      if (twin) {
+        partById[twin.id] = foldRow(twin, part, partIdentity(part)!);
+        target = twin.id;
+      } else {
+        partById[part.id] = part;
+      }
+    }
+    if (!seen.has(target)) {
+      seen.add(target);
       const list = partOrders[part.message_id] ?? state.parts[part.message_id] ?? [];
-      partOrders[part.message_id] = [...list, part.id];
+      partOrders[part.message_id] = [...list, target];
     }
   }
 
@@ -1220,12 +1396,22 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const partId = str(data.part_id);
       const delta = str(data.delta);
       if (!partId || !delta) return null;
-      const existing = state.partById[partId];
+      const existing = deltaTarget(state, messageId, partId);
       if (!existing) {
+        // A genuinely new part: no row has this id, no alias names it, and no
+        // single existing text/reasoning row shares its identity, so opening a
+        // new one cannot duplicate anything. (Going through `upsertPart` here
+        // would let its "longer text wins" fold *replace* instead of append.)
         const part: TextPart = { id: partId, message_id: messageId, type: 'text', text: delta };
         return withConsoleDelta(
           state,
-          withPhase(state, sessionId, 'generating', upsertPart(state, part)),
+          withPhase(state, sessionId, 'generating', {
+            partById: { ...state.partById, [part.id]: part },
+            parts: {
+              ...state.parts,
+              [messageId]: [...(state.parts[messageId] ?? []), part.id],
+            },
+          }),
           sessionId,
           delta,
         );
@@ -1235,8 +1421,13 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       // message must never absorb this message's text (that would interleave two
       // transcripts); the duplicate-seq guard in the store already drops replays.
       if (messageId && existing.message_id && existing.message_id !== messageId) return null;
+      // Append to the **keeper** id, not the id this frame happened to carry:
+      // the frame may address an id that was folded into another row earlier.
       const patch: Partial<DataState> = {
-        partById: { ...state.partById, [partId]: { ...existing, text: existing.text + delta } },
+        partById: {
+          ...state.partById,
+          [existing.id]: { ...existing, text: existing.text + delta },
+        },
       };
       return withConsoleDelta(
         state,

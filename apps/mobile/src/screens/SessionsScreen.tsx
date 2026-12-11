@@ -57,6 +57,7 @@ export function SessionsScreen({
     sessionHasMore,
     sessionLoadingMore,
     sessionLoadMoreError,
+    sessionsHydrated,
     createSession,
     clearError,
     capabilities,
@@ -229,6 +230,7 @@ export function SessionsScreen({
         hasMore={sessionHasMore}
         onLoadMore={() => void loadMoreSessions()}
         loadingMore={sessionLoadingMore}
+        hydrated={sessionsHydrated}
         loadMoreError={sessionLoadMoreError}
         emptyTitle={empty.title}
         emptyBody={empty.body}

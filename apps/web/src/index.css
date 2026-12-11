@@ -2049,6 +2049,40 @@ textarea {
   overscroll-behavior: contain;
 }
 
+/* Positioning box for the 「加载更多」 overlay (2026-12-11: 加载更多时画面闪动).
+ * The spinner used to be a row **inside** `.session-scroll`; going true on
+ * `loadingMore` changed `scrollHeight` and the desktop webview visibly jumped.
+ * The overlay is absolutely positioned here, so the scroll content — and thus
+ * `scrollTop` / `scrollHeight` — is byte-identical before and after. */
+.session-scroll-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 「加载更多」的悬浮提示（2026-12-11：加载更多时画面闪动）。
+ * 它曾经是 `.session-scroll` **内部**的一行；`loadingMore` 一翻就改变
+ * `scrollHeight`，桌面 webview 于是跳一下。现在它是容器上的绝对定位浮层，
+ * 不参与滚动内容，`scrollTop` / `scrollHeight` 在 true→false 前后完全一致；
+ * 做成居中小胶囊（而不是整条渐变带），也不会把最后一行挡住。 */
+.session-loading-overlay {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 2;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--drawer-bg);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
+  /* Never steals the pointer from the row underneath it. */
+  pointer-events: none;
+  white-space: nowrap;
+}
+
 .session-group-head {
   position: sticky;
   top: 0;
@@ -2350,6 +2384,13 @@ textarea {
   width: 12px;
   height: 12px;
   border-width: 2px;
+}
+
+/* 首屏加载行（`session-list-loading`）：列表还没读到内容，把它放在空态标题
+ * 首行的高度上，视觉节奏和 `.session-empty` 一致。只匹配滚动容器内的那一个 ——
+ * 「加载更多」的 overlay 在容器外，不受影响。 */
+.session-scroll > .session-loading {
+  padding-top: 44px;
 }
 
 .session-scroll-tail {
@@ -4414,6 +4455,29 @@ textarea {
 .empty h2 {
   font-size: 16px;
   margin: 0 0 4px;
+}
+
+/* 2026-12-11：未读到的会话先画骨架行，替代原来的整屏「正在加载…」空态。
+ * 静态色块（无 shimmer）—— 截图/回归稳定，且它不是「进度」而只是占位。 */
+.chat-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+}
+
+.chat-skeleton-row {
+  height: 38px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+}
+
+.chat-skeleton-row.is-short {
+  width: 62%;
+}
+
+.chat-skeleton-row:nth-child(3) {
+  background: color-mix(in srgb, var(--muted) 9%, transparent);
 }
 
 /* ----------------------------------------------------------------- panels */

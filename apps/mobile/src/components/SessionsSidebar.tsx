@@ -64,6 +64,7 @@ export function SessionsSidebar({
     sessionHasMore,
     sessionLoadingMore,
     sessionLoadMoreError,
+    sessionsHydrated,
     createSession,
     clearError,
     projects,
@@ -230,6 +231,7 @@ export function SessionsSidebar({
           hasMore={sessionHasMore}
           onLoadMore={() => void loadMoreSessions()}
           loadingMore={sessionLoadingMore}
+          hydrated={sessionsHydrated}
           loadMoreError={sessionLoadMoreError}
           compact
           inset={spacing.sm + 2}

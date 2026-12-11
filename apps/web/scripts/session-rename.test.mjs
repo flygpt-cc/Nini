@@ -42,7 +42,7 @@ const {
   sessionRenamePath,
   withSessionTitle,
 } = await build.load('sessionRename.js');
-const { setLang } = await import(new URL(`file://${path.join(build.outDir, 'i18n.js')}`).href);
+const { setLang } = await import(new URL(`file://${path.join(build.outDir, 'apps/web/src/lib/i18n.js')}`).href);
 
 test.after(() => build.cleanup());
 
@@ -214,7 +214,7 @@ test('store：乐观更新 + 失败回滚 + toast', () => {
 });
 
 test('中英文案齐全（键与 session.pin 同族）', async () => {
-  const { MESSAGES } = await import(new URL(`file://${path.join(build.outDir, 'i18n.js')}`).href);
+  const { MESSAGES } = await import(new URL(`file://${path.join(build.outDir, 'apps/web/src/lib/i18n.js')}`).href);
   const keys = [
     'session.rename',
     'session.renameTitle',
@@ -236,7 +236,7 @@ test('中英文案齐全（键与 session.pin 同族）', async () => {
     assert.ok(MESSAGES[key]?.en?.trim(), `${key} 缺英文`);
   }
   setLang('zh');
-  const { t } = await import(new URL(`file://${path.join(build.outDir, 'i18n.js')}`).href);
+  const { t } = await import(new URL(`file://${path.join(build.outDir, 'apps/web/src/lib/i18n.js')}`).href);
   assert.equal(t('session.rename'), '重命名');
   setLang('en');
   assert.equal(t('session.rename'), 'Rename');

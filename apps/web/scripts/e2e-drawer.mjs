@@ -152,7 +152,7 @@ class FakeService {
         version: '0.1.0',
         protocol: 1,
         workspace: '/Users/example/nini',
-        capabilities: ['files', 'providers'],
+        capabilities: ['files', 'providers', 'sessions.pin', 'sessions.rename'],
         model: 'deepseek-flash',
         model_source: 'file',
         provider_id: 'deepseek-mainland',
@@ -731,8 +731,12 @@ async function phoneScenario({ runner, page, base, service }) {
     `(() => {
       const menu = document.querySelectorAll('.session-row')[2].querySelector('[role="menu"]');
       if (!menu) return false;
-      const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim());
-      return labels.join('|') === '置顶|重命名|删除';
+      // 读可见文案 span：菜单项里有一个 aria-hidden 的图标字形（✎ / ⌫），
+      // 用 textContent 会把字形一起算进去。文案以 i18n 为准（删除项是「删除会话」）。
+      const labels = [...menu.querySelectorAll('[role="menuitem"]')].map(
+        (el) => (el.querySelector('.session-actions-glyph + span') ?? el).textContent.trim(),
+      );
+      return labels.join('|') === '置顶|重命名|删除会话';
     })()`,
     3000,
   );

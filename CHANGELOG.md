@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.0] - 2026-12-11
 
 ### Added
 
@@ -21,6 +21,20 @@
   `deploy-relay.yml` is the manual switch (`gh workflow run deploy-relay -f
   ref=vX.Y.Z`). The relay image is no longer pushed to GHCR: nothing pulled it
   (the package is private), and the host build is the only path that ships
+
+- the client-side store now keeps **searchable full text and semantic vectors**
+  locally: SQLite schema v5 adds `part_vectors` / `session_vector`, and
+  `search({ mode: 'hybrid' })` fuses FTS5 keyword ranking with a two-level
+  semantic recall (session means → the top sessions' parts) by reciprocal rank.
+  Hybrid pages through an offset cursor that carries a hash of both ranked lists,
+  so a changed index restarts the page instead of serving a stale one
+
+- semantic search is **opt-in and disclosed**: the package ships no network
+  client and sends nothing unless a provider is injected,
+  `SEMANTIC_PRIVACY_DISCLOSURE` states that message text goes to a model service,
+  a monthly token budget stops backfill, and every unavailable case (disabled,
+  budget, offline, no vectors, dimension mismatch) returns the keyword page and
+  says so in `degraded.reason` rather than looking like "no matches"
 
 ### Removed
 
@@ -49,6 +63,36 @@
   the agent (or another client) could still answer the old title, which is what
   made the name flip between old and new. Adapter-local agents keep the override
   only, so their stores stay untouched
+
+- **deleting a session now deletes its transcript.** The server emits only
+  `session.deleted` (no `message.deleted`, no per-part tombstones), so messages,
+  parts and their vectors are cascaded immediately; before, the conversation left
+  the UI while the text stayed on disk indefinitely
+
+- removing a part clears its full-text postings and its vectors, both through
+  `remove('parts')` and through tombstone purge after the time and sequence
+  watermarks; a session emptied by either path drops its mean row instead of
+  keeping a zero vector
+
+- a **v4 database is no longer rebuilt** on the first open: only v2/v3 need the
+  destructive ladder, so the v5 upgrade adds the two tables and keeps every row
+  (`data_epoch` unchanged is the evidence)
+
+- one malformed event (timestamp that cannot be canonicalized, a BigInt, a cycle)
+  is parked and counted while the rest of the batch commits. Previously a single
+  poisoned frame aborted the batch, the cursor never advanced, and every reconnect
+  replayed it: that host could never sync again
+
+- background timers (purge, reconcile, debounce, heartbeat, flush, retry) no
+  longer keep a CLI or test process alive; the write-gateway ack timeout stays
+  referenced on purpose, because it is the step the caller is awaiting
+
+- the SQLite executor caches prepared statements, so a one-row write no longer
+  pays `prepare` per statement: single-row p95 −28%, seeding 172k rows −9%
+
+- the Rust adapter derives `SCHEMA_VERSION` at build time from the TypeScript
+  single source and refuses to build when `schema.sql` disagrees, and CI now runs
+  `cargo test`; the crate had been stamping `user_version = 3` on a v4 database
 
 ## [0.4.23] - 2026-12-09
 
