@@ -341,6 +341,13 @@ def build_sidebar_sections(
     the project stay in the same block). The current-project header is rendered
     even when the block is empty — it is the only place the "new session here"
     row lives — but a non-matching search hides it.
+
+    The pinned block always sits **above** the timeline (never mixed into the
+    day groups) and is ordered by ``pinned_at`` DESC — the most recent pin
+    first; two pins written in the same instant fall back to ``updated_at``
+    DESC, and ``id`` breaks the final tie so the order is total and stable.
+    Unpinning puts the row back where ``updated_at`` puts it, because a pin is
+    an overlay, not a mutation of the update clock.
     """
 
     loaded = filter_sessions(list(rows), query)

@@ -466,6 +466,10 @@ class _Row:
     height: int = 2
     #: ``current`` / ``pinned`` / ``timeline`` / ``day`` / ``search`` / ``pin``.
     section: str = ""
+    #: Contract §32 pin. Kept on the row so the ``★`` mark survives even when
+    #: the current-project block claimed the session (mutual exclusion keeps the
+    #: *row* in one block, not the pin state out of sight).
+    pinned: bool = False
 
 
 class SidebarAction(Message):
@@ -474,6 +478,20 @@ class SidebarAction(Message):
     def __init__(self, action: str) -> None:
         super().__init__()
         self.action = action
+
+
+class SessionRowAction(Message):
+    """``d`` / ``p`` on the highlighted session row of the sidebar.
+
+    The keys live on :class:`SessionList` (printable characters must never be
+    app-scope bindings), so the widget only reports *what* was asked; the app
+    owns the confirm dialog, the optimistic pin and the rollback.
+    """
+
+    def __init__(self, action: str, session_id: str) -> None:
+        super().__init__()
+        self.action = action
+        self.session_id = session_id
 
 
 class SessionList(ScrollView):
@@ -496,6 +514,16 @@ class SessionList(ScrollView):
         Binding("home", "cursor_first", "first", show=False),
         Binding("end", "cursor_last", "last", show=False),
         Binding("enter", "open_cursor", "open", show=False),
+        # Row keys (T436 / T450). Chords, not letters: the rest of the TUI
+        # already uses ``ctrl+d`` for "delete the highlighted session" in the
+        # picker, and a chord can never steal the first letter of typed prose.
+        # No ``priority``: the chords are *also* app-global bindings (app.exit /
+        # the command palette), so ``check_consume_key`` below claims them for
+        # the ledger while it has the keyboard; after that the ordinary binding
+        # pass finds these, which keeps the global meaning intact everywhere
+        # else (composer, transcript, dialogs).
+        Binding("ctrl+p", "pin_cursor", "pin", show=False),
+        Binding("ctrl+d", "delete_cursor", "delete", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -667,6 +695,39 @@ class SessionList(ScrollView):
         if row.kind == ROW_SESSION:
             self.post_message(SessionSelected(row.id))
 
+    def highlighted_id(self) -> str | None:
+        """Session id under the keyboard cursor (``None`` on headers/actions)."""
+
+        if self._cursor is None or self._cursor >= len(self._rows):
+            return None
+        row = self._rows[self._cursor]
+        return row.id if row.kind == ROW_SESSION and row.id else None
+
+    def _post_row_action(self, action: str) -> None:
+        session_id = self.highlighted_id()
+        if session_id:
+            self.post_message(SessionRowAction(action, session_id))
+
+    def action_pin_cursor(self) -> None:
+        self._post_row_action("pin")
+
+    def action_delete_cursor(self) -> None:
+        self._post_row_action("delete")
+
+    def check_consume_key(self, key: str, character: str | None) -> bool:
+        """Tell Textual the ledger owns ``ctrl+d`` / ``ctrl+p`` while focused.
+
+        Both chords are *also* app-global priority bindings (``app.exit`` and
+        the command palette). Textual resolves app bindings before the focused
+        widget's, so without this claim the global meaning would win and the row
+        keys would never fire. Declaring the keys as consumed strips them from
+        every ancestor's map for as long as this widget has the keyboard.
+        """
+
+        if key in {"ctrl+d", "ctrl+p"}:
+            return True
+        return super().check_consume_key(key, character)
+
     # -- painting --------------------------------------------------------
     @staticmethod
     def _tint(style: str, background: str | None) -> str:
@@ -704,7 +765,11 @@ class SessionList(ScrollView):
             mark, colour = self._dot(row)
             paint(" " + mark + " ", fg=colour)
             limit = max(4, width - 5)
-            title = truncate_cells(row.title, limit)
+            # T450: a pinned row claimed by 当前项目 still has to *say* it is
+            # pinned — a glyph, not just the brand colour (colour alone is not a
+            # label). The pin block's own dot is already ``★``.
+            prefix = "★ " if row.pinned and row.section != "pinned" else ""
+            title = truncate_cells(prefix + row.title, limit)
             paint(title, fg=f"bold {pal.TEXT}" if row.active or cursor else pal.DIM)
         else:
             paint("   ")
@@ -1053,6 +1118,7 @@ class SessionPanel(Vertical):
             active=session.id == store.active_session,
             section=section,
             height=2,
+            pinned=session.pinned,
         )
 
     # -- search / fold state --------------------------------------------
@@ -4782,7 +4848,13 @@ class SessionChoice:
 
 
 class ConfirmScreen(KeymapDialog):
-    """A tiny yes/no dialog used by ``session.delete``."""
+    """A tiny yes/no dialog used by ``session.delete``.
+
+    The question names the session and says the action is irreversible. When the
+    app already holds the transcript it also passes a ``detail`` line with the
+    number of loaded messages (T436: "消息数（拿得到就给）") — never a made-up
+    count for a session that was never opened.
+    """
 
     DEFAULT_CSS = """
     ConfirmScreen { align: center middle; background: $nini-scrim; }
@@ -4796,20 +4868,30 @@ class ConfirmScreen(KeymapDialog):
     #confirm-list { height: auto; max-height: 6; }
     """
 
-    def __init__(self, question: str, *, confirm_label: str = "删除") -> None:
+    def __init__(
+        self,
+        question: str,
+        *,
+        detail: str = "",
+        confirm_label: str | None = None,
+    ) -> None:
         super().__init__()
         self._question = question
-        self._confirm_label = confirm_label
+        self._detail = detail
+        self._confirm_label = confirm_label or t("tui.confirmDelete.yes")
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-box"):
             yield Static(Text(self._question, style=f"bold {pal.WARN}"))
+            if self._detail:
+                yield Static(Text(self._detail, style=pal.DIM))
+            yield Static(Text(t("tui.confirmDelete.keys"), style=pal.FAINT))
             yield OptionList(id="confirm-list")
 
     def on_dialog_mount(self) -> None:
         options = self.query_one("#confirm-list", OptionList)
-        options.add_option(Option(f"是，{self._confirm_label}", id="yes"))
-        options.add_option(Option("否", id="no"))
+        options.add_option(Option(self._confirm_label, id="yes"))
+        options.add_option(Option(t("tui.confirmDelete.no"), id="no"))
         options.highlighted = 1  # default is the safe answer
         options.focus()
 
@@ -5120,6 +5202,33 @@ class HelpScreen(KeymapDialog):
                 if action.group != group:
                     group = action.group
                     yield Static(Text(f"— {group} —", style=f"bold {pal.SUCCESS}"))
+                row = Text()
+                row.append(f"{self._keymap.display(action.id):<24}", style=pal.SUCCESS)
+                row.append(action.description, style=pal.MUTED)
+                yield Static(row)
+            # Row keys of the sidebar list. They are chords, not plain letters:
+            # `ctrl+d` / `ctrl+p` are what the rest of the TUI already uses for
+            # delete / pin, and they never eat typed prose.
+            yield Static(Text(f"— {t('tui.help.sidebar')} —", style=f"bold {pal.SUCCESS}"))
+            for keys, description in (
+                ("↑ ↓", t("tui.help.row.cursor")),
+                ("enter", t("tui.help.row.open")),
+                ("ctrl+p", t("tui.help.row.pin")),
+                ("ctrl+d", t("tui.help.row.delete")),
+            ):
+                row = Text()
+                row.append(f"{keys:<24}", style=pal.SUCCESS)
+                row.append(description, style=pal.MUTED)
+                yield Static(row)
+            # Confirm / cancel keys of every modal (delete confirm included):
+            # the resolved chords come from `[keybinds]`, not a hard-coded pair.
+            # `session.delete` is skipped here on purpose: it is the *same*
+            # chord and the *same* act as the row key above, only also offered
+            # inside the picker, so two rows would read as two different things.
+            yield Static(Text(f"— {t('tui.group.dialog')} —", style=f"bold {pal.SUCCESS}"))
+            for action in ACTIONS:
+                if action.scope != "dialog" or action.id == "session.delete":
+                    continue
                 row = Text()
                 row.append(f"{self._keymap.display(action.id):<24}", style=pal.SUCCESS)
                 row.append(action.description, style=pal.MUTED)

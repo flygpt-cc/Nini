@@ -187,6 +187,18 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "Nini {title}（键位参考 opencode, MIT）",
         "Nini {title} (keys follow opencode, MIT)",
     ),
+    # Row keys live on the sidebar list itself (chords, not the action table:
+    # `ctrl+d` / `ctrl+p` are also app-global bindings, so the ledger claims
+    # them through `check_consume_key` while focused). The help panel still has
+    # to name them.
+    "tui.help.sidebar": ("会话行", "Session rows"),
+    "tui.help.row.cursor": ("移动光标", "Move the cursor"),
+    "tui.help.row.open": ("打开会话", "Open the session"),
+    "tui.help.row.pin": ("置顶 / 取消置顶该会话", "Pin / unpin that session"),
+    "tui.help.row.delete": (
+        "删除该会话（侧栏或会话列表，二次确认）",
+        "Delete that session (sidebar or session list, with confirmation)",
+    ),
     "tui.leader.hint": (
         "leader: {key}（{seconds}s 超时）… 再按一个键",
         "leader: {key} ({seconds}s timeout)… press one more key",
@@ -525,9 +537,23 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "删除会话「{title}」？该操作不可撤销。",
         "Delete session “{title}”? This cannot be undone.",
     ),
+    "tui.confirmDelete.count": (
+        "已载入 {count} 条消息，会一并删除。",
+        "{count} loaded messages will be deleted with it.",
+    ),
+    "tui.confirmDelete.yes": ("是，删除", "Yes, delete"),
+    "tui.confirmDelete.no": ("否", "No"),
+    "tui.confirmDelete.keys": (
+        "↑ ↓ 选择 · enter 执行所选 · esc 取消",
+        "↑ ↓ select · enter apply · esc cancel",
+    ),
     "tui.deleteUnsupported": (
         "当前客户端不支持删除会话",
         "this client cannot delete sessions",
+    ),
+    "tui.deleteSubagent": (
+        "子 agent 会话随父会话一起删除，不能单独删",
+        "a subagent session belongs to its parent and cannot be deleted alone",
     ),
     "tui.deleted": ("会话已删除", "session deleted"),
     "tui.renamed": (
@@ -1206,7 +1232,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "no matches for “{query}” (searched every session transcript)",
     ),
     "cli.search.badQuery": (
-        "关键词不能为空：`nini search \"部署网关\"`",
+        '关键词不能为空：`nini search "部署网关"`',
         'the query must not be empty: `nini search "deploy gateway"`',
     ),
     "cli.search.unauthorized": (

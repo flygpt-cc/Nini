@@ -227,7 +227,10 @@ def test_day_labels_follow_the_language(monkeypatch: pytest.MonkeyPatch) -> None
         assert day_label(key, FIXED_NOW) == "Today"
         assert day_label(PINNED_KEY, FIXED_NOW) == "Pinned"
     finally:
-        i18n.set_language(i18n.ZH, source=i18n.SOURCE_RUNTIME)
+        # Drop the runtime override (back to the environment): leaving `zh`
+        # pinned here made `test_i18n.py` order-dependent when a partial run
+        # collected this file first.
+        i18n.clear_language()
 
 
 # --------------------------------------------------------------------- paging

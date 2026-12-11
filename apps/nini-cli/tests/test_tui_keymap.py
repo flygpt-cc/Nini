@@ -651,7 +651,11 @@ async def test_session_delete_needs_confirmation() -> None:
         await pilot.press("enter")
         await settle(pilot, 0.3)
         assert fake.deleted == ["ses_1"]
-        assert app.store.active_session == "ses_2"
+        # Deleting the open session returns to the list (welcome pane) instead
+        # of silently opening a neighbour; the draft is cleared.
+        assert app.store.active_session is None
+        assert app.transcript.shows_welcome
+        assert app.prompt.text == ""
 
 
 async def test_ctrl_r_renames_the_active_session() -> None:

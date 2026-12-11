@@ -88,6 +88,7 @@ from nini_cli.tui.widgets import (
     SessionChoice,
     SessionList,
     SessionPanel,
+    SessionRowAction,
     SessionSelected,
     SessionsScreen,
     SidebarAction,
@@ -2440,12 +2441,45 @@ class NiniTUIApp(App[None]):
             return
         self._confirm_delete(session_id)
 
+    def on_session_row_action(self, message: SessionRowAction) -> None:
+        """``d`` / ``p`` on the highlighted sidebar row (T436 / T450)."""
+
+        message.stop()
+        session_id = message.session_id
+        session = self.store.sessions.get(session_id)
+        if session is None:
+            return
+        if message.action == "delete":
+            # A subagent is owned through its parent (same rule as the picker):
+            # the sidebar never offers to delete it.
+            if session.is_subagent:
+                self._toast(t("tui.deleteSubagent"), severity="warning")
+                return
+            self._confirm_delete(session_id)
+        elif message.action == "pin":
+            self._pin_session(session_id)
+
     def _act_session_pin(self, action_id: str = "") -> None:
         """Pin / unpin the open session (contract §32), idempotent by intent."""
 
         if self._modal_open():
             return
         session = self.store.active
+        if session is None:
+            self._toast(t("tui.noSessionToPin"))
+            return
+        self._pin_session(session.id)
+
+    def _pin_session(self, session_id: str) -> None:
+        """Pin / unpin one specific row (the sidebar's ``p`` and ``<leader>p``).
+
+        Capability and per-agent support are checked **before** the optimistic
+        move, so the rail never shows a pin the service cannot honour.
+        """
+
+        if self._modal_open():
+            return
+        session = self.store.sessions.get(session_id)
         if session is None:
             self._toast(t("tui.noSessionToPin"))
             return
@@ -2456,7 +2490,7 @@ class NiniTUIApp(App[None]):
         if reason is not None:
             self._toast(reason, severity="warning")
             return
-        self.run_worker(self._toggle_pin(session.id), name="pin")
+        self.run_worker(self._toggle_pin(session_id), name="pin")
 
     async def _toggle_pin(self, session_id: str) -> None:
         """Optimistic pin: the rail moves now, a failure puts it back.
@@ -3614,10 +3648,19 @@ class NiniTUIApp(App[None]):
         self.run_worker(self._switch_session(result.session_id), name="session")
 
     def _confirm_delete(self, session_id: str) -> None:
+        if self._modal_open():
+            return
         session = self.store.sessions.get(session_id)
         label = session.short_title if session is not None else session_id
+        # T436: the confirm names the session, says it is irreversible, and —
+        # only when the transcript is already in memory — how many messages go
+        # with it. A never-opened session gets no invented count.
+        detail = ""
+        count = self.store.loaded_count(session_id) if self.store.has_transcript(session_id) else 0
+        if count:
+            detail = t("tui.confirmDelete.count", count=count)
         self.push_screen(
-            ConfirmScreen(t("tui.confirmDelete", title=label)),
+            ConfirmScreen(t("tui.confirmDelete", title=label), detail=detail),
             lambda confirmed: self._delete_result(session_id, bool(confirmed)),
         )
 
@@ -3630,9 +3673,11 @@ class NiniTUIApp(App[None]):
     async def _delete_session(self, session_id: str) -> None:
         try:
             await self._delete_session_quiet(session_id)
-        except Exception as exc:  # noqa: BLE001
-            self.store.add_system_message("! " + t("tui.deleteFailed", detail=exc))
-            self._refresh_views(Change(structural=True))
+        except Exception as exc:  # noqa: BLE001 — the row stays, the line says why
+            self._toast(t("tui.deleteFailed", detail=exc), severity="error")
+            self._refresh_views(Change(sessions_changed=True))
+            return
+        self._toast(t("tui.deleted"))
 
     async def _delete_session_quiet(self, session_id: str) -> None:
         """Delete through the service; raises so the picker can show the error.
@@ -3640,16 +3685,22 @@ class NiniTUIApp(App[None]):
         The sidebar path wraps this in :meth:`_delete_session`; the session
         picker keeps its own error row instead of posting a transcript line
         behind a modal.
+
+        Deleting the **open** session returns to the list (the welcome pane) and
+        clears the draft instead of silently opening a neighbour: the reader
+        asked to remove *this* conversation, not to be dropped into another one.
         """
 
         client = self._ensure_client()
         if not supports(client, "delete_session"):
             raise RuntimeError(t("tui.deleteUnsupported"))
+        was_active = self.store.active_session == session_id
         await client.delete_session(session_id)  # type: ignore[attr-defined]
         self.store.remove_session(session_id)
+        if was_active:
+            self.store.active_session = None
+            self._clear_prompt()
         self.store.add_system_message("· " + t("tui.deleted"))
-        if self.store.active_session is None and self.store.session_order:
-            await self._switch_session(self.store.session_order[0])
         self._refresh_all(force=True)
 
     def _rename_result(self, title: str | None) -> None:
