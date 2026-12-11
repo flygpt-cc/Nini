@@ -9,7 +9,7 @@ default chord are the same ones opencode ships, so muscle memory carries over:
 
 * ``leader`` is ``ctrl+x`` with a 1500 ms timeout;
 * ``<leader>n`` new session, ``<leader>l`` session list, ``<leader>m`` models,
-  ``<leader>p``-style palette is ``ctrl+p``, ``<leader>e`` ``$EDITOR`` …
+  ``<leader>p`` project picker, ``<leader>s`` pin, ``<leader>e`` ``$EDITOR`` …
 * every action can be rebound or disabled (``"none"`` / ``false``) in
   ``~/.nini/config.toml``::
 
@@ -186,8 +186,15 @@ ACTIONS: tuple[ActionSpec, ...] = (
         group_key="tui.group.session",
     ),
     ActionSpec(
-        "session.pin.toggle",
+        "project.picker",
         "<leader>p",
+        "tui.action.project.picker",
+        "_act_project_picker",
+        group_key="tui.group.session",
+    ),
+    ActionSpec(
+        "session.pin.toggle",
+        "<leader>s",
         "tui.action.session.pin.toggle",
         "_act_session_pin",
         group_key="tui.group.session",

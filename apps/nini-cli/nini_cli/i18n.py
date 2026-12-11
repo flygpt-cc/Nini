@@ -1536,6 +1536,18 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.project.switched": ("已筛选项目：{name}", "Filtering by project: {name}"),
     "tui.project.cleared": ("已显示全部项目的会话", "Showing sessions from every project"),
     "tui.project.failed": ("项目列表读取失败：{detail}", "Could not list projects: {detail}"),
+    "tui.project.emptyHint": (
+        "还没有项目 · 最近使用：{names}",
+        "No projects yet · recently used: {names}",
+    ),
+    "tui.project.emptySessions": (
+        "这些项目下还没有会话 · 最近使用：{names}",
+        "No sessions in these projects yet · recently used: {names}",
+    ),
+    "tui.project.emptyNone": (
+        "还没有项目：用下方「＋ 新建项目…」或 `nini serve --workspace <dir>` 添加",
+        "No projects yet: add one below with 「+ New project…」 or `nini serve --workspace <dir>`",
+    ),
     # -------------------------------------- TUI: add a project (/project → ＋)
     "tui.project.add": ("＋ 新建项目…", "+ New project…"),
     "tui.project.addTitle": ("新建项目 / New project", "New project"),
@@ -1571,6 +1583,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.action.session.list": ("会话列表", "Session list"),
     "tui.action.session.sidebar.toggle": ("显示 / 隐藏侧栏", "Toggle the sidebar"),
     "tui.action.session.sidebar.search": ("搜索侧栏会话", "Search sidebar sessions"),
+    "tui.action.project.picker": (
+        "选择项目 / 切换当前项目",
+        "Pick a project / switch the current project",
+    ),
     "tui.action.session.pin.toggle": ("置顶 / 取消置顶当前会话", "Pin / unpin the current session"),
     "tui.action.session.interrupt": (
         "中断当前回合 / 关闭弹窗",

@@ -2221,6 +2221,17 @@ class NiniTUIApp(App[None]):
         self._project_cache = rows
         return rows
 
+    def _act_project_picker(self, action_id: str = "") -> None:
+        """``<leader>p`` — the project picker, exactly as ``/project`` opens it.
+
+        The capability gate stays in :meth:`_run_project_command`: a daemon
+        without ``projects.list`` gets the one-line ``tui.project.unsupported``
+        notice and sends **no** request, so the picker can never hand back a row
+        that would 404 on the page after it.
+        """
+
+        self.run_worker(self._run_project_command(""), name="project")
+
     async def _run_project_command(self, argument: str = "") -> None:
         """``/project`` — picker, direct switch, or ``/project all``."""
 
@@ -2254,9 +2265,36 @@ class NiniTUIApp(App[None]):
         if self._modal_open():
             return
         self.push_screen(
-            ProjectsScreen(projects, self.project_filter_id(), can_add=self.project_add_capable()),
+            ProjectsScreen(
+                projects,
+                self.project_filter_id(),
+                can_add=self.project_add_capable(),
+                recent=self._recent_project_names(),
+            ),
             self._project_result,
         )
+
+    def _recent_project_names(self, limit: int = 3) -> list[str]:
+        """Project basenames of the loaded sessions, newest first (no new stats).
+
+        ``SessionData.project`` is the same basename the sidebar/Web badge a row
+        with; this only de-duplicates those labels for the empty-state hint. The
+        project picker's own rows still come from ``GET /api/projects`` — this is
+        the fallback when that list has nothing in it, not a second source of
+        truth for counts.
+        """
+
+        newest: dict[str, str] = {}
+        for session_id in self.store.session_order:
+            session = self.store.sessions.get(session_id)
+            name = session.project if session is not None else None
+            if not name:
+                continue
+            stamp = session.updated_at or ""
+            if name not in newest or stamp > newest[name]:
+                newest[name] = stamp
+        ordered = sorted(newest.items(), key=lambda item: item[1], reverse=True)
+        return [name for name, _stamp in ordered[:limit]]
 
     def project_add_capable(self) -> bool:
         """``workspaces`` advertised **and** the client can register one.
@@ -2471,7 +2509,7 @@ class NiniTUIApp(App[None]):
         self._pin_session(session.id)
 
     def _pin_session(self, session_id: str) -> None:
-        """Pin / unpin one specific row (the sidebar's ``p`` and ``<leader>p``).
+        """Pin / unpin one specific row (the sidebar's ``p`` and ``<leader>s``).
 
         Capability and per-agent support are checked **before** the optimistic
         move, so the rail never shows a pin the service cannot honour.

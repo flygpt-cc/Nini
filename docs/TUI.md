@@ -1005,7 +1005,8 @@ hold / 溶解中）。
 | `session.list` | `ctrl+x l` | 会话列表 | `_act_session_list` | app |
 | `session.sidebar.toggle` | `ctrl+x b` / `ctrl+b` | 显示 / 隐藏侧栏 | `_act_sidebar_toggle` | app |
 | `session.sidebar.search` | `ctrl+f` | 过滤侧栏已加载的会话（`esc` 清空） | `_act_sidebar_search` | app |
-| `session.pin.toggle` | `ctrl+x p` | 置顶 / 取消置顶当前会话（需 `sessions.pin`） | `_act_session_pin` | app |
+| `project.picker` | `ctrl+x p` | 选择项目 / 切换当前项目 | `_act_project_picker` | app |
+| `session.pin.toggle` | `ctrl+x s` | 置顶 / 取消置顶当前会话（需 `sessions.pin`） | `_act_session_pin` | app |
 | `session.interrupt` | `escape` | 中断当前回合 / 关闭弹窗 | `_act_session_interrupt` | app |
 | `session.rename` | `ctrl+r` | 重命名当前会话 | `_act_session_rename` | app |
 | `session.delete` | `ctrl+d` | 删除会话（二次确认） | `_act_session_delete` | dialog |

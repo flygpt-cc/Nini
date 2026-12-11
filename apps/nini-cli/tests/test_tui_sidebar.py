@@ -475,15 +475,15 @@ async def test_a_failed_pin_rolls_the_row_back() -> None:
 
 
 @pytest.mark.asyncio
-async def test_leader_p_toggles_the_pin_from_the_keyboard() -> None:
+async def test_leader_s_toggles_the_pin_from_the_keyboard() -> None:
     fake = PinnableFake(sessions=[wire("a", title="A", cwd=OTHER, minutes_ago=1)])
     async with SidebarApp(fake, root="") as (app, pilot):
         await pilot.press("ctrl+x")
-        await pilot.press("p")
+        await pilot.press("s")
         await settle(pilot, 0.2)
         assert fake.pinned == [("a", True)]
         await pilot.press("ctrl+x")
-        await pilot.press("p")
+        await pilot.press("s")
         await settle(pilot, 0.2)
         assert fake.pinned == [("a", True), ("a", False)]
 

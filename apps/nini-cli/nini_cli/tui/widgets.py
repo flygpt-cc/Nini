@@ -5027,6 +5027,13 @@ class ProjectsScreen(KeymapDialog):
     The **last** row is 「＋ 新建项目…」 (``NEW_ID``) whenever the daemon
     advertises ``workspaces``: it opens :class:`ProjectAddScreen` instead of
     selecting anything, so adding a project lives where switching projects does.
+
+    When there is nothing to select — no project at all, or every project still
+    has zero sessions — the panel does **not** sit there with a lone
+    ``全部项目`` row: ``#projects-empty`` names the projects the loaded sessions
+    came from (``recent=``) so a first-run user still has a way in.  Those names
+    are read off the sessions already in ``store`` (``SessionData.project``, the
+    same basename Web/mobile badge a row with), never a second counting scheme.
     """
 
     ALL_ID = "__project_all__"
@@ -5042,7 +5049,8 @@ class ProjectsScreen(KeymapDialog):
         border: solid $nini-brand;
         padding: 1 2;
     }
-    #projects-list { height: auto; max-height: 18; }
+    #projects-list { height: auto; max-height: 18; background: $nini-overlay; }
+    #projects-empty { height: auto; margin-top: 1; color: $nini-dim; }
     """
 
     def __init__(
@@ -5051,16 +5059,19 @@ class ProjectsScreen(KeymapDialog):
         current_id: str | None,
         *,
         can_add: bool = False,
+        recent: Sequence[str] = (),
     ) -> None:
         super().__init__()
         self._projects = [dict(item) for item in projects]
         self._current = current_id or ""
         self._can_add = can_add
+        self._recent = [str(name) for name in recent if str(name).strip()]
 
     def compose(self) -> ComposeResult:
         with Vertical(id="projects-box"):
             yield Static(Text(t("tui.project.title"), style=f"bold {pal.BRAND}"))
             yield OptionList(id="projects-list")
+            yield Static("", id="projects-empty")
             yield Static(Text(t("tui.project.hint"), style=pal.MUTED))
 
     def on_dialog_mount(self) -> None:
@@ -5070,7 +5081,10 @@ class ProjectsScreen(KeymapDialog):
         for index, project in enumerate(self._projects, start=1):
             name = str(project.get("name") or project.get("id") or "")
             count = project.get("sessions")
-            label = f"{name} ({count})" if isinstance(count, int) else name
+            # The count is the service's own ``sessions`` field (root sessions,
+            # contract §27) — always shown so two projects are comparable; a
+            # missing field renders as 0 rather than silently dropping the count.
+            label = f"{name} ({count if isinstance(count, int) else 0})"
             mark = "●" if str(project.get("id") or "") == self._current else "○"
             options.add_option(Option(f"{mark} {label}", id=str(project.get("id") or "")))
             if mark == "●":
@@ -5079,7 +5093,28 @@ class ProjectsScreen(KeymapDialog):
             # Last row, never highlighted by default: adding is not the action a
             # user opened the picker for.
             options.add_option(Option(t("tui.project.add"), id=self.NEW_ID))
+        line = self._empty_line()
+        empty = self.query_one("#projects-empty", Static)
+        empty.update(Text(line, style=pal.MUTED) if line else "")
+        empty.display = bool(line)
         options.focus()
+
+    def _empty_line(self) -> str:
+        """Guidance shown when the list has no project with sessions."""
+
+        if not self._projects:
+            if self._recent:
+                return t("tui.project.emptyHint", names=" · ".join(self._recent))
+            return t("tui.project.emptyNone")
+        has_sessions = any(
+            isinstance(project.get("sessions"), int) and project["sessions"] > 0
+            for project in self._projects
+        )
+        if not has_sessions:
+            if self._recent:
+                return t("tui.project.emptySessions", names=" · ".join(self._recent))
+            return t("tui.project.emptyNone")
+        return ""
 
     def select(self, option_id: str | None) -> None:
         if option_id is None:
