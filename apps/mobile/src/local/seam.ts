@@ -98,8 +98,24 @@ export interface LocalPendingWrite {
   status: OutboxStatus;
   payload: Record<string, unknown>;
   attempts: number;
+  /** T701: `null` = due now. A future stamp means "backoff, do not replay yet". */
+  next_retry_at: string | null;
   local_seq: number;
   created_at: string;
+}
+
+/** What one failed replay attempt cost (T701: bounded retry, never a busy loop). */
+export interface LocalDeferResult {
+  attempts: number;
+  /** `true` = this connection's attempt budget is spent; the caller must park it. */
+  exhausted: boolean;
+  next_retry_at: string | null;
+}
+
+/** One parked intent (still the user's, no longer retried on this connection). */
+export interface LocalParkResult {
+  local_id: string;
+  attempts: number;
 }
 
 export interface LocalAckInput {
@@ -131,6 +147,24 @@ export interface MobileLocalSeam {
   pendingWrites(): Promise<LocalPendingWrite[]>;
   ackWrite(localId: string, ack?: LocalAckInput): Promise<LocalAckResult>;
   rejectWrite(localId: string, reason?: unknown): Promise<LocalRejectResult>;
+  /**
+   * T701: one failed attempt, recorded — `attempts + 1` plus the package's own
+   * backoff (0.5 s → 30 s). `exhausted` after `maxAttempts` (20): the intent has
+   * used up *this connection's* budget and must be parked, not dropped — an
+   * offline phone must never lose the change the user made.
+   */
+  deferWrite(localId: string, reason?: unknown): Promise<LocalDeferResult>;
+  /**
+   * T701: stop retrying this intent until the next connection, keeping it (and
+   * its optimistic row) whole. `abandoned` is the package's status for exactly
+   * this: given up on *by this run*, not refused by the service.
+   */
+  parkWrite(localId: string, reason?: unknown): Promise<LocalParkResult>;
+  /**
+   * T701: a new connection re-arms what an earlier one parked (attempts back to
+   * 0). Returns how many intents became replayable again.
+   */
+  rearmWrites(kinds?: readonly LocalWriteKind[]): Promise<number>;
   /* ------------------------------------------------- T666: deletion, one way */
   /** Session ids whose `delete` intent is stored but **not confirmed** yet. */
   pendingDeletes(): Promise<string[]>;
@@ -196,6 +230,17 @@ function refsOf(rows: ReadonlyArray<LocalWriteRow>): RowRef[] {
   return refs;
 }
 
+/** `last_error` as one line (the package's own `describe`, restated locally). */
+function describeError(reason: unknown): string {
+  if (reason instanceof Error) return reason.message || reason.name;
+  if (typeof reason === 'string') return reason;
+  try {
+    return JSON.stringify(reason) ?? 'parked';
+  } catch {
+    return 'parked';
+  }
+}
+
 function metaOf(entry: OutboxEntry): LocalMeta {
   const payload = (entry.payload ?? {}) as Record<string, unknown>;
   const raw = (payload[LOCAL_META_KEY] ?? {}) as Partial<LocalMeta>;
@@ -230,7 +275,10 @@ export function createMobileLocalSeam(storage: StoragePort): MobileLocalSeam {
     }
     for (const entry of entries) {
       if (entry.kind !== DELETE_KIND) continue;
-      if (entry.status !== 'pending' && entry.status !== 'inflight') continue;
+      // A parked intent (`abandoned`) is still the user's deletion: the row must
+      // stay hidden while the retry waits for the next connection.
+      if (entry.status !== 'pending' && entry.status !== 'inflight' && entry.status !== 'abandoned')
+        continue;
       const payload = (entry.payload ?? {}) as Record<string, unknown>;
       const id =
         typeof entry.session_id === 'string' && entry.session_id
@@ -418,6 +466,7 @@ export function createMobileLocalSeam(storage: StoragePort): MobileLocalSeam {
             status: entry.status,
             payload,
             attempts: entry.attempts,
+            next_retry_at: entry.next_retry_at ?? null,
             local_seq: meta.seq,
             created_at: entry.created_at,
           };
@@ -463,6 +512,74 @@ export function createMobileLocalSeam(storage: StoragePort): MobileLocalSeam {
         }
       }
       return { local_id: localId, restored };
+    },
+
+    async deferWrite(localId, reason) {
+      const entries = await outbox.list();
+      const entry = newestFor(entries, localId);
+      if (!entry) return { attempts: 0, exhausted: false, next_retry_at: null };
+      try {
+        // `retry` is the package's `§7.2` boundary: same key, +1 attempt, and
+        // `next_retry_at` from its own 0.5 s → 30 s table.
+        const next = await outbox.retry(entry.client_request_id);
+        // Keep the reason visible in the journal: the diagnostics of "why is this
+        // still queued" are the error, not the attempt counter.
+        if (reason !== undefined) {
+          await view.put('outbox', [{ ...next, last_error: describeError(reason) }]);
+        }
+        return {
+          attempts: next.attempts,
+          exhausted: false,
+          next_retry_at: next.next_retry_at ?? null,
+        };
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== 'attempts-exhausted') throw error;
+        // The package's ceiling (20) is per run, not per intent: report the
+        // budget as spent and let the caller park it until the next connection.
+        return { attempts: entry.attempts, exhausted: true, next_retry_at: null };
+      }
+    },
+
+    async parkWrite(localId, reason) {
+      const entries = await outbox.list();
+      const entry = newestFor(entries, localId);
+      if (!entry) return { local_id: localId, attempts: 0 };
+      // `abandoned`, not `failed`: `failed` is what a *refusal* leaves behind
+      // (and `rejectWrite` has already removed the optimistic row for it). A
+      // parked intent keeps its payload, its `base` and the row on screen.
+      await view.put('outbox', [
+        {
+          ...entry,
+          status: 'abandoned',
+          last_error: describeError(reason),
+          next_retry_at: null,
+          updated_at: new Date().toISOString(),
+          rev: entry.rev + 1,
+        },
+      ]);
+      return { local_id: localId, attempts: entry.attempts };
+    },
+
+    async rearmWrites(kinds) {
+      const wanted = kinds && kinds.length > 0 ? new Set<LocalWriteKind>(kinds) : null;
+      let armed = 0;
+      for (const entry of await outbox.list()) {
+        if (entry.status !== 'abandoned') continue;
+        if (wanted && !wanted.has(entry.kind as LocalWriteKind)) continue;
+        await view.put('outbox', [
+          {
+            ...entry,
+            status: 'pending',
+            attempts: 0,
+            next_retry_at: null,
+            last_error: null,
+            updated_at: new Date().toISOString(),
+            rev: entry.rev + 1,
+          },
+        ]);
+        armed += 1;
+      }
+      return armed;
     },
 
     /* --------------------------------------------------------- T666: delete */
