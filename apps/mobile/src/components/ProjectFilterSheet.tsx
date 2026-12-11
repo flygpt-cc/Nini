@@ -291,8 +291,9 @@ export function ProjectFilterSheet({
             ) : null}
             {emptyRows.map(renderRow)}
             {/* 「＋ 新建项目…」 — last row, above a hairline so it never reads as
-                one more project. Hidden on a relay connection (see
-                `canAddProject`) and when the daemon has no `workspaces` bit. */}
+                one more project. Gated by the `workspaces` bit alone (a paired
+                relay channel registers like a direct connection); hidden only
+                when the daemon has no bit. */}
             {canAddProject && onAddProject ? (
               <Pressable
                 onPress={() => {

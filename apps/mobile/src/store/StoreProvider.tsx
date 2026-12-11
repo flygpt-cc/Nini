@@ -493,18 +493,18 @@ export interface StoreValue {
    */
   selectProject(projectId: string | null): Promise<boolean>;
   /**
-   * `workspaces` advertised **and** a direct connection: 「＋ 新建项目…」 is
-   * offered in the filter sheet. A relay peer is never loopback, so adding a
-   * project there would only earn a `403 local_only`.
+   * `workspaces` advertised: 「＋ 新建项目…」 is offered in the filter sheet.
+   * The bit alone — the daemon authorises registration by channel pairing, so a
+   * relay peer offers the same entry as the machine next to it.
    */
   canAddProject: boolean;
   /**
    * `POST /api/workspaces {path}` on the daemon's machine, then re-read
    * `GET /api/projects` and select the new project (`selectProject`).
    *
-   * Never throws: `{ok: false, error}` carries a readable refusal (403
-   * `local_only`, the daemon's own 4xx message, or one generic line) and the
-   * form stays open. Success announces 「已添加项目 {name}」 as a notice.
+   * Never throws: `{ok: false, error}` carries a readable refusal (the daemon's
+   * own 4xx message, `local_only` from an old daemon, or one generic line) and
+   * the form stays open. Success announces 「已添加项目 {name}」 as a notice.
    */
   addProject(input: { path: string }): Promise<{ ok: boolean; error?: string }>;
   /** One-shot line after `404 project_not_found` (the pick was dropped). */
@@ -617,7 +617,7 @@ export interface StoreValue {
   moveSessionToProject(sessionId: string, project: ProjectInfo): Promise<SessionMoveOutcome>;
   /** `PATCH … {cwd}` by a literal path (the move's recovery retries with it). */
   moveSessionToCwd(sessionId: string, cwd: string): Promise<SessionMoveOutcome>;
-  /** Cached `GET /api/workspaces` (workspace ∪ registered roots); `null` off-loopback. */
+  /** Cached `GET /api/workspaces` (workspace ∪ registered roots); `null` off-capability. */
   ensureWorkspaceRoots(): Promise<WorkspaceRoots | null>;
   /** `POST /api/workspaces {path, name}` for a move — no select, no toast. */
   registerProjectRoot(path: string, name: string): Promise<{ ok: boolean; error?: string }>;
@@ -1991,10 +1991,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * `POST /api/workspaces` (#project-add): register a directory on the daemon's
    * machine, re-read the project rows and select the new project.
    *
-   * The entry is hidden unless the daemon advertises `workspaces` **and** this
-   * is a direct connection (a relay peer can never be loopback, so the service
-   * would answer `403 local_only`). The refusal is still mapped to a readable
-   * sentence if it happens (a direct connection to another machine).
+   * The entry is hidden unless the daemon advertises `workspaces` (an old
+   * daemon has no route at all). A refusal is still mapped to a readable
+   * sentence if it happens — a `4xx` message from the server, `local_only` on
+   * an old daemon, or the generic line.
    */
   const addProject = useCallback(
     async (input: { path: string }) => {
@@ -2606,16 +2606,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   /**
    * `GET /api/workspaces` → the writable roots (workspace ∪ registered project
-   * roots), cached per connection. Gated on 「`workspaces` + direct」 — a relay
-   * peer has no loopback write path, so it reads nothing and the move keeps the
-   * pre-fix behaviour.
+   * roots), cached per connection. Gated on the `workspaces` bit only: the read
+   * was never loopback-restricted on the service, so a relay peer reads it like
+   * a direct one (older daemons without the bit answer nothing and the move
+   * keeps the pre-fix behaviour).
    */
   const ensureWorkspaceRoots = useCallback(async (): Promise<WorkspaceRoots | null> => {
     const http = apiRef.current;
     if (!http || !canRequest()) return null;
-    if (!canAddProjectNow({ capabilities: capabilitiesRef.current, connectionMode: http.kind })) {
-      return null;
-    }
+    if (!canAddProjectNow(capabilitiesRef.current)) return null;
     if (workspaceRootsRef.current) return workspaceRootsRef.current;
     try {
       const raw = await http.transport.request<unknown>('GET', '/api/workspaces');
@@ -2636,8 +2635,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (path: string, name: string): Promise<{ ok: boolean; error?: string }> => {
       const http = apiRef.current;
       if (!http || !canRequest()) return { ok: false, error: t('mobile.projects.add.failed') };
-      if (!canAddProjectNow({ capabilities: capabilitiesRef.current, connectionMode: http.kind })) {
-        return { ok: false, error: t('mobile.projects.add.localOnly') };
+      if (!canAddProjectNow(capabilitiesRef.current)) {
+        // The only remaining cause is a daemon without the `workspaces` bit —
+        // not the connection kind, so this no longer claims "remote can't".
+        return { ok: false, error: t('mobile.projects.add.unsupported') };
       }
       try {
         await http.transport.request<unknown>(
@@ -3683,12 +3684,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       isFavorited,
       projects,
       projectFilterVisible: hasProjectsCapability(capabilities),
-      // `workspaces` **and** a direct connection: a relay peer is not on the
-      // daemon's machine, so 「＋ 新建项目…」 is not offered there at all.
-      canAddProject: canAddProjectNow({
-        capabilities,
-        connectionMode: config?.mode ?? null,
-      }),
+      // The `workspaces` bit alone — a relay peer registers like a direct one
+      // now that the daemon authorises by channel pairing.
+      canAddProject: canAddProjectNow(capabilities),
       selectedProjectId,
       selectProject,
       addProject,

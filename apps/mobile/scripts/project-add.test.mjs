@@ -6,15 +6,16 @@
  *
  * What must hold (mirrors the web suite for the same feature):
  *
- *   1. the entry exists only when `/api/info.capabilities` carries `workspaces`
- *      **and** the connection is direct — a relay peer is never loopback, so
- *      the daemon would answer `403 local_only` for a directory the phone
- *      cannot even see;
+ *   1. the entry exists exactly when `/api/info.capabilities` carries
+ *      `workspaces` — the daemon authorises registration by channel pairing, so
+ *      the connection kind (direct / relay / demo) no longer gates anything, and
+ *      an old daemon without the bit offers no entry at all;
  *   2. a submitted path is registered, then the project rows are re-read
  *      **before** the new project is selected (`GET /api/projects` first,
  *      `selectProject` second), and the trimmed path is what travels;
  *   3. every refusal comes back as one readable sentence and no selection is
- *      made (`403 local_only`, a 4xx with a server message, a blank path).
+ *      made (a 4xx with a server message, a blank path) — `local_only` is only
+ *      what an **old** daemon still answers, and keeps its own line.
  *
  * `src/sessions/add-project.ts` only imports `t()`, so the workspace `tsc`
  * compiles it for node — same premise as `create-project.test.mjs`.
@@ -22,7 +23,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -70,22 +71,27 @@ const {
 const CAPS = ['files', 'pty', 'projects.list', 'workspaces'];
 
 /* -------------------------------------------------------------------------- */
-/* 1. the entry is gated by `workspaces` and by a direct connection           */
+/* 1. the entry is gated by `workspaces` alone                                */
 /* -------------------------------------------------------------------------- */
 
-test('the add entry needs the workspaces bit and a direct connection', () => {
+test('the add entry needs the workspaces bit — connection kind no longer counts', () => {
   assert.equal(WORKSPACES_CAPABILITY, 'workspaces');
   assert.equal(hasWorkspacesCapability(CAPS), true);
 
-  // Capability alone is not enough: a relay peer cannot reach loopback.
-  assert.equal(canAddProject({ capabilities: CAPS, connectionMode: 'direct' }), true);
-  assert.equal(canAddProject({ capabilities: CAPS, connectionMode: 'relay' }), false);
-  assert.equal(canAddProject({ capabilities: CAPS, connectionMode: 'worker' }), false);
+  // The bit is the whole gate: registration is authorised by channel pairing,
+  // so a relay peer gets the same answer as the machine next to the daemon.
+  assert.equal(canAddProject(CAPS), true);
+  assert.equal(canAddProject.length, 1, 'no connectionMode argument left');
   // No `workspaces` bit (an older daemon): no entry on any connection.
-  assert.equal(canAddProject({ capabilities: ['projects.list'], connectionMode: 'direct' }), false);
-  assert.equal(canAddProject({ capabilities: null, connectionMode: 'direct' }), false);
-  // A local demo follows the bit like a direct connection does.
-  assert.equal(canAddProject({ capabilities: CAPS, connectionMode: 'demo' }), true);
+  assert.equal(canAddProject(['projects.list']), false);
+  assert.equal(canAddProject(null), false);
+  assert.equal(canAddProject(undefined), false);
+
+  // The gate must not read the connection kind any more (relay included).
+  const source = readFileSync(path.join(appRoot, 'src/sessions/add-project.ts'), 'utf8');
+  assert.doesNotMatch(source, /REMOTE_MODES/);
+  assert.doesNotMatch(source, /connectionMode/);
+  assert.doesNotMatch(source, /'relay'/);
 });
 
 /* -------------------------------------------------------------------------- */

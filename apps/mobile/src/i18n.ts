@@ -2070,6 +2070,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '远程连接不能添加项目，请在运行 daemon 的机器上操作',
     en: 'A remote connection cannot add a project — do it on the machine running the daemon',
   },
+  'mobile.projects.add.unsupported': {
+    zh: '这个 daemon 不支持登记项目，请升级到新版本',
+    en: "This daemon can't register projects — update it to a newer version",
+  },
   'mobile.projects.add.failed': {
     zh: '添加项目失败，请稍后重试',
     en: 'Could not add the project — try again',

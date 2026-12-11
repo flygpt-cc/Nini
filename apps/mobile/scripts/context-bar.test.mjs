@@ -423,7 +423,6 @@ test('11. 已登记根直接 PATCH；未登记根先 POST /api/workspaces 再 PA
     session: session(),
     project: PROJECTS[1], // '/Users/me/beta'
     capabilities: WORKSPACE_CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: ['/Users/me'] },
     confirm: async () => true,
     move: async (id, cwd) => {
@@ -449,7 +448,6 @@ test('11. 已登记根直接 PATCH；未登记根先 POST /api/workspaces 再 PA
     session: session(),
     project: PROJECTS[1],
     capabilities: WORKSPACE_CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: [] },
     confirm: async (message) => {
       asked.push(message);
@@ -474,15 +472,43 @@ test('11. 已登记根直接 PATCH；未登记根先 POST /api/workspaces 再 PA
   assert.equal(registered, true);
 });
 
-test('12. 远程连接（relay）→ 不提供登记路径，保持原 rootNotAllowed 文案', async () => {
+test('12. relay 连接（通道已配对）→ 与直连一样先登记再重试', async () => {
+  setLang('zh');
+  let posted = false;
+  const writes = [];
+  const outcome = await runSessionMove({
+    sessionId: 'ses_1',
+    session: session(),
+    project: PROJECTS[1],
+    capabilities: WORKSPACE_CAPS,
+    roots: { workspace: '/w/ws', roots: [] },
+    confirm: async () => true,
+    move: async (id, cwd) => {
+      writes.push(['PATCH', id, cwd]);
+      return { ok: true, row: session({ project_id: 'p2', path: '', cwd }) };
+    },
+    register: async (p, name) => {
+      posted = true;
+      writes.push(['POST', p, name]);
+      return { ok: true };
+    },
+  });
+  assert.equal(outcome.status, 'moved');
+  assert.equal(posted, true, '配对的 relay 通道可以登记');
+  assert.deepEqual(writes, [
+    ['POST', '/Users/me/beta', 'beta'],
+    ['PATCH', 'ses_1', '/Users/me/beta'],
+  ]);
+});
+
+test('12b. 老 daemon（无 workspaces 位）→ 不登记，保持原 rootNotAllowed 文案', async () => {
   setLang('zh');
   let posted = false;
   const outcome = await runSessionMove({
     sessionId: 'ses_1',
     session: session(),
     project: PROJECTS[1],
-    capabilities: WORKSPACE_CAPS,
-    connectionMode: 'relay',
+    capabilities: ['projects.list'],
     roots: { workspace: '/w/ws', roots: [] },
     confirm: async () => true,
     move: async () => ({
@@ -497,5 +523,5 @@ test('12. 远程连接（relay）→ 不提供登记路径，保持原 rootNotAl
   });
   assert.equal(outcome.status, 'failed');
   assert.match(outcome.message, /允许/, '保留原 403 文案');
-  assert.equal(posted, false, 'relay 不登记');
+  assert.equal(posted, false, '无能力位不登记');
 });

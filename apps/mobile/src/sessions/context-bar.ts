@@ -301,18 +301,13 @@ export function isWritableRoot(
 }
 
 /**
- * Whether the register-then-retry recovery may run. `workspaces` advertised
- * **and** not a relay connection (a relay peer is never on the daemon's
- * machine, so `POST /api/workspaces` would always answer `403 local_only`).
+ * Whether the register-then-retry recovery may run. The `workspaces` bit is the
+ * whole gate: registration is authorised by channel pairing on the current
+ * daemon, so a relay peer recovers exactly like a direct one (old daemons
+ * without the bit offer no registration at all).
  */
-export function canRegisterRoot(input: {
-  capabilities?: unknown;
-  connectionMode?: string | null;
-}): boolean {
-  return canAddProject({
-    capabilities: input.capabilities,
-    connectionMode: input.connectionMode,
-  });
+export function canRegisterRoot(input: { capabilities?: unknown }): boolean {
+  return canAddProject(input.capabilities);
 }
 
 function isRootNotAllowed(outcome: SessionMoveOutcome): boolean {
@@ -325,8 +320,6 @@ export interface SessionMoveInput {
   project: ProjectInfo;
   /** `/api/info.capabilities` — gates the registration recovery. */
   capabilities?: unknown;
-  /** `direct` / `relay` / `mock` — registration is loopback only. */
-  connectionMode?: string | null;
   /** Cached `GET /api/workspaces`; used as-is when present. */
   roots?: WorkspaceRoots | null;
   /** Read `GET /api/workspaces` **once** when no cache exists. */
@@ -346,8 +339,8 @@ export type SessionMoveStatus = 'moved' | 'cancelled' | 'same' | 'blocked' | 'fa
  * target is not a writable root) registers the directory before moving — the
  * same fix for 「项目可选但不可移动」. A `root_not_allowed` after registration is
  * retried once; the second failure explains that the root exists but the move
- * did not land. Without the recovery (old daemon / relay) this is exactly the
- * pre-fix confirm → PATCH.
+ * did not land. Without the recovery (old daemon without the `workspaces` bit)
+ * this is exactly the pre-fix confirm → PATCH.
  */
 export async function runSessionMove(
   input: SessionMoveInput,

@@ -1,23 +1,21 @@
 /**
  * 「新建项目」 on the phone (`POST /api/workspaces`).
  *
- * The daemon already registers writable roots (`POST /api/workspaces`,
- * capability `workspaces`, **loopback only**): the JSON body is
- * `{"path": "/abs/dir"}`, the answer is `{"root": {id, path, name, …}}`, and the
- * row it writes is the one `GET /api/projects` lists next — so the filter sheet
- * can select it right away.
+ * The daemon registers writable roots (`POST /api/workspaces`, capability
+ * `workspaces`): the JSON body is `{"path": "/abs/dir"}`, the answer is
+ * `{"root": {id, path, name, …}}`, and the row it writes is the one
+ * `GET /api/projects` lists next — so the filter sheet can select it right away.
  *
- * Two rules this module keeps in one place:
+ * Since the daemon authorised registration by **channel pairing** instead of
+ * loopback, a relay peer may register exactly like the machine next to it (the
+ * path guard — home directory, system trees, too-broad anchors — is the server's
+ * job, and its 4xx messages are shown verbatim). So the only gate left is the
+ * capability bit: a daemon that does not advertise `workspaces` is an old one
+ * and has no entry at all.
  *
- *   1. **Where the entry may exist.** `workspaces` must be advertised *and* the
- *      connection must be direct: a relay connection never reaches the daemon
- *      from loopback, so the service would answer `403 local_only` for a
- *      directory the user cannot even see from the phone. The entry is hidden
- *      there (`canAddProject` → `false`) instead of offering a dead form; a
- *      `local_only` that slips through anyway still gets a readable line.
- *   2. **One refusal → one sentence.** `403 local_only` explains the machine
- *      boundary; a 4xx with a server message (the path does not exist, `/` is
- *      too broad) shows it verbatim; anything else is the generic line.
+ * One refusal → one sentence: a 4xx with a server message (does not exist, `/`
+ * is too broad, `local_only` from an **old** daemon) shows it; anything else is
+ * the generic line.
  *
  * Dependency-free (`i18n.ts` only) so `scripts/project-add.test.mjs` imports it
  * directly with node's type stripping — same premise as `sessions/projects.ts`.
@@ -32,23 +30,16 @@ export function hasWorkspacesCapability(capabilities: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes(WORKSPACES_CAPABILITY);
 }
 
-/** The connection kinds that reach the daemon over a relay, never loopback. */
-const REMOTE_MODES = new Set(['relay', 'worker']);
-
 /**
  * Render 「＋ 新建项目…」?
  *
- * `connectionMode` is the app's own config (`direct` / `relay` / `demo`); a
- * relay peer is not on the daemon's machine, so registration cannot work and
- * the row is not shown. `demo` is local-only, so it follows the capability bit.
+ * Only the capability bit decides: `workspaces` advertised → the entry exists,
+ * on a direct connection and through a relay alike (pairing is the authorisation
+ * since the daemon stopped requiring loopback). Older daemons without the bit
+ * offer nothing, `demo` included.
  */
-export function canAddProject(input: {
-  capabilities: unknown;
-  connectionMode?: string | null;
-}): boolean {
-  if (!hasWorkspacesCapability(input.capabilities)) return false;
-  const mode = (input.connectionMode ?? '').trim();
-  return !REMOTE_MODES.has(mode);
+export function canAddProject(capabilities: unknown): boolean {
+  return hasWorkspacesCapability(capabilities);
 }
 
 function rec(value: unknown): Record<string, unknown> {
@@ -112,6 +103,10 @@ function serverMessageOf(error: unknown): string {
 export function addProjectFailureCopy(error: unknown): string {
   const status = errorStatusOf(error);
   const code = errorCodeOf(error);
+  // `local_only` is produced **only by an old daemon** — the current service
+  // authorises by channel pairing and never raises it (§3.5 of the
+  // registration ADR). Kept one release cycle so such a daemon still explains
+  // itself instead of falling through to the generic line.
   if (code === 'local_only' || (status === 403 && !serverMessageOf(error))) {
     return t('mobile.projects.add.localOnly');
   }

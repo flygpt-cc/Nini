@@ -1400,7 +1400,6 @@ export function ChatScreen({
           session,
           project: target,
           capabilities,
-          connectionMode: transport,
           loadRoots: ensureWorkspaceRoots,
           confirm: (message) =>
             new Promise<boolean>((resolve) => {
@@ -1432,7 +1431,6 @@ export function ChatScreen({
       projects,
       registerProjectRoot,
       session,
-      transport,
     ],
   );
   const showAgentHint = useCallback(() => {
