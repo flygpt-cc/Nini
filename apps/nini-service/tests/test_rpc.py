@@ -137,10 +137,6 @@ def test_rpc_forbidden_paths_are_403(live) -> None:
                     "/health",
                     "/api/pty",
                     "/api/pty/pty_1",
-                    # Loopback-only over REST; over RPC the synthetic client is
-                    # always 127.0.0.1, so the path itself must be refused.
-                    "/api/workspaces",
-                    "/api/workspaces/x",
                     "api/sessions",
                     "/ws",
                 ]
@@ -148,6 +144,41 @@ def test_rpc_forbidden_paths_are_403(live) -> None:
                 result = await call_rpc(ws, f"bad{index}", "GET", path)
                 assert result["status"] == 403, (path, result)
                 assert result["body"]["code"] == "forbidden"
+
+    asyncio.run(scenario())
+
+
+def test_rpc_workspaces_is_allowed_but_still_guarded(live, tmp_path) -> None:
+    """`/api/workspaces` left `FORBIDDEN_PATHS`; the *path guard* still refuses `/`.
+
+    The synthetic `("127.0.0.1", 0)` client dispatch uses is now inert: the
+    authorisation is the channel that carried the frame, so nothing widens just
+    because the synthetic address looks local (ADR §3.4).
+    """
+
+    async def scenario() -> None:
+        async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
+            await recv_until(ws, lambda frame: frame["type"] == "server.hello")
+
+            listed = await call_rpc(ws, "ls", "GET", "/api/workspaces")
+            assert listed["status"] == 200, listed
+            assert "roots" in listed["body"]
+
+            wide = await call_rpc(ws, "wide", "POST", "/api/workspaces", {"path": "/"})
+            assert wide["status"] == 422, wide
+            assert wide["body"]["code"] == "path_too_broad"
+
+            project = tmp_path / "rpc-project"
+            project.mkdir()
+            registered = await call_rpc(
+                ws, "reg", "POST", "/api/workspaces", {"path": str(project)}
+            )
+            assert registered["status"] == 200, registered
+            assert registered["body"]["root"]["path"] == str(project.resolve())
+
+            removed = await call_rpc(ws, "rm", "DELETE", f"/api/workspaces?path={project}")
+            assert removed["status"] == 200, removed
+            assert removed["body"]["removed"] is True
 
     asyncio.run(scenario())
 

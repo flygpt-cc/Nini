@@ -9,12 +9,17 @@ which the runtime builds into a :class:`nini_core.roots.RootSet`. This module is
 the HTTP/registry layer around it:
 
 * ``GET  /api/workspaces``            — the registered roots + the workspace
-* ``POST /api/workspaces {"path", "name"?}`` — register a directory (loopback only)
+* ``POST /api/workspaces {"path", "name"?}`` — register a directory
 
-Registration is deliberately local-only: an unauthenticated relay peer must not
-be able to widen what the daemon writes. It is idempotent — the same real path
-never forks a second ``projects`` row, a repeat POST only refreshes
-``last_used`` (and the display ``name`` when one is sent).
+Registration is authorised by **the channel that carried the request**, not by
+the peer's IP: a relay channel already proved its pairing code to
+``e2e.server_handshake`` before any frame reaches a route, and a direct HTTP/WS
+peer proved its bearer token to ``security.TokenAuthMiddleware``. What stops a
+paired peer from widening the daemon to the whole machine is the path guard
+(:func:`_too_broad`), which applies identically to the phone, the LAN client and
+the local CLI. It is idempotent — the same real path never forks a second
+``projects`` row, a repeat POST only refreshes ``last_used`` (and the display
+``name`` when one is sent).
 
 The registry is also the PTY's root provider, so ``POST /api/pty {"cwd"}`` can
 open a shell in any registered project root while still refusing ``/``.
@@ -24,6 +29,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -39,8 +45,45 @@ log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api")
 
-#: Hosts that mean "this machine". A unix-socket peer has ``client=None``.
-LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"})
+#: Top-level system trees: neither they nor anything below them is a project.
+#: Every entry is compared against the **realpath**, which is why the macOS
+#: symlink targets (``/etc`` -> ``/private/etc``) are listed explicitly instead
+#: of a bare ``/private``: temp/repo trees legitimately live under
+#: ``/private/var/folders`` and ``/private/tmp`` (see ``TOO_BROAD_EXACT``).
+TOO_BROAD_PREFIXES = (
+    "/System",
+    "/Library",
+    "/Applications",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/dev",
+    "/cores",
+    "/Network",
+    "/etc",
+    "/private/etc",
+    "/private/var/db",
+    "/private/var/root",
+    "/boot",
+    "/proc",
+    "/sys",
+)
+
+#: Broad anchors whose *children* can be projects (``/Volumes/SSD/repo``,
+#: ``/tmp/scratch``): only the anchor itself is refused.
+TOO_BROAD_EXACT = (
+    "/",
+    "/Users",
+    "/home",
+    "/Volumes",
+    "/tmp",
+    "/private/tmp",
+    "/var",
+    "/private/var",
+    "/opt",
+    "/mnt",
+    "/media",
+)
 
 #: Upper bound for the optional display name (characters, after trimming).
 WORKSPACE_NAME_MAX = 64
@@ -82,10 +125,34 @@ def _params(func: Any) -> frozenset[str]:
         return frozenset()
 
 
-def is_loopback(request: Request) -> bool:
-    """Whether the request came from this machine (no relay, no LAN)."""
-    client = request.client
-    return client is not None and client.host in LOCAL_HOSTS
+def _too_broad(resolved: Path, *, workspace: Path, home: Path) -> str | None:
+    """Why registering ``resolved`` would be too broad; ``None`` = acceptable.
+
+    Order is semantics: first the trees that can never hold a project, then the
+    anchors that are themselves too wide, then a filesystem root (Windows drive /
+    UNC), then ``$HOME`` (and its parents), then *anybody's* home directory, and
+    finally the daemon workspace's ancestors (a root above the workspace would
+    swallow it, since ``RootSet`` archives "deepest root wins").
+
+    Only realpaths are compared (the caller has already ``.resolve()``d), so a
+    symlink is judged by its **target**: ``~/proj/out -> /etc`` is refused as
+    ``/private/etc`` while ``~/link -> ~/other`` is accepted as ``~/other``.
+    """
+    text = str(resolved)
+    for prefix in TOO_BROAD_PREFIXES:
+        if text == prefix or text.startswith(prefix + os.sep):
+            return f"{text} is a system directory"
+    if text in TOO_BROAD_EXACT:
+        return f"{text} is too broad"
+    if is_filesystem_root(resolved):  # C:\  \\host\share  //x
+        return f"{text} is a filesystem root"
+    if resolved == home or resolved in home.parents:  # /Users, /Users/me, /home
+        return f"{text} is the home directory or one of its parents"
+    if resolved.parent in (Path("/Users"), Path("/home")):
+        return f"{text} is a user home directory"  # anybody's home is that wide
+    if resolved in workspace.parents:  # /Users/me/code when ws=.../code/app
+        return f"{text} contains the daemon workspace ({workspace})"
+    return None
 
 
 class WorkspaceRegistry:
@@ -246,49 +313,64 @@ async def list_workspaces(request: Request) -> dict[str, Any]:
 async def register_workspace(
     request: Request, body: RegisterWorkspaceIn | None = None
 ) -> dict[str, Any]:
-    if not is_loopback(request):
-        raise ApiError(
-            403,
-            "local_only",
-            "registering a workspace writes to this machine: send it over loopback",
-        )
+    """Register an existing directory as a writable root.
+
+    Authorisation is the channel, never ``request.client`` (see the module
+    docstring); the path guard below is what keeps this narrow. Nothing is
+    written until every check has passed.
+    """
     raw = (body.path if body else "").strip()
     if not raw:
         raise unprocessable("path: a directory is required")
     name = body.name if body else None
+
     registry: WorkspaceRegistry = request.app.state.workspaces
-    return {"root": await registry.register(raw, name)}
+    try:
+        resolved = Path(raw).expanduser().resolve()  # realpath: symlinks judged by target
+    except (OSError, RuntimeError) as exc:
+        raise unprocessable(f"cannot resolve {raw!r}: {exc}") from None
+
+    reason = _too_broad(resolved, workspace=registry.workspace, home=Path.home())
+    if reason:
+        raise ApiError(
+            422,
+            "path_too_broad",
+            f"{reason}; register a concrete project directory instead",
+        )
+
+    # The write still goes through `registry.register`: it resolves again,
+    # re-refuses a filesystem root (defence in depth), checks `is_dir()` and
+    # upserts by path, so a repeat POST only refreshes `last_used`.
+    row = await registry.register(resolved, name)
+    log.info("workspace registered path=%s name=%s", row.get("path"), row.get("name"))
+    return {"root": row}
 
 
 @router.delete("/workspaces")
 async def unregister_workspace(
     request: Request, path: str = "", force: bool = False
 ) -> dict[str, Any]:
-    """Drop a root (R4.1). Loopback only; idempotent.
+    """Drop a root (R4.1). Same authorisation as POST; idempotent.
 
     → ``{"ok", "removed", "path", "root"}``. A root still holding sessions is
     ``409 root_in_use`` with ``details.sessions`` (first five) unless
     ``force=true`` — and even then no session is deleted or moved. The daemon's
     own workspace is ``409 workspace_not_removable``.
     """
-    if not is_loopback(request):
-        raise ApiError(
-            403,
-            "local_only",
-            "removing a workspace writes to this machine: send it over loopback",
-        )
     raw = (path or "").strip()
     if not raw:
         raise unprocessable("path: a directory is required")
     registry: WorkspaceRegistry = request.app.state.workspaces
-    return await registry.remove(raw, force=force)
+    result = await registry.remove(raw, force=force)
+    log.info("workspace removed path=%s force=%s", result.get("path"), force)
+    return result
 
 
 __all__ = [
-    "LOCAL_HOSTS",
     "RegisterWorkspaceIn",
+    "TOO_BROAD_EXACT",
+    "TOO_BROAD_PREFIXES",
     "WORKSPACE_NAME_MAX",
     "WorkspaceRegistry",
-    "is_loopback",
     "router",
 ]

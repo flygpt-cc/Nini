@@ -30,11 +30,17 @@ from urllib.parse import urlsplit
 # fits through the relay instead of being killed with close 1009 before the 413.
 MAX_BODY_BYTES = 8 * 1024 * 1024 - 8 * 1024  # 8_380_416
 API_PREFIX = "/api/"
-# Exact path and everything below it. `/api/workspaces` is loopback-only by
-# design (`is_loopback` in `workspaces_api`), but an RPC frame is dispatched with
-# a synthetic `("127.0.0.1", 0)` client, so over RPC that guard would always
-# pass — a relay peer could register `/` and widen every writable root.
-FORBIDDEN_PATHS = ("/api/pty", "/api/workspaces")
+# Exact path and everything below it. `/api/pty` keeps its own duplex websocket,
+# so it is not available over rpc. `/api/workspaces` is deliberately *not*
+# forbidden any more: `POST /api/workspaces` no longer authorises on
+# `is_loopback` (an rpc frame fakes that with a synthetic `("127.0.0.1", 0)`
+# client) but on the channel that carried the frame — a §17-proven relay channel
+# (`RelayClient._serve` -> `e2e.server_handshake`, before `serve_stream`) or a
+# bearer-token HTTP/WS peer (`security.TokenAuthMiddleware`). No route reads the
+# client address any more, so a synthetic one cannot widen anything; the path
+# guard (`workspaces_api._too_broad`) is what keeps roots narrow.
+FORBIDDEN_PATHS = ("/api/pty",)
+
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})
 
 JSON_HEADERS = [(b"content-type", b"application/json")]
