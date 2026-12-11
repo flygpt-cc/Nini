@@ -151,6 +151,7 @@ function Shell() {
     api,
     primeSession,
     selectedProjectId,
+    localData,
     canRestart,
     restart,
     startRestart,
@@ -195,6 +196,21 @@ function Shell() {
       setScreen((current) => (current.name === 'connect' ? { name: 'sessions' } : current));
     }
   }, [phase]);
+
+  // T700：离线冷启动的出口。本地库在**没有网络**时也能从锚点打开，此时永远
+  // 等不到 `phase === 'online'`；库一打开（说明锚点读取与 boot 成功）就离开
+  // Connect 屏，让本地库里的会话行成为首屏，而不是停在「重连」表单上。
+  //
+  // 只在本次进程内自动跳一次：用户之后主动打开「重新配对 / 更新配对码」时
+  // 仍要能停在 Connect 屏，不能被这条自动跳转弹回。`ready` 之前（启动闪屏）
+  // 不跳，避免和恢复连接的选择抢导航。
+  const autoEnteredLocalRef = useRef(false);
+  const localOpen = localData.status === 'open';
+  useEffect(() => {
+    if (!ready || !localOpen || autoEnteredLocalRef.current) return;
+    autoEnteredLocalRef.current = true;
+    setScreen((current) => (current.name === 'connect' ? { name: 'sessions' } : current));
+  }, [ready, localOpen]);
 
   // Dropping the connection (manual disconnect) returns to the connect screen.
   // A machine switch also clears `config` for a tick; `switchingRef` keeps us in

@@ -115,6 +115,8 @@ import {
 } from '../sessions/rename';
 import type { PromptAttachment } from '../uploads/attachment';
 import { bootMobileLocal, type MobileLocalRuntime, type MobileLocalStatus } from '../local/boot';
+import { nextPersistedAnchor, planLocalBoot } from '../local/bootAnchor';
+import { readLocalBootAnchor, writeLocalBootAnchor } from '../local/bootAnchorRuntime';
 import type { MobileRetentionReport, RetentionValue } from '../local/retention';
 import { backfillLocalSession, readLocalSession, readLocalSessionRows } from '../local/read';
 import {
@@ -634,6 +636,28 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * loop on every render.
    */
   const localRef = useRef<MobileLocalRuntime | null>(null);
+  /**
+   * T700 — `server_id` of the runtime currently in `localRef`, or `null`.
+   *
+   * The runtime itself does not record it, and `boot` needs to know whether the
+   * open database belongs to the target server (skip), a switch target (close +
+   * reopen), or nothing (open). It is a ref because it is bookkeeping, not UI.
+   */
+  const localServerRef = useRef<string | null>(null);
+  /**
+   * T700 — the persisted boot anchor, read once at launch.
+   *
+   * `null` = no anchor (first install, or a corrupt/blank write): the store
+   * waits for `server.hello` exactly as before. A non-null value lets an offline
+   * cold start open the database before any handshake.
+   */
+  const [bootAnchor, setBootAnchor] = useState<string | null>(null);
+  /** Synchronous mirror of `bootAnchor` so effects never read a stale state. */
+  const bootAnchorRef = useRef<string | null>(null);
+  /** True while a boot loop is running; a second trigger only moves the target. */
+  const localBootRef = useRef<Promise<void> | null>(null);
+  /** The server the running boot loop should converge on (switch-mid-boot). */
+  const localBootTargetRef = useRef<string | null>(null);
   const [localData, setLocalData] = useState<LocalDataState>(LOCAL_DATA_OFF);
   /** Diagnostics sink: always on, and never given anything secret. */
   const localWarn = useCallback((message: string, detail?: unknown) => {
@@ -1002,7 +1026,35 @@ export function StoreProvider({ children }: PropsWithChildren) {
     if (__DEV__) console.log('[nini] foreground · stats', requestStats());
   }, [handlePhase, startEvents]);
 
-  const tearDown = useCallback(() => {
+  /**
+   * T700 — close the local runtime and reset everything that is per-database.
+   *
+   * Extracted from `tearDown` so the boot effect can close on its own (machine
+   * switch / unmount) without touching the network state. The ghost guard and
+   * replay are seeded from the database, so they are reset with it.
+   */
+  const closeLocal = useCallback(() => {
+    const local = localRef.current;
+    localRef.current = null;
+    localServerRef.current = null;
+    deletedRef.current = new Set();
+    pendingDeleteRef.current = new Set();
+    replayRef.current = null;
+    replayRunRef.current = null;
+    setLocalData(LOCAL_DATA_OFF);
+    if (local) void local.close();
+  }, []);
+
+  /**
+   * T700 — `keepLocal` keeps the open database across a reconnect.
+   *
+   * `connect` no longer closes it: a cold start opens the library from the
+   * anchor *before* the network attempt, and closing it inside `connect`'s
+   * `tearDown` would undo that offline read one tick later. A real machine
+   * switch is detected at `server.hello` (the boot plan re-opens the new
+   * database), and a manual disconnect still closes it (default).
+   */
+  const tearDown = useCallback((options?: { keepLocal?: boolean }) => {
     streamRef.current?.abort();
     streamRef.current = null;
     apiRef.current?.close();
@@ -1041,19 +1093,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setSelectedProjectId(null);
     setProjectNotice(null);
     pausedRef.current = false;
-    // Local data belongs to the connection that opened it (the database name is
-    // derived from `server_id`), so a new connection starts from a closed one.
-    const local = localRef.current;
-    localRef.current = null;
-    // T666: the ghost guard and the replay are per-database too — the next
-    // runtime seeds them from its own rows.
-    deletedRef.current = new Set();
-    pendingDeleteRef.current = new Set();
-    replayRef.current = null;
-    replayRunRef.current = null;
-    setLocalData(LOCAL_DATA_OFF);
-    if (local) void local.close();
-  }, [setSessionAgentFilterValue]);
+    // T700: the database outlives a reconnect (`keepLocal`); only a manual
+    // disconnect or a machine switch closes it (see `closeLocal`).
+    if (!options?.keepLocal) closeLocal();
+  }, [setSessionAgentFilterValue, closeLocal]);
 
   /**
    * ADR-0006: fetch the agent catalogue. Only called after `/api/info` has
@@ -1263,7 +1306,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   const connect = useCallback(
     async (nextConfig: ConnectionConfig, options?: ConnectOptions) => {
-      tearDown();
+      // T700: keep the local library open across the reconnect so the anchor
+      // boot (below) is not immediately undone; a different `server_id` at
+      // hello re-opens the right database.
+      tearDown({ keepLocal: true });
       dispatch({ type: 'reset-all' });
       setConfig(nextConfig);
       setPhase('connecting');
@@ -2131,77 +2177,148 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
 
   /**
-   * Open the encrypted store once the daemon has told us its `server_id`.
+   * T700 — open (or re-open) the encrypted store for one `server_id`.
    *
-   * Why here and not at module load: the database name is
-   * `nini-client-<sha256(server_id:mobile)>` — before `server.hello` there is no
-   * name to open, and guessing one would create a database the read path later
-   * never finds. A failed open is kept (`status: 'failed'`), never retried on
-   * every render, and never downgraded to a plaintext store.
+   * Why a loop instead of a one-shot: the target can move while a slow open is
+   * in flight — most importantly the persisted anchor boots first, then a
+   * `server.hello` for a *different* machine (an address-book switch) arrives.
+   * When that happens the freshly opened runtime is closed and the loop opens
+   * the new database, so the phone never keeps a runtime for the wrong server.
+   *
+   * A failed open is kept (`status: 'failed'`), never retried on every render,
+   * and never downgraded to a plaintext store — the same contract as before.
    */
-  const localServerId = state.hello?.server_id ?? null;
+  const startLocalBoot = useCallback(
+    (serverId: string) => {
+      localBootTargetRef.current = serverId;
+      // A loop is already converging; the target ref above steers it.
+      if (localBootRef.current) return;
+      const loop = (async () => {
+        for (;;) {
+          const desired = localBootTargetRef.current;
+          if (!desired) return;
+          if (localRef.current && localServerRef.current === desired) return;
+          // A switch: close the previous database and reset its per-db refs.
+          if (localRef.current) closeLocal();
+          const runtime = await bootMobileLocal({ serverId: desired, warn: localWarn });
+          if (localBootTargetRef.current !== desired) {
+            // The target moved while opening: discard and open the new one.
+            await runtime.close();
+            continue;
+          }
+          localRef.current = runtime;
+          localServerRef.current = desired;
+          setLocalData({
+            status: runtime.status,
+            cipherVersion: runtime.cipherVersion,
+            schemaVersion: runtime.schemaVersion,
+            searchCapability: runtime.searchCapability === 'fts5' ? 'fts5' : 'none',
+            reason: runtime.reason,
+          });
+          // T666: the ghost guard and the reconnect replay live on this runtime.
+          //   - seed `deletedRef` from the database (a deletion survives a restart);
+          //   - drop rows already painted for those ids (the list may have landed
+          //     before the database opened);
+          //   - install the replay and run it once (the boot may follow an
+          //     offline delete from a previous run).
+          void (async () => {
+            const deleted = await deletedSessionState(runtime.layer);
+            if (localServerRef.current !== desired) return;
+            for (const id of deleted.hidden) {
+              deletedRef.current.add(id);
+              dispatch({ type: 'session-deleted', sessionId: id });
+            }
+            pendingDeleteRef.current = new Set(deleted.pending);
+            replayRef.current = async () => {
+              const current = localRef.current;
+              if (!current || current.status !== 'open' || !current.layer) return;
+              const layer = current.layer;
+              await replayPendingDeletes({
+                layer,
+                warn: localWarn,
+                send: async (request) => {
+                  const http = apiRef.current;
+                  if (!http) throw new Error('not connected');
+                  const outcome = await deleteSessionOnServer(http, request.session_id);
+                  if (!outcome.ok) throw outcome.error ?? new Error('delete failed');
+                },
+                settle: (sessionId) => settleSessionDelete(layer, sessionId, localWarn),
+              });
+            };
+            void runLocalReplay();
+          })();
+          // T664: start the event projection over the same open database. Starting
+          // it is local-only (cursor read); a rebuild happens on the first gap.
+          void runtime
+            .startProjection({ rebuild: rebuildLocalProjection })
+            .catch((error: unknown) => localWarn('[nini-sync] projection did not start', error));
+          return;
+        }
+      })();
+      localBootRef.current = loop
+        .catch((error: unknown) => localWarn('[nini-local] boot failed', error))
+        .finally(() => {
+          localBootRef.current = null;
+        });
+    },
+    [closeLocal, localWarn, rebuildLocalProjection, runLocalReplay],
+  );
+
+  /**
+   * T700 — read the persisted anchor once, before the first boot decision.
+   *
+   * A hello may win the race (online cold start): it sets `bootAnchorRef` first,
+   * and this read then bows out rather than overwrite a fresher value.
+   */
   useEffect(() => {
-    if (!localServerId || localRef.current) return;
     let cancelled = false;
     void (async () => {
-      const runtime = await bootMobileLocal({
-        serverId: localServerId,
-        warn: localWarn,
-      });
-      if (cancelled) {
-        await runtime.close();
-        return;
-      }
-      localRef.current = runtime;
-      setLocalData({
-        status: runtime.status,
-        cipherVersion: runtime.cipherVersion,
-        schemaVersion: runtime.schemaVersion,
-        searchCapability: runtime.searchCapability === 'fts5' ? 'fts5' : 'none',
-        reason: runtime.reason,
-      });
-      // T666: the ghost guard and the reconnect replay live on this runtime.
-      //   - seed `deletedRef` from the database (a deletion survives a restart);
-      //   - drop rows already painted for those ids (the list may have landed
-      //     before the database opened);
-      //   - install the replay and run it once (the boot may follow an offline
-      //     delete from a previous run).
-      void (async () => {
-        const deleted = await deletedSessionState(runtime.layer);
-        if (cancelled) return;
-        for (const id of deleted.hidden) {
-          deletedRef.current.add(id);
-          dispatch({ type: 'session-deleted', sessionId: id });
-        }
-        pendingDeleteRef.current = new Set(deleted.pending);
-        replayRef.current = async () => {
-          const current = localRef.current;
-          if (!current || current.status !== 'open' || !current.layer) return;
-          const layer = current.layer;
-          await replayPendingDeletes({
-            layer,
-            warn: localWarn,
-            send: async (request) => {
-              const http = apiRef.current;
-              if (!http) throw new Error('not connected');
-              const outcome = await deleteSessionOnServer(http, request.session_id);
-              if (!outcome.ok) throw outcome.error ?? new Error('delete failed');
-            },
-            settle: (sessionId) => settleSessionDelete(layer, sessionId, localWarn),
-          });
-        };
-        void runLocalReplay();
-      })();
-      // T664: start the event projection over the same open database. Starting
-      // it is local-only (cursor read); a rebuild happens on the first gap.
-      void runtime
-        .startProjection({ rebuild: rebuildLocalProjection })
-        .catch((error: unknown) => localWarn('[nini-sync] projection did not start', error));
+      const stored = await readLocalBootAnchor();
+      if (cancelled || bootAnchorRef.current) return;
+      bootAnchorRef.current = stored;
+      setBootAnchor(stored);
     })();
     return () => {
       cancelled = true;
     };
-  }, [localServerId, localWarn, rebuildLocalProjection, runLocalReplay]);
+  }, []);
+
+  /**
+   * T700 — persist the anchor whenever hello names a (new) machine.
+   *
+   * This is the one write: first install, and every address-book switch. A
+   * same-machine reconnect writes nothing. Offline never reaches this effect,
+   * which is exactly why the previous anchor survives an offline launch.
+   */
+  const helloServerId = state.hello?.server_id ?? null;
+  useEffect(() => {
+    if (!helloServerId) return;
+    const next = nextPersistedAnchor(bootAnchorRef.current, helloServerId);
+    if (!next || next === bootAnchorRef.current) return;
+    bootAnchorRef.current = next;
+    setBootAnchor(next);
+    void writeLocalBootAnchor(next);
+  }, [helloServerId]);
+
+  /**
+   * T700 — the boot decision (pure `planLocalBoot`): hello wins when present,
+   * the persisted anchor is the offline fallback, and a runtime that already
+   * belongs to the target is left alone. With no anchor and no hello this is
+   * `wait` — the untouched first-install path.
+   */
+  const localBootPlan = planLocalBoot({
+    helloServerId,
+    anchorServerId: bootAnchor,
+    currentServerId: localServerRef.current,
+  });
+  const localBootTarget = localBootPlan.action === 'boot' ? localBootPlan.serverId : null;
+  useEffect(() => {
+    if (!localBootTarget) return;
+    startLocalBoot(localBootTarget);
+  }, [localBootTarget, startLocalBoot]);
+
+  /** T700 — release the database (and its per-db refs) when the provider goes. */
+  useEffect(() => () => closeLocal(), [closeLocal]);
 
   /**
    * Seed the session list from the local database — **before** the first network
