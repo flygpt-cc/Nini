@@ -23,7 +23,7 @@
  *   5. 登记失败 → 不发 PATCH，显示登记失败原因；
  *   6. 登记成功、PATCH 仍 root_not_allowed → 重试一次 PATCH，仍失败则
  *      「已登记…但移动失败」；
- *   7. 远程连接（relay / 无 workspaces 能力位）→ 不提供登记路径，保持原 403 文案；
+ *   7. relay（通道已配对）→ 与直连一样读 roots、登记、再移动；无 workspaces 位 → 不提供登记路径，保持原 403 文案；
  *   8. 目标为空路径（项目无根）→ 保持 noRoot，零请求。
  *   +  已登记根的缓存过期（PATCH 仍 403）→ 登记 + 重试一次。
  */
@@ -157,7 +157,6 @@ test('1. 目标在已登记根之下 → 直接 PATCH，不调 /api/workspaces',
     session: SESSION,
     project,
     capabilities: CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: ['/w/nini'] },
     confirm: async (q) => {
       asked.push(q);
@@ -184,7 +183,6 @@ test('2. 目标等于根 → 同样直接 PATCH', async () => {
     session: SESSION,
     project: target('/w/other'),
     capabilities: CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: ['/w/other'] },
     confirm: async () => true,
     move: daemon.move,
@@ -213,7 +211,6 @@ test('3. 目标不在任何根 → 确认文案含「还不是可写项目根」
     session: SESSION,
     project: target('/w/presence/xbot'),
     capabilities: CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: ['/w/nini'] },
     confirm: async (q) => {
       asked.push(q);
@@ -238,7 +235,6 @@ test('4. 确认 → 先 POST /api/workspaces {path,name}，成功后才 PATCH', 
     session: SESSION,
     project: target('/w/presence/xbot'),
     capabilities: CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: [] },
     confirm: async () => true,
     move: daemon.move,
@@ -268,7 +264,6 @@ test('5. 登记失败 → 不发 PATCH，显示登记失败原因', async () => 
     session: SESSION,
     project: target('/nowhere'),
     capabilities: CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: [] },
     confirm: async () => true,
     move: daemon.move,
@@ -293,7 +288,6 @@ test('6. 登记成功、PATCH 仍 root_not_allowed → 重试一次，仍失败�
     session: SESSION,
     project: target('/w/presence/xbot'),
     capabilities: CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: [] },
     confirm: async () => true,
     move: daemon.move,
@@ -308,42 +302,42 @@ test('6. 登记成功、PATCH 仍 root_not_allowed → 重试一次，仍失败�
 });
 
 /* -------------------------------------------------------------------------- */
-/* 7. relay / no capability ⇒ no registration path, the old 403 copy stands    */
+/* 7. relay registers like a direct connection; no capability ⇒ old behaviour  */
 /* -------------------------------------------------------------------------- */
 
-test('7. 远程连接（relay / 无 workspaces 能力位）→ 不提供登记路径，保持原 403 文案', async () => {
+test('7. relay（通道已配对）→ 读 roots、POST 先于 PATCH；无 workspaces 位 → 保持原 403 文案', async () => {
   setLang('zh');
 
-  // (a) relay: capability is present, but a relay peer is never loopback.
-  const relay = fakeDaemon({ patch: 'root_not_allowed' });
+  // (a) relay: the daemon authorises by channel pairing, so the bit is the
+  // whole gate — the recovery runs exactly like a direct connection. No cached
+  // roots are passed, so the first thing it does is read `GET /api/workspaces`.
+  const relay = fakeDaemon({ patch: 'ok' });
   const relayResult = await runProjectMove({
     sessionId: 'ses_a',
     session: SESSION,
     project: target('/w/presence/xbot'),
     capabilities: CAPS,
-    connectionMode: 'relay',
-    roots: { workspace: '/w/ws', roots: [] },
+    loadRoots: relay.loadRoots,
     confirm: async () => true,
     move: relay.move,
     register: relay.register,
   });
-  assert.equal(relayResult.status, 'failed');
-  assert.equal(relayResult.message, t('context.project.rootNotAllowed'), '保留原 403 文案');
-  assert.deepEqual(postRoots(relay.calls), [], 'relay 不登记');
-  assert.equal(
-    relay.calls.filter((c) => c.path === '/api/workspaces').length,
-    0,
-    'relay 连 roots 都不读',
+  assert.equal(relayResult.status, 'moved');
+  assert.deepEqual(
+    relay.calls.map((c) => `${c.method} ${c.path}`),
+    ['GET /api/workspaces', 'POST /api/workspaces', 'PATCH /api/sessions/ses_a'],
+    'relay 先读 roots，再登记，最后 PATCH',
   );
 
-  // (b) an old daemon: no `workspaces` bit at all.
+  // (b) an old daemon: no `workspaces` bit at all — no read, no register, the
+  // original 403 copy stands (this is the only remaining cause of that branch).
   const old = fakeDaemon({ patch: 'root_not_allowed' });
   const oldResult = await runProjectMove({
     sessionId: 'ses_a',
     session: SESSION,
     project: target('/w/presence/xbot'),
     capabilities: ['files', 'projects.list'],
-    connectionMode: 'direct',
+    loadRoots: old.loadRoots,
     confirm: async () => true,
     move: old.move,
     register: old.register,
@@ -351,7 +345,7 @@ test('7. 远程连接（relay / 无 workspaces 能力位）→ 不提供登记�
   assert.equal(oldResult.status, 'failed');
   assert.equal(oldResult.message, t('context.project.rootNotAllowed'));
   assert.deepEqual(postRoots(old.calls), []);
-  assert.equal(old.calls.filter((c) => c.path === '/api/workspaces').length, 0);
+  assert.equal(old.calls.filter((c) => c.path === '/api/workspaces').length, 0, '连 roots 都不读');
 });
 
 /* -------------------------------------------------------------------------- */
@@ -366,7 +360,6 @@ test('8. 目标为空路径（项目无根）→ 保持 existing noRoot，不发
     session: SESSION,
     project: target('   '),
     capabilities: CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: [] },
     confirm: async () => true,
     move: daemon.move,
@@ -410,7 +403,6 @@ test('9. 已登记根缓存过期（PATCH 仍 403）→ 登记并重试一次', 
     session: SESSION,
     project: target('/w/nini'),
     capabilities: CAPS,
-    connectionMode: 'direct',
     roots: { workspace: '/w/ws', roots: ['/w/nini'] },
     confirm: async () => true,
     move: flaky.move,

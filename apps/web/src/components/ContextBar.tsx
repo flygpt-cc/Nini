@@ -70,7 +70,6 @@ export function ContextBar({
   // Writable roots (workspace ∪ registered project roots) decide whether a move
   // can run directly or must register the directory first (§「项目可选但不可
   // 移动」). Read lazily: the move asks for it only when it might register.
-  const connectionMode = useStore((state) => state.connectionMode);
   const roots = useStore((state) => state.workspaceRoots);
   const ensureWorkspaceRoots = useStore((state) => state.ensureWorkspaceRoots);
   const registerProjectRoot = useStore((state) => state.registerProjectRoot);
@@ -238,7 +237,6 @@ export function ContextBar({
           session,
           project: target,
           capabilities,
-          connectionMode,
           roots,
           loadRoots: ensureWorkspaceRoots,
           confirm: ask,
@@ -265,7 +263,6 @@ export function ContextBar({
       projects,
       session,
       capabilities,
-      connectionMode,
       roots,
       ensureWorkspaceRoots,
       registerProjectRoot,

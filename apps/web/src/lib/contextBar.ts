@@ -194,18 +194,18 @@ export function isWritableRoot(
 /**
  * Whether the register-then-retry recovery may run.
  *
- * Registration is **loopback only** (`POST /api/workspaces` → `403 local_only`
- * otherwise), so it needs the `workspaces` capability and a non-relay
- * connection. A relay peer is never on the daemon's machine — the recovery must
- * not appear there, and the original 403 copy stands.
+ * The `workspaces` bit is the whole gate. The daemon now authorises
+ * registration by **channel pairing** instead of loopback, so a relay peer
+ * registers exactly like the machine next to it (ADR §5.3) — what a directory
+ * may be is the server's path policy, and its 4xx message is shown verbatim.
+ *
+ * `403 local_only` still exists in `addProjectFailure` on purpose: **only an
+ * old daemon** raises it, and on such a daemon "remote cannot add" remains
+ * true. That is also why a daemon without the bit keeps the pre-fix behaviour
+ * here: no read, no register step, the original 403 copy stands.
  */
-export function canRegisterRoot(input: {
-  capabilities?: unknown;
-  connectionMode?: string | null;
-}): boolean {
-  if (!hasWorkspacesCapability(input.capabilities)) return false;
-  const mode = (input.connectionMode ?? '').trim();
-  return mode !== 'relay';
+export function canRegisterRoot(input: { capabilities?: unknown }): boolean {
+  return hasWorkspacesCapability(input.capabilities);
 }
 
 export interface ProjectMoveInput {
@@ -214,8 +214,6 @@ export interface ProjectMoveInput {
   project: ContextProject;
   /** `/api/info.capabilities` — gates the registration recovery. */
   capabilities?: unknown;
-  /** `direct` (loopback) / `relay` (another machine) / `null` (mock). */
-  connectionMode?: string | null;
   /** Cached `GET /api/workspaces`; used as-is when present. */
   roots?: WorkspaceRoots | null;
   /** Read `GET /api/workspaces` **once** when no cache exists. */
@@ -260,8 +258,9 @@ function moveFailureText(outcome: ProjectMoveOutcome): string {
  *      a second failure explains that the root *was* registered but the move
  *      did not land.
  *
- * When registration is unavailable (old daemon / relay) the function is exactly
- * the pre-fix `confirm → PATCH`: no extra read, no register step.
+ * When registration is unavailable (an old daemon without the `workspaces`
+ * bit) the function is exactly the pre-fix `confirm → PATCH`: no extra read,
+ * no register step.
  */
 export async function runProjectMove(
   input: ProjectMoveInput,
