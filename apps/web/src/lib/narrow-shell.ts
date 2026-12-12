@@ -38,6 +38,12 @@ type TabName = 'chat' | 'entertainment' | 'creation';
  */
 export type EntertainmentScreen = 'home' | 'run';
 
+/**
+ * Where the creation stack is (T775). `home` = 我的作品（列表页，段控 + FAB）；
+ * `new` / `run`（进行中）/ `work`（作品详情）都是详情页 —— 与娱乐对局同一口径。
+ */
+export type CreationScreen = 'home' | 'new' | 'run' | 'work';
+
 /** One breakpoint, three consumers (CSS / this module / bottom tabs). */
 export const NARROW_SHELL_QUERY = NARROW_QUERY;
 
@@ -58,7 +64,8 @@ export const NARROW_BAR_FORBIDDEN = ['theme', 'lang', 'model', 'brand'] as const
  *   · `/settings`、`/insights` 是整页详情 —— 进了详情就没有外壳；
  *   · 娱乐首页算列表页（外壳照旧）；**对局页是详情**（T772）—— 游戏自己占满
  *     整屏，返回键在它的头部，外壳收起；
- *   · 创作只有一屏空态，仍然算「列表页」，外壳照旧；
+ *   · 创作首页（我的作品）算列表页；**新建 / 进行中 / 作品详情是详情**（T775）——
+ *     返回键在各页头部，外壳收起；
  *   · 对话 tab 里只有**会话列表那一屏**算列表页：进了对话（详情）外壳就收起来，
  *     靠会话头部自己的 `‹ 会话` 回去。
  *
@@ -70,9 +77,11 @@ export function showsNarrowChrome(
   screen: NarrowScreen,
   tab: TabName,
   entertainment: EntertainmentScreen = 'home',
+  creation: CreationScreen = 'home',
 ): boolean {
   if ((view ?? 'chat') !== 'chat') return false;
   if (tab === 'entertainment') return entertainment === 'home';
+  if (tab === 'creation') return creation === 'home';
   if (tab !== 'chat') return true;
   return screen === 'list';
 }

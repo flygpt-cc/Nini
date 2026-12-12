@@ -13,7 +13,8 @@
         "../../packages/nini-client-data/src/infrastructure/storage-sqlite.ts"
       ],
       "@nini/game-runtime": ["../../packages/nini-game-runtime/src/index.ts"],
-      "@nini/game-runtime/packs": ["../../packages/nini-game-runtime/src/packs/index.ts"]
+      "@nini/game-runtime/packs": ["../../packages/nini-game-runtime/src/packs/index.ts"],
+      "@nini/creative": ["../../packages/nini-creative/src/index.ts"]
     }
   },
   "include": ["src", "scripts/sqlite-wasm-smoke", "vite.config.ts"]

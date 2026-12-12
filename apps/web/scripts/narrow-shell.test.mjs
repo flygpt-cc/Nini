@@ -102,7 +102,12 @@ test('chrome (top bar + bottom tabs) exists only on the three list pages', () =>
   assert.equal(chrome('chat', 'chat', 'entertainment', 'run'), false);
   assert.equal(chrome('chat', 'list', 'entertainment', 'run'), false);
   assert.equal(chrome('chat', 'chat', 'entertainment', 'home'), true);
+  // T775：创作首页（我的作品）是列表页；新建 / 进行中 / 详情都是详情页。
   assert.equal(chrome('chat', 'chat', 'creation'), true);
+  assert.equal(chrome('chat', 'chat', 'creation', 'home', 'home'), true);
+  for (const screen of ['new', 'run', 'work']) {
+    assert.equal(chrome('chat', 'chat', 'creation', 'home', screen), false, `creation ${screen}`);
+  }
   // 对话页是详情：没有顶栏、没有底部 tab。
   assert.equal(chrome('chat', 'chat', 'chat'), false);
   // /settings 与 /insights 是整页详情，任何 tab / screen 都没有外壳。

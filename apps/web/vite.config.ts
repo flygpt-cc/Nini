@@ -56,6 +56,12 @@ export default defineConfig({
         find: /^@nini\/game-runtime$/,
         replacement: path.join(REPO_ROOT, 'packages/nini-game-runtime/src/index.ts'),
       },
+      // T775：创作产线（作品契约 / prompt / 估算 / 媒体编排）App 与 Web 共用同一份
+      // 源码；锁文件是冻结的，所以按源入口解析（tsconfig `paths` 镜像这一条）。
+      {
+        find: /^@nini\/creative$/,
+        replacement: path.join(REPO_ROOT, 'packages/nini-creative/src/index.ts'),
+      },
       // Shadow data layer (§11 slice 6). Imported dynamically, so it stays a
       // separate chunk that never loads while the switch is off.
       {

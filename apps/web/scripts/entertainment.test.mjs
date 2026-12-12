@@ -451,9 +451,9 @@ test('every entertainment copy key is bilingual and money-free', () => {
     assert.doesNotMatch(entry.zh, /[¥￥]/, `${key} mentions money`);
     assert.doesNotMatch(entry.en, /[¥￥]|\bprice\b\s*[:=]\s*\d/i, `${key} mentions money`);
   }
-  // The blank pane is gone from the entertainment tab.
-  assert.equal(bottom.blankPane('entertainment'), null);
-  assert.equal(bottom.blankPane('creation').titleKey, 'creation.empty.title');
+  // T772/T775: both 娱乐 and 创作 are real pages — no blank pane is left.
+  assert.equal(bottom.blankPane, undefined);
+  assert.ok(MESSAGES['creation.home.emptyTitle']?.zh?.trim(), '创作 has its own empty state copy');
 });
 
 test('narrow CSS keeps the entertainment pane inside the viewport', () => {

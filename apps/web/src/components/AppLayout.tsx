@@ -5,7 +5,6 @@ import { useNavigate } from 'react-router-dom';
 import { listenDesktop } from '../lib/desktop';
 import { focusHostWindow, modeSwitchView } from '../lib/desktopMode';
 import {
-  blankPane,
   DEFAULT_TAB,
   effectiveTab,
   NARROW_QUERY,
@@ -19,6 +18,7 @@ import {
   nextScreenOnSessionChange,
   screenForView,
   showsNarrowChrome,
+  type CreationScreen,
   type NarrowScreen,
 } from '../lib/narrow-shell';
 import { togglePanel, type PanelKind } from '../lib/panelTabs';
@@ -28,6 +28,7 @@ import { ChatView } from './ChatView';
 import { BottomTabs } from './BottomTabs';
 import { BrandMark } from './BrandMark';
 import { ConsoleLogWindow } from './ConsoleLogWindow';
+import { CreationPane } from './CreationPane';
 import { EntertainmentPane } from './EntertainmentPane';
 import { FavoritesWindow } from './FavoritesWindow';
 import { GitDiffWindow } from './GitDiffWindow';
@@ -223,12 +224,10 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
   );
   const isNarrow = useMediaQuery(NARROW_QUERY);
   const activeTab = effectiveTab(tab, isNarrow);
-  /** 创作 is still the skeleton; 娱乐 has a real page now (T772). */
-  const blank = blankPane(activeTab);
   /**
-   * T772 娱乐：只在窄屏、对话视图、且底栏选中娱乐时现身。进入过就保持挂载
-   * （切回对话不拆掉正在进行的局），只是用内联 `display:none` 藏起来 —— 与
-   * 对话控制台「藏而不卸」同一口径。
+   * T772 娱乐 / T775 创作：只在窄屏、对话视图、且底栏选中该 tab 时现身。进入过
+   * 就保持挂载（切回对话不拆掉正在进行的局 / 正在编辑的作品），只是用内联
+   * `display:none` 藏起来 —— 与对话控制台「藏而不卸」同一口径。
    */
   const entertainmentActive = isNarrow && activeTab === 'entertainment' && view === 'chat';
   const [entertainmentMounted, setEntertainmentMounted] = useState(false);
@@ -236,6 +235,12 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
   useEffect(() => {
     if (entertainmentActive) setEntertainmentMounted(true);
   }, [entertainmentActive]);
+  const creationActive = isNarrow && activeTab === 'creation' && view === 'chat';
+  const [creationMounted, setCreationMounted] = useState(false);
+  const [creationScreen, setCreationScreen] = useState<CreationScreen>('home');
+  useEffect(() => {
+    if (creationActive) setCreationMounted(true);
+  }, [creationActive]);
   const changeTab = useCallback(
     (next: TabId) => {
       setTab(next);
@@ -248,7 +253,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
     },
     [],
   );
-  const hideConsole = blank !== null || entertainmentActive;
+  const hideConsole = entertainmentActive || creationActive;
   /**
    * §T661 窄屏外壳：会话列表 ↔ 对话 的**两屏**（不是并排两栏，也不是抽屉压在
    * 主区上面）。落地在对话屏（与改动前一致），「‹ 会话」进列表，选中 / 新建
@@ -285,6 +290,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
     activeScreen,
     activeTab,
     entertainmentDetail ? 'run' : 'home',
+    creationScreen,
   );
   /**
    * 「打开会话列表」在两种外壳里是同一个意图，落点不同：
@@ -809,23 +815,12 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
         <EntertainmentPane active={entertainmentActive} onDetailChange={setEntertainmentDetail} />
       )}
 
-      {/* §T659 创作：仍是空态骨架，没有列表、没有请求。只在窄屏且切到该 tab
-          时渲染；对话的控制台仍然挂在上面（`display: none`），所以切回来会话与
-          滚动位置都还在。 */}
-      {blank !== null && (
-        <section
-          className="tab-blank"
-          role="tabpanel"
-          aria-label={t(blank.labelKey)}
-          data-testid="tab-blank"
-          data-tab={blank.id}
-        >
-          <span className="tab-blank-glyph" aria-hidden="true">
-            {blank.glyph}
-          </span>
-          <h2 className="tab-blank-title">{t(blank.titleKey)}</h2>
-          <p className="tab-blank-body">{t(blank.bodyKey)}</p>
-        </section>
+      {/* §T775 创作：我的作品 / 新建 / 进行中 / 详情。窄屏且挂载过才在 DOM 里；
+          切回对话只是 `display:none`（不拆掉正在写的那一章），宽屏整颗不渲染 ——
+          桌面 DOM 一个节点都不多。对话的控制台仍然挂在上面（`display: none`），
+          所以切回来会话与滚动位置都还在。 */}
+      {isNarrow && creationMounted && (
+        <CreationPane active={creationActive} onScreenChange={setCreationScreen} />
       )}
 
       {/* 三 tab：窄屏只在列表页出现（详情页没有导航，T661）；宽屏照旧渲染，

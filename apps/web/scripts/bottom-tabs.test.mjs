@@ -108,19 +108,8 @@ test('narrow shows the tapped tab, wide always falls back to 对话', () => {
   for (const id of ['chat', 'entertainment', 'creation']) {
     assert.equal(tabs.effectiveTab(id, false), 'chat');
   }
-  assert.equal(tabs.blankPane('chat'), null);
-  // T772: 娱乐 is a real page now, so it has no blank pane. 创作 still does.
-  assert.equal(tabs.blankPane('entertainment'), null);
-  assert.deepEqual(
-    { ...tabs.blankPane('creation') },
-    {
-      id: 'creation',
-      labelKey: 'tabs.creation',
-      glyph: '◇',
-      titleKey: 'creation.empty.title',
-      bodyKey: 'creation.empty.body',
-    },
-  );
+  // T772 娱乐 / T775 创作 are real pages now: there is no blank pane left at all.
+  assert.equal(tabs.blankPane, undefined, 'the skeleton pane API is gone');
 });
 
 test('the bar renders three tabs with exactly one selected', () => {
@@ -156,8 +145,10 @@ test('switching is local state — no routing, no history entry', () => {
 });
 
 test('CSS: hidden on desktop, flex only below 901px', () => {
-  // Base rules (all widths) hide both the bar and the empty pane.
-  assert.match(css, /\.bottom-tabs,\n\.tab-blank \{\n {2}display: none;\n\}/);
+  // The bar is hidden at every width until the 900px block; the old `.tab-blank`
+  // skeleton pane is gone (T775).
+  assert.match(css, /\.bottom-tabs \{\n {2}display: none;\n\}/);
+  assert.doesNotMatch(css, /^\.tab-blank/m, 'the skeleton pane styles are gone');
 
   // The 900px block is the only place the bar turns into a row.
   const blocks = [];
@@ -182,7 +173,6 @@ test('CSS: hidden on desktop, flex only below 901px', () => {
   assert.match(tabBlock, /\.bottom-tabs \{\n {4}display: flex;/);
   assert.match(tabBlock, /padding-bottom: env\(safe-area-inset-bottom, 0px\)/);
   assert.match(tabBlock, /\.bottom-tab\.is-active::after/);
-  assert.match(tabBlock, /\.tab-blank \{/);
 
   // ≥901px: the bar is in the DOM but out of layout, and the empty pane is not
   // rendered at all (`effectiveTab` pins 对话) — that is the zero-change claim.
@@ -199,8 +189,8 @@ test('copy: both languages, same keys as the phone, no Chinese in English', () =
     'entertainment.home.offlineNote',
     'entertainment.run.local',
     'entertainment.usage.missing',
-    'creation.empty.title',
-    'creation.empty.body',
+    'creation.home.emptyTitle',
+    'creation.home.emptyBody',
   ];
   for (const key of keys) {
     const entry = MESSAGES[key];
@@ -212,6 +202,6 @@ test('copy: both languages, same keys as the phone, no Chinese in English', () =
   assert.equal(MESSAGES['tabs.chat'].zh, '对话');
   assert.equal(MESSAGES['tabs.chat'].en, 'Chat');
   assert.equal(MESSAGES['entertainment.home.title'].zh, '娱乐');
-  assert.match(MESSAGES['creation.empty.title'].en, /coming soon/);
+  assert.equal(MESSAGES['creation.home.emptyTitle'].zh, '还没有作品');
   assert.equal(MESSAGES['entertainment.empty.title'], undefined, 'the old skeleton copy is gone');
 });

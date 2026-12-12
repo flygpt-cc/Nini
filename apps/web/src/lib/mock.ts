@@ -184,7 +184,182 @@ const SEED_FILES: Record<string, string> = {
   'docs/protocol.md':
     '# 事件流\n\n每个事件带单调递增的 `seq`，客户端断线后用 `since` 补发。\n\n```jsonc\n{ "v": 1, "seq": 42, "type": "part.delta", "data": {} }\n```\n',
   'tmp/build.log': 'build started\nbuild finished in 1.2s\n',
+  ...demoWorkFiles(),
 };
+
+/**
+ * T775 demo：三件作品，覆盖首页三段控与详情三段。
+ *
+ *   `rainy-bookstore`  小说 · 12 章已写 4 章 · 封面 + 4 格分镜（媒体位走 files.raw）
+ *   `w_demo-podcast`   播客脚本 · 还没有章节（进行中页演示「先生成大纲」）
+ *   `w_demo-templates` 模板包 · 3 章全写完（首页「已发布」段控里那一件）
+ *
+ * 目录语义与真实作品完全一致（`@nini/creative` 的 work.json / meta.json /
+ * CONTRACT.md / chapters/ch-NN.md），所以 mock 里看到的就是真 daemon 上会看到的。
+ */
+function demoWorkFiles(): Record<string, string> {
+  const iso = (minutesAgo: number) =>
+    new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  const chapter = (index: number, title: string, text = '') => ({
+    index,
+    file: `chapters/ch-${String(index).padStart(2, '0')}.md`,
+    status: index <= 4 ? 'done' : 'planned',
+    title,
+    text,
+  });
+  const chapters = [
+    chapter(1, '雨夜来客', '雨声把玻璃敲成一片模糊的光。老板把「暂停营业」的牌子翻过来，才发现门边站着一个人。'),
+    chapter(2, '旧书秘密', '每本书的最后一页都是空白的。老板一直以为是装订厂的毛病，直到今晚。'),
+    chapter(3, '明天的记录', '第二本、第三本、第十本——空白的那一页上，开始出现明天才发生的事。'),
+    chapter(4, '他把店门又锁上了', '他没有报警。他把那本书记进了自己的本子里，然后锁上门，坐在柜台后面等天亮。'),
+    chapter(5, '白天'),
+    chapter(6, '第二场雨'),
+    chapter(7, '来客的名字'),
+    chapter(8, '第七本书'),
+    chapter(9, '一场误会'),
+    chapter(10, '旧账'),
+    chapter(11, '最后一页'),
+    chapter(12, '雨停'),
+  ];
+
+  const novel = {
+    'work.json': JSON.stringify(
+      {
+        title: '雨夜书店',
+        form: 'novel',
+        outline: ['雨夜来客', '书页上的明天', '老板的选择', '雨停之后'],
+        chapters: chapters.map(({ index, file, status }) => ({ index, file, status })),
+      },
+      null,
+      2,
+    ),
+    'meta.json': JSON.stringify(
+      {
+        slug: 'rainy-bookstore',
+        title: '雨夜书店',
+        form: 'novel',
+        cover: MOCK_MEDIA_PATHS.cover,
+        created_at: iso(180),
+        updated_at: iso(3),
+        tokens: { input: 412_000, output: 12_400, reasoning: 0, total: 424_400 },
+        chapters_done: 4,
+        budget: { tokens: 400_000 },
+        cancelled_at: null,
+        media: {
+          status: 'done',
+          jobs: 5,
+          failed: [],
+          skipped: [],
+          wall_ms: 41_000,
+          artifacts: [
+            { kind: 'cover', path: MOCK_MEDIA_PATHS.cover, job_id: 'job_cover', bytes: 24_812 },
+            ...MOCK_MEDIA_PATHS.panels.map((panel, index) => ({
+              kind: 'panel',
+              path: panel,
+              job_id: `job_panel_${index + 1}`,
+              bytes: 18_240,
+            })),
+          ],
+          keys: {},
+          sidecars: [],
+          reason: null,
+        },
+      },
+      null,
+      2,
+    ),
+    'CONTRACT.md': '# 创作契约\n\n一次只写一章；写完立刻停。\n',
+    'chapters/ch-01.md': `# 第 1 章 雨夜来客\n\n${chapters[0].text}\n`,
+    'chapters/ch-02.md': `# 第 2 章 旧书秘密\n\n${chapters[1].text}\n`,
+    'chapters/ch-03.md': `# 第 3 章 明天的记录\n\n${chapters[2].text}\n`,
+    'chapters/ch-04.md': `# 第 4 章 他把店门又锁上了\n\n${chapters[3].text}\n`,
+    'storyboard.json': JSON.stringify(
+      {
+        panels: MOCK_MEDIA_PATHS.panels.map((_panel, index) => ({
+          index: index + 1,
+          prompt: `雨夜书店第 ${index + 1} 格`,
+          caption: ['雨夜来客', '旧书秘密', '最后一页是空白的', '他把店门又锁上了'][index],
+        })),
+      },
+      null,
+      2,
+    ),
+  };
+
+  const podcast = {
+    'work.json': JSON.stringify(
+      {
+        title: '雨声 FM · 第 1 集',
+        form: 'podcast-script',
+        outline: [],
+        chapters: [],
+      },
+      null,
+      2,
+    ),
+    'meta.json': JSON.stringify(
+      {
+        slug: 'w_demo-podcast',
+        title: '雨声 FM · 第 1 集',
+        form: 'podcast-script',
+        cover: null,
+        created_at: iso(45),
+        updated_at: iso(45),
+        tokens: { input: 0, output: 0, reasoning: 0, total: 0 },
+        chapters_done: 0,
+        budget: { tokens: 400_000 },
+        cancelled_at: null,
+      },
+      null,
+      2,
+    ),
+  };
+
+  const templates = {
+    'work.json': JSON.stringify(
+      {
+        title: '周报模板包',
+        form: 'template-pack',
+        outline: ['用途', '变量', '示例'],
+        chapters: [1, 2, 3].map((index) => ({
+          index,
+          file: `chapters/ch-${String(index).padStart(2, '0')}.md`,
+          status: 'done',
+        })),
+      },
+      null,
+      2,
+    ),
+    'meta.json': JSON.stringify(
+      {
+        slug: 'w_demo-templates',
+        title: '周报模板包',
+        form: 'template-pack',
+        cover: null,
+        created_at: iso(1_500),
+        updated_at: iso(600),
+        tokens: { input: 61_400, output: 3_200, reasoning: 0, total: 64_600 },
+        chapters_done: 3,
+        budget: { tokens: 400_000 },
+        cancelled_at: null,
+      },
+      null,
+      2,
+    ),
+  };
+
+  const out: Record<string, string> = {};
+  for (const [slug, files] of [
+    ['rainy-bookstore', novel],
+    ['w_demo-podcast', podcast],
+    ['w_demo-templates', templates],
+  ] as const) {
+    for (const [name, content] of Object.entries(files)) {
+      out[`nini-works/${slug}/${name}`] = content;
+    }
+  }
+  return out;
+}
 
 const AUTH_ANSWER = [
   '我看了一下 `src/app.ts` 与 `src/server.ts`，问题在于路由分发与响应组装耦合在一起。\n\n',
@@ -2367,7 +2542,17 @@ export class MockTransport implements Transport {
 
   private saveFile(path: string, content: string, expectedHash?: string): { hash: string } {
     const current = this.files.get(path);
-    if (current === undefined) throw new NiniApiError(404, 'not_found', `文件不存在: ${path}`);
+    // 真服务 `PUT /api/files/content` 会 `mkdir -p`（新建作品就是靠它落三份契约
+    // 文件，设计文档 §6.3 的握手第 1 步）。带 `expected_hash` 却读不到文件 → 仍是
+    // 冲突（409），因为调用方声称它见过的那个版本不存在。
+    if (current === undefined && expectedHash) {
+      throw new NiniApiError(409, 'conflict', '文件不存在（不能对不存在的文件做条件写）');
+    }
+    if (current === undefined) {
+      this.files.set(path, content);
+      this.emit('file.changed', null, { path, kind: 'created' });
+      return { hash: hashOf(content) };
+    }
     if (expectedHash && hashOf(current) !== expectedHash) {
       throw new NiniApiError(409, 'conflict', '文件已被修改（hash 不匹配）', {
         current_hash: hashOf(current),
