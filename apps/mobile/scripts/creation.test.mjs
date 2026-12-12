@@ -743,7 +743,9 @@ test('missing capability bits degrade instead of pretending', async () => {
 /* ------------------------------------------------------------------ export */
 
 test('export degrades to copy + paths, and never claims it was published', async () => {
-  assert.equal(exportModule.SHARING_AVAILABLE, false, 'expo-sharing is not a dependency');
+  // T821 added the zip path (see `export.test.mjs`); this test keeps pinning the
+  // degradation copy that an old binary / old daemon still shows.
+  assert.equal(exportModule.SHARING_AVAILABLE, undefined, 'the constant is gone — the gate decides');
   assert.equal(exportModule.exportAction({ sharing: false }).mode, 'copy');
   assert.equal(exportModule.exportAction({ sharing: true }).mode, 'share');
 
@@ -775,10 +777,13 @@ test('export degrades to copy + paths, and never claims it was published', async
       `the copy note must not say ${banned}`,
     );
   }
-  // No native sharing dependency may sneak into the phone app.
+  // T821: `expo-sharing` ships, but only `seal-native.ts` may import it — the
+  // screen and the pure modules stay free of the native SDK.
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.dependencies['expo-sharing'], undefined);
-  assert.doesNotMatch(read('src/screens/CreationWorkScreen.tsx'), /expo-sharing/);
+  assert.match(pkg.dependencies['expo-sharing'], /^~58\./);
+  assert.doesNotMatch(read('src/screens/CreationWorkScreen.tsx'), /from 'expo-/);
+  assert.doesNotMatch(read('src/creation/export.ts'), /from 'expo-/);
+  assert.match(read('src/creation/seal-native.ts'), /from 'expo-sharing'/);
 });
 
 /* -------------------------------------------------------------------- copy */

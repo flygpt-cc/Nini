@@ -4945,13 +4945,59 @@ export const MESSAGES: Record<string, Entry> = {
   },
   'creation.export.copyAll': { zh: '复制全文', en: 'Copy full text' },
   'creation.export.copyNote': {
-    zh: '这台设备没有系统分享（expo-sharing 不是依赖），已退化为「复制全文 + 逐个文件路径」。',
-    en: 'No system share on this build (expo-sharing is not a dependency): copy the text and the file paths instead.',
+    zh: '退化为「复制全文 + 逐个文件路径」：全文进剪贴板，其余文件按路径列出。',
+    en: 'Falls back to clipboard text plus the file paths of everything else.',
   },
-  'creation.export.share': { zh: '系统分享', en: 'Share' },
+  'creation.export.share': { zh: '导出 zip 并分享', en: 'Export .zip & share' },
   'creation.export.shareNote': {
-    zh: '通过系统分享面板发送导出文件。',
-    en: 'Hand the exported file to the system share sheet.',
+    zh: '把整个作品目录打包成一个 zip，通过系统分享面板交给你自己（Nini 不分发）。',
+    en: 'Packs the whole work directory into one zip and hands it to the system sheet.',
+  },
+  'creation.export.aiLabel': { zh: 'AI 生成内容', en: 'AI-generated content' },
+  'creation.export.shareDialog': {
+    zh: '分享 AI 生成内容 · {name}',
+    en: 'Share AI-generated content · {name}',
+  },
+  'creation.export.reason.empty': {
+    zh: '这个作品目录里还没有文件，导出会得到一个空包，所以按钮先禁用。',
+    en: 'This work has no files yet — an export would be an empty archive, so the button stays disabled.',
+  },
+  'creation.export.reason.name': {
+    zh: '作品目录名不是一个安全的单段路径（含 / 、.. 或控制字符），不生成 zip；已改为复制全文 + 文件路径。',
+    en: 'The work slug is not one safe path segment (slash, ".." or a control character), so no zip is written; copy the text and paths instead.',
+  },
+  'creation.export.reason.raw': {
+    zh: '这台 daemon 没有 files.raw（§41），取不到原始字节；已改为复制全文 + 文件路径。',
+    en: 'This daemon has no files.raw (§41), so the raw bytes cannot be fetched; copy the text and paths instead.',
+  },
+  'creation.export.reason.relay': {
+    zh: '中继模式只走 JSON 帧，取不到文件字节；已改为复制全文 + 文件路径。',
+    en: 'Relay mode carries JSON frames only, so file bytes are out of reach; copy the text and paths instead.',
+  },
+  'creation.export.reason.sharing': {
+    zh: '这台设备没有可用的系统分享面板；已改为复制全文 + 文件路径。',
+    en: 'No system share sheet on this device; copy the text and paths instead.',
+  },
+  'creation.export.progress': { zh: '第 {done}/{total}', en: '{done}/{total}' },
+  'creation.export.aiNote': {
+    zh: '分享对话框与导出说明都标注「AI 生成内容」；Nini 没有上架/分发渠道，导出即交付。',
+    en: 'The share sheet and this export are labelled AI-generated content; Nini has no store or distribution channel, so exporting is delivering.',
+  },
+  'creation.export.shareError': {
+    zh: 'zip 已生成，但分享面板没打开：{message}。文件在应用缓存里，可以重试。',
+    en: 'The zip was written but the share sheet did not open: {message}. It stays in the app cache, so you can retry.',
+  },
+  'creation.export.done': {
+    zh: '已生成 {name}，{count} 个文件都在里面。',
+    en: 'Wrote {name} with all {count} files.',
+  },
+  'creation.export.partial': {
+    zh: '{name}：已写入 {written} 个文件，跳过 {skipped} 个超过 10 MiB 的文件（files.raw 上限）。',
+    en: '{name}: wrote {written} files, skipped {skipped} above the 10 MiB files.raw cap.',
+  },
+  'creation.export.failed': {
+    zh: '导出失败（{failed} 个文件没取到），没有生成任何 zip；已回退为复制全文 + 文件路径。',
+    en: 'Export failed ({failed} files unreachable) and no zip was written; copied the text and paths instead.',
   },
   'creation.export.files': { zh: '作品目录里的文件', en: 'Files in the work directory' },
   'creation.export.copied': { zh: '已复制全文 · 共 {chars} 字', en: 'Copied {chars} chars' },

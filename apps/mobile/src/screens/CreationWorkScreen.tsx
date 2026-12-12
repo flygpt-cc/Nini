@@ -5,13 +5,23 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   buildExportBundle,
   exportAction,
-  workRelativeFiles,
   type ExportBundle,
 } from '../creation/export';
 import { createRecentStore } from '../creation/recent';
 import { createCreationRunner, type CreationRunner } from '../creation/runner';
 import {
+  exportGate,
+  sealProgress,
+  slugSegment,
+  type SealFileInput,
+  type SealOutcome,
+  type SealPlanRow,
+  type SealReport,
+} from '../creation/seal';
+import { sealWork, shareZip, sharingAvailable } from '../creation/seal-native';
+import {
   createDaemonTransport,
+  creationCaps,
   readSessionUsage,
   readWorkTree,
   type DaemonTransport,
@@ -45,6 +55,12 @@ import { CreationRunScreen } from './CreationRunScreen';
  *
  * Every run starts here, so this is where the runner's confirmation lives: a
  * work opened from 「最近作品」 does not run until 「继续第 N 章」 is pressed.
+ *
+ * 导出 has two shapes and this screen never assumes the good one (T821): the gate
+ * (`seal.exportGate`) looks at the `files.raw` bit, the transport kind, the share
+ * sheet and the slug, then either seals a real zip or falls back to T774's
+ * 「复制全文 + 路径」 **with the reason on screen**. A failed download writes no
+ * archive, and no line on this screen may call that a success.
  */
 type Tab = 'body' | 'versions' | 'export';
 
@@ -67,6 +83,17 @@ export function CreationWorkScreen({
   const [preview, setPreview] = useState<{ file: string; text: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [bundle, setBundle] = useState<ExportBundle | null>(null);
+  /** Share sheet availability, asked once (false is a normal answer, not an error). */
+  const [sharing, setSharing] = useState(false);
+  /** 「第 n/总数」 while the bundle is downloading; `null` when idle. */
+  const [sealing, setSealing] = useState<{ done: number; total: number } | null>(null);
+  const [seal, setSeal] = useState<{
+    rows: SealPlanRow[];
+    report: SealReport;
+    outcome: SealOutcome;
+    fileName: string;
+  } | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [run, setRun] = useState<CreationRunner | null>(null);
   const startedFresh = useRef(false);
@@ -169,6 +196,58 @@ export function CreationWorkScreen({
     void runner.start();
   }, [fresh, record, startRun]);
 
+  /**
+   * Every file of the work directory, work-relative, with the size the tree
+   * reported (a missing size means "ask the daemon, it will answer 413").
+   */
+  const workFiles = useMemo<SealFileInput[]>(() => {
+    const slug = record?.slug ?? work.slug;
+    const prefix = `nini-works/${slug}/`;
+    return tree
+      .filter((entry) => entry.type === 'file' && entry.path.startsWith(prefix))
+      .map((entry) => ({ path: entry.path.slice(prefix.length), size: entry.size }))
+      .sort((left, right) => left.path.localeCompare(right.path));
+  }, [tree, record?.slug, work.slug]);
+
+  /**
+   * Which export this device can do — four facts, one answer, all visible.
+   *
+   * `relay` is "anything but a direct connection": a relay carries JSON frames
+   * (§15), so `files.raw` bytes are out of reach even when the bit is advertised.
+   */
+  const gate = useMemo(
+    () =>
+      exportGate({
+        files: workFiles.length,
+        safeName: slugSegment(record?.slug ?? work.slug) !== null,
+        canRaw: creationCaps(store.capabilities).canPreview,
+        relay: store.config?.mode !== 'direct',
+        sharing,
+      }),
+    [workFiles.length, record?.slug, work.slug, store.capabilities, store.config, sharing],
+  );
+
+  useEffect(() => {
+    let alive = true;
+    void sharingAvailable().then((answer) => {
+      if (alive) setSharing(answer);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const sealLine = useMemo(() => {
+    if (!seal) return null;
+    return t(seal.outcome.key, {
+      name: seal.fileName,
+      count: seal.report.written,
+      written: seal.report.written,
+      skipped: seal.report.skipped,
+      failed: seal.report.failed.length,
+    });
+  }, [seal]);
+
   const openChapter = useCallback(
     async (file: string) => {
       if (!transport) return;
@@ -182,37 +261,97 @@ export function CreationWorkScreen({
     [transport],
   );
 
-  const doExport = useCallback(async () => {
-    if (!record || !transport) return;
-    const chapters: { index: number; file: string; text: string }[] = [];
-    for (const chapter of record.chapters) {
-      try {
-        chapters.push({
-          index: chapter.index,
-          file: chapter.file,
-          text: await transport.readText({ path: chapter.file }),
-        });
-      } catch {
-        // An unwritten chapter contributes nothing to the manuscript.
+  /**
+   * T774's degradation: the manuscript to the clipboard, every path listed.
+   *
+   * Used when the gate says the phone cannot build a real bundle, and also after a
+   * failed download — the user still walks away with their text, but the failure
+   * line above stays.
+   */
+  const copyExport = useCallback(
+    async (target: WorkRecord) => {
+      if (!transport) return null;
+      const chapters: { index: number; file: string; text: string }[] = [];
+      for (const chapter of target.chapters) {
+        try {
+          chapters.push({
+            index: chapter.index,
+            file: chapter.file,
+            text: await transport.readText({ path: chapter.file }),
+          });
+        } catch {
+          // An unwritten chapter contributes nothing to the manuscript.
+        }
       }
+      const next = buildExportBundle({
+        title: target.title,
+        form: target.form,
+        slug: target.slug,
+        updatedAt: target.updatedAt,
+        chapters,
+        extraFiles: workFiles
+          .map((file) => file.path)
+          .filter((file) => !file.startsWith('chapters/')),
+      });
+      setBundle(next);
+      const action = exportAction({ sharing: false });
+      if (action.mode === 'copy') {
+        await copyText(next.markdown);
+        setNotice(t('creation.export.copied', { chars: next.chars }));
+      }
+      return next;
+    },
+    [transport, workFiles],
+  );
+
+  const doExport = useCallback(async () => {
+    if (!record || !transport || gate.disabled || sealing) return;
+    setShareError(null);
+    setSeal(null);
+    setNotice(null);
+    const config = store.config;
+    const slug = slugSegment(record.slug);
+    if (gate.mode === 'copy' || !config || config.mode !== 'direct' || !slug) {
+      await copyExport(record);
+      return;
     }
-    const next = buildExportBundle({
-      title: record.title,
-      form: record.form,
-      slug: record.slug,
-      updatedAt: record.updatedAt,
-      chapters,
-      extraFiles: workRelativeFiles(tree, record.slug).filter(
-        (file) => !file.startsWith('chapters/'),
-      ),
-    });
-    setBundle(next);
-    const action = exportAction({ sharing: false });
-    if (action.mode === 'copy') {
-      await copyText(next.markdown);
-      setNotice(t('creation.export.copied', { chars: next.chars }));
+
+    setSealing({ done: 0, total: workFiles.length });
+    try {
+      const result = await sealWork({
+        slug,
+        root: record.workspace,
+        baseUrl: config.baseUrl,
+        token: config.token,
+        files: workFiles,
+        now: new Date(),
+        onProgress: (done, total) => setSealing(sealProgress(done, total)),
+      });
+      setSeal({
+        rows: result.rows,
+        report: result.report,
+        outcome: result.outcome,
+        fileName: result.fileName,
+      });
+      if (!result.uri) {
+        // Nothing to hand over: fall back to the text, and keep the failure line.
+        await copyExport(record);
+        return;
+      }
+      try {
+        await shareZip({
+          uri: result.uri,
+          dialogTitle: t('creation.export.shareDialog', { name: result.fileName }),
+        });
+      } catch (cause) {
+        setShareError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } catch (cause) {
+      setShareError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSealing(null);
     }
-  }, [record, transport, tree]);
+  }, [copyExport, gate.disabled, gate.mode, record, sealing, store.config, transport, workFiles]);
 
   if (run) {
     return (
@@ -336,27 +475,58 @@ export function CreationWorkScreen({
                 <Text style={styles.section}>{t('creation.work.exportTitle')}</Text>
                 <Pressable
                   testID="creation-export"
-                  style={styles.primary}
-                  onPress={() => void doExport()}
+                  style={[styles.primary, gate.disabled || sealing ? styles.primaryOff : null]}
+                  disabled={gate.disabled || sealing !== null}
                   accessibilityRole="button"
+                  accessibilityState={{ disabled: gate.disabled || sealing !== null }}
+                  onPress={() => void doExport()}
                 >
                   <Text style={styles.primaryText}>
-                    {t(exportAction({ sharing: false }).labelKey)}
+                    {t(exportAction({ sharing: gate.mode === 'bundle' }).labelKey)}
                   </Text>
                 </Pressable>
-                <Text style={styles.note}>{t('creation.work.exportNote')}</Text>
-                <Text style={styles.note}>{t(exportAction({ sharing: false }).noteKey)}</Text>
-                {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-                {bundle ? (
-                  <>
-                    <Text style={styles.section}>{t('creation.export.files')}</Text>
-                    {bundle.files.map((file) => (
-                      <Text key={file} style={styles.fileRow} selectable>
-                        {file}
-                      </Text>
-                    ))}
-                  </>
+                {/* Why the zip path is not available. An empty work is the only
+                    case that disables the button; everything else degrades to copy. */}
+                {gate.reasonKey ? (
+                  <Text testID="creation-export-reason" style={styles.note}>
+                    {t(gate.reasonKey)}
+                  </Text>
                 ) : null}
+                <Text style={styles.note}>{t(exportAction({ sharing: gate.mode === 'bundle' }).noteKey)}</Text>
+                <Text style={styles.note}>{t('creation.export.aiNote')}</Text>
+                <Text style={styles.note}>{t('creation.work.exportNote')}</Text>
+                {sealing ? (
+                  <Text testID="creation-export-progress" style={styles.notice}>
+                    {t('creation.export.progress', { done: sealing.done, total: sealing.total })}
+                  </Text>
+                ) : null}
+                {sealLine ? (
+                  <Text
+                    testID="creation-export-outcome"
+                    style={seal?.outcome.tone === 'failed' ? styles.failure : styles.notice}
+                  >
+                    {sealLine}
+                  </Text>
+                ) : null}
+                {seal?.report.failed.map((file) => (
+                  <Text key={file} style={styles.fileRow} selectable>
+                    {file}
+                  </Text>
+                ))}
+                {shareError ? (
+                  <Text testID="creation-export-share-error" style={styles.failure}>
+                    {t('creation.export.shareError', { message: shareError })}
+                  </Text>
+                ) : null}
+                {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+                <Text style={styles.section}>{t('creation.export.files')}</Text>
+                {(bundle?.files ?? workFiles.map((file) => `nini-works/${record.slug}/${file.path}`)).map(
+                  (file) => (
+                    <Text key={file} style={styles.fileRow} selectable>
+                      {file}
+                    </Text>
+                  ),
+                )}
               </View>
             ) : null}
           </ScrollView>
@@ -477,4 +647,6 @@ const makeStyles = (colors: Palette) =>
       backgroundColor: colors.primary,
     },
     primaryText: { fontSize: 13, fontWeight: '600', color: colors.onPrimary },
+    primaryOff: { opacity: 0.4 },
+    failure: { fontSize: 12, lineHeight: 18, color: colors.warn },
   });

@@ -2,13 +2,17 @@
  * 导出 = 交付 (§2.3): there is no server to publish to, so "publishing" is
  * "produce files the user can carry away".
  *
- * Two shapes, and the phone can only take the second:
+ * Two shapes:
  *
- *   - **system share** (`expo-sharing`) — not a dependency of this app, and a new
- *     native module cannot be shipped over the air (an OTA update only carries
- *     JS). So `SHARING_AVAILABLE` is `false` here on purpose;
- *   - **copy + paths** — the whole manuscript goes to the clipboard and every
- *     file of the work directory is listed so it can be picked up file by file.
+ *   - **`bundle`** — the whole work directory is downloaded from `files.raw` and
+ *     shared as one zip (T821; `seal.ts` / `seal-run.ts` / `seal-native.ts`);
+ *   - **`copy`** — T774's degradation: the manuscript goes to the clipboard and
+ *     every file of the work directory is listed so it can be picked up file by
+ *     file. This is what an old binary (no `expo-sharing`), an old daemon (no
+ *     `files.raw`), relay mode, or a device without a share sheet gets.
+ *
+ * Which one this work gets is decided by `seal.exportGate` from those four facts —
+ * never guessed here, and never assumed to be the good path.
  *
  * Compliance lives in the text itself (§8.1): the bundle always opens with the
  * AI label and `ai_generated: true`, because that label has to survive the
@@ -19,9 +23,6 @@
  * to a client.
  */
 import { WORK_ROOT } from '@nini/creative';
-
-/** `expo-sharing` is **not** an app dependency; adding it needs a native build. */
-export const SHARING_AVAILABLE = false;
 
 /** Mandatory AI label — the first line of every exported manuscript (§8.1). */
 export const AI_LABEL =
@@ -52,10 +53,10 @@ export interface ExportAction {
 }
 
 /**
- * Which export the device can actually do.
+ * The label / note for an export shape.
  *
- * Kept as a function (not a constant) so the day `expo-sharing` ships, the only
- * change is the argument — the screen doesn't branch on a platform itself.
+ * Kept as a function of the *answer* rather than of the platform, so the screen
+ * renders whatever `exportGate` decided and never branches on `Platform.OS`.
  */
 export function exportAction(input: { sharing: boolean }): ExportAction {
   if (input.sharing) {
