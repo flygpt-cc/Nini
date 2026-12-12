@@ -1616,6 +1616,127 @@ function dataStateOf(state: WebStore): DataState {
   };
 }
 
+/* --------------------------------------- T727: scope round trip completion */
+
+/**
+ * T727 (§v2.2 三) — **why** a scope round trip is or is not whole.
+ *
+ * The old boolean (`scopeRoundTripComplete`) short-circuited four conditions and
+ * returned `false` for every one of them. That is fine for the caller (it only
+ * demotes on `true`) but makes a **silent** failure invisible in production: a
+ * failed pin lookup and a sleeping agent produce the same "nothing happened",
+ * so 「仅本地副本」 never appears and there is no way to tell which condition
+ * blocked it. The reasons below name the first failing condition, in the same
+ * order the boolean used to check them — `complete` is the old `true`.
+ */
+export type ScopeRoundTripReason =
+  /** ① the agent is not `running` (a sleeping agent answers an empty page). */
+  | 'agent_not_running'
+  /** ② wire `has_more` is not `false` (more pages exist). */
+  | 'has_more'
+  /** ③ no trusted pager and the page is exactly full, so it may have been cut. */
+  | 'page_short'
+  /** ④ `pinned` is absent — the pin lookup failed / did not answer for this agent. */
+  | 'pinned_missing'
+  /** All four conditions hold: the page proves the scope round trip is whole. */
+  | 'complete';
+
+export interface ScopeRoundTripArgs {
+  agent: AgentInfo | null;
+  page: SessionsPage;
+  capabilities: unknown;
+  catalogue: AgentCatalogue | null;
+  scopeAgent: string;
+}
+
+/**
+ * T727 (§v2.2 ③) — can this daemon's wire `has_more` be trusted for **this**
+ * scope?
+ *
+ * Only the registry path (`agents.multi`) guarantees `runtime.page_sessions`:
+ * there `has_more` is the pager's truth (a keyset cursor, or a widened union
+ * that says whether *the union* is exhausted). The non-registry `else` branch
+ * hard-codes `has_more=False` and truncates the list to `size`, so a `false`
+ * there means "this is all I was asked for", never "this is all there is".
+ *
+ * `capabilities` not loaded yet (`undefined`) ⇒ `isMultiAgent` is false ⇒
+ * untrusted ⇒ the round trip cannot prove completeness. Conservative: a
+ * missing capability costs a demotion, a wrong one costs the user's rows.
+ */
+function hasTrustedPager(
+  capabilities: unknown,
+  agentId: string,
+  catalogue: AgentCatalogue | null,
+): boolean {
+  if (!isMultiAgent(capabilities)) return false;
+  return (catalogue?.items ?? []).some((item) => item.id === agentId);
+}
+
+/**
+ * T727 (§v2.2 三) — the **first** condition that fails, in the exact order the
+ * boolean used to check them, or `'complete'` when all four hold.
+ *
+ * Each condition is a concrete wrong answer the ADR measured:
+ *
+ *   ① `agentState === 'running'` — a sleeping agent answers an empty page with
+ *      `has_more=false` (the service wakes it first, but a failed wake still
+ *      returns 200), which would demote the entire scope the moment it naps;
+ *   ② `page.hasMore === false` — the **raw wire** field, never
+ *      `sessionPageState().hasMore` (that one folds `page.length > 30` into
+ *      `false`, i.e. it reports "done" exactly when the union was *not*
+ *      exhausted but this agent's rows all happened to be in the window);
+ *   ③ a trusted pager, or — for a v1 adapter that truncates to `size` — a page
+ *      that is not even full (`< SESSION_PAGE`): "exactly full" cannot be
+ *      distinguished from "was cut", so it is never complete;
+ *   ④ `page.pinned !== undefined` — a failed pin lookup omits the key, and a
+ *      pinned session outside `items` would then look vanished.
+ *
+ * The ids themselves are accumulated by `reconcilePageScope` (`seen` is the
+ * union over the whole round trip, §v2.1-2), not read from one page.
+ */
+export function explainScopeRoundTrip(args: ScopeRoundTripArgs): ScopeRoundTripReason {
+  const { agent, page, capabilities, catalogue, scopeAgent } = args;
+  if (agentState(agent) !== 'running') return 'agent_not_running';
+  if (page.hasMore !== false) return 'has_more';
+  if (!hasTrustedPager(capabilities, scopeAgent, catalogue) && page.length >= SESSION_PAGE) {
+    return 'page_short';
+  }
+  if (page.pinned === undefined) return 'pinned_missing';
+  return 'complete';
+}
+
+/**
+ * The boolean the caller still wants: one predicate, not two.
+ *
+ * Defined **in terms of** {@link explainScopeRoundTrip} so the two can never
+ * drift — a second copy of the four conditions is exactly how a reason and a
+ * decision end up disagreeing about the same page.
+ */
+export function scopeRoundTripComplete(args: ScopeRoundTripArgs): boolean {
+  return explainScopeRoundTrip(args) === 'complete';
+}
+
+/**
+ * The one warning per agent for the silent failure: a `pinned` key that never
+ * arrives. `has_more` / `page_short` are normal paging states and
+ * `agent_not_running` is a legitimate agent state, so they stay quiet; only
+ * {@link ScopeRoundTripReason} `pinned_missing` means a feature is switched off
+ * with no way to see it.
+ *
+ * Deduplicated by agent id (not by page): the same agent's list is refreshed on
+ * every foreground / scroll, and a per-page warning would flood the console.
+ */
+const warnedPinnedMissing = new Set<string>();
+function warnPinnedMissingOnce(scopeAgent: string): void {
+  if (warnedPinnedMissing.has(scopeAgent)) return;
+  warnedPinnedMissing.add(scopeAgent);
+  console.warn(
+    `[nini-scope] agent「${scopeAgent}」的本轮 /api/sessions 没有 pinned 字段` +
+      '（pin 查询失败或该 agent 不返回），因此无法判定往返完整，' +
+      '「仅本地副本」降级本轮已跳过（会话本身不受影响）。',
+  );
+}
+
 export const useStore = create<WebStore>()((set, get) => {
   /** Events waiting for the next coalesced flush (see `EVENT_FLUSH_MS`). */
   let pending: NiniEvent[] = [];
@@ -1972,66 +2093,6 @@ export const useStore = create<WebStore>()((set, get) => {
   let scopeSeen: { agentId: string; ids: Set<string> } | null = null;
 
   /**
-   * T727 (§v2.2 ③) — can this daemon's wire `has_more` be trusted for **this**
-   * scope?
-   *
-   * Only the registry path (`agents.multi`) guarantees `runtime.page_sessions`:
-   * there `has_more` is the pager's truth (a keyset cursor, or a widened union
-   * that says whether *the union* is exhausted). The non-registry `else` branch
-   * hard-codes `has_more=False` and truncates the list to `size`, so a `false`
-   * there means "this is all I was asked for", never "this is all there is".
-   *
-   * `capabilities` not loaded yet (`undefined`) ⇒ `isMultiAgent` is false ⇒
-   * untrusted ⇒ the round trip cannot prove completeness. Conservative: a
-   * missing capability costs a demotion, a wrong one costs the user's rows.
-   */
-  function hasTrustedPager(
-    capabilities: unknown,
-    agentId: string,
-    catalogue: AgentCatalogue | null,
-  ): boolean {
-    if (!isMultiAgent(capabilities)) return false;
-    return (catalogue?.items ?? []).some((item) => item.id === agentId);
-  }
-
-  /**
-   * T727 (§v2.2 三) — does this page prove the **scope round trip** is whole?
-   *
-   * The four conditions, each one a concrete wrong answer the ADR measured:
-   *
-   *   ① `agentState === 'running'` — a sleeping agent answers an empty page with
-   *      `has_more=false` (the service wakes it first, but a failed wake still
-   *      returns 200), which would demote the entire scope the moment it naps;
-   *   ② `page.hasMore === false` — the **raw wire** field, never
-   *      `sessionPageState().hasMore` (that one folds `page.length > 30` into
-   *      `false`, i.e. it reports "done" exactly when the union was *not*
-   *      exhausted but this agent's rows all happened to be in the window);
-   *   ③ a trusted pager, or — for a v1 adapter that truncates to `size` — a page
-   *      that is not even full (`< SESSION_PAGE`): "exactly full" cannot be
-   *      distinguished from "was cut", so it is never complete;
-   *   ④ `page.pinned !== undefined` — a failed pin lookup omits the key, and a
-   *      pinned session outside `items` would then look vanished.
-   *
-   * The ids themselves are accumulated by `reconcilePageScope` (`seen` is the
-   * union over the whole round trip, §v2.1-2), not read from one page.
-   */
-  function scopeRoundTripComplete(args: {
-    agent: AgentInfo | null;
-    page: SessionsPage;
-    capabilities: unknown;
-    catalogue: AgentCatalogue | null;
-    scopeAgent: string;
-  }): boolean {
-    const { agent, page, capabilities, catalogue, scopeAgent } = args;
-    return (
-      agentState(agent) === 'running' &&
-      page.hasMore === false &&
-      (hasTrustedPager(capabilities, scopeAgent, catalogue) ? true : page.length < SESSION_PAGE) &&
-      page.pinned !== undefined
-    );
-  }
-
-  /**
    * T727 (§v2.1-2) — **the only place a local row becomes `replicas`.**
    *
    * Everything that is local for this agent and not in `seen` is a row the
@@ -2182,14 +2243,17 @@ export const useStore = create<WebStore>()((set, get) => {
     // answers `false`, which here means "do not demote" (conservative).
     const classes = toAgentClasses(catalogue);
     if (!isNonCoreAgentRow({ agent: scopeAgent }, classes)) return;
-    const complete = scopeRoundTripComplete({
+    const reason = explainScopeRoundTrip({
       agent: item,
       page,
       capabilities: state.server?.capabilities,
       catalogue,
       scopeAgent,
     });
-    if (!complete) return;
+    // The silent one only: without `pinned` this scope can never demote, and
+    // nothing on screen says why. Warned once per agent (see helper).
+    if (reason === 'pinned_missing') warnPinnedMissingOnce(scopeAgent);
+    if (reason !== 'complete') return;
     await reconcileScopeCompletion({
       scope: { host: 'host0', agentId: scopeAgent },
       seen: scopeSeen.ids,
