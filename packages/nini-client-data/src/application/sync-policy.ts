@@ -30,7 +30,19 @@
  *
  * Everything here is pure (no storage, no clock of its own): the caller injects
  * `nowMs`, which is what makes the retention tests deterministic.
+ *
+ * T694 (§v2.1-4 "bodyless agent rows") adds a **second, separate** plan
+ * ({@link planSummaryEviction}) — never a branch inside
+ * {@link planBodyEviction}. Reasons, in one line: a body plan may only ever
+ * drop something the service can refill, while an empty summary row has no body
+ * to lose; folding the two would put a "delete the row" case inside a function
+ * whose callers all assume "the summary row survives" (that is exactly the
+ * assumption T728's `live` branch encodes), and one wrong predicate there
+ * deletes a rewrite of somebody's only copy instead of a cache entry.
  */
+
+import { isNonCoreAgentRow, type AgentClassMap } from '../domain/agent-class';
+import { isTombstone } from '../domain/types';
 
 /** The one sync scope this build knows. */
 export const SYNC_SCOPE_OPEN_ONLY = 'open-only';
@@ -313,4 +325,134 @@ function compareEvictionOrder(a: SessionBodyStat, b: SessionBodyStat): number {
 function compareIds(a: string, b: string): number {
   if (a === b) return 0;
   return a < b ? -1 : 1;
+}
+
+/* ------------------------------------------- T694: empty agent summary rows */
+
+/**
+ * Why an **empty summary row** is retired (ADR §v2.1-4, "bodyless 且从完整列表
+ * 消失的 agent 行"). A separate reason code from {@link BodyEvictionReason}
+ * because it is a different kind of deletion: no cache entry is freed (there is
+ * no body), a row that cannot be refilled on its own is.
+ */
+export type SummaryEvictionReason = 'empty-agent-summary';
+
+/** Everything a pass can report as a reason (body plans and summary plans). */
+export type EvictionReason = BodyEvictionReason | SummaryEvictionReason;
+
+/**
+ * One row as the **second list** sees it: the whole stored `sessions` document
+ * (the plan reads `agent` / `deleted` / the two clocks from it) plus the one
+ * fact it cannot know by itself — whether a transcript exists on disk.
+ */
+export interface SessionSummaryStat {
+  sessionId: string;
+  /** The stored row. `agent`, `deleted`, `last_seen_at`, `updated_at` are read. */
+  doc: Record<string, unknown>;
+  /**
+   * `true` when this session still has at least one message/part row on disk.
+   * Such a row belongs to {@link planBodyEviction} (T728) and is **never** this
+   * plan's victim, whatever its clock says.
+   */
+  hasBody: boolean;
+}
+
+export interface SummaryEvictionPlan {
+  /** Rows to delete (whole summary rows), oldest clock first, then id. */
+  evict: string[];
+  /** Why each row is in {@link evict}. */
+  reasons: Record<string, SummaryEvictionReason>;
+}
+
+/** Which field supplied the clock, or `null` when neither is usable. */
+export type SummaryClockSource = 'last_seen_at' | 'updated_at';
+
+/**
+ * The age clock for a row with no body — **stated once**, because the plan and
+ * the delete-time re-check must agree on it or a row could be planned with one
+ * rule and rejected with another.
+ *
+ * Rule (ADR §v2.1-4): `last_seen_at` first — it is stamped by every list page /
+ * event / back-fill since T727 ('the authority told us about this row then').
+ * Rows written **before** T727 carry no such field, so the fallback is
+ * `updated_at`, which every row has had since the first slice. Neither usable
+ * (missing, blank, unparseable) ⇒ `null`, and a row with no clock is **never**
+ * deleted: an unknown age is not an old age.
+ */
+export function summaryClockMs(doc: Record<string, unknown>): {
+  ms: number | null;
+  from: SummaryClockSource | null;
+} {
+  const seen = parseEpochMs(doc['last_seen_at']);
+  if (seen !== null) return { ms: seen, from: 'last_seen_at' };
+  const updated = parseEpochMs(doc['updated_at']);
+  if (updated !== null) return { ms: updated, from: 'updated_at' };
+  return { ms: null, from: null };
+}
+
+/**
+ * The **second list** (T694 / ADR §v2.1-4 另一半): which *empty agent summary
+ * rows* are past the retention age and should be deleted.
+ *
+ * Why it exists: `planBodyEviction` only ever receives sessions with a body
+ * (`bodyStats()` filters `bytes > 0`), so a session the user listed but never
+ * opened — and that the agent later stopped listing — has **no** eviction path
+ * at all. Every list refresh writes such rows, so `sessions` grows monotonically
+ * with the number of sessions ever listed (T728 report, risk ⑥).
+ *
+ * Four conditions, all required, and each one is a bug if dropped:
+ *
+ *   1. **no body** (`hasBody === false`) — a row with a body is T728's, and
+ *      deleting it here would retire the only copy of an offline agent's
+ *      conversation (age/`replicas`/capacity rules never even see it). This is
+ *      the ordering invariant between the two lists.
+ *   2. **not a tombstone** — `deleted: 1` is the durable "this was deleted"
+ *      record the retention sweep owns (`application/retention.ts`, 7 days +
+ *      seq watermark); eviction is not purge (the same line T728 draws).
+ *   3. **an agent row** — `isNonCoreAgentRow(doc, classes)`, i.e. `doc.agent`
+ *      is a non-core **profile id**. Never the literal `'core'`/transport test
+ *      (§v2.1-1), and `classes === null` (no directory) answers `false` for
+ *      every row ⇒ **no deletions**. Conservative direction: without a
+ *      directory we cannot tell an agent row from a core row, and core rows get
+ *      their delete right from the server, not from a local clock.
+ *   4. **age** — {@link summaryClockMs} before `nowMs - retentionMonths`
+ *      (`syncRetentionCutoffMs`, the same 6-month default and the same
+ *      `'permanent'` off-switch as the body rule; **no new threshold**).
+ *
+ * Ordering: by clock, then session id, so the same input always plans the same
+ * `evict` array (the console's eviction report is compared in tests).
+ */
+export function planSummaryEviction(
+  stats: ReadonlyArray<SessionSummaryStat>,
+  classes: AgentClassMap | null,
+  policy: SyncPolicy,
+  nowMs: number,
+): SummaryEvictionPlan {
+  const cutoff = syncRetentionCutoffMs(policy, nowMs);
+  const reasons: Record<string, SummaryEvictionReason> = {};
+  if (cutoff === null) return { evict: [], reasons }; // `permanent`: nothing ages out
+
+  const victims: Array<{ sessionId: string; at: number }> = [];
+  for (const stat of stats) {
+    const doc = stat.doc;
+    if (!doc || typeof doc !== 'object') continue;
+    if (stat.hasBody) continue; // 1. T728 owns every row with a body
+    if (isTombstone(doc)) continue; // 2. a tombstone is retention's
+    if (!isNonCoreAgentRow(doc, classes)) continue; // 3. agent rows only
+    const clock = summaryClockMs(doc);
+    if (clock.ms === null || clock.ms >= cutoff) continue; // 4. age
+    reasons[stat.sessionId] = 'empty-agent-summary';
+    victims.push({ sessionId: stat.sessionId, at: clock.ms });
+  }
+
+  victims.sort((a, b) => a.at - b.at || compareIds(a.sessionId, b.sessionId));
+  return { evict: victims.map((victim) => victim.sessionId), reasons };
+}
+
+/** ISO string / epoch number → epoch ms; anything else → `null` (never `NaN`). */
+function parseEpochMs(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
 }

@@ -7,6 +7,7 @@ import { QueryEngine } from '../application/query-engine';
 import type { AccountScope, HostId, Mutation, SessionBundle, StoreName } from '../domain/types';
 import { HOST0, STORE_NAMES, docKey, isTombstone } from '../domain/types';
 import type { AgentClassMap } from '../domain/agent-class';
+import { isNonCoreAgentRow } from '../domain/agent-class';
 import type { HostStorage, StoragePort } from '../domain/ports';
 import type { SearchBudgetStats, SearchProgress } from '../infrastructure/storage-sqlite';
 import { IndexedDbStorage } from '../infrastructure/storage-indexeddb';
@@ -14,9 +15,13 @@ import type { OutboxEntry, OutboxKind, OutboxStatus } from '../application/outbo
 import { Outbox } from '../application/outbox';
 import {
   planBodyEviction,
+  planSummaryEviction,
   resolveSyncPolicy,
-  type BodyEvictionReason,
+  summaryClockMs,
+  syncRetentionCutoffMs,
+  type EvictionReason,
   type SessionBodyStat,
+  type SessionSummaryStat,
   type SyncPolicy,
   type SyncPolicyInput,
 } from '../application/sync-policy';
@@ -181,10 +186,23 @@ export interface LocalSearchBudget {
 /** One eviction pass. Every id in {@link evicted} is a **whole** session. */
 export interface LocalEvictionReport {
   readonly policy: SyncPolicy;
+  /**
+   * Whole sessions the pass retired, bodies first (`planBodyEviction` order)
+   * then empty agent summary rows (`planSummaryEviction` order). A consumer that
+   * resets per-session state (the console's `historyLoaded`) can read this one
+   * array: both kinds of victim are gone from the local database.
+   */
   readonly evicted: string[];
-  readonly reasons: Record<string, BodyEvictionReason>;
+  readonly reasons: Record<string, EvictionReason>;
+  /** Body bytes freed. A retired summary row contributes `0` (it has no body). */
   readonly bytesFreed: number;
   readonly sessions: number;
+  /**
+   * T694 — the subset of {@link evicted} that came from the **second list**:
+   * agent rows with no body, past `retentionMonths`, whose summary row (and
+   * nothing else) was deleted. `reasons[id] === 'empty-agent-summary'`.
+   */
+  readonly summaries: string[];
   /** `true` when a session boundary was reached before the plan ran dry. */
   readonly interrupted: boolean;
 }
@@ -413,6 +431,15 @@ export interface LocalWebLayer {
    * summary, so the list still renders and reopening refills the body from the
    * service.
    *
+   * T694 (ADR §v2.1-4, the other half): one pass also runs the **second list**
+   * — `planSummaryEviction` — over rows that have **no body at all**. Those are
+   * invisible to the body plan (it only receives sessions with `bytes > 0`), so
+   * without this list a session listed once and never opened stays in
+   * `sessions` forever and the table grows with every new session. An empty
+   * agent row older than `retentionMonths` is deleted (`reason:
+   * 'empty-agent-summary'`); a row **with** a body is never this list's, so the
+   * only-copy case can never be retired by it.
+   *
    * Reentrant (concurrent calls share one run) and interruptible (checked at
    * each session boundary); a session is never left half-deleted in a way that
    * renders (messages go first — see `removeSessionBody`).
@@ -482,6 +509,13 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
   const localToServer = new Map<string, string>();
   /* ------------------------------------------------------- T654 sync policy */
   const syncPolicy: SyncPolicy = resolveSyncPolicy(options.policy);
+  /**
+   * T694 — the agent directory (the same getter T729's rebuild gate reads).
+   * Asked once per eviction pass: `null`/absent means "unknown", and the second
+   * list then deletes **nothing** (a core row and an agent row are
+   * indistinguishable without it — see `planSummaryEviction`).
+   */
+  const readAgentClasses = options.agentClasses;
   /**
    * `sessionId → last local access (epoch ms)`. Hydrated from `meta` at open and
    * persisted on touch, so retention survives a reload. Kept in memory because
@@ -968,6 +1002,29 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     return [...bySession.values()].filter((stat) => stat.bytes > 0);
   }
 
+  /**
+   * T694 — the **second list's** input: every stored `sessions` row, plus the one
+   * fact the row cannot carry itself (does a transcript exist for it?).
+   *
+   * `withBody` is the set `bodyStats()` just produced. Anything else — a row the
+   * list wrote and nobody ever opened — has no body by definition, which is
+   * precisely the cohort that used to have no eviction path at all. The row is
+   * handed over whole so the pure plan can apply the same predicates the rest of
+   * the package uses (`isNonCoreAgentRow`, `isTombstone`) instead of a second,
+   * drifting copy of them here.
+   */
+  function summaryStats(withBody: ReadonlySet<string>): SessionSummaryStat[] {
+    const engine = query;
+    if (!engine) return [];
+    const stats: SessionSummaryStat[] = [];
+    for (const doc of engine.select<Record<string, unknown>>({ store: 'sessions' }).items) {
+      const sessionId = typeof doc.id === 'string' ? doc.id : '';
+      if (!sessionId) continue;
+      stats.push({ sessionId, doc, hasBody: withBody.has(sessionId) });
+    }
+    return stats;
+  }
+
   async function syncStats(): Promise<LocalSyncStats> {
     if (statsCache) return statsCache;
     const bodies = bodyStats();
@@ -1013,6 +1070,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
       reasons: {},
       bytesFreed: 0,
       sessions: 0,
+      summaries: [],
       interrupted: false,
     };
     const opened = storage;
@@ -1023,6 +1081,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     const nowMs = typeof options.nowMs === 'number' ? options.nowMs : now();
     const plan = planBodyEviction(stats, effectivePolicy, nowMs);
     const statsById = new Map(stats.map((stat) => [stat.sessionId, stat]));
+    const reasons: Record<string, EvictionReason> = {};
     const evicted: string[] = [];
     let bytesFreed = 0;
     let interrupted = false;
@@ -1053,6 +1112,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
         await removeSessionBody(view, engine, sessionId);
       }
       evicted.push(sessionId);
+      if (plan.reasons[sessionId]) reasons[sessionId] = plan.reasons[sessionId];
       bytesFreed += stat?.bytes ?? 0;
       if (bodyTouches.delete(sessionId)) {
         await persistBodyTouches(view).catch(() => undefined);
@@ -1062,17 +1122,60 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
       await Promise.resolve();
     }
 
+    /* ------------------------- T694: the second list (empty agent summaries) */
+    // Runs **after** the body pass and with the body pass's victims excluded, so
+    // the two orders can never fight over one session: a row with a body is
+    // decided by T728 (age/`replicas`/capacity) alone, even when that decision
+    // was "delete the body, keep the row". Without the exclusion, a `live` row
+    // whose body just went would look bodyless to this list and its summary —
+    // the row the list still renders — would be deleted in the same pass.
+    const summaries: string[] = [];
+    const bodyEvicted = new Set(evicted);
+    const classes = readAgentClasses?.() ?? null;
+    const summaryPlan = planSummaryEviction(
+      summaryStats(new Set(stats.map((stat) => stat.sessionId))),
+      classes,
+      effectivePolicy,
+      nowMs,
+    );
+    const cutoff = syncRetentionCutoffMs(effectivePolicy, nowMs);
+
+    for (const sessionId of summaryPlan.evict) {
+      if (options.signal?.aborted || closing || storage !== opened) {
+        interrupted = true;
+        break;
+      }
+      if (bodyEvicted.has(sessionId)) continue; // T728 owns it this pass
+      // Same discipline as the body pass: the plan is a snapshot, the decision is
+      // taken on the durable row. Four things can have changed under it — a list
+      // refresh stamped the row again (it is young now), another tab tombstoned
+      // it (retention's, not ours), the directory arrived/gone (agent vs core),
+      // or a body landed (the user opened it in another tab: T728's row now).
+      const current = await view.get<Record<string, unknown>>('sessions', sessionId);
+      if (!current || isTombstone(current)) continue;
+      if (!isNonCoreAgentRow(current, classes)) continue;
+      const clock = summaryClockMs(current);
+      if (clock.ms === null || (cutoff !== null && clock.ms >= cutoff)) continue;
+      if (hasStoredBody(engine, sessionId)) continue;
+
+      await retireEmptySummary(view, engine, sessionId);
+      evicted.push(sessionId);
+      summaries.push(sessionId);
+      reasons[sessionId] = 'empty-agent-summary';
+      if (bodyTouches.delete(sessionId)) {
+        await persistBodyTouches(view).catch(() => undefined);
+      }
+      await Promise.resolve();
+    }
+
     statsCache = null;
     return {
       policy: effectivePolicy,
       evicted,
-      reasons: Object.fromEntries(
-        evicted
-          .filter((id) => plan.reasons[id])
-          .map((id) => [id, plan.reasons[id]] as [string, BodyEvictionReason]),
-      ),
+      reasons,
       bytesFreed,
       sessions: evicted.length,
+      summaries,
       interrupted,
     };
   }
@@ -1684,6 +1787,50 @@ async function evictReplica(
   await view.remove('sessions', [sessionId]);
   engine.removeDocs('sessions', [sessionId]);
   await removeSessionBody(view, engine, sessionId);
+}
+
+/** Does this session still have a (non-tombstone) message or part on disk? */
+function hasStoredBody(engine: QueryEngine, sessionId: string): boolean {
+  const inStore = (store: 'messages' | 'parts'): boolean =>
+    engine
+      .select<Record<string, unknown>>({ store, where: { session_id: sessionId } })
+      .items.some((row) => !isTombstone(row));
+  return inStore('messages') || inStore('parts');
+}
+
+/**
+ * T694 (ADR §v2.1-4, "bodyless agent rows") — retire one **empty** summary row.
+ *
+ * This is the mirror image of {@link evictReplica}, and the order is deliberately
+ * reversed: there the body was the value and the row went with it; here there is
+ * no body, and the row is the only thing to delete. Any transcript is removed
+ * **first** anyway (normally a no-op — the plan only nominates rows with
+ * `hasBody === false`), because the one unacceptable end state is a body whose
+ * summary row is gone: it is invisible to `readSessions`, yet `bodyStats()` still
+ * counts it, so it would sit there forever as an unreachable fragment.
+ *
+ * Then the whole-session assertion: after this function, that session must have
+ * **no** `sessions` / `messages` / `parts` document left anywhere. `hasBody` was
+ * false at plan time and again at delete time, `removeSessionBody` and `remove`
+ * are exact, and the read model is this thread's — so a leftover row is a bug in
+ * this code, not a race, and it must be loud rather than become the next ghost.
+ */
+async function retireEmptySummary(
+  view: HostStorage,
+  engine: QueryEngine,
+  sessionId: string,
+): Promise<void> {
+  await removeSessionBody(view, engine, sessionId);
+  await view.remove('sessions', [sessionId]);
+  engine.removeDocs('sessions', [sessionId]);
+  const left =
+    (engine.get('sessions', sessionId) ? 1 : 0) +
+    (hasStoredBody(engine, sessionId) ? 1 : 0);
+  if (left > 0) {
+    throw new Error(
+      `composition-local-web: ${sessionId} still has ${left} document(s) after its summary was retired`,
+    );
+  }
 }
 
 /** Load the persisted access stamps. A broken/missing row reads as empty. */

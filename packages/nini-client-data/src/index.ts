@@ -272,8 +272,13 @@ export {
 export type {
   BodyEvictionPlan,
   BodyEvictionReason,
+  EvictionReason,
   LocalState,
   SessionBodyStat,
+  SessionSummaryStat,
+  SummaryClockSource,
+  SummaryEvictionPlan,
+  SummaryEvictionReason,
   SyncPolicy,
   SyncPolicyInput,
   SyncRetention,
@@ -290,7 +295,9 @@ export {
   SYNC_REPLICAS_FLOOR_RATIO,
   SYNC_SCOPE_OPEN_ONLY,
   planBodyEviction,
+  planSummaryEviction,
   resolveSyncPolicy,
+  summaryClockMs,
   syncRetentionCutoffMs,
 } from './application/sync-policy';
 
