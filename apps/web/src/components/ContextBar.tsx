@@ -13,8 +13,17 @@
  *     打开 `ProjectAddDialog`，注册成功后菜单原地重开一次，新项目就在列表里；
  *     **不**自动把当前会话迁过去 —— 移动仍要用户自己点；
  *   - agent chip：只读，点击只弹一句说明（换 agent = 换一条会话）；
- *   - 模型 chip：能力位在时就是 ModelPicker 本身（`PATCH … {model}`），不在时是
- *     一行只读文本 —— 绝不在“切不了”的 daemon 上假装能切。
+ *   - 模型 chip：T818 三态 —— 主引擎（nini）在时就是 ModelPicker 本身
+ *     （`PATCH … {model}` / 新会话 `PUT default`）；其它 agent 只给一行只读文案
+ *     「模型由该 agent 自己管理」；`engine === "echo"` 时 agent / 模型 / 项目
+ *     三项都不渲染，文案里也不出现 echo。
+ *
+ * 能力位缺失时的降级（三处都必须成立）：
+ *
+ *   - 无 `projects.select` → {@link projectChip} 返回 `null`，项目 chip 不渲染
+ *     （`projects.list` 只说明有项目行，不代表能选项目）；
+ *   - 无 `sessions.model` → nini 的会话模型退回只读文本；
+ *   - echo 会话 → 三项都不渲染（见 `lib/engine.ts#modelControlMode`）。
  *
  * 视觉：去胶囊 —— 静息态只有文字和 `·`，hover 才有浅底；模型前不再挂 ◆，
  * 只保留 `▾`。行在 `.chat-scroll` 之外（属于底部覆盖层），永远不参与消息流
@@ -40,6 +49,16 @@ import {
   type ModelChipMode,
   type ProjectMoveStatus,
 } from '../lib/contextBar';
+import {
+  agentManagedModelLabel,
+  engineAgent,
+  isEchoEngine,
+  isNiniEngine,
+  modelControlMode,
+  newSessionEngine,
+  sessionEngine,
+  type ModelControlMode,
+} from '../lib/engine';
 import { projectSwitcherModel } from '../lib/projects';
 import { canAddProject } from '../lib/projectAdd';
 import { useLang } from '../lib/useLang';
@@ -61,10 +80,12 @@ export function ContextBar({
   const session = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
-  const capabilities = useStore((state) => state.server?.capabilities);
-  const serverModel = useStore((state) => state.server?.model ?? null);
+  const server = useStore((state) => state.server);
+  const capabilities = server?.capabilities;
+  const serverModel = server?.model ?? null;
   const projects = useStore((state) => state.projects);
   const agents = useStore((state) => state.agents);
+  const agentSelection = useStore((state) => state.agentSelection);
   const notify = useStore((state) => state.notify);
   const moveSessionToProject = useStore((state) => state.moveSessionToProject);
   // Writable roots (workspace ∪ registered project roots) decide whether a move
@@ -74,11 +95,32 @@ export function ContextBar({
   const ensureWorkspaceRoots = useStore((state) => state.ensureWorkspaceRoots);
   const registerProjectRoot = useStore((state) => state.registerProjectRoot);
 
+  /**
+   * T818 — the engine this bar describes. An open conversation answers from its
+   * row (`session.engine`, with the pre-T812 `agent/model` inference); the
+   * new-session state answers from the picker's current row. Echo hides the
+   * project/agent/model trio entirely.
+   */
+  const engine = useMemo(
+    () =>
+      session
+        ? sessionEngine(session)
+        : newSessionEngine(agents, server, agentSelection),
+    [session, agents, server, agentSelection],
+  );
+  const echo = isEchoEngine(engine);
+  const control: ModelControlMode = modelControlMode({
+    engine,
+    hasSession: Boolean(session),
+    capabilities,
+  });
+
   // Derived from the store row, so a PATCH acknowledgement that replaces the
   // row (`project_id` / `path` / `cwd`) re-renders the chip immediately.
+  // `projectChip` itself requires `projects.select`; echo has no project at all.
   const project = useMemo(
-    () => projectChip({ capabilities, projects, session }),
-    [capabilities, projects, session],
+    () => (echo ? null : projectChip({ capabilities, projects, session })),
+    [echo, capabilities, projects, session],
   );
   const switcher = useMemo(
     () =>
@@ -91,7 +133,10 @@ export function ContextBar({
         : null,
     [capabilities, projects, project],
   );
-  const agent = useMemo(() => agentChip({ catalogue: agents, session }), [agents, session]);
+  const agent = useMemo(
+    () => (echo ? null : agentChip({ catalogue: agents, session, engine })),
+    [echo, agents, session, engine],
+  );
   // §35.5 gate: a *session* switches the model only when the daemon AND this
   // conversation's agent both declare `sessions.model`. The reason decides the
   // read-only chip's tooltip; the picker is not mounted at all when blocked.
@@ -99,13 +144,28 @@ export function ContextBar({
     () => modelSwitchBlock(capabilities, agents, session, Boolean(session)),
     [capabilities, agents, session],
   );
-  const mode: ModelChipMode =
-    modelChipMode({ capabilities, hasSession: Boolean(session) }) === 'switch' && !modelBlock
-      ? 'switch'
-      : 'readonly';
+  const canSwitch =
+    control === 'picker' &&
+    (modelChipMode({ capabilities, hasSession: Boolean(session) }) === 'switch' ||
+      !session) &&
+    !modelBlock;
+  const mode: ModelChipMode = canSwitch ? 'switch' : 'readonly';
+  const managedModel = Boolean(engine && !isEchoEngine(engine) && !isNiniEngine(engine));
+  // T818: the read-only line follows the **agent**, not the daemon default —
+  // `/api/agents[].model` is what that agent reports for a new session.
+  const engineRow = useMemo(() => engineAgent(agents, engine), [agents, engine]);
+  const modelShown = session?.model ?? engineRow?.model ?? serverModel;
   const modelTooltip =
-    modelBlock === 'agent' ? t('context.model.agentDisabled') : t('context.model.readonly');
-  const readonlyModel = modelChipLabel(session?.model ?? serverModel, t('model.none'));
+    control === 'hidden'
+      ? ''
+      : managedModel
+        ? t('engine.model.agentManaged')
+        : modelBlock === 'agent'
+          ? t('context.model.agentDisabled')
+          : t('context.model.readonly');
+  const readonlyModel = managedModel
+    ? agentManagedModelLabel(modelShown)
+    : modelChipLabel(modelShown, t('model.none'));
 
   const [picking, setPicking] = useState(false);
   /**
@@ -342,21 +402,22 @@ export function ContextBar({
           </div>
         )}
 
-        {mode === 'switch' ? (
-          <span className="context-item context-model" data-context="model">
-            <ModelPicker />
-          </span>
-        ) : (
-          <span
-            className="context-item context-chip context-model is-readonly"
-            data-context="model"
-            data-testid="context-model-readonly"
-            title={modelTooltip}
-            aria-label={t('context.model.chip', { model: readonlyModel })}
-          >
-            <span className="context-chip-text">{readonlyModel}</span>
-          </span>
-        )}
+        {control !== 'hidden' &&
+          (mode === 'switch' ? (
+            <span className="context-item context-model" data-context="model">
+              <ModelPicker />
+            </span>
+          ) : (
+            <span
+              className="context-item context-chip context-model is-readonly"
+              data-context="model"
+              data-testid="context-model-readonly"
+              title={modelTooltip}
+              aria-label={t('context.model.chip', { model: readonlyModel })}
+            >
+              <span className="context-chip-text">{readonlyModel}</span>
+            </span>
+          ))}
 
         {/* 唯一保留的键盘提示：运行中 + 有草稿才出现，行尾弱化一句。 */}
         {steerUnavailable ? (

@@ -15,6 +15,11 @@
  * Keyboard: `/` (outside a text field) or `Ctrl/Cmd+P` opens the panel, `Esc`
  * closes it, typing filters, `Enter` picks the first match. The catalogue never
  * carries credentials; `has_key` is all we learn about a provider's secret.
+ *
+ * T818: this component is the **only** model selection control, and it is only
+ * mounted for the built-in engine (`lib/engine.ts#modelControlMode` returns
+ * `picker`). An external agent gets a read-only line, echo gets nothing — the
+ * bar never mounts this picker in those states.
  */
 
 import clsx from 'clsx';

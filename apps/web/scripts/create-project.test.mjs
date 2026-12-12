@@ -117,7 +117,7 @@ const BASE_ROWS = [
   row('ses_web', 'prj_web', '/work/web'),
 ];
 
-const CAPS = ['files', 'pty', 'projects.list'];
+const CAPS = ['files', 'pty', 'projects.list', 'projects.select'];
 
 /** Per-test daemon behaviour. */
 let capabilities = CAPS;

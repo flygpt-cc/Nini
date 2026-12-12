@@ -138,7 +138,7 @@ const PROJECTS = [
   { id: 'prj_nini', name: 'nini', path: '/w/nini', sessions: 3 },
   { id: 'prj_other', name: 'other', path: '/w/other', sessions: 0 },
 ];
-const CAPABILITIES = ['files', 'sessions.model', 'projects.list', 'agents.multi'];
+const CAPABILITIES = ['files', 'sessions.model', 'projects.list', 'projects.select', 'agents.multi'];
 
 class FakeWebSocket {
   static instances = [];
@@ -523,7 +523,7 @@ test('6. agent 点击只给说明，不发请求', () => {
   // The click only toasts the note — no store write, no PATCH.
   const contextBar = read('components/ContextBar.tsx');
   assert.match(contextBar, /onClick=\{\(\) => notify\(agent\.note, 'info'\)\}/);
-  assert.doesNotMatch(contextBar, /selectAgent|setSessionAgent|agentSelection/);
+  assert.doesNotMatch(contextBar, /selectAgent\s*\(|setSessionAgent/);
 });
 
 /* -------------------------------------------------------------------------- */
@@ -536,7 +536,7 @@ test('7. 模型 chip 走 PATCH sessions.model，不是 PUT default', async () =>
 
   // The chip is the existing picker, mounted in the bar.
   const contextBar = read('components/ContextBar.tsx');
-  assert.match(contextBar, /\{mode === 'switch' \? \(/);
+  assert.match(contextBar, /mode === 'switch' \? \(/);
   assert.match(contextBar, /<ModelPicker \/>/);
   assert.equal(
     (read('components/AppLayout.tsx').match(/<ModelPicker \/>/g) ?? []).length,

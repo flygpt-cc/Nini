@@ -2293,6 +2293,24 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '切换模型',
     en: 'Switch model',
   },
+  /* T818 — the three engine states. These are the only strings the closed
+   * new-session UI renders; the virtual echo engine deliberately has none. */
+  'engine.nini': {
+    zh: 'Nini 主引擎',
+    en: 'Nini main engine',
+  },
+  'engine.niniTitle': {
+    zh: '内置 Nini 主引擎',
+    en: 'The built-in Nini main engine',
+  },
+  'engine.model.agentManaged': {
+    zh: '模型由该 agent 自己管理',
+    en: 'This agent manages its own model',
+  },
+  'session.create.denied': {
+    zh: '没有新建会话的权限，请联系主机在访客权限里开启。',
+    en: 'You cannot create sessions. Ask the host to enable it in guest permissions.',
+  },
   'context.steerHint': {
     zh: '⏎ 插话 · ⌘/Ctrl+Enter 排队',
     en: '⏎ steer · ⌘/Ctrl+Enter queue',

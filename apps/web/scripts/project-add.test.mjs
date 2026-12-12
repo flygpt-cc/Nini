@@ -83,7 +83,7 @@ rewriteWorkspaceSpecifiers(path.join(buildDir, 'apps'), buildDir);
 /* fixtures                                                                   */
 /* -------------------------------------------------------------------------- */
 
-const CAPS = ['files', 'pty', 'projects.list', 'workspaces'];
+const CAPS = ['files', 'pty', 'projects.list', 'projects.select', 'workspaces'];
 
 /** Server-side state: the project table the two routes share. */
 let projectRows = [];

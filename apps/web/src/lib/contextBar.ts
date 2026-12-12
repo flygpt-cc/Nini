@@ -30,11 +30,18 @@
  */
 
 import type { AgentCatalogue } from './agents';
-import { agentById, agentLabel, agentStateKey, agentTooltip } from './agents';
+import {
+  ECHO_ENGINE,
+  NINI_ENGINE,
+  agentById,
+  agentLabel,
+  agentStateKey,
+  agentTooltip,
+} from './agents';
 import { t } from './i18n';
 import { hasWorkspacesCapability } from './projectAdd';
 import {
-  hasProjectsCapability,
+  canSelectProject,
   projectOfSession,
   sessionHeaderLocation,
   type ProjectEntry,
@@ -74,8 +81,8 @@ export interface ProjectChip {
 /**
  * The project chip's content, or `null` when the chip must not render.
  *
- * `null` is exactly the pre-project console: no `projects.list` capability, no
- * session, or a row nothing can be named from (neither a known project nor a
+ * `null` is exactly the pre-project console: no `projects.select` capability,
+ * no session, or a row nothing can be named from (neither a known project nor a
  * `cwd`). The label reuses {@link sessionHeaderLocation} so the bar and the old
  * header line can never disagree about `项目名 · 相对路径`.
  */
@@ -85,7 +92,7 @@ export function projectChip(input: {
   session: ContextSessionLike | undefined;
 }): ProjectChip | null {
   const { capabilities, projects, session } = input;
-  if (!session || !hasProjectsCapability(capabilities)) return null;
+  if (!session || !canSelectProject(capabilities)) return null;
   const label = sessionHeaderLocation({ capabilities, projects, session });
   if (!label) return null;
   const project = projectOfSession(projects, session);
@@ -408,8 +415,9 @@ export interface AgentChip {
 }
 
 /**
- * The agent chip. Renders for **every** session, whatever the capabilities are:
- * agent 与会话生命周期绑定，隐掉它只会让用户以为 agent 变了。
+ * The agent chip. Renders for **every** session with an engine to name:
+ * agent 与会话生命周期绑定，隐掉它只会让用户以为 agent 变了。T818: an echo
+ * session has no agent, and the built-in engine names itself 「Nini 主引擎」.
  *
  * With a catalogue row the label is the agent name; without one (single-agent
  * daemon, or the id left the catalogue) the raw `session.agent` id stands, and
@@ -418,14 +426,30 @@ export interface AgentChip {
 export function agentChip(input: {
   catalogue: AgentCatalogue | null | undefined;
   session: { agent?: unknown; [key: string]: unknown } | undefined;
+  /** T818 resolved engine; `undefined` keeps the pre-T818 `session.agent` rule. */
+  engine?: string | null;
 }): AgentChip | null {
   const session = input.session;
   if (!session) return null;
+  const engine = input.engine === undefined ? sessionAgentIdOf(session) : input.engine;
+  if (engine === ECHO_ENGINE) return null;
+  if (engine === NINI_ENGINE) {
+    return {
+      id: '',
+      label: t('engine.nini'),
+      title: t('engine.niniTitle'),
+      note: t('context.agent.locked'),
+    };
+  }
   const id = typeof session.agent === 'string' ? session.agent : '';
   const agent = agentById(input.catalogue ?? null, id);
   const label = agent ? agentLabel(agent) : id || t('context.agent.none');
   const title = agent ? agentTooltip(agent, t(agentStateKey(agent))) : t('context.agent.title');
   return { id, label, title, note: t('context.agent.locked') };
+}
+
+function sessionAgentIdOf(session: { agent?: unknown }): string | null {
+  return typeof session.agent === 'string' && session.agent ? session.agent : null;
 }
 
 /* ------------------------------------------------------------- model chip */

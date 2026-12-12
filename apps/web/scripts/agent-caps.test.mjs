@@ -200,7 +200,13 @@ test('sessions.model 缺失时模型 chip 置灰且点击不发 PATCH（源码/�
   assert.match(bar, /<ModelPicker \/>/);
   assert.match(bar, /modelSwitchBlock\(capabilities, agents, session/);
   assert.match(bar, /data-testid="context-model-readonly"/);
-  assert.match(bar, /modelBlock === 'agent' \? t\('context\.model\.agentDisabled'\)/);
+  assert.match(
+    bar,
+    /modelBlock === 'agent'[\s\S]{0,40}t\('context\.model\.agentDisabled'\)/,
+  );
+  // T818: an external agent's model is managed by the agent — the read-only
+  // line says so instead of mounting a picker.
+  assert.match(bar, /t\('engine\.model\.agentManaged'\)/);
   assert.equal(read('lib/i18n.ts').includes("'context.model.agentDisabled'"), true);
 });
 
