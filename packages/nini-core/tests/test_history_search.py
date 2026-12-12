@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from nini_core import EchoProvider, SqliteRuntime, text_turn
+from core_helpers import event_data, event_type, wait_until
+from nini_core import EchoProvider, SqliteRuntime, call, text_turn, tool_turn
 from nini_core.store import MemoryStore, SqliteStore
 from nini_core.tools import HistorySearchTool, ToolContext, default_registry
 
@@ -211,3 +212,40 @@ async def test_tool_search_failure_is_an_empty_answer():
     )
     assert result.ok
     assert json.loads(result.output) == []
+
+
+async def test_history_search_is_auto_allowed_and_stays_session_scoped(tmp_path):
+    """The default (no explicit auto_allow) runtime must not ask for approval.
+
+    This is the unattended/subagent path: a dialog there is a refusal. The tool
+    must complete on its own *and* still return only the current session's rows.
+    """
+    provider = EchoProvider([])
+    workspace = tmp_path / "ws"
+    workspace.mkdir(parents=True, exist_ok=True)
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db",
+        workspace=workspace,
+        provider=provider,
+    )
+    await runtime.start()
+    try:
+        session = await runtime.create_session("owner")
+        other = await runtime.create_session("other")
+        await store_message(runtime.store, "msg_own", session.id, "user", "AUTO-NEEDLE own", "t1")
+        await store_message(runtime.store, "msg_other", other.id, "user", "AUTO-NEEDLE other", "t2")
+        provider.queue(
+            tool_turn(call("history_search", {"query": "AUTO-NEEDLE"})),
+            text_turn("done"),
+        )
+        await runtime.prompt(session.id, "find it")
+        await wait_until(lambda: not runtime.agent.is_running(session.id))
+
+        results = [event for event in await runtime.replay(0) if event_type(event) == "tool.result"]
+        assert results, "the tool must actually have run"
+        payload = event_data(results[-1])
+        assert payload["status"] == "completed", "auto-allow must not produce a denial"
+        items = json.loads(payload["output"])
+        assert [item["message_id"] for item in items] == ["msg_own"]
+    finally:
+        await runtime.stop()

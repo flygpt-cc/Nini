@@ -81,6 +81,34 @@ def test_note_text_is_capped():
     assert len(state["facts"][0]["text"]) == 300
 
 
+def test_facts_storage_cap_keeps_high_hits_and_recent():
+    state = ws()
+    # A recurring fact (30 hits) at the oldest timestamp.
+    for _ in range(30):
+        add_note(state, "facts", "hot-fact", at="2026-01-01T00:00:00+00:00")
+    for index in range(249):
+        at = f"2026-01-02T{index // 60:02d}:{index % 60:02d}:00+00:00"
+        add_note(state, "facts", f"fact-{index:03d}", at=at)
+
+    facts = state["facts"]
+    texts = [entry["text"] for entry in facts]
+    assert len(facts) == 200
+    assert "hot-fact" in texts, "highest hits survives even though it is the oldest"
+    assert "fact-000" not in texts, "the oldest low-value fact is evicted"
+    assert "fact-248" in texts, "the newest fact survives"
+    assert texts.index("hot-fact") < texts.index("fact-248"), "render order stays chronological"
+
+
+def test_next_storage_cap_is_fifty():
+    state = ws()
+    for index in range(60):
+        at = f"2026-01-02T{index // 60:02d}:{index % 60:02d}:00+00:00"
+        add_note(state, "next", f"step-{index:03d}", at=at)
+    assert len(state["next"]) == 50
+    assert state["next"][0]["text"] != "step-000"
+    assert state["next"][-1]["text"] == "step-059"
+
+
 def test_unknown_note_kind_is_rejected():
     with pytest.raises(ValueError):
         add_note(ws(), "process", "nope", at="t1")

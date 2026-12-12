@@ -24,6 +24,25 @@ The ledger is rendered into the system prompt **after** the compaction summary
 (see ``Agent._effective_system``) under :data:`WORKSTATE_HEADER`. It is empty
 for a fresh session, so the block is simply absent then.
 
+Injection timing (deliberate)
+-----------------------------
+The rendered block comes from a **per-turn snapshot**, not from the live
+ledger: observations and ``note`` writes are persisted immediately, but the
+system prompt is frozen at the turn boundary and refreshed at the start of the
+next turn. The trade-off is explicit and intentional:
+
+* **why** — a system prompt that changed on every tool step would break the
+  provider prefix cache for the whole history on every step and would also
+  defeat ADR-0010's "one turn has a byte-identical system prompt" invariant
+  (``tests/test_turn_prefix_cache.py`` and ``tests/test_tail_system_directive.py``
+  pin it). Keeping the prompt fixed for a turn is worth far more than showing a
+  note one step earlier.
+* **cost** — a note written during turn *N* is **not visible to the model in
+  turn N** (including a replay of that turn); it becomes visible in turn *N+1*,
+  after a compaction, or after a restart. This is not a bug: do not "fix" it by
+  reading the live ledger from ``_effective_system`` without reworking the
+  prefix-cache contract as a whole.
+
 Injection budget
 ----------------
 The rendered block is capped at :data:`WORKSTATE_MAX_CHARS` (4 000 characters,
@@ -36,8 +55,11 @@ order so the loss is predictable:
 4. as a last resort the *text* of facts / next is compressed to 200, 120, 80,
    40 and finally 20 characters each.
 
-``facts`` and ``next`` are never dropped: they are the conclusions the model
-cannot cheaply rediscover. Only their prose is shortened.
+``facts`` and ``next`` are never dropped by the *render* budget: they are the
+conclusions the model cannot cheaply rediscover, so only their prose is
+shortened. Storage has its own caps (:data:`FACTS_STORAGE_LIMIT` /
+:data:`NEXT_STORAGE_LIMIT`), applied by ``(hits, at)`` so the most repeated and
+most recent notes win.
 """
 
 from __future__ import annotations
@@ -61,9 +83,15 @@ FILES_RENDER_LIMIT = 10
 COMMANDS_RENDER_LIMIT = 5
 
 #: Storage cap for append-only sections. Beyond it the oldest entry is dropped:
-#: bounded disk, bounded rewrite cost. (Facts/next are exempt — they are the
-#: never-evict conclusions; the render budget shortens them instead.)
+#: bounded disk, bounded rewrite cost. Facts/next have their own, higher-value
+#: caps below (they are the never-evicted conclusions; the render budget
+#: shortens them instead of dropping them).
 STORAGE_LIMIT = 200
+#: `facts` / `next` storage caps. When exceeded, the entries with the lowest
+#: ``(hits, at)`` are dropped first, so a fact that keeps coming back and a
+#: recent next-step survive. The renderer still caps the block at 4 000 chars.
+FACTS_STORAGE_LIMIT = 200
+NEXT_STORAGE_LIMIT = 50
 
 SECTIONS = ("files", "commands", "dead_ends", "facts", "next")
 NOTE_KINDS = ("facts", "dead_ends", "next")
@@ -104,6 +132,26 @@ def _bounded(entries: list[dict[str, Any]]) -> None:
     """Drop the oldest entries of a storage-capped section, in place."""
     if len(entries) > STORAGE_LIMIT:
         del entries[: len(entries) - STORAGE_LIMIT]
+
+
+def _prune_notes(entries: list[dict[str, Any]], limit: int) -> None:
+    """Keep the ``limit`` most valuable notes: highest ``(hits, at)`` first.
+
+    A fact that keeps recurring (high hits) and a recent next-step are the ones
+    worth keeping; "oldest" is the tie-breaker, not the primary key. After the
+    cut the kept entries return to chronological order so the rendered block
+    still reads oldest → newest.
+    """
+    if len(entries) <= limit:
+        return
+    ranked = sorted(
+        enumerate(entries),
+        key=lambda item: (int(item[1].get("hits") or 1), str(item[1].get("at") or ""), item[0]),
+        reverse=True,
+    )
+    kept = [entry for _, entry in ranked[:limit]]
+    kept.sort(key=lambda entry: str(entry.get("at") or ""))
+    entries[:] = kept
 
 
 def _find_path(entries: list[dict[str, Any]], path: str) -> dict[str, Any] | None:
@@ -247,6 +295,10 @@ def add_note(
     if kind == "dead_ends":
         entry["why"] = ""
     entries.append(entry)
+    if kind == "facts":
+        _prune_notes(entries, FACTS_STORAGE_LIMIT)
+    elif kind == "next":
+        _prune_notes(entries, NEXT_STORAGE_LIMIT)
     return True
 
 
@@ -426,9 +478,11 @@ __all__ = [
     "COMMANDS_RENDER_LIMIT",
     "ENTRY_MAX_CHARS",
     "ENV_WORKSTATE_MAX_CHARS",
+    "FACTS_STORAGE_LIMIT",
     "FILES_RENDER_LIMIT",
     "NOTE_KINDS",
     "NOTE_MAX_CHARS",
+    "NEXT_STORAGE_LIMIT",
     "SECTIONS",
     "STORAGE_LIMIT",
     "WORKSTATE_HEADER",
