@@ -62,8 +62,14 @@ def conflict(message: str, *, details: Any = None) -> ApiError:
     return ApiError(409, "conflict", message, details=details)
 
 
-def forbidden(message: str = "path escapes the workspace") -> ApiError:
-    return ApiError(403, "forbidden", message)
+def forbidden(message: str = "path escapes the workspace", *, code: str = "forbidden") -> ApiError:
+    """`403` for a path the caller may not address.
+
+    The historical code is `forbidden` (the text API has always sent it). The
+    binary route (contract §41) documents `path_escape` for the same refusal,
+    so it passes `code=` instead of the daemon growing a second resolver.
+    """
+    return ApiError(403, code, message)
 
 
 def unprocessable(message: str) -> ApiError:
