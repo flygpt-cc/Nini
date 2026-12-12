@@ -5,6 +5,10 @@ Policy (contract v1)
 * ``read`` / ``grep`` / ``glob`` are auto-allowed — no event, no wait. This is the
   configuration layer and it wins over everything else: a tool the config already
   allows never even consults the scope table.
+* ``question`` is auto-allowed as well: asking the *user* a question is not a
+  privileged operation (contract §40), so it must never raise a permission
+  dialog before the decision card. The card itself is governed by
+  :class:`~nini_core.question.QuestionManager`, not by this manager.
 * ``task`` is auto-allowed too: it only *delegates*. The child runs under the same
   manager, so its own ``write`` / ``edit`` / ``bash`` still go through a decision
   — auto-allowing ``task`` does not widen what a child may do, it only stops the
@@ -61,7 +65,7 @@ from ._compat import build_permission_request, new_id, now
 
 log = logging.getLogger("nini_core.permission")
 
-DEFAULT_AUTO_ALLOW = frozenset({"read", "grep", "glob", "task"})
+DEFAULT_AUTO_ALLOW = frozenset({"read", "grep", "glob", "task", "question"})
 DEFAULT_TIMEOUT = 120.0
 
 SCOPES = frozenset({"once", "turn", "session"})

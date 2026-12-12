@@ -621,6 +621,7 @@ class Agent:
         bus: Any,
         store: Store,
         permissions: PermissionManager,
+        questions: Any = None,
         tools: ToolRegistry,
         model: str | None = None,
         provider_router: Any = None,
@@ -669,6 +670,8 @@ class Agent:
         self.bus = bus
         self.store = store
         self.permissions = permissions
+        # Contract §40: the decision-card manager (None in a bare test Agent).
+        self.questions = questions
         self.tools = tools
         self.model = model
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
@@ -2238,6 +2241,7 @@ class Agent:
             subagents=self.subagents,
             request_external=_request_external,
             external_refusals=refusals,
+            questions=self.questions,
             # The skills this turn expanded name their own base directory in the
             # injected text (`dir="…"`, `scripts/…`, `offset=`), so reading it is
             # following instructions, not a new request. Without this the hint was
@@ -3993,6 +3997,12 @@ class Agent:
         ctx: ToolContext,
     ) -> None:
         part_id = new_id("part")
+        # Contract §40: a decision card belongs to this exact tool part, so the
+        # `question` tool (and the REST echo) can carry `tool_call_id` /
+        # `message_id` without guessing. The context is shared per turn; tool
+        # calls run one at a time, so overwriting is safe.
+        ctx.tool_call_id = call.id
+        ctx.message_id = message_id
         tool_meta = {
             "name": call.name,
             "input": call.arguments,
@@ -4254,6 +4264,7 @@ class Agent:
             if message is not None:
                 await self._complete_message(session_id, message, text, Usage(), aborted=True)
         await self._settle_pending_permissions(session_id, reason="aborted")
+        await self._settle_pending_questions(session_id, reason="aborted")
         # ADR-0024 §3: an aborted turn still owns its detached children.
         await self._cancel_detached(session_id)
         await self._set_status(session_id, "idle")
@@ -4320,6 +4331,7 @@ class Agent:
             payload["partial"] = True
         await self.bus.publish("error", session_id, payload)
         await self._settle_pending_permissions(session_id, reason="failed")
+        await self._settle_pending_questions(session_id, reason="failed")
         # ADR-0024 §3: a failed turn still owns its detached children.
         await self._cancel_detached(session_id)
         try:
@@ -4376,6 +4388,47 @@ class Agent:
                     )
             except Exception:  # noqa: BLE001 - one row must not stop the cleanup
                 log.debug("could not settle permission %s", request_id, exc_info=True)
+
+    async def _settle_pending_questions(self, session_id: str, *, reason: str) -> None:
+        """Expire decision cards still waiting when a turn ends abnormally.
+
+        Same reasoning as :meth:`_settle_pending_permissions`: the waiter dies
+        with the turn scope but the stored row would keep a dialog alive. The
+        conditional write makes this a no-op when the waiter already closed it.
+        """
+        try:
+            rows = await self.store.list_questions(session=session_id, status="pending")
+        except Exception:  # noqa: BLE001 - best effort, never fail the turn
+            log.debug("could not list pending questions for %s", session_id, exc_info=True)
+            return
+        for row in rows:
+            request_id = row.get("id")
+            if not request_id:
+                continue
+            answers = [[] for _ in (row.get("questions") or [])]
+            try:
+                changed = await self.store.resolve_question(
+                    request_id,
+                    answers=answers,
+                    by="system",
+                    reason=reason,
+                    status="expired",
+                    resolved_at=iso_now(),
+                )
+                if changed:
+                    await self.bus.publish(
+                        "question.resolved",
+                        session_id,
+                        {
+                            "request_id": request_id,
+                            "answers": answers,
+                            "by": "system",
+                            "tool_call_id": row.get("tool_call_id"),
+                            "reason": reason,
+                        },
+                    )
+            except Exception:  # noqa: BLE001 - one row must not stop the cleanup
+                log.debug("could not settle question %s", request_id, exc_info=True)
 
     async def force_cancel(self, session_id: str) -> bool:
         """Cancel a live turn and force the row idle, whatever the turn says.
@@ -4454,6 +4507,7 @@ class Agent:
         self._pending_user_message.pop(session_id, None)
         self._pending_enqueued_at.pop(session_id, None)
         await self._settle_pending_permissions(session_id, reason="forced_idle")
+        await self._settle_pending_questions(session_id, reason="forced_idle")
         row = await self.store.get_session(session_id)
         if row is None:
             return False

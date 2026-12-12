@@ -56,6 +56,7 @@ from .context import (
 from .errors import (
     NiniError,
     PermissionNotFound,
+    QuestionNotFound,
     QueueFull,
     SessionBusy,
     SessionNotFound,
@@ -69,6 +70,12 @@ from .mcp.manager import McpManager
 from .permission import PermissionManager, normalize_decision
 from .provider import provider_from_env
 from .provider.base import Provider
+from .question import (
+    DEFAULT_QUESTION_TIMEOUT,
+    QuestionManager,
+    normalize_answers,
+    unanswered_answers,
+)
 from .roots import RootSet, project_id, project_row, real_path
 from .skills import Skill, expand_skills, load_skills, referenced_skills, skill_base_dirs
 from .store import SessionBefore, SessionCursor, SqliteStore, Store
@@ -323,6 +330,10 @@ CAPABILITIES = [
     "abort",
     "permissions",
     "permission.scope",
+    # Contract §40: the `question` tool + question.requested/resolved +
+    # GET/POST /api/questions. A client that does not know the bit simply does
+    # not render decision cards (and must not paint the tool part red).
+    "questions",
     "events.replay",
     "tools",
     # Contract §34: reaching the tool-round interval emits `turn.checkpoint` and
@@ -419,6 +430,7 @@ class RuntimeBase:
         replay_limit: int = 5000,
         queue_size: int = 1000,
         permission_timeout: float = 120.0,
+        question_timeout: float = DEFAULT_QUESTION_TIMEOUT,
         auto_allow: set[str] | frozenset[str] | None = None,
         bash_timeout: float = DEFAULT_BASH_TIMEOUT,
         max_output: int = DEFAULT_MAX_OUTPUT,
@@ -482,6 +494,17 @@ class RuntimeBase:
             timeout=permission_timeout,
             auto_allow=auto_allow,
         )
+        # Contract §40: decision cards, parallel to (never inside) the permission
+        # manager. Attendance/loop state is read from the permission manager so
+        # both agree about who can answer without duplicating the state.
+        self.questions = QuestionManager(
+            publish=self.bus.publish,
+            persist_created=self._persist_question,
+            persist_resolved=self._persist_question_decision,
+            timeout=question_timeout,
+            unattended=self.permissions.is_unattended,
+            bypassed=self.permissions.in_bypass,
+        )
         # Workspace identity files (docs/IDENTITY-FILES.md). An explicit
         # `system_prompt` always wins (tests/embedders keep full control); only a
         # caller that passed none gets `<home>/{IDENTITY,SOUL,USER,MEMORY}.md`
@@ -512,6 +535,7 @@ class RuntimeBase:
             bus=self.bus,
             store=store,
             permissions=self.permissions,
+            questions=self.questions,
             tools=self.tools,
             model=self.default_model,
             system_prompt=identity_prompt,
@@ -812,6 +836,27 @@ class RuntimeBase:
     async def _persist_decision(self, request_id: str, decision: str, by: str) -> None:
         await self.store.resolve_permission(request_id, decision, by, iso_now())
 
+    # -- decision-card persistence hooks (contract §40) --------------------
+    async def _persist_question(self, row: dict[str, Any]) -> None:
+        await self.store.insert_question(row)
+
+    async def _persist_question_decision(
+        self,
+        request_id: str,
+        answers: list[list[str]],
+        by: str,
+        reason: str | None,
+        status: str,
+    ) -> bool:
+        return await self.store.resolve_question(
+            request_id,
+            answers=answers,
+            by=by,
+            reason=reason,
+            status=status,
+            resolved_at=iso_now(),
+        )
+
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
         if self._started:
@@ -823,6 +868,11 @@ class RuntimeBase:
         # over an empty reply.
         await self._reconcile_interrupted_turns()
         await self.bus.start()
+        # Contract §40: a card cannot survive the daemon that was showing it.
+        # Mark every pending row expired *and* publish the resolution, so a
+        # client reconnecting after the restart clears the dialog instead of
+        # keeping a card the user can no longer affect.
+        await self._expire_pending_questions()
         if self.mcp is not None:
             # A broken connector is reported in ``mcp.status()``; it must not
             # prevent the runtime (and the built-in tools) from starting.
@@ -1734,6 +1784,7 @@ class RuntimeBase:
             self._take_queue(child_id)
             await self.agent.abort(child_id, wait=True, timeout=5.0)
             self.permissions.clear_session(child_id)
+            self.questions.clear_session(child_id)
             child_uploads[child_id] = await self._session_uploads(child_id)
         # Queued prompts never became rows, so their attachments are collected
         # from the in-memory queue before it is drained (contract §30).
@@ -1744,6 +1795,8 @@ class RuntimeBase:
         await self.agent.abort(session_id, wait=True, timeout=5.0)
         # Contract §23: session scopes die with the session.
         self.permissions.clear_session(session_id)
+        # Contract §40: so do its decision cards (rows are deleted just below).
+        self.questions.clear_session(session_id)
         uploads = await self._session_uploads(session_id)
         for sha256, mime in queued.items():
             uploads.setdefault(sha256, mime)
@@ -3308,6 +3361,13 @@ class RuntimeBase:
                 await self.bus.publish(
                     "queue.cleared", session_id, {"reason": "abort", "items": first_cleared}
                 )
+            # Contract §40: close pending decision cards before the turn is
+            # cancelled. Settling the *rows* first (and publishing) keeps the
+            # resolution exactly-once even if cancellation kills the waiter
+            # before it can announce anything; waking the waiters is then a
+            # no-op write whose only job is to unblock the tool call.
+            await self._settle_pending_questions(session_id, reason="aborted")
+            self.questions.expire_session(session_id, reason="aborted")
             aborted = bool(await self.agent.abort(session_id))
             # Anything enqueued while the turn was unwinding is cancelled too.
             _, second_cleared = self._take_queue(session_id, keep_steers=True)
@@ -3317,6 +3377,7 @@ class RuntimeBase:
             await self.bus.publish(
                 "queue.cleared", session_id, {"reason": "abort", "items": second_cleared}
             )
+        await self._settle_pending_questions(session_id, reason="aborted")
         return {"aborted": aborted, "cleared": first_cleared + second_cleared}
 
     async def force_idle(self, session_id: str) -> dict[str, Any]:
@@ -3378,6 +3439,126 @@ class RuntimeBase:
 
     async def pending_permissions(self, session_id: str | None = None) -> list[dict[str, Any]]:
         return await self.store.list_permissions(session=session_id, status="pending")
+
+    # -- decision cards (contract §40) -------------------------------------
+    async def list_questions(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        """Pending cards of *session* (all sessions when omitted), oldest first."""
+        return await self.store.list_questions(session=session_id, status="pending")
+
+    async def resolve_question(
+        self, request_id: str, answers: Any, by: str = "cli"
+    ) -> dict[str, Any]:
+        """Submit an answer; first submission wins and later ones are no-ops.
+
+        Returns the card row *as stored*. A second submission (or a submission
+        that lost the race with a timeout/abort) answers with the state that is
+        actually stored instead of rewriting it — the REST layer renders that
+        verbatim, so "idempotent" is visible to the client, not just internal.
+        """
+        row = await self.store.get_question(request_id)
+        if row is None:
+            raise QuestionNotFound(request_id)
+        if row.get("status") != "pending":
+            return row  # idempotent: already answered / expired
+        normalized = normalize_answers(answers, row.get("questions") or [])
+        updated = await self.store.resolve_question(
+            request_id,
+            answers=normalized,
+            by=by,
+            reason=None,
+            status="resolved",
+            resolved_at=iso_now(),
+        )
+        if updated:
+            # Announce first, then wake the waiter: the event is what every
+            # other client renders, and the wake makes the model continue. The
+            # waiter itself does NOT publish a user answer (only system ones),
+            # so this is the single resolution event for a submission.
+            await self.bus.publish(
+                "question.resolved",
+                row.get("session"),
+                {
+                    "request_id": request_id,
+                    "answers": normalized,
+                    "by": by,
+                    "tool_call_id": row.get("tool_call_id"),
+                    "reason": None,
+                },
+            )
+            self.questions.resolve(request_id, normalized, by)
+        return await self.store.get_question(request_id) or row
+
+    async def _settle_pending_questions(self, session_id: str, *, reason: str) -> None:
+        """Close every still-pending card of *session* with a system reason."""
+        try:
+            rows = await self.store.list_questions(session=session_id, status="pending")
+        except Exception:  # noqa: BLE001 - best effort, never fail the teardown
+            log.debug("could not list pending questions for %s", session_id, exc_info=True)
+            return
+        for row in rows:
+            request_id = row.get("id")
+            if not request_id:
+                continue
+            try:
+                answers = unanswered_answers(row.get("questions") or [])
+                changed = await self.store.resolve_question(
+                    request_id,
+                    answers=answers,
+                    by="system",
+                    reason=reason,
+                    status="expired",
+                    resolved_at=iso_now(),
+                )
+                if changed:
+                    await self.bus.publish(
+                        "question.resolved",
+                        session_id,
+                        {
+                            "request_id": request_id,
+                            "answers": answers,
+                            "by": "system",
+                            "tool_call_id": row.get("tool_call_id"),
+                            "reason": reason,
+                        },
+                    )
+            except Exception:  # noqa: BLE001 - one row must not stop the cleanup
+                log.debug("could not settle question %s", request_id, exc_info=True)
+
+    async def _expire_pending_questions(self) -> None:
+        """Restart sweep: every card a previous process left pending is expired."""
+        try:
+            rows = await self.store.list_questions(status="pending")
+        except Exception:  # noqa: BLE001 - a boot sweep must not block startup
+            log.warning("could not list pending questions on start", exc_info=True)
+            return
+        for row in rows:
+            request_id = row.get("id")
+            if not request_id:
+                continue
+            try:
+                answers = unanswered_answers(row.get("questions") or [])
+                changed = await self.store.resolve_question(
+                    request_id,
+                    answers=answers,
+                    by="system",
+                    reason="restart",
+                    status="expired",
+                    resolved_at=iso_now(),
+                )
+                if changed:
+                    await self.bus.publish(
+                        "question.resolved",
+                        row.get("session"),
+                        {
+                            "request_id": request_id,
+                            "answers": answers,
+                            "by": "system",
+                            "tool_call_id": row.get("tool_call_id"),
+                            "reason": "restart",
+                        },
+                    )
+            except Exception:  # noqa: BLE001
+                log.debug("could not expire question %s", request_id, exc_info=True)
 
     # -- events ------------------------------------------------------------
     async def replay(self, since: int, limit: int = 5000) -> list[Any]:

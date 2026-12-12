@@ -65,6 +65,12 @@ from .provider import (
     text_turn,
     tool_turn,
 )
+from .question import (
+    QuestionManager,
+    QuestionOutcome,
+    QuestionValidationError,
+    normalize_questions,
+)
 from .roots import RootNotAllowed, RootSet, project_id, project_name
 from .runtime import RuntimeBase, SqliteRuntime
 from .skills import Skill, expand_skills, load_skills, parse_frontmatter
@@ -106,6 +112,10 @@ __all__ = [
     "PermissionNotFound",
     "PermissionOutcome",
     "Provider",
+    "QuestionManager",
+    "QuestionOutcome",
+    "QuestionValidationError",
+    "normalize_questions",
     "ProviderFailure",
     "ReasoningDelta",
     "Retried",

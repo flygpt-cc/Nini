@@ -118,6 +118,26 @@ class PermissionRequest(BaseModel):
         return iso(value) if value else None
 
 
+class QuestionRequest(BaseModel):
+    """In-memory decision card of the stub runtime (contract §40)."""
+
+    id: str
+    session: str
+    message_id: str | None = None
+    tool_call_id: str | None = None
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=now)
+    expires_at: datetime | None = None
+    status: str = "pending"
+    answers: list[list[str]] | None = None
+    by: str | None = None
+    reason: str | None = None
+
+    @field_serializer("created_at", "expires_at")
+    def _ts(self, value: datetime | None) -> str | None:
+        return iso(value) if value else None
+
+
 def envelope(
     seq: int,
     type_: str,

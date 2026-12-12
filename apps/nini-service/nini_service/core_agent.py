@@ -577,6 +577,25 @@ class CoreAgentRuntime:
         except LookupError:
             raise KeyError(request_id) from None
 
+    async def list_questions(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        """Pending decision cards (contract §40); empty when the runtime has none."""
+        lister = getattr(self.runtime, "list_questions", None)
+        if not callable(lister):
+            return []
+        return await lister(session_id)
+
+    async def resolve_question(
+        self, request_id: str, answers: list[list[str]], by: str = "cli"
+    ) -> dict[str, Any]:
+        """Same 404 translation as :meth:`resolve_permission` (KeyError ⇒ 404)."""
+        resolver = getattr(self.runtime, "resolve_question", None)
+        if not callable(resolver):
+            raise KeyError(request_id)
+        try:
+            return await resolver(request_id, answers, by)
+        except LookupError:
+            raise KeyError(request_id) from None
+
 
 def _safe_info(runtime: Any) -> dict[str, Any]:
     try:

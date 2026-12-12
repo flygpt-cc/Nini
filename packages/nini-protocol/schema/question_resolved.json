@@ -1,0 +1,67 @@
+{
+  "additionalProperties": true,
+  "description": "``question.resolved`` payload (contract §40).\n\n``answers`` is per question: ``answers[i]`` are the labels picked for\nquestion *i*; ``[]`` means unanswered. A timeout / abort / restart closes the\ncard with every list empty, ``by=\"system\"`` and a ``reason`` that says why —\nthe *tool* still answers ``ok=true`` (the turn continues); only a human\nrefusal would ever be an error, and this system has none.",
+  "properties": {
+    "answers": {
+      "items": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "title": "Answers",
+      "type": "array"
+    },
+    "by": {
+      "enum": [
+        "cli",
+        "web",
+        "mobile",
+        "system"
+      ],
+      "title": "By",
+      "type": "string"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "timeout",
+            "no_channel",
+            "aborted",
+            "restart",
+            "loop"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reason"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "tool_call_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tool Call Id"
+    }
+  },
+  "required": [
+    "request_id",
+    "by"
+  ],
+  "title": "QuestionResolved",
+  "type": "object"
+}

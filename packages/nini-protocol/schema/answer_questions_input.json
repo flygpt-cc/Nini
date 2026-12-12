@@ -1,0 +1,28 @@
+{
+  "additionalProperties": true,
+  "description": "``POST /api/questions/{id}`` body (contract §40).\n\n``answers[i]`` is the list of labels picked for question *i*; an empty list\nmeans \"not answered\". A hand-typed reply travels verbatim as an extra entry\nof that question's list (it may contain no label at all). ``by`` attributes\nthe answer to the client that sent it.",
+  "properties": {
+    "answers": {
+      "items": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "title": "Answers",
+      "type": "array"
+    },
+    "by": {
+      "default": "cli",
+      "enum": [
+        "cli",
+        "web",
+        "mobile"
+      ],
+      "title": "By",
+      "type": "string"
+    }
+  },
+  "title": "AnswerQuestionsInput",
+  "type": "object"
+}

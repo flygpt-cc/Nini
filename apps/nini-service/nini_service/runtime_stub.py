@@ -29,6 +29,7 @@ from nini_service.models import (
     Message,
     Part,
     PermissionRequest,
+    QuestionRequest,
     Session,
     dump,
     dump_message,
@@ -179,6 +180,8 @@ class MemoryRuntime:
         self._permissions: dict[str, PermissionRequest] = {}
         self._decisions: dict[str, str] = {}
         self._deciders: dict[str, str] = {}
+        # Decision cards (contract §40), keyed by `qst_…`.
+        self._questions: dict[str, QuestionRequest] = {}
         # (session, client_request_id) -> {message_id, body_hash, expires_at}
         self._prompt_keys: dict[tuple[str, str], dict[str, Any]] = {}
         # Contract §28: in-process FIFO per session (+ idempotent queue ids).
@@ -536,6 +539,10 @@ class MemoryRuntime:
         self._task_started.pop(session_id, None)
         self._sessions.pop(session_id, None)
         self._messages.pop(session_id, None)
+        for qid in [
+            qid for qid, request in self._questions.items() if request.session == session_id
+        ]:
+            self._questions.pop(qid, None)
 
     async def publish_subagents(self, parent_id: str) -> dict[str, Any]:
         """Emit `session.subagents` for a parent (contract §33)."""
@@ -1097,6 +1104,100 @@ class MemoryRuntime:
             "decision": decision,
             "by": by,
         }
+
+    # -------------------------------------------------------------- questions
+    @staticmethod
+    def _question_view(request: QuestionRequest) -> dict[str, Any]:
+        return {
+            "id": request.id,
+            "session": request.session,
+            "tool_call_id": request.tool_call_id,
+            "created_at": iso(request.created_at),
+            "expires_at": iso(request.expires_at) if request.expires_at else None,
+            "questions": request.questions,
+        }
+
+    def _question_state(self, request: QuestionRequest) -> dict[str, Any]:
+        """Internal row the route renders after a submission (status + echo)."""
+        return {
+            **self._question_view(request),
+            "status": request.status,
+            "answers": request.answers,
+            "by": request.by,
+            "reason": request.reason,
+            "message_id": request.message_id,
+        }
+
+    async def create_question(
+        self,
+        session_id: str,
+        questions: list[dict[str, Any]],
+        *,
+        tool_call_id: str | None = None,
+        message_id: str | None = None,
+    ) -> QuestionRequest:
+        """Open a decision card (test/demo hook; there is no model in the stub)."""
+        try:
+            from nini_core.question import normalize_questions
+
+            questions = normalize_questions(questions)
+        except ImportError:  # pragma: no cover - stub must boot without nini-core
+            pass
+        request = QuestionRequest(
+            id=_new_id("qst"),
+            session=session_id,
+            message_id=message_id,
+            tool_call_id=tool_call_id,
+            questions=questions,
+        )
+        self._questions[request.id] = request
+        await self._emit(
+            "question.requested",
+            session_id,
+            {"request": self._question_view(request)},
+        )
+        return request
+
+    async def list_questions(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        rows = [
+            request
+            for request in self._questions.values()
+            if request.status == "pending" and (session_id is None or request.session == session_id)
+        ]
+        rows.sort(key=lambda request: (request.created_at, request.id))
+        return [self._question_view(request) for request in rows]
+
+    async def resolve_question(
+        self, request_id: str, answers: list[list[str]], by: str = "cli"
+    ) -> dict[str, Any]:
+        """Answer once; a duplicate reads back the stored answer (contract §40)."""
+        request = self._questions.get(request_id)
+        if request is None:
+            raise LookupError(f"unknown question {request_id}")
+        if request.status != "pending":
+            return self._question_state(request)
+        if by not in {"cli", "web", "mobile"}:
+            by = "cli"
+        normalized: list[list[str]] = []
+        for index, item in enumerate(answers or []):
+            if not isinstance(item, list) or any(not isinstance(entry, str) for entry in item):
+                raise ValueError(f"answers[{index}] must be an array of strings")
+            normalized.append([str(entry) for entry in item])
+        while len(normalized) < len(request.questions):
+            normalized.append([])
+        request.status = "resolved"
+        request.answers = normalized[: len(request.questions)]
+        request.by = by
+        request.reason = None
+        payload = {
+            "request_id": request.id,
+            "answers": request.answers,
+            "by": by,
+            "tool_call_id": request.tool_call_id,
+            "reason": None,
+        }
+        await self._emit("question.resolved", request.session, payload)
+        return self._question_state(request)
 
     # ------------------------------------------------------------------ events
     async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]:

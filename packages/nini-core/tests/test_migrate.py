@@ -162,8 +162,8 @@ async def test_v3_database_upgrades_to_v5_in_place(tmp_path: Path) -> None:
     store = SqliteStore(db)
     await store.open()
     try:
-        assert SCHEMA_VERSION == 10
-        assert await store.schema_version() == 10
+        assert SCHEMA_VERSION == 11
+        assert await store.schema_version() == 11
         row = await store.get_session("ses_old")
         assert row is not None and row["project_id"] is None
     finally:
@@ -264,8 +264,8 @@ async def test_v6_database_upgrades_to_v7_adding_parts_index(tmp_path: Path) -> 
     store = SqliteStore(db)
     await store.open()
     try:
-        assert SCHEMA_VERSION == 10
-        assert await store.schema_version() == 10
+        assert SCHEMA_VERSION == 11
+        assert await store.schema_version() == 11
         cursor = await store.db.execute("PRAGMA index_list(parts)")
         named = [row[1] for row in await cursor.fetchall() if row[1] == "idx_parts_session_type"]
         assert named == ["idx_parts_session_type"]  # exists exactly once
@@ -274,18 +274,42 @@ async def test_v6_database_upgrades_to_v7_adding_parts_index(tmp_path: Path) -> 
 
     assert read_rows(db, "SELECT COUNT(*) FROM parts")[0][0] == before_parts
     assert read_rows(db, "SELECT COUNT(*) FROM sessions")[0][0] == before_sessions
-    assert read_rows(db, "PRAGMA user_version")[0][0] == 10
+    assert read_rows(db, "PRAGMA user_version")[0][0] == 11
 
     # Second open of an already-current file neither re-stamps nor duplicates the index.
     again = SqliteStore(db)
     await again.open()
     try:
-        assert await again.schema_version() == 10
+        assert await again.schema_version() == 11
         cursor = await again.db.execute("PRAGMA index_list(parts)")
         names = [row[1] for row in await cursor.fetchall()]
         assert names.count("idx_parts_session_type") == 1
     finally:
         await again.close()
+
+
+async def test_v10_database_upgrades_to_v11_adding_questions_table(tmp_path: Path) -> None:
+    """v10→v11 is additive: the decision-card table appears, rows are untouched."""
+    db = create_db(
+        tmp_path / "v10.db",
+        version=10,
+        sessions=(session("ses_old", updated="2026-01-01T00:00:00+00:00"),),
+    )
+    before = read_rows(db, "SELECT COUNT(*) FROM sessions")[0][0]
+    assert read_rows(db, "PRAGMA user_version")[0][0] == 10
+
+    store = SqliteStore(db)
+    await store.open()
+    try:
+        tables = {
+            name for (name,) in read_rows(db, "SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "questions" in tables
+        assert await store.list_questions() == []
+        assert read_rows(db, "SELECT COUNT(*) FROM sessions")[0][0] == before
+        assert await store.schema_version() == 11
+    finally:
+        await store.close()
 
 
 async def test_tool_count_query_uses_parts_session_type_index(tmp_path: Path) -> None:

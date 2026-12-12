@@ -1,0 +1,122 @@
+{
+  "$defs": {
+    "QuestionOption": {
+      "additionalProperties": true,
+      "description": "One selectable line of a decision card (contract §40).\n\n``label`` is what the user picks (1–5 words); ``description`` explains the\nconsequence. The client appends a \"type your own\" entry itself, so the model\nnever adds an ``Other`` option.",
+      "properties": {
+        "description": {
+          "maxLength": 300,
+          "title": "Description",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "description"
+      ],
+      "title": "QuestionOption",
+      "type": "object"
+    },
+    "QuestionPrompt": {
+      "additionalProperties": true,
+      "description": "One question of a decision card (contract §40).\n\n``multiple`` allows several labels; a single-select question is answered by\nthe first click. ``header`` is the极短 label the client renders on the tab.",
+      "properties": {
+        "header": {
+          "maxLength": 30,
+          "minLength": 1,
+          "title": "Header",
+          "type": "string"
+        },
+        "multiple": {
+          "default": false,
+          "title": "Multiple",
+          "type": "boolean"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "title": "Options",
+          "type": "array"
+        },
+        "question": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "header",
+        "options"
+      ],
+      "title": "QuestionPrompt",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``question.requested.request`` / ``GET /api/questions`` item (contract §40).",
+  "properties": {
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "expires_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expires At"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "questions": {
+      "items": {
+        "$ref": "#/$defs/QuestionPrompt"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "title": "Questions",
+      "type": "array"
+    },
+    "session": {
+      "title": "Session",
+      "type": "string"
+    },
+    "tool_call_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tool Call Id"
+    }
+  },
+  "required": [
+    "id",
+    "session",
+    "questions"
+  ],
+  "title": "QuestionRequest",
+  "type": "object"
+}

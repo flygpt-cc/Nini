@@ -13,6 +13,7 @@ from nini_protocol import (
     KNOWN_EVENT_TYPES,
     PARAMETERIZED_MODELS,
     PROTOCOL_VERSION,
+    AnswerQuestionsInput,
     Attachment,
     ClientKind,
     CompactionUsageData,
@@ -54,6 +55,11 @@ from nini_protocol import (
     PtyCreateResult,
     PtyDataData,
     PtyExitData,
+    QuestionOption,
+    QuestionPrompt,
+    QuestionRequest,
+    QuestionRequestedData,
+    QuestionResolved,
     ResolvePermissionInput,
     ResyncRequiredData,
     ServerHeartbeatData,
@@ -111,6 +117,8 @@ def test_event_catalogue_covers_every_contract_type() -> None:
         "tool.result",
         "permission.requested",
         "permission.resolved",
+        "question.requested",
+        "question.resolved",
         "pty.data",
         "pty.exit",
         "file.changed",
@@ -743,6 +751,38 @@ def _samples() -> dict[str, BaseModel]:
         "PromptInput": PromptInput(text="hi"),
         "PromptResult": PromptResult(message_id="m"),
         "ResolvePermissionInput": ResolvePermissionInput(decision="allow"),
+        "QuestionOption": QuestionOption(label="A", description="the first"),
+        "QuestionPrompt": QuestionPrompt(
+            question="Which?", header="pick", options=[QuestionOption(label="A", description="")]
+        ),
+        "QuestionRequest": QuestionRequest(
+            id="qst_1",
+            session="ses_1",
+            questions=[
+                QuestionPrompt(
+                    question="Which?",
+                    header="pick",
+                    options=[QuestionOption(label="A", description="")],
+                )
+            ],
+        ),
+        "QuestionRequestedData": QuestionRequestedData(
+            request=QuestionRequest(
+                id="qst_1",
+                session="ses_1",
+                questions=[
+                    QuestionPrompt(
+                        question="Which?",
+                        header="pick",
+                        options=[QuestionOption(label="A", description="")],
+                    )
+                ],
+            )
+        ),
+        "QuestionResolved": QuestionResolved(
+            request_id="qst_1", answers=[["A"]], by="web", tool_call_id="call_1"
+        ),
+        "AnswerQuestionsInput": AnswerQuestionsInput(answers=[["A"]], by="web"),
         "FileNode": FileNode(name="a", path="a", type="file"),
         "FileTree": FileTree(),
         "FileContent": FileContent(path="a", content="c", hash="h"),

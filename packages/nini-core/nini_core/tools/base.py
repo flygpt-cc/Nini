@@ -73,6 +73,16 @@ class ToolContext:
     #: The session this turn belongs to. Required by `task` (a subagent needs a
     #: parent to hang off and a depth to inherit); every other tool ignores it.
     session_id: str | None = None
+    #: The assistant message this tool call belongs to, and the model's own
+    #: call id (``call_…``). `question` forwards both so the decision card joins
+    #: the exact tool part it came from (contract §40).
+    message_id: str | None = None
+    tool_call_id: str | None = None
+    #: The runtime's decision-card manager (contract §40). Typed as ``Any`` for
+    #: the same import-graph reason as ``subagents``: ``tools/`` sits at the
+    #: bottom and must not import the runtime. ``None`` means "no channel to a
+    #: person" — `question` answers ``question_unavailable`` rather than hang.
+    questions: Any = None
     #: The `task` tool's door to the runtime (ADR-0020 "agent as tool").
     #:
     #: Typed as ``Any`` on purpose: this module is the bottom of the import

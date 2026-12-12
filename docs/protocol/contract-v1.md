@@ -1736,3 +1736,141 @@ daemon（没有这四个路由），客户端保持自己的本地列表，不�
 - 字段只在上述两个读路径上；`GET /api/sessions` 的列表项不带 `truncated`（列表本身用
   `has_more` / `next_before` 描述分页，§27）。
 
+
+## 40. 决策卡（`question`，增量，向后兼容）
+
+agent 需要「只有用户知道/能决定」的信息时（选方案、选名字、二选一），通过 `question`
+工具向用户提问；用户答完，回合带着答案继续跑。它**不是**权限系统：问用户不是特权操作，
+所以 `question` 进 `DEFAULT_AUTO_ALLOW`，不会先弹审批框再弹决策卡。
+
+### 40.1 工具与 schema
+
+```jsonc
+// name = "question"（对齐 opencode 的 question 工具语义）
+{
+  "type": "object",
+  "properties": {
+    "questions": {
+      "type": "array", "minItems": 1, "maxItems": 8,
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": {"type": "string", "maxLength": 500},
+          "header":   {"type": "string", "maxLength": 30},
+          "options":  {"type": "array", "minItems": 1, "maxItems": 20,
+            "items": {"type": "object",
+              "properties": {"label": {"type": "string", "maxLength": 120},
+                             "description": {"type": "string", "maxLength": 300}},
+              "required": ["label", "description"]}},
+          "multiple": {"type": "boolean"}
+        },
+        "required": ["question", "header", "options"]
+      }
+    }
+  },
+  "required": ["questions"]
+}
+```
+
+- `header` 是极短标签（≤30 字符）；`label` 1–5 个词，推荐项放第一个并在 label 里带
+  `(Recommended)`。
+- 客户端自动追加「自己输入」入口；模型**不得**自己加 `Other` / 自定义选项。
+- 工具没有 300s 通用上限（`deadline_s = null`）：等人可以合法地久一点，超时由 40.5
+  的 1800s 规则统一处理。
+
+### 40.2 数据模型
+
+```jsonc
+Request = {
+  "id": "qst_<rand>",
+  "session": "ses_…",
+  "tool_call_id": "call_…" | null,
+  "created_at": ISO8601,
+  "expires_at": ISO8601 | null,
+  "questions": [ {"question": str, "header": str,
+                  "options": [{"label": str, "description": str}],
+                  "multiple": bool} ]
+}
+```
+
+`answers` 是逐题数组：`answers[i]` = 第 i 题被选中的 label 列表；空数组 = 这题没答。
+用户手打的自由文本由客户端原样 append 到该题数组（可以不含任何 label，只有一段文本）。
+
+### 40.3 事件
+
+```jsonc
+// question.requested
+{ "request": Request }
+
+// question.resolved
+{ "request_id": str, "answers": string[][],
+  "by": "cli" | "web" | "mobile" | "system",
+  "tool_call_id": str | null,
+  "reason": "timeout" | "no_channel" | "aborted" | "restart" | "loop" | null }
+```
+
+`question.resolved` 是**恰好一条**（首答者胜）：重复提交、abort 扫尾、超时自动收口
+都不会再发第二条。
+
+### 40.4 REST
+
+```jsonc
+// GET /api/questions?session=<ses_…>
+{ "questions": [Request…] }              // 只返回 pending，按 created_at 升序
+
+// POST /api/questions/{id}
+// body = { "answers": string[][], "by": "cli" | "web" | "mobile" }
+{ "ok": true, "request_id": str,
+  "status": "resolved" | "expired",
+  "answers": string[][], "by": str, "tool_call_id": str | null }
+```
+
+- **幂等、先到先得**：第二次提交返回已存的那一份（不改写、不 `409`）。
+- 未知 id → `404 code=unknown_question`。
+- `answers` 形状非法（不是“数组的数组的字符串”）→ `400 code=bad_answers`。
+- `by` 只收 `cli|web|mobile`；`system` 不能由客户端声明。
+
+### 40.5 超时 / 无人值守 / 中断（口径统一）
+
+- **默认 1800s（30 分钟）**：到期 auto-resolve，answers 全空，`reason="timeout"`，
+  回合**继续**（工具返回 `Unanswered`），绝不让 turn 挂死。
+- **子代理（unattended）或 `/loop` bypass**：**立即**返回，`reason="no_channel"` /
+  `"loop"`，不阻塞、不落 pending 行。
+- **abort**：该会话所有 pending 立刻 resolve，`reason="aborted"`。
+- **daemon 重启**：pending 标 `expired`，`reason="restart"`，并补发 `question.resolved`，
+  让重连的客户端清掉已经无法回答的卡。
+
+### 40.6 工具返回（给模型看）
+
+`ok = true` —— 用户没答**不是**工具错误，不许把 turn 弄红：
+
+```text
+output = User has answered your questions: "<q1>"="<a1, a2>", "<q2>"="Unanswered". You can now continue with the user's answers in mind.
+meta   = { "answers": string[][], "reason": null | "timeout" | "no_channel" | "loop" | "aborted" }
+```
+
+未回答的那题写 `"Unanswered"`，`meta.reason` 写明原因（`restart` 只出现在事件里，
+不会出现在工具返回，因为重启后没有在等的工具调用）。
+
+### 40.7 能力位
+
+`"questions"` 进 `GET /api/info.capabilities`（runtime 真的能服务时才声明）。
+
+### 40.8 交互口径（三端一致）
+
+- 单题单选用**点击即提交**（选中即答案）；多选要「确认」按钮；都提供「自己输入」。
+- 多个待答按到达顺序排队，先展示最早的一条，显示 `1/2` 之类计数。
+- 卡片位置 = 对话流里该 tool 调用所在处（内联），并提供一个「N 个问题待回答」的重开
+  入口，防止用户滚走后再也找不到。
+- Esc / 关闭 = 只是收起，**不提交任何答案**（pending 保持）。
+
+### 40.9 兼容矩阵
+
+| 组合 | 行为 |
+| --- | --- |
+| 新客户端 + 新 daemon | 完整决策卡：内联卡片、`question.requested/resolved`、REST 兜底 |
+| 老客户端 + 新 daemon | 不认 `questions` 能力位 → 不渲染卡片 UI；`question` 的 tool part 按普通 tool 处理，**不得显示为错误**；用户仍可通过 REST 回答 |
+| 新客户端 + 老 daemon | `/api/info` 没有 `questions` → 不渲染卡片相关 UI，不把 tool part 当错误；不调用 `GET/POST /api/questions` |
+| 单 agent / adapter / router | 能力位只有在该 runtime 真能服务时才出现；不出现即按老 daemon 处理 |
+
+未知事件类型仍按 §7 容忍（`Event.known == false`），新增事件不改既有事件形状。
