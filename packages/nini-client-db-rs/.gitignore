@@ -1,2 +1,8 @@
 /target
-Cargo.lock
+
+# `Cargo.lock` is committed on purpose — do not add it back here.
+# This crate is not a workspace member, so it needs its own lock, and CI builds it
+# with `cargo test --locked --manifest-path packages/nini-client-db-rs/Cargo.toml`
+# (`.github/workflows/ci.yml`, macOS + Windows). Without a tracked lock, `--locked`
+# refuses to create one and the desktop job goes red. `apps/desktop/src-tauri/
+# Cargo.lock` is tracked for the same reason; this line came from `cargo new --lib`.
