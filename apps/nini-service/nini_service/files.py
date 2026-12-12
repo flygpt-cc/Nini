@@ -394,6 +394,10 @@ class FileService:
         the daemon's private home, a non-regular file, and the 10 MiB preview
         ceiling. Nothing is read here — the caller streams `RawFile.stream()`.
         """
+        # A NUL byte cannot name anything on POSIX and would make `resolve()`/
+        # `stat()` raise a raw ValueError (a 500) instead of a client error.
+        if path and "\x00" in path:
+            raise bad_request("path contains a NUL byte", code="bad_path")
         target = self.resolve(path, code="path_escape")
         if self.is_private(target):
             raise forbidden(

@@ -262,8 +262,43 @@ def test_directory_is_400_not_a_file(client: TestClient) -> None:
         assert response.json()["code"] == "not_a_file"
 
 
+# ---------------------------------------------------------------------- HEAD
+def test_head_has_the_get_headers_and_no_body(client: TestClient, media: Path) -> None:
+    """RFC 9110 §9.3.2: HEAD == GET headers, zero body.
+
+    Both clients probe `Accept-Ranges` with HEAD before enabling the seek bar
+    (mobile T796, web T797), so a 405 here reads as "cannot seek".
+    """
+    response = client.head("/api/files/raw", params={"path": "shot.png"})
+    assert response.status_code == 200, response.text
+    assert response.content == b""
+    assert response.headers["content-type"] == "image/png"
+    assert response.headers["content-length"] == str(len(PNG))
+    assert response.headers["etag"] == etag_of(media)
+    assert response.headers["cache-control"] == "private, max-age=0, must-revalidate"
+    assert response.headers["accept-ranges"] == "bytes"
+
+
+def test_head_if_none_match_is_304(client: TestClient, media: Path) -> None:
+    response = client.head(
+        "/api/files/raw", params={"path": "shot.png"}, headers={"If-None-Match": etag_of(media)}
+    )
+    assert response.status_code == 304
+    assert response.content == b""
+    assert response.headers["etag"] == etag_of(media)
+
+
+@pytest.mark.parametrize("header", ["bytes=2-5", "bytes=999-1000", "bytes=abc-def"])
+def test_head_ignores_range_and_never_416(client: TestClient, media: Path, header: str) -> None:
+    """RFC 9110 §14.2: Range on HEAD is optional; ignoring it must not break."""
+    response = client.head("/api/files/raw", params={"path": "shot.png"}, headers={"Range": header})
+    assert response.status_code == 200, header
+    assert response.content == b""
+    assert response.headers["content-length"] == str(len(PNG))
+
+
 # --------------------------------------------------------- read-only surface
-@pytest.mark.parametrize("method", ["post", "put", "patch", "delete", "head"])
+@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
 def test_every_non_get_method_is_405(client: TestClient, workspace: Path, method: str) -> None:
     kwargs = (
         {"json": {"path": "new.png", "content": "x"}} if method in {"post", "put", "patch"} else {}
@@ -271,6 +306,12 @@ def test_every_non_get_method_is_405(client: TestClient, workspace: Path, method
     response = getattr(client, method)("/api/files/raw", params={"path": "new.png"}, **kwargs)
     assert response.status_code == 405, method
     assert (workspace / "new.png").exists() is False
+
+
+def test_nul_byte_in_path_is_400_bad_path(client: TestClient) -> None:
+    response = client.get("/api/files/raw", params={"path": "sh\x00ot.png"})
+    assert response.status_code == 400
+    assert response.json()["code"] == "bad_path"
 
 
 def test_capability_bit_is_advertised(client: TestClient) -> None:

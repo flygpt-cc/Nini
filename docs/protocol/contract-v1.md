@@ -1890,7 +1890,7 @@ If-None-Match: "<etag>"        # 可选
 ```
 
 - `path` 必填，相对路径按 `root`（缺省 = daemon workspace）解析；绝对路径必须落在同一个
-  根里。只读：**没有写方法，也不列目录**。
+  根里。只读：**只有 `GET` 与 `HEAD`**，没有写方法，也不列目录。
 - 根校验与 `/files/tree|content|search` **完全同一套**（§R2.1）：`workspace ∪ projects.path`，
   外加 `session=<id>` 时该会话的 `cwd`。不新增第二套允许列表。
 
@@ -1908,6 +1908,12 @@ If-None-Match: "<etag>"        # 可选
 `webp→image/webp`、`gif→image/gif`、`pdf→application/pdf`、`mp3→audio/mpeg`、
 `m4a→audio/mp4`、`wav→audio/wav`、`mp4→video/mp4`、`srt→application/x-subrip`。
 
+`HEAD` 与 `GET` **返回完全相同的头**（含 `Content-Type` / `Content-Length` /
+`ETag` / `Cache-Control` / `Accept-Ranges`），**body 为空**，状态 `200`；`If-None-Match`
+命中时同样 `304` + 无 body。RFC 9110 §9.3.2 要求通用服务器对任何 GET 资源支持 HEAD，
+客户端也**可以（并且应该）用 `HEAD` 探测 `Accept-Ranges`** 来决定进度条能否拖动——
+这是移动端与 Web 端媒体播放器的标准做法，见 §41.2。
+
 ### 41.2 Range（音频/视频拖动的前提）
 
 - 支持单个区间：`bytes=a-b`、`bytes=a-`（到文件尾）、`bytes=-n`（最后 n 字节）。
@@ -1918,6 +1924,9 @@ If-None-Match: "<etag>"        # 可选
   （`code: "range_not_satisfiable"`）。不可满足包括：起点 ≥ 文件大小、`a > b`、非数字、
   `bytes=-0`、空区间、**多区间（`,`）**——daemon 不合并多区间，客户端应自己拆成单区间重试。
 - 请求头缺失或为空 → `200` 整文件。`If-Range` 不实现：带 `Range` 一律按区间处理。
+- **`HEAD` 上的 `Range` 被忽略**（RFC 9110 §14.2 允许）：`HEAD` 永远 `200` + 全量
+  `Content-Length`，**不会** `206`，也**不会** `416`。这样「先 HEAD 探能力、再带 Range 取
+  数据」的两步客户端不会因为探针的参数被判成不支持拖动。
 
 ### 41.3 重校验（304）
 
@@ -1930,11 +1939,12 @@ If-None-Match: "<etag>"        # 可选
 
 | 状态 | `code` | 场景 |
 | --- | --- | --- |
+| 400 | `bad_path` | `path` 含 NUL 字节（纯防御：这种路径在 POSIX 上无法表示，不能让它变成 500） |
 | 400 | `not_a_file` | `path` 指向目录（或 fifo/socket 等没有字节的东西） |
 | 403 | `path_escape` | `../` / 绝对路径越出根；符号链接指向根外；**daemon 私有目录**（`$NINI_HOME` 与默认 `~/.nini`，即使被注册成 project 也不给） |
 | 403 | `root_not_allowed` | `root=` 不在 `workspace ∪ projects.path ∪ 会话 cwd` 里（与其它文件接口一致） |
 | 404 | `not_found` | 文件不存在（私有目录里的路径也先被 403 拦下，不泄露存在性） |
-| 405 | — | 任何非 GET 方法，`HEAD` 也算（只有 GET 一种方法；响应带 `Allow: GET`） |
+| 405 | — | `GET`/`HEAD` 以外的方法（`POST`/`PUT`/`DELETE`/`PATCH`/…）；响应带 `Allow: GET, HEAD` |
 | 413 | `file_too_large` | 文件 > 10 MiB（`details: {size, limit}`）；刚好 10 MiB 允许 |
 | 416 | `range_not_satisfiable` | 见 §41.2 |
 
@@ -1946,8 +1956,8 @@ If-None-Match: "<etag>"        # 可选
 
 ### 41.6 安全边界（逐条）
 
-- **只读**：只有 `GET`；`POST`/`PUT`/`DELETE`/`PATCH`/`HEAD` 一律 405，不创建、不修改、
-  不列目录。
+- **只读**：只有 `GET`/`HEAD`；`POST`/`PUT`/`DELETE`/`PATCH` 一律 405，不创建、不修改、
+  不列目录。`HEAD` 是只读探针，语义等同 GET 的头部（§41.1）。
 - **私有目录**：daemon 自己的状态目录（`token`、`nini.db`、`uploads/`）**一律拒绝**，这是
   硬边界，注册成 project 也不解除。
 - **符号链接**：先 `realpath` 再判包含，指向根外的链接与 `../` 同为 `403 path_escape`。

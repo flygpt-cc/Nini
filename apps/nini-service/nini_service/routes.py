@@ -2879,7 +2879,7 @@ def _etag_matches(header: str | None, etag: str) -> bool:
     return False
 
 
-@router.get("/files/raw")
+@router.api_route("/files/raw", methods=["GET", "HEAD"])
 async def file_raw(
     request: Request,
     path: str,
@@ -2898,6 +2898,11 @@ async def file_raw(
     i.e. exactly what `/files/tree|content|search` use; `FileService.raw()`
     reuses `resolve()` for containment. There is no write method and no listing:
     a directory is `400 not_a_file`.
+
+    `HEAD` is served with exactly the GET headers and no body (RFC 9110 §9.3.2):
+    both clients probe `Accept-Ranges` with `HEAD` to decide whether the seek
+    bar is draggable, so a 405 here would look like "this server cannot seek"
+    even though every Range request succeeds.
     """
     item = (await _files_of(request, root, session)).raw(path)
     validators = {
@@ -2910,6 +2915,11 @@ async def file_raw(
     if _etag_matches(request.headers.get("if-none-match"), item.etag):
         return Response(status_code=304, headers=validators)
     headers = {**validators, "Content-Length": str(item.size)}
+    if request.method == "HEAD":
+        # RFC 9110 §14.2: `Range` on a HEAD is optional and may be ignored —
+        # never 206 and never 416, just the full-entity length. A probe must not
+        # be able to make the client think the file is unseekable.
+        return Response(status_code=200, media_type=item.media_type, headers=headers)
     try:
         span = parse_byte_range(request.headers.get("range"), item.size)
     except RangeNotSatisfiable:
