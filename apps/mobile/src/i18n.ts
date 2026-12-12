@@ -3418,6 +3418,37 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '未知错误',
     en: 'Unknown error',
   },
+  // --- T703: the error banner has two layers. The folded state names the
+  // *family* of failure; the expanded state keeps the raw code / status / path
+  // for troubleshooting (never `[object Object]` or a bare `NOT_FOUND /api/…`).
+  'mobile.errorBanner.family.connection': {
+    zh: '连接失败',
+    en: 'Connection failed',
+  },
+  'mobile.errorBanner.family.sessionGone': {
+    zh: '会话不存在',
+    en: 'Session not found',
+  },
+  'mobile.errorBanner.family.server': {
+    zh: '服务端错误',
+    en: 'Service error',
+  },
+  'mobile.errorBanner.family.unknown': {
+    zh: '未知错误',
+    en: 'Unknown error',
+  },
+  'mobile.errorBanner.details': {
+    zh: '详情',
+    en: 'Details',
+  },
+  'mobile.errorBanner.hideDetails': {
+    zh: '收起',
+    en: 'Hide',
+  },
+  'mobile.errorBanner.noDetail': {
+    zh: '没有更多信息',
+    en: 'No further details',
+  },
   'mobile.error.demoModelSwitch': {
     zh: 'demo 模式不能切换真实模型',
     en: 'The demo cannot switch to a real model',

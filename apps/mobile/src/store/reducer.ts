@@ -105,7 +105,14 @@ export interface ChatState {
   protocolTooNew: boolean;
   resyncNeeded: boolean;
   history: Record<string, HistoryState>;
-  lastError: { code: string; message: string; ts: string; retryable?: boolean } | null;
+  lastError: {
+    code: string;
+    message: string;
+    /** T703: raw code / status / path / message, shown only when expanded. */
+    detail?: string;
+    ts: string;
+    retryable?: boolean;
+  } | null;
   /** Contract §21: the last decision the *service* made on its own (e.g. timeout). */
   lastNotice: { text: string; reason?: string; ts: string } | null;
   /** The user message that opened the current turn, per session (turn key). */
@@ -210,7 +217,7 @@ export type ChatAction =
   | { type: 'loop'; sessionId: string; loop: LoopState | null }
   | { type: 'permission-resolved'; id: string }
   | { type: 'resync-done' }
-  | { type: 'error'; code: string; message: string; retryable?: boolean }
+  | { type: 'error'; code: string; message: string; detail?: string; retryable?: boolean }
   /** One-line notice (contract §21 system decisions, §28 queue results). */
   | { type: 'notice'; text: string; reason?: string }
   | { type: 'clear-error' }
@@ -773,6 +780,8 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
         lastError: {
           code: typeof data.code === 'string' ? data.code : 'error',
           message: typeof data.message === 'string' ? data.message : t('mobile.error.unknown'),
+          detail:
+            typeof data.code === 'string' && data.code ? `code: ${data.code}` : undefined,
           ts: event.ts,
         },
       };
@@ -972,6 +981,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         lastError: {
           code: action.code,
           message: action.message,
+          ...(action.detail ? { detail: action.detail } : {}),
           ts: new Date().toISOString(),
           retryable: action.retryable === true,
         },

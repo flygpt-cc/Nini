@@ -80,6 +80,7 @@ import {
   type FavoritesCacheStorage,
 } from '../favorites/api';
 import { t } from '../i18n';
+import { errorDetail, errorMessageOf } from '../lib/error-banner';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from './pendingTurn';
 import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runtime';
 import { QUEUE_MAX_ITEMS, queueNeedsReconcile, withQueueItem } from '../queue/state';
@@ -190,8 +191,9 @@ interface MessagePage {
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
+  // T703: `String(error)` on a plain object (the WebSocket error event, a
+  // `{code,path,status}` throw) produced `[object Object]` in the banner.
+  return errorMessageOf(error);
 }
 
 function errorCode(error: unknown): string | null {
@@ -1145,6 +1147,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const reportError = useCallback((code: string, error: unknown) => {
     const nextCode = errorCode(error) ?? code;
     const message = errorMessage(error);
+    // The raw line always names the code the banner folded with, then whatever
+    // the failure itself carries (status / path / message).
+    const rawDetail = errorDetail(error);
+    const detail = rawDetail.includes(`code: ${nextCode}`)
+      ? rawDetail
+      : [`code: ${nextCode}`, rawDetail].filter(Boolean).join('\n');
     // A restart deliberately kills the socket, so the drop that follows is
     // expected. Painting 「连接已断开」 here would read as "the restart broke
     // it"; the transport's own backoff reconnects, and the restart row says
@@ -1154,6 +1162,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       type: 'error',
       code: nextCode,
       message,
+      detail,
       retryable: errorRetryable(error),
     });
   }, []);

@@ -281,6 +281,7 @@ export function SessionsScreen({
         <ErrorBanner
           message={state.lastError.message}
           code={state.lastError.code}
+          detail={state.lastError.detail}
           retryable={state.lastError.retryable}
           onDismiss={clearError}
         />
