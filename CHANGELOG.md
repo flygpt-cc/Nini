@@ -1,5 +1,85 @@
 # Changelog
 
+## [0.6.1] - 2026-12-12
+
+### Changed
+
+- **OpenCode connects through opencode's own HTTP/SSE API** (`nini-opencode-http`)
+  instead of the ACP bridge: the adapter drives the same `opencode serve
+  --service` singleton that the TUI and the desktop app use, so both sides read
+  one session store and one `GET /api/event` feed, instead of the ACP bridge's
+  private `serve --stdio` sub-process with its own bus. The TUI-driven half of
+  that feed is not covered by an end-to-end test yet. The ACP bridge stays for
+  WorkBuddy and custom ACP agents, and
+  `nini agent add --preset opencode --model a/b` still writes that model into
+  the command as the adapter's default (docs/ACP-BRIDGE.md §2.3)
+
+### Fixed
+
+- **a cancelled teardown still reaps every shell**: when a dropped connection or
+  a server shutdown cancels the socket handler mid-cleanup, the SIGHUP/SIGKILL,
+  the `pty.exit` and the fd close now run in a `finally` that does not await,
+  and the released descriptor is set to `-1`. Before, a cancel parked on the
+  reap skipped all three and stopped the loop, so every later shell survived
+  too: one `/bin/sh -i` and one descriptor per dropped connection, invisible
+  through the API because the handle had already left the table
+
+- **a project filter cannot empty an agent whose sessions are not filed by a
+  project**: selecting OpenCode while a project was selected used to send
+  `?agent=opencode&project=…`, which returns zero rows because adopted sessions
+  keep `project_id = NULL`. The request now drops `project=` for such an agent
+  and only for it, the saved pick is left alone (switching back to Nini
+  restores the filter), and the picker shows 全部项目 with a line saying this
+  agent's sessions are not archived by project
+
+- **`nini agent doctor` accepts the OpenCode HTTP adapter**, and a core agent
+  with no command is no longer reported as broken — every stock config exited 1
+  on that. A stopped opencode service is a warning that says creating a session
+  will fail until it is up, not a failure
+
+- **identity keys survive the round trip on node 22**: `node:sqlite` truncates a
+  TEXT value at the first NUL when it hands it back to JS, and `identity_key`
+  separates its fields with NUL, so rows came back as the same `h:<host>`
+  prefix and merge / account-identity checks saw no holder for a key they had
+  just written. The key is now recomputed from the document on read, and the
+  two probes select `hex(…)` and decode it. The full suite passes on node 22
+  (twice) and node 24; node 20 has no `node:sqlite`, so CI builds and packs
+  there without running the suite. The `unref-timer` negative assertion now
+  ignores only the two experimental `node:sqlite` notices node 22 prints on
+  load — other stderr must stay empty
+
+### Internal
+
+- **the static-site rsync step runs again**: `-e` was assembled inside a string
+  and expanded unquoted, so bash split the ssh flags into separate argv entries
+  and rsync exited with `syntax or usage error`; it is a bash array now, and
+  `-e` always receives exactly one argument
+
+- **PyPI publishing stages the 20 distributions only**: `twine check` ran over
+  the whole artifact directory and rejected `nini-<ver>-bundle.tar.gz`, the CLI
+  installer tarball whose members are wheels, as `Too many top-level members in
+  sdist archive`. The job stages what `latest.json` lists (10 wheels and 10
+  sdists) and asserts the staged set matches the manifest exactly
+
+- **ruff and ESLint debt is cleared** in `examples/cua-doubao` and the web
+  scripts, so those two jobs fail on code rather than on formatting
+
+- **`packages/nini-client-db-rs/Cargo.lock` is tracked**, so `--locked` has a
+  file to check instead of always passing
+
+- **the composition-root test asserts the capability instead of assuming it**:
+  Web Locks are installed and removed explicitly, and the test checks that the
+  default path hands `nini-db-writer` to the lock manager and degrades when it
+  is removed — the same statements on node 20, 22, 24 and 26, with no version
+  branch
+
+- **schema tests inject the key instead of reading the Keychain**: a CI runner
+  has no persistent Keychain item, so a second open in the same test got a
+  different key, and on Windows `load_or_create_key()` returns `KeyUnavailable`
+  outright. `Db::open_with_key` with a fixed fixture key lets the same test run
+  on both platforms, and the macOS and Windows desktop jobs went green together
+  for the first time
+
 ## [0.6.0] - 2026-12-12
 
 ### Added
