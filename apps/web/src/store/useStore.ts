@@ -6,6 +6,7 @@
  * `@nini/sdk-ts`; the store only knows `NiniClient`.
  */
 
+import { isNonCoreAgentRow, type AgentClassMap } from '@nini/client-data';
 import { create } from 'zustand';
 
 import {
@@ -35,6 +36,7 @@ import {
   type AgentPresetCatalogue,
   type AgentRemoveOutcome,
 } from '../lib/agentAdd';
+import { toAgentClasses } from '../lib/agentClasses';
 import { hasAgentHistoryCapability } from '../lib/agentHistory';
 import {
   agentState,
@@ -71,7 +73,6 @@ import {
 } from '../lib/projects';
 import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
 import {
-  CORE_TRANSPORT,
   defaultAgentFilter,
   effectiveAgentFilter,
   isAgentGone,
@@ -2038,10 +2039,17 @@ export const useStore = create<WebStore>()((set, get) => {
    * Reading the rows from the database (not from `state.sessions`) is
    * deliberate: the list in memory is a view, the database is the copy — a row
    * that exists locally but was never painted is exactly one we must not lose.
+   *
+   * `classes` is the ADR's own predicate input (§v2.1-1): "is this local row an
+   * agent row at all?" is asked through `isNonCoreAgentRow`, the same function
+   * the rebuild gate uses, never by comparing a row's agent id to a transport
+   * name here. `classes === null` (unknown directory) answers `false` per row,
+   * so an unclassifiable catalogue demotes nothing.
    */
   async function reconcileScopeCompletion(args: {
     scope: { host: 'host0'; agentId: string };
     seen: ReadonlySet<string>;
+    classes: AgentClassMap | null;
   }): Promise<void> {
     const provider = localRead();
     const mark = provider?.markReplicas;
@@ -2060,6 +2068,9 @@ export const useStore = create<WebStore>()((set, get) => {
       // Scope key `(host0, agent)`: only this agent's rows. `doc.agent` is the
       // profile id (`nini` on the stock install) — never the transport name.
       if (row['agent'] !== args.scope.agentId) continue;
+      // §v2.1-1: and it must be an **agent** row by the one predicate, not by
+      // this loop's own opinion of what an agent id looks like.
+      if (!isNonCoreAgentRow(row, args.classes)) continue;
       const id = typeof row['id'] === 'string' ? row['id'] : '';
       if (!id || args.seen.has(id)) continue;
       if (row['deleted'] === 1) continue;
@@ -2125,7 +2136,14 @@ export const useStore = create<WebStore>()((set, get) => {
     const state = get();
     const catalogue = state.agents;
     const item = (catalogue?.items ?? []).find((row) => row.id === scopeAgent) ?? null;
-    if (!item || item.transport === CORE_TRANSPORT) return;
+    if (!item) return;
+    // §v2.1-1 — the scope agent must be a **non-core** catalogue row: a core
+    // profile's rows are the engine's live rows, never a copy. Asked through the
+    // one predicate (`AgentClassMap`), never by comparing a transport literal in
+    // place; `classes === null` (a directory nothing can be classified from)
+    // answers `false`, which here means "do not demote" (conservative).
+    const classes = toAgentClasses(catalogue);
+    if (!isNonCoreAgentRow({ agent: scopeAgent }, classes)) return;
     const complete = scopeRoundTripComplete({
       agent: item,
       page,
@@ -2134,7 +2152,11 @@ export const useStore = create<WebStore>()((set, get) => {
       scopeAgent,
     });
     if (!complete) return;
-    await reconcileScopeCompletion({ scope: { host: 'host0', agentId: scopeAgent }, seen: scopeSeen.ids });
+    await reconcileScopeCompletion({
+      scope: { host: 'host0', agentId: scopeAgent },
+      seen: scopeSeen.ids,
+      classes,
+    });
   }
 
   /**

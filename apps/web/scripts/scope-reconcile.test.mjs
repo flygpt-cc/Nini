@@ -40,6 +40,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { rewriteWorkspaceSpecifiers, WORKSPACE_PATHS } from './lib/compile-ts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(here, '..');
@@ -64,7 +65,7 @@ writeFileSync(
         outDir: buildDir,
         rootDir: repoRoot,
         baseUrl: repoRoot,
-        paths: { '@nini/sdk-ts': ['packages/nini-sdk-ts/src/index.ts'] },
+        paths: WORKSPACE_PATHS,
         skipLibCheck: true,
         esModuleInterop: true,
         strict: true,
@@ -85,23 +86,9 @@ writeFileSync(
 execFileSync(tscBin, ['-p', tsconfigPath], { stdio: ['ignore', 'ignore', 'inherit'] });
 symlinkSync(path.join(repoRoot, 'node_modules'), path.join(buildDir, 'node_modules'), 'dir');
 
-// The emitted JS keeps the bare `@nini/sdk-ts` specifier (the tsconfig `paths`
-// mapping is type-only), so point it at the compiled SDK inside the build tree.
-const sdkOut = path.join(buildDir, 'packages/nini-sdk-ts/src/index.js');
-const rewriteSdkSpecifier = (dir) => {
-  for (const entry of readdirSync(dir)) {
-    const full = path.join(dir, entry);
-    if (statSync(full).isDirectory()) {
-      rewriteSdkSpecifier(full);
-      continue;
-    }
-    if (!entry.endsWith('.js')) continue;
-    const source = readFileSync(full, 'utf8');
-    if (!source.includes('@nini/sdk-ts')) continue;
-    writeFileSync(full, source.split('"@nini/sdk-ts"').join(JSON.stringify(sdkOut)));
-  }
-};
-rewriteSdkSpecifier(path.join(buildDir, 'apps'));
+// `tsc` keeps the bare workspace specifiers verbatim; point the emit at the
+// compiled sources of the same program (`@nini/sdk-ts`, `@nini/client-data`).
+rewriteWorkspaceSpecifiers(path.join(buildDir, 'apps'), buildDir);
 
 const { useStore } = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/store/useStore.js')).href

@@ -19,15 +19,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import {
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -35,6 +27,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { installWatchdog } from '../../../packages/nini-client-data/scripts/_watchdog.mjs';
 import { buildPackage } from '../../../packages/nini-client-data/scripts/_build.mjs';
+import { rewriteWorkspaceSpecifiers, WORKSPACE_PATHS } from './lib/compile-ts.mjs';
 
 installWatchdog();
 
@@ -60,7 +53,7 @@ writeFileSync(
         outDir: storeBuild,
         rootDir: repoRoot,
         baseUrl: repoRoot,
-        paths: { '@nini/sdk-ts': ['packages/nini-sdk-ts/src/index.ts'] },
+        paths: WORKSPACE_PATHS,
         skipLibCheck: true,
         esModuleInterop: true,
         strict: true,
@@ -84,21 +77,9 @@ writeFileSync(
 execFileSync(tscBin, ['-p', storeTsconfig], { stdio: ['ignore', 'ignore', 'inherit'] });
 symlinkSync(path.join(repoRoot, 'node_modules'), path.join(storeBuild, 'node_modules'), 'dir');
 
-const sdkOut = path.join(storeBuild, 'packages/nini-sdk-ts/src/index.js');
-const rewriteSdkSpecifier = (dir) => {
-  for (const entry of readdirSync(dir)) {
-    const full = path.join(dir, entry);
-    if (statSync(full).isDirectory()) {
-      rewriteSdkSpecifier(full);
-      continue;
-    }
-    if (!entry.endsWith('.js')) continue;
-    const source = readFileSync(full, 'utf8');
-    if (!source.includes('@nini/sdk-ts')) continue;
-    writeFileSync(full, source.split('"@nini/sdk-ts"').join(JSON.stringify(sdkOut)));
-  }
-};
-rewriteSdkSpecifier(path.join(storeBuild, 'apps'));
+// `tsc` keeps the bare workspace specifiers verbatim; point the emit at the
+// compiled sources of the same program (`@nini/sdk-ts`, `@nini/client-data`).
+rewriteWorkspaceSpecifiers(path.join(storeBuild, 'apps'), storeBuild);
 
 const { useStore } = await import(
   pathToFileURL(path.join(storeBuild, 'apps/web/src/store/useStore.js')).href

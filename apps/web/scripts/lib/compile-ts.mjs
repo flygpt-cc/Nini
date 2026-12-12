@@ -9,7 +9,15 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,6 +25,69 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const webDir = path.resolve(here, '../..');
 export const repoRoot = path.resolve(webDir, '../..');
+
+/**
+ * The workspace packages the console resolves by **bare specifier**, mapped at
+ * their source entry the way `apps/web/tsconfig.json` maps them.
+ *
+ * A throwaway test project does not inherit that file's `paths`, so a harness
+ * that compiles `src/store/useStore.ts` has to repeat the mapping or the import
+ * does not resolve at all: the store imports `@nini/sdk-ts` for its wire layer
+ * and `@nini/client-data` for the agent-row predicate (§v2.1-1 of
+ * `20261212-t694-agent-sessions-local-db-adr.md`). Values are relative to the
+ * project's `baseUrl`, which every store harness sets to {@link repoRoot}.
+ */
+export const WORKSPACE_PATHS = {
+  '@nini/sdk-ts': ['packages/nini-sdk-ts/src/index.ts'],
+  '@nini/client-data': ['packages/nini-client-data/src/index.ts'],
+};
+
+/**
+ * `tsc` keeps a bare specifier **verbatim** in the emit (it never rewrites
+ * module paths), and a temp build has no `node_modules/@nini/*` to resolve it.
+ * Point the emitted `require(...)` at the **same program's** emit of that
+ * package, so the test runs the workspace source exactly like Vite does.
+ *
+ * Call after `tsc -p <project>` and after the `node_modules` symlink; `dir` is
+ * the emit subdirectory holding the console's sources (`<buildDir>/apps`).
+ */
+export function rewriteWorkspaceSpecifiers(dir, buildDir) {
+  const targets = new Map(
+    Object.entries(WORKSPACE_PATHS).map(([specifier, [entry]]) => [
+      specifier,
+      // The emit of the same relative path (`src/index.ts` → `src/index.js`).
+      path.join(buildDir, entry.replace(/\.ts$/, '.js')),
+    ]),
+  );
+  const walk = (current) => {
+    for (const entry of readdirSync(current)) {
+      const full = path.join(current, entry);
+      if (statSync(full).isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!entry.endsWith('.js')) continue;
+      const source = readFileSync(full, 'utf8');
+      let next = source;
+      for (const [specifier, target] of targets) {
+        const needle = JSON.stringify(specifier);
+        if (!next.includes(needle)) continue;
+        // A specifier the project could not resolve stays verbatim in the emit
+        // and there is no module to point it at. Say which project is short a
+        // `paths` entry instead of letting node report a bare MODULE_NOT_FOUND.
+        if (!existsSync(target)) {
+          throw new Error(
+            `${full} imports ${specifier} but the project did not compile it — ` +
+              `pass WORKSPACE_PATHS as the project's \`paths\` (see ./compile-ts.mjs)`,
+          );
+        }
+        next = next.split(needle).join(JSON.stringify(target));
+      }
+      if (next !== source) writeFileSync(full, next);
+    }
+  };
+  walk(dir);
+}
 
 /**
  * @param {string[]} entries absolute paths of the entry .ts files

@@ -31,19 +31,12 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import {
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { rewriteWorkspaceSpecifiers, WORKSPACE_PATHS } from './lib/compile-ts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(here, '..');
@@ -68,7 +61,7 @@ writeFileSync(
         outDir: buildDir,
         rootDir: repoRoot,
         baseUrl: repoRoot,
-        paths: { '@nini/sdk-ts': ['packages/nini-sdk-ts/src/index.ts'] },
+        paths: WORKSPACE_PATHS,
         skipLibCheck: true,
         esModuleInterop: true,
         strict: true,
@@ -88,23 +81,9 @@ writeFileSync(
 execFileSync(tscBin, ['-p', tsconfigPath], { stdio: ['ignore', 'ignore', 'inherit'] });
 symlinkSync(path.join(repoRoot, 'node_modules'), path.join(buildDir, 'node_modules'), 'dir');
 
-// `tsc` keeps the `@nini/sdk-ts` specifier verbatim: point the emitted requires
-// at the compiled SDK source the same program produced.
-const sdkOut = path.join(buildDir, 'packages/nini-sdk-ts/src/index.js');
-const rewrite = (dir) => {
-  for (const entry of readdirSync(dir)) {
-    const full = path.join(dir, entry);
-    if (statSync(full).isDirectory()) {
-      rewrite(full);
-      continue;
-    }
-    if (!entry.endsWith('.js')) continue;
-    const source = readFileSync(full, 'utf8');
-    if (!source.includes('@nini/sdk-ts')) continue;
-    writeFileSync(full, source.split('"@nini/sdk-ts"').join(JSON.stringify(sdkOut)));
-  }
-};
-rewrite(path.join(buildDir, 'apps'));
+// `tsc` keeps the bare workspace specifiers verbatim; point the emit at the
+// compiled sources of the same program (`@nini/sdk-ts`, `@nini/client-data`).
+rewriteWorkspaceSpecifiers(path.join(buildDir, 'apps'), buildDir);
 
 /* -------------------------------------------------------------------------- */
 /* fakes                                                                      */
