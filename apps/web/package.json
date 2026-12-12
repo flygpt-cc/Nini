@@ -26,6 +26,7 @@
     "e2e:mode-remote": "node scripts/e2e-remote-entry.mjs",
     "e2e:composer": "node scripts/e2e-composer-safe-area.mjs",
     "e2e:margin": "node scripts/composer-margin.test.mjs --e2e",
+    "e2e:touch": "node scripts/e2e-touch-targets.mjs",
     "e2e:composer-border": "node scripts/capture-composer-border.mjs",
     "e2e:composer-narrow": "node scripts/capture-composer-narrow.mjs",
     "e2e:checkpoint": "node scripts/capture-checkpoint.mjs",

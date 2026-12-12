@@ -190,15 +190,23 @@ test('card anatomy: 22px radius, 32px circle send, 56px chip', () => {
   assert.match(chip, /min-height: 56px/);
   assert.match(chip, /border-radius: 8px/);
 
-  // Phones: the circle keeps its **32px visual** and gets the 44px touch area
-  // from a transparent `::after` (T662 — the old 44px visual override is gone;
-  // `docs/brand/COMPOSER.md` § Send button carries the same wording).
+  // Phones: the circle keeps its **32px visual** while the *element box* carries the
+  // 44px touch target (T832 — the hit area is the button, not a `::after`; the
+  // `::after` now draws the 32 circle). `docs/brand/COMPOSER.md` § Send button says
+  // the same thing.
   const row = mediaBodies(CSS, '@media (max-width: 900px)').find((body) =>
     ruleBody(body, '.composer-body'),
   );
   assert.ok(row, '找不到 ≤900 的输入行规则块');
-  assert.match(norm(ruleBody(row, '.composer .composer-send')), /width: 32px/);
-  assert.match(norm(ruleBody(row, '.composer .composer-send::after')), /width: 44px/);
+  const phoneSend = norm(ruleBody(row, '.composer .composer-send'));
+  assert.match(phoneSend, /width: 44px/, '窄屏发送圆的可点区域 = 元素盒 = 44');
+  assert.match(phoneSend, /height: 44px/);
+  assert.match(phoneSend, /margin: 0 -6px/, '44 盒 / 32 占位：负边距把多出的 12 收回去');
+  assert.match(
+    norm(ruleBody(row, '.composer .composer-send::after')),
+    /width: 32px/,
+    '视觉圆仍是 32（由 ::after 画）',
+  );
 });
 
 // --------------------------------------------------------------------------

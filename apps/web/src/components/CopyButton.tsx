@@ -44,7 +44,9 @@ export function CopyButton({
         void copyWithFeedback(text).then((toast) => notify(toast.text, toast.kind));
       }}
     >
-      {t('action.copy')}
+      {/* The 44×44 hit box is the <button>; the 38×19 pill is this span, so the
+       * touch target can grow without the visible chip growing with it. */}
+      <span className="copy-btn-visual">{t('action.copy')}</span>
     </button>
   );
 }

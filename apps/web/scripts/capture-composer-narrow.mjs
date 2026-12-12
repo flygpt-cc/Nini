@@ -76,32 +76,43 @@ const READ = `(() => {
   if (!field || !input || !attach || !send || !bar) return null;
   const cardBox = r(card);
   const cs = getComputedStyle(card);
-  const sendHit = getComputedStyle(send, '::after');
-  const attachHit = getComputedStyle(attach, '::after');
+  // 2026-12-13 T832：按钮**盒**就是 44 命中区，视觉缩在盒里居中（加号是字形、
+  // 发送圆是 ::after）。所以「占位」= 盒子减掉两侧负边距（8 / 6），
+  // 下面所有边距/行距都按占位算，跟改造前的数字口径一致。
+  const ATTACH_INSET = 8;
+  const SEND_INSET = 6;
+  const ab = r(attach);
   const sb = r(send);
+  const attachSlot = { left: ab.left + ATTACH_INSET, right: ab.right - ATTACH_INSET };
+  const sendSlot = { left: sb.left + SEND_INSET, right: sb.right - SEND_INSET };
+  const sendRing = getComputedStyle(send, '::after');
   const cx = (sb.left + sb.right) / 2;
   const cy = (sb.top + sb.bottom) / 2;
   const probe = (x, y) => {
     const el = document.elementFromPoint(x, y);
     return el ? { send: el === send || send.contains(el), tag: el.tagName, cls: el.className || null } : null;
   };
+  // 视觉圆是 32：在它外面 4px（也就是 44 盒内、32 圆外）应当仍然点到发送按钮。
+  const ring = SEND_INSET + 1;
   return {
     viewport: { width: innerWidth, height: innerHeight },
     card: rr(card),
     field: rr(field),
     input: rr(input),
     attach: rr(attach),
+    attachVisual: rr(attach.querySelector('.composer-attach-plus')),
     send: rr(send),
     bar: rr(bar),
-    // 卡片内边距：加号左边缘 / 发送圆右边缘 相对卡片盒的偏移
+    // 卡片内边距：加号的占位左缘 / 发送圆的占位右缘 相对卡片盒的偏移
     // （应该是 1px 边框 + 14px = 15px）。
-    padLeft: round(r(attach).left - cardBox.left),
-    padRight: round(cardBox.right - r(send).right),
+    padLeft: round(attachSlot.left - cardBox.left),
+    padRight: round(cardBox.right - sendSlot.right),
     fieldOffset: round(r(field).left - cardBox.left),
-    gapAttachField: round(r(field).left - r(attach).right),
-    gapFieldSend: round(r(send).left - r(field).right),
-    attachHit: { width: attachHit.width, height: attachHit.height, content: attachHit.content },
-    sendHit: { width: sendHit.width, height: sendHit.height, content: sendHit.content },
+    gapAttachField: round(r(field).left - attachSlot.right),
+    gapFieldSend: round(sendSlot.left - r(field).right),
+    attachHit: { width: round(ab.width), height: round(ab.height) },
+    sendHit: { width: round(sb.width), height: round(sb.height) },
+    sendRing: { width: sendRing.width, height: sendRing.height, content: sendRing.content },
     radius: cs.borderTopLeftRadius,
     borderWidth: cs.borderTopWidth,
     borderStyle: cs.borderTopStyle,
@@ -111,10 +122,10 @@ const READ = `(() => {
     attachDisplayOfText: getComputedStyle(document.querySelector('.composer-attach-text')).display,
     promptVisible: getComputedStyle(document.querySelector('.composer-prompt')).display !== 'none',
     probes: {
-      left: probe(sb.left - 4, cy),
-      right: probe(sb.right + 4, cy),
-      top: probe(cx, sb.top - 4),
-      bottom: probe(cx, sb.bottom + 4),
+      left: probe(sb.left + ring, cy),
+      right: probe(sb.right - ring, cy),
+      top: probe(cx, sb.top + ring),
+      bottom: probe(cx, sb.bottom - ring),
     },
   };
 })()`;
@@ -137,7 +148,7 @@ const RUNNING_READ = `(() => {
     send: { right: round(b(send).right), width: round(b(send).width) },
     stop: { left: round(sb.left), right: round(sb.right), top: round(sb.top), bottom: round(sb.bottom),
       width: round(sb.width), height: round(sb.height) },
-    stopHit: { width: hit.width, height: hit.height },
+    stopRing: { width: hit.width, height: hit.height },
     hint: { left: round(hb.left), right: round(hb.right), top: round(hb.top), bottom: round(hb.bottom) },
     field: { width: round(fb.width), right: round(fb.right) },
     card: { left: round(b(card).left), right: round(b(card).right) },
@@ -194,25 +205,24 @@ function checkNarrow(theme, m) {
   const label = `390 ${theme}`;
 
   runner.check(
-    `${label}：＋ 在输入左侧（＋右 < 输入左）`,
-    m.attach.right < m.field.left && m.attach.right < m.input.left,
+    `${label}：＋ 在输入左侧（＋占位右缘 < 输入左缘）`,
+    m.attach.right - 8 < m.field.left && m.attach.right - 8 < m.input.left,
     JSON.stringify({ attach: m.attach, fieldLeft: m.field.left }),
   );
   runner.check(
-    `${label}：＋ 贴卡片内边距（左 15px = 1px 边框 + 14px）`,
+    `${label}：＋ 贴卡片内边距（占位左缘 15px = 1px 边框 + 14px）`,
     near(m.padLeft, 15),
     JSON.stringify({ padLeft: m.padLeft }),
   );
   runner.check(
-    `${label}：\`＋\` 视觉 28×28（App COMPOSER_ATTACH_HEIGHT）`,
-    near(m.attach.width, 28) && near(m.attach.height, 28),
-    JSON.stringify({ width: m.attach.width, height: m.attach.height }),
+    `${label}：\`＋\` 可点区域 44×44（元素盒，App COMPOSER_ATTACH_HIT）`,
+    near(m.attachHit.width, 44) && near(m.attachHit.height, 44),
+    JSON.stringify(m.attachHit),
   );
   runner.check(
-    `${label}：\`＋\` 命中区 44×44（::after -8px）`,
-    near(Number.parseFloat(m.attachHit.width), 44) &&
-      near(Number.parseFloat(m.attachHit.height), 44),
-    JSON.stringify(m.attachHit),
+    `${label}：\`＋\` 字形视觉仍是 10×15（没把图标画大去凑 44）`,
+    near(m.attachVisual.width, 10) && near(m.attachVisual.height, 15),
+    JSON.stringify(m.attachVisual),
   );
   runner.check(
     `${label}：＋ 只剩一个加号（胶囊的 ▧ 与「图片」两段都下线）`,
@@ -221,17 +231,18 @@ function checkNarrow(theme, m) {
   );
 
   runner.check(
-    `${label}：发送圆视觉 32×32（App COMPOSER_SEND_SIZE）`,
-    near(m.send.width, 32) && near(m.send.height, 32),
-    JSON.stringify({ width: m.send.width, height: m.send.height }),
-  );
-  runner.check(
-    `${label}：发送圆命中区 44×44（::after，App COMPOSER_SEND_HIT）`,
-    near(Number.parseFloat(m.sendHit.width), 44) && near(Number.parseFloat(m.sendHit.height), 44),
+    `${label}：发送圆可点区域 44×44（元素盒，App COMPOSER_SEND_HIT）`,
+    near(m.sendHit.width, 44) && near(m.sendHit.height, 44),
     JSON.stringify(m.sendHit),
   );
   runner.check(
-    `${label}：发送圆贴卡片内边距（右 15px）`,
+    `${label}：发送圆视觉仍是 32×32（::after 画的圆，App COMPOSER_SEND_SIZE）`,
+    near(Number.parseFloat(m.sendRing.width), 32) &&
+      near(Number.parseFloat(m.sendRing.height), 32),
+    JSON.stringify(m.sendRing),
+  );
+  runner.check(
+    `${label}：发送圆贴卡片内边距（占位右缘 15px）`,
     near(m.padRight, 15),
     JSON.stringify({ padRight: m.padRight }),
   );
@@ -241,7 +252,7 @@ function checkNarrow(theme, m) {
     JSON.stringify({ plusToInput: m.gapAttachField, inputToSend: m.gapFieldSend }),
   );
   runner.check(
-    `${label}：视觉盒外 4px 仍可点（热区真的扩了，40 > 32）`,
+    `${label}：32 的圆外 7px（= 44 盒内）仍点到发送按钮（热区真的扩了）`,
     ['left', 'right', 'top', 'bottom'].every((side) => m.probes[side]?.send === true),
     JSON.stringify(m.probes),
   );
@@ -284,11 +295,11 @@ function checkWide(m) {
     JSON.stringify({ attachLeft: m.attach.left, inputRight: m.input.right }),
   );
   runner.check(
-    '1280：发送圆 32×32 且没有 ::after 热区（窄屏规则不外泄）',
+    '1280：发送圆 32×32 且没有 ::after 圆环（窄屏规则不外泄）',
     near(m.send.width, 32) &&
       near(m.send.height, 32) &&
-      (m.sendHit.content === 'none' || m.sendHit.content === 'normal'),
-    JSON.stringify({ send: { w: m.send.width, h: m.send.height }, hit: m.sendHit }),
+      (m.sendRing.content === 'none' || m.sendRing.content === 'normal'),
+    JSON.stringify({ send: { w: m.send.width, h: m.send.height }, ring: m.sendRing }),
   );
   runner.check(
     '1280：胶囊仍是 `+ ▧ 图片`（窄屏的下线不出现在宽屏）',
@@ -300,6 +311,31 @@ function checkWide(m) {
     m.promptVisible === true,
     JSON.stringify({ promptVisible: m.promptVisible }),
   );
+}
+
+/** 窄屏进来落在**会话列表页**，`.chat-col` 是 `visibility: hidden`：输入卡虽然还在
+ *  布局里（量得到盒子），但 `elementFromPoint` 打不到它 —— 不点进一条会话，这里的
+ *  触控目标断言量的是「看不见的输入卡」（T832 修好之前这一条一直是红的）。 */
+async function openChat(page) {
+  await page.evaluate(`(() => {
+    const el = [...document.querySelectorAll('.session-item')]
+      .find((node) => (node.textContent || '').includes('解释事件重放机制'));
+    if (el) el.click();
+    return Boolean(el);
+  })()`);
+  const visible = await page.waitFor(
+    `getComputedStyle(document.querySelector('.chat-col')).visibility === 'visible'
+     && document.querySelector('.composer')?.getBoundingClientRect().height > 44`,
+    15000,
+  );
+  if (!visible) throw new Error('390：点不进会话，输入卡仍是隐藏的');
+  const closed = await page.evaluate(`(() => {
+    const close = document.querySelector('.sheet-close');
+    if (close && close.getBoundingClientRect().height > 0) close.click();
+    return true;
+  })()`);
+  void closed;
+  await sleep(300);
 }
 
 let server;
@@ -326,12 +362,13 @@ try {
       mobile: true,
     });
     await loadTheme(page, base, theme);
+    await openChat(page);
     const m = await page.evaluate(READ);
     if (!m) throw new Error(`390 ${theme}：读不到输入卡`);
     log(
-      `· 390 ${theme}：＋ ${m.attach.width}×${m.attach.height}（hit ${m.attachHit.width}） · ` +
-        `输入 ${Math.round(m.input.width)}px · 发送 ${m.send.width}×${m.send.height}` +
-        `（hit ${m.sendHit.width}） · 行距 ${m.gapAttachField}/${m.gapFieldSend}`,
+      `· 390 ${theme}：＋ 盒 ${m.attachHit.width}×${m.attachHit.height}（字形 ${m.attachVisual.width}×${m.attachVisual.height}） · ` +
+        `输入 ${Math.round(m.input.width)}px · 发送 盒 ${m.sendHit.width}×${m.sendHit.height}` +
+        `（圆 ${m.sendRing.width}） · 行距 ${m.gapAttachField}/${m.gapFieldSend}`,
     );
     checkNarrow(theme, m);
     await shoot(page, `0${theme === 'light' ? 1 : 2}-narrow-390-${theme}.png`);
@@ -351,11 +388,11 @@ try {
         )}px + 停止 ${r.stop.width}×${r.stop.height} · 输入 ${r.field.width}px`,
       );
       runner.check(
-        '390 light running：`■` 视觉仍是 32、热区 44（不只空闲态）',
-        near(r.stop.width, 32) &&
-          near(r.stop.height, 32) &&
-          near(Number.parseFloat(r.stopHit.width), 44),
-        JSON.stringify({ stop: r.stop, hit: r.stopHit }),
+        '390 light running：`■` 可点区域仍是 44×44、视觉圆仍是 32（不只空闲态）',
+        near(r.stop.width, 44) &&
+          near(r.stop.height, 44) &&
+          near(Number.parseFloat(r.stopRing.width), 32),
+        JSON.stringify({ stop: r.stop, ring: r.stopRing }),
       );
       runner.check(
         '390 light running：`esc 中断` 夹在发送圆与停止之间，且同一条中线',
@@ -387,7 +424,7 @@ try {
   if (!wide) throw new Error('1280：读不到输入卡');
   log(
     `· 1280 light：＋ 左 ${Math.round(wide.attach.left)} / 输入右 ${Math.round(wide.input.right)} · ` +
-      `发送 ${wide.send.width}×${wide.send.height}（hit ${wide.sendHit.content}）`,
+      `发送 ${wide.send.width}×${wide.send.height}（::after ${wide.sendRing.content}）`,
   );
   checkWide(wide);
   await shoot(widePage, '04-wide-1280-light.png');
