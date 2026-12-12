@@ -452,6 +452,7 @@ def test_first_page_keeps_the_v1_shape_and_order(client: TestClient, app) -> Non
         "model",
         "status",
         "pinned_at",
+        "engine",
         "created_at",
         "updated_at",
         # Contract §28: additive read-only derived field (defaults 0).

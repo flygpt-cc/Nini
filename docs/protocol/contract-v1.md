@@ -2050,20 +2050,21 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 `codes` 只存与该码 `default` 不同的项。三态：`allow` / `ask`（待 host-only 审批，T804）/
 `deny`。
 
-### 43.3 能力位（34 位 = 33 功能位 + `guest.policy`）
+### 43.3 能力位（35 位 = 34 功能位 + `guest.policy`）
 
-> 任务卡曾写「28 位」，是计数笔误；以下枚举为准（6+3+4+3+2+14+1+1 = 34）。
+> 任务卡曾写「28 位」，是计数笔误；以下枚举为准（6+4+4+3+2+14+1+1 = 35）。
 
 | 能力位 | 默认 | 说明 |
 | --- | --- | --- |
 | `sessions.list` | allow | 会话列表 |
 | `sessions.read` | allow | 单个会话元数据 + 会话类只读（检索/收藏） |
-| `sessions.create` | deny | 建会话（组合提权，见 43.4） |
+| `sessions.create` | **allow** | 建会话（默认允许；显式选 project/agent 另需 select，见 43.4.1） |
 | `sessions.prompt` | allow | 发消息（WS 帧与 REST 同一能力位） |
 | `sessions.manage` | deny | 改名/置顶/删除/清队列 |
 | `sessions.abort` | deny | 中止回合 |
 | `agents.list` | allow | agent 目录 |
-| `agents.select` | deny | 新建会话时绑定/切换 agent |
+| `agents.use` | **allow** | 可以把会话绑到**内置 Nini**（T812）；没有它 → 落 echo |
+| `agents.select` | deny | 指定**其它** agent（不是 Nini，也不是 echo） |
 | `agents.manage` | deny | 增删改 agent |
 | `projects.list` | allow | 项目/工作区列表 |
 | `projects.select` | deny | 切换项目（决定 cwd） |
@@ -2092,8 +2093,16 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `guest.policy` | deny | 策略 API 自身（host-only） |
 
 `ask` 默认空；host 可把任一项改成 `ask`（走 host-only 审批，T804）。
-`pty.open`、`files.write`、`sessions.create`、`projects.add`、`permissions.approve`
-默认全 `deny`。
+`pty.open`、`files.write`、`projects.add`、`permissions.approve` 默认全 `deny`。
+
+> **T812：agent 与 project 是两条独立的轴**（43.4.1 两张真值表为准）：
+> - agent 轴：有 `agents.use` → 绑内置 Nini（`engine="nini"`）；没有 → 绑虚拟 `echo`
+>   （`engine="echo"`）。显式指定**别的** agent 需要 `agents.select`。
+> - project 轴：有 `projects.select` 才能显式选项目；没有（或没传）→ 数据层落虚拟项目
+>   `echo`（`project_id="echo"`），对外一律 `project_id: null`。
+>
+> 两个轴互不影响：`engine="nini"` + echo 项目是正常组合。`echo` 是所有人的兜底（host 也
+> 一样，只是 host 通常有全部权限）。`sessions.create` 默认 `allow`；`projects.add` 仍 deny。
 
 ### 43.4 路由 → 能力位（唯一事实来源）
 
@@ -2116,8 +2125,8 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `GET /api/sessions` | `sessions.list` |
 | `GET /api/sessions/{id}` | `sessions.read` |
 | `GET /api/sessions/{id}/messages`、`/snapshot`、`/children`、`/console-log`、`/loop/audit` | `sessions.read` |
-| `POST /api/sessions` | `sessions.create` **且** `projects.select` / `agents.select` 均非 deny |
-| `PATCH`/`DELETE /api/sessions/{id}` | `sessions.manage` |
+| `POST /api/sessions` | `sessions.create`（显式 `cwd`/`project` 另加 `projects.select`；显式 `agent:"nini"` 另加 `agents.use`；显式别的 agent 另加 `agents.select`；见 43.4.1） |
+| `PATCH`/`DELETE /api/sessions/{id}` | `sessions.manage`（PATCH 带 `project`/`cwd` 另加 `projects.select`） |
 | `POST /api/sessions/{id}/messages`、`/prompt` | `sessions.prompt` |
 | `POST /api/sessions/{id}/abort` | `sessions.abort` |
 | `* /api/sessions/{id}/queue*` | `sessions.prompt` |
@@ -2150,6 +2159,71 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `* /api/insights/*` | `insights.read` |
 | 其它 `/api/**`（含 `/api/settings`、`/api/logs`、`/api/skills`、`/api/identity`、`/api/browse`、`/api/local-workspaces` 等） | **deny** |
 
+#### 43.4.1 组合真值表（agent 与 project 两条独立轴）
+
+T802 的「`sessions.create` / `projects.select` / `agents.select` 任一 deny 就拒」作废：
+它把「继承主机默认」和「访客主动选择」混成一件，导致放开 `sessions.create` 也建不出会话。
+T812 改为：
+
+- **总是**校验 `sessions.create`（allow 才继续）；
+- 显式 `cwd` / `project` → 另需 `projects.select` 非 deny；
+- 显式 `agent:"nini"`（内置引擎别名）→ 另需 `agents.use` 非 deny；
+- 显式其它 agent → 另需 `agents.select` 非 deny；`agent:"echo"` → `400 invalid_agent`
+  （echo 只能服务端兜底写入）；
+- 不显式指定时按「有无权限」自动绑定，两条轴各自独立。
+
+**agent 轴（与 project 无关）**
+
+| `sessions.create` | 显式 `agent` | `agents.use` | 结果 |
+| --- | --- | --- | --- |
+| allow | `"nini"` | 非 deny | 201，`engine="nini"`、`agent=null` |
+| allow | `"nini"` | deny | **403 `agents.use`** |
+| allow | 其它 id | `agents.select` 非 deny | 201，`engine=agent`、`agent=agent` |
+| allow | 其它 id | deny | **403 `agents.select`** |
+| allow | `"echo"` | 任意 | **400 `invalid_agent`** |
+| allow | 不传 / `null` | 非 deny 且能提供内置引擎 | 201，`engine="nini"`、`agent=null` |
+| allow | 不传 / `null` | deny（或无法提供内置引擎） | 201，`engine="echo"`、`agent/model=null` |
+| deny / ask | 任意 | 任意 | **403 `sessions.create`**（先于其它判定） |
+
+**project 轴（与 agent 无关）**
+
+| 显式 `cwd` / `project` | `projects.select` | 数据层 `project_id` | 对外 |
+| --- | --- | --- | --- |
+| 是 | 非 deny | 所选项目 | `project_id` = 项目 id，`path` = 相对路径 |
+| 是 | deny | —— | **403 `projects.select`** |
+| 否 | 非 deny | 无项目（`NULL`，cwd 用主机 workspace） | `project_id: null` |
+| 否 | deny | 虚拟项目 `"echo"`，根 `$NINI_HOME/echo` | `project_id: null`、`path: null` |
+
+> **echo 项目只存在于数据层**：`sessions.project_id="echo"`、`sessions.cwd=$NINI_HOME/echo`
+> （0700，按需创建）。对外一律 `project_id/path = null`（不是字符串 `"echo"`），且
+> `GET /api/projects` / `GET /api/workspaces` 不返回它；`files.*` 拒绝 `$NINI_HOME/echo`
+> （daemon private home 本来就不服务）。「无项目」由 `project_id: null` 表达，客户端**不渲染
+> 项目选择器/项目标记**；不要再发明 `project:"echo"` 这种会漏到 UI 的值。
+>
+> **显式 `"echo"` 一律 400**：`agent:"echo"` → `400 invalid_agent`，`project:"echo"` →
+> `400 invalid_project`；echo 只能服务端兜底写入。`PATCH {project|cwd}` 对 guest 需要
+> `projects.select`（host 可改），改成 echo 同样 400。
+
+**`engine` / `model` 矩阵（新建与 `PATCH` 一致）**
+
+| `engine` | `model` 行为 |
+| --- | --- |
+| `"nini"` | **保留模型选择器**：接受 `model`，按 `providers.json` 目录校验（非法 → `422 invalid_model_ref` / `model_not_found`），写入 `sessions.model`；不传则用默认模型。`PATCH {agent:"nini"}` 可把 echo 会话绑回主引擎。 |
+| 其它 agent id | 模型由 agent 自己管理：带 `model` → **`422 model_not_applicable`**（不静默忽略）；`sessions.model` 用该 agent 的模型。 |
+| `"echo"` | 永远没有模型（`model: null`）；带 `model` → **`422 model_not_applicable`**。 |
+
+**兼容矩阵（客户端如何判断引擎）**
+
+| 字段形态 | 解释 |
+| --- | --- |
+| `engine="nini"`、`agent=null` | 内置主引擎；模型可读，选择器可用 |
+| `engine=<id>`、`agent=<id>` | 普通配置 agent；模型由 agent 管理 |
+| `engine="echo"`、`agent=null`、`model=null` | 虚拟兜底；UI 不显示 echo 这个名字 |
+| **无 `engine` 字段（老 daemon）** | `agent == null && model != null` → 当主引擎处理（允许改模型）；否则按 `agent` 判断 |
+
+判定在每次请求时**现查**策略文档（与 43.1 一致）：host 改 `sessions.create` /
+`agents.use` / 任一 select 后，已连接访客的**下一次**建会话立即按新值判定，**不需要重连**。
+
 ### 43.5 三处判定闸门
 
 1. **PTY**（`PtyBridge.handle`）：`actor.kind=guest` 且 `pty.open != allow` →
@@ -2158,7 +2232,8 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 2. **prompt**（WS `prompt` 帧与 REST `POST .../prompt` 同一能力位 `sessions.prompt`）：不允许
    即拒。
 3. **rpc**（`handle_rpc(app, frame, actor)`）：`parse_request` 之后、`call_asgi` 之前按
-   `(method, path)` 查表；`deny`/`ask`/未列出分别回
+   `(method, path)` 查表；`POST /api/sessions` 额外解析请求体判断 `project` / `agent` 是否
+   **显式**给出（43.4.1），其余路由不看请求体。`deny`/`ask`/未列出统一回：
 
    ```json
    {"type":"rpc.result","id":...,"status":403,
@@ -2168,6 +2243,21 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
    `ask` 目前回 `reason:"ask"`（host-only 审批队列是 T804，本卡只标出原因并发审计）。
 4. **策略 API 自身**：`/api/policy/**` 对 guest 无条件 403（`capability:"guest.policy"`,
    `reason:"host_only"`）——访客能改自己的权限就是提权。
+
+#### 43.5.1 echo 会话（虚拟兜底，只存不回）
+
+`agent="echo"` 的会话永远不进入模型：
+
+- **实现点只有一处**：`nini_core.runtime.RuntimeBase.prompt()` 入口短路
+  （`sessions.agent == "echo"`），在写用户消息之前分支——REST `POST .../prompt` 与 WS
+  `prompt` 帧都经 `call_prompt → runtime.prompt`，queue 也在其前拦截，因此三条入口共用同一
+  个判定。service 的 in-repo stub 只是镜像同一行为供测试，不构成第二个实现。
+- 写入**用户消息**（`message.created` + parts，与普通会话一致），随后发
+  `turn.started` + `turn.finished{reason:"echo"}`；**不调用 provider、不写 assistant 行、
+  不记 usage**。
+- `POST /api/sessions/{id}/loop` 在 echo 会话上拒绝（`echo_session`），否则循环会绕过
+  绑定把会话送进模型；`abort`/`queue` 不构成额外路径（都经由 `prompt()` 或空队列）。
+- `PATCH {agent:"nini"}` 把 echo 会话绑回主引擎后，下一次 prompt 立即走模型（策略按请求现查）。
 
 ### 43.6 策略 API（host-only）
 
@@ -2190,5 +2280,9 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 - 本机 `/ws` / REST（host）**行为不变**：host actor 绕过全部策略判定。
 - 旧客户端经中继调用被 deny 的接口时收到 `403 guest_forbidden`（RPC 为
   `rpc.result.status=403`），不再是静默成功；`server.hello` 与只读能力位不受影响。
+- **T812 默认值变化**：新 daemon 的访客默认可以 `POST /api/sessions`（不带 `cwd`/
+  `project`/`agent`）：有 `agents.use` → 内置 Nini，没有 → echo；没有 `projects.select`
+  → 数据层 echo 项目（对外 null）。旧 daemon 默认直接 403。客户端按 `capability` 提示 host
+  打开对应项；`engine` 缺失时按 43.4.1 兼容矩阵推断。
 - 老 daemon 没有本节的闸门与 `guest.policy` 能力位；新客户端据此决定是否渲染策略面板。
 

@@ -29,6 +29,12 @@ from pydantic import BaseModel, Field, ValidationError
 
 log = logging.getLogger("nini_core.compat")
 
+# T812: the reserved fallback ids. Local copies (not an import) keep this module
+# usable when `nini_protocol` is the older one without the constants.
+ECHO_AGENT = "echo"
+ECHO_PROJECT_ID = "echo"
+NINI_ENGINE = "nini"
+
 # ---------------------------------------------------------------------------
 # fallback models (contract v1 shapes) — only used if nini_protocol lacks them
 # ---------------------------------------------------------------------------
@@ -305,13 +311,24 @@ def make_event(
 
 
 def build_session(row: dict[str, Any]) -> BaseModel:
+    agent = row.get("agent")
+    # T812: `echo` is stored as the reserved agent id but never surfaces as an
+    # agent name or a model. `engine` is what clients switch on (both nini and
+    # echo are `agent: null`), so it is always filled in by this daemon.
+    if agent == ECHO_AGENT:
+        out_agent, out_model, engine = None, None, ECHO_AGENT
+    elif agent:
+        out_agent, out_model, engine = agent, row.get("model"), agent
+    else:
+        out_agent, out_model, engine = None, row.get("model"), NINI_ENGINE
+    echo_project = row.get("project_id") == ECHO_PROJECT_ID or engine == ECHO_AGENT
     return _pack(
         SessionModel,
         {
             "id": row["id"],
             "title": row.get("title") or "New session",
             "cwd": row.get("cwd"),
-            "model": row.get("model"),
+            "model": out_model,
             "status": row.get("status") or "idle",
             "created_at": row.get("created_at"),
             "updated_at": row.get("updated_at") or row.get("created_at"),
@@ -319,7 +336,10 @@ def build_session(row: dict[str, Any]) -> BaseModel:
             "parent_id": row.get("parent_id"),
             "kind": row.get("kind") or "root",
             "label": row.get("label"),
-            "agent": row.get("agent"),
+            "agent": out_agent,
+            "engine": engine,
+            "project_id": None if echo_project else row.get("project_id"),
+            "path": None if echo_project else row.get("path"),
             "compaction": _compaction_view(row),
         },
         context="session",

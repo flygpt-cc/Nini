@@ -8,7 +8,8 @@ already matched (never from a peer address), and every write path consults
 
 The relay transport tests in `test_relay.py` / `test_e2e.py` opt into an
 allow-all policy because they measure the transport, not the policy; these
-tests run against the **shipped default** (deny) and assert the refusals.
+tests run against the **shipped default** (conversation allowed, machine
+mutation denied) and assert the refusals.
 """
 
 from __future__ import annotations
@@ -244,28 +245,272 @@ def test_guest_files_write_is_denied_and_nothing_changes(workspace: Path, tmp_pa
     asyncio.run(scenario())
 
 
-def test_guest_sessions_create_is_denied(workspace: Path, tmp_path: Path) -> None:
+def test_guest_sessions_create_is_allowed_by_default(workspace: Path, tmp_path: Path) -> None:
+    """T812: pairing means "can chat", so a guest may create a session by default.
+
+    This replaces `test_guest_sessions_create_is_denied` (T802). T802 both denied
+    `sessions.create` **and** required `projects.select`/`agents.select` on every
+    create, so even a host raising `sessions.create` to allow still could not
+    create anything. New rule: create is allow; with `agents.use` (allow) the
+    session binds to built-in Nini, and without `projects.select` (deny) the
+    data layer files it under the virtual echo project (masked to null on the
+    wire) — see the §43.4.1 truth table.
+    """
+
     async def scenario() -> None:
         async with guest_harness(workspace, tmp_path / "home") as b:
             result = await b.rpc("POST", "/api/sessions", {"title": "from a guest"})
-            assert result["status"] == 403, result
-            assert result["body"]["capability"] == "sessions.create", result
+            assert result["status"] == 201, result
+            body = result["body"]
+            assert str(body["id"]).startswith("ses_"), body
+            assert body["engine"] == "nini"
+            assert body.get("agent") is None  # nini is agent:null
+            assert body["project_id"] is None  # echo bucket is masked
+            assert body["path"] is None
+            # The data layer really is the echo bucket (no project right).
+            stored = b.app.state.runtime._sessions[body["id"]]
+            assert stored.project_id == "echo", stored
 
     asyncio.run(scenario())
 
 
-def test_combined_escalation_is_denied_when_one_select_bit_is_deny(
-    workspace: Path, tmp_path: Path
-) -> None:
-    """sessions.create + projects.select + agents.select are all required."""
+def test_guest_without_agents_use_falls_back_to_echo(workspace: Path, tmp_path: Path) -> None:
+    """No `agents.use` → a virtual echo session: stores questions, never runs."""
+
+    async def scenario() -> None:
+        policy = {cap: ALLOW for cap in CAPABILITIES}
+        policy["agents.use"] = DENY
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            created = await b.rpc("POST", "/api/sessions", {"title": "notes"})
+            assert created["status"] == 201, created
+            body = created["body"]
+            assert body["engine"] == "echo"
+            assert body.get("agent") is None and body["project_id"] is None
+            session_id = body["id"]
+            stored = b.app.state.runtime._sessions[session_id]
+            assert stored.engine == "echo"
+            assert stored.project_id == "echo"
+
+            prompted = await b.rpc(
+                "POST", f"/api/sessions/{session_id}/prompt", {"text": "hello echo"}
+            )
+            assert prompted["status"] == 200, prompted
+            await b.wait_frame(
+                lambda f: f.get("type") == "turn.finished" and f.get("session") == session_id
+            )
+            messages = b.app.state.runtime._messages[session_id]
+            assert [m.role for m in messages] == ["user"]
+            assert b.app.state.runtime.is_running(session_id) is False
+            # Echo never appears in the agent catalogue.
+            agents = await b.rpc("GET", "/api/agents")
+            assert agents["status"] == 200, agents
+            assert [item["id"] for item in agents["body"]["items"]] == ["nini"]
+            assert all(
+                item["id"] != "echo" and item["name"] != "echo" for item in agents["body"]["items"]
+            )
+
+    asyncio.run(scenario())
+
+
+def test_guest_explicit_nini_needs_agents_use(workspace: Path, tmp_path: Path) -> None:
+    """`agent:"nini"` is the built-in alias: gated by `agents.use`, not select."""
+
+    async def scenario() -> None:
+        policy = {cap: ALLOW for cap in CAPABILITIES}
+        policy["agents.use"] = DENY
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            denied = await b.rpc("POST", "/api/sessions", {"title": "x", "agent": "nini"})
+            assert denied["status"] == 403, denied
+            assert denied["body"]["capability"] == "agents.use", denied
+
+            policy["agents.use"] = ALLOW
+            b.app.state.guest_policy.set_default({"agents.use": ALLOW})
+            allowed = await b.rpc("POST", "/api/sessions", {"title": "x", "agent": "nini"})
+            assert allowed["status"] == 201, allowed
+            assert allowed["body"]["engine"] == "nini"
+
+    asyncio.run(scenario())
+
+
+def test_guest_explicit_other_agent_is_denied_by_default(workspace: Path, tmp_path: Path) -> None:
+    """Naming a non-nini agent is an explicit `agents.select`; default deny."""
+
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            result = await b.rpc("POST", "/api/sessions", {"title": "x", "agent": "a1"})
+            assert result["status"] == 403, result
+            assert result["body"]["capability"] == "agents.select", result
+
+    asyncio.run(scenario())
+
+
+def test_guest_explicit_project_is_denied_by_default(workspace: Path, tmp_path: Path) -> None:
+    """Naming `project` is an explicit `projects.select`; the default denies it."""
+
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            result = await b.rpc("POST", "/api/sessions", {"title": "x", "project": "p1"})
+            assert result["status"] == 403, result
+            assert result["body"]["capability"] == "projects.select", result
+            assert result["body"]["code"] == "guest_forbidden"
+            cwd = await b.rpc("POST", "/api/sessions", {"title": "x", "cwd": str(workspace)})
+            assert cwd["status"] == 403, cwd
+            assert cwd["body"]["capability"] == "projects.select", cwd
+
+    asyncio.run(scenario())
+
+
+def test_guest_patch_is_denied_and_host_can_bind_nini(workspace: Path, tmp_path: Path) -> None:
+    """Rebinding is host-only (`sessions.manage`); a guest is refused first."""
+
+    async def scenario() -> None:
+        # Shipped default except agents.use: create works, manage/select stay deny.
+        policy = {cap: DENY for cap in CAPABILITIES}
+        for cap in (
+            "sessions.create",
+            "sessions.list",
+            "sessions.read",
+            "sessions.prompt",
+            "agents.list",
+            "projects.list",
+            "files.read",
+            "git.read",
+            "questions.answer",
+            "info.read",
+        ):
+            policy[cap] = ALLOW
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            created = await b.rpc("POST", "/api/sessions", {"title": "notes"})
+            session_id = created["body"]["id"]
+            refreshed = await b.rpc("PATCH", f"/api/sessions/{session_id}", {"agent": "nini"})
+            assert refreshed["status"] == 403, refreshed
+            assert refreshed["body"]["capability"] == "sessions.manage", refreshed
+
+            # Host -> nini: the next prompt runs (stub streams an assistant row).
+            host = await handle_rpc(
+                b.app,
+                _rpc_frame("PATCH", f"/api/sessions/{session_id}", "h", {"agent": "nini"}),
+            )
+            assert host["status"] == 200, host
+            assert host["body"]["session"]["engine"] == "nini"
+            prompted = await handle_rpc(
+                b.app,
+                _rpc_frame("POST", f"/api/sessions/{session_id}/prompt", "h2", {"text": "now run"}),
+            )
+            assert prompted["status"] == 200, prompted
+            await b.wait_frame(
+                lambda f: f.get("type") == "message.completed" and f.get("session") == session_id
+            )
+
+    asyncio.run(scenario())
+
+
+def test_guest_echo_project_and_file_access_are_hidden(workspace: Path, tmp_path: Path) -> None:
+    """The echo bucket never shows up as a project/workspace, and files refuse it."""
+
+    async def scenario() -> None:
+        policy = {cap: ALLOW for cap in CAPABILITIES}
+        policy["agents.use"] = DENY
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            created = await b.rpc("POST", "/api/sessions", {"title": "notes"})
+            assert created["status"] == 201, created
+            projects = await b.rpc("GET", "/api/projects")
+            assert projects["status"] == 200, projects
+            assert projects["body"]["items"] == []
+            roots = await b.rpc("GET", "/api/workspaces")
+            assert roots["status"] == 200, roots
+            assert all("echo" not in str(root.get("path")) for root in roots["body"]["roots"])
+            home = b.app.state.settings.home
+            (home / "echo").mkdir(parents=True, exist_ok=True)
+            (home / "echo" / "secret.txt").write_text("x", encoding="utf-8")
+            read = await b.rpc("GET", f"/api/files/content?path={home / 'echo' / 'secret.txt'}")
+            assert read["status"] == 403, read
+
+    asyncio.run(scenario())
+
+
+def test_guest_null_project_and_agent_count_as_implicit(workspace: Path, tmp_path: Path) -> None:
+    """A key present but `null` is what every client sends for "not chosen"."""
+
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            result = await b.rpc(
+                "POST", "/api/sessions", {"title": "x", "project": None, "agent": None}
+            )
+            assert result["status"] == 201, result
+
+    asyncio.run(scenario())
+
+
+def test_create_is_rechecked_per_request_without_reconnect(workspace: Path, tmp_path: Path) -> None:
+    """The gate reads the policy on every request: revoking applies immediately."""
+
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            first = await b.rpc("POST", "/api/sessions", {"title": "one"})
+            assert first["status"] == 201, first
+            # Same live relay connection — no handshake, no reconnect.
+            b.app.state.guest_policy.set_default({"sessions.create": DENY})
+            second = await b.rpc("POST", "/api/sessions", {"title": "two"})
+            assert second["status"] == 403, second
+            assert second["body"]["capability"] == "sessions.create", second
+
+    asyncio.run(scenario())
+
+
+def test_explicit_select_is_allowed_when_the_bit_is_allow(workspace: Path, tmp_path: Path) -> None:
+    """Deny is the default, not a hard wall: a host can grant `agents.select`."""
+
+    async def scenario() -> None:
+        policy = {cap: ALLOW for cap in CAPABILITIES}
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            project = await b.rpc("POST", "/api/sessions", {"title": "p", "project": "p1"})
+            assert project["status"] != 403, project
+            agent = await b.rpc("POST", "/api/sessions", {"title": "a", "agent": "a1"})
+            assert agent["status"] != 403, agent
+
+    asyncio.run(scenario())
+
+
+def test_combined_escalation_rule_is_gone_for_implicit_use(workspace: Path, tmp_path: Path) -> None:
+    """T802's "any select deny blocks create" is void: implicit use never consults.
+
+    The bit is still deny — it only applies when the guest names the project.
+    """
 
     async def scenario() -> None:
         policy = {cap: ALLOW for cap in CAPABILITIES}
         policy["projects.select"] = DENY
         async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
-            result = await b.rpc("POST", "/api/sessions", {"title": "wide"})
-            assert result["status"] == 403, result
-            assert result["body"]["capability"] == "projects.select", result
+            implicit = await b.rpc("POST", "/api/sessions", {"title": "implicit"})
+            assert implicit["status"] == 201, implicit
+            explicit = await b.rpc("POST", "/api/sessions", {"title": "x", "project": "p1"})
+            assert explicit["status"] == 403, explicit
+            assert explicit["body"]["capability"] == "projects.select", explicit
+
+    asyncio.run(scenario())
+
+
+def test_host_create_sessions_is_unaffected(app: Any) -> None:
+    """The host never consults the guest policy: same statuses as before T812.
+
+    The stub runtime cannot resolve projects (501) or agents (422); the point is
+    that neither answer becomes `403 guest_forbidden`.
+    """
+
+    async def scenario() -> None:
+        created = await handle_rpc(app, _rpc_frame("POST", "/api/sessions", "h1", {"title": "h"}))
+        assert created["status"] == 201, created
+        project = await handle_rpc(
+            app, _rpc_frame("POST", "/api/sessions", "h2", {"title": "h", "project": "p1"})
+        )
+        assert project["status"] == 501, project
+        assert project["body"]["code"] == "projects_unsupported", project
+        agent = await handle_rpc(
+            app, _rpc_frame("POST", "/api/sessions", "h3", {"title": "h", "agent": "a1"})
+        )
+        assert agent["status"] == 422, agent
+        assert agent["body"]["code"] == "unknown_agent", agent
 
     asyncio.run(scenario())
 
@@ -385,8 +630,15 @@ def test_default_matrix_is_conservative(tmp_path: Path) -> None:
         if cap not in DEFAULT_ALLOW:
             assert states[cap] == DENY, cap
     # the dangerous ones are deny
-    for cap in ("pty.open", "files.write", "files.upload", "sessions.create", "projects.add"):
+    for cap in ("pty.open", "files.write", "files.upload", "projects.add"):
         assert states[cap] == DENY
+    # T812: a paired guest may open a conversation; choosing project/agent is
+    # still an explicit select (deny by default) and `projects.add` cannot ride
+    # along on create.
+    assert states["sessions.create"] == ALLOW
+    assert states["agents.use"] == ALLOW
+    assert states["projects.select"] == DENY
+    assert states["agents.select"] == DENY
     # and the file was created 0600
     path = tmp_path / "guest-policy.json"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -401,7 +653,7 @@ ROUTE_CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("GET", "/api/info", ("info.read",)),
     # sessions
     ("GET", "/api/sessions", ("sessions.list",)),
-    ("POST", "/api/sessions", ("sessions.create", "projects.select", "agents.select")),
+    ("POST", "/api/sessions", ("sessions.create",)),
     ("GET", "/api/sessions/ses_1", ("sessions.read",)),
     ("PATCH", "/api/sessions/ses_1", ("sessions.manage",)),
     ("DELETE", "/api/sessions/ses_1", ("sessions.manage",)),
@@ -508,6 +760,55 @@ UNLISTED_CASES: list[tuple[str, str]] = [
 @pytest.mark.parametrize(("method", "path", "expected"), ROUTE_CASES)
 def test_route_map_entry(method: str, path: str, expected: tuple[str, ...]) -> None:
     assert required_capabilities(method, path) == expected
+
+
+# T812 §43.4 truth table: `POST /api/sessions` only consults `projects.select` /
+# `agents.select` when the body **explicitly** names that field. A missing key
+# or `null` means "inherit the host's default", so create alone decides.
+CREATE_SELECT_CASES: list[tuple[dict[str, Any] | None, tuple[str, ...]]] = [
+    (None, ("sessions.create",)),
+    ({}, ("sessions.create",)),
+    ({"title": "x"}, ("sessions.create",)),
+    ({"project": None}, ("sessions.create",)),
+    ({"project": None, "agent": None}, ("sessions.create",)),
+    ({"project": "p1"}, ("sessions.create", "projects.select")),
+    ({"cwd": "/tmp/x"}, ("sessions.create", "projects.select")),
+    ({"agent": "nini"}, ("sessions.create", "agents.use")),
+    ({"agent": "a1"}, ("sessions.create", "agents.select")),
+    (
+        {"project": "p1", "agent": "a1"},
+        ("sessions.create", "projects.select", "agents.select"),
+    ),
+]
+
+
+@pytest.mark.parametrize(("body", "expected"), CREATE_SELECT_CASES)
+def test_create_capabilities_follow_explicit_fields(
+    body: dict[str, Any] | None, expected: tuple[str, ...]
+) -> None:
+    assert required_capabilities("POST", "/api/sessions", body) == expected
+
+
+def test_patch_project_or_cwd_needs_projects_select() -> None:
+    assert required_capabilities("PATCH", "/api/sessions/ses_1", {"project": "p1"}) == (
+        "sessions.manage",
+        "projects.select",
+    )
+    assert required_capabilities("PATCH", "/api/sessions/ses_1", {"cwd": "/tmp/x"}) == (
+        "sessions.manage",
+        "projects.select",
+    )
+    assert required_capabilities("PATCH", "/api/sessions/ses_1", {"title": "t"}) == (
+        "sessions.manage",
+    )
+
+
+def test_create_body_never_widens_other_routes() -> None:
+    body = {"project": "p1", "agent": "a1"}
+    assert required_capabilities("GET", "/api/sessions", body) == ("sessions.list",)
+    assert required_capabilities("POST", "/api/sessions/ses_1/messages", body) == (
+        "sessions.prompt",
+    )
 
 
 @pytest.mark.parametrize(("method", "path"), UNLISTED_CASES)

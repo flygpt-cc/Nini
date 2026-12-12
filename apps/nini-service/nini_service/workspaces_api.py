@@ -39,7 +39,7 @@ from nini_core.roots import RootSet, is_filesystem_root, project_row
 from pydantic import BaseModel, field_validator
 
 from nini_service.errors import ApiError, unprocessable
-from nini_service.models import iso, now
+from nini_service.models import ECHO_ENGINE, iso, now
 
 log = logging.getLogger(__name__)
 
@@ -306,7 +306,21 @@ def _now() -> str:
 @router.get("/workspaces")
 async def list_workspaces(request: Request) -> dict[str, Any]:
     registry: WorkspaceRegistry = request.app.state.workspaces
-    return {"roots": await registry.rows(), "workspace": str(registry.workspace)}
+    rows = await registry.rows()
+    # T812: `$NINI_HOME/echo` is the private echo bucket, never a workspace a
+    # client may pick or read. Filter it even if some older registry row holds it.
+    home = Path(request.app.state.settings.home).expanduser().resolve()
+    echo_root = home / ECHO_ENGINE
+    rows = [
+        row
+        for row in rows
+        if not _is_under(Path(str(row.get("path") or "")).expanduser().resolve(), echo_root)
+    ]
+    return {"roots": rows, "workspace": str(registry.workspace)}
+
+
+def _is_under(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
 
 
 @router.post("/workspaces")

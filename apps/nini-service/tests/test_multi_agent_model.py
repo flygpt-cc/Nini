@@ -190,7 +190,9 @@ def test_patch_model_on_a_core_session_changes_the_row(multi_agent) -> None:
     asyncio.run(scenario())
 
 
-def test_patch_model_on_an_acp_session_is_a_501_and_keeps_the_row(multi_agent) -> None:
+def test_patch_model_on_an_acp_session_is_model_not_applicable_and_keeps_the_row(
+    multi_agent,
+) -> None:
     """Per-session honesty: the global bit must not promise what ACP cannot do."""
     server = multi_agent
 
@@ -206,8 +208,17 @@ def test_patch_model_on_an_acp_session_is_a_501_and_keeps_the_row(multi_agent) -
             before = (await api.get(f"/api/sessions/{sid}")).json()
 
             response = await api.patch(f"/api/sessions/{sid}", json={"model": "beta/beta-large"})
-            assert response.status_code == 501, response.text
-            assert response.json()["code"] == "model_switch_unsupported"
+            assert response.status_code == 422, response.text
+            assert response.json()["code"] == "model_not_applicable"
+
+            # Naming the agent and a model together is the same refusal (T812:
+            # an agent owns its model; only nini keeps the picker).
+            rebind = await api.patch(
+                f"/api/sessions/{sid}",
+                json={"agent": "acp", "model": "beta/beta-large"},
+            )
+            assert rebind.status_code == 422, rebind.text
+            assert rebind.json()["code"] == "model_not_applicable"
 
             # The row is byte-identical: a refused switch writes nothing.
             after = (await api.get(f"/api/sessions/{sid}")).json()
@@ -231,3 +242,26 @@ def test_info_forwards_the_core_profiles_runtime_feature_bits(multi_agent) -> No
         assert bit in capabilities, bit
     # The same payload must not repeat a bit (see `test_health` for the stub case).
     assert len(capabilities) == len(set(capabilities))
+
+
+def test_create_on_an_acp_agent_cannot_take_a_model(multi_agent) -> None:
+    """T812: only nini keeps the picker; an agent owns its model."""
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url=multi_agent.http, headers=multi_agent.headers, timeout=30
+        ) as api:
+            refused = await api.post(
+                "/api/sessions", json={"title": "x", "agent": "acp", "model": "beta/beta-large"}
+            )
+            assert refused.status_code == 422, refused.text
+            assert refused.json()["code"] == "model_not_applicable"
+
+            nini = await api.post(
+                "/api/sessions", json={"title": "n", "agent": "nini", "model": "beta/beta-large"}
+            )
+            assert nini.status_code == 201, nini.text
+            assert nini.json()["engine"] == "nini"
+            assert nini.json()["model"] == "beta/beta-large"
+
+    asyncio.run(scenario())

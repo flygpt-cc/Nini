@@ -131,8 +131,8 @@ def test_two_profiles_expose_a_catalogue_and_the_multi_capability(tmp_path: Path
         assert "agents.multi" in info["capabilities"]
         agents = info["agents"]
         assert agents["default"] == "alpha"
-        assert [item["id"] for item in agents["items"]] == ["alpha", "beta"]
-        assert [item["default"] for item in agents["items"]] == [True, False]
+        assert [item["id"] for item in agents["items"]] == ["nini", "alpha", "beta"]
+        assert [item["default"] for item in agents["items"]] == [False, True, False]
 
         catalogue = client.get("/api/agents").json()
         assert catalogue == agents
@@ -156,7 +156,7 @@ def test_one_profile_does_not_declare_agents(tmp_path: Path) -> None:
         info = client.get("/api/info").json()
         assert "agents.multi" not in info["capabilities"]
         assert "agents" not in info
-        assert client.get("/api/agents").status_code == 404
+        assert client.get("/api/agents").json()["items"][0]["id"] == "nini"
 
 
 def test_create_session_binds_the_named_agent_and_rejects_a_typo(tmp_path: Path) -> None:
@@ -174,8 +174,11 @@ def test_create_session_binds_the_named_agent_and_rejects_a_typo(tmp_path: Path)
         snapshot = client.get(f"/api/sessions/{payload['id']}/snapshot").json()
         assert snapshot["session"]["agent"] == "beta"
 
+        # T812: no `transport="core"` profile means no Nini to bind; a pure
+        # adapter router (no local store) keeps its configured default agent.
         defaulted = client.post("/api/sessions", json={"title": "no agent"}).json()
         assert defaulted["agent"] == "alpha"
+        assert defaulted["engine"] == "alpha"
 
         unknown = client.post("/api/sessions", json={"agent": "gamma"})
         assert unknown.status_code == 422

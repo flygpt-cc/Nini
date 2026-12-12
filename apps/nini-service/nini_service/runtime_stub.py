@@ -26,6 +26,8 @@ import aiosqlite
 
 from nini_service.errors import ApiError
 from nini_service.models import (
+    ECHO_ENGINE,
+    NINI_ENGINE,
     Message,
     Part,
     PermissionRequest,
@@ -36,6 +38,7 @@ from nini_service.models import (
     iso,
     now,
     parse_ts,
+    session_wire,
 )
 
 # Mirrors `nini_core.runtime.PROMPT_KEY_TTL_SECONDS`; duplicated on purpose so
@@ -77,6 +80,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     parent_id TEXT,
     kind TEXT NOT NULL DEFAULT 'root',
     label TEXT,
+    agent TEXT,
+    engine TEXT,
+    project_id TEXT,
+    path TEXT,
     metadata TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -264,6 +271,15 @@ class MemoryRuntime:
         self._default_ref = ref
         return self.info()
 
+    def validate_model_ref(self, ref: str) -> None:
+        """T812 hook: the stub has no provider catalogue, so any ref is fine.
+
+        The real catalogue validation lives in `nini_core` (`SqliteRuntime`); the
+        in-repo double keeps accepting arbitrary model strings exactly as it did
+        before, which is what the session-shape tests rely on.
+        """
+        return None
+
     def clear_default_model(self) -> dict[str, Any]:
         """Fall back to echo after the default provider is deleted (contract §26)."""
         self._default_ref = None
@@ -292,6 +308,14 @@ class MemoryRuntime:
             )
         if "label" not in columns:
             await self._conn.execute("ALTER TABLE sessions ADD COLUMN label TEXT")
+        if "agent" not in columns:
+            await self._conn.execute("ALTER TABLE sessions ADD COLUMN agent TEXT")
+        if "engine" not in columns:
+            await self._conn.execute("ALTER TABLE sessions ADD COLUMN engine TEXT")
+        if "project_id" not in columns:
+            await self._conn.execute("ALTER TABLE sessions ADD COLUMN project_id TEXT")
+        if "path" not in columns:
+            await self._conn.execute("ALTER TABLE sessions ADD COLUMN path TEXT")
         if "metadata" not in columns:
             await self._conn.execute("ALTER TABLE sessions ADD COLUMN metadata TEXT")
         await self._conn.execute(
@@ -403,22 +427,33 @@ class MemoryRuntime:
         *,
         parent_id: str | None = None,
         label: str | None = None,
+        agent: str | None = None,
+        project_marker: str | None = None,
     ) -> Session:
         if parent_id is not None and parent_id not in self._sessions:
             raise LookupError(f"unknown session {parent_id}")
+        echo = agent == ECHO_ENGINE
+        engine = ECHO_ENGINE if echo else (agent or NINI_ENGINE)
+        echo_project = echo or project_marker == ECHO_ENGINE
         session = Session(
             id=_new_id("ses"),
             title=title or "New session",
-            cwd=cwd or self.workspace,
-            model=model,
+            cwd=None if echo_project else (cwd or self.workspace),
+            model=None if echo else model,
             parent_id=parent_id or None,
             kind="subagent" if parent_id else "root",
             label=label,
+            # The stub has no agent column; keep the reserved marker internally
+            # (prompt short-circuits on it) and let `session_wire` mask it.
+            agent=agent,
+            engine=engine,
+            project_id=ECHO_ENGINE if echo_project else None,
+            path=None if echo_project else None,
         )
         self._sessions[session.id] = session
         self._messages[session.id] = []
         await self._save_session(session)
-        await self._emit("session.created", session.id, {"session": dump(session)})
+        await self._emit("session.created", session.id, {"session": session_wire(session)})
         if session.parent_id:
             await self.publish_subagents(session.parent_id)
         return session
@@ -438,7 +473,7 @@ class MemoryRuntime:
         if session.title != clean:
             session.title = clean
             await self._save_session(session)
-            await self._emit("session.updated", session.id, {"session": dump(session)})
+            await self._emit("session.updated", session.id, {"session": session_wire(session)})
         return session
 
     async def update_session(
@@ -470,7 +505,33 @@ class MemoryRuntime:
             changed = True
         if changed:
             await self._save_session(session)
-            await self._emit("session.updated", session.id, {"session": dump(session)})
+            await self._emit("session.updated", session.id, {"session": session_wire(session)})
+        return session
+
+    async def bind_session_agent(
+        self,
+        session_id: str,
+        agent: str | None,
+        model: str | None = None,
+    ) -> Session:
+        """T812: host-only rebinding (the stub's mirror of the core hook).
+
+        ``agent=None`` is the built-in nini engine; ``echo`` is reserved and
+        refused like core does. Other agents keep the model the caller resolved.
+        """
+        session = await self.get_session(session_id)
+        if agent == ECHO_ENGINE:
+            raise ApiError(400, "invalid_agent", "echo is a server-side fallback")
+        if agent:
+            session.agent = agent
+            session.engine = agent
+            session.model = model
+        else:
+            session.agent = None
+            session.engine = NINI_ENGINE
+            session.model = model
+        await self._save_session(session)
+        await self._emit("session.updated", session.id, {"session": session_wire(session)})
         return session
 
     async def unregister_workspace(self, path: str | Path) -> bool:
@@ -680,6 +741,10 @@ class MemoryRuntime:
         receipt and the prompt starts automatically when the current turn ends.
         """
         session = await self.get_session(session_id)
+        if session.engine == ECHO_ENGINE or session.agent == ECHO_ENGINE:
+            # T812: echo stores the question and settles the turn; no canned
+            # assistant reply, no usage, no `provider` work.
+            return await self._echo_prompt(session_id, text, attachments, client_request_id)
         key = (client_request_id or "").strip()
         if queue and (self.is_running(session_id) or self._prompt_queues.get(session_id)):
             return await self._enqueue_prompt(session_id, text, attachments, key, priority=priority)
@@ -701,6 +766,52 @@ class MemoryRuntime:
                 "expires_at": time.time() + PROMPT_KEY_TTL_SECONDS,
             }
         await self._start_turn(session, text)
+        return message.id
+
+    async def _echo_prompt(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None,
+        client_request_id: str | None,
+    ) -> str:
+        """Store the question, settle the turn with reason `echo`, no reply."""
+        key = (client_request_id or "").strip()
+        if key:
+            claim = self._prompt_keys.get((session_id, key))
+            if claim is not None and claim["expires_at"] > time.time():
+                if claim["body_hash"] != _body_hash(text, attachments):
+                    raise ApiError(
+                        409,
+                        "prompt_key_conflict",
+                        f"client_request_id {key!r} was already used for a different prompt",
+                    )
+                return claim["message_id"]  # type: ignore[no-any-return]
+        message = await self._persist_user_message(session_id, text, attachments)
+        if key:
+            self._prompt_keys[(session_id, key)] = {
+                "message_id": message.id,
+                "body_hash": _body_hash(text, attachments),
+                "expires_at": time.time() + PROMPT_KEY_TTL_SECONDS,
+            }
+        started_at = iso(now())
+        await self._emit(
+            "turn.started",
+            session_id,
+            {"message_id": message.id, "started_at": started_at, "enqueued_at": None},
+        )
+        await self._emit(
+            "turn.finished",
+            session_id,
+            {
+                "message_id": message.id,
+                "reason": ECHO_ENGINE,
+                "duration_ms": 0,
+                "steps": 0,
+                "steers": 0,
+                "steers_evicted": 0,
+            },
+        )
         return message.id
 
     async def _persist_user_message(
@@ -1262,8 +1373,8 @@ class MemoryRuntime:
         await self._conn.execute(
             "INSERT OR REPLACE INTO sessions"
             " (id, title, cwd, model, status, created_at, updated_at, pinned_at,"
-            "  parent_id, kind, label)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "  parent_id, kind, label, agent, engine, project_id, path)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session.id,
                 session.title,
@@ -1276,6 +1387,10 @@ class MemoryRuntime:
                 session.parent_id,
                 session.kind,
                 session.label,
+                session.agent,
+                session.engine,
+                session.project_id,
+                session.path,
             ),
         )
         await self._conn.commit()
@@ -1300,7 +1415,7 @@ class MemoryRuntime:
         assert self._conn is not None
         async with self._conn.execute(
             "SELECT id, title, cwd, model, status, created_at, updated_at, pinned_at,"
-            " parent_id, kind, label FROM sessions"
+            " parent_id, kind, label, agent, engine, project_id, path FROM sessions"
         ) as cur:
             for row in await cur.fetchall():
                 session = Session(
@@ -1315,6 +1430,10 @@ class MemoryRuntime:
                     parent_id=row[8],
                     kind=row[9] or "root",
                     label=row[10],
+                    agent=row[11],
+                    engine=row[12] or (NINI_ENGINE if not row[11] else row[11]),
+                    project_id=row[13],
+                    path=row[14],
                 )
                 self._sessions[session.id] = session
                 self._messages.setdefault(session.id, [])

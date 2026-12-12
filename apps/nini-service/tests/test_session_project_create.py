@@ -180,8 +180,8 @@ def test_no_project_response_is_byte_for_byte_unchanged(client: Any, workspace: 
     text = TS_RE.sub("<ts>", ID_RE.sub('"id":"<id>"', response.text))
     expected = (
         '{"id":"<id>","title":"Plain","cwd":"' + str(workspace.resolve()) + '",'
-        '"model":null,"status":"idle","pinned_at":null,"created_at":"<ts>",'
-        '"updated_at":"<ts>","queue_len":0}'
+        '"model":null,"status":"idle","pinned_at":null,"engine":"nini",'
+        '"created_at":"<ts>","updated_at":"<ts>","queue_len":0}'
     )
     assert text == expected
     assert '"project"' not in text
@@ -250,3 +250,36 @@ def test_create_bumps_the_project_session_count(core_live: LiveServer, tmp_path:
 
 if __name__ == "__main__":  # pragma: no cover - manual smoke helper
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ------------------------------------------------- T812: guest axes
+def test_guest_with_projects_select_can_file_a_session(
+    core_live: LiveServer, tmp_path: Path
+) -> None:
+    """Agent and project are independent: a guest granted select files normally."""
+
+    async def scenario() -> None:
+        from nini_service.rpc import handle_rpc
+
+        runtime = core_live.app.state.runtime
+        project = await add_project(runtime, tmp_path / "alpha")
+        core_live.app.state.guest_policy.set_default(
+            {"projects.select": "allow", "agents.use": "allow"}
+        )
+        guest = {"kind": "guest", "code_id": None, "channel": "ch"}
+        frame = {
+            "type": "rpc",
+            "id": "g1",
+            "method": "POST",
+            "path": "/api/sessions",
+            "body": {"title": "guest project", "project": project["id"]},
+        }
+        created = await handle_rpc(core_live.app, frame, guest)
+        assert created["status"] == 201, created
+        payload = created["body"]
+        assert payload["engine"] == "nini"
+        assert payload["project_id"] == project["id"]
+        row = await runtime.store.get_session(payload["id"])
+        assert row["project_id"] == project["id"]
+
+    asyncio.run(scenario())

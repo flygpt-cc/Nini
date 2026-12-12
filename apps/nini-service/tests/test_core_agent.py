@@ -94,8 +94,8 @@ def _multi_config() -> str:
         'name = "Nini"\n'
         'transport = "core"\n\n'
         "[[runtime.agents]]\n"
-        'id = "echo"\n'
-        'name = "Echo"\n'
+        'id = "ext"\n'
+        'name = "Ext"\n'
         f"command = {json.dumps(_command('echo'))}\n"
     )
 
@@ -143,7 +143,7 @@ def test_core_and_external_profiles_share_one_catalogue(
         assert agents["default"] == "nini"
         assert [(item["id"], item["name"], item["transport"]) for item in agents["items"]] == [
             ("nini", "Nini", "core"),
-            ("echo", "Echo", "stdio"),
+            ("ext", "Ext", "stdio"),
         ]
         assert [item["default"] for item in agents["items"]] == [True, False]
 
@@ -160,9 +160,9 @@ def test_create_session_routes_to_core_and_to_the_external_agent(
         assert core.json()["agent"] == "nini"
         assert core.json()["id"].startswith("ses_")
 
-        external = client.post("/api/sessions", json={"agent": "echo", "title": "external"})
+        external = client.post("/api/sessions", json={"agent": "ext", "title": "external"})
         assert external.status_code == 201, external.text
-        assert external.json()["agent"] == "echo"
+        assert external.json()["agent"] == "ext"
         assert external.json()["id"] == "ses_echo_0"
 
         # Both agents answer their own sessions.
@@ -180,7 +180,7 @@ def test_create_session_routes_to_core_and_to_the_external_agent(
         )
 
         assert client.get(f"/api/sessions/{core.json()['id']}").json()["agent"] == "nini"
-        assert client.get(f"/api/sessions/{external.json()['id']}").json()["agent"] == "echo"
+        assert client.get(f"/api/sessions/{external.json()['id']}").json()["agent"] == "ext"
 
 
 def test_prompt_events_name_the_agent_that_answered(tmp_path: Path, offline_provider: None) -> None:
@@ -194,7 +194,7 @@ def test_prompt_events_name_the_agent_that_answered(tmp_path: Path, offline_prov
 async def _prompt_both(live: LiveServer) -> None:
     async with httpx.AsyncClient(base_url=live.http, headers=live.headers, timeout=30) as api:
         core = (await api.post("/api/sessions", json={"title": "core"})).json()
-        external = (await api.post("/api/sessions", json={"agent": "echo"})).json()
+        external = (await api.post("/api/sessions", json={"agent": "ext"})).json()
 
         async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as socket:
             hello = json.loads(await asyncio.wait_for(socket.recv(), 10))
@@ -223,14 +223,14 @@ async def _prompt_both(live: LiveServer) -> None:
                     event.get("session") == core["id"] and event.get("type") == "turn.finished"
                     for event in seen
                 )
-                if {"nini", "echo"} <= owners and core_done:
+                if {"nini", "ext"} <= owners and core_done:
                     break
 
     core_events = [event for event in seen if event.get("session") == core["id"]]
     echo_events = [event for event in seen if event.get("session") == external["id"]]
     assert core_events and echo_events
     assert {event.get("agent") for event in core_events} == {"nini"}
-    assert {event.get("agent") for event in echo_events} == {"echo"}
+    assert {event.get("agent") for event in echo_events} == {"ext"}
     assert any(event["type"] == "part.delta" for event in core_events)
 
 
@@ -275,7 +275,7 @@ def test_external_agent_pin_is_local_metadata_in_multi_agent_mode(
     """Pins are adapter-local UI metadata: an echo agent needs no pin hook."""
     app = _app(tmp_path, _multi_config())
     with _client(app) as client:
-        session = client.post("/api/sessions", json={"agent": "echo", "title": "echo"}).json()
+        session = client.post("/api/sessions", json={"agent": "ext", "title": "external"}).json()
         response = client.post(f"/api/sessions/{session['id']}/pin")
         assert response.status_code == 200, response.text
         assert response.json()["session"]["pinned_at"] is not None

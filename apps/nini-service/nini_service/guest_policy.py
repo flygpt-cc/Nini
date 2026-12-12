@@ -33,6 +33,7 @@ import re
 import secrets
 import threading
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,10 +50,10 @@ ASK = "ask"
 DENY = "deny"
 DECISIONS = (ALLOW, ASK, DENY)
 
-# The capability matrix: 34 bits total = 33 functional bits + `guest.policy`
+# The capability matrix: 35 bits total = 34 functional bits + `guest.policy`
 # (the policy API itself). The task card's "28" was a miscount; the enumerated
-# list is authoritative (6 sessions / 3 agents / 4 projects / 3 files /
-# 2 terminal / 14 other / 1 info / 1 policy = 34).
+# list is authoritative (6 sessions / 4 agents / 4 projects / 3 files /
+# 2 terminal / 14 other / 1 info / 1 policy = 35).
 CAPABILITIES: tuple[str, ...] = (
     # sessions (6)
     "sessions.list",
@@ -61,8 +62,9 @@ CAPABILITIES: tuple[str, ...] = (
     "sessions.prompt",
     "sessions.manage",
     "sessions.abort",
-    # agents (3)
+    # agents (4)
     "agents.list",
+    "agents.use",
     "agents.select",
     "agents.manage",
     # projects (4)
@@ -99,17 +101,25 @@ CAPABILITIES: tuple[str, ...] = (
 )
 CAPABILITY_SET = frozenset(CAPABILITIES)
 
-#: The conservative default: a guest can hold a conversation and read what the
-#: host pointed it at, nothing that changes the machine. `pty.open` (an
-#: interactive shell), `files.write`, `sessions.create` (runs an agent in a
-#: directory), `projects.add` (arbitrary path -> arbitrary read/write) and
+#: The shipped default: a paired guest can hold a conversation and read what the
+#: host pointed it at, nothing that changes the machine. `sessions.create` is
+#: **allow** (T812: pairing means "can chat" — a guest that cannot open a session
+#: has no way to talk), but it only inherits the host's workspace/default agent.
+#: Explicitly choosing a project/agent still needs `projects.select` /
+#: `agents.select` (both deny), and `projects.add` (arbitrary path ->
+#: arbitrary read/write), `pty.open` (an interactive shell), `files.write` and
 #: `permissions.approve` (a guest approving its own request) are all deny.
 DEFAULT_ALLOW: frozenset[str] = frozenset(
     {
         "sessions.list",
         "sessions.read",
+        "sessions.create",
         "sessions.prompt",
         "agents.list",
+        # T812: may bind a new session to built-in Nini. Selecting *another*
+        # agent stays `agents.select` (deny); without `agents.use` a guest's
+        # session falls back to echo instead of being refused.
+        "agents.use",
         "projects.list",
         "files.read",
         "git.read",
@@ -146,7 +156,12 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     # `/api/` prefix guard already refuses it — no rule needed.
     _rule("GET", r"/api/info", "info.read"),
     # --- sessions -------------------------------------------------------
-    _rule("POST", r"/api/sessions", "sessions.create", "projects.select", "agents.select"),
+    # T812: create only needs `sessions.create`. `projects.select` /
+    # `agents.select` are conditional — they are added by
+    # `required_capabilities` **only when the body explicitly names that
+    # field**. A create without them inherits the host workspace/default agent,
+    # which is not the guest "selecting" anything.
+    _rule("POST", r"/api/sessions", "sessions.create"),
     _rule("GET", r"/api/sessions", "sessions.list"),
     _rule("GET", r"/api/sessions/[^/]+", "sessions.read"),
     _rule("PATCH|DELETE", r"/api/sessions/[^/]+", "sessions.manage"),
@@ -225,13 +240,54 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
 )
 
 
-def required_capabilities(method: str, path: str) -> tuple[str, ...] | None:
-    """Capabilities needed for `(method, path)`, or `None` for "deny by default"."""
+#: Body fields of `POST /api/sessions` that **explicitly** pick something the
+#: guest would otherwise inherit from the host, and the capability each one
+#: needs. Missing key or `null` = implicit (host default) → no select cap; any
+#: non-null value = the guest is choosing → the bit applies. `agent: "nini"` is
+#: the built-in engine alias, so it needs `agents.use` (allow), not
+#: `agents.select` (deny) — §43.4.1 carries the truth table this implements.
+CREATE_SELECT_FIELDS: tuple[tuple[str, str], ...] = (
+    ("cwd", "projects.select"),
+    ("project", "projects.select"),
+    ("agent", "agents.select"),
+)
+BUILTIN_AGENT_ALIAS = "nini"
+
+
+def required_capabilities(
+    method: str, path: str, body: Mapping[str, Any] | None = None
+) -> tuple[str, ...] | None:
+    """Capabilities needed for `(method, path)`, or `None` for "deny by default".
+
+    `body` is only consulted for `POST /api/sessions`, where explicitly naming
+    `cwd`/`project` adds `projects.select` and an explicit agent adds
+    `agents.select` (or `agents.use` for the `nini` alias). Every other route
+    ignores it, so the route table stays the one source of truth for the base
+    requirement.
+    """
     verb = method.upper()
     for methods, pattern, caps in ROUTE_RULES:
         if methods is not None and verb not in methods:
             continue
         if pattern.fullmatch(path):
+            if isinstance(body, Mapping):
+                extra: list[str] = []
+                if verb == "POST" and path == "/api/sessions":
+                    for field, capability in CREATE_SELECT_FIELDS:
+                        if body.get(field) is None:
+                            continue
+                        if field == "agent" and body.get(field) == BUILTIN_AGENT_ALIAS:
+                            capability = "agents.use"
+                        if capability not in extra:
+                            extra.append(capability)
+                elif verb == "PATCH" and re.fullmatch(r"/api/sessions/[^/]+", path):
+                    # T812: moving a session under a project (or to another
+                    # cwd) is a project choice, so `projects.select` gates it
+                    # even for a guest that may otherwise manage the session.
+                    if body.get("project") is not None or body.get("cwd") is not None:
+                        extra.append("projects.select")
+                if extra:
+                    return (*caps, *extra)
             return caps
     return None
 
@@ -506,6 +562,7 @@ __all__ = [
     "AUDIT_CAPACITY",
     "CAPABILITIES",
     "CAPABILITY_SET",
+    "CREATE_SELECT_FIELDS",
     "DECISIONS",
     "DEFAULT_ALLOW",
     "DENY",

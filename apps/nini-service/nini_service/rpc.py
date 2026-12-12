@@ -127,7 +127,7 @@ async def handle_rpc(
         return _result(frame_id, exc.status, exc.body())
 
     if gp.is_guest(actor):
-        denied = _guest_gate(app, actor, frame_id, method, path)
+        denied = _guest_gate(app, actor, frame_id, method, path, body)
         if denied is not None:
             return denied
 
@@ -154,8 +154,14 @@ def _guest_gate(
     frame_id: str | None,
     method: str,
     path: str,
+    body: bytes = b"",
 ) -> dict[str, Any] | None:
-    """Return a 403 `rpc.result` when a guest may not call `(method, path)`."""
+    """Return a 403 `rpc.result` when a guest may not call `(method, path)`.
+
+    `body` is decoded only to answer "did the guest **explicitly** name a
+    project/agent?" (§43.4): an implicit value is inherited from the host, an
+    explicit one needs its select bit.
+    """
     state = app.state
     policy = getattr(state, "guest_policy", None)
     code_id = actor.get("code_id")
@@ -164,7 +170,7 @@ def _guest_gate(
     if path == "/api/policy" or path.startswith("/api/policy/"):
         gp.record_denial(state, actor, "guest.policy", gp.DENY, method=method, path=path)
         return _forbidden(frame_id, "guest.policy", "host_only")
-    required = gp.required_capabilities(method, path)
+    required = gp.required_capabilities(method, path, _json_object(body))
     if required is None:
         # Allow-list semantics: an unlisted /api/** path is a deny, never a
         # "and now fall through to the route's own auth" default.
@@ -176,6 +182,17 @@ def _guest_gate(
             gp.record_denial(state, actor, capability, decision, method=method, path=path)
             return _forbidden(frame_id, capability, decision)
     return None
+
+
+def _json_object(body: bytes) -> dict[str, Any] | None:
+    """The rpc body as a JSON object, or `None` when it is empty/not an object."""
+    if not body:
+        return None
+    try:
+        parsed = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _forbidden(frame_id: str | None, capability: str | None, reason: str) -> dict[str, Any]:

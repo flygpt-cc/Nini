@@ -17,6 +17,7 @@ extras below are additive and optional:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -29,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from ._compat import (
+    ECHO_AGENT,
     build_message,
     build_part,
     build_session,
@@ -1551,27 +1553,15 @@ class RuntimeBase:
         if row is None:
             raise SessionNotFound(session_id)
         clean = str(ref or "").strip()
+        if str(row.get("agent") or "") == ECHO_AGENT:
+            raise NiniError(
+                "echo sessions have no model; nothing runs on them", code="model_not_applicable"
+            )
         try:
-            provider_id, model_id = split_model_ref(clean)
+            split_model_ref(clean)
         except ProviderConfigError as exc:
             raise NiniError(str(exc), code="invalid_model_ref") from exc
-        catalog = self._catalog_for_routing()
-        entry = (getattr(catalog, "providers", None) or {}).get(provider_id)
-        if entry is None:
-            raise NiniError(
-                f"unknown provider {provider_id!r} in providers.json",
-                code="model_not_found",
-            )
-        if entry.models and entry.model(model_id) is None:
-            raise NiniError(
-                f"provider {provider_id!r} does not list model {model_id!r}",
-                code="model_not_found",
-            )
-        # Routing is the authority on "this ref can name a provider" (it also
-        # builds the instance, so a catalogue entry with no usable credentials
-        # fails here rather than on the next turn).
-        if self._route_provider(clean) is None:
-            raise NiniError(f"cannot route model {clean!r} to a provider", code="model_not_found")
+        self._assert_model_routable(clean)
         changed = str(row.get("model") or "") != clean
         if changed:
             await self.store.update_session(session_id, model=clean)
@@ -1664,6 +1654,99 @@ class RuntimeBase:
             await self.bus.publish("session.updated", session_id, {"session": _json(session)})
         return session
 
+    # -- T812: virtual echo fallback ----------------------------------------
+    def _echo_root(self) -> Path:
+        """`$NINI_HOME/echo` (0700), created on demand; never a writable root.
+
+        The daemon's private home is in `FileService.private`, so every file
+        route refuses to serve anything under it — the echo project exists only
+        as a session bucket and is filtered out of `/api/projects`/workspaces.
+        """
+        home = self._identity_home or (Path.home() / ".nini")
+        root = home.expanduser() / ECHO_AGENT
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            os.chmod(root, 0o700)
+        return root
+
+    def validate_model_ref(self, ref: str) -> None:
+        """Public wrapper for the HTTP create path (T812 nini model picker)."""
+        self._assert_model_routable(ref)
+
+    def _assert_model_routable(self, ref: str) -> None:
+        """Validate one `provider/model` ref against the routing catalogue.
+
+        Shared by `create_session` (nini keeps a model picker) and
+        `set_session_model`. Raises `NiniError(code=invalid_model_ref|model_not_found)`
+        exactly like before; callers map it to 422.
+        """
+        from .providers import ProviderConfigError, split_model_ref
+
+        clean = str(ref or "").strip()
+        try:
+            provider_id, model_id = split_model_ref(clean)
+        except ProviderConfigError as exc:
+            raise NiniError(str(exc), code="invalid_model_ref") from exc
+        catalog = self._catalog_for_routing()
+        entry = (getattr(catalog, "providers", None) or {}).get(provider_id)
+        if entry is None:
+            raise NiniError(
+                f"unknown provider {provider_id!r} in providers.json",
+                code="model_not_found",
+            )
+        if entry.models and entry.model(model_id) is None:
+            raise NiniError(
+                f"provider {provider_id!r} does not list model {model_id!r}",
+                code="model_not_found",
+            )
+        if self._route_provider(clean) is None:
+            raise NiniError(f"cannot route model {clean!r} to a provider", code="model_not_found")
+
+    async def bind_session_agent(
+        self,
+        session_id: str,
+        agent: str | None,
+        model: str | None = None,
+    ) -> Any:
+        """T812: host-only rebinding of a session to an engine/agent.
+
+        ``agent=None`` means the built-in nini engine (`sessions.agent = NULL`);
+        its model is the explicit ``model`` or the runtime default, validated.
+        Any other id stores that agent and the model the caller resolved for it
+        (an agent owns its model, so the service never lets a client pick one).
+        ``echo`` is reserved for the server-side fallback only — a client asking
+        for it is `invalid_agent` and never reaches this branch through HTTP.
+        """
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        if agent == ECHO_AGENT:
+            raise NiniError(
+                "echo is a server-side fallback and cannot be set", code="invalid_agent"
+            )
+        if agent:
+            target_agent = agent
+            target_model = model
+        else:
+            target_agent = None
+            target_model = model or self.default_model
+            if model:
+                self._assert_model_routable(model)
+        updates: dict[str, Any] = {}
+        if row.get("agent") != target_agent:
+            updates["agent"] = target_agent
+        if str(row.get("model") or "") != str(target_model or ""):
+            updates["model"] = target_model
+        if updates:
+            await self.store.update_session(session_id, **updates)
+        fresh = await self.store.get_session(session_id)
+        if fresh is None:
+            raise SessionNotFound(session_id)
+        session = build_session(fresh)
+        if updates:
+            await self.bus.publish("session.updated", session_id, {"session": _json(session)})
+        return session
+
     async def create_session(
         self,
         title: str | None = None,
@@ -1673,6 +1756,7 @@ class RuntimeBase:
         parent_id: str | None = None,
         label: str | None = None,
         agent: str | None = None,
+        project_marker: str | None = None,
     ) -> Any:
         """Create a session. Additive §33: `parent_id`/`label` make a subagent.
 
@@ -1688,17 +1772,31 @@ class RuntimeBase:
             parent = await self.store.get_session(parent_id)
             if parent is None:
                 raise SessionNotFound(parent_id)
-        # A root registered while the daemon runs (POST /api/workspaces) must be
-        # honoured by the very next session, so re-read before validating cwd.
-        await self.refresh_roots()
-        directory = self._resolve_cwd(cwd)
         stamp = iso_now()
-        project, relative = await self._file_under_project(directory, stamp)
+        echo_bucket = agent == ECHO_AGENT or project_marker == ECHO_AGENT
+        if echo_bucket:
+            # T812: the echo project is an *archive* bucket, not a writable
+            # root. Engine can still be nini (agent permitted, project not):
+            # then only the filing changes, never the model.
+            directory = self._echo_root()
+            if agent == ECHO_AGENT:
+                model = None
+            project, relative = ECHO_AGENT, ""
+        else:
+            # A root registered while the daemon runs (POST /api/workspaces) must
+            # be honoured by the very next session, so re-read before validating.
+            await self.refresh_roots()
+            directory = self._resolve_cwd(cwd)
+            # Validation is the HTTP layer's job (`validate_model_ref`); engine
+            # callers (subagents) pass the parent's bare model id unchanged.
+            project, relative = await self._file_under_project(directory, stamp)
         row = {
             "id": new_id("ses"),
             "title": (title or "New session").strip() or "New session",
             "cwd": str(directory),
-            "model": model or self.default_model,
+            "model": (
+                None if agent == ECHO_AGENT else (model if agent else (model or self.default_model))
+            ),
             "status": "idle",
             "created_at": stamp,
             "updated_at": stamp,
@@ -2158,7 +2256,18 @@ class RuntimeBase:
         While it runs, every tool call of this session (and of its subagents) is
         auto-approved without a dialog. The three retained behaviours are the
         acknowledgement, the ``loop.auto_approved`` audit and ``stop_loop``.
+
+        T812: an echo session has no engine, so a loop would be a third path
+        into a model call. Refuse it here, before any round starts.
         """
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        if str(row.get("agent") or "") == ECHO_AGENT:
+            raise NiniError(
+                "echo sessions have no engine; a loop cannot run on them",
+                code="echo_session",
+            )
         return await self.loop.start(session_id, goal, budgets=budgets, acknowledged=acknowledged)
 
     async def stop_loop(self, session_id: str, reason: str = "stopped") -> dict[str, Any] | None:
@@ -2242,7 +2351,8 @@ class RuntimeBase:
         # docs/IDENTITY-FILES.md: a MEMORY.md edit must apply to the *next* turn.
         # Four stats when nothing changed; a reload only when one did.
         self.refresh_identity()
-        if await self.store.get_session(session_id) is None:
+        session_row = await self.store.get_session(session_id)
+        if session_row is None:
             raise SessionNotFound(session_id)
         # A prompt that is not the subagent kickoff comes from a client, so a
         # human is watching this session: its dialogs can be answered again.
@@ -2280,13 +2390,21 @@ class RuntimeBase:
                 raise
         key = _prompt_key(client_request_id)
         normalized_attachments = [_attachment_dict(item) for item in attachments or []]
+        message_id = new_id("msg")
+        if str(session_row.get("agent") or "") == ECHO_AGENT:
+            # T812: echo stores the question and ends the turn — no provider, no
+            # assistant message, no usage. Placed before delivery/queue so every
+            # mode (steer/break/queue) lands here too; WS prompt and REST both
+            # funnel through this one method.
+            return await self._echo_prompt(
+                session_id, text, normalized_attachments, key, message_id
+            )
         # Design §4/§6.1: resolve the delivery *before* the §28 interception, so
         # an explicit `steer`/`break` never silently becomes a queued prompt.
         # `delivery=None` is "no §36 opinion" and falls through unchanged.
         mode = self._resolve_delivery(session_id, delivery) if delivery is not None else None
         # One id for the whole call: a fresh steer claim must name the *same* row
         # the agent writes, and a replay answers with the stored one.
-        message_id = new_id("msg")
         if mode == "steer":
             return await self._steer_prompt(
                 session_id,
@@ -2367,6 +2485,61 @@ class RuntimeBase:
             if key is not None:
                 await self.store.release_prompt_key(session_id, key, message_id)
             raise
+        return message_id
+
+    async def _echo_prompt(
+        self,
+        session_id: str,
+        text: str,
+        normalized_attachments: list[dict[str, Any]],
+        key: str | None,
+        message_id: str,
+    ) -> str:
+        """Store an echo session's question and end the turn with reason `echo`.
+
+        No provider is constructed, no assistant row is written, no usage is
+        recorded. `turn.started`/`turn.finished` still bracket the turn so a
+        client shows a settled state instead of a spinner.
+        """
+        if key is not None:
+            claimed_at = now()
+            message_id, created = await self.store.claim_prompt_key(
+                session=session_id,
+                key=key,
+                message_id=message_id,
+                body_hash=_prompt_body_hash(text, normalized_attachments),
+                created_at=claimed_at.isoformat(),
+                expires_at=(claimed_at + timedelta(seconds=PROMPT_KEY_TTL_SECONDS)).isoformat(),
+            )
+            if not created:
+                return message_id
+        try:
+            await self._insert_user_message(
+                session_id, text, normalized_attachments, message_id, None
+            )
+        except BaseException:
+            if key is not None:
+                await self.store.release_prompt_key(session_id, key, message_id)
+            raise
+        started_at = iso_now()
+        await self.bus.publish(
+            "turn.started",
+            session_id,
+            {"message_id": message_id, "started_at": started_at, "enqueued_at": None},
+        )
+        await self.bus.publish(
+            "turn.finished",
+            session_id,
+            {
+                "message_id": message_id,
+                "reason": ECHO_AGENT,
+                "duration_ms": 0,
+                "steps": 0,
+                "steers": 0,
+                "steers_evicted": 0,
+                "agent_version": __version__,
+            },
+        )
         return message_id
 
     async def _insert_user_message(
