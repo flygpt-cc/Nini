@@ -123,10 +123,23 @@ def public_bytes(key: X25519PrivateKey) -> bytes:
 class SecureChannel:
     """A `SocketLike` that seals/opens every payload after the handshake."""
 
-    def __init__(self, channel: Any, key: bytes, channel_id: str) -> None:
+    # Contract §43: anything served over a §17-proven relay channel is a guest.
+    # The marker (not the peer address) is what `ws.serve_stream` trusts.
+    is_guest = True
+
+    def __init__(
+        self,
+        channel: Any,
+        key: bytes,
+        channel_id: str,
+        pairing_digest: bytes | None = None,
+    ) -> None:
         self.channel = channel
         self.key = key
         self.aad = channel_id.encode("utf-8")
+        # The digest of the pairing code whose HMAC proof matched. Server-side
+        # only: it is the policy key (`code_id`) and must never be sent down.
+        self.pairing_digest = pairing_digest
         self._pushed: list[str] = []
         self._failed = False
 
@@ -235,10 +248,12 @@ async def server_handshake(
             shared = private.exchange(peer_public)
             expected = b64d(ready.get("proof"))
             key = None
+            matched: bytes | None = None
             for digest in digests:
                 candidate = derive_key(shared, digest, salt)
                 if hmac.compare_digest(proof(candidate, CLIENT_PROOF), expected):
                     key = candidate
+                    matched = digest
                     break
             if key is None:
                 raise E2EFailed("client proof does not match any live pairing code")
@@ -247,7 +262,7 @@ async def server_handshake(
         message = "handshake timed out" if isinstance(exc, TimeoutError) else str(exc)
         await _refuse(channel, message)
         raise E2EFailed(message) from exc
-    return SecureChannel(channel, key, aad)
+    return SecureChannel(channel, key, aad, pairing_digest=matched)
 
 
 async def _refuse(channel: Any, reason: str) -> None:

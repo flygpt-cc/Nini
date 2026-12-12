@@ -34,6 +34,7 @@ from nini_protocol import PROTOCOL_VERSION
 from nini_service import __version__
 from nini_service.bus import SlowSubscriber
 from nini_service.errors import ApiError
+from nini_service.guest_policy import actor_from_socket, is_guest, record_denial
 from nini_service.models import envelope, iso, now
 from nini_service.routes import call_prompt
 from nini_service.rpc import handle_rpc
@@ -136,26 +137,32 @@ async def ws_channel(websocket: WebSocket, since: int = 0) -> None:
     await serve_stream(websocket, websocket.app, since)
 
 
-async def serve_stream(socket: SocketLike, app: Any, since: int = 0) -> None:
+async def serve_stream(
+    socket: SocketLike, app: Any, since: int = 0, actor: dict[str, Any] | None = None
+) -> None:
     """One event-stream session (contract §4/§15) over any `SocketLike`.
 
     Reached from `/ws` with a real websocket and from `relay.RelayClient` with a
     virtual channel, so relay clients get hello/replay/heartbeat/ping/prompt/rpc
-    for free and by construction.
+    for free and by construction. Contract §43: the transport marks itself as a
+    guest (`RelayChannel` / `SecureChannel`); that marker — never a peer address
+    — is what decides the `actor` used by every write path below.
     """
     state = app.state
+    if actor is None:
+        actor = actor_from_socket(socket)
     stream: EventStream = state.stream
     sender = _Sender(socket)
     # Contract §18: every PTY opened on this socket belongs to this connection
     # and dies with it, whether it is a direct `/ws` or a relayed channel.
-    ptys = PtyBridge(state, sender)
+    ptys = PtyBridge(state, sender, actor)
     since = max(0, since)
     try:
         await sender.send(_hello(state))
         # `follow` replays and subscribes in one bus critical section (a single
         # `resync.required` when the backlog is too big, in which case the client
         # rebuilds from /snapshot and reconnects) and then streams live events.
-        await _supervise(socket, app, sender, ptys, since, stream.replay_limit)
+        await _supervise(socket, app, sender, ptys, since, stream.replay_limit, actor)
     except SlowSubscriber:
         with contextlib.suppress(Exception):
             await socket.close(code=1011, reason="client too slow")
@@ -174,10 +181,11 @@ async def _supervise(
     ptys: PtyBridge,
     since: int = 0,
     replay_limit: int | None = None,
+    actor: dict[str, Any] | None = None,
 ) -> None:
     tasks = {
         asyncio.create_task(_forward(sender, app.state.stream, since, replay_limit)),
-        asyncio.create_task(_receive(socket, app, sender, ptys)),
+        asyncio.create_task(_receive(socket, app, sender, ptys, actor)),
         asyncio.create_task(_heartbeat(app.state, sender)),
     }
     try:
@@ -256,7 +264,13 @@ def heartbeat_data(state: Any) -> dict[str, Any]:
     return data
 
 
-async def _receive(socket: SocketLike, app: Any, sender: _Sender, ptys: PtyBridge) -> None:
+async def _receive(
+    socket: SocketLike,
+    app: Any,
+    sender: _Sender,
+    ptys: PtyBridge,
+    actor: dict[str, Any] | None = None,
+) -> None:
     state = app.state
     while True:
         raw = await socket.receive_text()
@@ -272,17 +286,26 @@ async def _receive(socket: SocketLike, app: Any, sender: _Sender, ptys: PtyBridg
         if kind == "ping":
             await sender.send({"type": "pong", "seq": state.stream.seq})
         elif kind == "prompt":
-            await _prompt(payload, state, sender)
+            await _prompt(payload, app, sender, actor)
         elif kind in PTY_FRAME_TYPES:
             await ptys.handle(payload)
         elif kind == "rpc":
             # Contract §15: the same app, the same auth, no loopback socket.
-            await sender.send(await handle_rpc(app, payload))
+            await sender.send(await handle_rpc(app, payload, actor))
         else:
             await _error(sender, state, "unsupported", f"unknown frame type {kind!r}")
 
 
-async def _prompt(payload: dict[str, Any], state: Any, sender: _Sender) -> None:
+async def _prompt(
+    payload: dict[str, Any], app: Any, sender: _Sender, actor: dict[str, Any] | None = None
+) -> None:
+    state = app.state
+    if is_guest(actor):
+        decision = state.guest_policy.state("sessions.prompt", actor.get("code_id"))
+        if decision != "allow":
+            record_denial(state, actor, "sessions.prompt", decision, method="prompt")
+            await _guest_forbidden(sender, "sessions.prompt", decision)
+            return
     session = payload.get("session") or payload.get("session_id")
     text = payload.get("text") or ""
     raw_key = payload.get("client_request_id")
@@ -331,6 +354,23 @@ async def _error(sender: _Sender, state: Any, code: str, message: str) -> None:
     )
 
 
+async def _guest_forbidden(sender: _Sender, capability: str, decision: str) -> None:
+    """Contract §43: a guest tried something the host's policy does not allow.
+
+    Shape is the card's `{"type":"error","code":"guest_forbidden",
+    "capability":...}`; `reason` only appears for the `ask` case (T804 will
+    route that into a host-only approval instead of a flat refusal).
+    """
+    frame: dict[str, Any] = {
+        "type": "error",
+        "code": "guest_forbidden",
+        "capability": capability,
+    }
+    if decision == "ask":
+        frame["reason"] = "ask"
+    await sender.send(frame)
+
+
 # ------------------------------------------------------------------ pty over ws
 class PtyBridge:
     """`pty.*` control frames on the event-stream socket (contract §18).
@@ -342,16 +382,28 @@ class PtyBridge:
     live side by side, up to `PTY_MAX_SESSIONS` per socket.
     """
 
-    def __init__(self, state: Any, sender: _Sender) -> None:
+    def __init__(self, state: Any, sender: _Sender, actor: dict[str, Any] | None = None) -> None:
         self.state = state
         self.sender = sender
         self.manager = state.pty
+        # Contract §43: `None` keeps the historical "host" behaviour for a direct
+        # `/ws`; a relayed channel carries `{"kind": "guest", ...}`.
+        self.actor = actor or {"kind": "host", "code_id": None, "channel": None}
         # client handle -> pty_id (the wire name the event stream uses)
         self.sessions: dict[str, str] = {}
 
     # ---------------------------------------------------------------- dispatch
     async def handle(self, payload: dict[str, Any]) -> None:
         kind = payload.get("type")
+        # The interactive shell is the most dangerous bit on this layer (it is
+        # equivalent to ssh-ing into the host). A guest never reaches `_open`
+        # unless the host explicitly set `pty.open` to `allow`.
+        if is_guest(self.actor):
+            decision = self.state.guest_policy.state("pty.open", self.actor.get("code_id"))
+            if decision != "allow":
+                record_denial(self.state, self.actor, "pty.open", decision, method=kind)
+                await self._guest_forbidden(payload.get("id"), decision)
+                return
         try:
             if kind == "pty.open":
                 await self._open(payload)
@@ -474,6 +526,18 @@ class PtyBridge:
             # R4.2: `root_not_allowed` carries `hint`/`path` on the REST 403 body;
             # the WS frame keeps the same keys so a client needs one code path.
             frame.update(extra)
+        if isinstance(handle_id, str):
+            frame["id"] = handle_id
+        await self.sender.send(frame)
+
+    async def _guest_forbidden(self, handle_id: Any, decision: str) -> None:
+        frame: dict[str, Any] = {
+            "type": "error",
+            "code": "guest_forbidden",
+            "capability": "pty.open",
+        }
+        if decision == "ask":
+            frame["reason"] = "ask"
         if isinstance(handle_id, str):
             frame["id"] = handle_id
         await self.sender.send(frame)

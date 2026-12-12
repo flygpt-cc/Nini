@@ -1972,3 +1972,141 @@ If-None-Match: "<etag>"        # 可选
 | 新客户端 + 新 daemon | 内联预览，Range 拖动、ETag 复用 |
 | 老客户端 + 新 daemon | 不认 `files.raw` → 继续只显示文件名/大小；接口不回退、不报错 |
 | 新客户端 + 老 daemon | `/api/info` 没有 `files.raw` → 同「老客户端」降级，不发请求 |
+
+## 43. 访客身份与能力位策略（`guest-policy`，增量，向后兼容）
+
+中继通道（`relay.RelayClient` 建立的 §17 加密会话）承载的是**访客（guest）**，不是机器
+主人。历史实现把 `ws.serve_stream` 同时用于本机 `/ws` 与中继通道，`pty.*` 控制帧对任何
+socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互式 shell。本节定义访客身份的
+来源、能力位矩阵与三处判定闸门。
+
+### 43.1 身份（不新增握手、不改中继协议）
+
+- `e2e.server_handshake` 逐条试 `sha256(canonical_code)` 派生密钥，**知道哪一张配对码
+  匹配**；把命中的 digest 留在 `SecureChannel.pairing_digest`（服务端专用）。
+- `ws.serve_stream` 入口由传输自带的标记判定 `actor`：
+  - `{"kind":"host","code_id":null,"channel":null}` —— 经 `TokenAuthMiddleware` 的真
+    `/ws`（本机）；
+  - `{"kind":"guest","code_id":"<base64url(digest)>","channel":"<relay ch>"}` ——
+    `RelayChannel` / `SecureChannel`（`is_guest = true`）。
+- 身份**只认这个标记**，不读 `scope["client"]`、不读任何首部字段；`code_id` 是凭证摘要，
+  **绝不下发给客户端**。
+- 策略按 `code_id` 存：改一张码的策略对已连接访客即时生效，无需重连。`e2e=off`（仅测试/
+  可信本地跳）时没有 digest，`code_id=null`，只吃 `default`。
+
+### 43.2 策略文档 `$NINI_HOME/guest-policy.json`（0600）
+
+`NINI_HOME` 取 `settings.home`。缺失则写内置默认；损坏 / 未知能力位 / 非法取值一律回落
+内置默认且不影响 daemon 启动。写盘为临时文件 + `os.replace` 原子替换，进程内加锁。
+
+```json
+{
+  "default": { "<capability>": "allow|ask|deny", "...": "全量能力位" },
+  "codes":   { "<code_id>": { "<capability>": "allow|ask|deny" } }
+}
+```
+
+`codes` 只存与该码 `default` 不同的项。三态：`allow` / `ask`（待 host-only 审批，T804）/
+`deny`。
+
+### 43.3 能力位（28 位 + `guest.policy`）
+
+会话 6：`sessions.list` `sessions.read` `sessions.create` `sessions.prompt`
+`sessions.manage` `sessions.abort`
+agent 3：`agents.list` `agents.select` `agents.manage`
+项目 4：`projects.list` `projects.select` `projects.add` `projects.remove`
+文件 3：`files.read` `files.write` `files.upload`
+终端 2：`pty.open` `shell.jobs`
+其它 14：`git.read` `git.write` `media.generate` `questions.answer` `permissions.approve`
+`settings.read` `settings.write` `providers.manage` `mcp.manage` `imports.run`
+`pairing.manage` `restart` `insights.read` `workspaces.manage`
+策略自身：`guest.policy`
+
+**默认值（最保守且「至少能对话」）**：`allow` 仅
+`sessions.list` `sessions.read` `sessions.prompt` `agents.list` `projects.list`
+`files.read` `git.read` `questions.answer`；其余全部 `deny`；`ask` 默认空。
+`pty.open`（等价于 ssh 进来）、`files.write`、`sessions.create`、`projects.add`（注册 root
+= 变相任意路径读写）、`permissions.approve`（访客不能批自己的请求）默认全 `deny`。
+
+### 43.4 路由 → 能力位（唯一事实来源）
+
+实现为 `guest_policy.ROUTE_RULES`（dict/正则表）+ 单测逐条断言。**未在表里的 `/api/**`
+一律 deny（白名单，不是黑名单）**。
+
+| 方法 / 路径 | 能力位 |
+| --- | --- |
+| `GET /api/sessions` | `sessions.list` |
+| `GET /api/sessions/{id}` | `sessions.read` |
+| `POST /api/sessions` | `sessions.create` **且** `projects.select` / `agents.select` 均非 deny |
+| `PATCH`/`DELETE /api/sessions/{id}` | `sessions.manage` |
+| `POST /api/sessions/{id}/messages`、`/prompt` | `sessions.prompt` |
+| `POST /api/sessions/{id}/abort` | `sessions.abort` |
+| `* /api/sessions/{id}/queue*` | `sessions.prompt` |
+| `GET /api/agents`、`/api/agents/{id}` | `agents.list` |
+| `POST/PATCH/DELETE /api/agents*` | `agents.manage` |
+| `POST /api/agents/{id}/sessions` | `sessions.create` |
+| `GET /api/projects`、`/api/workspaces` | `projects.list` |
+| `POST /api/projects`、`/api/workspaces` | `projects.add` |
+| `DELETE /api/projects/{id}`、`/api/workspaces?path=` | `projects.remove` |
+| `GET/HEAD /api/files/{tree,content,raw,search}` | `files.read` |
+| `PUT/POST /api/files/*` | `files.write` |
+| `POST /api/uploads` | `files.upload` |
+| WS `pty.open/input/resize/close` | `pty.open` |
+| `* /api/shell/jobs*` | `shell.jobs` |
+| `GET /api/git/{probe,status,diff,branch}` | `git.read` |
+| `POST /api/git/{stage,unstage,discard}` | `git.write` |
+| `* /api/media/*` | `media.generate` |
+| `GET/POST /api/questions*` | `questions.answer` |
+| `POST /api/permissions/{id}` | `permissions.approve` |
+| `GET /api/models`、`GET /api/mcp/config` | `settings.read` |
+| `PUT/POST/PATCH /api/mcp/config` | `settings.write` |
+| `* /api/providers*` | `providers.manage` |
+| `* /api/mcp/*`、`/api/servers*` | `mcp.manage` |
+| `* /api/import/*` | `imports.run` |
+| `* /api/relay/*` | `pairing.manage` |
+| `* /api/restart*`、`/api/service*` | `restart` |
+| `* /api/insights/*` | `insights.read` |
+| 其它 `/api/**`（含 `/api/info`、`/api/settings`、`/api/search`、`/api/favorites` 等） | **deny** |
+
+### 43.5 三处判定闸门
+
+1. **PTY**（`PtyBridge.handle`）：`actor.kind=guest` 且 `pty.open != allow` →
+   `{"type":"error","code":"guest_forbidden","capability":"pty.open"}`（`ask` 额外带
+   `"reason":"ask"`），**不分配 PTY / 不拉子进程**。
+2. **prompt**（WS `prompt` 帧与 REST `POST .../prompt` 同一能力位 `sessions.prompt`）：不允许
+   即拒。
+3. **rpc**（`handle_rpc(app, frame, actor)`）：`parse_request` 之后、`call_asgi` 之前按
+   `(method, path)` 查表；`deny`/`ask`/未列出分别回
+
+   ```json
+   {"type":"rpc.result","id":...,"status":403,
+    "body":{"code":"guest_forbidden","capability":"<bit|null>","reason":"deny|ask"}}
+   ```
+
+   `ask` 目前回 `reason:"ask"`（host-only 审批队列是 T804，本卡只标出原因并发审计）。
+4. **策略 API 自身**：`/api/policy/**` 对 guest 无条件 403（`capability:"guest.policy"`,
+   `reason:"host_only"`）——访客能改自己的权限就是提权。
+
+### 43.6 策略 API（host-only）
+
+- `GET /api/policy/guest` → `{default, codes, effective, capabilities}`
+- `PUT /api/policy/guest` → 接受 `{"default": {...}, "codes": {...}}` 或扁平的 default map；
+  校验能力位名与取值（非法 → `422 invalid_policy`），原子写 + 0600。
+- `GET/PUT /api/policy/guest/{code_id}` → 单张码覆盖 `{code_id, override, effective}`；
+  `PUT` 只存与 default 不同的项。
+- `GET /api/policy/guest/denied?limit=N` → 最近 N 条审计。
+- 能力位 `guest.policy` 进 `GET /api/info.capabilities`。
+
+### 43.7 审计
+
+每次拒绝 / 待批发一个内存事件（不入事件流、不落盘），payload 只含
+`type`（`guest.denied` / `guest.ask`）、`code_id`、`channel`、`capability`、`method`、
+`path`、`at`；**不含请求体**。环缓冲区保留最近 200 条。
+
+### 43.8 兼容性
+
+- 本机 `/ws` / REST（host）**行为不变**：host actor 绕过全部策略判定。
+- 旧客户端经中继调用被 deny 的接口时收到 `403 guest_forbidden`（RPC 为
+  `rpc.result.status=403`），不再是静默成功；`server.hello` 与只读能力位不受影响。
+- 老 daemon 没有本节的闸门与 `guest.policy` 能力位；新客户端据此决定是否渲染策略面板。
+
