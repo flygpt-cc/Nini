@@ -255,9 +255,11 @@ async function narrowScenario({ runner, cdp, base }) {
     JSON.stringify(listChrome),
   );
   runner.check(
-    '窄屏列表页：槽位 = status / connection / more / settings（没有返回）',
+    // T711 起收藏是顶栏上的**直接入口**（星标 + 角标），不再藏在 ⋯ 里；
+    // 槽位清单与 `lib/narrow-shell.ts#NARROW_BAR_SLOTS` 同一份。
+    '窄屏列表页：槽位 = status / connection / favorites / more / settings（没有返回）',
     JSON.stringify(await page.evaluate(slotsExpr)) ===
-      JSON.stringify(['status', 'connection', 'more', 'settings']),
+      JSON.stringify(['status', 'connection', 'favorites', 'more', 'settings']),
     JSON.stringify(await page.evaluate(slotsExpr)),
   );
   runner.check(
@@ -460,11 +462,8 @@ async function narrowScenario({ runner, cdp, base }) {
     `[...document.querySelectorAll('.screen-menu [role="menuitem"]')].map((el) => (el.textContent || '').trim())`,
   );
   runner.check(
-    '窄屏 ⋯ 菜单：远程机器 / 收藏 / 断开',
-    menu.length === 3 &&
-      menu[0].includes('切换机器') &&
-      menu[1].includes('收藏') &&
-      menu[2].includes('断开'),
+    '窄屏 ⋯ 菜单：切换机器 / 断开（收藏已搬到顶栏的直接入口）',
+    menu.length === 2 && menu[0].includes('切换机器') && menu[1].includes('断开'),
     JSON.stringify(menu),
   );
   await page.evaluate(

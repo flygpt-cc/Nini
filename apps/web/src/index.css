@@ -11445,6 +11445,213 @@ button.context-chip[aria-expanded='true'] {
   }
 }
 
+/* ============================ §T714 窄屏内容层：会话列表 / 对话页 / 连接配对 */
+/* T662 对齐了输入卡；这一块把**内容层**剩下三块按 App 的实际实现对齐。参照物
+   不是截图，是 App 的源码常量：
+
+     会话列表   `apps/mobile/src/components/SessionRow.tsx`
+     对话页     `components/MessageBubble.tsx` + `layout/bubble.ts` + `components/ToolCard.tsx`
+     连接配对   `screens/ConnectScreen.tsx`（字段顺序 / 标签 / 输入框）
+
+   每个数字都对应 App 的一个值，`scripts/narrow-content-parity.test.mjs` 把两边
+   的数值放在一起断言（任何一端单独漂移都会红）。
+
+   **全部规则只落在这个 ≤900 的断点里**，并且（`/connect` 渲染在 `.shell` 之外，
+   是唯一例外）都带 `.shell[data-narrow]` 前缀：≥901 一条都不匹配，桌面零变化。 */
+@media (max-width: 900px) {
+  /* ------------------------------------------------- 会话列表行（App Row） */
+  /* 行高 60 = App 的 12 + 18（标题 15/600）+ 4（row gap）+ 14（元信息 11）+ 12。
+     旧的手机档是 52 / padding-block 9、标题只有 13px（比 App 小一档）。 */
+  .shell[data-narrow] .session-item {
+    min-height: 60px;
+    padding-block: 10px;
+    /* App row 的 gap = spacing.xs = 4（旧值 3）。 */
+    gap: 4px;
+    /* 行尾只留**一个** 44px 操作槽位（App: paddingRight 44，按钮绝对定位在行内）。
+       旧规则按 `--action-slots` × `--action-size`（touch 下 4 + 88 + 10 = 102px）
+       预留，390 宽下标题只剩 274px；菜单里只有三项、按钮只有一个。 */
+    padding-right: calc(44px + 12px);
+    padding-left: 12px;
+  }
+
+  .shell[data-narrow] .session-title {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .shell[data-narrow] .session-meta {
+    font-size: 11px;
+  }
+
+  /* 第二行按 App 的分工排列：`项目名`（= App 的 cwd 那一格）在左、**相对时间**
+     在右（App footer: `meta { flex: 1 }` + `time`）。Web 原来把时间放在左边、
+     项目名跟在后面，扫读时两列信息挤在一起。 */
+  .shell[data-narrow] .session-meta .session-project {
+    order: 1;
+    flex: 1 1 auto;
+  }
+
+  /* 相对时间：App 10 / faint（旧值 10.5 mono），并且靠右（见上）。 */
+  .shell[data-narrow] .session-time {
+    order: 2;
+    margin-left: auto;
+    font-size: 10px;
+  }
+
+  /* 当前项指示：2px indigo 竖条**上下各内缩 8px**、1px 圆角（App rail 的
+     `top: 8 / bottom: 8 / width: 2 / radius 1`）；底色沿用 `--bg-selected`。 */
+  .shell[data-narrow] .session-row.is-active .session-item::before {
+    top: 8px;
+    bottom: 8px;
+    border-radius: 1px;
+  }
+
+  /* 行尾 `⋯`（置顶 / 重命名 / 删除都收在它的 `role="menu"` 里）：贴右边缘、
+     占满整行高（App actionButton `right/top/bottom: 0`，宽 44）。 */
+  .shell[data-narrow] .session-dots {
+    top: 0;
+    bottom: 0;
+    right: 0;
+    height: auto;
+    transform: none;
+  }
+
+  /* ------------------------------------------------------ 对话页（App transcript） */
+  /* 消息区左右留白 24 → **16**（App `MessageBubble` row 的 paddingHorizontal
+     = spacing.lg = 16）；上边距同样 16，底部仍是整块浮层底栏 + 12。 */
+  .shell[data-narrow] .chat-scroll {
+    padding: 16px 16px calc(var(--composer-dock-h, var(--composer-h, 84px)) + 12px);
+  }
+
+  /* 消息块间距：14 → **12**（App row 的 marginBottom = spacing.md = 12）。 */
+  .shell[data-narrow] .msg {
+    margin-bottom: 12px;
+  }
+
+  /* 用户气泡：内边距 8 / 12、圆角 16（右上 8）、最宽 **88%**（App
+     `userBubble` 的 spacing.sm / spacing.md + radius.lg，`bubble.ts` 单列 0.88）。
+     助理侧没有容器（两端一致），只保留正文列宽。 */
+  .shell[data-narrow] .msg-user .msg-frame {
+    max-width: 88%;
+    padding: 8px 12px;
+    border-radius: 16px;
+    border-top-right-radius: 8px;
+  }
+
+  /* 头部与正文之间 5 → **8**（App 气泡 gap = spacing.sm），角色标签 12 → 11/700
+     （App `role` 只有助理侧有，web 相同：user 行不画标签）。 */
+  .shell[data-narrow] .msg-head {
+    margin-bottom: 8px;
+  }
+
+  .shell[data-narrow] .msg-role {
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  /* 工具卡：圆角 8 → 12（App radius.md），头部内边距 7/10 → 8/12，标题 12.5 →
+     13（App `tool`），摘要 11 → 10、时间 11 → 10（App `summary` / `time`），
+     状态从「描边胶囊」改成**纯文字着色**（App 的 `status` 只有 11/600 + 颜色，
+     没有底、没有边框）。 */
+  .shell[data-narrow] .tool {
+    border-radius: 12px;
+  }
+
+  .shell[data-narrow] .tool-head {
+    padding: 8px 12px;
+  }
+
+  .shell[data-narrow] .tool-name {
+    font-size: 13px;
+  }
+
+  .shell[data-narrow] .tool-summary,
+  .shell[data-narrow] .tool-time {
+    font-size: 10px;
+  }
+
+  .shell[data-narrow] .tool-status {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .shell[data-narrow] .tool-body {
+    padding: 12px;
+  }
+
+  /* ------------------------------------------------ 连接配对（App ConnectScreen） */
+  /* `/connect` 不在 `.shell` 里，所以这一段只能靠断点门控（仍然 ≥901 不匹配）。 */
+  .connect {
+    padding: 16px;
+  }
+
+  .connect-card {
+    /* App: card 内边距 16 / 圆角 16（旧值 22·24 / 14）。 */
+    padding: 16px;
+    border-radius: 16px;
+  }
+
+  .mode-switch {
+    /* App segment：外框圆角 12、每格 44 触控高度、文字 13/600。 */
+    border-radius: 12px;
+  }
+
+  .mode-btn {
+    min-height: 44px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  /* 字段标签：App 的 11 / 700 / 大写 / 字距 0.6 / faint（不是 12 muted 的正文体）。
+     只落在**配对页**的 `<label class="field">` 里的那个 `<span>` 上：
+       · `.field` 同时被远程机器浮窗与设置页复用，那两处不在本轮范围；
+       · `.field` 本身带 input，`text-transform` / `letter-spacing` 会被表单控件
+         继承，把用户敲进去的 URL 和配对码显示成大写 / 加字距。 */
+  .connect-card .field {
+    gap: 8px;
+  }
+
+  .connect-card .field > span {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  /* 输入框：44 触控高度 + 圆角 12 + 1px 边（App: paddingVertical 11 / radius 12）。
+     字号取 **16**：App 是原生输入 14，而 iOS Safari 对 <16px 的输入框会放大整页，
+     等于把配对页的布局顶掉 —— 这一处刻意不追 App 的 14。 */
+  .connect-card .field input {
+    min-height: 44px;
+    padding: 11px 12px;
+    border-radius: 12px;
+    font-size: 16px;
+  }
+
+  .connect-card .field small {
+    font-size: 11px;
+    line-height: 16px;
+  }
+
+  /* 配对码：App 的 `codeInput` = mono / 18 / 字距 2，比普通输入框大一档。 */
+  .connect-form input[name='code'] {
+    font-family: var(--mono);
+    font-size: 18px;
+    letter-spacing: 2px;
+  }
+
+  /* 主按钮 44 触控（768–900 这一段没有 ≤767 那条全局 `.btn { min-height: 44px }`）。 */
+  .connect-card .btn {
+    min-height: 44px;
+  }
+}
+
 /* ---------------------------------------------------------------------------
  * T681-C — 多 host 合并搜索页（/search）。非 chat 视图，窄屏天然没有顶栏/底栏。
  * 颜色只用现有变量，不新造色板。

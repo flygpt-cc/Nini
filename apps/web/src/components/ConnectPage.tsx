@@ -500,6 +500,13 @@ export function ConnectPage() {
                   onBlur={() => setCode((current) => formatRelayCode(current))}
                   placeholder="XXXXX-XXXXX"
                   inputMode="text"
+                  // T714: 与 App 的配对码输入框同一套键盘行为 —— 文本键盘（不是数字，
+                  // 码里有 `-`）、iOS 的 one-time-code 建议、首字母自动大写（码是
+                  // 大写字母 + 数字），以及 11 字符上限（`XXXXX-XXXXX`）。粘贴同样
+                  // 走这一步：`onChange` 先整体转大写，`onBlur` 再按 `formatRelayCode`
+                  // 补出中间的 `-`，所以带不带连字符、全小写的粘贴都能用。
+                  autoCapitalize="characters"
+                  maxLength={11}
                   autoComplete="one-time-code"
                   spellCheck={false}
                 />
