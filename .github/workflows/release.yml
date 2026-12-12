@@ -443,17 +443,70 @@ jobs:
           name: python-dist
           path: dist
 
-      # The artifact carries more than distributions (SHA256SUMS / latest.json /
-      # install.sh for the GitHub release). The publish action validates *every*
-      # file in `packages-dir` and fails with `Unknown distribution format:
-      # 'SHA256SUMS'`, which is exactly why 0.4.23 needed a manual upload.
-      - name: Keep only distributions
-        run: rm -f dist/SHA256SUMS dist/latest.json dist/install.sh
+      # The downloaded artifact is flat and holds three kinds of file:
+      #   1. the Python distributions PyPI accepts: 10 wheels + 10 sdists;
+      #   2. nini-<version>-bundle.tar.gz — the CLI installer tarball. It is a
+      #      `.tar.gz` whose only members are wheels, so twine parses it as an
+      #      sdist and rejects it ("Too many top-level members in sdist
+      #      archive"). It must never reach PyPI: it is not a Python package;
+      #   3. install.sh / latest.json / SHA256SUMS — GitHub release assets.
+      # The publish action runs `twine check <packages-dir>/*` and uploads the
+      # same glob, so everything left in that directory is both checked and
+      # published. Rather than globbing the flat directory (or deleting a
+      # hand-maintained list of names), stage the distributions into their own
+      # directory using the manifest scripts/publish-pypi.sh already writes:
+      # latest.json lists every file with `kind: wheel|sdist` and omits the
+      # bundle, so it is the authoritative definition of "Python distribution".
+      # A package added to publish-pypi.sh later is picked up automatically,
+      # while a non-distribution file can never be admitted by accident.
+      - name: Stage only the Python distributions
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import shutil
+          import sys
+
+          src = pathlib.Path("dist")
+          dst = src / "python"
+          entries = json.loads((src / "latest.json").read_text(encoding="utf-8"))["packages"]
+          if not entries:
+              sys.exit("latest.json lists no distributions")
+
+          kinds: dict[str, set[str]] = {}
+          dst.mkdir()
+          for entry in entries:
+              if entry["kind"] not in ("wheel", "sdist"):
+                  sys.exit(f"unexpected kind {entry['kind']!r} for {entry['file']}")
+              kinds.setdefault(entry["name"], set()).add(entry["kind"])
+              origin = src / entry["file"]
+              if not origin.is_file():
+                  sys.exit(f"latest.json lists a missing file: {entry['file']}")
+              shutil.copy2(origin, dst / entry["file"])
+
+          # Guard the upload set: every package needs both a wheel and an sdist,
+          # and the staged files must be exactly the manifest — nothing missing,
+          # nothing extra (no bundle, no release assets).
+          incomplete = {n: sorted(k) for n, k in kinds.items() if k != {"wheel", "sdist"}}
+          if incomplete:
+              sys.exit(f"packages without both wheel and sdist: {incomplete}")
+          staged = {path.name for path in dst.iterdir()}
+          if staged != {entry["file"] for entry in entries}:
+              sys.exit(f"staged files do not match latest.json: {sorted(staged)}")
+          print(
+              f"staged {len(staged)} distributions for {len(kinds)} packages: "
+              + ", ".join(sorted(kinds))
+          )
+          PY
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: dist
+          packages-dir: dist/python
+          # Keep the twine check explicit: it is the gate that catches a broken
+          # sdist, and it must not be disabled to work around the bundle.
+          verify-metadata: 'true'
           print-hash: true
 
   github-release:
