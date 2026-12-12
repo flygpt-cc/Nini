@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { Part } from '../api/types';
 import { formatStamp } from '../format/time';
 import { t } from '../i18n';
+import { toolArgSummary, toolInputOf } from '../lib/tool-summary';
 import { toolStatusToken, type ToolToken } from '../transcript/blocks';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
@@ -55,34 +56,6 @@ function toolName(tool: Part['tool']): string {
   return t('tool.fallback');
 }
 
-/** One-line argument summary for the card header (≤ 80 chars, empty ⇒ ''). */
-function argSummary(value: unknown, limit = 80): string {
-  if (value === undefined || value === null) return '';
-  let text: string;
-  if (typeof value === 'string') {
-    text = value;
-  } else if (typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    const preferred = ['command', 'cmd', 'path', 'file', 'pattern', 'query', 'url']
-      .map((key) => record[key])
-      .find((item) => typeof item === 'string' || typeof item === 'number');
-    if (preferred !== undefined) {
-      text = String(preferred);
-    } else {
-      try {
-        text = JSON.stringify(value);
-      } catch {
-        text = String(value);
-      }
-    }
-  } else {
-    text = String(value);
-  }
-  const flat = text.replace(/\s+/g, ' ').trim();
-  if (!flat || flat === '{}' || flat === '[]') return '';
-  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
-}
-
 /**
  * Collapsible tool-call card (tool.call / tool.result arrive separately).
  *
@@ -99,9 +72,14 @@ export function ToolCard({ part, time }: { part: Part; time?: string }) {
   const meta = statusMeta(status, colors);
   /** §4 `approved` (live-only): a trace beside the name, never a status. */
   const approved = Boolean(state.approved);
-  const input = pretty(state.input);
+  /**
+   * 手机没有 parse 层：参数可能只在 `tool.input` / `tool.arguments` 上。`state.input`
+   * 优先，缺失才回退；摘要与入参区读同一个值，切换展开态不重复计算。
+   */
+  const args = useMemo(() => toolInputOf(part), [part]);
+  const input = pretty(args);
   const output = pretty(state.output);
-  const summary = argSummary(state.input);
+  const summary = toolArgSummary(args);
   const duration =
     typeof state.duration_ms === 'number' ? `${Math.round(state.duration_ms)}ms` : '';
   const clock = time ? formatStamp(time) : '';
