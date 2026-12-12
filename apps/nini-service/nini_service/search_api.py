@@ -27,15 +27,28 @@ answering path is **not** part of that shape: `/api/info.mode` keeps its three
 values (`fts5` / `like` / `null`), and the `bigram` path only ever appears
 *inside* the cursor, where it stops one path's keyset from being resumed as
 another's.
+
+**Short queries are answered per session, not per message (T684).** A query
+shorter than the trigram floor only ever takes the LIKE scan (T683's bigram table
+covers two CJK characters; nothing else can be indexed). That scan orders rows
+by *write order*, so a page of K hits is routinely three or four conversations
+and a single chatty session can own the whole page. For that one shape the page
+is therefore collapsed by session — one row per conversation, its **newest**
+matching message — and `limit` counts **sessions**, not messages (see
+:func:`_session_page`). Nothing about the indexed paths changes: a 3+ character
+query, and a 2-character CJK query answered by the bigram table, keep returning
+one item per message exactly as before.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import inspect
 import json
 import logging
+import sqlite3
 from datetime import datetime
 from typing import Any
 
@@ -94,6 +107,34 @@ DEGRADED_CONTRACT_SCAN = "contract_scan"
 #: the vocabulary of `packages/nini-client-data/src/domain/ports.ts` (§12.2).
 RESTART_CURSOR_UNREADABLE = "cursor_unreadable"
 RESTART_CURSOR_UNSUPPORTED = "cursor_unsupported"
+#: The store's two, repeated here because the short-query page decides them
+#: itself (its cursor is not handed to `search_messages`, see :func:`_session_page`).
+RESTART_QUERY_CHANGED = "query_changed"
+RESTART_INDEX_CHANGED = "index_changed"
+
+#: Identity of the short-query **aggregation rule** (T684): one item per session,
+#: the newest matching message, `limit` counted in sessions. It rides in the
+#: cursor next to the epoch because a cursor is a position in *one* projection:
+#: the day this rule changes (another representative row, another sort, a
+#: hash-set policy change) every cursor issued under the old rule must restart
+#: instead of being resumed with the new one. Bumping this string is the whole
+#: migration — see :data:`CURSOR_MODE_SESSIONS` for the second lock.
+SHORT_QUERY_SESSION_RULE = "sessions:v1"
+
+#: The cursor's `mode` value on an aggregated short-query page. **Never**
+#: reported by `/api/info` (that keeps `fts5` / `like` / `null`): it is the
+#: answering *projection*'s name, and it exists so a cursor issued here is never
+#: resumed as a per-message page — not by this daemon and not by an older one,
+#: whose `mode != mode` branch turns it into `restarted` / `index_changed`
+#: (the same mechanism T683 used for `bigram`).
+CURSOR_MODE_SESSIONS = "like-sessions"
+
+#: How many already-shown session **hashes** a cursor carries. The keyset
+#: already makes a repeat impossible on its own; this set is the second lock the
+#: card asks for (and the one that would still hold if the keyset ever moved to
+#: another row). Bounded because a cursor is a URL parameter: 512 × 16 hex chars
+#: is the largest size this route is willing to hand out.
+MAX_SEEN_SESSIONS = 512
 
 #: `GET /api/search/recent`'s `order`. It is reported rather than assumed so a
 #: merge layer can refuse a page its server sorted another way (T673 §5.4:
@@ -198,9 +239,14 @@ def _recent_hit(row: dict[str, Any], query: str) -> dict[str, Any] | None:
 
 
 # ------------------------------------------------------------------- the cursor
-#: A cursor longer than this is not one of ours (a base64 page key is ~120
-#: bytes); refusing it keeps a hostile/huge query parameter from being decoded.
-CURSOR_MAX_CHARS = 4096
+#: A cursor longer than this is not one of ours; refusing it keeps a
+#: hostile/huge query parameter from being decoded. A per-message page key is
+#: ~120 bytes. The bound is this generous because an aggregated short-query
+#: cursor also carries up to :data:`MAX_SEEN_SESSIONS` session hashes (~9 kB
+#: before base64) — see :func:`_session_page`. It is an **input** cap, so
+#: widening it cannot break a client: an older daemon simply answers
+#: `cursor_unreadable` and re-serves page 1.
+CURSOR_MAX_CHARS = 32768
 
 
 def encode_cursor(page: Any) -> str | None:
@@ -209,7 +255,7 @@ def encode_cursor(page: Any) -> str | None:
     Opaque by construction: base64url of JSON, versioned (`v`), and built only
     from the keyset the store handed back. The client never parses it — and
     must not, which is what lets the payload grow (a new epoch key, a scoring
-    change) without a wire break.
+    change, the short-query page's session hashes) without a wire break.
     """
     if not isinstance(page, dict):
         return None
@@ -262,6 +308,25 @@ def decode_cursor(raw: str | None) -> tuple[dict[str, Any] | None, str | None]:
         if isinstance(tier, bool) or not isinstance(tier, int):
             return None, RESTART_CURSOR_UNREADABLE
         payload["tier"] = int(tier)
+    # The short-query page's extra keys (T684). Validated as a unit: a payload
+    # that carries `agg` without a well-formed hash list is not a cursor of this
+    # projection, and a half-understood "already shown" set is exactly how a page
+    # would silently repeat or drop a conversation.
+    if "agg" in data:
+        rule = data.get("agg")
+        seen = data.get("seen")
+        dropped = data.get("seenDrop", 0)
+        if not isinstance(rule, str) or not rule:
+            return None, RESTART_CURSOR_UNREADABLE
+        if not isinstance(seen, list) or len(seen) > MAX_SEEN_SESSIONS:
+            return None, RESTART_CURSOR_UNREADABLE
+        if not all(isinstance(item, str) and len(item) == 16 for item in seen):
+            return None, RESTART_CURSOR_UNREADABLE
+        if isinstance(dropped, bool) or not isinstance(dropped, int) or dropped < 0:
+            return None, RESTART_CURSOR_UNREADABLE
+        payload["agg"] = rule
+        payload["seen"] = list(seen)
+        payload["seenDrop"] = int(dropped)
     return payload, None
 
 
@@ -304,6 +369,9 @@ def _normalise(page: Any) -> dict[str, Any]:
         "cursor": page.get("cursor") if isinstance(page.get("cursor"), dict) else None,
         "restarted": bool(page.get("restarted")),
         "restart_reason": page.get("restart_reason"),
+        # Only the short-query page (T684) has a bounded "already shown" set, so
+        # only it can have dropped entries; every other page reports 0.
+        "dropped": int(page.get("dropped") or 0),
     }
 
 
@@ -368,6 +436,303 @@ async def _scan(runtime: Any, query: str, limit: int) -> dict[str, Any]:
     }
 
 
+# ------------------------------------------------- the short-query page (T684)
+#: The per-session page. `{like}` is the store's own LIKE statement (computed
+#: from `search_like_sql()`, never retyped here), so the corpus definition —
+#: `text`, or `text` + `reasoning` when that switch is on — still has exactly
+#: one home. The statement below adds the one thing that statement cannot say:
+#: **one row per session**, its newest matching message.
+#:
+#: Why a new window instead of a bigger `LIMIT`: `search_like_sql()` dedupes per
+#: *message* and then applies its cap, so pulling 50 rows and collapsing them in
+#: Python would hand back `min(50, hits)` messages first and the page would still
+#: be "three conversations" — and a page anchored *after* those 50 rows would
+#: skip every conversation whose newest hit fell in the window. Both windows run
+#: over the same materialised match set (the message-level one is forced by the
+#: store's statement either way), so the second one costs a sort, not a scan.
+#:
+#: Parameters: `?1..?4` the store's (pattern, unused rank, unused anchor, `-1`
+#: = "no cap, the outer statement caps"); `?5` the session keyset anchor
+#: (`parts.rowid` of the last row a page *kept*); `?6` the cap (`limit + 1`, the
+#: extra row is the whole `has_more` answer). The already-shown set is **not** a
+#: parameter — it is applied in Python, see :func:`_session_page`.
+_SESSION_PAGE_TEMPLATE = """
+WITH message_rows AS (
+{like}
+),
+per_session AS (
+    SELECT session, message_id, body, rank, rowid,
+           ROW_NUMBER() OVER (PARTITION BY session ORDER BY rowid DESC) AS rn
+      FROM message_rows
+)
+SELECT session, message_id, body, rank, rowid
+  FROM per_session
+ WHERE rn = 1
+   AND (?5 IS NULL OR rowid < ?5)
+ ORDER BY rowid DESC
+ LIMIT ?6
+"""
+
+
+def _session_hash(session_id: str) -> str:
+    """64-bit, process-independent fingerprint of a session id (T684).
+
+    `hash()` is salted per process (`PYTHONHASHSEED`), so the same cursor would
+    mean different sessions on the next boot — exactly the silently-wrong paging
+    this set exists to prevent. blake2b-64 is stable and the set is bounded, so
+    512 entries sit far below the birthday bound (~2^55 for a collision at this
+    size); the card's "64-bit hash" is this, not `hash()`.
+    """
+    return hashlib.blake2b(str(session_id).encode("utf-8"), digest_size=8).hexdigest()
+
+
+def _cjk_pair(query: str) -> bool:
+    """Would the store's bigram index answer this query? (one definition, T683)
+
+    Asked of the store module instead of re-typing the alphabet: T683's hard rule
+    is that the index generator and the query router share one CJK predicate, and
+    a second copy of the ranges here would drift silently. A nini-core without it
+    (older release) answers "no", which keeps this daemon on the plain page.
+    """
+    predicate = getattr(_core_store, "_is_cjk_pair", None)
+    return bool(predicate(query)) if callable(predicate) else False
+
+
+async def _short_like_query(store: Any, needle: str) -> bool:
+    """Is this request answered by the LIKE scan `search_messages` would run?
+
+    The aggregation is scoped to exactly that page (T684 card: `len(q) <
+    SEARCH_MIN_CHARS`, the `like` path). Three gates, all read from the store:
+
+    * shorter than the trigram floor — 3 characters and up is the index's job;
+    * the store reports a searchable corpus (`fts5` or `like`), not `unavailable`
+      (no `parts` at all) and not a memory/adapter double (no `.db`, handled by
+      the caller);
+    * on an `fts5` store whose **live** floor is 2 (T683's bigram index is built
+      and drained), a two-CJK-character query is answered by that table, so it is
+      *not* this page. Anything else below the floor (one character, ASCII or
+      mixed two characters) stays on the scan.
+    """
+    if not needle or len(needle) >= int(_core_store.SEARCH_MIN_CHARS):
+        return False
+    mode = getattr(store, "search_mode", None)
+    if mode not in ("fts5", "like"):
+        return False
+    if mode == "like":
+        return True
+    probe = getattr(store, "search_min_chars", None)
+    if callable(probe):
+        try:
+            floor = int(await probe())
+        except Exception as exc:  # noqa: BLE001 - a probe must not break a search
+            log.info("search_min_chars probe failed (%s); treating as a LIKE page", exc)
+            return True
+        if floor <= len(needle):
+            # An index answers this length; only a non-CJK pair still scans.
+            return not _cjk_pair(needle)
+    return True
+
+
+async def _like_epoch(store: Any, db: Any) -> str:
+    """The LIKE page's epoch: `<corpus flavor>:<built_upto>:<MAX(parts.rowid)>`.
+
+    The same three numbers the store's own LIKE page pins (§25.5 explains why
+    both rowid marks are needed), read here because this page does not go
+    through `search_messages`. Both reads are single index seeks. A database
+    without `search_index_meta` (pre-v1) reports 0, exactly like the store.
+    """
+    flavor = str(getattr(store, "search_flavor", "") or "")
+    built = 0
+    top = 0
+    try:
+        cursor = await db.execute(
+            "SELECT built_upto FROM search_index_meta WHERE source=?",
+            (getattr(_core_store, "SEARCH_SOURCE", "parts"),),
+        )
+        row = await cursor.fetchone()
+        built = int(row[0]) if row else 0
+    except sqlite3.OperationalError:
+        built = 0
+    try:
+        cursor = await db.execute("SELECT COALESCE(MAX(rowid), 0) FROM parts")
+        row = await cursor.fetchone()
+        top = int(row[0]) if row else 0
+    except sqlite3.OperationalError:
+        top = 0
+    return f"{flavor}:{built}:{top}"
+
+
+def _session_page_sql(like_sql: str) -> str:
+    """The page statement: the store's LIKE rows, then one row per session."""
+    return _SESSION_PAGE_TEMPLATE.format(like=like_sql)
+
+
+async def _run_session_page(
+    db: Any,
+    store: Any,
+    needle: str,
+    cap: int,
+    anchor: int | None,
+) -> list[Any] | None:
+    """Run the aggregated page; `None` when this database cannot answer it.
+
+    `None` is a **fallback**, not an error: a store whose `parts` table or LIKE
+    statement is broken is answered by `search_messages` exactly as before (the
+    page then says `degraded` and does not aggregate). A 500 out of a search is
+    never an option.
+
+    The "already shown" set is **not** in this statement on purpose: the cursor
+    carries 64-bit hashes (a cursor is a URL parameter, and 512 session ids would
+    not fit), and SQLite cannot hash with blake2b. It is applied in
+    :func:`_session_page` to the rows this returns — see the note there for why
+    that is a guard and not the mechanism.
+    """
+    try:
+        like_sql = _core_store.search_like_sql(bool(getattr(store, "index_reasoning", False)))
+        sql = _session_page_sql(like_sql)
+        params: tuple[Any, ...] = (
+            _core_store._search_like_pattern(needle),
+            None,  # ?2 the trigram page's rank anchor (unused by the LIKE statement)
+            None,  # ?3 the LIKE statement's own anchor — applied *after* dedup below
+            -1,  # ?4 "no cap": the outer statement owns the page size
+            anchor,  # ?5 the session keyset (parts.rowid of the last row kept)
+            cap,  # ?6 limit + 1: the extra row is the whole `has_more` answer
+        )
+        cursor = await db.execute(sql, params)
+        return list(await cursor.fetchall())
+    except (sqlite3.OperationalError, AttributeError) as exc:
+        # A broken `parts`/LIKE statement, or a nini-core old enough to lack the
+        # statement/pattern helpers this page is built from: answer from
+        # `search_messages` exactly as before (no aggregation) rather than 500.
+        log.warning("short-query aggregation unavailable (%s); plain page", exc)
+        return None
+
+
+async def _session_page(
+    runtime: Any, needle: str, limit: int, cursor: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """One aggregated **short-query** page, or `None` when this page is not one.
+
+    `None` is the normal answer for every query that is not a short LIKE query
+    (3+ characters, 2 CJK characters on a bigram-ready store, the in-memory
+    double, an adapter) — those keep their per-message page, byte for byte.
+
+    The page: up to `limit` **sessions**, ordered by their newest matching
+    message (`parts.rowid DESC`), one item each. The cursor is the store's LIKE
+    keyset (`parts.rowid` of the last row kept) **plus** the projection's name
+    (`mode`), its rule tag (`agg`) and the hashes of the sessions already shown.
+    All three are checked, in that order, against this request — a cursor that
+    fails any of them is answered as page 1 with `restarted`, never resumed:
+
+    * `agg` missing (a pre-T684 cursor for the same query) or different (the rule
+      changed) → `index_changed`;
+    * `query` different → `query_changed`;
+    * `mode` / `epoch` different (another answering path, a rebuilt or grown
+      corpus, or a hash-set policy change) → `index_changed`.
+
+    `seen` is the second lock, and it is applied **here** (not in the statement):
+    a cursor is a URL parameter, so it carries 64-bit hashes, while SQLite cannot
+    hash with blake2b. The keyset alone already makes a repeat impossible; this
+    set is what catches the one case it cannot — a hand-built or replayed anchor
+    that re-walks rows the caller has already been shown. A row the set
+    recognises is dropped, so that page can come back one item shorter (and
+    `hasMore` stays truthful); it never comes back with a conversation twice. It
+    is bounded (FIFO, :data:`MAX_SEEN_SESSIONS`) and reports its own overflow
+    (`cursorDropped`).
+    """
+    store = getattr(runtime, "store", None)
+    try:
+        # `getattr` alone is not enough: an unopened `SqliteStore` raises from
+        # its `db` property, and a search must not 500 over that (insights_api
+        # guards the same read the same way).
+        db = getattr(store, "db", None)
+    except Exception:  # noqa: BLE001 - an unopened store is "not this page"
+        db = None
+    if db is None or not await _short_like_query(store, needle):
+        return None
+    epoch = await _like_epoch(store, db)
+    seen: list[str] = []
+    dropped = 0
+    anchor: int | None = None
+    restarted = False
+    restart_reason: str | None = None
+    if cursor is not None:
+        rule = cursor.get("agg")
+        if rule is None:
+            # A `like` cursor for this same query, issued before this rule
+            # existed: its anchor is a *message* rowid, so resuming it here would
+            # silently skip every conversation whose newest hit sits above it.
+            restarted, restart_reason = True, RESTART_INDEX_CHANGED
+        elif rule != SHORT_QUERY_SESSION_RULE:
+            restarted, restart_reason = True, RESTART_INDEX_CHANGED
+        elif cursor.get("query") != needle:
+            restarted, restart_reason = True, RESTART_QUERY_CHANGED
+        elif cursor.get("mode") != CURSOR_MODE_SESSIONS or cursor.get("epoch") != epoch:
+            restarted, restart_reason = True, RESTART_INDEX_CHANGED
+        else:
+            seen = list(cursor.get("seen") or [])
+            dropped = int(cursor.get("seenDrop") or 0)
+            anchor = int(cursor.get("rowid") or 0)
+    capped = max(1, int(limit))
+    rows = await _run_session_page(db, store, needle, capped + 1, anchor)
+    if rows is None:
+        return None
+    # `capped + 1` rows means "there is at least one more"; that stays true even
+    # if the hash set (below) drops some of them.
+    window = rows
+    window_full = len(window) > capped
+    if seen:
+        shown = set(seen)
+        rows = [row for row in window if _session_hash(str(row["session"])) not in shown]
+    kept = rows[:capped]
+    has_more = window_full or len(rows) > capped
+    items = [
+        {
+            "session": str(row["session"]),
+            "message_id": str(row["message_id"]),
+            "body": str(row["body"] or ""),
+            # The LIKE scan has no ranking; `score` keeps its 0.0 wire meaning.
+            "score": 0.0,
+        }
+        for row in kept
+    ]
+    next_cursor: dict[str, Any] | None = None
+    # The anchor is the last row that was **consumed**, not necessarily the last
+    # one kept: if the hash set dropped the whole window (a replayed cursor), the
+    # next page must still start below it, or `hasMore: true` would come with no
+    # cursor — a dead end for the client's `hasMore && cursor` loop.
+    anchor_row = kept[-1] if kept else (window[-1] if has_more and window else None)
+    if has_more and anchor_row is not None:
+        for row in kept:
+            seen.append(_session_hash(str(row["session"])))
+        while len(seen) > MAX_SEEN_SESSIONS:
+            seen.pop(0)
+            dropped += 1
+        next_cursor = {
+            "query": needle,
+            "mode": CURSOR_MODE_SESSIONS,
+            "epoch": epoch,
+            "rank": 0.0,
+            "rowid": int(anchor_row["rowid"]),
+            "agg": SHORT_QUERY_SESSION_RULE,
+            "seen": seen,
+            "seenDrop": dropped,
+        }
+    page: dict[str, Any] = {
+        "items": items,
+        "has_more": has_more,
+        "degraded": True,
+        "degraded_reason": (
+            "short_query" if getattr(store, "search_mode", None) == "fts5" else "no_fts5"
+        ),
+        "restarted": restarted,
+        "restart_reason": restart_reason,
+        "cursor": next_cursor,
+        "dropped": dropped,
+    }
+    return page
+
+
 async def search_transcript(
     runtime: Any,
     query: str,
@@ -388,9 +753,17 @@ async def search_transcript(
       reported as `restarted` / `cursor_unsupported` instead of being ignored;
     * a runtime that only speaks the contract's nine methods — the bounded
       scan, `degraded: true`, `degradedReason: "contract_scan"`.
+
+    A **short query on the LIKE scan** is answered from :func:`_session_page`
+    first (T684): one item per conversation instead of one per message. That
+    function returns `None` for every other page, so those keep the behaviour
+    below unchanged.
     """
     store = getattr(runtime, "store", None)
     pager = getattr(store, "search_messages", None)
+    aggregated = await _session_page(runtime, query, limit, cursor)
+    if aggregated is not None:
+        return aggregated
     if callable(pager) and _accepts_cursor(pager):
         return _normalise(await pager(query, limit, cursor=cursor))
 
@@ -542,6 +915,11 @@ async def search(
     pre-tier cursor, a payload that does not decode) the answer is **page 1**
     with `restarted: true` and a `restartReason`, so a client can drop what it
     has rendered instead of stitching two incompatible orderings together.
+
+    **A short query (`len(q) < minChars`) counts `limit` in conversations, not
+    messages** (T684). One conversation appears at most once per page and across
+    pages; its item is its newest matching message. The wire shape is the same
+    one, so a client that does nothing sees fewer items — never a stranger one.
     """
     needle = (q or "").strip()
     if not needle:
@@ -564,6 +942,11 @@ async def search(
     if result.get("restarted"):
         body["restarted"] = True
         body["restartReason"] = result.get("restart_reason")
+    # T684: how many already-shown session hashes fell out of the bounded cursor
+    # while this page was being built. Absent unless something was dropped, so an
+    # ordinary page (and every pre-T684 client) sees the same shape as before.
+    if body["cursor"] and int(result.get("dropped") or 0) > 0:
+        body["cursorDropped"] = int(result["dropped"])
     return body
 
 
@@ -716,8 +1099,12 @@ async def search_recent(
 
 __all__ = [
     "CURSOR_MAX_CHARS",
+    "CURSOR_MODE_SESSIONS",
     "DEGRADED_CONTRACT_SCAN",
+    "MAX_SEEN_SESSIONS",
     "PARTIAL_UNAVAILABLE",
+    "RESTART_INDEX_CHANGED",
+    "RESTART_QUERY_CHANGED",
     "SEARCH_CURSOR_VERSION",
     "SEARCH_DEFAULT_LIMIT",
     "SEARCH_MAX_LIMIT",
@@ -725,6 +1112,7 @@ __all__ = [
     "SEARCH_MODE_LIKE",
     "SEARCH_RECENT_CAPABILITY",
     "SEARCH_RECENT_ORDER",
+    "SHORT_QUERY_SESSION_RULE",
     "clamp_limit",
     "decode_cursor",
     "encode_cursor",

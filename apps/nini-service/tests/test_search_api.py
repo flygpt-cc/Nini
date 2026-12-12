@@ -723,12 +723,18 @@ def test_a_short_query_pages_through_the_like_scan(tmp_path: Path, workspace: Pa
     A two-character CJK query takes the LIKE path — keyset on `parts.rowid`
     descending — and still resumes, still without gaps or repeats. The bigram
     indexer is off so the page cannot move to the index mid-test.
+
+    Since T684 that page is collapsed **per session** (one item per conversation,
+    its newest message), so the seed is one message per session: the subject here
+    is the keyset, and `set(ids) == set(expected)` plus no repeats is what a
+    third page would break if the anchor drifted. The aggregation itself has its
+    own tests in `test_search_sessions.py`.
     """
 
     async def scenario() -> None:
         async with core_harness(workspace, tmp_path / "home", indexer=False) as (api, runtime):
             for index in range(9):
-                await seed(runtime, "ses_1", f"msg_{index:03d}", f"你好世界 第 {index} 条")
+                await seed(runtime, f"ses_{index}", f"msg_{index:03d}", f"你好世界 第 {index} 条")
 
             whole = (
                 await api.get("/api/search", params={"q": "世界", "limit": SEARCH_MAX_LIMIT})
@@ -774,7 +780,7 @@ def test_a_two_character_cjk_query_is_answered_by_the_bigram_index(
     async def scenario() -> None:
         async with core_harness(workspace, tmp_path / "home", indexer=False) as (api, runtime):
             for index in range(3):
-                await seed(runtime, "ses_1", f"msg_{index:03d}", f"检索短查询 第 {index} 条")
+                await seed(runtime, f"ses_{index}", f"msg_{index:03d}", f"检索短查询 第 {index} 条")
 
             queued = (await api.get("/api/info")).json()["search"]
             assert queued["minChars"] == pytest.importorskip("nini_core.store").SEARCH_MIN_CHARS
