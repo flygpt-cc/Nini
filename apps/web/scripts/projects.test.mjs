@@ -129,7 +129,7 @@ const SESSIONS = [
   row('ses_web', 'prj_web', '/work/web'),
 ];
 
-const CAPS = ['files', 'pty', 'projects.list'];
+const CAPS = ['files', 'pty', 'projects.list', 'projects.select'];
 
 /** Mutable per-test daemon behaviour. */
 let capabilities = CAPS;

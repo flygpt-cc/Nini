@@ -11,12 +11,14 @@
  * * **Project** — reuses `ProjectMenu` (全部项目 / 有会话 / 无会话 disclosure /
  *   「＋ 新建项目…」) so grouping, counts and the add-project dialog behave
  *   exactly as they did above the search box. The model is `null` without
- *   `projects.list`, and then the dropdown is simply not rendered.
+ *   `projects.select` (a guest may list projects but not pick one — T818), and
+ *   then the dropdown is simply not rendered.
  * * **Agent** — `所有 agent` + every `/api/agents` row, the `transport: core`
  *   one badged 「主引擎」. The model is `null` without a catalogue (old daemon),
  *   and then the dropdown is not rendered either: the list is all agents and a
  *   one-row menu would only be noise. The **default** pick is that core agent
  *   (`lib/sessionAgentFilter.ts`), so the sidebar opens on Nini's own sessions.
+ *   The virtual echo fallback is never a row (T818).
  *
  * Both picks go through the store (`selectProject` / `selectAgentFilter`), which
  * resets the loaded rows + keyset cursor and pulls exactly one new first page;
@@ -28,7 +30,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { t } from '../lib/i18n';
 import { canAddProject } from '../lib/projectAdd';
-import { projectSwitcherModel } from '../lib/projects';
+import { canSelectProject, projectSwitcherModel } from '../lib/projects';
 import { agentFilterModel } from '../lib/sessionAgentFilter';
 import { useStore } from '../store/useStore';
 import { ProjectAddDialog } from './ProjectAddDialog';
@@ -115,11 +117,17 @@ export function SessionFilters() {
   /** The 「＋ 新建项目…」 dialog (reuses the flow the switcher owned). */
   const [adding, setAdding] = useState(false);
 
-  const projectModel = projectSwitcherModel({
-    capabilities: server?.capabilities,
-    projects,
-    selected: selectedProject,
-  });
+  // T818: the project dropdown is gated by `projects.select`, not
+  // `projects.list`. A guest may be allowed to list projects and still not pick
+  // one (the data layer then files sessions in the echo bucket); rendering the
+  // selector there would only produce a 403 after the click.
+  const projectModel = canSelectProject(server?.capabilities)
+    ? projectSwitcherModel({
+        capabilities: server?.capabilities,
+        projects,
+        selected: selectedProject,
+      })
+    : null;
   const agentModel = agentFilterModel(agents, agentFilter);
   if (!projectModel && !agentModel) return null;
 

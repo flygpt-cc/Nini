@@ -47,6 +47,7 @@ import {
   type AgentInfo,
 } from '../lib/agents';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
+import { engineChoices, selectedEngineChoice } from '../lib/engine';
 import { historyFailureText, sessionGoneCopy } from '../lib/localStateUi';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
@@ -68,6 +69,7 @@ import {
   resolveQuestion,
 } from '../lib/question';
 import {
+  canSelectProject,
   createProjectFailureCopy,
   createProjectValue,
   hasProjectsCapability,
@@ -81,6 +83,7 @@ import {
   type ProjectEntry,
 } from '../lib/projects';
 import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
+import { canCreateSession } from '../lib/sessionCreate';
 import {
   agentFilterChosenAll,
   clearAgentFilter,
@@ -2070,16 +2073,20 @@ export const useStore = create<WebStore>()((set, get) => {
   /**
    * The `?project=` scope for the next read.
    *
-   * Two gates in one place: the daemon must advertise `projects.list` (an older
-   * service therefore never sees the parameter, even with a stale stored pick),
-   * and the pick must be a non-empty id. `bootstrap` passes the capabilities it
-   * just read because `server` is set later in the same tick.
+   * Two gates in one place: the daemon must advertise `projects.list` **and**
+   * this client may `projects.select` (T818 — a guest that can list projects
+   * cannot file a session under one), so an older/denied client never sees the
+   * parameter even with a stale stored pick; and the pick must be a non-empty
+   * id. `bootstrap` passes the capabilities it just read because `server` is set
+   * later in the same tick.
    */
   const scopedProject = (
     state: WebStore,
     capabilities: unknown = state.server?.capabilities,
   ): string | null =>
-    hasProjectsCapability(capabilities) ? projectQueryValue(state.selectedProject) : null;
+    hasProjectsCapability(capabilities) && canSelectProject(capabilities)
+      ? projectQueryValue(state.selectedProject)
+      : null;
 
   /**
    * The `?agent=` scope for the next read.
@@ -5657,12 +5664,31 @@ export const useStore = create<WebStore>()((set, get) => {
     newSession: async (title, agent) => {
       const transport = get().transport;
       if (!transport) return;
-      // ADR-0006: the selector's current pick wins; a single-agent daemon never
-      // receives an `agent` field (its request stays byte-identical).
+      // T818: the entry is gated by `sessions.create`. The UI hides the buttons,
+      // and this guard keeps a stale command path (`/new`, an auto-run callback)
+      // from sending a POST that could only answer 403.
+      if (!canCreateSession(get().server?.capabilities)) {
+        get().notify(t('session.create.denied'), 'error');
+        return;
+      }
+      // ADR-0006 + T818: the picker's current row wins. The built-in engine is
+      // named `nini` on a multi-agent daemon (the accepted alias); on a single
+      // daemon no `agent` field is sent at all (the pre-T812 request stays
+      // byte-identical). A synthesised row on an older daemon sends nothing.
       const multi = isMultiAgent(get().server?.capabilities);
-      const bound = multi
-        ? (agent ?? get().agentSelection ?? defaultAgentId(get().agents) ?? undefined)
-        : undefined;
+      const choice = selectedEngineChoice(
+        engineChoices(get().agents, get().server),
+        agent ?? get().agentSelection,
+      );
+      const bound = choice
+        ? choice.core
+          ? multi
+            ? choice.id || 'nini'
+            : undefined
+          : choice.id
+        : multi
+          ? (defaultAgentId(get().agents) ?? undefined)
+          : undefined;
       // Contract §3.1: a picked project files the new session under it. The
       // body then carries `project` **and no `cwd`** — the daemon fills the
       // project root itself, so `project_id`/`path` are its answer, not ours.

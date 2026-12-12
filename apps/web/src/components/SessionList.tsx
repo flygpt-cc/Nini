@@ -7,7 +7,8 @@ import { hasSessionAgentCap } from '../lib/agentCaps';
 import { SessionReplicaBadge } from './CopyMark';
 import { t } from '../lib/i18n';
 import { hasInsightsCapability } from '../lib/insights';
-import { hasProjectsCapability } from '../lib/projects';
+import { canSelectProject, sessionProjectLabel } from '../lib/projects';
+import { canCreateSession } from '../lib/sessionCreate';
 import {
   actionsMenuHeight,
   actionsMenuSide,
@@ -387,11 +388,12 @@ export function SessionList({
     canRename && hasSessionAgentCap(agents, session, 'sessions.rename');
 
   const searching = query.trim().length > 0;
-  // "A filter is on" — the project pick is only a filter when the daemon can
-  // serve it (`projects.list`), and the agent pick only when the catalogue can
-  // vouch for the id; otherwise nothing was filtered and 「还没有会话」 is right.
+  // "A filter is on" — the project pick is only a filter when this client may
+  // **select** a project (`projects.select`; T818), and the agent pick only when
+  // the catalogue can vouch for the id; otherwise nothing was filtered and
+  // 「还没有会话」 is right.
   const filtersActive =
-    (Boolean(selectedProject) && hasProjectsCapability(server?.capabilities)) ||
+    (Boolean(selectedProject) && canSelectProject(server?.capabilities)) ||
     Boolean(effectiveAgentFilter(agents, agentFilter));
   const clearFilters = async () => {
     if (selectedProject) await selectProject(null);
@@ -515,7 +517,11 @@ export function SessionList({
     setRenameError(t('session.renameFailed', { message: outcome.message ?? outcome.code ?? '' }));
   };
 
-  const project = projectNameOf(server?.workspace) ?? '—';
+  // T818: the footer's project is another project marker — no `projects.select`,
+  // no name (the row markers below use the same rule).
+  const canPickProject = canSelectProject(server?.capabilities);
+  const canCreate = canCreateSession(server?.capabilities);
+  const project = canPickProject ? (projectNameOf(server?.workspace) ?? '—') : null;
   const model = server?.model || '—';
 
   return (
@@ -530,17 +536,22 @@ export function SessionList({
           {hasMore ? '+' : ''}
         </span>
         <span className="spacer" />
-        <button
-          type="button"
-          className="icon-btn session-add"
-          title={t('action.newSession')}
-          aria-label={t('action.newSession')}
-          data-testid="session-new"
-          disabled={!connected}
-          onClick={() => setCreating((value) => !value)}
-        >
-          +
-        </button>
+        {/* T818: gated by `sessions.create` (not `sessions.list`). A denied
+            guest gets no entry at all: a disabled button would only explain a
+            permission they cannot change from here. */}
+        {canCreate && (
+          <button
+            type="button"
+            className="icon-btn session-add"
+            title={t('action.newSession')}
+            aria-label={t('action.newSession')}
+            data-testid="session-new"
+            disabled={!connected}
+            onClick={() => setCreating((value) => !value)}
+          >
+            +
+          </button>
+        )}
         {onClose && (
           <button
             type="button"
@@ -643,9 +654,10 @@ export function SessionList({
         </p>
       )}
 
-      {creating && (
+      {creating && canCreate && (
         <div className="session-create">
-          {/* ADR-0006: only a multi-agent daemon renders this row. */}
+          {/* T818: the picker is always available (Nini first), and the row
+              only exists when `sessions.create` is allowed. */}
           <AgentSelect id="session-create-agent" />
           <input
             autoFocus
@@ -762,15 +774,17 @@ export function SessionList({
                   {offlineNotice}
                 </p>
               ) : null}
-              <AgentSelect id="session-empty-agent" />
-              <button
-                type="button"
-                className="btn small primary"
-                disabled={!connected}
-                onClick={() => setCreating(true)}
-              >
-                {t('action.newSession')}
-              </button>
+              {canCreate && <AgentSelect id="session-empty-agent" />}
+              {canCreate && (
+                <button
+                  type="button"
+                  className="btn small primary"
+                  disabled={!connected}
+                  onClick={() => setCreating(true)}
+                >
+                  {t('action.newSession')}
+                </button>
+              )}
             </div>
           )}
 
@@ -781,7 +795,7 @@ export function SessionList({
               </h2>
               <ul className="session-items">
                 {group.items.map((session) => {
-                  const sessionProject = projectNameOf(session.cwd);
+                  const sessionProject = sessionProjectLabel(session, server?.capabilities);
                   const pinned = isPinnedSession(session);
                   const active = session.id === activeId || session.id === pendingId;
                   const rowPin = rowCanPin(session);
@@ -1072,10 +1086,14 @@ export function SessionList({
             />
           )}
         </span>
-        <span className="session-footer-project">{project}</span>
-        <span className="session-footer-sep" aria-hidden="true">
-          ·
-        </span>
+        {project && (
+          <>
+            <span className="session-footer-project">{project}</span>
+            <span className="session-footer-sep" aria-hidden="true">
+              ·
+            </span>
+          </>
+        )}
         <span className={clsx('dot', `conn-${status}`)} aria-hidden="true" />
         <span className="session-footer-status">{t(`status.connection.${status}`)}</span>
         <span className="session-footer-sep" aria-hidden="true">

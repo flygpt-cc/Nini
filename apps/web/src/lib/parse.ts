@@ -109,6 +109,11 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
   // a never-compacted row keeps exactly the pre-feature shape (no `null` key).
   const compaction = parseCompaction(r.compaction);
   if (compaction) session.compaction = compaction;
+  // T818 / contract §43: the resolved engine. A T812 daemon always sends it
+  // (`nini` / an agent id / `echo`); an older daemon omits it and
+  // `lib/engine.ts#sessionEngine` infers 「主引擎」 from `agent == null &&
+  // model != null`. Kept `true`-only so old rows keep their exact shape.
+  if (typeof r.engine === 'string' && r.engine) session.engine = r.engine;
   // T730 / ADR §8.1: the local database's copy state rides on the *document*.
   // Only the two values the ADR kept are accepted (`stale` was deleted); any
   // other value is dropped, so a hand-edited / older row cannot make the UI

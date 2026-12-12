@@ -40,6 +40,12 @@ type NamedKeys<T> = { [K in keyof T as string extends K ? never : K]: T[K] };
 export type Session = Omit<NamedKeys<WireSession>, 'kind' | 'subagent_summary'> & {
   kind?: string;
   /**
+   * T818 / contract §43.3 — the resolved engine: `"nini"` (built-in), an agent
+   * id, or `"echo"` (the server-only fallback). Absent on an old daemon; the UI
+   * then infers it (`lib/engine.ts#sessionEngine`). Never rendered as a word.
+   */
+  engine?: string;
+  /**
    * Contract §33 aggregate. Deliberately opaque: every read goes through
    * `sessions.ts#subagentSummaryOf` (total, never throws), so a service that
    * ships an odd `status` or a bare `total` is handled by the parser instead of

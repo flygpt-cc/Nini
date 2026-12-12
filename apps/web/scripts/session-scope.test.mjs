@@ -98,7 +98,7 @@ const projectsLib = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/lib/projects.js')).href
 );
 
-const CAPS = ['files', 'pty', 'projects.list', 'agents.multi'];
+const CAPS = ['files', 'pty', 'projects.list', 'projects.select', 'agents.multi'];
 
 const PROJECTS = [
   {

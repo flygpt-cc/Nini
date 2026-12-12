@@ -159,7 +159,7 @@ const SESSIONS = [
   row('ses_acp', 'opencode', 'prj_web'),
 ];
 
-const CAPS = ['files', 'pty', 'projects.list', 'agents.multi'];
+const CAPS = ['files', 'pty', 'projects.list', 'projects.select', 'agents.multi'];
 
 /** The stock catalogue, restored by every `reset()` (never mutated in place). */
 const STOCK_AGENTS = { items: AGENTS, default: 'nini' };

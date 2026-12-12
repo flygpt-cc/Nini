@@ -32,7 +32,7 @@
  */
 
 import { t } from './i18n';
-import type { AgentCatalogue } from './agents';
+import { ECHO_ENGINE, type AgentCatalogue } from './agents';
 
 /** Where the agent pick survives a reload. */
 export const AGENT_FILTER_STORAGE_KEY = 'nini.web.agentFilter';
@@ -77,6 +77,7 @@ export function effectiveAgentFilter(
 ): string | null {
   const id = agentQueryValue(selected);
   if (!id || !catalogue) return null;
+  if (id === ECHO_ENGINE) return null;
   return catalogue.items.some((item) => item.id === id) ? id : null;
 }
 
@@ -133,7 +134,9 @@ export function agentFilterModel(
   catalogue: AgentCatalogue | null | undefined,
   selected?: unknown,
 ): AgentFilterModel | null {
-  const items = catalogue?.items ?? [];
+  // T818: the virtual echo fallback never becomes a filter row (server-only;
+  // the parser already drops it, this keeps a hand-built catalogue honest too).
+  const items = (catalogue?.items ?? []).filter((item) => item.id !== ECHO_ENGINE);
   if (items.length === 0) return null;
   const all: AgentFilterOption = {
     value: '',

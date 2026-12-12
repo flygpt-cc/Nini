@@ -26,10 +26,22 @@ export interface AgentAuth {
 export interface AgentInfo {
   id: string;
   name: string;
-  /** `stdio` / `ws` …; `null` on a service that does not say. */
+  /** `stdio` / `ws` / `core` …; `null` on a service that does not say. */
   transport: string | null;
+  /**
+   * T812/T818 — the daemon's own in-process runtime. `transport: "core"` is the
+   * older spelling; the T812 row also sets `builtin: true`, so either one marks
+   * 「Nini 主引擎」 (the first choice in every picker).
+   */
+  builtin: boolean;
   /** The agent new sessions bind to when the client sends no `agent`. */
   default: boolean;
+  /**
+   * T818 — the model this agent reports (`/api/agents[].model`). The built-in
+   * row carries one; an external agent manages its own and may omit it. A
+   * read-only model line follows this value, never the daemon's default.
+   */
+  model: string | null;
   /** Live connection state; `true` when the service omitted the field. */
   running: boolean;
   /** The bits this agent declared, as a list (legacy readers). */
@@ -54,6 +66,17 @@ export interface AgentCatalogue {
 
 /** The one capability bit that makes the selector meaningful. */
 export const AGENTS_MULTI = 'agents.multi';
+
+/**
+ * T818 — the built-in engine's reserved id and the virtual echo fallback's id.
+ *
+ * `nini` is the alias `POST /api/sessions` accepts (and the built-in row's id on
+ * every daemon, T812); `echo` is **server-only** and must never reach a picker,
+ * a URL or a line of copy. Keeping both names here means the engine rules
+ * (`lib/engine.ts`) and the agent filter share one spelling.
+ */
+export const NINI_ENGINE = 'nini';
+export const ECHO_ENGINE = 'echo';
 
 function rec(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -150,7 +173,9 @@ export function parseAgent(raw: unknown): AgentInfo | null {
     id,
     name,
     transport: transport || null,
+    builtin: r.builtin === true,
     default: r.default === true,
+    model: typeof r.model === 'string' && r.model.trim() ? r.model.trim() : null,
     // Unknown running state must not paint a warning: only an explicit `false`
     // (or an error string) marks the agent as unavailable.
     running: typeof r.running === 'boolean' ? r.running : true,
@@ -176,6 +201,10 @@ export function parseAgents(raw: unknown): AgentCatalogue {
   for (const entry of source) {
     const agent = parseAgent(entry);
     if (!agent || seen.has(agent.id)) continue;
+    // T818: the virtual echo fallback is server-only. A T812 daemon already
+    // filters it out; dropping it here means an older/odd bridge can never put
+    // the word on screen either.
+    if (agent.id === ECHO_ENGINE) continue;
     seen.add(agent.id);
     items.push(agent);
   }

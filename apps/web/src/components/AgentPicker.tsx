@@ -1,13 +1,12 @@
 /**
  * ADR-0006 agent selector + session badge.
  *
- * Both pieces render **nothing** unless `/api/info` advertises
- * `agents.multi` *and* a catalogue row exists, so a single-agent daemon keeps
- * the console pixel-identical to the pre-selector build (no spacer, no hidden
- * label — the flex row simply has one child fewer).
+ * T818: the **selector** is always rendered (the first row is the built-in
+ * 「Nini 主引擎」, synthesised when `/api/agents` is absent), and the session
+ * badge stays capability-gated exactly as before.
  *
  * The selector only changes where the *next* session binds; switching agents
- * never touches an open session (a session keeps its `agent` for its lifetime).
+ * never touches an open session (a session keeps its `engine` for its lifetime).
  * Sending a message to a stopped/errored agent is still allowed — the daemon
  * owns the error, and blocking the composer here would hide the real reason.
  */
@@ -26,6 +25,8 @@ import {
   sessionAgentId,
   type AgentInfo,
 } from '../lib/agents';
+import { engineChoices, isCoreAgent, selectedEngineChoice } from '../lib/engine';
+import { canCreateSession } from '../lib/sessionCreate';
 import { t } from '../lib/i18n';
 import type { Session } from '../lib/types';
 import { useLang } from '../lib/useLang';
@@ -57,19 +58,20 @@ export function AgentAuthHint({ agentId }: { agentId?: string | null }) {
  * 「新会话使用哪个 agent」 — a custom dropdown (not a native `<select>`) so the
  * list can carry per-row hover actions and a 「＋ 添加 Agent」 footer.
  *
- * It renders **nothing** unless `/api/info` advertises `agents.multi` and a
- * catalogue exists, exactly like the native selector it replaces. The add
- * footer and per-row 「移除」 appear only when `agents.manage` is advertised
- * **and** `GET /api/agents/presets` answered 200 (`agentPresets !== null`);
- * a 404 from an older daemon leaves the list pixel-identical to before.
+ * T818: the first row is **always** the built-in 「Nini 主引擎」 (a catalogue
+ * `builtin`/`transport:"core"` row, or a synthesised one when `/api/agents` is
+ * absent), then the catalogue order. The virtual echo fallback is never a row.
+ * The add footer and per-row 「移除」 appear only when `agents.manage` is
+ * advertised **and** `GET /api/agents/presets` answered 200 (`agentPresets !==
+ * null`); a 404 from an older daemon leaves the list pixel-identical to before.
  */
 export function AgentSelect({ id = 'agent-select' }: { id?: string }) {
   // Labels and the state suffix are copy: re-render on a language flip.
   useLang();
   const catalogue = useStore((state) => state.agents);
+  const info = useStore((state) => state.server);
   const selection = useStore((state) => state.agentSelection);
   const selectAgent = useStore((state) => state.selectAgent);
-  const multi = useStore((state) => isMultiAgent(state.server?.capabilities));
   const canManage = useStore((state) =>
     agentAddEntryVisible(state.server?.capabilities, state.agentPresets),
   );
@@ -89,11 +91,14 @@ export function AgentSelect({ id = 'agent-select' }: { id?: string }) {
     return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
 
-  if (!multi || !catalogue || catalogue.items.length === 0) return null;
-  const current = selection ?? catalogue.default;
-  const currentAgent = agentById(catalogue, current) ?? catalogue.items[0] ?? null;
+  // T818: Nini first; the synthesis keeps the picker usable on a pre-T812 daemon.
+  const choices = engineChoices(catalogue, info);
+  const current = selectedEngineChoice(choices, selection) ?? choices[0];
+  if (!current) return null;
+  const currentAgent = current.agent;
   const currentState = agentState(currentAgent);
-  const currentSuffix = currentState === 'running' ? '' : ` · ${t(agentStateKey(currentAgent))}`;
+  const currentSuffix =
+    current.core || currentState === 'running' ? '' : ` · ${t(agentStateKey(currentAgent))}`;
 
   return (
     <div
@@ -117,11 +122,13 @@ export function AgentSelect({ id = 'agent-select' }: { id?: string }) {
           aria-expanded={open}
           aria-label={t('agents.choose')}
           data-testid="agent-select-trigger"
+          data-agent={current.id}
+          data-core={current.core ? 'true' : undefined}
           onClick={() => setOpen((value) => !value)}
         >
           <span className="agent-select-value">
-            {agentLabel(currentAgent)}
-            {currentAgent?.default ? ` (${t('agents.defaultTag')})` : ''}
+            {current.label}
+            {currentAgent?.default && !current.core ? ` (${t('agents.defaultTag')})` : ''}
             {currentSuffix}
           </span>
           <span className="agent-select-caret" aria-hidden="true">
@@ -135,42 +142,46 @@ export function AgentSelect({ id = 'agent-select' }: { id?: string }) {
             aria-label={t('agents.choose')}
             data-testid="agent-menu"
           >
-            {catalogue.items.map((agent) => {
+            {choices.map((choice) => {
+              const agent = choice.agent;
               const state = agentState(agent);
-              const selected = agent.id === current;
+              const selected = choice.id === current.id;
               return (
                 <div
-                  key={agent.id}
+                  key={choice.id}
                   className={clsx('agent-menu-row', selected && 'is-current')}
-                  data-agent={agent.id}
-                  data-agent-state={state}
+                  data-agent={choice.id}
+                  data-agent-core={choice.core ? 'true' : undefined}
+                  data-agent-state={agent ? state : 'running'}
                 >
                   <button
                     type="button"
                     role="option"
                     aria-selected={selected}
                     className="agent-menu-pick"
-                    title={agentTooltip(agent, t(agentStateKey(agent)))}
+                    title={
+                      agent ? agentTooltip(agent, t(agentStateKey(agent))) : t('engine.niniTitle')
+                    }
                     onClick={() => {
-                      selectAgent(agent.id);
+                      selectAgent(choice.id);
                       setOpen(false);
                     }}
                   >
                     <span className="agent-menu-name">
-                      {agentLabel(agent)}
-                      {agent.default ? ` (${t('agents.defaultTag')})` : ''}
+                      {choice.label}
+                      {agent?.default && !choice.core ? ` (${t('agents.defaultTag')})` : ''}
                     </span>
-                    {state !== 'running' && (
+                    {agent && state !== 'running' && (
                       <span className={clsx('agent-menu-state', `is-${state}`)}>
                         {t(agentStateKey(agent))}
                       </span>
                     )}
                   </button>
-                  {canManage && (
+                  {canManage && !isCoreAgent(agent) && (
                     <button
                       type="button"
                       className="agent-menu-remove"
-                      aria-label={`${t('agentAdd.action.remove')} ${agentLabel(agent)}`}
+                      aria-label={`${t('agentAdd.action.remove')} ${choice.label}`}
                       title={t('agentAdd.action.remove')}
                       data-testid="agent-menu-remove"
                       onClick={() => {
@@ -256,12 +267,18 @@ export function AgentBadge({ session }: { session: Session }) {
 /** Empty-chat launch row (no session open): pick an agent, then create one. */
 export function AgentLaunch() {
   useLang();
-  const multi = useStore((state) => isMultiAgent(state.server?.capabilities));
+  const info = useStore((state) => state.server);
   const catalogue = useStore((state) => state.agents);
+  const canCreate = canCreateSession(info?.capabilities);
   const newSession = useStore((state) => state.newSession);
   const connected = useStore((state) => state.status === 'connected');
   const create = useCallback(() => void newSession(), [newSession]);
-  if (!multi || !catalogue || catalogue.items.length === 0) return null;
+  // T818: the entry is gated by `sessions.create`, **not** `sessions.list`; a
+  // denied guest sees no button that would only answer 403 after the click.
+  if (!canCreate) return null;
+  // The picker itself is always available (Nini is synthesised when the
+  // catalogue is absent), so the empty state can still say who serves the chat.
+  if (engineChoices(catalogue, info).length === 0) return null;
   return (
     <div className="agent-launch">
       <AgentSelect id="agent-launch-select" />
