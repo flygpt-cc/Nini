@@ -3056,6 +3056,14 @@ class RuntimeBase:
         # ① persist first — a `turn.broken` without its message would be a lie.
         # `apply_turn_scope=False`: the old turn may still be alive and must not
         # inherit this turn's skill append (exit A sets it right before `start`).
+        # `break_of` names the turn this row is breaking (read before the insert
+        # so the marker is in the row when it becomes visible): until ③ actually
+        # stops that turn it can still reach a step boundary, and reading the
+        # break text there would make the old turn answer a sentence the break
+        # turn answers again (T525). `Agent._transcript_units` hides a row from
+        # exactly the turn `break_of` names — not from the next one, so the row
+        # is delayed, never dropped.
+        broken_turn_id = self.agent.running_info(session_id).get("turn_id")
         await self._insert_user_message(
             session_id,
             text,
@@ -3063,6 +3071,7 @@ class RuntimeBase:
             message_id,
             None,
             (),
+            extra_data={"break_of": broken_turn_id} if broken_turn_id else None,
             apply_turn_scope=False,
         )
         task = self.agent.current_turn_task(session_id)

@@ -13,6 +13,11 @@ What is pinned here (§10 of the design):
   terminal events (`turn.finished` + `turn.break_failed{turn_stuck}`) *without*
   the queue head being popped and *without* `force_idle` becoming able to kill
   a live turn — and still drains as soon as it retires by itself;
+* the ①→③ window (T525): the break row is persisted *before* the abort, so the
+  turn being broken can still reach one more step boundary. That turn must not
+  read the row (`data.break_of` names it), or the sentence is answered by the
+  old turn *and* by the break turn — while still being delivered exactly once
+  by the turn that owns it;
 * `delivery:"steer"` on an idle session is an ordinary turn (`delivered:"turn"`,
   no `steer_of`), and the TOCTOU case (the turn retires while the row is being
   written) is promoted to `queued{reason:"no_boundary"}` with a real
@@ -28,7 +33,7 @@ from typing import Any
 import nini_core.runtime as runtime_mod
 import pytest
 from core_helpers import event_data, event_seq, event_type, wait_until
-from nini_core import SqliteRuntime, text_turn
+from nini_core import SqliteRuntime, call, text_turn, tool_turn
 from nini_core.errors import SessionBusy
 
 pytestmark = pytest.mark.asyncio
@@ -292,6 +297,153 @@ def _last_user_message(events) -> str | None:
 
     dequeued = data_of(events, "prompt.dequeued")
     return dequeued[-1]["message_id"] if dequeued else None
+
+
+# ---------------------------------------------------------------------------
+# §6.5.3 ①→③ 窗口：break 落库了，旧回合还没被拦下
+# ---------------------------------------------------------------------------
+
+BREAK_TEXT = "停一下，换个方向"
+
+
+def _wire_text(messages: list[dict[str, Any]]) -> str:
+    """Every content string of one provider request, flattened."""
+
+    parts: list[str] = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            parts.extend(str(item.get("text") or "") for item in content if isinstance(item, dict))
+        else:
+            parts.append(str(content or ""))
+    return "\n".join(parts)
+
+
+def _requests_mentioning(provider: GatedProvider, needle: str) -> list[int]:
+    """Indexes of the provider requests whose wire mentions *needle*."""
+
+    return [
+        index for index, messages in enumerate(provider.calls) if needle in _wire_text(messages)
+    ]
+
+
+async def test_break_row_is_not_read_by_the_turn_it_breaks(tmp_path):
+    """Exit B: the old turn keeps running, so its next step must not read the row.
+
+    The window is §6.5.3 ①→③: the break row is persisted while the old turn is
+    still alive, and the abort did not retire it inside the wait (202). One step
+    boundary later the old turn rebuilds its transcript — if the row is in it,
+    the old turn answers a sentence the queued break turn answers again (T525:
+    "同一句被两个回合各答一遍").
+    """
+
+    gate = asyncio.Event()
+    provider = GatedProvider(
+        [
+            {
+                "events": tool_turn(
+                    call("write", {"path": "a.txt", "content": "x"}), text="working"
+                ),
+                "wait": gate,
+            },
+            {"events": text_turn("旧回合不该读到这句话")},
+            {"events": text_turn("break answer")},
+        ]
+    )
+    runtime = await make_runtime(tmp_path, provider)
+    try:
+        session = await runtime.create_session("break-window-202")
+        first = await runtime.prompt(session.id, "start")
+        await provider.entered.wait()
+
+        async def never_retires(session_id, *, wait=True, timeout=10.0):  # noqa: ANN001
+            # The old turn did not retire inside the abort wait (a long tool/stream).
+            return False
+
+        runtime.agent.abort = never_retires
+
+        result = await runtime.prompt(session.id, BREAK_TEXT, delivery="break")
+        assert result["aborted"] is True
+        assert result["queued_next"] is True
+
+        # The old turn resumes, crosses its step boundary (the tool result is in)
+        # and only then retires; the queue then runs the break turn.
+        gate.set()
+        await wait_until(lambda: len(provider.calls) == 3, timeout=10)
+        await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10)
+
+        # Exactly one turn read the sentence: the break turn (request 2). The turn
+        # the break was cancelling (request 1) must not carry it into its wire.
+        assert _requests_mentioning(provider, BREAK_TEXT) == [2]
+        # The row is still delivered once, as the break turn's opening message.
+        events = await runtime.replay(0)
+        assert [item["message_id"] for item in data_of(events, "turn.started")] == [
+            first,
+            result["message_id"],
+        ]
+    finally:
+        await runtime.stop()
+
+
+async def test_break_row_landing_while_the_turn_finishes_is_answered_once(tmp_path):
+    """The narrowest window, at ① itself: the row lands while the turn is alive
+    and the turn retires before ② samples the live task (break then degenerates
+    to an ordinary turn — `aborted:false`).
+
+    The interleaving is pinned at the one real suspension point of ① (the insert
+    itself, unit-level timing control): the old turn is released right after the
+    row is written, completes its step and retires before `_break_turn` re-reads
+    the task. Before the fix the old turn read the row at its step boundary and
+    answered it, and the new turn answered the very same row again.
+    """
+
+    gate = asyncio.Event()
+    provider = GatedProvider(
+        [
+            {
+                "events": tool_turn(
+                    call("write", {"path": "b.txt", "content": "y"}), text="working"
+                ),
+                "wait": gate,
+            },
+            {"events": text_turn("旧回合答了这句话")},
+            {"events": text_turn("break answer")},
+        ]
+    )
+    runtime = await make_runtime(tmp_path, provider)
+    try:
+        session = await runtime.create_session("break-window-insert")
+        first = await runtime.prompt(session.id, "start")
+        await provider.entered.wait()
+
+        real_insert = runtime._insert_user_message
+
+        async def insert_then_release(*args, **kwargs):  # noqa: ANN002, ANN003
+            message = await real_insert(*args, **kwargs)
+            if args[1] == BREAK_TEXT:
+                # ① has written the row; let the old turn reach its next loop top
+                # and finish before ② samples the live task.
+                gate.set()
+                await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10)
+            return message
+
+        runtime._insert_user_message = insert_then_release
+
+        result = await runtime.prompt(session.id, BREAK_TEXT, delivery="break")
+        assert result["aborted"] is False
+        assert result["queued_next"] is False
+
+        await wait_until(lambda: len(provider.calls) == 3, timeout=10)
+        await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10)
+
+        assert _requests_mentioning(provider, BREAK_TEXT) == [2]
+        events = await runtime.replay(0)
+        assert [item["message_id"] for item in data_of(events, "turn.started")] == [
+            first,
+            result["message_id"],
+        ]
+    finally:
+        await runtime.stop()
 
 
 # ---------------------------------------------------------------------------

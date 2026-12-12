@@ -3193,6 +3193,30 @@ class Agent:
         return parts
 
     @staticmethod
+    def _break_hidden(row: dict[str, Any], turn: dict[str, Any] | None) -> bool:
+        """Whether this row is a break message the *running* turn must not read.
+
+        Design §6.5.3 ①→③: the break row is persisted before the abort, and the
+        turn it is breaking can still reach a step boundary while the abort
+        lands. If that turn rebuilt its transcript with the row in it, it would
+        answer a sentence the break turn answers again (T525). ``break_of`` names
+        the broken turn; the row is hidden from that turn and from that turn
+        only — the next turn (exit A's ``start`` or the 202 queue head) reads it
+        as an ordinary user message. Nothing is hidden once the turn is gone:
+        turn ids are per-process random, so a restart never hides it.
+
+        A row without ``break_of`` (or with a malformed one) is a normal message.
+        """
+
+        if turn is None:
+            return False
+        data = row.get("data")
+        if not isinstance(data, dict):
+            return False
+        broken = data.get("break_of")
+        return bool(broken) and str(broken) == str(turn.get("id") or "")
+
+    @staticmethod
     def _steer_hidden(row: dict[str, Any]) -> bool:
         """Whether this stored row is a steer the model must not see yet.
 
@@ -3477,7 +3501,11 @@ class Agent:
         # "the message with the images" either.
         def _visible_user(index: int) -> bool:
             row = rows[index]
-            return (row.get("role") or "user") == "user" and not self._steer_hidden(row)
+            return (
+                (row.get("role") or "user") == "user"
+                and not self._steer_hidden(row)
+                and not self._break_hidden(row, turn)
+            )
 
         visible_users = [index for index in range(len(rows)) if _visible_user(index)]
         newest_visible = visible_users[-1] if visible_users else None
@@ -3495,11 +3523,13 @@ class Agent:
             message_id = row.get("id")
             wire: list[dict[str, Any]]
             if role == "user":
-                if self._steer_hidden(row):
+                if self._steer_hidden(row) or self._break_hidden(row, turn):
                     # Design §5.2 / §6.4 rule 4: a `pending` / `queued` /
                     # `discarded` steer is not visible to the model. Only
                     # `inflight` (this request carries it) and `consumed` (an
                     # earlier request did) reach the wire.
+                    # §6.5.3: a break row is invisible to the turn it breaks —
+                    # that turn may still take one step before the abort lands.
                     continue
                 text = self._as_text(row.get("content"))
                 content = (
