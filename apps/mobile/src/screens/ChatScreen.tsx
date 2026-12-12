@@ -741,9 +741,17 @@ export function ChatScreen({
       }
       const attachments = uploads.ready;
       if (!value && attachments.length === 0) {
-        // Nothing to send: empty text with no image is a no-op, not a request.
-        setComposerNotice('');
+        // Nothing sendable. A failed chip is not a silent drop: say it out
+        // loud until the user retries or removes it.
+        setComposerNotice(
+          uploads.failedCount > 0 ? t('mobile.upload.failedRemain') : '',
+        );
         return false;
+      }
+      // Send what succeeded instead of blocking on a dead upload, but never
+      // pretend the failed images went out.
+      if (uploads.failedCount > 0) {
+        setComposerNotice(t('mobile.upload.partialSend', { count: uploads.failedCount }));
       }
       // `/stop` is local: it ends the turn and never becomes a prompt, even
       // when the `/` menu was dismissed and the text reaches this path.

@@ -30,6 +30,7 @@ import {
 } from './limits';
 import { prepareModeFor } from './plan';
 import { uploadImageDirect } from './http';
+import { UploadAbortError, type UploadGuardOptions } from './lifecycle';
 import { compressUnder, transcodeToJpeg } from './transcode';
 
 /** One image as the composer holds it before (and while) sending. */
@@ -94,13 +95,23 @@ export interface DirectConnection {
 
 /**
  * Turn one picked image into the attachment object for `POST …/prompt`.
- * Throws `ImagePrepareError` for anything the user must act on.
+ * Throws `ImagePrepareError` for anything the user must act on, and
+ * `UploadAbortError` when the caller cancelled (never shown as an error).
+ *
+ * `options.signal` cancels before/while the direct upload runs; `timeoutMs` is
+ * the upload deadline (ignored by relay — it never performs a network request).
  */
 export async function prepareImage(
   image: PickedImage,
   transport: UploadTransport,
   connection: DirectConnection | null,
+  options: UploadGuardOptions = {},
 ): Promise<PreparedImage> {
+  const signal = options.signal;
+  const ensureLive = () => {
+    if (signal?.aborted) throw new UploadAbortError();
+  };
+  ensureLive();
   const mode = prepareModeFor({ mime: image.mime, size: image.size }, transport);
 
   if (transport === 'relay') {
@@ -108,6 +119,7 @@ export async function prepareImage(
     const prepared = await compressUnder(image.uri, image.width, image.height, budget, {
       base64: true,
     });
+    ensureLive();
     if (prepared.size > budget || !prepared.base64) {
       throw new ImagePrepareError('too_large', `压缩后仍超过 ${formatBytes(budget)}`);
     }
@@ -141,6 +153,7 @@ export async function prepareImage(
 
   if (mode !== 'original') {
     const transcoded = await transcodeToJpeg(image.uri);
+    ensureLive();
     uploadUri = transcoded.uri;
     uploadMime = 'image/jpeg';
     width = transcoded.width;
@@ -162,6 +175,8 @@ export async function prepareImage(
     uri: uploadUri,
     name: uploadName,
     mime: uploadMime,
+    signal,
+    timeoutMs: options.timeoutMs,
   });
 
   return {

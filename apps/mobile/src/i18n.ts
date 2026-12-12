@@ -3939,6 +3939,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '图片处理失败，请重试',
     en: 'Image processing failed — try again',
   },
+  /** Deadline hit (30 s by default): the chip stays and 重试 is offered. */
+  'mobile.upload.timeout': {
+    zh: '上传超时，请检查网络后重试',
+    en: 'Upload timed out — check your connection and try again',
+  },
   'mobile.upload.permissionDenied': {
     zh: '没有相册权限。请到「设置 › Nini › 照片」打开后重试。',
     en: 'Photo access is off. Enable it in Settings › Nini › Photos, then try again.',
@@ -3966,6 +3971,16 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.upload.needsText': {
     zh: '图片要配一句说明才能发送',
     en: 'Add a line of text to send images',
+  },
+  /** Some chips failed but the prompt still goes out with the rest. */
+  'mobile.upload.partialSend': {
+    zh: '有 {count} 张图片未上传成功，已发送其余内容；失败的图片可重试或移除',
+    en: '{count} image(s) could not be uploaded. The rest was sent — retry or remove the failed ones.',
+  },
+  /** Nothing sendable left because every chip failed; never drop silently. */
+  'mobile.upload.failedRemain': {
+    zh: '还有图片未上传成功，请重试或移除后再发送',
+    en: 'Some images have not uploaded yet. Retry or remove them before sending.',
   },
   // --- language choice (N126): the second group of the `⋯` sheet -------------
   // The UI language is also offered as a choice ("follow system" / zh / en) and
