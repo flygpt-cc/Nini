@@ -795,6 +795,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '点击文件打开只读预览；编辑页支持 hash 校验保存与未提交 diff。',
     en: 'Click a file for a read-only preview; the editor saves with a hash check and shows the uncommitted diff.',
   },
+  'media.title': {
+    zh: '媒体',
+    en: 'Media',
+  },
   'files.saveConflict': {
     zh: '文件已在别处修改，未保存。',
     en: 'The file changed elsewhere; nothing was saved.',
@@ -3078,6 +3082,160 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.files.loadingFailed': {
     zh: '目录加载失败',
     en: 'Could not load the folder',
+  },
+  // T796 — media rendering & playback. The capability bits decide what may
+  // render; these strings are what an honest degradation says out loud.
+  'mobile.media.title': {
+    zh: '媒体',
+    en: 'Media',
+  },
+  'mobile.media.back': {
+    zh: '返回会话',
+    en: 'Back to chat',
+  },
+  'mobile.media.empty.title': {
+    zh: '这个会话还没有媒体产物',
+    en: 'No media from this session yet',
+  },
+  'mobile.media.empty.body': {
+    zh: '生成的分镜、音频或视频会出现在这里，可以在会话里播放。',
+    en: 'Storyboards, audio and video generated here appear on this page and play in place.',
+  },
+  'mobile.media.count': {
+    zh: '{count} 个产物',
+    en: '{count} items',
+  },
+  'mobile.media.generate': {
+    zh: '生成',
+    en: 'Generate',
+  },
+  'mobile.media.generating': {
+    zh: '生成中…',
+    en: 'Generating…',
+  },
+  'mobile.media.generatorMissing': {
+    zh: '未配置生成器',
+    en: 'No generator configured',
+  },
+  'mobile.media.generateFailed': {
+    zh: '生成请求失败，请重试',
+    en: 'The generate request failed — try again',
+  },
+  'mobile.media.serviceUnsupported': {
+    zh: '此服务不支持预览',
+    en: 'This service does not support previews',
+  },
+  'mobile.media.reason.service': {
+    zh: '老版本服务没有 files.raw：只列出产物，不渲染播放器。',
+    en: 'This older service has no files.raw: artifacts are listed, no player is mounted.',
+  },
+  'mobile.media.reason.missingPath': {
+    zh: '这条产物没有可读取的文件路径。',
+    en: 'This artifact has no readable file path.',
+  },
+  'mobile.media.reason.unsupportedKind': {
+    zh: 'App 暂不支持这种媒体类型。',
+    en: 'This media type is not supported by the app yet.',
+  },
+  'mobile.media.reason.noRoute': {
+    zh: '当前连接（relay / 演示）没有字节通道，无法拉取预览。',
+    en: 'This connection (relay / demo) has no byte route, so previews are unavailable.',
+  },
+  'mobile.media.name': {
+    zh: '文件名',
+    en: 'File name',
+  },
+  'mobile.media.size': {
+    zh: '大小',
+    en: 'Size',
+  },
+  'mobile.media.image.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
+  'mobile.media.image.failed': {
+    zh: '这一格加载失败',
+    en: 'This panel failed to load',
+  },
+  'mobile.media.storyboard.title': {
+    zh: '分镜',
+    en: 'Storyboard',
+  },
+  'mobile.media.panel': {
+    zh: '第 {index} 格',
+    en: 'Panel {index}',
+  },
+  'mobile.media.audio.title': {
+    zh: '音频',
+    en: 'Audio',
+  },
+  'mobile.media.audio.play': {
+    zh: '播放',
+    en: 'Play',
+  },
+  'mobile.media.audio.pause': {
+    zh: '暂停',
+    en: 'Pause',
+  },
+  'mobile.media.audio.back15': {
+    zh: '后退 15 秒',
+    en: 'Back 15 seconds',
+  },
+  'mobile.media.audio.forward15': {
+    zh: '前进 15 秒',
+    en: 'Forward 15 seconds',
+  },
+  'mobile.media.audio.speed': {
+    zh: '倍速 {rate}×',
+    en: 'Speed {rate}×',
+  },
+  'mobile.media.audio.loading': {
+    zh: '加载中…',
+    en: 'Loading…',
+  },
+  'mobile.media.audio.ended': {
+    zh: '播放完毕',
+    en: 'Finished',
+  },
+  'mobile.media.audio.background': {
+    zh: '支持后台播放（锁屏后继续）',
+    en: 'Plays in the background (continues when locked)',
+  },
+  'mobile.media.audio.noRange': {
+    zh: '服务不支持 Range，进度不可拖动',
+    en: 'This service does not support Range; seeking is unavailable',
+  },
+  'mobile.media.audio.noDuration': {
+    zh: '时长未知',
+    en: 'Duration unknown',
+  },
+  'mobile.media.video.title': {
+    zh: '视频',
+    en: 'Video',
+  },
+  'mobile.media.video.fullscreen': {
+    zh: '全屏',
+    en: 'Full screen',
+  },
+  'mobile.media.video.failed': {
+    zh: '视频无法播放',
+    en: 'This video cannot be played',
+  },
+  'mobile.media.error.notFound': {
+    zh: '文件不存在',
+    en: 'File not found',
+  },
+  'mobile.media.error.range': {
+    zh: '服务不支持 Range（不可拖动）',
+    en: 'This service does not support Range (cannot seek)',
+  },
+  'mobile.media.error.decode': {
+    zh: '解码失败，这个文件无法播放',
+    en: 'Could not decode this file',
+  },
+  'mobile.media.error.unknown': {
+    zh: '播放失败，请重试',
+    en: 'Playback failed — try again',
   },
   'mobile.modelSheet.close': {
     zh: '关闭模型选择',

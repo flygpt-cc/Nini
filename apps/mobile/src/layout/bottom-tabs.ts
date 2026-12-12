@@ -32,7 +32,7 @@ export type TabId = 'chat' | 'entertainment' | 'creation';
  *   settings   the full-screen settings page (a detail page)
  *   connect    pairing / connect — no shell at all, no tabs to switch
  */
-export type ScreenName = 'connect' | 'sessions' | 'chat' | 'files' | 'terminal' | 'settings';
+export type ScreenName = 'connect' | 'sessions' | 'chat' | 'files' | 'media' | 'terminal' | 'settings';
 
 export interface TabSpec {
   id: TabId;
