@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import stat
 import time
 from collections.abc import AsyncIterator
@@ -301,6 +302,24 @@ async def test_marker_and_row_both_gone_is_a_fresh_install(workspace: Path, tmp_
     rebuilt = core_runtime(home, workspace)
     async with boot(home, workspace, runtime=rebuilt):
         assert len(await echo_rows(rebuilt)) == 1, "nothing remembers the seed any more"
+
+
+async def test_a_claim_left_behind_by_a_crash_is_finished_next_boot(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """A `state="creating"` marker without its row must not mean "seeded"."""
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    marker_path(home).write_text(
+        json.dumps({"seeded": True, "state": "creating"}), encoding="utf-8"
+    )
+    runtime = core_runtime(home, workspace)
+    async with boot(home, workspace, runtime=runtime) as app:
+        assert len(await echo_rows(runtime)) == 1, "the unfinished claim is completed"
+        assert app.state.echo_area.seeded() is True
+    receipt = json.loads(marker_path(home).read_text(encoding="utf-8"))
+    assert receipt["session_id"].startswith("ses_"), "the claim is replaced by a receipt"
+    assert receipt["adopted"] is False
 
 
 # ------------------------------------------------------------- 4./5. relay gate

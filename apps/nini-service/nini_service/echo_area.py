@@ -92,6 +92,10 @@ def _claim(path: Path) -> bool:
     except FileExistsError:
         return False
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        # `state="creating"`: claimed, row not written yet. `_remember` turns it
+        # into the final receipt. Only a hard crash can leave it behind — and
+        # `_marker_state` then lets the next boot finish the job instead of
+        # mistaking the claim for a seeded install.
         json.dump({"seeded": True, "state": "creating"}, handle)
         handle.write("\n")
     return True
@@ -149,8 +153,34 @@ class EchoAreaSeeder:
         self._lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ checks
+    def _marker_state(self) -> str | None:
+        """`None` = no marker, `"done"` = seeded, `"creating"` = claim unfinished.
+
+        Existence alone is the flag **except** for the one state that does not
+        describe a row: a process killed between `_claim()` and the insert. That
+        claim is finished by the next boot rather than read as "already seeded"
+        (which would mean no visitor area, ever). An unreadable or corrupt file
+        counts as `"done"`: a duplicate row is worse than a missing feature, and
+        the marker is the only thing that can prevent one.
+        """
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError:
+            log.warning("echo area marker %s is unreadable; treating it as seeded", self.path)
+            return "done"
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            log.warning("echo area marker %s is corrupt; treating it as seeded", self.path)
+            return "done"
+        if isinstance(data, dict) and data.get("state") == "creating":
+            return "creating"
+        return "done"
+
     def seeded(self) -> bool:
-        return self._seeded or self.path.exists()
+        return self._seeded or self._marker_state() == "done"
 
     async def ensure(self) -> Any | None:
         """Seed the visitor area when it is due; return the new session or `None`.
@@ -170,6 +200,7 @@ class EchoAreaSeeder:
                     "`agent`/`project_marker`, so it cannot file a row into the echo bucket"
                 )
                 return None
+            state = self._marker_state()
             found = await self._find_area()
             if found is not None:
                 # The marker went missing with an older home but the row is
@@ -177,7 +208,7 @@ class EchoAreaSeeder:
                 self._remember(found, adopted=True)
                 log.info("echo area already present (%s); recorded the marker", found)
                 return None
-            if not _claim(self.path):
+            if state != "creating" and not _claim(self.path):
                 return None  # another process seeded while we read the list
             try:
                 session = await self._create()
