@@ -147,6 +147,14 @@ import { reasoningStepMap } from '../transcript/reasoning';
 import { turnPhase } from '../transcript/turn-status';
 import { emptyTranscriptKind, type EmptyTranscript } from '../transcript/placeholder';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
+import { GitPanel } from './GitPanel';
+import {
+  GIT_TOOL_TAB,
+  gitEntryVisible,
+  parseGitProbe,
+  probeRequest,
+  type GitProbe,
+} from '../git/panel';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 import { useImageAttachments } from '../uploads/useImageAttachments';
 import { imageConnectionFrom } from '../uploads/render';
@@ -185,7 +193,7 @@ export function ChatScreen({
   onBack,
   readOnly = null,
   onOpenSession,
-  onOpenTool,
+  onOpenTool: openToolRoute,
   onOpenModel,
 }: ChatScreenProps) {
   const { colors, resolved } = useTheme();
@@ -350,6 +358,31 @@ export function ChatScreen({
    * `waitReady` 的文案只说「还没连上」，与「这一页读没读到」分开（2026-12-11）。
    */
   const ready = canUseRest && phase === 'online';
+  /**
+   * T755: git 入口探测。一次 probe 决定头部是否出现 Git 标签：
+   * 404（老 daemon）/ 网络失败 / 非仓库根 → `null` → 没有入口；重新连线或
+   * 换会话时再问一次。面板打开期间不做轮询（懒加载）。
+   */
+  useEffect(() => {
+    if (!ready || !api) {
+      setGitProbe(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const request = probeRequest(sessionId);
+        const raw = await api.transport.request<unknown>(request.method, request.path);
+        if (!cancelled) setGitProbe(parseGitProbe(raw));
+      } catch {
+        if (!cancelled) setGitProbe(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      setGitPanelOpen(false);
+    };
+  }, [api, ready, sessionId]);
   /** T698：本会话的首帧态（store 持有，组件只读）。 */
   const firstFrameState = firstFrame[sessionId];
   /**
@@ -503,6 +536,23 @@ export function ChatScreen({
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
   // 「进行中」收纳入口（2026-12-07）：头部图标打开面板，面板行再打开只读弹窗。
   const [runningPanelOpen, setRunningPanelOpen] = useState(false);
+  // T755: git 面板入口由 `/api/git/probe` 决定；探测失败 = 没有入口（不给空面板）。
+  const [gitProbe, setGitProbe] = useState<GitProbe | null>(null);
+  const [gitPanelOpen, setGitPanelOpen] = useState(false);
+  /**
+   * The header's single tool callback: 文件 / 终端 keep the shell route, Git
+   * opens this page's panel (it is a panel, not a new navigation layer).
+   */
+  const onOpenTool = useCallback(
+    (tool: ChatTool | 'git') => {
+      if (tool === 'git') {
+        setGitPanelOpen(true);
+        return;
+      }
+      openToolRoute?.(tool);
+    },
+    [openToolRoute],
+  );
   const [runningChild, setRunningChild] = useState<SubagentChild | null>(null);
   // §38 收藏：头部入口打开面板；星标状态按消息 id 从 store 读。
   const [favoritesOpen, setFavoritesOpen] = useState(false);
@@ -1374,7 +1424,13 @@ export function ChatScreen({
   // Files / terminal belong to the open session; without one there is nothing
   // for them to act on, so the header renders no tools at all. A read-only
   // sub-session also exposes no tools (terminal is writable).
-  const toolTabs = readOnly ? [] : chatToolTabs(session !== null);
+  const baseToolTabs = chatToolTabs(session !== null);
+  const toolTabs =
+    readOnly || !gitEntryVisible(gitProbe, ready)
+      ? readOnly
+        ? []
+        : baseToolTabs
+      : [...baseToolTabs, GIT_TOOL_TAB];
   // The context strip names the bound agent; the label is the catalogue's when
   // the daemon knows the id, otherwise the raw `sessions.agent` value. It is
   // always rendered — an unknown agent is still context, not an absent row.
@@ -2211,6 +2267,15 @@ export function ChatScreen({
           </Text>
         </Pressable>
       ) : null}
+
+      {/* T755: git 面板。入口只在 probe 回答「仓库根目录」时出现；面板本身
+          每次打开读一次 status，关闭即停，没有定时器。 */}
+      <GitPanel
+        visible={gitPanelOpen}
+        sessionId={sessionId}
+        client={api}
+        onClose={() => setGitPanelOpen(false)}
+      />
 
       {/* 「进行中」收纳面板（2026-12-07）：两段未结束项 + 手动结束；可见时 2 s
           刷新一次，关闭即停。子代理行点开只读内容弹窗（面板先收起）。 */}

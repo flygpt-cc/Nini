@@ -819,6 +819,155 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '终端连接已断开，请重新打开。',
     en: 'The terminal disconnected. Reopen the panel.',
   },
+  // T755: git panel（对话页工具面板；入口只在仓库根目录出现）。协议与 web 一致。
+  'git.title': {
+    zh: 'Git',
+    en: 'Git',
+  },
+  'git.loading': {
+    zh: '正在读取 Git 状态…',
+    en: 'Reading git status…',
+  },
+  'git.refresh': {
+    zh: '刷新',
+    en: 'Refresh',
+  },
+  'git.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
+  'git.close': {
+    zh: '关闭',
+    en: 'Close',
+  },
+  'git.offline': {
+    zh: '连接已断开，恢复后可查看改动。',
+    en: 'Disconnected. Reconnect to view changes.',
+  },
+  'git.unavailable': {
+    zh: '当前目录不是 git 仓库根目录，没有可显示的 Git 面板。',
+    en: 'This directory is not a git repository root, so there is no git panel.',
+  },
+  'git.group.staged': {
+    zh: '已暂存（{n}）',
+    en: 'Staged ({n})',
+  },
+  'git.group.unstaged': {
+    zh: '未暂存（{n}）',
+    en: 'Changes ({n})',
+  },
+  'git.group.untracked': {
+    zh: '未跟踪（{n}）',
+    en: 'Untracked ({n})',
+  },
+  'git.empty.changes': {
+    zh: '工作区干净，没有未提交的改动。',
+    en: 'The working tree is clean.',
+  },
+  'git.branch.current': {
+    zh: '当前分支：{branch}',
+    en: 'Current branch: {branch}',
+  },
+  'git.action.stage': {
+    zh: '暂存',
+    en: 'Stage',
+  },
+  'git.action.unstage': {
+    zh: '取消暂存',
+    en: 'Unstage',
+  },
+  'git.action.discard': {
+    zh: '丢弃改动',
+    en: 'Discard',
+  },
+  'git.action.viewDiff': {
+    zh: '查看 Diff',
+    en: 'View diff',
+  },
+  'git.toast.staged': {
+    zh: '已暂存',
+    en: 'Staged',
+  },
+  'git.toast.unstaged': {
+    zh: '已取消暂存',
+    en: 'Unstaged',
+  },
+  'git.toast.discarded': {
+    zh: '已丢弃改动',
+    en: 'Changes discarded',
+  },
+  'git.discard.title': {
+    zh: '丢弃改动',
+    en: 'Discard changes',
+  },
+  'git.discard.confirm': {
+    zh: '丢弃「{path}」的未提交改动？这会永久删除这些改动，无法恢复。',
+    en: 'Discard the uncommitted changes in “{path}”? This permanently deletes them and cannot be undone.',
+  },
+  'git.discard.confirmUntracked': {
+    zh: '删除未跟踪文件「{path}」？该文件会被永久删除，无法恢复。',
+    en: 'Delete the untracked file “{path}”? This permanently removes it and cannot be undone.',
+  },
+  'git.discard.cancel': {
+    zh: '保留改动',
+    en: 'Keep changes',
+  },
+  'git.diff.title': {
+    zh: 'Diff · {path}',
+    en: 'Diff · {path}',
+  },
+  'git.diff.loading': {
+    zh: '正在读取 Diff…',
+    en: 'Loading diff…',
+  },
+  'git.diff.empty': {
+    zh: '没有可显示的差异（文件未变或已全部暂存）。',
+    en: 'No diff to show (unchanged, or fully staged).',
+  },
+  'git.diff.truncated': {
+    zh: 'Diff 过大，已截断（最多显示 {lines} 行 / {bytes} KiB）',
+    en: 'Diff is large — truncated (showing up to {lines} lines / {bytes} KiB)',
+  },
+  'git.error': {
+    zh: 'Git 操作失败：{message}',
+    en: 'Git failed: {message}',
+  },
+  'git.error.offline': {
+    zh: '连接不上服务，检查网络后重试。',
+    en: 'Cannot reach the service. Check the network and retry.',
+  },
+  'git.error.timeout': {
+    zh: '读取 Git 超时，稍后重试。',
+    en: 'Git timed out. Try again.',
+  },
+  'git.error.unsupported': {
+    zh: '当前服务版本不支持 Git 面板，升级服务后可查看改动。',
+    en: 'This daemon does not support the git panel. Upgrade it to view changes.',
+  },
+  'git.error.notRepo': {
+    zh: '这里不是 git 仓库。',
+    en: 'This directory is not a git repository.',
+  },
+  'git.error.noGit': {
+    zh: '这台机器上没有安装 git。',
+    en: 'git is not installed on that machine.',
+  },
+  'git.error.sessionGone': {
+    zh: '会话不存在或已删除，无法定位仓库。',
+    en: 'The session no longer exists, so the repository cannot be located.',
+  },
+  'git.error.rejected': {
+    zh: '{message}',
+    en: '{message}',
+  },
+  'git.error.failed': {
+    zh: 'Git 操作失败：{message}',
+    en: 'Git failed: {message}',
+  },
+  'git.error.unknown': {
+    zh: 'Git 操作失败：{message}',
+    en: 'Git failed: {message}',
+  },
   'import.scan.title': {
     zh: '扫描 opencode 库',
     en: 'Scan the opencode database',
