@@ -1,0 +1,500 @@
+"""T808 — watermark-triggered, incremental background compaction.
+
+The contract these tests pin:
+
+1. **watermark** — the next request estimate over
+   ``budget.chars * NINI_COMPACT_TRIGGER_RATIO`` schedules a background step;
+   just below it does not;
+2. **the turn never waits** — while a compaction call is blocked, a new turn
+   starts immediately on the previous floor + summary and the compaction task
+   is still running;
+3. **bounded, incremental steps** — one call folds at most
+   ``COMPACT_MAX_UNITS_PER_CALL`` units, the next continues from the new floor
+   and never re-sends the already-covered segment;
+4. **structured merge** — facts / dead ends are unioned (facts verbatim from
+   the ledger), completed items are capped at 20, and a bounded step cannot
+   lose an earlier conclusion;
+5. **the 60k cap** drops tool output first, then assistant text — the ledger
+   facts are appended outside the cap and never dropped;
+6. **the switch** ``NINI_AUTOCONTEXT=0`` restores the old manual-only
+   behaviour without touching the ledger injection;
+7. **all-or-nothing** — a failed summarisation leaves the committed floor and
+   summary byte-for-byte unchanged and publishes a structured skip reason.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import pytest
+from core_helpers import wait_until
+from nini_core import Done, EchoProvider, SqliteRuntime, TextDelta, Usage, text_turn
+from nini_core.agent import COMPACTION_HEADER
+from nini_core.autocompact import (
+    COMPACT_MAX_UNITS_PER_CALL,
+    SKIP_FAILED,
+    SKIP_TOO_SMALL,
+    SUMMARY_SYSTEM,
+    merge_summary,
+    resolve_autocontext,
+    resolve_trigger_ratio,
+)
+from nini_core.context import TranscriptUnit
+from nini_core.workstate import add_note, empty_workstate
+
+pytestmark = pytest.mark.asyncio
+
+AUTO_ALL = {"read", "grep", "glob", "write", "edit", "bash", "note"}
+
+
+def autocontext_env(**overrides: str) -> dict[str, str]:
+    env = {"NINI_AUTOCONTEXT": "1", "NINI_COMPACT_TRIGGER_RATIO": "0.5"}
+    env.update(overrides)
+    return env
+
+
+async def make_runtime(tmp_path, provider=None, *, env=None, name="nini.db", **kwargs):
+    workspace = tmp_path / "ws"
+    workspace.mkdir(parents=True, exist_ok=True)
+    provider = provider or EchoProvider([])
+    runtime = SqliteRuntime(
+        tmp_path / name,
+        workspace=workspace,
+        provider=provider,
+        auto_allow=AUTO_ALL,
+        env=autocontext_env() if env is None else env,
+        **kwargs,
+    )
+    await runtime.start()
+    return runtime, provider
+
+
+async def store_message(
+    store, session: str, role: str, content: str, *, index: int, prefix: str = "msg_hist"
+) -> dict:
+    message = {
+        "id": f"{prefix}_{index:04d}",
+        "session": session,
+        "role": role,
+        "content": content,
+        "data": {},
+        "created_at": "2026-12-01T00:00:00+00:00",
+    }
+    await store.insert_message(message)
+    await store.upsert_part(
+        {
+            "id": f"{message['id']}:0",
+            "message_id": message["id"],
+            "session": session,
+            "idx": 0,
+            "type": "text",
+            "text": content,
+            "tool": None,
+            "state": None,
+            "created_at": "2026-12-01T00:00:00+00:00",
+        }
+    )
+    return message
+
+
+async def seed(runtime, session_id: str, count: int, *, body: str = "history") -> None:
+    for index in range(count):
+        role = "user" if index % 2 == 0 else "assistant"
+        await store_message(runtime.store, session_id, role, f"{body} {index}", index=index)
+
+
+async def prompt_and_wait(runtime, session_id: str, text: str) -> None:
+    await runtime.prompt(session_id, text)
+    await wait_until(lambda: not runtime.agent.is_running(session_id))
+
+
+def structured(
+    goal: str,
+    completed: list[str],
+    facts: list[str],
+    dead_ends: list[str],
+    unresolved: str,
+    next_step: str,
+) -> str:
+    lines = ["## 目标", goal, "## 已完成"]
+    lines += [f"- {item}" for item in completed]
+    lines += ["## 关键事实"]
+    lines += [f"- {item}" for item in facts]
+    lines += ["## 死路"]
+    lines += [f"- {item}" for item in dead_ends]
+    lines += ["## 未决", unresolved, "## 下一步", next_step]
+    return "\n".join(lines)
+
+
+def section_lines(text: str, heading: str) -> list[str]:
+    import re
+
+    match = re.search(rf"^## {re.escape(heading)}\s*$", text, re.MULTILINE)
+    assert match, f"missing section {heading}"
+    rest = text[match.end() :]
+    following = re.search(r"^## ", rest, re.MULTILINE)
+    body = rest[: following.start()] if following else rest
+    return [line[2:].strip() for line in body.splitlines() if line.strip().startswith("- ")]
+
+
+def events_of(runtime_events, kind: str) -> list[dict]:
+    return [event for event in runtime_events if event["type"] == kind]
+
+
+class GatedProvider:
+    """A scripted provider whose summarisation call blocks until released."""
+
+    name = "gated"
+    model = "echo"
+
+    def __init__(self) -> None:
+        self.summary_started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.calls: list[list[dict]] = []
+
+    async def stream(self, messages, tools=None, *, model=None):
+        self.calls.append(list(messages))
+        if messages and messages[0].get("content") == SUMMARY_SYSTEM:
+            self.summary_started.set()
+            await self.release.wait()
+            yield TextDelta(text="NEW-SUMMARY")
+            yield Done(usage=Usage(input_tokens=5, output_tokens=2))
+            return
+        yield TextDelta(text="ok")
+        yield Done(usage=Usage(input_tokens=1, output_tokens=1))
+
+
+class FailingProvider:
+    name = "failing"
+    model = "echo"
+
+    async def stream(self, messages, tools=None, *, model=None):
+        raise RuntimeError("summary gateway is down")
+        yield  # pragma: no cover - makes this an async generator
+
+
+# ---------------------------------------------------------------- config knobs
+async def test_autocontext_defaults_on_and_ratio_defaults_to_half():
+    assert resolve_autocontext({}) is True
+    assert resolve_trigger_ratio({}) == 0.5
+    assert resolve_autocontext({"NINI_AUTOCONTEXT": "0"}) is False
+    # A typo must not disable (or endlessly enable) the layer silently.
+    assert resolve_autocontext({"NINI_AUTOCONTEXT": "maybe"}) is True
+    assert resolve_trigger_ratio({"NINI_COMPACT_TRIGGER_RATIO": "0"}) == 0.5
+    assert resolve_trigger_ratio({"NINI_COMPACT_TRIGGER_RATIO": "2"}) == 0.5
+
+
+# ------------------------------------------------------------------- watermark
+async def test_watermark_fires_at_half_but_not_just_below(tmp_path):
+    runtime, _ = await make_runtime(tmp_path, context_chars=200_000)
+    try:
+        session = await runtime.create_session("watermark")
+        await seed(runtime, session.id, 20, body="x" * 100)
+        demand = await runtime.agent.estimate_context_chars(session.id)
+        # demand / budget ≈ 0.495: ratio 0.5 → below, ratio 0.49 → above.
+        budget = int(demand / 0.495) + 1
+        runtime.agent.budget.chars = budget
+
+        runtime.agent.compact_trigger_ratio = 0.5
+        due, _ = await runtime.agent.auto_compact_due(session.id)
+        assert due is False, "0.495 of the budget must not trigger the 0.5 watermark"
+
+        runtime.agent.compact_trigger_ratio = 0.49
+        due, _ = await runtime.agent.auto_compact_due(session.id)
+        assert due is True, "the same estimate crosses the 0.49 watermark"
+    finally:
+        await runtime.stop()
+
+
+# ------------------------------------------------------------- turn never waits
+async def test_a_running_compaction_never_blocks_the_next_turn(tmp_path):
+    provider = GatedProvider()
+    runtime, _ = await make_runtime(tmp_path, provider, context_chars=3_000)
+    try:
+        session = await runtime.create_session("no-wait")
+        await seed(runtime, session.id, 20, body="y" * 200)
+        # A committed summary from "an earlier compaction".
+        await runtime.store.update_session(
+            session.id,
+            metadata={
+                "compaction": {
+                    "summary": "OLD-SUMMARY",
+                    "floor": "msg_hist_0000",
+                    "count": 1,
+                    "at": "2026-12-01T00:00:00+00:00",
+                }
+            },
+        )
+        await prompt_and_wait(runtime, session.id, "first")
+        await wait_until(provider.summary_started.is_set)
+        assert runtime.agent.auto_compact_task(session.id) is not None, "the step is running"
+
+        started = time.monotonic()
+        calls_before = len(provider.calls)
+        await runtime.prompt(session.id, "second")
+        await wait_until(lambda: len(provider.calls) > calls_before)
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.0, f"the turn waited {elapsed:.2f}s for the compaction"
+
+        turn_call = provider.calls[-1]
+        system = str(turn_call[0].get("content") or "")
+        assert COMPACTION_HEADER in system and "OLD-SUMMARY" in system
+        assert "NEW-SUMMARY" not in system, "the running turn must use its start-of-turn snapshot"
+        assert runtime.agent.auto_compact_task(session.id) is not None, "compaction still running"
+
+        provider.release.set()
+        await wait_until(lambda: runtime.agent.auto_compact_task(session.id) is None)
+        row = await runtime.store.get_session(session.id)
+        assert "NEW-SUMMARY" in str(row["metadata"])
+    finally:
+        await runtime.stop()
+
+
+# ---------------------------------------------------------------- incremental
+async def test_incremental_steps_continue_from_the_new_floor(tmp_path):
+    provider = EchoProvider([])
+    runtime, _ = await make_runtime(tmp_path, provider)
+    try:
+        session = await runtime.create_session("incremental")
+        await seed(runtime, session.id, 40, body="history")
+        provider.queue(text_turn(structured("GOAL", ["done 1"], [], [], "", "continue")))
+        provider.queue(text_turn(structured("GOAL", ["done 2"], [], [], "", "continue")))
+
+        first = await runtime.agent.auto_compact_once(session.id)
+        assert first["status"] == "compacted"
+        assert first["dropped_units"] == COMPACT_MAX_UNITS_PER_CALL
+        assert first["floor"] == "msg_hist_0012"
+        assert first["kept_units"] == 28
+
+        second = await runtime.agent.auto_compact_once(session.id)
+        assert second["status"] == "compacted"
+        assert second["dropped_units"] == COMPACT_MAX_UNITS_PER_CALL
+        assert second["floor"] == "msg_hist_0024"
+        assert second["kept_units"] == 16
+
+        # The second segment starts where the first stopped; the covered prefix
+        # is never rendered into the summarisation request again.
+        second_prompt = str(provider.calls[1][1]["content"])
+        assert "history 12" in second_prompt
+        assert "history 0 " not in second_prompt
+        assert "history 11 " not in second_prompt
+    finally:
+        await runtime.stop()
+
+
+# ------------------------------------------------------------ structured merge
+async def test_section_merge_keeps_ledger_facts_verbatim_and_caps_completed(tmp_path):
+    provider = EchoProvider([])
+    runtime, _ = await make_runtime(tmp_path, provider)
+    try:
+        session = await runtime.create_session("merge")
+        await seed(runtime, session.id, 40, body="history")
+        ledger = empty_workstate()
+        add_note(ledger, "facts", "src/app.py:12 has 3 branches", at="t1")
+        add_note(ledger, "facts", "budget = 200000 chars", at="t2")
+        add_note(ledger, "dead_ends", "tried pytest -x; it fails on a missing fixture", at="t3")
+        await runtime.store.save_workstate(session.id, ledger)
+
+        provider.queue(
+            text_turn(
+                structured(
+                    "GOAL-A",
+                    [f"done {index}" for index in range(30)],
+                    [],  # the model writes no facts; the ledger supplies them
+                    ["new dead end A"],
+                    "unresolved A",
+                    "next A",
+                )
+            )
+        )
+        first = await runtime.agent.auto_compact_once(session.id)
+        assert first["status"] == "compacted"
+        row = await runtime.store.get_session(session.id)
+        summary = json.loads(row["metadata"])["compaction"]["summary"]
+        assert section_lines(summary, "关键事实") == [
+            "src/app.py:12 has 3 branches",
+            "budget = 200000 chars",
+        ], "facts are copied verbatim from the ledger"
+        assert len(section_lines(summary, "已完成")) == 20, (
+            "only the newest 20 completed items survive"
+        )
+        assert "tried pytest -x; it fails on a missing fixture" in section_lines(summary, "死路")
+
+        # Second bounded step: a new ledger fact + a new note; the old facts and
+        # dead ends are unioned, not rewritten away.
+        await runtime.agent._note_workstate(session.id, "facts", "token floor = 2560MB")
+        await runtime.agent._note_workstate(
+            session.id, "dead_ends", "tried --workers 8; the machine swapped"
+        )
+        provider.queue(
+            text_turn(
+                structured(
+                    "GOAL-B",
+                    ["done B"],
+                    ["WRONG 999", "src/app.py:12 has 3 branches"],  # a paraphrase must not win
+                    ["new dead end B"],
+                    "unresolved B",
+                    "next B",
+                )
+            )
+        )
+        second = await runtime.agent.auto_compact_once(session.id)
+        assert second["status"] == "compacted"
+        row = await runtime.store.get_session(session.id)
+        summary = json.loads(row["metadata"])["compaction"]["summary"]
+        facts = section_lines(summary, "关键事实")
+        for expected in (
+            "src/app.py:12 has 3 branches",
+            "budget = 200000 chars",
+            "token floor = 2560MB",
+        ):
+            assert expected in facts
+        assert "WRONG 999" not in facts, "the model may not invent a fact when the ledger has facts"
+        dead = section_lines(summary, "死路")
+        assert "tried pytest -x; it fails on a missing fixture" in dead
+        assert "tried --workers 8; the machine swapped" in dead
+        assert "## 目标" in summary and "GOAL-B" in summary
+    finally:
+        await runtime.stop()
+
+
+# -------------------------------------------------------------- the 60k budget
+def _unit(role: str, messages: list[dict]) -> TranscriptUnit:
+    return TranscriptUnit(role=role, messages=messages)
+
+
+async def test_60k_cap_drops_tool_output_first_and_never_the_ledger(tmp_path):
+    runtime, _ = await make_runtime(tmp_path)
+    try:
+        session = await runtime.create_session("cap")
+        units: list[TranscriptUnit] = []
+        for index in range(60):
+            units.append(
+                _unit(
+                    "assistant",
+                    [{"role": "assistant", "content": f"assistant {index} " + "a" * 900}],
+                )
+            )
+            units.append(_unit("tool", [{"role": "tool", "content": "t" * 900}]))
+        units.append(_unit("user", [{"role": "user", "content": "USER-KEEP"}]))
+        text, dropped = runtime.agent._render_units_text(units, limit=5_000)
+        assert len(text) <= 5_000
+        assert dropped > 0
+        assert "[tool result]" not in text, "tool output is dropped first"
+        assert "USER-KEEP" in text, "the user's own words go last"
+        assert "[assistant]" in text, "assistant text survives some tool-output loss"
+
+        ledger = empty_workstate()
+        add_note(ledger, "facts", "FACT-VERBATIM-XYZ must never be dropped", at="t1")
+        await runtime.store.save_workstate(session.id, ledger)
+        # A prompt whose transcript cannot fit at all: the segment is empty but
+        # the ledger block is still appended (protected, outside the cap).
+        prompt, _ = await runtime.agent._compaction_prompt(session.id, None, units * 20)
+        assert "FACT-VERBATIM-XYZ must never be dropped" in prompt
+        assert "[tool result]" not in prompt
+        assert len(prompt) <= 60_000 + 500
+    finally:
+        await runtime.stop()
+
+
+# --------------------------------------------------------------------- switch
+async def test_switch_off_restores_manual_only_behaviour(tmp_path):
+    provider = EchoProvider([])
+    runtime, _ = await make_runtime(
+        tmp_path, provider, env=autocontext_env(NINI_AUTOCONTEXT="0"), context_chars=3_000
+    )
+    try:
+        session = await runtime.create_session("off")
+        await seed(runtime, session.id, 20, body="z" * 200)
+        await prompt_and_wait(runtime, session.id, "hello")
+        await asyncio.sleep(0.1)
+        events = await runtime.replay(0)
+        assert not events_of(events, "context.compacted")
+        assert not events_of(events, "context.compact_skipped")
+        assert runtime.agent.auto_compact_task(session.id) is None
+
+        # Manual `/compact` is still there and still works.
+        provider.queue(text_turn("MANUAL-SUMMARY"))
+        result = await runtime.compact(session.id, keep=6)
+        assert result["count"] == 1
+        row = await runtime.store.get_session(session.id)
+        assert "MANUAL-SUMMARY" in str(row["metadata"])
+    finally:
+        await runtime.stop()
+
+
+# ----------------------------------------------------------- all-or-nothing
+async def test_a_failed_auto_compaction_changes_nothing(tmp_path):
+    runtime, _ = await make_runtime(tmp_path, FailingProvider())
+    try:
+        session = await runtime.create_session("rollback")
+        await seed(runtime, session.id, 20, body="history")
+        before = {
+            "summary": "OLD-SUMMARY",
+            "floor": "msg_hist_0000",
+            "count": 2,
+            "at": "2026-12-01T00:00:00+00:00",
+        }
+        await runtime.store.update_session(session.id, metadata={"compaction": dict(before)})
+        await runtime.agent._load_compaction(session.id)
+        before_row = await runtime.store.get_session(session.id)
+
+        result = await runtime.agent.auto_compact_once(session.id)
+        assert result["status"] == "skipped"
+        assert result["reason"] == SKIP_FAILED
+        after_row = await runtime.store.get_session(session.id)
+        assert after_row["metadata"] == before_row["metadata"], "a failed step writes nothing"
+        assert runtime.agent.compaction_info(session.id)["summary_chars"] == len("OLD-SUMMARY")
+        events = await runtime.replay(0)
+        skipped = events_of(events, "context.compact_skipped")
+        assert skipped and skipped[-1]["data"]["reason"] == SKIP_FAILED
+    finally:
+        await runtime.stop()
+
+
+async def test_too_small_is_a_structured_skip(tmp_path):
+    runtime, _ = await make_runtime(tmp_path)
+    try:
+        session = await runtime.create_session("small")
+        await seed(runtime, session.id, 3)
+        result = await runtime.agent.auto_compact_once(session.id)
+        assert result["status"] == "skipped"
+        assert result["reason"] == SKIP_TOO_SMALL
+        assert result["detail"]
+        events = await runtime.replay(0)
+        assert events_of(events, "context.compact_skipped")[-1]["data"]["reason"] == SKIP_TOO_SMALL
+    finally:
+        await runtime.stop()
+
+
+async def test_deleting_a_session_cancels_a_running_compaction(tmp_path):
+    """A delete must win: no summary is persisted and no event is published."""
+    provider = GatedProvider()
+    runtime, _ = await make_runtime(tmp_path, provider)
+    try:
+        session = await runtime.create_session("delete-race")
+        await seed(runtime, session.id, 20, body="history")
+        task = asyncio.create_task(runtime.agent.auto_compact_once(session.id))
+        await wait_until(provider.summary_started.is_set)
+
+        await runtime.delete_session(session.id)
+        provider.release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+        assert await runtime.store.get_session(session.id) is None
+        events = await runtime.replay(0)
+        assert not events_of(events, "context.compacted")
+        for event in events:
+            if event["type"] == "context.compact_skipped":
+                assert event["session"] != session.id
+        assert runtime.agent.auto_compact_task(session.id) is None
+    finally:
+        provider.release.set()
+        await runtime.stop()
+
+
+async def test_merge_summary_replaces_a_freeform_note():
+    # A model that ignores the template keeps the pre-T808 replacement rule.
+    assert merge_summary("OLD-FREEFORM", "NEW-FREEFORM") == "NEW-FREEFORM"

@@ -372,3 +372,54 @@ async def test_legacy_session_without_ledger_opens_and_stays_empty(tmp_path):
 
 def test_note_is_auto_allowed():
     assert "note" in DEFAULT_AUTO_ALLOW
+
+
+@pytest.mark.asyncio
+async def test_cancel_at_the_persist_point_still_writes_the_ledger(tmp_path):
+    """T808 closes the T807 gap: the save is an independent, shielded task.
+
+    A turn cancelled *while* ``store.save_workstate`` is blocked must still
+    persist the observation — the tool already had its effect, so the ledger
+    and reality must not disagree.
+    """
+    import asyncio
+
+    provider = EchoProvider([])
+    provider.queue(tool_turn(call("read", {"path": "a.py"}, id="call_read")))
+    provider.queue(text_turn("done"))
+    runtime = await make_runtime(tmp_path, provider)
+    (runtime.workspace / "a.py").write_text("print(1)\n")
+    session = await runtime.create_session("cancel-save")
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original = runtime.store.save_workstate
+    blocked = {"first": True}
+
+    async def blocking_save(session_id, state):
+        if blocked["first"]:
+            blocked["first"] = False
+            started.set()
+            await release.wait()
+        await original(session_id, state)
+
+    runtime.store.save_workstate = blocking_save  # type: ignore[method-assign]
+    try:
+        await runtime.prompt(session.id, "read a.py")
+        await asyncio.wait_for(started.wait(), timeout=5.0)
+        # Cancel the turn exactly while the ledger save is in flight.
+        await runtime.agent.abort(session.id, wait=True)
+        assert blocked["first"] is False
+        release.set()
+
+        for _ in range(500):
+            stored = await runtime.store.get_workstate(session.id)
+            if stored and any(entry.get("path") == "a.py" for entry in stored["files"]):
+                break
+            await asyncio.sleep(0.01)
+        stored = await runtime.store.get_workstate(session.id)
+        assert stored, "the observation must be persisted after the turn was cancelled"
+        assert any(entry.get("path") == "a.py" for entry in stored["files"])
+    finally:
+        release.set()
+        await runtime.stop()

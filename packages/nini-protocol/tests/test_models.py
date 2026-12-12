@@ -24,6 +24,7 @@ from nini_protocol import (
     ConsoleCallUsageData,
     ConsolePrefixData,
     ContextCompactedData,
+    ContextCompactSkippedData,
     CreateSessionInput,
     DecidedBy,
     ErrorData,
@@ -128,6 +129,7 @@ def test_event_catalogue_covers_every_contract_type() -> None:
         "console.call.started",
         "console.call.finished",
         "context.compacted",
+        "context.compact_skipped",
         "error",
         "resync.required",
     }
@@ -742,6 +744,12 @@ def _samples() -> dict[str, BaseModel]:
             before_chars=9000,
             after_chars=2000,
             usage=CompactionUsageData(input=10, output=2, cached=8),
+            kept_units=6,
+            dropped_units=14,
+            mode="auto",
+        ),
+        "ContextCompactSkippedData": ContextCompactSkippedData(
+            session="ses_1", reason="too_small", detail="2 units", mode="auto"
         ),
         "ErrorData": ErrorData(code="e", message="m"),
         "ResyncRequiredData": ResyncRequiredData(since=1, latest=2),

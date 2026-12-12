@@ -1972,3 +1972,123 @@ If-None-Match: "<etag>"        # 可选
 | 新客户端 + 新 daemon | 内联预览，Range 拖动、ETag 复用 |
 | 老客户端 + 新 daemon | 不认 `files.raw` → 继续只显示文件名/大小；接口不回退、不报错 |
 | 新客户端 + 老 daemon | `/api/info` 没有 `files.raw` → 同「老客户端」降级，不发请求 |
+
+
+## 42. 自动压缩（`context.autocompact`，增量，向后兼容）
+
+`/compact` 只是人工的一次性全局操作。撞上字符预算时，`assemble_context` 会静默丢掉最老的
+请求 unit（`TRIM_TARGET_RATIO=0.7`），模型随后会重读文件、重跑命令。§42 在**回合边界**用
+水位线触发**增量后台压缩**，让 turn 永远不等待。
+
+### 42.1 触发（水位线）
+
+- 每个 turn **完全结束后**估算「下一轮请求字符数」：已提交 floor 之后所有请求 unit 的
+  `unit_chars` 之和 + 有效 system prompt 长度。**不**复用已经修剪过的
+  `assemble_context.stats.chars`（那个数已经回到预算以内，掩盖了真实需求）。
+- 估算值 `>` `budget.chars * NINI_COMPACT_TRIGGER_RATIO`（默认 `0.5`）时排一个后台任务；
+  否则什么也不做（水位线以下不是失败，不发事件）。
+- `NINI_COMPACT_TRIGGER_RATIO` 必须是 `(0, 1]` 的浮点；非法值回退 `0.5` 并打 warning。
+- 少于 `keep + 2` 个 unit（没有可压缩段）时不排任务。
+
+### 42.2 turn 不等待
+
+- 后台任务**不是 turn**：不占 `_tasks` / `_scopes`，`session.status` 始终可以让新 turn 立即
+  启动。
+- turn 开始时把「已提交的 floor + summary」冻结成该 turn 的快照；`_effective_system` 与
+  `_apply_compaction_floor` 只读快照。后台压缩在 turn 进行中提交新状态时：
+  - 数据库/缓存可以更新；
+  - **当前 turn 仍用旧快照**（system prompt 与请求前缀逐字节不变）；
+  - 下一个 turn 启动时重新加载新状态。
+- turn 开始**从不**获取压缩锁、从不等待后台任务。
+
+### 42.3 增量（有界步进）
+
+- 只压「上一版 floor 之后、已经滑出 keep 窗口（默认 `COMPACT_KEEP_DEFAULT=6`）」的那段。
+- 单次后台调用最多 `COMPACT_MAX_UNITS_PER_CALL = 12` 个 unit。新的 floor 指向本次没有折叠的
+  第一个 unit；下一次 turn 边界从这里继续。
+- 因此一个巨大 backlog 会在多个回合边界上分步压完，**禁止**一次把整段历史塞进一个请求。
+- 压缩输入本身仍受 60k 字符上限（§42.4），但该上限只裁 transcript 行，不裁 §42.5 的账本段。
+
+### 42.4 丢弃优先级（与账本共享）
+
+`_render_units_text` 触到 `COMPACT_MAX_INPUT_CHARS=60000` 时按固定顺序丢：
+
+1. tool 原始输出 / 长结果行（`tool_result`，最老先丢）；
+2. assistant 长文本（`assistant_text`）；
+3. tool 调用行（`tool_call`）；
+4. 用户自己的话（`user_text`，最后才丢）。
+
+该顺序由 `nini_core/workstate.py` 的 `EVICTION_RANKS` + `drop_to_limit` 唯一定义，
+`nini_core/agent.py` 直接复用，不另写一套优先级。`facts` 与 `dead_ends` 不属于被裁的行：
+它们由 `render_protected_sections` 追加在 60k 预算之外，**永不因上限丢弃**。
+
+### 42.5 结构化摘要模板
+
+模型固定输出六个二级标题（顺序固定）：
+
+```
+## 目标
+## 已完成
+## 关键事实
+## 死路
+## 未决
+## 下一步
+```
+
+- `关键事实` 逐字取自 `session_workstate.facts`，模型不得改写路径/数值/命令；
+- `死路` 逐字保留账本 `dead_ends`（`what` + `why`），模型只能追加；
+- `已完成` 每条要带证据（文件:行、命令、数值）。
+
+第二段压缩按小节合并旧摘要：`关键事实` 与 `死路` 取并集去重（facts 以账本为准，
+模型新写的、账本里没有的 fact 行被丢弃）；`已完成` 只保留最近 20 条；`目标` / `未决` /
+`下一步` 取新摘要、空则回退旧摘要。**不许整篇重写**。模型若返回没有固定标题的自由文本
+（老模型/旧摘要），按 T808 之前的行为整篇替换。
+
+### 42.6 事件
+
+压缩完成：
+
+```json
+{"type":"context.compacted","session":"ses_…","data":{
+  "floor":"msg_…","count":1,"summary_chars":123,
+  "before_chars":9000,"after_chars":2000,
+  "kept_units":6,"dropped_units":12,
+  "kept_messages":6,"dropped_messages":12,
+  "mode":"auto","usage":{"input":0,"output":0,"cached":0,"reasoning":0}}}
+```
+
+`kept_units` / `dropped_units` 是请求 unit；`kept_messages` / `dropped_messages` 是同一个数的
+旧字段（向后兼容）。`mode` 为 `auto` 或 `manual`。
+
+跳过 / 失败**从不静默**，发布：
+
+```json
+{"type":"context.compact_skipped","session":"ses_…","data":{
+  "reason":"too_small|disabled|already_running|failed",
+  "detail":"one line, optional","mode":"auto"}}
+```
+
+- `too_small`：可压缩段不足 2 个 unit；
+- `disabled`：`NINI_AUTOCONTEXT=0`；
+- `already_running`：同 session 已有压缩（后台任务或手动 `/compact`）持锁；
+- `failed`：模型调用失败 / 空摘要 / 合并失败 / session 正在删除。
+
+压缩是 all-or-nothing：只有非空摘要 + 成功合并后才写 floor/summary，失败时
+`sessions.metadata.compaction` 与缓存逐字节不变，不写半截 floor。
+
+### 42.7 开关与能力位
+
+- `NINI_AUTOCONTEXT=0/1`（默认 **1**）。关闭 → 回到旧行为：只有手动 `/compact`，
+  撞线时仍丢最老 unit；**账本注入（`## 工作台状态`，T807）不受此开关影响**。
+- `GET /api/info.capabilities` 增加 `"context.autocompact"`。老 daemon 没有该位；
+  客户端不据此改变请求行为，只用于展示/诊断。未知事件类型仍按 §7 容忍
+  （`Event.known == false`），新增事件不改既有事件形状。
+
+### 42.8 兼容矩阵
+
+| 组合 | 行为 |
+| --- | --- |
+| 新客户端 + 新 daemon | 收到 `context.compacted` 可画分隔线；忽略 `context.compact_skipped` 也不影响会话 |
+| 老客户端 + 新 daemon | 不认识两个事件 → 按 §7 忽略；手动 `/compact`、摘要注入照旧 |
+| 新客户端 + 老 daemon | `/api/info` 没有 `context.autocompact` → 不展示自动压缩状态；不调用任何新接口 |
+| `NINI_AUTOCONTEXT=0` | 后台层关闭；手动 `/compact`、摘要注入、账本注入全部照旧 |

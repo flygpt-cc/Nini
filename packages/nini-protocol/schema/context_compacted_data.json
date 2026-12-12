@@ -30,7 +30,7 @@
     }
   },
   "additionalProperties": true,
-  "description": "``context.compacted`` — the older transcript became one summary.\n\n``before_chars`` / ``after_chars`` are the *estimate* of what the next\nrequest would carry: the rendered length of everything that was folded in\nplus the kept tail, versus the summary plus that same tail (see\n``docs/API.md`` — they are a rough character gauge, not token counts).",
+  "description": "``context.compacted`` — the older transcript became one summary.\n\n``before_chars`` / ``after_chars`` are the *estimate* of what the next\nrequest would carry: the rendered length of everything that was folded in\nplus the kept tail, versus the summary plus that same tail (see\n``docs/API.md`` — they are a rough character gauge, not token counts).\n\nT808 adds ``kept_units`` / ``dropped_units`` (request *units*, which may\nexpand to several wire messages) and ``mode`` (``manual`` / ``auto``). They\ndefault to the old values/shape so a pre-T808 payload still validates.",
   "properties": {
     "after_chars": {
       "default": 0,
@@ -52,6 +52,11 @@
       "title": "Dropped Messages",
       "type": "integer"
     },
+    "dropped_units": {
+      "default": 0,
+      "title": "Dropped Units",
+      "type": "integer"
+    },
     "floor": {
       "title": "Floor",
       "type": "string"
@@ -60,6 +65,16 @@
       "default": 0,
       "title": "Kept Messages",
       "type": "integer"
+    },
+    "kept_units": {
+      "default": 0,
+      "title": "Kept Units",
+      "type": "integer"
+    },
+    "mode": {
+      "default": "manual",
+      "title": "Mode",
+      "type": "string"
     },
     "session": {
       "anyOf": [

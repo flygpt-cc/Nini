@@ -98,6 +98,44 @@ NOTE_KINDS = ("facts", "dead_ends", "next")
 
 WORKSTATE_HEADER = "## 工作台状态"
 
+#: One eviction order for every *rendered context* budget, shared by the ledger
+#: renderer here and the compaction-input renderer in :mod:`nini_core.agent`.
+#: Lower rank = dropped first; inside one rank the oldest line goes first.
+#: Raw tool output is the cheapest thing to lose, then long assistant prose;
+#: a user's own words go last. ``facts`` / ``dead_ends`` are deliberately not in
+#: this table: they are conclusions, never dropped by a character cap.
+EVICTION_RANKS: dict[str, int] = {
+    "tool_result": 0,
+    "assistant_text": 1,
+    "tool_call": 2,
+    "user_text": 3,
+}
+
+
+def eviction_rank(kind: str) -> int:
+    """Rank of one rendered line class (unknown classes go last)."""
+    return EVICTION_RANKS.get(kind, max(EVICTION_RANKS.values(), default=0))
+
+
+def drop_to_limit(entries: list[tuple[str, str]], limit: int) -> tuple[list[str], int]:
+    """Drop ``(kind, line)`` entries until their joined text fits ``limit``.
+
+    The fixed order is :data:`EVICTION_RANKS` (raw tool output first, assistant
+    text next, user text last); within one rank the oldest entry is dropped
+    first. Returns ``(kept_lines, dropped_count)`` preserving the original
+    order. ``limit <= 0`` drops everything, which is the degenerate "no room"
+    case (facts/dead ends are not passed here and are therefore never lost).
+    """
+    kept = list(entries)
+    total = sum(len(text) for _, text in kept) + max(len(kept) - 1, 0)
+    dropped = 0
+    while kept and total > limit:
+        index = min(range(len(kept)), key=lambda i: (eviction_rank(kept[i][0]), i))
+        total -= len(kept[index][1]) + (1 if len(kept) > 1 else 0)
+        kept.pop(index)
+        dropped += 1
+    return [text for _, text in kept], dropped
+
 
 def empty_workstate() -> dict[str, list[dict[str, Any]]]:
     """A fresh ledger: five empty arrays, keyed exactly like the stored JSON."""
@@ -478,6 +516,7 @@ __all__ = [
     "COMMANDS_RENDER_LIMIT",
     "ENTRY_MAX_CHARS",
     "ENV_WORKSTATE_MAX_CHARS",
+    "EVICTION_RANKS",
     "FACTS_STORAGE_LIMIT",
     "FILES_RENDER_LIMIT",
     "NOTE_KINDS",
@@ -488,7 +527,9 @@ __all__ = [
     "WORKSTATE_HEADER",
     "WORKSTATE_MAX_CHARS",
     "add_note",
+    "drop_to_limit",
     "empty_workstate",
+    "eviction_rank",
     "normalize_workstate",
     "observe_bash",
     "observe_change",

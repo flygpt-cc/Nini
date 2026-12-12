@@ -137,6 +137,10 @@ class EventType(StrEnum):
     # summary. Additive — a client that ignores it still gets a working session,
     # it just cannot draw the "earlier messages were summarized" divider.
     CONTEXT_COMPACTED = "context.compacted"
+    # T808: an automatic compaction attempt produced no summary (too_small /
+    # disabled / already_running / failed). Additive and *always* published —
+    # "nothing happened" must never be silent.
+    CONTEXT_COMPACT_SKIPPED = "context.compact_skipped"
     ERROR = "error"
     RESYNC_REQUIRED = "resync.required"
 
@@ -207,6 +211,8 @@ server-side deciders.
 """
 PermissionReason = Literal["timeout", "client_lost", "policy"]
 """Optional ``permission.resolved.reason`` (contract §21)."""
+COMPACT_SKIP_REASON = Literal["too_small", "disabled", "already_running", "failed"]
+"""``context.compact_skipped.reason`` (T808) — a closed, structured set."""
 
 
 # ---------------------------------------------------------------------------
@@ -884,6 +890,10 @@ class ContextCompactedData(NiniModel):
     request would carry: the rendered length of everything that was folded in
     plus the kept tail, versus the summary plus that same tail (see
     ``docs/API.md`` — they are a rough character gauge, not token counts).
+
+    T808 adds ``kept_units`` / ``dropped_units`` (request *units*, which may
+    expand to several wire messages) and ``mode`` (``manual`` / ``auto``). They
+    default to the old values/shape so a pre-T808 payload still validates.
     """
 
     session: str | None = None
@@ -895,6 +905,23 @@ class ContextCompactedData(NiniModel):
     before_chars: int = 0
     after_chars: int = 0
     usage: CompactionUsageData = Field(default_factory=CompactionUsageData)
+    kept_units: int = 0
+    dropped_units: int = 0
+    mode: str = "manual"
+
+
+class ContextCompactSkippedData(NiniModel):
+    """``context.compact_skipped`` — a background attempt produced no summary.
+
+    ``reason`` is a closed set (:data:`COMPACT_SKIP_REASONS`); ``detail`` is a
+    human-readable one-liner for logs/UI. The event is additive: a client that
+    does not know it ignores it (``Event.known``) and the session is unaffected.
+    """
+
+    session: str | None = None
+    reason: COMPACT_SKIP_REASON = "failed"
+    detail: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    mode: str = "auto"
 
 
 class ToolCallData(NiniModel):
@@ -1018,6 +1045,7 @@ EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
     EventType.CONSOLE_CALL_STARTED: ConsoleCallStartedData,
     EventType.CONSOLE_CALL_FINISHED: ConsoleCallFinishedData,
     EventType.CONTEXT_COMPACTED: ContextCompactedData,
+    EventType.CONTEXT_COMPACT_SKIPPED: ContextCompactSkippedData,
     EventType.ERROR: ErrorData,
     EventType.RESYNC_REQUIRED: ResyncRequiredData,
 }
@@ -1154,6 +1182,7 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     ConsolePrefixData,
     CompactionUsageData,
     ContextCompactedData,
+    ContextCompactSkippedData,
     ErrorData,
     ResyncRequiredData,
     # REST shapes
