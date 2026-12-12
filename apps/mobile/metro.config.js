@@ -8,6 +8,7 @@ const workspaceRoot = path.resolve(projectRoot, '../..');
 const sdkSrc = path.resolve(workspaceRoot, 'packages/nini-sdk-ts/src');
 const clientDataSrc = path.resolve(workspaceRoot, 'packages/nini-client-data/src');
 const gameRuntimeSrc = path.resolve(workspaceRoot, 'packages/nini-game-runtime/src');
+const creativeSrc = path.resolve(workspaceRoot, 'packages/nini-creative/src');
 const config = getDefaultConfig(projectRoot);
 
 config.watchFolders = [workspaceRoot];
@@ -25,6 +26,8 @@ config.resolver.nodeModulesPaths = [
  *    domain, application);
  *  - `@nini/client-data/sqlite-core` -> the **driver-free** SQLite entry. The
  *    `/sqlite` entry imports `node:sqlite`, which Metro cannot resolve;
+ *  - `@nini/creative` -> the creation runtime (work directory + one chapter per
+ *    turn + media orchestration);
  *  - `@nini/game-runtime` -> the `nini.game/1` engine;
  *  - `@nini/game-runtime/packs` -> the eight built-in game packs (data only),
  *    shared with the web client so both read the same ids and copy;
@@ -44,6 +47,9 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
       type: 'sourceFile',
       filePath: path.join(clientDataSrc, 'entries', 'sqlite-core.ts'),
     };
+  }
+  if (moduleName === '@nini/creative') {
+    return { type: 'sourceFile', filePath: path.join(creativeSrc, 'index.ts') };
   }
   if (moduleName === '@nini/game-runtime') {
     return { type: 'sourceFile', filePath: path.join(gameRuntimeSrc, 'index.ts') };
