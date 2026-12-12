@@ -4612,13 +4612,199 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '创作',
     en: 'Creation',
   },
-  'entertainment.empty.title': {
-    zh: '娱乐功能即将上线',
-    en: 'Entertainment is coming soon',
+  // T771 — 娱乐 v1：8 个内置包 + 对局 + 本地存档 + 真实结算。
+  // 包名 / 一句话是**内容**（包自己声明 locale: zh），这里只放页面自身的话术。
+  'entertainment.home.title': {
+    zh: '娱乐',
+    en: 'Entertainment',
   },
-  'entertainment.empty.body': {
-    zh: '以后这里会有轻松的小游戏和轻娱乐内容，现在还没有开放。',
-    en: 'Casual games and light entertainment will live here. Nothing is open yet.',
+  'entertainment.home.subtitle': {
+    zh: '8 个内置局，离线也能开；开跑前先确认这一局的调用量。',
+    en: 'Eight built-in games that start offline; each run confirms its call count first.',
+  },
+  'entertainment.home.continue': {
+    zh: '继续上一局',
+    en: 'Continue',
+  },
+  'entertainment.home.continueHint': {
+    zh: '{title} · 第 {turn} 回合',
+    en: '{title} · turn {turn}',
+  },
+  'entertainment.home.played': {
+    zh: '我玩过的',
+    en: 'Played',
+  },
+  'entertainment.home.playedEmpty': {
+    zh: '还没有玩过。挑一个开局吧。',
+    en: 'Nothing played yet — pick one.',
+  },
+  'entertainment.home.playedRow': {
+    zh: '{title} · 玩过 {plays} 次',
+    en: '{title} · played {plays}×',
+  },
+  'entertainment.home.offlineNote': {
+    zh: '没有模型时，「谜题集」「雨夜列车」全程本地，其余的 AI 角色改用包内固定台词。',
+    en: 'Without a model, Riddles and Night Train run fully local; the rest fall back to the pack’s own lines.',
+  },
+  'entertainment.home.packs': {
+    zh: '全部玩法',
+    en: 'All games',
+  },
+  'entertainment.class.B': {
+    zh: '主持人',
+    en: 'Host',
+  },
+  'entertainment.class.D': {
+    zh: '对手',
+    en: 'Rival',
+  },
+  'entertainment.class.E': {
+    zh: '编剧',
+    en: 'Writer',
+  },
+  'entertainment.class.aria': {
+    zh: '玩法类型',
+    en: 'Game class',
+  },
+  'entertainment.card.calls': {
+    zh: '{calls} 次模型调用',
+    en: '{calls} model calls',
+  },
+  'entertainment.card.noCalls': {
+    zh: '不需要模型',
+    en: 'No model needed',
+  },
+  'entertainment.card.minutes': {
+    zh: '约 {minutes} 分钟',
+    en: 'about {minutes} min',
+  },
+  'entertainment.confirm.title': {
+    zh: '开始「{title}」？',
+    en: 'Start {title}?',
+  },
+  'entertainment.confirm.calls': {
+    zh: '预计 {calls} 次调用 · 每次约 {chars} 字',
+    en: 'About {calls} calls · about {chars} chars each',
+  },
+  'entertainment.confirm.tokens': {
+    zh: '预计输入 {input} · 输出 {output} tokens',
+    en: 'About {input} input · {output} output tokens',
+  },
+  'entertainment.confirm.cap': {
+    zh: '本局最多 {cap} 次调用，到上限就改用本地固定台词',
+    en: 'At most {cap} calls this run; past the cap the pack’s fixed lines take over',
+  },
+  'entertainment.confirm.noPrice': {
+    zh: '未配置单价，这里不显示金额，只估 token',
+    en: 'No unit price is configured, so this screen shows tokens only, never money',
+  },
+  'entertainment.confirm.offline': {
+    zh: '这一局完全不需要模型调用。',
+    en: 'This run needs no model calls at all.',
+  },
+  'entertainment.confirm.start': {
+    zh: '开始',
+    en: 'Start',
+  },
+  'entertainment.confirm.cancel': {
+    zh: '取消',
+    en: 'Cancel',
+  },
+  'entertainment.cost.noPrice': {
+    zh: '未配置单价，不显示金额。',
+    en: 'No unit price configured — no money is shown.',
+  },
+  'entertainment.usage.real': {
+    zh: '输入 {input} · 输出 {output} · 缓存 {cached} tokens（真实用量）',
+    en: 'Input {input} · output {output} · cached {cached} tokens (measured)',
+  },
+  'entertainment.usage.missing': {
+    zh: '未获取到用量',
+    en: 'Usage not available',
+  },
+  'entertainment.save.stale': {
+    zh: '存档版本过旧，没法接着这一局了',
+    en: 'This save is from an older version of the game',
+  },
+  'entertainment.save.corrupt': {
+    zh: '存档已损坏，已忽略',
+    en: 'This save is damaged and was ignored',
+  },
+  'entertainment.save.different': {
+    zh: '存档属于另一个游戏',
+    en: 'This save belongs to another game',
+  },
+  'entertainment.save.missing': {
+    zh: '没有可继续的存档',
+    en: 'No save to continue',
+  },
+  'entertainment.run.local': {
+    zh: 'AI 不可用 · 这一局用本地固定台词',
+    en: 'No AI here — this run uses the pack’s own lines',
+  },
+  'entertainment.run.thinking': {
+    zh: '正在等对方回应…',
+    en: 'Waiting for a reply…',
+  },
+  'entertainment.run.transcript': {
+    zh: '对局记录',
+    en: 'Transcript',
+  },
+  'entertainment.run.state': {
+    zh: '本局状态',
+    en: 'Run state',
+  },
+  'entertainment.run.turn': {
+    zh: '第 {turn} 回合',
+    en: 'Turn {turn}',
+  },
+  'entertainment.run.calls': {
+    zh: '已调用 {calls} 次',
+    en: '{calls} calls so far',
+  },
+  'entertainment.run.timer': {
+    zh: '本回合剩 {seconds} 秒',
+    en: '{seconds}s left this turn',
+  },
+  'entertainment.run.noTimer': {
+    zh: '本回合不限时',
+    en: 'No timer on this turn',
+  },
+  'entertainment.run.input': {
+    zh: '说点什么…',
+    en: 'Say something…',
+  },
+  'entertainment.run.send': {
+    zh: '发送',
+    en: 'Send',
+  },
+  'entertainment.run.exit': {
+    zh: '离开',
+    en: 'Leave',
+  },
+  'entertainment.run.capReached': {
+    zh: '本局调用已达上限，接下来用本地固定台词',
+    en: 'Call ceiling reached — the rest of this run uses the pack’s fixed lines',
+  },
+  'entertainment.run.outcome': {
+    zh: '这一局结束了',
+    en: 'Run finished',
+  },
+  'entertainment.run.again': {
+    zh: '再来一局',
+    en: 'Play again',
+  },
+  'entertainment.run.back': {
+    zh: '回到列表',
+    en: 'Back to list',
+  },
+  'entertainment.run.usage': {
+    zh: '用量',
+    en: 'Usage',
+  },
+  'entertainment.run.paused': {
+    zh: '已存档，随时可以接着玩',
+    en: 'Saved — pick it up any time',
   },
   'creation.empty.title': {
     zh: '创作功能即将上线',

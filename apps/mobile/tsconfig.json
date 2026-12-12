@@ -6,7 +6,9 @@
       "@nini/client-data": ["../../packages/nini-client-data/src/index.ts"],
       "@nini/client-data/sqlite-core": [
         "../../packages/nini-client-data/src/entries/sqlite-core.ts"
-      ]
+      ],
+      "@nini/game-runtime": ["../../packages/nini-game-runtime/src/index.ts"],
+      "@nini/game-runtime/packs": ["../../packages/nini-game-runtime/src/packs/index.ts"]
     }
   },
   "include": ["**/*.ts", "**/*.tsx"],
