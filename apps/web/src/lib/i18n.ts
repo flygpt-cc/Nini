@@ -5830,20 +5830,20 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'These are rare and cannot be undone (or briefly interrupt the session); each one asks for a second confirmation.',
   },
   'settings.danger.cache': {
-    zh: '清空网页缓存',
-    en: 'Clear web cache',
+    zh: '清空界面缓存',
+    en: 'Clear UI cache',
   },
   'settings.danger.cacheHint': {
-    zh: '清掉本页的列表快照与收藏缓存；不动本地会话正文、设置与主机清单',
-    en: 'Drops this page’s list snapshot and favourites cache; local transcripts, settings and hosts stay',
+    zh: '只清列表快照、浮窗位置（收藏的离线副本仅当会话在服务端持有时一并清）；本地会话库与偏好原样保留',
+    en: 'Only the list snapshot and float-window positions (the favourites offline copy too, when the server owns the list); transcripts and preferences stay',
   },
   'settings.danger.cacheConfirm': {
-    zh: '确认清空网页缓存？',
-    en: 'Clear the web cache?',
+    zh: '确认清空界面缓存？',
+    en: 'Clear the UI cache?',
   },
   'settings.danger.cacheDone': {
-    zh: '已清空网页缓存（{count} 项）',
-    en: 'Web cache cleared ({count} entries)',
+    zh: '已清空界面缓存（{count} 项）',
+    en: 'UI cache cleared ({count} entries)',
   },
   'settings.danger.permanentOn': {
     zh: '开启永久保留',

@@ -82,7 +82,6 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { createElement: h } = React;
 const load = (relative) => import(pathToFileURL(path.join(outDir, relative)).href);
 const sections = await load('apps/web/src/lib/settingsSections.js');
-const cache = await load('apps/web/src/lib/webCache.js');
 const info = await load('apps/web/src/components/SettingsInfo.js');
 
 const markup = (element) => renderToStaticMarkup(element);
@@ -265,45 +264,27 @@ test('InfoHint: one line by default, long explanation behind a closed ⓘ', () =
   assert.equal((page.match(/<InfoHint/g) ?? []).length >= 2, true);
 });
 
-test('clearWebCaches sweeps exactly the two caches this app owns', () => {
-  const makeStore = (entries) => {
-    const map = new Map(Object.entries(entries));
-    return {
-      get length() {
-        return map.size;
-      },
-      key: (index) => [...map.keys()][index] ?? null,
-      getItem: (key) => map.get(key) ?? null,
-      removeItem: (key) => map.delete(key),
-      _map: map,
-    };
-  };
-  const session = makeStore({
-    'nini.sessionSnapshot:direct:http://box': '{"sessions":[]}',
-    'nini.sessionSnapshot:direct:http://box\u0001p\u0000a': '{"sessions":[]}',
-    unrelated: 'keep me',
-  });
-  const local = makeStore({
-    'nini.web.favorites': '[]',
-    'nini.web.project': 'p1',
-    'nini.web.theme': 'dark',
-  });
-  const result = cache.clearWebCaches({ session, local });
-  assert.equal(result.cleared, 3);
-  assert.deepEqual([...session._map.keys()], ['unrelated'], 'only snapshots go');
-  assert.deepEqual(
-    [...local._map.keys()].sort(),
-    ['nini.web.project', 'nini.web.theme'],
-    'preferences are never a cache',
+test('clearWebCaches is wired with the §38 backend answer and the memory tier', () => {
+  // The list of what a clear may remove lives in `lib/webCache.ts` (T830); this
+  // page only answers the two inputs it alone knows:
+  //   · does the daemon own favourites (`favoritesRemote`)? — a local list is
+  //     the user's data, not a cache;
+  //   · the in-process snapshot map (the storage sweep cannot enumerate it).
+  assert.match(page, /favoritesServerOwned: favoritesRemote/);
+  assert.match(page, /forgetSnapshot: \(\) => clearSessionSnapshot\(\)/);
+  assert.match(page, /const favoritesRemote = useStore\(\(state\) => state\.favoritesRemote\)/);
+  assert.match(page, /import \{ clearSessionSnapshot \} from '\.\.\/lib\/sessionSnapshot'/);
+  assert.doesNotMatch(
+    page.replace(/\/\*[\s\S]*?\*\//g, ''),
+    /removeItem\(/,
+    'the page must not hand-pick keys; the clear list is webCache.ts',
   );
-  // 空缓存 / 没有 storage 都不抛。
-  assert.deepEqual(cache.clearWebCaches({ session: null, local: null }), { cleared: 0, keys: [] });
 });
 
 test('DangerAction: first press only arms, the second press runs', () => {
   const unarmed = markup(
     h(info.DangerAction, {
-      label: '清空网页缓存',
+      label: '清空界面缓存',
       hint: '一行说明',
       actionLabel: '清空',
       confirmLabel: '确认',
@@ -314,7 +295,7 @@ test('DangerAction: first press only arms, the second press runs', () => {
     }),
   );
   assert.match(unarmed, /data-testid="demo"/);
-  assert.match(unarmed, /清空网页缓存/);
+  assert.match(unarmed, /清空界面缓存/);
   assert.ok(!unarmed.includes('data-testid="demo-confirm"'), 'nothing armed on first paint');
   assert.ok(!unarmed.includes('确认清空缓存？'), 'the question is not rendered yet');
 });

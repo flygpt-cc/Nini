@@ -7,7 +7,7 @@
  *   1. **外观 is only 主题 / 语言.** 存储类（本地保留期 / 本地容量）live in their
  *      own `storage` section: they have nothing to do with how the console
  *      looks, and mixing them made 「外观」 a junk drawer.
- *   2. **危险 / 低频 has one home.** `danger` holds 清空网页缓存 / 永久保留 /
+ *   2. **危险 / 低频 has one home.** `danger` holds 清空界面缓存 / 永久保留 /
  *      清空主机清单 / 删除身份 / 重启服务入口. Every other section that used to
  *      own one of those controls now *jumps* there (or, for 重启服务, to the
  *      `/insights` card that owns the confirmed action) — a second control for
