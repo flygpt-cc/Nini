@@ -2061,6 +2061,12 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 
 > 本表只回答「访客能不能用这个接口」。**行级数据范围**（能不能看到别的项目/越界的会话、
 > 检索命中是否越权、收藏是否跨项目）由 T803 负责；这里不写第二套过滤，避免两处规则漂移。
+>
+> **过渡语义（合并 T802 到 T803 落地之前）**：`sessions.read` 是**纯路由级**判定，访客因此
+> 仍可读到**任意会话的正文**（`/messages`、`/snapshot`、`/children`、`/console-log`、
+> `/loop/audit` 等）。这与 T802 之前的实际行为一致——那时访客经中继拥有全部权限，所以这
+> **不是新增暴露**。T803 必须把 `sessions.read` 收窄到策略允许的会话，越界一律回 `404`
+> （不泄露存在性），并同时覆盖检索/收藏的行级范围。
 > `/api/search` 与 `/api/favorites*` 因此挂在 `sessions.read` 下按「会话类只读」放行。
 
 | 方法 / 路径 | 能力位 |
@@ -2068,6 +2074,7 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `GET /api/info` | `info.read` |
 | `GET /api/sessions` | `sessions.list` |
 | `GET /api/sessions/{id}` | `sessions.read` |
+| `GET /api/sessions/{id}/messages`、`/snapshot`、`/children`、`/console-log`、`/loop/audit` | `sessions.read` |
 | `POST /api/sessions` | `sessions.create` **且** `projects.select` / `agents.select` 均非 deny |
 | `PATCH`/`DELETE /api/sessions/{id}` | `sessions.manage` |
 | `POST /api/sessions/{id}/messages`、`/prompt` | `sessions.prompt` |
@@ -2082,6 +2089,7 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `POST /api/projects`、`/api/workspaces` | `projects.add` |
 | `DELETE /api/projects/{id}`、`/api/workspaces?path=` | `projects.remove` |
 | `GET/HEAD /api/files/{tree,content,raw,search}` | `files.read` |
+| `GET /api/files/diff` | `git.read`（与 `/api/git/diff` 同类，不单开能力位） |
 | `PUT/POST /api/files/*` | `files.write` |
 | `POST /api/uploads` | `files.upload` |
 | WS `pty.open/input/resize/close` | `pty.open` |

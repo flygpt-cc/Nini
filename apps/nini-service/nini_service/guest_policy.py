@@ -153,6 +153,17 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule("POST", r"/api/sessions/[^/]+/(?:messages|prompt)", "sessions.prompt"),
     _rule("POST", r"/api/sessions/[^/]+/abort", "sessions.abort"),
     _rule(None, r"/api/sessions/[^/]+/queue(?:/.*)?", "sessions.prompt"),
+    # Session-class reads. ROUTE-LEVEL ONLY: this map answers "may the guest
+    # call it", not "which sessions may it see". Until T803 lands, a guest can
+    # read ANY session body — the same exposure that existed before T802 (guests
+    # then had every permission), so this is not a new leak. T803 MUST narrow
+    # `sessions.read` to the policy-allowed sessions and answer 404 for the rest.
+    _rule(
+        "GET",
+        r"/api/sessions/[^/]+/(?:messages|snapshot|children|console-log)",
+        "sessions.read",
+    ),
+    _rule("GET", r"/api/sessions/[^/]+/loop/audit", "sessions.read"),
     # Transcript search + favourites are session-class *reads*. This map only
     # decides "may the guest use the endpoint at all"; row-level scoping
     # (a session from another project, an out-of-scope hit) is T803's job — do
@@ -172,6 +183,9 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule("DELETE", r"/api/projects/[^/]+", "projects.remove"),
     _rule("DELETE", r"/api/workspaces", "projects.remove"),
     # --- files ----------------------------------------------------------
+    # `diff` is a git-flavoured read of a file, so it shares `git.read` (no
+    # dedicated capability) rather than becoming a files.write.
+    _rule("GET", r"/api/files/diff", "git.read"),
     _rule("GET|HEAD", r"/api/files/(?:tree|content|raw|search)", "files.read"),
     _rule("PUT|POST", r"/api/files/.*", "files.write"),
     _rule("POST", r"/api/uploads", "files.upload"),

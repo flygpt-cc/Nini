@@ -412,6 +412,12 @@ ROUTE_CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("DELETE", "/api/sessions/ses_1/queue", ("sessions.prompt",)),
     ("DELETE", "/api/sessions/ses_1/queue/q1", ("sessions.prompt",)),
     ("POST", "/api/sessions/ses_1/queue/q1/promote", ("sessions.prompt",)),
+    # session-class reads (route-level only until T803)
+    ("GET", "/api/sessions/ses_1/messages", ("sessions.read",)),
+    ("GET", "/api/sessions/ses_1/snapshot", ("sessions.read",)),
+    ("GET", "/api/sessions/ses_1/children", ("sessions.read",)),
+    ("GET", "/api/sessions/ses_1/console-log", ("sessions.read",)),
+    ("GET", "/api/sessions/ses_1/loop/audit", ("sessions.read",)),
     # transcript search + favourites are session-class reads (scoping is T803)
     ("GET", "/api/search", ("sessions.read",)),
     ("GET", "/api/search/recent", ("sessions.read",)),
@@ -440,6 +446,7 @@ ROUTE_CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("GET", "/api/files/raw", ("files.read",)),
     ("HEAD", "/api/files/raw", ("files.read",)),
     ("PUT", "/api/files/content", ("files.write",)),
+    ("GET", "/api/files/diff", ("git.read",)),
     ("POST", "/api/uploads", ("files.upload",)),
     # terminal
     ("GET", "/api/shell/jobs", ("shell.jobs",)),
@@ -493,6 +500,8 @@ UNLISTED_CASES: list[tuple[str, str]] = [
     ("POST", "/api/git/fetch"),
     ("POST", "/api/git/branch"),
     ("POST", "/api/pty"),
+    # loop *status* is deliberately not a read we allow (only the audit is)
+    ("GET", "/api/sessions/ses_1/loop"),
 ]
 
 
@@ -616,6 +625,66 @@ def _rpc_frame(method: str, path: str, frame_id: str = "r", body: Any = None) ->
     if body is not None:
         frame["body"] = body
     return frame
+
+
+def test_sessions_read_is_route_level_only_until_t803(app: Any) -> None:
+    """T802 only answers "may the guest call it"; row-level scope is T803.
+
+    A guest may open **any** session body until T803 narrows `sessions.read`
+    (same exposure as pre-T802, when guests had every permission — not a new
+    leak). This test pins that route-level behaviour so the transition is
+    deliberate, and pins that the management write methods stay denied.
+    """
+    guest = {"kind": "guest", "code_id": "code-open", "channel": "ch"}
+
+    async def scenario() -> None:
+        runtime = app.state.runtime
+        session = await runtime.create_session(title="guest-open")
+        sid = session.id
+
+        # The stub runtime has no console/loop/subagent hooks; supply no-op
+        # ones so the *gate* is what is measured (a 501 would also mean "not
+        # refused", but 200 is the documented read behaviour).
+        async def console_page(session_id: str, limit: int = 50, before: Any = None):
+            return {"items": [], "has_more": False, "next_before": None, "source": "memory"}
+
+        def subagent_summary(session_id: str):
+            return {"total": 0, "running": 0, "descendants": 0, "children": []}
+
+        async def loop_audit(session_id: str, last: int = 50, round: Any = None):
+            return []
+
+        runtime.console_log_page = console_page
+        runtime.subagent_summary = subagent_summary
+        runtime.loop_audit = loop_audit
+
+        reads = [
+            f"/api/sessions/{sid}",
+            f"/api/sessions/{sid}/messages",
+            f"/api/sessions/{sid}/snapshot",
+            f"/api/sessions/{sid}/children",
+            f"/api/sessions/{sid}/console-log",
+            f"/api/sessions/{sid}/loop/audit",
+            "/api/files/diff?path=hello.txt",
+        ]
+        for index, path in enumerate(reads):
+            result = await handle_rpc(app, _rpc_frame("GET", path, f"r{index}"), guest)
+            assert result["status"] == 200, (path, result)
+
+        # Writers stay denied even on the sessions a guest may read.
+        writes = [
+            ("PATCH", f"/api/sessions/{sid}", "sessions.manage"),
+            ("DELETE", f"/api/sessions/{sid}", "sessions.manage"),
+            ("POST", f"/api/sessions/{sid}/abort", "sessions.abort"),
+            ("PUT", "/api/files/content", "files.write"),
+        ]
+        for index, (method, path, capability) in enumerate(writes):
+            result = await handle_rpc(app, _rpc_frame(method, path, f"w{index}", {}), guest)
+            assert result["status"] == 403, (method, path, result)
+            assert result["body"]["code"] == "guest_forbidden", (method, path, result)
+            assert result["body"]["capability"] == capability, (method, path, result)
+
+    asyncio.run(scenario())
 
 
 def test_handle_rpc_host_actor_is_unaffected(app: Any) -> None:
