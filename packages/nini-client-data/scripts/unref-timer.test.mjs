@@ -214,6 +214,32 @@ function runChild(script, { env = {}, killAfterMs } = {}) {
 
 /* ============================================ 4. the negative proof */
 
+/**
+ * The two lines **node itself** writes to stderr the moment this package's
+ * SQLite entry is imported on node 22: `node:sqlite` is still flagged
+ * experimental there, so the runtime prints a notice before any of our code
+ * runs. They are not the app talking, and they are not silence either — which
+ * is exactly what the negative cases below assert ("the process hangs with no
+ * output"). The whitelist is deliberately the **full line, anchored at both
+ * ends**, and covers these two notices only: `SQLite is an experimental feature`
+ * and its `--trace-warnings` companion. Anything else — another warning, a
+ * DeprecationWarning, a stack, one stray character — still fails the assertion.
+ * It is not a version branch and not a warnings-off switch: node 24 prints no
+ * such notice, and node 22 keeps every other line.
+ */
+const RUNTIME_NOTICE_LINES = [
+  /^\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\r?$/,
+  /^\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\r?$/,
+];
+
+/** Strip node's own runtime notice lines; everything else is the app talking. */
+function appStderr(stderr) {
+  return stderr
+    .split('\n')
+    .filter((line) => !RUNTIME_NOTICE_LINES.some((re) => re.test(line)))
+    .join('\n');
+}
+
 test('negative: with NINI_KEEP_TIMERS_REF=1 an unclosed storage outlives a 1.5 s budget', async () => {
   const script = writeChild('no-close-ref.cjs', noCloseSource());
   const result = await runChild(script, { env: { NINI_KEEP_TIMERS_REF: '1' }, killAfterMs: 1500 });
@@ -223,7 +249,11 @@ test('negative: with NINI_KEEP_TIMERS_REF=1 an unclosed storage outlives a 1.5 s
     result.elapsedMs >= 1400,
     `the hold must survive the whole budget (held ${Math.round(result.elapsedMs)} ms)`,
   );
-  assert.equal(result.stderr, '', 'it hangs silently — that is the incident shape');
+  assert.equal(
+    appStderr(result.stderr),
+    '',
+    `it hangs silently — that is the incident shape (${result.stderr})`,
+  );
 });
 
 /* ============================================ 1. no close, still exits */

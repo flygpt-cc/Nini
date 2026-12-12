@@ -2951,21 +2951,24 @@ export class SqliteStorage implements StoragePort {
       const found = await this.#exec.all<{
         rid: unknown;
         storage_key: unknown;
-        identity_key: unknown;
+        hk: unknown;
         session_id: unknown;
         text: unknown;
         has_vector: unknown;
       }>(
-        'SELECT p.rowid AS rid, p.storage_key, p.identity_key, p.session_id, p.text, ' +
+        'SELECT p.rowid AS rid, p.storage_key, hex(p.identity_key) AS hk, p.session_id, p.text, ' +
           'EXISTS (SELECT 1 FROM part_vectors v WHERE v.storage_key = p.storage_key) AS has_vector ' +
           `FROM parts p WHERE ${clauses.join(' OR ')}`,
         [...keys, ...identities],
       );
       const byKey = new Map(found.map((row) => [String(row.storage_key), row]));
-      // `identity_key` is unique in `parts`, so a found row names its owner.
+      // `identity_key` is unique in `parts`, so a found row names its owner. The
+      // key is decoded from hex rather than read as text (NUL truncation, see
+      // `decodeIdentityHex`); the `IN (...)` predicate above is a plain compare.
       const byIdentity = new Map<string, (typeof found)[number]>();
       for (const row of found) {
-        if (typeof row.identity_key === 'string') byIdentity.set(row.identity_key, row);
+        const identity = decodeIdentityHex(row.hk);
+        if (identity !== null) byIdentity.set(identity, row);
       }
       const incomingText = (entry: Entry): string | null =>
         typeof entry.doc.text === 'string' ? entry.doc.text : null;
@@ -3469,13 +3472,20 @@ export class SqliteStorage implements StoragePort {
     const identities = [...wanted];
     for (let at = 0; at < identities.length; at += MAX_ROWS_PER_STATEMENT) {
       const chunk = identities.slice(at, at + MAX_ROWS_PER_STATEMENT);
-      const rows = await this.#exec.all<{ identity_key: string; storage_key: string }>(
-        `SELECT identity_key, storage_key FROM parts WHERE identity_key IN (${chunk
+      // `hex(identity_key)`, not `identity_key`: the key contains NUL and the
+      // binding truncates it on the way out (see `decodeIdentityHex`). The
+      // predicate itself stays a plain comparison — SQL is the side that reads
+      // the stored bytes, and it compares them correctly.
+      const rows = await this.#exec.all<{ hk: unknown; storage_key: unknown }>(
+        `SELECT hex(identity_key) AS hk, storage_key FROM parts WHERE identity_key IN (${chunk
           .map(() => '?')
           .join(', ')})`,
         chunk,
       );
-      for (const row of rows) existing.set(row.identity_key, row.storage_key);
+      for (const row of rows) {
+        const identity = decodeIdentityHex(row.hk);
+        if (identity !== null) existing.set(identity, String(row.storage_key));
+      }
     }
     for (const entry of entries) {
       if (entry.identity === undefined) continue;
@@ -5277,6 +5287,44 @@ function withoutPartColumnFields(doc: Doc): Doc {
 }
 
 /**
+ * `hex(identity_key)` → the key a JS caller can compare with.
+ *
+ * Exactly two sites need an identity as a **JS string** — the semantic probe and
+ * `#accountIdentities` — and the column itself is the one thing `node:sqlite`
+ * gets wrong: the key's separator is NUL, and the binding truncates a TEXT value
+ * at the first NUL on the way back into JS (measured on node 22.x; the stored
+ * bytes, `WHERE identity_key = ?` and the UNIQUE index are all correct). So those two
+ * queries select `hex(...)` and decode here. Everywhere else the column stays
+ * untouched — there, SQL is the side that compares, and it compares correctly.
+ *
+ * `TextDecoder` is the primary path. Hermes has none, and this file also runs on
+ * Hermes through `expo-sqlite`, so the fallback is `decodeURIComponent` over a
+ * `%XX` sequence: plain ECMAScript, and it decodes UTF-8 exactly like
+ * `TextDecoder` (a `file` identity may carry a non-ASCII `state.path`). No
+ * `Buffer` (browser/RN), no `atob`/`btoa` (this is bytes, not base64).
+ *
+ * `null`/empty in → `null` out: `hex(NULL)` is NULL, i.e. the row has no
+ * identity, which is not the empty string.
+ */
+const IDENTITY_HEX_DECODER = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
+
+function decodeIdentityHex(hex: unknown): string | null {
+  if (typeof hex !== 'string' || hex.length === 0) return null;
+  const bytes = new Uint8Array(hex.length >> 1);
+  for (let at = 0; at < bytes.length; at += 1) {
+    bytes[at] = Number.parseInt(hex.slice(at * 2, at * 2 + 2), 16);
+  }
+  if (IDENTITY_HEX_DECODER !== null) return IDENTITY_HEX_DECODER.decode(bytes);
+  let escaped = '';
+  for (const byte of bytes) escaped += `%${byte.toString(16).padStart(2, '0')}`;
+  try {
+    return decodeURIComponent(escaped);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Rebuild a `parts` document: `doc` holds everything the schema does not own,
  * the columns hold exactly the fields a merge can change.
  */
@@ -5285,15 +5333,27 @@ function hydratePart(row: Doc): Doc {
   for (const field of ['id', 'storage_key', 'host_id'] as const) {
     if (row[field] !== null && row[field] !== undefined) doc[field] = row[field];
   }
-  if (row.identity_key !== null && row.identity_key !== undefined) {
-    doc.identity_key = row.identity_key;
-  }
   if (row.text !== null && row.text !== undefined) doc.text = row.text;
   if (row.state !== null && row.state !== undefined) doc.state = JSON.parse(String(row.state));
   if (row.tool !== null && row.tool !== undefined) doc.tool = JSON.parse(String(row.tool));
   if (typeof row.alias_ids === 'string' && row.alias_ids !== '') {
     doc.alias_ids = row.alias_ids.split('\n').filter((id) => id !== '');
   }
+  // `identity_key` is **recomputed, never read back**. Its separator is NUL and
+  // the `node:sqlite` binding truncates a TEXT value at the first NUL when it
+  // turns it back into a JS string (measured on node 22.x — the stored bytes, a
+  // `WHERE identity_key = ?` and the UNIQUE index are all correct). Reading
+  // `row.identity_key` handed every row of a host the same `h:<host>` prefix,
+  // which made `scan`/`get` return a corrupted document and made
+  // `#accountIdentities` see "no holder" for a key it had just written.
+  //
+  // It must run **after** `text` / `state` / `tool`: a `tool` key is
+  // `c:<call_id>` and a `file` key falls back to `state.path` / `state.name`, so
+  // the identity belongs to the *merged* document, not to `doc`. `null` writes
+  // nothing — the sparse rule (the field is absent, never `''`).
+  const identity =
+    typeof doc.host_id === 'string' ? partIdentityKey(doc.host_id as HostId, doc) : null;
+  if (identity !== null) doc.identity_key = identity;
   return doc;
 }
 

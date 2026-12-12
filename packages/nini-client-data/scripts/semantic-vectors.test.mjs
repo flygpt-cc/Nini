@@ -404,7 +404,11 @@ test('semantic: off sends the round-3 statements exactly; on pays one fixed prob
   assert.equal(on.putCalls.filter(([, sql]) => probe(sql)).length, 1, 'the +1 is the merge probe');
   assert.match(
     on.putCalls.find(([, sql]) => probe(sql))[1],
-    /^SELECT p\.rowid AS rid, p\.storage_key, p\.identity_key, p\.session_id, p\.text/,
+    // `hex(p.identity_key) AS hk`: the identity's separator is NUL and
+    // `node:sqlite` truncates a TEXT value at the first NUL on read-back, so the
+    // probe decodes the hex instead of trusting the column as a string. The
+    // `IN (…)` predicate is still the plain column — SQL compares correctly.
+    /^SELECT p\.rowid AS rid, p\.storage_key, hex\(p\.identity_key\) AS hk, p\.session_id, p\.text/,
     'the probe reads the pre-UPSERT text + rowid for the batch keys/identities',
   );
   assert.deepEqual(stripProbe(on.putCalls), off.putCalls, 'put(parts): same sequence after the probe');
