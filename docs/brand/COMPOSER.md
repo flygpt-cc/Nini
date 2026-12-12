@@ -30,12 +30,12 @@ transcript. The breathing room is part of the design, not leftover space.
 | Gap to transcript | 1 blank line | **12px** (`chat-scroll` bottom padding) | 12pt |
 | Card radius / border | **round border**, 1 cell, all four sides | **22px** / 1px `--border` on **all four sides** | 22pt / 1px on all four sides |
 | Card padding | **1 column** inside the border (`0 1`) | **14px 14px 10px** (top / inline / bottom: `--dock-pad` / `--dock-pad-bottom`) | 14pt / 14pt / 10pt |
-| Label row (`输入` / `输入中` / hints) | 9pt, dim | **none resident** (removed 2026-12-07); only `esc 中断` next to Stop while running | 11pt, muted |
+| Label / hint row | **none** — no in-card label; the hint line (`tokens … · enter 发送 …`) sits **below** the card, and `esc 中断` rides the turn row while a run is live | **none resident** (removed 2026-12-07); only `esc 中断` next to Stop while running | **none** — no label row at all; the only hint is the context-row tail while a turn runs with a draft |
 | Send button | `↵` 2-cell badge | **32×32 circle** (`border-radius: 50%`), one slot for send/stop; the **visual stays 32 on phones (≤900px)** — the 44px touch target is a transparent `::after` hit area, not a bigger circle | **32×32 drawn + 44 hit area** (`hitSlop` 6) |
 | Image button | none (`@` in the draft) | **32px** high ghost (`--dock-radius-inner` = 14px) **right of the send** at ≥901px; at ≤900px it is **left of the input**, 28px visual + 44px hit area | **28 drawn** (`COMPOSER_ATTACH_HEIGHT`) **left of the input** + **44 hit area** (`hitSlop` 8) |
 | Attachment chip | — | height **56px**, radius **8px**, gap **8px** | 56pt, radius 8, gap 8 |
 | Queue strip | 1 line above the card | same width + same inline gutter as the card, **8px** above it | same |
-| Context row (项目 · agent · 模型) | status line above the card | **inside the card**: 10px under the input, above a 1px `--dock-divider`, no pill / no fill at rest | inside the card |
+| Context row (项目 · agent · 模型) | **top status bar** (`project · workspace`, model on the right); no row above the card | **inside the card**: 10px under the input, above a 1px `--dock-divider`, no pill / no fill at rest | inside the card |
 | Surface & elevation | **floating plate** `$nini-overlay` (a step above the page; `$nini-ink` sinks), round edge, no shadow | `--bg-raised-2` + 2–3% top sheen; **two-layer** `--dock-shadow` (contact + ambient); dark adds a 1px inset top highlight | one plain surface, 1px border, glow while running |
 | Focus | one box, brand on all four sides | 1px indigo border **+ a 2px indigo ring outside** the card (`--indigo-dim`); the card shadow is kept | one box, indigo on all four sides |
 
@@ -120,11 +120,23 @@ the shared design does not apply to it yet.
 - [ ] **Queue insert & delete** — while a turn runs a send queues (202), the
       strip lists rows with promote / remove.
 - [ ] **Key hints** — real bindings only (`Enter 发送 · Shift+Enter 换行`;
-      `Esc 中断` while running); right-aligned in the label row.
+      `Esc 中断` while running). No client paints a label row: on App the only
+      standing hint is the context-row tail while a turn runs with a draft
+      (`⏎ 插话 · 长按 排队`), on Web that same tail reads
+      `⏎ 插话 · ⌘/Ctrl+Enter 排队`, and `esc 中断` sits next to Stop. The TUI
+      keeps one dim hint line **below** the card
+      (`enter 发送 · 插队 · 换行 · 命令`) plus `esc 中断` on the turn row —
+      never right-aligned in a label row.
 - [ ] **Error surface** — readable copy for upload failure, queue full,
       session busy, offline; never a bare HTTP code.
 - [ ] **Read-only / disabled state** — no session, offline, or a subagent
-      (child) session: input disabled, label says `离线`, send disabled.
+      (child) session: input disabled, send disabled. No client has a label row,
+      so offline is carried by the placeholder — `status.offlineComposer`
+      (`连接已断开，恢复后再发送`) on Web, `mobile.chat.inputOffline`
+      (`连接就绪后可发送`) on App — on top of the dimmed border. The TUI dims the
+      border and the badge, and only swaps its placeholder for a read-only
+      session (`只读 · 子代理会话不能输入`, with the `只读（子代理）` banner above
+      the transcript). No client paints a `离线` label.
 - [ ] **Overflow & growth** — long text scrolls inside the field; the field
       grows from 1 to 8 lines and then scrolls (never pushes the transcript
       off-screen). Web keeps a 44px min-height floor (≈2 lines) so a one-line
@@ -141,9 +153,21 @@ the shared design does not apply to it yet.
    ↑ the whole frame is the state signal: no left rail since 2026-12-08
 ```
 
-Web/App drop the resident `输入 / Enter 发送` label row (2026-12-07); the TUI
-keeps it. The context row lives *inside* the card on Web/App, under a 1px
-`--dock-divider`; on the TUI the same facts stay a status line above the box.
+**This sketch is the wide form (Web ≥901px / TUI).** Narrow (≤900px) is a
+different input row and must not be copied from the drawing above: no `›`
+prompt on the left, the `＋` sits **left of the input** (28px visual + 44px hit
+area), and send stays a **32px circle with a 44px hit area** — see
+`apps/web/src/index.css` `@media (max-width: 900px)` and
+`apps/mobile/src/screens/ChatScreen.tsx`.
+
+No client paints an in-card label row: Web/App dropped it on 2026-12-07, and the
+TUI never had one (its `输入` is only the status-bar focus name, not card
+chrome). The context row lives *inside* the card on Web/App, under a 1px
+`--dock-divider`; on the TUI the same facts stay on the status bar. Hints never
+add a second border either — the TUI's dim hint line sits **below** the card and
+`esc 中断` rides the turn row, so the card's closed 1px border stays the whole
+frame.
+
 The `/ 命令 · @ 上下文 · ! 终端` cheat sheet moved out of the placeholder and
 into the two trigger menus (`/` and `@`), so the empty state is one short line.
 
@@ -152,11 +176,11 @@ into the two trigger menus (`/` and `@`), so the empty state is one short line.
 | Surface | `$nini-overlay` (`#12121A` / `#FFFFFF`), `round` border, floating | `--bg-raised-2` + sheen, **22px** radius, 1px `--border` closed on four sides, two-layer shadow | `surface`, 22pt radius, 1px border |
 | Top rule | the same `round` border on all four sides (no separate top rule) | four-side 1px `--border` (no separate top rule) | the same 1px border on all four sides |
 | **Border** (all four sides) | 1 cell `edge` → `brand` → `faint` | 1px `--border` → indigo → dimmed | 1px `border` → `palette.indigo` → dimmed (`palette.faint`) |
-| Label | `输入` 9pt, letter-spacing .08em | **—** (row removed; `esc 中断` only while running) | `输入` 11px uppercase |
-| Hint | `enter 发送` dim | **—** resident; `esc 中断` next to Stop while running | none on phone; `⏎` on iPad |
+| Label | **—** (none in the card; `输入` is only the status-bar focus name `▸ 输入`) | **—** (row removed; `esc 中断` only while running) | **—** (none; `输入消息` is the input's `accessibilityLabel`, never painted) |
+| Hint | **below** the card: one dim line `tokens … · enter 发送 · 插队 · 换行 · 命令`; `esc 中断` on the turn row while running | **—** resident; `esc 中断` next to Stop while running | **none** resident, on phone **and** tablet; `⏎ 插话 · 长按 排队` only at the context-row tail while a turn runs with a draft |
 | Send | `↵` 2-cell badge | **32×32 circle**; the visual stays **32** at narrow (≤900px) too — the 44px phone touch target is a transparent `::after` hit area, not a bigger circle | **32×32 drawn** (`COMPOSER_SEND_SIZE`) + **44 hit area** (`hitSlop` 6) |
 | Attach | `@` in the text (no button) | **32px** ghost (14px radius) **right of the send** at ≥901px; at ≤900px it is **left of the input**: 28px visual + 44px hit (`::after`) | `+` **left of the input**: 28 drawn (`COMPOSER_ATTACH_HEIGHT`) + 44 hit (`hitSlop` 8) |
-| Context row | status line above the box | inside the card, 10px under the input | inside the card |
+| Context row | **top status bar** (`project · workspace`, model on the right) | inside the card, 10px under the input | inside the card |
 
 **Transcript roles are three, and only the user one is a surface:** a *user
 message* is a filled bubble (right-aligned, `--bg-raised-2` in dark / pure
@@ -165,21 +189,22 @@ white `--bg-raised` in light, 1px `--line-strong`, 12px radius, ≤78%), an
 *context row* (项目 · agent · 模型) is type inside the composer card — never a
 pill or a second box. The card itself is the only other surface on screen.
 
-The label and hint are **outside** the editable line where they still exist
-(TUI): they frame the composer without adding a second border. On every client
-the closed 1px border + the in-card context divider is the whole frame — the
-border itself is the state signal; never a second border, never a four-sided
-*inner* outline, and no left rail (removed 2026-12-08).
+Where a hint still exists it is **outside** the card, never a second border: the
+TUI paints its dim hint line below the card and `esc 中断` on the turn row;
+Web/App put `esc 中断` next to Stop and the steer hint at the context row's
+tail. On every client the closed 1px border + the in-card context divider is the
+whole frame — the border itself is the state signal; never a second border,
+never a four-sided *inner* outline, and no left rail (removed 2026-12-08).
 
 ## States
 
-| State | Border (all four sides) | Send badge | Label |
+| State | Border (all four sides) | Send badge | Copy / hint (no client paints a label row) |
 | --- | --- | --- | --- |
-| Idle, empty | edge line | dim outline | dim (TUI) |
-| Focused, empty | **indigo** (+ 2px outside ring on Web) | dim outline | brand `输入` (TUI) |
-| Has text | indigo | **filled brand, ink glyph** | brand (TUI) |
-| Running | indigo + 2.4s glow breath | **filled warn/err, `■`** | `esc 中断` |
-| Disabled / offline | dimmed edge (faint) | disabled | `离线` |
+| Idle, empty | edge line | dim outline | placeholder only (`问点什么…`) |
+| Focused, empty | **indigo** (+ 2px outside ring on Web) | dim outline | the same placeholder |
+| Has text | indigo | **filled brand, ink glyph** | — (no copy; the badge carries the state) |
+| Running | indigo + 2.4s glow breath | **filled warn/err, `■`** | `esc 中断` — right end of the TUI turn row, next to Stop on Web/App |
+| Disabled / offline | dimmed edge (faint) | faint and unsendable; the glyph stays `↵` on the TUI | **no `离线` label**: the dimmed border is the signal. Web/App move the reason into the placeholder (`连接已断开，恢复后再发送` / `连接就绪后可发送`); a read-only child session on the TUI swaps the placeholder to `只读 · 子代理会话不能输入` and raises the `只读（子代理）` banner |
 
 Weight ladder: idle is quiet, focus lights the whole border, text lights the
 send badge, running turns send into stop and the border breathes. No state uses
@@ -210,9 +235,12 @@ more than one accent.
 ## Accessibility
 
 - Focus ring is the whole indigo border *plus* a 2px indigo ring outside the
-  card on Web (so focus reads as active, not just coloured), and the label
-  changes from `输入` to `输入中` where the label row still exists (TUI).
-- Contrast: placeholder ≥ 4.5:1 on the surface; label ≥ 4.5:1; brand on ink
+  card on Web (so focus reads as active, not just coloured). No client paints an
+  in-card label, so there is no `输入 → 输入中` swap: the TUI names the focused
+  pane only in its status bar (`▸ 输入`), and `输入中` exists nowhere in the
+  product copy.
+- Contrast: placeholder ≥ 4.5:1 on the surface; any remaining hint text (TUI's
+  dim hint line, the context-row tail) ≥ 4.5:1; brand on ink
   ≥ 4.5:1 (use `indigoText` for text).
 - Touch targets: **send and attach are ≥ 44 pt on phones** (the drawn box may be
   smaller — the 44 comes from the hit area). On web the send slot is a **32px
