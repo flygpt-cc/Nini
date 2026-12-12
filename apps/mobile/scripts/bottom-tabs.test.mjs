@@ -5,11 +5,11 @@
  *   node scripts/bottom-tabs.test.mjs
  *
  * 用户口径（0.5 定的，T659 落地）：手机固定底部 tab 栏，三个 tab 常驻；
- * 「对话」就是原来那套 screen 栈（会话列表 ↔ 会话页）；「创作」仍是空态骨架
- * —— 一个标题 + 一句「即将上线」+ 图标，不接后端、不做假数据列表；「娱乐」
- * （T771）改成真页面：8 个内置包 + 继续上一局 + 我玩过的，列表只读本地目录，
- * 对局才在成本确认之后发请求。切换 tab 不能丢状态：切到娱乐再切回对话，会话
- * 还在、列表滚动位置不重置（用隐藏而不是卸载保住）。
+ * 「对话」就是原来那套 screen 栈（会话列表 ↔ 会话页）；「娱乐」（T771）是
+ * 8 个内置包 + 继续上一局 + 我玩过的；「创作」（T774）是模板 + 最近作品 +
+ * 新建，首页只读设备本地的最近作品索引（**零请求**），作品目录只在该作品被
+ * 打开后才读；生成一定要过成本确认。切换 tab 不能丢状态：切到娱乐再切回对话，
+ * 会话还在、列表滚动位置不重置（用隐藏而不是卸载保住）。
  *
  * 这里锁住的规则：
  *
@@ -17,7 +17,8 @@
  *   2. 选中态唯一，且只有 `visiblePanes()` 一个来源；
  *   3. 面板是「隐藏」不是「卸载」：三个面板在 App.tsx 里无条件渲染，对话面板
  *      里仍是同一个 `renderPane()`，切 tab 不会碰 `screen` 栈；
- *   4. 创作是纯空态；娱乐首页只读本地目录，未确认前不发请求；
+ *   4. 创作首页只读本地「最近作品」，娱乐首页只读本地目录，两者首帧都不发
+ *      请求；生成/对局一定要过成本确认；
  *   5. 底栏踩安全区（`insets.bottom`）；
  *   6. 文案两端齐全：中英都有、英文里没有中文字符。
  */
@@ -148,23 +149,18 @@ test('the bar belongs to the list pages and respects the safe area', () => {
   assert.match(bar, /onPress=\{\(\) => onChange\(tab\.id\)\}/);
 });
 
-test('创作 is still an empty state; 娱乐 is a real surface now', () => {
-  // 创作 is untouched: a title + one line + an icon, no data, no requests.
+test('创作 and 娱乐 are real surfaces now, and neither home talks to the daemon', () => {
+  // 创作 (T774): templates + recents + new. The home reads the device-local
+  // shortcut list only — opening a work is what touches `/api/files/*`, and a
+  // run only starts after the cost confirmation (`creation.test.mjs`).
   const creation = read('src/screens/CreationScreen.tsx');
-  assert.match(creation, /t\('creation\.empty\.title'\)/);
-  assert.match(creation, /t\('creation\.empty\.body'\)/);
-  assert.match(creation, /testID="creation-empty"/);
-  for (const banned of [
-    'FlatList',
-    'SectionList',
-    'ScrollView',
-    'useStore(',
-    'fetch(',
-    "from '../api",
-    '/api',
-    'useState(',
-    'useEffect(',
-  ]) {
+  assert.match(creation, /testID="creation-home"/);
+  assert.match(creation, /t\('creation\.home\.title'\)/);
+  assert.match(creation, /testID="creation-recent"/);
+  assert.match(creation, /testID="creation-new"/);
+  assert.doesNotMatch(creation, /creation\.empty/, 'the empty state is gone');
+  assert.doesNotMatch(creation, /testID="creation-empty"/);
+  for (const banned of ['useStore(', 'fetch(', '/api', 'creation-empty']) {
     assert.ok(!creation.includes(banned), `CreationScreen must not carry ${banned}`);
   }
 
@@ -188,9 +184,11 @@ test('actions that land in the 对话 stack also select that tab', () => {
   // 设置 / 文件 / 终端 / 新会话都是对话栈里的东西：从娱乐点它们时必须把 tab
   // 切回对话，否则会开在 display:none 的面板里（屏幕上什么都不发生）。
   const body = app.slice(app.indexOf('const openSettings'), app.indexOf('const runPaletteAction'));
-  for (const marker of ['setTab(\'chat\')']) {
-    assert.ok((body.match(new RegExp(marker.replace(/[()']/g, '\\$&'), 'g')) ?? []).length >= 2,
-      'settings / files / terminal open back on 对话');
+  for (const marker of ["setTab('chat')"]) {
+    assert.ok(
+      (body.match(new RegExp(marker.replace(/[()']/g, '\\$&'), 'g')) ?? []).length >= 2,
+      'settings / files / terminal open back on 对话',
+    );
   }
   assert.match(app, /const newSession = useCallback\(async \(\) => \{\n\s+setTab\('chat'\);/);
 });
@@ -201,8 +199,9 @@ test('both languages are complete and English carries no Chinese', () => {
     'tabs.chat',
     'tabs.entertainment',
     'tabs.creation',
-    'creation.empty.title',
-    'creation.empty.body',
+    'creation.home.title',
+    'creation.home.recentEmpty',
+    'creation.new.confirm',
     'entertainment.home.title',
     'entertainment.home.continue',
     'entertainment.home.played',
@@ -220,16 +219,16 @@ test('both languages are complete and English carries no Chinese', () => {
   assert.equal(t('tabs.chat'), '对话');
   assert.equal(t('tabs.entertainment'), '娱乐');
   assert.equal(t('tabs.creation'), '创作');
-  assert.match(t('creation.empty.title'), /即将上线/);
+  assert.match(t('creation.home.title'), /创作/);
   assert.match(t('entertainment.home.title'), /娱乐/);
 
   setLang('en');
   assert.equal(t('tabs.chat'), 'Chat');
   assert.equal(t('tabs.entertainment'), 'Entertainment');
   assert.equal(t('tabs.creation'), 'Creation');
-  assert.match(t('creation.empty.title'), /coming soon/);
+  assert.match(t('creation.home.title'), /Creation/);
   assert.match(t('entertainment.home.title'), /entertainment/i);
-  assert.doesNotMatch(t('creation.empty.body'), CJK);
+  assert.doesNotMatch(t('creation.home.recentEmpty'), CJK);
   assert.doesNotMatch(t('entertainment.home.title'), CJK);
   setLang('zh');
 });
