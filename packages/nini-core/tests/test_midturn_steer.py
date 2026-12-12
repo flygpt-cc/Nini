@@ -417,3 +417,218 @@ async def test_steer_timeout_env_is_clamped():
     assert resolve_steer_timeout({"NINI_STEER_BOUNDARY_TIMEOUT_S": "nope"}) == 90.0
     assert resolve_steer_timeout({"NINI_STEER_BOUNDARY_TIMEOUT_S": "1"}) == 10.0
     assert resolve_steer_timeout({"NINI_STEER_BOUNDARY_TIMEOUT_S": "9000"}) == 600.0
+
+
+# ---------------------------------------------------------------------------
+# T716: an abort must not swallow an accepted steer
+# ---------------------------------------------------------------------------
+
+
+async def wait_drained(runtime, session_id, timeout: float = 10.0):
+    """Queue empty *and* no turn running *and* no dequeue in progress."""
+
+    await wait_until(
+        lambda: (
+            not runtime.agent.is_running(session_id)
+            and runtime.queue_len(session_id) == 0
+            and session_id not in runtime._draining
+        ),
+        timeout=timeout,
+    )
+
+
+def user_texts(wire) -> list[str]:
+    return [str(message.get("content")) for message in wire if message.get("role") == "user"]
+
+
+async def test_abort_keeps_accepted_steer_queued_instead_of_clearing(tmp_path):
+    """The regression: DB said `queued`, memory queue was empty, nothing drained.
+
+    An abort settles the steer as ``queued`` (§4.3 rule 5 promises the next turn
+    delivers it) and the UI already renders 「已转排队」. The blanket queue clear
+    used to throw the promoted item away, so the sentence was silently lost.
+    """
+
+    gate = asyncio.Event()
+    provider = GatedProvider([{"events": text_turn("answer"), "wait": gate}])
+    runtime = await make_runtime(tmp_path, provider)
+    session = await runtime.create_session("steer-abort")
+    await runtime.prompt(session.id, "start")
+    await provider.entered.wait()
+
+    accepted = await runtime.agent.submit_steer(session.id, "顺便改一下 README")
+    assert accepted["delivery_state"] == "pending"
+
+    result = await runtime.abort_with_cleared(session.id)
+
+    assert result["aborted"] is True
+    # A steer is not a draft: the restore payload must stay empty, or the client
+    # would put the text back into the composer *and* the next turn would run it.
+    assert result["cleared"] == []
+
+    row = await runtime.store.get_message(accepted["message_id"])
+    assert row["data"]["steer_state"] == "queued"
+    assert runtime.agent.steer_states(session.id) == {accepted["message_id"]: "queued"}
+
+    # DB and memory now agree: exactly one waiting item, and it is the steer.
+    assert runtime.queue_len(session.id) == 1
+    waiting = runtime.queue_items(session.id)
+    assert [item["text"] for item in waiting] == ["顺便改一下 README"]
+    assert waiting[0]["position"] == 1
+
+    events = await runtime.replay(0)
+    dropped = [
+        item
+        for item in steer_events(events, "turn.steer_dropped")
+        if item["message_id"] == accepted["message_id"]
+    ]
+    # Exactly one settlement, and it is the queued one with a real position.
+    assert [(item["reason"], item["outcome"], item["position"]) for item in dropped] == [
+        ("aborted", "queued", 1)
+    ]
+    # It was never injected, and nothing was announced as cleared.
+    assert steer_events(events) == []
+    assert [event_data(item) for item in events if event_type(item) == "queue.cleared"] == []
+
+    # A retried abort (client timeout) must not drop it either, and publishes
+    # nothing (§28: N aborts in a row never append an event).
+    again = await runtime.abort_with_cleared(session.id)
+    assert again == {"aborted": False, "cleared": []}
+    assert runtime.queue_len(session.id) == 1
+    assert await runtime.replay(0) == events
+    await runtime.stop()
+
+
+async def test_aborted_steer_is_delivered_by_the_next_prompt(tmp_path):
+    """`submit_steer` → `abort` → the next `prompt()` request carries the text."""
+
+    gate = asyncio.Event()
+    provider = GatedProvider(
+        [
+            {"events": text_turn("answer"), "wait": gate},
+            {"events": text_turn("steer answer")},
+            {"events": text_turn("next answer")},
+        ]
+    )
+    runtime = await make_runtime(tmp_path, provider)
+    session = await runtime.create_session("steer-abort-deliver")
+    await runtime.prompt(session.id, "start")
+    await provider.entered.wait()
+
+    accepted = await runtime.agent.submit_steer(session.id, "顺便改一下 README")
+    await runtime.abort_with_cleared(session.id)
+    assert runtime.queue_len(session.id) == 1
+
+    receipt = await runtime.prompt(session.id, "后续问题")
+
+    # §28 FIFO: the waiting steer is first, the new prompt joins the tail. The
+    # session is idle, yet the prompt must not jump ahead of an accepted input.
+    assert receipt["queued"] is True
+    assert receipt["position"] == 2
+    await wait_drained(runtime, session.id)
+
+    assert len(provider.calls) == 3
+    # The very first provider request after the abort carries exactly that line,
+    # and the new prompt is *not* in it (it is the turn after).
+    assert user_texts(provider.calls[1])[-1] == "顺便改一下 README"
+    assert "后续问题" not in user_texts(provider.calls[1])
+    assert user_texts(provider.calls[2])[-1] == "后续问题"
+
+    # Delivered as a plain user message on the same row (no double insert).
+    histories = [
+        message
+        for message in await runtime.store.list_messages(session.id)
+        if message["role"] == "user"
+    ]
+    assert [message["content"] for message in histories] == [
+        "start",
+        "顺便改一下 README",
+        "后续问题",
+    ]
+    row = await runtime.store.get_message(accepted["message_id"])
+    assert "steer_of" not in row["data"]
+    assert "steer_state" not in row["data"]
+    events = await runtime.replay(0)
+    started = [
+        event_data(item)
+        for item in events
+        if event_type(item) == "turn.started"
+        and event_data(item).get("message_id") == accepted["message_id"]
+    ]
+    assert len(started) == 1
+    await runtime.stop()
+
+
+async def test_abort_keeps_every_steer_in_acceptance_order(tmp_path):
+    """Multiple steers: all kept, delivered in the order the user typed them."""
+
+    gate = asyncio.Event()
+    provider = GatedProvider(
+        [
+            {"events": text_turn("answer"), "wait": gate},
+            {"events": text_turn("one")},
+            {"events": text_turn("two")},
+            {"events": text_turn("three")},
+        ]
+    )
+    runtime = await make_runtime(tmp_path, provider)
+    session = await runtime.create_session("steer-abort-many")
+    await runtime.prompt(session.id, "start")
+    await provider.entered.wait()
+
+    first = await runtime.agent.submit_steer(session.id, "第一句")
+    second = await runtime.agent.submit_steer(session.id, "第二句")
+    await runtime.abort_with_cleared(session.id)
+
+    # Acceptance order (box order), not a clock: the priority segment is [s1, s2].
+    assert [item["text"] for item in runtime.queue_items(session.id)] == ["第一句", "第二句"]
+    assert [item["position"] for item in runtime.queue_items(session.id)] == [1, 2]
+    for message_id in (first["message_id"], second["message_id"]):
+        row = await runtime.store.get_message(message_id)
+        assert row["data"]["steer_state"] == "queued"
+
+    await runtime.prompt(session.id, "收尾")
+    await wait_drained(runtime, session.id)
+
+    assert [user_texts(call)[-1] for call in provider.calls[1:]] == ["第一句", "第二句", "收尾"]
+    await runtime.stop()
+
+
+async def test_abort_clears_hand_queued_prompts_but_keeps_the_steer(tmp_path):
+    """§28 still drops what the user queued by hand; only the steer survives."""
+
+    gate = asyncio.Event()
+    provider = GatedProvider(
+        [{"events": text_turn("answer"), "wait": gate}, {"events": text_turn("steer")}]
+    )
+    runtime = await make_runtime(tmp_path, provider)
+    session = await runtime.create_session("steer-abort-mixed")
+    await runtime.prompt(session.id, "start")
+    await provider.entered.wait()
+
+    await runtime.prompt(session.id, "草稿", queue=True)
+    accepted = await runtime.agent.submit_steer(session.id, "插话")
+    result = await runtime.abort_with_cleared(session.id)
+
+    # The hand-queued draft is restored to the composer; the steer is not.
+    assert [item["text"] for item in result["cleared"]] == ["草稿"]
+    assert [item["text"] for item in runtime.queue_items(session.id)] == ["插话"]
+    assert runtime.queue_items(session.id)[0]["position"] == 1
+
+    events = await runtime.replay(0)
+    cleared = [event_data(item) for item in events if event_type(item) == "queue.cleared"][-1]
+    assert cleared["reason"] == "abort"
+    assert [item["text"] for item in cleared["items"]] == ["草稿"]
+    # The kept steer stays visible in the queue strip: `queue.cleared` names only
+    # the ids it dropped, so a client filters by id and keeps the steer row.
+    assert runtime.queue_items(session.id)[0]["position"] == 1
+    assert [item["queue_id"] for item in cleared["items"]] != [
+        runtime.queue_items(session.id)[0]["queue_id"]
+    ]
+
+    await runtime.prompt(session.id, "接着来")
+    await wait_drained(runtime, session.id)
+    assert user_texts(provider.calls[1])[-1] == "插话"
+    row = await runtime.store.get_message(accepted["message_id"])
+    assert "steer_state" not in row["data"]
+    await runtime.stop()

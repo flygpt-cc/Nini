@@ -2267,7 +2267,16 @@ class RuntimeBase:
         # Contract §28: intercept *before* the busy check. An idle session with
         # an empty queue still runs immediately, so `queue=true` is safe to send
         # unconditionally.
-        if queue and (self.agent.is_running(session_id) or self._prompt_queues.get(session_id)):
+        #
+        # T716 adds the second half: an *idle* session can still have something
+        # waiting — a steer the last turn (or an abort) settled as `queued` and
+        # kept in the priority segment. Starting this prompt inline would run it
+        # *ahead* of that item, and the kept steer would only reach the model one
+        # turn later. §28's FIFO says a waiting item is always first, so the new
+        # prompt joins the tail and the drain delivers the steer turn.
+        waiting = self._prompt_queues.get(session_id)
+        running = self.agent.is_running(session_id)
+        if (queue and (running or waiting)) or (waiting and not running):
             return await self._enqueue_prompt(
                 session_id,
                 text,
@@ -2458,11 +2467,36 @@ class RuntimeBase:
             "message_id": None,
         }
 
-    def _take_queue(self, session_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Remove the queue; return ``(rest_items, cleared_items)``."""
+    def _take_queue(
+        self, session_id: str, *, keep_steers: bool = False
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Remove the queue; return ``(rest_items, cleared_items)``.
+
+        ``keep_steers=True`` (T716) leaves the **promoted steer** items in place.
+        A steer the agent settled as ``queued`` carries a promise ("the message
+        the user typed must still be delivered by the next turn", §4.3 rule 5),
+        and the abort used to drop it from memory while ``messages.data`` kept
+        saying ``queued`` — the sentence was silently lost with no error. Every
+        prompt the user queued by hand is still removed (§28: an abort means
+        "I changed my mind") and its text comes back in ``cleared`` so clients
+        restore the drafts; a steer is not a draft, it is an accepted input.
+
+        ``rest_items`` projects the **removed** items (the original ``_take_queue``
+        shape: ``clear_queue`` reports ``removed = len(rest_items)``), positions
+        1..n; kept steers are reported through :meth:`queue_items` instead.
+        """
+
         waiting = self._prompt_queues.pop(session_id, None) or []
+        kept: list[dict[str, Any]] = []
+        dropped: list[dict[str, Any]] = []
         for item in waiting:
+            if keep_steers and item.get("steer_of"):
+                kept.append(item)
+                continue
+            dropped.append(item)
             self._forget_queue_key(session_id, item)
+        if kept:
+            self._prompt_queues[session_id] = kept
         rest = [
             {
                 "queue_id": item["queue_id"],
@@ -2473,9 +2507,9 @@ class RuntimeBase:
                 ],
                 "created_at": item["created_at"],
             }
-            for index, item in enumerate(waiting)
+            for index, item in enumerate(dropped)
         ]
-        cleared = [{"queue_id": item["queue_id"], "text": item["text"]} for item in waiting]
+        cleared = [{"queue_id": item["queue_id"], "text": item["text"]} for item in dropped]
         return rest, cleared
 
     async def clear_queue(
@@ -3226,6 +3260,9 @@ class RuntimeBase:
         Contract §28: aborting also drops the prompt queue (the user changed
         their mind, not just "stop this turn"), collected by
         :meth:`abort_with_cleared`; the bool return is preserved for v1 callers.
+        The one exception is a promoted steer (§4.3 rule 5 / T716): it was
+        accepted mid-turn and already promised to the next turn, so it stays
+        queued and is drained by the next prompt instead of vanishing.
         """
         result = await self.abort_with_cleared(session_id)
         return bool(result["aborted"])
@@ -3237,20 +3274,34 @@ class RuntimeBase:
         drain a prompt the user just cancelled; items enqueued while the turn
         unwinds are collected in a second pass. ``queue.cleared{reason:"abort"}``
         carries ``{queue_id, text}`` so clients can restore the drafts.
+
+        **A steer is not a draft** (T716): the items in the priority segment carry
+        ``steer_of`` — the agent accepted them mid-turn and settled them as
+        ``queued``, which is a promise that the *next* turn delivers them
+        (§4.3 rule 5, the same promise the UI already renders as 「已转排队」).
+        Clearing them here is what made ``messages.data.steer_state="queued"``
+        disagree with an empty in-memory queue: the sentence survived in the DB
+        as "queued" but nobody ever ran it. They are kept, so the next prompt
+        drains them first; only hand-queued prompts are dropped and restored as
+        drafts. ``_aborting`` is opened before the first pass, or the turn could
+        end inside the first ``queue.cleared`` publish and its done-hook would
+        drain the very steers the abort is about to keep.
         """
-        _, first_cleared = self._take_queue(session_id)
-        # Publish *before* cancelling: the turn's own cleanup (`message.completed`
-        # aborted, `session.updated`) then runs strictly after this event, so the
-        # abort cannot race a turn that is mid-publish on the same bus.
-        if first_cleared:
-            await self.bus.publish(
-                "queue.cleared", session_id, {"reason": "abort", "items": first_cleared}
-            )
+
         self._aborting.add(session_id)
         try:
+            _, first_cleared = self._take_queue(session_id, keep_steers=True)
+            # Publish *before* cancelling: the turn's own cleanup
+            # (`message.completed` aborted, `session.updated`) then runs strictly
+            # after this event, so the abort cannot race a turn that is
+            # mid-publish on the same bus.
+            if first_cleared:
+                await self.bus.publish(
+                    "queue.cleared", session_id, {"reason": "abort", "items": first_cleared}
+                )
             aborted = bool(await self.agent.abort(session_id))
             # Anything enqueued while the turn was unwinding is cancelled too.
-            _, second_cleared = self._take_queue(session_id)
+            _, second_cleared = self._take_queue(session_id, keep_steers=True)
         finally:
             self._aborting.discard(session_id)
         if second_cleared:
