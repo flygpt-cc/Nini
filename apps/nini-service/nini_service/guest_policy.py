@@ -49,7 +49,10 @@ ASK = "ask"
 DENY = "deny"
 DECISIONS = (ALLOW, ASK, DENY)
 
-# ------------------------------------------------ the capability matrix (28+)
+# The capability matrix: 34 bits total = 33 functional bits + `guest.policy`
+# (the policy API itself). The task card's "28" was a miscount; the enumerated
+# list is authoritative (6 sessions / 3 agents / 4 projects / 3 files /
+# 2 terminal / 14 other / 1 info / 1 policy = 34).
 CAPABILITIES: tuple[str, ...] = (
     # sessions (6)
     "sessions.list",
@@ -74,7 +77,7 @@ CAPABILITIES: tuple[str, ...] = (
     # terminal (2)
     "pty.open",
     "shell.jobs",
-    # everything else
+    # everything else (14)
     "git.read",
     "git.write",
     "media.generate",
@@ -89,6 +92,8 @@ CAPABILITIES: tuple[str, ...] = (
     "restart",
     "insights.read",
     "workspaces.manage",
+    # startup/discovery (1): /api/info — the first call every client makes.
+    "info.read",
     # the policy API itself (host-only; advertised in /api/info)
     "guest.policy",
 )
@@ -109,6 +114,10 @@ DEFAULT_ALLOW: frozenset[str] = frozenset(
         "files.read",
         "git.read",
         "questions.answer",
+        # `/api/info` is the first call every client makes (capabilities,
+        # version, health). It carries no session data and no secrets; without
+        # it a guest connects to an empty shell.
+        "info.read",
     }
 )
 
@@ -131,6 +140,11 @@ def _rule(methods: str | None, pattern: str, *caps: str) -> RouteRule:
 
 
 ROUTE_RULES: tuple[RouteRule, ...] = (
+    # --- startup / discovery -------------------------------------------
+    # `/api/info` is every client's first call (capabilities/version/health),
+    # read-only and secret-free. `/health` is not under `/api/`, so rpc's
+    # `/api/` prefix guard already refuses it — no rule needed.
+    _rule("GET", r"/api/info", "info.read"),
     # --- sessions -------------------------------------------------------
     _rule("POST", r"/api/sessions", "sessions.create", "projects.select", "agents.select"),
     _rule("GET", r"/api/sessions", "sessions.list"),
@@ -139,6 +153,12 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule("POST", r"/api/sessions/[^/]+/(?:messages|prompt)", "sessions.prompt"),
     _rule("POST", r"/api/sessions/[^/]+/abort", "sessions.abort"),
     _rule(None, r"/api/sessions/[^/]+/queue(?:/.*)?", "sessions.prompt"),
+    # Transcript search + favourites are session-class *reads*. This map only
+    # decides "may the guest use the endpoint at all"; row-level scoping
+    # (a session from another project, an out-of-scope hit) is T803's job — do
+    # not grow a second filter here.
+    _rule(None, r"/api/search(?:/.*)?", "sessions.read"),
+    _rule(None, r"/api/favorites(?:/.*)?", "sessions.read"),
     # --- agents ---------------------------------------------------------
     _rule("POST", r"/api/agents/[^/]+/sessions", "sessions.create"),
     _rule("GET", r"/api/agents", "agents.list"),
@@ -158,7 +178,9 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     # --- terminal -------------------------------------------------------
     _rule(None, r"/api/shell/jobs.*", "shell.jobs"),
     # --- git ------------------------------------------------------------
-    _rule("GET", r"/api/git/(?:probe|status|diff|branch).*", "git.read"),
+    # Real GET routes are probe/status/diff; there is no GET branch (branch is
+    # a POST that writes, left unmapped -> deny). Verified against the router.
+    _rule("GET", r"/api/git/(?:probe|status|diff).*", "git.read"),
     _rule("POST", r"/api/git/(?:stage|unstage|discard)", "git.write"),
     # --- generated media ------------------------------------------------
     _rule(None, r"/api/media/.*", "media.generate"),
@@ -175,6 +197,7 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule(None, r"/api/providers.*", "providers.manage"),
     # --- MCP servers ----------------------------------------------------
     _rule(None, r"/api/mcp/.*", "mcp.manage"),
+    # Card alias (`*/api/servers/*`); the live router names them `/api/mcp/*`.
     _rule(None, r"/api/servers.*", "mcp.manage"),
     # --- imports --------------------------------------------------------
     _rule(None, r"/api/import/.*", "imports.run"),

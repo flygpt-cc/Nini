@@ -270,6 +270,45 @@ def test_combined_escalation_is_denied_when_one_select_bit_is_deny(
     asyncio.run(scenario())
 
 
+def test_guest_can_boot_and_read_session_data(workspace: Path, tmp_path: Path) -> None:
+    """The first call (`/api/info`) + session-class reads must survive the gate."""
+
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            info = await b.rpc("GET", "/api/info")
+            assert info["status"] == 200, info
+            body = info["body"]
+            # Capabilities/version/health only: no credential material.
+            serialized = json.dumps(body)
+            assert b.app.state.token not in serialized
+            for needle in ("machine_key", "api_key", "apikey", "password", "authorization"):
+                assert needle not in serialized, needle
+            for key in ("server_id", "version", "protocol", "capabilities", "relay"):
+                assert key in body, key
+
+            search = await b.rpc("GET", "/api/search?q=hello")
+            assert search["status"] == 200, search
+
+            favorites = await b.rpc("GET", "/api/favorites")
+            assert favorites["status"] == 200, favorites
+
+    asyncio.run(scenario())
+
+
+def test_host_and_guest_get_identical_info(app: Any) -> None:
+    """`/api/info` must not depend on the actor: host result == guest result."""
+
+    guest = {"kind": "guest", "code_id": "code-info", "channel": "ch"}
+
+    async def scenario() -> None:
+        host = await handle_rpc(app, _rpc_frame("GET", "/api/info", "h"))
+        visitor = await handle_rpc(app, _rpc_frame("GET", "/api/info", "g"), guest)
+        assert host["status"] == visitor["status"] == 200
+        assert host["body"] == visitor["body"]
+
+    asyncio.run(scenario())
+
+
 def test_guest_reads_still_work(workspace: Path, tmp_path: Path) -> None:
     async def scenario() -> None:
         async with guest_harness(workspace, tmp_path / "home") as b:
@@ -353,69 +392,118 @@ def test_default_matrix_is_conservative(tmp_path: Path) -> None:
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-def test_route_map_is_the_single_source_of_truth() -> None:
-    cases = {
-        ("GET", "/api/sessions"): ("sessions.list",),
-        ("POST", "/api/sessions"): ("sessions.create", "projects.select", "agents.select"),
-        ("GET", "/api/sessions/ses_1"): ("sessions.read",),
-        ("PATCH", "/api/sessions/ses_1"): ("sessions.manage",),
-        ("DELETE", "/api/sessions/ses_1"): ("sessions.manage",),
-        ("POST", "/api/sessions/ses_1/messages"): ("sessions.prompt",),
-        ("POST", "/api/sessions/ses_1/prompt"): ("sessions.prompt",),
-        ("POST", "/api/sessions/ses_1/abort"): ("sessions.abort",),
-        ("GET", "/api/sessions/ses_1/queue"): ("sessions.prompt",),
-        ("POST", "/api/sessions/ses_1/queue/q1/promote"): ("sessions.prompt",),
-        ("GET", "/api/agents"): ("agents.list",),
-        ("GET", "/api/agents/a1"): ("agents.list",),
-        ("POST", "/api/agents"): ("agents.manage",),
-        ("DELETE", "/api/agents/a1"): ("agents.manage",),
-        ("POST", "/api/agents/a1/sessions"): ("sessions.create",),
-        ("GET", "/api/projects"): ("projects.list",),
-        ("GET", "/api/workspaces"): ("projects.list",),
-        ("POST", "/api/projects"): ("projects.add",),
-        ("POST", "/api/workspaces"): ("projects.add",),
-        ("DELETE", "/api/projects/p1"): ("projects.remove",),
-        ("DELETE", "/api/workspaces"): ("projects.remove",),
-        ("GET", "/api/files/tree"): ("files.read",),
-        ("GET", "/api/files/content"): ("files.read",),
-        ("GET", "/api/files/raw"): ("files.read",),
-        ("PUT", "/api/files/content"): ("files.write",),
-        ("POST", "/api/files/content"): ("files.write",),
-        ("POST", "/api/uploads"): ("files.upload",),
-        ("GET", "/api/shell/jobs"): ("shell.jobs",),
-        ("POST", "/api/shell/jobs"): ("shell.jobs",),
-        ("GET", "/api/git/status"): ("git.read",),
-        ("GET", "/api/git/diff"): ("git.read",),
-        ("POST", "/api/git/stage"): ("git.write",),
-        ("POST", "/api/git/discard"): ("git.write",),
-        ("POST", "/api/media/image"): ("media.generate",),
-        ("GET", "/api/questions"): ("questions.answer",),
-        ("POST", "/api/questions/q1"): ("questions.answer",),
-        ("POST", "/api/permissions/p1"): ("permissions.approve",),
-        ("GET", "/api/models"): ("settings.read",),
-        ("GET", "/api/mcp/config"): ("settings.read",),
-        ("PUT", "/api/mcp/config"): ("settings.write",),
-        ("GET", "/api/providers"): ("providers.manage",),
-        ("GET", "/api/mcp/servers"): ("mcp.manage",),
-        ("POST", "/api/import/opencode"): ("imports.run",),
-        ("POST", "/api/relay/pair"): ("pairing.manage",),
-        ("POST", "/api/service/restart"): ("restart",),
-        ("GET", "/api/insights/context"): ("insights.read",),
-    }
-    for (method, path), expected in cases.items():
-        got = required_capabilities(method, path)
-        assert got == expected, (method, path, got, expected)
-    # allow-list: everything else is a deny
-    for method, path in [
-        ("GET", "/api/settings"),
-        ("GET", "/api/info"),
-        ("GET", "/api/search"),
-        ("POST", "/api/git/fetch"),
-        ("GET", "/api/browse"),
-        ("GET", "/api/favorites"),
-        ("POST", "/api/pty"),
-    ]:
-        assert required_capabilities(method, path) is None, (method, path)
+# Every row of the route map, exercised one-by-one (the card asked for a
+# parametrized test so the table cannot drift). Paths are the *real* router
+# paths where a route exists; `media.generate` and `servers` are card aliases
+# with no live route yet (they can only ever be reached if such a route lands).
+ROUTE_CASES: list[tuple[str, str, tuple[str, ...]]] = [
+    # info.read
+    ("GET", "/api/info", ("info.read",)),
+    # sessions
+    ("GET", "/api/sessions", ("sessions.list",)),
+    ("POST", "/api/sessions", ("sessions.create", "projects.select", "agents.select")),
+    ("GET", "/api/sessions/ses_1", ("sessions.read",)),
+    ("PATCH", "/api/sessions/ses_1", ("sessions.manage",)),
+    ("DELETE", "/api/sessions/ses_1", ("sessions.manage",)),
+    ("POST", "/api/sessions/ses_1/messages", ("sessions.prompt",)),
+    ("POST", "/api/sessions/ses_1/prompt", ("sessions.prompt",)),
+    ("POST", "/api/sessions/ses_1/abort", ("sessions.abort",)),
+    ("GET", "/api/sessions/ses_1/queue", ("sessions.prompt",)),
+    ("DELETE", "/api/sessions/ses_1/queue", ("sessions.prompt",)),
+    ("DELETE", "/api/sessions/ses_1/queue/q1", ("sessions.prompt",)),
+    ("POST", "/api/sessions/ses_1/queue/q1/promote", ("sessions.prompt",)),
+    # transcript search + favourites are session-class reads (scoping is T803)
+    ("GET", "/api/search", ("sessions.read",)),
+    ("GET", "/api/search/recent", ("sessions.read",)),
+    ("GET", "/api/favorites", ("sessions.read",)),
+    ("POST", "/api/favorites", ("sessions.read",)),
+    ("DELETE", "/api/favorites", ("sessions.read",)),
+    ("DELETE", "/api/favorites/f1", ("sessions.read",)),
+    # agents
+    ("GET", "/api/agents", ("agents.list",)),
+    ("GET", "/api/agents/a1", ("agents.list",)),
+    ("GET", "/api/agents/presets", ("agents.list",)),
+    ("POST", "/api/agents", ("agents.manage",)),
+    ("DELETE", "/api/agents/a1", ("agents.manage",)),
+    ("POST", "/api/agents/a1/sessions", ("sessions.create",)),
+    # projects / workspaces
+    ("GET", "/api/projects", ("projects.list",)),
+    ("GET", "/api/workspaces", ("projects.list",)),
+    ("POST", "/api/projects", ("projects.add",)),
+    ("POST", "/api/workspaces", ("projects.add",)),
+    ("DELETE", "/api/projects/p1", ("projects.remove",)),
+    ("DELETE", "/api/workspaces", ("projects.remove",)),
+    # files
+    ("GET", "/api/files/tree", ("files.read",)),
+    ("GET", "/api/files/content", ("files.read",)),
+    ("GET", "/api/files/search", ("files.read",)),
+    ("GET", "/api/files/raw", ("files.read",)),
+    ("HEAD", "/api/files/raw", ("files.read",)),
+    ("PUT", "/api/files/content", ("files.write",)),
+    ("POST", "/api/uploads", ("files.upload",)),
+    # terminal
+    ("GET", "/api/shell/jobs", ("shell.jobs",)),
+    ("POST", "/api/shell/jobs", ("shell.jobs",)),
+    ("GET", "/api/shell/jobs/j1", ("shell.jobs",)),
+    ("DELETE", "/api/shell/jobs/j1", ("shell.jobs",)),
+    # git
+    ("GET", "/api/git/probe", ("git.read",)),
+    ("GET", "/api/git/status", ("git.read",)),
+    ("GET", "/api/git/diff", ("git.read",)),
+    ("POST", "/api/git/stage", ("git.write",)),
+    ("POST", "/api/git/unstage", ("git.write",)),
+    ("POST", "/api/git/discard", ("git.write",)),
+    # media (card alias, no live route yet)
+    ("POST", "/api/media/image", ("media.generate",)),
+    # questions / permissions
+    ("GET", "/api/questions", ("questions.answer",)),
+    ("POST", "/api/questions/q1", ("questions.answer",)),
+    ("POST", "/api/permissions/p1", ("permissions.approve",)),
+    # settings / providers / mcp
+    ("GET", "/api/models", ("settings.read",)),
+    ("GET", "/api/mcp/config", ("settings.read",)),
+    ("PUT", "/api/mcp/config", ("settings.write",)),
+    ("GET", "/api/providers", ("providers.manage",)),
+    ("POST", "/api/providers", ("providers.manage",)),
+    ("POST", "/api/providers/p1/test", ("providers.manage",)),
+    ("PUT", "/api/providers/default", ("providers.manage",)),
+    ("GET", "/api/mcp/servers", ("mcp.manage",)),
+    ("POST", "/api/mcp/reload", ("mcp.manage",)),
+    ("POST", "/api/mcp/servers/x/start", ("mcp.manage",)),
+    # imports / relay / restart / insights
+    ("POST", "/api/import/opencode", ("imports.run",)),
+    ("GET", "/api/import/opencode/status", ("imports.run",)),
+    ("POST", "/api/relay/pair", ("pairing.manage",)),
+    ("GET", "/api/relay/status", ("pairing.manage",)),
+    ("POST", "/api/relay/rotate-key", ("pairing.manage",)),
+    ("POST", "/api/service/restart", ("restart",)),
+    ("GET", "/api/insights/context", ("insights.read",)),
+    ("GET", "/api/insights/model", ("insights.read",)),
+    ("GET", "/api/insights/delivery", ("insights.read",)),
+]
+
+# Allow-list semantics: these are *not* in the table and must stay a deny.
+UNLISTED_CASES: list[tuple[str, str]] = [
+    ("GET", "/api/settings"),
+    ("GET", "/api/logs"),
+    ("GET", "/api/skills"),
+    ("GET", "/api/identity"),
+    ("GET", "/api/browse"),
+    ("GET", "/api/local-workspaces"),
+    ("POST", "/api/git/fetch"),
+    ("POST", "/api/git/branch"),
+    ("POST", "/api/pty"),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "expected"), ROUTE_CASES)
+def test_route_map_entry(method: str, path: str, expected: tuple[str, ...]) -> None:
+    assert required_capabilities(method, path) == expected
+
+
+@pytest.mark.parametrize(("method", "path"), UNLISTED_CASES)
+def test_route_map_unlisted_is_deny(method: str, path: str) -> None:
+    assert required_capabilities(method, path) is None
 
 
 def test_corrupt_policy_file_falls_back_without_crashing(tmp_path: Path) -> None:
@@ -543,6 +631,10 @@ def test_handle_rpc_host_actor_is_unaffected(app: Any) -> None:
         assert info["status"] == 200, info
         listed = await handle_rpc(app, _rpc_frame("GET", "/api/sessions?limit=5", "ls"))
         assert listed["status"] == 200, listed
+        searched = await handle_rpc(app, _rpc_frame("GET", "/api/search?q=hello", "sr"))
+        assert searched["status"] == 200, searched
+        favorites = await handle_rpc(app, _rpc_frame("GET", "/api/favorites", "f"))
+        assert favorites["status"] == 200, favorites
         read = await handle_rpc(app, _rpc_frame("GET", "/api/files/content?path=hello.txt", "r"))
         assert read["status"] == 200, read
         wrote = await handle_rpc(

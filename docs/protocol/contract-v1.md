@@ -2009,32 +2009,63 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 `codes` 只存与该码 `default` 不同的项。三态：`allow` / `ask`（待 host-only 审批，T804）/
 `deny`。
 
-### 43.3 能力位（28 位 + `guest.policy`）
+### 43.3 能力位（34 位 = 33 功能位 + `guest.policy`）
 
-会话 6：`sessions.list` `sessions.read` `sessions.create` `sessions.prompt`
-`sessions.manage` `sessions.abort`
-agent 3：`agents.list` `agents.select` `agents.manage`
-项目 4：`projects.list` `projects.select` `projects.add` `projects.remove`
-文件 3：`files.read` `files.write` `files.upload`
-终端 2：`pty.open` `shell.jobs`
-其它 14：`git.read` `git.write` `media.generate` `questions.answer` `permissions.approve`
-`settings.read` `settings.write` `providers.manage` `mcp.manage` `imports.run`
-`pairing.manage` `restart` `insights.read` `workspaces.manage`
-策略自身：`guest.policy`
+> 任务卡曾写「28 位」，是计数笔误；以下枚举为准（6+3+4+3+2+14+1+1 = 34）。
 
-**默认值（最保守且「至少能对话」）**：`allow` 仅
-`sessions.list` `sessions.read` `sessions.prompt` `agents.list` `projects.list`
-`files.read` `git.read` `questions.answer`；其余全部 `deny`；`ask` 默认空。
-`pty.open`（等价于 ssh 进来）、`files.write`、`sessions.create`、`projects.add`（注册 root
-= 变相任意路径读写）、`permissions.approve`（访客不能批自己的请求）默认全 `deny`。
+| 能力位 | 默认 | 说明 |
+| --- | --- | --- |
+| `sessions.list` | allow | 会话列表 |
+| `sessions.read` | allow | 单个会话元数据 + 会话类只读（检索/收藏） |
+| `sessions.create` | deny | 建会话（组合提权，见 43.4） |
+| `sessions.prompt` | allow | 发消息（WS 帧与 REST 同一能力位） |
+| `sessions.manage` | deny | 改名/置顶/删除/清队列 |
+| `sessions.abort` | deny | 中止回合 |
+| `agents.list` | allow | agent 目录 |
+| `agents.select` | deny | 新建会话时绑定/切换 agent |
+| `agents.manage` | deny | 增删改 agent |
+| `projects.list` | allow | 项目/工作区列表 |
+| `projects.select` | deny | 切换项目（决定 cwd） |
+| `projects.add` | deny | 注册新 root（= 变相任意路径读写） |
+| `projects.remove` | deny | 移除 root |
+| `files.read` | allow | 树/正文/搜索/二进制 |
+| `files.write` | deny | 写文件 |
+| `files.upload` | deny | 上传 |
+| `pty.open` | deny | 交互式终端（等价于 ssh 进来） |
+| `shell.jobs` | deny | 后台 `!cmd` |
+| `git.read` | allow | git 只读 |
+| `git.write` | deny | stage/unstage/discard |
+| `media.generate` | deny | 生成媒体 |
+| `questions.answer` | allow | 回答/读取决策卡 |
+| `permissions.approve` | deny | 批准权限请求（访客不能批自己） |
+| `settings.read` | deny | 读 config/模型目录 |
+| `settings.write` | deny | 写 config |
+| `providers.manage` | deny | provider 增删改/测试 |
+| `mcp.manage` | deny | MCP server 管理 |
+| `imports.run` | deny | 导入 |
+| `pairing.manage` | deny | 配对/中继管理 |
+| `restart` | deny | 重启服务 |
+| `insights.read` | deny | 洞察看板 |
+| `workspaces.manage` | deny | 工作区管理 |
+| `info.read` | **allow** | `GET /api/info`：客户端启动第一步（能力位/版本/health） |
+| `guest.policy` | deny | 策略 API 自身（host-only） |
+
+`ask` 默认空；host 可把任一项改成 `ask`（走 host-only 审批，T804）。
+`pty.open`、`files.write`、`sessions.create`、`projects.add`、`permissions.approve`
+默认全 `deny`。
 
 ### 43.4 路由 → 能力位（唯一事实来源）
 
-实现为 `guest_policy.ROUTE_RULES`（dict/正则表）+ 单测逐条断言。**未在表里的 `/api/**`
+实现为 `guest_policy.ROUTE_RULES`（正则表）+ 参数化单测逐条断言。**未在表里的 `/api/**`
 一律 deny（白名单，不是黑名单）**。
+
+> 本表只回答「访客能不能用这个接口」。**行级数据范围**（能不能看到别的项目/越界的会话、
+> 检索命中是否越权、收藏是否跨项目）由 T803 负责；这里不写第二套过滤，避免两处规则漂移。
+> `/api/search` 与 `/api/favorites*` 因此挂在 `sessions.read` 下按「会话类只读」放行。
 
 | 方法 / 路径 | 能力位 |
 | --- | --- |
+| `GET /api/info` | `info.read` |
 | `GET /api/sessions` | `sessions.list` |
 | `GET /api/sessions/{id}` | `sessions.read` |
 | `POST /api/sessions` | `sessions.create` **且** `projects.select` / `agents.select` 均非 deny |
@@ -2042,7 +2073,9 @@ agent 3：`agents.list` `agents.select` `agents.manage`
 | `POST /api/sessions/{id}/messages`、`/prompt` | `sessions.prompt` |
 | `POST /api/sessions/{id}/abort` | `sessions.abort` |
 | `* /api/sessions/{id}/queue*` | `sessions.prompt` |
-| `GET /api/agents`、`/api/agents/{id}` | `agents.list` |
+| `GET /api/search`、`/api/search/recent` | `sessions.read` |
+| `GET/POST/DELETE /api/favorites*` | `sessions.read` |
+| `GET /api/agents`、`/api/agents/{id}`、`/api/agents/presets` | `agents.list` |
 | `POST/PATCH/DELETE /api/agents*` | `agents.manage` |
 | `POST /api/agents/{id}/sessions` | `sessions.create` |
 | `GET /api/projects`、`/api/workspaces` | `projects.list` |
@@ -2053,7 +2086,7 @@ agent 3：`agents.list` `agents.select` `agents.manage`
 | `POST /api/uploads` | `files.upload` |
 | WS `pty.open/input/resize/close` | `pty.open` |
 | `* /api/shell/jobs*` | `shell.jobs` |
-| `GET /api/git/{probe,status,diff,branch}` | `git.read` |
+| `GET /api/git/{probe,status,diff}` | `git.read` |
 | `POST /api/git/{stage,unstage,discard}` | `git.write` |
 | `* /api/media/*` | `media.generate` |
 | `GET/POST /api/questions*` | `questions.answer` |
@@ -2066,7 +2099,7 @@ agent 3：`agents.list` `agents.select` `agents.manage`
 | `* /api/relay/*` | `pairing.manage` |
 | `* /api/restart*`、`/api/service*` | `restart` |
 | `* /api/insights/*` | `insights.read` |
-| 其它 `/api/**`（含 `/api/info`、`/api/settings`、`/api/search`、`/api/favorites` 等） | **deny** |
+| 其它 `/api/**`（含 `/api/settings`、`/api/logs`、`/api/skills`、`/api/identity`、`/api/browse`、`/api/local-workspaces` 等） | **deny** |
 
 ### 43.5 三处判定闸门
 
