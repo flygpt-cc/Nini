@@ -4238,6 +4238,15 @@ class SessionsScreen(KeymapDialog):
     by local calendar day exactly like Web/mobile, and filters on title, project
     name and id. Deleting happens in place (confirm dialog on top) so the list
     keeps its scroll position.
+
+    **Scope (T444).** Opening the switcher always spans *every* project, even
+    when ``/project X`` filters the sidebar. That is a different scope from the
+    sidebar's list, so it has its own cursor: the app passes a ``loader`` that
+    always asks for the unfiltered page (see ``NiniTUIApp._load_picker_page``)
+    and, when the store's page was loaded inside a filter, ``initial_fetch=True``
+    instead of seeding rows/cursor from that page. A cursor issued inside one
+    scope must never be replayed in the other — the ``scope``/``scope_note``
+    strings only label what the panel is showing.
     """
 
     allow_delete = True
@@ -4270,6 +4279,9 @@ class SessionsScreen(KeymapDialog):
         border: solid $nini-brand;
         padding: 1 2;
     }
+    #sessions-head { height: 1; }
+    #sessions-title { height: 1; width: 1fr; }
+    #sessions-scope { height: 1; width: auto; text-align: right; }
     #sessions-query { height: 1; margin-bottom: 1; border: none; background: $nini-overlay; }
     #sessions-list { height: auto; max-height: 20; background: $nini-overlay; }
     #sessions-status { height: auto; }
@@ -4297,6 +4309,9 @@ class SessionsScreen(KeymapDialog):
         has_more: bool = False,
         cursor: str | None = None,
         now: Any = None,
+        scope: str | None = None,
+        scope_note: str = "",
+        initial_fetch: bool = False,
     ) -> None:
         super().__init__()
         self._active = active
@@ -4304,6 +4319,16 @@ class SessionsScreen(KeymapDialog):
         self._deleter = deleter
         self._child_loader = child_loader
         self._now = now
+        #: Project name when the panel is scoped to one project, ``None`` for
+        #: "every project" (the T444 default — see the class docstring).
+        self._scope = scope
+        #: A second, fainter clause after the scope (e.g. "sidebar still
+        #: filtered by X"), so the two scopes never look like a contradiction.
+        self._scope_note = scope_note
+        #: The picker's own first page has not been fetched yet: the seeded rows
+        #: came from another scope (or there were none), so the timeline starts
+        #: empty and asks the loader for page one on mount.
+        self._initial_fetch = bool(initial_fetch) and loader is not None
         self.timeline = SessionTimeline(sessions, has_more=has_more, cursor=cursor)
         self._loading = False
         self._load_pending = False
@@ -4324,11 +4349,33 @@ class SessionsScreen(KeymapDialog):
     # -- layout ----------------------------------------------------------
     def compose(self) -> ComposeResult:
         with Vertical(id="sessions-box"):
-            yield Static(Text(t("tui.sessions.title"), style=f"bold {pal.BRAND}"))
+            with Horizontal(id="sessions-head"):
+                yield Static(
+                    Text(t("tui.sessions.title"), style=f"bold {pal.BRAND}"), id="sessions-title"
+                )
+                yield Static(self._scope_label(), id="sessions-scope")
             yield Input(placeholder=t("tui.sessions.search"), id="sessions-query")
             yield TimelineOptionList(id="sessions-list")
             yield Static(Text(""), id="sessions-status")
             yield Static(Text(t("tui.sessions.hint"), style=pal.MUTED), id="sessions-hint")
+
+    def _scope_label(self) -> Text:
+        """What the panel is showing (``全部项目`` / ``项目 X``) — never inferred.
+
+        The label is painted from the caller's ``scope`` (not from the rows), so
+        a page that happens to hold only one project's rows can never make the
+        panel claim a narrower scope than the cursor it is walking.
+        """
+
+        text = Text(
+            t("tui.sessions.scope.project", name=self._scope)
+            if self._scope
+            else t("tui.sessions.scope.all"),
+            style=pal.MUTED,
+        )
+        if self._scope_note:
+            text.append(f" · {self._scope_note}", style=pal.FAINT)
+        return text
 
     def on_dialog_mount(self) -> None:
         options = self.query_one("#sessions-list", TimelineOptionList)
@@ -4342,12 +4389,23 @@ class SessionsScreen(KeymapDialog):
         }
         self._refresh_list()
         options.focus()
+        if self._initial_fetch:
+            # Page one of the picker's own scope. It is started directly (not
+            # through ``_start_load``) because the timeline is still empty: the
+            # ``has_more`` flag below means "there is a page to ask for", and
+            # the response replaces it with the service's own answer.
+            self._initial_fetch = False
+            self._load_pending = True
+            self.run_worker(
+                self._load_more(for_search=False), name="sessions-page", group="sessions"
+            )
 
     def relocalize(self) -> None:
         """A ``/lang`` switch while the panel is open: recompute every label."""
 
         try:
             self.query_one("#sessions-query", Input).placeholder = t("tui.sessions.search")
+            self.query_one("#sessions-scope", Static).update(self._scope_label())
             self.query_one("#sessions-hint", Static).update(
                 Text(t("tui.sessions.hint"), style=pal.MUTED)
             )
@@ -4520,13 +4578,14 @@ class SessionsScreen(KeymapDialog):
                 ident=self.RETRY_ID,
                 style=pal.ERR,
             )
-        elif self._loading:
-            self._sentinel(
-                t("tui.sessions.searchingOlder") if searchable else t("tui.sessions.loadingMore"),
-                ident=self.LOADING_ID,
-                style=pal.MUTED,
-                disabled=True,
-            )
+        elif self._loading or self._initial_fetch:
+            if searchable:
+                label = t("tui.sessions.searchingOlder")
+            elif self.timeline.loaded_count():
+                label = t("tui.sessions.loadingMore")
+            else:
+                label = t("tui.sessions.loadingFirst")
+            self._sentinel(label, ident=self.LOADING_ID, style=pal.MUTED, disabled=True)
         elif self.timeline.has_more and self._loader is not None:
             if searchable:
                 if self._search_pages >= self.MAX_SEARCH_PAGES:
@@ -4548,6 +4607,7 @@ class SessionsScreen(KeymapDialog):
         if (
             rows == 0
             and not self._loading
+            and not self._initial_fetch
             and not self.timeline.error
             and not self.timeline.has_more
         ):
@@ -4569,6 +4629,11 @@ class SessionsScreen(KeymapDialog):
             status.update(Text(t("tui.sessions.noMatch"), style=pal.MUTED))
             return
         loaded = self.timeline.loaded_count()
+        if not loaded and (self._loading or self._initial_fetch):
+            # Nothing loaded yet and page one is on its way: the loading row
+            # already says so; "0 个会话" would read like an empty archive.
+            status.update(Text(""))
+            return
         status.update(Text(t("tui.sessions.count", loaded=loaded), style=pal.FAINT))
 
     def _restore(
@@ -4859,6 +4924,7 @@ class SessionsScreen(KeymapDialog):
                     parent_id=parent_id,
                     parent_title=title,
                     label=info.label,
+                    cwd=(parent.cwd or "") if parent is not None else "",
                 )
             )
             return
@@ -4892,10 +4958,11 @@ class SessionsScreen(KeymapDialog):
                     parent_id=row.parent_id,
                     parent_title=(parent.title if parent is not None else "") or "",
                     label=row.label or row.title or "subagent",
+                    cwd=row.cwd or "",
                 )
             )
             return
-        self.finish(SessionChoice("switch", option_id))
+        self.finish(SessionChoice("switch", option_id, cwd=(row.cwd or "") if row else ""))
 
     def action_dialog_delete(self) -> None:
         # `ctrl+d` while the search box has focus is Input's "delete right";
@@ -4958,6 +5025,10 @@ class SessionChoice:
     parent_id: str | None = None
     parent_title: str = ""
     label: str = ""
+    #: The picked row's ``cwd``. The panel spans every project (T444), so the app
+    #: needs it to align ``/project`` with the session the reader actually chose
+    #: — resolved from here, never re-fetched or guessed from the title.
+    cwd: str = ""
 
 
 class ConfirmScreen(KeymapDialog):

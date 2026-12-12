@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 import pytest
+from nini_cli import i18n
 from nini_cli.i18n import t
 from nini_cli.tui.client import NiniClientAdapter
 from nini_cli.tui.models import SessionData
@@ -34,7 +35,7 @@ from nini_cli.tui.store import TuiStore
 from nini_cli.tui.widgets import ConfirmScreen, SessionsScreen, TimelineOptionList
 from nini_client import NiniClient
 from test_tui_app import FakeClient, settle, tui
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
 FIXED_NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
 
@@ -599,3 +600,121 @@ async def test_run_shell_maps_root_not_allowed_to_the_hint(respx_mock) -> None:
             await client.run_shell("ls", cwd="/tmp/gone")
     assert caught.value.hint == "nini workspace add /tmp/gone"
     assert caught.value.path == "/tmp/gone"
+
+
+# --------------------------------------------------------------- T444: scope
+def scope_text(screen: SessionsScreen) -> str:
+    return str(screen.query_one("#sessions-scope", Static).render())
+
+
+@pytest.mark.asyncio
+async def test_scope_line_names_all_projects_and_a_project() -> None:
+    """The panel's range hint is painted from its scope, in both languages."""
+
+    rows = [session(1)]
+    async with tui(PagedSessions(total=0), open_first=False) as (app, pilot):
+        all_scope = SessionsScreen(rows, None, now=lambda: FIXED_NOW)
+        app.push_screen(all_scope)
+        await pilot.pause()
+        assert scope_text(all_scope) == t("tui.sessions.scope.all")
+
+        # A project-scoped panel names the project (the i18n key the app will
+        # pass once a caller opens the picker inside one project).
+        scoped = SessionsScreen(rows, None, now=lambda: FIXED_NOW, scope="nini-6a44f17c")
+        app.push_screen(scoped)
+        await pilot.pause()
+        assert scope_text(scoped) == t("tui.sessions.scope.project", name="nini-6a44f17c")
+
+        try:
+            i18n.set_language("en", source=i18n.SOURCE_RUNTIME)
+            scoped.relocalize()
+            all_scope.relocalize()
+            await pilot.pause()
+            assert scope_text(scoped) == "Project nini-6a44f17c"
+            assert scope_text(all_scope) == "All projects"
+        finally:
+            i18n.clear_language()
+
+
+@pytest.mark.asyncio
+async def test_scope_line_names_the_sidebar_filter_while_the_panel_spans_all() -> None:
+    rows = [session(1)]
+    async with tui(PagedSessions(total=0), open_first=False) as (app, pilot):
+        screen = SessionsScreen(
+            rows,
+            None,
+            now=lambda: FIXED_NOW,
+            scope_note=t("tui.sessions.scope.sidebarNote", name="nini-6a44f17c"),
+        )
+        app.push_screen(screen)
+        await pilot.pause()
+        line = scope_text(screen)
+        assert line.startswith(t("tui.sessions.scope.all"))
+        assert "nini-6a44f17c" in line
+
+
+@pytest.mark.asyncio
+async def test_initial_fetch_loads_page_one_instead_of_showing_empty() -> None:
+    """Opened outside the store's scope, the panel asks for its own page one."""
+
+    calls: list[str | None] = []
+
+    async def loader(before: str | None) -> SessionPage:
+        calls.append(before)
+        return SessionPage(items=[session(1), session(2)], has_more=False)
+
+    async with tui(PagedSessions(total=0), open_first=False) as (app, pilot):
+        screen = SessionsScreen(
+            [],
+            None,
+            loader=loader,
+            has_more=True,
+            initial_fetch=True,
+            now=lambda: FIXED_NOW,
+        )
+        app.push_screen(screen)
+        await pilot.pause()
+        await settle(pilot, 0.15)
+
+        assert calls == [None]
+        assert [row.id for row in screen.timeline.rows] == ["ses_001", "ses_002"]
+        assert screen.EMPTY_ID not in option_ids(screen)
+        assert screen.LOAD_MORE_ID not in option_ids(screen)
+
+
+@pytest.mark.asyncio
+async def test_opening_a_cold_session_keeps_the_pump_responsive() -> None:
+    """The dialog callback is sync; the snapshot fetch runs in a worker (T444).
+
+    Textual runs a screen's result callback *on the message pump*
+    (``Screen.dismiss`` → ``ResultCallback.__call__`` → ``requester.call_next``
+    → ``_flush_next_callbacks`` → ``await invoke(...)``).  If that callback
+    awaited the snapshot, every key, click and repaint would stall until the
+    page landed — ``docs/TUI.md`` forbids exactly that ("HTTP 在事件循环的
+    worker 里 await，点击处理本身没有同步重活").  So: pick a cold session whose
+    snapshot is slow, then type — the character must be handled **while** the
+    page is still in flight.
+    """
+
+    client = PagedSessions(total=5)
+    client.snapshot_delay = 0.6
+    async with tui(client, open_first=False) as (app, pilot):
+        screen = await open_picker(app, pilot)
+        screen.select("ses_001")
+        await pilot.pause()
+
+        # The dialog is already gone (the callback only scheduled a worker) and
+        # the transcript has not landed: the pump is the only thing that runs.
+        assert app.screen is not screen
+        assert not app.store.has_transcript("ses_001")
+        # Closing a modal hands the keyboard back (`finish` → call_after_refresh),
+        # exactly like a real pick.
+        assert app.prompt.has_focus
+
+        await pilot.press("x")
+        assert "x" in app.prompt.text
+        assert not app.store.has_transcript("ses_001")
+
+        await settle(pilot, 0.7)
+        assert app.store.active_session == "ses_001"
+        assert app.store.has_transcript("ses_001")

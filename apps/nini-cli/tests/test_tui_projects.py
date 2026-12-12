@@ -29,9 +29,9 @@ from nini_cli.i18n import t
 from nini_cli.tui.app import NiniTUIApp
 from nini_cli.tui.keymap import Keymap
 from nini_cli.tui.session_timeline import SessionPage
-from nini_cli.tui.widgets import ProjectsScreen
+from nini_cli.tui.widgets import ProjectsScreen, SessionsScreen
 from test_tui_app import FakeClient, settle
-from textual.widgets import OptionList
+from textual.widgets import OptionList, Static
 
 pytestmark = pytest.mark.asyncio
 
@@ -56,12 +56,15 @@ PROJECTS: list[dict[str, Any]] = [
 
 
 def rows_for(project_id: str, count: int) -> list[dict[str, Any]]:
+    # The `cwd` is what the picker's cross-project alignment resolves against
+    # (T444): a row files under the project whose root contains it.
+    root = "/Users/me/nini" if project_id.startswith("6a44") else "/Users/me/web"
     return [
         {
             "id": f"ses_{project_id}_{index}",
             "title": f"{project_id} 会话 {index}",
             "status": "idle",
-            "cwd": "/Users/me",
+            "cwd": root,
             "updated_at": f"2026-12-07T0{index}:00:00Z",
         }
         for index in range(count)
@@ -353,3 +356,175 @@ async def test_project_term_matches_name_id_prefix_and_path(term: str) -> None:
 
         assert app.project_filter_id() == "6a44f17c0000"
         assert client.page_calls[-1]["project"] == "6a44f17c0000"
+
+
+# ------------------------------------- T444: picker spans every project
+def scope_text(screen: SessionsScreen) -> str:
+    return str(screen.query_one("#sessions-scope", Static).render())
+
+
+async def test_picker_spans_every_project_when_one_is_filtered() -> None:
+    """`/project A` scopes the sidebar, never the switcher (T444).
+
+    The important half is the cursor: page one of the picker is requested
+    **without** `project=` (the store's page and cursor were issued inside the
+    filter, so seeding them would splice two scopes), while the sidebar's own
+    reader keeps sending its filter on every page.
+    """
+
+    client = ProjectClient()
+    async with project_tui(client) as (app, pilot):
+        await run_slash(app, pilot, "/project 6a44f17c0000")
+        client.page_calls.clear()
+
+        app._open_sessions()
+        await settle(pilot, 0.25)
+        screen = app.screen
+        assert isinstance(screen, SessionsScreen)
+        # Its own page one: no `project` keyword at all (not even project=None).
+        assert client.page_calls == [
+            {"limit": 30, "before": None, "project": None, "project_kwarg": False}
+        ]
+        # Both projects' rows are in the panel…
+        assert {row.id for row in screen.timeline.rows} == {
+            "ses_6a44f17c0000_0",
+            "ses_6a44f17c0000_1",
+            "ses_6a44f17c0000_2",
+            "ses_0b12cd340000_0",
+        }
+        # …and the scope line says so, while naming the sidebar's own filter.
+        line = scope_text(screen)
+        assert t("tui.sessions.scope.all") in line
+        assert t("tui.sessions.scope.sidebarNote", name="nini-6a44f17c") in line
+
+        # The sidebar's list is untouched by opening the panel.
+        assert set(app.store.session_order) == {
+            "ses_6a44f17c0000_0",
+            "ses_6a44f17c0000_1",
+            "ses_6a44f17c0000_2",
+        }
+
+        # Picker continuations stay in the picker's scope…
+        await screen._loader("picker-cursor-9")
+        assert client.page_calls[-1] == {
+            "limit": 30,
+            "before": "picker-cursor-9",
+            "project": None,
+            "project_kwarg": False,
+        }
+        # …and the sidebar's reader still carries the filter on its next page.
+        await app._load_session_page("sidebar-cursor-7")
+        assert client.page_calls[-1]["project"] == "6a44f17c0000"
+        assert client.page_calls[-1]["before"] == "sidebar-cursor-7"
+        # Two scopes, two cursors: neither request ever reused the other's.
+        assert [call["project"] for call in client.page_calls] == [
+            None,
+            None,
+            "6a44f17c0000",
+        ]
+
+
+async def test_picker_without_a_filter_reuses_the_store_page() -> None:
+    """No filter → the store's page *is* page one of the picker's scope."""
+
+    client = ProjectClient()
+    async with project_tui(client) as (app, pilot):
+        client.page_calls.clear()
+        cursor = app.store.sessions_cursor
+        app._open_sessions()
+        await settle(pilot, 0.2)
+        screen = app.screen
+        assert isinstance(screen, SessionsScreen)
+        # No request: the startup page is already the all-projects page one.
+        assert client.page_calls == []
+        assert screen.timeline.cursor == cursor
+        assert [row.id for row in screen.timeline.rows] == app.store.session_order
+        assert screen.timeline.has_more == app.store.sessions_has_more
+        assert scope_text(screen) == t("tui.sessions.scope.all")
+
+
+# ------------------------------------- T444: picking a foreign session
+async def test_picking_another_projects_session_aligns_the_project() -> None:
+    """The panel spans every project, so a pick can be foreign to the filter.
+
+    One daemon serves every project (`?project=` filters the list, the snapshot
+    route has no project at all), so the session opens on the same connection —
+    what must move is the sidebar's context: it is aligned to that session's
+    project (never left highlighting the old one) and the status row says so.
+    """
+
+    client = ProjectClient()
+    async with project_tui(client) as (app, pilot):
+        await run_slash(app, pilot, "/project 6a44f17c0000")
+        app._open_sessions()
+        await settle(pilot, 0.25)
+        screen = app.screen
+        assert isinstance(screen, SessionsScreen)
+
+        screen.select("ses_0b12cd340000_0")
+        await settle(pilot, 0.35)
+
+        # The context moved to the session's project, not to "all projects".
+        assert app.project_filter_id() == "0b12cd340000"
+        assert t("tui.project.filter", name="web-0b12cd34") in app.status_bar.plain_text
+        assert app.store.active_session == "ses_0b12cd340000_0"
+        # The transcript really loaded — not a silent blank pane.
+        assert app.store.has_transcript("ses_0b12cd340000_0")
+        assert t("tui.project.switched", name="web-0b12cd34") in "\n".join(notices(app))
+        # The sidebar's list is now that project's page one.
+        assert set(app.store.session_order) == {"ses_0b12cd340000_0"}
+        assert app._sidebar_root() == "/Users/me/web"
+
+
+async def test_picking_a_session_of_the_filtered_project_changes_nothing() -> None:
+    """The common case costs nothing: same project → no lookup, no reload."""
+
+    client = ProjectClient()
+    async with project_tui(client) as (app, pilot):
+        await run_slash(app, pilot, "/project 6a44f17c0000")
+        app._open_sessions()
+        await settle(pilot, 0.25)
+        screen = app.screen
+        assert isinstance(screen, SessionsScreen)
+        client.project_calls = 0
+        client.page_calls.clear()
+
+        screen.select("ses_6a44f17c0000_1")
+        await settle(pilot, 0.3)
+
+        assert app.project_filter_id() == "6a44f17c0000"
+        # No `GET /api/projects`, no page reload: the filter already holds it.
+        assert client.project_calls == 0
+        assert client.page_calls == []
+        assert app.store.active_session == "ses_6a44f17c0000_1"
+        assert app.store.has_transcript("ses_6a44f17c0000_1")
+
+
+async def test_picking_a_session_without_a_project_falls_back_to_all() -> None:
+    """An unresolvable `cwd` falls back to 全部项目 and says why (no guessing)."""
+
+    client = ProjectClient()
+    orphan = {
+        "id": "ses_orphan_0",
+        "title": "no project",
+        "status": "idle",
+        "cwd": "/tmp/nowhere",
+        "updated_at": "2026-12-07T09:30:00Z",
+    }
+    # The page list and the snapshot list are separate copies in the double.
+    client.all_rows.append(orphan)
+    client.sessions.append(dict(orphan))
+    async with project_tui(client) as (app, pilot):
+        await run_slash(app, pilot, "/project 6a44f17c0000")
+        app._open_sessions()
+        await settle(pilot, 0.25)
+        screen = app.screen
+        assert isinstance(screen, SessionsScreen)
+
+        screen.select("ses_orphan_0")
+        await settle(pilot, 0.35)
+
+        assert app.project_filter_id() is None
+        assert t("tui.project.filter", name=t("tui.project.all")) in app.status_bar.plain_text
+        assert t("tui.sessions.scopeFellBack") in "\n".join(notices(app))
+        assert app.store.active_session == "ses_orphan_0"

@@ -373,6 +373,20 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     # startup page. Copy mirrors Web/mobile (session.group.*) so the three clients
     # read the same.
     "tui.sessions.title": ("切换会话", "Sessions"),
+    # -- scope line (T444): the picker always spans **all** projects, even when
+    # `/project X` filters the sidebar; the label says what the panel is showing
+    # and, when a filter is on, that the sidebar keeps its own scope.
+    "tui.sessions.scope.all": ("全部项目", "All projects"),
+    "tui.sessions.scope.project": ("项目 {name}", "Project {name}"),
+    "tui.sessions.scope.sidebarNote": (
+        "侧栏仍按项目筛选：{name}",
+        "sidebar still filtered by {name}",
+    ),
+    "tui.sessions.scopeFellBack": (
+        "无法确定该会话所属项目，已改为显示全部项目",
+        "Could not tell which project that session belongs to; showing all projects",
+    ),
+    "tui.sessions.loadingFirst": ("正在读取会话…", "Loading sessions…"),
     "tui.sessions.search": ("搜索标题 / 项目 / id", "Filter by title / project / id"),
     "tui.sessions.hint": (
         "enter 打开 · tab 子代理 · / 搜索 · ctrl+d 删除 · esc 关闭",

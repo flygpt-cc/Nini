@@ -62,7 +62,7 @@ from nini_cli.tui.models import Change, PermissionEntry, SessionData, SubagentCh
 from nini_cli.tui.pointer import PointerCursor
 from nini_cli.tui.pointer_targets import target_at
 from nini_cli.tui.render import flatten_tree
-from nini_cli.tui.session_timeline import SessionPage
+from nini_cli.tui.session_timeline import SessionPage, is_within
 from nini_cli.tui.status_line import FRAME_MS, StatusKeys
 from nini_cli.tui.store import TuiStore, env_max_iterations, shell_header
 from nini_cli.tui.stream import EventPump
@@ -1980,18 +1980,28 @@ class NiniTUIApp(App[None]):
         self._open_sessions()
 
     def _open_sessions(self) -> None:
-        """Open the session timeline (one entry point for ``<leader>l`` and ``/sessions``)."""
+        """Open the session timeline (one entry point for ``<leader>l`` and ``/sessions``).
+
+        The picker **always spans every project** (T444): ``/project X`` filters
+        the sidebar's list, not this panel, so a reader can find and open any
+        past conversation without clearing the filter first.  That is a second
+        scope with its own cursor, which is why the seed and the loader are
+        chosen together:
+
+        * no filter — the store's page *is* the all-projects page one, so it is
+          seed and cursor verbatim (opening the panel still costs no request);
+        * filter active — the store's rows and ``sessions_cursor`` were issued
+          *inside* that filter; seeding them here and then asking the service
+          for the next page without ``project=`` would splice two scopes.  The
+          panel therefore starts empty and fetches page one of its own scope
+          (``_load_picker_page``), labelled by the scope line.
+        """
 
         if self._modal_open():
             return
-        rows = [
-            self.store.sessions[sid]
-            for sid in self.store.session_order
-            if sid in self.store.sessions
-        ]
         client = self._client
         loader = (
-            self._load_session_page
+            self._load_picker_page
             if client is not None and supports(client, "page_sessions")
             else None
         )
@@ -2005,6 +2015,16 @@ class NiniTUIApp(App[None]):
             if client is not None and supports(client, "session_children")
             else None
         )
+        filtered = self.project_filter_id() is not None and loader is not None
+        rows = (
+            []
+            if filtered
+            else [
+                self.store.sessions[sid]
+                for sid in self.store.session_order
+                if sid in self.store.sessions
+            ]
+        )
         self.push_screen(
             SessionsScreen(
                 rows,
@@ -2012,18 +2032,39 @@ class NiniTUIApp(App[None]):
                 loader=loader,
                 deleter=deleter,
                 child_loader=child_loader,
-                has_more=self.store.sessions_has_more,
-                cursor=self.store.sessions_cursor,
+                # Inside a filter the seeded page is page one of *another*
+                # scope: the panel must ask for its own page one instead.
+                has_more=True if filtered else self.store.sessions_has_more,
+                cursor=None if filtered else self.store.sessions_cursor,
+                initial_fetch=filtered,
+                scope=None,
+                scope_note=self._picker_scope_note(),
             ),
             self._session_result,
         )
 
+    def _picker_scope_note(self) -> str:
+        """The faint clause after ``全部项目`` while ``/project`` is on.
+
+        The two scopes (panel: everything, sidebar: one project) are both
+        correct but can look contradictory; naming the sidebar's filter here is
+        what stops the reader from thinking the panel forgot the filter.
+        """
+
+        if not self.project_filter:
+            return ""
+        return t("tui.sessions.scope.sidebarNote", name=self._filter_label())
+
     async def _load_session_page(self, before: str | None) -> SessionPage:
-        """One ``GET /api/sessions?before=<cursor>`` page for the picker.
+        """One ``GET /api/sessions?before=<cursor>`` page for the sidebar's list.
 
         Scoped to the active ``/project`` filter: paging without it would walk
         the machine-wide list from a cursor the service issued for one project,
         i.e. silently switch scopes mid-scroll.
+
+        The **session picker does not use this reader** — it uses
+        :meth:`_load_picker_page`, whose scope is always "every project".  The
+        two cursors are scope-bound and are never interchanged (T444).
         """
 
         client = self._ensure_client()
@@ -2040,6 +2081,28 @@ class NiniTUIApp(App[None]):
             self._refresh_all(force=True)
         else:
             self._consume_project_notice()
+        return self._session_page_of(payload)
+
+    async def _load_picker_page(self, before: str | None) -> SessionPage:
+        """One page for the **session picker**: always every project.
+
+        The picker's scope is not the sidebar's: it never carries ``project=``,
+        so both its rows and its cursor live in the machine-wide list.  A cursor
+        returned here must not be handed to :meth:`_load_session_page` (which
+        adds the filter) and vice versa — the service issued each one *inside*
+        one scope, and mixing them splices two lists together.
+        """
+
+        client = self._ensure_client()
+        if not supports(client, "page_sessions"):
+            return SessionPage(items=[], has_more=False)
+        payload = await self._page_sessions(before, all_projects=True)
+        return self._session_page_of(payload)
+
+    @staticmethod
+    def _session_page_of(payload: dict[str, Any]) -> SessionPage:
+        """One wire page → :class:`SessionPage` (tolerant of missing keys)."""
+
         cursor = payload.get("next_before")
         return SessionPage(
             items=_wire_sessions(payload.get("items")),
@@ -2064,13 +2127,20 @@ class NiniTUIApp(App[None]):
             # back to the welcome pane instead of showing a stale conversation.
             self.store.active_session = None
 
-    async def _page_sessions(self, before: str | None = None) -> dict[str, Any]:
+    async def _page_sessions(
+        self, before: str | None = None, *, all_projects: bool = False
+    ) -> dict[str, Any]:
         """One session page, scoped to the active ``/project`` filter.
 
         The filter travels as the ``project`` keyword on **every** page (first
         page and ``before=`` continuations alike) — the service's cursor is
         issued *inside* the filter, so a later page without it would resume the
         machine-wide list from a project cursor and splice two scopes together.
+
+        ``all_projects=True`` is the session picker's scope (T444): never send
+        ``project=``, whatever the sidebar filter is.  It is a **separate**
+        scope with its own cursors; a ``before=`` value must have been issued by
+        the same scope (see :meth:`_load_picker_page`).
 
         A ``404 project_not_found`` means the project was deleted while we were
         looking at it: the filter drops back to "all projects" and the page is
@@ -2087,7 +2157,7 @@ class NiniTUIApp(App[None]):
                 "has_more": False,
                 "next_before": None,
             }
-        project = self.project_filter_id()
+        project = None if all_projects else self.project_filter_id()
         kwargs: dict[str, Any] = {"limit": SESSION_LIST_LIMIT}
         if before:
             kwargs["before"] = before
@@ -3665,26 +3735,113 @@ class NiniTUIApp(App[None]):
         self.prompt.focus()
 
     def _session_result(self, result: SessionChoice | None) -> None:
+        """Dialog callback — **synchronous**, by design (docs/TUI.md: 点击处理没有同步重活).
+
+        Textual runs a screen's result callback on the message pump
+        (``Screen.dismiss`` → ``ResultCallback`` → ``requester.call_next`` →
+        ``_flush_next_callbacks`` → ``await invoke(...)``): anything awaited here
+        blocks every key, click and repaint until it returns.  So this method
+        only builds strings and starts a worker; the alignment and the
+        ``snapshot?limit=50`` both happen inside that worker.
+
+        Deleting happens inside the panel (confirm dialog on top, row removed in
+        place); the dialog only ever reports a session to open.  The panel spans
+        **every** project (T444), so the pick may be foreign to the active
+        ``/project`` filter — see :meth:`_align_project_for`.
+        """
+
         if result is None:
             self.prompt.focus()
             return
-        # Deleting happens inside the panel (confirm dialog on top, row removed
-        # in place); the dialog only ever reports a session to open.
         if result.readonly:
             crumb = (
                 f"{result.parent_title} › {result.label}" if result.parent_title else result.label
             )
-            self.run_worker(
-                self.open_session(
-                    result.session_id,
-                    readonly=True,
-                    breadcrumb=crumb,
-                    parent_id=result.parent_id,
-                ),
-                name="session",
-            )
+            self.run_worker(self._open_readonly(result, crumb), name="session")
             return
-        self.run_worker(self._switch_session(result.session_id), name="session")
+        self.run_worker(self._open_picked(result), name="session")
+
+    async def _open_picked(self, result: SessionChoice) -> None:
+        """Align the project context, then open — as one worker, never on the pump."""
+
+        await self._align_project_for(result.cwd)
+        await self._switch_session(result.session_id)
+
+    async def _open_readonly(self, result: SessionChoice, crumb: str) -> None:
+        """A subagent opens read-only; its worker aligns the project too."""
+
+        await self._align_project_for(result.cwd)
+        await self.open_session(
+            result.session_id,
+            readonly=True,
+            breadcrumb=crumb,
+            parent_id=result.parent_id,
+        )
+
+    async def _align_project_for(self, cwd: str) -> None:
+        """Move the ``/project`` context onto the project a picked session belongs to.
+
+        One daemon serves every project on the machine (``GET /api/sessions``
+        takes ``?project=``; ``GET /api/sessions/{id}/snapshot`` takes none —
+        ``apps/nini-service/nini_service/routes.py:1586`` / ``:2315``), so a
+        foreign session opens over the same connection.  What has to move is
+        *our* context: the sidebar highlights the filter's project and the status
+        row names it, so leaving the old filter on would point at a project the
+        open transcript is not part of.
+
+        Policy — deliberately only these outcomes:
+
+        * no filter active — nothing to do, every project is already included;
+        * the pick's ``cwd`` already sits under the filtered root — nothing to
+          do either, and no request is spent proving it;
+        * the session resolves to another project row (its ``cwd`` sits under
+          that root) — switch the filter to it; the page-one reload that follows
+          is the same one ``/project`` does, so the sidebar stays consistent;
+        * it does not resolve — fall back to 全部项目 and say why.  Guessing a
+          project, or silently keeping the old highlight, is not an option.
+
+        A session from **another workspace** cannot reach this point: workspaces
+        are separate ``NINI_HOME`` profiles with their own daemon and token
+        (``apps/nini-cli/nini_cli/commands/workspace.py:1``), so their sessions
+        are not in this connection's list at all.
+        """
+
+        if self.project_filter_id() is None:
+            return
+        root = self._project_path()
+        if root and cwd.strip() and is_within(cwd, root):
+            # The pick is already inside the filtered project: nothing moves,
+            # and no request is spent proving what `cwd` already says.
+            return
+        target = await self._project_row_for_cwd(cwd)
+        if target is not None and str(target.get("id") or "") == self.project_filter_id():
+            return
+        await self._set_project_filter(target)
+        if target is None:
+            self.store.add_system_message("· " + t("tui.sessions.scopeFellBack"))
+        self._refresh_all(force=True)
+
+    async def _project_row_for_cwd(self, cwd: str) -> dict[str, Any] | None:
+        """The project row whose root contains ``cwd`` (the most specific one).
+
+        ``GET /api/projects`` is the only authority here — the same table
+        ``/project`` resolves ids against.  A broken list reads as "unknown"
+        (the caller then falls back to 全部项目) instead of a guessed row.
+        """
+
+        if not cwd.strip():
+            return None
+        try:
+            rows = await self._project_rows()
+        except Exception:  # noqa: BLE001 — unknown beats a wrong project
+            rows = list(self._project_cache)
+        best: dict[str, Any] | None = None
+        best_len = -1
+        for row in rows:
+            path = str(row.get("path") or "")
+            if path and len(path) > best_len and is_within(cwd, path):
+                best, best_len = row, len(path)
+        return best
 
     def _confirm_delete(self, session_id: str) -> None:
         if self._modal_open():
