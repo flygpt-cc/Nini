@@ -1,0 +1,701 @@
+import { CreativeError, errorInfo, transportError } from './errors';
+import { estimatePromptTokens, resolveEstimation } from './estimate';
+import {
+  DEFAULT_BUDGET_TOKENS,
+  META_FILE,
+  WORK_FILE,
+  chapterFilePath,
+  workDirPath,
+} from './layout';
+import { assertSingleChapterPrompt, buildChapterPrompt, buildOutlinePrompt } from './prompt';
+import { normalizeMeta, normalizeWork, parseMetaJson } from './validate';
+import type {
+  ChapterStatus,
+  CreativeErrorInfo,
+  CreativeEvent,
+  CreativeTransport,
+  MetaDoc,
+  PipelineOptions,
+  PipelineResult,
+  PipelineStage,
+  StopReason,
+  TokenEstimate,
+  TokenUsage,
+  WorkChapter,
+  WorkDoc,
+} from './types';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function emptyUsage(): TokenUsage {
+  return { input: 0, output: 0, reasoning: 0, total: 0 };
+}
+
+/**
+ * `draft → outline → chapter(i) → … → done`, one prompt per chapter.
+ *
+ * The pipeline owns *chapter status* in `work.json`; the agent owns title,
+ * form, outline and the chapter list. All I/O, time and usage numbers come from
+ * the injected transport/clock, so the same object runs in the tests and in the
+ * daemon.
+ */
+export class CreativePipeline {
+  private readonly options: PipelineOptions;
+  private readonly transport: CreativeTransport;
+  private readonly dir: string;
+  private readonly estimation: ReturnType<typeof resolveEstimation>;
+  private readonly errors: CreativeErrorInfo[] = [];
+
+  private work: WorkDoc | null = null;
+  private workRaw: Record<string, unknown> | null = null;
+  private meta: MetaDoc | null = null;
+  private sessionId: string | null = null;
+
+  private currentChapter: number | null = null;
+  private readonly sentChapters = new Set<number>();
+  private promptCalls = 0;
+  private committedEstimate = 0;
+  private lastTokenSnapshot = { input: 0, output: 0, reasoning: 0 };
+
+  private stage: PipelineStage = 'draft';
+  private stopReason: StopReason | null = null;
+  private cancelled = false;
+  private cancelledAt: string | null = null;
+  private cancelPromise: Promise<void> | null = null;
+  private abortSent = false;
+  private running = false;
+  private finished = false;
+  private writeChain: Promise<void> = Promise.resolve();
+
+  constructor(options: PipelineOptions) {
+    this.options = options;
+    this.transport = options.transport;
+    this.dir = workDirPath(options.workspace, options.slug);
+    this.estimation = resolveEstimation(options.estimation);
+  }
+
+  async run(): Promise<PipelineResult> {
+    if (this.running) {
+      throw new CreativeError('already_running', 'this pipeline is already running');
+    }
+    this.running = true;
+    try {
+      await this.execute();
+    } catch (error) {
+      this.record(error);
+      this.stopReason = 'error';
+      try {
+        await this.persistMeta();
+      } catch (persistError) {
+        this.record(persistError);
+      }
+    } finally {
+      this.running = false;
+      this.finished = true;
+    }
+    return this.buildResult();
+  }
+
+  /**
+   * Idempotent cancel: abort the in-flight turn, keep finished chapters, mark
+   * the in-flight chapter `failed` and stamp `meta.cancelled_at`.
+   */
+  async cancel(): Promise<void> {
+    if (this.finished) return;
+    if (this.cancelPromise) return this.cancelPromise;
+    this.cancelled = true;
+    this.cancelledAt = this.nowIso();
+    this.cancelPromise = this.cancelInternal();
+    return this.cancelPromise;
+  }
+
+  private async cancelInternal(): Promise<void> {
+    await this.abortSession();
+    if (this.currentChapter !== null) {
+      const chapter = this.currentChapter;
+      try {
+        await this.markChapter(chapter, 'failed');
+      } catch (error) {
+        this.record(error);
+      }
+      this.record(
+        new CreativeError('cancelled', `chapter ${chapter} stopped by user`, { chapter }),
+      );
+    }
+    if (this.meta) {
+      try {
+        this.meta.cancelled_at = this.cancelledAt;
+        await this.persistMeta();
+      } catch (error) {
+        this.record(error);
+      }
+    }
+  }
+
+  private async execute(): Promise<void> {
+    await this.loadWorkOrRecover();
+    await this.ensureMeta();
+    if (this.options.budget) {
+      this.meta!.budget = { tokens: this.options.budget.tokens };
+    }
+    await this.persistMeta();
+
+    if (!this.cancelled) {
+      if (this.work!.chapters.length === 0) {
+        await this.runOutlineStage();
+      }
+      if (!this.cancelled && this.work!.chapters.length > 0) {
+        this.stage = 'chapter';
+        this.emit({ type: 'stage:chapter' });
+        await this.runChapterLoop();
+      }
+    }
+
+    await this.settle();
+  }
+
+  private async runOutlineStage(): Promise<void> {
+    this.stage = 'outline';
+    this.emit({ type: 'stage:outline' });
+
+    const promptText = buildOutlinePrompt(this.work!);
+    const estimate = this.estimateFor(promptText, this.estimation.callsPerOutline);
+    if (!this.canAfford(estimate.tokens)) {
+      this.stopReason = 'budget';
+      this.record(
+        new CreativeError(
+          'budget_exhausted',
+          `outline turn needs ~${estimate.tokens} tokens, budget is ${this.budgetTokens()} (already spent ${this.spentTokens()})`,
+          { details: { estimate: estimate.tokens, budget: this.budgetTokens() } },
+        ),
+      );
+      this.emit({ type: 'stopped', reason: 'budget' });
+      return;
+    }
+    this.committedEstimate += estimate.tokens;
+
+    const sessionId = await this.ensureSession();
+    if (this.cancelled) {
+      await this.abortSession();
+      return;
+    }
+    try {
+      await this.promptOutline(sessionId, promptText);
+    } catch (error) {
+      await this.snapshotTokens();
+      if (this.cancelled) return;
+      throw error;
+    }
+    await this.snapshotTokens();
+    if (this.cancelled) return;
+
+    try {
+      await this.refreshWork();
+    } catch (error) {
+      this.record(error);
+      throw new CreativeError('no_chapters', 'outline turn left work.json unreadable');
+    }
+    if (this.work!.chapters.length === 0) {
+      throw new CreativeError(
+        'no_chapters',
+        'outline turn finished but work.json still lists no chapters',
+      );
+    }
+  }
+
+  private async runChapterLoop(): Promise<void> {
+    const indexes = this.work!.chapters.map((chapter) => chapter.index);
+    for (const index of indexes) {
+      if (this.cancelled) break;
+
+      try {
+        await this.refreshWork();
+      } catch (error) {
+        this.record(error);
+      }
+      const chapter = this.work!.chapters.find((item) => item.index === index);
+      if (!chapter) {
+        this.record(
+          new CreativeError('missing_field', `chapter ${index} disappeared from work.json`, {
+            chapter: index,
+          }),
+        );
+        continue;
+      }
+      if (chapter.status === 'done' || chapter.status === 'writing') {
+        const content = await this.readChapterFile(chapter.file);
+        if (content !== null && content.trim().length > 0) {
+          if (chapter.status !== 'done') {
+            await this.markChapter(index, 'done');
+          }
+          continue;
+        }
+        chapter.status = 'planned';
+      }
+
+      const promptText = buildChapterPrompt(this.work!, chapter);
+      // One chapter per turn is checked, not assumed: two markers never pass.
+      assertSingleChapterPrompt(promptText, chapter);
+
+      const estimate = this.estimateFor(promptText, this.estimation.callsPerChapter);
+      if (!this.canAfford(estimate.tokens)) {
+        await this.markChapter(index, 'failed');
+        this.stopReason = 'budget';
+        const info = this.record(
+          new CreativeError(
+            'budget_exhausted',
+            `chapter ${index} needs ~${estimate.tokens} tokens, budget is ${this.budgetTokens()} (already spent ${this.spentTokens()})`,
+            { chapter: index, details: { estimate: estimate.tokens, budget: this.budgetTokens() } },
+          ),
+        );
+        this.emit({ type: 'chapter:failed', chapter: index, error: info });
+        this.emit({ type: 'stopped', reason: 'budget' });
+        break;
+      }
+      this.committedEstimate += estimate.tokens;
+
+      await this.markChapter(index, 'writing');
+      this.currentChapter = index;
+      this.emit({ type: 'chapter:start', chapter: index });
+      if (this.cancelled) break;
+
+      const sessionId = await this.ensureSession();
+      if (this.cancelled) {
+        await this.abortSession();
+        break;
+      }
+
+      try {
+        await this.promptChapter(sessionId, promptText, chapter);
+      } catch (error) {
+        await this.snapshotTokens();
+        const wasCancelled = this.cancelled;
+        await this.markChapter(index, 'failed');
+        this.currentChapter = null;
+        if (wasCancelled) break;
+        const info = this.record(error, { chapter: index });
+        this.emit({ type: 'chapter:failed', chapter: index, error: info });
+        continue;
+      }
+
+      await this.snapshotTokens();
+      this.currentChapter = null;
+      if (this.cancelled) {
+        await this.markChapter(index, 'failed');
+        break;
+      }
+
+      if (this.spentTokens() > this.budgetTokens()) {
+        await this.markChapter(index, 'failed');
+        this.stopReason = 'budget';
+        const info = this.record(
+          new CreativeError(
+            'budget_exhausted',
+            `chapter ${index} pushed spend to ${this.spentTokens()} tokens, over the ${this.budgetTokens()} budget`,
+            { chapter: index, details: { spent: this.spentTokens(), budget: this.budgetTokens() } },
+          ),
+        );
+        this.emit({ type: 'chapter:failed', chapter: index, error: info });
+        this.emit({ type: 'stopped', reason: 'budget' });
+        break;
+      }
+
+      const content = await this.readChapterFile(chapter.file);
+      if (content === null || content.trim().length === 0) {
+        const code = content === null ? 'chapter_file_missing' : 'chapter_file_empty';
+        await this.markChapter(index, 'failed');
+        const info = this.record(
+          new CreativeError(
+            code,
+            content === null
+              ? `chapter ${index} finished but ${chapter.file} was never written`
+              : `chapter ${index} finished but ${chapter.file} is empty`,
+            { chapter: index, path: chapter.file },
+          ),
+        );
+        this.emit({ type: 'chapter:failed', chapter: index, error: info });
+        continue;
+      }
+
+      await this.markChapter(index, 'done');
+      this.emit({ type: 'chapter:done', chapter: index, tokens: this.currentTokens() });
+    }
+  }
+
+  private async settle(): Promise<void> {
+    if (this.cancelled) {
+      this.stopReason = this.stopReason ?? 'cancelled';
+      if (this.meta && this.meta.cancelled_at === null) {
+        this.meta.cancelled_at = this.cancelledAt ?? this.nowIso();
+      }
+      this.emit({ type: 'stopped', reason: 'cancelled' });
+    }
+    try {
+      await this.persistMeta();
+    } catch (error) {
+      this.record(error);
+    }
+  }
+
+  // ── work / meta loading ───────────────────────────────────────────────────
+
+  private async loadWorkOrRecover(): Promise<void> {
+    try {
+      await this.refreshWork();
+      return;
+    } catch (error) {
+      this.record(error);
+    }
+
+    const recovered = await this.recoverFromChapters();
+    if (!recovered) {
+      throw new CreativeError(
+        'work_unavailable',
+        'work.json is unreadable and chapters/ cannot stand in for it',
+        { path: WORK_FILE },
+      );
+    }
+    this.work = recovered;
+    this.workRaw = null;
+    this.record(
+      new CreativeError(
+        'work_recovered',
+        `recovered ${recovered.chapters.length} chapters from chapters/`,
+      ),
+    );
+    await this.persistWork();
+  }
+
+  private async refreshWork(): Promise<void> {
+    let text: string;
+    try {
+      text = await this.transport.readText({ path: WORK_FILE });
+    } catch (error) {
+      throw transportError('readText', error);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new CreativeError('invalid_json', `${WORK_FILE}: invalid JSON (${message})`, {
+        path: WORK_FILE,
+      });
+    }
+    const doc = normalizeWork(parsed, WORK_FILE);
+    this.workRaw = isRecord(parsed) ? parsed : null;
+    this.work = doc;
+  }
+
+  /** An unreadable work.json can still be reconstructed from `chapters/`. */
+  private async recoverFromChapters(): Promise<WorkDoc | null> {
+    let entries: { name: string; kind: 'file' | 'dir' }[];
+    try {
+      entries = await this.transport.listDir({ path: 'chapters' });
+    } catch {
+      return null;
+    }
+    const indexes = entries
+      .filter((entry) => entry.kind === 'file' && /^ch-\d+\.md$/.test(entry.name))
+      .map((entry) => Number(/^ch-(\d+)\.md$/.exec(entry.name)![1]))
+      .sort((a, b) => a - b);
+    if (indexes.length === 0) return null;
+
+    const hint = await this.readMetaHint();
+    const chapters: WorkChapter[] = [];
+    for (const index of indexes) {
+      const file = chapterFilePath(index);
+      const content = await this.readChapterFile(file);
+      chapters.push({
+        index,
+        file,
+        status: content !== null && content.trim().length > 0 ? 'done' : 'planned',
+      });
+    }
+    return {
+      title: hint?.title ?? this.options.slug,
+      form: hint?.form ?? 'novel',
+      outline: hint?.outline ?? [],
+      chapters,
+    };
+  }
+
+  private async readMetaHint(): Promise<{
+    title?: string;
+    form?: WorkDoc['form'];
+    outline?: string[];
+  } | null> {
+    try {
+      const text = await this.transport.readText({ path: META_FILE });
+      const parsed: unknown = JSON.parse(text);
+      if (!isRecord(parsed)) return null;
+      return {
+        ...(typeof parsed.title === 'string' ? { title: parsed.title } : {}),
+        ...(parsed.form === 'novel' ||
+        parsed.form === 'storyboard' ||
+        parsed.form === 'podcast-script' ||
+        parsed.form === 'template-pack'
+          ? { form: parsed.form }
+          : {}),
+        ...(Array.isArray(parsed.outline)
+          ? { outline: parsed.outline.filter((item): item is string => typeof item === 'string') }
+          : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async ensureMeta(): Promise<void> {
+    try {
+      const text = await this.transport.readText({ path: META_FILE });
+      this.meta = parseMetaJson(text, META_FILE);
+      return;
+    } catch (error) {
+      this.record(error);
+    }
+    const work = this.work!;
+    this.meta = {
+      slug: this.options.slug,
+      title: work.title,
+      form: work.form,
+      cover: null,
+      created_at: this.nowIso(),
+      updated_at: this.nowIso(),
+      tokens: emptyUsage(),
+      chapters_done: this.doneCount(),
+      budget: this.options.budget ?? { tokens: DEFAULT_BUDGET_TOKENS },
+      cancelled_at: null,
+    };
+    normalizeMeta(this.meta, META_FILE);
+    this.record(
+      new CreativeError(
+        'meta_recovered',
+        'meta.json was missing or invalid; rebuilt from work.json',
+      ),
+    );
+    await this.persistMeta();
+  }
+
+  private async persistWork(): Promise<void> {
+    if (!this.work) return;
+    const raw = this.workRaw ?? {};
+    raw.title = this.work.title;
+    raw.form = this.work.form;
+    raw.outline = this.work.outline;
+    raw.chapters = this.work.chapters;
+    this.workRaw = raw;
+    const text = `${JSON.stringify(raw, null, 2)}\n`;
+    await this.writeExclusive(async () => {
+      try {
+        await this.transport.writeText({ path: WORK_FILE, text });
+      } catch (error) {
+        throw transportError('writeText', error);
+      }
+    });
+  }
+
+  private async persistMeta(): Promise<void> {
+    const meta = this.meta;
+    if (!meta) return;
+    meta.tokens.total = meta.tokens.input + meta.tokens.output + meta.tokens.reasoning;
+    meta.chapters_done = this.doneCount();
+    meta.updated_at = this.nowIso();
+    const text = `${JSON.stringify(meta, null, 2)}\n`;
+    await this.writeExclusive(async () => {
+      try {
+        await this.transport.writeText({ path: META_FILE, text });
+      } catch (error) {
+        throw transportError('writeText', error);
+      }
+    });
+  }
+
+  // ── session / prompts / tokens ────────────────────────────────────────────
+
+  private async ensureSession(): Promise<string> {
+    if (this.sessionId) return this.sessionId;
+    try {
+      const session = await this.transport.createSession({
+        cwd: this.dir,
+        title: this.work?.title ?? this.options.slug,
+      });
+      this.sessionId = session.sessionId;
+      return this.sessionId;
+    } catch (error) {
+      throw transportError('createSession', error);
+    }
+  }
+
+  private async abortSession(): Promise<void> {
+    if (!this.sessionId || this.abortSent) return;
+    this.abortSent = true;
+    try {
+      await this.transport.abort({ sessionId: this.sessionId });
+    } catch (error) {
+      this.record(transportError('abort', error));
+    }
+  }
+
+  private async promptOutline(sessionId: string, text: string): Promise<void> {
+    this.promptCalls += 1;
+    try {
+      await this.transport.prompt({ sessionId, text });
+    } catch (error) {
+      throw transportError('prompt', error);
+    }
+  }
+
+  private async promptChapter(
+    sessionId: string,
+    text: string,
+    chapter: WorkChapter,
+  ): Promise<void> {
+    if (this.sentChapters.has(chapter.index)) {
+      throw new CreativeError(
+        'prompt_already_sent',
+        `chapter ${chapter.index} already consumed a turn in this run`,
+        { chapter: chapter.index },
+      );
+    }
+    this.sentChapters.add(chapter.index);
+    this.promptCalls += 1;
+    try {
+      await this.transport.prompt({ sessionId, text });
+    } catch (error) {
+      throw transportError('prompt', error, chapter.index);
+    }
+  }
+
+  /** Real usage only: every channel comes from `transport.tokens()`. */
+  private async snapshotTokens(): Promise<void> {
+    if (!this.sessionId || !this.meta) return;
+    let usage: { input: number; output: number; reasoning: number };
+    try {
+      usage = await this.transport.tokens({ sessionId: this.sessionId });
+    } catch (error) {
+      this.record(transportError('tokens', error));
+      return;
+    }
+    const previous = this.lastTokenSnapshot;
+    const reset =
+      usage.input < previous.input ||
+      usage.output < previous.output ||
+      usage.reasoning < previous.reasoning;
+    const delta = reset
+      ? usage
+      : {
+          input: usage.input - previous.input,
+          output: usage.output - previous.output,
+          reasoning: usage.reasoning - previous.reasoning,
+        };
+    this.lastTokenSnapshot = {
+      input: usage.input,
+      output: usage.output,
+      reasoning: usage.reasoning,
+    };
+    this.meta.tokens.input += delta.input;
+    this.meta.tokens.output += delta.output;
+    this.meta.tokens.reasoning += delta.reasoning;
+    this.meta.tokens.total =
+      this.meta.tokens.input + this.meta.tokens.output + this.meta.tokens.reasoning;
+  }
+
+  // ── budget ────────────────────────────────────────────────────────────────
+
+  private estimateFor(text: string, calls: number): TokenEstimate {
+    return estimatePromptTokens(text, { ...this.estimation, calls });
+  }
+
+  /** Budget gate: what is already committed (estimate or actual) + this turn. */
+  private canAfford(nextTokens: number): boolean {
+    return Math.max(this.spentTokens(), this.committedEstimate) + nextTokens <= this.budgetTokens();
+  }
+
+  private budgetTokens(): number {
+    return this.options.budget?.tokens ?? this.meta?.budget.tokens ?? DEFAULT_BUDGET_TOKENS;
+  }
+
+  private spentTokens(): number {
+    return this.meta?.tokens.total ?? 0;
+  }
+
+  // ── helpers ───────────────────────────────────────────────────────────────
+
+  private async markChapter(index: number, status: ChapterStatus): Promise<void> {
+    const chapter = this.work?.chapters.find((item) => item.index === index);
+    if (!chapter) return;
+    chapter.status = status === 'done' && this.cancelled ? 'failed' : status;
+    await this.persistWork();
+  }
+
+  private async readChapterFile(path: string): Promise<string | null> {
+    try {
+      return await this.transport.readText({ path });
+    } catch {
+      return null;
+    }
+  }
+
+  private doneCount(): number {
+    return this.work?.chapters.filter((chapter) => chapter.status === 'done').length ?? 0;
+  }
+
+  private currentTokens(): TokenUsage {
+    return { ...(this.meta?.tokens ?? emptyUsage()) };
+  }
+
+  private nowIso(): string {
+    return this.options.now().toISOString();
+  }
+
+  private writeExclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.writeChain.then(operation, operation);
+    this.writeChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  private record(
+    error: unknown,
+    extra: { chapter?: number; path?: string } = {},
+  ): CreativeErrorInfo {
+    const info = errorInfo(error, extra);
+    this.errors.push(info);
+    return info;
+  }
+
+  private emit(event: CreativeEvent): void {
+    try {
+      this.options.onEvent?.(event);
+    } catch {
+      // An observer must never break the production line.
+    }
+  }
+
+  private buildResult(): PipelineResult {
+    const chapters = (this.work?.chapters ?? []).map((chapter) => ({ ...chapter }));
+    const allDone = chapters.length > 0 && chapters.every((chapter) => chapter.status === 'done');
+    if (allDone) this.stage = 'done';
+
+    let status: PipelineResult['status'];
+    if (allDone) status = 'done';
+    else if (this.stopReason === 'error' || this.stopReason === null) status = 'failed';
+    else status = 'stopped';
+
+    return {
+      status,
+      stage: this.stage,
+      stopReason: this.stopReason,
+      promptCalls: this.promptCalls,
+      chapters,
+      tokens: this.currentTokens(),
+      errors: this.errors.map((error) => ({ ...error })),
+      sessionId: this.sessionId,
+    };
+  }
+}
