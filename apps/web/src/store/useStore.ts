@@ -74,6 +74,8 @@ import {
 } from '../lib/projects';
 import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
 import {
+  agentFilterChosenAll,
+  clearAgentFilter,
   defaultAgentFilter,
   effectiveAgentFilter,
   isAgentGone,
@@ -115,12 +117,7 @@ import {
   writeFavoritesRemote,
   type FavoritesPort,
 } from '../lib/favoritesApi';
-import {
-  parseGitProbe,
-  parseGitStatus,
-  type GitProbe,
-  type GitStatus,
-} from '../lib/gitPanel';
+import { parseGitProbe, parseGitStatus, type GitProbe, type GitStatus } from '../lib/gitPanel';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import {
   applyPinIntent,
@@ -136,6 +133,13 @@ import {
   localSessionRowsToList,
 } from '../lib/localRead';
 import {
+  isAllSessionsScope,
+  pruneListToScope,
+  scopeKeyOf,
+  sessionInScope,
+  type SessionListScope,
+} from '../lib/sessionScope';
+import {
   dedupeLocalHits,
   emptyLocalSearchState,
   groupLocalHits,
@@ -149,16 +153,8 @@ import {
   type LocalReadProvider,
   type LocalWriteProvider,
 } from '../lib/localTap';
-import {
-  saveRetention,
-  syncPolicyInput,
-  type RetentionSaveResult,
-} from '../lib/retentionSetting';
-import {
-  parseCacheCap,
-  saveCacheCap,
-  type CacheSaveResult,
-} from '../lib/cacheSetting';
+import { saveRetention, syncPolicyInput, type RetentionSaveResult } from '../lib/retentionSetting';
+import { parseCacheCap, saveCacheCap, type CacheSaveResult } from '../lib/cacheSetting';
 import {
   clearSessionSnapshot,
   loadSessionSnapshot,
@@ -2022,6 +2018,22 @@ export const useStore = create<WebStore>()((set, get) => {
     effectiveAgentFilter(state.agents, state.agentFilter);
 
   /**
+   * T758 — the list's whole scope: the `(project, agent)` pair the next
+   * `GET /api/sessions` page is filtered by.
+   *
+   * One value (not two independent reads) so a capture-before-await can compare
+   * the pair afterwards: project A + agent B is a different scope from project B
+   * + agent B, and a page that belongs to either must not land in the other.
+   */
+  const listScope = (state: WebStore, capabilities?: unknown): SessionListScope => ({
+    project: scopedProject(state, capabilities),
+    agent: scopedAgent(state),
+  });
+
+  /** {@link listScope} as one comparable key (see `scopeKeyOf`). */
+  const listScopeKey = (state: WebStore): string => scopeKeyOf(listScope(state));
+
+  /**
    * The project is gone (`404 project_not_found`): drop the stored pick, empty
    * the scope and say it **once**. Clearing the selection is what makes the
    * notice once-only — every later read is already unscoped, so it cannot 404
@@ -2058,25 +2070,45 @@ export const useStore = create<WebStore>()((set, get) => {
    * forgotten and the very same call is answered with the unscoped page. A
    * `404 unknown_agent` (the agent was removed under us) is handled the same
    * way: the filter is dropped to 所有 agent and the read is retried once.
+   *
+   * `answered` (T758 ③) is written with the scope this read **actually answered
+   * with**, which the two fallbacks change mid-call. The caller compares it with
+   * the scope in force afterwards: a page must belong to the scope the user is
+   * looking at — and after a fallback that is the *new* scope, not the one the
+   * call started with. Without this, forgetting a deleted project would throw
+   * away the very page that replaced it.
    */
   const listScoped = async (
     query: { limit: number; before?: string | null; signal?: AbortSignal; cache?: boolean },
     capabilities: unknown = get().server?.capabilities,
+    answered?: SessionListScope,
   ): Promise<SessionsPage> => {
     const transport = get().transport;
     if (!transport) throw new NiniApiError(0, 'offline', '未连接');
     const project = scopedProject(get(), capabilities);
     const agent = scopedAgent(get());
+    const note = (scope: SessionListScope): void => {
+      if (answered) {
+        answered.project = scope.project;
+        answered.agent = scope.agent;
+      }
+    };
+    note({ project, agent });
     try {
       return await listSessionsFor(transport, { ...query, project, agent });
     } catch (error) {
       if (project && isProjectGone(error)) {
         forgetProject(project);
+        note({ project: null, agent });
         return await listSessionsFor(transport, { ...query, project: null, agent });
       }
       if (agent && isAgentGone(error)) {
-        writeAgentFilter(null);
+        // T758 ⑤: not a user decision — the agent was removed under us — so the
+        // key is cleared (「从没存过」) instead of recording 「用户选了所有
+        // agent」. The next `/api/agents` answer may still default to core.
+        clearAgentFilter();
         set({ agentFilter: null });
+        note({ project, agent: null });
         return await listSessionsFor(transport, { ...query, project, agent: null });
       }
       throw error;
@@ -2090,7 +2122,7 @@ export const useStore = create<WebStore>()((set, get) => {
    * page starts it over, each later page unions into it (§v2.1-2). `null` = no
    * round trip in progress (`?agent=` is null, or a filter/transport moved).
    */
-  let scopeSeen: { agentId: string; ids: Set<string> } | null = null;
+  let scopeSeen: { key: string; ids: Set<string> } | null = null;
 
   /**
    * T727 (§v2.1-2) — **the only place a local row becomes `replicas`.**
@@ -2191,14 +2223,17 @@ export const useStore = create<WebStore>()((set, get) => {
    * Called from `refreshSessions` (`firstPage: true`) and `loadMoreSessions`
    * (`firstPage: false`) and nowhere else. The guards, in order:
    *
-   *   - `scopeAgent === null` — an "all agents" list only contains what the
+   *   - `scope.agent === null` — an "all agents" list only contains what the
    *     router holds **online**, so its "complete" is a lie about offline
    *     agents; never reconcile it (§v2.1-2);
    *   - the transport is still the one the request ran on — a reconnect must not
    *     apply an old answer;
-   *   - `scopedAgent(get()) === scopeAgent` (§v2.2 飞行中复核): `listScoped`
-   *     silently retries with `agent: null` when the agent disappeared, and that
-   *     response would otherwise demote the whole agent;
+   *   - `scopeKeyOf(listScope(get())) === scopeKeyOf(scope)` (§v2.2 飞行中复核):
+   *     `listScoped` silently retries with `agent: null` when the agent
+   *     disappeared, and that response would otherwise demote the whole agent.
+   *     T758 widened the comparison from the agent to the whole `(project,
+   *     agent)` pair: a page fetched for project A says nothing about what
+   *     project B holds, so a project switch mid-flight must not demote it;
    *   - the scope agent is a **non-core** catalogue row (§v2.1-1): a core
    *     profile's rows are the engine's live rows, never a copy.
    *
@@ -2206,15 +2241,17 @@ export const useStore = create<WebStore>()((set, get) => {
    * restarted by a first page (§v2.1-2: 「`seen` 只在同一 scope 内累积；换
    * scope、或 `refreshSessions` 重拉第一页时重置」). A later page that finds no
    * first page for its scope makes no claim at all — a partial union reported as
-   * whole is exactly the "page 2 demotes page 1" bug.
+   * whole is exactly the "page 2 demotes page 1" bug. `scopeSeen.key` is the
+   * T758 tuple key for the same reason: two projects are two round trips.
    */
   async function reconcilePageScope(args: {
-    scopeAgent: string | null;
+    scope: SessionListScope;
     page: SessionsPage;
     transport: unknown;
     firstPage: boolean;
   }): Promise<void> {
-    const { scopeAgent, page, firstPage } = args;
+    const { scope, page, firstPage } = args;
+    const scopeAgent = scope.agent;
     const pageIds = [
       ...page.items.map((row) => row.id),
       ...(page.pinned ?? []).map((row) => row.id),
@@ -2224,10 +2261,10 @@ export const useStore = create<WebStore>()((set, get) => {
       return;
     }
     if (get().transport !== args.transport) return;
-    if (scopedAgent(get()) !== scopeAgent) return;
+    if (listScopeKey(get()) !== scopeKeyOf(scope)) return;
     if (firstPage) {
-      scopeSeen = { agentId: scopeAgent, ids: new Set(pageIds) };
-    } else if (scopeSeen?.agentId === scopeAgent) {
+      scopeSeen = { key: scopeKeyOf(scope), ids: new Set(pageIds) };
+    } else if (scopeSeen?.key === scopeKeyOf(scope)) {
       for (const id of pageIds) scopeSeen.ids.add(id);
     } else {
       return;
@@ -2723,7 +2760,11 @@ export const useStore = create<WebStore>()((set, get) => {
       writer.ackWrite(id, {
         server_id: id,
         ...(session
-          ? { rows: [{ store: 'sessions', doc: { ...session } as unknown as Record<string, unknown> }] }
+          ? {
+              rows: [
+                { store: 'sessions', doc: { ...session } as unknown as Record<string, unknown> },
+              ],
+            }
           : {}),
       }),
     );
@@ -3010,9 +3051,7 @@ export const useStore = create<WebStore>()((set, get) => {
   let localReplaying = false;
   const localReplayRetryable = (error: unknown): boolean => {
     const raw =
-      error instanceof NiniApiError
-        ? error.status
-        : (error as { status?: unknown } | null)?.status;
+      error instanceof NiniApiError ? error.status : (error as { status?: unknown } | null)?.status;
     const status = typeof raw === 'number' ? raw : undefined;
     return status === undefined || status >= 500;
   };
@@ -3051,7 +3090,14 @@ export const useStore = create<WebStore>()((set, get) => {
             return {
               server_id: id,
               ...(session
-                ? { rows: [{ store: 'sessions', doc: { ...session } as unknown as Record<string, unknown> }] }
+                ? {
+                    rows: [
+                      {
+                        store: 'sessions',
+                        doc: { ...session } as unknown as Record<string, unknown>,
+                      },
+                    ],
+                  }
                 : {}),
             };
           }
@@ -3066,7 +3112,14 @@ export const useStore = create<WebStore>()((set, get) => {
             return {
               server_id: id,
               ...(session
-                ? { rows: [{ store: 'sessions', doc: { ...session } as unknown as Record<string, unknown> }] }
+                ? {
+                    rows: [
+                      {
+                        store: 'sessions',
+                        doc: { ...session } as unknown as Record<string, unknown>,
+                      },
+                    ],
+                  }
                 : {}),
             };
           }
@@ -3237,20 +3290,44 @@ export const useStore = create<WebStore>()((set, get) => {
    *     copy can never roll back a rename/pin/`updated_at` the service already
    *     told us about. The network fold below then applies server truth over
    *     this, keeping local rows the page does not carry (`locals` → `older`).
+   *
+   * T758 adds the scope to both rules: the read is filtered to the current
+   * `(project, agent)` **before** it is written (①), and an answer whose scope
+   * moved while it was in flight is dropped (③) instead of being painted into
+   * the new one. `sessionScope.ts` owns the rule; this function only applies it.
    */
   const fillSessionsFromLocal = async (): Promise<void> => {
     const provider = localRead();
     if (!provider) return;
+    // T758 ③: the scope this read is for, captured **before** the await. The
+    // database answers with the whole machine (there is no `where` on the read
+    // seam), and the read is not abortable (`requests.abortAll()` cannot reach a
+    // local call), so an answer that lands after the user moved the dropdown
+    // would otherwise paint the old scope's rows into the new one.
+    const scope = listScope(get());
+    const scopeKey = scopeKeyOf(scope);
     try {
       const rows = await provider.readSessions();
-      const list = localSessionRowsToList(rows);
+      // T758 ③ — the scope is still the one this read was for, or nothing lands.
+      if (listScopeKey(get()) !== scopeKey) return;
+      // T758 ① — and the rows that do land are **this scope's** rows. Picking a
+      // project / agent used to fill the list with everything the browser had
+      // cached; the page then merged over it (`locals` → `older`), so the
+      // foreign rows stayed until the next filter change. Filtering here is the
+      // cheap half of "never mixed in": the rows never enter `sessions` at all.
+      // T758 ④: `null` + `null` (no local layer reaching this point, no filter
+      // picked) keeps the pre-T758 path byte for byte — same rows, same writes.
+      const scoped = isAllSessionsScope(scope)
+        ? rows
+        : rows.filter((row) => sessionInScope(row, scope));
+      const list = localSessionRowsToList(scoped);
       if (list.order.length === 0) return;
       // T680: the local rows are the *evidence* for the pin block — `parseSession`
       // folds a missing `pinned_at` to `null`, so a database row that never had
       // the key would otherwise read as "definitely not pinned" and strip a real
       // pin. Kept here as the 「unknown」 set: keep membership, never add/drop.
       const unknownPinnedIds = new Set<string>();
-      for (const row of rows) {
+      for (const row of scoped) {
         if (!row || typeof row !== 'object') continue;
         const raw = row as { id?: unknown; pinned_at?: unknown };
         if (typeof raw.id !== 'string') continue;
@@ -3448,10 +3525,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // `sessionOrder` and `pinnedIds` cannot disagree either.
       const pinnedIds = reconcilePinList(snapshot.pinnedIds, rows);
       const block = new Set(pinnedIds);
-      const order = [
-        ...pinnedIds,
-        ...snapshot.order.filter((id) => rows[id] && !block.has(id)),
-      ];
+      const order = [...pinnedIds, ...snapshot.order.filter((id) => rows[id] && !block.has(id))];
       set({
         sessions: rows,
         sessionOrder: order,
@@ -3503,6 +3577,10 @@ export const useStore = create<WebStore>()((set, get) => {
       );
       const activeSessionId = sessionOrder[0];
       const paging = sessionPageState(sessions);
+      // T758 ② — the scope this first page was read for (the capabilities are
+      // the ones the page was requested with; `server` is committed inside the
+      // set below).
+      const firstScope = listScope(get(), info.capabilities);
       set((current) => {
         // T656: the first page is a **merge** over the snapshot painted above,
         // not a reset. It keeps rows the page does not carry (a pinned-off-page
@@ -3521,12 +3599,22 @@ export const useStore = create<WebStore>()((set, get) => {
           });
         const order = [...sessionOrder, ...older];
         const active = current.activeSessionId;
+        // T758 ②: the cold start is the likeliest place to see a mixed list —
+        // the snapshot painted above is keyed by the *transport*, not by the
+        // filter, so what it holds is whatever the user last saw under some
+        // other project / agent. The first page settles the scope: rows outside
+        // it go now (same rule as `refreshSessions`).
+        const kept = pruneListToScope(
+          { sessions: merged, sessionOrder: order, pinnedIds },
+          firstScope,
+          { retainRow: active ?? null },
+        );
         return {
           server: info,
-          sessions: merged,
-          sessionOrder: order,
-          pinnedIds,
-          activeSessionId: active && merged[active] ? active : activeSessionId,
+          sessions: kept.sessions,
+          sessionOrder: kept.sessionOrder,
+          pinnedIds: kept.pinnedIds,
+          activeSessionId: active && kept.sessions[active] ? active : activeSessionId,
           sessionHasMore: paging.hasMore,
           sessionCursor: paging.cursor,
           // The first page of this scope has landed — 0 rows here now really
@@ -3725,10 +3813,7 @@ export const useStore = create<WebStore>()((set, get) => {
     gitError: null,
     gitDiff: null,
     gitBusy: false,
-    favorites:
-      typeof window === 'undefined'
-        ? []
-        : loadFavorites(window.localStorage),
+    favorites: typeof window === 'undefined' ? [] : loadFavorites(window.localStorage),
     favoritesOpen: false,
     // Seeded from storage: a reload that lands mid-`connecting` must not write
     // a favorite into the cache when the previous session proved the daemon owns
@@ -3992,8 +4077,12 @@ export const useStore = create<WebStore>()((set, get) => {
         const current = get().agentSelection;
         const keep = current && catalogue.items.some((item) => item.id === current);
         // The list filter lands on the built-in engine unless the stored pick
-        // is still in the catalogue (see `lib/sessionAgentFilter.ts`).
-        const filter = defaultAgentFilter(catalogue, get().agentFilter);
+        // is still in the catalogue (see `lib/sessionAgentFilter.ts`) — and
+        // T758 ⑤: not when the user **picked** 所有 agent themselves, or a
+        // reconnect (every `loadAgents`) would put the core engine back.
+        const filter = defaultAgentFilter(catalogue, get().agentFilter, {
+          explicitAll: agentFilterChosenAll(),
+        });
         const filterChanged = filter !== get().agentFilter;
         set({
           agents: catalogue,
@@ -4261,7 +4350,8 @@ export const useStore = create<WebStore>()((set, get) => {
     gitDiscard: async (paths, untracked) =>
       gitWrite(get, set, '/api/git/discard', { paths, untracked }),
     gitCheckout: async (branch) => gitWrite(get, set, '/api/git/checkout', { branch }),
-    gitCreateBranch: async (name) => gitWrite(get, set, '/api/git/branch', { name, checkout: true }),
+    gitCreateBranch: async (name) =>
+      gitWrite(get, set, '/api/git/branch', { name, checkout: true }),
 
     openGitPanel: async () => {
       const probe = get().gitProbe;
@@ -5123,7 +5213,9 @@ export const useStore = create<WebStore>()((set, get) => {
         const current = get().localSearch;
         if (!current) {
           if (progress) {
-            set({ localSearch: { ...emptyLocalSearchState(progress.capability), indexing: progress } });
+            set({
+              localSearch: { ...emptyLocalSearchState(progress.capability), indexing: progress },
+            });
           }
           return;
         }
@@ -5296,15 +5388,29 @@ export const useStore = create<WebStore>()((set, get) => {
       if (localRead()) await fillSessionsFromLocal();
       const transport = get().transport;
       if (!transport) return;
-      // T727: the `?agent=` this request will carry — captured **before** the
-      // await so the post-await check compares against the same scope.
-      const scopeAgent = scopedAgent(get());
+      // T727 / T758: the scope this request will carry — the `(project, agent)`
+      // **pair**, captured before the await so the post-await checks compare
+      // against the same scope. `answered` is where `listScoped` reports the
+      // scope it actually answered with (a `404 project_not_found` /
+      // `unknown_agent` fallback moves it), so the check below never throws away
+      // the page that replaced the pick it just forgot.
+      const answered: SessionListScope = listScope(get());
       const listVersion = get().pinVersion;
       try {
         const sessions = await requests.run((signal) =>
-          listScoped({ limit: SESSION_PAGE, before: null, signal, cache: options?.cache }),
+          listScoped(
+            { limit: SESSION_PAGE, before: null, signal, cache: options?.cache },
+            undefined,
+            answered,
+          ),
         );
         if (get().transport !== transport) return;
+        // T758 ③: a page that belongs to another scope never lands (`requests
+        // .abortAll()` is the first line of defence; this is the one that also
+        // holds when the read was already past the abort point).
+        if (listScopeKey(get()) !== scopeKeyOf(answered)) return;
+        // The scope the page belongs to — the one the pruning below applies.
+        const pageScope: SessionListScope = { ...answered };
         const { sessionOrder } = indexSessions(sessions);
         const paging = sessionPageState(sessions);
         // A refresh is a *merge*, not a reset: a session created by an event
@@ -5329,11 +5435,22 @@ export const useStore = create<WebStore>()((set, get) => {
           const older = locals.filter((id) => !newer.includes(id));
           const order = [...newer, ...sessionOrder, ...older];
           const active = current.activeSessionId;
+          // T758 ②: the first page settles the scope, so the list is made to
+          // match it **now** — the merge above is only allowed to keep rows of
+          // this scope (`locals` used to keep any row the page omitted, which is
+          // how a foreign row survived until the next filter change). The open
+          // conversation's row is retained (its chat keeps its header) but it is
+          // dropped from the lit order unless it belongs here.
+          const kept = pruneListToScope(
+            { sessions: merged, sessionOrder: order, pinnedIds },
+            pageScope,
+            { retainRow: active ?? null },
+          );
           return {
-            sessions: merged,
-            sessionOrder: order,
-            pinnedIds,
-            activeSessionId: active && merged[active] ? active : order[0],
+            sessions: kept.sessions,
+            sessionOrder: kept.sessionOrder,
+            pinnedIds: kept.pinnedIds,
+            activeSessionId: active && kept.sessions[active] ? active : kept.sessionOrder[0],
             sessionHasMore: paging.hasMore,
             sessionCursor: paging.cursor,
             // Covers the reconnect rebuild and the post-filter read: once this
@@ -5350,7 +5467,7 @@ export const useStore = create<WebStore>()((set, get) => {
         // T727: a complete round trip is also the evidence that decides which
         // local rows of this agent are gone. Runs strictly after the summaries
         // landed, so a row this page listed is already `live` when we look.
-        await reconcilePageScope({ scopeAgent, page: sessions, transport, firstPage: true });
+        await reconcilePageScope({ scope: pageScope, page: sessions, transport, firstPage: true });
         void get().refreshLocalSync();
       } catch (error) {
         if (isAbortError(error)) return;
@@ -5370,15 +5487,23 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!transport || !state.sessionHasMore || state.loadingMoreSessions || !state.visible)
         return;
       const cursor = state.sessionCursor;
-      // T727: same capture-before-await as `refreshSessions`.
-      const scopeAgent = scopedAgent(state);
+      // T727 / T758: same capture-before-await as `refreshSessions` — the whole
+      // `(project, agent)` pair, and `answered` for the same reason (a fallback
+      // inside `listScoped` moves the scope the page belongs to).
+      const scope: SessionListScope = listScope(state);
       const listVersion = state.pinVersion;
       set({ loadingMoreSessions: true, sessionLoadError: null });
       try {
         const page = await requests.run((signal) =>
-          listScoped({ limit: SESSION_PAGE, before: cursor, signal }),
+          listScoped({ limit: SESSION_PAGE, before: cursor, signal }, undefined, scope),
         );
         if (get().transport !== transport) return;
+        // T758 ③: an older page of the previous scope must not be appended to
+        // this one's list (it would mix two scopes row by row).
+        if (listScopeKey(get()) !== scopeKeyOf(scope)) {
+          set({ loadingMoreSessions: false });
+          return;
+        }
         const { sessionOrder: incoming } = indexSessions(page);
         const known = new Set(get().sessionOrder);
         // De-duplicate by id: an event may have inserted a row between pages,
@@ -5418,7 +5543,7 @@ export const useStore = create<WebStore>()((set, get) => {
         // T727: the last page is the other half of "the scope came back whole".
         // `scopeRoundTripComplete` re-checks the raw wire `hasMore`, so a middle
         // page (or one the service answered by looping) can never demote.
-        await reconcilePageScope({ scopeAgent, page, transport, firstPage: false });
+        await reconcilePageScope({ scope, page, transport, firstPage: false });
       } catch (error) {
         if (isAbortError(error)) {
           set({ loadingMoreSessions: false });
@@ -5989,15 +6114,10 @@ export const useStore = create<WebStore>()((set, get) => {
       // flight (`sending`) is a no-op, not a duplicate request.
       if (!entry || entry.status !== 'failed' || !transport) return 'failed';
       if (state.sending[entry.session] === true) return 'failed';
-      return sendTo(
-        entry.session,
-        entry.text,
-        transport,
-        entry.attachments,
-        false,
-        undefined,
-        { clientRequestId: entry.clientRequestId, localId: entry.id },
-      );
+      return sendTo(entry.session, entry.text, transport, entry.attachments, false, undefined, {
+        clientRequestId: entry.clientRequestId,
+        localId: entry.id,
+      });
     },
 
     retryBlockedSend: async () => {
