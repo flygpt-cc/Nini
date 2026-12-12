@@ -42,12 +42,19 @@ test('sha256 matches node:crypto for ASCII, Chinese and emoji', () => {
     '海龟汤',
     '🐢'.repeat(3),
     'line\nbreak\tand nul\u0000',
+    'a'.repeat(54),
+    'a'.repeat(55),
+    'a'.repeat(56),
+    'a'.repeat(64),
+    'a'.repeat(119),
+    'a'.repeat(120),
+    'a'.repeat(128),
     '雨'.repeat(1000),
     'a'.repeat(4096),
   ];
   for (const sample of samples) {
     const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
-    assert.equal(sha256Hex(sample), expected, JSON.stringify(sample.slice(0, 20)));
+    assert.equal(sha256Hex(sample), expected, `length ${sample.length}`);
   }
   assert.equal(sha256Hex('').length, 64);
 });
@@ -263,4 +270,8 @@ test('snapshot / restore round-trip, and restore rejects a different pack', () =
   const corrupted = JSON.parse(snapshot);
   corrupted.vars.hp = 'not-a-number';
   assert.throws(() => restoreState(pack, JSON.stringify(corrupted)), /hp/);
+
+  const badOffer = JSON.parse(snapshot);
+  badOffer.offers = [{ id: 'x', label: 'y', when: 'not-a-predicate' }];
+  assert.throws(() => restoreState(pack, JSON.stringify(badOffer)), /when/);
 });

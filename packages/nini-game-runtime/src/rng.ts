@@ -9,16 +9,11 @@
  *   - replay never needs to re-seed or remember hidden generator state.
  */
 
+import { utf8Bytes } from './canonical';
 import { sha256Bytes } from './sha256';
 
 export function randomUint32(seed: number, turn: number, counter: number): number {
-  const chunk = new Uint8Array(16);
-  const view = new DataView(chunk.buffer);
-  view.setUint32(0, seed >>> 0, false);
-  view.setUint32(4, turn >>> 0, false);
-  view.setUint32(8, counter >>> 0, false);
-  view.setUint32(12, 0x9e3779b9, false);
-  const digest = sha256Bytes(chunk);
+  const digest = sha256Bytes(utf8Bytes(`${seed}|${turn}|${counter}`));
   return ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) >>> 0;
 }
 

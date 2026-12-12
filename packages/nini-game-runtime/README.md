@@ -171,7 +171,7 @@ implementation follows the doc's _intent_ and this list records the delta.
 pnpm -C packages/nini-game-runtime test
 ```
 
-`tsc --noEmit` followed by five `node:test` suites (112 cases): every atom on
+`tsc --noEmit` followed by five `node:test` suites (114 cases): every atom on
 its normal and edge path, all predicates, round/phases/projection, determinism,
 save/restore, hash-chain tampering (including recomputed hashes), a full
 werewolf game to a real outcome, and a static scan proving the package has no

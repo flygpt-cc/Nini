@@ -33,6 +33,7 @@ export function aliveCount(pack: GamePack, state: GameState, team: string): numb
 }
 
 export function resolveOperand(name: string, env: EvalEnv): Operand {
+  if (typeof name !== 'string') return { found: false, value: undefined, type: 'unknown' };
   if (name.startsWith('#alive:')) {
     return {
       found: true,
@@ -64,6 +65,7 @@ function scalarEquals(a: unknown, b: unknown): boolean {
 }
 
 export function evalPredicate(predicate: Predicate, env: EvalEnv): boolean {
+  if (!predicate || typeof predicate !== 'object') return false;
   const left = resolveOperand(predicate.left, env);
   if (!left.found) return false;
 

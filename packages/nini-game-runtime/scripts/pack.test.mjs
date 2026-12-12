@@ -480,6 +480,16 @@ test('validates turn shape and phase placement', () => {
   );
 });
 
+test('rejects a duplicate choice id across scene.choices and turn.choices', () => {
+  reject(
+    makePack((p) => {
+      p.scenes.a.turn = { kind: 'text', choices: [{ id: 'go', label: '走' }] };
+      p.scenes.a.choices = [{ id: 'go', label: '也走' }];
+    }),
+    'scenes.a.choices',
+  );
+});
+
 test('validates choices', () => {
   reject(
     makePack((p) => {

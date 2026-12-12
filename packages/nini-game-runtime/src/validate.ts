@@ -916,6 +916,18 @@ function checkScene(raw: unknown, sceneId: string, index: PackIndex, v: Validato
   if (raw.on_enter !== undefined) ops += checkOps(raw.on_enter, `${path}.on_enter`, index, v, 0);
   if (raw.turn !== undefined) ops += checkTurn(raw.turn, `${path}.turn`, index, v);
   ops += checkChoices(raw.choices, `${path}.choices`, index, v);
+  const combined = new Set<string>();
+  const turnChoices = isObj(raw.turn) ? raw.turn.choices : undefined;
+  for (const list of [raw.choices, turnChoices]) {
+    if (!Array.isArray(list)) continue;
+    for (const choice of list) {
+      if (!isObj(choice) || typeof choice.id !== 'string') continue;
+      if (combined.has(choice.id)) {
+        v.add(`${path}.choices`, `duplicate choice id "${choice.id}" (scene + turn)`);
+      }
+      combined.add(choice.id);
+    }
+  }
   if (raw.timeout !== undefined) {
     if (!isObj(raw.timeout)) {
       v.add(`${path}.timeout`, 'timeout must be an object');

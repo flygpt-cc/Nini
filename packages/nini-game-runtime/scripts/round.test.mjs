@@ -360,3 +360,30 @@ test('werewolf-6 plays two nights / two votes to villagers_win', () => {
   assert.equal(json.includes('seer_result'), false);
   assert.equal(json.includes('"role"'), false);
 });
+
+test('a malformed answers payload is treated as "no answers", never a crash', () => {
+  const pack = makePack((p) => {
+    p.players.seats = [{ id: 's1' }];
+    p.vars.log = { type: 'list', init: [], scope: 'public', of: 'string', max_items: 10 };
+    p.scenes.a = {
+      turn: {
+        kind: 'round',
+        phases: [
+          {
+            id: 'p',
+            actors: ['s1'],
+            ask: {
+              actor: 'seat',
+              prompt: 'x',
+              schema: { type: 'object' },
+              on_error: [{ op: 'push', var: 'log', value: 'miss' }],
+            },
+          },
+        ],
+      },
+    };
+  });
+  const result = step(pack, startRun(pack).state, { kind: 'round', answers: 'not-an-object' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.state.vars.log, ['miss']);
+});

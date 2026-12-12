@@ -31,7 +31,8 @@ function rotr(value: number, bits: number): number {
 
 export function sha256Bytes(input: Uint8Array): Uint8Array {
   const bitLength = input.length * 8;
-  const withPad = new Uint8Array((((input.length + 9) >> 6) + 1) << 6);
+  const paddedLength = Math.ceil((input.length + 9) / 64) * 64;
+  const withPad = new Uint8Array(paddedLength);
   withPad.set(input);
   withPad[input.length] = 0x80;
   const view = new DataView(withPad.buffer);

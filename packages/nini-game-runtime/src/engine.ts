@@ -265,8 +265,7 @@ function handleRound(ctx: OpContext, turn: Turn, answers: Record<string, AskOutc
     const actors = phase.actors.filter((id) => ctx.state.seats[id]?.alive);
     if (actors.length === 0) continue;
     if (phase.ask.actor === 'host' || phase.ask.actor === 'judge') {
-      const answer = answers[phase.ask.actor] ?? answers[actors[0]];
-      handleAsk(ctx, phase.ask, answer);
+      handleAsk(ctx, phase.ask, answers[phase.ask.actor]);
     } else {
       for (const actor of actors) {
         if (ctx.ended) return;
@@ -386,7 +385,11 @@ export function step(
   } else if (input.kind === 'auto') {
     if (turn.handler?.kind === 'ask') handleAsk(ctx, turn.handler.ask, input.answer);
   } else if (input.kind === 'round') {
-    handleRound(ctx, turn, input.answers ?? {});
+    const answers =
+      input.answers && typeof input.answers === 'object' && !Array.isArray(input.answers)
+        ? input.answers
+        : {};
+    handleRound(ctx, turn, answers);
   } else if (input.kind === 'timeout') {
     runOps(scene.timeout?.ops ?? [], ctx);
     skipThen = true;
@@ -547,7 +550,18 @@ export function restoreState(packInput: unknown, snapshot: string): GameState {
         throw new Error('snapshot offer needs id/label strings');
       }
       const view: ChoiceView = { id: entry.id, label: entry.label };
-      if (entry.when !== undefined) view.when = entry.when as ChoiceView['when'];
+      if (entry.when !== undefined) {
+        const when = entry.when as Record<string, unknown>;
+        if (
+          typeof when !== 'object' ||
+          when === null ||
+          typeof when.left !== 'string' ||
+          typeof when.op !== 'string'
+        ) {
+          throw new Error('snapshot offer has an invalid `when` predicate');
+        }
+        view.when = entry.when as ChoiceView['when'];
+      }
       offers.push(view);
     }
   }
