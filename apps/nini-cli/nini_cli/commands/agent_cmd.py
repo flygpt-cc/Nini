@@ -150,7 +150,7 @@ def add(
     ] = None,
     json_out: Annotated[bool, typer.Option("--json", help="以 JSON 输出。")] = False,
 ) -> None:
-    """新增一个 ACP agent（预设或完全自定义）。"""
+    """新增一个 agent（预设或完全自定义）。"""
     try:
         agent = _build_preset(preset, agent_id, name, command, acp_auth, cwd, model)
         path = _path(config)

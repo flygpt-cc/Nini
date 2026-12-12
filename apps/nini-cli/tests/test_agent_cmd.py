@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Thread
 
 import pytest
-from nini_adapter.agents_config import list_presets
+from nini_adapter.agents_config import list_presets, opencode_preset
 from nini_cli.app import app
 from nini_cli.commands import agent_cmd
 from typer.testing import CliRunner
@@ -62,12 +62,30 @@ def agent_block(tmp_path: Path, agent_id: str) -> dict:
     return next(row for row in agents if row["id"] == agent_id)
 
 
-def fake_opencode(tmp_path: Path) -> Path:
-    binary = tmp_path / "bin" / "opencode"
-    binary.parent.mkdir()
+def _fake_script(tmp_path: Path, name: str) -> Path:
+    binary = tmp_path / "bin" / name
+    binary.parent.mkdir(exist_ok=True)
     binary.write_text("#!/bin/sh\nexit 0\n")
     binary.chmod(0o755)
     return binary
+
+
+def fake_opencode(tmp_path: Path) -> Path:
+    return _fake_script(tmp_path, "opencode")
+
+
+def fake_opencode_http(tmp_path: Path) -> Path:
+    return _fake_script(tmp_path, "nini-opencode-http")
+
+
+def patch_opencode(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
+    """Fake both binaries the OpenCode preset needs and route ``which`` to them."""
+    binary = fake_opencode(tmp_path)
+    http = fake_opencode_http(tmp_path)
+    found = {"opencode": str(binary), "nini-opencode-http": str(http)}
+    real_which = agent_cmd.shutil.which
+    monkeypatch.setattr(agent_cmd.shutil, "which", lambda name: found.get(name) or real_which(name))
+    return binary, http
 
 
 def test_add_workbuddy_writes_a_parsable_block(tmp_path: Path, monkeypatch) -> None:
@@ -133,13 +151,7 @@ def test_add_opencode_requires_the_binary(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_add_opencode_passes_the_model(tmp_path: Path, monkeypatch) -> None:
-    binary = fake_opencode(tmp_path)
-    real_which = agent_cmd.shutil.which
-
-    def which(name: str):
-        return str(binary) if name == "opencode" else real_which(name)
-
-    monkeypatch.setattr(agent_cmd.shutil, "which", which)
+    _, http = patch_opencode(monkeypatch, tmp_path)
     result = runner.invoke(
         app,
         ["agent", "add", "opencode", "--model", "a/b", "--cwd", str(tmp_path)],
@@ -147,8 +159,20 @@ def test_add_opencode_passes_the_model(tmp_path: Path, monkeypatch) -> None:
     )
     assert result.exit_code == 0, output(result)
     command = agent_block(tmp_path, "opencode")["command"]
-    assert command[1:3] == ["--acp-command", "opencode acp"]
+    # OpenCode's default preset is the HTTP/SSE adapter, not the ACP bridge.
+    assert Path(command[0]) == http
+    assert command[1:3] == ["--workspace", str(tmp_path.resolve())]
     assert command[3:5] == ["--model", "a/b"]
+    assert "--acp-command" not in command
+
+
+def test_opencode_preset_is_the_http_adapter(tmp_path: Path, monkeypatch) -> None:
+    """User decision 2026-12-12: OpenCode defaults to HTTP/SSE, not ACP."""
+    _, http = patch_opencode(monkeypatch, tmp_path)
+    preset = opencode_preset(cwd=str(tmp_path))
+    assert preset.id == "opencode"
+    assert preset.command == [str(http), "--workspace", str(tmp_path)]
+    assert "--acp-command" not in preset.command
 
 
 def test_duplicate_id_is_rejected_byte_for_byte(tmp_path: Path, monkeypatch) -> None:
@@ -192,13 +216,7 @@ def test_force_replaces_only_the_target_block(tmp_path: Path, monkeypatch) -> No
 def test_read_only_config_is_not_modified(tmp_path: Path, monkeypatch) -> None:
     if os.geteuid() == 0:
         pytest.skip("root can write a 0444 file")
-    binary = fake_opencode(tmp_path)
-    real_which = agent_cmd.shutil.which
-    monkeypatch.setattr(
-        agent_cmd.shutil,
-        "which",
-        lambda name: str(binary) if name == "opencode" else real_which(name),
-    )
+    patch_opencode(monkeypatch, tmp_path)
     config = tmp_path / "config.toml"
     original = '[runtime]\nkind = "adapter"\n'
     config.write_text(original, encoding="utf-8")
@@ -210,13 +228,7 @@ def test_read_only_config_is_not_modified(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_append_handles_missing_newline_crlf_and_comments(tmp_path: Path, monkeypatch) -> None:
-    binary = fake_opencode(tmp_path)
-    real_which = agent_cmd.shutil.which
-    monkeypatch.setattr(
-        agent_cmd.shutil,
-        "which",
-        lambda name: str(binary) if name == "opencode" else real_which(name),
-    )
+    patch_opencode(monkeypatch, tmp_path)
     config = tmp_path / "config.toml"
     config.write_bytes(b'# top\r\n[runtime]\r\nkind = "adapter"\r\n# tail')
     result = runner.invoke(app, ["agent", "add", "opencode"], env=env_for(tmp_path))

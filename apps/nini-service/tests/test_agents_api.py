@@ -12,6 +12,7 @@ replaced with a recorder, so no test ever spawns a helper or stops pytest.
 
 from __future__ import annotations
 
+import shutil
 import textwrap
 import time
 import tomllib
@@ -166,6 +167,38 @@ def test_add_workbuddy_preset_writes_a_parsable_block(api, tmp_path, monkeypatch
     assert rows["nini"]["core"] is True
     assert rows["nini"]["command"] == []
     assert rows["workbuddy"]["core"] is False
+
+
+def test_add_opencode_preset_writes_the_http_command(
+    api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The desktop API's OpenCode preset is the HTTP/SSE adapter (no ACP)."""
+    client, _, home, _ = api
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    for name in ("opencode", "nini-opencode-http"):
+        script = bin_dir / name
+        script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+    real_which = shutil.which
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: (
+            str(bin_dir / name) if name in {"opencode", "nini-opencode-http"} else real_which(name)
+        ),
+    )
+
+    response = client.post("/api/agents", json={"preset": "opencode"})
+
+    assert response.status_code == 201, response.text
+    assert response.json()["agent"]["id"] == "opencode"
+    with _config(home).open("rb") as handle:
+        parsed = tomllib.load(handle)
+    block = {row["id"]: row for row in parsed["runtime"]["agents"]}["opencode"]
+    assert Path(block["command"][0]) == bin_dir / "nini-opencode-http"
+    assert block["command"][1] == "--workspace"
+    assert "--acp-command" not in block["command"]
 
 
 def test_duplicate_add_is_409_and_force_replaces_while_keeping_comments(api) -> None:

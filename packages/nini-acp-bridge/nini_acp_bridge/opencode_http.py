@@ -18,6 +18,7 @@ Auth: HTTP Basic `opencode:<password>`.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
 import logging
@@ -79,6 +80,17 @@ def _model_id(raw: Any) -> str | None:
     if isinstance(provider, str) and isinstance(model, str) and provider and model:
         return f"{provider}/{model}"
     return None
+
+
+def _model_body(raw: str | None) -> dict[str, str] | None:
+    """``provider/id`` → opencode's ``{"providerID", "id"}``; ``None`` if unusable."""
+    if not isinstance(raw, str) or "/" not in raw:
+        return None
+    provider, _, name = raw.partition("/")
+    provider, name = provider.strip(), name.strip()
+    if not provider or not name:
+        return None
+    return {"providerID": provider, "id": name}
 
 
 def session_of(raw: Any) -> Session | None:
@@ -186,10 +198,14 @@ class OpenCodeHttpAdapter(AdapterServer):
         version: str = "0.1.0",
         workspace: str | None = None,
         auto_approve: bool = True,
+        model: str | None = None,
     ) -> None:
         super().__init__(name=name, version=version, workspace=workspace)
         self.service = service or discover()
         self.auto_approve = bool(auto_approve)
+        #: ``provider/id`` used when ``sessions.create`` does not name a model.
+        #: opencode keeps per-session models, so this is only a creation default.
+        self.default_model = _model_body(model)
         self._client: httpx.AsyncClient | None = None
         self._prompted: set[str] = set()
         self._parts: dict[tuple[str, str, str, int], Part] = {}
@@ -278,9 +294,13 @@ class OpenCodeHttpAdapter(AdapterServer):
             body["title"] = title
         if cwd:
             body["location"] = {"directory": cwd}
-        if model and "/" in model:
-            provider, _, name = model.partition("/")
-            body["model"] = {"providerID": provider, "id": name}
+        # An explicit per-session model wins; otherwise the adapter's `--model`
+        # default (set at construction) fills in. Nini's UI has no model picker
+        # for this adapter, so without the default every session would depend on
+        # opencode's own remembered choice.
+        chosen = _model_body(model) or self.default_model
+        if chosen:
+            body["model"] = chosen
         raw = await self._request("POST", "/api/session", body)
         payload = (
             raw.get("data")
@@ -578,19 +598,27 @@ def _event_session(data: Mapping[str, Any]) -> str | None:
     return None
 
 
-def main(argv: list[str] | None = None) -> int:
-    import argparse
-    import sys
-
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nini-opencode-http", description="Nini adapter over opencode's HTTP/SSE API"
     )
     parser.add_argument("--workspace", default=None)
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="provider/id used for sessions created without an explicit model",
+    )
     parser.add_argument("--name", default="OpenCode (HTTP)")
     parser.add_argument("--version", default="0.1.0")
     parser.add_argument("--no-auto-approve", action="store_true")
     parser.add_argument("--verbose", "-v", action="store_true")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    import sys
+
+    args = build_parser().parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         stream=sys.stderr,
@@ -609,6 +637,7 @@ def main(argv: list[str] | None = None) -> int:
         version=args.version,
         workspace=args.workspace,
         auto_approve=not args.no_auto_approve,
+        model=args.model,
     )
     try:
         asyncio.run(adapter.run_stdio(background=adapter.run_events))

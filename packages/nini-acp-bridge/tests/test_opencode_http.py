@@ -242,3 +242,51 @@ def test_capabilities_do_not_claim_a_model_switch() -> None:
     # the handshake bit is what decides: without it `RemoteRuntime` refuses the
     # switch before any RPC, and the route answers 501 instead of 500.
     assert not OpenCodeHttpAdapter.capabilities.get("sessions.model")
+
+
+def test_the_cli_accepts_a_default_model() -> None:
+    """`--model` must reach the adapter; silently dropping it is a regression."""
+    from nini_acp_bridge.opencode_http import build_parser
+
+    args = build_parser().parse_args(["--workspace", "/tmp/x", "--model", "a/b"])
+    assert args.model == "a/b"
+    assert args.workspace == "/tmp/x"
+
+
+def test_create_session_uses_the_default_model() -> None:
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"), auto_approve=True, model="a/b")
+    bodies: list[Any] = []
+
+    async def fake_request(_method: str, _path: str, body: Any = None) -> Any:
+        bodies.append(body)
+        return {"data": _raw_session("ses_new")}
+
+    adapter._request = fake_request  # type: ignore[method-assign]
+    asyncio.run(adapter.create_session(title="t", cwd="/tmp"))
+    assert bodies[0]["model"] == {"providerID": "a", "id": "b"}
+
+
+def test_an_explicit_session_model_beats_the_default() -> None:
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"), model="a/b")
+    bodies: list[Any] = []
+
+    async def fake_request(_method: str, _path: str, body: Any = None) -> Any:
+        bodies.append(body)
+        return {"data": _raw_session("ses_new")}
+
+    adapter._request = fake_request  # type: ignore[method-assign]
+    asyncio.run(adapter.create_session(model="c/d"))
+    assert bodies[0]["model"] == {"providerID": "c", "id": "d"}
+
+
+def test_an_unusable_default_model_is_not_sent() -> None:
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"), model="no-slash")
+    bodies: list[Any] = []
+
+    async def fake_request(_method: str, _path: str, body: Any = None) -> Any:
+        bodies.append(body)
+        return {"data": _raw_session("ses_new")}
+
+    adapter._request = fake_request  # type: ignore[method-assign]
+    asyncio.run(adapter.create_session())
+    assert "model" not in bodies[0]

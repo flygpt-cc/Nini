@@ -22,7 +22,7 @@ default = "opencode"              # id of the agent new sessions bind to
 [[runtime.agents]]
 id = "opencode"                   # stable id; the session row remembers it
 name = "OpenCode"                 # display name, defaults to `id`
-command = ["opencode", "acp"]
+command = ["nini-opencode-http", "--workspace", "/path/to/project"]
 
 [[runtime.agents]]
 id = "doubao"
@@ -33,6 +33,13 @@ id = "nini"
 name = "Nini"
 transport = "core"                # the daemon's own runtime, no process
 ```
+
+OpenCode's default path is its **own HTTP/SSE API** (``nini-opencode-http``),
+which attaches to the singleton ``opencode serve --service`` the TUI/desktop
+already run — Nini and opencode then share one session store and one event
+feed. The ACP bridge (``nini-acp-bridge --acp-command "opencode acp"``) is no
+longer OpenCode's default; it stays the adapter for WorkBuddy and for custom
+ACP agents (``nini agent add --command "<agent> --acp"``).
 
 A profile is reached over ``transport = "stdio"`` (``command``), ``"ws"``
 (``url``) or ``"core"`` (the daemon's built-in runtime). ``core`` is default

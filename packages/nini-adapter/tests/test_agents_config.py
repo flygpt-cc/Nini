@@ -111,3 +111,71 @@ def test_resolve_config_path_prefers_the_active_workspace(tmp_path: Path) -> Non
     (home / "active").write_text("work\n", encoding="utf-8")
     assert resolve_config_path(home) == workspace
     assert resolve_config_path(home, str(tmp_path / "x.toml")) == tmp_path / "x.toml"
+
+
+def _fake_binaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Fake ``opencode`` + ``nini-opencode-http`` and route ``shutil.which``."""
+    import shutil
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("opencode", "nini-opencode-http"):
+        script = bin_dir / name
+        script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+    real_which = shutil.which
+    names = {"opencode", "nini-opencode-http"}
+    monkeypatch.setattr(
+        shutil, "which", lambda name: str(bin_dir / name) if name in names else real_which(name)
+    )
+    return bin_dir
+
+
+def test_opencode_preset_uses_the_http_adapter(tmp_path: Path, monkeypatch) -> None:
+    """User decision 2026-12-12: HTTP/SSE is OpenCode's default, ACP is not."""
+    from nini_adapter.agents_config import opencode_preset
+
+    bin_dir = _fake_binaries(tmp_path, monkeypatch)
+    preset = opencode_preset(cwd=str(tmp_path), model="a/b")
+    assert preset.command == [
+        str(bin_dir / "nini-opencode-http"),
+        "--workspace",
+        str(tmp_path),
+        "--model",
+        "a/b",
+    ]
+    assert "--acp-command" not in preset.command
+    assert preset.cwd == str(tmp_path)
+
+
+def test_opencode_preset_needs_the_http_adapter(tmp_path: Path, monkeypatch) -> None:
+    import nini_adapter.agents_config as agents_config
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    opencode = bin_dir / "opencode"
+    opencode.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    opencode.chmod(0o755)
+    monkeypatch.setattr(
+        agents_config.shutil,
+        "which",
+        lambda name: str(opencode) if name == "opencode" else None,
+    )
+    # No sibling next to a (fake) interpreter either.
+    monkeypatch.setattr(agents_config.sys, "executable", str(tmp_path / "python"))
+    with pytest.raises(AgentConfigError) as caught:
+        agents_config.opencode_preset(cwd=str(tmp_path))
+    assert caught.value.code == "missing_binary"
+    assert "nini-opencode-http" in caught.value.message
+    assert "nini-cli" in caught.value.message
+
+
+def test_list_presets_describes_opencode_as_http(tmp_path: Path, monkeypatch) -> None:
+    from nini_adapter.agents_config import list_presets
+
+    _fake_binaries(tmp_path, monkeypatch)
+    card = next(c for c in list_presets(tmp_path) if c["id"] == "opencode")
+    assert card["available"] is True
+    assert "nini-opencode-http" in card["detail"]
+    assert "HTTP/SSE" in card["detail"]
+    assert card["how_to_fix"] is None

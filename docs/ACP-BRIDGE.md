@@ -278,6 +278,40 @@ session/prompt → 正常返回文本（已 authenticate）
 **限制：工具调用目前不可用（未定位）**。见 §7 最后一条与 §8.2。
 
 
+### 2.3 OpenCode 默认走 HTTP/SSE（`nini-opencode-http`）
+
+OpenCode 的**默认**接入方式不是本桥接器，而是 opencode 自己的 HTTP/SSE API：
+`nini-opencode-http`（同包 console script；2026-12-12 用户决定把它设为 OpenCode 默认）。原因：`opencode acp`
+会拉起一个私有 `serve --stdio` 子进程，它有**自己的事件总线**——opencode TUI 里发起的一轮
+对话永远到不了 Nini，反之亦然。HTTP adapter 连的是 TUI/桌面端共用的单例
+`opencode serve --service`，两边共享同一个会话库和同一条 `GET /api/event`：
+
+```
+Nini ──POST /api/session/:id/prompt──▶ opencode service ◀── TUI
+     ◀──────── /api/event (SSE) ───────┘
+```
+
+| 项 | 说明 |
+|---|---|
+| 协议形态 | stdio 上仍是 §25 JSON-RPC 2.0（和桥接器一致，daemon 无感）；对 opencode 走 HTTP + SSE |
+| 发现方式 | `$XDG_STATE_HOME/opencode/service.json`（默认 `~/.local/state/opencode/service.json`，含 `{url, pid, password}`）；**不自己起服务**，拿不到就直接报错 |
+| 鉴权 | HTTP Basic `opencode:<password>` |
+| `--model` | `provider/id`，拆成 `{"providerID", "id"}`，只作为 `sessions.create` **没指定 model** 时的默认值；Nini 没有该适配器的模型切换入口 |
+| 与 ACP 的区别 | 无 ACP 翻译层、无子进程、无 `--acp-command`；反向方向（TUI → Nini）靠 sqlite 镜像低频跟随，`sessions.delete` 也只删 Nini 侧记录 |
+
+```toml
+[[runtime.agents]]
+id = "opencode"
+name = "OpenCode"
+command = ["nini-opencode-http", "--workspace", "/path/to/project",
+           "--model", "deepseek-mainland/deepseek-flash"]
+cwd = "/path/to/project"
+```
+
+`nini agent add opencode --preset opencode [--model a/b]` 与桌面 API 的预设生成的就是
+这一形态。本桥接器（`nini-acp-bridge`）保留给 WorkBuddy（§2.2）和自定义 ACP agent
+（`nini agent add --command "<agent> --acp"`）。
+
 ## 3. 方法映射（§25 → ACP）
 
 | §25 方法 | ACP 调用 | 说明 |

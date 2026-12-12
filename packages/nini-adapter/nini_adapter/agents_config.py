@@ -1,8 +1,11 @@
 """Read and write ``[[runtime.agents]]`` profiles — the one shared writer.
 
 The CLI (``nini agent add``) and the desktop API both describe the same thing:
-one ACP agent reached through ``nini-acp-bridge``, stored in the ``config.toml``
-the daemon reads. Keeping the writer here means both callers get the same
+one agent reached through an adapter process, stored in the ``config.toml`` the
+daemon reads. OpenCode's default adapter is ``nini-opencode-http`` (opencode's
+own HTTP/SSE API, sharing the TUI's session store); the ACP bridge
+(``nini-acp-bridge``) stays the preset adapter for WorkBuddy and custom ACP
+agents. Keeping the writer here means both callers get the same
 backup/atomic-write/comment-preserving semantics — a desktop button must never
 be able to produce a config the CLI would refuse to touch.
 
@@ -27,7 +30,10 @@ from pathlib import Path
 from typing import Any
 
 BRIDGE_BINARY = "nini-acp-bridge"
-"""Console script shipped by ``nini-cli``; every preset points at it."""
+"""Console script for ACP agents (WorkBuddy, custom ACP presets)."""
+
+OPENCODE_HTTP_BINARY = "nini-opencode-http"
+"""Console script for OpenCode's default path: its own HTTP/SSE API."""
 
 OPENCODE_INSTALL_URL = "https://opencode.ai/docs"
 WORKBUDDY_INSTALL_URL = "https://www.workbuddy.cn"
@@ -467,23 +473,44 @@ def _atomic_write(path: Path, text: str) -> None:
 
 def resolve_bridge(explicit: str | None = None) -> str:
     """``nini-acp-bridge`` from PATH, then next to the running interpreter."""
-    if explicit:
-        return explicit
-    found = shutil.which(BRIDGE_BINARY)
-    if found:
-        return found
-    sibling = Path(sys.executable).parent / BRIDGE_BINARY
-    if sibling.is_file() and os.access(sibling, os.X_OK):
-        return str(sibling)
-    raise AgentConfigError(
-        "missing_binary",
+    return _resolve_script(
+        explicit,
+        BRIDGE_BINARY,
         f"找不到 {BRIDGE_BINARY}；请重新安装 nini-cli（它随 CLI 一起发布）。",
     )
+
+
+def resolve_opencode_http(explicit: str | None = None) -> str:
+    """``nini-opencode-http`` from PATH, then next to the running interpreter."""
+    return _resolve_script(
+        explicit,
+        OPENCODE_HTTP_BINARY,
+        f"找不到 {OPENCODE_HTTP_BINARY}；请重新安装 nini-cli（它随 CLI 一起发布）。",
+    )
+
+
+def _resolve_script(explicit: str | None, binary: str, message: str) -> str:
+    if explicit:
+        return explicit
+    found = shutil.which(binary)
+    if found:
+        return found
+    sibling = Path(sys.executable).parent / binary
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return str(sibling)
+    raise AgentConfigError("missing_binary", message)
 
 
 def _bridge_or_none(bridge: str | None) -> str | None:
     try:
         return resolve_bridge(bridge)
+    except AgentConfigError:
+        return None
+
+
+def _opencode_http_or_none(binary: str | None = None) -> str | None:
+    try:
+        return resolve_opencode_http(binary)
     except AgentConfigError:
         return None
 
@@ -556,25 +583,33 @@ def workbuddy_preset(
 
 def opencode_preset(
     *,
-    bridge: str | None = None,
+    binary: str | None = None,
     cwd: str | None = None,
     model: str | None = None,
 ) -> AgentPreset:
-    """OpenCode over ACP; requires the ``opencode`` binary on PATH."""
+    """OpenCode over its own HTTP/SSE API (``nini-opencode-http``).
+
+    This adapter drives the singleton ``opencode serve --service`` that the TUI
+    and desktop app already use, so Nini and opencode share one session store and
+    one event feed. The ``opencode`` binary is still required on PATH: it is what
+    starts that service. ``model`` (``provider/id``) becomes the adapter's default
+    model for sessions created without one.
+    """
     if shutil.which("opencode") is None:
         raise AgentConfigError(
             "missing_binary",
             f"找不到 opencode 可执行文件；先安装：{OPENCODE_INSTALL_URL}",
         )
-    resolved_bridge = resolve_bridge(bridge)
-    command = [resolved_bridge, "--acp-command", "opencode acp"]
+    resolved = resolve_opencode_http(binary)
+    workdir = cwd or str(Path.cwd())
+    command = [resolved, "--workspace", workdir]
     if model:
         command.extend(["--model", model])
     return AgentPreset(
         id="opencode",
         name="OpenCode",
         command=command,
-        cwd=cwd or str(Path.cwd()),
+        cwd=workdir,
     )
 
 
@@ -604,16 +639,20 @@ def list_presets(
             workbuddy_detail += f"；{bridge_detail}"
 
     opencode_bin = shutil.which("opencode")
+    resolved_http = _opencode_http_or_none()
+    http_detail = (
+        f"通过 {resolved_http}（HTTP/SSE，与 opencode TUI 共享会话）"
+        if resolved_http
+        else f"未找到 {OPENCODE_HTTP_BINARY}（nini-cli 未安装完整）"
+    )
     if opencode_bin:
-        opencode_detail = f"{opencode_bin} · {bridge_detail}"
-        opencode_fix = bridge_fix
-        opencode_available = resolved_bridge is not None
+        opencode_detail = f"{opencode_bin} · {http_detail}"
+        opencode_fix = None if resolved_http else "重新安装 nini-cli"
+        opencode_available = resolved_http is not None
     else:
-        opencode_detail = "未找到 opencode 可执行文件"
+        opencode_detail = f"未找到 opencode 可执行文件；{http_detail}"
         opencode_fix = f"安装 opencode：{OPENCODE_INSTALL_URL}"
         opencode_available = False
-        if resolved_bridge is None:
-            opencode_detail += f"；{bridge_detail}"
 
     return [
         {
@@ -636,6 +675,7 @@ def list_presets(
 __all__ = [
     "AGENT_ID_RE",
     "BRIDGE_BINARY",
+    "OPENCODE_HTTP_BINARY",
     "AgentConfigError",
     "AgentPreset",
     "add_agent",
@@ -645,5 +685,6 @@ __all__ = [
     "remove_agent",
     "resolve_bridge",
     "resolve_config_path",
+    "resolve_opencode_http",
     "workbuddy_preset",
 ]
