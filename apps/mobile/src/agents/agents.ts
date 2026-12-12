@@ -11,6 +11,12 @@ export interface AgentInfo {
   id: string;
   name: string;
   transport: string | null;
+  /**
+   * The daemon's own engine (T812: `GET /api/agents` always carries it). An old
+   * bridge without the field is `false`; {@link coreAgentId} still recognises
+   * the built-in row by `transport === "core"`.
+   */
+  builtin: boolean;
   default: boolean;
   running: boolean;
   capabilities: string[];
@@ -74,6 +80,7 @@ export function parseAgent(raw: unknown): AgentInfo | null {
     id,
     name: str(r.name).trim() || id,
     transport: transport || null,
+    builtin: r.builtin === true,
     default: r.default === true,
     // Only an explicit `false` marks an agent unusable; an old bridge that
     // omits the field must not paint a warning.
@@ -111,7 +118,8 @@ export function defaultAgentId(catalogue: AgentCatalogue | null): string | null 
 }
 
 /**
- * The daemon's **built-in** engine (`transport === "core"`), or `null`.
+ * The daemon's **built-in** engine (`transport === "core"`, or the T812
+ * `builtin: true` row), or `null`.
  *
  * The session-list agent filter defaults to it (「Nini 主引擎」): the
  * machine-wide list mixes agents, and the phone should open on Nini's own
@@ -119,8 +127,53 @@ export function defaultAgentId(catalogue: AgentCatalogue | null): string | null 
  * such default and the filter stays 所有 agent.
  */
 export function coreAgentId(catalogue: AgentCatalogue | null): string | null {
-  const core = catalogue?.items.find((item) => item.transport === 'core');
+  const core = catalogue?.items.find((item) => item.transport === 'core' || item.builtin === true);
   return core && core.id ? core.id : null;
+}
+
+/** The built-in engine's row (`transport === "core"` or `builtin: true`). */
+export function primaryEngineAgent(catalogue: AgentCatalogue | null): AgentInfo | null {
+  const id = coreAgentId(catalogue);
+  return id ? agentById(catalogue, id) : null;
+}
+
+/**
+ * T818 — the agent picker's rows for an **echo-free** new session.
+ *
+ * The built-in engine is pinned first (「Nini 主引擎」), the rest follow the
+ * catalogue's order. The reserved `echo` id is never a choice — the service
+ * already filters it from `/api/agents`, this is the second lock. An empty
+ * catalogue (old daemon / `/api/agents` 404) is **synthesized** into the one
+ * built-in row so the selector never disappears.
+ */
+export function newSessionAgents(catalogue: AgentCatalogue | null): AgentInfo[] {
+  const rows: AgentInfo[] = [];
+  const seen = new Set<string>();
+  const push = (agent: AgentInfo | null) => {
+    if (!agent || !agent.id || agent.id === 'echo' || seen.has(agent.id)) return;
+    seen.add(agent.id);
+    rows.push(agent);
+  };
+  const catalogueRows = catalogue?.items ?? [];
+  const primary = primaryEngineAgent(catalogue);
+  if (primary) push(primary);
+  else
+    push(
+      parseAgent({
+        id: 'nini',
+        name: 'Nini',
+        transport: 'core',
+        builtin: true,
+        default: true,
+      }),
+    );
+  for (const agent of catalogueRows) push(agent);
+  return rows;
+}
+
+/** True when *agent* is the built-in engine (its model picker stays usable). */
+export function isPrimaryAgent(agent: AgentInfo | null | undefined): boolean {
+  return !!agent && (agent.transport === 'core' || agent.builtin === true);
 }
 
 export function agentById(catalogue: AgentCatalogue | null, id: unknown): AgentInfo | null {

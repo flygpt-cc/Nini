@@ -139,6 +139,7 @@ import { turnIsRunning } from '../store/pendingTurn';
 import { subagentSummaryOf } from '../sessions/subagents';
 import type { SubagentChild } from '../sessions/subagents';
 import { capsForAgent, hasCap, sessionAgent as agentOfSession } from '../sessions/agentCaps';
+import { sessionModelControl, sessionShowsProject } from '../sessions/engine';
 import { countsForSummary } from '../sessions/running';
 import { sessionProjectId } from '../sessions/projects';
 import { runSessionMove } from '../sessions/context-bar';
@@ -182,6 +183,8 @@ export interface ChatScreenProps {
    */
   onOpenTool?(tool: ChatTool): void;
   onOpenModel?(): void;
+  /** T818: the shell's one new-session sheet (agent · model · project). */
+  onOpenNewSession?(): void;
 }
 
 /** Ink for a filled send/stop square: white clears both indigo and error. */
@@ -202,6 +205,7 @@ export function ChatScreen({
   onOpenSession,
   onOpenTool: openToolRoute,
   onOpenModel,
+  onOpenNewSession,
 }: ChatScreenProps) {
   const { colors, resolved } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -230,7 +234,6 @@ export function ChatScreen({
     refreshQuestions,
     clearError,
     clearNotice,
-    createSession,
     api,
     config,
     canSteer: canSteerDaemon,
@@ -1345,16 +1348,27 @@ export function ChatScreen({
       setComposerNotice(null);
       switch (id) {
         case 'new': {
-          const created = await createSession();
-          if (created) onOpenSession?.(created);
+          onOpenNewSession?.();
           break;
         }
         case 'sessions':
           onBack();
           break;
-        case 'model':
+        case 'model': {
+          // T818: only the built-in engine has a model picker. Any other agent
+          // owns its model, and an echo session has none — say so instead of
+          // opening a sheet whose pick the daemon answers with 422.
+          const control = sessionModelControl(session, {
+            canSwitch: (capabilities ?? []).includes('sessions.model'),
+            agentSupportsModel,
+          });
+          if (control.mode !== 'picker') {
+            setComposerNotice(t(control.reasonKey ?? 'mobile.modelSheet.unavailable'));
+            break;
+          }
           onOpenModel?.();
           break;
+        }
         case 'stop':
           await stopCommand();
           break;
@@ -1376,7 +1390,17 @@ export function ChatScreen({
           setComposerNotice(t('mobile.composer.notice'));
       }
     },
-    [createSession, onBack, onOpenModel, onOpenSession, onOpenTool, stopCommand, compactCommand],
+    [
+      onBack,
+      onOpenModel,
+      onOpenNewSession,
+      onOpenTool,
+      stopCommand,
+      compactCommand,
+      session,
+      capabilities,
+      agentSupportsModel,
+    ],
   );
 
   const pickRow = useCallback(
@@ -2338,6 +2362,7 @@ export function ChatScreen({
                   />
                 }
                 capabilities={capabilities}
+                transport={transport}
                 session={session}
                 projects={projects}
                 selectedProjectId={selectedProjectId}
@@ -2436,14 +2461,17 @@ export function ChatScreen({
 
       {/* Reuses the list's sheet (same rows / grouping). Picking another
           project confirms, then PATCHes this session's `cwd`; 全部项目 and the
-          current project are no-ops here. */}
-      <ProjectFilterSheet
-        visible={projectSheetOpen}
-        onClose={() => setProjectSheetOpen(false)}
-        projects={projects}
-        selected={currentProjectId}
-        onSelect={onPickProject}
-      />
+          current project are no-ops here. T818: never mounted without
+          `projects.select` / on an echo session. */}
+      {session && sessionShowsProject(session, capabilities, transport) ? (
+        <ProjectFilterSheet
+          visible={projectSheetOpen}
+          onClose={() => setProjectSheetOpen(false)}
+          projects={projects}
+          selected={currentProjectId}
+          onSelect={onPickProject}
+        />
+      ) : null}
       </View>
     </QuestionHostContext.Provider>
   );

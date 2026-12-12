@@ -40,6 +40,13 @@ export interface ModelSheetProps {
   hasSession: boolean;
   /** `/api/info` advertises `sessions.model`. */
   canSwitchSession: boolean;
+  /**
+   * T818: non-null when this conversation must **not** change its model (a
+   * non-primary agent owns it, or an echo session has none). The sheet then
+   * paints the sentence and every row is inert; the callers already refuse to
+   * open it, this is the second lock.
+   */
+  lockedReason?: string | null;
   onReload: () => void;
   /**
    * Opens the provider manager (add / edit / delete / set default). The picker
@@ -78,6 +85,7 @@ export function ModelSheet({
   modelSource,
   hasSession,
   canSwitchSession,
+  lockedReason = null,
   onReload,
   onManageProviders,
   onSelect,
@@ -116,7 +124,7 @@ export function ModelSheet({
    * untouched, so the old ✓ stays — only the sentence under the search changes.
    */
   const pick = async (ref: string) => {
-    if (saving) return;
+    if (saving || lockedReason !== null) return;
     setSaving(ref);
     setError(null);
     const outcome = await onSelect(ref);
@@ -173,6 +181,12 @@ export function ModelSheet({
             <Text style={styles.noteHint}>{t('mobile.modelSheet.noteImport')}</Text>
           </View>
         )}
+
+        {lockedReason !== null ? (
+          <View style={styles.note} testID="model-sheet-locked">
+            <Text style={styles.noteText}>{lockedReason}</Text>
+          </View>
+        ) : null}
 
         {onlyNewSessions && (
           <View style={styles.note} testID="model-sheet-only-new">
@@ -232,7 +246,7 @@ export function ModelSheet({
                   <Pressable
                     key={ref}
                     onPress={() => void pick(ref)}
-                    disabled={saving !== null}
+                    disabled={saving !== null || lockedReason !== null}
                     style={({ pressed }) => [
                       styles.row,
                       current && styles.rowCurrent,

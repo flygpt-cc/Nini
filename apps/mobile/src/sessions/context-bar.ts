@@ -28,7 +28,14 @@ import { shortModelLabel } from '../layout/details';
 import { canAddProject } from './add-project';
 import { hasModelCapability } from './model';
 import {
-  hasProjectsCapability,
+  isPrimaryEngine,
+  sessionEngine,
+  sessionModelControl,
+  sessionShowsAgent,
+  sessionShowsProject,
+} from './engine';
+import type { TransportKind } from './policy';
+import {
   projectById,
   sessionProjectLabel,
   type ProjectInfo,
@@ -43,6 +50,8 @@ export interface ContextChip {
   glyph: string;
   label: string;
   aria: string;
+  /** Readable explanation read only when the chip cannot act (T818). */
+  hint?: string;
   /** False = the capability is missing; the chip renders dim and inert. */
   interactive: boolean;
   testID: string;
@@ -50,6 +59,8 @@ export interface ContextChip {
 
 export interface ContextBarInput {
   capabilities: unknown;
+  /** How REST travels: a relayed peer is a guest (contract §43, T818). */
+  transport?: TransportKind;
   session: SessionRowLike;
   projects: readonly ProjectInfo[];
   /** The list's scope, used only when the row itself names no project. */
@@ -81,12 +92,16 @@ export function contextProjectLabel(input: {
 
 /**
  * The strip's content, in display order: project (capability-gated), agent
- * (always), model (always; inert without `sessions.model`).
+ * (every non-echo session), model (three states — picker / read-only / none).
+ *
+ * T818: an echo session shows **no** agent/model/project, and a caller without
+ * `projects.select` never sees a project marker (not even a path in the row).
  */
 export function contextBarChips(input: ContextBarInput): ContextChip[] {
   const chips: ContextChip[] = [];
+  const engine = sessionEngine(input.session);
 
-  if (hasProjectsCapability(input.capabilities)) {
+  if (sessionShowsProject(input.session, input.capabilities, input.transport)) {
     const label = contextProjectLabel(input);
     chips.push({
       kind: 'project',
@@ -98,29 +113,42 @@ export function contextBarChips(input: ContextBarInput): ContextChip[] {
     });
   }
 
-  const agent = (input.agentLabel ?? '').trim() || t('mobile.context.agent.none');
-  chips.push({
-    kind: 'agent',
-    glyph: '◆',
-    label: agent,
-    aria: t('mobile.context.agentAria', { name: agent }),
-    // The agent is fixed at creation; the tap explains instead of switching.
-    interactive: true,
-    testID: 'context-agent',
-  });
+  if (sessionShowsAgent(input.session)) {
+    const primary = isPrimaryEngine(engine);
+    const agent =
+      (input.agentLabel ?? '').trim() ||
+      (primary ? t('mobile.context.agent.primary') : t('mobile.context.agent.none'));
+    chips.push({
+      kind: 'agent',
+      glyph: '◆',
+      label: agent,
+      aria: t('mobile.context.agentAria', { name: agent }),
+      // The agent is fixed at creation; the tap explains instead of switching.
+      interactive: true,
+      testID: 'context-agent',
+    });
+  }
 
-  const sessionModel = typeof input.session?.model === 'string' ? input.session.model : '';
-  const model = shortModelLabel(sessionModel) || t('mobile.context.model.none');
-  const modelInteractive =
-    hasModelCapability(input.capabilities) && input.agentSupportsModel !== false;
-  chips.push({
-    kind: 'model',
-    glyph: '◇',
-    label: model,
-    aria: t('mobile.context.modelAria', { model }),
-    interactive: modelInteractive,
-    testID: 'context-model',
+  const control = sessionModelControl(input.session, {
+    canSwitch: hasModelCapability(input.capabilities),
+    agentSupportsModel: input.agentSupportsModel,
   });
+  if (control.mode !== 'hidden') {
+    const sessionModel = typeof input.session?.model === 'string' ? input.session.model : '';
+    const reason = control.reasonKey ? t(control.reasonKey) : '';
+    const model = shortModelLabel(sessionModel) || reason || t('mobile.context.model.none');
+    chips.push({
+      kind: 'model',
+      glyph: '◇',
+      label: model,
+      aria: control.reasonKey
+        ? `${t('mobile.context.modelAria', { model })} · ${reason}`
+        : t('mobile.context.modelAria', { model }),
+      hint: reason || undefined,
+      interactive: control.mode === 'picker',
+      testID: 'context-model',
+    });
+  }
 
   return chips;
 }

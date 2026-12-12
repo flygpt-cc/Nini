@@ -12,6 +12,7 @@ import {
   type SubagentSummary,
 } from '../sessions/subagents';
 import { formatRelative, sessionStatusLabel } from '../store/selectors';
+import { sessionRowMeta } from '../sessions/engine';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface SessionRowProps {
@@ -44,6 +45,11 @@ export interface SessionRowProps {
    * marker such a row carries; `null` for a root row.
    */
   subagentMarker?: string | null;
+  /**
+   * T818: when the caller has no `projects.select`, the row shows **no** project
+   * marker — the `cwd` path is replaced by the model (or `—`).
+   */
+  projectVisible?: boolean;
 }
 
 function statusColor(status: Session['status'], colors: Palette): string {
@@ -73,6 +79,7 @@ export function SessionRow({
   onOpenSubagent,
   onViewAllSubagents,
   subagentMarker = null,
+  projectVisible = true,
 }: SessionRowProps) {
   const [hovered, setHovered] = useState(false);
   const { colors } = useTheme();
@@ -156,7 +163,7 @@ export function SessionRow({
       </View>
       <View style={styles.footer}>
         <Text style={styles.meta} numberOfLines={1}>
-          {session.cwd || session.model || '—'}
+          {sessionRowMeta(session, projectVisible) || '—'}
         </Text>
         <Text style={styles.time}>
           {formatRelative(session.updated_at || session.created_at || '')}

@@ -53,6 +53,7 @@ export interface ContextBarProps extends Omit<ContextBarInput, 'session'> {
 
 export function ContextBar({
   capabilities,
+  transport,
   session,
   projects,
   selectedProjectId,
@@ -67,6 +68,7 @@ export function ContextBar({
   const styles = useThemedStyles(makeStyles);
   const chips = contextBarChips({
     capabilities,
+    transport,
     session,
     projects,
     selectedProjectId,
@@ -114,6 +116,7 @@ export function ContextBar({
                   testID={chip.testID}
                   accessibilityRole="button"
                   accessibilityLabel={chip.aria}
+                  accessibilityHint={chip.hint}
                   accessibilityState={{ disabled }}
                   disabled={disabled}
                   onPress={() => press(chip)}

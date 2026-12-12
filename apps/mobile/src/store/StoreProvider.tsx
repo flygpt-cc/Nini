@@ -121,6 +121,11 @@ import {
 import type { ModelSwitchOutcome } from '../sessions/model';
 import { applyPinPage, hasPinCapability, pinSessionOnServer } from '../sessions/pin';
 import { createSessionForProject } from '../sessions/create';
+import {
+  canCreateSession as canCreateSessionNow,
+  createBlockedReason as createBlockedReasonNow,
+  canSelectProject as canSelectProjectNow,
+} from '../sessions/policy';
 import { createJobsController, hasJobsCapability, type JobsController } from '../sessions/jobs';
 import {
   addProject as addProjectWith,
@@ -520,7 +525,12 @@ export interface StoreValue {
    * daemon, which is what keeps today's flat list exactly as it was.
    */
   projects: ProjectInfo[];
-  /** Show the filter bar / sheet (capability only, regardless of row count). */
+  /**
+   * Show the filter bar / sheet. T818: both `projects.list` **and** the §43
+   * `projects.select` right are required — a relayed guest without the select
+   * right sees no project UI at all (the service files its sessions in the
+   * shared echo bucket, so a picker would leak an internal name).
+   */
   projectFilterVisible: boolean;
   /** The scoped project (`null` = 全部项目). */
   selectedProjectId: string | null;
@@ -621,13 +631,24 @@ export interface StoreValue {
   /** Bumped when the app comes back to the foreground with a pending permission. */
   permissionFlash: number;
   /**
-   * `POST /api/sessions` (contract §3.1). With a picked project and
-   * `projects.list` advertised the body carries `project` and no `cwd`, so the
+   * `POST /api/sessions` (contract §3.1). With a picked project **and** the
+   * `projects.select` right the body carries `project` and no `cwd`, so the
    * new row is filed under the filter the user is in; without a pick the body
    * is exactly what the phone has always sent. `null` means nothing was
    * created (a readable line is already on screen).
+   *
+   * T818: `agent` is the picker's row; `projectId` overrides the list's current
+   * scope for this one create (the new-session sheet owns its own pick).
    */
-  createSession(agent?: string): Promise<string | null>;
+  createSession(agent?: string, projectId?: string | null): Promise<string | null>;
+  /**
+   * T818: may this caller open a new session at all? The §43 `sessions.create`
+   * right — **not** `sessions.list` (a guest may read the shared bucket while
+   * being unable to start a conversation). `true` for the host and old daemons.
+   */
+  canCreateSession: boolean;
+  /** i18n key explaining a blocked new-session entry, else `null`. */
+  createBlockedReason: string | null;
   /**
    * `DELETE /api/sessions/{id}`, through the outbox (T666): the row is removed
    * optimistically, the intent is journalled with `delete:<session id>` as its
@@ -978,6 +999,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
    */
   const capabilitiesRef = useRef<string[] | null>(null);
   capabilitiesRef.current = capabilities;
+  /**
+   * T818: how REST travels, mirrored in a ref for the same reason as
+   * `capabilitiesRef` — the project scope and the create guard ask whether this
+   * connection is a §43 guest exactly when the request is built.
+   */
+  const transportRef = useRef(transport);
+  transportRef.current = transport;
   /**
    * The session-list agent filter, mirrored in a ref: the project scope reads it
    * on every page request (`agentId()`), and a state update alone would only be
@@ -2117,7 +2145,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const projectScopeRef = useRef<ProjectScope | null>(null);
   if (projectScopeRef.current === null) {
     projectScopeRef.current = createProjectScope({
-      isCapable: () => hasProjectsCapability(capabilitiesRef.current),
+      // T818: both bits — a §43 guest without `projects.select` must not even
+      // put `?project=` on the wire (and the picker is hidden for the same reason).
+      isCapable: () =>
+        hasProjectsCapability(capabilitiesRef.current) &&
+        canSelectProjectNow(capabilitiesRef.current, transportRef.current),
       agentId: () => sessionAgentFilterRef.current,
       // T749: an adopted ACP agent's sessions live outside every project view,
       // so this agent's pages must not carry `project=`. `agentsRef` is read per
@@ -2256,10 +2288,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * `422` / `404` create nothing and surface a readable sentence.
    */
   const createSession = useCallback(
-    async (agent?: string) => {
+    async (agent?: string, projectIdOverride?: string | null) => {
       const http = apiRef.current;
       if (!http) {
         reportError('sessions', new Error(t('mobile.error.notConnected.newSession')));
+        return null;
+      }
+      // T818: the §43 gate is `sessions.create`, and it is checked **before**
+      // any request — a guest without it gets a readable line now instead of a
+      // 403 from a tap. (The old daemon / host path always passes.)
+      if (!canCreateSessionNow(capabilities, transport)) {
+        reportError('create', new Error(t('mobile.newSession.createBlocked')));
         return null;
       }
       // ADR-0006: a single-agent daemon never receives `agent` (the request
@@ -2269,10 +2308,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
       const bound = multi
         ? (agent ?? selectedAgent ?? defaultAgentId(agents) ?? undefined)
         : undefined;
+      // T818: no `projects.select` ⇒ no project field ever travels (a guest is
+      // filed in the service's echo bucket), whatever pick the storage held.
+      const projectId = canSelectProjectNow(capabilities, transport)
+        ? projectIdOverride !== undefined
+          ? projectIdOverride
+          : selectedProjectId
+        : null;
 
       const outcome = await createSessionForProject({
         capabilities,
-        selectedProjectId,
+        selectedProjectId: projectId,
         agent: bound ?? null,
         projectsUnsupported: projectCreateUnsupportedRef.current,
         rememberUnsupported: () => {
@@ -2308,7 +2354,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       });
       return outcome.ok ? outcome.id : null;
     },
-    [agents, capabilities, reportError, selectedAgent, selectedProjectId],
+    [agents, capabilities, reportError, selectedAgent, selectedProjectId, transport],
   );
 
   /**
@@ -3935,7 +3981,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       clearFavorites,
       isFavorited,
       projects,
-      projectFilterVisible: hasProjectsCapability(capabilities),
+      projectFilterVisible:
+        hasProjectsCapability(capabilities) && canSelectProjectNow(capabilities, transport),
       // The `workspaces` bit alone — a relay peer registers like a direct one
       // now that the daemon authorises by channel pairing.
       canAddProject: canAddProjectNow(capabilities),
@@ -3968,6 +4015,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       sessionsHydrated,
       permissionFlash,
       createSession,
+      canCreateSession: canCreateSessionNow(capabilities, transport),
+      createBlockedReason: createBlockedReasonNow(capabilities, transport),
       deleteSession,
       setPinned,
       renameSession,

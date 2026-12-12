@@ -1,0 +1,370 @@
+#!/usr/bin/env node
+/**
+ * T818 — new-session UI: agent · model (three states) · project · create gate.
+ *
+ *   node apps/mobile/scripts/new-session.test.mjs
+ *
+ * The user's rules (2026-12-13), pinned without a renderer:
+ *
+ *   1. the agent selector's first row is always 「Nini 主引擎」; an old daemon
+ *      (no `/api/agents`, no `engine` on the row) synthesizes that row;
+ *   2. the built-in engine keeps the `ModelSheet`; any other agent's model is
+ *      read-only copy and the sheet never renders; `echo` has no model at all;
+ *   3. without `projects.select` the project selector is not rendered and no
+ *      session row shows a project marker (not even its `cwd`);
+ *   4. `engine="echo"` sessions show no agent / model / project, and the copy
+ *      never prints the reserved name;
+ *   5. the new-session entry is gated on `sessions.create` (never
+ *      `sessions.list`): a deny shows the reason and sends **no** POST;
+ *   6. every new key exists in both languages.
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(here, '..');
+const repoRoot = path.resolve(appRoot, '..', '..');
+const tscBin = path.join(repoRoot, 'node_modules', '.bin', 'tsc');
+const outDir = mkdtempSync(path.join(tmpdir(), 'nini-mobile-new-session-'));
+test.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+const source = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
+
+execFileSync(
+  tscBin,
+  [
+    path.join(appRoot, 'src/sessions/new-session.ts'),
+    path.join(appRoot, 'src/sessions/engine.ts'),
+    path.join(appRoot, 'src/sessions/policy.ts'),
+    path.join(appRoot, 'src/sessions/context-bar.ts'),
+    path.join(appRoot, 'src/sessions/projects.ts'),
+    path.join(appRoot, 'src/sessions/model.ts'),
+    path.join(appRoot, 'src/sessions/add-project.ts'),
+    path.join(appRoot, 'src/agents/agents.ts'),
+    path.join(appRoot, 'src/layout/details.ts'),
+    path.join(appRoot, 'src/i18n.ts'),
+    '--outDir',
+    outDir,
+    '--rootDir',
+    path.join(appRoot, 'src'),
+    '--module',
+    'commonjs',
+    '--moduleResolution',
+    'node10',
+    '--target',
+    'es2022',
+    '--strict',
+    '--skipLibCheck',
+    '--ignoreDeprecations',
+    '6.0',
+    '--ignoreConfig',
+  ],
+  { stdio: ['ignore', 'ignore', 'inherit'] },
+);
+
+const { newSessionAgentChoices, newSessionView } = await import(
+  pathToFileURL(path.join(outDir, 'sessions', 'new-session.js')).href
+);
+const {
+  isEchoSession,
+  isPrimaryEngine,
+  modelControl,
+  sessionEngine,
+  sessionModelControl,
+  sessionRowMeta,
+  sessionShowsProject,
+} = await import(pathToFileURL(path.join(outDir, 'sessions', 'engine.js')).href);
+const { canCreateSession, canSelectProject } = await import(
+  pathToFileURL(path.join(outDir, 'sessions', 'policy.js')).href
+);
+const { contextBarChips } = await import(
+  pathToFileURL(path.join(outDir, 'sessions', 'context-bar.js')).href
+);
+const { parseAgents } = await import(pathToFileURL(path.join(outDir, 'agents', 'agents.js')).href);
+const { MESSAGES, setLang, t } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
+
+/* --------------------------------------------------------------- fixtures */
+
+const PRIMARY = {
+  id: 'nini',
+  name: 'Nini',
+  transport: 'core',
+  builtin: true,
+  default: true,
+  running: true,
+  capabilities: [],
+  caps: {},
+  error: null,
+};
+
+const OTHER = {
+  id: 'opencode',
+  name: 'OpenCode',
+  transport: 'stdio',
+  builtin: false,
+  default: false,
+  running: true,
+  capabilities: [],
+  caps: {},
+  error: null,
+};
+
+const CATALOGUE = { items: [OTHER, PRIMARY], default: 'nini' };
+
+const SESSION = {
+  id: 'ses_1',
+  title: 'demo',
+  agent: null,
+  engine: 'nini',
+  model: 'mainland/deepseek-flash',
+  cwd: '/Users/me/nini',
+  project_id: 'p1',
+  path: 'apps/mobile',
+  status: 'idle',
+};
+
+function view(overrides = {}) {
+  return newSessionView({
+    catalogue: CATALOGUE,
+    selectedAgent: null,
+    capabilities: ['sessions.list', 'sessions.read', 'projects.list', 'sessions.model'],
+    transport: 'direct',
+    connected: true,
+    projects: [
+      {
+        id: 'p1',
+        path: '/Users/me/alpha',
+        name: 'alpha',
+        remote: null,
+        lastUsed: null,
+        sessionCount: 2,
+      },
+    ],
+    selectedProjectId: null,
+    model: 'mainland/deepseek-flash',
+    ...overrides,
+  });
+}
+
+/* --------------------------------------------- 1. agent list, Nini first */
+
+test('1. agent selector: Nini 主引擎 first, echo never a row', () => {
+  const rows = newSessionAgentChoices(CATALOGUE);
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ['nini', 'opencode'],
+  );
+  assert.equal(rows[0].primary, true);
+  assert.equal(rows[0].label, 'Nini 主引擎');
+  assert.equal(rows[1].primary, false);
+
+  // Even if a broken catalogue leaks the reserved id, it is dropped.
+  const leaked = newSessionAgentChoices({
+    items: [PRIMARY, { ...OTHER, id: 'echo', name: 'echo' }],
+    default: 'nini',
+  });
+  assert.deepEqual(
+    leaked.map((row) => row.id),
+    ['nini'],
+  );
+});
+
+/* ------------------------- 2. model three states (Nini / other / echo) */
+
+test('2. Nini keeps the picker; another agent is read-only; echo has none', () => {
+  assert.equal(modelControl({ engine: 'nini', primary: true, canSwitch: true }).mode, 'picker');
+  const other = modelControl({ engine: 'opencode', primary: false, canSwitch: true });
+  assert.equal(other.mode, 'readonly');
+  assert.equal(other.reasonKey, 'mobile.context.model.agentManaged');
+  const echo = modelControl({ engine: 'echo', primary: false, canSwitch: true });
+  assert.equal(echo.mode, 'hidden');
+  assert.equal(echo.reasonKey, null);
+
+  // The creation view reflects the pick: selecting OpenCode shows the
+  // read-only sentence, and the sheet's source only offers the model button in
+  // the `picker` branch (so the ModelSheet cannot be presented).
+  const pickedOther = view({ selectedAgent: 'opencode' });
+  assert.equal(pickedOther.primarySelected, false);
+  assert.equal(pickedOther.model.mode, 'readonly');
+  assert.match(pickedOther.model.note, /自己管理/);
+
+  const sheet = source('src/components/NewSessionSheet.tsx');
+  const pickerBlock = sheet.indexOf("view.model.mode === 'picker'");
+  const openModel = sheet.indexOf('onPress={onOpenModel}');
+  assert.ok(pickerBlock > -1, 'the picker branch exists');
+  assert.ok(openModel > pickerBlock, 'onOpenModel is wired only inside the picker branch');
+  assert.equal(
+    sheet.match(/onOpenModel/g).length,
+    3,
+    'one prop type + destructure + one call site',
+  );
+  assert.match(sheet, /new-session-model-readonly/);
+});
+
+/* ------------------------- 3. old daemon: synthesized Nini + model usable */
+
+test('3. old daemon (no engine / 404 catalogue) synthesizes Nini, model picker usable', () => {
+  // Session side: agent null + a real model ⇒ the built-in engine.
+  assert.equal(sessionEngine({ agent: null, model: 'x/y', engine: undefined }), 'nini');
+  assert.equal(sessionEngine({ agent: null, model: null }), null);
+  assert.equal(isPrimaryEngine(null), true);
+  assert.equal(sessionModelControl({ agent: null, model: 'x/y' }).mode, 'picker');
+  // An old row that names an agent follows the agent.
+  assert.equal(sessionEngine({ agent: 'opencode', model: 'x/y' }), 'opencode');
+
+  // Creation side: no catalogue at all → the synthesized row, still primary.
+  const oldDaemon = view({ catalogue: null, selectedAgent: null });
+  assert.deepEqual(
+    oldDaemon.agents.map((row) => row.id),
+    ['nini'],
+  );
+  assert.equal(oldDaemon.agents[0].synthesized, true);
+  assert.equal(oldDaemon.model.mode, 'picker');
+});
+
+/* ------------------- 4. no projects.select: no picker, no project mark */
+
+test('4. without projects.select the project block and every project mark vanish', () => {
+  // Direct host: projects.select is implied (the host bypasses §43).
+  assert.equal(canSelectProject(['projects.list'], 'direct'), true);
+  // Relayed guest on a §43 daemon: default deny.
+  const guestCaps = ['guest.policy', 'sessions.list', 'projects.list'];
+  assert.equal(canSelectProject(guestCaps, 'relay'), false);
+  assert.ok(view({ capabilities: guestCaps, transport: 'relay' }).projects.visible === false);
+  assert.deepEqual(view({ capabilities: guestCaps, transport: 'relay' }).projects.rows, []);
+
+  // The chat's context strip: no project chip.
+  const chips = contextBarChips({
+    capabilities: guestCaps,
+    transport: 'relay',
+    session: SESSION,
+    projects: [],
+  });
+  assert.equal(
+    chips.some((chip) => chip.kind === 'project'),
+    false,
+  );
+
+  // The row's meta line: no `cwd` (a path *is* a project marker) — the model
+  // stands in, or a dash when there is none.
+  assert.equal(sessionRowMeta(SESSION, false), 'mainland/deepseek-flash');
+  assert.equal(sessionRowMeta(SESSION, true), '/Users/me/nini');
+  assert.equal(sessionRowMeta({ ...SESSION, model: null }, false), '');
+  const row = source('src/components/SessionRow.tsx');
+  assert.match(row, /sessionRowMeta\(session, projectVisible\)/);
+  assert.doesNotMatch(row, /session\.cwd \|\| session\.model/);
+
+  // And the sheet never sends a project: the store strips it.
+  const store = source('src/store/StoreProvider.tsx');
+  assert.match(store, /canSelectProjectNow\(capabilities, transport\)/);
+  // Both list layouts gate the picker/chip on the effective bit, the list
+  // forwards the row flag, and the chat refuses to mount its project sheet.
+  for (const screen of ['src/screens/SessionsScreen.tsx', 'src/components/SessionsSidebar.tsx']) {
+    assert.match(source(screen), /projectFilterVisible \? \(/, `${screen} gates the project chip`);
+  }
+  assert.match(source('src/components/SessionList.tsx'), /projectVisible=\{projectVisible\}/);
+  assert.match(
+    source('src/screens/ChatScreen.tsx'),
+    /sessionShowsProject\(session, capabilities, transport\)/,
+  );
+});
+
+/* ------------------------------- 5. echo session: nothing, and no name */
+
+test('5. an echo session shows no agent / model / project and never the word', () => {
+  const echo = {
+    id: 'ses_e',
+    title: 'shared',
+    engine: 'echo',
+    agent: null,
+    model: null,
+    project_id: null,
+    cwd: null,
+  };
+  assert.equal(isEchoSession(echo), true);
+  assert.equal(isEchoSession({ engine: 'nini', agent: null, model: 'x' }), false);
+  assert.equal(sessionShowsProject(echo, ['projects.list', 'projects.select'], 'direct'), false);
+
+  const chips = contextBarChips({
+    capabilities: ['projects.list', 'projects.select', 'sessions.model'],
+    transport: 'direct',
+    session: echo,
+    projects: [],
+    agentLabel: 'echo',
+  });
+  assert.deepEqual(chips, []);
+  // No copy anywhere may print the reserved engine name for this session.
+  for (const chip of chips) {
+    assert.doesNotMatch(chip.label, /echo/i);
+    assert.doesNotMatch(chip.aria, /echo/i);
+  }
+  assert.equal(sessionRowMeta(echo, true), '');
+});
+
+/* -------------- 6. create gate: sessions.create, no POST on deny */
+
+test('6. sessions.create gates the entry; deny explains and sends nothing', () => {
+  // Host / old daemon: allowed. Guest on a §43 daemon: denied by default.
+  assert.equal(canCreateSession(['sessions.list'], 'direct'), true);
+  assert.equal(canCreateSession(['sessions.list'], 'relay'), true, 'old daemon has no §43');
+  const guestCaps = ['guest.policy', 'sessions.list', 'projects.list'];
+  assert.equal(canCreateSession(guestCaps, 'relay'), false);
+  // A daemon that explicitly advertises the bit wins.
+  assert.equal(canCreateSession([...guestCaps, 'sessions.create'], 'relay'), true);
+
+  const blocked = view({ capabilities: guestCaps, transport: 'relay' });
+  assert.equal(blocked.create.enabled, false);
+  assert.match(blocked.create.note, /访客默认不能新建会话/);
+
+  // The component cannot fire the create: the button is disabled, and the one
+  // onCreate call sits on it. The store checks again before any request.
+  const sheet = source('src/components/NewSessionSheet.tsx');
+  assert.match(sheet, /disabled=\{!canCreate\}/);
+  assert.match(sheet, /const canCreate = view\.create\.enabled && !creating/);
+  const store = source('src/store/StoreProvider.tsx');
+  const guard = store.indexOf('canCreateSessionNow(capabilities, transport)');
+  const request = store.indexOf('createSessionForProject({');
+  assert.ok(guard > -1 && request > guard, 'the store checks sessions.create before POSTing');
+  assert.doesNotMatch(sheet, /transport\.request|createSession\(/);
+
+  // Offline is its own readable reason, not the guest sentence.
+  assert.match(view({ connected: false }).create.note, /连接/);
+});
+
+/* --------------------------------------------- 7. copy: both languages */
+
+test('7. every new T818 key exists in zh and en', () => {
+  const keys = Object.keys(MESSAGES).filter(
+    (key) => key.startsWith('mobile.newSession.') || key.startsWith('mobile.context.model.'),
+  );
+  assert.ok(keys.includes('mobile.newSession.createBlocked'));
+  for (const key of keys) {
+    assert.ok(MESSAGES[key].zh?.trim(), `${key} missing zh`);
+    assert.ok(MESSAGES[key].en?.trim(), `${key} missing en`);
+  }
+  setLang('zh');
+  assert.equal(t('mobile.newSession.primary'), 'Nini 主引擎');
+  assert.equal(t('mobile.context.model.agentManaged'), '模型由该 agent 自己管理，不能在这里更改');
+  setLang('en');
+  assert.equal(t('mobile.newSession.primary'), 'Nini primary engine');
+  assert.equal(
+    t('mobile.context.model.agentManaged'),
+    'This agent manages its own model; it cannot be changed here',
+  );
+  setLang('zh');
+});
+
+/* ----------------------------------- 8. catalogue parsing keeps builtin */
+
+test('8. the built-in row is recognised by transport OR builtin', () => {
+  const parsed = parseAgents({ items: [{ id: 'nini', name: 'Nini', transport: 'core' }] });
+  assert.equal(parsed.items[0].builtin, false);
+  const flagged = parseAgents({ items: [{ id: 'nini', name: 'Nini', builtin: true }] });
+  assert.equal(flagged.items[0].builtin, true);
+});
