@@ -8,6 +8,7 @@ import { registerRootComponent } from 'expo';
 import { TurboModuleRegistry } from 'react-native';
 
 import App from './App';
+import { enableSmoothLayout } from './src/layout/smooth-native';
 
 /**
  * Does the native CSPRNG module the polyfill wraps actually exist?
@@ -55,4 +56,7 @@ if (hasNativeRandomValues() === false) {
   );
 }
 
+// T754: 原地更新的布局过渡（iOS 旧架构要先打开那个开关，Android 默认可用）。
+// 必须在第一帧之前调一次，provider 的 dispatch 之后才会真的触发动画。
+enableSmoothLayout();
 registerRootComponent(App);

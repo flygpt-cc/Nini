@@ -10,19 +10,24 @@
  *   1. **离线也要能首帧读到正文**：本地读（`Store#primeSession`）不能被
  *      `phase !== 'online'` / `!http` 挡住；Shell 导航（`App#openSession`）要
  *      先 prime 再 `setScreen`，子会话 crumb 分支同理。
- *   2. **骨架只在本地确实没有正文时出现**，且按真实消息布局画（§8.3）。
+ *   2. **本地没命中时安静等待，不再画骨架**（2026-12-12 T754 口径修订）。
+ *
+ * 口径修订（用户 2026-12-12 的决定）：**所有涉及本地数据加载都不做骨架加载**。
+ * T698 的第六态 `'skeleton'` 是「还不知道有没有内容」时的占位；本地读总在它之前
+ * 跑，所以它只剩「网络这一页还在路上」——那一段该是**已经可交互的空壳**（header +
+ * 输入框 + 空白正文区），不是四条假气泡。骨架实现与它的样式已随本卡删除。
  *
  * 判据（ADR §7.1 / §9.2，缺一条都不能算修好）：
  *
  *   A. `placeholder.ts` 六态全序：
  *      messageCount>0 → null；!ready → wait-ready；historyKnown → empty；
- *      failed → failed；stalled → stalled；其余 → skeleton。
- *   B. `ChatScreen` 的 `ListEmptyComponent` 按六态分支：skeleton 带
- *      `testID="chat-skeleton"`/`chat-skeleton-row`，`failed`/`stalled` 带重试，
+ *      failed → failed；stalled → stalled；其余 → loading（安静等待）。
+ *      这五条顺序断言（内容 / 连接态 / 已读完 / 失败 / 超时）一条都不许少。
+ *   B. `ChatScreen` 的 `ListEmptyComponent` 按六态分支：`loading` 分支渲染
+ *      `undefined`（不画任何占位、不说「还没有消息」），`failed`/`stalled` 带重试，
  *      重试走 `openSession(id, { fresh: true })`。
- *   C. 骨架结构贴合 §8.3：4 块 A/U 交替、助手 92%、用户气泡
- *      `surface`+`lineStrong`+r16(右上 8)、容器竖直 padding 0、标签条 24×8
- *      opacity .6、文本条 10/5、无动画、装饰性隐藏无障碍。
+ *   C. **没有骨架**：源码里不存在 `chat-skeleton` / `CHAT_SKELETON_BLOCKS` /
+ *      `chatSkeleton*` 样式；正文区不做整屏 `opacity 0 → 1` 淡入。
  *   D. 源码顺序守卫：`App#openSession` 的 `await primeSession` 在 `setScreen`
  *      之前（两条 crumb 分支也覆盖）；`Store#primeSession` 的本地读不在
  *      `!http || !canRequest()` 之后；`ChatScreen` 的 effect 不再对
@@ -31,7 +36,7 @@
  * 怎么证明能红：把 `placeholder` 的 `'stalled'`/`'failed'` 分支删掉、把
  * `ChatScreen` effect 改回 `if (phase !== 'online') return;` 再 void openSession、
  * 把 `App#openSession` 的 `await primeSession` 移到 `setScreen` 之后 —— 对应
- * 断言立刻红。
+ * 断言立刻红；把 loading 分支改回画骨架（`testID="chat-skeleton"`）则 C 组红。
  */
 
 import assert from 'node:assert/strict';
@@ -48,7 +53,6 @@ const screenSource = read('src/screens/ChatScreen.tsx');
 const appSource = read('App.tsx');
 const storeSource = read('src/store/StoreProvider.tsx');
 const placeholderSource = read('src/transcript/placeholder.ts');
-const bubbleSource = read('src/layout/bubble.ts');
 
 const { emptyTranscriptKind } = await import(
   pathToFileURL(path.join(appRoot, 'src/transcript/placeholder.ts')).href
@@ -56,7 +60,7 @@ const { emptyTranscriptKind } = await import(
 
 /* ------------------------------------------------- A. the six placeholder states */
 
-test('六态：内容 > 空 > 连接态 > 失败 > 超时 > 骨架（ADR §7.1 手机口径）', () => {
+test('六态：内容 > 连接态 > 空 > 失败 > 超时 > 安静等待（ADR §7.1 手机口径）', () => {
   const base = { ready: true, messageCount: 0, historyKnown: false };
   // 有正文永远赢，失败/超时/离线都不能把它盖掉。
   assert.equal(emptyTranscriptKind({ ...base, messageCount: 4 }), null);
@@ -78,7 +82,8 @@ test('六态：内容 > 空 > 连接态 > 失败 > 超时 > 骨架（ADR §7.1 �
   assert.equal(emptyTranscriptKind({ ...base, failed: true }), 'failed');
   // 在线、没失败、但等到 4s 仍未落地 → stalled。
   assert.equal(emptyTranscriptKind({ ...base, stalled: true }), 'stalled');
-  assert.equal(emptyTranscriptKind({ ...base, failed: false, stalled: false }), 'skeleton');
+  // T754：在线、正在读 → loading（安静等待），不是骨架。
+  assert.equal(emptyTranscriptKind({ ...base, failed: false, stalled: false }), 'loading');
   // 六态互斥且齐全。
   const kinds = new Set([
     emptyTranscriptKind({ ...base, messageCount: 1 }),
@@ -90,15 +95,20 @@ test('六态：内容 > 空 > 连接态 > 失败 > 超时 > 骨架（ADR §7.1 �
   ]);
   assert.deepEqual(
     [...kinds].sort(),
-    [null, 'empty', 'failed', 'skeleton', 'stalled', 'wait-ready'].sort(),
+    [null, 'empty', 'failed', 'loading', 'stalled', 'wait-ready'].sort(),
   );
 });
 
 test('placeholder 类型与入参：失败/超时是显式字段，组件不自造 if', () => {
   assert.match(
     placeholderSource,
-    /export type EmptyTranscript =\s*'wait-ready'\s*\|\s*'failed'\s*\|\s*'stalled'\s*\|\s*'skeleton'\s*\|\s*'empty'\s*\|\s*null/,
+    /export type EmptyTranscript =\s*'wait-ready'\s*\|\s*'failed'\s*\|\s*'stalled'\s*\|\s*'loading'\s*\|\s*'empty'\s*\|\s*null/,
     'the exported union must carry all six states',
+  );
+  assert.doesNotMatch(
+    placeholderSource,
+    /return 'skeleton'/,
+    'T754：本地数据加载不画骨架，第六态不再是 skeleton（注释里说明历史不算）',
   );
   assert.match(placeholderSource, /failed\?: boolean/, 'failed is an input');
   assert.match(placeholderSource, /stalled\?: boolean/, 'stalled is an input');
@@ -115,16 +125,19 @@ function listEmptyBlock(source) {
   return source.slice(start, end);
 }
 
-test('ListEmptyComponent 六态分支：skeleton / empty / wait-ready / failed / stalled', () => {
+test('ListEmptyComponent 六态分支：loading 什么都不画 / empty / wait-ready / failed / stalled', () => {
   const block = listEmptyBlock(screenSource);
   assert.doesNotMatch(
     block,
     /ready \? t\('empty\.messages'\) : t\('mobile\.chat\.waitReady'\)/,
     'the old two-state ternary is what showed "还没有消息" before the page read',
   );
-  assert.match(block, /emptyKind === 'skeleton' \? \(/, 'skeleton branch must exist');
-  assert.match(block, /testID="chat-skeleton"/, 'the skeleton container needs its testID');
-  assert.match(block, /testID="chat-skeleton-row"/, 'the skeleton text bars need their testID');
+  // T754：第六态是安静等待 —— 分支存在，但渲染 undefined（不画占位、不说空话）。
+  assert.match(block, /emptyKind === 'loading' \? \(/, 'the quiet-waiting branch must exist');
+  const loadingBranch = block.slice(block.indexOf("emptyKind === 'loading' ? ("), block.indexOf("emptyKind === 'empty' ? ("));
+  assert.match(loadingBranch, /undefined/, 'renders nothing at all');
+  assert.doesNotMatch(loadingBranch, /testID=/, 'no placeholder may be inserted');
+  assert.doesNotMatch(loadingBranch, /<Text|\bt\(/, 'no copy at all: never claims the session is empty');
   assert.match(block, /emptyKind === 'empty' \? \(/, 'the real empty branch stays');
   assert.match(block, /t\('empty\.messages'\)/, 'empty.messages copy stays for a real empty session');
   assert.match(block, /emptyKind === 'wait-ready' \? \(/, 'waitReady keeps its own branch');
@@ -158,59 +171,22 @@ test('emptyKind 由共享 helper 决定，historyKnown 与首帧错误态一起�
 
 /* ---------------------------------------------------------- C. the skeleton look */
 
-test('骨架结构：4 块 A/U 交替、无头像、助手 92%、用户气泡 r16 右上 8', () => {
-  const blocks = /const CHAT_SKELETON_BLOCKS = \[([\s\S]*?)\] as const;/.exec(screenSource);
-  assert.ok(blocks, 'CHAT_SKELETON_BLOCKS must be a module constant');
-  const body = blocks[1];
-  const roles = [...body.matchAll(/role: '(assistant|user)'/g)].map((match) => match[1]);
-  assert.deepEqual(roles, ['assistant', 'user', 'assistant', 'user'], '4 blocks, A/U alternating (§8.1)');
-  assert.doesNotMatch(body, /avatar/i, '真实布局没有头像 → 骨架也不画 (§8 设计原则 3)');
-  // 助手节奏 100/92/64 + 100/94/88/48；用户 100/70 + 100。
-  assert.match(body, /'64%'/, 'assistant third line is the short 64% tail');
-  assert.match(body, /'48%'/, 'second assistant block ends short (48%)');
-  assert.match(body, /'70%'/, 'user bubble line 70%');
-
-  // 宽度与真实气泡同一个真相（`layout/bubble.ts` 的 0.92 / 0.88 / 0.78）。
-  assert.match(screenSource, /bubbleMaxWidth\('assistant', windowWidth\)/, 'assistant width comes from bubble.ts');
-  assert.match(screenSource, /bubbleMaxWidth\('user', windowWidth\)/, 'user width comes from bubble.ts');
-  assert.match(bubbleSource, /ASSISTANT_BUBBLE_WIDTH = 0\.92/);
-  assert.match(bubbleSource, /USER_BUBBLE_WIDTH = 0\.78/);
-  assert.match(bubbleSource, /USER_BUBBLE_WIDTH_NARROW = 0\.88/);
-});
-
-test('骨架样式：容器竖直 padding 0 + 水平 spacing.lg，色块与用户气泡贴真实值', () => {
-  const styles = /chatSkeleton: \{([\s\S]*?)\n    \},/.exec(screenSource);
-  assert.ok(styles, 'chatSkeleton style must exist');
-  assert.match(styles[1], /paddingHorizontal: spacing\.lg/, 'horizontal padding follows the message row');
-  assert.match(styles[1], /paddingVertical: 0/, 'P2：真实 row 只有 paddingHorizontal + marginBottom，竖直内边距为 0');
-  assert.match(styles[1], /gap: spacing\.md/, 'block spacing = row marginBottom (12)');
-
-  const label = /chatSkeletonLabel: \{([\s\S]*?)\n    \},/.exec(screenSource);
-  assert.ok(label, 'the 8px role label bar exists');
-  assert.match(label[1], /width: 24/, 'label bar 24 wide (11px role text)');
-  assert.match(label[1], /height: 8/, 'label bar 8 tall');
-  assert.match(label[1], /opacity: 0\.6/, 'same colour, 60% opacity (§8.2 机制)');
-
-  const line = /chatSkeletonLine: \{([\s\S]*?)\n    \},/.exec(screenSource);
-  assert.ok(line, 'text bars exist');
-  assert.match(line[1], /height: 10/, 'text bar 10 tall');
-  assert.match(line[1], /borderRadius: 5/, 'text bar r5');
-
-  const bubble = /chatSkeletonUserBubble: \{([\s\S]*?)\n    \},/.exec(screenSource);
-  assert.ok(bubble, 'the user skeleton bubble exists');
-  assert.match(bubble[1], /backgroundColor: colors\.surface/, 'user bubble surface');
-  assert.match(bubble[1], /borderColor: colors\.lineStrong/, 'user bubble lineStrong');
-  assert.match(bubble[1], /borderRadius: radius\.lg/, 'r16');
-  assert.match(bubble[1], /borderTopRightRadius: radius\.sm/, 'top-right 8');
-  assert.match(bubble[1], /paddingHorizontal: spacing\.md/, '12 horizontal');
-  assert.match(bubble[1], /paddingVertical: spacing\.sm/, '8 vertical');
-  assert.match(bubble[1], /gap: 12/, 'text bars inside the bubble are 12 apart');
-
-  const skeletonBlock = listEmptyBlock(screenSource);
-  assert.doesNotMatch(skeletonBlock, /Animated|animation|shimmer/i, 'no animation / shimmer: screenshots must be stable');
-  // 装饰性占位：iOS + Android 都要对读屏隐藏。
-  assert.match(skeletonBlock, /accessibilityElementsHidden/, 'iOS hides the placeholder');
-  assert.match(skeletonBlock, /importantForAccessibility="no-hide-descendants"/, 'Android hides the placeholder');
+test('T754：正文区不再有骨架（常量 / 样式 / testID 全删），也不做整屏淡入', () => {
+  assert.doesNotMatch(screenSource, /chat-skeleton/, 'the skeleton testIDs must be gone');
+  assert.doesNotMatch(screenSource, /CHAT_SKELETON_BLOCKS/, 'the skeleton rows must be gone');
+  assert.doesNotMatch(screenSource, /chatSkeleton/, 'the skeleton styles must be gone');
+  assert.doesNotMatch(screenSource, /skeletonContainer/, 'the skeleton container style must be gone');
+  // 用户明确否掉了「整屏 opacity 0 → 1」那种淡入：正文首帧直接画。
+  const listStart = screenSource.indexOf('ListEmptyComponent=') > 0
+    ? screenSource.lastIndexOf('<FlatList', screenSource.indexOf('ListEmptyComponent='))
+    : -1;
+  const listEnd = screenSource.indexOf('ListEmptyComponent=');
+  assert.ok(listStart > 0 && listEnd > listStart);
+  assert.doesNotMatch(
+    screenSource.slice(listStart, listEnd),
+    /opacity:\s*0\b/,
+    'no full-screen fade on the transcript',
+  );
 });
 
 /* ------------------------------------------------- D. source-order guards (P1-4) */

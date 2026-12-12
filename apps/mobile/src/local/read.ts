@@ -24,6 +24,7 @@ import type { SessionBundle } from '@nini/client-data';
 
 import type { MobileLocalSeam } from './seam';
 import { historyFromLocalBundle, localWriteDocs, type LocalHistory } from './view';
+import { sessionBelongsToAgent } from '../api/session-agent';
 import type { Message, Session } from '../api/types';
 
 /** The calls this module needs from the seam (never the whole storage). */
@@ -90,17 +91,27 @@ export async function backfillLocalSession(
  * The caller merges these with the network page (the network is authoritative
  * for `updated_at` / `pinned_at`); this function only decides which rows are
  * renderable at all.
+ *
+ * T754: `options.agentId` narrows that half to one agent, so the cold-start
+ * seed can paint the list the `?agent=` scope is actually going to show. With
+ * no `agentId` the answer is the same array (no copy, same order), i.e. every
+ * other caller keeps today's result byte for byte.
  */
 export async function readLocalSessionRows(
   deps: LocalFirstDeps,
+  options?: { agentId?: string | null },
 ): Promise<Array<Record<string, unknown>>> {
   if (!deps.layer) return [];
   const layer = deps.layer;
   if (typeof layer.readSessions !== 'function') return [];
+  let rows: Array<Record<string, unknown>>;
   try {
-    return [...(await layer.readSessions())];
+    rows = [...(await layer.readSessions())];
   } catch (error) {
     deps.warn?.('[nini-local] local list read failed; the network page is the answer', error);
     return [];
   }
+  const agentId = options?.agentId;
+  if (!agentId) return rows;
+  return rows.filter((row) => sessionBelongsToAgent(row, agentId));
 }

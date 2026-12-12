@@ -38,6 +38,7 @@ import {
   type SteerChip,
 } from './steers';
 import { protectPinnedRows, withPinnedAt } from '../sessions/pin';
+import { sessionBelongsToAgent } from '../api/session-agent';
 import { parseSubagentSummary } from '../sessions/subagents';
 import { withSessionTitle } from '../sessions/rename';
 import {
@@ -173,6 +174,16 @@ export interface ChatState {
 export type ChatAction =
   | { type: 'event'; event: EventEnvelope }
   | { type: 'sessions'; sessions: Session[]; requestPinVersion?: number }
+  /**
+   * T754 — drop the rows an `?agent=` scope cannot show.
+   *
+   * A cold start asks for the first page as soon as the socket is up, i.e.
+   * before `/api/agents` answered, so that page is unfiltered and can paint rows
+   * of every agent. When the catalogue then publishes the default core agent,
+   * the filtered first page must **narrow** what is on screen: the alternative —
+   * `sessions-reset` before it — is the 「内容 → 空 → 加载最新内容」 flash.
+   */
+  | { type: 'sessions-agent-scope'; agentId: string }
   /**
    * Drop every loaded session row (project switch). Messages / queues stay
    * keyed by id; only the list is cleared before the new scope's first page.
@@ -836,6 +847,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       );
       const sessions = { ...state.sessions };
       for (const session of rows) sessions[session.id] = session;
+      return { ...state, sessions };
+    }
+    case 'sessions-agent-scope': {
+      const ids = Object.keys(state.sessions);
+      const kept = ids.filter((id) => sessionBelongsToAgent(state.sessions[id], action.agentId));
+      if (kept.length === ids.length) return state;
+      const sessions: Record<string, Session> = {};
+      for (const id of kept) sessions[id] = state.sessions[id];
       return { ...state, sessions };
     }
     case 'sessions-reset':

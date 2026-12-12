@@ -147,7 +147,6 @@ import { reasoningStepMap } from '../transcript/reasoning';
 import { turnPhase } from '../transcript/turn-status';
 import { emptyTranscriptKind, type EmptyTranscript } from '../transcript/placeholder';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
-import { bubbleMaxWidth } from '../layout/bubble';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 import { useImageAttachments } from '../uploads/useImageAttachments';
 import { imageConnectionFrom } from '../uploads/render';
@@ -175,23 +174,6 @@ const SEND_INK = '#FFFFFF';
 
 /** How far the copy toast lifts when the §28 queue toast already owns the slot. */
 const COPY_TOAST_LIFT = 44;
-
-/**
- * 2026-12-12（T698 / ADR v2 §8.1）：还没读到这一页时先画的骨架块。
- *
- * 4 块 A/U 交替，与真实消息布局同构：助手是「无容器 + 8px 角色标签条 +
- * 3–4 条文本」，用户是「填充气泡 + 2 条文本」。百分比是**文本条在本块内**的
- * 占比；块本身的宽度由 `layout/bubble.ts` 的 `bubbleMaxWidth` 决定（助手
- * 0.92，用户单栏 0.88 / 分栏 0.78），与真实气泡同一个真相。
- *
- * 不画头像：两端真实消息都没有头像（设计原则 3），用标签条代替角色行。
- */
-const CHAT_SKELETON_BLOCKS = [
-  { role: 'assistant', lines: ['100%', '92%', '64%'] },
-  { role: 'user', lines: ['100%', '70%'] },
-  { role: 'assistant', lines: ['100%', '94%', '88%', '48%'] },
-  { role: 'user', lines: ['100%'] },
-] as const;
 
 interface FileHit {
   path: string;
@@ -1770,10 +1752,9 @@ export function ChatScreen({
           contentContainerStyle={
             newestFirst.length === 0
               ? [
-                  // 骨架从列表顶部开始（与 web 的 `.chat-skeleton` 一样在内容流里
-                  // 顺序排），不居中：ADR §8.3 只管骨架容器自身的内边距；居中会让
-                  // 第 4 块落到浮动输入框后面，看起来像「内容错位」。
-                  emptyKind === 'skeleton' ? styles.skeletonContainer : styles.emptyContainer,
+                  // 正文区为空时只有占位内容（没有就什么都不画）：容器不居中
+                  // 也不撑特定高度，header / 输入框的位置与有正文时一致。
+                  styles.emptyContainer,
                   { paddingBottom: listBottomInset },
                 ]
               : // `inverted`: the content container's *top* padding is the gap the
@@ -1798,44 +1779,12 @@ export function ChatScreen({
             ) : undefined
           }
           ListEmptyComponent={
-            emptyKind === 'skeleton' ? (
-              // 2026-12-12（T698 / ADR v2 §8）：这一页**本地确实没有正文**，
-              // 画与真实布局同构的 4 块骨架（A/U 交替、无头像、无动画）。
-              <View
-                style={styles.chatSkeleton}
-                testID="chat-skeleton"
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-              >
-                {CHAT_SKELETON_BLOCKS.map((block, index) => {
-                  const user = block.role === 'user';
-                  // 与真实气泡同一个栏宽真相（助手 92%，用户 88% / 78%）。
-                  const share = user
-                    ? bubbleMaxWidth('user', windowWidth)
-                    : bubbleMaxWidth('assistant', windowWidth);
-                  return (
-                    <View
-                      key={`${index}-${block.role}`}
-                      style={[
-                        user ? styles.chatSkeletonUser : styles.chatSkeletonAssistant,
-                        { width: `${Math.round(share * 100)}%` },
-                      ]}
-                      testID="chat-skeleton-block"
-                    >
-                      {user ? null : <View style={styles.chatSkeletonLabel} />}
-                      <View style={user ? styles.chatSkeletonUserBubble : styles.chatSkeletonLines}>
-                        {block.lines.map((width, lineIndex) => (
-                          <View
-                            key={lineIndex}
-                            style={[styles.chatSkeletonLine, { width }]}
-                            testID="chat-skeleton-row"
-                          />
-                        ))}
-                      </View>
-                    </View>
-                  );
-                })}
-              </View>
+            emptyKind === 'loading' ? (
+              // 2026-12-12（T754）：第六态是**安静等待**——本地正文先行（T698），
+              // 这里只剩「网络这一页还在路上」。用户明确要求本地数据加载不做骨架，
+              // 所以不画假气泡、不说「还没有消息」、也不做整屏淡入：正文区留空，
+              // header 与输入框照常渲染、可交互。
+              undefined
             ) : emptyKind === 'empty' ? (
               <View style={styles.empty} testID="chat-empty">
                 <Text style={styles.emptyText}>{t('empty.messages')}</Text>
@@ -2529,61 +2478,12 @@ const makeStyles = (colors: Palette) =>
       flexGrow: 1,
       justifyContent: 'center',
     },
-    /* T698：骨架在内容流里顺序排，避免最后一块被浮动输入框吃掉。
-       列表是 `inverted` 的，主轴的 `flex-end` 才是**视觉顶部**。 */
-    skeletonContainer: {
-      flexGrow: 1,
-      justifyContent: 'flex-end',
-      paddingBottom: spacing.lg,
-    },
     empty: {
       alignItems: 'center',
     },
     emptyText: {
       fontSize: 12,
       color: colors.faint,
-    },
-    /* 2026-12-12（T698 / ADR v2 §8.3）：骨架与真实消息同构。
-       竖直 padding = 0：真实 row 只有 `paddingHorizontal` + `marginBottom`，
-       竖直内边距由块间距（12）承担，避免「切过去换布局」的跳变。 */
-    chatSkeleton: {
-      paddingHorizontal: spacing.lg,
-      paddingVertical: 0,
-      gap: spacing.md,
-    },
-    chatSkeletonAssistant: {
-      alignSelf: 'flex-start',
-    },
-    chatSkeletonUser: {
-      alignSelf: 'flex-end',
-    },
-    /* 8px 角色标签条：与文本条同色 + 60% 透明度（不新增主题 token）。 */
-    chatSkeletonLabel: {
-      width: 24,
-      height: 8,
-      borderRadius: 4,
-      backgroundColor: colors.line,
-      opacity: 0.6,
-      marginBottom: spacing.sm,
-    },
-    chatSkeletonLines: {
-      gap: 12,
-    },
-    chatSkeletonLine: {
-      height: 10,
-      borderRadius: 5,
-      backgroundColor: colors.line,
-    },
-    /* 用户块：真实气泡的填充 / 描边 / 圆角 / 内边距（r16，右上 8）。 */
-    chatSkeletonUserBubble: {
-      gap: 12,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
-      borderRadius: radius.lg,
-      borderTopRightRadius: radius.sm,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.lineStrong,
-      backgroundColor: colors.surface,
     },
     protocolNotice: {
       marginHorizontal: spacing.md,

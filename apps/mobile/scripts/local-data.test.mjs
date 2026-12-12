@@ -172,7 +172,7 @@ const loadLocal = (name) =>
 
 const { NodeSqlExecutor } = load('infrastructure/sqlite/executor-node.js');
 const { HOST0 } = load('index.js');
-const { SCHEMA_VERSION, SqliteStorage, readSchemaVersion, MOBILE_SEGMENT } = load(
+const { SCHEMA_VERSION, readSchemaVersion, MOBILE_SEGMENT } = load(
   'entries/sqlite-core.js',
 );
 
@@ -571,6 +571,25 @@ test('read: back-fill turns a network answer into a local hit', async () => {
   const hit = await readModule.readLocalSession({ layer }, 's1');
   assert.ok(hit);
   assert.equal(hit.history.messages[0].parts?.[0].text, 'from network');
+  await storage.close();
+});
+
+test('read: the row list can be narrowed to one agent (T754 seed), and omitting it is byte-identical', async () => {
+  const { storage, layer } = await openLayer();
+  // Three rows as the daemon stamps them: the protocol field is `agent`.
+  await layer.writeSummaries([
+    { ...SESSION, id: 'core-1', agent: 'nini', updated_at: '2026-01-01T00:00:03Z' },
+    { ...SESSION, id: 'core-2', agent: 'nini', updated_at: '2026-01-01T00:00:02Z' },
+    { ...SESSION, id: 'acp-1', agent: 'opencode', updated_at: '2026-01-01T00:00:01Z' },
+  ]);
+  // No options ⇒ every usable row (the pre-T754 answer; storage order).
+  const all = await readModule.readLocalSessionRows({ layer });
+  assert.deepEqual(all.map((row) => row.id).sort(), ['acp-1', 'core-1', 'core-2']);
+  // The filter is exactly the daemon's `?agent=` rule (api/session-agent.ts).
+  const nini = await readModule.readLocalSessionRows({ layer }, { agentId: 'nini' });
+  assert.deepEqual(nini.map((row) => row.id).sort(), ['core-1', 'core-2']);
+  const none = await readModule.readLocalSessionRows({ layer }, { agentId: 'nobody' });
+  assert.deepEqual(none, []);
   await storage.close();
 });
 

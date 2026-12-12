@@ -511,6 +511,19 @@ export interface ProjectScope {
   select(projectId: string | null): Promise<boolean>;
   /** Pick 所有 agent (`null`) or one agent: reset + exactly one new first page. */
   selectAgent(agentId: string | null): Promise<boolean>;
+  /**
+   * T754 — the **catalogue** named the agent for a cold start (`null` → the
+   * daemon's core agent), without a user pick. Re-base the scope on it instead
+   * of treating it as a switch: the list screen refreshes as soon as the socket
+   * is up, i.e. before `/api/agents` answered, so a first page may already have
+   * been asked for (and drawn) with `agent = null` (key `*|`). Those rows are
+   * not 「another agent's list」 — they are this list one agent wider — and
+   * clearing them here is the 「空 → 内容 → 空」 flash of T754.
+   *
+   * A real switch ({@link ProjectScope.selectAgent}) still clears. Not async:
+   * the caller publishes the value and lets the next page ask for it.
+   */
+  adoptAgentFilter(agentId: string | null): void;
   /** Re-read the first page in the current scope (pull-to-refresh / resync). */
   refresh(options?: { fresh?: boolean }): Promise<boolean>;
   /**
@@ -666,6 +679,10 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
           ...(agent ? { agent } : {}),
           fresh,
         });
+        // T754: a request the catalogue superseded (it re-keyed the scope while
+        // this page was in flight) must not paint. Its rows are the wider,
+        // unfiltered window and the following filtered page is the answer.
+        if (firstPageToken !== token) return false;
         cursor = page.nextBefore;
         hasMore = page.hasMore;
         deps.onHasMore?.(hasMore);
@@ -743,6 +760,29 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
       deps.onSelection?.(scopeId());
       // Same rule as a project switch: the old rows go away, one first page.
       return requestFirstPage(false);
+    },
+
+    /**
+     * T754 — see {@link ProjectScope.adoptAgentFilter}. No `onReset`, no cursor
+     * reset: the rows on screen stay, and the filtered first page merges over
+     * them by id.
+     */
+    adoptAgentFilter(agentId) {
+      const next = agentId && agentId.length > 0 ? agentId : null;
+      if (next === agentScope()) return;
+      deps.onAgentSelection?.(next);
+      // Same announcement a pick makes (a non-core agent collapses the project
+      // filter), so the chip and the next request agree with the catalogue.
+      deps.onSelection?.(scopeId());
+      // Re-base: the scope the *screen* is on is now this one. A page still in
+      // flight under the old key is superseded below, and the next
+      // `requestFirstPage` sees its own key, so it cannot clear the list.
+      listsScope = keyOf(scopeId(), next);
+      if (firstPageKey !== null && firstPageKey !== listsScope) {
+        firstPage = null;
+        firstPageKey = null;
+        firstPageToken = null;
+      }
     },
 
     async refresh(options) {

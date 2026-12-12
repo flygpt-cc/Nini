@@ -680,3 +680,116 @@ test('T749 UI 判定：只有确定的非 core agent 才隐藏项目过滤', () 
   const noTransport = parseAgents({ items: [{ id: 'acp', name: 'ACP' }] });
   assert.equal(projectScopeApplies(noTransport, 'acp'), true);
 });
+
+/* ------------------------------------------- T754: the cold-start re-key */
+
+/**
+ * 冷启动顺序（真机上可复现）：socket 一上线，列表屏的 `writable` effect 就发第一页
+ * ——那时 `/api/agents` 还没回来，scope key 是 `*|`。目录回来把筛选定成守护进程
+ * 自己的 core agent 后，key 变成 `*|nini`。旧实现把它当成「换了 scope」→
+ * `onReset` → `sessions-reset`，刚 seed 的本地行整片消失：这就是用户看到的
+ * 「空 → 内容 → 又空 → 加载最新内容」的第三帧。
+ */
+test('T754 冷启动：目录把 agent 从 null 定成 core 时 adopt，不清空列表', async () => {
+  const agent = { current: null };
+  const { scope, calls, events } = harness({
+    projects: PROJECT_ROWS,
+    pages: [
+      page([session('all-1')], 'c-all'), // the early, unfiltered first page
+      page([session('s1')], 'c-core'), // the core agent's first page
+    ],
+    agent,
+  });
+
+  await scope.refresh();
+  assert.equal(calls.pages.at(-1).agent, undefined, 'the early page cannot carry an agent yet');
+  assert.equal(events.resets, 0, 'the very first request never clears');
+
+  // `/api/agents` answered: the catalogue names the daemon's own core agent.
+  scope.adoptAgentFilter('nini');
+  assert.equal(agent.current, 'nini');
+  assert.equal(events.resets, 0, 'the catalogue publishing the default agent is not a switch');
+
+  await scope.start();
+  assert.equal(calls.pages.at(-1).agent, 'nini', 'the page that follows carries the filter');
+  assert.equal(calls.pages.at(-1).before, null);
+  assert.equal(events.resets, 0, 'the whole cold-start sequence dispatches no sessions-reset');
+  assert.deepEqual(
+    events.pages.map((entry) => entry.info.first && entry.rows.items.map((row) => row.id)),
+    [['all-1'], ['s1']],
+    'both first pages paint — the filtered one merges over the wider one by id',
+  );
+
+  // A real user pick is still a switch: clear + exactly one new first page.
+  await scope.selectAgent('opencode');
+  assert.equal(events.resets, 1, 'a user switch still clears');
+  assert.equal(calls.pages.at(-1).agent, 'opencode');
+});
+
+test('T754 adopt 之后，迟到的未筛选页被丢弃（它属于更宽的那个窗口）', async () => {
+  const agent = { current: null };
+  let release;
+  let inFlight;
+  const began = new Promise((resolve) => {
+    inFlight = resolve;
+  });
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { scope, events } = harness({
+    projects: [],
+    pages: [
+      () => {
+        inFlight();
+        return gate.then(() => page([session('other-agent')])); // early unscoped page, answered late
+      },
+      page([session('mine')]), // the core agent's page
+    ],
+    agent,
+  });
+
+  const early = scope.refresh();
+  await began;
+  scope.adoptAgentFilter('nini');
+  release();
+  assert.equal(await early, false, 'the superseded request is not a page');
+  assert.equal(events.pages.length, 0, 'it must not paint the wider window');
+
+  await scope.start();
+  assert.equal(events.pages.length, 1);
+  assert.deepEqual(
+    events.pages[0].rows.items.map((row) => row.id),
+    ['mine'],
+  );
+  assert.equal(events.resets, 0);
+});
+
+test('T754 adopt 与用户切换的分界：同一 key 不动、非 core agent 收起项目过滤', async () => {
+  const agent = { current: 'nini' };
+  const { scope, calls, events } = harness({
+    projects: PROJECT_ROWS,
+    pages: [page([session('s1')]), page([session('s1')])],
+    agent,
+    isProjectScopedAgent: NON_CORE,
+  });
+  await scope.start();
+  await scope.select('p1');
+  const before = calls.pages.length;
+
+  const resets = events.resets; // 1: the user's own p1 pick did clear (unchanged rule)
+  assert.equal(resets, 1);
+
+  // Re-publishing the value already in force is a no-op (no request, no clear).
+  scope.adoptAgentFilter('nini');
+  assert.equal(calls.pages.length, before, 'nothing to re-ask');
+  assert.equal(events.resets, resets);
+
+  // Adoption of a non-core agent collapses `project=` exactly like a pick does.
+  scope.adoptAgentFilter('opencode');
+  assert.equal(events.selection.at(-1), null, 'the effective project scope is announced');
+  assert.equal(scope.projectId, null);
+  assert.equal(events.resets, resets, 'still not a switch');
+  await scope.start();
+  assert.equal(calls.pages.at(-1).project, null);
+  assert.equal(calls.pages.at(-1).agent, 'opencode');
+});

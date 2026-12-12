@@ -174,7 +174,9 @@ import {
 } from '../local/intent';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
-import type { ChatState } from './reducer';
+import type { ChatAction, ChatState } from './reducer';
+import { animatesLayout } from './smooth';
+import { animateNextLayout } from '../layout/smooth-native';
 import { pendingTurnFor } from './selectors';
 import { chipAccepted, chipBroken } from './steers';
 
@@ -191,6 +193,20 @@ const PAGE_SIZE = 50;
 const FIRST_FRAME_STALL_MS = 4000;
 /** Session list: 30 rows on first paint, 30 more when the list reaches the end. */
 const SESSION_PAGE = 30;
+
+/**
+ * T754 — 平滑更新：这一次 dispatch 是**结构性变化**吗？是就让下一次布局过渡。
+ *
+ * 用户要求「原地也要平滑更新，用户无感知」。判据在 `store/smooth.ts`（只有真的
+ * 多了一行才动画：列表合并一页 / 本地 seed / 对话多一条消息；流式 delta 的 id
+ * 不变，永远不动画），这里只负责在**状态更新之前**说一声——`LayoutAnimation`
+ * 只对「下一次」布局生效，放在 effect 里就晚了。
+ *
+ * 调用点必须是真正的 dispatch 之前，紧贴它，避免「改了一半才想起来」。
+ */
+function animateLayoutFor(state: ChatState, action: ChatAction): void {
+  if (animatesLayout(state, action)) animateNextLayout();
+}
 
 interface MessagePage {
   items?: Message[];
@@ -1262,6 +1278,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
           return;
         }
       }
+      animateLayoutFor(stateRef.current, { type: 'event', event });
       dispatch({ type: 'event', event });
       // T664: the encrypted cache follows the same stream. `feed` is queued
       // inside the projection, so a rebuild in flight cannot reorder a live
@@ -1570,7 +1587,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // in the catalogue (「Nini 主引擎」, or 所有 agent without a core row).
       const current = sessionAgentFilterRef.current;
       const keepFilter = current && catalogue.items.some((item) => item.id === current);
-      setSessionAgentFilterValue(keepFilter ? current : coreAgentId(catalogue));
+      // T754: the catalogue **publishing** the default agent for a cold start is
+      // not a user pick. `adoptAgentFilter` re-bases the list scope on it, so the
+      // first page requested before this answer (key `*|`) is not treated as
+      // 「another scope's rows」 — that `sessions-reset` was the 「内容 → 空」 flash.
+      projectScopeRef.current?.adoptAgentFilter(keepFilter ? current : coreAgentId(catalogue));
       return true;
     } catch (error) {
       // Not fatal: no chip/badge, i.e. exactly the single-agent layout.
@@ -1952,6 +1973,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
         return gone.size === 0 ? rows : rows.filter((row) => !gone.has(row.id));
       };
       if (info.first) {
+        // T754: a first page under an `?agent=` scope **narrows** the list, it
+        // does not replace it. Rows that name another agent came from the wider
+        // (unfiltered) page the list screen asked for before `/api/agents`
+        // answered; they must go — but by filtering, not by clearing the whole
+        // list (clearing is the 「内容 → 空 → 加载最新内容」 flash). Both
+        // dispatches land in one render.
+        const agentFilter = sessionAgentFilterRef.current;
+        if (agentFilter) {
+          dispatch({ type: 'sessions-agent-scope', agentId: agentFilter });
+        }
         const rows = visible(
           applyPinPage(
             stateRef.current.sessions,
@@ -1960,6 +1991,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
             stateRef.current.pinVersion,
           ),
         );
+        animateLayoutFor(stateRef.current, { type: 'sessions', sessions: rows });
         dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
         setSessionLoadMoreError(null);
         return;
@@ -1975,6 +2007,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         ).filter((row) => foldIds.has(row.id)),
       );
       if (rows.length > 0) {
+        animateLayoutFor(stateRef.current, { type: 'sessions', sessions: rows });
         dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
       }
       setSessionLoadMoreError(null);
@@ -2994,27 +3027,50 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   /**
    * Seed the session list from the local database — **before** the first network
-   * page lands, so a cold open paints rows instead of a skeleton.
+   * page lands, so a cold open paints rows instead of nothing.
    *
-   * Deliberately narrow: only the unfiltered list (全部项目 / 所有 agent) is
-   * seeded, and only while the list is still empty. A filtered list is the
-   * service's answer; local rows carry no `project=` scope the phone can trust.
-   * The network page merges over these rows (same ids win), which is what keeps
-   * `updated_at` / `pinned_at` authoritative.
+   * T754: the seed now paints **the scope's own rows**, not just the unfiltered
+   * list. It is read with the current agent filter (`?agent=` has the same rule:
+   * `api/session-agent.ts`), so a cold start on a multi-agent daemon can no
+   * longer paint every agent's rows and then have the list cleared when
+   * `/api/agents` published the default one.
+   *
+   * Two gates that are *not* about the agent filter:
+   *   - `selectedProjectId !== null` still skips: local rows carry no
+   *     `project_id` (the schema has none), so a project-filtered list is the
+   *     service's answer — out of scope for this card;
+   *   - the list must still be empty: these rows are only a first paint, and the
+   *     network page merges over them by id (`updated_at` / `pinned_at` stay the
+   *     service's).
+   *
+   * The catalogue gate: while **online and multi-agent**, wait for `/api/agents`
+   * to settle (`agents !== null` or `agentsError` set) before reading — that is
+   * the filter the first page will carry. A daemon without the bit has no
+   * catalogue to wait for, and offline there is none coming: the local rows are
+   * all the user has (T700), and waiting would show an empty list.
    */
   useEffect(() => {
     const local = localRef.current;
     if (!local || local.status !== 'open' || !local.layer) return;
-    if (selectedProjectId !== null || sessionAgentFilter !== null) return;
+    if (selectedProjectId !== null) return;
     if (Object.keys(state.sessions).length > 0) return;
+    const catalogueSettled = agents !== null || agentsError !== undefined;
+    if (isMultiAgent(capabilities) && !catalogueSettled) return;
     let cancelled = false;
+    const agentId = sessionAgentFilter;
     void (async () => {
-      const rows = await readLocalSessionRows({ layer: local.layer, warn: localWarn });
+      const rows = await readLocalSessionRows(
+        { layer: local.layer, warn: localWarn },
+        { agentId },
+      );
       if (cancelled) return;
       const sessions = sessionsFromLocalRows(rows).filter(
         (session) => !deletedRef.current.has(session.id),
       );
-      if (sessions.length > 0) dispatch({ type: 'sessions', sessions });
+      if (sessions.length > 0) {
+        animateLayoutFor(stateRef.current, { type: 'sessions', sessions });
+        dispatch({ type: 'sessions', sessions });
+      }
     })();
     return () => {
       cancelled = true;
@@ -3025,6 +3081,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
     sessionAgentFilter,
     state.sessions,
     localWarn,
+    agents,
+    agentsError,
+    capabilities,
   ]);
 
   /**
@@ -3052,6 +3111,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
         primedRef.current.add(sessionId);
         if (!hit) return false;
         if (hit.history.session) dispatch({ type: 'session', session: hit.history.session });
+        animateLayoutFor(stateRef.current, {
+          type: 'messages',
+          sessionId,
+          messages: hit.history.messages,
+        });
         dispatch({ type: 'messages', sessionId, messages: hit.history.messages });
         // The cache may hold only a prefix: claim no more than "older may
         // exist", so `loadOlder` is offered and the snapshot decides `hasMore`.
@@ -3162,6 +3226,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // Advance the resume cursor before applying, so a reconnect uses
         // `since=last_seq` and already-snapshotted events are not replayed.
         seqRef.current = Math.max(seqRef.current, snapshot.last_seq);
+        animateLayoutFor(stateRef.current, { type: 'snapshot', snapshot });
         dispatch({ type: 'snapshot', snapshot });
         settleFirstFrame(sessionId);
         // Back-fill what the network just gave us (T647's other half). Fire and
@@ -3278,7 +3343,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
           )}`,
         );
         const items = Array.isArray(page?.items) ? page.items : [];
-        if (items.length > 0) dispatch({ type: 'messages', sessionId, messages: items });
+        if (items.length > 0) {
+          animateLayoutFor(stateRef.current, { type: 'messages', sessionId, messages: items });
+          dispatch({ type: 'messages', sessionId, messages: items });
+        }
         dispatch({
           type: 'history',
           sessionId,

@@ -304,12 +304,10 @@ test('the inverted list reserves that variable at its visual bottom', () => {
   assert.match(chat, /contentContainerStyle=\{[\s\S]*?paddingTop: listBottomInset/);
   assert.match(chat, /\[styles\.listContainer, \{ paddingTop: listBottomInset \}\]/);
   // The empty state reserves it too, so the placeholder is not half-hidden.
-  // T698：骨架用自己的顶部对齐容器，但仍保留同一份底部预留（两者都走
-  // `{ paddingBottom: listBottomInset }`），所以断言对准「预留」而不是容器名。
-  assert.match(
-    chat,
-    /emptyKind === 'skeleton' \? styles\.skeletonContainer : styles\.emptyContainer/,
-  );
+  // T754（2026-12-12 口径修订）：本地数据加载不再画骨架，空正文区只剩一个
+  // `emptyContainer`；底部预留不变（仍走 `{ paddingBottom: listBottomInset }`），
+  // 断言对准「预留」而不是容器名。
+  assert.match(chat, /styles\.emptyContainer,\s*\{ paddingBottom: listBottomInset \}/);
   assert.match(chat, /\{ paddingBottom: listBottomInset \}/);
   assert.doesNotMatch(chat, /paddingTop: (86|96|100|110|120|130)/);
 });

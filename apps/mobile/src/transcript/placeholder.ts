@@ -15,8 +15,14 @@
  *   - 已连接、没读到、这次读**失败**了（`failed`）→ `'failed'`：有明确错因，
  *     不再假装还在等（ADR §7.1 第 4 序）；
  *   - 已连接、没读到、等到 `T_stall = 4000ms` 仍未落地（`stalled`）→ `'stalled'`；
- *   - 其余（在线、正在读）→ `'skeleton'`：画贴合消息布局的骨架块，绝不先说
- *     「还没有消息」。
+ *   - 其余（在线、正在读）→ `'loading'`：**安静等待**。
+ *
+ * 2026-12-12（T754）第六态从 `'skeleton'` 改成 `'loading'`，原因就是用户这一轮
+ * 的决定：「所有涉及本地数据加载不做骨架加载」。骨架是「还不知道有没有内容」时
+ * 的占位，而本地读一定先跑（T698），所以这第六态只剩「网络这一页还在路上」——
+ * 屏幕上该是**已经画好的 header + 输入框 + 空白正文区**，不是四条假气泡。
+ * `ChatScreen` 对它的渲染要求：不出现 `chat-skeleton`，不出现「还没有消息」，
+ * 也不做整屏淡入（那种 `opacity 0 → 1` 正是用户说的「闪」）。
  *
  * 与 web 的差异（ADR P2-F 已裁定，保留）：web 的 `.chat-scroll` 是「是否连接」
  * 与「是否读完」两个独立布尔，顺序是 `empty > offline`；手机的 `ready` 是**连接
@@ -26,7 +32,7 @@
  *
  * 纯函数、无 import：node 的类型擦除可以直接 import 它，测试断言的正是分支。
  */
-export type EmptyTranscript = 'wait-ready' | 'failed' | 'stalled' | 'skeleton' | 'empty' | null;
+export type EmptyTranscript = 'wait-ready' | 'failed' | 'stalled' | 'loading' | 'empty' | null;
 
 export function emptyTranscriptKind(input: {
   /** `ready = canUseRest && phase === 'online'`（连接态，不是历史加载态）。 */
@@ -45,5 +51,5 @@ export function emptyTranscriptKind(input: {
   if (input.historyKnown) return 'empty';
   if (input.failed) return 'failed';
   if (input.stalled) return 'stalled';
-  return 'skeleton';
+  return 'loading';
 }
