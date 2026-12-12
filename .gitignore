@@ -10,6 +10,8 @@ dist/
 
 # Node
 node_modules/
+# 符号链接形态的 node_modules 不是目录，`node_modules/` 匹配不到（T830 发现 0d5652d2 误提交了一个指向本机绝对路径的软链）
+apps/*/node_modules
 .pnpm-store/
 
 # Vite
