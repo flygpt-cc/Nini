@@ -23,9 +23,11 @@ interface Entry {
 export const MESSAGES: Record<string, Entry> = {
   'settings.title': { zh: '设置', en: 'Settings' },
   'settings.back': { zh: '返回', en: 'Back' },
+  // T761 — 标题下的一行副标题：只描述这一页装了什么，不再复述快捷卡片
+  // （左栏已删除，一个设置项只出现一次）。
   'settings.subtitle': {
-    zh: '配对、语言、主题与应用级设置都在这一页',
-    en: 'Pairing, language, theme and app-level settings in one page',
+    zh: '外观、存储、连接器、导入、身份与服务',
+    en: 'Appearance, storage, connectors, import, identity and service',
   },
   'settings.railAria': { zh: '设置快捷项', en: 'Settings shortcuts' },
   'settings.quick.pairing': { zh: '配对', en: 'Pairing' },
@@ -37,12 +39,34 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.lang.zh': { zh: '中文', en: 'Chinese' },
   'settings.lang.en': { zh: 'English', en: 'English' },
   'settings.tab.appearance': { zh: '外观', en: 'Appearance' },
+  // T761 — 本地保留期 / 本地容量属于**存储**，从「外观」分出来（原来分类错）。
+  'settings.tab.storage': { zh: '存储', en: 'Storage' },
   'settings.tab.connectors': { zh: '连接器', en: 'Connectors' },
   'settings.tab.import': { zh: '导入', en: 'Import' },
   'settings.tab.identity': { zh: '身份', en: 'Identity' },
   'settings.tab.service': { zh: '服务', en: 'Service' },
   'settings.appearance.theme': { zh: '主题', en: 'Theme' },
+  'settings.appearance.themeHint': {
+    zh: '跟随系统或固定浅色 / 深色，立即生效',
+    en: 'Follow the system or fix light / dark; applies instantly',
+  },
   'settings.appearance.language': { zh: '语言', en: 'Language' },
+  'settings.appearance.languageHint': {
+    zh: '跟随系统或固定中 / 英文，立即生效',
+    en: 'Follow the system or fix Chinese / English; applies instantly',
+  },
+  // T761 — 一行摘要；长解释在 ⓘ 里（默认折叠）。
+  'settings.storage.retentionHint': {
+    zh: '超期的会话正文会在本机清理',
+    en: 'Expired transcripts are cleaned from this device',
+  },
+  'settings.storage.cacheHint': {
+    zh: '本机最多保留的正文体积',
+    en: 'Most transcript text kept on this device',
+  },
+  'settings.disclosure.title': { zh: '说明', en: 'Details' },
+  'settings.disclosure.expand': { zh: '展开说明', en: 'Show details' },
+  'settings.disclosure.collapse': { zh: '收起说明', en: 'Hide details' },
   'settings.localRetention.title': { zh: '本地保留期', en: 'Local retention' },
   'settings.localRetention.hint': {
     zh: '超过此期限未打开的会话正文会从本机清理（重开时重新同步）；已删除数据的墓碑另行按 7 天清理，不受此设置影响',
@@ -117,6 +141,46 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.import.counts': { zh: '会话 {sessions} · 消息 {messages}', en: '{sessions} sessions · {messages} messages' },
   'settings.identity.files': { zh: '身份文件', en: 'Identity files' },
   'settings.identity.save': { zh: '保存', en: 'Save' },
+  // T761 — 一行说明；清空是危险操作，见下面 settings.danger.*。
+  'settings.identity.hint': {
+    zh: '保存后写入工作区，下一次会话生效',
+    en: 'Written to the workspace on save; applies to the next session',
+  },
+  // T761 — 危险 / 低频操作：统一的二次确认文案，每条都写清后果。
+  'settings.service.danger': { zh: '危险操作', en: 'Danger zone' },
+  'settings.service.dangerHint': {
+    zh: '以下操作会中断服务或删除本机数据，均需二次确认',
+    en: 'These interrupt the service or delete local data; each asks twice',
+  },
+  'settings.danger.cacheClear': { zh: '立即清理本地缓存', en: 'Clean local cache now' },
+  'settings.danger.cacheClearTitle': {
+    zh: '立即清理本地缓存？',
+    en: 'Clean the local cache now?',
+  },
+  'settings.danger.cacheClearMessage': {
+    zh: '按当前保留期与容量重新清算一次：超期或超量的会话正文会从本机删除，重开时重新同步。设置本身不变。',
+    en: 'Runs one sweep with the current retention and cap: transcripts over the age or size limit are deleted from this device and resync when reopened. The settings themselves do not change.',
+  },
+  'settings.danger.cacheCleared': {
+    zh: '已清理 {sessions} 个会话（释放 {size}）',
+    en: 'Cleaned {sessions} sessions (freed {size})',
+  },
+  'settings.danger.cacheClearEmpty': {
+    zh: '没有需要清理的会话正文',
+    en: 'Nothing to clean — no transcript is over the limit',
+  },
+  'settings.danger.permanentTitle': { zh: '开启永久保留？', en: 'Keep transcripts permanently?' },
+  'settings.danger.permanentMessage': {
+    zh: '本机将不再按时间清理会话正文，磁盘占用会持续增长（容量上限仍然生效）。可随时关闭。',
+    en: 'This device will stop evicting transcripts by age, so disk use keeps growing (the size cap still applies). You can turn it off at any time.',
+  },
+  'settings.danger.identityClear': { zh: '清空此身份文件', en: 'Clear this identity file' },
+  'settings.danger.identityClearTitle': { zh: '清空 {file}？', en: 'Clear {file}?' },
+  'settings.danger.identityClearMessage': {
+    zh: '该文件会写回空内容并立即生效，agent 的身份提示里不再包含它；无法撤销。',
+    en: 'The file is written back empty and takes effect immediately; the agent prompt no longer includes it. This cannot be undone.',
+  },
+  'settings.danger.identityCleared': { zh: '已清空 {file}', en: '{file} cleared' },
   // T757 — 关于：这一行回答「装的是哪一次的包」。它和 daemon 版本（hello.version，
   // 另一端软件的版本）必须分行显示，不能合成一个数字。
   'settings.about.title': { zh: '关于', en: 'About' },

@@ -62,8 +62,17 @@ const phone = readFileSync(path.resolve(here, '../src/screens/SessionsScreen.tsx
 const chat = readFileSync(path.resolve(here, '../src/screens/ChatScreen.tsx'), 'utf8');
 const bar = readFileSync(path.resolve(here, '../src/components/ConnectionBar.tsx'), 'utf8');
 
-test('the five sections match the web dialog', () => {
-  for (const tab of ["'appearance'", "'connectors'", "'import'", "'identity'", "'service'"]) {
+test('the six sections match the web dialog (存储 split out by T761)', () => {
+  // T761: `storage` is the one key T761 added — 本地保留期 / 本地容量 were under
+  // 外观 and moved here. The five original keys are unchanged.
+  for (const tab of [
+    "'appearance'",
+    "'storage'",
+    "'connectors'",
+    "'import'",
+    "'identity'",
+    "'service'",
+  ]) {
     assert.ok(settings.includes(tab), `missing tab ${tab}`);
   }
   for (const route of [
@@ -142,10 +151,13 @@ test('last import renders as elapsed time, through copy keys', () => {
 
 // ------------------------------------------------- confirm dialogs have copy
 test('restart / disconnect confirmations explain the consequences', () => {
-  // Both Alert.alert calls now pass a body: the 2nd argument must not be ''.
+  // T761: every destructive / low-frequency action goes through **one** helper,
+  // so there is exactly one Alert.alert in the screen — with a body, always
+  // destructive-styled. ("确定吗？" is not a consequence.)
   const alerts = settings.match(/Alert\.alert\(/g) ?? [];
-  assert.equal(alerts.length, 2, 'expected the restart + disconnect dialogs');
-  assert.doesNotMatch(settings, /Alert\.alert\(\s*t\([^)]*\),\s*''/);
+  assert.equal(alerts.length, 1, 'expected one shared Alert.alert helper');
+  assert.match(settings, /const confirmDanger = useCallback\(/);
+  assert.match(settings, /style: 'destructive'/);
   assert.doesNotMatch(settings, /Alert\.alert\([^,]+,\s*''/);
   assert.match(settings, /settings\.service\.restartMessage/);
   assert.match(settings, /settings\.service\.disconnectMessage/);
@@ -190,30 +202,27 @@ test('the section strip wraps instead of hiding Service off-screen', () => {
   assert.doesNotMatch(settings, /tabsBar: \{[^}]*height: 42/);
 });
 
-// ------------------------------------------------ T658: left rail + content
-test('T658: the page is a left rail (3 shortcuts) + a content column', () => {
-  assert.match(settings, /testID="settings-rail"/);
-  for (const id of ['pairing', 'language', 'theme']) {
-    assert.match(settings, new RegExp(`testID="settings-quick-${id}"`));
-  }
-  // The five sections stay in the content column: the rail is declared first,
-  // the tab strip second.
-  assert.ok(
-    settings.indexOf('testID="settings-rail"') < settings.indexOf('testID="settings-tabs"'),
-    'rail must precede the section strip',
-  );
-  assert.match(settings, /layout: \{ flex: 1, minHeight: 0, flexDirection: 'row' \}/);
-  // Every rail cell is a >= 44pt tap target.
-  assert.match(settings, /minHeight: 56/);
+// ------------------------------------------------ T761: no left rail
+test('T761: no left rail — content owns the full width', () => {
+  // The rail drew 主题 / 语言 a second time and ate 96pt of a 390pt phone; the
+  // long 说明 wrapped to three lines because of it. Both are gone.
+  assert.doesNotMatch(settings, /testID="settings-rail"/);
+  assert.doesNotMatch(settings, /settings-quick-/);
+  assert.match(settings, /content: \{ flex: 1, minWidth: 0 \}/);
+  // The section strip is the only navigation left in the page.
+  assert.match(settings, /testID="settings-tabs"/);
 });
 
-test('T658: 语言 / 主题 cycle in place; 配对 reuses the address book', () => {
-  assert.match(settings, /setLangChoice\(nextLang\(langChoice\)\)/);
-  assert.match(settings, /setPref\(nextPref\(pref\)\)/);
-  assert.match(settings, /const LANG_CYCLE: readonly LangChoice\[\] = \['system', 'zh', 'en'\]/);
-  assert.match(settings, /PREF_GLYPH/);
-  // No second pairing implementation: the parent opens the existing sheet.
+test('T761: 配对 is one row in 服务 and reuses the address book', () => {
+  // 配对 used to exist ONLY as a rail card while the tabs had no pairing entry
+  // (the 3-vs-5 mismatch). It is now a row inside 服务, wired to the same flow.
+  assert.match(settings, /testID="settings-pairing-row"/);
+  assert.match(settings, /onPress=\{onOpenPairing\}/);
   assert.match(app, /onOpenPairing=\{\(\) => openDetails\('addressbook'\)\}/);
+  // 主题 / 语言 are plain chips (pick one), not tap-to-cycle cards.
+  assert.match(settings, /setPref\(option\.pref\)/);
+  assert.match(settings, /setLangChoice\(choice\)/);
+  assert.doesNotMatch(settings, /nextPref|nextLang/);
 });
 
 test('T658: the top bar no longer duplicates the theme shortcut', () => {
@@ -282,32 +291,46 @@ function functionBody(source, name) {
   throw new Error(`unbalanced braces in ${name}`);
 }
 
-test('T665: 主题 → 语言 → 本地保留期, in the appearance section', () => {
+test('T665: 主题 → 语言 in 外观; 本地保留期 + 本地容量 in 存储 (T761)', () => {
   const appearance = settings.slice(
     settings.indexOf("{tab === 'appearance' ?"),
-    settings.indexOf("{tab === 'connectors' ?"),
+    settings.indexOf("{tab === 'storage' ?"),
   );
   assert.ok(appearance.length > 0, 'the appearance section must be found');
   const themeAt = appearance.indexOf('settings.appearance.theme');
   const langAt = appearance.indexOf('settings.appearance.language');
-  const retentionAt = appearance.indexOf('settings.localRetention.title');
-  assert.ok(themeAt >= 0 && langAt >= 0 && retentionAt >= 0, 'the three rows must be present');
+  assert.ok(themeAt >= 0 && langAt >= 0, 'the two rows must be present');
   assert.ok(themeAt < langAt, '主题 comes first');
-  assert.ok(langAt < retentionAt, '本地保留期 comes after 语言');
+  // T761: 外观 only holds 主题 / 语言 — storage settings moved out.
+  assert.doesNotMatch(appearance, /settings\.localRetention/);
+  assert.doesNotMatch(appearance, /settings\.localCache/);
+
+  // The retention control (with its T665 rules) lives in 存储 now.
+  const storage = settings.slice(
+    settings.indexOf("{tab === 'storage' ?"),
+    settings.indexOf("{tab === 'connectors' ?"),
+  );
+  assert.ok(storage.length > 0, 'the storage section must be found');
+  assert.ok(
+    storage.indexOf('settings.localRetention.title') < storage.indexOf('settings.localCache.title'),
+    '本地容量 comes after 本地保留期',
+  );
 
   // The two controls the QA screenshots point at.
-  assert.match(appearance, /testID="settings-retention-months"/);
-  assert.match(appearance, /testID="settings-retention-permanent"/);
-  assert.match(appearance, /keyboardType="number-pad"/);
-  assert.match(appearance, /maxLength=\{3\}/);
+  assert.match(storage, /testID="settings-retention-months"/);
+  assert.match(storage, /testID="settings-retention-permanent"/);
+  assert.match(storage, /keyboardType="number-pad"/);
+  assert.match(storage, /maxLength=\{3\}/);
   // 永久保留 disables the number box **without discarding the draft**.
-  assert.match(appearance, /editable=\{retention\.value !== RETENTION_PERMANENT\}/);
-  assert.match(appearance, /accessibilityState=\{\{ selected: retention\.value === RETENTION_PERMANENT \}\}/);
-  // The explanations are shipped, not implied.
-  assert.match(appearance, /settings\.localRetention\.hint/);
-  assert.match(appearance, /settings\.localRetention\.permanentHint/);
-  assert.match(appearance, /settings\.localRetention\.invalidFallback/);
-  assert.match(appearance, /settings\.localRetention\.monthsUnit/);
+  assert.match(storage, /editable=\{retention\.value !== RETENTION_PERMANENT\}/);
+  assert.match(storage, /accessibilityState=\{\{ selected: retention\.value === RETENTION_PERMANENT \}\}/);
+  // The explanations are shipped, not implied: a one-line summary plus the long
+  // text behind the ⓘ (T761).
+  assert.match(storage, /settings\.storage\.retentionHint/);
+  assert.match(storage, /settings\.localRetention\.hint/);
+  assert.match(storage, /settings\.localRetention\.permanentHint/);
+  assert.match(storage, /settings\.localRetention\.invalidFallback/);
+  assert.match(storage, /settings\.localRetention\.monthsUnit/);
 });
 
 test('T665: a below-floor value is refused and NOTHING is written', () => {

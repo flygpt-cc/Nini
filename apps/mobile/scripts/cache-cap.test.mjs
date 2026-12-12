@@ -371,11 +371,13 @@ test('wiring: the screen validates BEFORE it saves, and refuses without writing'
   assert.doesNotMatch(body, /resolveSyncPolicy/);
 });
 
-test('wiring: the row exists, after the retention row, with the default and floor copy', () => {
-  const appearanceAt = screenSource.indexOf("{tab === 'appearance' ?");
-  const retentionAt = screenSource.indexOf('settings.localRetention.title', appearanceAt);
-  const capAt = screenSource.indexOf('settings.localCache.title', appearanceAt);
-  assert.ok(retentionAt >= 0 && capAt >= 0, 'both rows must be in 外观');
+test('wiring: the row exists in 存储 (T761), after the retention row, with the default and floor copy', () => {
+  // T761 — 本地容量 is a storage setting: it lives in the 存储 tab, below 本地保留期.
+  const storageAt = screenSource.indexOf("{tab === 'storage' ?");
+  assert.ok(storageAt >= 0, 'missing the storage section');
+  const retentionAt = screenSource.indexOf('settings.localRetention.title', storageAt);
+  const capAt = screenSource.indexOf('settings.localCache.title', storageAt);
+  assert.ok(retentionAt >= 0 && capAt >= 0, 'both rows must be in 存储');
   assert.ok(retentionAt < capAt, '本地容量 sits below 本地保留期');
 
   assert.match(screenSource, /testID="settings-cache-cap"/);
