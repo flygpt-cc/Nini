@@ -1,0 +1,529 @@
+"""Decision cards (contract §40): the agent asks the *user*, the turn keeps going.
+
+A decision card is the model-side counterpart of an approval: the agent needs a
+choice only the user can make (which approach, which name, which of two files),
+asks through the ``question`` tool, and resumes with the answer in its context.
+It is deliberately **not** the permission system: asking is not a privileged
+operation, so ``question`` is in :data:`~nini_core.permission.DEFAULT_AUTO_ALLOW`
+and never raises a permission dialog first.
+
+Shape (mirrors :mod:`nini_core.permission` on purpose — same pending-future
+handshake, same ``publish`` / ``persist_created`` / ``persist_resolved`` hooks,
+same ``request`` / ``resolve`` pair, but a *separate* manager so the two
+lifecycles cannot leak into each other):
+
+* one pending :class:`asyncio.Future` per card, keyed by ``qst_…``;
+* ``question.requested`` published when the card opens, ``question.resolved``
+  when it closes;
+* idempotent ``resolve()``: only the first submission wakes the waiter.
+
+Differences from permission (contract §40 — do not copy the approval defaults):
+
+* **Timeout is 1800s and it is not a denial.** When nobody answers, the card
+  closes with every question ``Unanswered`` and the *turn continues*: the tool
+  returns ``ok=True`` with ``meta.reason="timeout"``. A permission timeout
+  denies; a question timeout just means "no answer this time". Waiting for a
+  person may legitimately take minutes, hence the much longer default and the
+  tool's ``deadline_s = None``.
+* **Unattended / loop sessions answer immediately, not after 30 minutes.** A
+  subagent has no client attached (``reason="no_channel"``) and a ``/loop`` run
+  has no one watching (``reason="loop"``); both return at once so a headless
+  turn never stalls.
+* **Abort closes the card as ``aborted``** instead of leaving a future nobody
+  will ever wake.
+* **Restart marks pending rows ``expired`` with ``reason="restart"``.** The
+  card died with the process; pretending it is still pending would show a
+  dialog the user cannot affect (see :meth:`RuntimeBase._expire_pending_questions`).
+* Answering is never an error. Neither is not answering.
+
+Who publishes what: a live waiter publishes ``question.resolved`` for every
+outcome it observes; the runtime publishes for rows whose waiter is already
+gone (abort / restart). Persistence is conditional (``status='pending'``), so
+the two can never overwrite each other.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+from ._compat import build_question_request, new_id, now
+
+log = logging.getLogger("nini_core.question")
+
+DEFAULT_QUESTION_TIMEOUT = 1800.0
+"""Contract §40: 30 minutes. A person may think for a while; a turn must not hang."""
+
+MAX_QUESTIONS = 8
+MAX_OPTIONS = 20
+MAX_QUESTION_CHARS = 500
+MAX_HEADER_CHARS = 30
+MAX_LABEL_CHARS = 120
+MAX_DESCRIPTION_CHARS = 300
+"""Frozen schema bounds (contract §40); the tool schema mirrors them one-to-one."""
+
+UNANSWERED = "Unanswered"
+"""What the model reads for a question nobody answered (contract §6)."""
+
+REASON_TIMEOUT = "timeout"
+REASON_NO_CHANNEL = "no_channel"
+REASON_ABORTED = "aborted"
+REASON_RESTART = "restart"
+REASON_LOOP = "loop"
+SYSTEM_REASONS = frozenset(
+    {REASON_TIMEOUT, REASON_NO_CHANNEL, REASON_ABORTED, REASON_RESTART, REASON_LOOP}
+)
+
+CLIENT_ANSWERERS = frozenset({"cli", "web", "mobile"})
+"""Who may answer over REST/WS; ``system`` is produced internally (contract §40)."""
+
+PublishFn = Callable[[str, str | None, dict[str, Any]], Awaitable[int]]
+PersistCreatedFn = Callable[[dict[str, Any]], Awaitable[None]]
+PersistResolvedFn = Callable[[str, list[list[str]], str, str | None, str], Awaitable[Any]]
+"""``(request_id, answers, by, reason, status) -> bool|None`` (conditional write)."""
+AttendedFn = Callable[[str], bool]
+
+
+class QuestionValidationError(ValueError):
+    """A decision card breaks the frozen schema (contract §40)."""
+
+    code = "bad_arguments"
+
+
+def _require_text(value: Any, *, field: str, limit: int) -> str:
+    if not isinstance(value, str):
+        raise QuestionValidationError(f"{field} must be a string")
+    if not value.strip():
+        raise QuestionValidationError(f"{field} must not be empty")
+    if len(value) > limit:
+        raise QuestionValidationError(f"{field} must be at most {limit} characters")
+    return value
+
+
+def normalize_questions(raw: Any) -> list[dict[str, Any]]:
+    """Validate and normalise ``questions`` into the canonical contract shape.
+
+    Raises :class:`QuestionValidationError` (a ``ValueError``) for anything the
+    frozen schema forbids — the tool maps that to ``bad_arguments`` and never
+    opens a card for an invalid payload.
+    """
+    if not isinstance(raw, list):
+        raise QuestionValidationError("questions must be an array")
+    if not raw:
+        raise QuestionValidationError("questions must contain at least 1 item")
+    if len(raw) > MAX_QUESTIONS:
+        raise QuestionValidationError(f"at most {MAX_QUESTIONS} questions are allowed")
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise QuestionValidationError(f"questions[{index}] must be an object")
+        question = _require_text(
+            item.get("question"), field=f"questions[{index}].question", limit=MAX_QUESTION_CHARS
+        )
+        header = _require_text(
+            item.get("header"), field=f"questions[{index}].header", limit=MAX_HEADER_CHARS
+        )
+        options = item.get("options")
+        if not isinstance(options, list) or not options:
+            raise QuestionValidationError(f"questions[{index}].options must be a non-empty array")
+        if len(options) > MAX_OPTIONS:
+            raise QuestionValidationError(f"questions[{index}] has more than {MAX_OPTIONS} options")
+        normalized_options: list[dict[str, str]] = []
+        for option_index, option in enumerate(options):
+            if not isinstance(option, dict):
+                raise QuestionValidationError(
+                    f"questions[{index}].options[{option_index}] must be an object"
+                )
+            label = _require_text(
+                option.get("label"),
+                field=f"questions[{index}].options[{option_index}].label",
+                limit=MAX_LABEL_CHARS,
+            )
+            description = option.get("description")
+            if not isinstance(description, str):
+                raise QuestionValidationError(
+                    f"questions[{index}].options[{option_index}].description must be a string"
+                )
+            if len(description) > MAX_DESCRIPTION_CHARS:
+                raise QuestionValidationError(
+                    f"questions[{index}].options[{option_index}].description"
+                    f" must be at most {MAX_DESCRIPTION_CHARS} characters"
+                )
+            normalized_options.append({"label": label, "description": description})
+        multiple = item.get("multiple", False)
+        if not isinstance(multiple, bool):
+            raise QuestionValidationError(f"questions[{index}].multiple must be a boolean")
+        normalized.append(
+            {
+                "question": question,
+                "header": header,
+                "options": normalized_options,
+                "multiple": multiple,
+            }
+        )
+    return normalized
+
+
+def normalize_answers(raw: Any, questions: list[dict[str, Any]]) -> list[list[str]]:
+    """Validate an ``answers`` submission against *questions*.
+
+    Shape rules (contract §40): ``answers`` is a list of lists of strings, one
+    list per question, in order. A list shorter than ``questions`` is padded
+    with ``[]`` ("not answered"); a longer one is rejected as malformed. Free
+    text is just an extra string in that question's list — it does not have to
+    match a label.
+    """
+    if raw is None:
+        return [[] for _ in questions]
+    if not isinstance(raw, list):
+        raise QuestionValidationError("answers must be an array of arrays")
+    if len(raw) > len(questions):
+        raise QuestionValidationError("answers has more items than there are questions")
+    normalized: list[list[str]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, list):
+            raise QuestionValidationError(f"answers[{index}] must be an array of strings")
+        entries: list[str] = []
+        for entry in item:
+            if not isinstance(entry, str):
+                raise QuestionValidationError(f"answers[{index}] must contain only strings")
+            entries.append(entry)
+        normalized.append(entries)
+    while len(normalized) < len(questions):
+        normalized.append([])
+    return normalized
+
+
+def unanswered_answers(questions: list[dict[str, Any]]) -> list[list[str]]:
+    return [[] for _ in questions]
+
+
+def format_answer_output(questions: list[dict[str, Any]], answers: list[list[str]]) -> str:
+    """The exact string the model reads (contract §40 §6).
+
+    ``User has answered your questions: "Q1"="A1, A2", "Q2"="Unanswered".
+    You can now continue with the user's answers in mind.``
+    """
+    pairs: list[str] = []
+    for index, question in enumerate(questions):
+        picked = answers[index] if index < len(answers) else []
+        rendered = ", ".join(picked) if picked else UNANSWERED
+        pairs.append(f'"{question.get("question", "")}"="{rendered}"')
+    return (
+        f"User has answered your questions: {', '.join(pairs)}. "
+        "You can now continue with the user's answers in mind."
+    )
+
+
+@dataclass(slots=True)
+class QuestionOutcome:
+    """What ``question`` hands back to the model (never an error, §40)."""
+
+    request_id: str | None
+    answers: list[list[str]]
+    by: str
+    reason: str | None = None
+    tool_call_id: str | None = None
+
+
+@dataclass(slots=True)
+class PendingQuestion:
+    """Everything needed to close a card when the answer arrives."""
+
+    future: asyncio.Future[tuple[list[list[str]], str, str | None]]
+    session: str
+    questions: list[dict[str, Any]]
+    tool_call_id: str | None
+    message_id: str | None
+    created_at: str
+    expires_at: str | None
+
+
+class QuestionManager:
+    """Pending decision cards, parallel to :class:`~nini_core.permission.PermissionManager`.
+
+    ``unattended`` / ``bypassed`` are read-only predicates supplied by the
+    runtime (they point at the permission manager's attendance and loop state),
+    so the two managers cannot drift about "who is allowed to answer".
+    """
+
+    def __init__(
+        self,
+        *,
+        publish: PublishFn | None = None,
+        persist_created: PersistCreatedFn | None = None,
+        persist_resolved: PersistResolvedFn | None = None,
+        timeout: float = DEFAULT_QUESTION_TIMEOUT,
+        unattended: AttendedFn | None = None,
+        bypassed: AttendedFn | None = None,
+    ) -> None:
+        self.publish = publish
+        self.persist_created = persist_created
+        self.persist_resolved = persist_resolved
+        self.timeout = float(timeout)
+        self._unattended = unattended
+        self._bypassed = bypassed
+        self._pending: dict[str, PendingQuestion] = {}
+        self._lock = asyncio.Lock()
+
+    # -- introspection -----------------------------------------------------
+    @property
+    def pending_ids(self) -> list[str]:
+        return sorted(self._pending)
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._pending)
+
+    def list_pending(self, session: str | None = None) -> list[dict[str, Any]]:
+        """In-memory pending cards (canonical rows), oldest first."""
+        rows = [
+            _question_row(request_id, pending)
+            for request_id, pending in self._pending.items()
+            if session is None or pending.session == session
+        ]
+        return sorted(rows, key=lambda row: (row["created_at"], row["id"]))
+
+    # -- request -----------------------------------------------------------
+    async def request(
+        self,
+        *,
+        session: str,
+        questions: Any,
+        tool_call_id: str | None = None,
+        message_id: str | None = None,
+        timeout: float | None = None,
+    ) -> QuestionOutcome:
+        prompts = normalize_questions(questions)
+
+        # Nobody can answer: a subagent has no client, a loop has no watcher.
+        # Return at once instead of burning the 30-minute timeout; the reason
+        # travels to the model so it can decide how to proceed.
+        if self._bypassed is not None and self._bypassed(session):
+            return await self._immediate(session, prompts, tool_call_id, REASON_LOOP)
+        if self._unattended is not None and self._unattended(session):
+            return await self._immediate(session, prompts, tool_call_id, REASON_NO_CHANNEL)
+
+        request_id = new_id("qst")
+        effective_timeout = float(timeout if timeout is not None else self.timeout)
+        created = now()
+        row = {
+            "id": request_id,
+            "session": session,
+            "message_id": message_id,
+            "tool_call_id": tool_call_id,
+            "questions": prompts,
+            "status": "pending",
+            "created_at": created.isoformat(),
+            "expires_at": (created + timedelta(seconds=effective_timeout)).isoformat(),
+        }
+        future: asyncio.Future[tuple[list[list[str]], str, str | None]] = (
+            asyncio.get_running_loop().create_future()
+        )
+        async with self._lock:
+            self._pending[request_id] = PendingQuestion(
+                future=future,
+                session=session,
+                questions=prompts,
+                tool_call_id=tool_call_id,
+                message_id=message_id,
+                created_at=row["created_at"],
+                expires_at=row["expires_at"],
+            )
+        try:
+            if self.persist_created is not None:
+                await self.persist_created(row)
+            if self.publish is not None:
+                await self.publish(
+                    "question.requested",
+                    session,
+                    {"request": build_question_request(row).model_dump(mode="json")},
+                )
+            try:
+                answers, by, reason = await asyncio.wait_for(future, timeout=effective_timeout)
+            except TimeoutError:
+                # Contract §40: the card closes, the turn does NOT. The tool
+                # answers `ok=true` with `Unanswered` and this reason.
+                answers, by, reason = unanswered_answers(prompts), "system", REASON_TIMEOUT
+            if reason is not None:
+                # Only the outcomes this manager produces itself (timeout, abort)
+                # are persisted+published here. A real answer was already written
+                # and announced by the runtime that received it — publishing it
+                # again would double the event.
+                await self._settle(
+                    request_id,
+                    session=session,
+                    answers=answers,
+                    by=by,
+                    reason=reason,
+                    tool_call_id=tool_call_id,
+                )
+            return QuestionOutcome(
+                request_id=request_id,
+                answers=answers,
+                by=by,
+                reason=reason,
+                tool_call_id=tool_call_id,
+            )
+        finally:
+            async with self._lock:
+                self._pending.pop(request_id, None)
+
+    # -- resolve -----------------------------------------------------------
+    def resolve(self, request_id: str, answers: Any, by: str = "cli") -> bool:
+        """Wake the waiter for *request_id*; first submission wins, idempotent.
+
+        Returns whether this call delivered the answer. ``by`` must be a
+        connected client (``cli|web|mobile``); ``system`` is reserved for the
+        outcomes this module produces itself.
+        """
+        if by not in CLIENT_ANSWERERS:
+            log.warning("ignoring question answer with invalid by=%r (%s)", by, request_id)
+            return False
+        pending = self._pending.get(request_id)
+        if pending is None or pending.future.done():
+            return False
+        try:
+            normalized = normalize_answers(answers, pending.questions)
+        except QuestionValidationError:
+            log.warning("ignoring malformed answers for %s", request_id)
+            return False
+        pending.future.set_result((normalized, by, None))
+        return True
+
+    def expire_session(self, session: str, reason: str = REASON_ABORTED) -> list[str]:
+        """Close every pending card of *session* with a system reason.
+
+        Used by abort before the turn task is cancelled, so the waiter observes
+        a normal reason instead of a bare ``CancelledError``; the runtime still
+        settles rows whose waiter never ran (see ``_settle_pending_questions``).
+        """
+        expired: list[str] = []
+        for request_id, pending in list(self._pending.items()):
+            if pending.session != session or pending.future.done():
+                continue
+            pending.future.set_result((unanswered_answers(pending.questions), "system", reason))
+            expired.append(request_id)
+        return expired
+
+    def clear_session(self, session: str) -> None:
+        """Forget a deleted session's cards (rows are deleted with the session)."""
+        for request_id, pending in list(self._pending.items()):
+            if pending.session != session:
+                continue
+            if not pending.future.done():
+                pending.future.cancel()
+            self._pending.pop(request_id, None)
+
+    # -- internals ---------------------------------------------------------
+    async def _immediate(
+        self,
+        session: str,
+        questions: list[dict[str, Any]],
+        tool_call_id: str | None,
+        reason: str,
+    ) -> QuestionOutcome:
+        """Answer "nobody can decide this" without storing or waiting (§40)."""
+        request_id = new_id("qst")
+        answers = unanswered_answers(questions)
+        if self.publish is not None:
+            await self.publish(
+                "question.resolved",
+                session,
+                {
+                    "request_id": request_id,
+                    "answers": answers,
+                    "by": "system",
+                    "tool_call_id": tool_call_id,
+                    "reason": reason,
+                },
+            )
+        return QuestionOutcome(
+            request_id=request_id,
+            answers=answers,
+            by="system",
+            reason=reason,
+            tool_call_id=tool_call_id,
+        )
+
+    async def _settle(
+        self,
+        request_id: str,
+        *,
+        session: str,
+        answers: list[list[str]],
+        by: str,
+        reason: str,
+        tool_call_id: str | None,
+    ) -> None:
+        """Persist (conditionally) and announce a system-closed card.
+
+        The conditional write is what keeps this single-shot: if the runtime
+        already closed the row (abort sweep), ``changed`` is false and this
+        manager stays silent instead of publishing a second resolution.
+        """
+        changed: Any = True
+        if self.persist_resolved is not None:
+            try:
+                changed = await self.persist_resolved(request_id, answers, by, reason, "expired")
+            except Exception:  # noqa: BLE001 - persistence must not wedge the turn
+                log.warning("could not persist question %s", request_id, exc_info=True)
+                changed = True
+        if changed is False:
+            return
+        if self.publish is not None:
+            await self.publish(
+                "question.resolved",
+                session,
+                {
+                    "request_id": request_id,
+                    "answers": answers,
+                    "by": by,
+                    "tool_call_id": tool_call_id,
+                    "reason": reason,
+                },
+            )
+
+
+def _question_row(request_id: str, pending: PendingQuestion) -> dict[str, Any]:
+    return {
+        "id": request_id,
+        "session": pending.session,
+        "message_id": pending.message_id,
+        "tool_call_id": pending.tool_call_id,
+        "questions": pending.questions,
+        "status": "pending",
+        "created_at": pending.created_at,
+        "expires_at": pending.expires_at,
+    }
+
+
+__all__ = [
+    "CLIENT_ANSWERERS",
+    "DEFAULT_QUESTION_TIMEOUT",
+    "MAX_DESCRIPTION_CHARS",
+    "MAX_HEADER_CHARS",
+    "MAX_LABEL_CHARS",
+    "MAX_OPTIONS",
+    "MAX_QUESTIONS",
+    "MAX_QUESTION_CHARS",
+    "PendingQuestion",
+    "QuestionManager",
+    "QuestionOutcome",
+    "QuestionValidationError",
+    "REASON_ABORTED",
+    "REASON_LOOP",
+    "REASON_NO_CHANNEL",
+    "REASON_RESTART",
+    "REASON_TIMEOUT",
+    "SYSTEM_REASONS",
+    "UNANSWERED",
+    "format_answer_output",
+    "normalize_answers",
+    "normalize_questions",
+    "unanswered_answers",
+]

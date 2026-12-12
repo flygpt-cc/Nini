@@ -76,6 +76,17 @@ class _FallbackPermissionRequest(BaseModel):
     expires_at: datetime | None = None
 
 
+class _FallbackQuestionRequest(BaseModel):
+    """Contract §40 ``question.requested.request`` (core fallback shape)."""
+
+    id: str
+    session: str
+    tool_call_id: str | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    expires_at: datetime | None = None
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class _FallbackEvent(BaseModel):
     v: int = 1
     seq: int
@@ -116,6 +127,7 @@ SessionModel = _resolve("Session", _FallbackSession)
 MessageModel = _resolve("Message", _FallbackMessage)
 PartModel = _resolve("Part", _FallbackPart)
 PermissionRequestModel = _resolve("PermissionRequest", _FallbackPermissionRequest)
+QuestionRequestModel = _resolve("QuestionRequest", _FallbackQuestionRequest)
 EventModel = _resolve("Event", _FallbackEvent)
 
 # ---------------------------------------------------------------------------
@@ -394,6 +406,22 @@ def build_permission_request(row: dict[str, Any]) -> BaseModel:
             "expires_at": row.get("expires_at"),
         },
         context="permission",
+    )
+
+
+def build_question_request(row: dict[str, Any]) -> BaseModel:
+    """Canonical question row -> ``QuestionRequest`` (contract §40)."""
+    return _pack(
+        QuestionRequestModel,
+        {
+            "id": row["id"],
+            "session": row.get("session"),
+            "tool_call_id": row.get("tool_call_id"),
+            "created_at": row.get("created_at"),
+            "expires_at": row.get("expires_at"),
+            "questions": row.get("questions") or [],
+        },
+        context="question",
     )
 
 

@@ -19,6 +19,7 @@ from .bash import BashTool
 from .edit import EditTool
 from .glob import GlobTool
 from .grep import GrepTool
+from .question import QuestionTool
 from .read import ReadTool
 from .task import TaskTool
 from .write import WriteTool
@@ -28,6 +29,7 @@ __all__ = [
     "EditTool",
     "GlobTool",
     "GrepTool",
+    "QuestionTool",
     "ReadTool",
     "TaskTool",
     "Tool",
@@ -55,6 +57,7 @@ def default_tools() -> list[Tool]:
         BashTool(),
         GrepTool(),
         GlobTool(),
+        QuestionTool(),
         TaskTool(),
     ]
 

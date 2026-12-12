@@ -1,6 +1,7 @@
 {
-  "count": 61,
+  "count": 67,
   "models": {
+    "AnswerQuestionsInput": "answer_questions_input.json",
     "Attachment": "attachment.json",
     "CompactionUsageData": "compaction_usage_data.json",
     "ConsoleCallFinishedData": "console_call_finished_data.json",
@@ -39,6 +40,11 @@
     "PtyCreateResult": "pty_create_result.json",
     "PtyDataData": "pty_data_data.json",
     "PtyExitData": "pty_exit_data.json",
+    "QuestionOption": "question_option.json",
+    "QuestionPrompt": "question_prompt.json",
+    "QuestionRequest": "question_request.json",
+    "QuestionRequestedData": "question_requested_data.json",
+    "QuestionResolved": "question_resolved.json",
     "ResolvePermissionInput": "resolve_permission_input.json",
     "ResyncRequiredData": "resync_required_data.json",
     "ServerHeartbeatData": "server_heartbeat_data.json",

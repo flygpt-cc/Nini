@@ -20,7 +20,7 @@ from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supp
 from nini_service.errors import ApiError, bad_request, not_found, unprocessable
 from nini_service.files import FileService
 from nini_service.insights_api import INSIGHTS_CONTEXT, INSIGHTS_MODEL, insights_available
-from nini_service.models import Message, Session, dump
+from nini_service.models import Message, Session, dump, iso, parse_ts
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
 from nini_service.relay import RelayError, RelayOffline
 from nini_service.restart_api import RESTART_CAPABILITY, restart_info
@@ -124,6 +124,19 @@ class PermissionIn(BaseModel):
     by: Literal["cli", "web", "mobile"] = "cli"
     scope: Literal["once", "turn", "session"] = "once"
     tool: str | None = Field(default=None, max_length=200)
+
+
+class QuestionAnswerIn(BaseModel):
+    """Body of ``POST /api/questions/{id}`` (contract §40).
+
+    ``answers`` is typed ``Any`` on purpose: a bad *shape* is the documented
+    ``400 bad_answers`` (a fixable request), not pydantic's generic 422. ``by``
+    is restricted to the three connected clients — ``system`` is not something a
+    caller may claim.
+    """
+
+    answers: Any = None
+    by: Literal["cli", "web", "mobile"] = "cli"
 
 
 class WriteFileIn(BaseModel):
@@ -1029,6 +1042,13 @@ async def info(request: Request) -> dict[str, Any]:
     # (`/api/shell/jobs` 404s otherwise — an adapter owns its own terminal, §25).
     if getattr(request.app.state, "shelljobs", None) is not None:
         capabilities.append("shell.background")
+    # Contract §40: decision cards are a runtime feature — never advertise the
+    # bit for an adapter/router that has no `question` tool behind it (a client
+    # would render a card UI that can never open). Core and the stub both answer.
+    if callable(getattr(runtime, "list_questions", None)) and callable(
+        getattr(runtime, "resolve_question", None)
+    ):
+        capabilities.append("questions")
     # Contract §29 is a runtime feature, not a daemon one: only advertise the
     # turn events when the live runtime says it publishes them (the in-repo stub
     # and an adapter that does not implement §29 stay honest). The multi-agent
@@ -2694,6 +2714,72 @@ async def resolve_permission(
         "by": effective.get("by") or body.by,
         "scope": scope,
         "tool": tool,
+    }
+
+
+# --------------------------------------------------------------------- questions
+def _question_payload(row: Mapping[str, Any]) -> dict[str, Any]:
+    """One stored card -> the §40 ``Request`` shape (no internal columns)."""
+    created = row.get("created_at")
+    expires = row.get("expires_at")
+    return {
+        "id": row["id"],
+        "session": row.get("session"),
+        "tool_call_id": row.get("tool_call_id"),
+        "created_at": iso(parse_ts(created)) if not isinstance(created, datetime) else iso(created),
+        "expires_at": None
+        if not expires
+        else (iso(parse_ts(expires)) if not isinstance(expires, datetime) else iso(expires)),
+        "questions": row.get("questions") or [],
+    }
+
+
+def _valid_answers(answers: Any) -> bool:
+    if not isinstance(answers, list):
+        return False
+    return all(
+        isinstance(item, list) and all(isinstance(entry, str) for entry in item) for item in answers
+    )
+
+
+@router.get("/questions")
+async def list_questions(request: Request, session: str | None = None) -> dict[str, Any]:
+    """``GET /api/questions?session=`` — pending cards, oldest first (§40)."""
+    runtime = runtime_of(request)
+    lister = getattr(runtime, "list_questions", None)
+    if not callable(lister):
+        raise ApiError(501, "questions_unsupported", "this runtime has no decision cards")
+    rows = await lister(session)
+    return {"questions": [_question_payload(row) for row in rows or []]}
+
+
+@router.post("/questions/{request_id}")
+async def answer_question(
+    request: Request, request_id: str, body: QuestionAnswerIn
+) -> dict[str, Any]:
+    """``POST /api/questions/{id}`` — idempotent, first answer wins (§40)."""
+    if not _valid_answers(body.answers):
+        raise bad_request("answers must be an array of arrays of strings", code="bad_answers")
+    runtime = runtime_of(request)
+    resolver = getattr(runtime, "resolve_question", None)
+    if not callable(resolver):
+        raise ApiError(501, "questions_unsupported", "this runtime has no decision cards")
+    try:
+        row = await resolver(request_id, body.answers, body.by)
+    except (LookupError, KeyError):
+        raise ApiError(404, "unknown_question", f"unknown question {request_id}") from None
+    row = row if isinstance(row, Mapping) else {}
+    status = str(row.get("status") or "resolved")
+    answers = row.get("answers")
+    if answers is None:
+        answers = [[] for _ in (row.get("questions") or [])]
+    return {
+        "ok": True,
+        "request_id": request_id,
+        "status": status,
+        "answers": answers,
+        "by": row.get("by") or body.by,
+        "tool_call_id": row.get("tool_call_id"),
     }
 
 

@@ -54,10 +54,10 @@ log = logging.getLogger("nini_core.store")
 # adds the three `console_calls` telemetry columns (first-token / monotonic
 # duration / provider id) the model-flow panels read; every column is nullable
 # so the 1,032 v9 rows keep their meaning and read back as `NULL`. Migrations
-# are additive only: an existing v1..v9 database opens, gains the new
-# columns/tables/indexes and is stamped v10 without touching a single row (see
+# are additive only: an existing v1..v10 database opens, gains the new
+# columns/tables/indexes and is stamped v11 without touching a single row (see
 # `_migrate`).
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -302,6 +302,32 @@ _DDL_V10: list[str] = [
     "ALTER TABLE console_calls ADD COLUMN provider TEXT",
 ]
 
+_DDL_V11: list[str] = [
+    # Contract §40 — decision cards. `questions` is the frozen prompt payload
+    # (JSON), `answers` is the per-question label list the user submitted (NULL
+    # while pending). `status` is `pending` / `resolved` / `expired`; a timeout,
+    # abort or restart closes the row as `expired` with the reason that says why,
+    # while a real submission is `resolved`. `tool_call_id` ties the card back to
+    # the exact tool part that asked it.
+    """
+    CREATE TABLE IF NOT EXISTS questions (
+        id           TEXT PRIMARY KEY,
+        session      TEXT NOT NULL,
+        message_id   TEXT,
+        tool_call_id TEXT,
+        questions    TEXT NOT NULL DEFAULT '[]',
+        answers      TEXT,
+        status       TEXT NOT NULL DEFAULT 'pending',
+        by           TEXT,
+        reason       TEXT,
+        created_at   TEXT NOT NULL,
+        expires_at   TEXT,
+        resolved_at  TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_questions_pending ON questions(status, session)",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -313,6 +339,7 @@ MIGRATIONS: dict[int, list[str]] = {
     8: _DDL_V8,
     9: _DDL_V9,
     10: _DDL_V10,
+    11: _DDL_V11,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -1339,6 +1366,25 @@ def _loads(raw: str | None) -> dict[str, Any]:
     return value if isinstance(value, dict) else {"value": value}
 
 
+def _json_list(raw: Any) -> list[Any] | None:
+    """Decode a JSON *array* column (questions list / answers matrix).
+
+    ``_loads`` is deliberately dict-shaped (most columns are objects); a list
+    wrapped through it would come back as ``{"value": [...]}``, which is exactly
+    the kind of silent shape drift that makes clients read an answer matrix as
+    an object. ``None``/blank stays ``None``.
+    """
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, list):
+        return raw
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, list) else None
+
+
 def _console_duration_ms(started_at: Any, finished_at: Any) -> int:
     if not started_at or not finished_at:
         return 0
@@ -1744,6 +1790,26 @@ class Store(Protocol):
     ) -> bool: ...
 
     async def list_permissions(
+        self, session: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]: ...
+
+    # decision cards (contract §40)
+    async def insert_question(self, row: dict[str, Any]) -> None: ...
+
+    async def get_question(self, question_id: str) -> dict[str, Any] | None: ...
+
+    async def resolve_question(
+        self,
+        question_id: str,
+        *,
+        answers: Sequence[Sequence[str]],
+        by: str,
+        reason: str | None,
+        status: str,
+        resolved_at: str,
+    ) -> bool: ...
+
+    async def list_questions(
         self, session: str | None = None, status: str | None = None
     ) -> list[dict[str, Any]]: ...
 
@@ -3186,6 +3252,7 @@ class SqliteStore:
         await self.db.execute("DELETE FROM messages WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM console_calls WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM permissions WHERE session=?", (session_id,))
+        await self.db.execute("DELETE FROM questions WHERE session=?", (session_id,))
         # Contract §30: a delete is physical — no event of the dead session may
         # survive it. The runtime publishes `session.deleted` *after* this call,
         # so exactly one row (the tombstone clients need) remains for the id.
@@ -3919,6 +3986,80 @@ class SqliteStore:
         )
         return [self._permission_row(r) for r in await cursor.fetchall()]
 
+    # -- decision cards (contract §40) -------------------------------------
+    async def insert_question(self, row: dict[str, Any]) -> None:
+        await self.db.execute(
+            "INSERT OR REPLACE INTO questions(id, session, message_id, tool_call_id,"
+            " questions, answers, status, by, reason, created_at, expires_at, resolved_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                row["id"],
+                row.get("session"),
+                row.get("message_id"),
+                row.get("tool_call_id"),
+                _dumps(row.get("questions") or []),
+                _dumps(row["answers"]) if row.get("answers") is not None else None,
+                row.get("status") or "pending",
+                row.get("by"),
+                row.get("reason"),
+                row["created_at"],
+                row.get("expires_at"),
+                row.get("resolved_at"),
+            ),
+        )
+
+    @staticmethod
+    def _question_row(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        data["questions"] = _json_list(data.get("questions")) or []
+        data["answers"] = _json_list(data.get("answers"))
+        return data
+
+    async def get_question(self, question_id: str) -> dict[str, Any] | None:
+        cursor = await self.db.execute("SELECT * FROM questions WHERE id=?", (question_id,))
+        row = await cursor.fetchone()
+        return self._question_row(row) if row else None
+
+    async def resolve_question(
+        self,
+        question_id: str,
+        *,
+        answers: Sequence[Sequence[str]],
+        by: str,
+        reason: str | None,
+        status: str,
+        resolved_at: str,
+    ) -> bool:
+        """First writer wins: only a still-``pending`` row is updated.
+
+        The conditional ``WHERE status='pending'`` is the cross-path guarantee
+        behind "idempotent, first answer wins": a second submission (or an abort
+        racing a submission) changes nothing and simply reads back the stored row.
+        """
+        payload = _dumps([list(item) for item in answers])
+        cursor = await self.db.execute(
+            "UPDATE questions SET status=?, answers=?, by=?, reason=?, resolved_at=?"
+            " WHERE id=? AND status='pending'",
+            (status, payload, by, reason, resolved_at, question_id),
+        )
+        return cursor.rowcount > 0
+
+    async def list_questions(
+        self, session: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        clauses, params = [], []
+        if session is not None:
+            clauses.append("session=?")
+            params.append(session)
+        if status is not None:
+            clauses.append("status=?")
+            params.append(status)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        cursor = await self.db.execute(
+            f"SELECT * FROM questions{where} ORDER BY created_at, id", tuple(params)
+        )
+        return [self._question_row(r) for r in await cursor.fetchall()]
+
     # -- prompt idempotency ------------------------------------------------
     async def claim_prompt_key(
         self,
@@ -4191,6 +4332,8 @@ class MemoryStore:
         self.parts: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
         self.permissions: dict[str, dict[str, Any]] = {}
+        # Decision cards (contract §40), same row shape as the sqlite table.
+        self.questions: dict[str, dict[str, Any]] = {}
         # (session, client_request_id) -> claim row; same contract as the sqlite
         # table, kept in dict form because a MemoryStore never outlives a process.
         self.prompt_keys: dict[tuple[str, str], dict[str, Any]] = {}
@@ -4372,6 +4515,8 @@ class MemoryStore:
             self._part_order = [x for x in self._part_order if x != pid]
         for pid in [p["id"] for p in self.permissions.values() if p.get("session") == session_id]:
             self.permissions.pop(pid, None)
+        for qid in [q["id"] for q in self.questions.values() if q.get("session") == session_id]:
+            self.questions.pop(qid, None)
         for cid in [
             c for c in self._console_order if self.console_calls[c].get("session") == session_id
         ]:
@@ -4966,6 +5111,53 @@ class MemoryStore:
         if status is not None:
             rows = [r for r in rows if r.get("status") == status]
         return [dict(r) for r in rows]
+
+    # decision cards (contract §40)
+    async def insert_question(self, row: dict[str, Any]) -> None:
+        self.questions[row["id"]] = {
+            **row,
+            "questions": [dict(item) for item in (row.get("questions") or [])],
+            "answers": row.get("answers"),
+        }
+
+    async def get_question(self, question_id: str) -> dict[str, Any] | None:
+        row = self.questions.get(question_id)
+        return dict(row) if row else None
+
+    async def resolve_question(
+        self,
+        question_id: str,
+        *,
+        answers: Sequence[Sequence[str]],
+        by: str,
+        reason: str | None,
+        status: str,
+        resolved_at: str,
+    ) -> bool:
+        row = self.questions.get(question_id)
+        if row is None or row.get("status") != "pending":
+            return False
+        row.update(
+            {
+                "status": status,
+                "answers": [list(item) for item in answers],
+                "by": by,
+                "reason": reason,
+                "resolved_at": resolved_at,
+            }
+        )
+        return True
+
+    async def list_questions(
+        self, session: str | None = None, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        rows = [dict(row) for row in self.questions.values()]
+        if session is not None:
+            rows = [row for row in rows if row.get("session") == session]
+        if status is not None:
+            rows = [row for row in rows if row.get("status") == status]
+        rows.sort(key=lambda row: (str(row.get("created_at") or ""), row["id"]))
+        return rows
 
     # -- prompt idempotency ------------------------------------------------
     async def claim_prompt_key(

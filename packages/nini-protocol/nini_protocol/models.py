@@ -118,6 +118,11 @@ class EventType(StrEnum):
     TOOL_RESULT = "tool.result"
     PERMISSION_REQUESTED = "permission.requested"
     PERMISSION_RESOLVED = "permission.resolved"
+    # 决策卡 (contract §40, additive): the agent asks the *user* to pick an
+    # answer and the turn continues once the choice arrives. A client that does
+    # not know these types keeps working (it ignores them, `Event.known`).
+    QUESTION_REQUESTED = "question.requested"
+    QUESTION_RESOLVED = "question.resolved"
     PTY_DATA = "pty.data"
     PTY_EXIT = "pty.exit"
     FILE_CHANGED = "file.changed"
@@ -476,6 +481,55 @@ class PermissionRequest(NiniModel):
         return seen
 
 
+QuestionBy = Literal["cli", "web", "mobile", "system"]
+"""``question.resolved.by`` (contract §40): a connected client or ``system``."""
+QuestionReason = Literal["timeout", "no_channel", "aborted", "restart", "loop"]
+"""Why a decision card was closed without a user answer (contract §40)."""
+QUESTION_MAX_QUESTIONS = 8
+QUESTION_MAX_OPTIONS = 20
+QUESTION_MAX_HEADER = 30
+QUESTION_MAX_QUESTION = 500
+QUESTION_MAX_LABEL = 120
+QUESTION_MAX_DESCRIPTION = 300
+"""Frozen upper bounds (contract §40); the tool schema mirrors them."""
+
+
+class QuestionOption(NiniModel):
+    """One selectable line of a decision card (contract §40).
+
+    ``label`` is what the user picks (1–5 words); ``description`` explains the
+    consequence. The client appends a "type your own" entry itself, so the model
+    never adds an ``Other`` option.
+    """
+
+    label: str = Field(min_length=1, max_length=QUESTION_MAX_LABEL)
+    description: str = Field(max_length=QUESTION_MAX_DESCRIPTION)
+
+
+class QuestionPrompt(NiniModel):
+    """One question of a decision card (contract §40).
+
+    ``multiple`` allows several labels; a single-select question is answered by
+    the first click. ``header`` is the极短 label the client renders on the tab.
+    """
+
+    question: str = Field(min_length=1, max_length=QUESTION_MAX_QUESTION)
+    header: str = Field(min_length=1, max_length=QUESTION_MAX_HEADER)
+    options: list[QuestionOption] = Field(min_length=1, max_length=QUESTION_MAX_OPTIONS)
+    multiple: bool = False
+
+
+class QuestionRequest(NiniModel):
+    """``question.requested.request`` / ``GET /api/questions`` item (contract §40)."""
+
+    id: str
+    session: str
+    tool_call_id: str | None = None
+    created_at: Timestamp = Field(default_factory=utcnow)
+    expires_at: Timestamp | None = None
+    questions: list[QuestionPrompt] = Field(min_length=1, max_length=QUESTION_MAX_QUESTIONS)
+
+
 # ---------------------------------------------------------------------------
 # REST payload objects (contract §3) — shared by service, CLI, SDK
 # ---------------------------------------------------------------------------
@@ -530,6 +584,19 @@ class ResolvePermissionInput(NiniModel):
     decision: PermissionDecision
     scope: PermissionScope = DEFAULT_PERMISSION_SCOPE
     tool: str | None = None
+
+
+class AnswerQuestionsInput(NiniModel):
+    """``POST /api/questions/{id}`` body (contract §40).
+
+    ``answers[i]`` is the list of labels picked for question *i*; an empty list
+    means "not answered". A hand-typed reply travels verbatim as an extra entry
+    of that question's list (it may contain no label at all). ``by`` attributes
+    the answer to the client that sent it.
+    """
+
+    answers: list[list[str]] = Field(default_factory=list)
+    by: ClientKind = "cli"
 
 
 class FileNode(NiniModel):
@@ -874,6 +941,29 @@ class PermissionResolvedData(NiniModel):
         return self.scope or DEFAULT_PERMISSION_SCOPE
 
 
+class QuestionRequestedData(NiniModel):
+    """``question.requested`` — contract §40."""
+
+    request: QuestionRequest
+
+
+class QuestionResolved(NiniModel):
+    """``question.resolved`` payload (contract §40).
+
+    ``answers`` is per question: ``answers[i]`` are the labels picked for
+    question *i*; ``[]`` means unanswered. A timeout / abort / restart closes the
+    card with every list empty, ``by="system"`` and a ``reason`` that says why —
+    the *tool* still answers ``ok=true`` (the turn continues); only a human
+    refusal would ever be an error, and this system has none.
+    """
+
+    request_id: str
+    answers: list[list[str]] = Field(default_factory=list)
+    by: QuestionBy
+    tool_call_id: str | None = None
+    reason: QuestionReason | None = None
+
+
 class PtyDataData(NiniModel):
     """``pty.data`` — ``data`` is base64 of the raw terminal bytes."""
 
@@ -917,6 +1007,8 @@ EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
     EventType.TOOL_RESULT: ToolResultData,
     EventType.PERMISSION_REQUESTED: PermissionRequestedData,
     EventType.PERMISSION_RESOLVED: PermissionResolvedData,
+    EventType.QUESTION_REQUESTED: QuestionRequestedData,
+    EventType.QUESTION_RESOLVED: QuestionResolved,
     EventType.PTY_DATA: PtyDataData,
     EventType.PTY_EXIT: PtyExitData,
     EventType.FILE_CHANGED: FileChangedData,
@@ -1021,6 +1113,9 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     Attachment,
     Usage,
     PermissionRequest,
+    QuestionOption,
+    QuestionPrompt,
+    QuestionRequest,
     SessionSnapshot,
     # generic envelopes (contract v1.1 §11.4)
     Items,
@@ -1043,6 +1138,8 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     ToolResultData,
     PermissionRequestedData,
     PermissionResolvedData,
+    QuestionRequestedData,
+    QuestionResolved,
     PtyDataData,
     PtyExitData,
     FileChangedData,
@@ -1066,6 +1163,7 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     PromptInput,
     PromptResult,
     ResolvePermissionInput,
+    AnswerQuestionsInput,
     FileNode,
     FileTree,
     FileContent,

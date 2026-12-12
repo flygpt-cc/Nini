@@ -62,7 +62,7 @@ async def test_v9_upgrades_to_v10_additively_and_a_second_open_adds_nothing(tmp_
     store = SqliteStore(path)
     await store.open()
     try:
-        assert await store.schema_version() == SCHEMA_VERSION == 10
+        assert await store.schema_version() == SCHEMA_VERSION == 11
         columns = await _console_columns(path)
         # Type names matter: the board reads integers/`NULL`, not text.
         assert columns["first_token_ms"] == "INTEGER"
@@ -86,7 +86,7 @@ async def test_v9_upgrades_to_v10_additively_and_a_second_open_adds_nothing(tmp_
     again = SqliteStore(path)
     await again.open()
     try:
-        assert await again.schema_version() == 10
+        assert await again.schema_version() == 11
         # The guard, not a caught exception, is what makes this a no-op.
         assert statements_for(10, await again._migration_columns()) == []
     finally:
@@ -105,7 +105,7 @@ async def test_columns_present_while_stamped_v9_still_open(tmp_path):
     store = SqliteStore(path)
     await store.open()
     try:
-        assert await store.schema_version() == 10
+        assert await store.schema_version() == 11
         cursor = await store.db.execute(
             "SELECT first_token_ms, duration_ms, provider FROM console_calls"
             " WHERE call_id='call_old'"

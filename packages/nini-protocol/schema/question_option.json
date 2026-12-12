@@ -1,0 +1,23 @@
+{
+  "additionalProperties": true,
+  "description": "One selectable line of a decision card (contract §40).\n\n``label`` is what the user picks (1–5 words); ``description`` explains the\nconsequence. The client appends a \"type your own\" entry itself, so the model\nnever adds an ``Other`` option.",
+  "properties": {
+    "description": {
+      "maxLength": 300,
+      "title": "Description",
+      "type": "string"
+    },
+    "label": {
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Label",
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "description"
+  ],
+  "title": "QuestionOption",
+  "type": "object"
+}

@@ -37,6 +37,11 @@ class PermissionNotFound(NiniError, LookupError):
     http_status = 404
 
 
+class QuestionNotFound(NiniError, LookupError):
+    code = "unknown_question"
+    http_status = 404
+
+
 class SessionBusy(NiniError):
     """A turn is already running for this session.
 
