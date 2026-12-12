@@ -6,8 +6,8 @@
  *
  * 用户口径（0.5 定的，T659 落地）：Web 只在窄屏显示底部 tab 栏（与现有
  * `@media (max-width: 900px)` 同一个断点）；桌面宽度（≥901px）的渲染结果必须与
- * 改动前完全一致；「娱乐」「创作」只有空态骨架，没有任何真实功能；切换 tab 不能
- * 触发路由跳走。
+ * 改动前完全一致；「创作」仍是空态骨架；「娱乐」自 T772 起是真实页面（首页 /
+ * 对局），所以它没有空态面板，也不在 `blankPane()` 里。切换 tab 不能触发路由跳走。
  *
  * 这里锁住的规则：
  *
@@ -109,17 +109,18 @@ test('narrow shows the tapped tab, wide always falls back to 对话', () => {
     assert.equal(tabs.effectiveTab(id, false), 'chat');
   }
   assert.equal(tabs.blankPane('chat'), null);
+  // T772: 娱乐 is a real page now, so it has no blank pane. 创作 still does.
+  assert.equal(tabs.blankPane('entertainment'), null);
   assert.deepEqual(
-    { ...tabs.blankPane('entertainment') },
+    { ...tabs.blankPane('creation') },
     {
-      id: 'entertainment',
-      labelKey: 'tabs.entertainment',
-      glyph: '◆',
-      titleKey: 'entertainment.empty.title',
-      bodyKey: 'entertainment.empty.body',
+      id: 'creation',
+      labelKey: 'tabs.creation',
+      glyph: '◇',
+      titleKey: 'creation.empty.title',
+      bodyKey: 'creation.empty.body',
     },
   );
-  assert.equal(tabs.blankPane('creation').titleKey, 'creation.empty.title');
 });
 
 test('the bar renders three tabs with exactly one selected', () => {
@@ -143,11 +144,15 @@ test('switching is local state — no routing, no history entry', () => {
   assert.doesNotMatch(barSrc, /navigate\(/);
   assert.match(barSrc, /onClick=\{\(\) => onChange\(tab\.id\)\}/);
 
-  assert.match(layoutSrc, /const \[tab, setTab\] = useState<TabId>\(DEFAULT_TAB\)/);
-  assert.match(layoutSrc, /<BottomTabs active=\{activeTab\} onChange=\{setTab\} \/>/);
+  assert.match(layoutSrc, /useState<TabId>\(\(\) =>/);
+  assert.match(layoutSrc, /tabFromQuery\(window\.location\.search\)/);
+  assert.match(layoutSrc, /<BottomTabs active=\{activeTab\} onChange=\{changeTab\} \/>/);
   // The console is hidden, not unmounted: it keeps the conversation and the
-  // file/terminal panes alive underneath the empty state.
-  assert.match(layoutSrc, /<div className="main" style=\{blank \? \{ display: 'none' \} : undefined\}>/);
+  // file/terminal panes alive underneath the entertainment page / empty pane.
+  assert.match(
+    layoutSrc,
+    /<div className="main" style=\{hideConsole \? \{ display: 'none' \} : undefined\}>/,
+  );
 });
 
 test('CSS: hidden on desktop, flex only below 901px', () => {
@@ -190,8 +195,10 @@ test('copy: both languages, same keys as the phone, no Chinese in English', () =
     'tabs.chat',
     'tabs.entertainment',
     'tabs.creation',
-    'entertainment.empty.title',
-    'entertainment.empty.body',
+    'entertainment.home.title',
+    'entertainment.home.offlineNote',
+    'entertainment.run.local',
+    'entertainment.usage.missing',
     'creation.empty.title',
     'creation.empty.body',
   ];
@@ -204,6 +211,7 @@ test('copy: both languages, same keys as the phone, no Chinese in English', () =
   }
   assert.equal(MESSAGES['tabs.chat'].zh, '对话');
   assert.equal(MESSAGES['tabs.chat'].en, 'Chat');
-  assert.match(MESSAGES['entertainment.empty.title'].zh, /即将上线/);
+  assert.equal(MESSAGES['entertainment.home.title'].zh, '娱乐');
   assert.match(MESSAGES['creation.empty.title'].en, /coming soon/);
+  assert.equal(MESSAGES['entertainment.empty.title'], undefined, 'the old skeleton copy is gone');
 });

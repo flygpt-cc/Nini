@@ -32,6 +32,12 @@ export type NarrowScreen = 'list' | 'chat';
 /** The three top-level surfaces the bottom bar switches between. */
 type TabName = 'chat' | 'entertainment' | 'creation';
 
+/**
+ * Where the entertainment stack is (T772). `home` is a list page (cards +
+ * 「继续」); `run` is the game itself — a detail page, exactly like 对话.
+ */
+export type EntertainmentScreen = 'home' | 'run';
+
 /** One breakpoint, three consumers (CSS / this module / bottom tabs). */
 export const NARROW_SHELL_QUERY = NARROW_QUERY;
 
@@ -47,10 +53,12 @@ export type NarrowBarSlot = (typeof NARROW_BAR_SLOTS)[number];
 export const NARROW_BAR_FORBIDDEN = ['theme', 'lang', 'model', 'brand'] as const;
 
 /**
- * 窄屏外壳（顶栏 + 底部 tab）只在三个**列表页**出现（用户 2026-12-11 17:29）：
+ * 窄屏外壳（顶栏 + 底部 tab）只在**列表页**出现（用户 2026-12-11 17:29）：
  *
  *   · `/settings`、`/insights` 是整页详情 —— 进了详情就没有外壳；
- *   · 娱乐 / 创作只有一屏空态，仍然算「列表页」，外壳照旧；
+ *   · 娱乐首页算列表页（外壳照旧）；**对局页是详情**（T772）—— 游戏自己占满
+ *     整屏，返回键在它的头部，外壳收起；
+ *   · 创作只有一屏空态，仍然算「列表页」，外壳照旧；
  *   · 对话 tab 里只有**会话列表那一屏**算列表页：进了对话（详情）外壳就收起来，
  *     靠会话头部自己的 `‹ 会话` 回去。
  *
@@ -61,8 +69,10 @@ export function showsNarrowChrome(
   view: 'chat' | 'insights' | 'settings' | 'search' | undefined,
   screen: NarrowScreen,
   tab: TabName,
+  entertainment: EntertainmentScreen = 'home',
 ): boolean {
   if ((view ?? 'chat') !== 'chat') return false;
+  if (tab === 'entertainment') return entertainment === 'home';
   if (tab !== 'chat') return true;
   return screen === 'list';
 }

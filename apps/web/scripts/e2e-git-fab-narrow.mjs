@@ -382,8 +382,8 @@ async function scenario({ runner, page, service, webBase }) {
   // ------------------------------------------------ 娱乐 / 创作也是列表页：没有球
   await evaluate(clickExpression('[data-testid="bottom-tab-entertainment"]'));
   await must(
-    '娱乐页空态出现',
-    `!!document.querySelector('[data-testid="tab-blank"][data-tab="entertainment"]')`,
+    '娱乐首页出现（T772：真实页面，不是空态）',
+    `!!document.querySelector('[data-testid="entertainment-home"]')`,
     4000,
   );
   const entertainmentFabs = await evaluate(fabCountExpr);

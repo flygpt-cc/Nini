@@ -301,8 +301,8 @@ async function narrowScenario({ runner, cdp, base }) {
   // ------------------------------ 娱乐 / 创作也是列表页：外壳照旧出现
   await page.evaluate(clickExpression('[data-testid="bottom-tab-entertainment"]'));
   await must(
-    '窄屏娱乐页：空态出现',
-    `!!document.querySelector('[data-testid="tab-blank"][data-tab="entertainment"]')`,
+    '窄屏娱乐页：首页出现（T772：真实页面）',
+    `!!document.querySelector('[data-testid="entertainment-home"]')`,
     4000,
   );
   runner.check(

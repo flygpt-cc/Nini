@@ -98,6 +98,10 @@ test('chrome (top bar + bottom tabs) exists only on the three list pages', () =>
   assert.equal(chrome('chat', 'list', 'entertainment'), true);
   assert.equal(chrome('chat', 'list', 'creation'), true);
   assert.equal(chrome('chat', 'chat', 'entertainment'), true);
+  // T772：娱乐对局是详情页 —— 外壳收起（返回在游戏自己的头部）。
+  assert.equal(chrome('chat', 'chat', 'entertainment', 'run'), false);
+  assert.equal(chrome('chat', 'list', 'entertainment', 'run'), false);
+  assert.equal(chrome('chat', 'chat', 'entertainment', 'home'), true);
   assert.equal(chrome('chat', 'chat', 'creation'), true);
   // 对话页是详情：没有顶栏、没有底部 tab。
   assert.equal(chrome('chat', 'chat', 'chat'), false);
@@ -242,10 +246,11 @@ test('AppLayout gates the shell on the narrow query (desktop renders nothing new
   // 只有窄屏才写 `data-narrow`，值就是当前那一屏。
   assert.match(layoutSrc, /data-narrow=\{isNarrow \? activeScreen : undefined\}/);
   // 顶栏：窄屏 + 列表页才渲染（宽屏连 DOM 节点都没有）。
-  assert.match(layoutSrc, /const narrowChrome = showsNarrowChrome\(view, activeScreen, activeTab\)/);
+  // T772：外壳判定多一格「娱乐栈在第几屏」（首页 = 列表页，对局 = 详情页）。
+  assert.match(layoutSrc, /const narrowChrome = showsNarrowChrome\(\s*view,\s*activeScreen,\s*activeTab,/);
   assert.match(layoutSrc, /\{isNarrow && narrowChrome && \(\s*<NarrowTopBar/);
   // 底栏：`!isNarrow ||` 保证宽屏照旧渲染那一个节点（CSS 收起来），桌面 DOM 不变。
-  assert.match(layoutSrc, /\{\(!isNarrow \|\| narrowChrome\) && <BottomTabs active=\{activeTab\} onChange=\{setTab\} \/>\}/);
+  assert.match(layoutSrc, /\{\(!isNarrow \|\| narrowChrome\) && <BottomTabs active=\{activeTab\} onChange=\{changeTab\} \/>\}/);
   // 设置 / 洞察在对话屏里，⚙ 从列表页点也不落空。
   assert.match(layoutSrc, /onOpenSettings=\{\(\) => openSettings\(\)\}/);
 });
@@ -268,7 +273,12 @@ test('list → chat is a local screen switch; the list is hidden, never unmounte
 
 test('the desktop markup is untouched: `.main` is the same literal element', () => {
   // 这条 regex 也是 bottom-tabs.test.mjs 的零改动断言：两处都钉住同一行。
-  assert.match(layoutSrc, /<div className="main" style=\{blank \? \{ display: 'none' \} : undefined\}>/);
+  // T772：娱乐页也是一个「盖住控制台」的前景层，所以隐藏条件从 `blank` 扩成
+  // `hideConsole`（创作空态 + 娱乐首页/对局）。
+  assert.match(
+    layoutSrc,
+    /<div className="main" style=\{hideConsole \? \{ display: 'none' \} : undefined\}>/,
+  );
   // 桌面顶栏仍是原来那一条（窄屏由 CSS 收起，不是删掉）。
   assert.match(layoutSrc, /<header className="topbar">/);
   assert.match(css, /\.shell\[data-narrow\] \.topbar \{\n {4}display: none;\n {2}\}/);
@@ -294,11 +304,13 @@ test('detail pages carry their own back entry (no chrome there)', () => {
 });
 
 test('bottom tabs stay mounted below both screens (they sit outside `.main`)', () => {
-  const bar = layoutSrc.indexOf('<BottomTabs active={activeTab} onChange={setTab} />');
+  const bar = layoutSrc.indexOf('<BottomTabs active={activeTab} onChange={changeTab} />');
   const main = layoutSrc.indexOf('<div className="main"');
   assert.ok(bar > main, 'tabs are rendered after the screen area');
-  // 也不在 `.main` 里面：整屏化的只有两屏，底栏常驻。
-  assert.match(layoutSrc, /<\/div>\n\n {6}\{\/\* §T659 娱乐 \/ 创作/);
+  // 也不在 `.main` 里面：整屏化的只有两屏（创作空态 / 娱乐首页与对局），底栏常驻。
+  const pane = layoutSrc.indexOf('§T772 娱乐');
+  assert.ok(pane > 0, 'the entertainment pane is rendered outside `.main`');
+  assert.ok(bar > pane, 'the bar comes after the full-screen panes');
 });
 
 test('the git ball is a detail-page control on narrow screens (T709)', () => {
@@ -307,18 +319,22 @@ test('the git ball is a detail-page control on narrow screens (T709)', () => {
   // `activeScreen === 'chat'`（两屏栈的对话那一屏；列表屏 `list` 不出球）。
   // 两条缺一不可：`screenForView()` 把那三个整页视图也映射成 `chat`（见上一条测试），
   // 所以只看 `activeScreen` 会让设置 / 洞察 / 搜索页漏出球（T709 续修的就是这个）。
+  // T772：还多一格 `activeTab === 'chat'` —— `?tab=entertainment` 深链进来时
+  // `activeScreen` 还是默认的 `chat`，只看前两项会让球浮在游戏上。
   assert.match(
     layoutSrc,
-    /\{\(!isNarrow \|\| \(view === 'chat' && activeScreen === 'chat'\)\) && <GitFab \/>\}/,
+    /\{\(!isNarrow \|\| \(activeTab === 'chat' && view === 'chat' && activeScreen === 'chat'\)\) && \(/,
   );
-  // 回归：T709 之前这里是裸的 `<GitFab />`（无条件渲染）。
-  assert.doesNotMatch(layoutSrc, /^\s*<GitFab \/>\s*$/m);
+  // 回归：T709 之前这里是裸的无条件渲染。现在它只挂在 `&& (` 后面 —— 不是布局的
+  // 无条件子节点（注释里的字样不算，所以按表达式形状断言）。
+  assert.match(layoutSrc, /&& \(\s*<GitFab \/>\s*\)/);
   // 条件里两格都在：`isNarrow`（宽屏门）+ `view === 'chat'`（不是整页视图）。
-  const fabGate = layoutSrc.match(/\{[^\n]*<GitFab \/>\}/)?.[0];
+  const fabGate = layoutSrc.match(/\{[^}]*<GitFab \/>[^}]*\}/)?.[0];
   assert.ok(fabGate, 'GitFab is still rendered by the layout');
   assert.ok(fabGate.includes('isNarrow'), fabGate);
   assert.ok(fabGate.includes("view === 'chat'"), fabGate);
   assert.ok(fabGate.includes("activeScreen === 'chat'"), fabGate);
+  assert.ok(fabGate.includes("activeTab === 'chat'"), fabGate);
 
   // 「git 根项目」的判定不在门控里，也不许为了「让列表页也有球」被删掉：
   // 会话 cwd 必须就是仓库根（`git_api.py` 的 `is_root = repo top == directory`）。

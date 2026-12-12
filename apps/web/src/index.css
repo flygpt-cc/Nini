@@ -12994,3 +12994,516 @@ button.context-chip[aria-expanded='true'] {
   font-size: 12px;
   color: var(--err);
 }
+
+/* ==================================== §T772 娱乐 v1（窄屏）：8 包 / 对局 / 结算 */
+/* 娱乐已经不是空态：窄屏（≤900px）渲染真实的首页与对局页。宽屏整颗不渲染
+   （`AppLayout` 用 `isNarrow && entertainmentMounted` 门控），这里再兜一层
+   `display: none`，保证桌面即便有人硬塞也不会多出一块布局。
+
+   横向滚动是硬约束：`.ent-page` / `.ent-scroll` 一律 `overflow-x: hidden`，
+   卡片与叙述文字允许 `overflow-wrap: anywhere` —— 390px 下 `scrollWidth`
+   必须等于 `clientWidth`（截图脚本会实测）。 */
+.ent-host {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .ent-host {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  .ent-page {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    background: var(--bg);
+  }
+
+  .ent-scroll {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ent-title {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .ent-subtitle {
+    margin: 0 0 4px;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-faint);
+  }
+
+  .ent-section {
+    margin: 12px 0 0;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  .ent-continue {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    padding: 12px;
+    text-align: left;
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .ent-continue:hover {
+    border-color: var(--text-faint);
+  }
+
+  .ent-continue-label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--indigo-soft);
+  }
+
+  .ent-continue-meta {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .ent-notice {
+    margin: 4px 0 0;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--warn);
+  }
+
+  .ent-cards,
+  .ent-played {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .ent-card-item {
+    min-width: 0;
+  }
+
+  .ent-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+    padding: 12px;
+    text-align: left;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+
+  .ent-card:hover {
+    border-color: var(--border-strong);
+  }
+
+  .ent-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .ent-card-title {
+    min-width: 0;
+    flex: 1;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .ent-chip {
+    flex: none;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--bg-raised-2);
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+
+  .ent-card-line {
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .ent-card-meta {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .ent-empty {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+
+  .ent-played-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    padding: 3px 0;
+  }
+
+  .ent-played-text {
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .ent-played-outcome {
+    flex: none;
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .ent-footnote {
+    margin: 12px 0 0;
+    font-size: 11px;
+    line-height: 17px;
+    color: var(--text-faint);
+  }
+
+  /* ---- 对局页：头部 / 叙述流 / 状态 / 输入 / 成本条 ---- */
+
+  .ent-run {
+    overflow: hidden;
+  }
+
+  .ent-run-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    min-width: 0;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .ent-back {
+    flex: none;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--indigo-soft);
+    font: inherit;
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .ent-run-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .ent-run-turn {
+    flex: none;
+    font-size: 11px;
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+
+  .ent-banner,
+  .ent-banner-muted {
+    flex: none;
+    margin: 8px 16px 0;
+    font-size: 11px;
+    line-height: 17px;
+    overflow-wrap: anywhere;
+  }
+
+  .ent-banner {
+    color: var(--warn);
+  }
+
+  .ent-banner-muted {
+    color: var(--text-faint);
+  }
+
+  .ent-transcript {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 0 16px 12px;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .ent-line {
+    margin: 0;
+    font-size: 14px;
+    line-height: 22px;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .ent-line.is-user {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--indigo-soft);
+    text-align: right;
+  }
+
+  .ent-line.is-system {
+    font-size: 12px;
+    line-height: 19px;
+    color: var(--text-faint);
+  }
+
+  .ent-thinking {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-faint);
+    font-style: italic;
+  }
+
+  .ent-state {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding: 6px 16px;
+    border-top: 1px solid var(--border);
+  }
+
+  .ent-state-row {
+    font-size: 11px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .ent-timer {
+    flex: none;
+    margin: 0;
+    padding: 0 16px;
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .ent-options {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 16px 0;
+  }
+
+  .ent-option {
+    width: 100%;
+    min-width: 0;
+    padding: 9px 12px;
+    text-align: left;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  .ent-option:hover:not(:disabled) {
+    border-color: var(--text-faint);
+  }
+
+  .ent-option:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .ent-input-row {
+    flex: none;
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 8px 16px 0;
+  }
+
+  .ent-input {
+    flex: 1;
+    min-width: 0;
+    resize: none;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+  }
+
+  .ent-btn {
+    flex: none;
+    padding: 7px 14px;
+    border-radius: 9px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .ent-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .ent-btn-primary {
+    border: 1px solid var(--text);
+    background: var(--text);
+    color: var(--on-text);
+    font-weight: 600;
+  }
+
+  .ent-btn-secondary {
+    border: 1px solid var(--border-strong);
+    background: transparent;
+    color: var(--text-muted);
+  }
+
+  .ent-cost {
+    flex: none;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    padding: 8px 16px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .ent-cost > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ent-outcome {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 16px 12px;
+    padding: 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    background: var(--panel-2);
+  }
+
+  .ent-outcome-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .ent-outcome-text {
+    margin: 0;
+    font-size: 12px;
+    line-height: 19px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .ent-cost-text {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text-faint);
+    overflow-wrap: anywhere;
+  }
+
+  /* ---- 成本确认 ---- */
+
+  .ent-sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 16px;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--panel-2);
+  }
+
+  .ent-sheet-title {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .ent-sheet-line,
+  .ent-sheet-note {
+    margin: 0;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .ent-sheet-note {
+    font-size: 11px;
+    line-height: 17px;
+    color: var(--text-faint);
+  }
+
+  .ent-sheet-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+  }
+}
