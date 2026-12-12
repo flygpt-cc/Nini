@@ -107,6 +107,18 @@ export function checkCount(
   return null;
 }
 
+/**
+ * Slots left before the prompt hits `maxImages`; never negative.
+ *
+ * One budget for both entries (`docs/UPLOADS.md`: photo library *and* camera):
+ * a picked file and a captured photo each take one slot, so the composer, the
+ * `＋` menu and the picker's `selectionLimit` all read this one number.
+ */
+export function remainingSlots(count: number, transport: UploadTransport): number {
+  const taken = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  return Math.max(0, limitsFor(transport).maxImages - taken);
+}
+
 /** Per-image size check for the given transport. */
 export function checkSize(bytes: number, transport: UploadTransport): UploadProblem | null {
   if (!Number.isFinite(bytes) || bytes <= 0) return 'empty';

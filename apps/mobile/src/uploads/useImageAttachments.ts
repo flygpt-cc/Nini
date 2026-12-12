@@ -1,5 +1,5 @@
 /**
- * Composer attachment state: pick → prepare → (upload | base64) → chip.
+ * Composer attachment state: pick | capture → prepare → (upload | base64) → chip.
  *
  * One hook owns the whole lifecycle so the screen only reads `items`:
  *
@@ -16,7 +16,14 @@ import { useCallback, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import type { PromptAttachment } from './attachment';
-import { formatBytes, limitsFor, type UploadProblem, type UploadTransport } from './limits';
+import { cameraGate } from './camera';
+import {
+  formatBytes,
+  limitsFor,
+  remainingSlots,
+  type UploadProblem,
+  type UploadTransport,
+} from './limits';
 import {
   ImagePrepareError,
   pickedFromAsset,
@@ -48,6 +55,12 @@ export interface ImageAttachmentsApi {
   /** `4 × 10 MiB` / `2 × 1.5 MiB`, transport specific. */
   limitLabel: string;
   pick(): Promise<void>;
+  /**
+   * Camera capture (`docs/UPLOADS.md`: photo library / camera). Same slot
+   * budget and the same prepare → upload chain as `pick()`, one image at a
+   * time — a refusal (demo / full / permission) is a notice, never a crash.
+   */
+  takePhoto(): Promise<void>;
   remove(key: string): void;
   retry(key: string): Promise<void>;
   clear(): void;
@@ -156,7 +169,7 @@ export function useImageAttachments(options: ImageAttachmentsOptions): ImageAtta
       notice(t('mobile.upload.demoDisabled'));
       return;
     }
-    const remaining = limits.maxImages - itemsRef.current.length;
+    const remaining = remainingSlots(itemsRef.current.length, transport);
     if (remaining <= 0) {
       notice(problemText('too_many', transport));
       return;
@@ -194,7 +207,61 @@ export function useImageAttachments(options: ImageAttachmentsOptions): ImageAtta
     }
     const accepted = assets.slice(0, remaining);
     for (const asset of accepted) enqueue(pickedFromAsset(asset));
-  }, [enqueue, limits.maxImages, notice, transport, unavailable]);
+  }, [enqueue, notice, transport, unavailable]);
+
+  /**
+   * Camera → one chip. Everything after the capture is shared with `pick()`:
+   * `pickedFromAsset` normalizes the asset, `enqueue` pushes it onto the same
+   * prepare chain, so MIME/size/transcode/upload rules cannot drift between the
+   * two entries.
+   */
+  const takePhoto = useCallback(async () => {
+    // Demo / budget are known before any native call, so they are reported the
+    // same way `pick()` reports them (and skip waking the camera up).
+    const remaining = remainingSlots(itemsRef.current.length, transport);
+    let granted: boolean | null = true;
+    if (!unavailable && remaining > 0) {
+      try {
+        const permission = await ImagePicker.requestCameraPermissionsAsync();
+        granted = permission.granted;
+      } catch {
+        // No camera-permission API on this platform: let the capture decide.
+        granted = null;
+      }
+    }
+    const block = cameraGate({ unavailable, remaining, granted });
+    if (block === 'permission') {
+      notice(t('mobile.upload.cameraPermissionDenied'));
+      return;
+    }
+    if (block === 'too_many') {
+      notice(problemText('too_many', transport));
+      return;
+    }
+    if (block === 'unavailable') {
+      notice(t('mobile.upload.demoDisabled'));
+      return;
+    }
+    let result: ImagePicker.ImagePickerResult;
+    try {
+      result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        quality: 1,
+        exif: false,
+      });
+    } catch {
+      // No camera app / no camera (simulators) / the OS aborted the capture:
+      // that is *not* "processing failed", so it gets its own sentence.
+      notice(t('mobile.upload.cameraFailed'));
+      return;
+    }
+    // Cancel (or back) returns to the composer untouched: no chip, no notice,
+    // and the draft stays where it was.
+    if (result.canceled) return;
+    const asset = result.assets?.[0];
+    if (!asset) return;
+    void enqueue(pickedFromAsset(asset));
+  }, [enqueue, notice, transport, unavailable]);
 
   const remove = useCallback((key: string) => {
     setItems((current) => current.filter((item) => item.key !== key));
@@ -231,6 +298,7 @@ export function useImageAttachments(options: ImageAttachmentsOptions): ImageAtta
     maxImages: limits.maxImages,
     limitLabel: `${limits.maxImages} × ${formatBytes(limits.maxBytes)}`,
     pick,
+    takePhoto,
     remove,
     retry,
     clear,

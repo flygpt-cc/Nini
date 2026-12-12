@@ -3858,6 +3858,30 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '从相册选择图片，上限 {limit}',
     en: 'Pick photos from the library, up to {limit}',
   },
+  /** `＋` menu rows: the library entry and the camera entry (`docs/UPLOADS.md`). */
+  'mobile.upload.library': {
+    zh: '从相册选择',
+    // Short on purpose: the row shares its line with the limit hint, and
+    // "Choose from library" was ellipsised on a 360dp phone.
+    en: 'Photo library',
+  },
+  'mobile.upload.camera': {
+    zh: '拍照',
+    en: 'Take a photo',
+  },
+  'mobile.upload.cameraHint': {
+    zh: '拍照并随消息上传给模型识别，上限 {limit}',
+    en: 'Attach a photo, up to {limit}',
+  },
+  'mobile.upload.cameraPermissionDenied': {
+    zh: '没有相机权限。请到「设置 › Nini › 相机」打开后重试。',
+    en: 'Camera access is off. Enable it in Settings › Nini › Camera, then try again.',
+  },
+  /** The capture threw: no camera app (simulator), no camera, or the OS aborted it. */
+  'mobile.upload.cameraFailed': {
+    zh: '打不开相机，请检查设备相机是否可用后重试',
+    en: 'Could not open the camera. Check that this device has a working camera, then try again.',
+  },
   'mobile.upload.counter': {
     zh: '{count}/{max}',
     en: '{count}/{max}',

@@ -110,3 +110,48 @@ test('every message has both languages and no empty value', () => {
     [],
   );
 });
+
+test('the ＋ menu (library / camera) is copy-complete in both languages', () => {
+  setLang('zh');
+  assert.equal(t('mobile.upload.library'), '从相册选择');
+  assert.equal(t('mobile.upload.camera'), '拍照');
+  assert.equal(
+    t('mobile.upload.cameraHint', { limit: '4 × 10 MiB' }),
+    '拍照并随消息上传给模型识别，上限 4 × 10 MiB',
+  );
+  // A denied camera must send the user somewhere, not just say "no".
+  assert.match(t('mobile.upload.cameraPermissionDenied'), /设置 › Nini › 相机/);
+  assert.match(t('mobile.upload.cameraFailed'), /打不开相机/);
+
+  setLang('en');
+  assert.equal(t('mobile.upload.library'), 'Photo library');
+  assert.equal(t('mobile.upload.camera'), 'Take a photo');
+  assert.equal(
+    t('mobile.upload.cameraHint', { limit: '4 × 10 MiB' }),
+    'Attach a photo, up to 4 × 10 MiB',
+  );
+  assert.match(t('mobile.upload.cameraPermissionDenied'), /Settings › Nini › Camera/);
+  assert.match(t('mobile.upload.cameraFailed'), /Could not open the camera/);
+  setLang('zh');
+
+  // Same placeholders on both sides — a `{limit}` that only exists in one
+  // language renders literally in the other.
+  const placeholders = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const key of [
+    'mobile.upload.addHint',
+    'mobile.upload.cameraHint',
+    'mobile.upload.cameraPermissionDenied',
+    'mobile.upload.tooMany',
+  ]) {
+    const entry = MESSAGES[key];
+    assert.ok(entry, `missing ${key}`);
+    assert.deepEqual(placeholders(entry.zh), placeholders(entry.en), key);
+  }
+  // The limit-bearing rows interpolate an explicit parameter; the denial copy
+  // is a fixed sentence (nothing may leak into it as `{…}`).
+  assert.deepEqual(placeholders(MESSAGES['mobile.upload.addHint'].zh), ['limit']);
+  assert.deepEqual(placeholders(MESSAGES['mobile.upload.cameraHint'].zh), ['limit']);
+  assert.deepEqual(placeholders(MESSAGES['mobile.upload.tooMany'].zh), ['count']);
+  assert.deepEqual(placeholders(MESSAGES['mobile.upload.cameraPermissionDenied'].zh), []);
+  assert.deepEqual(placeholders(MESSAGES['mobile.upload.cameraFailed'].zh), []);
+});

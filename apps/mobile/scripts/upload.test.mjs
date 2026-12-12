@@ -16,13 +16,16 @@
  *   3. the attachment object fields the service stores and the bubble paints;
  *   4. base64 never keeps a `data:image/…;base64,` prefix;
  *   5. an over-limit image is an explicit `too_large`, never a silent drop;
- *   6. the image count cap is enforced per transport;
- *   7. `id` and `data` are mutually exclusive, and the render URL is private.
+ *   6. the image count cap is enforced per transport, and a captured photo
+ *      spends a slot from the same budget as a picked file (`remainingSlots`);
+ *   7. `id` and `data` are mutually exclusive, and the render URL is private;
+ *   8. the camera gate refuses demo / full / denied in that order, and the
+ *      capture path reuses the pick path instead of copying the upload code.
  */
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -43,6 +46,7 @@ execFileSync(
     path.join(appRoot, 'src/uploads/attachment.ts'),
     path.join(appRoot, 'src/uploads/plan.ts'),
     path.join(appRoot, 'src/uploads/render.ts'),
+    path.join(appRoot, 'src/uploads/camera.ts'),
     '--ignoreConfig',
     '--outDir',
     outDir,
@@ -67,6 +71,7 @@ const limits = require(path.join(outDir, 'uploads/limits.js'));
 const attachment = require(path.join(outDir, 'uploads/attachment.js'));
 const plan = require(path.join(outDir, 'uploads/plan.js'));
 const render = require(path.join(outDir, 'uploads/render.js'));
+const camera = require(path.join(outDir, 'uploads/camera.js'));
 
 const MiB = 1024 * 1024;
 
@@ -288,4 +293,75 @@ test('direct render URL carries the token, relay renders inline base64', () => {
   });
   // Not an image, nothing to paint.
   assert.equal(render.imageSourceFor({ type: 'file', name: 'a.txt' }, null), null);
+});
+
+/* ---------------------------------------------------------------- camera ---- */
+
+test('camera: one budget for both entries — a photo spends the same slot', () => {
+  // Direct transport: 4 images per prompt, no matter where they came from.
+  assert.equal(limits.remainingSlots(0, 'direct'), 4);
+  assert.equal(limits.remainingSlots(3, 'direct'), 1);
+  assert.equal(limits.remainingSlots(4, 'direct'), 0);
+  // Never negative, and junk input counts as zero taken (the composer passes a
+  // plain `items.length`, but a NaN must not open an unbounded gate).
+  assert.equal(limits.remainingSlots(9, 'direct'), 0);
+  assert.equal(limits.remainingSlots(Number.NaN, 'direct'), 4);
+  assert.equal(limits.remainingSlots(-2, 'direct'), 4);
+  // Relay is 2 images.
+  assert.equal(limits.remainingSlots(1, 'relay'), 1);
+  assert.equal(limits.remainingSlots(2, 'relay'), 0);
+
+  // Three picks then a photo: the photo is refused by the same verdict the
+  // library batch would get — this is the "shared remaining" invariant.
+  const afterThreePicks = limits.remainingSlots(3, 'direct');
+  assert.equal(camera.cameraGate({ unavailable: false, remaining: afterThreePicks, granted: true }), null);
+  const afterPhoto = 3 + 1;
+  assert.equal(limits.remainingSlots(afterPhoto, 'direct'), 0);
+  assert.equal(
+    camera.cameraGate({ unavailable: false, remaining: limits.remainingSlots(afterPhoto, 'direct'), granted: true }),
+    'too_many',
+  );
+  assert.equal(limits.checkCount(afterPhoto, 1, 'direct'), 'too_many');
+});
+
+test('camera: permission refused is its own reason, not a silent no-op', () => {
+  assert.equal(camera.cameraGate({ unavailable: false, remaining: 4, granted: false }), 'permission');
+  assert.equal(camera.cameraGate({ unavailable: false, remaining: 4, granted: true }), null);
+  // No permission API on the platform: the capture decides (library path's
+  // `catch` behaves the same way).
+  assert.equal(camera.cameraGate({ unavailable: false, remaining: 4, granted: null }), null);
+  // A non-finite remaining value must not slip through as "allowed".
+  assert.equal(camera.cameraGate({ unavailable: false, remaining: Number.NaN, granted: true }), 'too_many');
+});
+
+test('camera: refusals are ordered demo → budget → permission', () => {
+  const blocked = { unavailable: true, remaining: 0, granted: false };
+  assert.equal(camera.cameraGate(blocked), 'unavailable');
+  assert.equal(camera.cameraGate({ ...blocked, unavailable: false }), 'too_many');
+  assert.equal(camera.cameraGate({ ...blocked, unavailable: false, remaining: 2 }), 'permission');
+});
+
+test('camera: the hook reuses the pick chain instead of a second upload path', () => {
+  const hook = readFileSync(path.join(appRoot, 'src/uploads/useImageAttachments.ts'), 'utf8');
+  const capture = hook.slice(hook.indexOf('const takePhoto ='));
+  assert.ok(capture.length > 0, 'takePhoto must exist');
+  // The capture feeds the same `enqueue(pickedFromAsset(asset))` chain…
+  assert.match(capture, /enqueue\(pickedFromAsset\(asset\)\)/);
+  // …and owns no upload/prepare code of its own.
+  assert.equal(/uploadImageDirect|prepareImage\(|compressUnder|transcodeToJpeg/.test(capture), false);
+  // The picker call is the camera one, single-image semantics.
+  assert.match(capture, /ImagePicker\.launchCameraAsync\(/);
+  // The pick path reads the shared slot math too.
+  assert.match(hook, /remainingSlots\(itemsRef\.current\.length, transport\)/);
+});
+
+test('camera: the ＋ menu offers both entries and quotes the shared limit', () => {
+  const menu = readFileSync(path.join(appRoot, 'src/components/AttachMenu.tsx'), 'utf8');
+  for (const key of ['mobile.upload.library', 'mobile.upload.camera']) {
+    assert.ok(menu.includes(`t('${key}')`), `missing ${key}`);
+  }
+  assert.ok(menu.includes("t('mobile.upload.cameraHint'"), 'the camera row must quote the limit');
+  const screen = readFileSync(path.join(appRoot, 'src/screens/ChatScreen.tsx'), 'utf8');
+  assert.match(screen, /void uploads\.takePhoto\(\)/);
+  assert.match(screen, /void uploads\.pick\(\)/);
 });

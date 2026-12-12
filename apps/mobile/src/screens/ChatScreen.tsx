@@ -19,6 +19,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AttachmentChips } from '../components/AttachmentChips';
+import { AttachMenu } from '../components/AttachMenu';
 import { BackgroundRow } from '../components/BackgroundRow';
 import { CheckpointBar } from '../components/CheckpointBar';
 import { CheckpointMarker } from '../components/CheckpointMarker';
@@ -708,6 +709,11 @@ export function ChatScreen({
   const hasDraft = text.trim().length > 0;
   const canSend = ready && hasDraft && !uploads.busy;
   const canPick = ready && !uploads.busy && uploads.count < uploads.maxImages;
+  /** The `＋` menu (photo library / camera) — closed by every pick and by a full prompt. */
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!canPick) setAttachMenuOpen(false);
+  }, [canPick]);
 
   /**
    * Send the draft. `priority` puts it at the head of the FIFO (§28); `delivery`
@@ -2011,6 +2017,21 @@ export function ChatScreen({
                 row below keeps its own 14pt insets so its divider lines up with
                 the input's text column. */}
               <View style={styles.inputBlock} testID="composer-input-block">
+                {attachMenuOpen ? (
+                  // `＋` opens this two-row panel in flow (library / camera);
+                  // both entries spend the same `maxImages` slots.
+                  <AttachMenu
+                    limitLabel={uploads.limitLabel}
+                    onPickLibrary={() => {
+                      setAttachMenuOpen(false);
+                      void uploads.pick();
+                    }}
+                    onTakePhoto={() => {
+                      setAttachMenuOpen(false);
+                      void uploads.takePhoto();
+                    }}
+                  />
+                ) : null}
                 {/* docs/UPLOADS.md: picked images sit as chips above the input, with
               the transport's limit (`4 × 10 MiB` / `2 × 1.5 MiB`) visible. */}
                 <AttachmentChips api={uploads} />
@@ -2020,11 +2041,12 @@ export function ChatScreen({
                   (only while a turn runs with a draft) sits in the context row. */}
                 <View style={styles.inputRow}>
                   <Pressable
-                    onPress={() => void uploads.pick()}
+                    onPress={() => setAttachMenuOpen((open) => !open)}
                     disabled={!canPick}
                     accessibilityRole="button"
                     accessibilityLabel={t('mobile.upload.add')}
                     accessibilityHint={t('mobile.upload.addHint', { limit: uploads.limitLabel })}
+                    accessibilityState={{ expanded: attachMenuOpen }}
                     testID="composer-attach"
                     hitSlop={COMPOSER_ATTACH_HIT_SLOP}
                     style={({ pressed }) => [

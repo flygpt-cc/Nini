@@ -62,7 +62,7 @@
         "expo-image-picker",
         {
           "photosPermission": "Nini 需要访问相册，用于把你选中的图片随消息一起发送给模型。Nini uses your photo library only for images you attach to a message.",
-          "cameraPermission": false,
+          "cameraPermission": "Nini 需要相机权限，用于拍照并把照片随消息上传给模型识别（照片只在你发送时上传）。Nini uses the camera only to take a photo you attach to a message; the photo is uploaded to your own Nini service when you send it.",
           "microphonePermission": false
         }
       ]
