@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 
 import { formatClock } from '../lib/format';
 import { hasSessionAgentCap } from '../lib/agentCaps';
+import { SessionReplicaBadge } from './CopyMark';
 import { t } from '../lib/i18n';
 import { hasInsightsCapability } from '../lib/insights';
 import { hasProjectsCapability } from '../lib/projects';
@@ -822,6 +823,10 @@ export function SessionList({
                             {session.title}
                           </span>
                           <span className="session-meta">
+                            {/* T730：本地副本 pill 放在 meta 行**第一个**位 ——
+                                标题仍是单行省略号，390 下挤压的是可省略的项目名，
+                                不会把标题挤断。 */}
+                            <SessionReplicaBadge session={session} />
                             <span
                               className={clsx('dot', `dot-${session.status}`)}
                               aria-hidden="true"
@@ -1021,6 +1026,12 @@ export function SessionList({
           {!loadingMore && loadError && (
             <div className="session-retry" role="alert" data-testid="session-retry">
               <span>{t('session.loadFailed')}</span>
+              {/* T730 / §v2.1-3「可能不是最新」的保守失败：这一页没读到，就不
+                  可能知道「完整往返里少了谁」，所以已有的副本标记也可能过期。
+                  纯派生（`sessionLoadError` 已在 store 里），不落库、不加状态字段。 */}
+              <span className="session-retry-hint" data-testid="session-replica-maybe-stale">
+                {t('session.loadFailedStale')}
+              </span>
               <button
                 type="button"
                 className="btn small ghost"

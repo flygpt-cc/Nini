@@ -5,6 +5,7 @@ import App from './App';
 import './index.css';
 import { installExternalLinkHandler } from './lib/externalLinks';
 import { setDev } from './lib/i18n';
+import * as localTap from './lib/localTap';
 import { initTheme } from './lib/theme';
 import { useStore } from './store/useStore';
 
@@ -27,8 +28,15 @@ setDev(import.meta.env.DEV);
 
 // Dev-only handle so E2E drivers can assert store-level invariants (seq dedupe,
 // snapshot hydration) without reaching into React internals.
+//
+// T730 adds the local read seam next to it: the `replicas` marker is produced by
+// a store action that needs a database, and `?mock=1` never opens one (a demo
+// has no account). A DEV-only seam lets the browser E2E install the same fake
+// provider the node tests use, so the **real** reconcile → repaint → render path
+// is what gets photographed — not a hand-written DOM.
 if (import.meta.env.DEV) {
-  (window as Window & { __nini?: { store: typeof useStore } }).__nini = { store: useStore };
+  (window as Window & { __nini?: { store: typeof useStore; localTap: typeof localTap } }).__nini =
+    { store: useStore, localTap };
 }
 
 createRoot(root).render(

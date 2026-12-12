@@ -109,6 +109,16 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
   // a never-compacted row keeps exactly the pre-feature shape (no `null` key).
   const compaction = parseCompaction(r.compaction);
   if (compaction) session.compaction = compaction;
+  // T730 / ADR §8.1: the local database's copy state rides on the *document*.
+  // Only the two values the ADR kept are accepted (`stale` was deleted); any
+  // other value is dropped, so a hand-edited / older row cannot make the UI
+  // claim a third state. A wire row has none of these keys and therefore parses
+  // to `undefined` — the marker stays absent, which is the honest default.
+  if (r.local_state === 'live' || r.local_state === 'replicas') session.local_state = r.local_state;
+  if (typeof r.last_seen_at === 'string' && r.last_seen_at) session.last_seen_at = r.last_seen_at;
+  // T725: `truncated` is only ever carried as a `true` (the ADR's copy hint is
+  // 「this body stops short」; absence means 「no such claim」).
+  if (r.truncated === true) session.truncated = true;
   return session;
 }
 
@@ -395,6 +405,11 @@ export function parseSnapshot(raw: unknown): SessionSnapshot | null {
     last_seq: num(r.last_seq, num(r.lastSeq, 0)),
     has_more: r.has_more === true,
     oldest_seq: typeof r.oldest_seq === 'number' ? r.oldest_seq : null,
+    // T725 (additive, service-side): the read could not reach the session's
+    // start. Kept as `true`-only so 「没这个字段」 and 「这一段就是全部」 cannot
+    // be confused. T730 turns it into the `replicas` row's 「更早的历史本机
+    // 取不到」 hint.
+    truncated: r.truncated === true,
   };
 }
 

@@ -1250,7 +1250,20 @@ export class MockTransport implements Transport {
       return ok({ root: this.addProject(payload) });
     }
     if (pathname === '/api/sessions' && method === 'GET') {
-      return ok({ items: [...this.sessions.values()] });
+      // T730 — the demo daemon answers the two fields a real service sends and
+      // the ADR's `replicas` reconcile needs to judge a scope **complete**:
+      // `pinned` (an empty block here) and a truthful `has_more`/`next_before`.
+      // Omitting `pinned` would mean 「pin lookup failed」 and, by design, no
+      // scope could ever be demoted in the demo.
+      //
+      // `?agent=` is honoured for the same reason: the scoped round trip is the
+      // only one that may mark a copy (ADR §v2.1-2), so the demo has to be able
+      // to produce one.
+      const agent = query.get('agent');
+      const items = [...this.sessions.values()].filter(
+        (row) => !agent || row.agent === undefined || row.agent === agent,
+      );
+      return ok({ items, has_more: false, next_before: null, pinned: [] });
     }
     if (pathname === '/api/sessions' && method === 'POST') {
       return ok(

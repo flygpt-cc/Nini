@@ -2499,6 +2499,30 @@ textarea {
   color: var(--err);
 }
 
+/* T730：同一格里第二句 —— 「本机副本标记可能不是最新」。比失败本身次要
+ * （不是错误色），窄屏也只占一行、可换行，不改变重试按钮的位置。 */
+.session-retry-hint {
+  max-width: 30ch;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* T730 / ADR §8.1：会话行上的「仅本地副本」pill。住在 meta 行第一个位置：
+ * 标题保持单行省略号（不被 pill 挤断），窄屏挤压的是可省略的项目名。 */
+.session-replica {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--line, rgba(127, 127, 127, 0.35));
+  border-radius: 3px;
+  font-size: 9.5px;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  color: var(--indigo-soft);
+  white-space: nowrap;
+}
+
 .session-scroll-tail {
   height: 8px;
 }
@@ -3080,6 +3104,32 @@ textarea {
   margin-left: auto;
   font-size: 12px;
   color: var(--warn);
+}
+
+/* T730：会话页头部下方的「本地副本」状态条。一条细带，不参与对话滚动，
+ * 也不吸顶 —— 它只在 `local_state === 'replicas'` 时出现。 */
+.chat-copy-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-raised-2, var(--bg-raised));
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.chat-copy-badge {
+  flex: none;
+  color: var(--indigo-soft);
+  font-weight: 500;
+}
+
+/* `truncated` 是正交事实（更早的历史本机取不到）：比「可能不是最新」更弱，
+ * 所以用 muted 字重，窄屏换行时也缩进在 badge 之后。 */
+.chat-copy-detail {
+  color: var(--text-muted);
 }
 
 .chat-scroll {

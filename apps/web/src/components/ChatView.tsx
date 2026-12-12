@@ -24,6 +24,7 @@ import { errorCopyText, messageCopyAction } from '../lib/copySource';
 import { hasSessionAgentCap } from '../lib/agentCaps';
 import { compactionAnchorKey, compactionDivider, parseCompaction } from '../lib/compact';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
+import { ChatReplicaNotice } from './CopyMark';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
 import { turnIsRunning } from '../lib/pendingTurn';
@@ -1424,6 +1425,10 @@ export function ChatView({
           </button>
         </div>
       </header>
+      {/* T730：本地副本状态条（ADR §8.1）。只在 localStorage 行
+          `local_state === 'replicas'` 时出现；`truncated` 是它的第二句。
+          没有会话行时（空态）不渲染任何东西。 */}
+      <ChatReplicaNotice session={session} />
       <div
         // 换会话时整块重建：旧对话的 DOM 不会在新会话里多留一帧
         // （用户反馈：切换过程中会先看到上一个会话的消息）。
@@ -1526,8 +1531,11 @@ export function ChatView({
           </div>
         ) : placeholder === 'failed' ? (
           // T696 §7.1：本次读有明确错因 —— 失败优先于超时，同样只留文案 + 重试。
+          // T730：文案由 `localStateUi.historyFailureText()` 分类后写进
+          // `historyError`（`session_missing` / 404 说「已经不在了」，其他错误
+          // 仍是中性「加载失败」），页面上不再出现 `…（HTTP 409）`。
           <div className="empty" data-testid="chat-first-frame-failed">
-            <p className="muted">{t('chat.firstFrame.failed')}</p>
+            <p className="muted">{historyError ?? t('chat.firstFrame.failed')}</p>
             <button
               type="button"
               className="btn small ghost"

@@ -143,6 +143,26 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '离线：本地没有这段会话的缓存',
     en: 'Offline: this conversation is not cached locally',
   },
+  // T730 / ADR `20261212-t694` §8.1：本地副本（`local_state: 'replicas'`）。
+  // 「可能不是最新」必须说出来 —— 权威方（agent / 服务端）已经不再列这一行，
+  // 本机留的只是上一次看到的样子。`truncated` 是正交事实，只在副本上追加。
+  'chat.replica.banner': {
+    zh: '这是本机副本，可能不是最新',
+    en: 'Local copy — it may not be the latest',
+  },
+  'chat.replica.truncated': {
+    zh: '更早的历史本机取不到',
+    en: 'Earlier history is not on this device',
+  },
+  // T730：`session_missing` / 404 不再甩 HTTP 文案（与 T703 的错误族同一思路）。
+  'chat.sessionMissing.title': {
+    zh: '这个会话已经不在了',
+    en: 'This session is gone',
+  },
+  'chat.sessionMissing.body': {
+    zh: '服务端和该 Agent 都不再持有它（可能已在别处删除）；本机只保留了上次同步的副本，仍可阅读。',
+    en: 'Neither the service nor that agent holds it any more (it may have been deleted elsewhere). Only the copy synced to this device is left, and it is still readable.',
+  },
   'empty.messages': {
     zh: '还没有消息，发一条试试。',
     en: 'No messages yet — send one.',
@@ -2604,6 +2624,21 @@ export const MESSAGES: Record<string, Entry> = {
   'session.loadFailed': {
     zh: '加载失败',
     en: 'Could not load sessions',
+  },
+  // T730：这一页没读到 ⇒ 「本机副本」标记也可能不是最新（保守失败，不落库）。
+  'session.loadFailedStale': {
+    zh: '本机副本标记可能不是最新：这一页没读到',
+    en: 'Local-copy marks may be out of date — this page failed to load',
+  },
+  // T730 / ADR §8.1：行上那枚 pill 与它的 tooltip（「可能不是最新」必须出现在
+  // 会话行自己身上，不能只靠会话页）。
+  'session.replica.badge': {
+    zh: '仅本地副本',
+    en: 'Local copy',
+  },
+  'session.replica.title': {
+    zh: '这是本机保存的副本，可能不是最新',
+    en: 'Saved on this device — it may not be the latest',
   },
   'session.actions': {
     zh: '更多操作',

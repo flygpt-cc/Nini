@@ -47,6 +47,7 @@ import {
   type AgentInfo,
 } from '../lib/agents';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
+import { historyFailureText, sessionGoneCopy } from '../lib/localStateUi';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
 import {
@@ -1416,7 +1417,16 @@ async function syncSummaryPage(rows: ReadonlyArray<Session>): Promise<void> {
   if (!provider?.writeSummaries) return;
   const docs = rows
     .map((row) => row as unknown as Record<string, unknown>)
-    .filter((row) => typeof row.id === 'string' && row.id);
+    .filter((row) => typeof row.id === 'string' && row.id)
+    // T730: `truncated` describes the **stored body**, not the list row. A newer
+    // summary write replaces the document wholesale, so carry the flag over from
+    // the row we already hold — otherwise the copy hint would vanish the first
+    // time the session updates, while the body it describes is still short.
+    .map((row) => {
+      const id = row.id as string;
+      const kept = useStore.getState().sessions[id]?.truncated === true;
+      return kept ? { ...row, truncated: true } : row;
+    });
   if (docs.length === 0) return;
   try {
     await provider.writeSummaries(docs);
@@ -2081,7 +2091,43 @@ export const useStore = create<WebStore>()((set, get) => {
       await mark.call(provider, updates);
     } catch (error) {
       warnLocalOnce(provider, error);
+      return;
     }
+    // T730 — the list on screen and the mark in the database are two copies of
+    // one fact; until they agree, the user sees a live row for something the
+    // authority has stopped listing. Re-read the rows the layer wrote (only the
+    // layer knows which ones survived I1 `replicas ⇒ has_body`) and repaint just
+    // those, so the 「仅本地副本」 badge appears on this tick instead of after the
+    // next cold start.
+    const moved = new Map<string, string>();
+    const asked = new Set(updates.map((entry) => entry.id));
+    try {
+      const after = await provider.readSessions();
+      for (const row of after) {
+        if (!row || typeof row !== 'object') continue;
+        if (row['local_state'] !== 'replicas') continue;
+        const id = typeof row['id'] === 'string' ? row['id'] : '';
+        // Only the rows this round trip asked about: another agent's older copy
+        // is not this answer's business, and the list may have moved on.
+        if (!id || !asked.has(id)) continue;
+        moved.set(id, typeof row['last_seen_at'] === 'string' ? row['last_seen_at'] : lastSeenAt);
+      }
+    } catch (error) {
+      warnLocalOnce(provider, error);
+      return;
+    }
+    if (moved.size === 0) return;
+    set((state) => {
+      const sessions = { ...state.sessions };
+      let changed = false;
+      for (const [id, seenAt] of moved) {
+        const row = sessions[id];
+        if (!row || row.local_state === 'replicas') continue;
+        sessions[id] = { ...row, local_state: 'replicas', last_seen_at: seenAt };
+        changed = true;
+      }
+      return changed ? { sessions } : {};
+    });
   }
 
   /**
@@ -2875,10 +2921,13 @@ export const useStore = create<WebStore>()((set, get) => {
       if (status !== undefined && status >= 400 && status < 500) {
         // 服务端明确拒绝（4xx / 会话不存在）：**这条服务端没有**，撤回本地行并把
         // 正文还给输入框 —— 绝不留一条服务端不存在的消息冒充已发送。
+        // T730：`session_missing`（409）/ 404 要说人话（「这个会话已经不在了 /
+        // 本机只剩副本」），其余 4xx 保持原来的失败文案。
+        const gone = sessionGoneCopy(error);
         const failure = failureToast({ ok: false, message: errorMessage(error) }, '');
         rejectLocalOutbound(localId, text, sessionId);
         rejectPromptLocal(entry, error);
-        get().notify(failure?.text ?? t('chat.send.rejected'), 'error');
+        get().notify(gone ? gone.line : (failure?.text ?? t('chat.send.rejected')), 'error');
         return 'failed';
       }
       // 网络中断 / 超时（无状态码或 5xx）：行留在会话里转 `failed`，可重试。
@@ -3202,16 +3251,22 @@ export const useStore = create<WebStore>()((set, get) => {
       const page = await fetchSnapshotPage(transport, id, INITIAL_PAGE, { signal });
       if (!page.snapshot)
         throw new NiniApiError(500, 'bad_payload', 'service 返回了无法解析的快照');
+      // T730 / T725: the read's own honesty rides onto the row. `truncated: true`
+      // means older messages exist that the service could not hand out, so the
+      // back-filled body is not the whole session — the `replicas` row says so.
+      // A later full read clears it (the body it stored now reaches the start).
+      const row = {
+        ...preserveCompaction(page.snapshot.session, get().sessions[page.snapshot.session.id]),
+      };
+      if (page.snapshot.truncated === true) row.truncated = true;
+      else delete row.truncated;
       return {
         ...mergeHistory(get(), id, page.snapshot.messages, page.snapshot.parts),
         sessions: {
           ...get().sessions,
           // A snapshot row has no `compaction` (the list/detail do); keep the
           // one the row already carries so `/compact`'s divider survives.
-          [page.snapshot.session.id]: preserveCompaction(
-            page.snapshot.session,
-            get().sessions[page.snapshot.session.id],
-          ),
+          [page.snapshot.session.id]: row,
         },
         historyLoaded: { ...get().historyLoaded, [id]: true },
         history: { ...get().history, [id]: page.history },
@@ -4598,8 +4653,13 @@ export const useStore = create<WebStore>()((set, get) => {
           resetFirstFrame(id);
           return;
         }
-        failFirstFrame(id, errorMessage(error));
-        get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
+        // T730：`session_missing` / 404 不再甩 HTTP 文案（ADR §8.1「发 prompt 前
+        // 先尝试加载，失败按 session_missing 给明确文案」）。`historyError`
+        // 里存的是**给人看的那句**（分类在 `localStateUi.historyFailureText`），
+        // 别的错误仍是中性的「加载失败」，详情只进 toast。
+        failFirstFrame(id, historyFailureText(error));
+        const gone = sessionGoneCopy(error);
+        get().notify(gone ? gone.line : `加载会话失败：${errorMessage(error)}`, 'error');
       } finally {
         historyHydrating.delete(id);
       }
@@ -4726,8 +4786,13 @@ export const useStore = create<WebStore>()((set, get) => {
           resetFirstFrame(id);
           return;
         }
-        failFirstFrame(id, errorMessage(error));
-        get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
+        // T730：`session_missing` / 404 不再甩 HTTP 文案（ADR §8.1「发 prompt 前
+        // 先尝试加载，失败按 session_missing 给明确文案」）。`historyError`
+        // 里存的是**给人看的那句**（分类在 `localStateUi.historyFailureText`），
+        // 别的错误仍是中性的「加载失败」，详情只进 toast。
+        failFirstFrame(id, historyFailureText(error));
+        const gone = sessionGoneCopy(error);
+        get().notify(gone ? gone.line : `加载会话失败：${errorMessage(error)}`, 'error');
       } finally {
         historyHydrating.delete(id);
       }

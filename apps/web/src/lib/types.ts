@@ -47,6 +47,24 @@ export type Session = Omit<NamedKeys<WireSession>, 'kind' | 'subagent_summary'> 
    */
   subagent_summary?: unknown;
   /**
+   * T730 / ADR `20261212-t694` §8.1 — the **local copy's** two-state flag.
+   *
+   * `live` = the authority listed it in a recent round trip (or an event just
+   * created/updated it); `replicas` = the authority no longer lists it and this
+   * device only kept a copy. It exists **only** on rows read from the local
+   * database: the service never sends it, so a wire row carries `undefined` and
+   * the console must never invent one (`parseSession` drops anything else).
+   */
+  local_state?: 'live' | 'replicas';
+  /** When a list/event last saw this row (copy freshness; absent on wire rows). */
+  last_seen_at?: string;
+  /**
+   * T725 — the fetched body stops short of the session's start (the service
+   * could not hand out older messages). Set from `/snapshot` when the body is
+   * back-filled, so a `replicas` row can say 「更早的历史本机取不到」.
+   */
+  truncated?: boolean;
+  /**
    * Re-added on purpose: the SDK keeps `[key: string]: unknown` so a service may
    * ship fields this client does not know yet, and the console relies on that
    * (a row is stored whole and only the parsed fields are read).
@@ -349,6 +367,12 @@ export interface SessionSnapshot {
   has_more?: boolean;
   /** Paging cursor for the oldest message in this page (1-based window seq). */
   oldest_seq?: number | null;
+  /**
+   * T725 (additive): the read this snapshot came from could not reach the
+   * session's start, so older messages exist that the service cannot hand out.
+   * Distinct from `has_more` (which means 「page back with `before`」).
+   */
+  truncated?: boolean;
 }
 
 export interface PermissionEntry {
