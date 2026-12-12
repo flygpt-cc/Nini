@@ -21,6 +21,9 @@ export const DEMO_TOOL_PART_ID = 'part_demo_write';
 export const DEMO_FILE_PART_ID = 'part_demo_file';
 export const DEMO_WRITE_PERMISSION_ID = 'perm_demo_write';
 export const DEMO_TIMEOUT_PERMISSION_ID = 'perm_demo_timeout';
+/** Contract §40: a decision card the reviewer can answer in the demo. */
+export const DEMO_QUESTION_ID = 'qst_demo_upload_style';
+export const DEMO_QUESTION_PART_ID = 'part_demo_question';
 
 /** Example model name — never a third-party model name (App Review / trademark). */
 export const DEMO_MODEL = 'nini-echo';
@@ -288,8 +291,62 @@ export function demoTimeoutSteps(startAt: number): DemoTimelineStep[] {
   ];
 }
 
-/* --------------------------------------------------------------- fake files */
+/**
+ * Contract §40: one decision card — the agent asks which upload strategy to use
+ * before it writes the file. It is a `question` tool part **and** a
+ * `question.requested` frame with the same `tool_call_id`, so the phone renders
+ * the inline card at the tool call's position.
+ *
+ * The reviewer's answer travels through `POST /api/questions/{id}` (the demo
+ * transport implements it locally), which is the same path a real daemon serves.
+ */
+export function demoQuestionRequest(): Record<string, unknown> {
+  return {
+    id: DEMO_QUESTION_ID,
+    session: DEMO_SESSION_ID,
+    tool_call_id: DEMO_QUESTION_PART_ID,
+    created_at: '2026-12-02T04:31:10.000Z',
+    expires_at: null,
+    questions: [
+      {
+        question: 'How should the retry helper treat a 429 response?',
+        header: 'Retry policy',
+        multiple: false,
+        options: [
+          { label: 'Retry-After (Recommended)', description: 'Honour the header when present' },
+          { label: 'Fixed 250 ms', description: 'Always wait the same delay' },
+          { label: 'Fail fast', description: 'Do not retry 429 at all' },
+        ],
+      },
+    ],
+  };
+}
 
+export function demoQuestionSteps(startAt: number): DemoTimelineStep[] {
+  return [
+    {
+      at: startAt,
+      type: 'part.updated',
+      data: {
+        message_id: DEMO_ASSISTANT_MESSAGE_ID,
+        part: {
+          id: DEMO_QUESTION_PART_ID,
+          message_id: DEMO_ASSISTANT_MESSAGE_ID,
+          type: 'tool',
+          tool: 'question',
+          state: { status: 'pending', input: { questions: 1 } },
+        },
+      },
+    },
+    {
+      at: startAt + 60,
+      type: 'question.requested',
+      data: { request: demoQuestionRequest() },
+    },
+  ];
+}
+
+/* --------------------------------------------------------------- fake files */
 const README = `# demo-project
 
 A tiny project used by the Nini demo. Everything in this tree is canned data

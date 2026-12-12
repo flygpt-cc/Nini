@@ -49,6 +49,13 @@ export interface ToolRunRowProps {
   inline?: boolean;
   /** `partId → 1-based reasoning step` (marker copy, see `PartRow`). */
   reasoningSteps?: Map<string, number>;
+  /**
+   * 契约 §40：这段折叠里有一张**待答的队头决策卡**时强制展开。
+   *
+   * 决策卡是内联的：用户不展开这段工具调用就永远看不到问题，而吸底条只给
+   * 计数、不给答案。答完 / 不是队头后恢复普通折叠行为（与 Web 端一致）。
+   */
+  forceOpen?: boolean;
 }
 
 /**
@@ -64,10 +71,17 @@ const SEGMENT_TONE: Record<string, 'neutral' | 'error' | 'brand' | 'success'> = 
   'chat.tools.approved': 'success',
 };
 
-export function ToolRunRow({ parts, durationMs, inline = false, reasoningSteps }: ToolRunRowProps) {
+export function ToolRunRow({
+  parts,
+  durationMs,
+  inline = false,
+  reasoningSteps,
+  forceOpen = false,
+}: ToolRunRowProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [open, setOpen] = useState(false);
+  const shown = open || forceOpen;
 
   // Only tool parts feed the tally; reasoning parts still render when expanded.
   const summary = summarizeRun(parts.map((entry) => entry.part));
@@ -106,7 +120,7 @@ export function ToolRunRow({ parts, durationMs, inline = false, reasoningSteps }
         onPress={() => setOpen((value) => !value)}
         style={({ pressed }) => [styles.head, pressed ? styles.pressed : null]}
       >
-        <Text style={styles.caret}>{open ? '▾' : '▸'}</Text>
+        <Text style={styles.caret}>{shown ? '▾' : '▸'}</Text>
         <Text style={styles.gear}>⚙</Text>
         {segments.map((segment, index) => {
           // `N 进行中`: the one segment that breathes (design §4 → brand).
@@ -136,7 +150,7 @@ export function ToolRunRow({ parts, durationMs, inline = false, reasoningSteps }
           </Text>
         ) : null}
       </Pressable>
-      {open ? body : null}
+      {shown ? body : null}
     </View>
   );
 }

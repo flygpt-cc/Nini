@@ -34,6 +34,7 @@ import type {
 
 import { t } from '../i18n';
 import {
+  DEMO_QUESTION_ID,
   DEMO_SESSION_ID,
   DEMO_WORKSPACE,
   DEMO_WRITE_PERMISSION_ID,
@@ -42,6 +43,8 @@ import {
   demoFileContent,
   demoFileTree,
   demoPreambleSteps,
+  demoQuestionRequest,
+  demoQuestionSteps,
   demoSession,
   demoTimeoutSteps,
   type DemoTimelineStep,
@@ -93,6 +96,9 @@ export class DemoTransport implements Transport {
   private helloEmitted = false;
   private timeoutScheduled = false;
   private promptCount = 0;
+  /** Contract §40: the demo card exists once its frame has been played. */
+  private questionLive = false;
+  private questionAnswered = false;
 
   private session: Session = demoSession();
   private messages: Message[] = [];
@@ -185,7 +191,7 @@ export class DemoTransport implements Transport {
         version: 'demo',
         protocol: DEMO_PROTOCOL_VERSION,
         workspace: DEMO_WORKSPACE,
-        capabilities: [],
+        capabilities: ['questions'],
         model: 'echo',
         model_source: 'echo',
         provider_id: null,
@@ -291,6 +297,47 @@ export class DemoTransport implements Transport {
       const requestId = decodeURIComponent(pathname.slice('/api/permissions/'.length));
       this.resolve(requestId, body);
       return {};
+    }
+    // Contract §40: the demo answers its one decision card locally. `by` is the
+    // phone's own declaration; the response echoes the stored answers.
+    if (method === 'GET' && pathname === '/api/questions') {
+      const session = param('session');
+      const live = this.questionLive && !this.questionAnswered && !this.deleted;
+      if (session && session !== DEMO_SESSION_ID) return { questions: [] };
+      return { questions: live ? [demoQuestionRequest()] : [] };
+    }
+    if (method === 'POST' && pathname.startsWith('/api/questions/')) {
+      const requestId = decodeURIComponent(pathname.slice('/api/questions/'.length));
+      const raw = body && typeof body === 'object' ? (body as { answers?: unknown }) : {};
+      const answers =
+        Array.isArray(raw.answers) &&
+        raw.answers.every(
+          (row) => Array.isArray(row) && row.every((cell) => typeof cell === 'string'),
+        )
+          ? (raw.answers as string[][])
+          : null;
+      if (!answers) throw new Error('bad_answers');
+      if (requestId !== DEMO_QUESTION_ID || !this.questionLive || this.deleted) {
+        throw new Error('unknown_question');
+      }
+      if (!this.questionAnswered) {
+        this.questionAnswered = true;
+        this.emit('question.resolved', {
+          request_id: DEMO_QUESTION_ID,
+          answers,
+          by: 'mobile',
+          tool_call_id: 'part_demo_question',
+          reason: null,
+        });
+      }
+      return {
+        ok: true,
+        request_id: DEMO_QUESTION_ID,
+        status: 'resolved',
+        answers,
+        by: 'mobile',
+        tool_call_id: 'part_demo_question',
+      };
     }
     if (method === 'GET' && pathname === '/api/files/tree') {
       const path = param('path') || '.';
@@ -429,6 +476,9 @@ export class DemoTransport implements Transport {
       const handle = this.timer.setTimeout(() => {
         this.timers.delete(handle);
         if (this.closed) return;
+        // §40: a card is answerable only after its frame has been played (the
+        // REST backstop must not announce it earlier).
+        if (step.type === 'question.requested') this.questionLive = true;
         this.emit(step.type, step.data, step.session);
       }, step.at);
       this.timers.add(handle);
@@ -450,6 +500,8 @@ export class DemoTransport implements Transport {
       this.timeoutScheduled = true;
       // Give the reviewer time to read the tool result, then show the §21 case.
       this.play(demoTimeoutSteps(4500));
+      // §40: then one decision card (inline at its tool call + the bottom bar).
+      this.play(demoQuestionSteps(8500));
     }
   }
 

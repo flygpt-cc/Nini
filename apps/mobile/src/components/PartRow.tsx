@@ -36,7 +36,7 @@ import { isImageAttachment } from '../uploads/attachment';
 import { AttachmentImage } from './AttachmentImage';
 import { Markdown } from './Markdown';
 import { useReduceMotion } from './RunningMark';
-import { ToolCard } from './ToolCard';
+import { QuestionTool } from './QuestionTool';
 
 export interface PartRowProps {
   part: Part;
@@ -142,7 +142,7 @@ export function PartRow({
   step = 0,
 }: PartRowProps) {
   const styles = useThemedStyles(makeStyles);
-  if (part.type === 'tool') return <ToolCard part={part} time={time} />;
+  if (part.type === 'tool') return <QuestionTool part={part} time={time} />;
   if (part.type === 'reasoning')
     return <ReasoningBlock part={part} step={step} streaming={streaming} />;
   if (part.type === 'file') {
