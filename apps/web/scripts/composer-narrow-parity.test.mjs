@@ -187,30 +187,41 @@ test('2. 宽屏不受影响：`display: contents` / `order` 都不在 top level'
 
 test('3. 窄屏发送圆视觉 32 + 命中区 44（= App COMPOSER_SEND_SIZE / _HIT）', () => {
   const block = narrowRow();
+  // 2026-12-13 T832：热区就是按钮盒（44×44），视觉 32 的圆改由 `::after` 画。
   const send = norm(ruleBody(block, '.composer .composer-send'));
-  assert.match(send, /width: 32px/);
-  assert.match(send, /height: 32px/);
-  assert.match(send, /min-width: 32px/);
+  assert.match(send, /width: 44px/);
+  assert.match(send, /height: 44px/);
+  assert.match(send, /min-width: 44px/);
+  assert.match(send, /min-height: 44px/);
   assert.match(send, /position: relative/);
+  // 44 盒 / 32 占位：左右各 -6 把多出的 12 收回去，布局占用与改造前一致。
+  assert.match(send, /margin: 0 -6px/);
 
-  const hit = ruleBody(block, '.composer .composer-send::after');
-  assert.ok(hit, '窄屏发送圆必须有 ::after 热区');
-  assert.match(norm(hit), /position: absolute/);
-  // 绝对 44×44 居中（不是 `inset: -6px`：伪元素的包含块是内边距盒，减掉 1px 边框
-  // 只剩 30，写 -6 会得到 42）。
-  assert.equal(pxValue(hit, 'width'), 44);
-  assert.equal(pxValue(hit, 'height'), 44);
-  assert.match(norm(hit), /transform: translate\(-50%, -50%\)/);
+  // 三态的底色 / 描边必须从按钮盒上撤掉（specificity 更高的宽屏规则要显式压过）。
+  assert.match(
+    norm(block),
+    /\.composer \.composer-send\[data-tone='dim'\], \.composer \.composer-send\[data-tone='filled'\], \.composer \.composer-send\[data-tone='stop'\] \{ background: transparent;border-color: transparent;\}/,
+    '44 盒本身既不能有底色也不能有描边（三态都搬到 ::after 上）',
+  );
 
-  // 32 视觉 + 44 命中，且都必须等于 App 的常量。
-  const visual = pxValue(send, 'width');
-  assert.equal(visual, appConst(APP_LAYOUT, 'COMPOSER_SEND_SIZE'), '视觉尺寸必须等于 App');
-  assert.equal(pxValue(hit, 'width'), appConst(APP_LAYOUT, 'COMPOSER_SEND_HIT'), '命中区必须等于 App');
-  assert.ok(pxValue(hit, 'width') >= 44, '命中区必须 ≥ 44px 触控目标');
-  // 手机档的全局 `.btn { min-height: 44px }` 会把视觉撑回 44，必须显式压回。
-  assert.equal(pxValue(send, 'min-height'), 32);
+  const ring = ruleBody(block, '.composer .composer-send::after');
+  assert.ok(ring, '窄屏发送圆必须有 ::after（它画的才是 32 的圆）');
+  assert.match(norm(ring), /position: absolute/);
+  // 绝对 32×32 居中：伪元素的包含块是内边距盒，用 `inset` 算不准。
+  assert.equal(pxValue(ring, 'width'), 32);
+  assert.equal(pxValue(ring, 'height'), 32);
+  assert.match(norm(ring), /transform: translate\(-50%, -50%\)/);
 
-  // 手机档不再把视觉放大到 44（旧实现），否则 390 上又是 44 视觉。
+  // App 的两个数字：视觉 32 / 命中 44，一端漂了另一条就红。
+  assert.equal(pxValue(ring, 'width'), appConst(APP_LAYOUT, 'COMPOSER_SEND_SIZE'), '视觉尺寸必须等于 App');
+  assert.equal(pxValue(send, 'width'), appConst(APP_LAYOUT, 'COMPOSER_SEND_HIT'), '命中区必须等于 App');
+  assert.ok(pxValue(send, 'width') >= 44, '命中区必须 ≥ 44px 触控目标');
+
+  // 命中形状按 App 的 hitSlop（方形），不能是 50% —— 圆形的四角点不到。
+  assert.match(send, /border-radius: 8px/, '44 盒的圆角不能写成 50%（四角会点不到）');
+  assert.doesNotMatch(send, /border-radius: 50%/);
+
+  // 手机档不再覆盖发送圆尺寸（≤900 那一档已接管）。
   const phone = mediaBodies(CSS, PHONE).find((body) => ruleBody(body, '.composer'));
   assert.ok(phone, `找不到 ${PHONE} 里的 composer 规则`);
   assert.equal(
@@ -224,19 +235,25 @@ test('3. 窄屏发送圆视觉 32 + 命中区 44（= App COMPOSER_SEND_SIZE / _H
 
 test('4. 窄屏 `＋` 28 视觉 + 44 命中区，胶囊文案下线', () => {
   const block = narrowRow();
+  // 2026-12-13 T832：命中区 = 元素盒（44），视觉仍是一个 15/700 的 `+` 字形。
   const attach = norm(ruleBody(block, '.composer-attach'));
-  assert.match(attach, /width: 28px/);
-  assert.match(attach, /height: 28px/);
-  assert.match(attach, /min-width: 28px/);
+  assert.match(attach, /width: 44px/);
+  assert.match(attach, /height: 44px/);
+  assert.match(attach, /min-width: 44px/);
+  // 44 盒 / 28 占位：左右各 -8，行距与输入框宽度一格不动。
+  assert.match(attach, /margin: 0 -8px/, '44 盒 / 28 占位：左右各 -8');
   assert.match(attach, /border: 0/, '窄屏 `＋` 不再带胶囊边框');
 
-  const hit = ruleBody(block, '.composer-attach::after');
-  assert.ok(hit, '窄屏 `＋` 必须有 ::after 热区');
-  assert.match(norm(hit), /inset: -8px/);
-  const visual = pxValue(attach, 'height');
-  const inset = Math.abs(pxValue(hit, 'inset'));
-  assert.equal(visual, appConst(APP_LAYOUT, 'COMPOSER_ATTACH_HEIGHT'), '视觉高度必须等于 App');
-  assert.equal(visual + inset * 2, appConst(APP_LAYOUT, 'COMPOSER_ATTACH_HIT'), '热区必须等于 App');
+  // 视觉尺寸来自 App 的 `COMPOSER_ATTACH_HEIGHT`：44 盒 = 28 视觉 + 2 × 8 热区。
+  // 断言的是「盒 − 2 × 负边距 = 28」，也就是**没有把 `＋` 画大来凑尺寸**。
+  const hit = pxValue(attach, 'width');
+  const inset = Math.abs(Number(/margin: 0 (-?\d+)px/.exec(attach)?.[1] ?? NaN));
+  assert.equal(hit, appConst(APP_LAYOUT, 'COMPOSER_ATTACH_HIT'), '热区必须等于 App');
+  assert.equal(
+    hit - inset * 2,
+    appConst(APP_LAYOUT, 'COMPOSER_ATTACH_HEIGHT'),
+    '布局占用仍等于 28（视觉不变）',
+  );
 
   // 胶囊的两段文案在窄屏下线；`＋` 的字号 / 字重对齐 App（15 / 700）。
   assert.match(
@@ -257,9 +274,14 @@ test('5. 行距 8px（与 App COMPOSER_ROW_GAP 同一数值，不是「存在」
   assert.equal(gap, 8);
   assert.equal(gap, appConst(APP_ROW, 'COMPOSER_ROW_GAP'), 'Web 的 8px 必须等于 App 的 8pt');
 
-  // 控件在 44 高的输入行里居中：`＋` 8 + 28 + 8 = 44，发送圆 6 + 32 + 6 = 44。
-  assert.equal(pxValue(ruleBody(block, '.composer-attach'), 'margin-bottom'), 8);
-  assert.equal(pxValue(ruleBody(block, '.composer .composer-send'), 'margin-bottom'), 6);
+  // 控件在 44 高的输入行里居中：`＋` 的 44 盒铺满整行，发送圆的 44 盒也铺满整行
+  // （视觉 28 / 32 在盒里居中），所以上下不再需要 margin-bottom 顶。
+  const attach = norm(ruleBody(block, '.composer-attach'));
+  const send = norm(ruleBody(block, '.composer .composer-send'));
+  assert.match(attach, /margin: 0 -8px/);
+  assert.match(send, /margin: 0 -6px/);
+  assert.doesNotMatch(attach, /margin-bottom: 8px/, '`＋` 不再靠 margin-bottom 居中');
+  assert.doesNotMatch(send, /margin-bottom: 6px/, '发送圆不再靠 margin-bottom 居中');
 });
 
 /* ------------------------------------------------- 5. 文案：两端同一份 */

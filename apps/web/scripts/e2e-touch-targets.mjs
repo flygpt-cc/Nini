@@ -1,0 +1,482 @@
+#!/usr/bin/env node
+/**
+ * 触控目标 ≥44×44 且热区互不相交（T832，2026-12-13）。
+ *
+ *   node apps/web/scripts/e2e-touch-targets.mjs
+ *   E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-touch-targets.mjs
+ *
+ * 背景：`e2e-responsive.mjs` 量的是 `getBoundingClientRect()` —— 也就是**元素盒**，
+ * 不是 `::after` 画出来的热区。上一版把 44 热区挂在透明伪元素上，手指点得到、盒子
+ * 仍是 28 / 32，于是「复制」「＋」「↵」三条一直是红的。这里把修好之后的口径钉住：
+ *
+ *   1. 三个目标的可点区域 = 元素盒本身，**≥44×44**（`getBoundingClientRect`）；
+ *   2. 视觉尺寸仍按文档口径：复制胶囊 38×19、`＋` 字形 10×15、发送圆 `::after` 32×32
+ *      —— 盒子变大、画面不变，这一条同时守住「不许把图标画大来凑尺寸」；
+ *   3. 三个热区**两两不相交**（尤其相邻的 `＋` 与 `↵`）：矩形相交面积必须为 0，
+ *      也不许压到输入框（`＋` 右缘 = 输入左缘，`↵` 左缘离输入右缘 ≥1px）；
+ *   4. 热区不被裁切、不被遮住：在每个盒子的「中心 + 四角内缩 2px」做
+ *      `elementFromPoint`，必须命中按钮本身或它的子节点（`overflow: hidden` 祖先
+ *      或上层元素会把这里判红）；
+ *   5. 热区不越出容器：`＋` / `↵` 完整落在输入卡 border box 内，复制按钮完整落在
+ *      消息列内；整页无横向溢出；
+ *   6. 底部安全区（模拟 34px 刘海条）：卡片让开之后三者仍 ≥44、仍不相交。
+ *
+ * 视口：390×844 / 430×932（手机，横屏档也在这里跑一遍），768×1024（平板，同一份
+ * ≤900px 输入行规则）。宽屏（≥901px）单独一条反向断言：桌面仍是 32 的发送圆，
+ * 窄屏的规则不外泄。
+ *
+ * 截图：`screenshots/touch-targets-390.png`（整屏）、
+ * `-composer.png`（输入卡放大）、`-head.png`（消息头：复制按钮）。退出码 0 才算通过。
+ */
+
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  buildWeb,
+  captureFailure,
+  clickExpression,
+  connectCdp,
+  createRunner,
+  freePort,
+  log,
+  makeMust,
+  openPage,
+  setterExpression,
+  sleep,
+  startChrome,
+  startStaticServer,
+} from './lib/e2e-harness.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(HERE, '..');
+const REPO_ROOT = path.resolve(WEB_DIR, '../..');
+const DIST = path.join(WEB_DIR, 'dist');
+const OUT = path.join(WEB_DIR, 'screenshots');
+
+/** App 侧的文档口径（`docs/brand/COMPOSER.md` § Send button / Image button）。 */
+const HIT = 44;
+const SEND_VISUAL = 32;
+const COPY_PILL = { w: 38, h: 19 };
+const PLUS_GLYPH = { w: 10, h: 15 };
+const TOLERANCE = 0.5;
+
+const PHONES = [
+  { width: 390, height: 844 },
+  { width: 430, height: 932 },
+];
+const TABLET = { width: 768, height: 1024 };
+const DESKTOP = { width: 1280, height: 900 };
+
+/**
+ * One round trip: the three targets with their hit box, their **visual** box, the
+ * punch-through probe on every corner, and the containers they must stay inside.
+ */
+const MEASURE = `(() => {
+  const round = (n) => Math.round(n * 100) / 100;
+  const box = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: round(r.x), y: round(r.y), w: round(r.width), h: round(r.height),
+      right: round(r.right), bottom: round(r.bottom) };
+  };
+  const q = (sel) => document.querySelector(sel);
+  const hits = (btn, el) => Boolean(el) && (el === btn || btn.contains(el));
+
+  /** 中心 + 四角内缩 3px：任何一点落到别人身上，就说明热区被裁了或被盖了。
+   *  内缩 3（不是 1）是因为盒子有 8px 圆角 —— 圆角外的像素本来就不属于这个控件。 */
+  const punch = (btn) => {
+    if (!btn) return null;
+    const r = btn.getBoundingClientRect();
+    const inset = 3;
+    const points = [
+      ['center', r.left + r.width / 2, r.top + r.height / 2],
+      ['tl', r.left + inset, r.top + inset],
+      ['tr', r.right - inset, r.top + inset],
+      ['bl', r.left + inset, r.bottom - inset],
+      ['br', r.right - inset, r.bottom - inset],
+    ];
+    return points.map(([side, x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      return { side, ok: hits(btn, el), got: el ? (el.className || el.tagName) : null };
+    });
+  };
+
+  const copy = q('.msg-copy');
+  const attach = q('[data-composer-attach]');
+  const send = q('[data-composer-send]');
+  const turnActions = q('.msg-turn-actions');
+  const scroll = q('.chat-scroll');
+  const composer = q('.composer');
+  const input = q('.composer textarea');
+  const sendRing = send ? getComputedStyle(send, '::after') : null;
+
+  return {
+    viewport: { w: innerWidth, h: innerHeight },
+    hoverNone: matchMedia('(hover: none)').matches,
+    copy: { hit: box(copy), visual: box(copy && copy.querySelector('.copy-btn-visual')),
+      opacity: copy ? getComputedStyle(copy).opacity : null,
+      // 截图取景用消息头（行高由 44 的操作组决定，改造前后一格不动）；
+      // 不用 copy.hit.y —— 它正好因为「盒子变高 12.5px」而合法地变了。
+      head: box(copy && copy.closest('.msg-head')),
+      punch: punch(copy) },
+    attach: { hit: box(attach), visual: box(attach && attach.querySelector('.composer-attach-plus')),
+      punch: punch(attach) },
+    send: { hit: box(send), visual: box(send && send.querySelector('.composer-send-glyph')),
+      ring: sendRing ? { w: sendRing.width, h: sendRing.height } : null,
+      punch: punch(send) },
+    turnActions: box(turnActions),
+    composer: box(composer),
+    input: box(input),
+    scroll: scroll
+      ? { x: round(scroll.getBoundingClientRect().x), right: round(scroll.getBoundingClientRect().right) }
+      : null,
+    docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  };
+})()`;
+
+const near = (actual, want) => Math.abs(actual - want) <= TOLERANCE;
+
+/** 相交面积（>0 即「热区打架」）；只挨着不算。 */
+function overlap(a, b) {
+  if (!a || !b) return null;
+  const w = Math.min(a.right, b.right) - Math.max(a.x, b.x);
+  const h = Math.min(a.bottom, b.bottom) - Math.max(a.y, b.y);
+  if (w <= 0 || h <= 0) return 0;
+  return Math.round(w * 100) / 100 * Math.round(h * 100) / 100;
+}
+
+function inside(inner, outer) {
+  if (!inner || !outer) return false;
+  return (
+    inner.x >= outer.x - 0.5 &&
+    inner.y >= outer.y - 0.5 &&
+    inner.right <= outer.right + 0.5 &&
+    inner.bottom <= outer.bottom + 0.5
+  );
+}
+
+const size = (b) => (b ? `${b.w}×${b.h}` : 'missing');
+
+/** 三个目标的公共断言：≥44、视觉不变、互不相交、可穿透、不越界。 */
+function checkTargets(runner, label, m) {
+  const targets = [
+    ['复制', m.copy],
+    ['＋', m.attach],
+    ['↵', m.send],
+  ];
+
+  for (const [name, target] of targets) {
+    const hit = target.hit;
+    runner.check(
+      `${label}「${name}」可点区域 ≥44×44（量的是元素盒，不是伪元素）`,
+      Boolean(hit) && hit.w >= HIT - TOLERANCE && hit.h >= HIT - TOLERANCE,
+      size(hit),
+    );
+    runner.check(
+      `${label}「${name}」热区四角 + 中心都点得到（没被裁切 / 没被盖住）`,
+      Array.isArray(target.punch) && target.punch.every((p) => p.ok),
+      JSON.stringify(target.punch),
+    );
+  }
+
+  // 视觉尺寸：盒子变大，画面不变。
+  runner.check(
+    `${label}「复制」胶囊视觉仍是 38×19`,
+    Boolean(m.copy.visual) &&
+      near(m.copy.visual.w, COPY_PILL.w) &&
+      near(m.copy.visual.h, COPY_PILL.h),
+    size(m.copy.visual),
+  );
+  runner.check(
+    `${label}「＋」字形视觉仍是 10×15（没把图标画大）`,
+    Boolean(m.attach.visual) &&
+      near(m.attach.visual.w, PLUS_GLYPH.w) &&
+      near(m.attach.visual.h, PLUS_GLYPH.h),
+    size(m.attach.visual),
+  );
+  runner.check(
+    `${label}「↵」圆视觉仍是 32×32（由 ::after 画出的圆是 32，不是 44）`,
+    Boolean(m.send.ring) && m.send.ring.w === `${SEND_VISUAL}px` && m.send.ring.h === `${SEND_VISUAL}px`,
+    JSON.stringify(m.send.ring),
+  );
+
+  // 两两不相交 + 不压输入框。
+  const pairs = [
+    ['＋ ↔ ↵', m.attach.hit, m.send.hit],
+    ['＋ ↔ 输入框', m.attach.hit, m.input],
+    ['↵ ↔ 输入框', m.send.hit, m.input],
+    ['复制 ↔ 消息操作组', m.copy.hit, m.turnActions],
+  ];
+  for (const [pair, a, b] of pairs) {
+    runner.check(
+      `${label} 热区不相交：${pair}`,
+      overlap(a, b) === 0,
+      `overlap=${overlap(a, b)} a=${JSON.stringify(a)} b=${JSON.stringify(b)}`,
+    );
+  }
+
+  // 不越出容器。
+  runner.check(
+    `${label}「＋」「↵」热区完整落在输入卡内`,
+    inside(m.attach.hit, m.composer) && inside(m.send.hit, m.composer),
+    JSON.stringify({ composer: m.composer, attach: m.attach.hit, send: m.send.hit }),
+  );
+  runner.check(
+    `${label}「复制」热区完整落在消息列内`,
+    Boolean(m.scroll) &&
+      m.copy.hit.x >= m.scroll.x - 0.5 &&
+      m.copy.hit.right <= m.scroll.right + 0.5,
+    JSON.stringify({ scroll: m.scroll, copy: m.copy.hit }),
+  );
+  runner.check(
+    `${label} 输入卡里没有横向溢出`,
+    m.docOverflow <= 1,
+    `scrollWidth - clientWidth = ${m.docOverflow}`,
+  );
+}
+
+async function shoot(page, name, clip) {
+  const { data } = await page.send('Page.captureScreenshot', {
+    format: 'png',
+    ...(clip ? { clip: { ...clip, scale: 2 } } : {}),
+  });
+  await writeFile(path.join(OUT, name), Buffer.from(data, 'base64'));
+  log(`· 截图：screenshots/${name}`);
+}
+
+/** 打开 mock 控制台里那条有消息 + 代码块的会话，并收掉文件面板（状态要确定）。 */
+async function openSession(page, must, label) {
+  await must(`${label} 输入卡渲染`, `!!document.querySelector('.composer')`, 25000);
+  await sleep(300);
+  await page.evaluate(`(() => {
+    const el = [...document.querySelectorAll('.session-item')]
+      .find((node) => (node.textContent || '').includes('解释事件重放机制'));
+    if (el) el.click();
+    return Boolean(el);
+  })()`);
+  await must(
+    `${label} 会话打开`,
+    `document.querySelector('.chat-col')?.getBoundingClientRect().width > 100`,
+    15000,
+  );
+  // 窄屏的文件/终端面板是抽屉状浮层；开着会盖住输入卡，先收掉。
+  await page.evaluate(`(() => {
+    const close = document.querySelector('.sheet-close');
+    if (close && close.getBoundingClientRect().height > 0) close.click();
+    return true;
+  })()`);
+  await sleep(200);
+  await page.evaluate(`(() => {
+    const scroll = document.querySelector('.chat-scroll');
+    if (scroll) scroll.scrollTop = 0;
+    return true;
+  })()`);
+  await sleep(250);
+}
+
+async function setViewport(page, { width, height }, mobile) {
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    deviceScaleFactor: 2,
+    mobile,
+  });
+}
+
+/** **按真手机的输入特性量**：`hover: none` / `pointer: coarse` 才会让 `.msg-copy`
+ *  常驻（桌面档是 hover 才出现）。CDP 的 `mobile: true` 不替我们翻这两个媒体特性，
+ *  而且 `Page.navigate` 会重置 emulation —— 所以在导航之后再声明一次。 */
+async function emulateTouchMedia(page) {
+  await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await page.send('Emulation.setEmulatedMedia', {
+    media: '',
+    features: [
+      { name: 'hover', value: 'none' },
+      { name: 'pointer', value: 'coarse' },
+    ],
+  });
+  // `.msg-copy` 带 120ms 的 opacity 过渡：等它走完再量，别抓中间值。
+  await sleep(180);
+}
+
+async function trySafeArea(page, insets) {
+  for (const params of [{ insets }, insets]) {
+    try {
+      await page.send('Emulation.setSafeAreaInsetsOverride', params);
+      return true;
+    } catch {
+      /* 老 Chrome 没有这个命令：跳过安全区那一段，不算失败 */
+    }
+  }
+  return false;
+}
+
+const main = async () => {
+  if (!process.env.E2E_SKIP_BUILD) buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
+  await mkdir(OUT, { recursive: true });
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const server = await startStaticServer({ port, distDir: DIST });
+  const chrome = await startChrome();
+  const cdp = await connectCdp(chrome.wsUrl);
+  const runner = createRunner();
+  let sessionId = null;
+
+  try {
+    for (const viewport of [PHONES[0], PHONES[1], TABLET]) {
+      const label = `${viewport.width}×${viewport.height}`;
+      const page = await openPage(cdp, 'about:blank');
+      sessionId = page.sessionId;
+      await setViewport(page, viewport, viewport.width < 900);
+      await page.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
+      const must = makeMust(runner, page.waitFor);
+      await openSession(page, must, label);
+      // 媒体特性放在导航之后再声明一次：`Page.navigate` 会把 target 上的 emulation 重置。
+      if (viewport.width < 900) await emulateTouchMedia(page);
+
+      const m = await page.evaluate(MEASURE);
+      if (!m) throw new Error(`${label}：读不到触控目标`);
+      log(
+        `· ${label}：复制 ${size(m.copy.hit)} · ＋ ${size(m.attach.hit)} · ` +
+          `↵ ${size(m.send.hit)} · 输入 ${size(m.input)} · 发送圆 ${m.send.ring?.w}` +
+          ` · hover:none=${m.hoverNone} · 复制 opacity=${m.copy.opacity}`,
+      );
+      checkTargets(runner, label, m);
+
+      if (viewport.width === PHONES[0].width) {
+        // 复制按钮在 hover 有指针的设备上是「悬停才出现」；把指针挪上去，截图里才有胶囊。
+        // 挪完重新量一次：截图的取景框必须跟着（hover 前后 DOM 一旦重排，旧的 y 会取偏）。
+        let framed = m;
+        if (m.copy.hit) {
+          await page.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: Math.round(m.copy.hit.x + m.copy.hit.w / 2),
+            y: Math.round(m.copy.hit.y + m.copy.hit.h / 2),
+          });
+          await sleep(220);
+          framed = await page.evaluate(MEASURE);
+        }
+        await shoot(page, 'touch-targets-390.png');
+        await shoot(page, 'touch-targets-390-composer.png', {
+          x: Math.max(0, framed.composer.x - 8),
+          y: Math.max(0, framed.composer.y - 8),
+          width: Math.min(viewport.width, framed.composer.w + 16),
+          height: Math.min(
+            viewport.height - Math.max(0, framed.composer.y - 8),
+            framed.composer.h + 16,
+          ),
+        });
+        const headTop = Math.max(0, (framed.copy.head?.y ?? 0) - 12);
+        await shoot(page, 'touch-targets-390-head.png', {
+          x: 0,
+          y: headTop,
+          width: viewport.width,
+          height: Math.min(viewport.height - headTop, 130),
+        });
+      }
+
+      // 底部安全区：卡片要让开 34px，热区口径一格不动。
+      if (viewport.width === PHONES[0].width) {
+        const supported = await trySafeArea(page, { top: 0, left: 0, bottom: 34, right: 0 });
+        if (supported) {
+          await page.evaluate(`window.dispatchEvent(new Event('resize'))`);
+          await sleep(300);
+          const inset = await page.evaluate(MEASURE);
+          checkTargets(runner, `${label} +34px 安全区`, inset);
+          await shoot(page, 'touch-targets-390-safe-area.png');
+        } else {
+          log('· 这个 Chrome 不支持 setSafeAreaInsetsOverride，跳过安全区那一段');
+        }
+      }
+
+      // 运行中（`■`）也量一次：stop 与 ＋ 同样要 44 且不相交。
+      await page.evaluate(setterExpression('.composer textarea', '触控目标：运行态'));
+      await page.evaluate(clickExpression('[data-composer-send]'));
+      const running = await page.waitFor(`!!document.querySelector('[data-composer-stop]')`, 15000);
+      if (running) {
+        await sleep(250);
+        const run = await page.evaluate(MEASURE);
+        const stop = await page.evaluate(`(() => {
+          const el = document.querySelector('[data-composer-stop]');
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom };
+        })()`);
+        runner.check(
+          `${label} 运行态「■」也是 ≥44×44`,
+          Boolean(stop) && stop.w >= HIT - TOLERANCE && stop.h >= HIT - TOLERANCE,
+          size(stop),
+        );
+        runner.check(
+          `${label} 运行态：＋ ↔ ■ 热区不相交`,
+          overlap(run.attach.hit, stop) === 0,
+          `overlap=${overlap(run.attach.hit, stop)}`,
+        );
+      }
+      await page.send('Page.close');
+    }
+
+    // 宽屏反证：≥901px 一格没动（32 圆 / 胶囊按钮 / 没有 order 与 ::after 热区）。
+    const desk = await openPage(cdp, 'about:blank');
+    sessionId = desk.sessionId;
+    await setViewport(desk, DESKTOP, false);
+    await desk.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
+    const deskMust = makeMust(runner, desk.waitFor);
+    await deskMust('桌面输入卡渲染', `!!document.querySelector('.composer')`, 25000);
+    await sleep(300);
+    const wide = await desk.evaluate(`(() => {
+      const send = document.querySelector('[data-composer-send]');
+      const attach = document.querySelector('[data-composer-attach]');
+      const copy = document.querySelector('.msg-copy');
+      const r = (el) => { const b = el.getBoundingClientRect(); return { w: b.width, h: b.height }; };
+      return {
+        send: r(send),
+        sendRing: getComputedStyle(send, '::after').content,
+        attach: r(attach),
+        copy: r(copy),
+        copyPill: r(copy.querySelector('.copy-btn-visual')),
+      };
+    })()`);
+    runner.check(
+      '1280 桌面：发送圆仍是 32×32（窄屏规则不外泄）',
+      near(wide.send.w, 32) && near(wide.send.h, 32),
+      JSON.stringify(wide.send),
+    );
+    runner.check(
+      '1280 桌面：发送圆没有 ::after 圆环（窄屏才画）',
+      wide.sendRing === 'none' || wide.sendRing === 'normal',
+      String(wide.sendRing),
+    );
+    runner.check(
+      '1280 桌面：`＋ ▧ 图片` 胶囊仍是 32 高（视觉不动）',
+      near(wide.attach.h, 32),
+      JSON.stringify(wide.attach),
+    );
+    runner.check(
+      '1280 桌面：复制按钮同样是 44 热区 / 38×19 胶囊',
+      wide.copy.w >= HIT - TOLERANCE &&
+        wide.copy.h >= HIT - TOLERANCE &&
+        near(wide.copyPill.w, COPY_PILL.w) &&
+        near(wide.copyPill.h, COPY_PILL.h),
+      JSON.stringify({ hit: wide.copy, pill: wide.copyPill }),
+    );
+    await desk.send('Page.close');
+  } catch (error) {
+    runner.check('scenario', false, error instanceof Error ? error.message : String(error));
+    if (sessionId) await captureFailure(cdp, sessionId);
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    chrome?.proc?.kill('SIGTERM');
+  }
+
+  const failed = runner.summary('e2e-touch-targets');
+  if (failed > 0) process.exitCode = 1;
+};
+
+main().catch((error) => {
+  log(String(error));
+  process.exitCode = 1;
+});
