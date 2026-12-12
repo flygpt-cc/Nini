@@ -30,6 +30,7 @@ import type {
   ToolState,
   ToolPart,
 } from './types';
+import { bytesToBase64, MOCK_MEDIA_PATHS, mockMediaMeta, mockRawRead } from './mockMedia';
 
 const WORKSPACE = '/Users/example/demo/nini-app';
 const MOCK_SERVER_ID = 'srv_mock_01';
@@ -290,6 +291,12 @@ export class MockTransport implements Transport {
    * other demo screenshot keeps the flat, project-less sidebar it had.
    */
   private readonly withProjects: boolean;
+  /**
+   * `?mock=1&files.raw=off` / `?media.generate=off`：单独关掉一张能力位，用来
+   * 演示两条降级（「此服务不支持预览」/「未配置生成器」）。默认都在。
+   */
+  private readonly withFilesRaw: boolean;
+  private readonly withMediaGenerate: boolean;
   /** Demo project rows (`last_used DESC`), grown by `POST /api/workspaces`. */
   private projectRows: Record<string, unknown>[] = [];
   /** agentId → its own session log (60 rows, served in two pages). */
@@ -297,10 +304,22 @@ export class MockTransport implements Transport {
   /** `agentId:historySessionId` → imported Nini session id. */
   private readonly adoptedHistory = new Map<string, string>();
 
-  constructor(options: { agents?: boolean; agentHistory?: boolean; projects?: boolean } = {}) {
+  constructor(
+    options: {
+      agents?: boolean;
+      agentHistory?: boolean;
+      projects?: boolean;
+      /** `?files.raw=off` — advertise no `files.raw` (the degradation screenshot). */
+      filesRaw?: boolean;
+      /** `?media.generate=off` — advertise no `media.generate` (no 「生成」 entry). */
+      mediaGenerate?: boolean;
+    } = {},
+  ) {
     this.multiAgents = options.agents !== false;
     this.withAgentHistory = options.agentHistory !== false;
     this.withProjects = options.projects === true;
+    this.withFilesRaw = options.filesRaw !== false;
+    this.withMediaGenerate = options.mediaGenerate !== false;
     if (this.withProjects) {
       const stamp = new Date().toISOString();
       this.projectRows = [
@@ -371,6 +390,123 @@ export class MockTransport implements Transport {
 
     this.seedSubagents();
     this.seedShellJobs();
+    this.seedMedia();
+  }
+
+  /**
+   * T797 demo：一个作品（`nini-works/rainy-bookstore`）的媒体产物。
+   *
+   * 一条 assistant 消息里同时挂封面（image）、分镜（storyboard + 4 格）、配音
+   * （audio）、预告片（video）。四张卡走**同一条**真实渲染路径：`file` part 的
+   * `state.media` → `MediaArtifactPart` → `files.raw`（演示层是 `data:` URL，
+   * 字节来自 `mockMedia.ts`，Range 语义真实可切）。
+   */
+  private seedMedia(): void {
+    const sessionId = 'ses_demo_media';
+    const base = Date.now() - 90_000;
+    const at = (ms: number) => new Date(base + ms).toISOString();
+    this.sessions.set(sessionId, {
+      id: sessionId,
+      title: '雨夜书店 · 分镜与配音',
+      cwd: WORKSPACE,
+      model: 'claude-sonnet-4-6',
+      status: 'idle',
+      created_at: at(0),
+      updated_at: at(80_000),
+      ...(this.multiAgents ? { agent: 'alpha' } : {}),
+    });
+
+    const user = this.newMessage(sessionId, 'user', at(0));
+    this.addTextPart(user.id, '把第一章做成分镜 + 配音，顺手出一张封面和一支预告。');
+
+    const reply = this.newMessage(sessionId, 'assistant', at(60_000), 'completed');
+    this.messages.set(reply.id, { ...reply, usage: { input_tokens: 1_240, output_tokens: 520 } });
+    this.addTextPart(
+      reply.id,
+      '第 1 章的 4 格分镜、配音、封面和 2 秒预告都生成好了。点封面看大图，' +
+        '拖动进度条需要服务端支持 Range —— 不支持时只会显示进度，不能拖。',
+    );
+
+    const meta = (path: string) => mockMediaMeta(path);
+    const cover = meta(MOCK_MEDIA_PATHS.cover);
+    const episode = meta(MOCK_MEDIA_PATHS.episode);
+    const video = meta(MOCK_MEDIA_PATHS.video);
+
+    this.addMediaPart(reply.id, {
+      key: 'cover',
+      path: MOCK_MEDIA_PATHS.cover,
+      mime: cover?.mime ?? 'image/png',
+      media: {
+        kind: 'image',
+        title: '封面 · 雨夜书店',
+        path: MOCK_MEDIA_PATHS.cover,
+        mime: cover?.mime,
+        size: cover?.size ?? 0,
+        width: 576,
+        height: 324,
+      },
+    });
+    this.addMediaPart(reply.id, {
+      key: 'storyboard',
+      path: 'nini-works/rainy-bookstore/storyboard.json',
+      mime: 'application/json',
+      media: {
+        kind: 'storyboard',
+        title: '第 1 章分镜',
+        path: 'nini-works/rainy-bookstore/storyboard.json',
+        mime: 'application/json',
+        size: 2048,
+        panels: [
+          { id: 'panel-01', path: MOCK_MEDIA_PATHS.panels[0], caption: '雨夜来客' },
+          { id: 'panel-02', path: MOCK_MEDIA_PATHS.panels[1], caption: '旧书秘密' },
+          { id: 'panel-03', path: MOCK_MEDIA_PATHS.panels[2], caption: '最后一页是空白的' },
+          { id: 'panel-04', path: MOCK_MEDIA_PATHS.panels[3], caption: '他把店门又锁上了' },
+        ],
+      },
+    });
+    this.addMediaPart(reply.id, {
+      key: 'audio',
+      path: MOCK_MEDIA_PATHS.episode,
+      mime: episode?.mime ?? 'audio/wav',
+      media: {
+        kind: 'audio',
+        title: '第 1 章配音（2 秒样音）',
+        path: MOCK_MEDIA_PATHS.episode,
+        mime: episode?.mime,
+        size: episode?.size ?? 0,
+        duration_ms: 2000,
+      },
+    });
+    this.addMediaPart(reply.id, {
+      key: 'video',
+      path: MOCK_MEDIA_PATHS.video,
+      mime: video?.mime ?? 'video/mp4',
+      media: {
+        kind: 'video',
+        title: '预告片（2 秒）',
+        path: MOCK_MEDIA_PATHS.video,
+        mime: video?.mime,
+        size: video?.size ?? 0,
+        duration_ms: 2000,
+        poster: MOCK_MEDIA_PATHS.poster,
+      },
+    });
+  }
+
+  /** 一个 `file` part，`state.media` 就是媒体产物描述（T797 的线上形状）。 */
+  private addMediaPart(
+    messageId: string,
+    input: { key: string; path: string; mime: string; media: Record<string, unknown> },
+  ): void {
+    const part: Part = {
+      id: `prt_demo_media_${input.key}`,
+      message_id: messageId,
+      type: 'file',
+      path: input.path,
+      state: { mime: input.mime, media: input.media },
+    };
+    this.parts.set(part.id, part);
+    this.appendPartId(messageId, part.id);
   }
 
   /**
@@ -1153,6 +1289,9 @@ export class MockTransport implements Transport {
         capabilities: [
           'files',
           'files.search',
+          // T797 — 媒体：字节路由 + 生成器。两张位可以单独关（降级演示）。
+          ...(this.withFilesRaw ? ['files.raw'] : []),
+          ...(this.withMediaGenerate ? ['media.generate'] : []),
           'skills',
           'pty',
           'permissions',
@@ -1387,6 +1526,43 @@ export class MockTransport implements Transport {
       });
     }
 
+    /**
+     * T797 — `GET /api/files/raw`（媒体字节）。
+     *
+     * 真服务返回的是字节流 + `Accept-Ranges` + `ETag`；transport 只能传 JSON，
+     * 所以这里把字节装成 base64，配合 `status` / `content-range` / `accept-ranges`
+     * 一起回 —— `/api/files/raw` 的 200 / 206 / 416 语义在 `mockRawRead` 里是真的
+     * （不是写死的布偶）。`?range=off` 让 HEAD / GET 都不广告 Range，用来演示
+     * 「该服务不支持拖动」。
+     */
+    if (pathname === '/api/files/raw' && (method === 'GET' || method === 'HEAD')) {
+      if (!this.withFilesRaw) {
+        throw new NiniApiError(404, 'not_found', 'files.raw is not advertised');
+      }
+      const target = query.get('path') ?? '';
+      const range = query.get('range');
+      const read = mockRawRead(target, range);
+      const meta = mockMediaMeta(target);
+      const acceptRanges = query.get('range') === 'off' ? null : (meta?.acceptRanges ?? null);
+      if (method === 'HEAD') {
+        return ok({
+          status: read.status,
+          mime: meta?.mime ?? null,
+          size: meta?.size ?? 0,
+          etag: meta?.etag ?? null,
+          accept_ranges: acceptRanges,
+        });
+      }
+      return ok({
+        status: read.status,
+        mime: read.headers['content-type'] ?? null,
+        size: read.bytes.length,
+        etag: read.headers.etag ?? null,
+        accept_ranges: acceptRanges,
+        content_range: read.headers['content-range'] ?? null,
+        bytes_base64: read.status === 416 ? '' : bytesToBase64(read.bytes),
+      });
+    }
     if (method === 'GET' && pathname === '/api/files/tree') {
       const path = query.get('path') ?? '.';
       const depth = Number(query.get('depth') ?? '2');

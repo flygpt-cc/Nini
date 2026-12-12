@@ -1147,6 +1147,127 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '关闭图片',
     en: 'Close image',
   },
+  /* 媒体（T797）：图片 / 音频 / 视频 / 分镜。降级文案都在这里，组件里不写死。 */
+  'media.preview.unsupported': {
+    zh: '此服务不支持预览',
+    en: 'This service cannot preview files',
+  },
+  'media.preview.noRoute': {
+    zh: '这个连接没有字节通道（中继 / 演示），文件无法预览。',
+    en: 'This connection has no byte route (relay / demo), so the file cannot be previewed.',
+  },
+  'media.preview.serviceHint': {
+    zh: '当前服务没有 files.raw 能力位，只能显示文件信息。',
+    en: 'This service does not advertise files.raw, so only the file info is shown.',
+  },
+  'media.preview.missingPath': {
+    zh: '这条产物的路径不可用（没有路径，或不是工作区相对路径）',
+    en: 'This artifact has no usable path (missing, or not workspace-relative)',
+  },
+  'media.preview.unsupportedKind': {
+    zh: '这种媒体暂时不能预览',
+    en: 'This media kind cannot be previewed yet',
+  },
+  'media.generator.missing': {
+    zh: '未配置生成器',
+    en: 'No generator configured',
+  },
+  'media.image.failed': {
+    zh: '图片加载失败',
+    en: 'Image failed to load',
+  },
+  'media.image.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
+  'media.audio.loading': {
+    zh: '正在加载音频…',
+    en: 'Loading audio…',
+  },
+  'media.audio.seek': {
+    zh: '播放进度',
+    en: 'Playback position',
+  },
+  'media.audio.ended': {
+    zh: '播放结束',
+    en: 'Finished',
+  },
+  'media.audio.noDuration': {
+    zh: '长度未知',
+    en: 'Length unknown',
+  },
+  'media.audio.rangeUnknown': {
+    zh: '正在确认是否支持拖动…',
+    en: 'Checking whether seeking is supported…',
+  },
+  'media.audio.rangeUnsupported': {
+    zh: '该服务不支持拖动',
+    en: 'This service does not support seeking',
+  },
+  'media.audio.back': {
+    zh: '后退 15 秒',
+    en: 'Back 15 seconds',
+  },
+  'media.audio.forward': {
+    zh: '前进 15 秒',
+    en: 'Forward 15 seconds',
+  },
+  'media.audio.play': {
+    zh: '播放',
+    en: 'Play',
+  },
+  'media.audio.pause': {
+    zh: '暂停',
+    en: 'Pause',
+  },
+  'media.audio.speed': {
+    zh: '播放速度 {rate} 倍，点击切换',
+    en: 'Playback speed {rate}×, click to change',
+  },
+  'media.video.fullscreen': {
+    zh: '全屏',
+    en: 'Fullscreen',
+  },
+  'media.storyboard.title': {
+    zh: '分镜',
+    en: 'Storyboard',
+  },
+  'media.panel.alt': {
+    zh: '第 {index} 格 · {caption}',
+    en: 'Panel {index} · {caption}',
+  },
+  'media.panel.altPlain': {
+    zh: '第 {index} 格',
+    en: 'Panel {index}',
+  },
+  'media.error.notFound': {
+    zh: '文件不存在（404）',
+    en: 'The file is gone (404)',
+  },
+  'media.error.range': {
+    zh: '这个文件无法按区间读取',
+    en: 'This file cannot be read in ranges',
+  },
+  'media.error.decode': {
+    zh: '这个文件无法解码',
+    en: 'This file cannot be decoded',
+  },
+  'media.error.unknown': {
+    zh: '播放失败',
+    en: 'Playback failed',
+  },
+  'media.generate': {
+    zh: '生成',
+    en: 'Generate',
+  },
+  'media.generate.busy': {
+    zh: '生成中…',
+    en: 'Generating…',
+  },
+  'media.generate.failed': {
+    zh: '生成请求失败',
+    en: 'The generate request failed',
+  },
   'cmd.new.desc': {
     zh: '新建会话',
     en: 'New session',

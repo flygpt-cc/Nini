@@ -3945,8 +3945,14 @@ export const useStore = create<WebStore>()((set, get) => {
       const projects =
         typeof window !== 'undefined' &&
         new URLSearchParams(window.location.search).get('projects') === '1';
+      // T797 — `?mock=1&files.raw=off` / `&media.generate=off` 单独关掉一张能力位，
+      // 用来截两条降级（「此服务不支持预览」/「未配置生成器」）。默认都在。
+      const search =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const filesRaw = search?.get('files.raw') !== 'off';
+      const mediaGenerate = search?.get('media.generate') !== 'off';
       const client = NiniClient.fromTransport(
-        new MockTransport({ agents: !single, agentHistory, projects }),
+        new MockTransport({ agents: !single, agentHistory, projects, filesRaw, mediaGenerate }),
         'web',
       );
       await bootstrap(client, 'mock', null, {}, 'mock');

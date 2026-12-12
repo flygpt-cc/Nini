@@ -65,6 +65,8 @@ import {
   questionPosition,
 } from '../lib/question';
 import { loopFinishDivider, loopRoundDividers } from '../lib/loop';
+import { isMediaPart, mediaCaps } from '../lib/media';
+import { requestMediaGenerate } from '../lib/mediaRuntime';
 import { useLoopStore } from '../store/loop';
 import { outboundCopyKey } from '../store/outbound';
 import { useStore } from '../store/useStore';
@@ -75,6 +77,8 @@ import { CopyButton } from './CopyButton';
 import { downloadTurn, messageTurnDocument } from '../lib/messageExport';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
+import { MediaArtifactPart } from './MediaArtifactPart';
+import { MediaGenerateRow } from './MediaGenerateRow';
 import { PolicySummary } from './PolicySummary';
 import { QuestionCard } from './QuestionCard';
 import { QuestionDock } from './QuestionDock';
@@ -273,7 +277,11 @@ const PartView = memo(function PartView({
       if (!part.text || !part.text.trim()) return null;
       return <ReasoningMark partId={id} step={steps.get(id) ?? 0} />;
     case 'file':
-      return <ImageAttachment part={part} />;
+      // T797 — a `file` part carrying a media descriptor renders the media
+      // card (image / audio / video / storyboard); a plain attachment keeps the
+      // thumbnail path. `isMediaPart` is the single switch, so a part can never
+      // be painted by both renderers.
+      return isMediaPart(part) ? <MediaArtifactPart part={part} /> : <ImageAttachment part={part} />;
     default:
       return part.text && part.text.trim() ? <Markdown text={part.text} /> : null;
   }
@@ -531,6 +539,16 @@ const MessageRow = memo(function MessageRow({
     const ids = state.parts[id] ?? EMPTY_IDS;
     return messageCopyAction(ids.map((partId) => state.partById[partId]));
   });
+  /**
+   * T797 — 这条消息里有没有媒体产物。布尔选择器：一次 token delta 不会让整段
+   * 重绘，只有「有没有媒体」真的翻了才重绘。生成入口一条消息只画一个，
+   * 不按产物重复（同一回合生成的是一组素材，不是一个一个按钮）。
+   */
+  const hasMedia = useStore((state) => {
+    const ids = state.parts[id] ?? EMPTY_IDS;
+    return ids.some((partId) => isMediaPart(state.partById[partId] ?? null));
+  });
+  const capabilities = useStore((state) => state.server?.capabilities);
   if (!message) return null;
   const streaming = message.status === 'streaming';
   // No usage means no label: an engine notice (checkpoint / empty / tool-only)
@@ -603,6 +621,16 @@ const MessageRow = memo(function MessageRow({
           {partIds.map((partId) => (
             <PartView key={partId} id={partId} steps={steps} />
           ))}
+          {hasMedia && (
+            <MediaGenerateRow
+              caps={mediaCaps(capabilities)}
+              onGenerate={() =>
+                requestMediaGenerate(useStore.getState().transport?.transport ?? null, {
+                  sessionId: message.session,
+                })
+              }
+            />
+          )}
           {/* 「答到一半失败」：正文留着，失败补一行 —— 绝不用 error 块顶掉正文。 */}
           {message.data?.error && (
             <div
