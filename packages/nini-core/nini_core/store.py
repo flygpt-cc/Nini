@@ -35,7 +35,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import aiosqlite
 
-from ._compat import to_iso
+from ._compat import iso_now, to_iso
 from .errors import DuplicateEvent, PromptKeyConflict
 
 log = logging.getLogger("nini_core.store")
@@ -53,11 +53,12 @@ log = logging.getLogger("nini_core.store")
 # single-agent install ever writes. v9 adds the `/consolelog` history table. v10
 # adds the three `console_calls` telemetry columns (first-token / monotonic
 # duration / provider id) the model-flow panels read; every column is nullable
-# so the 1,032 v9 rows keep their meaning and read back as `NULL`. Migrations
-# are additive only: an existing v1..v10 database opens, gains the new
-# columns/tables/indexes and is stamped v11 without touching a single row (see
-# `_migrate`).
-SCHEMA_VERSION = 11
+# so the 1,032 v9 rows keep their meaning and read back as `NULL`. v12 adds
+# `session_workstate` (T807): the runtime-observed working-state ledger,
+# independent of `sessions.metadata.compaction`. Migrations are additive only:
+# an existing v1..v11 database opens, gains the new table and is stamped v12
+# without touching a single row (see `_migrate`).
+SCHEMA_VERSION = 12
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -328,6 +329,23 @@ _DDL_V11: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_questions_pending ON questions(status, session)",
 ]
 
+_DDL_V12: list[str] = [
+    # T807 — working-state ledger. One row per session; `state` is the five
+    # JSON arrays (`files/commands/dead_ends/facts/next`). Kept in its own table
+    # rather than `sessions.metadata` for two reasons: a ledger write is a
+    # single-row upsert (no read-modify-write of the compaction blob, so the
+    # two can never clobber each other), and `GET /api/sessions` does not
+    # grow the row with text it never renders. Additive: a database without
+    # the row is simply an empty ledger.
+    """
+    CREATE TABLE IF NOT EXISTS session_workstate (
+        session    TEXT PRIMARY KEY,
+        state      TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+    )
+    """,
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -340,6 +358,7 @@ MIGRATIONS: dict[int, list[str]] = {
     9: _DDL_V9,
     10: _DDL_V10,
     11: _DDL_V11,
+    12: _DDL_V12,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -1109,6 +1128,30 @@ def _search_like_pattern(query: str) -> str:
     return f"%{escaped}%"
 
 
+def _snippet_around(text: Any, needle: str, limit: int = 300) -> str:
+    """A short window around the first match (``limit`` chars, ellipses marked).
+
+    Used by `history_search`: the tool wants the *line* that answers "where did
+    I see this number", not a 4 000-character tool result replayed into the
+    request. A miss (should not happen; SQL already matched) falls back to the
+    head of the text.
+    """
+    body = str(text or "")
+    if limit <= 0 or len(body) <= limit:
+        return body
+    index = body.casefold().find(str(needle).casefold())
+    if index < 0:
+        return body[: max(limit - 1, 0)] + "…"
+    half = max(limit // 2, 1)
+    start = max(index - half, 0)
+    end = min(start + limit, len(body))
+    start = max(end - limit, 0)
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(body) else ""
+    room = max(limit - len(prefix) - len(suffix), 1)
+    return prefix + body[start : start + room].strip() + suffix
+
+
 def _merge_search_hits(rows: Iterable[Any], limit: int) -> tuple[list[dict[str, Any]], bool]:
     """Best row per message, in the order the SQL returned them.
 
@@ -1662,6 +1705,12 @@ class Store(Protocol):
 
     async def delete_session(self, session_id: str) -> None: ...
 
+    # working-state ledger (T807): one JSON object per session
+    # (`{files, commands, dead_ends, facts, next}`). `None` = never written.
+    async def get_workstate(self, session_id: str) -> dict[str, Any] | None: ...
+
+    async def save_workstate(self, session_id: str, state: dict[str, Any]) -> None: ...
+
     # subagents (contract §33)
     async def descendant_ids(self, session_id: str) -> list[str]: ...
 
@@ -1716,6 +1765,14 @@ class Store(Protocol):
     async def search_messages(
         self, query: str, limit: int = 20, *, cursor: SearchCursor | None = None
     ) -> dict[str, Any]: ...
+
+    # session-scoped transcript search (T807, `history_search` tool): best hits
+    # first over **one session only**, including rows before the compaction
+    # floor. Items are `{message_id, at, role, snippet}`; an empty list means
+    # "no match", never an error.
+    async def search_session_messages(
+        self, session_id: str, query: str, limit: int = 20
+    ) -> list[dict[str, Any]]: ...
 
     # newest-first search (`GET /api/search/recent`, T673): one keyset page on
     # the merge order `(messages.created_at DESC, messages.id ASC)` —
@@ -2903,6 +2960,88 @@ class SqliteStore:
             "cursor": next_cursor,
         }
 
+    async def search_session_messages(
+        self, session_id: str, query: str, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """Best matches of *query* in **one session**, including compacted rows (T807).
+
+        This is the `history_search` tool's whole backend. It is deliberately
+        simpler than :meth:`search_messages`: no cursor, no tiers, no cross-
+        session ranking — the model asks one question and wants a small list.
+        The FTS index is reused when it can answer (``len >= SEARCH_MIN_CHARS``);
+        shorter queries fall back to a LIKE scan, so a 1–2 character token still
+        finds its row. Rows are joined to ``messages`` for ``role``/``created_at``;
+        a message's best part stands for the message (de-duplicated), and the
+        returned snippet is at most 300 characters.
+
+        An empty list means "no row matched". A database without the search
+        index still answers from LIKE; there is no ``degraded`` flag because the
+        tool does not page and does not rank across sessions.
+        """
+        needle = str(query or "").strip()
+        if not needle or not session_id:
+            return []
+        capped = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
+        accepted = ("text", "reasoning") if self.index_reasoning else ("text",)
+        rows: list[Any] = []
+        if self.search_mode == "fts5" and len(needle) >= SEARCH_MIN_CHARS:
+            try:
+                rows = await self._search_rows(
+                    """
+                    SELECT p.message_id AS message_id,
+                           p.text AS body,
+                           m.role AS role,
+                           m.created_at AS created_at
+                      FROM search_parts_fts
+                      JOIN parts p ON p.rowid = search_parts_fts.rowid
+                      LEFT JOIN messages m ON m.id = p.message_id
+                     WHERE search_parts_fts MATCH ?1 AND p.session = ?2
+                     ORDER BY bm25(search_parts_fts), p.rowid
+                     LIMIT ?3
+                    """,
+                    (_search_phrase(needle), session_id, capped * 8),
+                )
+            except sqlite3.OperationalError as exc:
+                # Same policy as `search_messages`: one broken index entry costs
+                # this query its speed, not its answer.
+                log.warning("session search fts query failed (%s); falling back to LIKE", exc)
+                rows = []
+        if not rows:
+            placeholders = ",".join("?" for _ in accepted)
+            rows = await self._search_rows(
+                f"""
+                SELECT p.message_id AS message_id,
+                       p.text AS body,
+                       m.role AS role,
+                       m.created_at AS created_at
+                  FROM parts p
+                  LEFT JOIN messages m ON m.id = p.message_id
+                 WHERE p.session = ? AND p.type IN ({placeholders})
+                   AND p.text LIKE ? ESCAPE '\\'
+                 ORDER BY m.created_at DESC, p.rowid DESC
+                 LIMIT ?
+                """,
+                (session_id, *accepted, _search_like_pattern(needle), capped * 8),
+            )
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for row in rows:
+            message_id = str(row["message_id"] or "")
+            if not message_id or message_id in seen:
+                continue
+            seen.add(message_id)
+            items.append(
+                {
+                    "message_id": message_id,
+                    "at": row["created_at"],
+                    "role": row["role"] or "",
+                    "snippet": _snippet_around(row["body"], needle),
+                }
+            )
+            if len(items) >= capped:
+                break
+        return items
+
     async def search_recent(
         self,
         query: str,
@@ -3260,7 +3399,38 @@ class SqliteStore:
         # Idempotency ledger: a deleted session must not answer a later retry
         # with the message id of a row that no longer exists.
         await self.db.execute("DELETE FROM prompt_keys WHERE session=?", (session_id,))
+        await self.db.execute("DELETE FROM session_workstate WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+
+    # -- working-state ledger (T807) ---------------------------------------
+    async def get_workstate(self, session_id: str) -> dict[str, Any] | None:
+        """The stored ledger for *session_id*, or ``None`` when never written."""
+        cursor = await self.db.execute(
+            "SELECT state FROM session_workstate WHERE session=?", (session_id,)
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        raw = row[0]
+        if isinstance(raw, dict):
+            return raw
+        try:
+            value = json.loads(raw or "{}")
+        except (TypeError, ValueError):
+            log.warning("unreadable workstate blob for %s; treating it as empty", session_id)
+            return None
+        return value if isinstance(value, dict) else None
+
+    async def save_workstate(self, session_id: str, state: dict[str, Any]) -> None:
+        """Atomically upsert one session's ledger (single row, no read-modify-write)."""
+        await self.db.execute(
+            """
+            INSERT INTO session_workstate(session, state, updated_at) VALUES(?, ?, ?)
+            ON CONFLICT(session) DO UPDATE SET
+                state=excluded.state, updated_at=excluded.updated_at
+            """,
+            (session_id, json.dumps(state, ensure_ascii=False, default=str), iso_now()),
+        )
 
     # -- subagents (contract §33) -----------------------------------------
     async def descendant_ids(self, session_id: str) -> list[str]:
@@ -4350,6 +4520,8 @@ class MemoryStore:
         # on write exactly like the sqlite prune.
         self.console_calls: dict[str, dict[str, Any]] = {}
         self._console_order: list[str] = []
+        # Working-state ledger (T807), same row shape as `session_workstate`.
+        self.workstates: dict[str, dict[str, Any]] = {}
         self.opened = False
 
     async def open(self) -> None:
@@ -4488,6 +4660,14 @@ class MemoryStore:
         for target in [*self.descendant_ids_sync(session_id), session_id]:
             self._delete_session_rows(target)
 
+    # -- working-state ledger (T807) ---------------------------------------
+    async def get_workstate(self, session_id: str) -> dict[str, Any] | None:
+        state = self.workstates.get(session_id)
+        return dict(state) if state is not None else None
+
+    async def save_workstate(self, session_id: str, state: dict[str, Any]) -> None:
+        self.workstates[session_id] = json.loads(json.dumps(state, ensure_ascii=False, default=str))
+
     def descendant_ids_sync(self, session_id: str) -> list[str]:
         found: list[str] = []
         frontier = [session_id]
@@ -4507,6 +4687,7 @@ class MemoryStore:
     def _delete_session_rows(self, session_id: str) -> None:
         imported = self.sessions.get(session_id) or {}
         self.sessions.pop(session_id, None)
+        self.workstates.pop(session_id, None)
         for mid in [m["id"] for m in self.messages.values() if m.get("session") == session_id]:
             self.messages.pop(mid, None)
             self._message_order = [x for x in self._message_order if x != mid]
@@ -4874,6 +5055,42 @@ class MemoryStore:
             "restart_reason": restart_reason,
             "cursor": next_cursor,
         }
+
+    async def search_session_messages(
+        self, session_id: str, query: str, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """In-memory twin of :meth:`SqliteStore.search_session_messages` (T807)."""
+        needle = str(query or "").strip()
+        if not needle or not session_id:
+            return []
+        capped = max(1, min(int(limit or SEARCH_LIMIT_DEFAULT), SEARCH_LIMIT_MAX))
+        accepted = ("text", "reasoning") if self.index_reasoning else ("text",)
+        folded = needle.casefold()
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for part_id in reversed(self._part_order):
+            part = self.parts[part_id]
+            if part.get("session") != session_id or part.get("type") not in accepted:
+                continue
+            text = part.get("text")
+            if not isinstance(text, str) or folded not in text.casefold():
+                continue
+            message_id = str(part.get("message_id") or "")
+            if not message_id or message_id in seen:
+                continue
+            seen.add(message_id)
+            message = self.messages.get(message_id) or {}
+            items.append(
+                {
+                    "message_id": message_id,
+                    "at": message.get("created_at") or part.get("created_at"),
+                    "role": message.get("role") or "",
+                    "snippet": _snippet_around(text, needle),
+                }
+            )
+            if len(items) >= capped:
+                break
+        return items
 
     async def search_recent(
         self,

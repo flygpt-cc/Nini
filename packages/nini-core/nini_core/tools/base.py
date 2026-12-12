@@ -117,6 +117,17 @@ class ToolContext:
     #: ``for_read=True`` to :func:`resolve_path` consult this list, so the
     #: ``write``/``edit``/``bash`` paths keep asking exactly as before.
     readable_roots: tuple[Path, ...] = ()
+    #: The store this turn belongs to (T807). `history_search` reads the session
+    #: transcript through it — including rows the request window already
+    #: dropped. Typed ``Any`` for the same import-graph reason as ``subagents``:
+    #: ``tools`` sits at the bottom and must not import ``store``/``agent``.
+    #: ``None`` makes the tool answer an empty array rather than crash.
+    store: Any = None
+    #: Write channel into the session's working-state ledger (T807):
+    #: ``async (kind, text) -> bool`` returning ``True`` when the note was new.
+    #: ``None`` means no ledger is attached; `note` answers
+    #: ``workstate_unavailable`` instead of pretending it was stored.
+    workstate_note: Any = None
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).resolve()

@@ -65,7 +65,22 @@ from ._compat import build_permission_request, new_id, now
 
 log = logging.getLogger("nini_core.permission")
 
-DEFAULT_AUTO_ALLOW = frozenset({"read", "grep", "glob", "task", "question"})
+DEFAULT_AUTO_ALLOW = frozenset(
+    {
+        "read",
+        "grep",
+        "glob",
+        "task",
+        "question",
+        # T807: `note` writes local ledger metadata (not files/commands), so it
+        # must not need a dialog.
+        "note",
+        # T807: `history_search` is read-only, scoped to the current session, and
+        # its snippets are truncated in the tool; like read/grep it needs no
+        # per-call approval (an unattended subagent has no one to ask).
+        "history_search",
+    }
+)
 DEFAULT_TIMEOUT = 120.0
 
 SCOPES = frozenset({"once", "turn", "session"})

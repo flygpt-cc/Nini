@@ -193,7 +193,13 @@ async def test_read_output_and_meta_are_unchanged(small_workspace: Path) -> None
     full = await registry.execute("read", {"path": "pkg/a.py"}, ctx(small_workspace))
     assert full.ok is True
     assert full.output == "import os\nfoo = 1\n"  # byte-for-byte, final newline kept
-    assert full.meta == {"path": "pkg/a.py", "bytes": 18, "lines": 2, "returned_lines": 2}
+    assert full.meta == {
+        "path": "pkg/a.py",
+        "bytes": 18,
+        "lines": 2,
+        "returned_lines": 2,
+        "sha256_16": "6f1f685d31e4a63a",
+    }
 
     windowed = await registry.execute(
         "read", {"path": "lines.txt", "offset": 1, "limit": 2}, ctx(small_workspace)
@@ -205,6 +211,7 @@ async def test_read_output_and_meta_are_unchanged(small_workspace: Path) -> None
         "bytes": 8,
         "lines": 4,
         "returned_lines": 2,
+        "sha256_16": "cf2c7f63055d2e84",
     }
 
     truncated = await registry.execute(
