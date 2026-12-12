@@ -87,7 +87,21 @@ from .provider.base import (
 )
 from .providers import normalize_model_ref
 from .store import Store
-from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolContext, ToolRegistry
+from .tools import (
+    DEFAULT_BASH_TIMEOUT,
+    DEFAULT_MAX_OUTPUT,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
+from .workstate import (
+    add_note,
+    normalize_workstate,
+    observe_bash,
+    observe_change,
+    observe_read,
+    render_workstate,
+)
 
 log = logging.getLogger("nini_core.agent")
 
@@ -712,6 +726,20 @@ class Agent:
         # from `sessions.metadata` at the start of every turn and after every
         # compaction, so a restart (or another daemon) is picked up as well.
         self._compaction: dict[str, dict[str, Any] | None] = {}
+        # T807: the session's working-state ledger, cached for the same reason
+        # as `_compaction` (`_effective_system` is synchronous and runs on every
+        # request). Loaded from `session_workstate` at turn start; written by the
+        # tool hook and the `note` tool, then persisted immediately so a restart
+        # (or another daemon) sees the last observation.
+        self._workstate: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        # T807: the per-turn *snapshot* `_effective_system` renders. The ledger
+        # keeps changing while tools run (that is the point), but the system
+        # prompt belongs to the turn's provider prefix: mutating it mid-turn
+        # would invalidate the prompt cache for the whole history on every
+        # step (the invariant `test_turn_prefix_cache` / the ADR-0010 tail
+        # directive depend on). So observations are persisted immediately and
+        # snapshotted once at the turn boundary; the next turn sees them.
+        self._workstate_view: dict[str, dict[str, list[dict[str, Any]]]] = {}
         # One lock per session: two `/compact` calls must not each spend a model
         # call on the same transcript and then race to overwrite the floor.
         self._compact_locks: dict[str, asyncio.Lock] = {}
@@ -909,6 +937,17 @@ class Agent:
         summary = self._compaction_summary(session_id)
         if summary:
             parts.append(f"{COMPACTION_HEADER}\n\n{summary}")
+        # T807: the runtime-observed ledger is injected **after** the summary and
+        # before the turn's skills, so it survives compaction instead of being
+        # replaced by the model-written prose. An empty ledger adds nothing at
+        # all (the block is simply absent for a fresh session). The rendered
+        # text comes from the per-turn snapshot: observations update the live
+        # ledger (and the store) during the turn, but the system prompt itself
+        # stays fixed for the whole turn so the provider prefix cache keeps
+        # hitting; the next turn picks the new entries up at load time.
+        block = render_workstate(self._workstate_view.get(session_id) or {})
+        if block:
+            parts.append(block)
         extra = self._turn_system.get(session_id)
         if extra:
             parts.append(extra)
@@ -1266,6 +1305,8 @@ class Agent:
         self._console_log.pop(session_id, None)
         self._console_prefix.pop(session_id, None)
         self._compaction.pop(session_id, None)
+        self._workstate.pop(session_id, None)
+        self._workstate_view.pop(session_id, None)
         self._compact_locks.pop(session_id, None)
         self._compaction_floor_missing.discard(session_id)
         self._turn_system.pop(session_id, None)
@@ -1756,6 +1797,8 @@ class Agent:
         # `/compact` state is derived from the store, not owned by this process:
         # dropping the cache is enough (a stopped runtime never serves again).
         self._compaction.clear()
+        self._workstate.clear()
+        self._workstate_view.clear()
         self._compact_locks.clear()
         self._compaction_floor_missing.clear()
         # Design §6.4 rule 2: a stopping daemon settles every still-pending
@@ -1801,6 +1844,15 @@ class Agent:
             await self._load_compaction(session_id, session)
         except Exception:  # noqa: BLE001 - a bad metadata blob must not fail a turn
             log.debug("could not load compaction state for %s", session_id, exc_info=True)
+        # T807: refresh the ledger cache once per turn. A restart (or another
+        # daemon) is picked up here, exactly like the compaction state above.
+        try:
+            await self._load_workstate(session_id)
+            # Snapshot for `_effective_system`: the turn's system prompt stays
+            # byte-identical while observations stream into the live ledger.
+            self._workstate_view[session_id] = normalize_workstate(self._workstate.get(session_id))
+        except Exception:  # noqa: BLE001 - a bad ledger blob must not fail a turn
+            log.debug("could not load workstate for %s", session_id, exc_info=True)
         try:
             # Contract §29: turn.started comes after the user message and after
             # the session is visibly `running`, before the first model call.
@@ -2248,6 +2300,11 @@ class Agent:
             # undeliverable exactly where it mattered most: a subagent's dialog
             # has no one to answer it and is denied immediately.
             readable_roots=self._turn_readable.get(session_id, ()),
+            # T807: `history_search` reads this session's transcript through the
+            # store; `note` writes the working-state ledger. Both are optional
+            # capabilities the tools feature-detect (`None` answers honestly).
+            store=self.store,
+            workstate_note=lambda kind, text: self._note_workstate(session_id, kind, text),
         )
 
         # Contract §29: one "step" is one model round; tool-only turns are what
@@ -3677,6 +3734,100 @@ class Agent:
         summary = str((state or {}).get("summary") or "").strip()
         return summary or None
 
+    # -- working-state ledger (T807) ---------------------------------------
+    async def _load_workstate(self, session_id: str) -> dict[str, list[dict[str, Any]]]:
+        """Read this session's ledger into the cache (empty ledger if none)."""
+        try:
+            raw = await self.store.get_workstate(session_id)
+        except Exception:  # noqa: BLE001 - a read failure keeps the old cache
+            log.debug("could not read workstate for %s", session_id, exc_info=True)
+            return self._workstate.get(session_id) or normalize_workstate(None)
+        state = normalize_workstate(raw)
+        self._workstate[session_id] = state
+        return state
+
+    async def _note_workstate(self, session_id: str, kind: str, text: str) -> bool:
+        """`note` tool write path: add one conclusion and persist immediately."""
+        state = self._workstate.get(session_id)
+        if state is None:
+            state = await self._load_workstate(session_id)
+        added = add_note(state, kind, text, at=iso_now())
+        await self.store.save_workstate(session_id, state)
+        return added
+
+    async def _record_workstate(self, session_id: str, call: ToolCall, result: ToolResult) -> None:
+        """Runtime observation hook, run after every executed tool call.
+
+        This is the **automatic** half of the ledger: the model cannot forget
+        to record what it read or which command failed because the agent records
+        it from the tool's own structured result. Only metadata is kept — never
+        file content, never the full command output.
+
+        Placement: this runs after ``tools.execute`` returned (so ``meta`` is
+        final, including partial failures such as ``bash`` exiting non-zero) and
+        before ``_finish_tool_part``. A failing observation must not fail the
+        turn: the ledger is an aid, not a gate.
+        """
+        name = call.name
+        meta = result.meta or {}
+        try:
+            if name == "read" and result.ok and meta.get("path"):
+                state = self._workstate.get(session_id)
+                if state is None:
+                    state = await self._load_workstate(session_id)
+                observe_read(
+                    state,
+                    path=str(meta["path"]),
+                    at=iso_now(),
+                    lines=meta.get("lines"),
+                    bytes=meta.get("bytes"),
+                    sha256_16=meta.get("sha256_16"),
+                )
+                await self.store.save_workstate(session_id, state)
+            elif name in ("edit", "write") and result.ok and meta.get("path"):
+                state = self._workstate.get(session_id)
+                if state is None:
+                    state = await self._load_workstate(session_id)
+                if name == "edit":
+                    change = (
+                        f"{int(meta.get('old_chars') or 0)}→"
+                        f"{int(meta.get('new_chars') or 0)} 字符，"
+                        f"{int(meta.get('replacements') or 0)} 处"
+                    )
+                else:
+                    change = f"{int(meta.get('bytes') or 0)}B（{meta.get('kind') or 'written'}）"
+                observe_change(
+                    state,
+                    path=str(meta["path"]),
+                    op=name,
+                    at=iso_now(),
+                    change=change,
+                    bytes=meta.get("bytes"),
+                )
+                await self.store.save_workstate(session_id, state)
+            elif name == "bash" and "exit_code" in meta:
+                state = self._workstate.get(session_id)
+                if state is None:
+                    state = await self._load_workstate(session_id)
+                exit_code = int(meta.get("exit_code") or 0)
+                stderr_head = None
+                if exit_code != 0:
+                    for line in str(result.output or "").splitlines():
+                        if line.strip():
+                            stderr_head = line.strip()
+                            break
+                command = call.arguments.get("command") if isinstance(call.arguments, dict) else ""
+                observe_bash(
+                    state,
+                    argv=str(command or ""),
+                    exit_code=exit_code,
+                    at=iso_now(),
+                    stderr_head=stderr_head,
+                )
+                await self.store.save_workstate(session_id, state)
+        except Exception:  # noqa: BLE001 - observation never fails a turn
+            log.debug("could not record workstate for %s", session_id, exc_info=True)
+
     def compaction_info(self, session_id: str) -> dict[str, Any] | None:
         """Public view of the compaction state (no summary text).
 
@@ -4095,6 +4246,10 @@ class Agent:
             return
 
         result = await self.tools.execute(call.name, call.arguments, ctx)
+        # T807: automatic ledger observation, from the tool's own structured
+        # result (never from the model's write-up). Runs for failures too, so a
+        # non-zero `bash` exit is remembered as a dead end rather than retried.
+        await self._record_workstate(session_id, call, result)
         status = "completed" if result.ok else "error"
         if result.ok:
             # `/loop` progress signal: a round made progress when at least one

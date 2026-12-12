@@ -19,6 +19,8 @@ from .bash import BashTool
 from .edit import EditTool
 from .glob import GlobTool
 from .grep import GrepTool
+from .history_search import HistorySearchTool
+from .note import NoteTool
 from .question import QuestionTool
 from .read import ReadTool
 from .task import TaskTool
@@ -29,6 +31,8 @@ __all__ = [
     "EditTool",
     "GlobTool",
     "GrepTool",
+    "HistorySearchTool",
+    "NoteTool",
     "QuestionTool",
     "ReadTool",
     "TaskTool",
@@ -59,6 +63,8 @@ def default_tools() -> list[Tool]:
         GlobTool(),
         QuestionTool(),
         TaskTool(),
+        NoteTool(),
+        HistorySearchTool(),
     ]
 
 

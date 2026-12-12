@@ -49,7 +49,14 @@ class EditTool(Tool):
         return ToolResult(
             ok=True,
             output=f"replaced {replaced} occurrence(s) in {rel}",
-            meta={"path": rel, "kind": "modified", "replacements": replaced},
+            meta={
+                "path": rel,
+                "kind": "modified",
+                "replacements": replaced,
+                # T807: a content-free summary for the working-state ledger.
+                "old_chars": len(old),
+                "new_chars": len(new),
+            },
         )
 
 

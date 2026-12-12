@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,10 @@ def read_file(
             "bytes": len(data),
             "lines": len(lines),
             "returned_lines": len(window),
+            # T807: the working-state ledger keeps a short content fingerprint
+            # (never the content). Computed here because the bytes are already
+            # in memory — hashing again at the hook would double the read I/O.
+            "sha256_16": hashlib.sha256(data).hexdigest()[:16],
         },
     )
 

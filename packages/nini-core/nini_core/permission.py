@@ -65,7 +65,7 @@ from ._compat import build_permission_request, new_id, now
 
 log = logging.getLogger("nini_core.permission")
 
-DEFAULT_AUTO_ALLOW = frozenset({"read", "grep", "glob", "task", "question"})
+DEFAULT_AUTO_ALLOW = frozenset({"read", "grep", "glob", "task", "question", "note"})
 DEFAULT_TIMEOUT = 120.0
 
 SCOPES = frozenset({"once", "turn", "session"})
