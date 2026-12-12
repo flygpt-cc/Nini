@@ -239,6 +239,12 @@ def _is_subagent(session: Any) -> bool:
 
 
 SNAPSHOT_LIMIT = 1000
+# How much history one read may pull. One row *past* the serving window is what
+# makes truncation provable instead of a guess: asking for 1001 tells "this
+# session has exactly 1000 messages" (1000 rows back) apart from "the window is
+# the first 1000 of ≥1001" (1001 rows back). Without that extra row both reads
+# answer 1000 and the route had no way not to claim the history was complete.
+HISTORY_READ_LIMIT = SNAPSHOT_LIMIT + 1
 # History paging (`GET /sessions/{id}/messages`). A caller that omits `limit`
 # keeps the pre-pagination default (200 messages, the old behaviour); a caller
 # that pages asks for its own page size, capped at the same window the snapshot
@@ -247,29 +253,38 @@ MESSAGES_DEFAULT_LIMIT = 200
 MESSAGE_PAGE_MAX = 1000
 
 
-def _message_window(messages: list[Message], window: int = SNAPSHOT_LIMIT) -> list[Message]:
-    """Last ``window`` messages, oldest first.
+def _message_window(messages: list[Message]) -> tuple[list[Message], int]:
+    """Split one history read into the serving window and what it dropped.
 
-    Every history read — snapshot and paged list — walks this same window, so a
-    `seq` handed out by one route resumes correctly in the other. Sessions longer
-    than the window keep the newest messages (unchanged snapshot behaviour).
+    Returns ``(window, dropped)``: the last `SNAPSHOT_LIMIT` messages, oldest
+    first, and how many older rows this *read* handed back but this response will
+    not carry. `dropped` is the window's 0-based offset inside the read, so the
+    routes number the window ``seq = dropped + index + 1`` — one numbering scale
+    shared by `/snapshot` and `/messages` (a cursor from one resumes in the
+    other), and never `1` when the read itself was truncated.
+
+    `dropped > 0` therefore means "this response is not the whole history", which
+    is exactly what the additive `truncated` field reports.
     """
-    return messages[-window:] if len(messages) > window else list(messages)
+    if len(messages) > SNAPSHOT_LIMIT:
+        return list(messages[-SNAPSHOT_LIMIT:]), len(messages) - SNAPSHOT_LIMIT
+    return list(messages), 0
 
 
-def _page_cursor(messages: list[Message], before: str | int | None) -> int:
+def _page_cursor(messages: list[Message], before: str | int | None, base: int = 0) -> int:
     """Index of the page boundary for `before` (`<seq>` or `<message_id>`).
 
-    `seq` is the 1-based ordinal inside the window (see `_paged`), so the value
-    an earlier page reported as `oldest_seq` round-trips. An unknown cursor
-    yields an empty page rather than a 422: a client that kept a cursor across a
-    session rewrite should stop, not crash.
+    `seq` is the 1-based ordinal this route hands out (see `_paged`); it starts at
+    ``base + 1`` for a truncated read, so a numeric cursor is shifted back by
+    `base` before it is used as a list index. An unknown or out-of-window cursor
+    yields an empty/clamped page rather than a 422: a client that kept a cursor
+    across a session rewrite should stop, not crash.
     """
     if before is None or before == "":
         return len(messages)
     token = str(before).strip()
     if token.isdigit():
-        return max(0, min(int(token) - 1, len(messages)))
+        return max(0, min(int(token) - 1 - base, len(messages)))
     for index, message in enumerate(messages):
         if message.id == token:
             return index
@@ -277,19 +292,29 @@ def _page_cursor(messages: list[Message], before: str | int | None) -> int:
 
 
 def _paged(
-    messages: list[Message], limit: int, before: str | int | None = None
+    messages: list[Message],
+    limit: int,
+    before: str | int | None = None,
+    *,
+    base: int = 0,
+    truncated: bool = False,
 ) -> tuple[list[Message], bool, int | None, int]:
     """Slice an ascending window into one page.
 
     Returns `(page, has_more, oldest_seq, start)`. `oldest_seq` is the seq of the
-    first item in the page (1-based ordinal in the window), `None` for an empty
-    page; `has_more` says whether older messages exist before `start`.
+    first item in the page (``base + start + 1``), `None` for an empty page.
+
+    `has_more` says whether *older* messages are reachable: either more rows are
+    left inside the window (`start > 0`), or the page already reaches the window's
+    head while the read itself was `truncated` — older messages exist, this route
+    just cannot reach them. An empty page is always `has_more=False`, so "load
+    older" cannot spin on a dead cursor.
     """
-    end = _page_cursor(messages, before)
+    end = _page_cursor(messages, before, base)
     start = max(0, end - limit)
     page = messages[start:end]
-    has_more = start > 0
-    oldest_seq = start + 1 if page else None
+    has_more = start > 0 or (truncated and bool(page) and start == 0)
+    oldest_seq = base + start + 1 if page else None
     return page, has_more, oldest_seq, start
 
 
@@ -298,6 +323,104 @@ def _dump_page_item(message: Message, seq: int) -> dict[str, Any]:
     payload = dump(message)
     payload["seq"] = seq
     return payload
+
+
+def _as_messages(items: Any) -> list[Message]:
+    """Coerce a runtime's message rows (models or wire dicts) to `Message`."""
+    return [
+        item if isinstance(item, Message) else Message.model_validate(_as_dict(item))
+        for item in items or []
+    ]
+
+
+def _accepts_before(func: Any) -> bool:
+    """True when `list_messages` names a `before` cursor of its own.
+
+    A bare ``**kwargs`` is deliberately *not* enough. A proxy that swallows the
+    cursor and answers with the newest window still looks successful, and the
+    route would then serve a page the runtime never sliced — the very "silently
+    truncated" failure this paging exists to stop. An undeclared cursor is
+    treated as absent, so the answer says `truncated` instead of guessing.
+
+    Not cached: an adapter proxy hands out a fresh bound method per request, so
+    caching by callable would grow without bound (same reason as `_hook_accepts`).
+    """
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return False
+    return "before" in params
+
+
+async def _forwarded_page(
+    runtime: Runtime, session_id: str, page_limit: int, before: str | None
+) -> dict[str, Any] | None:
+    """One page taken straight from a runtime that owns the `before` cursor.
+
+    Such a runtime answers `{items, has_more, oldest_seq}` (the ACP
+    `messages.list` shape), so its own numbering is authoritative and there is
+    nothing left to window or renumber: every message of the session is
+    reachable, which is why this page is never `truncated` (unless the runtime
+    itself says so — e.g. an agent whose transcript cache dropped its head).
+
+    `None` means "no cursor support here" (no `before` at all, a bare list, or a
+    mapping without the paging keys) and the caller falls back to the local
+    window.
+    """
+    fn = runtime.list_messages
+    if not _accepts_before(fn):
+        return None
+    kwargs: dict[str, Any] = {"limit": page_limit}
+    if before not in (None, ""):
+        kwargs["before"] = before
+    raw = await fn(session_id, **kwargs)  # type: ignore[call-arg]
+    if not isinstance(raw, Mapping):
+        return None
+    if not {"items", "has_more", "oldest_seq"} <= set(raw):
+        return None
+    items = _as_messages(raw.get("items"))
+    oldest = raw.get("oldest_seq")
+    if items and not isinstance(oldest, int):
+        return None  # rows without their seq: no cursor to hand back, don't guess
+    start = (int(oldest) - 1) if isinstance(oldest, int) else 0
+    return {
+        "items": [
+            _dump_page_item(message, start + index + 1) for index, message in enumerate(items)
+        ],
+        "has_more": bool(raw.get("has_more")),
+        "oldest_seq": int(oldest) if isinstance(oldest, int) else None,
+        "truncated": bool(raw.get("truncated", False)),
+    }
+
+
+async def _history_page(
+    runtime: Runtime, session_id: str, page_limit: int, before: str | None
+) -> dict[str, Any]:
+    """One page of history, with the truncation actually disclosed.
+
+    Prefer the runtime's own cursor (`_forwarded_page`); otherwise read one row
+    past the serving window and page locally, saying `truncated` when older
+    messages exist that this route cannot reach.
+    """
+    forwarded = await _forwarded_page(runtime, session_id, page_limit, before)
+    if forwarded is not None:
+        return forwarded
+    raw = await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
+    if isinstance(raw, Mapping):  # a paged-shape answer from a runtime with no cursor
+        raw = raw.get("items") or []
+    window, dropped = _message_window(_as_messages(raw))
+    page, has_more, oldest_seq, start = _paged(
+        window, page_limit, before, base=dropped, truncated=dropped > 0
+    )
+    return {
+        "items": [
+            _dump_page_item(message, dropped + start + index + 1)
+            for index, message in enumerate(page)
+        ],
+        "has_more": has_more,
+        "oldest_seq": oldest_seq,
+        "truncated": dropped > 0,
+    }
 
 
 async def _resolve_permission(
@@ -799,7 +922,16 @@ def _coerce_snapshot(raw: Any) -> tuple[Any, list[Any]] | None:
 
 
 async def _snapshot_state(runtime: Runtime, session_id: str) -> tuple[Any, list[Any]]:
-    """Prefer `runtime.snapshot()`; degrade to `list_messages` when absent (v1.1)."""
+    """Prefer `runtime.snapshot()`; degrade to `list_messages` when absent (v1.1).
+
+    A snapshot that comes back as large as the serving window proves nothing: the
+    core runtime caps its own snapshot at the same `SNAPSHOT_LIMIT`, so "1000
+    rows" cannot be told apart from "the first 1000 of 3000". In that case the
+    message list is re-read one row past the window (`HISTORY_READ_LIMIT`) — the
+    *extra* row, present or absent, is what makes truncation provable instead of
+    a guess. Sessions that fit the window keep their snapshot list and pay
+    nothing extra.
+    """
     snapshot = getattr(runtime, "snapshot", None)
     if callable(snapshot):
         try:
@@ -813,9 +945,12 @@ async def _snapshot_state(runtime: Runtime, session_id: str) -> tuple[Any, list[
             raw = None
         coerced = _coerce_snapshot(raw) if raw is not None else None
         if coerced is not None:
-            return coerced
+            session, messages = coerced
+            if len(messages) < SNAPSHOT_LIMIT:
+                return session, messages
+            return session, await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
     session = await _session_or_404(runtime, session_id)
-    messages = await runtime.list_messages(session_id, limit=SNAPSHOT_LIMIT)
+    messages = await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
     return session, messages
 
 
@@ -2293,23 +2428,25 @@ async def list_messages(
     * `before` also accepts a `message_id`.
     * No `limit` → the pre-pagination default (200), so old clients are unaffected.
 
-    Ordering and event semantics are untouched: this is a read-only REST view.
+    `truncated` (additive, bool) says whether this answer covers the *whole*
+    session. It is `true` when older messages exist that this route cannot hand
+    out — the serving window (`SNAPSHOT_LIMIT`) or an agent-side cap ended the
+    read — and `false` when `has_more` alone explains it (page back with
+    `before`). A runtime that owns a `before` cursor of its own (ACP bridge) is
+    read straight through, so it pages to the first message and reports
+    `truncated: false`; a runtime without one (core, adapter v1) is windowed
+    locally, and its window edge is reported as `truncated: true` with
+    `has_more: true` — never as "the history starts here".
+
+    Ordering and event semantics are untouched: this is a read-only REST view, and
+    `last_seq` is not involved.
     """
-    await _session_or_404(runtime_of(request), session_id)
-    window = _message_window(
-        await runtime_of(request).list_messages(session_id, limit=SNAPSHOT_LIMIT)
-    )
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
     page_limit = (
         MESSAGES_DEFAULT_LIMIT if limit is None else max(1, min(int(limit), MESSAGE_PAGE_MAX))
     )
-    page, has_more, oldest_seq, start = _paged(window, page_limit, before)
-    return {
-        "items": [
-            _dump_page_item(message, start + index + 1) for index, message in enumerate(page)
-        ],
-        "has_more": has_more,
-        "oldest_seq": oldest_seq,
-    }
+    return await _history_page(runtime, session_id, page_limit, before)
 
 
 @router.get("/sessions/{session_id}/snapshot")
@@ -2324,25 +2461,31 @@ async def session_snapshot(
     `?limit=50` returns only the newest 50 messages and says `has_more` /
     `oldest_seq`, which is what makes "open at the latest message" cheap for a
     long session. `last_seq` is unaffected.
+
+    `truncated` (additive, bool) says whether these messages are the whole
+    session; without a limit the read still stops at `SNAPSHOT_LIMIT`, so a long
+    session answers `truncated: true` and `oldest_seq` points at the oldest row it
+    actually carries instead of claiming `1`.
     """
     state = request.app.state
     last_seq = state.stream.seq
     session, messages = await _snapshot_state(state.runtime, session_id)
-    window = _message_window(messages)
-    if limit is None:
-        page, has_more, oldest_seq, start = window, False, (1 if window else None), 0
-    else:
-        page, has_more, oldest_seq, start = _paged(
-            window, max(1, min(int(limit), MESSAGE_PAGE_MAX))
-        )
+    window, dropped = _message_window(_as_messages(messages))
+    truncated = dropped > 0
+    page_limit = len(window) if limit is None else max(1, min(int(limit), MESSAGE_PAGE_MAX))
+    page, has_more, oldest_seq, start = _paged(
+        window, page_limit, base=dropped, truncated=truncated
+    )
     return {
         "session": _dump_session(state.runtime, session),
         "messages": [
-            _dump_page_item(message, start + index + 1) for index, message in enumerate(page)
+            _dump_page_item(message, dropped + start + index + 1)
+            for index, message in enumerate(page)
         ],
         "last_seq": last_seq,
         "has_more": has_more,
         "oldest_seq": oldest_seq,
+        "truncated": truncated,
     }
 
 

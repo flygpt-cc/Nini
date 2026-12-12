@@ -130,7 +130,7 @@ def test_messages_empty_session(client: TestClient, app) -> None:
 
     body = client.get(f"/api/sessions/{session_id}/messages?limit=50").json()
 
-    assert body == {"items": [], "has_more": False, "oldest_seq": None}
+    assert body == {"items": [], "has_more": False, "oldest_seq": None, "truncated": False}
 
 
 def test_messages_unknown_session_is_404(client: TestClient) -> None:
