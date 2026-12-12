@@ -170,6 +170,35 @@ export function agentClassMapOf(
   return { nonCore };
 }
 
+/**
+ * T749 — is the **project filter** meaningful for this agent?
+ *
+ * Adopted ACP sessions (OpenCode) are imported mirrors: `projects_backfill.py`
+ * deliberately keeps them *outside every project view*, so
+ * `?agent=opencode&project=<any>` is always 0 rows even though `?agent=opencode`
+ * alone returns all of them. The session list must therefore drop `project=`
+ * for such an agent — this is the single predicate for both the request layer
+ * (`sessions/projects.ts` through its deps) and the picker's copy.
+ *
+ * Keeps today's behaviour whenever the answer is not *certainly* no:
+ *   - no `/api/agents` (unknown directory) → `true`, keep `project=`;
+ *   - 所有 agent (`agentId === null`) → `true`: the service's own mixed list
+ *     still uses the project view for core sessions;
+ *   - an id that left the catalogue → `true` (a stale pick is not a licence to
+ *     change the request);
+ *   - a row without `transport` (old bridge) → `true`, exactly like
+ *     {@link agentClassMapOf}, which only classifies explicit non-`core` rows.
+ */
+export function projectScopeApplies(
+  catalogue: AgentCatalogue | null,
+  agentId: string | null,
+): boolean {
+  if (!agentId) return true;
+  const classes = agentClassMapOf(catalogue);
+  if (!classes) return true;
+  return !classes.nonCore.has(agentId);
+}
+
 /** `session.agent` is opaque on older rows. */
 export function sessionAgentId(session: unknown): string | null {
   const value = rec(session).agent;

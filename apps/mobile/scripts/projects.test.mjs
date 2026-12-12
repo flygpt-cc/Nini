@@ -48,6 +48,12 @@ const {
   sessionsPath,
 } = await import(pathToFileURL(path.join(srcDir, 'sessions', 'projects.ts')).href);
 
+// T749: the same directory rule the store hands to the scope (`transport !==
+// 'core'`), plus the UI's own copy of it.
+const { parseAgents, projectScopeApplies } = await import(
+  pathToFileURL(path.join(srcDir, 'agents', 'agents.ts')).href
+);
+
 const session = (id, extra = {}) => ({
   id,
   title: id,
@@ -92,7 +98,14 @@ function memoryStorage(seed) {
  * A scope wired to recorders. `pages` answers `loadPage` in order; an entry may
  * be a function `(query) => page` or an Error instance to reject with.
  */
-function harness({ capable = true, projects = [], pages = [], storage = memoryStorage() } = {}) {
+function harness({
+  capable = true,
+  projects = [],
+  pages = [],
+  storage = memoryStorage(),
+  agent,
+  isProjectScopedAgent,
+} = {}) {
   const calls = { projects: 0, pages: [] };
   const events = { onProjects: [], selection: [], resets: 0, pages: [], hasMore: [], gone: [] };
   const upcoming = [...pages];
@@ -110,6 +123,18 @@ function harness({ capable = true, projects = [], pages = [], storage = memorySt
       return typeof next === 'function' ? next(query) : next;
     },
     storage,
+    // T749: the non-core (project-less) agent directory. `agent` is a mutable
+    // holder (`{ current }`): the store owns the pick, `onAgentSelection` writes
+    // it back exactly like `setSessionAgentFilterValue` does. Absent = unknown.
+    ...(agent
+      ? {
+          agentId: () => agent.current,
+          onAgentSelection: (next) => {
+            agent.current = next;
+          },
+        }
+      : {}),
+    ...(isProjectScopedAgent ? { isProjectScopedAgent } : {}),
     onProjects: (rows) => events.onProjects.push(rows),
     onSelection: (id) => events.selection.push(id),
     onReset: () => {
@@ -520,4 +545,138 @@ test('parseSessionsPage：bare array / has_more without cursor / 缺 pinned 都�
   assert.equal(withPinned.hasMore, true);
   assert.equal(withPinned.nextBefore, 'n1');
   assert.equal(parseSessionsPage({ items: [session('a')] }).pinned, undefined);
+});
+
+/* ------------------------------------- 9. T749: 非 core agent 不按项目归档 */
+
+/**
+ * The reported bug: `?agent=opencode&project=<any>` is **0 rows** on the
+ * service (an adopted OpenCode session is deliberately outside every project
+ * view, `projects_backfill.py`), while `?agent=opencode` alone is 183. Picking
+ * OpenCode after a project was picked therefore showed an empty list.
+ *
+ * The fix lives in the request layer: an agent the directory says is *not*
+ * project-scoped drops `project=` from this request only. The pick stays
+ * persisted and comes back with a core agent.
+ */
+const NON_CORE = (agentId) => agentId !== 'opencode';
+
+test('T749 非 core agent：请求不带 project、仍带 agent，选中的项目不丢', async () => {
+  const agent = { current: null };
+  const { scope, calls, events } = harness({
+    projects: PROJECT_ROWS,
+    pages: [
+      page([session('s1')]), // start (全部项目, no agent)
+      page([session('s1')]), // select p1
+      page([session('o1')], 'cur:opencode'), // selectAgent opencode (paging cursor)
+      page([session('o0')]), // more
+    ],
+    agent,
+    isProjectScopedAgent: NON_CORE,
+  });
+
+  await scope.start();
+  await scope.select('p1');
+  assert.equal(calls.pages.at(-1).project, 'p1', 'a core/mixed scope still filters by project');
+
+  const asks = calls.pages.length;
+  await scope.selectAgent('opencode');
+  assert.equal(agent.current, 'opencode', 'the store owns the pick');
+  assert.equal(calls.pages.length, asks + 1, 'a switch is exactly one new first page');
+  const last = calls.pages.at(-1);
+  assert.equal(last.project, null, 'no project= for an agent that is not project-scoped');
+  assert.equal(last.agent, 'opencode', 'agent= is still carried');
+  assert.equal(last.before, null, 'the switch resets the cursor');
+  assert.equal(
+    sessionsPath(last.limit, last.before, last.project, last.agent),
+    '/api/sessions?limit=30&agent=opencode',
+    'the wire URL carries no project=',
+  );
+
+  // The persisted pick is untouched — only the *effective* scope became null.
+  assert.equal(scope.selectedId, 'p1', 'the pick survives the switch');
+  assert.equal(scope.projectId, null, 'the effective scope is 全部项目');
+  assert.equal(events.selection.at(-1), null, 'the UI is told the effective value');
+  assert.equal(events.resets, 2, 'one clear per switch (p1 → opencode)');
+
+  // Paging keeps the same (project-less) filter and the switched agent.
+  await scope.more();
+  assert.equal(calls.pages.at(-1).before, 'cur:opencode');
+  assert.equal(calls.pages.at(-1).project, null);
+  assert.equal(calls.pages.at(-1).agent, 'opencode');
+});
+
+test('T749 切回 core agent：项目过滤恢复成原来的 id', async () => {
+  const agent = { current: null };
+  const { scope, calls, events } = harness({
+    projects: PROJECT_ROWS,
+    pages: [
+      page([]), // start
+      page([session('s1')]), // select p1
+      page([session('o1')]), // opencode: unscoped
+      page([session('s1')]), // back to nini: scoped again
+      page([session('s1')]), // 所有 agent: the project still applies
+    ],
+    agent,
+    isProjectScopedAgent: NON_CORE,
+  });
+
+  await scope.start();
+  await scope.select('p1');
+  await scope.selectAgent('opencode');
+  assert.equal(calls.pages.at(-1).project, null);
+  assert.equal(scope.selectedId, 'p1');
+
+  await scope.selectAgent('nini');
+  assert.equal(calls.pages.at(-1).project, 'p1', 'the original pick comes back');
+  assert.equal(calls.pages.at(-1).agent, 'nini');
+  assert.equal(calls.pages.at(-1).before, null);
+  assert.equal(scope.selectedId, 'p1');
+  assert.equal(scope.projectId, 'p1');
+  assert.equal(events.selection.at(-1), 'p1');
+
+  // 所有 agent (`null`) keeps the server semantics: the project filter applies.
+  await scope.selectAgent(null);
+  assert.equal(agent.current, null);
+  assert.equal(calls.pages.at(-1).project, 'p1', 'agent=null keeps the project filter');
+  assert.equal('agent' in calls.pages.at(-1), false, 'and no agent= either');
+});
+
+test('T749 目录未知：没有 isProjectScopedAgent 时维持现状（继续带 project）', async () => {
+  // An older daemon has no `/api/agents`: the store cannot classify the agent,
+  // so guessing "not project-scoped" would change the request for no reason.
+  const agent = { current: null };
+  const { scope, calls } = harness({
+    projects: PROJECT_ROWS,
+    pages: [page([]), page([]), page([])],
+    agent,
+    // no isProjectScopedAgent
+  });
+
+  await scope.start();
+  await scope.select('p1');
+  assert.equal(calls.pages.at(-1).project, 'p1');
+
+  await scope.selectAgent('opencode');
+  assert.equal(calls.pages.at(-1).project, 'p1', "unknown directory ⇒ today's behaviour");
+  assert.equal(calls.pages.at(-1).agent, 'opencode');
+});
+
+test('T749 UI 判定：只有确定的非 core agent 才隐藏项目过滤', () => {
+  const catalogue = parseAgents({
+    items: [
+      { id: 'nini', name: 'Nini', transport: 'core', default: true },
+      { id: 'opencode', name: 'OpenCode', transport: 'stdio' },
+    ],
+    default: 'nini',
+  });
+  assert.equal(projectScopeApplies(catalogue, 'opencode'), false);
+  assert.equal(projectScopeApplies(catalogue, 'nini'), true);
+  assert.equal(projectScopeApplies(catalogue, null), true, '所有 agent keeps server semantics');
+  assert.equal(projectScopeApplies(null, 'opencode'), true, 'unknown directory ⇒ unchanged');
+  assert.equal(projectScopeApplies(catalogue, 'gone'), true, 'a stale id ⇒ unchanged');
+  // A row without `transport` is not a non-core classification (same rule as
+  // `agentClassMapOf`): old bridges must keep the project filter.
+  const noTransport = parseAgents({ items: [{ id: 'acp', name: 'ACP' }] });
+  assert.equal(projectScopeApplies(noTransport, 'acp'), true);
 });

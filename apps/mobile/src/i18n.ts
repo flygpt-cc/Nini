@@ -2021,6 +2021,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '项目筛选：{name}',
     en: 'Project filter: {name}',
   },
+  /* T749: an agent whose sessions are not archived per project (OpenCode). */
+  'mobile.projects.notScopedHint': {
+    zh: '该 agent 的会话不按项目归档，列表里显示的就是它的全部会话；切回主引擎后仍会按原来的项目筛选',
+    en: "This agent's sessions are not archived by project, so the list shows all of them. Switching back to the primary engine restores your project filter",
+  },
   /* The picker groups 有会话 first; empty projects fold behind 无会话 (N). */
   'mobile.projects.group.withSessions': {
     zh: '有会话',

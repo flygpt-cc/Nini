@@ -455,6 +455,17 @@ export interface ProjectScopeDeps {
    * request stays exactly the SDK's (no `?agent=`).
    */
   agentId?(): string | null;
+  /**
+   * T749 — does the project filter apply to this agent? (`false` = drop
+   * `project=` from the request while keeping the pick.)
+   *
+   * An adopted ACP agent (OpenCode) keeps its sessions *outside* every project
+   * view, so `?project=` would empty the list. The store answers from
+   * `/api/agents` (`transport !== 'core'`, see `agents.projectScopeApplies`).
+   * **Absent ⇒ `true`**: without the directory the request must not change
+   * (an older daemon must keep today's exact URL).
+   */
+  isProjectScopedAgent?(agentId: string | null): boolean;
   /** The (re)loaded project rows — the filter sheet's data. */
   onProjects?(projects: ProjectInfo[]): void;
   /** The effective scope changed (`null` = 全部项目). */
@@ -538,10 +549,27 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
   let listsScope: string | null = null;
 
   const capable = (): boolean => deps.isCapable() === true;
-  /** What a request may carry: nothing at all on a daemon without the bit. */
-  const scopeId = (): string | null => (capable() ? picked : null);
   /** The agent filter the wire may carry (`null` on a daemon without agents). */
   const agentScope = (): string | null => deps.agentId?.() ?? null;
+  /**
+   * T749: may this agent's request carry `project=`?
+   *
+   * Unknown directory (dep absent) ⇒ `true`, i.e. the request stays what it
+   * was. Only an explicit `false` drops the filter.
+   */
+  const agentKeepsProject = (agent: string | null): boolean => {
+    if (!deps.isProjectScopedAgent) return true;
+    return deps.isProjectScopedAgent(agent) !== false;
+  };
+  /**
+   * What a request may carry: nothing at all on a daemon without the bit, and
+   * nothing for an agent whose sessions are not archived per project.
+   *
+   * The *pick* (`picked`) is not touched — only what goes on the wire — so a
+   * switch back to a core agent restores the user's project.
+   */
+  const scopeId = (): string | null =>
+    capable() && agentKeepsProject(agentScope()) ? picked : null;
   /** The rows belong to this (project, agent) pair. */
   const keyOf = (project: string | null, agent: string | null): string =>
     `${project ?? ''}|${agent ?? ''}`;
@@ -708,6 +736,11 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
       const next = agentId && agentId.length > 0 ? agentId : null;
       if (next === agentScope()) return true;
       deps.onAgentSelection?.(next);
+      // T749: the agent can change what `project=` may carry (a non-core agent's
+      // sessions are not archived per project), so the *effective* scope is
+      // re-announced — the picker/chip then shows 全部项目 while the persisted
+      // pick stays put for the next core agent.
+      deps.onSelection?.(scopeId());
       // Same rule as a project switch: the old rows go away, one first page.
       return requestFirstPage(false);
     },

@@ -53,7 +53,14 @@ import type {
   SessionSnapshot,
 } from '../api/types';
 import type { AgentCatalogue } from '../agents/agents';
-import { agentClassMapOf, coreAgentId, defaultAgentId, isMultiAgent, parseAgents } from '../agents/agents';
+import {
+  agentClassMapOf,
+  coreAgentId,
+  defaultAgentId,
+  isMultiAgent,
+  parseAgents,
+  projectScopeApplies,
+} from '../agents/agents';
 import type { DeliveryMode } from '../composer/delivery';
 import { steerCapable } from '../composer/delivery';
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
@@ -1985,6 +1992,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
     projectScopeRef.current = createProjectScope({
       isCapable: () => hasProjectsCapability(capabilitiesRef.current),
       agentId: () => sessionAgentFilterRef.current,
+      // T749: an adopted ACP agent's sessions live outside every project view,
+      // so this agent's pages must not carry `project=`. `agentsRef` is read per
+      // call; no catalogue ⇒ `true` (the request does not change).
+      isProjectScopedAgent: (agentId) => projectScopeApplies(agentsRef.current, agentId),
       limit: SESSION_PAGE,
       storage: projectScopeStorage,
       loadProjects: () => {

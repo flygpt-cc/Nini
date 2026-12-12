@@ -12,6 +12,7 @@ import { useStore } from '../store/StoreProvider';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
 import { useSessionActions } from '../sessions/useSessionActions';
 import { projectById } from '../sessions/projects';
+import { projectScopeApplies } from '../agents/agents';
 import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import type { Session } from '../api/types';
@@ -106,6 +107,9 @@ export function SessionsSidebar({
 
   const scopeLabel =
     projectById(projects, selectedProjectId)?.name ?? t('mobile.projects.filter.all');
+  // T749: this agent's sessions are not archived per project (adopted OpenCode);
+  // same predicate as the request layer, unknown directory ⇒ `true`.
+  const projectsApply = projectScopeApplies(agents, sessionAgentFilter);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -284,6 +288,7 @@ export function SessionsSidebar({
           agents={agents?.items ?? []}
           selectedAgent={sessionAgentFilter}
           onSelectAgent={(agentId) => void selectSessionAgentFilter(agentId)}
+          projectsApply={projectsApply}
           canAddProject={canAddProject}
           onAddProject={(path) => addProject({ path })}
         />

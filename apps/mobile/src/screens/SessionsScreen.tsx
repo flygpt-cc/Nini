@@ -6,7 +6,7 @@ import { FavoritesSheet } from '../components/FavoritesSheet';
 import { SessionActionSheet } from '../components/SessionActionSheet';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
 import { AgentSheet } from '../components/AgentSheet';
-import { agentById, agentLabel, agentState, isMultiAgent } from '../agents/agents';
+import { agentById, agentLabel, agentState, isMultiAgent, projectScopeApplies } from '../agents/agents';
 import { RenameSessionSheet } from '../components/RenameSessionSheet';
 import { ProjectFilterSheet } from '../components/ProjectFilterSheet';
 import { Toast } from '../components/Toast';
@@ -162,6 +162,10 @@ export function SessionsScreen({
   // desktop console and the iPad sidebar.
   const picked = agentById(agents, sessionAgentFilter);
   const pickedWarn = multi && picked !== null && agentState(picked) !== 'running';
+  // T749: the picker shows 全部项目 + one line of copy when this agent's
+  // sessions are not archived per project. Same predicate as the request layer
+  // (the store's `isProjectScopedAgent` dep); unknown directory ⇒ `true`.
+  const projectsApply = projectScopeApplies(agents, sessionAgentFilter);
 
   return (
     <View style={styles.flex}>
@@ -362,6 +366,7 @@ export function SessionsScreen({
           agents={agents?.items ?? []}
           selectedAgent={sessionAgentFilter}
           onSelectAgent={(agentId) => void selectSessionAgentFilter(agentId)}
+          projectsApply={projectsApply}
           canAddProject={canAddProject}
           onAddProject={(path) => addProject({ path })}
         />

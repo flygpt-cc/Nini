@@ -46,6 +46,16 @@ export interface ProjectFilterSheetProps {
   /** `null` = 所有 agent. */
   selectedAgent?: string | null;
   onSelectAgent?(agentId: string | null): void;
+  /**
+   * T749: does the project filter apply to `selectedAgent`?
+   *
+   * `false` for an agent whose sessions are not archived per project (an
+   * adopted OpenCode agent): the sheet then shows 全部项目 — the value the
+   * request actually carries — and one line saying why, instead of project rows
+   * that would not change anything. The store computes it with
+   * `agents.projectScopeApplies`; unknown directory ⇒ `true`.
+   */
+  projectsApply?: boolean;
   /** `workspaces` + a direct connection: the sheet grows 「＋ 新建项目…」. */
   canAddProject?: boolean;
   /**
@@ -65,6 +75,7 @@ export function ProjectFilterSheet({
   agents = [],
   selectedAgent = null,
   onSelectAgent,
+  projectsApply = true,
   canAddProject = false,
   onAddProject,
 }: ProjectFilterSheetProps) {
@@ -81,27 +92,31 @@ export function ProjectFilterSheet({
   const { all, picked, shown, empty, foldable } = grouping;
   const emptyRows = foldable && !showEmpty ? [] : empty;
 
-  const renderRow = (option: ProjectFilterOption) => {
-    const current = option.id === selected;
+  const renderRow = (option: ProjectFilterOption, disabled = false) => {
+    // While the project view does not apply, the effective scope is 全部项目
+    // regardless of the persisted pick (which the store keeps off-screen).
+    const current = option.id === (projectsApply ? selected : null);
     const name = option.name ?? t('mobile.projects.filter.all');
     return (
       <Pressable
         key={option.id ?? 'all'}
         onPress={() => {
+          if (disabled) return;
           onSelect(option.id);
           onClose();
         }}
+        disabled={disabled}
         accessibilityRole="button"
-        accessibilityLabel={t('mobile.projects.rowAria', {
-          name,
-          count: option.count,
-        })}
-        accessibilityState={{ selected: current }}
+        accessibilityLabel={
+          disabled ? name : t('mobile.projects.rowAria', { name, count: option.count })
+        }
+        accessibilityState={{ selected: current, disabled }}
         testID={option.id ? `project-row-${option.id}` : 'project-row-all'}
         style={({ pressed }) => [
           styles.row,
           current ? styles.rowCurrent : null,
-          pressed ? styles.rowPressed : null,
+          !disabled && pressed ? styles.rowPressed : null,
+          disabled ? styles.rowDisabled : null,
         ]}
       >
         <Text style={[styles.check, current ? styles.checkOn : null]}>{current ? '✓' : ''}</Text>
@@ -115,7 +130,11 @@ export function ProjectFilterSheet({
             </Text>
           ) : null}
         </View>
-        <Text style={styles.rowCount}>{t('mobile.projects.count', { count: option.count })}</Text>
+        {/* No count on the inert 全部项目 row: the project totals do not describe
+            this agent's (unarchived) sessions. */}
+        {disabled ? null : (
+          <Text style={styles.rowCount}>{t('mobile.projects.count', { count: option.count })}</Text>
+        )}
       </Pressable>
     );
   };
@@ -261,52 +280,73 @@ export function ProjectFilterSheet({
                 <Text style={styles.groupLabel}>{t('mobile.projects.filter.label')}</Text>
               </>
             ) : null}
-            {renderRow(all)}
-            {/* The picked project when it is empty: above the fold, still ticked. */}
-            {picked ? renderRow(picked) : null}
-            {/* The caption only earns its space when a disclosure follows it. */}
-            {foldable && shown.length > 0 ? (
-              <Text style={styles.groupLabel}>{t('mobile.projects.group.withSessions')}</Text>
-            ) : null}
-            {shown.map(renderRow)}
-            {foldable ? (
-              <Pressable
-                onPress={() => setShowEmpty((open) => !open)}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: showEmpty }}
-                accessibilityLabel={t(
-                  showEmpty
-                    ? 'mobile.projects.group.collapseAria'
-                    : 'mobile.projects.group.expandAria',
-                  { count: empty.length },
-                )}
-                testID="project-group-empty-toggle"
-                style={({ pressed }) => [styles.disclosure, pressed ? styles.rowPressed : null]}
-              >
-                <Text style={[styles.check, styles.disclosureCaret]}>{showEmpty ? '▾' : '▸'}</Text>
-                <Text style={styles.disclosureTitle} numberOfLines={1}>
-                  {t('mobile.projects.group.empty', { count: empty.length })}
-                </Text>
-              </Pressable>
-            ) : null}
-            {emptyRows.map(renderRow)}
-            {/* 「＋ 新建项目…」 — last row, above a hairline so it never reads as
-                one more project. Gated by the `workspaces` bit alone (a paired
-                relay channel registers like a direct connection); hidden only
-                when the daemon has no bit. */}
-            {canAddProject && onAddProject ? (
-              <Pressable
-                onPress={() => {
-                  setAdding(true);
-                  setError('');
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={t('mobile.projects.add.entry')}
-                testID="project-add-entry"
-                style={({ pressed }) => [styles.addEntry, pressed ? styles.rowPressed : null]}
-              >
-                <Text style={styles.addEntryText}>{t('mobile.projects.add.entry')}</Text>
-              </Pressable>
+            {/* 全部项目 is the value the wire carries; while the project view does
+                not apply, tapping it must not *erase* the persisted pick. */}
+            {renderRow(all, !projectsApply)}
+            {/* T749 — this agent's sessions are not archived per project: show
+                the value the request really carries (全部项目) plus one line
+                saying why, instead of project rows that would silently do
+                nothing. The pick itself stays in storage, so switching back to
+                a core agent restores it (hence no 全部项目 tap that would erase
+                it: the row above is already the effective value). */}
+            {projectsApply ? null : (
+              <Text style={styles.notScopedHint} testID="project-not-scoped-hint">
+                {t('mobile.projects.notScopedHint')}
+              </Text>
+            )}
+            {projectsApply ? (
+              <>
+                {/* The picked project when it is empty: above the fold, still ticked. */}
+                {picked ? renderRow(picked) : null}
+                {/* The caption only earns its space when a disclosure follows it. */}
+                {foldable && shown.length > 0 ? (
+                  <Text style={styles.groupLabel}>{t('mobile.projects.group.withSessions')}</Text>
+                ) : null}
+                {shown.map((option) => renderRow(option))}
+                {foldable ? (
+                  <Pressable
+                    onPress={() => setShowEmpty((open) => !open)}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: showEmpty }}
+                    accessibilityLabel={t(
+                      showEmpty
+                        ? 'mobile.projects.group.collapseAria'
+                        : 'mobile.projects.group.expandAria',
+                      { count: empty.length },
+                    )}
+                    testID="project-group-empty-toggle"
+                    style={({ pressed }) => [styles.disclosure, pressed ? styles.rowPressed : null]}
+                  >
+                    <Text style={[styles.check, styles.disclosureCaret]}>
+                      {showEmpty ? '▾' : '▸'}
+                    </Text>
+                    <Text style={styles.disclosureTitle} numberOfLines={1}>
+                      {t('mobile.projects.group.empty', { count: empty.length })}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                {emptyRows.map((option) => renderRow(option))}
+                {/* 「＋ 新建项目…」 — last row, above a hairline so it never reads
+                    as one more project. Gated by the `workspaces` bit alone (a
+                    paired relay channel registers like a direct connection);
+                    hidden only when the daemon has no bit. Not offered while the
+                    project view does not apply: it would register a root and
+                    select it for a list that ignores it. */}
+                {canAddProject && onAddProject ? (
+                  <Pressable
+                    onPress={() => {
+                      setAdding(true);
+                      setError('');
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('mobile.projects.add.entry')}
+                    testID="project-add-entry"
+                    style={({ pressed }) => [styles.addEntry, pressed ? styles.rowPressed : null]}
+                  >
+                    <Text style={styles.addEntryText}>{t('mobile.projects.add.entry')}</Text>
+                  </Pressable>
+                ) : null}
+              </>
             ) : null}
           </ScrollView>
         )}
@@ -404,6 +444,18 @@ const makeStyles = (colors: Palette) =>
     },
     rowCurrent: { backgroundColor: colors.selected },
     rowPressed: { backgroundColor: colors.selected },
+    /* T749: the 全部项目 row while the project view does not apply — it shows the
+       effective value, so it must not look tappable. */
+    rowDisabled: { opacity: 0.55 },
+    notScopedHint: {
+      marginTop: spacing.xs,
+      marginHorizontal: spacing.sm,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
+      fontSize: 11,
+      lineHeight: 16,
+      color: colors.muted,
+    },
     check: { width: 16, textAlign: 'center', fontSize: 12, color: colors.indigoText },
     checkOn: { color: colors.indigoText },
     rowMain: { flex: 1, minWidth: 0 },

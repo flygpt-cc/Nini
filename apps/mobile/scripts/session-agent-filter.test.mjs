@@ -156,3 +156,53 @@ test('the scope carries the agent on the first page, after a switch and while pa
   assert.equal(requests.at(-1).agent ?? null, null, '所有 agent sends no agent parameter');
   assert.equal(scope.agentId, null);
 });
+
+/* ------------------------------------------- T749: 非 core agent 的切换语义 */
+
+test('T749 切到非 core agent：仍然清空 + 只发一页，且游标不带着旧 project', async () => {
+  // Same switch contract as any agent change (clear, reset the cursor, exactly
+  // one first page) — plus the project that was picked must not leak into the
+  // non-core agent's request, and the old cursor must not survive the switch.
+  const requests = [];
+  let agent = null;
+  const deps = {
+    isCapable: () => true,
+    limit: 30,
+    loadProjects: async () => ({ items: [{ id: 'p1', path: '/Users/jerry/nini' }] }),
+    loadPage: async (query) => {
+      requests.push({ ...query });
+      if (query.before) return { items: [], hasMore: false, nextBefore: null };
+      return { items: [{ id: 'r' }], hasMore: true, nextBefore: `cur:${query.project ?? ''}` };
+    },
+    agentId: () => agent,
+    isProjectScopedAgent: (id) => id !== 'opencode',
+    onAgentSelection: (next) => {
+      agent = next;
+    },
+    resets: 0,
+    onReset() {
+      this.resets += 1;
+    },
+  };
+  const scope = createProjectScope(deps);
+
+  await scope.start();
+  await scope.select('p1');
+  assert.equal(requests.at(-1).project, 'p1', 'the project page was scoped');
+  const resetsAfterPick = deps.resets;
+
+  const before = requests.length;
+  await scope.selectAgent('opencode');
+  assert.equal(agent, 'opencode', 'the store owns the pick');
+  assert.equal(requests.length, before + 1, 'exactly one new first page');
+  assert.equal(deps.resets, resetsAfterPick + 1, 'the old rows are cleared once');
+  assert.equal(requests.at(-1).before, null, 'cursor reset, not inherited');
+  assert.equal(requests.at(-1).project, null, 'no project= for this agent');
+  assert.equal(requests.at(-1).agent, 'opencode');
+
+  // Paging continues from the *new* first page's cursor, never the project one.
+  await scope.more();
+  assert.equal(requests.at(-1).before, 'cur:', 'the cursor came from the unscoped page');
+  assert.equal(requests.at(-1).project, null);
+  assert.equal(requests.at(-1).agent, 'opencode');
+});
