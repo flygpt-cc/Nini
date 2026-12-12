@@ -2157,7 +2157,9 @@ class RuntimeBase:
         # deliberately not a column on `messages`: this is the only place identity
         # is merged into a message view, and the transcript builder never comes
         # through here (see `nini_core.authors`).
-        authors = await self.store.message_authors(session_id)
+        authors = await self.store.message_authors(
+            session_id, message_ids=[row["id"] for row in rows]
+        )
         return [
             build_message(
                 {**row, "author": authors.get(row["id"]) or {"kind": "unknown"}},

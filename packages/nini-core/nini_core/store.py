@@ -1830,7 +1830,9 @@ class Store(Protocol):
         at: str | None = None,
     ) -> None: ...
 
-    async def message_authors(self, session_id: str) -> dict[str, dict[str, Any]]: ...
+    async def message_authors(
+        self, session_id: str, *, message_ids: Sequence[str] | None = None
+    ) -> dict[str, dict[str, Any]]: ...
 
     async def session_participants(self, session_id: str) -> list[dict[str, Any]]: ...
 
@@ -3927,12 +3929,34 @@ class SqliteStore:
             (message_id, session, kind, pairing_id, label, at or iso_now()),
         )
 
-    async def message_authors(self, session_id: str) -> dict[str, dict[str, Any]]:
+    async def message_authors(
+        self, session_id: str, *, message_ids: Sequence[str] | None = None
+    ) -> dict[str, dict[str, Any]]:
         """`{message_id: {"kind", "id"?, "label"?}}` for one session.
 
         A message with no row is simply absent here; the reader maps absence to
         ``{"kind": "unknown"}`` (`authors.author_view(None)`).
+
+        ``message_ids`` bounds the read to one page. The REST/WS read path always
+        has the page in hand, and a 10k-message session would otherwise read 10k
+        author rows to decorate 50 bubbles. Chunked because a page can exceed
+        SQLite's bound-parameter limit (`SNAPSHOT_LIMIT` is 1000).
         """
+        if message_ids is not None:
+            wanted = [str(item) for item in message_ids]
+            views: dict[str, dict[str, Any]] = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                cursor = await self.db.execute(
+                    "SELECT message_id, actor_kind, pairing_id, label FROM message_authors"
+                    f" WHERE session=? AND message_id IN ({placeholders})",
+                    (session_id, *chunk),
+                )
+                for row in await cursor.fetchall():
+                    views[str(row["message_id"])] = author_view(dict(row))
+                await cursor.close()
+            return views
         cursor = await self.db.execute(
             "SELECT message_id, actor_kind, pairing_id, label FROM message_authors WHERE session=?",
             (session_id,),
@@ -5140,11 +5164,14 @@ class MemoryStore:
             "at": at or iso_now(),
         }
 
-    async def message_authors(self, session_id: str) -> dict[str, dict[str, Any]]:
+    async def message_authors(
+        self, session_id: str, *, message_ids: Sequence[str] | None = None
+    ) -> dict[str, dict[str, Any]]:
+        wanted = None if message_ids is None else {str(item) for item in message_ids}
         return {
             message_id: author_view(row)
             for message_id, row in self.author_rows.items()
-            if row.get("session") == session_id
+            if row.get("session") == session_id and (wanted is None or message_id in wanted)
         }
 
     async def session_participants(self, session_id: str) -> list[dict[str, Any]]:
