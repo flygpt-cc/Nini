@@ -5,8 +5,11 @@
  *   `runFederatedPage` 取页 → `accumulateFederatedPage` 折叠 → 这里只画。
  *
  * R-2 起数据源是**真的**注册表（`lib/hosts.ts`）：本页在挂载时动态 import
- * （模块不入 boot，§6.1 M-3），清单为空则短路回今天的单机路径（I1）。旧的注入
- * 路径 `window.__niniFederatedHosts` 保留（T681 的 e2e 与单测仍走它）。
+ * （模块不入 boot，§6.1 M-3），清单为空则短路回今天的单机路径（I1）。
+ *
+ * R-5 / T687 撤掉了 T681 的 `window.__niniFederatedHosts` 注入点：那是一个连生产
+ * 包里都能被任何脚本改写的全局数组，只服务旧 e2e，却把后门留在了交付物里。现在
+ * **唯一**数据源是注册表；e2e 改走真实注册表（设置页连接器表单 + 真的 `addHost`）。
  *
  * **打开一条结果（T731）**：当前主机的行仍走 `selectSession`；其它主机的行 =
  * 「显式切连接 + 续聊」——先把这一下会丢什么（运行中的回合 / 未发送的草稿）摆成
@@ -61,8 +64,6 @@ interface RegistryView {
 
 export function FederatedSearchPage() {
   const navigate = useNavigate();
-  const injected = useStore((state) => state.federatedHosts);
-  const setFederatedHosts = useStore((state) => state.setFederatedHosts);
   const selectSession = useStore((state) => state.selectSession);
   const server = useStore((state) => state.server);
   const transport = useStore((state) => state.transport);
@@ -144,14 +145,8 @@ export function FederatedSearchPage() {
     };
   }, [userId, transport, notify]);
 
-  // 旧注入点（T681 的 e2e / 单测）：注册表为空时才读，单机默认零变化。
-  const hosts = registry && registry.hosts.length > 0 ? registry.hosts : injected;
-  useEffect(() => {
-    if (hosts.length > 0) return;
-    const injectedHosts = (window as Window & { __niniFederatedHosts?: FederatedHostSpec[] })
-      .__niniFederatedHosts;
-    if (Array.isArray(injectedHosts) && injectedHosts.length >= 2) setFederatedHosts(injectedHosts);
-  }, [hosts.length, setFederatedHosts]);
+  // R-5 / T687：注册表是**唯一**数据源（旧的 `window.__niniFederatedHosts` 注入点已撤）。
+  const hosts = registry?.hosts ?? [];
 
   /** 当前连接的 hostId（不可表达时 null）；打开动作**只**用它判「就地」与否。 */
   const currentHostId = registry?.currentHostId ?? null;
@@ -282,8 +277,8 @@ export function FederatedSearchPage() {
 
     const spec = hosts.find((entry) => entry.hostId === hostId);
     if (!spec || !spec.config) {
-      // 旧注入路径（T681 e2e 的 `{hostId, baseUrl, token}`）没有可持久化的配置：
-      // 切不了就说切不了，不退回当前连接。
+      // 没有可持久化的配置（例如当前连接的只读规格）：切不了就说切不了，
+      // 不退回当前连接。
       notify(t('search.federated.open.missingHost', { host: labelFor(hostId) }), 'error');
       return;
     }

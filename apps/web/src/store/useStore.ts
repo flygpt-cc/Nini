@@ -142,7 +142,6 @@ import {
   parseRemoteSearch,
   type LocalSearchState,
 } from '../lib/localSearch';
-import type { FederatedHostSpec } from '../lib/federatedSearch';
 import {
   localRead,
   localWrite,
@@ -418,13 +417,6 @@ export interface WebStore extends DataState {
    * 「联网搜索全部」 is a separate action the user triggers.
    */
   localSearch: LocalSearchState | null;
-  /**
-   * T681-C — 联邦搜索参与的主机清单（**注入**）。Web 目前只有一个连接，所以默认空；
-   * 注入 ≥2 台时 `/search` 页面才走合并，否则仍走今天的单机路径（零变化）。
-   */
-  federatedHosts: FederatedHostSpec[];
-  /** 注入多主机清单（真实来源见阶段 D 待办；单机保持空数组）。 */
-  setFederatedHosts(hosts: FederatedHostSpec[]): void;
   /** Query the local index. Debounced by the caller; no network, ever. */
   searchLocal(query: string): Promise<void>;
   /** Clear hits; keeps the capability and the index indicator. */
@@ -3647,7 +3639,6 @@ export const useStore = create<WebStore>()((set, get) => {
     scope: null,
     localSync: null,
     localSearch: null,
-    federatedHosts: [],
     projects: null,
     projectsError: undefined,
     workspaceRoots: null,
@@ -5147,8 +5138,6 @@ export const useStore = create<WebStore>()((set, get) => {
         );
       }
     },
-
-    setFederatedHosts: (hosts) => set({ federatedHosts: hosts }),
 
     /** T731 — 只摆骨架文案；连接本身由既有的 `connectLive` 重建。 */
     setSwitchTarget: (label) => set({ switchTarget: label }),

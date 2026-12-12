@@ -5,18 +5,21 @@
  *   node apps/web/scripts/e2e-federated-search.mjs
  *   E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-federated-search.mjs   # 复用 dist/
  *
- * 壳说明：Web 目前没有多 host 数据源，所以用**注入**的主机清单驱动（`window.__nini`
- * 暴露的 store → `setFederatedHosts`）。两台「主机」是**同源**的两个 stub 端点
- * （`/api/search/recent` 与 `/b/api/search/recent`），因此不涉及 CORS，也不用真起
- * 两个端口——但走的仍是**真的** `federatedSearch` 与真的 `NiniClient`。
+ * 壳说明（R-5 / T687 起）：三台「主机」全部经**设置页「连接器」的真实添加表单**
+ * 入册 —— 真的 `addHost`（真 `/api/info` 探测 → 真 `user_id` → 真 localStorage
+ * 信封），`/search` 再按真实注册表读回来。**不再**有 `window.__niniFederatedHosts`
+ * 这种「页面读一个全局数组」的后门（那个全局在生产包里也能被任何脚本改写）。
+ * 三台仍是**同源**的三个 stub 端点（`/api/search/recent`、`/b/…`、`/c/…`），身份
+ * 只靠不同的 `user_id` 区分，因此不涉及 CORS，也不用真起三个端口——但走的仍是
+ * **真的** `federatedSearch` 与真的 `NiniClient`。
  *
  * 场景：
  *   A. 多台首页：合并顺序正确；同一条消息两台都命中 → 只一行且标「2 台」；
  *      mac-a 标降级（short_query），mac-b 正常；截图。
  *   B. 点「加载更多」→ 第 2 页 mac-b 超时：状态 `timeout`、空窗文案指向 mac-b 与时间段、
  *      `partial` 提示出现。
- *   C. 单台零变化：默认（无注入主机）的 `/` 上，新增 `federated-*` 节点一个都不存在
- *      —— DOM 结构对照；截图。
+ *   C. 单台零变化：清空注册表后的 `/` 上，新增 `federated-*` 节点一个都不存在、
+ *      多机入口也不出现 —— DOM 结构对照；截图。
  *   D. 390 窄屏：`/search` 是详情视图，顶栏/底栏都不渲染（T661 的壳）；截图。
  *
  * 退出码 0 当且仅当全部断言通过。
@@ -77,6 +80,30 @@ function rowsFor(prefix) {
 const ROWS_A = rowsFor('a');
 const ROWS_B = rowsFor('b');
 
+/**
+ * 三台 stub 的 `/api/info`。`addHost` 的 G-ADD 探测就靠它，`user_id` 是**唯一**
+ * 身份来源（hostId 由它派生），所以三台可以挤在同一个 origin 的三个路径上。
+ */
+const HOST_USERS = {
+  '/api/info': 'u_e2e_mac_a',
+  '/b/api/info': 'u_e2e_mac_b',
+  '/c/api/info': 'u_e2e_mac_c',
+};
+
+function infoFor(pathname) {
+  return {
+    server_id: `srv_${HOST_USERS[pathname]}`,
+    name: 'nini-stub',
+    version: '0.6.1',
+    protocol: 1,
+    workspace: '/tmp/nini-e2e-federated',
+    // mac-c 也**声称**支持 search.recent：它的 `/c/api/search/recent` 回 404，
+    // 这正是「/api/info 说有、实际不支持」的旧 daemon 路径（T689 的 terminal host）。
+    capabilities: ['search.recent', 'search.cursor'],
+    user_id: HOST_USERS[pathname],
+  };
+}
+
 /** The daemon's keyset: newest first, `created_at < t OR (= t AND id > m)`. */
 function pageFor(rows, url) {
   const limit = Math.max(1, Math.min(Number(url.searchParams.get('limit') || '20'), 50));
@@ -108,12 +135,17 @@ function json(res, status, body) {
 }
 
 /**
- * Two stub daemons on the console's origin. `/api/search/recent` is mac-a (degraded
- * short_query, answers every page); `/b/api/search/recent` is mac-b, which answers
- * page 1 and then stalls on page 2 long enough for the client budget to lapse.
+ * Three stub daemons on the console's origin, told apart by `user_id` (the registry's
+ * only identity source): `/api/info` is mac-a (degraded short_query on every page),
+ * `/b/api/info` is mac-b (answers page 1, then stalls on page 2 long enough for the
+ * client budget to lapse), `/c/api/info` is an old daemon whose `search.recent` 404s.
  */
 async function handleRequest(req, res, url) {
   const pathname = url.pathname;
+  if (req.method === 'GET' && HOST_USERS[pathname]) {
+    json(res, 200, infoFor(pathname));
+    return true;
+  }
   // A query with no hit anywhere (`zzz…`): every answering host returns an empty
   // page, so the merge has no cut. Combined with mac-c (terminal, 404) this is the
   // `{from: null, to: null}` shape — "that host is missing entirely".
@@ -197,21 +229,11 @@ try {
   const page = await openPage(cdp, 'about:blank');
   await setViewport(page, 1360, 900, false);
 
-  // The multi-host list is injected (Web has no host registry yet). Stage D's real
-  // source feeds the same `setFederatedHosts`; here we publish the seam global on
-  // every new document, so each `/search` load picks it up.
-  const injectedHosts = [
-    { hostId: 'mac-a', baseUrl: base, token: 'e2e' },
-    { hostId: 'mac-b', baseUrl: `${base}/b`, token: 'e2e' },
-    // mac-c is an old daemon (404) — terminal, never contributes an anchor, so its
-    // skipped window is `{from: null, to: null}`: "this host is missing entirely".
-    { hostId: 'mac-c', baseUrl: `${base}/c`, token: 'e2e' },
-  ];
-  await page.send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `window.__niniFederatedHosts = ${JSON.stringify(injectedHosts)};`,
-  });
-  await page.send('Page.navigate', { url: `${base}/search?mock=1&lang=zh` });
+  // R-5 / T687：主机清单**不再注入**。三台经设置页「连接器」的真实表单逐台入册，
+  // 全程走真的 `addHost`（G-ADD 探测 → user_id → localStorage 信封）。
+  await page.send('Page.navigate', { url: `${base}/settings?mock=1&lang=zh&tab=connectors` });
   await page.waitFor(`document.readyState === 'complete'`, 20000);
+  await page.waitFor(`!!document.querySelector('[data-testid="settings-hosts-add"]')`, 20000);
 
   const must = async (name, expression, timeout = 12000, detail) => {
     const value = await page.waitFor(expression, timeout);
@@ -220,13 +242,32 @@ try {
     return value;
   };
 
+  const HOSTS = [
+    { label: 'mac-a', baseUrl: base },
+    { label: 'mac-b', baseUrl: `${base}/b` },
+    // mac-c is an old daemon (404) — terminal, never contributes an anchor, so its
+    // skipped window is `{from: null, to: null}`: "this host is missing entirely".
+    { label: 'mac-c', baseUrl: `${base}/c` },
+  ];
+  for (const [index, host] of HOSTS.entries()) {
+    await page.evaluate(setterExpression('[data-testid="hosts-base-url"]', host.baseUrl));
+    await page.evaluate(setterExpression('[data-testid="hosts-token"]', 'e2e'));
+    await page.evaluate(setterExpression('[data-testid="hosts-label"]', host.label));
+    await page.evaluate(clickExpression('[data-testid="hosts-add-submit"]'));
+    await must(
+      `${host.label} 经真实添加表单入册（/api/info 探测通过 ⇒ 主机行 +1）`,
+      `document.querySelectorAll('[data-testid="host-row"]').length === ${index + 1}`,
+      20000,
+    );
+  }
+
+  await page.send('Page.navigate', { url: `${base}/search?mock=1&lang=zh` });
+  await page.waitFor(`document.readyState === 'complete'`, 20000);
+
   await must(
-    '打开 /search 合并搜索页且已注入两台主机',
-    `!!document.querySelector('[data-testid="federated-search-page"]') && document.querySelectorAll('[data-testid="federated-status-item"]').length === 0 && !!window.__niniFederatedHosts`,
-  );
-  await must(
-    '主机清单已进入页面（提交按钮可用）',
-    `!document.querySelector('[data-testid="federated-search-submit"]').disabled`,
+    '打开 /search：主机清单来自真实注册表（无「先添加主机」提示、提交可用）',
+    `!!document.querySelector('[data-testid="federated-search-page"]') && !document.querySelector('[data-testid="federated-need-hosts"]') && !document.querySelector('[data-testid="federated-search-submit"]').disabled && document.querySelectorAll('[data-testid="federated-status-item"]').length === 0`,
+    20000,
   );
 
   // ---- A. multi-host page 1 -------------------------------------------------
@@ -261,22 +302,32 @@ try {
   const statuses1 = await nodesOf(
     page,
     '[data-testid="federated-status-item"]',
-    `(el) => el.getAttribute('data-host') + '=' + el.getAttribute('data-status') + ':' + el.textContent`,
+    `(el) => ({ status: el.getAttribute('data-status'), text: el.textContent })`,
   );
   log(`· 状态条（第 1 页）：${JSON.stringify(statuses1)}`);
   runner.check(
-    'mac-a 标降级（short_query），两台都先显示正常',
-    statuses1.some((s) => s.startsWith('mac-a=ok') && /降级|degraded/.test(s)) &&
-      statuses1.some((s) => s.startsWith('mac-b=ok')),
+    '注册表里每台主机各有一行状态（三台 stub 都参与了扇出）',
+    ['mac-a', 'mac-b', 'mac-c'].every(
+      (label) => statuses1.filter((item) => item.text.startsWith(label)).length === 1,
+    ),
+    JSON.stringify(statuses1),
+  );
+  runner.check(
+    'mac-a 标降级（short_query），mac-b 先显示正常',
+    statuses1.some((s) => s.text.startsWith('mac-a') && s.status === 'ok' && /降级|degraded/.test(s.text)) &&
+      statuses1.some((s) => s.text.startsWith('mac-b') && s.status === 'ok'),
     JSON.stringify(statuses1),
   );
 
-  await screenshot(page, 't681-federated-multi-1360.png');
+  await screenshot(page, 't687-federated-multi-1360.png');
 
   // ---- B. page 2: mac-b times out ------------------------------------------
   await page.evaluate(clickExpression('[data-testid="federated-more"]'));
   const timedOut = await page.waitFor(
-    `(() => { const el = document.querySelector('[data-testid="federated-status-item"][data-host="mac-b"]'); return el && el.getAttribute('data-status') === 'timeout'; })()`,
+    `(() => {
+      const el = Array.from(document.querySelectorAll('[data-testid="federated-status-item"]')).find((node) => node.textContent.startsWith('mac-b'));
+      return el && el.getAttribute('data-status') === 'timeout';
+    })()`,
     12000,
   );
   runner.check('第 2 页 mac-b 超时 → 状态条 timeout', Boolean(timedOut));
@@ -289,14 +340,15 @@ try {
   log(`· 空窗：${JSON.stringify(skipped)}`);
   runner.check(
     '空窗文案指向 mac-b 且是「缺数据」不是「没有结果」',
-    skipped.some((s) => s.host === 'mac-b' && /mac-b/.test(s.text) && /不是「没有结果」|not "no results"/.test(s.text)),
+    skipped.filter((s) => /mac-b/.test(s.text)).length === 1 &&
+      skipped.some((s) => /mac-b/.test(s.text) && /不是「没有结果」|not "no results"/.test(s.text)),
     JSON.stringify(skipped),
   );
 
   // mac-c is terminal (unsupported) and never contributed an anchor, but this page
   // *does* have a cut (mac-a returned rows), so its gap is `{from: null, to: cut}`:
   // "newest → cut". It must read as a real range, not as the whole history.
-  const rangedGap = skipped.find((s) => s.host === 'mac-c');
+  const rangedGap = skipped.find((s) => /mac-c/.test(s.text));
   runner.check(
     'mac-c 有 cut 时读「最新 → cut」，不说整段缺失',
     rangedGap !== undefined &&
@@ -309,7 +361,7 @@ try {
 
   const partial = await page.evaluate(`!!document.querySelector('[data-testid="federated-partial"]')`);
   runner.check('出现「部分结果」提示', Boolean(partial));
-  await screenshot(page, 't681-federated-timeout-1360.png');
+  await screenshot(page, 't687-federated-timeout-1360.png');
 
   // ---- B2. T689 §25.9.1 — no cut anywhere → `{from: null, to: null}` ---------
   // A query with no hit on any answering host leaves the page cutless, so mac-c's
@@ -319,7 +371,7 @@ try {
   await page.evaluate(clickExpression('[data-testid="federated-search-submit"]'));
   const wholeGap = await page.waitFor(
     `(() => {
-      const el = document.querySelector('[data-testid="federated-skipped-item"][data-host="mac-c"]');
+      const el = Array.from(document.querySelectorAll('[data-testid="federated-skipped-item"]')).find((node) => node.textContent.includes('mac-c'));
       return el ? el.textContent : null;
     })()`,
     12000,
@@ -336,20 +388,45 @@ try {
   );
 
   // ---- C. single-host: new UI never mounts (DOM structure comparison) -------
+  // 真注册表版：经设置页「清空」把清单真的删掉（不再靠「注入失效」来伪造单台），
+  // 再回到 `/` 做 DOM 结构对照。
+  await page.send('Page.navigate', { url: `${base}/settings?mock=1&lang=zh&tab=connectors` });
+  await page.waitFor(`document.readyState === 'complete'`, 20000);
+  await must(
+    '刷新页面后清单仍是三台（真实注册表落了盘，不是内存注入）',
+    `document.querySelectorAll('[data-testid="host-row"]').length === 3`,
+    20000,
+  );
+  await page.evaluate(clickExpression('[data-testid="hosts-clear"]'));
+  await must(
+    '清空注册表后主机行为 0',
+    `document.querySelectorAll('[data-testid="host-row"]').length === 0`,
+    20000,
+  );
+
   await page.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
   await page.waitFor(`document.readyState === 'complete'`, 20000);
   await page.waitFor(`!!document.querySelector('[data-testid="session-search"]')`, 12000);
   const single = await page.evaluate(`(() => {
     const federated = document.querySelectorAll('[data-testid^="federated"]').length;
     const oldSearch = !!document.querySelector('[data-testid="session-search"]');
-    return { federated, oldSearch, host: document.querySelectorAll('[data-testid="federated-status-item"]').length };
+    return {
+      federated,
+      oldSearch,
+      host: document.querySelectorAll('[data-testid="federated-status-item"]').length,
+      federatedEntry: !!document.querySelector('[data-testid="session-federated-search"]'),
+    };
   })()`);
   runner.check(
-    '单台路径：新增 federated-* 节点为 0、既有搜索框仍在（DOM 结构对照）',
-    single && single.federated === 0 && single.host === 0 && single.oldSearch,
+    '单台路径：新增 federated-* 节点为 0、多机入口不出现、既有搜索框仍在（DOM 结构对照）',
+    single &&
+      single.federated === 0 &&
+      single.host === 0 &&
+      single.federatedEntry === false &&
+      single.oldSearch,
     JSON.stringify(single),
   );
-  await screenshot(page, 't681-single-1360.png');
+  await screenshot(page, 't687-single-1360.png');
 
   // ---- D. 390 narrow: /search is a detail view (no top/bottom bars) ---------
   await setViewport(page, 390, 844, true);
@@ -368,7 +445,7 @@ try {
     narrow && narrow.page && !narrow.top && !narrow.bottom && narrow.width <= 390,
     JSON.stringify(narrow),
   );
-  await screenshot(page, 't681-narrow-390.png');
+  await screenshot(page, 't687-narrow-390.png');
 
   const failed = runner.summary('federated search e2e');
   process.exitCode = failed > 0 ? 1 : 0;
