@@ -102,6 +102,107 @@ final class NiniUITests: XCTestCase {
     attachScreenshot(named: "03-chat-composer")
   }
 
+  // MARK: - T821: 导出 = 整目录 zip
+
+  /// Drives 创作 → 最近作品 → 导出 → 导出 zip, and attaches screenshots while the
+  /// bundle is being sealed (so the 「第 n/总数」 progress line is on the record),
+  /// after the outcome line, and while the system share sheet is up.
+  ///
+  /// Not part of the default smoke run: it needs a prepared simulator (a reachable
+  /// daemon + the seeded recents entry). Enable with `NINI_EXPORT_UITEST=1` and
+  /// name the work with `NINI_EXPORT_SLUG` (default `t821-book`).
+  func testExportBundleFlow() throws {
+    try requireExportSeed()
+    let slug = ProcessInfo.processInfo.environment["NINI_EXPORT_SLUG"] ?? "t821-book"
+    try openExportTab(slug: slug)
+
+    element("creation-export").tap()
+
+    // Catch the progress line: 274 files over loopback still take a few seconds,
+    // and the point of the screenshot is that the screen says 「第 n/总数」.
+    var sawProgress = false
+    for index in 0 ..< 24 {
+      attachScreenshot(named: String(format: "10-export-progress-%02d", index))
+      if element("creation-export-progress").exists {
+        sawProgress = true
+      }
+      usleep(250_000)
+      if element("creation-export-outcome").exists, index > 3 {
+        break
+      }
+    }
+
+    let outcome = element("creation-export-outcome")
+    XCTAssertTrue(outcome.waitForExistence(timeout: 180), "no export outcome line\n
+\(app.debugDescription)")
+    attachScreenshot(named: "11-export-outcome")
+    XCTAssertTrue(sawProgress, "「第 n/总数」 never appeared while sealing")
+
+    let line = outcome.label
+    XCTAssertFalse(line.contains("导出失败"), "the bundle export failed: \(line)")
+
+    // The system share sheet is presented by a remote view service; give it a
+    // moment and photograph the whole screen, not just the app window.
+    Thread.sleep(forTimeInterval: 3)
+    attachScreenshot(named: "12-share-sheet")
+  }
+
+  /// The failure path: one chapter is unreadable on the daemon, so **no** zip may
+  /// be produced and the screen must say 导出失败 (never 已生成).
+  func testExportFailureFlow() throws {
+    try requireExportSeed()
+    let slug = ProcessInfo.processInfo.environment["NINI_EXPORT_FAIL_SLUG"] ?? "t821-fail"
+    try openExportTab(slug: slug)
+    element("creation-export").tap()
+
+    let outcome = element("creation-export-outcome")
+    XCTAssertTrue(outcome.waitForExistence(timeout: 120), "no export outcome line\n
+\(app.debugDescription)")
+    attachScreenshot(named: "20-export-failed")
+    let line = outcome.label
+    XCTAssertTrue(line.contains("导出失败"), "a failed bundle must read as a failure, got: \(line)")
+    XCTAssertFalse(line.contains("已生成"), "a failed bundle must not claim it wrote a file: \(line)")
+  }
+
+  // MARK: - T821 helpers
+
+  private func requireExportSeed() throws {
+    guard ProcessInfo.processInfo.environment["NINI_EXPORT_UITEST"] == "1" else {
+      throw XCTSkip("export UI test needs a seeded simulator (NINI_EXPORT_UITEST=1)")
+    }
+  }
+
+  /// 创作 tab → 最近作品 row → 导出 tab.
+  private func openExportTab(slug: String) throws {
+    let tab = element("bottom-tab-creation")
+    XCTAssertTrue(tab.waitForExistence(timeout: 60), "no creation tab\n
+\(app.debugDescription)")
+    tab.tap()
+
+    let home = element("creation-home")
+    XCTAssertTrue(home.waitForExistence(timeout: 30), "no creation home\n
+\(app.debugDescription)")
+    attachScreenshot(named: "00-creation-home")
+
+    let row = element("creation-recent-\(slug)")
+    XCTAssertTrue(row.waitForExistence(timeout: 15), "no recent work \(slug)\n
+\(app.debugDescription)")
+    row.tap()
+
+    let work = element("creation-work")
+    XCTAssertTrue(work.waitForExistence(timeout: 30), "work screen did not open\n
+\(app.debugDescription)")
+    attachScreenshot(named: "01-work")
+
+    let exportTab = element("creation-tab-export")
+    XCTAssertTrue(exportTab.waitForExistence(timeout: 15), "no export tab")
+    exportTab.tap()
+
+    let button = element("creation-export")
+    XCTAssertTrue(button.waitForExistence(timeout: 15), "no export button")
+    attachScreenshot(named: "02-export-tab")
+  }
+
   // MARK: - Helpers
 
   /// Any element carrying `identifier`, regardless of the XCUIElement type RN
