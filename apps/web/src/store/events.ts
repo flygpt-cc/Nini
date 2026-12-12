@@ -1755,6 +1755,13 @@ export interface BatchResult {
   patch: Partial<DataState> | null;
   /** A snapshot rebuild was requested; the rest of the batch is superseded. */
   resyncNeeded: boolean;
+  /**
+   * T822 ③ — the newest seq the `resync.required` frame **announced**
+   * (`data.latest`), or `null` when it did not say. The rebuild must anchor its
+   * resume cursor on this (or the snapshot's `last_seq`); reconnecting from `0`
+   * is what turned a single gap into an endless rebuild loop.
+   */
+  resyncLatest: number | null;
 }
 
 /**
@@ -1785,10 +1792,18 @@ export function applyEvents(
   const draft: DataState = { ...state };
   const patch: Partial<DataState> = {};
   let resyncNeeded = false;
+  let resyncLatest: number | null = null;
 
   for (const event of events) {
     if (event.type === 'resync.required') {
       resyncNeeded = true;
+      // T822 ③ — keep the advertised tip: the rebuild re-anchors its cursor on
+      // it (or on the snapshot) instead of falling back to `0`, which would ask
+      // the service for the same oversized gap again on every reconnect.
+      const advertised = rec(event.data).latest;
+      if (typeof advertised === 'number' && Number.isFinite(advertised) && advertised >= 0) {
+        resyncLatest = Math.trunc(advertised);
+      }
       break;
     }
     const seq = typeof event.seq === 'number' ? event.seq : undefined;
@@ -1804,7 +1819,7 @@ export function applyEvents(
   }
 
   if (draft.lastSeq !== state.lastSeq) patch.lastSeq = draft.lastSeq;
-  return { patch: Object.keys(patch).length > 0 ? patch : null, resyncNeeded };
+  return { patch: Object.keys(patch).length > 0 ? patch : null, resyncNeeded, resyncLatest };
 }
 
 export function pendingPermission(state: DataState): PermissionEntry | undefined {

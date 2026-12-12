@@ -418,7 +418,10 @@ async function phoneScenario({ runner, page, base, service }) {
       transform: style?.transform ?? '',
       chatVisibility: chat ? getComputedStyle(chat).visibility : 'missing',
       backdrop: backdrop ? getComputedStyle(backdrop).display : 'missing',
-      chatBack: Boolean(document.querySelector('[data-testid="chat-back"]')),
+      chatBackVisible: (() => {
+        const el = document.querySelector('[data-testid="chat-back"]');
+        return el ? getComputedStyle(el).visibility !== 'hidden' : false;
+      })(),
       topbar: Boolean(document.querySelector('[data-testid="narrow-topbar"]')),
       tabs: Boolean(document.querySelector('.bottom-tabs')),
     };
@@ -437,8 +440,8 @@ async function phoneScenario({ runner, page, base, service }) {
     JSON.stringify(landing),
   );
   runner.check(
-    '390 列表屏有外壳（顶栏 + 底栏），且还没有「‹ 会话」',
-    landing.topbar === true && landing.tabs === true && landing.chatBack === false,
+    '390 列表屏有外壳（顶栏 + 底栏）；对话屏自己的「‹ 会话」不可见',
+    landing.topbar === true && landing.tabs === true && landing.chatBackVisible === false,
     JSON.stringify(landing),
   );
 
@@ -456,8 +459,10 @@ async function phoneScenario({ runner, page, base, service }) {
       (await evaluate(`!document.querySelector('[data-testid="narrow-topbar"]')`)) === true,
   );
   runner.check(
-    '390 对话屏头部有「‹ 会话」入口',
-    (await evaluate(`!!document.querySelector('[data-testid="chat-back"]')`)) === true,
+    '390 对话屏头部有「‹ 会话」入口（可见）',
+    (await evaluate(
+      `(() => { const el = document.querySelector('[data-testid="chat-back"]'); return !!el && getComputedStyle(el).visibility !== 'hidden'; })()`,
+    )) === true,
   );
 
   await shoot(page, 'drawer-390-closed.png');
@@ -514,10 +519,13 @@ async function phoneScenario({ runner, page, base, service }) {
       ).length,
     };
   })()`);
+  // T711 从 ⋯ 里搬出「收藏」并给了它自己的槽位：现在的清单是五项（与
+  // `NARROW_BAR_SLOTS` / `narrow-shell.test.mjs` 同一份真值）。
   runner.check(
-    '390 列表页顶栏 = 状态 / 连接名 / ⋯ / ⚙（四项，顺序固定）',
+    '390 列表页顶栏 = 状态 / 连接名 / ★收藏 / ⋯ / ⚙（五项，顺序固定）',
     Boolean(bar) &&
-      JSON.stringify(bar.slots) === JSON.stringify(['status', 'connection', 'more', 'settings']),
+      JSON.stringify(bar.slots) ===
+        JSON.stringify(['status', 'connection', 'favorites', 'more', 'settings']),
     JSON.stringify(bar),
   );
   runner.check(

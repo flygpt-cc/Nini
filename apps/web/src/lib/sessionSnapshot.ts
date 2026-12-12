@@ -12,7 +12,10 @@
  *
  * Two tiers, both metadata-only:
  *
- *   - **memory** — a module-level map keyed by connection scope
+ * T822 ④: the key is the connection **and** the list's `(project, agent)` pair
+ * (see {@link sessionSnapshotScope}); two filters never share a snapshot.
+ *
+ *   - **memory** — a module-level map keyed by that scope
  *     (`direct:<url>` / `relay:<url>` / `mock`). Survives in-app navigation,
  *     session switches, and a disconnect→reconnect in the same tab: the exact
  *     window the old `refreshSessions` painted a skeleton in.
@@ -58,6 +61,37 @@ export interface SessionSnapshotData {
 }
 
 const KEY_PREFIX = 'nini.sessionSnapshot:';
+
+/**
+ * T822 ④ — the snapshot key: the connection **×** the list's `(project, agent)`
+ * filter pair.
+ *
+ * 旧 key 只有连接（`direct:<url>`），所以冷启动的首帧画的是「上一次任意过滤
+ * 条件下」的列表 —— 换了项目 / 换了 agent，第一帧仍然是旧 scope 的行，直到
+ * 网络首页落地把它换掉。一个 key 只能有「一个 scope」的含义：
+ *
+ *   `direct:http://box`                        ← 旧（不再读写）
+ *   `direct:http://box\u0001p1\u0000core`        ← 新：项目 p1 + 主引擎
+ *   `direct:http://box\u0001\u0000`              ← 新：全部项目 + 所有 agent
+ *
+ * **取舍（故意不做兼容迁移）**：旧 key 一律不读。升级后的第一次冷启动因此
+ * 可能画一个空的首帧（骨架），而不是「上次任意过滤下的行」。宁可首帧空，也不
+ * 画错的行 —— 错的行会被用户当成真的，空的第一帧一眼就知道还在加载。
+ * 同一个 scope 的冷启动（T700「离线首帧必须有行」）不受影响：key 由同一组
+ * 偏好算出，命中同一个快照。
+ *
+ * `\u0001` / `\u0000` 是两个控制器字符：任何真实 url / id 都不会含它们，所以
+ * 「连接 + 过滤」不会被拼出歧义（`direct:a` + project `b` 与 `direct:a b` 之类）。
+ */
+export function sessionSnapshotScope(
+  connectionScope: string,
+  project: string | null | undefined,
+  agent: string | null | undefined,
+): string {
+  const clean = (value: string | null | undefined): string =>
+    typeof value === 'string' ? value.trim() : '';
+  return `${clean(connectionScope)}\u0001${clean(project)}\u0000${clean(agent)}`;
+}
 
 /** Process-local tier: `${scope}` → snapshot. */
 const memory = new Map<string, SessionSnapshotData>();
