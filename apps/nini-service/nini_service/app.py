@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -23,6 +24,7 @@ from nini_service import __version__
 from nini_service.agents_api import router as agents_router
 from nini_service.browse_api import router as browse_router
 from nini_service.config import Settings, TokenStore
+from nini_service.echo_area import EchoAreaSeeder
 from nini_service.errors import install_error_handlers
 from nini_service.favorites_api import FavoriteStore
 from nini_service.favorites_api import router as favorites_router
@@ -52,6 +54,8 @@ from nini_service.watcher import watch_workspace
 from nini_service.workspaces_api import WorkspaceRegistry
 from nini_service.workspaces_api import router as workspaces_router
 from nini_service.ws import router as ws_router
+
+log = logging.getLogger("nini_service.app")
 
 
 def create_app(
@@ -144,6 +148,15 @@ def create_app(
     # The relay dials out (contract §14). Disabled unless a relay_url is configured.
     relay_client = relay if relay is not None else RelayClient(settings)
     app.state.relay = relay_client.bind(app)
+    # T828: the shared visitor area (`project_id="echo"`, `agent="echo"`) is
+    # seeded once per install, and only while the relay is on — a machine no
+    # guest can reach gets no row. The seeder reads `state.relay.enabled`
+    # lazily, so turning the relay on (a restart here) is enough to catch up.
+    app.state.echo_area = EchoAreaSeeder(
+        runtime,
+        settings.home,
+        relay_enabled=lambda: bool(getattr(app.state.relay, "enabled", False)),
+    )
 
     install_error_handlers(app)
     # Added first => runs inside CORS, so preflight and 401s both get headers.
@@ -210,6 +223,13 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # with a core runtime the bus *is* the log and needs no relay.
         pump = asyncio.create_task(_pump_events(state))
     await state.runtime.start()
+    # T828: seed the shared visitor area once the store is open. It runs before
+    # `yield`, so the first guest to connect after boot already has somewhere to
+    # post; a seed failure is logged and retried on the next boot, never fatal.
+    try:
+        await state.echo_area.ensure()
+    except Exception:  # noqa: BLE001 - a visitor area must never block the daemon
+        log.exception("could not seed the shared visitor area")
     # Connectors start after the runtime so a slow/hanging MCP server only
     # delays optional features; start_all() never raises.
     await state.mcp.start()
