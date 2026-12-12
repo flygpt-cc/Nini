@@ -12620,3 +12620,377 @@ button.context-chip[aria-expanded='true'] {
     text-align: left;
   }
 }
+
+/* ==========================================================================
+   媒体（T797）：图片 / 音频 / 视频 / 分镜
+   --------------------------------------------------------------------------
+   两条硬约束先写在这里，后面每条样式都为它们服务：
+     1. **不横向溢出**：任何一块（卡片、分镜格、控制行）都 `min-width: 0` +
+        `max-width: 100%`，宽屏 1360 与窄屏 390 都不会出现横向滚动条；
+     2. **不画假控件**：进度条能不能拖由 `input[type=range]` 的 `disabled` 决定
+        （`Accept-Ranges` 不在就是 disabled），这里不用 `pointer-events` 之类
+        的障眼法去假装可拖。
+   ========================================================================== */
+
+.media-artifact {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 10px 0;
+}
+
+.media-artifact .media-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.media-artifact figcaption {
+  margin: 0;
+}
+
+/* ---- 图片 ---- */
+
+.media-image {
+  display: block;
+  width: auto;
+  max-width: min(100%, 640px);
+  height: auto;
+  max-height: 420px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-sunken);
+  object-fit: contain;
+}
+
+.media-image[data-media-phase='loading'] {
+  /* 图还没到位时留出占位高度，避免文字跳一下。 */
+  min-height: 120px;
+}
+
+.media-image-failed,
+.media-image.is-failed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: min(100%, 640px);
+  padding: 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+}
+
+.media-image-failed-text {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.media-image-retry {
+  flex: 0 0 auto;
+}
+
+/* ---- 音频 ---- */
+
+.media-audio {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.media-audio-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.media-clock {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.media-audio-element {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/*
+ * 进度条：`--media-progress` 由组件写进来，所以**不能拖**的时候它照样显示真实
+ * 进度（读进度），只是 `disabled` 之后按不动。
+ */
+.media-seek {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.media-seek::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--media-progress, 0%),
+    var(--line-strong) var(--media-progress, 0%),
+    var(--line-strong) 100%
+  );
+}
+
+.media-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.media-seek::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.media-seek::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.media-seek::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.media-seek[disabled] {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.media-seek[disabled]::-webkit-slider-thumb,
+.media-seek[disabled]::-moz-range-thumb {
+  background: var(--text-faint);
+}
+
+.media-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.media-control {
+  min-height: 36px;
+  min-width: 44px;
+  font-variant-numeric: tabular-nums;
+}
+
+.media-control[disabled] {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.media-play {
+  min-width: 52px;
+}
+
+.media-speed {
+  margin-left: auto;
+}
+
+.media-hint,
+.media-error {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.media-hint {
+  color: var(--text-faint);
+}
+
+.media-error {
+  color: var(--err);
+}
+
+/* ---- 视频 ---- */
+
+.media-video-element {
+  display: block;
+  width: 100%;
+  max-width: min(100%, 640px);
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+}
+
+.media-video-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.media-video-foot .media-title {
+  flex: 1 1 auto;
+}
+
+/* ---- 分镜 ---- */
+
+.media-storyboard-frame {
+  min-width: 0;
+}
+
+.media-storyboard-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.media-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.media-storyboard {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.media-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.media-panel-caption {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.media-panel-index {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+}
+
+.media-panel-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.media-panel-image {
+  width: 100%;
+  max-width: min(100%, 640px);
+  max-height: none;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+}
+
+.media-panel-placeholder {
+  width: 100%;
+  max-width: min(100%, 640px);
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  border: 1px dashed var(--line-strong);
+  background: var(--bg-sunken);
+}
+
+/* ---- 降级 / 生成 ---- */
+
+.media-blocked {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.media-blocked-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.media-blocked-meta {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.media-blocked-body {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint);
+}
+
+.media-generator-missing {
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.media-generate-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin: 6px 0;
+}
+
+.media-generate-error {
+  font-size: 12px;
+  color: var(--err);
+}

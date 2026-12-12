@@ -78,6 +78,13 @@ export interface AttachmentState {
   width?: number;
   height?: number;
   data?: string;
+  /**
+   * T797 — the same `state` slot also carries a media descriptor
+   * (`{ kind, path, size, … }`, see `lib/media.ts`). Kept `unknown` here: the
+   * upload module must not learn about media, and every reader goes through
+   * `parseMediaArtifact` (a total parser) rather than trusting the wire shape.
+   */
+  media?: unknown;
 }
 
 export const UPLOAD_ERROR_MESSAGE: Record<UploadErrorCode, string> = {
