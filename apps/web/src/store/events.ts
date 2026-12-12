@@ -32,6 +32,11 @@ import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
 import { applyQueueOrder, insertQueueItem, parseQueueItem } from '../lib/queue';
 import { insertByUpdatedAt, pinListAfterUpdate } from '../lib/sessionPin';
+import {
+  isAllSessionsScope,
+  sessionInScope,
+  type SessionListScope,
+} from '../lib/sessionScope';
 import type { PromptAttachment } from '../lib/upload';
 import type {
   BreakLine,
@@ -986,7 +991,25 @@ function withConsoleDelta(
   };
 }
 
-export function applyEvent(state: DataState, event: NiniEvent): Partial<DataState> | null {
+/**
+ * T767 — does a freshly arrived `session.created` / `session.updated` row
+ * belong in the **list** under the scope the user is looking at?
+ *
+ * This is deliberately the T758 rule (`sessionInScope`), not a second copy: an
+ * event and a list page must never disagree about what 「这个视图里的行」 means.
+ * `scope === undefined` is the unfiltered / single-agent path and admits every
+ * row — exactly the pre-T767 behaviour.
+ */
+function sessionAdmittedBy(scope: SessionListScope | undefined, row: Session): boolean {
+  if (!scope || isAllSessionsScope(scope)) return true;
+  return sessionInScope(row, scope);
+}
+
+export function applyEvent(
+  state: DataState,
+  event: NiniEvent,
+  scope?: SessionListScope,
+): Partial<DataState> | null {
   const data = rec(event.data);
   const sessionId = event.session ?? undefined;
 
@@ -1033,18 +1056,45 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       if (!parsed) return null;
       // `session.updated` may not carry `compaction`; keep the known one.
       const session = preserveCompaction(parsed, state.sessions[parsed.id]);
+      // T767 — an event must not decide "this row is mine to draw" by itself.
+      // On a multi-agent daemon another agent's `session.created` used to land
+      // straight in `sessions` + `sessionOrder`, so a foreign row showed up in
+      // a filtered list until the next 首页 ran T758's prune. The row is
+      // admitted to the **lit lists** only when it belongs to the scope in
+      // force at fold time (`sessionInScope`, the page rule).
+      const admitted = sessionAdmittedBy(scope, session);
+      // The row itself is always upserted. Two exceptions must survive:
+      //
+      //   (a) the **open conversation** — an `activeSessionId` row that the
+      //       current filter excludes still has to keep its header / status
+      //       updates while the user reads it. Dropping it from `sessions`
+      //       would blank the chat; it only must not join `sessionOrder`
+      //       (nor the pin block — both are lists the sidebar draws).
+      //   (b) an **optimistic create** — `newSession` inserts the server row
+      //       before every field settles, and a daemon may still deliver an
+      //       update without `project_id` / `agent`. Such a known local row is
+      //       never removed here; only a list page (`pruneListToScope`) owns
+      //       removal, so an event can never drop the session the user just
+      //       created.
       const sessions = { ...state.sessions, [session.id]: session };
       // Contract §32: a pinned session stays in the pin block and out of the
       // timeline; unpinning must put it back where `updated_at` earns it.
       let order = state.sessionOrder;
-      if (!session.pinned_at && !order.includes(session.id)) {
+      if (admitted && !session.pinned_at && !order.includes(session.id)) {
         order = insertByUpdatedAt(order, sessions, session.id);
       }
-      return {
-        sessions,
-        sessionOrder: order,
-        pinnedIds: pinListAfterUpdate(state.pinnedIds, sessions),
-      };
+      let pinnedIds = pinListAfterUpdate(state.pinnedIds, sessions);
+      if (scope && !isAllSessionsScope(scope)) {
+        // The pin block is a second list on the same page: an out-of-scope row
+        // that is pinned (e.g. the retained open conversation) must not be
+        // drawn through it either. Rows already gone resolve to `!row` and
+        // keep their membership, same as `pinListAfterUpdate`.
+        pinnedIds = pinnedIds.filter((id) => {
+          const row = sessions[id];
+          return !row || sessionInScope(row, scope);
+        });
+      }
+      return { sessions, sessionOrder: order, pinnedIds };
     }
 
     case 'session.deleted': {
@@ -1680,8 +1730,17 @@ export interface BatchResult {
  *
  * `state` is never mutated: later events in the batch read a draft that carries
  * the patches of earlier ones (a `part.delta` after its `part.updated` appends).
+ *
+ * `scope` (T767) is the list's `(project, agent)` pair at fold time; it only
+ * gates whether a `session.*` row joins the **lit** lists (`sessionOrder` /
+ * `pinnedIds`). The store passes `listScope(get())`; tests that call this with
+ * two arguments keep the unfiltered behaviour.
  */
-export function applyEvents(state: DataState, events: NiniEvent[]): BatchResult {
+export function applyEvents(
+  state: DataState,
+  events: NiniEvent[],
+  scope?: SessionListScope,
+): BatchResult {
   const draft: DataState = { ...state };
   const patch: Partial<DataState> = {};
   let resyncNeeded = false;
@@ -1693,7 +1752,7 @@ export function applyEvents(state: DataState, events: NiniEvent[]): BatchResult 
     }
     const seq = typeof event.seq === 'number' ? event.seq : undefined;
     if (seq !== undefined && seq > 0 && seq <= draft.lastSeq) continue;
-    const next = applyEvent(draft, event);
+    const next = applyEvent(draft, event, scope);
     if (next) {
       Object.assign(draft, next);
       Object.assign(patch, next);

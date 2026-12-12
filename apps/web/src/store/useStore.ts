@@ -3201,7 +3201,10 @@ export const useStore = create<WebStore>()((set, get) => {
     // Dedupe (seq monotonic + per-part accumulation) lives in `applyEvents`;
     // this layer only decides when to write.
     const before = dataStateOf(get());
-    const { patch, resyncNeeded } = applyEvents(before, batch);
+    // T767: events decide list membership under the `(project, agent)` pair in
+    // force **now** — the same `sessionInScope` rule the T758 pages prune with,
+    // so 「事件塞进来的行」 and 「列表页里的行」 can never disagree.
+    const { patch, resyncNeeded } = applyEvents(before, batch, listScope(get()));
     // T626: the same fold is where the local echo meets server truth — `sent`
     // becomes `synced`, text drift is recorded as a mismatch, and a real file
     // part supersedes the optimistic attachment placeholder. One write, like the
