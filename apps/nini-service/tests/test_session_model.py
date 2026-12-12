@@ -486,3 +486,87 @@ def test_subagent_title_and_cwd_still_work(model_core: LiveServer, workspace: Pa
             assert moved.status_code == 200, moved.text
 
     run(scenario())
+
+
+# ------------------------------------------------- T812: model per engine
+def test_create_nini_session_keeps_the_model_picker(model_core: LiveServer) -> None:
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url=model_core.http, headers=model_core.headers, timeout=10
+        ) as api:
+            created = await api.post(
+                "/api/sessions", json={"title": "picked", "model": "beta/beta-large"}
+            )
+            assert created.status_code == 201, created.text
+            body = created.json()
+            assert body["engine"] == "nini"
+            assert body.get("agent") is None
+            assert body["model"] == "beta/beta-large"
+
+            bad = await api.post("/api/sessions", json={"title": "x", "model": "nope"})
+            assert bad.status_code == 422, bad.text
+            assert bad.json()["code"] == "invalid_model_ref"
+
+    run(scenario())
+
+
+def test_legacy_session_without_engine_counts_as_nini(model_core: LiveServer) -> None:
+    """Old daemon shape: `agent:null && model != null` → main engine, model editable."""
+
+    async def scenario() -> None:
+        runtime = model_core.app.state.runtime
+        await insert_session(runtime, "ses_legacy", agent=None, model="alpha/alpha-large")
+        async with httpx.AsyncClient(
+            base_url=model_core.http, headers=model_core.headers, timeout=10
+        ) as api:
+            fetched = await api.get("/api/sessions/ses_legacy")
+            assert fetched.status_code == 200, fetched.text
+            assert fetched.json()["engine"] == "nini"
+
+            switched = await api.patch(
+                "/api/sessions/ses_legacy", json={"model": "beta/beta-large"}
+            )
+            assert switched.status_code == 200, switched.text
+            assert switched.json()["session"]["model"] == "beta/beta-large"
+
+    run(scenario())
+
+
+def test_echo_engine_refuses_a_model_and_run(model_core: LiveServer) -> None:
+    from nini_service.rpc import handle_rpc
+
+    guest = {"kind": "guest", "code_id": None, "channel": "ch_model"}
+    model_core.app.state.guest_policy.set_default({"agents.use": "deny"})
+
+    async def scenario() -> None:
+        def frame(method: str, path: str, body: Any) -> dict[str, Any]:
+            return {"type": "rpc", "id": "r", "method": method, "path": path, "body": body}
+
+        # A guest that may not use nini: its create lands on echo, and asking for
+        # a model is an explicit refusal (not a silent ignore).
+        refused = await handle_rpc(
+            model_core.app,
+            frame("POST", "/api/sessions", {"title": "x", "model": "beta/beta-large"}),
+            guest,
+        )
+        assert refused["status"] == 422, refused
+        assert refused["body"]["code"] == "model_not_applicable", refused
+
+        created = await handle_rpc(
+            model_core.app, frame("POST", "/api/sessions", {"title": "notes"}), guest
+        )
+        assert created["status"] == 201, created
+        sid = created["body"]["id"]
+        assert created["body"]["engine"] == "echo"
+        assert created["body"]["model"] is None
+
+        # Host tries to give the echo session a model: still refused.
+        patched = await handle_rpc(
+            model_core.app,
+            frame("PATCH", f"/api/sessions/{sid}", {"model": "beta/beta-large"}),
+            None,
+        )
+        assert patched["status"] == 422, patched
+        assert patched["body"]["code"] == "model_not_applicable", patched
+
+    run(scenario())

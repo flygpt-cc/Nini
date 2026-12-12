@@ -38,6 +38,21 @@ from pydantic import (
 PROTOCOL_VERSION = 1
 """Contract §7: clients receiving ``v > 1`` must refuse writes and ask for upgrade."""
 
+NINI_ENGINE = "nini"
+"""Session `engine` for the built-in main engine (core). Stored `agent` is NULL."""
+
+ECHO_ENGINE = "echo"
+"""Session `engine` for the virtual echo fallback (contract §43 / T812).
+
+Also the reserved **agent id** the server writes for echo sessions: it is never
+returned to clients (`agent` is masked to null, no `engine` name in the UI) and
+a client naming it is `400 invalid_agent`. The id is stored so the engine can
+short-circuit a prompt without a second column; `build_session` masks it.
+"""
+
+ECHO_PROJECT_ID = "echo"
+"""Virtual project id for echo sessions; never listed by /api/projects."""
+
 
 def utcnow() -> datetime:
     """Timezone-aware UTC now (single clock entry point for the whole stack)."""
@@ -312,6 +327,22 @@ class Session(NiniModel):
     ``[runtime] default``. Single-agent installs never see the key, so the wire
     shape is unchanged for them (and for every pre-ADR-0006 adapter).
     """
+    engine: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """What runs this session (T812), or absent on an older daemon.
+
+    ``"nini"`` = built-in core engine (`agent` null), ``"echo"`` = virtual
+    fallback (`agent`/`model` masked to null, nothing ever reaches a provider),
+    otherwise the configured agent id (same value as ``agent``). Clients use it
+    to tell the main engine apart from echo, which are both `agent: null`.
+    """
+    project_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """T812: the project this session is filed under, or absent.
+
+    The virtual echo bucket (`project_id="echo"` in storage) is masked to null
+    on the wire, together with `path` — clients never see an "echo" project.
+    """
+    path: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Path relative to the project root; masked to null for the echo bucket."""
     subagent_summary: SubagentSummary | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

@@ -17,6 +17,13 @@ Role = Literal["user", "assistant", "system"]
 PartType = Literal["text", "tool", "reasoning", "file"]
 SessionStatus = Literal["idle", "running", "error"]
 
+# T812 §43: the reserved engine ids. `echo` doubles as a stored agent marker so
+# `RuntimeBase.prompt` can short-circuit without a second column; it is always
+# masked out of the wire (`agent: null`, `model: null`).
+NINI_ENGINE = "nini"
+ECHO_ENGINE = "echo"
+ECHO_PROJECT_ID = "echo"
+
 
 def now() -> datetime:
     return datetime.now(UTC)
@@ -78,8 +85,7 @@ class Session(BaseModel):
     title: str = "New session"
     cwd: str | None = None
     model: str | None = None
-    status: SessionStatus = "idle"
-    # Contract §32: pin instant; `None` = not pinned. Kept out of
+    status: SessionStatus = "idle"  # Contract §32: pin instant; `None` = not pinned. Kept out of
     # `updated_at` on purpose — pinning must not reorder the history list.
     pinned_at: datetime | None = None
     # Contract §33: subagent linkage (absent for a root session).
@@ -89,6 +95,14 @@ class Session(BaseModel):
     # ADR-0006: the configured agent that owns this session. Host-owned and
     # additive — absent for single-agent installs, so their payload is unchanged.
     agent: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # T812: what runs this session. "nini" (built-in core, `agent` null),
+    # "echo" (virtual fallback, `agent`/`model` masked to null), otherwise the
+    # configured agent id. Always set by this daemon; an older one omits it.
+    engine: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # T812: storage project id / relative path. The echo bucket is masked to
+    # null on the wire so a client never renders an "echo" marker.
+    project_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    path: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # `/compact` state (count / at / floor / summary_chars). Additive and
     # optional: a session that was never compacted has no key at all, and the
     # snapshot has to carry it too — a cold start draws the divider from here.
@@ -169,6 +183,31 @@ def envelope(
 
 def dump(model: BaseModel) -> dict[str, Any]:
     return model.model_dump(mode="json")
+
+
+def session_wire(session: Any) -> dict[str, Any]:
+    """Session payload with the T812 `engine` field and echo masking applied.
+
+    Core's `build_session` already does this; this helper is the one the service
+    stub (and any raw mapping) goes through so the wire shape is identical:
+    `engine` is always present on a T812 daemon, and an echo row never exposes
+    an agent or model name.
+    """
+    payload = dump(session) if isinstance(session, BaseModel) else dict(session)
+    agent = payload.get("agent")
+    engine = payload.get("engine") or (
+        ECHO_ENGINE if agent == ECHO_ENGINE else (agent or NINI_ENGINE)
+    )
+    payload["engine"] = engine
+    if engine == ECHO_ENGINE:
+        payload["agent"] = None
+        payload["model"] = None
+    if payload.get("project_id") == ECHO_PROJECT_ID or engine == ECHO_ENGINE:
+        # The echo bucket is an internal archive only: clients get null for the
+        # project id and no relative path (never a literal "echo" marker).
+        payload["project_id"] = None
+        payload["path"] = None
+    return payload
 
 
 def dump_message(message: Message, *, with_parts: bool = True) -> dict[str, Any]:

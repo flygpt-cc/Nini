@@ -210,6 +210,18 @@
       "default": null,
       "title": "Cwd"
     },
+    "engine": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Engine"
+    },
     "id": {
       "title": "Id",
       "type": "string"
@@ -254,6 +266,18 @@
       "default": null,
       "title": "Parent Id"
     },
+    "path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Path"
+    },
     "pinned_at": {
       "anyOf": [
         {
@@ -265,6 +289,18 @@
       ],
       "default": null,
       "title": "Pinned At"
+    },
+    "project_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Project Id"
     },
     "status": {
       "$ref": "#/$defs/SessionStatus",

@@ -17,6 +17,7 @@ from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
 
 from nini_service import __version__
+from nini_service import guest_policy as gp
 from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supported
 from nini_service.errors import ApiError, bad_request, not_found, unprocessable
 from nini_service.files import (
@@ -26,7 +27,18 @@ from nini_service.files import (
     parse_byte_range,
 )
 from nini_service.insights_api import INSIGHTS_CONTEXT, INSIGHTS_MODEL, insights_available
-from nini_service.models import Message, Session, dump, iso, now, parse_ts
+from nini_service.models import (
+    ECHO_ENGINE,
+    ECHO_PROJECT_ID,
+    NINI_ENGINE,
+    Message,
+    Session,
+    dump,
+    iso,
+    now,
+    parse_ts,
+    session_wire,
+)
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
 from nini_service.relay import RelayError, RelayOffline
 from nini_service.restart_api import RESTART_CAPABILITY, restart_info
@@ -79,6 +91,14 @@ class PatchSessionIn(BaseModel):
     title: str | None = None
     cwd: str | None = None
     model: str | None = None
+    # T812: host-only rebinding. `"nini"` returns the session to the built-in
+    # engine (model = explicit `model` or the runtime default, validated);
+    # `"echo"` is 400; any configured id binds that agent (its own model, so a
+    # `model` beside it is 422 model_not_applicable).
+    agent: str | None = None
+    # T812: move the session under a project (id or absolute path). A guest
+    # needs `projects.select` (rpc gate); `"echo"` is 400 — it is storage-only.
+    project: str | None = None
 
 
 class CompactIn(BaseModel):
@@ -241,6 +261,40 @@ class AdoptSessionIn(BaseModel):
 # --------------------------------------------------------------------- helpers
 def runtime_of(request: Request) -> Runtime:
     return request.app.state.runtime
+
+
+def _actor_of(request: Request) -> dict[str, Any] | None:
+    """The rpc actor (`scope["state"]["actor"]`); a real HTTP peer is the host."""
+    return getattr(request.state, "actor", None)
+
+
+def _actor_can(request: Request, capability: str) -> bool:
+    """True when the actor may use `capability` (the host always may).
+
+    Used for the T812 binding decision, not for the route gate: a guest without
+    `agents.use` is not refused, it falls back to echo (that is the whole point
+    of the fallback). The rpc gate has already refused the request when create
+    itself is denied.
+    """
+    actor = _actor_of(request)
+    if not gp.is_guest(actor):
+        return True
+    policy = getattr(request.app.state, "guest_policy", None)
+    if policy is None:
+        return False
+    return policy.state(capability, (actor or {}).get("code_id")) == gp.ALLOW
+
+
+def _invalid_agent(message: str) -> ApiError:
+    return ApiError(400, "invalid_agent", message)
+
+
+def _model_not_applicable(engine: str) -> ApiError:
+    return ApiError(
+        422,
+        "model_not_applicable",
+        f"该 agent 的模型由 agent 自己管理，不能在这里指定 (engine={engine!r})",
+    )
 
 
 async def _session_or_404(runtime: Runtime, session_id: str) -> Any:
@@ -822,10 +876,7 @@ def _supports_loop_audit(runtime: Any) -> bool:
 @functools.cache
 def _accepts_agent(func: Any) -> bool:
     """Feature-detect the ADR-0006 `agent` kwarg on `create_session`."""
-    try:
-        return "agent" in inspect.signature(func).parameters
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return False
+    return _accepts_kwarg(func, "agent")
 
 
 def _validate_agent(runtime: Any, agent: str) -> None:
@@ -854,14 +905,24 @@ async def create_session_on(
     cwd: str | None,
     model: str | None,
     agent: str | None = None,
+    project_marker: str | None = None,
 ) -> Any:
-    """Call `runtime.create_session`, forwarding `agent` only when it is accepted."""
+    """Call `runtime.create_session`, forwarding additive kwargs it accepts."""
     fn = runtime.create_session
     inner = getattr(fn, "__func__", fn)
     kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
-    if agent is not None and _accepts_agent(inner):
+    if agent is not None and _accepts_kwarg(inner, "agent"):
         kwargs["agent"] = agent
+    if project_marker is not None and _accepts_kwarg(inner, "project_marker"):
+        kwargs["project_marker"] = project_marker
     return await fn(**kwargs)
+
+
+def _accepts_kwarg(func: Any, name: str) -> bool:
+    try:
+        return name in inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 async def call_prompt(
@@ -1058,6 +1119,12 @@ async def info(request: Request) -> dict[str, Any]:
         # Remote restart: `POST /api/service/restart` (any paired client may ask
         # the daemon to replace itself; the helper does the actual start).
         RESTART_CAPABILITY,
+        # T812: the guest can bind new sessions to built-in Nini (agents.use),
+        # the daemon supports the echo fallback, and /api/agents lists the
+        # built-in engine in single-agent mode.
+        "agents.use",
+        "agent.echo",
+        "agents.builtin",
     ]
     # Background shell jobs: advertised only when the daemon really serves them
     # (`/api/shell/jobs` 404s otherwise — an adapter owns its own terminal, §25).
@@ -1165,6 +1232,10 @@ async def info(request: Request) -> dict[str, Any]:
     # neither, so its `/api/info` payload is exactly what it was before.
     agents_info = runtime_info.get("agents")
     if isinstance(agents_info, dict):
+        agents_info = dict(agents_info)
+        # T812: the info catalogue matches /api/agents — built-in nini always
+        # present, reserved echo never listed.
+        _ensure_builtin_agent(agents_info, runtime)
         capabilities.append("agents.multi")
         # The catalogue itself is `agents.items` (ADR-0006 §"selector"): a client
         # may fetch `/api/agents` and offer "built-in + external" choices.
@@ -1257,24 +1328,62 @@ async def info(request: Request) -> dict[str, Any]:
 
 @router.get("/agents")
 async def agents(request: Request) -> dict[str, Any]:
-    """ADR-0006: the configured agents and which one new sessions bind to.
+    """ADR-0006 + T812: the selectable agents, always including built-in Nini.
 
     Router mode answers ``registry.describe()``; a multi-agent adapter proxied by
-    ``RemoteRuntime`` answers ``agents.list``; a single-agent daemon has no
-    catalogue and says so (404) instead of inventing one entry.
+    ``RemoteRuntime`` answers ``agents.list``; a single-agent daemon now answers
+    one built-in row instead of 404 (T812), so the client can offer "Nini 主引擎"
+    in the agent picker. The virtual echo fallback is never listed here.
     """
     runtime = runtime_of(request)
     registry = getattr(runtime, "registry", None)
     if registry is not None:
-        return registry.describe()
+        result = dict(registry.describe())
+        _ensure_builtin_agent(result, runtime)
+        return result
     getter = getattr(runtime, "agents", None)
     if callable(getter):
         result = getter()
         if inspect.isawaitable(result):
             result = await result
         if isinstance(result, dict):
+            result = dict(result)
+            _ensure_builtin_agent(result, runtime)
             return result
-    raise ApiError(404, "agents_unsupported", "this daemon runs a single agent")
+    return {"default": NINI_ENGINE, "items": [_builtin_agent_row(runtime, default=True)]}
+
+
+def _builtin_agent_row(runtime: Any, *, default: bool = False) -> dict[str, Any]:
+    info: dict[str, Any] = {}
+    reader = getattr(runtime, "info", None)
+    if callable(reader):
+        try:
+            loaded = reader()
+            if isinstance(loaded, dict):
+                info = loaded
+        except Exception:  # noqa: BLE001 - a broken runtime must not break the picker
+            info = {}
+    return {
+        "id": NINI_ENGINE,
+        "name": "Nini",
+        "transport": "core",
+        "builtin": True,
+        "model": info.get("model") or getattr(runtime, "default_model", None),
+        "default": default,
+    }
+
+
+def _ensure_builtin_agent(result: dict[str, Any], runtime: Any) -> None:
+    """Add the built-in nini row when the catalogue lacks it, drop echo (T812).
+
+    A router whose config has no `transport="core"` entry would otherwise hide
+    the main engine even though the daemon can serve it; an entry literally named
+    ``echo`` is the reserved fallback and must never reach a client.
+    """
+    items = [item for item in result.get("items") or [] if item.get("id") != ECHO_ENGINE]
+    if not any(item.get("id") == NINI_ENGINE for item in items):
+        items.insert(0, _builtin_agent_row(runtime, default=result.get("default") == NINI_ENGINE))
+    result["items"] = items
 
 
 # ------------------------------------------------------- agent history (browse)
@@ -1481,8 +1590,12 @@ def _queue_len_of(runtime: Any, session_id: Any) -> int:
 
 
 def _dump_session(runtime: Any, session: Any) -> dict[str, Any]:
-    """Session payload plus the additive read-only ``queue_len`` (§28)."""
-    payload = dump(session)
+    """Session payload plus the additive read-only ``queue_len`` (§28).
+
+    T812: `session_wire` guarantees every payload carries `engine` and masks an
+    echo row's agent/model, so list, detail and snapshot cannot diverge.
+    """
+    payload = session_wire(session)
     payload["queue_len"] = _queue_len_of(runtime, payload.get("id"))
     return payload
 
@@ -1729,7 +1842,13 @@ async def list_projects(request: Request) -> dict[str, Any]:
     if callable(lister):
         loaded = lister()
         loaded = await loaded if inspect.isawaitable(loaded) else loaded
-        items = [dict(item) for item in loaded]
+        items = [
+            dict(item)
+            for item in loaded
+            # T812: the echo bucket is a session bucket, not a project a client
+            # can see or switch to.
+            if str(item.get("id") or "") != ECHO_PROJECT_ID
+        ]
     # Union the writable roots registered by `POST /api/workspaces`: a directory
     # the user just added may have no session yet, so the runtime's project table
     # does not know it — but the switcher must show it (and selecting it must
@@ -1756,6 +1875,12 @@ async def list_projects(request: Request) -> dict[str, Any]:
                     "sessions": 0,
                 }
             )
+    echo_root = Path(request.app.state.settings.home).expanduser().resolve() / ECHO_ENGINE
+    items = [
+        item
+        for item in items
+        if not _path_within(Path(str(item.get("path") or "")).expanduser().resolve(), echo_root)
+    ]
     return {"items": items}
 
 
@@ -1937,12 +2062,27 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
     """
     payload = body or CreateSessionIn()
     runtime = runtime_of(request)
-    if payload.agent is not None:
+    # T812: decide the binding first. nini (no agent, `agents.use` allow) keeps
+    # the model picker; any other engine owns its model; echo has none.
+    stored_agent, engine = _create_binding(request, payload.agent, runtime)
+    if payload.model is not None and engine != NINI_ENGINE:
+        raise _model_not_applicable(engine)
+    if stored_agent is not None and stored_agent != ECHO_ENGINE:
         # Validate before creating, so a typo can never leave a session on the
         # default agent while the client thinks it asked for another one.
-        _validate_agent(runtime, payload.agent)
-    project_root = await _project_root_for_create(runtime, payload.project)
-    cwd = payload.cwd
+        _validate_agent(runtime, stored_agent)
+    if payload.project is not None and payload.project.strip() == ECHO_PROJECT_ID:
+        raise ApiError(400, "invalid_project", "echo 是服务端兜底项目，不能显式指定")
+    project_marker: str | None = None
+    if engine == ECHO_ENGINE or not _actor_can(request, "projects.select"):
+        # T812: agent and project are independent axes. A guest that may use
+        # nini but not pick a project still gets a session; it is archived in
+        # the echo bucket (`project_id="echo"` in storage, null on the wire).
+        project_marker = ECHO_PROJECT_ID
+        project_root, cwd = None, None
+    else:
+        project_root = await _project_root_for_create(runtime, payload.project)
+        cwd = payload.cwd
     if cwd is None and project_root is not None:
         # "New session in this project" means the project root *is* the cwd; core
         # then files it under that root with an empty relative path.
@@ -1975,14 +2115,87 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
         if not resolved.is_dir():
             raise unprocessable(f"cwd {cwd!r} is not a directory")
         cwd = str(resolved)
-    session = await create_session_on(
-        runtime_of(request),
-        title=payload.title or "New session",
-        cwd=cwd,
-        model=payload.model,
-        agent=payload.agent,
-    )
+    if engine == NINI_ENGINE and payload.model is not None:
+        # T812: nini keeps the model picker; validate before the row exists.
+        validator = getattr(runtime, "validate_model_ref", None)
+        if callable(validator):
+            try:
+                validator(payload.model)
+            except Exception as exc:  # noqa: BLE001 - map the documented codes
+                code = str(getattr(exc, "code", "") or "")
+                if code in {"invalid_model_ref", "model_not_found"}:
+                    raise ApiError(422, code, str(exc)) from None
+                raise
+    try:
+        session = await create_session_on(
+            runtime_of(request),
+            title=payload.title or "New session",
+            cwd=cwd,
+            model=payload.model if engine == NINI_ENGINE else None,
+            agent=stored_agent,
+            project_marker=project_marker,
+        )
+    except Exception as exc:  # noqa: BLE001 - map known model codes, re-raise the rest
+        code = str(getattr(exc, "code", "") or "")
+        if code in {"invalid_model_ref", "model_not_found"}:
+            raise ApiError(422, code, str(exc)) from None
+        raise
     return _dump_session(runtime_of(request), session)
+
+
+def _create_binding(
+    request: Request, requested: str | None, runtime: Any
+) -> tuple[str | None, str]:
+    """Resolve `POST /api/sessions` to `(stored_agent, engine)` (T812 §43).
+
+    * explicit ``nini`` → built-in engine (requires ``agents.use``; the rpc gate
+      already refused it otherwise);
+    * explicit ``echo`` → 400, it is server-only;
+    * explicit other id → that agent (the rpc gate required ``agents.select``);
+    * no agent + ``agents.use`` → nini; no permission → echo.
+
+    On a multi-agent router the ``nini`` id must be forwarded so the router picks
+    its core profile; on the single core runtime it maps to stored agent `NULL`
+    (nini *is* the runtime). Echo is the universal fallback: a guest that may not
+    use nini still gets a session that stores its questions.
+    """
+    explicit = (requested or "").strip() or None
+    if explicit == ECHO_ENGINE:
+        raise _invalid_agent("echo 是服务端兜底，不能显式指定")
+    multi = getattr(runtime, "registry", None) is not None
+    if explicit == NINI_ENGINE:
+        if multi:
+            return NINI_ENGINE, NINI_ENGINE
+        return None, NINI_ENGINE
+    if explicit is not None:
+        return explicit, explicit
+    if _actor_can(request, "agents.use") and _can_serve_nini(runtime):
+        return (NINI_ENGINE if multi else None), NINI_ENGINE
+    registry = getattr(runtime, "registry", None)
+    if registry is not None:
+        # A pure-adapter router owns no local store, so it cannot host the echo
+        # bucket; fall back to its configured default agent instead of a broken
+        # create. Every daemon that owns its DB (core/stub) does get echo.
+        try:
+            spec = registry.default_spec()
+        except Exception:  # noqa: BLE001 - no default configured
+            raise ApiError(
+                503, "no_agent", "this daemon has no usable agent to create a session"
+            ) from None
+        return spec.id, spec.id
+    return ECHO_ENGINE, ECHO_ENGINE
+
+
+def _can_serve_nini(runtime: Any) -> bool:
+    """False when a router has no `transport="core"` profile (T812 fallback)."""
+    registry = getattr(runtime, "registry", None)
+    if registry is None:
+        return True
+    try:
+        spec = registry.spec(NINI_ENGINE)
+    except Exception:  # noqa: BLE001 - UnknownAgent means no built-in profile
+        return False
+    return str(getattr(spec, "transport", "") or "") in {"core", ""}
 
 
 @router.get("/sessions/{session_id}")
@@ -2069,6 +2282,8 @@ async def patch_session(
     raw_title = body.title if body is not None else None
     raw_cwd = body.cwd if body is not None else None
     raw_model = body.model if body is not None else None
+    raw_agent = body.agent if body is not None else None
+    raw_project = body.project if body is not None else None
     title: str | None = None
     if raw_title is not None:
         title = raw_title.strip()
@@ -2080,21 +2295,61 @@ async def patch_session(
             )
     clean_cwd = (raw_cwd or "").strip() or None
     model_ref = (raw_model or "").strip() or None
-    if title is None and clean_cwd is None and model_ref is None:
+    clean_project = (raw_project or "").strip() or None
+    if clean_project is not None and clean_project == ECHO_PROJECT_ID:
+        raise ApiError(400, "invalid_project", "echo 是服务端兜底项目，不能显式指定")
+    target_agent: str | None = None
+    if raw_agent is not None:
+        target_agent = raw_agent.strip()
+        if not target_agent:
+            raise _invalid_agent("agent must not be blank")
+    if (
+        title is None
+        and clean_cwd is None
+        and model_ref is None
+        and target_agent is None
+        and clean_project is None
+    ):
         raise ApiError(
             422,
             "invalid_patch",
-            'PATCH /api/sessions/{id} needs "title", "cwd" and/or "model"',
+            'PATCH /api/sessions/{id} needs "title", "cwd", "project", "model" and/or "agent"',
         )
+    project_root: Path | None = None
+    if clean_project is not None:
+        # T812: `project` moves the session to a project root (same resolution
+        # as `POST /api/sessions`); a guest without `projects.select` was
+        # refused by the rpc gate before reaching here.
+        project_root = await _project_root_for_create(runtime, clean_project)
+        if project_root is None:
+            raise not_found(f"project {clean_project!r} has no root path")
+        if clean_cwd is None:
+            clean_cwd = str(project_root)
     cwd: str | None = None
     if clean_cwd is not None:
-        # R1's writable set: workspace ∪ registered project roots. The registry
-        # raises the same `403 root_not_allowed` as `POST /api/sessions`.
-        resolved = await request.app.state.workspaces.resolve(clean_cwd)
-        if not resolved.is_dir():
-            raise unprocessable(f"cwd {clean_cwd!r} is not a directory")
-        cwd = str(resolved)
+        if project_root is not None:
+            candidate = Path(clean_cwd).expanduser()
+            if not candidate.is_absolute():
+                candidate = project_root / candidate
+            candidate = real_path(candidate)
+            if not candidate.is_dir():
+                raise unprocessable(f"cwd {clean_cwd!r} is not a directory")
+            if not _path_within(candidate, project_root):
+                raise ApiError(
+                    422,
+                    "cwd_outside_project",
+                    f"cwd {candidate} is outside project {project_root}",
+                )
+            cwd = str(candidate)
+        else:
+            # R1's writable set: workspace ∪ registered project roots. The
+            # registry raises the same `403 root_not_allowed` as create.
+            resolved = await request.app.state.workspaces.resolve(clean_cwd)
+            if not resolved.is_dir():
+                raise unprocessable(f"cwd {clean_cwd!r} is not a directory")
+            cwd = str(resolved)
     session = await _session_or_404(runtime, session_id)
+    current_engine = str(session_wire(session).get("engine") or NINI_ENGINE)
     if model_ref is not None and _is_subagent(session):
         # Contract §33: a subagent session is read-only in the UI (it is part of
         # its parent's turn, not a conversation the user drives). Switching its
@@ -2106,7 +2361,23 @@ async def patch_session(
             f"session {session_id} is a read-only subagent; its model cannot be switched",
             extra={"session": session_id},
         )
-    if model_ref is not None and not callable(getattr(runtime, "set_session_model", None)):
+    if target_agent is not None and model_ref is not None and target_agent != NINI_ENGINE:
+        # T812 model matrix: only nini keeps the model picker. Decided before
+        # the runtime hook so a router without `bind_session_agent` still
+        # answers the documented 422 instead of a 501.
+        raise _model_not_applicable(target_agent)
+    binder = getattr(runtime, "bind_session_agent", None)
+    if target_agent is not None and not callable(binder):
+        raise ApiError(
+            501,
+            "agent_switch_unsupported",
+            "this runtime cannot bind a session to an agent (no `bind_session_agent`)",
+        )
+    if (
+        model_ref is not None
+        and target_agent is None
+        and not callable(getattr(runtime, "set_session_model", None))
+    ):
         raise ApiError(
             501,
             "model_switch_unsupported",
@@ -2127,7 +2398,31 @@ async def patch_session(
             "this runtime cannot move a session (no `update_session` support)",
         )
     session: Any = None
-    if model_ref is not None:
+    if target_agent is not None:
+        # T812: host-only rebinding. `echo` is server-only; `nini` keeps the
+        # model picker (validated by the runtime), every other agent owns its
+        # model so naming one beside `model` is explicitly refused.
+        if target_agent == ECHO_ENGINE:
+            raise _invalid_agent("echo 是服务端兜底，不能显式指定")
+        if target_agent == NINI_ENGINE:
+            engine = NINI_ENGINE
+            stored: str | None = None
+        else:
+            engine = target_agent
+            stored = target_agent
+            _validate_agent(runtime, target_agent)
+        if model_ref is not None and engine != NINI_ENGINE:
+            raise _model_not_applicable(engine)
+        try:
+            session = await binder(session_id, stored, model_ref if engine == NINI_ENGINE else None)
+        except Exception as exc:  # noqa: BLE001 - map core/stub typed codes
+            code = str(getattr(exc, "code", "") or "")
+            if code in {"invalid_model_ref", "model_not_found"}:
+                raise ApiError(422, code, str(exc)) from None
+            raise
+    elif model_ref is not None:
+        if current_engine != NINI_ENGINE:
+            raise _model_not_applicable(current_engine)
         # Model first: it is the only field that can still fail *after* the 404
         # (catalogue validation), so a rejected ref leaves title/cwd unwritten.
         session = await _switch_session_model(runtime, session_id, model_ref)
@@ -2136,7 +2431,8 @@ async def patch_session(
             session = await updater(session_id, title=title, cwd=cwd)
         else:  # title-only on a §35 runtime: exactly the pre-R2 call
             session = await renamer(session_id, title or "")
-    assert session is not None  # pydantic guarantees at least one field
+    if session is None:
+        session = await _session_or_404(runtime, session_id)
     payload = _dump_session(runtime, session)
     await _attach_summaries(runtime, [payload])
     last_turn = await _last_turn_of(runtime, session_id)
