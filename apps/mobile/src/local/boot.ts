@@ -30,7 +30,7 @@
  * `startProjection`.
  */
 
-import { HOST0, type SyncPolicyInput, type SyncRetention, type SessionBundle } from '@nini/client-data';
+import { HOST0, type AgentClassMap, type SyncPolicyInput, type SyncRetention, type SessionBundle } from '@nini/client-data';
 import {
   SQLITE_SCHEMA_VERSION,
   SqliteStorage,
@@ -90,6 +90,13 @@ export interface MobileLocalBootOptions {
   cacheCapSetting?: RetentionSettingStorage | null;
   /** Where the one structured sweep line goes (defaults to `console.log`). */
   retentionLog?: RetentionLog;
+  /**
+   * T737 — the **agent directory** the summary plan needs (which ids are
+   * non-core). A getter because the catalogue is fetched *after* the store
+   * opens: an early sweep answers `null` (no summary deletions), a later one
+   * (settings change) sees the directory. Omitted ⇒ `null` for every sweep.
+   */
+  agentClasses?: () => AgentClassMap | null;
   /* ---------------------------------------------------- test / self-check seams */
   secureStore?: SecureKeyValueStore;
   openDatabase?: (name: string) => Promise<Parameters<typeof createExpoSqlExecutor>[0]>;
@@ -407,6 +414,7 @@ export function createMobileLocalRuntime(
         return await runMobileRetention({
           view: store.for(HOST0),
           policy: policyInput,
+          agentClasses: options.agentClasses?.() ?? null,
           ...(sweep.nowMs === undefined ? {} : { nowMs: sweep.nowMs }),
           ...(sweep.signal === undefined ? {} : { signal: sweep.signal }),
           ...(options.retentionLog === undefined ? {} : { log: options.retentionLog }),

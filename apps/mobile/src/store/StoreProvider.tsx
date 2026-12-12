@@ -53,7 +53,7 @@ import type {
   SessionSnapshot,
 } from '../api/types';
 import type { AgentCatalogue } from '../agents/agents';
-import { coreAgentId, defaultAgentId, isMultiAgent, parseAgents } from '../agents/agents';
+import { agentClassMapOf, coreAgentId, defaultAgentId, isMultiAgent, parseAgents } from '../agents/agents';
 import type { DeliveryMode } from '../composer/delivery';
 import { steerCapable } from '../composer/delivery';
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
@@ -81,6 +81,7 @@ import {
 } from '../favorites/api';
 import { t } from '../i18n';
 import { errorDetail, errorMessageOf } from '../lib/error-banner';
+import { sessionGoneCopy } from '../lib/localStateUi';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from './pendingTurn';
 import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runtime';
 import { QUEUE_MAX_ITEMS, queueNeedsReconcile, withQueueItem } from '../queue/state';
@@ -394,6 +395,11 @@ export interface FirstFrameState {
   stalled: boolean;
   /** 这次补读失败的错因（非空 ⇒ `failed` 文案 + 重试）。 */
   error: string | null;
+  /**
+   * T730：给人看的那句（会话已被服务端移除时 = 「这个会话已经不在了」）。
+   * 只有分类过才会写；其余错误保持 `null`，文案仍是原来的通用句。
+   */
+  message: string | null;
 }
 
 export interface StoreValue {
@@ -748,6 +754,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [providersError, setProvidersError] = useState<string | undefined>(undefined);
   // ADR-0006: `null` until a multi-agent daemon answers `/api/agents`.
   const [agents, setAgents] = useState<AgentCatalogue | null>(null);
+  /**
+   * The same catalogue behind a ref: the local retention sweep (boot + a
+   * settings change) needs the non-core agent ids at call time, not at the
+   * moment this component first rendered.
+   */
+  const agentsRef = useRef<AgentCatalogue | null>(null);
+  agentsRef.current = agents;
   const [agentsError, setAgentsError] = useState<string | undefined>(undefined);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   /**
@@ -1146,6 +1159,18 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   const reportError = useCallback((code: string, error: unknown) => {
     const nextCode = errorCode(error) ?? code;
+    // T730 parity: 「这个会话已经不在了」 is a sentence, not an HTTP status. A
+    // session that the authority no longer holds gets the readable line and
+    // **no technical detail** — the page and the toast must never print 404.
+    // Only session-scoped operations may read a bare 404 that way; a 404 from
+    // `GET /api/agents` is 「no such route」, not a deleted conversation.
+    const sessionScoped =
+      code === 'snapshot' || code === 'messages' || code === 'delete' || code === 'prompt';
+    const gone = sessionGoneCopy(error, { strict404: !sessionScoped });
+    if (gone) {
+      dispatch({ type: 'error', code: nextCode, message: gone.line, retryable: false });
+      return;
+    }
     const message = errorMessage(error);
     // The raw line always names the code the banner folded with, then whatever
     // the failure itself carries (status / path / message).
@@ -2828,7 +2853,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
           if (localRef.current && localServerRef.current === desired) return;
           // A switch: close the previous database and reset its per-db refs.
           if (localRef.current) closeLocal();
-          const runtime = await bootMobileLocal({ serverId: desired, warn: localWarn });
+          const runtime = await bootMobileLocal({
+            serverId: desired,
+            warn: localWarn,
+            agentClasses: () => agentClassMapOf(agentsRef.current),
+          });
           if (localBootTargetRef.current !== desired) {
             // The target moved while opening: discard and open the new one.
             await runtime.close();
@@ -3044,7 +3073,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       clearFirstFrameTimer(sessionId);
       setFirstFrame((current) => ({
         ...current,
-        [sessionId]: { startedAt: Date.now(), stalled: false, error: null },
+        [sessionId]: { startedAt: Date.now(), stalled: false, error: null, message: null },
       }));
       const timer = setTimeout(() => {
         firstFrameTimersRef.current.delete(sessionId);
@@ -3152,15 +3181,20 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // 没正文可看、请求也失败：给一个明确错因（`failed` + 重试），不再假装在等。
         clearFirstFrameTimer(sessionId);
         const message = error instanceof Error ? error.message : String(error);
+        // A session-scoped read: a bare 404 here IS conclusive (T730). It gets
+        // the readable sentence on the placeholder and **no banner**, so no
+        // status code reaches the page or a toast.
+        const gone = sessionGoneCopy(error, { strict404: false });
         setFirstFrame((current) => ({
           ...current,
           [sessionId]: {
             startedAt: current[sessionId]?.startedAt ?? Date.now(),
             stalled: false,
             error: message,
+            message: gone?.line ?? null,
           },
         }));
-        reportError('snapshot', error);
+        if (!gone) reportError('snapshot', error);
         return false;
       }
     },
@@ -3242,7 +3276,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
         });
         return items.length;
       } catch (error) {
-        reportError('messages', error);
+        // Paging a session that no longer exists is 「older history is gone」, not
+        // a red banner with a status code: say it in words instead.
+        const gone = sessionGoneCopy(error, { strict404: false });
+        if (gone) dispatch({ type: 'notice', text: gone.line, reason: 'session_gone' });
+        else reportError('messages', error);
         dispatch({ type: 'history-loading', sessionId, loading: false });
         return 0;
       } finally {

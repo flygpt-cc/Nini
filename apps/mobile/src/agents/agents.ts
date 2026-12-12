@@ -149,6 +149,27 @@ export function agentTooltip(agent: AgentInfo | null | undefined, state: string)
   return [agentLabel(agent), agent.transport, state, agent.error].filter(Boolean).join(' · ');
 }
 
+/**
+ * T737 — the agent directory the local retention sweep needs, in the package's
+ * `AgentClassMap` shape (`{ nonCore: ReadonlySet<string> }`).
+ *
+ * Structural on purpose: this module keeps zero imports (it is compiled alone by
+ * `scripts/agents.test.mjs`), and the package keeps the only predicate
+ * (`isNonCoreAgentRow`). `null` — not an empty set — when there is no
+ * catalogue: 「unknown」 must stay distinguishable from 「no non-core agents」,
+ * because the summary plan deletes nothing without a directory.
+ */
+export function agentClassMapOf(
+  catalogue: AgentCatalogue | null,
+): { nonCore: ReadonlySet<string> } | null {
+  if (!catalogue) return null;
+  const nonCore = new Set<string>();
+  for (const item of catalogue.items) {
+    if (item.transport && item.transport !== 'core') nonCore.add(item.id);
+  }
+  return { nonCore };
+}
+
 /** `session.agent` is opaque on older rows. */
 export function sessionAgentId(session: unknown): string | null {
   const value = rec(session).agent;

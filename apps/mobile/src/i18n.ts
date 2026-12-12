@@ -980,6 +980,35 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '加载更多',
     en: 'Load more',
   },
+  /**
+   * T730 parity / ADR §8.1：本地副本的两种说法。`replicas` 才出现 badge，
+   * 提示语固定说「可能不是最新」，不猜第三态。
+   */
+  'session.replica.badge': {
+    zh: '仅本地副本',
+    en: 'Local copy only',
+  },
+  'session.replica.title': {
+    zh: '这是本机保存的副本，可能不是最新',
+    en: 'This copy is saved on this device and may be out of date',
+  },
+  'chat.replica.banner': {
+    zh: '这是本机副本，可能不是最新',
+    en: 'This is a local copy and may be out of date',
+  },
+  'chat.replica.truncated': {
+    zh: '更早的历史本机取不到',
+    en: 'Earlier history is not available on this device',
+  },
+  /** 会话被服务端移除（`session_missing` / 404）时给人看的句子，不含状态码。 */
+  'chat.sessionMissing.title': {
+    zh: '这个会话已经不在了',
+    en: 'This session is gone',
+  },
+  'chat.sessionMissing.body': {
+    zh: '服务器上已经没有了，本机可能只留着一份旧副本',
+    en: 'It is gone from the server; this device may only keep an old copy',
+  },
   'app.noSession': {
     zh: '未选择会话',
     en: 'No session selected',

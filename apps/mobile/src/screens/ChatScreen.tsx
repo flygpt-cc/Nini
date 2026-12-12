@@ -104,6 +104,7 @@ import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useLang } from '../lang/useLang';
 import { setToastSink } from '../lib/toast';
 import { messageCopyText } from '../lib/copy';
+import { replicaNoticeCopy } from '../lib/localStateUi';
 import type { FavoriteTurn } from '../favorites/api';
 import { queueLayout } from '../queue/layout';
 import { registerChatCommandHandler } from '../shortcuts/chat-commands';
@@ -376,6 +377,11 @@ export function ChatScreen({
    * 已连接但这一页还没读到 → 骨架块；读失败 / 等太久 → 文案 + 重试；
    * 读完了确实为空 → empty.messages。
    */
+  /**
+   * T730 parity：本机副本提示。只有 `local_state === 'replicas'` 才出现；`truncated
+   * === true` 才有第二句「更早的历史本机取不到」。冷启动从库里的行读，离线也在。
+   */
+  const replicaNotice = replicaNoticeCopy(session);
   const emptyKind = emptyTranscriptKind({
     ready,
     messageCount: newestFirst.length,
@@ -1614,6 +1620,19 @@ export function ChatScreen({
           ) : null}
         </View>
 
+        {replicaNotice ? (
+          <View style={styles.replicaNotice} testID="chat-replica-banner">
+            <Text style={styles.replicaNoticeTitle} accessibilityRole="text">
+              {replicaNotice.title}
+            </Text>
+            {replicaNotice.truncated ? (
+              <Text style={styles.replicaNoticeDetail} testID="chat-replica-truncated">
+                {replicaNotice.truncated}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
         {state.lastError ? (
           <ErrorBanner
             message={state.lastError.message}
@@ -1825,7 +1844,9 @@ export function ChatScreen({
                   accessibilityRole="button"
                   onPress={() => void openSession(sessionId, { fresh: true })}
                 >
-                  <Text style={styles.emptyText}>{t('mobile.chat.firstFrame.failed')}</Text>
+                  <Text style={styles.emptyText}>
+                    {firstFrameState?.message ?? t('mobile.chat.firstFrame.failed')}
+                  </Text>
                 </Pressable>
               </View>
             ) : emptyKind === 'stalled' ? (
@@ -2561,6 +2582,27 @@ const makeStyles = (colors: Palette) =>
       marginBottom: spacing.xs,
       fontSize: 11,
       color: colors.warn,
+    },
+    /* T730 parity: the local-copy banner (never an alert — nothing failed). */
+    replicaNotice: {
+      marginHorizontal: spacing.md,
+      marginBottom: spacing.xs,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      backgroundColor: colors.elevated,
+    },
+    replicaNoticeTitle: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.text,
+    },
+    replicaNoticeDetail: {
+      marginTop: 2,
+      fontSize: 11,
+      color: colors.faint,
     },
     systemNotice: {
       flexDirection: 'row',

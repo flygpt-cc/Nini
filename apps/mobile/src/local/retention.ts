@@ -34,6 +34,16 @@
  *   - Eviction is **whole-session**: `messages` first, then `parts`, so a kill
  *     between the two leaves 「需同步」 (a cache miss) instead of a transcript
  *     with holes. The session row stays, so the list still renders.
+ *   - **T728 / ADR §9.2**: a `replicas` row is not a cache entry. The age rule
+ *     exempts it, the size pass drops every `live` body first, and if one is
+ *     still reached it is retired **with its summary row** (invariant I2) —
+ *     see `evictReplica`. Only the exact `local_state === 'replicas'` counts;
+ *     anything else is a cache entry.
+ *   - **T737**: a bodyless **non-core agent** summary row older than the same
+ *     `retentionMonths` is retired by the package's `planSummaryEviction`
+ *     (`last_seen_at` → `updated_at` → never). It needs the agent directory;
+ *     without it the plan answers 「no victims」, which is the conservative
+ *     direction.
  *   - **Tombstones are not touched.** They carry no text, they are the durable
  *     "this was deleted" record (7 days + `applied_seq` 4096, `application/
  *     retention.ts`), and their retention is a different rule that this sweep
@@ -56,13 +66,18 @@ import {
   SYNC_MIN_MAX_BYTES,
   SYNC_MIN_RETENTION_MONTHS,
   SYNC_MONTH_MS,
+  isNonCoreAgentRow,
   isTombstone,
   planBodyEviction,
+  planSummaryEviction,
   resolveSyncPolicy,
+  summaryClockMs,
   syncRetentionCutoffMs,
-  type BodyEvictionReason,
+  type AgentClassMap,
+  type EvictionReason,
   type HostStorage,
   type SessionBodyStat,
+  type SessionSummaryStat,
   type SyncPolicy,
   type SyncPolicyInput,
   type SyncRetention,
@@ -455,11 +470,17 @@ export async function sessionBodyStats(view: HostStorage): Promise<SessionBodySt
 
   // A session renamed/moved recently is newer than its transcript: counting the
   // session row's `updated_at` keeps a conversation the user is using from
-  // aging out (same rule as the Web layer).
+  // aging out (same rule as the Web layer). The same read carries the row's
+  // `local_state` (T728): **only the exact string `'replicas'`** earns the
+  // "only copy, do not age it out" treatment, so a missing field (every pre-T727
+  // row, every wire row) or a corrupt value degrades to `live` — evictable, never
+  // immortal. This is the one place mobile learns the state; the planner
+  // (`planBodyEviction`) applies the rest of the rule.
   for (const stat of bySession.values()) {
     const session = await view.get<Record<string, unknown>>('sessions', stat.sessionId);
     if (session && !isTombstone(session)) {
       stat.touchedAt = Math.max(stat.touchedAt, rowStamp(session));
+      if (session['local_state'] === 'replicas') stat.localState = 'replicas';
     }
   }
   return [...bySession.values()].filter((stat) => stat.bytes > 0);
@@ -474,7 +495,9 @@ export interface RetentionLogRecord {
   policy: { retentionMonths: SyncRetention; maxBytes: number };
   retentionCutoff: string | null;
   sessions: number;
-  reasons: Record<string, BodyEvictionReason>;
+  /** T694: empty summary rows retired in this pass (subset of `sessions`). */
+  summaries: number;
+  reasons: Record<string, EvictionReason>;
   bytesFreed: number;
   interrupted: boolean;
   durationMs: number;
@@ -484,9 +507,15 @@ export type RetentionLog = (record: RetentionLogRecord) => void;
 
 export interface MobileRetentionReport {
   readonly policy: SyncPolicy;
-  /** Whole session ids, in the order their bodies were removed. */
+  /**
+   * Whole session ids this pass removed, in order: body victims (age / size,
+   * including `replicas` retired with their summary row) then T694 summary
+   * victims.
+   */
   readonly evicted: string[];
-  readonly reasons: Record<string, BodyEvictionReason>;
+  readonly reasons: Record<string, EvictionReason>;
+  /** T694: the subset of {@link evicted} that were empty agent summary rows. */
+  readonly summaries: string[];
   readonly bytesFreed: number;
   readonly sessions: number;
   readonly interrupted: boolean;
@@ -503,6 +532,15 @@ export interface MobileRetentionInput {
   retention?: SyncRetention | null;
   /** Full override for tests/diagnostics; merged, never a second default. */
   policy?: SyncPolicyInput | null;
+  /**
+   * T694 — which agent ids are **non-core** (built from `/api/agents` by the
+   * store). `null`/omitted means the directory is unknown, and the package's
+   * predicate then answers `false` for every row ⇒ no summary deletions. The
+   * conservative direction matters: without the catalogue we cannot tell an
+   * agent row from a core row, and core rows get their delete right from the
+   * server, not from a local clock.
+   */
+  agentClasses?: AgentClassMap | null;
   nowMs?: number;
   signal?: AbortSignal;
   /** Where the one structured line goes; defaults to `console.log`. */
@@ -516,15 +554,28 @@ const DEFAULT_RETENTION_LOG: RetentionLog = (record) => {
 /**
  * Run one **whole-session** eviction pass.
  *
- * Decision comes from `planBodyEviction` (the package's plan, not a local
- * approximation): age pass first (`permanent` ⇒ off), then the size cap, both
- * measured in UTF-8 bytes of the serialised rows. Deletion is `messages` then
- * `parts` per session, checking `signal` at session boundaries only, so every
- * session is either whole or intact — never half a transcript.
+ * Decision comes from the package's two plans (not a local approximation):
  *
- * Never throws for a storage failure at the row level? It does throw for the
- * caller to log; `boot.ts` wraps it, because a sweep is maintenance and must
- * not fail the open.
+ *   1. `planBodyEviction` — age pass (`live` only; `permanent` ⇒ off), then the
+ *      size cap, `live` before `replicas` (T728's comparison key lives in the
+ *      package). A `replicas` body is the only copy, so when the size pass does
+ *      reach one it is retired **with its summary row** (I2) — see
+ *      {@link evictReplica} for the order and why.
+ *   2. `planSummaryEviction` — T737's second list: empty (bodyless) non-core
+ *      **agent** rows older than the same `retentionMonths`, on the same
+ *      `last_seen_at → updated_at → never` clock. Runs after the body pass and
+ *      excludes its victims, so the two plans can never fight over one session.
+ *      Without an agent directory (`agentClasses` omitted) this plan answers
+ *      「no victims」 — see {@link MobileRetentionInput.agentClasses}.
+ *
+ * Deletion order inside one session is `messages` then `parts` (a kill between
+ * the two leaves 「需同步」, not a transcript with holes); see
+ * {@link removeSessionBody}. `signal` is checked at session boundaries only, so
+ * every session is either whole or intact.
+ *
+ * It throws for a storage failure (and for a failed I2 assertion) for the caller
+ * to log; `boot.ts` wraps it, because a sweep is maintenance and must not fail
+ * the open.
  */
 export async function runMobileRetention(
   input: MobileRetentionInput,
@@ -551,6 +602,7 @@ export async function runMobileRetention(
     policy: { retentionMonths: policy.retentionMonths, maxBytes: policy.maxBytes },
     retentionCutoff: cutoffIso(policy, nowMs),
     sessions: 0,
+    summaries: 0,
     reasons: {},
     bytesFreed: 0,
     interrupted: false,
@@ -560,14 +612,25 @@ export async function runMobileRetention(
   if (!input.view) {
     const log = emptyLog();
     (input.log ?? DEFAULT_RETENTION_LOG)(log);
-    return { policy, evicted: [], reasons: {}, bytesFreed: 0, sessions: 0, interrupted: false, log };
+    return {
+      policy,
+      evicted: [],
+      reasons: {},
+      summaries: [],
+      bytesFreed: 0,
+      sessions: 0,
+      interrupted: false,
+      log,
+    };
   }
 
-  const stats = await sessionBodyStats(input.view);
+  const view = input.view;
+  const stats = await sessionBodyStats(view);
   const plan = planBodyEviction(stats, policy, nowMs);
   const bytesById = new Map(stats.map((stat) => [stat.sessionId, stat.bytes]));
   const evicted: string[] = [];
-  const reasons: Record<string, BodyEvictionReason> = {};
+  const summaries: string[] = [];
+  const reasons: Record<string, EvictionReason> = {};
   let bytesFreed = 0;
   let interrupted = false;
 
@@ -578,18 +641,73 @@ export async function runMobileRetention(
       interrupted = true;
       break;
     }
-    const removed = await removeSessionBody(input.view, sessionId);
+    // The plan is a snapshot; the **durable** row decides what kind of deletion
+    // this is (T728). A concurrent mark/flip between plan and delete must not
+    // leave a `replicas` ghost, and a row that is now a tombstone keeps its row
+    // (the durable "this was deleted" record is retention's, not the sweep's).
+    const current = await view.get<Record<string, unknown>>('sessions', sessionId);
+    const replica = current?.local_state === 'replicas' && !isTombstone(current);
+    let removedBytes = 0;
+    if (replica) {
+      const removed = await evictReplica(view, sessionId);
+      removedBytes = removed.bytes;
+    } else {
+      const removed = await removeSessionBody(view, sessionId);
+      removedBytes = removed.bytes;
+    }
     evicted.push(sessionId);
     const reason = plan.reasons[sessionId];
     if (reason) reasons[sessionId] = reason;
-    bytesFreed += removed.bytes > 0 ? removed.bytes : bytesById.get(sessionId) ?? 0;
+    bytesFreed += removedBytes > 0 ? removedBytes : bytesById.get(sessionId) ?? 0;
     // Yield between sessions so a long pass cannot block a render.
     await Promise.resolve();
+  }
+
+  /* --------------------- T737: the second list (empty agent summaries) */
+  // Runs after the body pass and with its victims excluded: a `live` row whose
+  // body just went looks bodyless to this plan, but its summary is exactly the
+  // row the list still renders (the body refills on open). T728 owns it.
+  const classes = input.agentClasses ?? null;
+  if (!interrupted && classes) {
+    const bodyEvicted = new Set(evicted);
+    const summaryPlan = planSummaryEviction(
+      await summaryStats(view, new Set(stats.map((stat) => stat.sessionId))),
+      classes,
+      policy,
+      nowMs,
+    );
+    const cutoff = syncRetentionCutoffMs(policy, nowMs);
+
+    for (const sessionId of summaryPlan.evict) {
+      if (input.signal?.aborted) {
+        interrupted = true;
+        break;
+      }
+      if (bodyEvicted.has(sessionId)) continue; // T728 owns it this pass
+      // Same discipline as the body pass: the plan is a snapshot, the decision
+      // is taken on the durable row. Four things may have changed under it — a
+      // list refresh stamped the row again (young now), another path tombstoned
+      // it (retention's), the directory lost the id (agent → unknown), or a body
+      // landed (the user opened it: T728's row now).
+      const current = await view.get<Record<string, unknown>>('sessions', sessionId);
+      if (!current || isTombstone(current)) continue;
+      if (!isNonCoreAgentRow(current, classes)) continue;
+      const clock = summaryClockMs(current);
+      if (clock.ms === null || (cutoff !== null && clock.ms >= cutoff)) continue;
+      if (await hasStoredBody(view, sessionId)) continue;
+
+      await retireEmptySummary(view, sessionId);
+      evicted.push(sessionId);
+      summaries.push(sessionId);
+      reasons[sessionId] = 'empty-agent-summary';
+      await Promise.resolve();
+    }
   }
 
   const log: RetentionLogRecord = {
     ...emptyLog(),
     sessions: evicted.length,
+    summaries: summaries.length,
     reasons,
     bytesFreed,
     interrupted,
@@ -601,6 +719,7 @@ export async function runMobileRetention(
     policy,
     evicted,
     reasons,
+    summaries,
     bytesFreed,
     sessions: evicted.length,
     interrupted,
@@ -660,6 +779,98 @@ async function removeSessionBody(
   }
 
   return { bytes, messages, parts };
+}
+
+/**
+ * T728 / I2 — evicting a `replicas` body must also retire the row that claims to
+ * be one.
+ *
+ * `removeSessionBody` deliberately never touches `sessions`: a `live` row is a
+ * summary the list renders, and reopening it refills the body from the service.
+ * A `replicas` row is different — the authority stopped listing it, so the body
+ * **is** its whole value (ADR §8.1). `local_state:'replicas'` + `bytes === 0`
+ * would be the third state §8.1 deleted: a row that opens onto nothing, and
+ * because the age rule exempts `replicas`, one that is also permanently exempt
+ * from time eviction and invisible to every later pass (the planner only
+ * receives sessions with `bytes > 0`).
+ *
+ * **Order: row first, then body.** It is the only order that keeps I2 true at
+ * every crash point. Row-then-body interrupted leaves 「body without a summary」
+ * — invisible in the list, still counted by `sessionBodyStats` (it walks
+ * `messages`/`parts`, not `sessions`) and therefore swept by the next pass as
+ * an ordinary body. Body-then-row interrupted leaves exactly the ghost this
+ * invariant forbids, which no pass can ever see again.
+ */
+async function evictReplica(
+  view: HostStorage,
+  sessionId: string,
+): Promise<{ bytes: number }> {
+  await view.remove('sessions', [sessionId]);
+  const removed = await removeSessionBody(view, sessionId);
+  await assertNoSessionResidue(view, sessionId);
+  return { bytes: removed.bytes };
+}
+
+/** Every stored `sessions` row as the summary plan sees it (`hasBody` from the body pass). */
+async function summaryStats(
+  view: HostStorage,
+  withBody: ReadonlySet<string>,
+): Promise<SessionSummaryStat[]> {
+  const stats: SessionSummaryStat[] = [];
+  for (const doc of await view.scan<Record<string, unknown>>('sessions')) {
+    const sessionId = typeof doc.id === 'string' ? doc.id : '';
+    if (!sessionId) continue;
+    stats.push({ sessionId, doc, hasBody: withBody.has(sessionId) });
+  }
+  return stats;
+}
+
+/** Does this session still have a (non-tombstone) message or part on disk? */
+async function hasStoredBody(view: HostStorage, sessionId: string): Promise<boolean> {
+  for (const store of ['messages', 'parts'] as const) {
+    const rows = await view.scan<Record<string, unknown>>(store, {
+      equals: { session_id: sessionId },
+    });
+    if (rows.some((row) => !isTombstone(row))) return true;
+  }
+  return false;
+}
+
+/**
+ * T737 — retire one **empty** summary row.
+ *
+ * The mirror image of {@link evictReplica}, and the order is deliberately
+ * reversed: there the body was the value and the row went with it; here there is
+ * no body, and the row is the only thing to delete. Any transcript is removed
+ * **first** anyway (normally a no-op — the plan only nominates rows with
+ * `hasBody === false`), because the one unacceptable end state is a body whose
+ * summary row is gone: invisible to `readSessions`, yet still counted by
+ * `sessionBodyStats`, it would sit there forever as an unreachable fragment.
+ *
+ * Then the whole-session assertion (see {@link assertNoSessionResidue}).
+ */
+async function retireEmptySummary(view: HostStorage, sessionId: string): Promise<void> {
+  await removeSessionBody(view, sessionId);
+  await view.remove('sessions', [sessionId]);
+  await assertNoSessionResidue(view, sessionId);
+}
+
+/**
+ * I2's loud end-check: after a `replicas` body or an empty summary is retired,
+ * that session must have **no** live `sessions` / `messages` / `parts` document
+ * left. A leftover is a bug in this code (not a race: the plan and the delete
+ * are this thread's, and `remove` is exact), so it must throw instead of
+ * becoming the next ghost. Tombstones are the durable deletion records and are
+ * excluded on purpose — they are not residue.
+ */
+async function assertNoSessionResidue(view: HostStorage, sessionId: string): Promise<void> {
+  const rows = await view.get<Record<string, unknown>>('sessions', sessionId);
+  const liveRows = rows && !isTombstone(rows) ? 1 : 0;
+  if (liveRows > 0 || (await hasStoredBody(view, sessionId))) {
+    throw new Error(
+      `mobile-local retention: ${sessionId} still has a live document after it was retired (I2)`,
+    );
+  }
 }
 
 /** Diagnostics: the sweep line as JSON (the default log uses this shape). */

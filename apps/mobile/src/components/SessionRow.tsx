@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Session } from '../api/types';
 import { t } from '../i18n';
+import { replicaBadgeCopy } from '../lib/localStateUi';
 import { badgeAria, badgeText, childMetaLine } from '../sessions/subagent-copy';
 import {
   hasOverflowChildren,
@@ -82,6 +83,9 @@ export function SessionRow({
   const isPinned = pinned ?? Boolean(session.pinned_at);
   const inlineChildren = summary ? inlineChildList(summary) : [];
   const overflow = summary ? hasOverflowChildren(summary) : false;
+  // T730 parity: `local_state === 'replicas'` is the ONLY thing that shows the
+  // pill. A wire row / pre-T727 row has no field and stays unmarked.
+  const replica = replicaBadgeCopy(session);
 
   return (
     <Pressable
@@ -130,6 +134,19 @@ export function SessionRow({
           >
             {'★ '}
             {t('sessions.pin.badge')}
+          </Text>
+        ) : null}
+        {replica ? (
+          <Text
+            style={styles.replicaBadge}
+            numberOfLines={1}
+            // The tooltip is the requirement («可能不是最新»); on a phone the
+            // screen reader is where a tooltip lives.
+            accessibilityLabel={replica.title}
+            accessibilityHint={replica.title}
+            testID={`session-replica-badge-${session.id}`}
+          >
+            {replica.label}
           </Text>
         ) : null}
         <View style={styles.statusPill}>
@@ -367,6 +384,12 @@ const makeStyles = (colors: Palette) =>
     fontSize: 10,
     fontWeight: '700',
     color: colors.indigoText,
+  },
+  replicaBadge: {
+    flexShrink: 1,
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.faint,
   },
   statusPill: {
     flexDirection: 'row',
