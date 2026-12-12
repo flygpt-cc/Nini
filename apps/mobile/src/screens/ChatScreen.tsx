@@ -1421,9 +1421,9 @@ export function ChatScreen({
     setComposerHeight(event.nativeEvent.layout.height);
   }, []);
 
-  // Files / terminal belong to the open session; without one there is nothing
-  // for them to act on, so the header renders no tools at all. A read-only
-  // sub-session also exposes no tools (terminal is writable).
+  // Files / media / terminal belong to the open session; without one there is
+  // nothing for them to act on, so the header renders no tools at all. A
+  // read-only sub-session also exposes no tools (terminal is writable).
   const baseToolTabs = chatToolTabs(session !== null);
   const toolTabs =
     readOnly || !gitEntryVisible(gitProbe, ready)

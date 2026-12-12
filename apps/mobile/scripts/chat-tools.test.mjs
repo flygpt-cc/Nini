@@ -65,26 +65,26 @@ const source = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
 
 /* ------------------------------------------------------------- pure model */
 
-test('no session: the header has no file / terminal context', () => {
+test('no session: the header has no file / media / terminal context', () => {
   assert.deepEqual(chatToolTabs(false), []);
 });
 
-test('with a session: exactly 文件 + 终端, in that order, labelled and identified', () => {
+test('with a session: 文件 + 媒体 + 终端, in that order, labelled and identified', () => {
   const tabs = chatToolTabs(true);
   assert.deepEqual(
     tabs.map((tab) => tab.tool),
-    ['files', 'terminal'],
+    ['files', 'media', 'terminal'],
   );
   assert.deepEqual(
     tabs.map((tab) => tab.labelKey),
-    ['files.title', 'terminal.title'],
+    ['files.title', 'media.title', 'terminal.title'],
   );
   assert.deepEqual(
     tabs.map((tab) => tab.testID),
-    ['chat-files', 'chat-terminal'],
+    ['chat-files', 'chat-media', 'chat-terminal'],
   );
-  // Both tabs go through the same callback shape — no per-tool prop pair.
-  assert.equal(new Set(tabs.map((tab) => tab.tool)).size, 2);
+  // All tabs go through the same callback shape — no per-tool prop pair.
+  assert.equal(new Set(tabs.map((tab) => tab.tool)).size, 3);
   assert.ok(tabs.every((tab) => typeof tab.glyph === 'string' && tab.glyph.length > 0));
 });
 
@@ -151,6 +151,7 @@ test('ChatScreen renders both tabs from the shared model, with one callback', ()
   );
   assert.ok(screen.includes("onOpenTool?.('files')"), '/files command uses the same route');
   assert.ok(screen.includes("onOpenTool?.('terminal')"), '/terminal command uses the same route');
+  assert.ok(screen.includes("onOpenTool?.(tab.tool)"), 'the media tab reuses the same callback');
   assert.equal(screen.includes('onOpenFiles'), false, 'no second files entry point');
   assert.ok(screen.includes('styles.header'), 'tabs live in the chat title header');
 });
@@ -166,6 +167,7 @@ test('App: one openTool route, returning to the chat that opened the tool', () =
   assert.ok(app.includes('backTo'), 'files / terminal carry a return target');
   assert.ok(app.includes('<FilesScreen onBack={() => setScreen(screen.backTo)} />'));
   assert.ok(app.includes('<TerminalScreen onBack={() => setScreen(screen.backTo)} />'));
+  assert.ok(app.includes('<MediaScreen'), 'the media tool renders the media screen');
   assert.ok(app.includes('onOpenTool={openTool}'), 'chat header is wired to it');
   assert.ok(app.includes("openTool('files')"), 'palette / rail use it too');
   assert.ok(app.includes("openTool('terminal')"), 'palette / rail use it too');

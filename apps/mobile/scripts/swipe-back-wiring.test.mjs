@@ -67,7 +67,7 @@ test('没有上一页的页面必须为 none（connect / 首屏）', () => {
 });
 
 test('真值表是穷尽的：每个 ScreenName 都有判定', () => {
-  const names = ['connect', 'sessions', 'chat', 'files', 'terminal', 'settings'];
+  const names = ['connect', 'sessions', 'chat', 'files', 'media', 'terminal', 'settings'];
   assert.deepEqual(
     names.map((name) => `${name}:${backKind(name)}`),
     [
@@ -75,6 +75,7 @@ test('真值表是穷尽的：每个 ScreenName 都有判定', () => {
       'sessions:none',
       'chat:sessions',
       'files:backTo',
+      'media:backTo',
       'terminal:backTo',
       'settings:settingsReturn',
     ],
@@ -92,12 +93,13 @@ test('goBack 消费同一张表：把手势落到与点按钮逐字相同的 set
   );
   assert.match(app, /<SettingsScreen\s+onBack=\{\(\) => setScreen\(settingsReturn\)\}/);
 
-  // files / terminal → current.backTo。
+  // files / media / terminal → current.backTo。
   assert.match(
     app,
-    /case 'backTo':\s*\n\s*return current\.name === 'files' \|\| current\.name === 'terminal' \? current\.backTo : current;/,
+    /case 'backTo':\s*\n\s*return current\.name === 'files' \|\| current\.name === 'media' \|\| current\.name === 'terminal'[\s\S]{0,40}?current\.backTo[\s\S]{0,20}?: current;/,
   );
   assert.match(app, /<FilesScreen onBack=\{\(\) => setScreen\(screen\.backTo\)\} \/>/);
+  assert.match(app, /<MediaScreen[\s\S]{0,160}?onBack=\{\(\) => setScreen\(screen\.backTo\)\}/);
   assert.match(app, /<TerminalScreen onBack=\{\(\) => setScreen\(screen\.backTo\)\} \/>/);
 
   // chat → sessions。

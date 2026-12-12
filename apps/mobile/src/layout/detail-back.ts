@@ -32,6 +32,7 @@ const BACK_KIND: Record<ScreenName, BackKind> = {
   sessions: 'none',
   chat: 'sessions',
   files: 'backTo',
+  media: 'backTo',
   terminal: 'backTo',
   settings: 'settingsReturn',
 };

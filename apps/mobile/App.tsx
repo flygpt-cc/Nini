@@ -46,6 +46,7 @@ import { ConnectScreen } from './src/screens/ConnectScreen';
 import { CreationScreen } from './src/screens/CreationScreen';
 import { EntertainmentScreen } from './src/screens/EntertainmentScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
+import { MediaScreen } from './src/screens/MediaScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
@@ -103,6 +104,7 @@ interface ScreenPayloads {
   sessions: undefined;
   chat: { sessionId: string; readOnly?: ReadOnlyCrumb };
   files: { backTo: ScreenBack };
+  media: { backTo: ScreenBack };
   terminal: { backTo: ScreenBack };
   settings: undefined;
 }
@@ -420,7 +422,9 @@ function Shell() {
         case 'sessions':
           return { name: 'sessions' };
         case 'backTo':
-          return current.name === 'files' || current.name === 'terminal' ? current.backTo : current;
+          return current.name === 'files' || current.name === 'media' || current.name === 'terminal'
+            ? current.backTo
+            : current;
         case 'settingsReturn':
           return settingsReturn;
         default:
@@ -451,22 +455,26 @@ function Shell() {
 
   /**
    * One entry point for the chat header tabs, `/files` · `/terminal`, the
-   * palette and the iPad rail. Files / terminal are tools of the *current*
-   * session, so going back returns to that chat instead of dropping the user
-   * on the session list. Opening one tool from another keeps the original
-   * return target.
+   * palette and the iPad rail. Files / media / terminal are tools of the
+   * *current* session, so going back returns to that chat instead of dropping
+   * the user on the session list. Opening one tool from another keeps the
+   * original return target.
    */
   const openTool = useCallback((tool: ChatTool) => {
-    // 文件 / 终端是对话栈里的工具：先把 tab 切回对话，否则会开在隐藏面板里。
+    // 文件 / 媒体 / 终端是对话栈里的工具：先把 tab 切回对话，否则会开在隐藏面板里。
     setTab('chat');
     setScreen((current) => {
       const backTo: ScreenBack =
         current.name === 'chat'
           ? { name: 'chat', sessionId: current.sessionId, readOnly: current.readOnly }
-          : current.name === 'files' || current.name === 'terminal'
+          : current.name === 'files' ||
+              current.name === 'media' ||
+              current.name === 'terminal'
             ? current.backTo
             : { name: 'sessions' };
-      return tool === 'files' ? { name: 'files', backTo } : { name: 'terminal', backTo };
+      if (tool === 'files') return { name: 'files', backTo };
+      if (tool === 'media') return { name: 'media', backTo };
+      return { name: 'terminal', backTo };
     });
   }, []);
 
@@ -615,6 +623,10 @@ function Shell() {
     }
     if (screen.name === 'files') {
       return <FilesScreen onBack={() => setScreen(screen.backTo)} />;
+    }
+    if (screen.name === 'media') {
+      const sessionId = screen.backTo.name === 'chat' ? screen.backTo.sessionId : '';
+      return <MediaScreen sessionId={sessionId} onBack={() => setScreen(screen.backTo)} />;
     }
     if (screen.name === 'terminal') {
       return <TerminalScreen onBack={() => setScreen(screen.backTo)} />;
