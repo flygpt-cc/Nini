@@ -675,8 +675,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.feature.loop": ("循环模式", "loop mode"),
     # ------------------------------------------------------------ CLI: help
     "cli.help.root": (
-        "Nini — 在任何地方控制你的编码 agent。",
-        "Nini — control your coding agent from anywhere.",
+        "Nini — Agent 留在你的机器上，会话跟着你走。",
+        "Nini — Your agent stays on your machine. The session goes with you.",
     ),
     "cli.help.version": ("显示版本。", "Show version."),
     "cli.help.project": (

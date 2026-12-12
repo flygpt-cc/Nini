@@ -1560,8 +1560,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'this action',
   },
   'mobile.subtitle': {
-    zh: '远程控制你的 coding agent',
-    en: 'Control your coding agent remotely',
+    zh: 'Agent 留在你的机器上，会话跟着你走。',
+    en: 'Your agent stays on your machine. The session goes with you.',
   },
   'mobile.mode.direct': {
     zh: '直连 service',

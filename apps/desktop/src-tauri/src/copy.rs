@@ -126,8 +126,8 @@ pub const STRINGS: &[Entry] = &[
     Entry { key: "about.title", zh: "关于 Nini", en: "About Nini" },
     Entry {
         key: "about.body",
-        zh: "Nini 桌面版 {version}\n本地优先的智能体工作台。\n语言：中文 · 可在托盘「语言」里切换。",
-        en: "Nini desktop {version}\nA local-first agent workspace.\nLanguage: English · switch it in the tray under Language.",
+        zh: "Nini 桌面版 {version}\nAgent 留在你的机器上，会话跟着你走。\n语言：中文 · 可在托盘「语言」里切换。",
+        en: "Nini desktop {version}\nYour agent stays on your machine. The session goes with you.\nLanguage: English · switch it in the tray under Language.",
     },
 ];
 
