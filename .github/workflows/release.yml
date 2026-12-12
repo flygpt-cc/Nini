@@ -173,12 +173,17 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          # Keep rsync's argv as a bash array: `-e` must receive ONE argument
+          # whose value contains spaces. Building the command inside a string
+          # and expanding it unquoted splits on whitespace (and leaks literal
+          # quotes into argv), which makes rsync fail with
+          # "syntax or usage error (code 1)".
           SSH="ssh -i ~/.ssh/deploy_key -p $PORT -o StrictHostKeyChecking=no"
-          RSYNC="rsync -a -e \"$SSH\""
+          RSYNC=(rsync -a -e "$SSH")
           VERSION="${{ steps.v.outputs.version }}"
-          $RSYNC --delete "dist/release/$VERSION/" "$USER_@$HOST:$ROOT/dl/$VERSION/"
-          $RSYNC "dist/release/$VERSION/latest.json" "$USER_@$HOST:$ROOT/latest.json"
-          $RSYNC "dist/release/$VERSION/install.sh" "$USER_@$HOST:$ROOT/install.sh"
+          "${RSYNC[@]}" --delete "dist/release/$VERSION/" "$USER_@$HOST:$ROOT/dl/$VERSION/"
+          "${RSYNC[@]}" "dist/release/$VERSION/latest.json" "$USER_@$HOST:$ROOT/latest.json"
+          "${RSYNC[@]}" "dist/release/$VERSION/install.sh" "$USER_@$HOST:$ROOT/install.sh"
 
       - name: Verify what is live
         if: steps.preflight.outputs.enabled == 'true'
