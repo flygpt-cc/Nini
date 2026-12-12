@@ -305,25 +305,41 @@ textarea {
   letter-spacing: 0.3px;
 }
 
-.logo-mark {
-  display: inline-grid;
-  place-items: center;
+/* Brand mark (`BrandMark.tsx`, files under `public/brand/`). Two inks: the
+ * dark-background one by default, the light-background one when the console is
+ * in its light theme. The switch reads `<html data-theme>`, not
+ * `prefers-color-scheme` — the theme is a user choice (`src/lib/theme.ts`), and
+ * a media query would follow the OS and contradict it. Being pure CSS, flipping
+ * the theme costs no re-render and no flash. */
+.brand-mark {
+  display: inline-block;
   width: 34px;
   height: 34px;
-  border-radius: 9px;
-  background: var(--text);
-  color: var(--on-text);
-  font-weight: 700;
-  font-size: 18px;
-  line-height: 1;
-  text-transform: lowercase;
+  flex: none;
+  line-height: 0;
 }
 
-.logo-mark.sm {
+.brand-mark.is-sm {
   width: 24px;
   height: 24px;
-  font-size: 13px;
-  border-radius: 7px;
+}
+
+.brand-mark .brand-mark-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.brand-mark .brand-mark-img.is-light {
+  display: none;
+}
+
+:root[data-theme='light'] .brand-mark .brand-mark-img.is-dark {
+  display: none;
+}
+
+:root[data-theme='light'] .brand-mark .brand-mark-img.is-light {
+  display: block;
 }
 
 .workspace {
@@ -5744,19 +5760,6 @@ kbd {
  * 没有可读的数据；给形状 + 一句状态文案，比转圈更接近「马上就有内容」。 */
 .boot-skeleton {
   justify-items: center;
-}
-
-.boot-skeleton-mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  display: grid;
-  place-items: center;
-  font-size: 17px;
-  font-weight: 600;
-  color: var(--text-muted);
 }
 
 .boot-skeleton-lines {

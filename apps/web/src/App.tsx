@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
 
 import { AppLayout } from './components/AppLayout';
+import { BrandMark } from './components/BrandMark';
 import { ConnectPage } from './components/ConnectPage';
 import { HostSetup } from './components/HostSetup';
 import { loadConnection } from './lib/api';
@@ -25,9 +26,7 @@ function Connecting({ label }: { label: string }) {
   return (
     <div className="connect">
       <div className="connect-card centered boot-skeleton" role="status" aria-label={label}>
-        <span className="boot-skeleton-mark" aria-hidden="true">
-          n
-        </span>
+        <BrandMark />
         <div className="boot-skeleton-lines" aria-hidden="true">
           <span className="file-skeleton-row" />
           <span className="file-skeleton-row is-short" />

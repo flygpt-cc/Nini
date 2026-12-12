@@ -9,6 +9,7 @@ import {
 } from '../lib/desktopProjects';
 import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
+import { BrandMark } from './BrandMark';
 import { ModeSwitch } from './ModeSwitch';
 import { RemoteSheet } from './RemoteSheet';
 
@@ -91,7 +92,7 @@ export function HostSetup() {
     <div className="host-setup">
       <header className="topbar">
         <div className="brand">
-          <span className="logo-mark sm">n</span>
+          <BrandMark size="sm" />
           <span className="brand-name">Nini</span>
         </div>
         <div className="topbar-right">

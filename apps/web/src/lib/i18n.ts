@@ -3110,9 +3110,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '先连上一台机器',
     en: 'Connect a machine first',
   },
+  // `docs/brand/POSITIONING-v2.md` §0 一句话（四端统一用原句，勿改写）。
   'connect.subtitle': {
-    zh: 'Nini 不托管你的会话；它连接你机器上的 nini-service。',
-    en: 'Nini does not host your sessions; it connects to nini-service on your machine.',
+    zh: 'Agent 留在你的机器上，会话跟着你走。',
+    en: 'Your agent stays on your machine. The session goes with you.',
   },
   'connect.mode': {
     zh: '连接方式',

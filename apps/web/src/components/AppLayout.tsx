@@ -18,6 +18,7 @@ import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
 import { BottomTabs } from './BottomTabs';
+import { BrandMark } from './BrandMark';
 import { ConsoleLogWindow } from './ConsoleLogWindow';
 import { FavoritesWindow } from './FavoritesWindow';
 import { GitDiffWindow } from './GitDiffWindow';
@@ -544,7 +545,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
       )}
       <header className="topbar">
         <div className="brand">
-          <span className="logo-mark sm">n</span>
+          <BrandMark size="sm" />
           <span className="brand-name">Nini</span>
         </div>
         <button

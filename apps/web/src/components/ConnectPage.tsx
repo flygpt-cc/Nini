@@ -29,6 +29,7 @@ import { t } from '../lib/i18n';
 import { currentWindowMode } from '../lib/mode';
 import { initialRelayUrl } from '../lib/relayDefaults';
 import { useStore } from '../store/useStore';
+import { BrandMark } from './BrandMark';
 
 /** `/api/info` as the shell needs it: the daemon's stable relay machine id. */
 interface ServerWithRelay {
@@ -316,9 +317,15 @@ export function ConnectPage() {
     <div className="connect">
       <div className="connect-card">
         <div className="connect-brand">
-          <span className="logo-mark">n</span>
+          <BrandMark />
           <div>
             <h1>{isClient ? t('connect.clientTitle') : t('connect.title')}</h1>
+            {/* Host mode: the positioning line (`docs/brand/POSITIONING-v2.md`)
+                replaces the old "Nini does not host your sessions" subtitle —
+                both said where the session lives, and two one-liners of the same
+                claim on one card compete. Client mode keeps its own subtitle: it
+                answers an operational question (this window starts no service),
+                not the positioning one. */}
             <p className="muted">{isClient ? t('connect.clientSubtitle') : t('connect.subtitle')}</p>
           </div>
         </div>
