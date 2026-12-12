@@ -6190,6 +6190,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '打开',
     en: 'Open',
   },
+  'creation.home.readError': {
+    zh: '读不到作品目录：{reason}（不是「没有作品」）。',
+    en: 'The works directory could not be read: {reason} (this is not "no works").',
+  },
   'creation.home.segmentEmpty': {
     zh: '这一段还没有作品。',
     en: 'Nothing in this list yet.',

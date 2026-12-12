@@ -106,10 +106,20 @@ async function listFiles(
  * 12 件作品 = 25 次小请求，都是毫秒级的本地文件读；比在这里发明一个
  * `/api/works` 索引接口便宜（那要改 daemon，v1 明确不做）。
  */
+export interface WorkCardsResult {
+  cards: WorkCard[];
+  /**
+   * `nini-works/` 读不出来时的原因（网络 / 403）。**404 不算错误**：第一次用这个
+   * daemon 就是没有这个目录，那是空态而不是故障。为空时调用方不能把「没读到」
+   * 说成「没有作品」。
+   */
+  error: string | null;
+}
+
 export async function loadWorkCards(
   client: CreationRequestClient,
   options: { signal?: AbortSignal } = {},
-): Promise<WorkCard[]> {
+): Promise<WorkCardsResult> {
   const signal = options.signal;
   let children: { name: string; type: string; path?: string }[];
   try {
@@ -128,8 +138,11 @@ export async function loadWorkCards(
         type: typeof entry.type === 'string' ? entry.type : 'file',
         path: typeof entry.path === 'string' ? entry.path : undefined,
       }));
-  } catch {
-    return [];
+  } catch (failure) {
+    // 404 = 这个 daemon 上还没有作品；其它错误是「读不到」，必须在界面上说清。
+    const status = (failure as { status?: number } | null)?.status;
+    if (status === 404) return { cards: [], error: null };
+    return { cards: [], error: errorText(failure) };
   }
 
   const slugs = children
@@ -147,7 +160,7 @@ export async function loadWorkCards(
     }),
   );
 
-  return cards.filter((card): card is WorkCard => card !== null);
+  return { cards: cards.filter((card): card is WorkCard => card !== null), error: null };
 }
 
 export interface WorkDetailResult {

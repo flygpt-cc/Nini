@@ -108,6 +108,7 @@ export function CreationPane({ active, onScreenChange }: CreationPaneProps) {
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   const [cards, setCards] = useState<WorkCard[]>([]);
   const [segment, setSegment] = useState<WorkSegment>('all');
+  const [notice, setNotice] = useState<string | null>(null);
   const [draft, setDraft] = useState<CreationDraft>(DEFAULT_DRAFT);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -165,7 +166,9 @@ export function CreationPane({ active, onScreenChange }: CreationPaneProps) {
     }
     const loaded = await loadWorkCards(client);
     if (!mounted.current) return;
-    setCards(sortWorkCards(loaded));
+    setCards(sortWorkCards(loaded.cards));
+    // 「读不到」与「还没有作品」必须分开说：前者是故障，后者是空态。
+    setNotice(loaded.error ? t('creation.home.readError', { reason: loaded.error }) : null);
   }, [client]);
 
   const refreshDetail = useCallback(
@@ -549,7 +552,7 @@ export function CreationPane({ active, onScreenChange }: CreationPaneProps) {
       <CreationHome
         cards={cards}
         segment={segment}
-        notice={null}
+        notice={notice}
         onSegment={setSegment}
         onOpen={(slug) => void openWork(slug)}
         onContinue={(slug) => {

@@ -100,6 +100,8 @@ writeFileSync(
       path.join(repoRoot, 'apps/web/src/lib/creation/turn.ts'),
       path.join(repoRoot, 'apps/web/src/lib/creation/usage.ts'),
       path.join(repoRoot, 'apps/web/src/lib/creation/export.ts'),
+      path.join(repoRoot, 'apps/web/src/lib/creation/load.ts'),
+      path.join(repoRoot, 'apps/web/src/lib/creation/web.ts'),
       path.join(repoRoot, 'apps/web/src/components/CreationMedia.tsx'),
       path.join(repoRoot, 'apps/web/src/components/CreationHome.tsx'),
       path.join(repoRoot, 'apps/web/src/components/CreationNew.tsx'),
@@ -140,6 +142,7 @@ const works = load('apps/web/src/lib/creation/works.js');
 const turnLib = load('apps/web/src/lib/creation/turn.js');
 const usageLib = load('apps/web/src/lib/creation/usage.js');
 const exportLib = load('apps/web/src/lib/creation/export.js');
+const loadLib = load('apps/web/src/lib/creation/load.js');
 const { CreationHome } = load('apps/web/src/components/CreationHome.js');
 const { CreationNew } = load('apps/web/src/components/CreationNew.js');
 const { CreationRun } = load('apps/web/src/components/CreationRun.js');
@@ -307,6 +310,99 @@ test('the pre-flight estimate is a token range with no invented precision or mon
   assert.match(markup, /tokens/);
   assert.doesNotMatch(markup, /[¥￥]/, 'no currency symbol anywhere');
   assert.doesNotMatch(markup, /\d+\s*元/, 'no currency amount anywhere');
+});
+
+/* ------------------------------------------------------- reading the index */
+
+test('the index distinguishes "no works yet" from "cannot read the directory"', async () => {
+  const tree = (names) => ({
+    path: 'nini-works',
+    children: names.map((name) => ({ name, type: 'dir', path: `nini-works/${name}` })),
+  });
+  const files = {
+    'nini-works/w_1-ab/work.json': JSON.stringify(makeWork(3)),
+    'nini-works/w_1-ab/meta.json': JSON.stringify(makeMeta('w_1-ab', { chapters_done: 1 })),
+    'nini-works/w_2-cd/work.json': '{not json',
+  };
+  const client = (handler) => ({ transport: { request: handler } });
+
+  const ok = await loadLib.loadWorkCards(
+    client(async (method, path) => {
+      if (path.startsWith('/api/files/tree')) return tree(['w_1-ab', 'w_2-cd', 'not-a-work']);
+      const target = decodeURIComponent(new URL(`http://x${path}`).searchParams.get('path') ?? '');
+      if (files[target] === undefined) throw Object.assign(new Error('文件不存在'), { status: 404 });
+      return { path: target, content: files[target], hash: 'h' };
+    }),
+  );
+  assert.equal(ok.error, null);
+  assert.equal(ok.cards.length, 1, 'a directory without a readable work.json is not a work');
+  assert.equal(ok.cards[0].slug, 'w_1-ab');
+  assert.equal(ok.cards[0].chaptersDone, 1);
+
+  // 第一次用这个 daemon：`nini-works/` 不存在 → 空态，不是故障。
+  const missing = await loadLib.loadWorkCards(
+    client(async () => {
+      throw Object.assign(new Error('not found'), { status: 404 });
+    }),
+  );
+  assert.deepEqual(missing, { cards: [], error: null });
+
+  // 网络 / 403：必须把原因交出去，让首页说「读不到」而不是「没有作品」。
+  const broken = await loadLib.loadWorkCards(
+    client(async () => {
+      throw new Error('relay 断开');
+    }),
+  );
+  assert.deepEqual(broken.cards, []);
+  assert.match(broken.error, /relay 断开/);
+});
+
+test('creating a work writes the three contract files, nothing else', async () => {
+  const writes = [];
+  const client = {
+    transport: {
+      async request(method, path, body) {
+        if (method === 'PUT' && path === '/api/files/content') {
+          writes.push({ path: body.path, content: body.content });
+          return { hash: 'h' };
+        }
+        throw new Error(`unexpected ${method} ${path}`);
+      },
+    },
+  };
+  const created = await loadLib.createWorkOnDaemon(client, {
+    workspace: '/Users/example/demo/nini-app',
+    title: '雾港手记',
+    form: 'storyboard',
+    units: 3,
+    now: () => new Date('2026-12-13T10:00:00Z'),
+    slug: 'w_test-雾港手记',
+  });
+  assert.equal(created.slug, 'w_test-雾港手记');
+  assert.equal(created.dir, '/Users/example/demo/nini-app/nini-works/w_test-雾港手记');
+  assert.deepEqual(
+    writes.map((row) => row.path.split('/').slice(-1)[0]),
+    ['work.json', 'meta.json', 'CONTRACT.md'],
+    'exactly the three contract files (work.json / meta.json / CONTRACT.md)',
+  );
+  for (const row of writes) {
+    assert.ok(row.path.startsWith('nini-works/w_test-雾港手记/'), `outside the work dir: ${row.path}`);
+  }
+  const work = JSON.parse(writes[0].content);
+  assert.equal(work.form, 'storyboard');
+  assert.equal(work.chapters.length, 3, 'one planned chapter per unit, and no more');
+  assert.deepEqual(work.chapters[0], { index: 1, file: 'chapters/ch-01.md', status: 'planned' });
+  const meta = JSON.parse(writes[1].content);
+  assert.equal(meta.slug, 'w_test-雾港手记');
+  assert.equal(meta.cover, null);
+  assert.deepEqual(meta.tokens, { input: 0, output: 0, reasoning: 0, total: 0 });
+  assert.match(writes[2].content, /创作契约/);
+  assert.match(writes[2].content, /一个回合只写一章/);
+
+  // slug 生成：可读、能过 assertSlug、每次不同（重试要复用同一个 slug，所以由调用方收）。
+  const slug = loadLib.makeSlug('雨夜书店', () => 0.42);
+  assert.match(slug, /^w_[0-9a-z]{4}-雨夜书店$/);
+  assert.ok(loadLib.makeSlug('a/b\\c').indexOf('/') === -1);
 });
 
 /* ------------------------------------------------------------- one turn */
