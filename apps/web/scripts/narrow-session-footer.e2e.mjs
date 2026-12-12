@@ -160,10 +160,14 @@ async function narrowScenario({ runner, cdp, base, shot }) {
     await freezeClock(page);
     await viewport(page, { ...vp, mobile: true });
     await page.send('Page.navigate', { url: `${base}/?mock=1` });
-    // 落地是对话屏（T661）：`‹ 会话` 进列表屏。
-    await page.waitFor(`!!document.querySelector('[data-testid="chat-back"]')`, 20000);
+    // 2026-12-13 产品口径变更：窄屏首屏落地**列表**（T822 ①），不再需要先点
+    // `‹ 会话`；等的是列表屏 + 外壳。
+    await page.waitFor(
+      `!!document.querySelector('[data-testid="narrow-topbar"]')
+       && getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'`,
+      20000,
+    );
     await sleep(320);
-    await page.evaluate(clickExpression('[data-testid="chat-back"]'));
     const must = makeMust(runner, page.waitFor);
     await must(
       `窄屏 ${vp.name}：进入列表屏`,

@@ -181,11 +181,10 @@ async function phoneScenario({ runner, page, viewport, base }) {
   );
   await checkNoOverflow(runner, page, label);
 
-  // §T661：窄屏落地在对话屏（与改动前一致），「‹ 会话」进列表 —— 从这里开始
-  // 先验列表那一屏，再点一行回对话。
-  await page.evaluate(clickExpression('[data-testid="chat-back"]'));
+  // 2026-12-13 产品口径变更：窄屏首屏落地**列表**（T822 ①）。原先这里要先点一次
+  // `‹ 会话` 才到列表；现在落地即列表，先验列表那一屏，再点一行进对话。
   await must(
-    `${label} 「‹ 会话」进入列表屏`,
+    `${label} 落地即列表屏`,
     `getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'
      && getComputedStyle(document.querySelector('.chat-col')).visibility === 'hidden'`,
     4000,
@@ -197,9 +196,12 @@ async function phoneScenario({ runner, page, viewport, base }) {
   const slots = await page.evaluate(
     `[...document.querySelectorAll('[data-testid="narrow-topbar"] [data-slot]')].map((el) => el.getAttribute('data-slot'))`,
   );
+  // T711（2026-12-12）把「收藏」从 ⋯ 里搬成了顶栏的直接入口：现在的槽位是五项，
+  // 与 `lib/narrow-shell.ts#NARROW_BAR_SLOTS` 同一份真值。
   runner.check(
-    `${label} 顶栏 = 在线点 + 连接名 + ⋯ + ⚙`,
-    JSON.stringify(slots) === JSON.stringify(['status', 'connection', 'more', 'settings']),
+    `${label} 顶栏 = 在线点 + 连接名 + ★收藏 + ⋯ + ⚙`,
+    JSON.stringify(slots) ===
+      JSON.stringify(['status', 'connection', 'favorites', 'more', 'settings']),
     JSON.stringify(slots),
   );
   runner.check(
@@ -564,12 +566,13 @@ async function tabletScenario({ runner, page, viewport }) {
   const width = viewport.width;
 
   await checkNoOverflow(runner, page, label);
-  // §T661：768 也落在 ≤900 的窄屏外壳里 —— 两屏栈，不是 ☰ 抽屉。落地在对话屏，
-  // 先按 `‹ 会话` 进列表那一屏。
-  await page.evaluate(clickExpression('[data-testid="chat-back"]'));
+  // §T661：768 也落在 ≤900 的窄屏外壳里 —— 两屏栈，不是 ☰ 抽屉。
+  // 2026-12-13 产品口径变更：窄屏首屏落地**列表**（T822 ①），不再需要先点
+  // `‹ 会话`。
   await must(
-    `${label} 「‹ 会话」进入列表屏`,
-    `getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'`,
+    `${label} 落地即列表屏`,
+    `getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'
+     && getComputedStyle(document.querySelector('.chat-col')).visibility === 'hidden'`,
     4000,
   );
   runner.check(
