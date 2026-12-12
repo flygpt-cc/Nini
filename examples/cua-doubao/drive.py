@@ -27,8 +27,8 @@ PHASES (each timed separately)
 
 USAGE
   python3 drive.py --prompt "只回复 ok" --expect ok --timeout 90
-  python3 drive.py --prompt "只回复 ok" --no-window-scoped        # full-screen capture (diagnostic only)
-  python3 drive.py --dry-run                                      # preflight + window discovery only
+  python3 drive.py --prompt "只回复 ok" --no-window-scoped        # full-screen capture only
+  python3 drive.py --dry-run                                      # preflight + windows only
   python3 drive.py --prompt x --screenshot-source 'cp /tmp/fx-a.png {out}'   # offline test seam
 
 EXIT CODES (stable, used by the harness)
@@ -115,7 +115,7 @@ class Phase:
     ms: float = 0.0
     note: str = ""
 
-    def end(self, note: str = "") -> "Phase":
+    def end(self, note: str = "") -> Phase:
         self.ms = (time.perf_counter() - self.t0) * 1000
         self.note = note
         return self
@@ -271,7 +271,9 @@ class Ocr:
         try:
             data = json.loads(p.stdout)
         except json.JSONDecodeError:
-            raise SpikeError(13, "OCR helper returned non-JSON", {"stdout": p.stdout[:400]}) from None
+            raise SpikeError(
+                13, "OCR helper returned non-JSON", {"stdout": p.stdout[:400]}
+            ) from None
         lines = []
         for ln in data.get("lines", []):
             lines.append(
@@ -294,7 +296,7 @@ def norm_line(text: str) -> str:
 
 
 def norm(lines: list[dict]) -> str:
-    return "\n".join(ln for ln in (norm_line(l["text"]) for l in lines) if ln)
+    return "\n".join(ln for ln in (norm_line(line["text"]) for line in lines) if ln)
 
 
 # ---------------------------------------------------------------- frames / capture
@@ -586,14 +588,14 @@ def composer_point(bounds: dict, frac: tuple[float, float]) -> tuple[int, int]:
 
 def composer_band_text(frame: Frame, band_from: float = 0.70) -> str:
     return " ".join(
-        norm_line(l["text"])
-        for l in frame.lines
-        if (l["y"] + l["h"] / 2.0) >= band_from
+        norm_line(line["text"])
+        for line in frame.lines
+        if (line["y"] + line["h"] / 2.0) >= band_from
     )
 
 
 def band_lines(frame: Frame, band_from: float = 0.70) -> list[dict]:
-    return [l for l in frame.lines if (l["y"] + l["h"] / 2.0) >= band_from]
+    return [line for line in frame.lines if (line["y"] + line["h"] / 2.0) >= band_from]
 
 
 def prompt_in_composer(frame: Frame, base_band: list[dict], prompt_norm: str) -> tuple[bool, str]:
@@ -604,7 +606,7 @@ def prompt_in_composer(frame: Frame, base_band: list[dict], prompt_norm: str) ->
     a plain "does the string appear" test would be satisfied by the sidebar alone.
     """
     band = composer_band_text(frame)
-    cands = new_lines(band_lines(frame), Counter(norm_line(l["text"]) for l in base_band))
+    cands = new_lines(band_lines(frame), Counter(norm_line(line["text"]) for line in base_band))
     for ln in cands:
         key = ln["norm"]
         if prompt_norm and prompt_norm in key:
@@ -712,7 +714,7 @@ def wait_for_answer(
     """
     res = Result(ok=False, phase_ms={})
     rx = expect_regex(expect)
-    base = Counter(norm_line(l["text"]) for l in baseline_lines if norm_line(l["text"]))
+    base = Counter(norm_line(line["text"]) for line in baseline_lines if norm_line(line["text"]))
     t0 = time.perf_counter()
     first_text: str | None = None
     prev_text: str | None = None
@@ -752,9 +754,7 @@ def wait_for_answer(
             res.polls += 1
             res.ocr_ms.append(frame2.ms)
             res.shot_px.append(list(frame2.px))
-            hit2 = pick_answer(
-                new_lines(frame2.lines, base), prompt_norm, rx, chat_left, scoped
-            )
+            hit2 = pick_answer(new_lines(frame2.lines, base), prompt_norm, rx, chat_left, scoped)
             if hit2:
                 res.ok = True
                 res.changed = True
@@ -845,10 +845,10 @@ def focus_and_type(
             if band:
                 ev["composer_line"] = next(
                     (
-                        l["text"]
-                        for l in frame.lines
-                        if prompt_norm in norm_line(l["text"])
-                        or prompt_norm.replace(" ", "") in norm_line(l["text"]).replace(" ", "")
+                        line["text"]
+                        for line in frame.lines
+                        if prompt_norm in norm_line(line["text"])
+                        or prompt_norm.replace(" ", "") in norm_line(line["text"]).replace(" ", "")
                     ),
                     "",
                 )
@@ -906,7 +906,9 @@ def main() -> int:
     ap.add_argument("--composer-ry", type=float, default=None, help="override composer click ry")
     ap.add_argument("--ax-focus", dest="ax_focus", action="store_true", default=True)
     ap.add_argument("--no-ax-focus", dest="ax_focus", action="store_false")
-    ap.add_argument("--type-settle", type=float, default=0.8, help="seconds after typing before OCR")
+    ap.add_argument(
+        "--type-settle", type=float, default=0.8, help="seconds after typing before OCR"
+    )
     ap.add_argument(
         "--allow-click-fallback",
         action="store_true",
@@ -1155,7 +1157,7 @@ def main() -> int:
                 "code": 18,
                 "message": msg,
                 "expected": expect,
-                "new_lines": [l["text"] for l in result.new_lines][:10],
+                "new_lines": [line["text"] for line in result.new_lines][:10],
             }
             emit(args, result, phases, facts, started)
             return 18
@@ -1247,7 +1249,9 @@ def emit(
             "window_bounds_px_expected": expected_px,
             "display_scale": scale,
             "matches_window": bool(
-                last_px and expected_px and abs(last_px[0] - expected_px[0]) <= 8
+                last_px
+                and expected_px
+                and abs(last_px[0] - expected_px[0]) <= 8
                 and abs(last_px[1] - expected_px[1]) <= 8
             )
             if scoped

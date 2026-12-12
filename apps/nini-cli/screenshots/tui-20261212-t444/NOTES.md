@@ -20,7 +20,7 @@ uv run python apps/nini-cli/scripts/tui_picker_scope_screenshot.py
 脚本内自带两条硬断言，截图前就会失败，不会产出「看起来对」的假图：
 
 ```python
-assert fake.calls[-1]["project"] is None          # 切换器首页不含 project=
+assert fake.calls[-1]["project"] is None  # 切换器首页不含 project=
 assert app.project_filter_id() == "0b12cd340000"  # 选中后项目上下文已对齐
 ```
 
