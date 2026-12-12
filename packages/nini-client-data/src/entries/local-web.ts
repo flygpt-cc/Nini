@@ -44,6 +44,7 @@ export {
 export type {
   BodyEvictionPlan,
   BodyEvictionReason,
+  LocalState,
   SessionBodyStat,
   SyncPolicy,
   SyncPolicyInput,
@@ -58,6 +59,7 @@ export {
   SYNC_MIN_MAX_BYTES,
   SYNC_MIN_RETENTION_MONTHS,
   SYNC_MONTH_MS,
+  SYNC_REPLICAS_FLOOR_RATIO,
   SYNC_SCOPE_OPEN_ONLY,
   planBodyEviction,
   resolveSyncPolicy,

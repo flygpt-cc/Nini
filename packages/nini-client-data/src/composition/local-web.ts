@@ -404,8 +404,14 @@ export interface LocalWebLayer {
   searchBudget(): Promise<LocalSearchBudget | null>;
   /**
    * T654 eviction: drop **whole** transcripts (messages, then parts) that are
-   * past `retentionMonths` or above `maxBytes`. Session rows stay, so the list
-   * still renders; reopening a session refills its body from the service.
+   * past `retentionMonths` or above `maxBytes`.
+   *
+   * T728 (`local_state`, ADR §9.2 / §v2.1-4): the pass is state-aware. A
+   * `replicas` row is the only copy of a session the authority stopped listing,
+   * so the age rule skips it and the size rule evicts it last; and when one is
+   * evicted, its summary row goes with the body (I2). A `live` row keeps its
+   * summary, so the list still renders and reopening refills the body from the
+   * service.
    *
    * Reentrant (concurrent calls share one run) and interruptible (checked at
    * each session boundary); a session is never left half-deleted in a way that
@@ -951,7 +957,13 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     // from aging out.
     for (const stat of bySession.values()) {
       const session = engine.get('sessions', stat.sessionId);
-      if (session) stat.touchedAt = Math.max(stat.touchedAt, rowStamp(session));
+      if (session) {
+        stat.touchedAt = Math.max(stat.touchedAt, rowStamp(session));
+        // T728 (ADR §9.2): the planner has to know whether this body is a cache
+        // entry or the only copy left. A row written before T727 carries no
+        // field — that is a cache entry, so `live` is the honest default.
+        stat.localState = session.local_state === 'replicas' ? 'replicas' : 'live';
+      }
     }
     return [...bySession.values()].filter((stat) => stat.bytes > 0);
   }
@@ -1010,7 +1022,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     const stats = bodyStats();
     const nowMs = typeof options.nowMs === 'number' ? options.nowMs : now();
     const plan = planBodyEviction(stats, effectivePolicy, nowMs);
-    const bytesById = new Map(stats.map((stat) => [stat.sessionId, stat.bytes]));
+    const statsById = new Map(stats.map((stat) => [stat.sessionId, stat]));
     const evicted: string[] = [];
     let bytesFreed = 0;
     let interrupted = false;
@@ -1022,9 +1034,26 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
         interrupted = true;
         break;
       }
-      await removeSessionBody(view, engine, sessionId);
+      const stat = statsById.get(sessionId);
+      // The plan is a snapshot taken at the start of the pass; the state that
+      // decides *what kind of deletion* this is must be the durable one. Re-read
+      // it here (one keyed read per evicted session, at a session boundary) so a
+      // concurrent tab's `markReplicas` between plan and delete cannot leave a
+      // `replicas` ghost, and a row that flipped back to `live` is not deleted as
+      // a copy. A tombstone is the durable "this was deleted" record (§9.3): a
+      // body may go, the row may not — physical deletion stays the sweep's job.
+      const current = await view.get<Record<string, unknown>>('sessions', sessionId);
+      const replica = current?.local_state === 'replicas' && !isTombstone(current);
+      if (replica) {
+        // T728 (I2): a replica is retired **with** its summary row — see
+        // `evictReplica`. A `live` row keeps its summary so the list still
+        // renders and reopening refills the body.
+        await evictReplica(view, engine, sessionId);
+      } else {
+        await removeSessionBody(view, engine, sessionId);
+      }
       evicted.push(sessionId);
-      bytesFreed += bytesById.get(sessionId) ?? 0;
+      bytesFreed += stat?.bytes ?? 0;
       if (bodyTouches.delete(sessionId)) {
         await persistBodyTouches(view).catch(() => undefined);
       }
@@ -1617,6 +1646,44 @@ async function removeSessionBody(
     await view.remove('parts', partKeys);
     engine.removeDocs('parts', partKeys);
   }
+}
+
+/**
+ * T728 (ADR §v2.1-4, invariant **I2**) — evicting a `replicas` body must also
+ * retire the row that claims to be one.
+ *
+ * `removeSessionBody` deliberately never touches `sessions`: a `live` row is a
+ * summary the list renders, and reopening it refills the body from the service.
+ * A `replicas` row is different — its **whole value is the body** (ADR §8.1),
+ * so `local_state:'replicas'` + `bytes === 0` would be the third state §8.1
+ * deleted: a row that opens onto nothing, and, because the age rule exempts
+ * `replicas`, one that is also permanently exempt from time eviction and
+ * invisible to every later pass (the planner only receives sessions with
+ * `bytes > 0`). So the summary goes with the body.
+ *
+ * Why the row first: this is the one durable invariant, and only one of the two
+ * orders keeps it at *every* crash point. Row-then-body can be interrupted to
+ * 「body without a summary」 — invisible in the list, still counted by
+ * `bodyStats()` (it walks `messages`/`parts`, not `sessions`) and therefore
+ * swept by the next pass as an ordinary body. Body-then-row can be interrupted
+ * to the ghost this invariant forbids, which no pass can ever see again.
+ *
+ * The ADR's optional branch (downgrade to `live` instead of deleting when the
+ * agent is online and a *complete* scope round trip still lists the session) is
+ * **not** wired here: the layer receives neither `agentState` nor the round
+ * trip's `seen` set — `reconcileScopeCompletion` lives in the console and
+ * consumes `seen` immediately (T727). Taking that branch would mean inventing a
+ * new channel for it, which ADR §v2.1-4 defers until the completion criterion
+ * settles. Deleting the row keeps I2 true either way.
+ */
+async function evictReplica(
+  view: HostStorage,
+  engine: QueryEngine,
+  sessionId: string,
+): Promise<void> {
+  await view.remove('sessions', [sessionId]);
+  engine.removeDocs('sessions', [sessionId]);
+  await removeSessionBody(view, engine, sessionId);
 }
 
 /** Load the persisted access stamps. A broken/missing row reads as empty. */

@@ -20,11 +20,13 @@
  *     update time) are evicted. `'permanent'` turns the age rule off; the size
  *     cap below still applies, because a permanent retention that ignores the
  *     disk is a full disk. **Default 6 months, minimum 3** (T655 owns the UI
- *     that may set it).
+ *     that may set it). T728: this rule applies to `live` rows only — a
+ *     `replicas` row has no other copy to refill from.
  *   - `maxBytes` — a hard ceiling for the cached bodies, measured as the UTF-8
  *     byte length of the serialised `messages` + `parts` rows. Eviction is by
  *     whole session, oldest touch first, so the cache can never be left with
- *     half a transcript.
+ *     half a transcript. T728: `live` bodies go first and `replicas` last, with
+ *     a reserve (`SYNC_REPLICAS_FLOOR_RATIO`) for the copies.
  *
  * Everything here is pure (no storage, no clock of its own): the caller injects
  * `nowMs`, which is what makes the retention tests deterministic.
@@ -68,6 +70,31 @@ export const SYNC_MIN_MAX_BYTES = 256 * 1024 * 1024;
 
 /** `prefetchPages` is a one-page budget; anything above it is clamped down. */
 export const SYNC_MAX_PREFETCH_PAGES = 1;
+
+/**
+ * T728 (ADR §9.2 / §14) — how much of `maxBytes` the size pass must leave for
+ * `replicas` bodies.
+ *
+ * A `replicas` row is not a cache entry: the authority stopped listing that
+ * session, so the local copy is the only copy left (ADR §8.1). Evicting it is
+ * data loss, not a cache miss — which is why the age rule skips it entirely and
+ * the size rule only touches it after every `live` body is gone, and then stops
+ * before what remains for replicas would drop below this share of the cap.
+ *
+ * The cap is otherwise hard (the disk is a real limit), so the trade is made
+ * explicit: a single session whose removal would break the reserve is kept, and
+ * the plan then reports a `retainedBytes` above `maxBytes`. That residue is
+ * bounded by the reserve plus one whole session — never unbounded growth.
+ */
+export const SYNC_REPLICAS_FLOOR_RATIO = 0.75;
+
+/**
+ * ADR §8.1 — the two states a local row may hold. `live` means "the authority
+ * listed it recently"; `replicas` means "it is gone from the listing, only this
+ * copy is left". Anything else (including a row written before T727, which has
+ * no field at all) is treated as a cache entry.
+ */
+export type LocalState = 'live' | 'replicas';
 
 /**
  * One month, as the retention clock counts it. 30 days (not a calendar month):
@@ -151,16 +178,28 @@ export interface SessionBodyStat {
   parts: number;
   /** Last touch (access, update or newest row) in epoch ms. */
   touchedAt: number;
+  /**
+   * T728 — the row's `local_state`, filled by the caller (`bodyStats()` in
+   * `composition/local-web`). Absent/unknown means `live`: every row written
+   * before T727 has no field, and it is a cache entry like any other. Only the
+   * exact string `'replicas'` earns the exemption, so a corrupt value degrades
+   * to "evictable", never to "never evicted".
+   */
+  localState?: LocalState;
 }
 
 export type BodyEvictionReason = 'retention' | 'bytes';
 
 export interface BodyEvictionPlan {
-  /** Whole sessions to evict, oldest touch first (the order to delete in). */
+  /** Whole sessions to evict: age victims first, then size victims in plan order. */
   evict: string[];
   /** Why each session is in {@link evict}. */
   reasons: Record<string, BodyEvictionReason>;
-  /** Bytes that remain after the plan (≤ `maxBytes` unless `permanent`). */
+  /**
+   * Bytes that remain after the plan. `≤ maxBytes` **except** when the
+   * `replicas` reserve (`SYNC_REPLICAS_FLOOR_RATIO`) stopped the pass — see
+   * `planBodyEviction`.
+   */
   retainedBytes: number;
   /** Bytes the plan removes. */
   evictedBytes: number;
@@ -170,15 +209,25 @@ export interface BodyEvictionPlan {
  * Decide what body cache to drop — **pure**, so it is the same decision in a
  * test and in the browser.
  *
- * Two passes, in this order, and the order matters:
+ * Three rules, in this order, and the order matters:
  *
- *   1. **Age** — a session whose last touch is before the retention cutoff goes
- *      first, whatever its size. Reopening it refills from the service, so age
- *      is not data loss, it is a cache miss.
- *   2. **Size** — if the survivors still exceed `maxBytes`, drop the
- *      least-recently-touched survivors until the total fits. Never drop *all*
- *      of them behind the user's back when one oversized digest is left: the
- *      oldest session is a cache entry, not a quota error.
+ *   1. **Age, `live` only** — a `live` session whose last touch is before the
+ *      retention cutoff goes first, whatever its size. Reopening it refills from
+ *      the service, so age is not data loss, it is a cache miss. A `replicas`
+ *      session is never even a candidate: the service no longer lists it, so
+ *      there is nothing to refill from (ADR §9.2).
+ *   2. **Size, `live` before `replicas`** — if the survivors still exceed
+ *      `maxBytes`, drop cache entries first and only then the copies. The
+ *      comparison key is stated once, in {@link compareEvictionOrder}: state
+ *      (`live` before `replicas`), then the least recently touched, then
+ *      `sessionId` so the same input always produces the same plan.
+ *   3. **The replicas reserve** — while shrinking the replicas tail, a session
+ *      is skipped if removing it would leave less than
+ *      `maxBytes * SYNC_REPLICAS_FLOOR_RATIO` bytes of replicas. Because the
+ *      state key puts every `live` session ahead of every replica, this line can
+ *      only be reached once the cache entries are gone, and it is what keeps the
+ *      last quarter of the budget from being bought with the only copy of
+ *      somebody's conversation.
  *
  * The unit is the **session**, never a row: a half-evicted transcript would
  * render a conversation that is missing its middle, which is worse than a miss.
@@ -192,8 +241,14 @@ export function planBodyEviction(
   const reasons: Record<string, BodyEvictionReason> = {};
   let evictedBytes = 0;
 
+  // Pass 1 — age. `replicas` rows are carried straight through: they are not
+  // cache entries, so the retention clock has nothing to say about them.
   const survivors: SessionBodyStat[] = [];
   for (const stat of stats) {
+    if (isReplica(stat)) {
+      survivors.push(stat);
+      continue;
+    }
     if (cutoff !== null && stat.touchedAt < cutoff) {
       reasons[stat.sessionId] = 'retention';
       evictedBytes += stat.bytes;
@@ -202,18 +257,27 @@ export function planBodyEviction(
     survivors.push(stat);
   }
 
-  // Oldest touch first: the least recently used cache entry is the one a user
-  // is least likely to miss. `sessionId` breaks ties so the plan is stable.
-  survivors.sort((a, b) => a.touchedAt - b.touchedAt || compareIds(a.sessionId, b.sessionId));
+  // Pass 2 — size, in the documented key order.
+  const order = [...survivors].sort(compareEvictionOrder);
 
   let retainedBytes = survivors.reduce((sum, stat) => sum + stat.bytes, 0);
-  let index = 0;
-  while (retainedBytes > policy.maxBytes && index < survivors.length) {
-    const stat = survivors[index];
-    index += 1;
+  let replicaBytes = survivors.reduce((sum, stat) => (isReplica(stat) ? sum + stat.bytes : sum), 0);
+  const replicaReserve = Math.floor(policy.maxBytes * SYNC_REPLICAS_FLOOR_RATIO);
+  const evictedBySize: SessionBodyStat[] = [];
+
+  for (const stat of order) {
+    if (retainedBytes <= policy.maxBytes) break;
+    if (isReplica(stat) && replicaBytes - stat.bytes < replicaReserve) {
+      // Removing this copy would take the replicas tail below the reserve.
+      // Skip it (a smaller, newer replica may still fit under the line) — the
+      // remaining residue is reported through `retainedBytes > maxBytes`.
+      continue;
+    }
     reasons[stat.sessionId] = 'bytes';
     evictedBytes += stat.bytes;
     retainedBytes -= stat.bytes;
+    if (isReplica(stat)) replicaBytes -= stat.bytes;
+    evictedBySize.push(stat);
   }
 
   const evict = [
@@ -221,10 +285,29 @@ export function planBodyEviction(
       .filter((stat) => reasons[stat.sessionId] === 'retention')
       .sort((a, b) => a.touchedAt - b.touchedAt || compareIds(a.sessionId, b.sessionId))
       .map((stat) => stat.sessionId),
-    ...survivors.slice(0, index).map((stat) => stat.sessionId),
+    ...evictedBySize.map((stat) => stat.sessionId),
   ];
 
   return { evict, reasons, retainedBytes, evictedBytes };
+}
+
+/** The exact string that earns the "only copy" treatment (see `LocalState`). */
+function isReplica(stat: SessionBodyStat): boolean {
+  return stat.localState === 'replicas';
+}
+
+/**
+ * The size pass's comparison key, stated once (T728).
+ *
+ *   1. **state** — `live` (0) before `replicas` (1). A cache entry goes before
+ *      the only copy, even when the copy is older.
+ *   2. **last touch** — least recently touched first: that is the one a user is
+ *      least likely to miss.
+ *   3. **session id** — a total order, so the same input plans the same order.
+ */
+function compareEvictionOrder(a: SessionBodyStat, b: SessionBodyStat): number {
+  const rank = (stat: SessionBodyStat): number => (isReplica(stat) ? 1 : 0);
+  return rank(a) - rank(b) || a.touchedAt - b.touchedAt || compareIds(a.sessionId, b.sessionId);
 }
 
 function compareIds(a: string, b: string): number {
