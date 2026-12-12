@@ -49,6 +49,17 @@ import {
   type CheckpointRecord,
 } from './checkpoints';
 import { policyPermissionText, systemPermissionText } from './permission';
+import {
+  insertQuestion,
+  mergePendingQuestions,
+  parseQuestionRequest,
+  parseQuestionResolved,
+  resolveQuestion,
+  type QuestionEntry,
+  type QuestionFailure,
+  type QuestionRequest,
+  type QuestionResolution,
+} from './questions';
 import type { ShellJobLike } from '../transcript/blocks';
 import { applyLoopEvent, type LoopState } from '../sessions/loop';
 import type {
@@ -103,6 +114,11 @@ export interface ChatState {
   pinVersion: number;
   messages: Record<string, MessageView[]>;
   permissions: PermissionRequest[];
+  /**
+   * Contract §40：决策卡队列（**独立 slice**，不复用 permission 的语义）。
+   * 按到达顺序；resolved 后保留一行只读记录，`1/2` 计数与吸底条都读它。
+   */
+  questions: QuestionEntry[];
   protocolTooNew: boolean;
   resyncNeeded: boolean;
   history: Record<string, HistoryState>;
@@ -227,6 +243,14 @@ export type ChatAction =
   /** Replace one session's `/loop` state (GET / POST / PATCH response). */
   | { type: 'loop'; sessionId: string; loop: LoopState | null }
   | { type: 'permission-resolved'; id: string }
+  /** §40: a submit is in flight (options disabled; a second tap must not land). */
+  | { type: 'question-submitting'; id: string }
+  /** §40: the POST answered — the **service's** answers replace the card state. */
+  | { type: 'question-resolution'; id: string; resolution: QuestionResolution }
+  /** §40: the POST failed; the card keeps its draft and offers 重试. */
+  | { type: 'question-failed'; id: string; error: QuestionFailure }
+  /** §40: `GET /api/questions?session=` merged pending rows (server owns the set). */
+  | { type: 'questions-merged'; requests: QuestionRequest[] }
   | { type: 'resync-done' }
   | { type: 'error'; code: string; message: string; detail?: string; retryable?: boolean }
   /** One-line notice (contract §21 system decisions, §28 queue results). */
@@ -242,6 +266,7 @@ export const initialChatState: ChatState = {
   pinVersion: 0,
   messages: {},
   permissions: [],
+  questions: [],
   protocolTooNew: false,
   resyncNeeded: false,
   history: {},
@@ -286,7 +311,8 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     sessionId in state.steers ||
     sessionId in state.steerEvicted ||
     sessionId in state.jobs ||
-    sessionId in state.loops;
+    sessionId in state.loops ||
+    state.questions.some((entry) => entry.request.session === sessionId);
   if (!known) return state;
   const sessions = { ...state.sessions };
   delete sessions[sessionId];
@@ -341,6 +367,9 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     policyCounts,
     // §23: session scopes die with the session; its approval cards must too.
     permissions: state.permissions.filter((item) => item.session !== sessionId),
+    // §40: a pending decision cannot outlive its session either (the daemon
+    // resolves it as `aborted`, but a local delete has no frame to wait for).
+    questions: state.questions.filter((entry) => entry.request.session !== sessionId),
   };
 }
 
@@ -710,6 +739,33 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
         },
       };
     }
+    // Contract §40: a decision card became pending. `{request}` is the frozen
+    // shape; older frames may inline the request itself, so accept both.
+    case 'question.requested': {
+      const data = event.data as { request?: unknown } | undefined;
+      const request = parseQuestionRequest(data?.request ?? event.data);
+      if (!request) return base;
+      const questions = insertQuestion(base.questions, request);
+      // A replay after reconnect (same id) must not re-render or move the card;
+      // `insertQuestion` is the dedupe, this only avoids a new array.
+      return questions === base.questions ? base : { ...base, questions };
+    }
+    // Contract §40.3: exactly one `question.resolved` per request (first answer
+    // wins). `timeout` / `restart` are the two that mean "this card expired".
+    case 'question.resolved': {
+      const resolved = parseQuestionResolved(event.data);
+      if (!resolved) return base;
+      const questions = resolveQuestion(base.questions, resolved.requestId, {
+        answers: resolved.answers,
+        by: resolved.by,
+        status:
+          resolved.reason === 'timeout' || resolved.reason === 'restart' ? 'expired' : 'resolved',
+        ...(resolved.reason ? { reason: resolved.reason } : {}),
+      });
+      // Unknown id (answered before this phone ever saw it) is a no-op: there
+      // is no card to turn read-only.
+      return questions === base.questions ? base : { ...base, questions };
+    }
     case 'resync.required':
       return { ...base, resyncNeeded: true };
     // Contract §34: a checkpoint is *not* the end of the turn — it only leaves
@@ -791,8 +847,7 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
         lastError: {
           code: typeof data.code === 'string' ? data.code : 'error',
           message: typeof data.message === 'string' ? data.message : t('mobile.error.unknown'),
-          detail:
-            typeof data.code === 'string' && data.code ? `code: ${data.code}` : undefined,
+          detail: typeof data.code === 'string' && data.code ? `code: ${data.code}` : undefined,
           ts: event.ts,
         },
       };
@@ -992,6 +1047,30 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, loops: { ...state.loops, [action.sessionId]: action.loop } };
     case 'permission-resolved':
       return { ...state, permissions: state.permissions.filter((item) => item.id !== action.id) };
+    case 'question-submitting':
+      return {
+        ...state,
+        questions: state.questions.map((entry) =>
+          entry.request.id === action.id ? { ...entry, submitting: true, error: undefined } : entry,
+        ),
+      };
+    case 'question-resolution':
+      return {
+        ...state,
+        questions: resolveQuestion(state.questions, action.id, action.resolution),
+      };
+    case 'question-failed':
+      return {
+        ...state,
+        // 失败**保留选择**：只挂一条可读错误，草稿在卡片自己的状态机里没动过。
+        questions: state.questions.map((entry) =>
+          entry.request.id === action.id
+            ? { ...entry, submitting: false, error: action.error }
+            : entry,
+        ),
+      };
+    case 'questions-merged':
+      return { ...state, questions: mergePendingQuestions(state.questions, action.requests) };
     case 'resync-done':
       return state.resyncNeeded ? { ...state, resyncNeeded: false } : state;
     case 'error':

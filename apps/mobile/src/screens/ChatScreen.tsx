@@ -30,6 +30,8 @@ import { ErrorRow } from '../components/ErrorRow';
 import { FavoritesSheet } from '../components/FavoritesSheet';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
+import { QuestionDock } from '../components/QuestionDock';
+import { QuestionHostContext, type QuestionHostValue } from '../components/QuestionHost';
 import { ProjectFilterSheet } from '../components/ProjectFilterSheet';
 import { QueueBar } from '../components/QueueBar';
 import { RunningMark } from '../components/RunningMark';
@@ -128,6 +130,11 @@ import {
   sessionStatusLabel,
 } from '../store/selectors';
 import { checkpointContinuePrompt } from '../store/checkpoints';
+import {
+  hasQuestionCapability,
+  headQuestion,
+  questionRowIndex,
+} from '../store/questions';
 import { turnIsRunning } from '../store/pendingTurn';
 import { subagentSummaryOf } from '../sessions/subagents';
 import type { SubagentChild } from '../sessions/subagents';
@@ -220,6 +227,7 @@ export function ChatScreen({
     withdrawSteer,
     switchQueuedSteer,
     resolvePermission,
+    refreshQuestions,
     clearError,
     clearNotice,
     createSession,
@@ -467,6 +475,17 @@ export function ChatScreen({
   }, [state, sessionId]);
   const checkpointStopped = checkpointExhaustedFor(state, sessionId);
   /**
+   * §40: 决策卡的问答 / 只读态变化必须让虚拟化行重画（与 checkpoint 同理）。
+   * 只把能改变卡片外观的状态编进签名，打字草稿在组件内部、不参与。
+   */
+  const questionSignature = useMemo(() => {
+    let signature = '';
+    for (const entry of state.questions) {
+      signature += `${entry.request.id}:${entry.resolution?.status ?? (entry.submitting ? 'submitting' : 'pending')}:${entry.error?.kind ?? ''};`;
+    }
+    return signature;
+  }, [state.questions]);
+  /**
    * A `turn.checkpoint` touches no message, so the transcript's `data` is
    * unchanged; without this signature in `extraData` the virtualised rows would
    * keep their cached render and the marker would only appear on the next text
@@ -478,6 +497,76 @@ export function ChatScreen({
     return `${signature}|${checkpointStopped?.checkpoints ?? 0}`;
   }, [checkpointCounts, checkpointStopped]);
   const listRef = useRef<FlatList<TranscriptBlock | LoopDividerBlock>>(null);
+  /**
+   * §40 决策卡：`partId → FlatList 行号`（吸底条 / 输入框聚焦时滚过去）。
+   * message 行登记它自己的 parts，run 行登记 `partIds`，两者都是屏幕上的行。
+   */
+  const questionPartRows = useMemo(() => {
+    const rows = new Map<string, number>();
+    newestFirst.forEach((block, index) => {
+      if (block.kind === 'run') {
+        for (const id of block.partIds) rows.set(id, index);
+      } else if (block.kind === 'message') {
+        const message = messageById.get(block.id);
+        for (const part of message?.parts ?? []) rows.set(part.id, index);
+      }
+    });
+    return rows;
+  }, [newestFirst, messageById]);
+  /** 会话里所有 `question` 工具 part（老 daemon 不带 call id 时的兜底）。 */
+  const questionPartIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const [id, entry] of runParts) {
+      if (entry.part.type === 'tool' && entry.part.tool === 'question') ids.push(id);
+    }
+    return ids;
+  }, [runParts]);
+  const canQuestions = hasQuestionCapability(capabilities);
+  // §40: 打开 / 重连后补读一次待答（能力位缺席时函数内部直接返回，不发请求）。
+  useEffect(() => {
+    if (!canQuestions || !sessionId) return;
+    void refreshQuestions(sessionId);
+  }, [canQuestions, refreshQuestions, sessionId, epoch]);
+  const [questionFocus, setQuestionFocus] = useState<{ id: string; tick: number } | null>(null);
+  const questionRowsRef = useRef(questionPartRows);
+  questionRowsRef.current = questionPartRows;
+  const questionPartIdsRef = useRef(questionPartIds);
+  questionPartIdsRef.current = questionPartIds;
+  const questionsRef = useRef(state.questions);
+  questionsRef.current = state.questions;
+  const questionScrollTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  useEffect(
+    () => () => {
+      for (const timer of questionScrollTimers.current) clearTimeout(timer);
+      questionScrollTimers.current = [];
+    },
+    [],
+  );
+  /**
+   * 把某张卡滚进可见区并展开（吸底条点按 / 卡片输入框聚焦共用）。
+   *
+   * 键盘弹起后列表的 padding 还会随 `keyboard.inset` 再变一次，所以补滚一次
+   * （60ms + 320ms），确保卡片不会被键盘盖住。
+   */
+  const focusQuestion = useCallback((id: string) => {
+    setQuestionFocus((current) => ({ id, tick: (current?.tick ?? 0) + 1 }));
+    const entry = questionsRef.current.find((item) => item.request.id === id);
+    if (!entry) return;
+    const index = questionRowIndex(
+      entry,
+      (partId) => questionRowsRef.current.get(partId),
+      questionPartIdsRef.current,
+    );
+    if (index === null) return;
+    const scroll = () =>
+      listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
+    for (const timer of questionScrollTimers.current) clearTimeout(timer);
+    questionScrollTimers.current = [setTimeout(scroll, 60), setTimeout(scroll, 320)];
+  }, []);
+  const questionHost = useMemo<QuestionHostValue>(
+    () => ({ sessionId, focusQuestion, focusTick: questionFocus }),
+    [sessionId, focusQuestion, questionFocus],
+  );
   const atBottomRef = useRef(true);
   const buttonShownRef = useRef(false);
   const jumpOpacity = useRef(new Animated.Value(0)).current;
@@ -1561,7 +1650,8 @@ export function ChatScreen({
   );
 
   return (
-    <View style={styles.flex} onLayout={onPaneLayout}>
+    <QuestionHostContext.Provider value={questionHost}>
+      <View style={styles.flex} onLayout={onPaneLayout}>
       {/* Everything above the transcript, measured as one band. */}
       <View onLayout={onTopLayout}>
         <View style={styles.header}>
@@ -1709,7 +1799,7 @@ export function ChatScreen({
         <FlatList
           ref={listRef}
           data={newestFirst}
-          extraData={`${lang}|${checkpointSignature}|${steerSignature}|${steerTick}|${loopState?.round ?? 0}|${loopState?.status ?? ''}`}
+          extraData={`${lang}|${checkpointSignature}|${steerSignature}|${steerTick}|${loopState?.round ?? 0}|${loopState?.status ?? ''}|${questionSignature}`}
           inverted
           // Design §6.2: the native side keeps the first visible cell pinned
           // while content grows above/below it (inverted ⇒ minIndex 0 is the
@@ -1772,12 +1862,23 @@ export function ChatScreen({
               for (const id of item.ids) {
                 checkpointCount = Math.max(checkpointCount, checkpointCounts.get(id) ?? 0);
               }
+              // §40: a run holding the head decision card opens itself — the
+              // card is inline, so a folded run would hide the question.
+              const head = canQuestions ? headQuestion(state.questions, sessionId) : undefined;
+              const holdsHead = head
+                ? head.request.tool_call_id
+                  ? item.partIds.includes(head.request.tool_call_id)
+                  : item.partIds.some(
+                      (partId) => runParts.get(partId)?.part.tool === 'question',
+                    )
+                : false;
               return (
                 <View>
                   <ToolRunRow
                     parts={entries}
                     durationMs={item.durationMs}
                     reasoningSteps={reasoningSteps}
+                    forceOpen={holdsHead}
                   />
                   {runChips.length > 0 ? (
                     <View style={styles.runChips} testID={`run-chips-${item.key}`}>
@@ -1820,6 +1921,19 @@ export function ChatScreen({
           }
           onContentSizeChange={onContentSizeChange}
           onScroll={onScroll}
+          // `scrollToIndex` (吸底条 / 决策卡输入框聚焦) 目标行还没测量时先滚到
+          // 估算位置，再在下一帧重试精确滚动 —— 绝不因为一次失败把用户卡住。
+          onScrollToIndexFailed={({ index, averageItemLength }) => {
+            listRef.current?.scrollToOffset({
+              offset: index * Math.max(averageItemLength, 1),
+              animated: true,
+            });
+            const timer = setTimeout(
+              () => listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 }),
+              250,
+            );
+            questionScrollTimers.current.push(timer);
+          }}
           scrollEventThrottle={16}
           onEndReached={onEndReached}
           onEndReachedThreshold={0.3}
@@ -1946,6 +2060,7 @@ export function ChatScreen({
             keyboardShouldPersistTaps="always"
             bounces={false}
           >
+            <QuestionDock />
             <PermissionBar
               requests={permissions}
               onResolve={resolvePermission}
@@ -2329,7 +2444,8 @@ export function ChatScreen({
         selected={currentProjectId}
         onSelect={onPickProject}
       />
-    </View>
+      </View>
+    </QuestionHostContext.Provider>
   );
 }
 

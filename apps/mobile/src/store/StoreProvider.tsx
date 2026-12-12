@@ -175,6 +175,12 @@ import {
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatAction, ChatState } from './reducer';
+import {
+  classifyQuestionError,
+  hasQuestionCapability,
+  parseQuestionList,
+  parseQuestionSubmit,
+} from './questions';
 import { animatesLayout } from './smooth';
 import { animateNextLayout } from '../layout/smooth-native';
 import { pendingTurnFor } from './selectors';
@@ -730,6 +736,28 @@ export interface StoreValue {
     decision: PermissionDecision,
     options?: { scope?: 'once' | 'turn' | 'session'; tool?: string },
   ): Promise<boolean>;
+  /* --------------------------------------------------- decision cards (§40) */
+  /**
+   * `/api/info` advertised `questions` (contract §40.7). Capability absent ⇒
+   * **no** card UI at all, `question` tool parts render as ordinary tools, and
+   * neither `GET` nor `POST /api/questions` is called (contract §40.9).
+   */
+  canQuestions: boolean;
+  /**
+   * `POST /api/questions/{id}` `{answers, by:"mobile"}` (contract §40.4).
+   *
+   * The **response** is the truth: the service is idempotent and first-answer-
+   * wins, so a second submit (another device answered first) resolves the card
+   * with *their* answers. On failure the card keeps the draft and shows a
+   * readable retry — nothing is submitted twice by itself.
+   */
+  submitQuestion(requestId: string, answers: string[][]): Promise<boolean>;
+  /**
+   * `GET /api/questions?session=` (contract §40.4), gated by the capability
+   * bit and coalesced per session. Called on open / reconnect; silent on
+   * failure because the `question.requested` frame is the primary path.
+   */
+  refreshQuestions(sessionId: string): Promise<boolean>;
   clearError(): void;
   /** Dismiss the system-decision notice (contract §21). */
   clearNotice(): void;
@@ -986,6 +1014,67 @@ export function StoreProvider({ children }: PropsWithChildren) {
     [],
   );
 
+  /**
+   * §40: `POST /api/questions/{id}` — the **only** way an answer leaves the
+   * phone. `by:"mobile"` is what makes another device's card read
+   * 「已在其它设备回答」. The response wins: first-answer-wins is the service's
+   * rule, so a second submit renders the stored answers, not ours.
+   */
+  const submitQuestion = useCallback(async (requestId: string, answers: string[][]) => {
+    const http = apiRef.current;
+    if (!http) return false;
+    dispatch({ type: 'question-submitting', id: requestId });
+    try {
+      const raw = await http.transport.request<unknown>(
+        'POST',
+        `/api/questions/${encodeURIComponent(requestId)}`,
+        { answers, by: 'mobile' },
+      );
+      const resolution = parseQuestionSubmit(raw, requestId);
+      if (resolution) {
+        dispatch({ type: 'question-resolution', id: requestId, resolution });
+        return true;
+      }
+      // A 200 the client cannot read is still a failed submit (never pretend it
+      // landed): the card offers 重试 and keeps the draft.
+      dispatch({
+        type: 'question-failed',
+        id: requestId,
+        error: { kind: 'other', code: '', message: t('mobile.errorBanner.noDetail') },
+      });
+      return false;
+    } catch (error) {
+      dispatch({ type: 'question-failed', id: requestId, error: classifyQuestionError(error) });
+      return false;
+    }
+  }, []);
+
+  /**
+   * §40: `GET /api/questions?session=` — the REST backstop for cards that were
+   * already pending before this app loaded. Capability bit absent (old daemon)
+   * ⇒ **no request at all**. Coalesced per session; failures stay silent
+   * because `question.requested` is the primary path.
+   */
+  const refreshQuestions = useCallback(async (sessionId: string) => {
+    const http = apiRef.current;
+    if (!http || !sessionId) return false;
+    if (!hasQuestionCapability(capabilitiesRef.current)) return false;
+    if (questionReadsInFlightRef.current.has(sessionId)) return false;
+    questionReadsInFlightRef.current.add(sessionId);
+    try {
+      const raw = await http.transport.request<unknown>(
+        'GET',
+        `/api/questions?session=${encodeURIComponent(sessionId)}`,
+      );
+      dispatch({ type: 'questions-merged', requests: parseQuestionList(raw) });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      questionReadsInFlightRef.current.delete(sessionId);
+    }
+  }, []);
+
   /* -------------------------------------------------------- favorites (§38) */
   /**
    * 收藏的回合列表（会话标题 / 模型 / 时间 / 正文快照），服务端为准。
@@ -1002,6 +1091,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
   /** A `GET /api/favorites` is in flight (the panel's first-paint spinner). */
   const [favoritesLoading, setFavoritesLoading] = useState(false);
   const favoritesInFlightRef = useRef(false);
+  /** §40: one `GET /api/questions?session=` per session at a time. */
+  const questionReadsInFlightRef = useRef<Set<string>>(new Set());
   /** Per-daemon cache key scope (see `favoritesScopeOf`). */
   const favoritesScopeRef = useRef('');
   favoritesScopeRef.current = favoritesScopeOf(config);
@@ -1659,13 +1750,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // already on screen is asked once more now that it can be answered.
         const open = openSessionRef.current;
         if (open && hasJobsCapability(capabilities)) void loadJobs(open);
+        // §40: same race for decision cards — the conversation may already be
+        // open when `/api/info` lands, so the pending set is read once now.
+        if (open && hasQuestionCapability(capabilities)) void refreshQuestions(open);
       } catch {
         // Keep echo (the connection bar still explains the state).
         capabilitiesRef.current = null;
         setCapabilities(null);
       }
     },
-    [applyRestart, loadAgents, loadFavorites, loadJobs],
+    [applyRestart, loadAgents, loadFavorites, loadJobs, refreshQuestions],
   );
 
   /**
@@ -3245,6 +3339,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // (the controller gates on `shell.background`, so an older daemon never
         // sees the request). The foreground resume arrives here too.
         void loadJobs(sessionId);
+        // §40: a reload/冷启动之前的待答卡不会再发 `question.requested`，
+        // 只能靠这一读补齐（能力位缺席时函数内部直接返回）。
+        void refreshQuestions(sessionId);
         return true;
       } catch (error) {
         // A primed local hit already painted the conversation: an offline
@@ -3281,6 +3378,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       clearFirstFrameTimer,
       loadJobs,
       refreshQueue,
+      refreshQuestions,
       reportError,
       localWarn,
     ],
@@ -3891,6 +3989,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       withdrawSteer,
       switchQueuedSteer,
       resolvePermission,
+      canQuestions: hasQuestionCapability(capabilities),
+      submitQuestion,
+      refreshQuestions,
       clearError,
       clearNotice,
       localData,
@@ -3971,6 +4072,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       withdrawSteer,
       switchQueuedSteer,
       resolvePermission,
+      submitQuestion,
+      refreshQuestions,
       clearError,
       clearNotice,
       localData,
