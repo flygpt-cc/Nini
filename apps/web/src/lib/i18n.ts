@@ -6143,13 +6143,408 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Saved — pick it up any time',
   },
 
-  'creation.empty.title': {
-    zh: '创作功能即将上线',
-    en: 'Creation is coming soon',
+  /* ───────────────────────────── 创作（T775） ─────────────────────────────
+   * 三句不许改口径的话（设计文档 §5.4 / §3.4）：
+   *   · 停止后是「已停止 · 本次已消耗 N tokens · 已生成的章节保留」，**不是**
+   *     「已取消，未产生费用」—— abort 退不回已经花掉的 token；
+   *   · 拿不到用量就说「未获取到用量」，不估、不显示金额；
+   *   · 本机没有生成器时说「未配置」，不说「生成失败」、更不假装生成成功。
+   */
+  'creation.home.title': {
+    zh: '我的作品',
+    en: 'My works',
   },
-  'creation.empty.body': {
-    zh: '以后这里会有图片、视频等创作工具，现在还没有开放。',
-    en: 'Image and video tools will live here. Nothing is open yet.',
+  'creation.home.emptyTitle': {
+    zh: '还没有作品',
+    en: 'No works yet',
+  },
+  'creation.home.emptyBody': {
+    zh: '让 agent 先写一个开头，剩下的它自己会往下走。',
+    en: 'Let the agent write the opening — it will carry on from there.',
+  },
+  'creation.home.emptyAction': {
+    zh: '新建第一件作品',
+    en: 'Start your first work',
+  },
+  'creation.home.new': {
+    zh: '新建作品',
+    en: 'New work',
+  },
+  'creation.home.progress': {
+    zh: '第 {done}/{total} 章',
+    en: 'ch. {done}/{total}',
+  },
+  'creation.home.noChapters': {
+    zh: '还没有章节',
+    en: 'no chapters yet',
+  },
+  'creation.home.tokens': {
+    zh: '{tokens} tokens',
+    en: '{tokens} tokens',
+  },
+  'creation.home.continue': {
+    zh: '继续',
+    en: 'Continue',
+  },
+  'creation.home.open': {
+    zh: '打开',
+    en: 'Open',
+  },
+  'creation.home.readError': {
+    zh: '读不到作品目录：{reason}（不是「没有作品」）。',
+    en: 'The works directory could not be read: {reason} (this is not "no works").',
+  },
+  'creation.home.segmentEmpty': {
+    zh: '这一段还没有作品。',
+    en: 'Nothing in this list yet.',
+  },
+  'creation.home.footnote': {
+    zh: '作品是 daemon 上的文件：换设备打开同一个工作区就能接着写。',
+    en: 'Works are files on the daemon — open the same workspace on another device to carry on.',
+  },
+  'creation.segment.aria': {
+    zh: '作品筛选',
+    en: 'Filter works',
+  },
+  'creation.segment.all': {
+    zh: '全部',
+    en: 'All',
+  },
+  'creation.segment.active': {
+    zh: '进行中',
+    en: 'In progress',
+  },
+  'creation.segment.done': {
+    zh: '已发布',
+    en: 'Finished',
+  },
+  'creation.form.novel': {
+    zh: '小说',
+    en: 'Novel',
+  },
+  'creation.form.storyboard': {
+    zh: '漫画分镜',
+    en: 'Comic storyboard',
+  },
+  'creation.form.podcast-script': {
+    zh: '播客脚本',
+    en: 'Podcast script',
+  },
+  'creation.form.template-pack': {
+    zh: '模板包',
+    en: 'Template pack',
+  },
+  'creation.new.title': {
+    zh: '新建作品',
+    en: 'New work',
+  },
+  'creation.new.cancel': {
+    zh: '取消',
+    en: 'Cancel',
+  },
+  'creation.new.form': {
+    zh: '做什么？',
+    en: 'What are you making?',
+  },
+  'creation.new.mediaReady': {
+    zh: '这四种形态产出文本稿。图片 / 音频 / 视频成片由本机生成器产出（这一页不触发生成）。',
+    en: 'These four forms produce text. Images / audio / video come from a generator on this machine — this page does not trigger one.',
+  },
+  'creation.new.mediaMissing': {
+    zh: '本机未配置生成器：图片 / 音频 / 视频 / 音乐成片都不会生成，这里只产出文本稿。',
+    en: 'No generator configured on this machine: images / audio / video / music will not be produced here — text only.',
+  },
+  'creation.new.idea': {
+    zh: '一句话想法',
+    en: 'The idea, in one line',
+  },
+  'creation.new.ideaPlaceholder': {
+    zh: '雨夜里，旧书店老板发现每本书都在记录明天',
+    en: 'Rainy night: a bookshop owner finds every book records tomorrow',
+  },
+  'creation.new.titleLabel': {
+    zh: '作品名',
+    en: 'Title',
+  },
+  'creation.new.titlePlaceholder': {
+    zh: '雨夜书店',
+    en: 'The Rainy Bookshop',
+  },
+  'creation.new.untitled': {
+    zh: '未命名作品',
+    en: 'Untitled work',
+  },
+  'creation.new.length': {
+    zh: '篇幅',
+    en: 'Length',
+  },
+  'creation.length.short': {
+    zh: '短篇（{units} 章）',
+    en: 'Short ({units} ch.)',
+  },
+  'creation.length.medium': {
+    zh: '中篇（{units} 章）',
+    en: 'Medium ({units} ch.)',
+  },
+  'creation.length.long': {
+    zh: '长篇（{units} 章）',
+    en: 'Long ({units} ch.)',
+  },
+  'creation.new.estimateCalls': {
+    zh: '预计 {calls} 次生成（大纲 1 次 + 每章 1 次）',
+    en: 'About {calls} turns (one outline + one per chapter)',
+  },
+  'creation.new.estimateTokens': {
+    zh: '输入 {inLow}–{inHigh} · 输出 {outLow}–{outHigh} tokens',
+    en: 'Input {inLow}–{inHigh} · output {outLow}–{outHigh} tokens',
+  },
+  'creation.new.estimateNote': {
+    zh: '按单步输入 27.3k（中位）–44.3k（p90）估；没配置单价表，所以这里只报 token。',
+    en: 'Estimated from 27.3k (median) – 44.3k (p90) input tokens per step; no price table is configured, so only tokens are shown.',
+  },
+  'creation.new.start': {
+    zh: '开始创作第 1 章',
+    en: 'Start chapter 1',
+  },
+  'creation.new.starting': {
+    zh: '正在创建作品…',
+    en: 'Creating the work…',
+  },
+  'creation.new.needConnection': {
+    zh: '还没有连上 daemon：连上之后才能写文件、发 prompt。',
+    en: 'Not connected to a daemon yet — writing files and prompting need a connection.',
+  },
+  'creation.chapter.label': {
+    zh: '第 {index} 章',
+    en: 'Chapter {index}',
+  },
+  'creation.chapter.planned': {
+    zh: '待写',
+    en: 'planned',
+  },
+  'creation.chapter.writing': {
+    zh: '在写',
+    en: 'writing',
+  },
+  'creation.chapter.done': {
+    zh: '已写完',
+    en: 'done',
+  },
+  'creation.chapter.failed': {
+    zh: '失败',
+    en: 'failed',
+  },
+  'creation.run.title': {
+    zh: '进行中',
+    en: 'In progress',
+  },
+  'creation.run.back': {
+    zh: '我的作品',
+    en: 'My works',
+  },
+  'creation.run.outlineHeading': {
+    zh: '《{title}》· 大纲',
+    en: '{title} · outline',
+  },
+  'creation.run.chapterHeading': {
+    zh: '《{title}》· 第 {chapter} 章',
+    en: '{title} · chapter {chapter}',
+  },
+  'creation.run.progress': {
+    zh: '已写 {done}/{total} 章',
+    en: '{done}/{total} chapters written',
+  },
+  'creation.run.stateIdle': {
+    zh: '还没开始这一回合',
+    en: 'This turn has not started',
+  },
+  'creation.run.stateSubmitting': {
+    zh: '正在发送…',
+    en: 'Sending…',
+  },
+  'creation.run.stateRunning': {
+    zh: '已提交 · 正在写',
+    en: 'Submitted · writing',
+  },
+  'creation.run.stateStopping': {
+    zh: '正在停止…',
+    en: 'Stopping…',
+  },
+  'creation.run.stateStopped': {
+    zh: '已停止',
+    en: 'Stopped',
+  },
+  'creation.run.stateDone': {
+    zh: '这一回合写完了',
+    en: 'This turn is done',
+  },
+  'creation.run.stateFailed': {
+    zh: '这一回合没有成功',
+    en: 'This turn failed',
+  },
+  'creation.run.usage': {
+    zh: '用量',
+    en: 'Usage',
+  },
+  'creation.run.usageCalls': {
+    zh: '{calls} 次调用',
+    en: '{calls} calls',
+  },
+  'creation.run.usageTokens': {
+    zh: '输入 {input} · 输出 {output} tokens',
+    en: 'input {input} · output {output} tokens',
+  },
+  'creation.run.spentTotal': {
+    zh: '本作累计 {tokens} tokens',
+    en: '{tokens} tokens for this work',
+  },
+  'creation.run.spentUnknown': {
+    zh: '本作累计用量：还没有记录',
+    en: 'Work total: no record yet',
+  },
+  'creation.run.noMoney': {
+    zh: '没有配置单价表，所以这里只有 token，没有金额。',
+    en: 'No price table is configured, so this shows tokens, never money.',
+  },
+  'creation.run.stopped': {
+    zh: '已停止 · {after} · 已生成的章节保留',
+    en: 'Stopped · {after} · finished chapters are kept',
+  },
+  'creation.run.stoppedSpent': {
+    zh: '本次已消耗 {tokens} tokens',
+    en: '{tokens} tokens used this time',
+  },
+  'creation.run.stoppedUnknown': {
+    zh: '本次用量未获取到',
+    en: 'usage for this turn was not available',
+  },
+  'creation.run.stop': {
+    zh: '停止',
+    en: 'Stop',
+  },
+  'creation.run.next': {
+    zh: '继续下一章',
+    en: 'Write the next chapter',
+  },
+  'creation.run.startFirst': {
+    zh: '先生成大纲',
+    en: 'Start with the outline',
+  },
+  'creation.run.loadError': {
+    zh: '这一回合没有发出去，原因见下面那一行。',
+    en: 'This turn was not sent — see the line below.',
+  },
+  'creation.run.noWorkspace': {
+    zh: '这个服务没有报告工作区路径，建不了会话。',
+    en: 'This service reports no workspace path, so a session cannot be opened.',
+  },
+  'creation.run.noChapter': {
+    zh: '没有可写的章节了。',
+    en: 'There is no chapter left to write.',
+  },
+  'creation.usage.missing': {
+    zh: '未获取到用量',
+    en: 'Usage not available',
+  },
+  'creation.work.title': {
+    zh: '作品',
+    en: 'Work',
+  },
+  'creation.work.back': {
+    zh: '我的作品',
+    en: 'My works',
+  },
+  'creation.work.chapterCount': {
+    zh: '共 {total} 章',
+    en: '{total} chapters',
+  },
+  'creation.work.doneCount': {
+    zh: '已写 {done} 章',
+    en: '{done} written',
+  },
+  'creation.work.tabs': {
+    zh: '作品分区',
+    en: 'Work sections',
+  },
+  'creation.work.tab.text': {
+    zh: '正文',
+    en: 'Text',
+  },
+  'creation.work.tab.assets': {
+    zh: '素材',
+    en: 'Assets',
+  },
+  'creation.work.tab.deliver': {
+    zh: '交付',
+    en: 'Deliver',
+  },
+  'creation.work.metaError': {
+    zh: 'meta.json 读不出来（{reason}），用量先按未获取处理。',
+    en: 'meta.json could not be read ({reason}); usage is treated as unavailable.',
+  },
+  'creation.work.noChapters': {
+    zh: '这个作品还没有章节：先跑一次大纲。',
+    en: 'This work has no chapters yet — run the outline first.',
+  },
+  'creation.work.chapterMissing': {
+    zh: '这一章还没写。',
+    en: 'This chapter has not been written yet.',
+  },
+  'creation.work.noAssets': {
+    zh: '这个作品还没有素材。',
+    en: 'This work has no assets yet.',
+  },
+  'creation.work.assetNotImage': {
+    zh: '这类素材不在本页预览',
+    en: 'This asset kind is not previewed here',
+  },
+  'creation.work.aiLabel': {
+    zh: '导出物自带 AI 生成标注与来源清单；产品不为「原创」背书。',
+    en: 'Exports carry an AI-generated label and a source list; the product does not vouch for originality.',
+  },
+  'creation.work.export': {
+    zh: '导出（清单 + 逐文件）',
+    en: 'Export (manifest + files)',
+  },
+  'creation.work.exporting': {
+    zh: '正在导出…',
+    en: 'Exporting…',
+  },
+  'creation.work.exportNote': {
+    zh: '浏览器只能逐个文件下载：先下 manifest.json，再下每一章（文件名带作品前缀）。App 端可以整目录走系统分享。',
+    en: 'The browser downloads one file at a time: manifest.json first, then each chapter (prefixed with the work title). The app shares the whole folder instead.',
+  },
+  'creation.work.exportDone': {
+    zh: '已下载 {files} 个文件（含 manifest.json）。',
+    en: 'Downloaded {files} files, including manifest.json.',
+  },
+  'creation.work.copyAll': {
+    zh: '复制全文',
+    en: 'Copy everything',
+  },
+  'creation.work.copyDone': {
+    zh: '已复制到剪贴板。',
+    en: 'Copied to the clipboard.',
+  },
+  'creation.work.metaUpdated': {
+    zh: 'meta.json 更新于 {at}',
+    en: 'meta.json updated {at}',
+  },
+  'creation.work.continueChapter': {
+    zh: '继续第 {chapter} 章',
+    en: 'Write chapter {chapter}',
+  },
+  'creation.work.startOutline': {
+    zh: '先生成大纲',
+    en: 'Start with the outline',
+  },
+  'creation.work.allDone': {
+    zh: '全部章节已写完',
+    en: 'All chapters are written',
+  },
+  'creation.work.loadError': {
+    zh: '这个作品读不出来：work.json 可能还没写。',
+    en: 'This work cannot be read — work.json may not exist yet.',
   },
 };
 

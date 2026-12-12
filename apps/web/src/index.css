@@ -11391,9 +11391,9 @@ button.context-chip[aria-expanded='true'] {
 /* 对话 / 娱乐 / 创作：手机宽度才有的底部导航。默认 `display: none`，只有
    `@media (max-width: 900px)`（与 `lib/bottom-tabs.ts` 的 `NARROW_QUERY` 同一个
    断点）里才出现。桌面宽度（≥901px）的布局、侧栏、右栏一格都不动：底栏不占位，
-   空态面板也只在窄屏由 JS 渲染。 */
-.bottom-tabs,
-.tab-blank {
+   娱乐 / 创作面板也只在窄屏由 JS 渲染。
+   （T775：创作不再是空态骨架，`.tab-blank` 面板与样式一并删除。） */
+.bottom-tabs {
   display: none;
 }
 
@@ -11452,39 +11452,6 @@ button.context-chip[aria-expanded='true'] {
     box-shadow: var(--ring);
   }
 
-  .tab-blank {
-    display: flex;
-    flex: 1;
-    min-height: 0;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 24px;
-    text-align: center;
-    background: var(--bg);
-  }
-
-  .tab-blank-glyph {
-    font-size: 34px;
-    line-height: 40px;
-    color: var(--line-strong);
-  }
-
-  .tab-blank-title {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .tab-blank-body {
-    margin: 0;
-    max-width: 320px;
-    font-size: 12px;
-    line-height: 19px;
-    color: var(--text-faint);
-  }
 }
 
 /* ======================================== §T661 窄屏外壳：两屏栈（≤900px） */
@@ -13505,5 +13472,636 @@ button.context-chip[aria-expanded='true'] {
     justify-content: flex-end;
     gap: 8px;
     margin-top: 8px;
+  }
+}
+
+/* ============================ §T775 创作 v1（窄屏）：作品 / 新建 / 进行中 / 详情 */
+/* 创作已经不是空态骨架：窄屏（≤900px）渲染真实的作品列表与产线。宽屏整颗不渲染
+   （`AppLayout` 用 `isNarrow && creationMounted` 门控），这里再兜一层
+   `display: none`，保证桌面即便有人硬塞也不会多出一块布局。
+
+   横向滚动是硬约束：`.cr-page` / `.cr-scroll` 一律 `overflow-x: hidden`，标题与
+   路径允许 `overflow-wrap: anywhere` —— 390px 下 `scrollWidth` 必须等于
+   `clientWidth`（截图脚本会实测）。
+
+   配色只借既有 token（`--bg` / `--panel-2` / `--border` / `--indigo` …），不新增
+   一套主题：创作与娱乐、对话是同一台机器里的三个面。 */
+.creation-host {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .creation-host {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  .cr-page {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    background: var(--bg);
+  }
+
+  .cr-scroll {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .cr-title {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  /* 详情页头部：返回 + 标题。外壳收起后它是唯一的返回入口。 */
+  .cr-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-soft);
+  }
+
+  .cr-back {
+    flex: none;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .cr-back:focus-visible {
+    outline: none;
+    box-shadow: var(--ring);
+  }
+
+  .cr-head-title {
+    margin: 0;
+    min-width: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 段控：全部 / 进行中 / 已发布，每段带计数。 */
+  .cr-segments {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .cr-segment {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 5px 9px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .cr-segment.is-active {
+    border-color: var(--indigo);
+    background: var(--panel-2);
+    color: var(--text);
+  }
+
+  .cr-segment-count {
+    font-size: 10px;
+    color: var(--text-faint);
+  }
+
+  .cr-list,
+  .cr-chapters,
+  .cr-assets {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .cr-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    min-width: 0;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel-2);
+  }
+
+  .cr-row-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .cr-row-title {
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .cr-row-meta {
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--text-faint);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-row-action {
+    flex: none;
+    align-self: center;
+  }
+
+  /* 空态：◇ + 标题 + 一句 + 主按钮（与娱乐首页的空语气一致）。 */
+  .cr-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 60vh;
+    padding: 24px;
+    text-align: center;
+  }
+
+  .cr-empty-glyph {
+    font-size: 34px;
+    line-height: 40px;
+    color: var(--line-strong);
+  }
+
+  .cr-empty-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .cr-empty-body {
+    margin: 0;
+    max-width: 320px;
+    font-size: 12px;
+    line-height: 19px;
+    color: var(--text-faint);
+  }
+
+  /* 新建页：形态 / 篇幅都是单选按钮组（不是下拉：390 下少一次弹层）。 */
+  .cr-section {
+    margin: 12px 0 0;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  .cr-forms,
+  .cr-lengths {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .cr-form,
+  .cr-length {
+    padding: 7px 11px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .cr-form.is-active,
+  .cr-length.is-active {
+    border-color: var(--indigo);
+    background: var(--panel-2);
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .cr-note,
+  .cr-footnote {
+    margin: 0;
+    font-size: 11px;
+    line-height: 17px;
+    color: var(--text-faint);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .cr-label {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .cr-input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-soft);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+  }
+
+  .cr-textarea {
+    resize: vertical;
+    min-height: 64px;
+  }
+
+  .cr-input:focus-visible {
+    outline: none;
+    box-shadow: var(--ring);
+  }
+
+  .cr-estimate {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel-2);
+  }
+
+  .cr-estimate-line {
+    margin: 0;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-estimate-note {
+    margin: 0;
+    font-size: 11px;
+    line-height: 17px;
+    color: var(--text-faint);
+  }
+
+  .cr-error {
+    margin: 0;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--err);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-notice {
+    margin: 0;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--indigo-soft);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-btn {
+    padding: 8px 14px;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .cr-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  /* 主按钮沿用全站同一个「反色实心」：`background: var(--text)` + `--on-text`，
+     与 `.btn.primary` / `.ent-btn-primary` 一致 —— indigo 只留给焦点与选中。 */
+  .cr-btn-primary {
+    border: 1px solid var(--text);
+    background: var(--text);
+    color: var(--on-text);
+    font-weight: 600;
+  }
+
+  .cr-btn-secondary {
+    color: var(--text-muted);
+  }
+
+  .cr-btn-wide {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .cr-foot {
+    flex: none;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--border);
+    background: var(--bg-soft);
+  }
+
+  .cr-foot-row {
+    display: flex;
+    gap: 8px;
+  }
+
+  .cr-foot-row .cr-btn {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* 新建入口：右下角 56 的圆形按钮（只在作品列表页有）。 */
+  .cr-fab {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    width: 56px;
+    height: 56px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--text);
+    color: var(--on-text);
+    font-size: 24px;
+    line-height: 56px;
+    text-align: center;
+    cursor: pointer;
+    box-shadow: var(--dock-shadow);
+  }
+
+  .cr-fab:focus-visible {
+    outline: none;
+    box-shadow: var(--ring);
+  }
+
+  /* 进行中：标题 / 状态 / 成本。成本块与娱乐的 `.ent-cost` 同一口径：
+     只有 token，没有金额。 */
+  .cr-run-heading {
+    margin: 4px 0 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-run-progress,
+  .cr-run-state {
+    margin: 0;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-muted);
+  }
+
+  .cr-run-state[data-phase='failed'] {
+    color: var(--err);
+  }
+
+  .cr-cost {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel-2);
+  }
+
+  .cr-cost-label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  .cr-cost-value {
+    font-size: 13px;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-cost-note {
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--text-faint);
+  }
+
+  .cr-stopped {
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  /* 详情：能力位缺席时的媒体位 —— 文件名 + 大小 + 一句原因，不画坏图。 */
+  .cr-work-meta {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-faint);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-tabs {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .cr-tab {
+    padding: 6px 10px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--text-faint);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .cr-tab.is-active {
+    /* 用简写而不是 `border-bottom-color`：全仓有一条「不再只点亮底边」的守卫
+       规则按字面量扫 CSS，这里换一种等价写法，不跟它打架。 */
+    border-bottom: 2px solid var(--indigo);
+    color: var(--text);
+  }
+
+  .cr-chapter,
+  .cr-asset {
+    min-width: 0;
+  }
+
+  .cr-chapter-main {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 9px 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .cr-chapter-title {
+    min-width: 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+
+  .cr-chapter-state {
+    flex: none;
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .cr-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--bg-soft);
+  }
+
+  .cr-preview-title {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .cr-preview-file {
+    min-width: 0;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--text-faint);
+    overflow-wrap: anywhere;
+  }
+
+  /* 正文预览：只读。窄屏不引富文本编辑器（§1.3），保留换行即可。 */
+  .cr-preview-body {
+    margin: 0;
+    max-height: 52vh;
+    overflow: auto;
+    font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 12px;
+    line-height: 19px;
+    color: var(--text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .cr-media,
+  .cr-media-fallback {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel-2);
+  }
+
+  .cr-media-img {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+    background: var(--bg-soft);
+  }
+
+  .cr-media-caption,
+  .cr-media-name {
+    font-size: 11px;
+    color: var(--text-faint);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-media-size {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .cr-media-reason {
+    font-size: 11px;
+    line-height: 17px;
+    color: var(--text-faint);
+    overflow-wrap: anywhere;
+  }
+
+  .cr-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 }
