@@ -1168,9 +1168,20 @@ class MemoryRuntime:
         return [self._question_view(request) for request in rows]
 
     async def resolve_question(
-        self, request_id: str, answers: list[list[str]], by: str = "cli"
+        self,
+        request_id: str,
+        answers: list[list[str]],
+        by: str = "cli",
+        *,
+        reason: str | None = None,
     ) -> dict[str, Any]:
-        """Answer once; a duplicate reads back the stored answer (contract §40)."""
+        """Answer once; a duplicate reads back the stored answer (contract §40).
+
+        ``reason="no_channel"`` (T806) is the one reason a client may send: the
+        card was never shown to a person, so it closes ``expired`` instead of
+        ``resolved`` — 「已过期 · 无人可答」, not 「已在其它设备回答」. Every other
+        outcome of this method stays ``resolved`` with ``reason=None``.
+        """
         request = self._questions.get(request_id)
         if request is None:
             raise LookupError(f"unknown question {request_id}")
@@ -1185,16 +1196,20 @@ class MemoryRuntime:
             normalized.append([str(entry) for entry in item])
         while len(normalized) < len(request.questions):
             normalized.append([])
-        request.status = "resolved"
+        if reason:
+            # "Nobody was asked" is the whole statement: an answer cannot ride
+            # along with it, so the stored answers are the empty ones (§40.4).
+            normalized = [[] for _ in request.questions]
+        request.status = "expired" if reason else "resolved"
         request.answers = normalized[: len(request.questions)]
         request.by = by
-        request.reason = None
+        request.reason = reason
         payload = {
             "request_id": request.id,
             "answers": request.answers,
             "by": by,
             "tool_call_id": request.tool_call_id,
-            "reason": None,
+            "reason": reason,
         }
         await self._emit("question.resolved", request.session, payload)
         return self._question_state(request)

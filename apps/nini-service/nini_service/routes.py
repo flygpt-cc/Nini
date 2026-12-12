@@ -26,7 +26,7 @@ from nini_service.files import (
     parse_byte_range,
 )
 from nini_service.insights_api import INSIGHTS_CONTEXT, INSIGHTS_MODEL, insights_available
-from nini_service.models import Message, Session, dump, iso, parse_ts
+from nini_service.models import Message, Session, dump, iso, now, parse_ts
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
 from nini_service.relay import RelayError, RelayOffline
 from nini_service.restart_api import RESTART_CAPABILITY, restart_info
@@ -139,10 +139,17 @@ class QuestionAnswerIn(BaseModel):
     ``400 bad_answers`` (a fixable request), not pydantic's generic 422. ``by``
     is restricted to the three connected clients — ``system`` is not something a
     caller may claim.
+
+    ``reason`` (T806) is typed ``str`` for the same reason: only
+    ``"no_channel"`` is a caller's to send, and anything else has to be the
+    documented ``400 bad_reason`` instead of a 422 naming a pydantic type. It is
+    optional, so the pre-T806 body (``answers`` + ``by``) stays valid and a build
+    of this daemon never refuses an old client.
     """
 
     answers: Any = None
     by: Literal["cli", "web", "mobile"] = "cli"
+    reason: str | None = None
 
 
 class WriteFileIn(BaseModel):
@@ -2756,6 +2763,110 @@ def _valid_answers(answers: Any) -> bool:
     )
 
 
+#: Reasons a *caller* may attach to a submission (contract §40.4, T806).
+#: ``no_channel`` is the one a client is entitled to report: it has no channel to
+#: the user (non-tty ``nini run``, ``--yes``, CI), so "nobody was asked" must not
+#: be stored as "the user picked nothing". ``timeout`` / ``aborted`` / ``restart``
+#: / ``loop`` describe what the **engine** did, so a caller may not claim them.
+CLIENT_QUESTION_REASONS = frozenset({"no_channel"})
+
+
+def _accepts_reason(resolver: Any) -> bool:
+    """True when the engine's ``resolve_question`` grew the T806 ``reason`` keyword.
+
+    Checked instead of version-sniffing: the built-in engine records the reason
+    itself once it has the keyword, and an engine that does not is served by
+    :func:`_close_without_channel` below.
+    """
+    try:
+        parameters = inspect.signature(resolver).parameters.values()
+    except (TypeError, ValueError):  # pragma: no cover - C callables only
+        return False
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        or (
+            parameter.name == "reason"
+            and parameter.kind
+            in {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
+        )
+        for parameter in parameters
+    )
+
+
+async def _close_without_channel(runtime: Any, request_id: str, by: str) -> dict[str, Any]:
+    """Store ``expired`` / ``no_channel`` on an engine whose API cannot carry it.
+
+    Used only when :func:`_accepts_reason` says the engine's ``resolve_question``
+    predates T806. The three seams below are the ones the engine itself uses to
+    close a card nobody answered — the conditional ``store`` write (first writer
+    wins), the ``question.resolved`` event, and the waiting tool call — so the row
+    and the event every client reads are the documented ones, and a card that was
+    already answered keeps its first answer.
+
+    A runtime without those seams (a remote adapter that cannot record a reason)
+    answers ``501 reason_unsupported``: better to say the reason was not stored
+    than to record "the user answered nothing".
+    """
+    store = getattr(runtime, "store", None)
+    bus = getattr(runtime, "bus", None)
+    if not callable(getattr(store, "get_question", None)) or not callable(
+        getattr(store, "resolve_question", None)
+    ):
+        raise ApiError(
+            501,
+            "reason_unsupported",
+            "this runtime cannot record why a decision card was closed",
+        )
+    row = await store.get_question(request_id)
+    if row is None:
+        raise ApiError(404, "unknown_question", f"unknown question {request_id}") from None
+    if row.get("status") != "pending":
+        return dict(row)  # idempotent: first answer wins, never rewritten
+    answers = [[] for _ in (row.get("questions") or [])]
+    changed = await store.resolve_question(
+        request_id,
+        answers=answers,
+        by=by,
+        reason="no_channel",
+        status="expired",
+        resolved_at=now().isoformat(),
+    )
+    if changed:
+        if callable(getattr(bus, "publish", None)):
+            await bus.publish(
+                "question.resolved",
+                row.get("session"),
+                {
+                    "request_id": request_id,
+                    "answers": answers,
+                    "by": by,
+                    "tool_call_id": row.get("tool_call_id"),
+                    "reason": "no_channel",
+                },
+            )
+        # Release the tool call: the row is closed, so the model must not sit on
+        # the 1800 s timer. The manager stays silent here (it only persists and
+        # announces the outcomes it produces itself), so this is one event.
+        waiter = getattr(runtime, "questions", None)
+        if callable(getattr(waiter, "resolve", None)):
+            waiter.resolve(request_id, answers, by)
+    return dict(await store.get_question(request_id) or row)
+
+
+async def _answer_question(
+    runtime: Any, request_id: str, answers: Any, by: str, reason: str | None
+) -> dict[str, Any]:
+    """Submit one answer, honouring an optional caller ``reason`` (contract §40.4)."""
+    resolver = getattr(runtime, "resolve_question", None)
+    if not callable(resolver):
+        raise ApiError(501, "questions_unsupported", "this runtime has no decision cards")
+    if reason is None:
+        return await resolver(request_id, answers, by)  # pre-T806 path, unchanged
+    if _accepts_reason(resolver):
+        return await resolver(request_id, answers, by, reason=reason)
+    return await _close_without_channel(runtime, request_id, by)
+
+
 @router.get("/questions")
 async def list_questions(request: Request, session: str | None = None) -> dict[str, Any]:
     """``GET /api/questions?session=`` — pending cards, oldest first (§40)."""
@@ -2774,12 +2885,14 @@ async def answer_question(
     """``POST /api/questions/{id}`` — idempotent, first answer wins (§40)."""
     if not _valid_answers(body.answers):
         raise bad_request("answers must be an array of arrays of strings", code="bad_answers")
+    if body.reason is not None and body.reason not in CLIENT_QUESTION_REASONS:
+        raise bad_request(
+            "reason may only be 'no_channel'; the others are the engine's to produce",
+            code="bad_reason",
+        )
     runtime = runtime_of(request)
-    resolver = getattr(runtime, "resolve_question", None)
-    if not callable(resolver):
-        raise ApiError(501, "questions_unsupported", "this runtime has no decision cards")
     try:
-        row = await resolver(request_id, body.answers, body.by)
+        row = await _answer_question(runtime, request_id, body.answers, body.by, body.reason)
     except (LookupError, KeyError):
         raise ApiError(404, "unknown_question", f"unknown question {request_id}") from None
     row = row if isinstance(row, Mapping) else {}

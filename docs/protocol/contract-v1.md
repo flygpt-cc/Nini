@@ -1796,6 +1796,16 @@ Request = {
 `answers` 是逐题数组：`answers[i]` = 第 i 题被选中的 label 列表；空数组 = 这题没答。
 用户手打的自由文本由客户端原样 append 到该题数组（可以不含任何 label，只有一段文本）。
 
+**空 `answers` ≠ 未回答的同一个事实**：`[]` 只说明「没有选中任何 label」，它**不能**
+区分下面两种完全不同的处境，而它们必须可区分：
+
+1. **用户看过、主动什么都没选** —— 正常的 `resolved`、`reason=null`；
+2. **根本没有通道能问到用户**（非 tty / `--yes` / CI）—— 不是答案，是「没人被问过」，
+   必须落 `expired` + `reason="no_channel"`（§40.4 的 `reason` 字段）。
+
+客户端不许把第 2 种渲染成第 1 种（那正是「已在其它设备回答」这句假话的来源），
+服务端也不许把它记成第 1 种。
+
 ### 40.3 事件
 
 ```jsonc
@@ -1812,6 +1822,11 @@ Request = {
 `question.resolved` 是**恰好一条**（首答者胜）：重复提交、abort 扫尾、超时自动收口
 都不会再发第二条。
 
+`reason="no_channel"` 有两条来源，事件形状相同：引擎自己判定无人可答（子代理 / `/loop`，
+§40.5），或客户端在提交时声明（§40.4）。后者 `by` 记提交方（`cli|web|mobile`），
+`status` 记 `expired` —— 客户端**按 `status`/`reason` 渲染「无人可答」，不要按 `by`
+说「别人答了」**。
+
 ### 40.4 REST
 
 ```jsonc
@@ -1819,7 +1834,8 @@ Request = {
 { "questions": [Request…] }              // 只返回 pending，按 created_at 升序
 
 // POST /api/questions/{id}
-// body = { "answers": string[][], "by": "cli" | "web" | "mobile" }
+// body = { "answers": string[][], "by": "cli" | "web" | "mobile",
+//          "reason"?: "no_channel" }
 { "ok": true, "request_id": str,
   "status": "resolved" | "expired",
   "answers": string[][], "by": str, "tool_call_id": str | null }
@@ -1829,6 +1845,25 @@ Request = {
 - 未知 id → `404 code=unknown_question`。
 - `answers` 形状非法（不是“数组的数组的字符串”）→ `400 code=bad_answers`。
 - `by` 只收 `cli|web|mobile`；`system` 不能由客户端声明。
+- `reason` **可选**，白名单只有一个值 `no_channel`：
+  - 带 `reason="no_channel"` → 行记 `status="expired"`、`reason="no_channel"`，
+    `question.resolved` 事件同样带 `reason="no_channel"`。语义是「**没有任何通道
+    能问到人**」（非 tty 的 `nini run`、`--yes`、CI、管道输入）：其它客户端因此渲染
+    「已过期 · 无人可答」，而不是「已在其它设备回答」。
+  - 不带 `reason` → 与本节旧行为**逐字节一致**（`status="resolved"`、
+    `reason=null`），老客户端的提交一个字都不用改。
+  - 其它值（`timeout` / `aborted` / `restart` / `loop`）→ `400 code=bad_reason`：
+    这些描述的是**引擎**做了什么（§40.5），客户端不许冒充。
+  - `no_channel` 是完整的一句话：**答案不能搭车**。声明了它就等于说「一题都没问过
+    人」，服务端按空答案落库（`answers[i] = []`），提交里夹带的非空答案不被采信。
+  - 提交方声明 `no_channel` 时，行与事件里的 `by` 仍是提交方（记下「哪个客户端
+    报告的无人可答」）；**渲染依据是 `status="expired"`**，客户端不得只按 `by`
+    说「别人答了」。
+  - 引擎无法记录原因（例如把卡片交给远端 adapter 的部署）→ `501
+    code=reason_unsupported`；客户端应退回不带 `reason` 的提交，不得把 501 当成
+    答案已送达。
+- 幂等与 `reason` 无关：先带的那个提交定案（带不带 `reason` 都一样），后到的
+  提交读到它，不会被改写成 `expired` 或反过来。
 
 ### 40.5 超时 / 无人值守 / 中断（口径统一）
 
@@ -1839,6 +1874,12 @@ Request = {
 - **abort**：该会话所有 pending 立刻 resolve，`reason="aborted"`。
 - **daemon 重启**：pending 标 `expired`，`reason="restart"`，并补发 `question.resolved`，
   让重连的客户端清掉已经无法回答的卡。
+- **客户端自己就没有通道**（非 tty 的 `nini run`、`--yes`、CI、管道输入）：这种会话
+  有客户端、**照常落 pending 行**（不属于上面两种「引擎判定无人可答」），由提交方在
+  `POST /api/questions/{id}` 时声明 `reason="no_channel"`（§40.4）。服务端据此记
+  `expired` + `reason="no_channel"`，事件同口径；工具侧拿到的仍是 `Unanswered`
+  （`meta.reason=null`，引擎没把自己判定为无人可答），要不要把客户端的声明透给模型是
+  后续增量，不影响行与事件这两处口径。
 
 ### 40.6 工具返回（给模型看）
 
@@ -1870,7 +1911,7 @@ meta   = { "answers": string[][], "reason": null | "timeout" | "no_channel" | "l
 | --- | --- |
 | 新客户端 + 新 daemon | 完整决策卡：内联卡片、`question.requested/resolved`、REST 兜底 |
 | 老客户端 + 新 daemon | 不认 `questions` 能力位 → 不渲染卡片 UI；`question` 的 tool part 按普通 tool 处理，**不得显示为错误**；用户仍可通过 REST 回答 |
-| 新客户端 + 老 daemon | `/api/info` 没有 `questions` → 不渲染卡片相关 UI，不把 tool part 当错误；不调用 `GET/POST /api/questions` |
+| 新客户端 + 老 daemon | `/api/info` 没有 `questions` → 不渲染卡片相关 UI，不把 tool part 当错误；不调用 `GET/POST /api/questions`。若仍要走 REST 兜底提交，`reason` 会被老 daemon 当未知字段忽略（照旧记 `resolved`/`reason=null`），客户端必须自己把「我本来无人可答」渲染出来，不许照抄服务端的「已答」 |
 | 单 agent / adapter / router | 能力位只有在该 runtime 真能服务时才出现；不出现即按老 daemon 处理 |
 
 未知事件类型仍按 §7 容忍（`Event.known == false`），新增事件不改既有事件形状。
