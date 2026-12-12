@@ -17,6 +17,7 @@ from nini_cli.config import Config
 from nini_cli.events import EventPrinter
 from nini_cli.i18n import t
 from nini_cli.permissions import DEFAULT_PROMPT_TIMEOUT, PermissionBroker
+from nini_cli.questions import QuestionBroker
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
 from nini_cli.turn import run_turn, with_interrupt_guard
 
@@ -27,6 +28,11 @@ _BROKER: contextvars.ContextVar[PermissionBroker | None] = contextvars.ContextVa
     "nini_attach_permissions", default=None
 )
 """One broker for the whole REPL: ``a`` (always) only lives as long as we attach."""
+
+_QUESTIONS: contextvars.ContextVar[QuestionBroker | None] = contextvars.ContextVar(
+    "nini_attach_questions", default=None
+)
+"""Decision cards (§40) for the whole REPL: same lifetime as ``_BROKER``."""
 
 
 def attach(
@@ -85,6 +91,10 @@ def attach(
             timeout=permission_timeout,
         )
     )
+    # §40: a question is answered from the same stdin as an approval. Without a
+    # TTY (or with --yes) the broker answers `no_channel` immediately and says so
+    # on stderr — it never blocks the REPL on input nobody can give.
+    _QUESTIONS.set(QuestionBroker(interactive=not no_input, allow_all=yes))
     sid = str(current.get("id") or "")
     _header(current)
     _history(cfg, sid)
@@ -166,12 +176,15 @@ def _turn(cfg: Config, sid: str, text: str) -> None:
     printer = EventPrinter(mode="live", theme=cfg.theme)
     broker = _BROKER.get() or PermissionBroker(interactive=True)
     broker.notice = printer.notice  # type: ignore[method-assign]
+    questions = _QUESTIONS.get() or QuestionBroker(interactive=True)
 
     async def go():
         async with client_for(cfg) as client:
 
             async def turn():
-                return await run_turn(client, sid, text, printer, permissions=broker)
+                return await run_turn(
+                    client, sid, text, printer, permissions=broker, questions=questions
+                )
 
             return await with_interrupt_guard(turn)()
 

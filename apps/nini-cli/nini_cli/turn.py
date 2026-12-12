@@ -35,6 +35,11 @@ from nini_client import NiniClient, NiniClientError
 from nini_cli.events import EventPrinter
 from nini_cli.i18n import error_title, t
 from nini_cli.permissions import Decision, PermissionBroker
+from nini_cli.questions import (
+    QuestionBroker,
+    QuestionDeliveryError,
+    submit,
+)
 
 
 @dataclass(slots=True)
@@ -48,6 +53,9 @@ class TurnResult:
     denials: int = 0
     refusals: int = 0  # the human (or Ctrl-C) said no — exit code 4 territory
     limit_reached: bool = False  # contract §24: the tool-round budget ran out
+    #: One row per ``question.requested`` (§40): what we sent and, for a card
+    #: nobody could answer, why (``no_channel`` / ``aborted``).
+    questions: list[dict[str, Any]] = field(default_factory=list)
 
 
 class PermissionDeliveryError(Exception):
@@ -61,16 +69,18 @@ async def run_turn(
     printer: EventPrinter,
     *,
     permissions: PermissionBroker | None = None,
+    questions: QuestionBroker | None = None,
     timeout: float = 0.0,
 ) -> TurnResult:
     started = time.monotonic()
     result = TurnResult()
     broker = permissions or PermissionBroker(interactive=False)
+    asker = questions or QuestionBroker(interactive=False)
     try:
         snapshot = await client.snapshot(session_id)
         since = int(snapshot.get("last_seq") or 0)
         result.message_id = await client.prompt(session_id, text)
-        await _consume(client, session_id, result, printer, since, broker, timeout)
+        await _consume(client, session_id, result, printer, since, broker, asker, timeout)
     except asyncio.CancelledError:
         await _abort(client, session_id)
         result.status = "interrupted"
@@ -90,12 +100,18 @@ async def _consume(
     printer: EventPrinter,
     since: int,
     broker: PermissionBroker,
+    asker: QuestionBroker,
     timeout: float,
 ) -> None:
     user_message_id = result.message_id
     seen_deltas: set[str] = set()
     pending: set[str] = set()
     answered: set[str] = set()
+    #: §40: an unanswered decision card keeps the turn open exactly like a
+    #: pending approval — the tool has not run yet, so completion/idle seen
+    #: before it belong to the round *before* the tool call.
+    pending_questions: set[str] = set()
+    asked_questions: set[str] = set()
     completed = False
     idle = False
     stream = client.events(since=since)
@@ -159,6 +175,37 @@ async def _consume(
                 # completion/idle we saw belongs to the round *before* the tool.
                 completed = False
                 idle = False
+            elif etype == "question.requested":
+                request = data.get("request") or {}
+                request_id = str(request.get("id") or "")
+                if request_id and request_id in asked_questions:
+                    # Replayed after a resync, or the card was collapsed: ask at
+                    # most once per turn — a second prompt for the same question
+                    # is how a terminal ends up asking twice in a row.
+                    continue
+                if request_id:
+                    asked_questions.add(request_id)
+                    pending_questions.add(request_id)
+                try:
+                    outcome = await _answer_question(client, printer, request, asker)
+                except QuestionDeliveryError as exc:
+                    result.status = "error"
+                    result.error = str(exc)
+                    printer.notice(result.error, style="red")
+                    return
+                pending_questions.discard(request_id)
+                if outcome:
+                    result.questions.append(outcome)
+                # Same reason as an approval: the tool has not run yet.
+                completed = False
+                idle = False
+            elif etype == "question.resolved":
+                pending_questions.discard(str(data.get("request_id") or ""))
+                by = str(data.get("by") or "")
+                if by in {"web", "mobile"}:
+                    # Somebody else answered first: say so instead of silently
+                    # finishing with an answer the reader never gave.
+                    printer.notice(t("cli.question.resolved", by=by))
             elif etype == "permission.resolved":
                 pending.discard(str(data.get("request_id") or ""))
                 # §23: a grant from the scope table is silent (no human decided).
@@ -186,7 +233,7 @@ async def _consume(
                         style="yellow",
                     )
                 completed = True
-                if not pending and idle:
+                if not pending and not pending_questions and idle:
                     result.status = "done"
                     return
             elif etype == "session.updated":
@@ -200,7 +247,7 @@ async def _consume(
                     return
                 if status == "idle":
                     idle = True
-                    if completed and not pending:
+                    if completed and not pending and not pending_questions:
                         result.status = "done"
                         return
             elif etype == "error":
@@ -237,6 +284,31 @@ def _record(result: TurnResult, request: dict[str, Any], decision: Decision) -> 
         result.denials += 1
     if decision.refused:
         result.refusals += 1
+
+
+async def _answer_question(
+    client: NiniClient,
+    printer: EventPrinter,
+    request: dict[str, Any],
+    asker: QuestionBroker,
+) -> dict[str, Any] | None:
+    """Ask the human (or fall back to ``no_channel``) and send the answers (§3)."""
+
+    request_id = str(request.get("id") or "")
+    if not request_id:
+        return None
+    outcome = await asker.decide(request)
+    row = {"request_id": request_id, "answers": outcome.answers, "reason": outcome.reason}
+    printer.local("nini.question", row)
+    if not outcome.delivers:
+        # Esc / Ctrl-C / the reader gave up: the request stays pending, so the
+        # service's own 1800 s timer (or an abort) closes it later (§5/§7).
+        return row
+    try:
+        await submit(client, request_id, outcome.answers, by=asker.by)
+    except (NiniClientError, OSError) as exc:
+        raise QuestionDeliveryError(t("cli.question.deliveryFailed", detail=exc)) from exc
+    return row
 
 
 async def _answer_permission(
@@ -321,6 +393,7 @@ def with_interrupt_guard(fn: Callable[[], Awaitable[TurnResult]]):
 __all__ = [
     "EventPrinter",
     "PermissionDeliveryError",
+    "QuestionDeliveryError",
     "TurnResult",
     "install_interrupt_handler",
     "remove_interrupt_handler",

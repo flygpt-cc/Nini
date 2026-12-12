@@ -41,6 +41,7 @@ from textual.widgets import Input, Static
 
 from nini_cli import compact_ui, loop_ui
 from nini_cli.i18n import t
+from nini_cli.questions import QuestionEntry, questions_capable
 from nini_cli.retention import RETENTION_DEFAULT_MONTHS
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash as motion
@@ -61,6 +62,7 @@ from nini_cli.tui.keymap import (
 from nini_cli.tui.models import Change, PermissionEntry, SessionData, SubagentChild
 from nini_cli.tui.pointer import PointerCursor
 from nini_cli.tui.pointer_targets import target_at
+from nini_cli.tui.question_card import QuestionBar
 from nini_cli.tui.render import flatten_tree
 from nini_cli.tui.session_timeline import SessionPage, is_within
 from nini_cli.tui.status_line import FRAME_MS, StatusKeys
@@ -527,6 +529,11 @@ class NiniTUIApp(App[None]):
         if action_id == "session.interrupt" and self.completion_visible():
             self.file_complete.hide()
             return
+        # §40: a decision card owns Esc while it is focused — it collapses the
+        # card and submits nothing. Aborting the turn is the *second* Esc.
+        if action_id == "session.interrupt" and self.question_bar.takes_escape():
+            self.question_bar.handle_escape()
+            return
         # A read-only subagent transcript has nothing to interrupt: Esc goes
         # back to the parent session (the only way out of the fold view).
         if action_id == "session.interrupt" and self.readonly and not self._modal_open():
@@ -548,6 +555,7 @@ class NiniTUIApp(App[None]):
                 yield Static(id="readonly-banner")
                 yield TranscriptView()
                 yield ApprovalBar()
+                yield QuestionBar()
                 yield QueuePanel()
                 yield PromptNotice()
                 yield CompletionPanel()
@@ -571,6 +579,10 @@ class NiniTUIApp(App[None]):
     @property
     def approval(self) -> ApprovalBar:
         return self.query_one(ApprovalBar)
+
+    @property
+    def question_bar(self) -> QuestionBar:
+        return self.query_one(QuestionBar)
 
     @property
     def file_complete(self) -> CompletionPanel:
@@ -762,6 +774,9 @@ class NiniTUIApp(App[None]):
                 caps = info.get("capabilities")
                 if isinstance(caps, list):
                     self.capabilities = [str(item) for item in caps if isinstance(item, str)]
+                # §4: no `questions` bit (older daemon) → no decision-card UI at
+                # all. The store drops a stray event instead of rendering a card.
+                self.store.questions_enabled = questions_capable(self.capabilities)
                 # ADR-0006: the per-agent maps ride on `/api/info.agents`; keep
                 # them across `server.hello` (which replaces `store.server`).
                 if isinstance(info.get("agents"), (dict, list)):
@@ -1032,6 +1047,8 @@ class NiniTUIApp(App[None]):
             # A reconnect may have missed ``prompt.queued`` / ``queue.cleared``
             # while the socket was down: one GET restores the queue rows.
             self.call_later(self._reload_queue)
+            # Same for a decision card raised while we were away (§40).
+            self.call_later(self._reload_questions)
 
     def _on_change(self, change: Change) -> None:
         if change.notices:
@@ -1156,6 +1173,8 @@ class NiniTUIApp(App[None]):
             # §4 `approved` is a live-only overlay on the folded rows: a decision
             # does not change the block sequence, so only those rows repaint.
             self.transcript.refresh_approvals()
+        if change.questions_changed:
+            self._refresh_question()
         self._refresh_hint()
         self._refresh_approval()
         self._sync_motion()
@@ -1171,6 +1190,7 @@ class NiniTUIApp(App[None]):
         )
         self._refresh_hint()
         self._refresh_approval()
+        self._refresh_question()
         self._sync_motion()
 
     def _refresh_status(self) -> None:
@@ -1221,6 +1241,8 @@ class NiniTUIApp(App[None]):
             return t("tui.focus.sessions")
         if isinstance(focused, ApprovalBar):
             return t("tui.focus.approval")
+        if isinstance(focused, QuestionBar):
+            return t("tui.focus.question")
         return ""
 
     def on_descendant_focus(self, event: Any) -> None:
@@ -1731,6 +1753,80 @@ class NiniTUIApp(App[None]):
         if pending is not None and (pending.session, pending.tool) in self._session_allow:
             self.run_worker(self._resolve_permission(pending, "allow"), name="permission")
         self._refresh_approval()
+
+    # ---------------------------------------------------------------- questions
+    def _refresh_question(self) -> None:
+        """Show the earliest pending card, or hide the widget (§7)."""
+
+        bar = self.question_bar
+        pending = self.store.pending_question()
+        if pending is None:
+            if bar.visible_state:
+                had_focus = bar.has_focus or bar.editor.has_focus
+                bar.forget()
+                if had_focus:
+                    self.prompt.focus()
+            return
+        index, total = self.store.pending_question_position()
+        bar.show(pending, index=index, total=total)
+        if not bar.has_focus and not bar.collapsed and len(self.screen_stack) == 1:
+            bar.focus()
+
+    def submit_question(self, answers: list[list[str]]) -> None:
+        """The card's final answers (the widget never talks to the service)."""
+
+        pending = self.store.pending_question()
+        if pending is None:
+            return
+        self.run_worker(self._resolve_question(pending, answers), name="question")
+
+    async def _resolve_question(self, entry: QuestionEntry, answers: list[list[str]]) -> None:
+        if not self.store.resolve_question(entry.id, answers, by="cli"):
+            return  # resolved elsewhere while the card was open
+        self._refresh_question()
+        self._refresh_views(Change(questions_changed=True))
+        try:
+            client = self._ensure_client()
+            if not supports(client, "resolve_question"):
+                raise RuntimeError("this client cannot answer questions")
+            await client.resolve_question(entry.id, answers)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 — the card stays answerable
+            entry.answers = None
+            entry.by = None
+            self.store.add_system_message("! " + t("cli.question.deliveryFailed", detail=exc))
+            self._refresh_views(Change(structural=True))
+        finally:
+            if self.store.pending_question() is None:
+                self.prompt.focus()
+            else:
+                self._refresh_question()
+
+    async def _reload_questions(self) -> None:
+        """``GET /api/questions?session=`` after a (re)connect (§3, pending only)."""
+
+        session_id = self.store.active_session
+        if not session_id or not self.store.questions_enabled:
+            return
+        try:
+            client = self._ensure_client()
+            if not supports(client, "list_questions"):
+                return
+            pending = await client.list_questions(session_id)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — a reconnect must not fail on this
+            return
+        change = Change()
+        for request in pending:
+            change.merge(
+                self.store.apply_event(
+                    {
+                        "type": "question.requested",
+                        "session": session_id,
+                        "data": {"request": request},
+                    }
+                )
+            )
+        if change.questions_changed:
+            self._refresh_views(change)
 
     async def _load_clients(self) -> None:
         client = self._ensure_client()
@@ -3347,6 +3443,7 @@ class NiniTUIApp(App[None]):
             self.transcript.go_bottom()
             self._focus_after_open()
             self._reload_queue()
+            self.call_later(self._reload_questions)
             return
         # Optimistic: highlight the clicked row now; the pane says what is
         # loading instead of showing the previous session's transcript.
@@ -3377,6 +3474,7 @@ class NiniTUIApp(App[None]):
         self.transcript.go_bottom()
         self._focus_after_open()
         self._reload_queue()
+        self.call_later(self._reload_questions)
         for notice in change.notices:
             self._toast(notice, severity="warning")
 
