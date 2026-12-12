@@ -39,6 +39,9 @@ const TOOL_CARD = read('src/components/ToolCard.tsx');
 const CONNECT_PAGE = read('src/components/ConnectPage.tsx');
 
 const APP_ROW = appRead('components/SessionRow.tsx');
+// T818: the row's meta line moved behind a pure helper; its semantics are
+// pinned here too (a source assertion on the real implementation).
+const APP_ENGINE = appRead('sessions/engine.ts');
 const APP_BUBBLE = appRead('components/MessageBubble.tsx');
 const APP_LAYOUT = appRead('layout/bubble.ts');
 const APP_TOOL = appRead('components/ToolCard.tsx');
@@ -226,7 +229,23 @@ test('4. 两行结构 = 标题 + 元信息行（相对时间 + 项目）；不�
   assert.match(SESSION_LIST, /<span className="session-time">\{formatClock\(session\.updated_at\)\}<\/span>/);
   assert.match(SESSION_LIST, /<span className="session-project">\{sessionProject\}<\/span>/);
   // App 的 footer 是 cwd/model + 相对时间。
-  assert.match(APP_ROW, /<Text style=\{styles\.meta\} numberOfLines=\{1\}>\s*\n\s*\{session\.cwd \|\| session\.model \|\| '—'\}/);
+  // T818 口径变更：App 行的元信息走 `sessionRowMeta(session, projectVisible)`
+  // ——无 `projects.select` 时不再显示 cwd（项目标记隐藏），改显示 model。
+  // 因此这里断言的是**调用点 + 该 helper 的真实实现**，而不是过期的字段拼接：
+  //   有项目：返回 cwd；无项目：返回 model（最后兜底 '—'）。
+  assert.match(APP_ROW, /<Text style=\{styles\.meta\} numberOfLines=\{1\}>\s*\n\s*\{sessionRowMeta\(session, projectVisible\) \|\| '—'\}/);
+  assert.match(
+    APP_ENGINE,
+    /if \(projectVisible && !isEchoSession\(session\)\) \{\s*\n\s*const cwd = text\(session\?\.cwd\);\s*\n\s*if \(cwd\) return cwd;\s*\n\s*\}/,
+    '有项目（且非 echo）时 sessionRowMeta 返回 cwd',
+  );
+  assert.match(
+    APP_ENGINE,
+    /return text\(session\?\.model\);/,
+    '无项目时 sessionRowMeta 返回 model',
+  );
+  // 行组件不许再自己拼字段：那正是 T818 收口掉的写法。
+  assert.doesNotMatch(APP_ROW, /session\.cwd \|\| session\.model/);
   assert.match(APP_ROW, /formatRelative\(session\.updated_at \|\| session\.created_at \|\| ''\)/);
   // 第二行的分工：元信息在左、时间在右（App footer: `meta { flex: 1 }` + `time`），
   // 窄屏用 `order` 换位 —— DOM 顺序不动，读屏顺序仍是「时间 → 项目」。
@@ -508,7 +527,16 @@ test('15. 所有 T714 规则只在 ≤900 的块里；宽屏的旧数值一条�
 test('16. 数据语义没有跨端替换：web 留分支 chip / 项目名，App 留 loop chip / cwd', () => {
   // web 会话行有「项目名」这一列（App 是 cwd）；App 的 loop chip 不属于 web。
   assert.match(SESSION_LIST, /session-project/);
-  assert.match(APP_ROW, /session\.cwd \|\| session\.model/);
+  // T818 口径变更：App 行不再直接拼 `cwd || model`，而是走
+  // `sessionRowMeta(session, projectVisible)`——无 `projects.select` 时 cwd
+  // （项目标记）隐藏、改显示 model。语义仍由 helper 的真实实现保证：
+  // 「有项目 → cwd，无项目 → model」，所以这里断言调用点 + 两条分支，
+  // 比原来的字段字面量更强（不替换字段，只是把项目标记的可见性收进同一个判据）。
+  assert.match(APP_ROW, /sessionRowMeta\(session, projectVisible\)/);
+  assert.match(APP_ENGINE, /if \(projectVisible && !isEchoSession\(session\)\)/, '有项目走 cwd 分支');
+  assert.match(APP_ENGINE, /if \(cwd\) return cwd;/, '有项目返回 cwd');
+  assert.match(APP_ENGINE, /return text\(session\?\.model\);/, '无项目返回 model');
+  assert.doesNotMatch(APP_ROW, /session\.cwd \|\| session\.model/, 'App 行不再直接拼字段');
   // composer 区一行没动：这一轮不碰 `Composer.tsx` / `.composer*`。
   const block = narrowBlock();
   const composer = read('src/components/Composer.tsx');
