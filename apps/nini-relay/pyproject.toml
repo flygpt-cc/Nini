@@ -1,6 +1,6 @@
 [project]
 name = "nini-relay"
-version = "0.5.0"
+version = "0.6.0"
 description = "Stateless public relay for NAT traversal (skeleton)"
 readme = "README.pypi.md"
 license = { text = "MIT" }
