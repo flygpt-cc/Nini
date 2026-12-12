@@ -536,7 +536,10 @@ def test_echo_engine_refuses_a_model_and_run(model_core: LiveServer) -> None:
     from nini_service.rpc import handle_rpc
 
     guest = {"kind": "guest", "code_id": None, "channel": "ch_model"}
-    model_core.app.state.guest_policy.set_default({"agents.use": "deny"})
+    # T803: create is denied by default; this test is about the echo binding.
+    model_core.app.state.guest_policy.set_default(
+        {"agents.use": "deny", "sessions.create": "allow"}
+    )
 
     async def scenario() -> None:
         def frame(method: str, path: str, body: Any) -> dict[str, Any]:

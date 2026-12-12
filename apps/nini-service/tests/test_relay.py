@@ -21,6 +21,7 @@ from nini_service.pairing import pairing_code_hash
 from nini_service.relay import (
     DEFAULT_BACKOFF,
     DEFAULT_RELAY_URL,
+    RelayChannel,
     RelayClient,
     RelayConfig,
     backoff_delay,
@@ -181,9 +182,20 @@ async def relay_harness(
         timeout=2.0,
     )
     app = create_app(settings=settings, runtime=runtime, relay=client)
-    # The real lifespan: stream, stub pump, runtime and relay start exactly once.
-    async with app.router.lifespan_context(app):
-        yield Harness(app, client, runtime, connector)
+    # T803: a plaintext relay channel carries no §17 digest, so every guest would
+    # be an *unnamed* visitor (and thus see only the echo bucket). These tests are
+    # about the transport, so an allow-all harness also stamps the digest the
+    # sealed handshake would have provided — the identity, not the policy, is what
+    # is being faked here.
+    original = RelayChannel.pairing_digest
+    if allow_all_guest:
+        RelayChannel.pairing_digest = b"\x11" * 32
+    try:
+        # The real lifespan: stream, stub pump, runtime and relay start exactly once.
+        async with app.router.lifespan_context(app):
+            yield Harness(app, client, runtime, connector)
+    finally:
+        RelayChannel.pairing_digest = original
 
 
 # --------------------------------------------------------------------- config
@@ -468,25 +480,71 @@ def test_relay_ping_is_answered_with_pong(workspace, tmp_path) -> None:
 
 
 def test_open_starts_a_virtual_ws_session(workspace, tmp_path) -> None:
+    """Opening a channel greets, replays what this guest may see, and takes rpc.
+
+    T803: the replayed session must be one the **guest** created (a host session
+    is out of scope and is deliberately not replayed — see
+    `test_open_does_not_replay_the_hosts_sessions`), so the create goes over the
+    same channel as the replay it is checked against.
+    """
+
     async def scenario() -> None:
         async with relay_harness(workspace, tmp_path / "home") as h:
             await wait_until(lambda: h.relay.connected, label="relay ready")
-            async with await h.api() as api:
-                session = (await api.post("/api/sessions", json={"title": "before"})).json()
             socket = h.relay._ws
             socket.push({"t": "open", "ch": "ch_000001", "peer": "127.0.0.1"})
             await wait_until(lambda: socket.frames(), label="hello")
             frames = socket.frames()
             assert frames[0]["type"] == "server.hello"
             assert frames[0]["seq"] == 0
-            await wait_until(
-                lambda: any(f["type"] == "session.created" for f in socket.frames()),
-                label="replayed session.created",
+            socket.push(
+                _frame(
+                    "ch_000001",
+                    {
+                        "type": "rpc",
+                        "id": "c1",
+                        "method": "POST",
+                        "path": "/api/sessions",
+                        "body": {"title": "before"},
+                    },
+                )
             )
-            created = [f for f in socket.frames() if f["type"] == "session.created"]
-            assert created[0]["data"]["session"]["id"] == session["id"]
+            await wait_until(
+                lambda: any(
+                    f.get("type") == "rpc.result" and f.get("id") == "c1" for f in socket.frames()
+                ),
+                label="rpc.result",
+            )
+            result = next(f for f in socket.frames() if f.get("id") == "c1")
+            assert result["status"] == 201, result
+            session_id = result["body"]["id"]
+            await wait_until(
+                lambda: any(
+                    f["type"] == "session.created" and f["data"]["session"]["id"] == session_id
+                    for f in socket.frames()
+                ),
+                label="session.created",
+            )
             assert h.relay.paired_clients == 1
             assert list(h.relay.channels) == ["ch_000001"]
+
+    asyncio.run(scenario())
+
+
+def test_open_does_not_replay_the_hosts_sessions(workspace, tmp_path) -> None:
+    """T803: a relayed guest's replay is filtered exactly like its live tail."""
+
+    async def scenario() -> None:
+        async with relay_harness(workspace, tmp_path / "home") as h:
+            await wait_until(lambda: h.relay.connected, label="relay ready")
+            async with await h.api() as api:
+                host_session = (await api.post("/api/sessions", json={"title": "host"})).json()
+            socket = h.relay._ws
+            socket.push({"t": "open", "ch": "ch_000011"})
+            await wait_until(lambda: socket.frames(), label="hello")
+            await asyncio.sleep(0.15)
+            replayed = [f for f in socket.frames() if f["type"] == "session.created"]
+            assert all(f["data"]["session"]["id"] != host_session["id"] for f in replayed), replayed
 
     asyncio.run(scenario())
 

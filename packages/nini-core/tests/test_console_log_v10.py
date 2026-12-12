@@ -28,9 +28,16 @@ pytestmark = pytest.mark.asyncio
 
 
 def _v9_database(path, *, with_v10_columns: bool = False) -> None:
-    """A hand-built v9 `console_calls` table (optionally already widened)."""
+    """A hand-built v9 database: the v1 tables plus `console_calls`.
+
+    `MIGRATIONS[1]` is replayed too because a *real* v9 file has always carried
+    the v1 tables, and v13 (`sessions.owner_code_id`, T803) alters `sessions` —
+    a synthetic file without it is not a database any daemon ever wrote.
+    """
     conn = sqlite3.connect(path)
     try:
+        for statement in MIGRATIONS[1]:
+            conn.execute(statement)
         for statement in MIGRATIONS[9]:
             conn.execute(statement)
         if with_v10_columns:
@@ -62,7 +69,7 @@ async def test_v9_upgrades_to_v10_additively_and_a_second_open_adds_nothing(tmp_
     store = SqliteStore(path)
     await store.open()
     try:
-        assert await store.schema_version() == SCHEMA_VERSION == 12
+        assert await store.schema_version() == SCHEMA_VERSION == 13
         columns = await _console_columns(path)
         # Type names matter: the board reads integers/`NULL`, not text.
         assert columns["first_token_ms"] == "INTEGER"
@@ -86,7 +93,7 @@ async def test_v9_upgrades_to_v10_additively_and_a_second_open_adds_nothing(tmp_
     again = SqliteStore(path)
     await again.open()
     try:
-        assert await again.schema_version() == 12
+        assert await again.schema_version() == 13
         # The guard, not a caught exception, is what makes this a no-op.
         assert statements_for(10, await again._migration_columns()) == []
     finally:
@@ -105,7 +112,7 @@ async def test_columns_present_while_stamped_v9_still_open(tmp_path):
     store = SqliteStore(path)
     await store.open()
     try:
-        assert await store.schema_version() == 12
+        assert await store.schema_version() == 13
         cursor = await store.db.execute(
             "SELECT first_token_ms, duration_ms, provider FROM console_calls"
             " WHERE call_id='call_old'"

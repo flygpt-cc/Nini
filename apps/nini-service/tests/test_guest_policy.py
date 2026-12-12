@@ -245,29 +245,44 @@ def test_guest_files_write_is_denied_and_nothing_changes(workspace: Path, tmp_pa
     asyncio.run(scenario())
 
 
-def test_guest_sessions_create_is_allowed_by_default(workspace: Path, tmp_path: Path) -> None:
-    """T812: pairing means "can chat", so a guest may create a session by default.
+def test_guest_sessions_create_is_denied_by_default(workspace: Path, tmp_path: Path) -> None:
+    """2026-12-13 用户改判：默认不给建会话，主机按需开。
 
-    This replaces `test_guest_sessions_create_is_denied` (T802). T802 both denied
-    `sessions.create` **and** required `projects.select`/`agents.select` on every
-    create, so even a host raising `sessions.create` to allow still could not
-    create anything. New rule: create is allow; with `agents.use` (allow) the
-    session binds to built-in Nini, and without `projects.select` (deny) the
-    data layer files it under the virtual echo project (masked to null on the
-    wire) — see the §43.4.1 truth table.
+    This replaces T812's `test_guest_sessions_create_is_allowed_by_default`. T812
+    read pairing as "can chat" and shipped `sessions.create = allow`; the owner
+    reversed it — a visitor sees the shared echo bucket by default and opening a
+    *new* conversation is a right the host grants per pairing code. `sessions.read`
+    / `sessions.prompt` stay allow, so a granted code can still talk.
+
+    The `owner_code_id` half of T803 (a granted create really becomes *that*
+    guest's session) is pinned in `test_guest_scope.py`, where the actor carries
+    a real pairing digest; this harness' plaintext channel has none.
     """
 
     async def scenario() -> None:
         async with guest_harness(workspace, tmp_path / "home") as b:
-            result = await b.rpc("POST", "/api/sessions", {"title": "from a guest"})
-            assert result["status"] == 201, result
-            body = result["body"]
+            denied = await b.rpc("POST", "/api/sessions", {"title": "from a guest"})
+            assert denied["status"] == 403, denied
+            assert denied["body"]["code"] == "guest_forbidden", denied
+            assert denied["body"]["capability"] == "sessions.create", denied
+            assert "message" in denied["body"]  # a readable sentence, not a code alone
+            # Nothing was created behind the refusal.
+            assert b.app.state.runtime._sessions == {}
+
+            # Host grants create for this code (the per-code setter is the one
+            # the policy API uses).
+            b.app.state.guest_policy.set_default({"sessions.create": ALLOW})
+            created = await b.rpc("POST", "/api/sessions", {"title": "now allowed"})
+            assert created["status"] == 201, created
+            body = created["body"]
             assert str(body["id"]).startswith("ses_"), body
             assert body["engine"] == "nini"
             assert body.get("agent") is None  # nini is agent:null
             assert body["project_id"] is None  # echo bucket is masked
             assert body["path"] is None
-            # The data layer really is the echo bucket (no project right).
+            # The data layer really is the echo bucket (no project right). The
+            # `owner_code_id` half of T803 is covered by
+            # `test_guest_scope.py`, where the actor carries a real digest.
             stored = b.app.state.runtime._sessions[body["id"]]
             assert stored.project_id == "echo", stored
 
@@ -333,10 +348,16 @@ def test_guest_explicit_nini_needs_agents_use(workspace: Path, tmp_path: Path) -
 
 
 def test_guest_explicit_other_agent_is_denied_by_default(workspace: Path, tmp_path: Path) -> None:
-    """Naming a non-nini agent is an explicit `agents.select`; default deny."""
+    """Naming a non-nini agent is an explicit `agents.select`; default deny.
+
+    T803: `sessions.create` is denied by default too, so this grants create to
+    isolate the *select* bit (`agents.select` is the refusal being measured).
+    """
 
     async def scenario() -> None:
-        async with guest_harness(workspace, tmp_path / "home") as b:
+        policy = {cap: DENY for cap in CAPABILITIES}
+        policy["sessions.create"] = ALLOW
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
             result = await b.rpc("POST", "/api/sessions", {"title": "x", "agent": "a1"})
             assert result["status"] == 403, result
             assert result["body"]["capability"] == "agents.select", result
@@ -345,10 +366,16 @@ def test_guest_explicit_other_agent_is_denied_by_default(workspace: Path, tmp_pa
 
 
 def test_guest_explicit_project_is_denied_by_default(workspace: Path, tmp_path: Path) -> None:
-    """Naming `project` is an explicit `projects.select`; the default denies it."""
+    """Naming `project` is an explicit `projects.select`; the default denies it.
+
+    T803: `sessions.create` is denied by default too, so this grants create to
+    isolate the *select* bit (`projects.select` is the refusal being measured).
+    """
 
     async def scenario() -> None:
-        async with guest_harness(workspace, tmp_path / "home") as b:
+        policy = {cap: DENY for cap in CAPABILITIES}
+        policy["sessions.create"] = ALLOW
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
             result = await b.rpc("POST", "/api/sessions", {"title": "x", "project": "p1"})
             assert result["status"] == 403, result
             assert result["body"]["capability"] == "projects.select", result
@@ -433,7 +460,9 @@ def test_guest_null_project_and_agent_count_as_implicit(workspace: Path, tmp_pat
     """A key present but `null` is what every client sends for "not chosen"."""
 
     async def scenario() -> None:
-        async with guest_harness(workspace, tmp_path / "home") as b:
+        policy = {cap: DENY for cap in CAPABILITIES}
+        policy["sessions.create"] = ALLOW
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
             result = await b.rpc(
                 "POST", "/api/sessions", {"title": "x", "project": None, "agent": None}
             )
@@ -446,7 +475,9 @@ def test_create_is_rechecked_per_request_without_reconnect(workspace: Path, tmp_
     """The gate reads the policy on every request: revoking applies immediately."""
 
     async def scenario() -> None:
-        async with guest_harness(workspace, tmp_path / "home") as b:
+        policy = {cap: DENY for cap in CAPABILITIES}
+        policy["sessions.create"] = ALLOW
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
             first = await b.rpc("POST", "/api/sessions", {"title": "one"})
             assert first["status"] == 201, first
             # Same live relay connection — no handshake, no reconnect.
@@ -554,13 +585,25 @@ def test_host_and_guest_get_identical_info(app: Any) -> None:
     asyncio.run(scenario())
 
 
-def test_guest_reads_still_work(workspace: Path, tmp_path: Path) -> None:
+def test_guest_reads_are_scoped_to_the_echo_bucket(workspace: Path, tmp_path: Path) -> None:
+    """T803: a guest no longer reads the host workspace just by asking nicely.
+
+    The list is still `200` (a visitor always has *a* list, possibly empty) and
+    the host's session is not in it; a file read of the host workspace is now
+    `403 path_escape` instead of 200. The positive halves — the echo bucket, a
+    granted own session — are pinned in `test_guest_scope.py`.
+    """
+
     async def scenario() -> None:
         async with guest_harness(workspace, tmp_path / "home") as b:
+            host_session = await b.app.state.runtime.create_session(title="host work")
             listed = await b.rpc("GET", "/api/sessions?limit=5")
             assert listed["status"] == 200, listed
+            ids = [item["id"] for item in listed["body"]["items"]]
+            assert host_session.id not in ids, ids
             read = await b.rpc("GET", "/api/files/content?path=hello.txt")
-            assert read["status"] == 200, read
+            assert read["status"] == 403, read
+            assert read["body"]["code"] == "path_escape", read
 
     asyncio.run(scenario())
 
@@ -632,10 +675,11 @@ def test_default_matrix_is_conservative(tmp_path: Path) -> None:
     # the dangerous ones are deny
     for cap in ("pty.open", "files.write", "files.upload", "projects.add"):
         assert states[cap] == DENY
-    # T812: a paired guest may open a conversation; choosing project/agent is
-    # still an explicit select (deny by default) and `projects.add` cannot ride
-    # along on create.
-    assert states["sessions.create"] == ALLOW
+    # 2026-12-13 (T803): a paired guest may *talk* to a session it can see but
+    # may not open a new one by default; the host grants create per code.
+    assert states["sessions.create"] == DENY
+    assert states["sessions.read"] == ALLOW
+    assert states["sessions.prompt"] == ALLOW
     assert states["agents.use"] == ALLOW
     assert states["projects.select"] == DENY
     assert states["agents.select"] == DENY
@@ -928,24 +972,26 @@ def _rpc_frame(method: str, path: str, frame_id: str = "r", body: Any = None) ->
     return frame
 
 
-def test_sessions_read_is_route_level_only_until_t803(app: Any) -> None:
-    """T802 only answers "may the guest call it"; row-level scope is T803.
+def test_guest_session_reads_are_scoped_not_route_level(app: Any) -> None:
+    """T803 answers the row-level question T802 deliberately left open.
 
-    A guest may open **any** session body until T803 narrows `sessions.read`
-    (same exposure as pre-T802, when guests had every permission — not a new
-    leak). This test pins that route-level behaviour so the transition is
-    deliberate, and pins that the management write methods stay denied.
+    T802 only said "a guest may call `sessions.read`". It could then open **any**
+    session body — the exposure this round closes. Now an out-of-scope session
+    (a host session in a real project) answers the same `404` an unknown id gets
+    on every read route, and the write methods stay `403` at the gate.
+
+    The positive half (a guest *can* read what it may see) lives in
+    `test_guest_scope.py`; here the host session is the control.
     """
     guest = {"kind": "guest", "code_id": "code-open", "channel": "ch"}
 
     async def scenario() -> None:
         runtime = app.state.runtime
-        session = await runtime.create_session(title="guest-open")
+        session = await runtime.create_session(title="host-only")
         sid = session.id
 
         # The stub runtime has no console/loop/subagent hooks; supply no-op
-        # ones so the *gate* is what is measured (a 501 would also mean "not
-        # refused", but 200 is the documented read behaviour).
+        # ones so the *scope* is what is measured, not a 501.
         async def console_page(session_id: str, limit: int = 50, before: Any = None):
             return {"items": [], "has_more": False, "next_before": None, "source": "memory"}
 
@@ -966,13 +1012,20 @@ def test_sessions_read_is_route_level_only_until_t803(app: Any) -> None:
             f"/api/sessions/{sid}/children",
             f"/api/sessions/{sid}/console-log",
             f"/api/sessions/{sid}/loop/audit",
-            "/api/files/diff?path=hello.txt",
         ]
         for index, path in enumerate(reads):
             result = await handle_rpc(app, _rpc_frame("GET", path, f"r{index}"), guest)
+            assert result["status"] == 404, (path, result)
+            # 404, never 403: a 403 would confirm the id exists.
+            assert result["status"] != 403, (path, result)
+            assert result["body"]["code"] == "not_found", (path, result)
+
+        # The same routes still answer for the host (unchanged behaviour).
+        for index, path in enumerate(reads):
+            result = await handle_rpc(app, _rpc_frame("GET", path, f"h{index}"))
             assert result["status"] == 200, (path, result)
 
-        # Writers stay denied even on the sessions a guest may read.
+        # Writers stay denied at the gate, on any session.
         writes = [
             ("PATCH", f"/api/sessions/{sid}", "sessions.manage"),
             ("DELETE", f"/api/sessions/{sid}", "sessions.manage"),
@@ -1034,10 +1087,32 @@ def test_handle_rpc_guest_gate_and_per_code_override(app: Any) -> None:
         assert write["status"] == 403 and write["body"]["capability"] == "files.write"
 
         # Widen this one code only; the host is the only one who can do this.
-        app.state.guest_policy.set_code("code-unit", {"files.write": ALLOW})
+        # T803: a guest's file roots are the echo bucket ∪ its **own** sessions'
+        # cwds, so the grant is only usable inside a session this code created.
+        app.state.guest_policy.set_code(
+            "code-unit",
+            {"files.write": ALLOW, "sessions.create": ALLOW, "projects.select": ALLOW},
+        )
+        created = await handle_rpc(
+            app,
+            _rpc_frame(
+                "POST",
+                "/api/sessions",
+                "c",
+                {"title": "mine", "cwd": str(app.state.settings.workspace)},
+            ),
+            guest,
+        )
+        assert created["status"] == 201, created
+        session_id = created["body"]["id"]
         allowed = await handle_rpc(
             app,
-            _rpc_frame("PUT", "/api/files/content", "w2", {"path": "hello.txt", "content": "ok\n"}),
+            _rpc_frame(
+                "PUT",
+                f"/api/files/content?session={session_id}",
+                "w2",
+                {"path": "hello.txt", "content": "ok\n"},
+            ),
             guest,
         )
         assert allowed["status"] == 200, allowed

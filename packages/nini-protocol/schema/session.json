@@ -254,6 +254,18 @@
       "default": null,
       "title": "Model"
     },
+    "owner_code_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Owner Code Id"
+    },
     "parent_id": {
       "anyOf": [
         {

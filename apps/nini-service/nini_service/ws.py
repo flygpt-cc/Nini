@@ -38,6 +38,7 @@ from nini_service.guest_policy import actor_from_socket, is_guest, record_denial
 from nini_service.models import envelope, iso, now
 from nini_service.routes import call_prompt
 from nini_service.rpc import handle_rpc
+from nini_service.scope import SessionScope
 from nini_service.stream import EventStream
 from nini_service.watcher import stats_of
 
@@ -156,13 +157,20 @@ async def serve_stream(
     # Contract §18: every PTY opened on this socket belongs to this connection
     # and dies with it, whether it is a direct `/ws` or a relayed channel.
     ptys = PtyBridge(state, sender, actor)
+    # T803: one scope for the whole connection. It is handed to the event
+    # forwarder, so **replay and live events are filtered by the same rule** —
+    # a `resync.required` (or a reconnect with `?since=`) rebuilds from the
+    # scoped REST reads and then streams through this same filter again. The
+    # `pty_ids` probe is what lets a guest's own terminal through without
+    # handing it the host's shell output (`pty.*` carries no session).
+    scope = SessionScope(state, actor, pty_ids=lambda: set(ptys.owned))
     since = max(0, since)
     try:
         await sender.send(_hello(state))
         # `follow` replays and subscribes in one bus critical section (a single
         # `resync.required` when the backlog is too big, in which case the client
         # rebuilds from /snapshot and reconnects) and then streams live events.
-        await _supervise(socket, app, sender, ptys, since, stream.replay_limit, actor)
+        await _supervise(socket, app, sender, ptys, since, stream.replay_limit, actor, scope)
     except SlowSubscriber:
         with contextlib.suppress(Exception):
             await socket.close(code=1011, reason="client too slow")
@@ -182,10 +190,11 @@ async def _supervise(
     since: int = 0,
     replay_limit: int | None = None,
     actor: dict[str, Any] | None = None,
+    scope: SessionScope | None = None,
 ) -> None:
     tasks = {
-        asyncio.create_task(_forward(sender, app.state.stream, since, replay_limit)),
-        asyncio.create_task(_receive(socket, app, sender, ptys, actor)),
+        asyncio.create_task(_forward(sender, app.state.stream, since, replay_limit, scope)),
+        asyncio.create_task(_receive(socket, app, sender, ptys, actor, scope)),
         asyncio.create_task(_heartbeat(app.state, sender)),
     }
     try:
@@ -206,9 +215,23 @@ async def _supervise(
 
 
 async def _forward(
-    sender: _Sender, stream: EventStream, since: int = 0, replay_limit: int | None = None
+    sender: _Sender,
+    stream: EventStream,
+    since: int = 0,
+    replay_limit: int | None = None,
+    scope: SessionScope | None = None,
 ) -> None:
+    """Forward the (replayed + live) stream, filtered by the actor's scope.
+
+    T803: the filter sits **inside** the one loop that yields both the replay and
+    the live tail, so there is no second code path that could forget it after a
+    `resync.required`, and no ordering change: a dropped event simply never
+    reaches the socket, and `seq` stays monotonic (the client's `since` cursor
+    keeps working).
+    """
     async for event in stream.follow(since, replay_limit):
+        if scope is not None and not await scope.delivers(event):
+            continue
         await sender.send(event)
 
 
@@ -270,6 +293,7 @@ async def _receive(
     sender: _Sender,
     ptys: PtyBridge,
     actor: dict[str, Any] | None = None,
+    scope: SessionScope | None = None,
 ) -> None:
     state = app.state
     while True:
@@ -286,7 +310,7 @@ async def _receive(
         if kind == "ping":
             await sender.send({"type": "pong", "seq": state.stream.seq})
         elif kind == "prompt":
-            await _prompt(payload, app, sender, actor)
+            await _prompt(payload, app, sender, actor, scope)
         elif kind in PTY_FRAME_TYPES:
             await ptys.handle(payload)
         elif kind == "rpc":
@@ -297,7 +321,11 @@ async def _receive(
 
 
 async def _prompt(
-    payload: dict[str, Any], app: Any, sender: _Sender, actor: dict[str, Any] | None = None
+    payload: dict[str, Any],
+    app: Any,
+    sender: _Sender,
+    actor: dict[str, Any] | None = None,
+    scope: SessionScope | None = None,
 ) -> None:
     state = app.state
     if is_guest(actor):
@@ -314,6 +342,12 @@ async def _prompt(
     client_request_id = raw_key if isinstance(raw_key, str) else None
     if not session:
         await _error(sender, state, "bad_request", "prompt needs a session")
+        return
+    # T803: the WS shortcut is a prompt route too, so it answers the same 404 an
+    # out-of-scope session gets from `POST /api/sessions/{id}/prompt` — otherwise
+    # the socket would be the one way to talk to somebody else's conversation.
+    if scope is not None and not await scope.may_see(str(session)):
+        await _error(sender, state, "not_found", f"unknown session {session}")
         return
     try:
         # Same retry semantics as REST: the WS shortcut is a convenience for the
@@ -391,6 +425,11 @@ class PtyBridge:
         self.actor = actor or {"kind": "host", "code_id": None, "channel": None}
         # client handle -> pty_id (the wire name the event stream uses)
         self.sessions: dict[str, str] = {}
+        # Every pty_id this socket ever opened. T803's event filter needs it:
+        # `pty.exit` is published while the handle is being closed, so a lookup
+        # in `sessions` alone would already have forgotten the id by the time
+        # the frame reaches the sender.
+        self.owned: set[str] = set()
 
     # ---------------------------------------------------------------- dispatch
     async def handle(self, payload: dict[str, Any]) -> None:
@@ -456,6 +495,7 @@ class PtyBridge:
             payload.get("rows", 24),
         )
         self.sessions[handle_id] = handle.id
+        self.owned.add(handle.id)
         # Output may already be racing down the event stream; the client buffers
         # by `pty_id` until it sees this reply.
         await self.sender.send({"type": "pty.opened", "id": handle_id, "pty_id": handle.id})

@@ -102,18 +102,19 @@ CAPABILITIES: tuple[str, ...] = (
 CAPABILITY_SET = frozenset(CAPABILITIES)
 
 #: The shipped default: a paired guest can hold a conversation and read what the
-#: host pointed it at, nothing that changes the machine. `sessions.create` is
-#: **allow** (T812: pairing means "can chat" — a guest that cannot open a session
-#: has no way to talk), but it only inherits the host's workspace/default agent.
-#: Explicitly choosing a project/agent still needs `projects.select` /
-#: `agents.select` (both deny), and `projects.add` (arbitrary path ->
-#: arbitrary read/write), `pty.open` (an interactive shell), `files.write` and
-#: `permissions.approve` (a guest approving its own request) are all deny.
+#: host pointed it at, nothing that changes the machine.
+#:
+#: **2026-12-13 user decision (T803): `sessions.create` is `deny` by default.**
+#: T812 had it as allow ("pairing means can chat"); the owner reversed that — a
+#: paired visitor sees the shared echo bucket and nothing else, and opening a new
+#: conversation is a right the host grants per code (`sessions.create`), not one
+#: pairing implies. Everything else T812 froze stays: `agents.use` allow (so a
+#: granted create can bind built-in Nini), `projects.select` / `agents.select` /
+#: `projects.add` / `pty.open` / `files.write` / `permissions.approve` all deny.
 DEFAULT_ALLOW: frozenset[str] = frozenset(
     {
         "sessions.list",
         "sessions.read",
-        "sessions.create",
         "sessions.prompt",
         "agents.list",
         # T812: may bind a new session to built-in Nini. Selecting *another*
@@ -169,10 +170,11 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule("POST", r"/api/sessions/[^/]+/abort", "sessions.abort"),
     _rule(None, r"/api/sessions/[^/]+/queue(?:/.*)?", "sessions.prompt"),
     # Session-class reads. ROUTE-LEVEL ONLY: this map answers "may the guest
-    # call it", not "which sessions may it see". Until T803 lands, a guest can
-    # read ANY session body — the same exposure that existed before T802 (guests
-    # then had every permission), so this is not a new leak. T803 MUST narrow
-    # `sessions.read` to the policy-allowed sessions and answer 404 for the rest.
+    # call it", not "which sessions may it see". Since T803 the row-level half
+    # lives in exactly one place — `nini_service.scope.SessionScope` — and every
+    # one of these routes goes through `_session_or_404`, which answers **404**
+    # (never 403: that would leak "this id exists") for a session outside the
+    # guest's scope. Do not grow a second visibility rule here.
     _rule(
         "GET",
         r"/api/sessions/[^/]+/(?:messages|snapshot|children|console-log)",
@@ -180,9 +182,10 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     ),
     _rule("GET", r"/api/sessions/[^/]+/loop/audit", "sessions.read"),
     # Transcript search + favourites are session-class *reads*. This map only
-    # decides "may the guest use the endpoint at all"; row-level scoping
-    # (a session from another project, an out-of-scope hit) is T803's job — do
-    # not grow a second filter here.
+    # decides "may the guest use the endpoint at all"; the row-level half (an
+    # out-of-scope hit, a favourite saved from another project) is
+    # `SessionScope`'s job, applied inside those two modules — never a second
+    # filter here.
     _rule(None, r"/api/search(?:/.*)?", "sessions.read"),
     _rule(None, r"/api/favorites(?:/.*)?", "sessions.read"),
     # --- agents ---------------------------------------------------------

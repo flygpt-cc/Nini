@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from nini_service import __version__
 from nini_service import guest_policy as gp
 from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supported
-from nini_service.errors import ApiError, bad_request, not_found, unprocessable
+from nini_service.errors import ApiError, bad_request, forbidden, not_found, unprocessable
 from nini_service.files import (
     RAW_CACHE_CONTROL,
     FileService,
@@ -43,6 +43,7 @@ from nini_service.paging import InvalidCursor, decode_before, encode_session_cur
 from nini_service.relay import RelayError, RelayOffline
 from nini_service.restart_api import RESTART_CAPABILITY, restart_info
 from nini_service.runtime_stub import Runtime
+from nini_service.scope import scope_of
 from nini_service.search_api import search_capabilities, search_status
 
 log = logging.getLogger("nini_service.routes")
@@ -297,11 +298,22 @@ def _model_not_applicable(engine: str) -> ApiError:
     )
 
 
-async def _session_or_404(runtime: Runtime, session_id: str) -> Any:
-    try:
-        return await runtime.get_session(session_id)
-    except (LookupError, KeyError):
-        raise not_found(f"unknown session {session_id}") from None
+async def _session_or_404(request: Request, session_id: str) -> Any:
+    """The session, or 404 — **including** one another actor may not see (T803).
+
+    The single row-level gate: a guest asking for a session outside its scope
+    gets the same `404 unknown session` an unknown id gets (403 would confirm
+    the id exists). The host path is unchanged: no scope lookup, one
+    `runtime.get_session` call, the same error body.
+    """
+    return await scope_of(request).get_or_404(session_id)
+
+
+def _field_of(row: Any, name: str) -> Any:
+    """One field of a stored dict row or of a model object, or `None`."""
+    if isinstance(row, Mapping):
+        return row.get(name)
+    return getattr(row, name, None)
 
 
 def _is_subagent(session: Any) -> bool:
@@ -906,6 +918,7 @@ async def create_session_on(
     model: str | None,
     agent: str | None = None,
     project_marker: str | None = None,
+    owner_code_id: str | None = None,
 ) -> Any:
     """Call `runtime.create_session`, forwarding additive kwargs it accepts."""
     fn = runtime.create_session
@@ -915,6 +928,11 @@ async def create_session_on(
         kwargs["agent"] = agent
     if project_marker is not None and _accepts_kwarg(inner, "project_marker"):
         kwargs["project_marker"] = project_marker
+    # T803: only a guest-created session carries an owner; the host's stays
+    # `NULL` exactly as before (a `None` here changes nothing, and a runtime
+    # that predates the column simply ignores it).
+    if owner_code_id is not None and _accepts_kwarg(inner, "owner_code_id"):
+        kwargs["owner_code_id"] = owner_code_id
     return await fn(**kwargs)
 
 
@@ -1008,7 +1026,7 @@ def _coerce_snapshot(raw: Any) -> tuple[Any, list[Any]] | None:
     return session, messages
 
 
-async def _snapshot_state(runtime: Runtime, session_id: str) -> tuple[Any, list[Any]]:
+async def _snapshot_state(request: Request, session_id: str) -> tuple[Any, list[Any]]:
     """Prefer `runtime.snapshot()`; degrade to `list_messages` when absent (v1.1).
 
     A snapshot that comes back as large as the serving window proves nothing: the
@@ -1018,13 +1036,17 @@ async def _snapshot_state(runtime: Runtime, session_id: str) -> tuple[Any, list[
     *extra* row, present or absent, is what makes truncation provable instead of
     a guess. Sessions that fit the window keep their snapshot list and pay
     nothing extra.
+
+    T803: the scope gate runs **first**, before `runtime.snapshot()` — a guest
+    must not reach a snapshot of a session it cannot see through the shortcut
+    that skips the plain `get_session` read.
     """
+    runtime = runtime_of(request)
+    session = await _session_or_404(request, session_id)
     snapshot = getattr(runtime, "snapshot", None)
     if callable(snapshot):
         try:
             raw = await snapshot(session_id)
-        except LookupError:
-            raise not_found(f"unknown session {session_id}") from None
         except NotImplementedError:
             raw = None
         except Exception:  # noqa: BLE001 - a half-built core must not break cold start
@@ -1036,7 +1058,6 @@ async def _snapshot_state(runtime: Runtime, session_id: str) -> tuple[Any, list[
             if len(messages) < SNAPSHOT_LIMIT:
                 return session, messages
             return session, await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
-    session = await _session_or_404(runtime, session_id)
     messages = await runtime.list_messages(session_id, limit=HISTORY_READ_LIMIT)
     return session, messages
 
@@ -1703,6 +1724,8 @@ async def _pinned_block(
     runtime: Any,
     project_id: str | None = None,
     agent_id: str | None = None,
+    *,
+    scope: Any = None,
 ) -> list[dict[str, Any]] | None:
     """Contract §32: the `pinned` array for a session-list response.
 
@@ -1733,6 +1756,9 @@ async def _pinned_block(
             sessions = [
                 session for session in sessions if _belongs_to_agent(runtime, session, agent_id)
             ]
+        if scope is not None:
+            # T803: the pin block is a session list too — same one filter.
+            sessions = await scope.filter(sessions)
         # A pin is an explicit user decision taken before §33 folding existed, so a
         # pinned sub-session still has to come back in the pin block. Clients mark
         # those rows with a `↳` and keep folding only in the day timeline.
@@ -2025,9 +2051,15 @@ async def list_sessions(
         # A keyset page keeps its own rows and its cursor, which is what makes
         # paging skip and repeat nothing inside the filter.
         sessions = matches
+    # T803: one scope filter for the page and for the pin block — a guest never
+    # sees a session outside the echo bucket or its own. `has_more`/`next_before`
+    # keep describing the underlying page (they carry no identifier), so a
+    # filtered page can come back shorter; the cursor still terminates.
+    scope = scope_of(request)
+    sessions = await scope.filter(sessions)
     items = [_dump_session(runtime, session) for session in sessions]
     await _attach_summaries(runtime, items)
-    pinned = await _pinned_block(runtime, project_id, agent_filter)
+    pinned = await _pinned_block(runtime, project_id, agent_filter, scope=scope)
     await _attach_summaries(runtime, pinned)
     next_before = encode_session_cursor(*next_cursor) if has_more and next_cursor else None
     payload: dict[str, Any] = {"items": items}
@@ -2134,6 +2166,11 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
             model=payload.model if engine == NINI_ENGINE else None,
             agent=stored_agent,
             project_marker=project_marker,
+            # T803: stamp the pairer that created it (None for the host). This is
+            # what makes "my session" a stored fact instead of a guess.
+            owner_code_id=_actor_of(request).get("code_id")
+            if gp.is_guest(_actor_of(request))
+            else None,
         )
     except Exception as exc:  # noqa: BLE001 - map known model codes, re-raise the rest
         code = str(getattr(exc, "code", "") or "")
@@ -2201,7 +2238,7 @@ def _can_serve_nini(runtime: Any) -> bool:
 @router.get("/sessions/{session_id}")
 async def get_session(request: Request, session_id: str) -> dict[str, Any]:
     runtime = runtime_of(request)
-    session = await _session_or_404(runtime, session_id)
+    session = await _session_or_404(request, session_id)
     payload = _dump_session(runtime, session)
     # Contract §33: a parent session carries the collapsed-row aggregate.
     await _attach_summaries(runtime, [payload])
@@ -2221,7 +2258,7 @@ async def list_children(request: Request, session_id: str) -> dict[str, Any]:
     counts every level below the session, ``children`` only the direct level.
     """
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     getter = getattr(runtime, "subagent_summary", None)
     if not callable(getter):
         raise ApiError(
@@ -2348,7 +2385,7 @@ async def patch_session(
             if not resolved.is_dir():
                 raise unprocessable(f"cwd {clean_cwd!r} is not a directory")
             cwd = str(resolved)
-    session = await _session_or_404(runtime, session_id)
+    session = await _session_or_404(request, session_id)
     current_engine = str(session_wire(session).get("engine") or NINI_ENGINE)
     if model_ref is not None and _is_subagent(session):
         # Contract §33: a subagent session is read-only in the UI (it is part of
@@ -2432,7 +2469,7 @@ async def patch_session(
         else:  # title-only on a §35 runtime: exactly the pre-R2 call
             session = await renamer(session_id, title or "")
     if session is None:
-        session = await _session_or_404(runtime, session_id)
+        session = await _session_or_404(request, session_id)
     payload = _dump_session(runtime, session)
     await _attach_summaries(runtime, [payload])
     last_turn = await _last_turn_of(runtime, session_id)
@@ -2462,7 +2499,7 @@ async def _switch_session_model(runtime: Any, session_id: str, ref: str) -> Any:
 
 @router.delete("/sessions/{session_id}")
 async def delete_session(request: Request, session_id: str) -> dict[str, Any]:
-    await _session_or_404(runtime_of(request), session_id)
+    await _session_or_404(request, session_id)
     await runtime_of(request).delete_session(session_id)
     return {"ok": True, "session_id": session_id}
 
@@ -2494,7 +2531,7 @@ async def _set_pin(request: Request, session_id: str, *, pinned: bool) -> dict[s
             "pin_unsupported",
             "this runtime cannot pin sessions (no `pin_session` support)",
         )
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     session = await pinner(session_id, pinned=pinned)
     return {"ok": True, "session": _dump_session(runtime, session)}
 
@@ -2520,7 +2557,7 @@ async def start_loop(request: Request, session_id: str, body: StartLoopIn) -> di
         raise ApiError(422, "bad_request", "loop goal must not be empty")
     budgets = _loop_budgets(body.budgets)
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     hook = _loop_hook_of(runtime, "start_loop")
     state = await _loop_call(
         hook,
@@ -2541,7 +2578,7 @@ async def get_loop(request: Request, session_id: str) -> dict[str, Any]:
     after a daemon restart is reported as ``paused`` (it never resumes itself).
     """
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     hook = _loop_hook_of(runtime, "loop_status")
     return {"loop": await _loop_call(hook, session_id)}
 
@@ -2558,7 +2595,7 @@ async def stop_loop(
     stopping something already stopped is not a client mistake.
     """
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     status_hook = _loop_hook_of(runtime, "loop_status")
     if await _loop_call(status_hook, session_id) is None:
         return {"loop": None}
@@ -2576,7 +2613,7 @@ async def resume_loop(request: Request, session_id: str) -> dict[str, Any]:
     finished, which must be started again (a new acknowledgement) instead.
     """
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     hook = _loop_hook_of(runtime, "resume_loop")
     return {"loop": await _loop_call(hook, session_id)}
 
@@ -2606,7 +2643,7 @@ async def patch_loop(request: Request, session_id: str, body: PatchLoopIn) -> di
             f"(allowed: {', '.join(sorted(LOOP_PATCH_ACTIONS))})",
         )
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     hook_name = {"pause": "pause_loop", "resume": "resume_loop", "done": "done_loop"}[action]
     hook = _loop_hook_of(runtime, hook_name)
     return {"loop": await _loop_call(hook, session_id)}
@@ -2630,7 +2667,7 @@ async def loop_audit(
     secrets, so the audit trail is a one-way fingerprint, never the command.
     """
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     hook = _loop_hook_of(runtime, "loop_audit")
     items = await _loop_call(hook, session_id, last=last, round=round)
     return {"items": list(items or [])}
@@ -2658,7 +2695,7 @@ async def console_log(
     ``501 console_log_unsupported``.
     """
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     hook = getattr(runtime, "console_log_page", None)
     if callable(hook):
         page = await hook(session_id, limit=limit, before=before)
@@ -2722,7 +2759,7 @@ async def compact_session(
       side (an ACP agent behind the router).
     """
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     hook = getattr(runtime, "compact", None)
     if not callable(hook):
         raise ApiError(
@@ -2779,7 +2816,7 @@ async def list_messages(
     `last_seq` is not involved.
     """
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     page_limit = (
         MESSAGES_DEFAULT_LIMIT if limit is None else max(1, min(int(limit), MESSAGE_PAGE_MAX))
     )
@@ -2806,7 +2843,7 @@ async def session_snapshot(
     """
     state = request.app.state
     last_seq = state.stream.seq
-    session, messages = await _snapshot_state(state.runtime, session_id)
+    session, messages = await _snapshot_state(request, session_id)
     window, dropped = _message_window(_as_messages(messages))
     truncated = dropped > 0
     page_limit = len(window) if limit is None else max(1, min(int(limit), MESSAGE_PAGE_MAX))
@@ -2835,7 +2872,7 @@ async def prompt(
     if not body.text.strip() and not body.attachments:
         raise unprocessable("prompt text must not be empty")
     client_request_id = client_request_id_of(body, request)
-    await _session_or_404(runtime_of(request), session_id)
+    await _session_or_404(request, session_id)
     result = await call_prompt(
         runtime_of(request),
         session_id,
@@ -2896,7 +2933,7 @@ async def _maybe_await(value: Any) -> Any:
 async def get_queue(request: Request, session_id: str) -> dict[str, Any]:
     """Contract §28: the waiting prompts, oldest first (never base64)."""
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     fn = getattr(runtime, "queue_items", None)
     if not callable(fn):
         return {"items": []}
@@ -2907,7 +2944,7 @@ async def get_queue(request: Request, session_id: str) -> dict[str, Any]:
 async def clear_queue(request: Request, session_id: str) -> dict[str, Any]:
     """Contract §28: drop every waiting prompt and report what was removed."""
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     fn = getattr(runtime, "clear_queue", None)
     if not callable(fn):
         return {"removed": 0, "items": []}
@@ -2919,7 +2956,7 @@ async def clear_queue(request: Request, session_id: str) -> dict[str, Any]:
 async def remove_queue_item(request: Request, session_id: str, queue_id: str) -> dict[str, Any]:
     """Contract §28: drop one waiting prompt (404 when it is not queued)."""
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     fn = getattr(runtime, "remove_queue_item", None)
     if not callable(fn):
         raise not_found(f"unknown queue item {queue_id}")
@@ -2933,7 +2970,7 @@ async def remove_queue_item(request: Request, session_id: str, queue_id: str) ->
 async def promote_queue_item(request: Request, session_id: str, queue_id: str) -> dict[str, Any]:
     """Contract §28: move one waiting prompt to the head (stable move)."""
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     fn = getattr(runtime, "promote_queue_item", None)
     if not callable(fn):
         raise ApiError(404, "queue_item_not_found", f"unknown queue item {queue_id}")
@@ -2945,7 +2982,7 @@ async def promote_queue_item(request: Request, session_id: str, queue_id: str) -
 
 @router.post("/sessions/{session_id}/abort")
 async def abort(request: Request, session_id: str) -> dict[str, Any]:
-    await _session_or_404(runtime_of(request), session_id)
+    await _session_or_404(request, session_id)
     runtime = runtime_of(request)
     # Contract §28: abort also clears the queue and reports the dropped drafts.
     detailed = getattr(runtime, "abort_with_cleared", None)
@@ -2973,7 +3010,7 @@ async def force_idle(request: Request, session_id: str) -> dict[str, Any]:
     cannot kill real work; it only clears bookkeeping + settles stale approvals.
     """
     runtime = runtime_of(request)
-    await _session_or_404(runtime, session_id)
+    await _session_or_404(request, session_id)
     reset = getattr(runtime, "force_idle", None)
     if callable(reset):
         return await reset(session_id)  # type: ignore[no-any-return]
@@ -3165,12 +3202,23 @@ async def _answer_question(
 
 @router.get("/questions")
 async def list_questions(request: Request, session: str | None = None) -> dict[str, Any]:
-    """``GET /api/questions?session=`` — pending cards, oldest first (§40)."""
+    """``GET /api/questions?session=`` — pending cards, oldest first (§40).
+
+    T803: a question carries the prompt it is asking, so it is session-class
+    data. An explicit `?session=` outside the actor's scope answers 404 (the
+    same answer an unknown id gets); without one, rows from invisible sessions
+    are dropped — the host sees every card, unchanged.
+    """
     runtime = runtime_of(request)
     lister = getattr(runtime, "list_questions", None)
     if not callable(lister):
         raise ApiError(501, "questions_unsupported", "this runtime has no decision cards")
+    scope = scope_of(request)
+    if session is not None and scope.is_guest:
+        await _session_or_404(request, session)
     rows = await lister(session)
+    if scope.is_guest:
+        rows = [row for row in rows or [] if await scope.may_see(str(_field_of(row, "session")))]
     return {"questions": [_question_payload(row) for row in rows or []]}
 
 
@@ -3187,6 +3235,22 @@ async def answer_question(
             code="bad_reason",
         )
     runtime = runtime_of(request)
+    scope = scope_of(request)
+    if scope.is_guest:
+        # T803: answering a card raises a prompt/writes state on its session, so
+        # it is only allowed on a session the guest can see. The pending row is
+        # looked up **before** the answer is applied (a refusal must not have
+        # answered anything), and an invisible card answers exactly what an
+        # unknown one does.
+        lister = getattr(runtime, "list_questions", None)
+        candidate = None
+        if callable(lister):
+            for item in await lister(None) or []:
+                if str(_field_of(item, "id")) == request_id:
+                    candidate = item
+                    break
+        if candidate is None or not await scope.may_see(str(_field_of(candidate, "session"))):
+            raise ApiError(404, "unknown_question", f"unknown question {request_id}")
     try:
         row = await _answer_question(runtime, request_id, body.answers, body.by, body.reason)
     except (LookupError, KeyError):
@@ -3213,6 +3277,24 @@ async def answer_question(
 # (`session=<id>`, user decision 2026-12-09): a session's mapped directory is not
 # a boundary, so an ACP agent that runs in `$HOME` still gets its tree.
 async def _files_of(request: Request, root: str | None, session: str | None = None) -> FileService:
+    """The `FileService` one request may address.
+
+    The host keeps the pre-T803 rule byte-for-byte (workspace ∪ project roots ∪
+    the active session's cwd). A **guest** gets a different, much smaller root
+    set (T803):
+
+        echo bucket (``$NINI_HOME/echo``) ∪ the cwds of sessions it created
+
+    so a paired visitor can never read the owner's workspace just by omitting
+    `?root=`. Both parameters are *inputs* to that rule: `?root=` must resolve
+    inside the allowed set and `?session=` only contributes a cwd when the guest
+    **owns** the session (a session that is merely visible — another guest's echo
+    session — does not hand over its directory). Out of scope is the existing
+    `403 path_escape`, never a 500 and never a silent fallback to the workspace.
+    """
+    scope = scope_of(request)
+    if scope.is_guest:
+        return await _guest_files_of(request, scope, root, session)
     extra: list[str] = []
     if session:
         try:
@@ -3223,6 +3305,47 @@ async def _files_of(request: Request, root: str | None, session: str | None = No
         if isinstance(cwd, str) and cwd:
             extra.append(cwd)
     return await request.app.state.files.scoped(root, extra=extra)
+
+
+def _echo_root_of(request: Request) -> Path:
+    """`$NINI_HOME/echo` — the echo bucket's directory (never a writable root)."""
+    home = Path(request.app.state.settings.home).expanduser()
+    return real_path(home / ECHO_ENGINE)
+
+
+async def _guest_files_of(
+    request: Request, scope: Any, root: str | None, session: str | None
+) -> FileService:
+    """The guest root set (T803): echo bucket ∪ the visitor's own session cwds."""
+    service: FileService = request.app.state.files
+    echo_root = _echo_root_of(request)
+    allowed: list[Path] = [echo_root]
+    session_root: Path | None = None
+    if session:
+        cwd = await scope.owned_cwd(session)
+        if cwd:
+            session_root = real_path(Path(cwd))
+            allowed.append(session_root)
+    # Default base: the guest's own session directory when it names one (that is
+    # the "workspace" a visitor actually works in), else the echo bucket. An
+    # explicit `?root=` overrides both, inside the allowed set only.
+    base = session_root or echo_root
+    if root is not None and root.strip():
+        candidate = Path(root.strip()).expanduser()
+        if not candidate.is_absolute():
+            candidate = echo_root / candidate
+        resolved = real_path(candidate)
+        if not any(_path_within(resolved, item) for item in allowed):
+            raise forbidden(f"{resolved} is outside the guest file scope", code="path_escape")
+        base = resolved
+    if service.is_private(base):
+        # The daemon's own home is never a byte source (contract §41.6) — the
+        # echo bucket lives inside it, so this keeps the pre-T803 refusal.
+        raise forbidden(
+            f"{base} is inside the daemon's private home and is never servable",
+            code="path_escape",
+        )
+    return service.in_root(base)
 
 
 @router.get("/files/tree")
@@ -3368,15 +3491,23 @@ async def create_pty(request: Request, body: PtyIn | None = None) -> dict[str, A
     # so a client that has not been updated yet still works.
     extra: list[str] = []
     runtime = runtime_of(request)
+    scope = scope_of(request)
     if payload.session:
-        try:
-            row = await runtime.get_session(payload.session)
-        except Exception:  # noqa: BLE001 - unknown id just skips the extra root
-            row = None
-        cwd = getattr(row, "cwd", None)
-        if isinstance(cwd, str) and cwd:
-            extra.append(cwd)
-    elif payload.cwd:
+        if scope.is_guest:
+            # T803: a guest only widens the terminal root with a session it
+            # **created** — never with one that merely happens to be visible.
+            cwd = await scope.owned_cwd(payload.session)
+            if cwd:
+                extra.append(cwd)
+        else:
+            try:
+                row = await runtime.get_session(payload.session)
+            except Exception:  # noqa: BLE001 - unknown id just skips the extra root
+                row = None
+            cwd = getattr(row, "cwd", None)
+            if isinstance(cwd, str) and cwd:
+                extra.append(cwd)
+    elif payload.cwd and not scope.is_guest:
         try:
             sessions = await runtime.list_sessions(limit=200)
         except Exception:  # noqa: BLE001

@@ -338,6 +338,8 @@ def build_session(row: dict[str, Any]) -> BaseModel:
             "label": row.get("label"),
             "agent": out_agent,
             "engine": engine,
+            # T803: host audit only — never rendered into a prompt.
+            "owner_code_id": row.get("owner_code_id"),
             "project_id": None if echo_project else row.get("project_id"),
             "path": None if echo_project else row.get("path"),
             "compaction": _compaction_view(row),

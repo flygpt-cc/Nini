@@ -343,6 +343,16 @@ class Session(NiniModel):
     """
     path: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """Path relative to the project root; masked to null for the echo bucket."""
+    owner_code_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """T803: the pairing-code digest that created this session, or absent.
+
+    `NULL`/absent means the **host** created it. A guest-created row carries the
+    same `code_id` the guest policy is keyed by, so the daemon can tell "my
+    session" from "another guest's session" without trusting a header. The host
+    reads it for audit; it is *never* rendered into a model prompt or into
+    anything the agent sees. Additive and optional: every pre-T803 row reads
+    back absent, so the wire shape of an existing session is unchanged.
+    """
     subagent_summary: SubagentSummary | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

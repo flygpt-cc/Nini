@@ -41,6 +41,7 @@ from pydantic import BaseModel
 
 from nini_service.errors import ApiError, unprocessable
 from nini_service.models import iso, now
+from nini_service.scope import scope_of
 
 log = logging.getLogger(__name__)
 
@@ -158,6 +159,16 @@ class FavoriteStore:
     async def count(self) -> int:
         async with self._lock:
             return await self._count(await self._db())
+
+    async def get(self, favorite_id: str) -> dict[str, Any] | None:
+        """One stored row, or `None`. T803: the delete scope needs its session."""
+        async with self._lock:
+            conn = await self._db()
+            async with conn.execute(
+                f"SELECT {_COLUMNS} FROM favorites WHERE id = ?", (favorite_id,)
+            ) as cur:
+                row = await cur.fetchone()
+        return _wire(row) if row else None
 
     # ---------------------------------------------------------------- writes
     async def add(self, item: dict[str, Any]) -> tuple[dict[str, Any], bool, int]:
@@ -321,9 +332,23 @@ async def _publish(request: Request, action: str, favorite_id: str | None, count
 # ------------------------------------------------------------------- routes
 @router.get("/favorites")
 async def list_favorites(request: Request) -> dict[str, Any]:
-    """All favourites, newest first → ``{"items": [FavoriteTurn], "total": n}``."""
+    """All favourites, newest first → ``{"items": [FavoriteTurn], "total": n}``.
+
+    T803: a favourite is a *turn snapshot* — the text of somebody's session — so
+    the list is scoped to the sessions the actor may see (the host: every row,
+    unchanged). A favourite whose session was deleted has no session to check
+    and is therefore host-only.
+    """
     store: FavoriteStore = request.app.state.favorites
     items = await store.list()
+    scope = scope_of(request)
+    if scope.is_guest:
+        kept: list[dict[str, Any]] = []
+        for item in items:
+            session_id = item.get("sessionId")
+            if isinstance(session_id, str) and session_id and await scope.may_see(session_id):
+                kept.append(item)
+        items = kept
     return {"items": items, "total": len(items)}
 
 
@@ -335,9 +360,23 @@ async def save_favorite(request: Request, body: FavoriteIn) -> dict[str, Any]:
     A repeat POST returns the **stored** row (``saved_at`` unchanged) with
     ``created: false`` and publishes no event — two clients saving the same
     turn must not make both lists refresh for nothing.
+
+    T803: a guest may only save a turn of a session it can see (the echo bucket
+    or its own), answered `404 unknown session` otherwise — a favourite from a
+    session the actor cannot open is a copy of somebody else's transcript.
     """
     store: FavoriteStore = request.app.state.favorites
-    favorite, created, total = await store.add(_clean(body))
+    scope = scope_of(request)
+    cleaned = _clean(body)
+    if scope.is_guest:
+        session_id = cleaned.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            raise ApiError(
+                404, "unknown_session", "a guest may only favourite a session it can see"
+            )
+        if not await scope.may_see(session_id):
+            raise ApiError(404, "unknown_session", f"unknown session {session_id}")
+    favorite, created, total = await store.add(cleaned)
     if created:
         await _publish(request, "added", favorite["id"], total)
         log.info("favorite added id=%s total=%d", favorite["id"], total)
@@ -351,8 +390,19 @@ async def delete_favorite(request: Request, favorite_id: str) -> dict[str, Any]:
     → ``{"ok": true, "removed": bool, "total": n}``. An unknown id is
     ``removed: false`` (200, not 404): a retried delete after another device
     already removed the row is success, not an error.
+
+    T803: a row whose session the actor cannot see answers `removed: false`, the
+    same reply an unknown id gets — a guest must not be able to probe or delete
+    another session's favourites (and the identical reply leaks nothing).
     """
     store: FavoriteStore = request.app.state.favorites
+    scope = scope_of(request)
+    if scope.is_guest:
+        row = await store.get(favorite_id)
+        session_id = row.get("sessionId") if row else None
+        if row is None or not isinstance(session_id, str) or not await scope.may_see(session_id):
+            total = await store.count()
+            return {"ok": True, "removed": False, "total": total}
     removed, total = await store.remove(favorite_id)
     if removed:
         await _publish(request, "removed", favorite_id, total)
@@ -366,9 +416,22 @@ async def clear_favorites(request: Request) -> dict[str, Any]:
 
     Publishes one ``cleared`` event (``id: null``) only when something was
     actually removed, so an empty daemon stays quiet.
+
+    T803: a guest clears only the favourites of sessions it can see; "clear
+    everything" is a host action. Without this a visitor could wipe the owner's
+    saved turns in one request.
     """
     store: FavoriteStore = request.app.state.favorites
-    removed = await store.clear()
+    scope = scope_of(request)
+    removed = 0
+    if scope.is_guest:
+        for item in await store.list():
+            session_id = item.get("sessionId")
+            if isinstance(session_id, str) and session_id and await scope.may_see(session_id):
+                gone, _total = await store.remove(str(item["id"]))
+                removed += 1 if gone else 0
+    else:
+        removed = await store.clear()
     if removed:
         await _publish(request, "cleared", None, 0)
         log.info("favorites cleared (%d rows)", removed)
