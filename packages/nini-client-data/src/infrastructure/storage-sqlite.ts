@@ -530,6 +530,13 @@ export interface PurgeRunResult {
   purged: Record<PurgeStore, number>;
   cascaded: Record<PurgeStore, number>;
   orphaned: Record<PurgeStore, number>;
+  /**
+   * Distinct sessions whose body cascade the `replicas` gate declined (ADR
+   * §9.3), summed over the hosts visited — sessions, not rows. A `replicas`
+   * transcript is the only copy, so the run keeps it on purpose; this is the
+   * number that separates "kept a copy" from "found nothing to do".
+   */
+  skipped: number;
   indexRows: number;
   batches: number;
   lag: number;
@@ -1571,6 +1578,7 @@ export class SqliteStorage implements StoragePort {
       purged: zeroPurgeCounts(),
       cascaded: zeroPurgeCounts(),
       orphaned: zeroPurgeCounts(),
+      skipped: 0,
       indexRows: 0,
       batches: 0,
       lag: 0,
@@ -1621,6 +1629,7 @@ export class SqliteStorage implements StoragePort {
       merged.indexRows += result.indexRows;
       merged.batches += result.batches;
       merged.lag += result.lag;
+      merged.skipped += result.skipped;
       if (result.pausedReason === 'stream-lagging') paused = 'stream-lagging';
       else if (paused === null && result.pausedReason !== null) paused = result.pausedReason;
       if (dirty.size > 0) notify.push({ host: target, sessions: dirty });

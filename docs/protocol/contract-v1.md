@@ -230,6 +230,9 @@ class Runtime(Protocol):
    客户端冷启动只调这一个接口，然后用 `?since=last_seq` 接 WS。
 3. `resync.required` 的语义改为：客户端收到后调 snapshot 重建，再用 `since=last_seq` 重连。
 4. 列表类接口统一返回 `{ "items": [...] }`；v1 的裸数组仍被客户端兼容，但新实现一律用 `items`。
+5. `GET /api/sessions/{id}/messages` 与 `snapshot` 的响应还带 `truncated: boolean`（缺省
+   `false`）：为 `true` 表示**这次读取被截断**，更早的历史本次没给到；`oldest_seq` 是被截断后
+   的真值，不是假设的 `1`。语义、兼容与客户端处理见 §39。
 
 ## 12. 补齐未定义形状
 
@@ -1675,3 +1678,61 @@ daemon（没有这四个路由），客户端保持自己的本地列表，不�
    的那一条被显式排除，不会"插入即消失"。正常人工收藏不可能触发，批量脚本才会遇到。
 4. **没有分用户**：一个 daemon 一份列表，与本机的多会话/多 workspace 无关；与 §33 的子代理、
    §37 的项目都不产生关联。
+
+## 39. 读路径截断标记（`truncated`，增量，向后兼容）
+
+`GET /api/sessions/{id}/messages` 与 `GET /api/sessions/{id}/snapshot` 的响应体都带一个
+`truncated: boolean`，缺省 `false`。
+
+```jsonc
+// GET /api/sessions/{id}/messages?limit=200
+{ "items": [...], "has_more": true, "oldest_seq": 8001, "truncated": true }
+// GET /api/sessions/{id}/snapshot
+{ "session": {...}, "messages": [...], "last_seq": 1234,
+  "has_more": true, "oldest_seq": 8001, "truncated": true }
+```
+
+### 39.1 语义
+
+- **`truncated: true` 只说明读取被截断**：服务端的读窗口（`SNAPSHOT_LIMIT` 等）或 agent 侧的
+  上限结束了这次读取，**更早的历史这次没给到**。它不说明会话被删、损坏或不存在，也不说明
+  服务端无法继续服务这个会话。
+- **`truncated: false`**：这次回答覆盖了整个会话；此时 `has_more` 只描述分页——用 `before`
+  继续往前翻即可。
+- 它是**读路径**的事实，与事件流无关：`last_seq`、`?since=` 重连、`session.deleted` 墓碑的
+  语义都不受它影响。
+
+### 39.2 缺省与向后兼容
+
+- **缺字段 = 未知/未截断**：老 daemon 不返回该字段，客户端按 `false` 处理，**不得因此报错**，
+  也不得把它当成「服务端不支持该接口」。
+- 新增字段不改既有形状：`snapshot` 的 `{session, messages, last_seq}` 三键不变（§29.3），
+  `/messages` 的 `{items, has_more, oldest_seq}` 不变；旧客户端忽略即可。
+
+### 39.3 `oldest_seq` 是被截断后的真值
+
+- `oldest_seq` 是**这一页第一条消息的真实序号**，不是假设的 `1`。
+  - `truncated: false`：一直翻到 `oldest_seq == 1`，拿到的就是会话的全部历史。
+  - `truncated: true`：`oldest_seq` 指向**服务端本次能给出的最旧一行**；比它更早的行这次
+    取不到。它仍可原样作为 `before` 游标回传，只是再往前翻会得到空页（`has_more: false`），
+    不会假装已经翻到 `1`。
+- `has_more` 与 `truncated` 一起读：
+  - `has_more: true` + `truncated: false`：还有更早的，继续用 `before` 翻；
+  - `has_more: true` + `truncated: true`：还有更早的，但更早的历史本次取不到；翻到窗口头
+    之后再往前会得到空页（`has_more: false`），不会假装翻到了 `1`；
+  - 空页的 `oldest_seq` 是 `null`，且 `has_more: false`（空页不产生游标）。
+
+### 39.4 客户端应如何处理
+
+- 可以提示「更早的历史本机/本次取不到」；这与 `local_state: 'replicas'` 的「仅本地副本」
+  （ADR `20261212-t694` §8.1）是两句不同的提示，不要合并。
+- **不得**据此判定会话已删、清掉本地行、或拒绝为该会话发送 prompt。
+- 落库时保留这个事实：被截断的窗口不能当作完整历史对外宣称完整。
+- 不需要为截断新增轮询或自动补页；更早的内容按用户实际打开/翻页的读路径去取。
+
+### 39.5 兼容性
+
+- 两个响应都是**新增字段**，不改状态码与既有字段；老客户端行为不变。
+- 字段只在上述两个读路径上；`GET /api/sessions` 的列表项不带 `truncated`（列表本身用
+  `has_more` / `next_before` 描述分页，§27）。
+

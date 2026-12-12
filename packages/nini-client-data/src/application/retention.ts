@@ -86,6 +86,52 @@
  * write path, which T631 forbids (the write path may not grow a statement for a
  * deletion), so the reclaimer pays that cost instead, off the latency path.
  *
+ * ## The `replicas` body gate (ADR `20261212-t694` §9.3)
+ *
+ * A `replicas` row is a session the **authority stopped listing**: the agent is
+ * offline (or deleted the session on its side), the local database still holds
+ * the transcript, and there is nothing to refill it from — the ADR (§8.1, §9.2)
+ * says that copy **is** the session for the user. So a tombstone-driven cascade
+ * must not physically delete it.
+ *
+ * The gate is one read, on the **durable** `sessions` row, right before the
+ * transcript cascade (`drainSessionCascade`): if `doc.local_state` is exactly
+ * `'replicas'`, `messages` and `parts` are skipped and the run reports it in
+ * `PurgeHostResult.skipped` (counted in distinct sessions). Reading the row
+ * here, not at the hint, is deliberate: a hint is a latency optimisation and
+ * the state may have changed since the frame; the row is the only durable
+ * answer.
+ *
+ * What the gate does **not** do:
+ *
+ *   * **It does not touch the tombstone.** The `deleted` marker, the two
+ *     watermarks and the `sessions` row's own fate are exactly as before — this
+ *     gate protects the body, not the row's lifetime (§9.3: "只跳过正文级联，
+ *     不改墓碑本身").
+ *   * **It only protects the body.** A deleted session's `queue_items`,
+ *     `drafts`, `read_cursors` and `scroll_anchors` are still cascaded: they are
+ *     UI state of a session that no longer exists, not the only copy of
+ *     anything. `favorites`/`turns` of `message.deleted` are unaffected too.
+ *   * **It only accepts the exact string.** A missing field, a differently
+ *     cased value, a number, `null` — every one of them is `live`. A purge that
+ *     cannot parse a field must never stop collecting garbage for ever.
+ *
+ * The ADR sentence has more than one reading ("级联删除前加一道判定——行仍是
+ * `replicas` 或 `doc.agent` 非空且未被显式删除 → 跳过"). This implementation is
+ * the **narrowest body-preserving** one and the excluded readings are:
+ *
+ *   1. **"skip when `doc.agent` is non-empty"** — a `live` session of an agent
+ *      also has `agent` set, so this reading would stop the purge from ever
+ *      collecting any agent transcript (a `live` row refills, it does not need
+ *      protection) — excluded: too wide.
+ *   2. **"skip only when the row is `replicas` *and* not `deleted`"** — the
+ *      cascade only ever runs for tombstone rows, so that predicate is always
+ *      false and the gate would be dead code (§9.3 explicitly demands it fire
+ *      here) — excluded: does not preserve a body at all.
+ *   3. **"skip the whole session cascade, metadata included"** — §9.3 says
+ *      "不删正文"; keeping a deleted session's drafts/queue forever is space
+ *      the ADR does not ask for — excluded.
+ *
  * ## The three rules this file exists for (do not relax any of them)
  *
  *   1. **A cascade is driven by a server deletion event, and by nothing else.**
@@ -318,6 +364,17 @@ export interface PurgeHostResult {
   cascaded: Record<PurgeStore, number>;
   /** The subset deleted through the orphan path (absent parent, both watermarks). */
   orphaned: Record<PurgeStore, number>;
+  /**
+   * Distinct **sessions** whose body cascade the `replicas` gate declined this
+   * run (ADR §9.3) — sessions, not rows: the body is deliberately left in
+   * place, so a row count would describe the kept copy, not the decision.
+   *
+   * A session the hint arm *and* the verification arm both reach counts once;
+   * a session still carrying a `replicas` tombstone is counted again on the next
+   * run (the counter is per run: "the reclaimer kept N copies on purpose",
+   * never "it failed").
+   */
+  skipped: number;
   /** `parts_fts` + `search_docs` rows removed alongside the purged parts. */
   indexRows: number;
   /** Sessions whose ledger now disagrees and must be rebuilt (dirty + notify). */
@@ -384,6 +441,9 @@ export async function purgeDeletedRows(
   const cascaded = zeroCounts();
   const orphaned = zeroCounts();
   const dirtySessions = new Set<string>();
+  // §9.3: a session the hint arm and the verification arm both reach is one
+  // session kept, not two skips.
+  const skippedSessions = new Set<string>();
   let indexRows = 0;
   let batches = 0;
   let openCycles = 0;
@@ -461,6 +521,9 @@ export async function purgeDeletedRows(
         return true;
       },
       dirtySessions,
+      onSkipped: (sessionId) => {
+        skippedSessions.add(sessionId);
+      },
       onDeleted: (store, rows) => {
         purged[store] += rows;
         cascaded[store] += rows;
@@ -492,6 +555,9 @@ export async function purgeDeletedRows(
         return true;
       },
       dirtySessions,
+      onSkipped: (sessionId) => {
+        skippedSessions.add(sessionId);
+      },
       onDeleted: (store, rows) => {
         purged[store] += rows;
         cascaded[store] += rows;
@@ -563,6 +629,7 @@ export async function purgeDeletedRows(
     purged,
     cascaded,
     orphaned,
+    skipped: skippedSessions.size,
     indexRows,
     dirtySessions: [...dirtySessions],
     cursor,
@@ -818,6 +885,12 @@ interface SessionCascadeContext {
   spend: () => boolean;
   /** Sessions whose index ledger is now stale (notified after the commit). */
   dirtySessions: Set<string>;
+  /**
+   * Called when the `replicas` gate declines this session's body cascade
+   * (ADR §9.3). The run de-duplicates by id, so a session the hint arm *and*
+   * the verification arm both see counts once (`PurgeHostResult.skipped`).
+   */
+  onSkipped: (sessionId: string) => void;
   onDeleted: (store: PurgeStore, rows: number) => void;
 }
 
@@ -832,6 +905,10 @@ interface SessionCascadeContext {
  * `complete === false` means the budget ran out mid-session: the caller keeps
  * the id as a pending hint, and the next run re-reads what is left. Nothing is
  * journalled, so a kill between batches is the same situation.
+ *
+ * The `replicas` gate (ADR §9.3) is the one thing that can make this a no-op:
+ * the durable row says the transcript is the only copy, so `messages`/`parts`
+ * are skipped and `context.onSkipped` reports it. The metadata stores still go.
  */
 async function drainSessionCascade(
   exec: SqlExecutor,
@@ -840,8 +917,19 @@ async function drainSessionCascade(
   stores: readonly PurgeStore[],
   context: SessionCascadeContext,
 ): Promise<{ complete: boolean }> {
+  // ADR §9.3 — the second gate (the first is `#rebuildMutations`, T729). The
+  // durable `sessions` row decides, read here and now: a hint is a latency
+  // optimisation, and the state may have moved since the frame. `'replicas'`
+  // means the authority stopped listing this session, so its transcript is the
+  // **only** copy — the body is skipped, the tombstone and the metadata children
+  // are not (see "The `replicas` body gate" in the header).
+  const guardsBody = stores.some((store) => store === 'messages' || store === 'parts');
+  const replicaBody = guardsBody && (await sessionBodyIsReplica(exec, host, sessionId));
+  if (replicaBody) context.onSkipped(sessionId);
+
   let partsDeleted = 0;
   for (const store of stores) {
+    if (replicaBody && (store === 'messages' || store === 'parts')) continue;
     if (store === 'parts') {
       const outcome = await deleteSessionParts(exec, host, sessionId, context);
       partsDeleted += outcome.rows;
@@ -1023,6 +1111,30 @@ async function deleteSessionChildren(
     total += Number(changes ?? 0);
     if (Number(changes ?? 0) < batchRows) return { rows: total, complete: true };
   }
+}
+
+/**
+ * `true` when the **durable** `sessions` row of `sessionId` is a `replicas`
+ * copy (ADR §9.3).
+ *
+ * One keyed read on the primary key (`<host>:<id>`), at deletion time. Only the
+ * exact string counts: a missing field, a number, `null`, a differently cased
+ * value — anything this build does not recognise is `live`, because a purge
+ * that cannot read a field must still be able to collect garbage (the pre-§9.3
+ * behaviour). A row that is gone is not a copy either: there is no durable
+ * claim left to protect, and the orphan fallback keeps its own watermarks.
+ */
+async function sessionBodyIsReplica(
+  exec: SqlExecutor,
+  host: string,
+  sessionId: string,
+): Promise<boolean> {
+  const row = await exec.get<{ doc: unknown }>('SELECT doc FROM sessions WHERE storage_key = ?', [
+    `${host}:${sessionId}`,
+  ]);
+  if (row === undefined) return false;
+  const doc = parseDoc(row.doc);
+  return doc !== null && doc.local_state === 'replicas';
 }
 
 /**
