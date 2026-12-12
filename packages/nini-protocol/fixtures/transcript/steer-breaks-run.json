@@ -1,0 +1,128 @@
+{
+  "$schema": "nini/transcript-fixture@1",
+  "name": "steer-breaks-run",
+  "options": { "showSystem": false },
+  "session": {
+    "subagent_summary": null,
+    "capabilities": []
+  },
+  "messages": [
+    {
+      "id": "m1",
+      "session": "ses_fixture_f",
+      "role": "user",
+      "created_at": "2026-12-07T04:00:00.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [{ "id": "p1", "message_id": "m1", "type": "text", "text": "跑一下测试" }]
+    },
+    {
+      "id": "m2",
+      "session": "ses_fixture_f",
+      "role": "assistant",
+      "created_at": "2026-12-07T04:00:01.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [
+        {
+          "id": "p2",
+          "message_id": "m2",
+          "type": "tool",
+          "tool": "shell",
+          "state": {
+            "status": "done",
+            "input": { "command": "pnpm test" },
+            "duration_ms": 1200
+          }
+        }
+      ]
+    },
+    {
+      "id": "m3",
+      "session": "ses_fixture_f",
+      "role": "user",
+      "created_at": "2026-12-07T04:00:10.000Z",
+      "status": "completed",
+      "data": {
+        "error": null,
+        "steer_of": "m1",
+        "steer_state": "consumed",
+        "step": 1,
+        "notice": null
+      },
+      "parts": [
+        { "id": "p3", "message_id": "m3", "type": "text", "text": "顺便把 lint 也跑了" }
+      ]
+    },
+    {
+      "id": "m4",
+      "session": "ses_fixture_f",
+      "role": "assistant",
+      "created_at": "2026-12-07T04:00:11.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [
+        {
+          "id": "p4",
+          "message_id": "m4",
+          "type": "tool",
+          "tool": "shell",
+          "state": {
+            "status": "done",
+            "input": { "command": "pnpm lint" },
+            "duration_ms": 900
+          }
+        }
+      ]
+    },
+    {
+      "id": "m5",
+      "session": "ses_fixture_f",
+      "role": "assistant",
+      "created_at": "2026-12-07T04:00:20.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [
+        { "id": "p5", "message_id": "m5", "type": "text", "text": "测试与 lint 都跑完了。" }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "type": "turn.steered",
+      "message_id": "m1",
+      "data": { "steer_id": "m3", "step": 1 }
+    },
+    {
+      "type": "turn.finished",
+      "message_id": "m5",
+      "data": { "reason": "completed", "steps": 2 }
+    }
+  ],
+  "jobs": [],
+  "expect": {
+    "blocks": [
+      { "kind": "message", "id": "m1", "role": "user", "collapsed": false },
+      {
+        "kind": "run",
+        "ids": ["m2"],
+        "partIds": ["p2"],
+        "role": "assistant",
+        "summary": [{ "key": "chat.tools.summary", "n": 1 }],
+        "durationMs": null,
+        "collapsed": true
+      },
+      {
+        "kind": "run",
+        "ids": ["m4"],
+        "partIds": ["p4"],
+        "role": "assistant",
+        "summary": [{ "key": "chat.tools.summary", "n": 1 }],
+        "durationMs": null,
+        "collapsed": true
+      },
+      { "kind": "message", "id": "m5", "role": "assistant", "collapsed": false }
+    ],
+    "states": ["done"]
+  }
+}

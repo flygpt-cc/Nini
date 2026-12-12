@@ -1587,9 +1587,12 @@ class TranscriptView(ScrollView):
         session = store.active_session or ""
         if store.active_session is None:
             return [("welcome", WELCOME_BLOCK_ID, "")]
-        # ADR-0007: a steer's wire user row is drawn as a chip (steers block),
-        # never as a normal turn — and it must not open a turn key in the fold.
-        messages = [message for message in messages if not store.is_steer_message(message)]
+        # ADR-0007: a steer's wire user row is drawn as a chip (steers block) and
+        # never opens a turn key. It must still reach ``group()`` though, which
+        # ends the tool run at that boundary: the tools before a steer belong to
+        # the turn before it, the tools after it to the continuation. So the
+        # turn map is built from the non-steer rows while the fold sees them all.
+        turns = [message for message in messages if not store.is_steer_message(message)]
         groups = {turn: store.policy_groups(session, turn) for turn in store.policy_turns(session)}
         groups = {turn: rows for turn, rows in groups.items() if rows}
         window = store.window(session)
@@ -1597,7 +1600,7 @@ class TranscriptView(ScrollView):
         paging = self.earlier_state != "idle" or (window is not None and window.has_more)
         if paging or (window is not None and window.capped):
             lead = [("earlier", EARLIER_BLOCK_ID, "")]
-        if not messages:
+        if not turns:
             return lead + [("empty", EMPTY_BLOCK_ID, "")]
 
         # Which message belongs to which turn, so a policy row can be anchored.
@@ -1605,7 +1608,7 @@ class TranscriptView(ScrollView):
         last_assistant: dict[str, str] = {}
         last_message: dict[str, str] = {}
         current = ""
-        for message in messages:
+        for message in turns:
             if message.role == "user":
                 current = message.id
             if not current:
@@ -1688,6 +1691,9 @@ class TranscriptView(ScrollView):
                     status=message.status,
                     error=_text_or_none(data.get("error")),
                     notice=_text_or_none(data.get("notice")),
+                    # ADR-0007: a steer / break row owns no row of its own, but
+                    # it ends the tool run (see ``blocks.group``).
+                    steer=store.is_steer_message(message),
                 )
             )
         window = store.window()
@@ -2109,6 +2115,12 @@ class TranscriptView(ScrollView):
             console,
             now=time.monotonic(),
             notice=notice,
+            # 「答到一半失败」：块上带着 code，正文照画，失败补一行（§2.3）。
+            error=(
+                model.code
+                if isinstance(model, tblocks.MessageBlock)
+                else _text_or_none((message.data or {}).get("error"))
+            ),
             streaming=message.id == self._live_message_id(),
         )
         # Contract §34: the marker belongs to the message, above the block's

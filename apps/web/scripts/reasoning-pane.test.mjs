@@ -112,5 +112,5 @@ test('5. 推理正文只在消息里的块中出现一次（不再有第二处�
   // 消息正文 / 工具折叠 / steer 芯片不受影响：这些分支仍在。
   assert.match(chatView, /<Markdown text=\{part\.text\} \/>/);
   assert.match(chatView, /<ToolCard part=\{part\} \/>/);
-  assert.match(chatView, /<SteerChipLine messageId=\{message\.id\} \/>/);
+  assert.match(chatView, /<SteerChipLine key=\{steerId\} messageId=\{steerId\} \/>/);
 });

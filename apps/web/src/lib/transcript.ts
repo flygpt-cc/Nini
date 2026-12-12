@@ -51,6 +51,14 @@ export interface TranscriptMessage {
   error?: string | null;
   /** `message.data.notice` (contract §29.2): empty / tools_only / max_iterations. */
   notice?: TurnNotice | null;
+  /**
+   * ADR-0007: this user row is a **mid-turn delivery** (`data.steer_of` /
+   * `data.steer_state`), not a turn of its own. It never gets a row — the chip
+   * on the message it belongs to is the only representation — but it still
+   * **ends the tool run** before it: the tools above and below sit on either
+   * side of a turn boundary.
+   */
+  steer?: boolean;
   parts: Part[];
 }
 
@@ -108,6 +116,12 @@ export interface MessageBlock {
   role: Role;
   /** `message.data.notice` — rendered as one line inside the row. */
   notice?: TurnNotice;
+  /**
+   * `message.data.error` on a turn that **did** stream prose: the body stays
+   * (an answer followed by a failure is still an answer) and the failure is a
+   * second line under it. Only a turn with no prose becomes an `error` block.
+   */
+  code?: string;
 }
 
 /** One internal `system` event (injected prompt context, date bump, …). */
@@ -200,8 +214,9 @@ function parseStamp(iso: string | undefined): number | null {
  * a hidden system message does **not** break a run (it does not exist on the
  * page, so the two halves of a tool loop stay one block).
  *
- * Rule order (§2.3): `system → user/streaming → error → empty → prose → run`.
- * The premise `user` rows never carry `data.error` is guarded by fixtures A/B.
+ * Rule order (§2.3): `system → steer → user/streaming → error → empty → prose
+ * → run`. The premise `user` rows never carry `data.error` is guarded by
+ * fixtures A/B (a *steer* row is not a turn: it ends a run but owns no block).
  */
 export function group(
   messages: TranscriptMessage[],
@@ -212,6 +227,8 @@ export function group(
   const blocks: TranscriptBlock[] = [];
   /** Wall clock of the run being built (null when a stamp is missing). */
   let runStart: number | null = null;
+  /** The run still open for folding; `null` once a row ended it. */
+  let openRun: RunBlock | null = null;
   /** Last message that produced a **non-run** block — the next run's stable key. */
   let lastNonRunId: string | null = null;
 
@@ -223,6 +240,19 @@ export function group(
       blocks.push({ kind: 'system', key: message.id, id: message.id, role: 'system' });
       lastNonRunId = message.id;
       runStart = null;
+      openRun = null;
+      continue;
+    }
+
+    // ADR-0007: a mid-turn delivery (`data.steer_of` / `steer_state`) is not a
+    // turn — the chip under the message it belongs to is its only row. It still
+    // ends the run: the tools above it belong to the turn before the steer, the
+    // tools below it to the continuation, and folding both into one block would
+    // claim a single uninterrupted tool loop that never existed.
+    if (message.role === 'user' && message.steer) {
+      lastNonRunId = message.id;
+      runStart = null;
+      openRun = null;
       continue;
     }
 
@@ -238,6 +268,7 @@ export function group(
       });
       lastNonRunId = message.id;
       runStart = null;
+      openRun = null;
       continue;
     }
 
@@ -245,8 +276,11 @@ export function group(
     // 旧逻辑把它当「空消息」丢掉，页面上就只剩上一条的工具计数，看不出失败。
     // 它同时打断工具段——段里的调用属于已经结束的那一轮。
     // Only a turn that produced **no prose** becomes the error row: a reply that
-    // streamed text and then failed keeps its text (the error is secondary).
-    if (message.error && !hasBodyText(message.parts)) {
+    // streamed text and then failed keeps its text (the error is secondary), and
+    // the failure travels on the message block as `code` so the renderer can
+    // still show it as a second line under the body.
+    const bodyText = hasBodyText(message.parts);
+    if (message.error && !bodyText) {
       blocks.push({
         kind: 'error',
         key: `error:${message.id}`,
@@ -256,40 +290,42 @@ export function group(
       });
       lastNonRunId = message.id;
       runStart = null;
+      openRun = null;
       continue;
     }
 
     const parts = message.parts.filter(isRenderablePart);
     if (parts.length === 0) continue; // 空消息（只有空 part）：一行都不占
-    if (hasBodyText(message.parts)) {
+    if (bodyText) {
       blocks.push({
         kind: 'message',
         key: message.id,
         id: message.id,
         role: message.role,
+        ...(message.error ? { code: message.error } : {}),
         ...(message.notice ? { notice: message.notice } : {}),
       });
       lastNonRunId = message.id;
       runStart = null;
+      openRun = null;
       continue;
     }
 
-    const last = blocks[blocks.length - 1];
-    if (last && last.kind === 'run') {
-      last.ids.push(message.id);
-      for (const part of parts) last.partIds.push(part.id);
+    if (openRun) {
+      openRun.ids.push(message.id);
+      for (const part of parts) openRun.partIds.push(part.id);
       const end = parseStamp(message.created_at);
       if (runStart === null || end === null) {
-        last.durationMs = null;
+        openRun.durationMs = null;
         runStart = null;
       } else {
-        last.durationMs = end - runStart > 0 ? end - runStart : null;
+        openRun.durationMs = end - runStart > 0 ? end - runStart : null;
       }
       continue;
     }
 
     runStart = parseStamp(message.created_at);
-    blocks.push({
+    openRun = {
       kind: 'run',
       // §8-7: stable anchor — the last non-run message before this run. A
       // prepended page that ends on a non-run row leaves this id unchanged, so
@@ -304,7 +340,8 @@ export function group(
       ids: [message.id],
       partIds: parts.map((part) => part.id),
       durationMs: null,
-    });
+    };
+    blocks.push(openRun);
   }
 
   // Tail blocks fixed order: [subagent → background] (§2.3 / §5.1).
@@ -391,8 +428,10 @@ export function summarySegments(summary: RunSummary): SummarySegment[] {
   if (summary.failed > 0) segments.push({ key: 'chat.tools.failed', n: summary.failed });
   if (summary.denied > 0) segments.push({ key: 'chat.tools.denied', n: summary.denied });
   if (summary.active > 0) segments.push({ key: 'chat.tools.active', n: summary.active });
-  // Secondary, after the outcomes: approvals are a trace, not a failure state.
-  if (summary.approved > 0) segments.push({ key: 'chat.tools.approved', n: summary.approved });
+  // `approved` is deliberately **not** a segment: it is live-only (§4), cannot
+  // be derived from `partIds` on a reload, and the fixture projection must stay
+  // deterministic. The renderer appends the live tally after the span instead,
+  // and the single tool row carries the ✓ mark.
   return segments;
 }
 

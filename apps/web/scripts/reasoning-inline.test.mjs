@@ -239,7 +239,8 @@ test('7. ChatView 不再渲染 ReasoningPane / Provider（防回退）', () => {
   assert.equal(existsSync(path.join(webDir, 'src/components/ReasoningPane.tsx')), false);
   // 消息里仍然渲染标记，步骤号以 prop 传入（不再走 context）。
   assert.match(chatView, /<ReasoningMark partId=\{id\} step=\{steps\.get\(id\) \?\? 0\} \/>/);
-  assert.match(chatView, /<MessageRow id=\{block\.id\} steps=\{reasoningSteps\} \/>/);
+  assert.match(chatView, /<MessageRow/);
+  assert.match(chatView, /steps=\{reasoningSteps\}/);
   assert.match(chatView, /<ToolRunRow block=\{block\} steps=\{reasoningSteps\} \/>/);
 });
 

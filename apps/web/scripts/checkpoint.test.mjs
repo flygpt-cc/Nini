@@ -446,7 +446,9 @@ function rule(selector) {
 }
 
 test('标记渲染在消息行之后（同一 block 内，紧接 <MessageRow>）', () => {
-  const row = chatView.indexOf('<MessageRow id={block.id} steps={reasoningSteps} />');
+  // The row call grew a `steerIds` prop (ADR-0007: chips hang under the message
+  // the steer belongs to) — match the component, not the old one-line literal.
+  const row = chatView.indexOf('<MessageRow');
   const run = chatView.indexOf('<ToolRunRow block={block} steps={reasoningSteps} />');
   const marks = chatView.indexOf('{marks.map((mark, index) => (');
   const policy = chatView.indexOf('{turn && <PolicySummary');

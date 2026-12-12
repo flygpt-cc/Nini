@@ -24,8 +24,12 @@ assert all three surfaces and what keeps this module importable without Textual.
 Two things this module deliberately does **not** do (they are not blocks):
 
 * ``permission`` — live-only overlay (§2.5): no anchor, no history read channel;
-* ``approved`` — a live-only marker on the expanded single row plus a secondary
-  ``· N 次批准`` tail on the folded header (§4); it never enters ``summary``.
+* ``approved`` — a live-only marker on the expanded single row in ``render_run``
+  (§4); it never enters ``summary``.
+
+A **steer** row (ADR-0007: ``user`` + ``steer_of`` / ``steer_state``) is not a
+block either: its chip is the only representation (§4.1), drawn by the widget
+layer. It does end a run, though — see ``group()``.
 
 ``events`` is accepted for signature parity with the other two surfaces. Like
 Web v1 it is **not** read here: markers (steer / checkpoint / break / evicted /
@@ -155,12 +159,23 @@ class Entry:
     error: str | None = None
     #: ``message.data.notice`` (§29.2).
     notice: str | None = None
+    #: ADR-0007: this user row is a **mid-turn delivery** (``data.steer_of`` /
+    #: ``data.steer_state``), not a turn of its own. It never gets a row — the
+    #: chip is the only representation — but it still **ends the tool run**
+    #: before it: the tools above and below sit on either side of a boundary.
+    steer: bool = False
 
 
 def _field(item: Any, name: str, default: Any = None) -> Any:
     if isinstance(item, Mapping):
         return item.get(name, default)
     return getattr(item, name, default)
+
+
+def _as_str(value: Any) -> str:
+    """``str`` or ``''`` — a non-string never becomes ``"None"``."""
+
+    return value if isinstance(value, str) else ""
 
 
 def part_id(part: Any) -> str:
@@ -234,9 +249,10 @@ def entry_from_wire(message: Mapping[str, Any]) -> Entry:
     notice = data.get("notice")
     status = message.get("status")
     created = message.get("created_at")
+    role = str(message.get("role") or "assistant")
     return Entry(
         id=str(message.get("id") or ""),
-        role=str(message.get("role") or "assistant"),
+        role=role,
         parts=tuple(message.get("parts") or ()),
         created_at=created if isinstance(created, str) else None,
         status=status if isinstance(status, str) else "",
@@ -245,6 +261,10 @@ def entry_from_wire(message: Mapping[str, Any]) -> Entry:
         # the renderer simply has no copy for it. Filtering here would make the
         # TUI's projection differ from Web's on a newer service.
         notice=notice if isinstance(notice, str) and notice else None,
+        # ADR-0007 §5.2: a steer row is `user` + `steer_of`, and a break
+        # takeover is `user` + `steer_state` without a `steer_of`.
+        steer=role == "user"
+        and bool(_as_str(data.get("steer_of")) or _as_str(data.get("steer_state"))),
     )
 
 
@@ -258,6 +278,10 @@ class MessageBlock:
     role: str = "assistant"
     id: str = ""
     notice: str | None = None
+    #: ``message.data.error`` on a turn that **did** stream prose: the body stays
+    #: (an answer followed by a failure is still an answer) and the failure is a
+    #: second line under it. Only a turn with no prose becomes an error block.
+    code: str | None = None
 
     def __post_init__(self) -> None:
         self.key = self.key or self.id
@@ -395,14 +419,16 @@ def group(
 ) -> list[Block]:
     """Fold the message list into blocks (identical to Web ``group()``).
 
-    Rule order (§2.3), one pass: ``system → user/streaming → error → empty →
-    prose → run``.
+    Rule order (§2.3), one pass: ``system → steer → user/streaming → error →
+    empty → prose → run``.
 
     A run only continues while assistant noise is *adjacent*: a user row, a
     visible system row, a prose assistant row or an error ends it. A **hidden**
     system row does not (it is not on the page, so the two halves of a tool loop
     stay one block), and neither does an empty completed message (the Done tail
-    of a tool loop).
+    of a tool loop). A **steer** row (ADR-0007) ends a run even though it owns no
+    row of its own: the tools above it were emitted before the steer landed and
+    the tools below it belong to the continuation.
 
     ``has_older`` is the page boundary the pure function cannot see: without
     it the first "load older" would flip ``run:first`` to ``run:after:<id>`` and
@@ -412,6 +438,8 @@ def group(
     del events  # accepted for signature parity; see the module docstring
     blocks: list[Block] = []
     run_start: int | None = None
+    #: The run still open for folding; ``None`` once a row ended it.
+    open_run: RunBlock | None = None
     last_non_run_id: str | None = None
 
     for raw in messages:
@@ -425,6 +453,17 @@ def group(
             blocks.append(SystemBlock(id=message.id))
             last_non_run_id = message.id
             run_start = None
+            open_run = None
+            continue
+
+        # ADR-0007: a mid-turn delivery (``data.steer_of`` / ``steer_state``) is
+        # not a turn — the chip is its only row. It still ends the run; folding
+        # the tools before it with the tools after it would claim one
+        # uninterrupted tool loop that never existed.
+        if message.role == "user" and message.steer:
+            last_non_run_id = message.id
+            run_start = None
+            open_run = None
             continue
 
         # A streaming assistant message keeps its own row (caret + live text): the
@@ -433,35 +472,47 @@ def group(
             blocks.append(MessageBlock(id=message.id, role=message.role, notice=message.notice))
             last_non_run_id = message.id
             run_start = None
+            open_run = None
             continue
 
         # A failed turn owns its row: a provider error leaves the message with
-        # no parts at all, and it also ends the run before it.
-        if message.error:
+        # no parts at all, and it also ends the run before it. A turn that
+        # **did** stream prose keeps its text (the failure is secondary) and
+        # carries the code on the message row instead.
+        body_text = has_body_text(message.parts)
+        if message.error and not body_text:
             blocks.append(ErrorBlock(id=message.id, role=message.role, code=message.error))
             last_non_run_id = message.id
             run_start = None
+            open_run = None
             continue
 
         parts = [part for part in message.parts if is_renderable_part(part)]
         if not parts:
             continue  # empty message (only empty parts): it occupies no row
-        if has_body_text(message.parts):
-            blocks.append(MessageBlock(id=message.id, role=message.role, notice=message.notice))
+        if body_text:
+            blocks.append(
+                MessageBlock(
+                    id=message.id,
+                    role=message.role,
+                    notice=message.notice,
+                    code=message.error or None,
+                )
+            )
             last_non_run_id = message.id
             run_start = None
+            open_run = None
             continue
 
-        last = blocks[-1] if blocks else None
-        if isinstance(last, RunBlock):
-            last.ids.append(message.id)
-            last.part_ids.extend(part_id(part) for part in parts)
+        if open_run is not None:
+            open_run.ids.append(message.id)
+            open_run.part_ids.extend(part_id(part) for part in parts)
             end = parse_stamp(message.created_at)
             if run_start is None or end is None:
-                last.duration_ms = None
+                open_run.duration_ms = None
                 run_start = None
             else:
-                last.duration_ms = end - run_start if end - run_start > 0 else None
+                open_run.duration_ms = end - run_start if end - run_start > 0 else None
             continue
 
         run_start = parse_stamp(message.created_at)
@@ -475,14 +526,13 @@ def group(
             key = "run:before-window"
         else:
             key = "run:first"
-        blocks.append(
-            RunBlock(
-                key=key,
-                ids=[message.id],
-                part_ids=[part_id(part) for part in parts],
-                duration_ms=None,
-            )
+        open_run = RunBlock(
+            key=key,
+            ids=[message.id],
+            part_ids=[part_id(part) for part in parts],
+            duration_ms=None,
         )
+        blocks.append(open_run)
 
     # Tail blocks, fixed order [subagent → background] (§2.3 / §5.1). They come
     # from persistent queries, never from events, so a cold start still shows
@@ -579,8 +629,9 @@ def summary_segments(summary: RunSummary) -> list[SummarySegment]:
 
     Order is fixed: ``summary → failed → denied → active``. ``calls == 0``
     (reasoning-only) returns ``[]`` so the row never shows ``⚙ 0``. Approvals
-    are a trace, not an outcome: rendered as a secondary segment *after* the
-    outcomes and outside the contract projection (§3.2 / §4).
+    are **not** a segment: they are live-only (§4), cannot be derived from
+    ``part_ids`` on a reload, and the fixture projection must stay deterministic
+    — ``render_run`` appends the live tally after the span instead.
     """
 
     segments: list[SummarySegment] = []
@@ -592,8 +643,6 @@ def summary_segments(summary: RunSummary) -> list[SummarySegment]:
         segments.append(SummarySegment("chat.tools.denied", summary.denied))
     if summary.active > 0:
         segments.append(SummarySegment("chat.tools.active", summary.active))
-    if summary.approved > 0:
-        segments.append(SummarySegment("chat.tools.approved", summary.approved))
     return segments
 
 

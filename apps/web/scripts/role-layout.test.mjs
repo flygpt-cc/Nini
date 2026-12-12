@@ -192,15 +192,22 @@ test('copy, steer chip and checkpoint mark keep their containers', () => {
   assert.match(flat, /<CopyButton text=\{copyText\} className="msg-copy" \/>/);
   assert.ok(flat.indexOf('className="msg-copy"') < bodyAt, 'copy must stay in the header');
 
-  // The steer chip stays the first child of the (user) body.
+  // The chips of the steers this turn read stay the first children of the body,
+  // on the message they belong to (a steer row never renders its own bubble).
   assert.match(
     flat,
-    /<div className="msg-body"> \{message\.role === 'user' && message\.data\?\.steer_of && \( <SteerChipLine messageId=\{message\.id\} \/>/,
+    /<div className="msg-body"> \{steerIds\.map\(\(steerId\) => \( <SteerChipLine key=\{steerId\} messageId=\{steerId\} \/> \)\)\}/,
   );
+  // …and no message renders a chip off its own `steer_of`: the steer row is
+  // dropped by `group()` (it only ends the tool run).
+  assert.doesNotMatch(flat, /message\.data\?\.steer_of && \( <SteerChipLine/);
 
   // The checkpoint mark is a *sibling* of the row (after it), not inside the bubble.
   assert.match(flat, /\{marks\.map\(\(mark, index\) => \( <CheckpointMark/);
-  assert.match(flat, /<MessageRow id=\{block\.id\} steps=\{reasoningSteps\} \/>/);
+  assert.match(
+    flat,
+    /<MessageRow id=\{block\.id\} steps=\{reasoningSteps\} steerIds=\{steerChildren\.get\(block\.id\) \?\? EMPTY_STEER_IDS\} \/>/,
+  );
 
   // Hover reveal is untouched (same `.msg` ancestors).
   assert.match(css, /\.msg:hover \.msg-copy/);

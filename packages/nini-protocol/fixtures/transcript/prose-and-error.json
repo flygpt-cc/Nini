@@ -1,0 +1,64 @@
+{
+  "$schema": "nini/transcript-fixture@1",
+  "name": "prose-and-error",
+  "options": { "showSystem": false },
+  "session": {
+    "subagent_summary": null,
+    "capabilities": []
+  },
+  "messages": [
+    {
+      "id": "m1",
+      "session": "ses_fixture_e",
+      "role": "user",
+      "created_at": "2026-12-07T03:00:00.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [{ "id": "p1", "message_id": "m1", "type": "text", "text": "重构一下这段代码" }]
+    },
+    {
+      "id": "m2",
+      "session": "ses_fixture_e",
+      "role": "assistant",
+      "created_at": "2026-12-07T03:00:01.000Z",
+      "status": "completed",
+      "data": {
+        "error": "http_error",
+        "provider_id": "deepseek-mainland",
+        "model": "deepseek-flash",
+        "steer_of": null,
+        "steer_state": null,
+        "notice": null
+      },
+      "parts": [
+        {
+          "id": "p2",
+          "message_id": "m2",
+          "type": "text",
+          "text": "我把这个函数拆成了两部分：解析与渲染。"
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "type": "turn.finished",
+      "message_id": "m2",
+      "data": { "reason": "error", "error": "http_error", "steps": 1 }
+    }
+  ],
+  "jobs": [],
+  "expect": {
+    "blocks": [
+      { "kind": "message", "id": "m1", "role": "user", "collapsed": false },
+      {
+        "kind": "message",
+        "id": "m2",
+        "role": "assistant",
+        "code": "http_error",
+        "collapsed": false
+      }
+    ],
+    "states": ["failed"]
+  }
+}

@@ -48,6 +48,8 @@ function toEntry(message) {
     status: message.status,
     error: data.error ?? null,
     notice: data.notice ?? null,
+    // ADR-0007: a steer / break row is not a turn (see `group()`).
+    steer: message.role === 'user' && Boolean(data.steer_of || data.steer_state),
     parts: message.parts ?? [],
   };
 }
@@ -68,6 +70,9 @@ function projectBlock(block, fixture) {
     case 'message': {
       const message = fixture.messages.find((item) => item.id === block.id);
       const out = { kind: 'message', id: block.id, role: block.role, collapsed: false };
+      // A prose turn that failed keeps its body; the code rides on the row so
+      // the failure is still visible (fixture E).
+      if (block.code) out.code = block.code;
       if (block.notice) out.notice = block.notice;
       const tools = (message?.parts ?? []).filter((part) => part.type === 'tool');
       if (tools.length > 0) {
@@ -124,6 +129,7 @@ function deriveStates(projected, fixture) {
     if (block.kind === 'subagent' && block.running > 0) states.add('subagent_running');
     if (block.kind === 'background' && block.running > 0) states.add('background_running');
     if (block.kind === 'run') for (const segment of block.summary) summaryKeys.add(segment.key);
+    if (block.kind === 'message' && block.code) states.add('failed');
     if (block.kind === 'message' && block.notice === 'empty') states.add('empty_response');
     if (block.kind === 'message' && block.inline?.failed > 0) states.add('failed');
   }
@@ -156,11 +162,23 @@ function loadFixtures() {
     }));
 }
 
+/** The one argument set every test uses (kept identical to the phone harness). */
+function optionsForFixture(fixture) {
+  const capabilities = fixture.session?.capabilities ?? [];
+  return {
+    events: fixture.events ?? [],
+    subagents: fixture.session?.subagent_summary ?? null,
+    jobs: capabilities.includes('shell.background') ? (fixture.jobs ?? []) : [],
+    showSystem: fixture.options?.showSystem === false,
+    hasOlder: false,
+  };
+}
+
 /* ------------------------------------------------------------------ tests */
 
-test('四个样例的投影与 expect.blocks 完全一致', () => {
+test('七个样例的投影与 expect.blocks 完全一致', () => {
   const fixtures = loadFixtures();
-  assert.equal(fixtures.length, 4, 'A/B/C/D 四个 fixture 都要在');
+  assert.equal(fixtures.length, 7, 'A–G 七个 fixture 都要在');
   for (const { file, fixture } of fixtures) {
     const entries = fixture.messages.map(toEntry);
     const capabilities = fixture.session?.capabilities ?? [];
@@ -249,4 +267,66 @@ test('失败的一轮（无 part）渲染为 error 块，而不是消失', () =>
   );
   assert.equal(withText.filter((block) => block.kind === 'error').length, 0);
   assert.ok(withText.some((block) => block.kind === 'message' && block.id === 'a2'));
+});
+
+/* ------------------------------------- prose + error（fixture E，三端同名同义） */
+
+test('有正文 + error：正文留在 message 块，code 挂在同一行', () => {
+  const fixture = JSON.parse(readFileSync(path.join(FIXTURES, 'prose-and-error.json'), 'utf8'));
+  const blocks = group(fixture.messages.map(toEntry), optionsForFixture(fixture));
+  const kinds = blocks.map((block) => block.kind);
+  assert.deepStrictEqual(kinds, ['message', 'message'], '不许用 error 块顶掉正文');
+  const failed = blocks.find((block) => block.id === 'm2');
+  assert.ok(failed && failed.kind === 'message', '失败的那一轮仍是一个 message 块');
+  assert.equal(failed.code, 'http_error', '失败信息跟着这一行走（渲染层画出失败行）');
+  // 正文 part 仍然在块里 —— 渲染层据 partIds/parts 画正文。
+  assert.ok(
+    fixture.messages.find((item) => item.id === 'm2').parts.some((part) => part.type === 'text'),
+    '正文 part 没有被删掉',
+  );
+});
+
+/* ------------------------------------------- steer 断 run（fixture F） */
+
+test('steer 不占行、但断开 run：前后两段工具是 run×2，不是一个', () => {
+  const fixture = JSON.parse(readFileSync(path.join(FIXTURES, 'steer-breaks-run.json'), 'utf8'));
+  const blocks = group(fixture.messages.map(toEntry), optionsForFixture(fixture));
+  assert.deepStrictEqual(
+    blocks.map((block) => block.kind),
+    ['message', 'run', 'run', 'message'],
+    'steer 行自己不产出块，但把工具段切成两段',
+  );
+  assert.ok(
+    !blocks.some((block) => block.id === 'm3'),
+    'steer 行（m3）绝不能变成 message 块 / user 气泡',
+  );
+  const runs = blocks.filter((block) => block.kind === 'run');
+  assert.deepStrictEqual(
+    runs.map((run) => run.ids),
+    [['m2'], ['m4']],
+    '两个 run，前后各一条工具，不是合并成一个 run',
+  );
+  assert.deepStrictEqual(
+    runs.map((run) => run.key),
+    ['run:after:m1', 'run:after:m3'],
+    'steer 行是下一段 run 的锚点（§8-7）',
+  );
+});
+
+/* ---------------------------------- approved 不进摘要（fixture G） */
+
+test('approved 不进 summary；live 计数仍然可读（渲染层画在摘要行末）', () => {
+  const fixture = JSON.parse(readFileSync(path.join(FIXTURES, 'approved-tool.json'), 'utf8'));
+  const blocks = group(fixture.messages.map(toEntry), optionsForFixture(fixture));
+  const run = blocks.find((block) => block.kind === 'run');
+  assert.ok(run);
+  const parts = run.partIds.map((id) => partsById(fixture).get(id));
+  const summary = summarizeRun(parts);
+  assert.deepStrictEqual(
+    summarySegments(summary),
+    [{ key: 'chat.tools.summary', n: 1 }],
+    'approved 不许出现在 summary 段里',
+  );
+  assert.equal(summary.approved, 1, 'live 覆盖层仍能读出批准数（单条工具行的 ✓）');
+  assert.equal(parts[0].state.approved, 'once', '批准标记仍挂在 tool part 上');
 });

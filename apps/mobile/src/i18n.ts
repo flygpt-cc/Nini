@@ -3295,6 +3295,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '本轮失败',
     en: 'This turn failed',
   },
+  // 答到一半失败：正文已经在气泡里了，这行只补「它没写完」。
+  'mobile.error.afterBody': {
+    zh: '失败 · {code}',
+    en: 'Failed · {code}',
+  },
   'mobile.subagents.tail': {
     zh: '⇉ {count} 个子代理 · {running} 运行中',
     en: '⇉ {count} subagents · {running} running',

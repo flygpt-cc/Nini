@@ -534,3 +534,30 @@ test('撤回 refills the body and a later message.updated cannot resurrect the c
   assert.equal(chipsForParent([chipAccepted('a', 'p1', 'x', 0)], 'p1').length, 1);
   assert.equal(chipsForParent([chipAccepted('a', 'p1', 'x', 0)], 'p2').length, 0);
 });
+
+/* ------------------------------------------- T717: the row reaches `group()` */
+
+test('steer rows go *into* group() so they end the run (they own no block)', () => {
+  // 2026-12-12：手机过去在 `group()` 之前把 steer 行整条滤掉 —— 行确实不占位，
+  // 但前后两段工具因此被折进**同一个** run。现在 entry 带 `steer`，由
+  // `group()` 跳过该行并断开 run（契约 fixture F 断言 run×2）。
+  const screen = source('src/screens/ChatScreen.tsx');
+  const start = screen.indexOf('group(messages');
+  const groupCall = screen.slice(start, screen.indexOf(']),', start));
+  assert.match(groupCall, /messages\.map\(\(message\) => toTranscriptMessage\(message\)\)/);
+  assert.doesNotMatch(groupCall, /filter\(\(message\) => !isSteerRow/);
+
+  const entries = source('src/transcript/entries.ts');
+  assert.match(entries, /steer: role === 'user' && Boolean\(steerOf \|\| steerState\)/);
+
+  // 答到一半失败：气泡里补一行失败，不用 error 行顶掉正文。
+  const bubble = source('src/components/MessageBubble.tsx');
+  assert.match(bubble, /messageErrorOf\(message\)/);
+  assert.match(bubble, /testID=\{`message-failed-\$\{message\.id\}`\}/);
+  assert.match(bubble, /mobile\.error\.afterBody/);
+
+  // approved 不在摘要段里，但渲染层仍画 live 计数。
+  const runRow = source('src/components/ToolRunRow.tsx');
+  assert.match(runRow, /summary\.approved > 0/);
+  assert.match(runRow, /testID=\{`tool-run-approved-\$\{summary\.approved\}`\}/);
+});

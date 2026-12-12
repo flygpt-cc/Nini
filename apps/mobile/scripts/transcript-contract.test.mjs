@@ -52,6 +52,8 @@ function toEntry(message) {
     status: message.status,
     error: data.error ?? null,
     notice: data.notice ?? null,
+    // ADR-0007: a steer / break row is not a turn (see `group()`).
+    steer: message.role === 'user' && Boolean(data.steer_of || data.steer_state),
     parts: message.parts ?? [],
   };
 }
@@ -72,6 +74,9 @@ function projectBlock(block, fixture) {
     case 'message': {
       const message = fixture.messages.find((item) => item.id === block.id);
       const out = { kind: 'message', id: block.id, role: block.role, collapsed: false };
+      // A prose turn that failed keeps its body; the code rides on the row so
+      // the failure is still visible (fixture E).
+      if (block.code) out.code = block.code;
       if (block.notice) out.notice = block.notice;
       const tools = (message?.parts ?? []).filter((part) => part.type === 'tool');
       if (tools.length > 0) {
@@ -128,6 +133,7 @@ function deriveStates(projected, fixture) {
     if (block.kind === 'subagent' && block.running > 0) states.add('subagent_running');
     if (block.kind === 'background' && block.running > 0) states.add('background_running');
     if (block.kind === 'run') for (const segment of block.summary) summaryKeys.add(segment.key);
+    if (block.kind === 'message' && block.code) states.add('failed');
     if (block.kind === 'message' && block.notice === 'empty') states.add('empty_response');
     if (block.kind === 'message' && block.inline?.failed > 0) states.add('failed');
   }
@@ -176,9 +182,9 @@ function loadFixtures() {
 
 /* ------------------------------------------------------------------ tests */
 
-test('四个样例的投影与 expect.blocks 完全一致', () => {
+test('七个样例的投影与 expect.blocks 完全一致', () => {
   const fixtures = loadFixtures();
-  assert.equal(fixtures.length, 4, 'A/B/C/D 四个 fixture 都要在');
+  assert.equal(fixtures.length, 7, 'A–G 七个 fixture 都要在');
   for (const { file, fixture } of fixtures) {
     const blocks = group(fixture.messages.map(toEntry), optionsFor(fixture));
     const projected = blocks.map((block) => projectBlock(block, fixture));
@@ -209,8 +215,64 @@ test('run 摘要由 block.partIds 派生（calls==0 时为 []，collapsed=false�
   assert.deepStrictEqual(projected.partIds, ['p2']);
 });
 
-/* --------------------------------------------- inverted list (phone only) */
+/* --------------------------- prose+error / steer / approved（三端同名同义） */
 
+test('有正文 + error：正文留在 message 块，code 挂在同一行', () => {
+  const fixture = JSON.parse(readFileSync(path.join(FIXTURES, 'prose-and-error.json'), 'utf8'));
+  const blocks = group(fixture.messages.map(toEntry), optionsFor(fixture));
+  const kinds = blocks.map((block) => block.kind);
+  assert.deepStrictEqual(kinds, ['message', 'message'], '不许用 error 块顶掉正文');
+  const failed = blocks.find((block) => block.id === 'm2');
+  assert.ok(failed && failed.kind === 'message', '失败的那一轮仍是一个 message 块');
+  assert.equal(failed.code, 'http_error', '失败信息跟着这一行走（气泡里画出失败行）');
+  assert.ok(
+    fixture.messages.find((item) => item.id === 'm2').parts.some((part) => part.type === 'text'),
+    '正文 part 没有被删掉',
+  );
+});
+
+test('steer 不占行、但断开 run：前后两段工具是 run×2，不是一个', () => {
+  const fixture = JSON.parse(readFileSync(path.join(FIXTURES, 'steer-breaks-run.json'), 'utf8'));
+  const blocks = group(fixture.messages.map(toEntry), optionsFor(fixture));
+  assert.deepStrictEqual(
+    blocks.map((block) => block.kind),
+    ['message', 'run', 'run', 'message'],
+    'steer 行自己不产出块，但把工具段切成两段',
+  );
+  assert.ok(
+    !blocks.some((block) => block.id === 'm3'),
+    'steer 行（m3）绝不能变成 message 块 / 气泡',
+  );
+  const runs = blocks.filter((block) => block.kind === 'run');
+  assert.deepStrictEqual(
+    runs.map((run) => run.ids),
+    [['m2'], ['m4']],
+    '两个 run，前后各一条工具，不是合并成一个 run',
+  );
+  assert.deepStrictEqual(
+    runs.map((run) => run.key),
+    ['run:after:m1', 'run:after:m3'],
+    'steer 行是下一段 run 的锚点（§8-7）',
+  );
+});
+
+test('approved 不进 summary；live 计数仍然可读（ToolRunRow 画在摘要行末）', () => {
+  const fixture = JSON.parse(readFileSync(path.join(FIXTURES, 'approved-tool.json'), 'utf8'));
+  const blocks = group(fixture.messages.map(toEntry), optionsFor(fixture));
+  const run = blocks.find((block) => block.kind === 'run');
+  assert.ok(run);
+  const parts = run.partIds.map((id) => partsById(fixture).get(id));
+  const summary = summarizeRun(parts);
+  assert.deepStrictEqual(
+    summarySegments(summary),
+    [{ key: 'chat.tools.summary', n: 1 }],
+    'approved 不许出现在 summary 段里',
+  );
+  assert.equal(summary.approved, 1, 'live 覆盖层仍能读出批准数（单条工具卡的 ✓）');
+  assert.equal(parts[0].state.approved, 'once', '批准标记仍挂在 tool part 上');
+});
+
+/* --------------------------------------------- inverted list (phone only) */
 test('reverseBlocks 是 newest-first 的副本，不改原数组（§8-2）', () => {
   const fixture = JSON.parse(readFileSync(path.join(FIXTURES, 'normal-tools.json'), 'utf8'));
   const blocks = group(fixture.messages.map(toEntry), optionsFor(fixture));

@@ -3882,6 +3882,27 @@ textarea {
   font-size: 11px;
 }
 
+/* 答到一半失败（§2.3）：正文已经渲染了，这一行只补「没写完 + 错误码」。
+   它不是 error 块 —— 换掉正文会让用户以为模型什么都没答。 */
+.msg-failed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--err);
+}
+
+.msg-failed-icon {
+  font-size: 11px;
+}
+
+.msg-failed-text {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
 .tool-run-duration {
   margin-left: auto;
   font-family: var(--mono);

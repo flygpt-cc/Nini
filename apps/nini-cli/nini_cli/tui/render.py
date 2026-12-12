@@ -794,6 +794,7 @@ def render_message(
     *,
     now: float | None = None,
     notice: str | None = None,
+    error: str | None = None,
     streaming: bool = False,
 ) -> tuple[list[Strip], list[tuple[str, int, int]]]:
     """Render one message block; returns wrapped lines and clickable card ranges.
@@ -802,6 +803,9 @@ def render_message(
     tool cards; when omitted, a running card keeps the static `running` word.
     ``notice`` (§29.2) appends the turn's "why there is no prose" hint inside
     the row: an empty response / tools-only tail / step-cap tail.
+    ``error`` is the code of a turn that **did** stream prose and then failed:
+    the body stays and the failure is one extra line under it (the counterpart
+    of ``render_error_block``, which owns turns with no prose at all).
     ``streaming`` says this message is still being written: a reasoning body
     then follows its *tail* (the newest thought) instead of its beginning.
     """
@@ -836,6 +840,15 @@ def render_message(
         placeholder.append(INDENT)
         placeholder.append("…", style=pal.FAINT)
         lines.add(placeholder)
+    if error:
+        # 「答到一半失败」：正文已经在了，失败补在下面一行，不顶掉正文。
+        failed = Text()
+        failed.append(INDENT, style=pal.FAINT)
+        failed.append(f"{tblocks.TOKEN_ICONS['failed']} ", style=token_ink("failed"))
+        failed.append(
+            t("tui.error.line", code=error or t("tui.unknownError")), style=token_ink("failed")
+        )
+        lines.add(failed)
     hint = notice_row(notice)
     if hint is not None:
         lines.add(hint)

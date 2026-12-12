@@ -1331,6 +1331,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{code} · 未产出回答',
     en: '{code} · no answer produced',
   },
+  // 答到一半失败：正文已经在页面上了，这行只是补一句「它没写完」。
+  'chat.turn.error.afterBody': {
+    zh: '失败 · {code}',
+    en: 'Failed · {code}',
+  },
   'chat.system.toggle': {
     zh: '显示系统事件',
     en: 'System events',

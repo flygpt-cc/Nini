@@ -304,10 +304,13 @@ const ToolRunRow = memo(function ToolRunRow({
             {t('chat.tools.active', { n: active })}
           </span>
         )}
+        {duration && <span className="tool-run-duration">{duration}</span>}
+        {/* §4: `approved` is **not** a `summary` segment (it is live-only, not
+            derivable from `partIds`); the render layer appends its own tally
+            after the span, and the expanded single row carries the ✓ mark. */}
         {approved > 0 && (
           <span className="tool-run-approved">{t('chat.tools.approved', { n: approved })}</span>
         )}
-        {duration && <span className="tool-run-duration">{duration}</span>}
       </button>
       {open && body}
     </div>
@@ -391,12 +394,22 @@ const TurnErrorRow = memo(function TurnErrorRow({ id }: { id: string }) {
   );
 });
 
+/** Stable empty list: a row without steers must not get a new array per render. */
+const EMPTY_STEER_IDS: readonly string[] = [];
+
 const MessageRow = memo(function MessageRow({
   id,
   steps,
+  steerIds = EMPTY_STEER_IDS,
 }: {
   id: string;
   steps: ReadonlyMap<string, number>;
+  /**
+   * ADR-0007 §4.1: chips of the steers this turn read (`data.steer_of` points
+   * at this row). A steer row itself never becomes a `MessageRow` — its chip
+   * under the message it belongs to is its only representation.
+   */
+  steerIds?: readonly string[];
 }) {
   // Role labels + relative time are copy: resubscribe so a switch updates them.
   useLang();
@@ -491,12 +504,28 @@ const MessageRow = memo(function MessageRow({
           )}
         </header>
         <div className="msg-body">
-          {message.role === 'user' && message.data?.steer_of && (
-            <SteerChipLine messageId={message.id} />
-          )}
+          {steerIds.map((steerId) => (
+            <SteerChipLine key={steerId} messageId={steerId} />
+          ))}
           {partIds.map((partId) => (
             <PartView key={partId} id={partId} steps={steps} />
           ))}
+          {/* 「答到一半失败」：正文留着，失败补一行 —— 绝不用 error 块顶掉正文。 */}
+          {message.data?.error && (
+            <div
+              className="msg-failed"
+              data-msg-error={message.data.error}
+              data-testid="message-failed"
+              role="status"
+            >
+              <span className="msg-failed-icon" aria-hidden="true">
+                ✕
+              </span>
+              <span className="msg-failed-text">
+                {t('chat.turn.error.afterBody', { code: message.data.error })}
+              </span>
+            </div>
+          )}
           {outbound && (
             <div
               className="msg-delivery"
@@ -850,8 +879,6 @@ export function ChatView({
     for (const id of messageIds) {
       const message = messageById[id];
       if (!message) continue;
-      // ADR-0007 stage 3: a locally withdrawn steer disappears from the page.
-      if (steerRetracted?.[id]) continue;
       const partIds = partsById[id] ?? EMPTY_IDS;
       entries.push({
         id: message.id,
@@ -860,6 +887,12 @@ export function ChatView({
         status: message.status,
         error: message.data?.error ?? null,
         notice: message.data?.notice ?? null,
+        // ADR-0007: a steer row is not a turn — it owns no block, but it does
+        // end the tool run (the tools above it belong to the turn before).
+        // A locally withdrawn steer still breaks the run: the boundary really
+        // happened, withdrawing the chip cannot un-happen it.
+        steer:
+          message.role === 'user' && Boolean(message.data?.steer_of || message.data?.steer_state),
         parts: partIds
           .map((partId) => partById[partId])
           .filter((part): part is Part => Boolean(part)),
@@ -870,7 +903,26 @@ export function ChatView({
     return group(entries, { showSystem, subagents, jobs, hasOlder });
     // `partById` is intentionally not a dependency: deltas rewrite it on every
     // token, and only the *structure* (`parts`) can change a block's kind.
-  }, [messageIds, messageById, partsById, showSystem, steerRetracted, subagents, hasOlder, jobs]);
+  }, [messageIds, messageById, partsById, showSystem, subagents, hasOlder, jobs]);
+
+  /**
+   * ADR-0007 §4.1: a steer's chip hangs under the message it belongs to
+   * (`data.steer_of` → the user message that opened the turn), never on a user
+   * row of its own. A locally withdrawn steer disappears from here (it still
+   * breaks the run in `group()`, which happens upstream of this map).
+   */
+  const steerChildren = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const id of messageIds) {
+      const message = messageById[id];
+      const parent = message?.data?.steer_of;
+      if (!parent || steerRetracted?.[id]) continue;
+      const list = map.get(parent);
+      if (list) list.push(id);
+      else map.set(parent, [id]);
+    }
+    return map;
+  }, [messageIds, messageById, steerRetracted]);
 
   /**
    * `/loop` 转录分隔（设计 §5）：`loop.round` 一条「第 N 轮 · 0→1 · 12s」，
@@ -1547,7 +1599,11 @@ export function ChatView({
                   </div>
                 )}
                 {block.kind === 'message' ? (
-                  <MessageRow id={block.id} steps={reasoningSteps} />
+                  <MessageRow
+                    id={block.id}
+                    steps={reasoningSteps}
+                    steerIds={steerChildren.get(block.id) ?? EMPTY_STEER_IDS}
+                  />
                 ) : block.kind === 'system' ? (
                   <SystemRow id={block.id} />
                 ) : block.kind === 'error' ? (

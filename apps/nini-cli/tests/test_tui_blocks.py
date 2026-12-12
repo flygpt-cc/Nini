@@ -2,7 +2,7 @@
 
     .venv/bin/python -m pytest apps/nini-cli/tests/test_tui_blocks.py -q
 
-The four fixtures under ``packages/nini-protocol/fixtures/transcript/`` are read
+The seven fixtures under ``packages/nini-protocol/fixtures/transcript/`` are read
 by Web (`apps/web/scripts/transcript-contract.test.mjs`), mobile and this file.
 What each surface has to prove (design v1.2 §6.1 / §8-1):
 
@@ -96,6 +96,10 @@ def project_block(block: tblocks.Block, fixture: Mapping[str, Any]) -> dict[str,
             "role": block.role,
             "collapsed": False,
         }
+        # A prose turn that failed keeps its body; the code rides on the row so
+        # the failure is still visible (fixture E).
+        if block.code:
+            out["code"] = block.code
         if block.notice:
             out["notice"] = block.notice
         message = next(
@@ -166,6 +170,8 @@ def derive_states(projected: list[dict[str, Any]], fixture: Mapping[str, Any]) -
         elif kind == "run":
             summary_keys.update(segment["key"] for segment in block["summary"])
         elif kind == "message":
+            if block.get("code"):
+                states.add("failed")
             if block.get("notice") == "empty":
                 states.add("empty_response")
             if (block.get("inline") or {}).get("failed", 0) > 0:
@@ -195,15 +201,18 @@ def derive_states(projected: list[dict[str, Any]], fixture: Mapping[str, Any]) -
     return states
 
 
-def test_the_four_fixtures_are_present() -> None:
+def test_the_seven_fixtures_are_present() -> None:
     names = {name for name, _fixture in FIXTURE_LIST}
     assert {
         "normal-tools.json",
         "failed-turn.json",
         "subagent-background.json",
         "reasoning-only.json",
+        "prose-and-error.json",
+        "steer-breaks-run.json",
+        "approved-tool.json",
     } <= names
-    assert len(FIXTURE_LIST) == 4, "A/B/C/D 四个 fixture 都要在"
+    assert len(FIXTURE_LIST) == 7, "A–G 七个 fixture 都要在"
 
 
 @pytest.mark.parametrize("name,fixture", FIXTURE_LIST, ids=[name for name, _ in FIXTURE_LIST])
@@ -238,6 +247,55 @@ def test_summary_comes_from_part_ids_only() -> None:
     # …and the run is a *fold*: one block for two messages.
     assert run.ids == ["m2", "m3"]
     assert run.duration_ms == 30_000
+
+
+def test_prose_and_error_keeps_the_body() -> None:
+    """有正文 + error：正文留在 message 块，code 挂在同一行（fixture E）。"""
+
+    fixture = fixture_by_name("prose-and-error.json")
+    blocks = group_fixture(fixture)
+    assert [block.kind for block in blocks] == ["message", "message"], "不许用 error 块顶掉正文"
+    failed = next(block for block in blocks if block.id == "m2")
+    assert isinstance(failed, tblocks.MessageBlock), "失败的那一轮仍是一个 message 块"
+    assert failed.code == "http_error", "失败信息跟着这一行走（render_message 画出失败行）"
+    assert any(part.get("type") == "text" for part in fixture["messages"][1]["parts"]), (
+        "正文 part 没有被删掉"
+    )
+
+
+def test_steer_owns_no_row_but_breaks_the_run() -> None:
+    """steer 不占行、但断开 run：前后两段工具是 run×2，不是一个（fixture F）。"""
+
+    fixture = fixture_by_name("steer-breaks-run.json")
+    blocks = group_fixture(fixture)
+    assert [block.kind for block in blocks] == ["message", "run", "run", "message"], (
+        "steer 行自己不产出块，但把工具段切成两段"
+    )
+    assert all(getattr(block, "id", None) != "m3" for block in blocks), (
+        "steer 行（m3）绝不能变成 message 块"
+    )
+    runs = [block for block in blocks if isinstance(block, tblocks.RunBlock)]
+    assert [run.ids for run in runs] == [["m2"], ["m4"]], (
+        "两个 run，前后各一条工具，不是合并成一个 run"
+    )
+    assert [run.key for run in runs] == ["run:after:m1", "run:after:m3"], (
+        "steer 行是下一段 run 的锚点（§8-7）"
+    )
+
+
+def test_approved_is_not_a_summary_segment() -> None:
+    """approved 不进 summary；live 计数仍然可读（render_run 画在摘要行末，fixture G）。"""
+
+    fixture = fixture_by_name("approved-tool.json")
+    blocks = group_fixture(fixture)
+    run = next(block for block in blocks if isinstance(block, tblocks.RunBlock))
+    parts = [parts_by_id(fixture)[pid] for pid in run.part_ids]
+    summary = tblocks.summarize_run(parts)
+    assert [(seg.key, seg.n) for seg in tblocks.summary_segments(summary)] == [
+        ("chat.tools.summary", 1)
+    ], "approved 不许出现在 summary 段里"
+    assert summary.approved == 1, "live 覆盖层仍能读出批准数（单条工具行的 ✓）"
+    assert parts[0]["state"]["approved"] == "once", "批准标记仍挂在 tool part 上"
 
 
 def test_reasoning_only_run_has_no_header() -> None:

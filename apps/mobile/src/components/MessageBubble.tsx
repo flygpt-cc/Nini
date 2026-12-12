@@ -42,8 +42,9 @@ import { messageCopyText } from '../lib/copy';
 import { formatStamp } from '../store/selectors';
 import type { MessageView } from '../store/reducer';
 import type { SteerChip } from '../store/steers';
+import { messageErrorOf } from '../transcript/entries';
 import type { TurnNotice } from '../transcript/blocks';
-import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { PartRow } from './PartRow';
 import { SteerChipRow } from './SteerChip';
 import { ToolRunRow } from './ToolRunRow';
@@ -112,6 +113,8 @@ export function MessageBubble({
   const tools: Part[] = isUser ? [] : message.parts.filter((part) => part.type === 'tool');
   const rest = message.parts.filter((part) => part.type !== 'tool');
   const hint = notice ? noticeCopy(notice) : null;
+  /** 「答到一半失败」的错误码（正文已经在，失败另起一行；见 design §2.3）。 */
+  const failedCode = messageErrorOf(message);
   // Copy entry, chosen over a long-press menu on purpose (see the header
   // comment): `null` means the turn has no prose at all, so no button renders.
   const copyable = messageCopyText(message.parts);
@@ -186,6 +189,15 @@ export function MessageBubble({
           <View style={styles.noticeRow} testID={`message-notice-${notice}`}>
             <Text style={[styles.noticeIcon, { color: colors.warn }]}>{hint.icon}</Text>
             <Text style={styles.noticeText}>{t(hint.key)}</Text>
+          </View>
+        ) : null}
+        {/* 「答到一半失败」：正文留着，失败补一行 —— 不用 error 行顶掉正文。 */}
+        {failedCode ? (
+          <View style={styles.failedRow} testID={`message-failed-${message.id}`}>
+            <Text style={[styles.failedIcon, { color: colors.error }]}>✕</Text>
+            <Text style={[styles.failedText, { color: colors.error }]} numberOfLines={2}>
+              {t('mobile.error.afterBody', { code: failedCode })}
+            </Text>
           </View>
         ) : null}
         {!hasContent && !isUser && !hint ? <Text style={styles.dots}>…</Text> : null}
@@ -287,6 +299,21 @@ const makeStyles = (colors: Palette) =>
     noticeText: {
       fontSize: 11,
       color: colors.faint,
+    },
+    // 「答到一半失败」的一行（design §2.3）：正文已经在了，这行只补结局。
+    failedRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    failedIcon: {
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    failedText: {
+      flexShrink: 1,
+      fontSize: 11,
+      fontFamily: mono,
     },
     chipStack: {
       gap: 2,

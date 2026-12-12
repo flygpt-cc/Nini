@@ -46,9 +46,16 @@ export function messageErrorOf(row: MessageRowLike): string | null {
  * `role` is narrowed defensively (an unknown role is treated as assistant
  * content rather than dropped: dropping would silently lose a turn), and
  * `status` is passed through as-is so `'streaming'` keeps its own row.
+ *
+ * ADR-0007: a steer / break row is `user` + `steer_of` / `steer_state`. It
+ * never renders a bubble, but it still **ends the tool run** — so it must reach
+ * `group()` (do not filter it out before this point).
  */
 export function toTranscriptMessage(row: MessageRowLike): TranscriptMessage {
   const role = row.role === 'user' || row.role === 'system' ? row.role : 'assistant';
+  const data = asRecord(row.data);
+  const steerOf = typeof data.steer_of === 'string' ? data.steer_of : '';
+  const steerState = typeof data.steer_state === 'string' ? data.steer_state : '';
   return {
     id: row.id,
     role,
@@ -56,6 +63,7 @@ export function toTranscriptMessage(row: MessageRowLike): TranscriptMessage {
     status: typeof row.status === 'string' ? row.status : undefined,
     error: messageErrorOf(row),
     notice: messageNoticeOf(row),
+    steer: role === 'user' && Boolean(steerOf || steerState),
     parts: (row.parts ?? []) as PartLike[],
   };
 }

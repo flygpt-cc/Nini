@@ -307,7 +307,9 @@ export function ChatScreen({
    * `run`，而不是每条一个气泡、每个 part 一张卡。
    *
    * ADR-0007: a steer row (`data.steer_of`) is *not* a turn — its chip under the
-   * opening message is the only representation, so the row never reaches `group()`.
+   * opening message is the only representation. The row still **reaches**
+   * `group()`, which ends the tool run at that boundary (the tools before it
+   * belong to the turn before the steer, the tools after it to the continuation).
    */
   const history = state.history[sessionId];
   // Design §7: the session's background shell jobs. Pulled by the store (open /
@@ -332,27 +334,22 @@ export function ChatScreen({
   const compactTools = runningCounts.total > 0;
   const blocks = useMemo(
     () =>
-      group(
-        messages
-          .filter((message) => !isSteerRow(message))
-          .map((message) => toTranscriptMessage(message)),
-        {
-          // §8-5 markers are not emitted on Web yet either; the model accepts
-          // them, the merged reference (and this port) leave them out.
-          events: [],
-          // §33: the parent aggregate the session row already carries. An agent
-          // without `sessions.subagents` renders no tail row (ADR-0006).
-          subagents: agentSupportsSubagents ? subagentSummaryOf(session) : null,
-          // §7 / §25: the tail `background` row (second tail block, after
-          // `subagent`). Empty ⇒ no row at all.
-          jobs,
-          // No phone switch for system events; Web's default is off (§2.4).
-          showSystem: false,
-          // §2.4: the pure function cannot see the page boundary — the caller
-          // owns it (`has_more` from the history pager).
-          hasOlder: history?.hasMore === true,
-        },
-      ),
+      group(messages.map((message) => toTranscriptMessage(message)), {
+        // §8-5 markers are not emitted on Web yet either; the model accepts
+        // them, the merged reference (and this port) leave them out.
+        events: [],
+        // §33: the parent aggregate the session row already carries. An agent
+        // without `sessions.subagents` renders no tail row (ADR-0006).
+        subagents: agentSupportsSubagents ? subagentSummaryOf(session) : null,
+        // §7 / §25: the tail `background` row (second tail block, after
+        // `subagent`). Empty ⇒ no row at all.
+        jobs,
+        // No phone switch for system events; Web's default is off (§2.4).
+        showSystem: false,
+        // §2.4: the pure function cannot see the page boundary — the caller
+        // owns it (`has_more` from the history pager).
+        hasOlder: history?.hasMore === true,
+      }),
     [agentSupportsSubagents, history, jobs, messages, session],
   );
   /**

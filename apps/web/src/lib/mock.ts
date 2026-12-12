@@ -359,6 +359,8 @@ export class MockTransport implements Transport {
 
     this.seedToolLoop(sessionA.id);
     this.seedFailedTurn();
+    this.seedProseAndError();
+    this.seedSteerBreak();
 
     this.seedSubagents();
     this.seedShellJobs();
@@ -766,6 +768,99 @@ export class MockTransport implements Transport {
       usage: { input_tokens: 0, output_tokens: 0 },
       data: { error: 'http_error', provider_id: 'deepseek-mainland', model: 'deepseek-flash' },
     });
+  }
+
+  /**
+   * N-fixture（2026-12-12，T717）：「答到一半失败」——正文已经流出来了，provider
+   * 才断。这一轮**保留正文**、失败补在下面一行；把它当 `error` 块处理会把正文顶掉，
+   * 用户会以为模型一个字都没答。
+   */
+  private seedProseAndError(): void {
+    const sessionId = 'ses_demo_prose_error';
+    const base = Date.now() - 300_000;
+    const at = (ms: number) => new Date(base + ms).toISOString();
+
+    this.sessions.set(sessionId, {
+      id: sessionId,
+      title: '重构上传重试（回答到一半断开）',
+      cwd: WORKSPACE,
+      model: 'deepseek-flash',
+      status: 'idle',
+      created_at: at(0),
+      updated_at: at(180_000),
+      ...(this.multiAgents ? { agent: 'alpha' } : {}),
+    });
+
+    const user = this.newMessage(sessionId, 'user', at(0));
+    this.addTextPart(user.id, '把 upload.ts 的重试逻辑重构一下，先给结论再看代码。');
+
+    const reply = this.newMessage(sessionId, 'assistant', at(1_000), 'completed');
+    this.messages.set(reply.id, {
+      ...reply,
+      usage: { input_tokens: 812, output_tokens: 214 },
+      data: { error: 'http_error', provider_id: 'deepseek-mainland', model: 'deepseek-flash' },
+    });
+    this.addTextPart(
+      reply.id,
+      '结论：把 `attempt` 计数从闭包里提出来，退避改成指数 + 抖动，三次都失败就把最后一次错误原样透传。下面是具体改法：',
+    );
+  }
+
+  /**
+   * N-fixture（T717）：steer 不占行，但**断开工具段**。
+   *
+   * 用户在两条工具之间插了一句（`data.steer_of` 指向开回合的 user 行），芯片挂在
+   * 那条 user 行下面；前后两次工具是**两个 run**，不是一个 —— 折成一个会把「插话
+   * 前」和「插话后」的调用说成同一段连续工具循环。
+   */
+  private seedSteerBreak(): void {
+    const sessionId = 'ses_demo_steer_break';
+    const base = Date.now() - 240_000;
+    const at = (ms: number) => new Date(base + ms).toISOString();
+
+    this.sessions.set(sessionId, {
+      id: sessionId,
+      title: '跑测试 + 插话让它顺手跑 lint',
+      cwd: WORKSPACE,
+      model: 'deepseek-flash',
+      status: 'idle',
+      created_at: at(0),
+      updated_at: at(120_000),
+      ...(this.multiAgents ? { agent: 'alpha' } : {}),
+    });
+
+    const user = this.newMessage(sessionId, 'user', at(0));
+    this.addTextPart(user.id, '跑一下测试，失败的那条顺手修掉。');
+
+    const tool = (ms: number, command: string, output: string) => {
+      const message = this.newMessage(sessionId, 'assistant', at(ms), 'completed');
+      const part: Part = {
+        id: uid('prt'),
+        message_id: message.id,
+        type: 'tool',
+        tool: 'shell',
+        state: { status: 'done', input: { command }, output, duration_ms: 1_200 },
+      };
+      this.parts.set(part.id, part);
+      this.appendPartId(message.id, part.id);
+      return message;
+    };
+
+    tool(1_000, 'pnpm test', 'Tests  132 passed (132)');
+
+    // The steer: a `user` row that open the *same* turn (ADR-0007).
+    const steer = this.newMessage(sessionId, 'user', at(20_000), 'completed');
+    this.messages.set(steer.id, {
+      ...steer,
+      data: { steer_of: user.id, steer_state: 'consumed', step: 1 },
+    });
+    this.addTextPart(steer.id, '顺便把 lint 也跑了，快一点。');
+
+    tool(21_000, 'pnpm lint', '✓ 0 problems');
+
+    const answer = this.newMessage(sessionId, 'assistant', at(40_000), 'completed');
+    this.messages.set(answer.id, { ...answer, usage: { input_tokens: 640, output_tokens: 96 } });
+    this.addTextPart(answer.id, '测试与 lint 都跑完了：132 条通过，lint 0 问题。');
   }
 
   private seedExchange(

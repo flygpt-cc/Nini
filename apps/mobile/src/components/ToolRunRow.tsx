@@ -13,7 +13,8 @@
  * - 失败数/拒绝数**必须**留在摘要行：折叠是隐藏细节，不是隐藏结局（§3.2）。
  * - `calls === 0`（纯 reasoning 段）：不出 `⚙`、不出现「0 次工具调用」，只按序
  *   出 parts（对齐 Web 的 `is-quiet`，fixture D）。
- * - `approved` 是次要件（`· N 次批准`），排在耗时之前，来自 live 审批状态。
+ * - `approved` 是**渲染层**的次要件（`· N 次批准`），排在耗时之后，来自 live 审批
+ *   状态；它**不是** `summary` 段（live-only，reload 就没了，见 design §4）。
  */
 
 import { useState } from 'react';
@@ -123,6 +124,17 @@ export function ToolRunRow({ parts, durationMs, inline = false, reasoningSteps }
           );
         })}
         {duration ? <Text style={styles.duration}>{duration}</Text> : null}
+        {/* §4: `approved` is **not** a `summary` segment (live-only, not
+            derivable from `partIds`); the row appends its own tally after the
+            span, and the expanded single card carries the ✓ mark. */}
+        {summary.approved > 0 ? (
+          <Text
+            style={[styles.segment, { color: colors.successMuted }]}
+            testID={`tool-run-approved-${summary.approved}`}
+          >
+            {t('chat.tools.approved', { n: summary.approved })}
+          </Text>
+        ) : null}
       </Pressable>
       {open ? body : null}
     </View>

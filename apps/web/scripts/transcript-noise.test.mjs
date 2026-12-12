@@ -429,17 +429,16 @@ test('工具段跨越分页边界、吸收更早的纯工具消息时，key 变�
 
 /* ------------------------------------------- 10. approved token（人批准痕迹） */
 
-test('approved 计入摘要（N 次批准），不影响失败/拒绝计数', () => {
+test('approved 不进摘要（N 次批准由渲染层追加），不影响失败/拒绝计数', () => {
   const withScope = (scope) => {
     const part = tool('done');
     return { ...part, state: { status: 'done', approved: scope } };
   };
   const summary = summarizeRun([withScope('once'), withScope('turn'), withScope('session')]);
   assert.deepEqual(summary, { calls: 3, failed: 0, denied: 0, active: 0, approved: 3 });
-  assert.deepEqual(summarySegments(summary), [
-    { key: 'chat.tools.summary', n: 3 },
-    { key: 'chat.tools.approved', n: 3 },
-  ]);
+  // §4: the live tally is readable, but it is **not** a deterministic summary
+  // segment (it cannot survive a reload) — the renderer appends it itself.
+  assert.deepEqual(summarySegments(summary), [{ key: 'chat.tools.summary', n: 3 }]);
 });
 
 test('approved 三种 scope 各有一条文案键；展开行渲染它', () => {
