@@ -100,8 +100,13 @@ rewriteWorkspaceSpecifiers(path.join(buildDir, 'apps'), buildDir);
 
 const load = (rel) => import(pathToFileURL(path.join(buildDir, 'apps/web/src', rel)).href);
 const { useStore } = await load('store/useStore.js');
-const { setSessionSnapshotStoreForTest, saveSessionSnapshot, loadSessionSnapshot, clearSessionSnapshot } =
-  await load('lib/sessionSnapshot.js');
+const {
+  setSessionSnapshotStoreForTest,
+  saveSessionSnapshot,
+  loadSessionSnapshot,
+  clearSessionSnapshot,
+  sessionSnapshotScope,
+} = await load('lib/sessionSnapshot.js');
 const { setLocalReadProvider } = await load('lib/localTap.js');
 const { sessionListPlaceholder } = await load('lib/sessionListPlaceholder.js');
 const { transcriptPlaceholder } = await load('lib/transcriptPlaceholder.js');
@@ -492,12 +497,14 @@ const firstFrame = () => {
 
 test('有快照：首帧就是真行（0 骨架），且第一页落地后不丢行', async () => {
   resetConsole({ items: [sessionRow(0), sessionRow(1)], hold: true });
-  saveSessionSnapshot(scope, {
+  // T822 ④ — 快照 key 是「连接 × (project, agent) 过滤对」。没有过滤 = 空对。
+  const key = sessionSnapshotScope(scope, null, null);
+  saveSessionSnapshot(key, {
     sessions: [sessionRow(0), sessionRow(1)],
     pinnedIds: [],
     order: ['ses_0', 'ses_1'],
   });
-  assert.ok(loadSessionSnapshot(scope), 'the snapshot must be readable before connecting');
+  assert.ok(loadSessionSnapshot(key), 'the snapshot must be readable before connecting');
 
   const pending = connect();
   // **Before any await**: the exact object React's first render reads.
@@ -516,7 +523,7 @@ test('有快照：首帧就是真行（0 骨架），且第一页落地后不丢
 
 test('无快照：首帧骨架（loading），不是空态、也不是 spinner', async () => {
   resetConsole({ items: [sessionRow(0)], hold: true });
-  assert.equal(loadSessionSnapshot(scope), null, 'a clean session has no snapshot');
+  assert.equal(loadSessionSnapshot(sessionSnapshotScope(scope, null, null)), null, 'a clean session has no snapshot');
   const pending = connect();
   const frame = firstFrame();
   assert.deepEqual(frame, { rowCount: 0, hydrated: false, placeholder: 'loading' });
@@ -564,4 +571,77 @@ test('离线未同步：不给骨架/空屏，给明确文案（列表 + 会话�
   const chat = readFileSync(path.join(webSrc, 'components/ChatView.tsx'), 'utf8');
   assert.match(chat, /t\('chat\.offline\.unsynced'\)/, 'the chat renders the offline copy');
   console.log(`[四态] 离线未同步 → ${JSON.stringify(frame)} · transcript=offline`);
+});
+
+
+/* --------------------------------------- T822 ④ — the snapshot key = scope */
+
+test('T822 ④ 同 (project, agent) 冷启动仍命中快照（T700 不破）', async () => {
+  resetConsole({ items: [sessionRow(0), sessionRow(1)], hold: true });
+  // 上一次运行就停在这个过滤下：项目 p1 + 主引擎 core。
+  storage.set('nini.web.project', 'p1');
+  storage.set('nini.web.agentFilter', 'core');
+  const key = sessionSnapshotScope(scope, 'p1', 'core');
+  saveSessionSnapshot(key, {
+    sessions: [sessionRow(0), sessionRow(1)],
+    pinnedIds: [],
+    order: ['ses_0', 'ses_1'],
+  });
+
+  const pending = connect();
+  // **任何 await 之前**：仓库里已经是被过滤过的那批行。
+  const frame = firstFrame();
+  assert.deepEqual(frame, { rowCount: 2, hydrated: true, placeholder: null });
+  releaseGate();
+  await pending;
+  await flush();
+  assert.equal(useStore.getState().sessionOrder.length, 2);
+  console.log(`[T822④] 同 scope → first frame ${JSON.stringify(frame)}`);
+});
+
+test('T822 ④ 换 scope 不得画出旧 scope 的行（宁可首帧空）', async () => {
+  resetConsole({ items: [sessionRow(0)], hold: true });
+  // 快照是 p1 的；这一次存储里写的是 p2。
+  const p1Key = sessionSnapshotScope(scope, 'p1', 'core');
+  saveSessionSnapshot(p1Key, {
+    sessions: [sessionRow(0), sessionRow(1)],
+    pinnedIds: [],
+    order: ['ses_0', 'ses_1'],
+  });
+  storage.set('nini.web.project', 'p2');
+  storage.set('nini.web.agentFilter', 'core');
+
+  const pending = connect();
+  const frame = firstFrame();
+  // 首帧宁可是骨架（0 行），也不能是 p1 的行 —— 画错的行比空一行更糟。
+  assert.deepEqual(frame, { rowCount: 0, hydrated: false, placeholder: 'loading' });
+  assert.equal(useStore.getState().scope, scope, 'connection scope 不变，只是过滤不同');
+  releaseGate();
+  await pending;
+  await flush();
+  const rows = useStore.getState().sessionOrder;
+  assert.deepEqual(rows, ['ses_0'], '网络的 p2 页落地后才出现行');
+  console.log(`[T822④] 换 scope → first frame ${JSON.stringify(frame)}, rows ${rows.join(',')}`);
+});
+
+test('T822 ④ 旧 key（不含过滤）不做兼容迁移：它既不被读、也不会被写', async () => {
+  resetConsole({ items: [sessionRow(0)], hold: true });
+  // 旧版本留下的裸 key —— 里面有行，但**不是**本次过滤的答案。
+  saveSessionSnapshot(scope, {
+    sessions: [sessionRow(0), sessionRow(1)],
+    pinnedIds: [],
+    order: ['ses_0', 'ses_1'],
+  });
+  const pending = connect();
+  const frame = firstFrame();
+  assert.deepEqual(frame, { rowCount: 0, hydrated: false, placeholder: 'loading' });
+  releaseGate();
+  await pending;
+  await flush();
+  // 新的写入落在带过滤的 key 上；裸 key 原样留着（没人会再读它）。
+  assert.ok(
+    loadSessionSnapshot(sessionSnapshotScope(scope, null, null)),
+    'the new key carries the first page',
+  );
+  console.log('[T822④] 旧 key 不迁移：首帧空，网络页落地后写新 key');
 });

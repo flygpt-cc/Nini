@@ -422,10 +422,15 @@ async function bootConsole(page, base, theme) {
 }
 
 /**
- * T661 — 390 是两屏栈：console 落地在对话屏，`‹ 会话`（`chat-back`）把整宽列表屏
- * 推到前面。没有 86vw 抽屉，也没有遮罩。
+ * T661 / T822 ① — 390 是两屏栈：console 落地在**列表屏**（窄屏打开就是会话
+ * 列表），点一行进对话屏，`‹ 会话`（`chat-back`）再回列表。没有 86vw 抽屉，
+ * 也没有遮罩。这个 helper 因此是幂等的：已经在列表屏就什么都不点。
  */
 async function showList(page) {
+  if (await page.evaluate(`document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`)) {
+    await sleep(150);
+    return;
+  }
   const back = await page.waitFor(`!!document.querySelector('[data-testid="chat-back"]')`, 5000);
   if (!back) throw new Error('窄屏对话屏没有「‹ 会话」');
   await page.evaluate(clickExpression('[data-testid="chat-back"]'));

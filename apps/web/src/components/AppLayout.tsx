@@ -15,6 +15,7 @@ import {
 import { t } from '../lib/i18n';
 import { currentWindowMode, type WindowMode } from '../lib/mode';
 import {
+  INITIAL_NARROW_SCREEN,
   nextScreenOnSessionChange,
   screenForView,
   showsNarrowChrome,
@@ -256,14 +257,25 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
   const hideConsole = entertainmentActive || creationActive;
   /**
    * §T661 窄屏外壳：会话列表 ↔ 对话 的**两屏**（不是并排两栏，也不是抽屉压在
-   * 主区上面）。落地在对话屏（与改动前一致），「‹ 会话」进列表，选中 / 新建
-   * 会话回对话；返回只换屏、不清选中，所以同一个会话再点一次也能进（见
-   * `lib/narrow-shell.ts`）。
+   * 主区上面）。T822 ①：落地在**列表屏** —— 窄屏打开就是会话列表，商店把上次
+   * 的 `activeSessionId` 恢复了也不进对话屏（进对话永远是显式动作：点行 /
+   * 本地搜索选中 / 新建成功）。「‹ 会话」从对话屏回列表。
    *
    * 宽屏不消费这一格：`data-narrow` 不渲染、窄屏组件也不渲染，桌面 DOM 与
    * 改动前逐字相同。
    */
-  const [narrowScreen, setNarrowScreen] = useState<NarrowScreen>('chat');
+  const [narrowScreen, setNarrowScreen] = useState<NarrowScreen>(INITIAL_NARROW_SCREEN);
+  /**
+   * 宽 → 窄拖拽是**一次重新落地**（T822 ①）：只在 `false → true` 的那一次把
+   * 屏幕放回列表，之后用户在窄屏里的点击不会被 effect 抢回去。
+   * `/settings`、`/insights` 不用特判：它们是整页视图，`screenForView()` 永远
+   * 把它们映射到对话栏渲染，屏幕栈停在哪一屏改变不了它们的位置。
+   */
+  const wasNarrow = useRef(isNarrow);
+  useEffect(() => {
+    if (isNarrow && !wasNarrow.current) setNarrowScreen(INITIAL_NARROW_SCREEN);
+    wasNarrow.current = isNarrow;
+  }, [isNarrow]);
   const previousActiveId = useRef<string | null>(activeSessionId ?? null);
   useEffect(() => {
     const previous = previousActiveId.current;

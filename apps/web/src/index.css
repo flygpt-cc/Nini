@@ -10415,6 +10415,90 @@ button.context-chip[aria-expanded='true'] {
   font-size: 12px;
 }
 
+/* T822 ② — 说明文案每块一行：短句占一行，长解释收进默认折叠的 ⓘ。 */
+.settings-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.settings-hint-line {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-info-btn {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.settings-info-btn:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.settings-info-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.settings-hint-detail {
+  flex: 1 1 100%;
+  margin: 2px 0 0;
+  color: var(--text-faint);
+  line-height: 1.5;
+}
+
+.settings-hint:has(.settings-hint-detail) {
+  flex-wrap: wrap;
+}
+
+.settings-link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent, var(--text));
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* T822 ② — 危险操作：一行一个动作，第一步只 arm，第二步才是「确认执行」。 */
+.settings-danger-hint {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-danger-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.settings-danger-question {
+  color: var(--text);
+  font-size: 12px;
+}
+
 .settings-inline-note.is-warn {
   color: var(--warn);
 }

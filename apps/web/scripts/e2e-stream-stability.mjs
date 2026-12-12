@@ -23,6 +23,9 @@
  *                                            → no duplicated text, seq re-anchored
  *   C. `file.changed` storm + big file tree → no #185, page stays responsive
  *   D. optional soak (`SOAK_MS`)           → sockets/timers/heap do not grow
+ *   E. T822 ③ rebuild with no snapshot      → exactly ONE `resync.required`
+ *                                            (the old cursor fell back to 0 and
+ *                                            looped: reconnect → gap → rebuild)
  *
  * Exit code 0 only when every check passes.
  *
@@ -89,6 +92,9 @@ class FakeStreamService {
     this.streaming = null;
     this.msgCounter = 0;
     this.treeFetches = 0;
+    /** T822 ③ — rebuild-without-a-snapshot scenario counters/flags. */
+    this.snapshotFetches = 0;
+    this.snapshotReadable = true;
     /** Replay the last N events even when their seq is <= since (at-least-once overlap). */
     this.overlapReplay = 2;
     /** Send every replayed frame twice (duplicate frames inside one batch). */
@@ -117,6 +123,10 @@ class FakeStreamService {
       }), true;
     if (req.method === 'GET' && pathname === '/api/sessions') return json(200, { items: [SESSION] }), true;
     if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/snapshot`) {
+      this.snapshotFetches += 1;
+      // T822 ③：`snapshotReadable=false` 模拟「重建期间答不出快照」（会话在断线
+      // 期间消失 / 快照读不到）。客户端这时**不能**把游标回落到 0。
+      if (!this.snapshotReadable) return json(200, {}), true;
       return json(200, {
         session: SESSION,
         messages: this.messageOrder.map((id) => this.messages.get(id)),
@@ -397,6 +407,10 @@ async function main() {
     runner.check('重建后消息仍只有 1 条', (await evaluate(`document.querySelectorAll('.msg-assistant').length`)) === 1);
     runner.check('重建后 seq 重新锚定到服务端', (await seqNow()) === service.seq, `UI ${await seqNow()} vs 服务端 ${service.seq}`);
     runner.check('重建期间没有被踢回连接页', (await evaluate('location.pathname')) === '/');
+    const firstToast = await evaluate(
+      `[...document.querySelectorAll('.toast-text')].filter((el) => el.textContent.includes('快照重建')).length`,
+    );
+    runner.check('实时缺口（用户正看着）弹了 1 条重建提示', firstToast === 1, `toasts=${firstToast}`);
 
     // --- C. file.changed storm (the #185 trigger) --------------------------
     const stormStart = Date.now();
@@ -417,6 +431,75 @@ async function main() {
     runner.check('风暴后仍保持连接', Boolean(ok));
     await waitFor(`Number((document.querySelector('.pill-seq')?.textContent ?? '').replace(/[^0-9]/g, '')) >= ${service.seq}`, 15000);
     runner.check('风暴后 seq 继续推进（事件泵没停）', (await seqNow()) >= service.seq, `UI ${await seqNow()} vs 服务端 ${service.seq}`);
+
+    // --- E. T822 ③：没有快照的重建不得变成 resync 自循环 ---------------------
+    // 复现条件：重建期间服务端答不出快照（会话在断线期间消失 / 快照读失败）。
+    // 旧实现把游标回落到 0 → 每次重连都要求同一段超限补发 → `resync.required`
+    // → 重建 → 0 → … 自循环。新实现只允许**一次**重建，然后锚定在 latest 上。
+    service.snapshotReadable = false;
+    const resyncBeforeLoop = service.resyncRequired;
+    const snapshotsBeforeLoop = service.snapshotFetches;
+    // B 的那条 toast 只有 6s 生命：先等它退场，再证明 E 不会再弹第二条。
+    await sleep(6500);
+    const toastsBeforeLoop = await evaluate(
+      `[...document.querySelectorAll('.toast-text')].filter((el) => el.textContent.includes('快照重建')).length`,
+    );
+    service.dropSockets();
+    await sleep(500);
+    // 只推进 seq（filler 帧：客户端按契约 §7 忽略未知类型），不改正文 ——
+    // 这一场要证明的是游标，不是文本。
+    for (let index = 0; index < BACKLOG_DELTAS; index += 1) {
+      service.emit('e2e.filler', { index }, SESSION_ID);
+    }
+    await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 30000);
+    await sleep(4000); // 旧实现：4s 内至少再循环 3 次（退避 250/500/1000/2000ms）
+    const loopBuilds = service.resyncRequired - resyncBeforeLoop;
+    const loopSnapshots = service.snapshotFetches - snapshotsBeforeLoop;
+    runner.check(
+      'T822 ③ 无快照重建：resync.required 只出现一次（旧实现自循环）',
+      loopBuilds === 1,
+      `resyncRequired +${loopBuilds}（期望 1）`,
+    );
+    runner.check(
+      'T822 ③ 重建没有被静音跳过（快照读尝试过）',
+      loopSnapshots >= 1,
+      `snapshot 读 ${loopSnapshots} 次`,
+    );
+    runner.check(
+      'T822 ③ 重建后仍是已连接',
+      (await evaluate(`document.querySelector('.pill-label')?.textContent`)) === '已连接',
+    );
+    runner.check(
+      'T822 ③ 游标锚在服务端 latest（没有回到 0）',
+      (await seqNow()) === service.seq,
+      `UI ${await seqNow()} vs 服务端 ${service.seq}`,
+    );
+    const rebuildToasts = await evaluate(
+      `[...document.querySelectorAll('.toast-text')].filter((el) => el.textContent.includes('快照重建')).length`,
+    );
+    runner.check(
+      'T822 ③ 同一条重建提示 10 分钟内不再弹（B 弹过 1 条，E 此刻 0 条）',
+      toastsBeforeLoop === 0 && rebuildToasts === 0,
+      `before=${toastsBeforeLoop} during=${rebuildToasts}`,
+    );
+    log(
+      `· T822 ③ 日志：resync.required ×${loopBuilds}，snapshot 读 ×${loopSnapshots}，` +
+        `toast before=${toastsBeforeLoop} during=${rebuildToasts}`,
+    );
+    // E 之后正文是空的 ——「快照答不出来」的诚实状态，客户端不会凭空造行。
+    // 让快照恢复可用、再制造一次缺口，把正文按快照恢复回来，D 才能从一个
+    // 完整的状态开始比较（否则 D 量到的是 E 留下的空/半份转录）。
+    service.snapshotReadable = true;
+    service.dropSockets();
+    for (let index = 0; index < REPLAY_LIMIT + 40; index += 1) {
+      service.emit('e2e.filler', { restore: index }, SESSION_ID);
+    }
+    await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 30000);
+    const restored = await waitFor(
+      `document.querySelectorAll('.msg-assistant').length === ${service.messageOrder.length}`,
+      15000,
+    );
+    runner.check('T822 ③ 快照恢复可用后正文按快照回填（不是凭空造行）', Boolean(restored));
 
     // --- D. duplicate injection (the "no duplicated data" contract) --------
     // Everything below re-sends already-applied frames (at-least-once) and
@@ -443,7 +526,11 @@ async function main() {
     service.rotateStreaming();
     await service.burst(9100, 6);
     await waitFor(`document.querySelectorAll('.msg-assistant').length === 3`, 10000);
-    runner.check('快照前：3 条消息与文本长度正确', rowsMatchExpected(await readRows(), expectedLengths()), JSON.stringify(await readRows()));
+    runner.check(
+      '快照前：3 条消息与文本长度正确',
+      rowsMatchExpected(await readRows(), expectedLengths()),
+      `UI ${JSON.stringify(await readRows())} vs 期望 ${JSON.stringify(expectedLengths())}`,
+    );
 
     const resyncBefore = service.resyncRequired;
     service.dropSockets();

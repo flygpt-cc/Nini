@@ -5,15 +5,16 @@
  * 三个快捷项。顶栏的 ⚙ 因此改成一次真实的路由跳转（`/settings`）：深链直达、
  * 浏览器后退与「返回控制台」都由 router 负责，没有遮罩、没有 `aria-modal`。
  *
- * 左栏（`settings.railAria`）只有三个控件：
- *   1. 配对 —— 打开现有的配对 / 机器流程（`MachineSwitcher` → `RemoteSheet`），
- *      业务逻辑仍在 `ModeBadge` / `AppLayout`，这里只触发；
- *   2. 语言 —— 复用 `LangToggle`，就地切换、立即生效；
- *   3. 主题 —— 复用 `ThemeToggle`，就地切换、立即生效。
+ * T822 ② 信息架构（2026-12-13）：
  *
- * 内容区沿用原来的五个分区（外观 / 连接器 / 导入 / 身份 / 服务），代码整体从
- * `SettingsDialog` 搬过来，没有重写任何 daemon 交互；T655 的「本地保留期」也
- * 原样跟着搬（`settings-retention-row` 等 testid 不变）。
+ *   · 左栏三项只有**配对**触发流程；**语言 / 主题**只是跳到「外观」——同一个
+ *     设置在整页只渲染**一个**控件，rail 不再是第二套控件；
+ *   · `appearance` 只剩 主题 / 语言；本地保留期与本地容量搬进 `storage`；
+ *   · 说明文案每块一行，长解释收进默认折叠的 `ⓘ`（`SettingsInfo.tsx`）；
+ *   · 危险 / 低频（清空网页缓存 / 永久保留 / 清空主机清单 / 删除身份 / 重启服务
+ *     入口）集中在 `danger` 一屏，每条两步确认；其余分区只给**跳转**。
+ *
+ * 分区清单与 `?tab=` 解析在 `lib/settingsSections.ts`（纯函数，node 测试直接编）。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -40,31 +41,13 @@ import {
   type RetentionFallback,
   type RetentionValue,
 } from '../lib/retentionSetting';
+import { sectionFrom, SETTINGS_SECTIONS, type SettingsSection } from '../lib/settingsSections';
 import { useLang } from '../lib/useLang';
+import { browserCaches, clearWebCaches } from '../lib/webCache';
 import { useStore } from '../store/useStore';
 import { LangToggle } from './LangToggle';
+import { DangerAction, InfoHint } from './SettingsInfo';
 import { ThemeToggle } from './ThemeToggle';
-
-type Section = 'appearance' | 'connectors' | 'import' | 'identity' | 'service';
-
-interface SectionLink {
-  key: Section;
-  labelKey: string;
-}
-
-/** The five content sections, same order as the phone (T658: 两端一致). */
-const SECTIONS: readonly SectionLink[] = [
-  { key: 'appearance', labelKey: 'settings.tab.appearance' },
-  { key: 'connectors', labelKey: 'settings.tab.connectors' },
-  { key: 'import', labelKey: 'settings.tab.import' },
-  { key: 'identity', labelKey: 'settings.tab.identity' },
-  { key: 'service', labelKey: 'settings.tab.service' },
-];
-
-function sectionFrom(value: string | null): Section {
-  const found = SECTIONS.find((section) => section.key === value);
-  return found ? found.key : 'appearance';
-}
 
 interface McpServer {
   name: string;
@@ -106,7 +89,7 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   const [params] = useSearchParams();
   const mode = useStore((state) => state.mode);
   const transport = useStore((state) => state.transport);
-  const [section, setSection] = useState<Section>(() => sectionFrom(params.get('tab')));
+  const [section, setSection] = useState<SettingsSection>(() => sectionFrom(params.get('tab')));
   const [servers, setServers] = useState<McpServer[]>([]);
   const [configPath, setConfigPath] = useState('');
   const [configRaw, setConfigRaw] = useState('');
@@ -168,6 +151,19 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   // `?mock=1` is how the console boots without a daemon; the way back must
   // carry it or the guarded shell falls back to /connect.
   const homePath = mode === 'mock' ? '/?mock=1' : '/';
+  // 洞察页（重启服务的确认卡在那里）同样要带上 mock 参数。
+  const insightsPath = mode === 'mock' ? '/insights?mock=1' : '/insights';
+
+  /**
+   * T822 ② — 「清空网页缓存」: only the two caches this app owns (see
+   * `lib/webCache.ts` for the list and, just as important, what it leaves
+   * alone: the local transcript DB, preferences, the host registry).
+   */
+  const clearWebCache = useCallback(() => {
+    const { session, local } = browserCaches();
+    const result = clearWebCaches({ session, local });
+    setNotice({ ok: true, text: t('settings.danger.cacheDone', { count: result.cleared }) });
+  }, []);
 
   const request = useCallback(
     async (method: string, path: string, body?: unknown): Promise<unknown> => {
@@ -504,8 +500,9 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
       </header>
 
       <div className="settings-layout">
-        {/* Left rail: exactly three shortcuts (配对 / 语言 / 主题). The five
-            content sections live in the content column, never in this rail. */}
+        {/* Left rail: exactly three entries. 配对 triggers the existing machine
+            flow; 语言 / 主题 only **jump** to 外观 (T822 ②) — the control itself
+            renders once, in the section. */}
         <nav className="settings-rail" aria-label={t('settings.railAria')} data-testid="settings-rail">
           <button
             type="button"
@@ -520,29 +517,41 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
             <span className="settings-quick-label">{t('settings.quick.pairing')}</span>
             <span className="settings-quick-hint">{t('settings.quick.pairingHint')}</span>
           </button>
-          <div className="settings-quick" data-testid="settings-quick-language">
+          <button
+            type="button"
+            className="settings-quick settings-quick-button"
+            data-testid="settings-quick-language"
+            title={t('settings.quick.jumpHint')}
+            onClick={() => setSection('appearance')}
+          >
             <span className="settings-quick-head">
               <span className="settings-quick-glyph" aria-hidden="true">
                 文
               </span>
               <span className="settings-quick-label">{t('settings.quick.language')}</span>
             </span>
-            <LangToggle />
-          </div>
-          <div className="settings-quick" data-testid="settings-quick-theme">
+            <span className="settings-quick-hint">{t('settings.quick.jumpHint')}</span>
+          </button>
+          <button
+            type="button"
+            className="settings-quick settings-quick-button"
+            data-testid="settings-quick-theme"
+            title={t('settings.quick.jumpHint')}
+            onClick={() => setSection('appearance')}
+          >
             <span className="settings-quick-head">
               <span className="settings-quick-glyph" aria-hidden="true">
                 ◐
               </span>
               <span className="settings-quick-label">{t('settings.quick.theme')}</span>
             </span>
-            <ThemeToggle />
-          </div>
+            <span className="settings-quick-hint">{t('settings.quick.jumpHint')}</span>
+          </button>
         </nav>
 
         <section className="settings-content" aria-label={t('settings.title')}>
           <div className="settings-sections" role="tablist">
-            {SECTIONS.map((item) => {
+            {SETTINGS_SECTIONS.map((item) => {
               const active = item.key === section;
               return (
                 <button
@@ -569,24 +578,47 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
           <div className="settings-body" data-testid={`settings-section-${section}`}>
             {section === 'appearance' && (
               <div className="connectors-body">
+                {/* T822 ② — 外观只有 主题 / 语言。存储类不在这里。 */}
                 <div className="settings-row">
                   <div className="settings-row-text">
                     <span className="settings-row-label">{t('settings.appearance.theme')}</span>
-                    <span className="muted small">{t('settings.appearance.themeHint')}</span>
+                    <InfoHint
+                      summary={t('settings.appearance.themeHint')}
+                      detail={t('settings.appearance.themeDetail')}
+                      moreLabel={t('settings.info.more')}
+                      testId="appearance-theme"
+                    />
                   </div>
                   <ThemeToggle />
                 </div>
                 <div className="settings-row">
                   <div className="settings-row-text">
                     <span className="settings-row-label">{t('settings.appearance.language')}</span>
-                    <span className="muted small">{t('settings.appearance.languageHint')}</span>
+                    <InfoHint
+                      summary={t('settings.appearance.languageHint')}
+                      detail={t('settings.appearance.languageDetail')}
+                      moreLabel={t('settings.info.more')}
+                      testId="appearance-language"
+                    />
                   </div>
                   <LangToggle />
                 </div>
+              </div>
+            )}
+
+            {section === 'storage' && (
+              <div className="connectors-body">
+                {/* T655 / T677 — 本地保留期与本地容量。控件与 testid 原样搬来；
+                    永久保留的开关在「危险操作」里（同一项只渲染一个控件）。 */}
                 <div className="settings-row" data-testid="settings-retention-row">
                   <div className="settings-row-text">
                     <span className="settings-row-label">{t('settings.localRetention.title')}</span>
-                    <span className="muted small">{t('settings.localRetention.hint')}</span>
+                    <InfoHint
+                      summary={t('settings.localRetention.summary')}
+                      detail={t('settings.localRetention.hint')}
+                      moreLabel={t('settings.info.more')}
+                      testId="retention-info"
+                    />
                     {retention.fallback === 'invalid' && (
                       <span className="settings-inline-note is-warn">
                         {t('settings.localRetention.invalidFallback', {
@@ -599,7 +631,15 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                     )}
                     {retention.value === 'permanent' && (
                       <span className="settings-inline-note">
-                        {t('settings.localRetention.permanentHint')}
+                        {t('settings.localRetention.permanentOn')}{' '}
+                        <button
+                          type="button"
+                          className="settings-link-btn"
+                          data-testid="retention-permanent-jump"
+                          onClick={() => setSection('danger')}
+                        >
+                          {t('settings.localRetention.permanentJump')}
+                        </button>
                       </span>
                     )}
                     {retentionError && (
@@ -638,27 +678,17 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                         void applyRetention(retention.draft);
                       }}
                     />
-                    <label className="settings-retention-permanent">
-                      <input
-                        type="checkbox"
-                        checked={retention.value === 'permanent'}
-                        data-testid="retention-permanent"
-                        onChange={(event) => {
-                          void applyRetention(
-                            event.target.checked
-                              ? RETENTION_PERMANENT
-                              : retention.draft.trim() || RETENTION_DEFAULT_MONTHS,
-                          );
-                        }}
-                      />
-                      <span>{t('settings.localRetention.permanent')}</span>
-                    </label>
                   </div>
                 </div>
                 <div className="settings-row" data-testid="settings-cache-cap">
                   <div className="settings-row-text">
                     <span className="settings-row-label">{t('settings.localCache.title')}</span>
-                    <span className="muted small">{t('settings.localCache.hint')}</span>
+                    <InfoHint
+                      summary={t('settings.localCache.summary')}
+                      detail={t('settings.localCache.hint')}
+                      moreLabel={t('settings.info.more')}
+                      testId="cache-info"
+                    />
                     {cacheCap.fallback === 'invalid' && (
                       <span className="settings-inline-note is-warn">
                         {t('settings.localCache.invalidFallback', { mib: cacheCap.value })}
@@ -928,14 +958,15 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
 
                   <p className="muted small">{t('settings.hosts.removeHint')}</p>
                   <div className="modal-actions">
+                    {/* T822 ② — 清空清单的**控件**在「危险操作」里（两步确认）；
+                        这里只给跳转，不再是第二个按钮。 */}
                     <button
                       type="button"
                       className="btn small ghost"
-                      data-testid="hosts-clear"
-                      disabled={hostBusy}
-                      onClick={() => void clearHostRows()}
+                      data-testid="hosts-clear-jump"
+                      onClick={() => setSection('danger')}
                     >
-                      {t('settings.hosts.clear')}
+                      {t('settings.hosts.clear')} →
                     </button>
                   </div>
                   <p className="muted small">{t('settings.hosts.clearHint')}</p>
@@ -1210,20 +1241,109 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                   </ul>
                 )}
                 <div className="modal-actions">
+                  {/* T822 ② — 重启服务的唯一控件是 `/insights` 的确认卡（它已经有
+                      二次确认、正在重启的状态与 409 处理）。设置页只给**跳转**，
+                      同一项不出现第二个控件。 */}
                   <button
                     type="button"
                     className="btn small ghost"
-                    disabled={busy}
-                    onClick={() => {
-                      if (window.confirm(t('connectors.service.restartConfirm'))) {
-                        void run(async () => {
-                          await request('POST', '/api/service/restart', { wait: false });
-                          setNotice({ ok: true, text: t('connectors.service.restarting') });
-                        });
-                      }
-                    }}
+                    data-testid="service-restart-jump"
+                    onClick={() => navigate(insightsPath)}
                   >
-                    {t('connectors.service.restart')}
+                    {t('settings.danger.restart')} →
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {section === 'danger' && (
+              <div className="connectors-body" data-testid="settings-danger">
+                <h3 data-testid="settings-danger-title">{t('settings.danger.title')}</h3>
+                <p className="muted small" data-testid="settings-danger-intro">
+                  {t('settings.danger.intro')}
+                </p>
+                <DangerAction
+                  testId="settings-cache-clear"
+                  label={t('settings.danger.cache')}
+                  hint={t('settings.danger.cacheHint')}
+                  actionLabel={t('settings.danger.cache')}
+                  confirmLabel={t('settings.danger.confirm')}
+                  cancelLabel={t('settings.danger.cancel')}
+                  confirmQuestion={t('settings.danger.cacheConfirm')}
+                  onConfirm={clearWebCache}
+                />
+                <DangerAction
+                  testId="settings-retention-permanent"
+                  label={t('settings.localRetention.permanent')}
+                  hint={t('settings.danger.permanentHint')}
+                  actionLabel={
+                    retention.value === 'permanent'
+                      ? t('settings.danger.permanentOff')
+                      : t('settings.danger.permanentOn')
+                  }
+                  confirmLabel={t('settings.danger.confirm')}
+                  cancelLabel={t('settings.danger.cancel')}
+                  confirmQuestion={
+                    retention.value === 'permanent'
+                      ? t('settings.danger.permanentOff')
+                      : t('settings.danger.permanentOn')
+                  }
+                  busy={busy}
+                  onConfirm={() => {
+                    void applyRetention(
+                      retention.value === 'permanent'
+                        ? retention.draft.trim() || RETENTION_DEFAULT_MONTHS
+                        : RETENTION_PERMANENT,
+                    );
+                  }}
+                />
+                <DangerAction
+                  testId="settings-hosts-clear"
+                  label={t('settings.danger.hosts')}
+                  hint={t('settings.danger.hostsHint')}
+                  actionLabel={t('settings.danger.hosts')}
+                  confirmLabel={t('settings.danger.confirm')}
+                  cancelLabel={t('settings.danger.cancel')}
+                  confirmQuestion={t('settings.danger.hostsConfirm')}
+                  busy={hostBusy}
+                  onConfirm={() => {
+                    void clearHostRows();
+                  }}
+                />
+                <DangerAction
+                  testId="settings-identity-delete"
+                  label={t('settings.danger.identity')}
+                  hint={t('settings.danger.identityHint')}
+                  actionLabel={t('settings.danger.identity')}
+                  confirmLabel={t('settings.danger.confirm')}
+                  cancelLabel={t('settings.danger.cancel')}
+                  confirmQuestion={t('settings.danger.identityConfirm')}
+                  busy={busy}
+                  onConfirm={() => {
+                    void run(async () => {
+                      for (const name of ['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md']) {
+                        await request('PUT', '/api/identity', { file: name, content: '' });
+                      }
+                      setIdentityFiles({});
+                      setIdentityDraft('');
+                      setNotice({ ok: true, text: t('settings.danger.identityDone') });
+                    });
+                  }}
+                />
+                <div className="settings-row settings-danger-row" data-testid="settings-restart">
+                  <div className="settings-row-text">
+                    <span className="settings-row-label">{t('settings.danger.restart')}</span>
+                    <span className="settings-danger-hint muted small">
+                      {t('settings.danger.restartHint')}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn small ghost"
+                    data-testid="settings-restart-jump"
+                    onClick={() => navigate(insightsPath)}
+                  >
+                    {t('settings.danger.restart')} →
                   </button>
                 </div>
               </div>

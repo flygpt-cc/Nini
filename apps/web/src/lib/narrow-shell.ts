@@ -15,7 +15,8 @@
  *   2. `nextScreenOnSessionChange()` —— 只处理「一条会话都不剩了」：删掉最后一条
  *      时回到列表屏，不把空白对话钉在屏幕上。进对话屏永远是显式动作
  *      （`SessionList.onPick`：点行 / 本地搜索选中 / 新建成功），不靠 id 变化抢屏。
- *      落地在**对话屏**：窄屏打开就是会话（与改动前一致），`‹ 会话` 进列表。
+ *      落地在**列表屏**（T822 ①）：窄屏打开就是会话列表，`‹ 会话` 是对话屏里
+ *      回列表的入口。商店水合恢复了 `activeSessionId` 也不进对话屏。
  *   3. `narrowConnectionName()` —— 顶栏里的「连接名」：中继给机器名、直连给 host、
  *      本机窗口给项目名、其余（浏览器 / mock）给 daemon 名。永远只有一行、可截断。
  *
@@ -28,6 +29,27 @@ import { NARROW_QUERY } from './bottom-tabs';
 import { projectBasename } from './mode';
 
 export type NarrowScreen = 'list' | 'chat';
+
+/**
+ * The two screens, list first (the landing order). Exported so the test and the
+ * shell read the same list instead of re-typing `'list' | 'chat'` everywhere.
+ */
+export const NARROW_SCREENS: readonly NarrowScreen[] = ['list', 'chat'];
+
+/**
+ * T822 ① — where a narrow window **lands**.
+ *
+ * 窄屏首屏与「宽 → 窄拖拽」都落在**会话列表**：手机 App 的 `screen` 栈也是这样，
+ * 打开 App 先看到会话，不是上一次那条对话。
+ *
+ * 这**不是**靠 `nextScreenOnSessionChange()` 做到的 —— 那个函数只处理「删空回
+ * 列表」，水合时 `activeSessionId` 从 `null` 变成一条 id 时它保持 `current`。
+ * 所以初值本身必须是 `list`：否则商店一恢复选中，首屏就是对话屏。
+ *
+ * `/settings`、`/insights` 不受影响：它们是整页视图，`screenForView()` 把它们
+ * 映射到对话栏渲染，「窄屏落在哪一屏」改变不了它们的位置。
+ */
+export const INITIAL_NARROW_SCREEN: NarrowScreen = 'list';
 
 /** The three top-level surfaces the bottom bar switches between. */
 type TabName = 'chat' | 'entertainment' | 'creation';

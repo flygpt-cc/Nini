@@ -363,11 +363,20 @@ async function bootConsole(page, base, theme) {
 }
 
 /**
- * T661 — 390px is a **two-screen stack**, not a drawer: the console lands on the
- * conversation and the list is the other screen. `‹ 会话` (`chat-back`) is the
- * product's own way to it; sliding a 86vw panel in no longer exists.
+ * T661 / T822 ① — 390px is a **two-screen stack**, not a drawer. The console now
+ * *lands* on the list (a narrow window opens onto 会话列表, like the phone app);
+ * tapping a row is the explicit action that opens the conversation, and
+ * `‹ 会话` (`chat-back`) is the product's own way back. Sliding an 86vw panel in
+ * no longer exists.
+ *
+ * Idempotent on purpose: callers that just need "the list in front" (row-action
+ * scenarios) must keep working whichever screen the boot landed on.
  */
 async function showList(page) {
+  if (await page.evaluate(`(${screenOf}) === 'list'`)) {
+    await sleep(150);
+    return;
+  }
   const back = await page.waitFor(`!!document.querySelector('[data-testid="chat-back"]')`, 5000);
   if (!back) throw new Error('窄屏对话屏没有「‹ 会话」');
   await page.evaluate(clickExpression('[data-testid="chat-back"]'));
@@ -395,38 +404,65 @@ async function phoneScenario({ runner, page, base, service }) {
   await setViewport(page, 390, 844, true);
   await bootConsole(page, base, 'dark');
 
-  // --- landing: 对话屏在前面，列表屏只是被藏起来（整宽，不是离屏的抽屉）
+  // --- landing: T822 ① 列表屏在前面，对话屏只是被藏起来（整宽，不是离屏的抽屉）
   const landing = await evaluate(`(() => {
     const sessions = document.querySelector('.sessions');
     const rect = sessions?.getBoundingClientRect();
     const style = sessions ? getComputedStyle(sessions) : null;
+    const chat = document.querySelector('.chat-col');
     const backdrop = document.querySelector('.drawer-backdrop');
     return {
       screen: ${screenOf},
       rect: rect ? { left: rect.left, right: rect.right, w: rect.width } : null,
       visibility: style?.visibility ?? '',
       transform: style?.transform ?? '',
+      chatVisibility: chat ? getComputedStyle(chat).visibility : 'missing',
       backdrop: backdrop ? getComputedStyle(backdrop).display : 'missing',
-      chatBack: Boolean(document.querySelector('[data-testid="chat-back"]')),
+      chatBackVisible: (() => {
+        const el = document.querySelector('[data-testid="chat-back"]');
+        return el ? getComputedStyle(el).visibility !== 'hidden' : false;
+      })(),
       topbar: Boolean(document.querySelector('[data-testid="narrow-topbar"]')),
+      tabs: Boolean(document.querySelector('.bottom-tabs')),
     };
   })()`);
   runner.check(
-    '390 落地在对话屏：列表整宽但不显示（无离屏抽屉、无遮罩）',
-    landing.screen === 'chat' &&
+    '390 落地在列表屏：列表整宽可见、对话屏被藏起（无离屏抽屉、无遮罩）',
+    landing.screen === 'list' &&
       Boolean(landing.rect) &&
       Math.round(landing.rect.w) === width &&
       landing.rect.left === 0 &&
-      landing.visibility === 'hidden' &&
+      Math.round(landing.rect.right) === width &&
+      landing.visibility === 'visible' &&
       landing.transform === 'none' &&
-      landing.backdrop === 'none' &&
-      landing.topbar === false,
+      landing.chatVisibility === 'hidden' &&
+      landing.backdrop === 'none',
     JSON.stringify(landing),
   );
   runner.check(
-    '390 对话屏头部有「‹ 会话」入口',
-    landing.chatBack === true,
+    '390 列表屏有外壳（顶栏 + 底栏）；对话屏自己的「‹ 会话」不可见',
+    landing.topbar === true && landing.tabs === true && landing.chatBackVisible === false,
     JSON.stringify(landing),
+  );
+
+  await shoot(page, 'drawer-390-list-landing.png');
+
+  // --- 进对话屏是**显式动作**：点一行
+  await evaluate(clickExpression('.session-item'));
+  const enteredChat = await page.waitFor(
+    `(${screenOf}) === 'chat' && getComputedStyle(document.querySelector('.chat-col')).visibility === 'visible'`,
+    3000,
+  );
+  runner.check(
+    '390 点一行 → 对话屏（显式动作，外壳收起）',
+    Boolean(enteredChat) &&
+      (await evaluate(`!document.querySelector('[data-testid="narrow-topbar"]')`)) === true,
+  );
+  runner.check(
+    '390 对话屏头部有「‹ 会话」入口（可见）',
+    (await evaluate(
+      `(() => { const el = document.querySelector('[data-testid="chat-back"]'); return !!el && getComputedStyle(el).visibility !== 'hidden'; })()`,
+    )) === true,
   );
 
   await shoot(page, 'drawer-390-closed.png');
@@ -483,10 +519,13 @@ async function phoneScenario({ runner, page, base, service }) {
       ).length,
     };
   })()`);
+  // T711 从 ⋯ 里搬出「收藏」并给了它自己的槽位：现在的清单是五项（与
+  // `NARROW_BAR_SLOTS` / `narrow-shell.test.mjs` 同一份真值）。
   runner.check(
-    '390 列表页顶栏 = 状态 / 连接名 / ⋯ / ⚙（四项，顺序固定）',
+    '390 列表页顶栏 = 状态 / 连接名 / ★收藏 / ⋯ / ⚙（五项，顺序固定）',
     Boolean(bar) &&
-      JSON.stringify(bar.slots) === JSON.stringify(['status', 'connection', 'more', 'settings']),
+      JSON.stringify(bar.slots) ===
+        JSON.stringify(['status', 'connection', 'favorites', 'more', 'settings']),
     JSON.stringify(bar),
   );
   runner.check(

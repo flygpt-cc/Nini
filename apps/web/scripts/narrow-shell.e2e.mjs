@@ -11,7 +11,8 @@
  *
  * 窄屏（390×844）断言：
  *   · 外壳（顶栏 + 底部三 tab）只在**列表页**出现：对话 / 娱乐 / 创作；
- *     落地是对话页（详情），顶栏与底栏都**不渲染**，返回靠会话头部的 `‹ 会话`；
+ *     2026-12-13 产品口径变更：窄屏落地是**列表页**（外壳在）；点一行进对话页
+ *     （详情），顶栏与底栏都**不渲染**，返回靠会话头部的 `‹ 会话`；
  *   · 列表页：`.sessions` 整宽（= 视口宽），`.chat-col` 仍在 DOM 里但不可见
  *     （隐藏而非卸载 —— 这是「返回后滚动位置还在」的实现方式）；
  *   · 点一行 → 对话页：`.chat-col` 整宽（= 视口宽，不是半屏），`.sessions` 被藏起来，
@@ -150,10 +151,13 @@ async function freezeClock(page) {
 }
 
 async function waitNarrow(page) {
-  // 落地是对话页（详情）：它没有顶栏，所以等的是会话头部 + 列表（列表在 DOM 里，
-  // 只是被藏起来）。
-  await page.waitFor(`!!document.querySelector('.chat-col') && !!document.querySelector('.session-item')`, 20000);
-  await page.waitFor(`!!document.querySelector('[data-testid="chat-back"]')`, 15000);
+  // 2026-12-13 产品口径变更：窄屏首屏落地**列表**（T822 ①），所以等的是列表页
+  // 外壳 + 已经渲染出来的行；对话屏仍在 DOM 里，只是被藏起来。
+  await page.waitFor(
+    `!!document.querySelector('.chat-col') && !!document.querySelector('[data-testid="session-scroll"] .session-item')`,
+    20000,
+  );
+  await page.waitFor(`!!document.querySelector('[data-testid="narrow-topbar"]')`, 15000);
   await sleep(350);
 }
 
@@ -188,7 +192,46 @@ async function narrowScenario({ runner, cdp, base }) {
     })(),
   }))()`;
 
-  // ------------------------------------------- 落地：对话页（详情，没有外壳）
+  // -------------------- 落地：列表页（2026-12-13 产品口径变更：窄屏首屏落地列表）
+  // T822 ①：窄屏打开就是会话列表，进对话必须是显式动作（点行 / 本地搜索 /
+  // 新建成功）。这一段验「落地」，下一段点一行验「对话页（详情）」。
+  runner.check(
+    '窄屏落地：列表页有外壳（顶栏 + 底部 tab 都在且可见）',
+    JSON.stringify(await page.evaluate(chrome)) ===
+      JSON.stringify({ bar: true, tabs: true, barVisible: true, tabsVisible: true }),
+    JSON.stringify(await page.evaluate(chrome)),
+  );
+  runner.check(
+    '窄屏落地：列表可见、对话屏只是被藏起来（仍在 DOM 里）',
+    (await page.evaluate(visibleExpr('.sessions'))) === true &&
+      (await page.evaluate(`getComputedStyle(document.querySelector('.chat-col')).visibility`)) ===
+        'hidden',
+  );
+  const innerWidth = await page.evaluate('window.innerWidth');
+  const listLanding = await page.evaluate(rectExpr('.sessions'));
+  runner.check(
+    '窄屏落地：会话列表整宽（= 视口宽，不是 86vw 抽屉）',
+    Boolean(listLanding) && close(listLanding.w, innerWidth) && close(listLanding.left, 0),
+    JSON.stringify(listLanding),
+  );
+  runner.check(
+    // 2026-12-13 产品口径变更：窄屏首屏落地列表 —— 列表页没有「返回」，
+    // 对话屏自己的 `‹ 会话` 此刻只是被藏起来。
+    '窄屏落地：对话屏自己的 `‹ 会话` 不可见（列表页没有返回）',
+    (await page.evaluate(`(() => {
+      const el = document.querySelector('[data-testid="chat-back"]');
+      return !el || getComputedStyle(el).visibility === 'hidden';
+    })()`)) === true,
+  );
+
+  // --------------------------- 显式动作进对话：点一行 → 对话页（详情，没有外壳）
+  await page.evaluate(clickExpression('.session-item'));
+  await must(
+    '窄屏：点一行 → 对话页（显式动作）',
+    `getComputedStyle(document.querySelector('.chat-col')).visibility === 'visible'
+     && getComputedStyle(document.querySelector('.sessions')).visibility === 'hidden'`,
+    5000,
+  );
   runner.check(
     '窄屏对话页（详情）：顶栏与底部 tab 都不渲染（不在 DOM 里）',
     JSON.stringify(await page.evaluate(chrome)) ===
@@ -199,7 +242,6 @@ async function narrowScenario({ runner, cdp, base }) {
     '窄屏对话页：桌面 .topbar 也收起（没有第二条顶栏）',
     !(await page.evaluate(visibleExpr('.topbar'))),
   );
-  const innerWidth = await page.evaluate('window.innerWidth');
   const chatLanding = await page.evaluate(rectExpr('.chat-col'));
   runner.check(
     '窄屏对话页：整屏（= 视口宽，也不是半屏）',
@@ -311,9 +353,11 @@ async function narrowScenario({ runner, cdp, base }) {
       (await page.evaluate(visibleExpr('.bottom-tabs'))),
   );
   await page.evaluate(clickExpression('[data-testid="bottom-tab-creation"]'));
+  // T775（2026-12-12）起创作 tab 是真实首页，`.tab-blank` 空态面板已随组件删除；
+  // 这里验的仍是同一件事「创作 tab 能打开」，目标换成当前组件（不是放宽断言）。
   await must(
-    '窄屏创作页：空态出现',
-    `!!document.querySelector('[data-testid="tab-blank"][data-tab="creation"]')`,
+    '窄屏创作页：首页出现（T775 起取代空态面板）',
+    `!!document.querySelector('[data-testid="creation-home"]')`,
     4000,
   );
   runner.check(

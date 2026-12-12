@@ -452,13 +452,16 @@ test('D1. 设置面板有「本地保留期」入口，UI 把 <3 的拒绝文案
   assert.match(dialog, /data-testid="settings-retention-row"/, '设置里有这一项');
   assert.match(dialog, /data-testid="retention-months"/, '月份输入');
   assert.match(dialog, /min=\{RETENTION_MIN_MONTHS\}/, '输入框下限 = 3');
-  assert.match(dialog, /data-testid="retention-permanent"/, '永久保留开关');
+  // T822 ② — 永久保留的**开关**搬进了「危险操作」（同一项只渲染一个控件），
+  // 存储页只留状态与跳转；两步确认由 `DangerAction` 提供。
+  assert.match(dialog, /testId="settings-retention-permanent"/, '永久保留开关在危险操作里');
+  assert.match(dialog, /data-testid="retention-permanent-jump"/, '存储页只给跳转');
   assert.match(
     dialog,
     /settings\.localRetention\.belowMin/,
     '拒绝时用点名下限的文案（UI 层校验）',
   );
-  assert.match(dialog, /settings\.localRetention\.permanentHint/, 'permanent 说明体积上限仍生效');
+  assert.match(dialog, /settings\.danger\.permanentHint/, 'permanent 说明体积上限仍生效');
   // UI 的保存入口就是那个会拒绝的 store action（不是直接把 1 写成 3）。
   assert.match(dialog, /setLocalRetention\(/);
 });

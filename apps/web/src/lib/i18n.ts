@@ -5655,6 +5655,16 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '立即切换',
     en: 'Switches instantly',
   },
+  // T822 ② — 左栏的语言 / 主题现在只是**跳转**，控件本身在「外观」里只渲染一次。
+  'settings.quick.jumpHint': {
+    zh: '在「外观」里',
+    en: 'In Appearance',
+  },
+  // T822 ② — 长解释的展开按钮（默认折叠）。
+  'settings.info.more': {
+    zh: '详细说明',
+    en: 'Details',
+  },
   'settings.lang.zh': {
     zh: '中文',
     en: '中文',
@@ -5666,6 +5676,10 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.tab.appearance': {
     zh: '外观',
     en: 'Appearance',
+  },
+  'settings.tab.storage': {
+    zh: '存储',
+    en: 'Storage',
   },
   'settings.tab.connectors': {
     zh: '连接器',
@@ -5683,6 +5697,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '服务',
     en: 'Service',
   },
+  'settings.tab.danger': {
+    zh: '危险操作',
+    en: 'Danger zone',
+  },
   'settings.appearance.theme': {
     zh: '主题',
     en: 'Theme',
@@ -5690,6 +5708,10 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.appearance.themeHint': {
     zh: '跟随系统 / 浅色 / 深色',
     en: 'System / light / dark',
+  },
+  'settings.appearance.themeDetail': {
+    zh: '「跟随系统」会随操作系统的外观切换；选择浅色或深色后固定不变。主题只影响这个浏览器窗口。',
+    en: 'Following the system flips with the OS appearance; choosing light or dark pins it. The theme is local to this browser window.',
   },
   'settings.appearance.language': {
     zh: '语言',
@@ -5699,9 +5721,17 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '界面语言，立即生效',
     en: 'UI language, applied immediately',
   },
+  'settings.appearance.languageDetail': {
+    zh: '只影响控制台界面的文案；会话内容、模型输出与工作区文件不会被翻译。选择会记住，下次打开直接生效。',
+    en: 'Only the console UI copy changes; session text, model output and workspace files are never translated. The pick is remembered for the next visit.',
+  },
   'settings.localRetention.title': {
     zh: '本地保留期',
     en: 'Local retention',
+  },
+  'settings.localRetention.summary': {
+    zh: '超过期限的正文从本机清理',
+    en: 'Bodies past the window are evicted locally',
   },
   'settings.localRetention.hint': {
     zh: '超过此期限未打开的会话正文会从本机清理（重开时重新同步）；已删除数据的墓碑另行按 7 天清理，不受此设置影响',
@@ -5714,6 +5744,15 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.localRetention.permanentHint': {
     zh: '不按时间清理会话正文；本地体积上限仍然生效',
     en: 'Never evict by age; the local size cap still applies',
+  },
+  // T822 ② — 永久保留的开关在「危险操作」里；存储页只显示状态与跳转。
+  'settings.localRetention.permanentOn': {
+    zh: '永久保留已开启（不按时间清理）。',
+    en: 'Permanent retention is on (nothing is evicted by age).',
+  },
+  'settings.localRetention.permanentJump': {
+    zh: '在「危险操作」里关闭',
+    en: 'Turn it off in the danger zone',
   },
   'settings.localRetention.belowMin': {
     zh: '本地保留期不能少于 {min} 个月',
@@ -5730,6 +5769,10 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.localCache.title': {
     zh: '本地容量',
     en: 'Local cache size',
+  },
+  'settings.localCache.summary': {
+    zh: '本机缓存占用上限',
+    en: 'Cap on this device’s cached transcript',
   },
   'settings.localCache.hint': {
     zh: '本机缓存占用上限：默认 1024 MiB（1 GiB），最小 256 MiB，不设上限；超过上限的旧正文会被清理（重开时重新同步）',
@@ -5758,6 +5801,87 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.localCache.saved': {
     zh: '已保存，立即生效',
     en: 'Saved; applies immediately',
+  },
+  // T822 ② — 「危险操作」一屏：五项集中在这里，每条两步确认（第一下只 arm）。
+  'settings.danger.title': {
+    zh: '危险操作',
+    en: 'Danger zone',
+  },
+  'settings.danger.intro': {
+    zh: '这些操作不常用，且无法撤销或会话会短暂中断；每一条都需要再确认一次。',
+    en: 'These are rare and cannot be undone (or briefly interrupt the session); each one asks for a second confirmation.',
+  },
+  'settings.danger.cache': {
+    zh: '清空网页缓存',
+    en: 'Clear web cache',
+  },
+  'settings.danger.cacheHint': {
+    zh: '清掉本页的列表快照与收藏缓存；不动本地会话正文、设置与主机清单',
+    en: 'Drops this page’s list snapshot and favourites cache; local transcripts, settings and hosts stay',
+  },
+  'settings.danger.cacheConfirm': {
+    zh: '确认清空网页缓存？',
+    en: 'Clear the web cache?',
+  },
+  'settings.danger.cacheDone': {
+    zh: '已清空网页缓存（{count} 项）',
+    en: 'Web cache cleared ({count} entries)',
+  },
+  'settings.danger.permanentOn': {
+    zh: '开启永久保留',
+    en: 'Keep transcripts forever',
+  },
+  'settings.danger.permanentOff': {
+    zh: '关闭永久保留',
+    en: 'Stop keeping forever',
+  },
+  'settings.danger.permanentHint': {
+    zh: '开启后不按时间清理正文；本地容量上限仍然生效，磁盘会持续增长',
+    en: 'Nothing is evicted by age; the size cap still applies and the disk keeps growing',
+  },
+  'settings.danger.hosts': {
+    zh: '清空主机清单',
+    en: 'Clear host list',
+  },
+  'settings.danger.hostsHint': {
+    zh: '只清空**本窗口**记住的机器，不影响远端凭据',
+    en: 'Only the machines this window remembered; remote credentials are untouched',
+  },
+  'settings.danger.hostsConfirm': {
+    zh: '确认清空主机清单？',
+    en: 'Clear the host list?',
+  },
+  'settings.danger.identity': {
+    zh: '删除身份',
+    en: 'Delete identity',
+  },
+  'settings.danger.identityHint': {
+    zh: '清空 IDENTITY / SOUL / USER / MEMORY 四个文件的内容，不可撤销',
+    en: 'Empties IDENTITY / SOUL / USER / MEMORY; this cannot be undone',
+  },
+  'settings.danger.identityConfirm': {
+    zh: '确认删除身份？',
+    en: 'Delete the identity files?',
+  },
+  'settings.danger.identityDone': {
+    zh: '身份文件已清空',
+    en: 'Identity files emptied',
+  },
+  'settings.danger.restart': {
+    zh: '重启服务',
+    en: 'Restart service',
+  },
+  'settings.danger.restartHint': {
+    zh: '在「洞察」页的守卫卡片里执行（那里有断连提示与重启状态）',
+    en: 'Runs from the guarded card on the Insights page (it shows the disconnect and restart state)',
+  },
+  'settings.danger.confirm': {
+    zh: '确认执行',
+    en: 'Confirm',
+  },
+  'settings.danger.cancel': {
+    zh: '取消',
+    en: 'Cancel',
   },
   'connectors.short': {
     zh: '连接器',

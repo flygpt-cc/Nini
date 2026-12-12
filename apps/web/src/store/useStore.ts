@@ -167,7 +167,9 @@ import {
   clearSessionSnapshot,
   loadSessionSnapshot,
   saveSessionSnapshot,
+  sessionSnapshotScope,
 } from '../lib/sessionSnapshot';
+import { resyncNotice } from '../lib/resyncNotice';
 import { publishShadowFrame } from '../lib/shadowTap';
 import { useLoopStore } from './loop';
 import {
@@ -938,7 +940,15 @@ export interface WebStore extends DataState {
   expandQuestion(id: string): void;
 
   handleEvent(event: NiniEvent): void;
-  resync(): Promise<void>;
+  /**
+   * Rebuild the local state from a snapshot after `resync.required`.
+   *
+   * `options.since` is the seq the service **announced** as its newest
+   * (`data.latest`): the resume cursor is anchored on it when the rebuild has no
+   * snapshot to trust (T822 ③). Omitted ⇒ the cursor still never falls back to
+   * `0` (see the anchor rule inside).
+   */
+  resync(options?: { since?: number | null }): Promise<void>;
 
   notify(text: string, kind?: ToastKind, href?: string): void;
   dismissToast(id: number): void;
@@ -1261,23 +1271,45 @@ function warnLocalWriteOnce(writer: object, error: unknown, where = 'write'): vo
  */
 function persistSessionSnapshot(state: {
   scope: string | null;
+  selectedProject: string | null;
+  agentFilter: string | null;
   sessions: Record<string, Session>;
   sessionOrder: string[];
   pinnedIds: string[];
 }): void {
-  if (!state.scope) return;
+  const key = sessionSnapshotKeyOf(state);
+  if (!key) return;
   const rows = state.sessionOrder
     .map((id) => state.sessions[id])
     .filter((row): row is Session => Boolean(row));
   if (rows.length === 0) {
-    clearSessionSnapshot(state.scope);
+    clearSessionSnapshot(key);
     return;
   }
-  saveSessionSnapshot(state.scope, {
+  saveSessionSnapshot(key, {
     sessions: rows,
     pinnedIds: state.pinnedIds,
     order: state.sessionOrder,
   });
+}
+
+/**
+ * T822 ④ — the snapshot key of the list currently in the store: connection ×
+ * the `(project, agent)` pair the stored preferences name.
+ *
+ * 用**偏好**（`selectedProject` / `agentFilter`），不用「有效过滤」：`agent` 的
+ * 有效值要等 `/api/agents` 落地才知道（默认主引擎），而冷启动必须在**第一个
+ * 请求之前**读快照。偏好是同一个写入者写、同一个读取者读，所以 save 与 load
+ * 天然算出同一个 key（T700 的同 scope 命中靠这条）。多 agent 的默认主引擎在
+ * `loadAgents()` 里已经落盘（`writeAgentFilter`），下一次冷启动读到的是同一个值。
+ */
+function sessionSnapshotKeyOf(state: {
+  scope: string | null;
+  selectedProject: string | null;
+  agentFilter: string | null;
+}): string | null {
+  if (!state.scope) return null;
+  return sessionSnapshotScope(state.scope, state.selectedProject, state.agentFilter);
 }
 
 /**
@@ -1768,6 +1800,17 @@ export const useStore = create<WebStore>()((set, get) => {
   let resyncing = false;
   /** Timestamps of recent rebuilds; a service that keeps demanding one gets backed off. */
   let resyncStamps: number[] = [];
+  /**
+   * T822 ③ — the two clocks the rebuild-notice rule needs (`lib/resyncNotice.ts`):
+   * when the last protocol frame landed, and when the tab last came back from
+   * the background. A rebuild triggered while the page is hidden, right after a
+   * resume, or after a silent period is background maintenance — the status line
+   * says so, the toast stays quiet.
+   */
+  let lastEventAt: number | null = null;
+  let lastResumeAt: number | null = null;
+  /** Last time the rebuild toast was shown (10-minute window). */
+  let lastResyncToastAt: number | null = null;
   /** Every read that a page-hidden / disconnect / session-switch must abort. */
   const requests = new Inflight();
   /** Hooks from the active connection, reused when the stream is re-attached. */
@@ -3236,7 +3279,7 @@ export const useStore = create<WebStore>()((set, get) => {
     // T767: events decide list membership under the `(project, agent)` pair in
     // force **now** — the same `sessionInScope` rule the T758 pages prune with,
     // so 「事件塞进来的行」 and 「列表页里的行」 can never disagree.
-    const { patch, resyncNeeded } = applyEvents(before, batch, listScope(get()));
+    const { patch, resyncNeeded, resyncLatest } = applyEvents(before, batch, listScope(get()));
     // T626: the same fold is where the local echo meets server truth — `sent`
     // becomes `synced`, text drift is recorded as a mismatch, and a real file
     // part supersedes the optimistic attachment placeholder. One write, like the
@@ -3279,7 +3322,8 @@ export const useStore = create<WebStore>()((set, get) => {
       const storage = favoritesStorage();
       if (storage) saveFavorites(storage, favorites);
     }
-    if (resyncNeeded) void get().resync();
+    // T822 ③：把服务端宣告的 latest 一路带到重建里，别让它落地就丢。
+    if (resyncNeeded) void get().resync({ since: resyncLatest });
   };
 
   const scheduleFlush = (): void => {
@@ -3550,9 +3594,16 @@ export const useStore = create<WebStore>()((set, get) => {
     // (its name needs `server_id`), and the network page has not landed. With a
     // snapshot the first frame is the real list — zero skeleton, zero extra
     // request; the first page then merges over it below (`applyPinPage`).
-    const snapshot = snapshotPaintedScopes.has(scope) ? null : loadSessionSnapshot(scope);
+    // T822 ④ — the key is connection × the (project, agent) pair; an old bare
+    // key is never read (no migration: an empty first frame is better than a
+    // first frame of another filter's rows).
+    const snapshotKey = sessionSnapshotKeyOf(get());
+    const snapshot =
+      !snapshotKey || snapshotPaintedScopes.has(snapshotKey)
+        ? null
+        : loadSessionSnapshot(snapshotKey);
     if (snapshot) {
-      snapshotPaintedScopes.add(scope);
+      snapshotPaintedScopes.add(snapshotKey as string);
       const rows: Record<string, Session> = {};
       for (const row of snapshot.sessions) rows[row.id] = row;
       // T680: a snapshot written by a build that had drifted (a block entry
@@ -4041,6 +4092,8 @@ export const useStore = create<WebStore>()((set, get) => {
 
     resumeFromForeground: async () => {
       if (get().visible) return;
+      // T822 ③：这一次重建是「后台恢复」，状态行就够了，不弹 toast。
+      lastResumeAt = Date.now();
       set({ visible: true });
       if (typeof document !== 'undefined') document.documentElement.classList.remove('nini-bg');
       const state = get();
@@ -6370,6 +6423,9 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     handleEvent: (event) => {
+      // T822 ③：重建提示要分「用户正看着的实时缺口」与「后台维护」，这里记下
+      // 最后一帧到达的时间（纯函数 `lib/resyncNotice.ts` 读它）。
+      lastEventAt = Date.now();
       // §11.1 P0 影子数据层（片 6）：把**同一批**帧喂给影子层。默认关闭 ——
       // 开关未开时这里是一次 `if` 判断，不开库、不订阅、不排队；任何异常都在
       // `shadowBoot` 内部降级，绝不影响下面的 reducer 与渲染。
@@ -6445,7 +6501,7 @@ export const useStore = create<WebStore>()((set, get) => {
       else scheduleFlush();
     },
 
-    resync: async () => {
+    resync: async (options) => {
       const transport = get().transport;
       if (!transport || resyncing) return;
       resyncing = true;
@@ -6455,7 +6511,26 @@ export const useStore = create<WebStore>()((set, get) => {
       // 重建期间没有事件流，兜底定时器也不该继续跑：清掉，避免陈旧清零。
       for (const timer of pendingTurnTimers.values()) clearTimeout(timer);
       pendingTurnTimers.clear();
-      get().notify('事件流缺口超出补发上限，正在用快照重建', 'info');
+      /**
+       * T822 ③ 降噪：重建是**自动**发生的（掉线重连、后台恢复），把它当事故
+       * 播报就是用户看到的那一串重复 toast。状态行（`statusDetail`）永远写；
+       * toast 只在「用户正看着的实时缺口」且 10 分钟内没弹过时出现。
+       * 注意：这里只决定**提示**，下面的重建一行都不少。
+       */
+      const nowMs = Date.now();
+      const note = resyncNotice({
+        nowMs,
+        visible: get().visible,
+        lastEventAt,
+        resumedAt: lastResumeAt,
+        lastToastAt: lastResyncToastAt,
+      });
+      if (note.toast) {
+        lastResyncToastAt = nowMs;
+        get().notify('事件流缺口超出补发上限，正在用快照重建', 'info');
+      }
+      // 宣告的 latest 只在重建开始时读一次（`options.since`），后面不再猜。
+      const announced = typeof options?.since === 'number' ? options.since : null;
       // `close()` reports `disconnected` synchronously. Mark the rebuild as a
       // reconnect (not a fresh `connecting`): the shell must not treat it as a
       // lost connection and bounce the user to /connect, and a cold-start screen
@@ -6514,7 +6589,19 @@ export const useStore = create<WebStore>()((set, get) => {
           sessionsHydrated: true,
         });
 
-        let since = 0;
+        /**
+         * T822 ③ — the resume cursor. The old code started at `0` and only the
+         * snapshot moved it to `last_seq`; with no active session (or a session
+         * the snapshot endpoint cannot answer for) every rebuild reconnected at
+         * `0`, the service answered `resync.required` for the same oversized
+         * backlog, and the two of them looped forever.
+         *
+         * Order: the snapshot (`last_seq` is the state the rows came from) →
+         * the latest the service announced → the seq already applied here.
+         * **Never `0`**: when none of the three is known the stream is left
+         * down with a readable status instead of starting the loop again.
+         */
+        let since: number | null = announced !== null && announced >= 0 ? announced : null;
         let historyLoaded: Record<string, boolean> = {};
         if (active) {
           const page = await requests.run((signal) =>
@@ -6553,13 +6640,23 @@ export const useStore = create<WebStore>()((set, get) => {
           const backoff = Math.min(250 * 2 ** (resyncStamps.length - 6), 5000);
           await new Promise<void>((resolve) => setTimeout(resolve, backoff));
         }
-        // Re-anchor the cursor on the snapshot: if the snapshot was missing the
-        // old `lastSeq` would silently drop every replayed event.
+        // T822 ③ — anchor or do not open a stream at all. `0` is exactly the
+        // value that made the service re-send `resync.required`, so an unknown
+        // cursor ends in a readable status instead of a silent loop.
+        const anchor = since !== null ? since : get().lastSeq > 0 ? get().lastSeq : null;
+        if (anchor === null) {
+          const reason = '事件流游标无法确定（服务端未宣告 latest，且没有可用快照），已停止自动重连';
+          set({ status: 'error', statusDetail: reason, error: reason });
+          get().notify(reason, 'error');
+          return;
+        }
+        // Re-anchor the cursor on the snapshot/latest: if the snapshot was
+        // missing the old `lastSeq` would silently drop every replayed event.
         set({
-          stream: startEvents(transport, since, streamHooks),
+          stream: startEvents(transport, anchor, streamHooks),
           status: 'connected',
           statusDetail: undefined,
-          lastSeq: since,
+          lastSeq: anchor,
           historyLoaded,
         });
         // Same catch-up after a rebuild: the intent journal is independent of
