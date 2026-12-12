@@ -45,10 +45,25 @@ import {
   type SubagentBlock,
   type TranscriptMessage,
 } from '../lib/transcript';
-import type { FilePart, Message, Part, PolicyNotice, BreakLine } from '../lib/types';
+import type {
+  BreakLine,
+  FilePart,
+  Message,
+  Part,
+  PolicyNotice,
+  QuestionEntry,
+  ToolPart,
+} from '../lib/types';
 import { subagentSummaryOf } from '../lib/sessions';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
+import {
+  hasQuestionCapability,
+  headQuestion,
+  questionCardMode,
+  questionForPart,
+  questionPosition,
+} from '../lib/question';
 import { loopFinishDivider, loopRoundDividers } from '../lib/loop';
 import { useLoopStore } from '../store/loop';
 import { outboundCopyKey } from '../store/outbound';
@@ -61,6 +76,8 @@ import { downloadTurn, messageTurnDocument } from '../lib/messageExport';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { PolicySummary } from './PolicySummary';
+import { QuestionCard } from './QuestionCard';
+import { QuestionDock } from './QuestionDock';
 import { QueueBar } from './QueueBar';
 import { ReasoningMark } from './ReasoningBlock';
 import { RunningTasks } from './RunningTasks';
@@ -71,6 +88,8 @@ import { TurnStatus } from './TurnStatus';
 import { LoopDivider } from './LoopChip';
 
 const EMPTY_IDS: string[] = [];
+/** A stable empty list for the decision-card slice (partial-state fixtures). */
+const EMPTY_QUESTIONS: QuestionEntry[] = [];
 /** A stable empty list when the open session has no background jobs. */
 const EMPTY_JOBS: ShellJobLike[] = [];
 
@@ -178,6 +197,47 @@ const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart
 });
 
 /**
+ * 一个 tool part 的正确画法。
+ *
+ * `question` 工具的 part 画成**内联决策卡**（`QuestionCard`），位置就是它在
+ * 对话流里的位置 —— 与 `ToolCard` 同层次，不是模态。三种情况走普通工具行：
+ * 能力位缺席（老 daemon，契约 §4）、排队在后面不是队头的待答卡（契约 §7「先展示
+ * 最早的一条」）、以及这一帧从来没带过提问（历史回放里只剩工具行）。
+ */
+const QuestionAwareTool = memo(function QuestionAwareTool({
+  part,
+  time,
+  sessionId,
+}: {
+  part: ToolPart;
+  time?: string;
+  sessionId: string | undefined;
+}) {
+  const entry = useStore((state) =>
+    questionForPart(state.questions ?? [], part.id, sessionId),
+  );
+  const questions = useStore((state) => state.questions ?? EMPTY_QUESTIONS);
+  const submitQuestion = useStore((state) => state.submitQuestion);
+  const expand = useStore((state) => state.questionExpand);
+  const capabilities = useStore((state) => state.server?.capabilities);
+  const mode = hasQuestionCapability(capabilities)
+    ? questionCardMode(entry, questions, sessionId)
+    : null;
+  if (!entry || !mode || mode === 'queued') return <ToolCard part={part} time={time} />;
+  const id = entry.request.id;
+  return (
+    <QuestionCard
+      entry={entry}
+      position={mode === 'interactive' ? questionPosition(questions, id, sessionId) : null}
+      expandTick={expand?.id === id ? expand.tick : 0}
+      onSubmit={(answers) => {
+        void submitQuestion(id, answers);
+      }}
+    />
+  );
+});
+
+/**
  * Both rows subscribe to their own slice but their *parent* re-renders on every
  * `lastSeq` tick, so `memo` keeps a hot stream from re-parsing every message's
  * markdown on each delta.
@@ -195,10 +255,17 @@ const PartView = memo(function PartView({
   // See ImageAttachment: memoised rows still need the language subscription.
   useLang();
   const part = useStore((state) => state.partById[id]);
+  const sessionId = useStore((state) =>
+    part ? state.messageById[part.message_id]?.session : undefined,
+  );
   if (!part) return null;
   switch (part.type) {
     case 'tool':
-      return <ToolCard part={part} />;
+      return part.tool === 'question' ? (
+        <QuestionAwareTool part={part} sessionId={sessionId} />
+      ) : (
+        <ToolCard part={part} />
+      );
     case 'reasoning':
       // 2026-12-07: the reasoning block lives **under its message** (正文后面),
       // collapsed to a one-line mark; expanding it is a fixed-height body, so
@@ -228,7 +295,16 @@ const RunPart = memo(function RunPart({
   const time = useStore((state) =>
     part ? state.messageById[part.message_id]?.created_at : undefined,
   );
-  if (part?.type === 'tool') return <ToolCard part={part} time={time} />;
+  const sessionId = useStore((state) =>
+    part ? state.messageById[part.message_id]?.session : undefined,
+  );
+  if (part?.type === 'tool') {
+    return part.tool === 'question' ? (
+      <QuestionAwareTool part={part} time={time} sessionId={sessionId} />
+    ) : (
+      <ToolCard part={part} time={time} />
+    );
+  }
   return <PartView id={id} steps={steps} />;
 });
 
@@ -257,6 +333,22 @@ const ToolRunRow = memo(function ToolRunRow({
   );
   const { calls, failed, denied, active, approved } = parseSummaryKey(tally);
   const duration = formatToolDuration(block.durationMs);
+  /**
+   * 待答的决策卡必须**看得见**：它若是这段折叠里的某个 tool 调用，用户不展开
+   * 这段就永远看不到问题（重开入口只给计数，不给答案）。所以队头问题的调用落
+   * 在这段里时，这段强制展开；答完就恢复折叠行为。
+   */
+  const liveQuestion = useStore((state) => {
+    const head = headQuestion(state.questions ?? []);
+    if (!head) return false;
+    const callId = head.request.tool_call_id;
+    if (callId) return partIds.includes(callId);
+    return partIds.some((partId) => {
+      const part = state.partById[partId];
+      return part?.type === 'tool' && part.tool === 'question';
+    });
+  });
+  const shown = open || liveQuestion;
 
   const body = (
     <div className="tool-run-body">
@@ -281,11 +373,11 @@ const ToolRunRow = memo(function ToolRunRow({
       <button
         type="button"
         className="tool-run-head"
-        aria-expanded={open}
+        aria-expanded={shown}
         onClick={() => setOpen((value) => !value)}
       >
         <span className="tool-run-caret" aria-hidden="true">
-          {open ? '▾' : '▸'}
+          {shown ? '▾' : '▸'}
         </span>
         <span className="tool-run-icon" aria-hidden="true">
           ⚙
@@ -313,7 +405,7 @@ const ToolRunRow = memo(function ToolRunRow({
           <span className="tool-run-approved">{t('chat.tools.approved', { n: approved })}</span>
         )}
       </button>
-      {open && body}
+      {shown && body}
     </div>
   );
 });
@@ -1720,6 +1812,7 @@ export function ChatView({
           </button>
         </div>
       )}
+      <QuestionDock />
       <QueueBar />
       <Composer />
       </ComposerDock>

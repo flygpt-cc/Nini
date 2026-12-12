@@ -23,6 +23,8 @@ import type {
   NiniEvent,
   Part,
   PermissionRequest,
+  QuestionItem,
+  QuestionRequest,
   Session,
   TextPart,
   ToolState,
@@ -254,6 +256,11 @@ export class MockTransport implements Transport {
   private partOrder = new Map<string, string[]>();
   private permissions = new Map<string, PermissionRequest>();
   private permissionWaiters = new Map<string, (decision: 'allow' | 'deny') => void>();
+  /** 决策卡（`question`）：待答请求 + 客户端提交的答案通道。 */
+  private questions = new Map<string, QuestionRequest>();
+  private questionWaiters = new Map<string, (answers: string[][]) => void>();
+  /** 已答的卡（幂等：第二次提交拿回第一次那一份，见契约 §3）。 */
+  private questionAnswers = new Map<string, { answers: string[][]; by: string }>();
   /** parent session id → its subagents (`/api/sessions/{id}/children`, N140). */
   private childSummaries = new Map<string, SubagentChild[]>();
   /** `?mock=1` demo: background jobs of `ses_demo_fanout` (running panel + tail). */
@@ -1149,6 +1156,7 @@ export class MockTransport implements Transport {
           'skills',
           'pty',
           'permissions',
+          'questions',
           'insights.context',
           'sessions.subagents',
           'shell.background',
@@ -1344,6 +1352,39 @@ export class MockTransport implements Transport {
         payload.decision === 'deny' ? 'deny' : 'allow',
       );
       return ok(undefined);
+    }
+
+    /* 决策卡（`question`）：契约 §3 的两条路由。 */
+    if (method === 'GET' && pathname === '/api/questions') {
+      const session = query.get('session') ?? '';
+      const items = [...this.questions.values()]
+        .filter((request) => !session || request.session === session)
+        .filter((request) => !this.questionAnswers.has(request.id))
+        .sort((a, b) => a.created_at.localeCompare(b.created_at));
+      return ok({ questions: items });
+    }
+    const questionMatch = /^\/api\/questions\/([^/]+)$/.exec(pathname);
+    if (questionMatch && method === 'POST') {
+      const id = decodeURIComponent(questionMatch[1] ?? '');
+      const answers = payload.answers;
+      if (
+        !Array.isArray(answers) ||
+        answers.some((row) => !Array.isArray(row) || row.some((value) => typeof value !== 'string'))
+      ) {
+        throw new NiniApiError(400, 'bad_answers', 'answers must be string[][]');
+      }
+      const request = this.questions.get(id);
+      if (!request) throw new NiniApiError(404, 'unknown_question', `unknown question ${id}`);
+      const by = payload.by === 'cli' || payload.by === 'mobile' ? payload.by : 'web';
+      const stored = this.answerQuestion(id, answers as string[][], by);
+      return ok({
+        ok: true,
+        request_id: id,
+        status: stored.by === 'system' ? 'expired' : 'resolved',
+        answers: stored.answers,
+        by: stored.by,
+        tool_call_id: request.tool_call_id,
+      });
     }
 
     if (method === 'GET' && pathname === '/api/files/tree') {
@@ -1830,6 +1871,73 @@ export class MockTransport implements Transport {
       }
     }
 
+    /* 决策卡：prompt 里提到「选 / 方案 / question」时，模型先问一句再继续。
+       这一段让 `?mock=1` 的演示与截图走的是**真实**路径（事件 → store →
+       内联卡片 → POST → question.resolved），不是摆一个假卡片。 */
+    if (!isAborted() && /(选|方案|question|choose|pick|哪个)/i.test(input)) {
+      const partId = uid('prt');
+      const questions: QuestionItem[] = [
+        {
+          question: '路由分发改成下面哪种写法？',
+          header: '实现方式',
+          options: [
+            {
+              label: '表驱动分发表 (Recommended)',
+              description: '一张 path → handler 的表，加路由就是加一行，最好单测。',
+            },
+            {
+              label: '每个模块注册自己的 handler',
+              description: '没有中央表，但要看遍所有模块才知道有哪些路由。',
+            },
+            {
+              label: '保持现状，只补测试',
+              description: '零风险，但 dispatch 还是会越长越乱。',
+            },
+          ],
+          multiple: false,
+        },
+      ];
+      const input_ = { questions };
+      const toolPart: ToolPart = {
+        id: partId,
+        message_id: assistant.id,
+        type: 'tool',
+        tool: 'question',
+        state: { status: 'running', input: input_ },
+      };
+      this.parts.set(toolPart.id, toolPart);
+      this.appendPartId(assistant.id, toolPart.id);
+      this.emit('tool.call', sessionId, {
+        message_id: assistant.id,
+        part_id: toolPart.id,
+        tool: 'question',
+        input: input_,
+      });
+      const request = this.requestQuestion(sessionId, toolPart.id, questions);
+      const answers = await this.waitQuestion(request.id);
+      if (isAborted()) {
+        this.finishTurn(sessionId, assistant.id, true);
+        return;
+      }
+      const flat = answers.flat();
+      const output = flat.length
+        ? `User has answered your questions: "${questions[0]!.question}"="${flat.join(', ')}". You can now continue with the user's answers in mind.`
+        : `User has answered your questions: "${questions[0]!.question}"="Unanswered". You can now continue with the user's answers in mind.`;
+      const answered: ToolPart = { ...toolPart, state: { ...toolPart.state, status: 'done', output } };
+      this.parts.set(partId, answered);
+      this.emit('tool.result', sessionId, {
+        message_id: assistant.id,
+        part_id: partId,
+        status: 'done',
+        output,
+        duration_ms: 3,
+      });
+      if (!(await stream(flat.length ? `按「${flat.join(' / ')}」来改。\n\n` : '没收到选择，我按现状继续。\n\n'))) {
+        this.finishTurn(sessionId, assistant.id, true);
+        return;
+      }
+    }
+
     if (!isAborted()) {
       const toolPart: ToolPart = {
         id: uid('prt'),
@@ -1838,7 +1946,6 @@ export class MockTransport implements Transport {
         tool: 'read_file',
         state: { status: 'running', input: { path: 'src/app.ts' } },
       };
-      this.parts.set(toolPart.id, toolPart);
       this.appendPartId(assistant.id, toolPart.id);
       this.emit('tool.call', sessionId, {
         message_id: assistant.id,
@@ -1963,6 +2070,62 @@ export class MockTransport implements Transport {
       by: 'web',
     });
     waiter(decision);
+  }
+
+  /* --------------------------------------------------------------- 决策卡 */
+
+  private requestQuestion(
+    session: string,
+    toolCallId: string,
+    questions: QuestionItem[],
+  ): QuestionRequest {
+    const request: QuestionRequest = {
+      id: uid('qst'),
+      session,
+      tool_call_id: toolCallId,
+      created_at: now(),
+      expires_at: new Date(Date.now() + 1_800_000).toISOString(),
+      questions,
+    };
+    this.questions.set(request.id, request);
+    this.emit('question.requested', session, { request });
+    return request;
+  }
+
+  private waitQuestion(id: string): Promise<string[][]> {
+    return new Promise((resolve) => {
+      this.questionWaiters.set(id, resolve);
+    });
+  }
+
+  /**
+   * 先到先得（契约 §3）：第二次提交不改写、不 409，拿回第一次存的那一份。
+   * 返回值就是路由要回给客户端的那份 `answers`。
+   */
+  private answerQuestion(
+    id: string,
+    answers: string[][],
+    by: 'cli' | 'web' | 'mobile',
+  ): { answers: string[][]; by: string } {
+    const stored = this.questionAnswers.get(id);
+    if (stored) return stored;
+    const request = this.questions.get(id);
+    const next: { answers: string[][]; by: string } = {
+      answers: answers.map((row) => [...row]),
+      by,
+    };
+    this.questionAnswers.set(id, next);
+    const waiter = this.questionWaiters.get(id);
+    this.questionWaiters.delete(id);
+    this.emit('question.resolved', request?.session ?? null, {
+      request_id: id,
+      answers: next.answers,
+      by,
+      tool_call_id: request?.tool_call_id ?? null,
+      reason: null,
+    });
+    waiter?.(next.answers);
+    return next;
   }
 
   /* ----------------------------------------------------------------- files */

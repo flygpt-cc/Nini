@@ -30,6 +30,12 @@ import { parseCompaction, preserveCompaction } from '../lib/compact';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
+import {
+  insertQuestion,
+  parseQuestionRequest,
+  parseQuestionResolved,
+  resolveQuestion,
+} from '../lib/question';
 import { applyQueueOrder, insertQueueItem, parseQueueItem } from '../lib/queue';
 import { insertByUpdatedAt, pinListAfterUpdate } from '../lib/sessionPin';
 import {
@@ -49,6 +55,7 @@ import type {
   PermissionScope,
   PolicyNotice,
   QueueItem,
+  QuestionEntry,
   Session,
   ServerInfo,
   SteerMeta,
@@ -150,6 +157,13 @@ export interface DataState {
   parts: Record<string, string[]>;
   partById: Record<string, Part>;
   permissions: PermissionEntry[];
+  /**
+   * 决策卡（`question` 工具，契约 §2 / §7）：待答的按**到达顺序**排队，已答的
+   * 保留一行只读记录（`resolution`）。与 `permissions` 是两条独立的队列 ——
+   * 权限问「能不能做」，决策卡问「你要哪个」，共用一个 reducer 只会把两套
+   * 语义搅在一起。
+   */
+  questions: QuestionEntry[];
   /**
    * Contract §23: decisions the service served from the scope table, folded per
    * `(session, turn, tool)`. They are shown as quiet summary rows — never as a
@@ -971,6 +985,7 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
     outbound,
     mismatches,
     permissions: state.permissions.filter((entry) => entry.request.session !== id),
+    questions: (state.questions ?? []).filter((entry) => entry.request.session !== id),
     policyNotices: (state.policyNotices ?? []).filter((notice) => notice.session !== id),
     busyNotice: state.busyNotice?.sessionId === id ? null : state.busyNotice,
     imageNotice: state.imageNotice?.sessionId === id ? null : state.imageNotice,
@@ -1629,6 +1644,32 @@ export function applyEvent(
           permissionRecordText(entry.request.title, by, decision, reason),
         ),
       };
+    }
+
+    case 'question.requested': {
+      // Contract §2: `{request: Request}` (older frames may inline the request).
+      const request = parseQuestionRequest(data.request ?? data);
+      if (!request) return null;
+      const questions = insertQuestion(state.questions ?? [], request);
+      // A replay after reconnect (same id) must not re-render the queue or move
+      // the card — `insertQuestion` is the dedupe, this only avoids a new array.
+      return questions === state.questions ? null : { questions };
+    }
+
+    case 'question.resolved': {
+      // Contract §2: `{request_id, answers, by, tool_call_id, reason}`.
+      const resolved = parseQuestionResolved(data);
+      if (!resolved) return null;
+      const questions = resolveQuestion(state.questions ?? [], resolved.requestId, {
+        answers: resolved.answers,
+        by: resolved.by,
+        status:
+          resolved.reason === 'timeout' || resolved.reason === 'restart' ? 'expired' : 'resolved',
+        ...(resolved.reason ? { reason: resolved.reason } : {}),
+      });
+      // Unknown id (answered before this console ever saw the request) is a
+      // no-op: there is no card to turn read-only.
+      return questions === state.questions ? null : { questions };
     }
 
     case 'file.changed':
