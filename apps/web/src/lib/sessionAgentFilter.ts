@@ -21,14 +21,32 @@
  *      already uses (`lib/projects.ts`), so the two filters never behave
  *      differently.
  *
+ * T758 ⑤ — 「用户显式选了所有 agent」与「从没存过」是**两个**状态，虽然两者都
+ * 读成 `null`。存成「删 key」时读回来分不出是哪一种，`loadAgents()`（连接 /
+ * 重连 / 增删 Agent 都会跑）就把用户选的所有 agent 改回主引擎。所以显式选定
+ * 所有 agent 时写一个哨兵值 {@link AGENT_FILTER_ALL}：`readAgentFilter()` 仍
+ * 然给调用方 `null`（所有调用点语义不变），`agentFilterChosenAll()` 才回答
+ * 「这是用户选的，别再替我决定」。{@link clearAgentFilter} 才是「回到从没存过」。
+ *
  * Dependency-light on purpose: the node test compiles this file directly.
  */
 
 import { t } from './i18n';
 import type { AgentCatalogue } from './agents';
 
-/** Where the agent pick survives a reload (`null`/absent ⇒ 所有 agent). */
+/** Where the agent pick survives a reload. */
 export const AGENT_FILTER_STORAGE_KEY = 'nini.web.agentFilter';
+
+/**
+ * T758 ⑤ — the stored value that means 「用户显式选了所有 agent」.
+ *
+ * An agent id is a plain id (`nini`), so a value no catalogue can ever carry is
+ * free to use; `*` also matches how "everything" is spelled elsewhere in the
+ * console's docs. Older builds read it back as an id the catalogue does not
+ * list, which `effectiveAgentFilter` already folds to `null` — a downgrade is a
+ * 所有 agent list, never an empty one.
+ */
+export const AGENT_FILTER_ALL = '*';
 
 /** `transport` of the daemon's own in-process runtime (ADR-0006 core profile). */
 export const CORE_TRANSPORT = 'core';
@@ -65,13 +83,22 @@ export function effectiveAgentFilter(
 /**
  * The filter the store lands on after `/api/agents` answered: the stored pick
  * when the catalogue still lists it, else the built-in engine, else 所有 agent.
+ *
+ * T758 ⑤: `explicitAll` is 「the user picked 所有 agent themselves」 (the stored
+ * sentinel). That is a decision, so it is kept — the core default only applies
+ * to the **first** decision, the one nothing was stored for. Everything else is
+ * unchanged: a pick the catalogue still lists is kept, and a stale id still
+ * falls back to the built-in engine (never to an empty selection while a
+ * catalogue exists).
  */
 export function defaultAgentFilter(
   catalogue: AgentCatalogue | null | undefined,
   stored: unknown,
+  options: { explicitAll?: boolean } = {},
 ): string | null {
   const id = effectiveAgentFilter(catalogue, stored);
   if (id) return id;
+  if (options.explicitAll) return null;
   return coreAgentId(catalogue);
 }
 
@@ -156,20 +183,59 @@ function storage(): Storage | null {
 /** The stored pick, or `null` (no localStorage ⇒ 所有 agent is remembered). */
 export function readAgentFilter(): string | null {
   try {
-    return agentQueryValue(storage()?.getItem(AGENT_FILTER_STORAGE_KEY));
+    const raw = storage()?.getItem(AGENT_FILTER_STORAGE_KEY) ?? null;
+    // T758 ⑤: the sentinel is 所有 agent for every caller (the wire value and
+    // the dropdown's value are both `null`); only `agentFilterChosenAll` tells
+    // the two "所有 agent" states apart.
+    if (raw === AGENT_FILTER_ALL) return null;
+    return agentQueryValue(raw);
   } catch {
     return null;
   }
 }
 
-/** Persist the pick; 所有 agent removes the key (the default is derived). */
+/**
+ * T758 ⑤ — did the user **pick** 所有 agent (as opposed to never picking)?
+ *
+ * `loadAgents()` asks this before applying the built-in-engine default: the
+ * default belongs to the first decision only, or a reconnect would keep
+ * rewriting a deliberate 「所有 agent」 back to the core agent.
+ */
+export function agentFilterChosenAll(): boolean {
+  try {
+    return storage()?.getItem(AGENT_FILTER_STORAGE_KEY) === AGENT_FILTER_ALL;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Persist the pick: an agent id, or 所有 agent when `null`.
+ *
+ * T758 ⑤: `null` is written as the {@link AGENT_FILTER_ALL} sentinel, not as a
+ * removed key — removing it is what made 「选了所有 agent」 indistinguishable
+ * from 「从没选过」. Use {@link clearAgentFilter} for the latter.
+ */
 export function writeAgentFilter(agent: string | null): void {
   try {
     const store = storage();
     if (!store) return;
     const value = agentQueryValue(agent);
-    if (value) store.setItem(AGENT_FILTER_STORAGE_KEY, value);
-    else store.removeItem(AGENT_FILTER_STORAGE_KEY);
+    store.setItem(AGENT_FILTER_STORAGE_KEY, value ?? AGENT_FILTER_ALL);
+  } catch {
+    /* the current page still filters; only persistence is lost */
+  }
+}
+
+/**
+ * Forget the pick entirely: the next `/api/agents` answer decides again (the
+ * built-in engine). This is the pre-T758 `writeAgentFilter(null)` behaviour, kept
+ * for the one caller that must not record a user decision — `unknown_agent`
+ * (the agent was removed under us), where re-defaulting is the honest answer.
+ */
+export function clearAgentFilter(): void {
+  try {
+    storage()?.removeItem(AGENT_FILTER_STORAGE_KEY);
   } catch {
     /* the current page still filters; only persistence is lost */
   }
