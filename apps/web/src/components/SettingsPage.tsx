@@ -11,7 +11,7 @@
  *     设置在整页只渲染**一个**控件，rail 不再是第二套控件；
  *   · `appearance` 只剩 主题 / 语言；本地保留期与本地容量搬进 `storage`；
  *   · 说明文案每块一行，长解释收进默认折叠的 `ⓘ`（`SettingsInfo.tsx`）；
- *   · 危险 / 低频（清空网页缓存 / 永久保留 / 清空主机清单 / 删除身份 / 重启服务
+ *   · 危险 / 低频（清空界面缓存 / 永久保留 / 清空主机清单 / 删除身份 / 重启服务
  *     入口）集中在 `danger` 一屏，每条两步确认；其余分区只给**跳转**。
  *
  * 分区清单与 `?tab=` 解析在 `lib/settingsSections.ts`（纯函数，node 测试直接编）。
@@ -41,6 +41,7 @@ import {
   type RetentionFallback,
   type RetentionValue,
 } from '../lib/retentionSetting';
+import { clearSessionSnapshot } from '../lib/sessionSnapshot';
 import { sectionFrom, SETTINGS_SECTIONS, type SettingsSection } from '../lib/settingsSections';
 import { useLang } from '../lib/useLang';
 import { browserCaches, clearWebCaches } from '../lib/webCache';
@@ -135,6 +136,12 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
 
   /* ---- T688 / R-2 远程主机（本窗口清单；注册表逻辑全在 lib/hosts.ts） ---- */
   const server = useStore((state) => state.server);
+  /**
+   * §38 — does the daemon own the favourites list? Only then is the local
+   * `nini.web.favorites` list a *copy* (a cache). On a daemon without the
+   * capability it is the user's list, and clearing it would delete data.
+   */
+  const favoritesRemote = useStore((state) => state.favoritesRemote);
   const [hostRows, setHostRows] = useState<HostRow[] | null>(null);
   const [hostNotice, setHostNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [hostBusy, setHostBusy] = useState(false);
@@ -155,15 +162,25 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   const insightsPath = mode === 'mock' ? '/insights?mock=1' : '/insights';
 
   /**
-   * T822 ② — 「清空网页缓存」: only the two caches this app owns (see
-   * `lib/webCache.ts` for the list and, just as important, what it leaves
-   * alone: the local transcript DB, preferences, the host registry).
+   * T830 — 「清空界面缓存」. `lib/webCache.ts` owns the list of things this is
+   * allowed to remove (list snapshots, float-window geometry, and the favourites
+   * offline copy **only when the daemon owns the list**); the same module owns
+   * the reasons everything else — transcripts, preferences, hosts, game saves —
+   * is left alone.
+   *
+   * The in-process snapshot tier is dropped in the same click: the storage
+   * sweep can enumerate `sessionStorage`, the module's `Map` cannot.
    */
   const clearWebCache = useCallback(() => {
     const { session, local } = browserCaches();
-    const result = clearWebCaches({ session, local });
+    const result = clearWebCaches({
+      session,
+      local,
+      favoritesServerOwned: favoritesRemote,
+      forgetSnapshot: () => clearSessionSnapshot(),
+    });
     setNotice({ ok: true, text: t('settings.danger.cacheDone', { count: result.cleared }) });
-  }, []);
+  }, [favoritesRemote]);
 
   const request = useCallback(
     async (method: string, path: string, body?: unknown): Promise<unknown> => {

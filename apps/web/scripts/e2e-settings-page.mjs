@@ -340,10 +340,10 @@ try {
   );
   await click(page, '[data-testid="settings-cache-clear-go"]');
   const clearedDone = await page.waitFor(
-    `document.body.textContent.includes('已清空网页缓存')`,
+    `document.body.textContent.includes('已清空界面缓存')`,
     5000,
   );
-  runner.check('第二下才真的清空（出现「已清空网页缓存」）', clearedDone === true);
+  runner.check('第二下才真的清空（出现「已清空界面缓存」）', clearedDone === true);
 
   // 危险操作里点「重启服务」只跳去洞察页（唯一控件与二次确认在那里）。
   await click(page, '[data-testid="settings-restart-jump"]');
