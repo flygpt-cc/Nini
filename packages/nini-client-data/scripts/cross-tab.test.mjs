@@ -349,21 +349,85 @@ test('composition root without Web Locks degrades to one writer and still writes
 });
 
 test('composition root uses the browser adapters by default (no injection needed)', async () => {
-  const layer = makeLayer();
-  try {
-    await layer.start();
-    assert.ok(layer.coordinator, 'a coordinator is created without any option');
-    assert.ok(layer.gateway);
-    assert.equal(layer.coordinator.degraded, false, 'Node/browser both provide navigator.locks');
-    // Web Locks grants in a macrotask, not a microtask.
-    for (let i = 0; i < 50 && layer.coordinator.role !== 'leader'; i += 1) await sleep(2);
-    assert.equal(layer.coordinator.role, 'leader');
+  // `navigator.locks` is a *runtime* capability, not a constant of "Node": 20 has
+  // no `navigator` at all, 22 has one without `locks`, 24+ ships a LockManager.
+  // The default path is the probe `defaultWebLocks()`, so this test owns the
+  // capability instead of inheriting it: install it → the root must use it;
+  // remove it → the root must degrade. Same assertions on every Node version.
+  const recorded = [];
+  const underlying = fakeLocks();
+  const ambient = {
+    get held() {
+      return underlying.held;
+    },
+    request(name, callback) {
+      recorded.push(name);
+      return underlying.request(name, callback);
+    },
+  };
 
-    const receipt = await layer.request({ id: 'cr_default', kind: 'pin', payload: {} });
-    assert.equal(receipt.status, 'sent');
-    assert.ok(await viewOf(layer).get('outbox', 'cr_default'));
+  // Snapshot the platform's `navigator` (absent on Node 20) so the test can put
+  // it back exactly as it found it.
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const platformNavigator = globalThis.navigator;
+  const setAmbientLocks = (locks) => {
+    const target = platformNavigator ?? {};
+    Object.defineProperty(target, 'locks', { value: locks, configurable: true, writable: true });
+    if (!platformNavigator) {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: target,
+        configurable: true,
+        writable: true,
+      });
+    }
+  };
+  const restoreAmbient = () => {
+    if (platformNavigator) Reflect.deleteProperty(platformNavigator, 'locks');
+    if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  };
+
+  try {
+    setAmbientLocks(ambient);
+    const layer = makeLayer(); // no `crossTab` option at all: the default wiring
+    try {
+      await layer.start();
+      assert.ok(layer.coordinator, 'a coordinator is created without any option');
+      assert.ok(layer.gateway);
+      assert.deepEqual(
+        recorded,
+        ['nini-db-writer'],
+        'the default root resolved navigator.locks and used it as the leader lock',
+      );
+      assert.equal(
+        layer.coordinator.degraded,
+        false,
+        'an ambient LockManager means no degraded single-writer mode',
+      );
+      // Web Locks grants in a macrotask, not a microtask.
+      for (let i = 0; i < 50 && layer.coordinator.role !== 'leader'; i += 1) await sleep(2);
+      assert.equal(layer.coordinator.role, 'leader');
+
+      const receipt = await layer.request({ id: 'cr_default', kind: 'pin', payload: {} });
+      assert.equal(receipt.status, 'sent');
+      assert.ok(await viewOf(layer).get('outbox', 'cr_default'));
+    } finally {
+      await layer.stop();
+    }
+
+    // The other branch of the same default: no ambient Web Locks (Node 20/22,
+    // SSR, an old WebView) → degraded single writer, said out loud, still writes.
+    setAmbientLocks(undefined);
+    const solo = makeLayer();
+    try {
+      await solo.start();
+      assert.equal(solo.coordinator.degraded, true, 'no navigator.locks → degraded, not silent');
+      assert.equal(solo.coordinator.role, 'leader', 'the single writer is this tab');
+    } finally {
+      await solo.stop();
+    }
   } finally {
-    await layer.stop();
+    restoreAmbient();
   }
 });
 
