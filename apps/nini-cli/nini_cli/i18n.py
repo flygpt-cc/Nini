@@ -1436,6 +1436,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "切换界面语言（zh / en / auto）",
         "Switch the interface language (zh / en / auto)",
     ),
+    "tui.cmd.theme": (
+        "切换主题（dark / light / auto）",
+        "Switch the theme (dark / light / auto)",
+    ),
     "tui.cmd.loop": ("托管模式（目标 + 工具放行）", "Managed loop (goal + tool approvals)"),
     "tui.cmd.compact": (
         "压缩上下文（折叠较早的消息）",
@@ -1532,6 +1536,36 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "未知语言 `{value}`：可用 zh / en / auto",
         "Unknown language `{value}`: use zh / en / auto",
     ),
+    # --------------------------------------------------------- theme switching
+    "tui.theme.usage": (
+        "当前主题：{active}（实际 {name}）。用法：/theme dark 深色 · /theme light 浅色 · "
+        "/theme auto 跟随终端",
+        "Current theme: {active} (painting {name}). Usage: /theme dark · /theme light · "
+        "/theme auto follows the terminal",
+    ),
+    "tui.theme.switched": (
+        "已切换为{name}主题，写入 {path}{note}",
+        "Switched to the {name} theme; saved to {path}{note}",
+    ),
+    "tui.theme.auto": (
+        "已设为跟随终端，本次生效{name}，写入 {path}{note}",
+        "Set to auto — painting {name}; saved to {path}{note}",
+    ),
+    "tui.theme.unsaved": (
+        "界面已切换，但未写入 {path}：{detail}",
+        "Theme switched, but not saved to {path}: {detail}",
+    ),
+    "tui.theme.invalid": (
+        "未知主题 `{value}`：可用 dark / light / auto",
+        "Unknown theme `{value}`: use dark / light / auto",
+    ),
+    "tui.theme.envNote": (
+        "（注意 NINI_THEME={value}，下次启动仍以它为准）",
+        " (heads up: NINI_THEME={value} still wins at the next start)",
+    ),
+    "tui.theme.mode.dark": ("深色", "dark"),
+    "tui.theme.mode.light": ("浅色", "light"),
+    "tui.theme.mode.auto": ("跟随终端", "auto"),
     # ------------------------------------------------- TUI: project filter (/project)
     "tui.project.filter": ("项目：{name}", "Project: {name}"),
     "tui.project.all": ("全部", "All"),

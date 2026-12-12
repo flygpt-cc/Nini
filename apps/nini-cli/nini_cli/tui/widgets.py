@@ -1955,6 +1955,16 @@ class TranscriptView(ScrollView):
         # painted bar on the same column.
         return max(10, self.size.width - self._scrollbar_cols)
 
+    def forget_render_theme(self) -> None:
+        """Drop the cached Rich console so the next paint uses the active palette.
+
+        The console carries the markdown ``Theme`` snapshot; a ``/theme`` switch
+        invalidates it while keeping every block / scroll offset intact (the
+        lines themselves are re-rendered by the next ``refresh_content``).
+        """
+
+        self._rich_width = -1
+
     def _ensure_console(self, width: int) -> Console:
         if width != self._rich_width:
             self._rich_console = Console(
@@ -3558,6 +3568,7 @@ COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("loop", "tui.cmd.loop"),
     PaletteCommand("copy", "tui.cmd.copy"),
     PaletteCommand("clear", "tui.cmd.clear"),
+    PaletteCommand("theme", "tui.cmd.theme"),
     PaletteCommand("lang", "tui.cmd.lang"),
     PaletteCommand("help", "tui.cmd.help"),
     PaletteCommand("quit", "tui.cmd.quit"),

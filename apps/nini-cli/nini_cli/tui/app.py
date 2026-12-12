@@ -317,8 +317,13 @@ class NiniTUIApp(App[None]):
     ) -> None:
         # Resolve the palette *before* ``App.__init__``: Textual queries
         # ``get_theme_variable_defaults()`` while building its stylesheet.
-        self._theme_name, self.theme_warning = pal.resolve_theme(
+        self._theme_mode, self.theme_warning = pal.requested_theme(
             getattr(config, "appearance_theme", None)
+        )
+        self._theme_name = (
+            self._theme_mode
+            if self._theme_mode != "auto"
+            else ("light" if pal.terminal_is_light() else "dark")
         )
         self._palette = pal.activate(self._theme_name)
         self._scrollbar_mode = getattr(config, "appearance_scrollbar", "auto")
@@ -1155,13 +1160,15 @@ class NiniTUIApp(App[None]):
         self._refresh_approval()
         self._sync_motion()
 
-    def _refresh_all(self, *, force: bool = False) -> None:
+    def _refresh_all(self, *, force: bool = False, preserve_anchor: bool = False) -> None:
         self._refresh_status()
         self._refresh_sidebar()
         self._refresh_queue()
         self._sync_turn_status()
         self.transcript.attach_store(self.store)
-        self.transcript.refresh_content(force=force, structural=True)
+        self.transcript.refresh_content(
+            force=force, structural=True, preserve_anchor=preserve_anchor
+        )
         self._refresh_hint()
         self._refresh_approval()
         self._sync_motion()
@@ -4239,6 +4246,9 @@ class NiniTUIApp(App[None]):
         if name == "lang":
             await self._set_interface_language(argument)
             return
+        if name == "theme":
+            await self._set_interface_theme(argument)
+            return
         if name == "import":
             await self._notice(t("tui.importNotice"))
             return
@@ -4587,6 +4597,101 @@ class NiniTUIApp(App[None]):
                 screen.relocalize()
             except Exception:  # noqa: BLE001 — screen went away mid-switch
                 pass
+
+    # ----------------------------------------------------------------- theme
+    _THEME_LABEL_KEYS = {
+        "dark": "tui.theme.mode.dark",
+        "light": "tui.theme.mode.light",
+        "auto": "tui.theme.mode.auto",
+    }
+    """Localized name for a mode — ``深色`` / ``light`` — used inside notices."""
+
+    def _theme_label(self, mode: str) -> str:
+        return t(self._THEME_LABEL_KEYS.get(mode, "tui.theme.mode.auto"))
+
+    def _switch_palette(self, mode: str, resolved: str) -> None:
+        """Repaint every surface with ``resolved`` — no recompose, no scroll jump.
+
+        ``$nini-*`` variables are re-read from :meth:`get_theme_variable_defaults`
+        when the stylesheet is rebuilt, so swapping the palette + ``refresh_css``
+        recolours the chrome in place.  Widgets that painted Rich text
+        (transcript / status / sidebar / hint / approval) are re-rendered from
+        the store afterwards with the reader's anchor held, so the transcript,
+        the prompt draft and the scroll position all survive the switch.
+        """
+
+        self._theme_mode = mode
+        self._theme_name = resolved
+        self._palette = pal.activate(resolved)
+        wanted = "textual-light" if resolved == "light" else "textual-dark"
+        if self.theme != wanted:
+            self.theme = wanted
+        # Same tick as the swap: the watcher above also schedules a refresh, but
+        # the repaint below must not run against the old variable values.
+        self.refresh_css(animate=False)
+        self.transcript.forget_render_theme()
+        self._refresh_all(force=True, preserve_anchor=True)
+        self._refresh_readonly_banner()
+
+    async def _set_interface_theme(self, argument: str) -> None:
+        """``/theme`` — show the current theme, or switch it (``dark``/``light``/``auto``).
+
+        The switch repaints immediately (:meth:`_switch_palette`) and then writes
+        ``[appearance] theme``.  A write failure never undoes the repaint: the UI
+        keeps the new palette and one red line says the config was not saved.
+        """
+
+        value = argument.strip().lower()
+        if not value:
+            await self._notice(
+                t(
+                    "tui.theme.usage",
+                    active=self._theme_label(self._theme_mode),
+                    name=self._theme_label(self._theme_name),
+                )
+            )
+            return
+        if value not in pal.VALID_THEMES:
+            self.prompt_notice.show(t("tui.theme.invalid", value=value))
+            self.prompt.focus()
+            return
+
+        if value == "auto":
+            # Same resolution as startup: NINI_THEME, then the terminal.
+            resolved, warning = pal.resolve_theme(None)
+        else:
+            resolved, warning = value, None
+        if warning:
+            self._toast(warning, severity="warning")
+
+        self._switch_palette(value, resolved)
+
+        from nini_cli.config import ConfigError, set_appearance_theme
+
+        path = self._config_file()
+        forced = (os.environ.get("NINI_THEME") or "").strip()
+        note = t("tui.theme.envNote", value=forced) if forced else ""
+        try:
+            set_appearance_theme(value, path)
+        except (ConfigError, OSError, ValueError) as exc:
+            self.prompt_notice.show(t("tui.theme.unsaved", path=path, detail=exc))
+            self.prompt.focus()
+            return
+
+        # Keep the in-memory config honest for anything that reads it later.
+        try:
+            self._config.appearance_theme = value
+        except Exception:  # noqa: BLE001 — no config object / frozen config in tests
+            pass
+
+        if value == "auto":
+            await self._notice(
+                t("tui.theme.auto", name=self._theme_label(resolved), path=path, note=note)
+            )
+        else:
+            await self._notice(
+                t("tui.theme.switched", name=self._theme_label(resolved), path=path, note=note)
+            )
 
     def action_escape(self) -> None:
         # 设计 §5 / §6.1：loop 活跃时 Esc 从「打断本轮」升级为「暂停托管」，

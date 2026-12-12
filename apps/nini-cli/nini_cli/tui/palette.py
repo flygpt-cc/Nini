@@ -244,15 +244,17 @@ def terminal_is_light(env: Mapping[str, str] | None = None) -> bool:
     return background in _LIGHT_BG_INDICES
 
 
-def resolve_theme(
+def requested_theme(
     configured: str | None = None,
     env: Mapping[str, str] | None = None,
 ) -> tuple[str, str | None]:
-    """Decide ``dark`` / ``light`` for this run.
+    """The **requested** mode (``auto`` / ``dark`` / ``light``), before resolution.
 
-    Returns ``(name, warning)``.  ``NINI_THEME`` beats the config file; an
+    Returns ``(mode, warning)``.  ``NINI_THEME`` beats the config file; an
     unrecognised value (from either source) falls back to ``auto`` and yields a
-    human-readable warning instead of raising.
+    human-readable warning instead of raising.  ``auto`` is *not* turned into a
+    concrete palette here — :func:`resolve_theme` does that, and the TUI needs
+    the requested mode to show what the user chose.
     """
 
     env = os.environ if env is None else env
@@ -268,9 +270,25 @@ def resolve_theme(
             " — falling back to auto"
         )
         requested = "auto"
-    if requested == "auto":
-        return ("light" if terminal_is_light(env) else "dark"), warning
     return requested, warning
+
+
+def resolve_theme(
+    configured: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[str, str | None]:
+    """Decide ``dark`` / ``light`` for this run.
+
+    Returns ``(name, warning)``.  ``NINI_THEME`` beats the config file; an
+    unrecognised value (from either source) falls back to ``auto`` and yields a
+    human-readable warning instead of raising.
+    """
+
+    env = os.environ if env is None else env
+    mode, warning = requested_theme(configured, env)
+    if mode == "auto":
+        return ("light" if terminal_is_light(env) else "dark"), warning
+    return mode, warning
 
 
 def nini_theme() -> Theme:
@@ -303,6 +321,7 @@ __all__ = [
     "activate",
     "active",
     "nini_theme",
+    "requested_theme",
     "resolve_theme",
     "terminal_is_light",
 ]

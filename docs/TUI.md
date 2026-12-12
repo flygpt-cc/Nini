@@ -118,13 +118,13 @@ palette.py   两套调色板（dark / light）+ rich Theme；渲染层与 CSS �
 ### 1.2 主题：深色 / 浅色（2026-12-03）
 
 ```
-palette.py    Palette(dataclass) × {DARK, LIGHT}；resolve_theme() 决定用哪套
+palette.py    Palette(dataclass) × {DARK, LIGHT}；requested_theme() 定模式（auto/dark/light），resolve_theme() 把 auto 落成深/浅
 app.py        App.theme = textual-dark / textual-light；get_theme_variable_defaults() 注入 $nini-*
 app.tcss      DEFAULT_CSS 只写 $nini-ink / $nini-panel / …，不写死 hex
 ```
 
-- **解析规则**（`palette.resolve_theme`）：
-  1. `NINI_THEME`（`auto` | `dark` | `light`）最高优先，覆盖配置；
+- **解析规则**（`palette.requested_theme` → `palette.resolve_theme`）：
+  1. `NINI_THEME`（`auto` | `dark` | `light`）最高优先，覆盖配置（运行时用 `/theme` 可临时压过它，见 1.2 `/theme` 一节）；
   2. 否则读 `~/.nini/config.toml` 的 `[appearance].theme`；
   3. `auto` 看 `COLORFGBG`（格式 `fg;bg`，取**最后一个**字段）：`7` 或 `9–15` 视为浅底
      （`COLORFGBG="0;15"` → 浅色）；缺省、无法解析或 `0/8` → 深色；
@@ -142,6 +142,37 @@ app.tcss      DEFAULT_CSS 只写 $nini-ink / $nini-panel / …，不写死 hex
 
 截图：<http://127.0.0.1:8766/docs/assets/theme/tui-dark.svg> ·
 <http://127.0.0.1:8766/docs/assets/theme/tui-light.svg>（同一会话、同一尺寸，只切 `NINI_THEME`）。
+
+#### `/theme`：运行时切换（T419，2026-12-12）
+
+```console
+/theme          # 一行：当前主题（模式 + 实际生效的深/浅）+ 可用值
+/theme dark     # 立即切深色、写回配置
+/theme light    # 立即切浅色、写回配置
+/theme auto     # 跟随终端（COLORFGBG）重新解析，提示里说明这次落地成了深色还是浅色
+```
+
+- **立即生效、不重启**：换 `palette.activate()` 后同步 `App.theme`（`textual-light` / `textual-dark`），
+  再 `App.refresh_css()` 重编译样式表——`$nini-*` 的值来自 `get_theme_variable_defaults()`，
+  每次重编译都会重新读当前调色板；随后 `_refresh_all(force=True, preserve_anchor=True)` 重绘
+  直绘 Rich 的部件（transcript / 状态栏 / 侧栏 / 底栏提示 / 审批条），并丢弃 markdown 的
+  `Console` 主题缓存。**不做 `recompose`**：transcript 内容、输入框草稿、滚动位置都原样保留
+  （锚点按住，测试逐行断言可视区文本不变、`scroll_offset.y` 不变）。
+- **写回配置**：`~/.nini/config.toml` 的 `[appearance] theme = "dark" | "light" | "auto"`
+  （`config.set_appearance_theme()`）。与 `language` 同一套按行替换：其他键、注释、空行、
+  顺序与 0600 权限原样保留，文件不存在则创建；被替换那一行的**行尾注释**会随该行一起被替换。
+- **非法值**（`/theme violet`）→ 输入框上方一行红字「未知主题 `violet`：可用 dark / light / auto」，
+  不切主题、不写配置。
+- **写盘失败**（只读文件 / 路径是目录）→ 界面照样切换，红字提示「界面已切换，但未写入 `<path>`：…」，
+  不回滚配色、不静默。
+- **三者优先级**（易混淆，单列出来）：
+  1. **显式 `/theme dark` / `/theme light`**：运行时压过 `NINI_THEME`（本次进程按你点的走）；
+  2. **`/theme auto`**：按 `palette.resolve_theme(None)` 解析，即 `NINI_THEME`（若设置）否则
+     `COLORFGBG`；**只在执行那一刻解析，不监听** tmux/ssh 中途换背景，需要重打一次 `/theme auto`；
+  3. **`NINI_THEME`**：仍然决定**下次启动**——运行时切换写的是配置文件，环境变量比它优先，
+     所以 `/theme` 的成功提示里会附「注意 `NINI_THEME=…`，下次启动仍以它为准」。
+- 覆盖点：`tests/test_tui_theme_runtime.py`（切换 / 草稿 / 滚动 / `auto` 落地值 / 非法值 / 写盘失败 /
+  补全候选）、`tests/test_config_theme_write.py`（注释与键序、创建节、0600、先校验后写盘）。
 
 ### 1.3 滚动、鼠标与「轻」（2026-12-03 性能修复）
 
@@ -1077,7 +1108,7 @@ hold / 溶解中）。
 
 ```toml
 [appearance]
-# auto（默认，跟随终端）| dark | light；NINI_THEME 可临时覆盖
+# auto（默认，跟随终端）| dark | light；NINI_THEME 可临时覆盖，TUI 里 `/theme dark|light|auto` 可运行时切换并写回这里
 theme = "auto"
 # auto（默认，跟随 NINI_LANG / locale）| zh | en；TUI 里 `/lang`、CLI 的 `--lang` 可直接切换
 language = "auto"
@@ -1120,7 +1151,7 @@ timeout = 1500
 - `ctrl+p`（别名 `ctrl+k`）打开；模糊过滤 ID + 描述 + 键位。输入 `/` 现在打开的是**内联**补全（见 4.1），不是这个弹窗。
 - **列出全部 action（含未绑定项）**，每行显示 `keymap.display(action.id)` 解析后的键位——leader 展开成
   `ctrl+x n`；未绑定的显示 `(未绑定)`。选中后走同一个 `dispatch()`，与快捷键完全等价。
-- 同时保留 `/new` `/sessions` `/project` `/files` `/mcp` `/model` `/import` `/lang` `/quit` 斜杠命令。
+- 同时保留 `/new` `/sessions` `/project` `/files` `/mcp` `/model` `/import` `/theme` `/lang` `/quit` 斜杠命令。
 - 弹窗键位：`up/ctrl+p`、`down/ctrl+n`、`enter`、`escape`，全部来自 `keymap` 的 `dialog` scope。
 
 ---
@@ -1149,9 +1180,11 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 
 ### 4.1.2 `/` 命令（回车立即执行）
 
-`/new` `/sessions` `/project` `/model` `/files` `/copy` `/clear` `/stop` `/help` `/mcp` `/import` `/terminal` `/lang`（外加 `/quit`、`/queue`）。
+`/new` `/sessions` `/project` `/model` `/files` `/copy` `/clear` `/stop` `/help` `/mcp` `/import` `/terminal` `/theme` `/lang`（外加 `/quit`、`/queue`）。
 `/copy` 复制当前选区；没有选区时复制最后一条回复（与 `<leader>y`、`ctrl+shift+c` 同一实现）。
-命令名匹配 **前缀优先**（`/mo` → `/model`，不会被 `fuzzy` 误配到 `/import`）。
+`/theme` 立即重绘并写回 `[appearance].theme`；无参数打印当前主题与可用值（`dark` / `light` / `auto`），
+`/theme auto` 会说明本次按终端解析成了深色还是浅色（见 §1.2 `/theme`）。
+命令名匹配 **前缀优先**（`/mo` → `/model`，不会被 `fuzzy` 误配到 `/import`；`/the` → `/theme`）。
 
 未知命令：草稿**原样保留**，输入框上方一行红字（`PromptNotice`，`$nini-err`），下次输入自动清除；
 `enter` 不会把未知命令当消息发出去。
@@ -1648,9 +1681,10 @@ $ nini --lang zh doctor        # 本次进程中文
 | 工具卡 / 时间列 | `tui.card.collapse` / `expand` / `expandCount`、`tui.time.now` / `yesterday` |
 | 底栏提示 | `tui.hint.generating`、`tui.hint.keys` |
 | 弹窗与命令 | `tui.help.title` / `tui.help.heading`、`tui.key.unbound`、`tui.leader.*`、`tui.mcpNotice`、`tui.modelNotice`、`tui.importNotice`、`tui.commandNotImplemented`、`tui.unknownCommand*` |
-| 斜杠命令说明（补全 / 命令面板） | `tui.cmd.{new,sessions,model,queue,files,terminal,mcp,import,stop,copy,clear,lang,help,quit}` |
+| 斜杠命令说明（补全 / 命令面板） | `tui.cmd.{new,sessions,model,queue,files,terminal,mcp,import,stop,copy,clear,theme,lang,help,quit}` |
 | 快捷键帮助（分组 + 44 条动作） | `tui.group.{app,session,model,input,view,dialog}`、`tui.action.<action id>` |
 | 语言切换 | `tui.lang.{usage,switched,auto,unsaved,invalid}`、`cli.help.lang`、`cli.lang.invalid` |
+| 主题切换 | `tui.theme.{usage,switched,auto,unsaved,invalid,envNote}`、`tui.theme.mode.{dark,light,auto}` |
 
 服务端错误事件带 `code` 时（`unauthorized` / `relay_offline` / `invalid_code` / `rate_limited` /
 `max_iterations` / `context_truncated` / …），消息流里显示对应标题（`error.*.title`）而不是裸 code；

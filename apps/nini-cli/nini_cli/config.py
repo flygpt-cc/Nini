@@ -42,6 +42,9 @@ RELAY_OFF_VALUES = frozenset({"off", "none", "disabled"})
 SCROLLBAR_MODES = ("auto", "thin", "hidden")
 """Accepted values for ``[appearance].scrollbar`` (all one column wide)."""
 
+THEME_MODES = ("auto", "dark", "light")
+"""Accepted values for ``[appearance].theme`` (mirrors the TUI palettes)."""
+
 LANGUAGE_MODES = ("auto", "zh", "en")
 """Accepted values for ``[appearance].language`` (``auto`` = follow the locale)."""
 
@@ -432,21 +435,19 @@ def relay_off(value: str | None) -> bool:
 _SECTION_RE = re.compile(r"^[ \t]*\[([^\[\]]+)\][ \t]*(?:#.*)?$")
 """A table header line; anything indented/commonly spelled still matches."""
 
-_LANGUAGE_LINE_RE = re.compile(r"^(?P<indent>[ \t]*)language[ \t]*=.*$")
 
-
-def _rewrite_appearance_language(text: str, value: str) -> str:
-    """Write ``language`` into ``[appearance]`` without touching any other byte.
+def _rewrite_appearance_value(text: str, key: str, entry: str) -> str:
+    """Write ``key`` into ``[appearance]`` without touching any other byte.
 
     Line-based on purpose: the file is hand-written and carries comments and a
     deliberate key order, which a parse-and-dump round trip would destroy. Only
-    the ``language`` line is replaced (or inserted right under the header); an
-    inline comment on that one line is not preserved.
+    the requested key's line is replaced (or inserted right under the header);
+    an inline comment on that one line is not preserved.
     """
 
     newline = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines()
-    entry = f'language = "{value}"'
+    value_line = re.compile(rf"^(?P<indent>[ \t]*){re.escape(key)}[ \t]*=.*$")
 
     header: int | None = None
     end = len(lines)
@@ -470,7 +471,7 @@ def _rewrite_appearance_language(text: str, value: str) -> str:
         return newline.join(body) + newline
 
     for index in range(header + 1, end):
-        match = _LANGUAGE_LINE_RE.match(lines[index])
+        match = value_line.match(lines[index])
         if match is not None:
             lines[index] = f"{match.group('indent')}{entry}"
             break
@@ -478,6 +479,18 @@ def _rewrite_appearance_language(text: str, value: str) -> str:
         lines.insert(header + 1, entry)
     trailing = newline if text.endswith(("\n", "\r")) else ""
     return newline.join(lines) + trailing
+
+
+def _rewrite_appearance_language(text: str, value: str) -> str:
+    """Write ``language`` into ``[appearance]`` without touching any other byte."""
+
+    return _rewrite_appearance_value(text, "language", f'language = "{value}"')
+
+
+def _rewrite_appearance_theme(text: str, value: str) -> str:
+    """Write ``theme`` into ``[appearance]`` without touching any other byte."""
+
+    return _rewrite_appearance_value(text, "theme", f'theme = "{value}"')
 
 
 def set_appearance_language(value: str, path: str | Path | None = None) -> Path:
@@ -502,6 +515,32 @@ def set_appearance_language(value: str, path: str | Path | None = None) -> Path:
         raise ConfigError(f"cannot read {target}: {exc}") from exc
 
     updated = _rewrite_appearance_language(text, language_mode)
+    _write_toml_text(target, updated, permissions)
+    return target
+
+
+def set_appearance_theme(value: str, path: str | Path | None = None) -> Path:
+    """Persist ``[appearance] theme`` and return the file that was written.
+
+    Same contract as :func:`set_appearance_language`: the file is created when
+    missing, every other key / comment / blank line stays exactly where it was,
+    and :class:`ConfigError` is raised when it cannot be read or would not parse.
+    """
+
+    theme_mode = (value or "").strip().lower()
+    if theme_mode not in THEME_MODES:
+        raise ValueError(f"theme must be one of {' | '.join(THEME_MODES)}")
+    target = Path(path).expanduser() if path else config_path()
+    try:
+        text = target.read_text(encoding="utf-8")
+        permissions: int | None = stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        text = ""
+        permissions = None
+    except OSError as exc:
+        raise ConfigError(f"cannot read {target}: {exc}") from exc
+
+    updated = _rewrite_appearance_theme(text, theme_mode)
     _write_toml_text(target, updated, permissions)
     return target
 
@@ -607,6 +646,7 @@ __all__ = [
     "SPLASH_MS_DEFAULT",
     "SPLASH_MS_MAX",
     "SPLASH_MS_MIN",
+    "THEME_MODES",
     "Config",
     "ConfigError",
     "config_path",
@@ -617,5 +657,6 @@ __all__ = [
     "service_address_from_record",
     "service_url_from_state",
     "set_appearance_language",
+    "set_appearance_theme",
     "set_local_retention",
 ]
