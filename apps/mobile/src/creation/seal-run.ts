@@ -119,7 +119,13 @@ export async function runSeal(input: RunSealInput): Promise<RunSealResult> {
     } catch (cause) {
       answer = { ok: false, status: null, message: messageOf(cause) };
     }
-    if (answer.ok) {
+    if (answer.ok && answer.size === 0 && (row.size ?? 0) > 0) {
+      // A 200 with an empty body is a truncated read, not an empty file: the
+      // daemon answers headers before it starts streaming, so a read error
+      // after that point looks like a successful zero-byte download. A chapter
+      // the tree measured at 109 bytes cannot legitimately be 0.
+      rows.push({ ...row, state: 'failed' });
+    } else if (answer.ok) {
       rows.push({ ...row, size: row.size ?? answer.size, state: 'ok' });
     } else if (answer.status === 413) {
       // The tree did not know the size and the daemon refused it: same skip.

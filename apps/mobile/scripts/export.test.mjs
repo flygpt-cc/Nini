@@ -532,6 +532,32 @@ test('a failed download writes NO archive and reports failed', async () => {
   assert.equal(fake.zipBytes().length, 0);
 });
 
+test('a 200 with zero bytes where the tree said 109 is a truncated read, not a file', async () => {
+  // The daemon writes the headers before it streams the body, so a read error
+  // after that point reaches the client as `200` + empty. That must be a failure
+  // — otherwise the bundle silently ships an empty chapter.
+  const fake = memoryPorts({ fixtures: fixtureSet() });
+  const download = fake.ports.download;
+  fake.ports.download = async (input) => {
+    if (input.relative === 'chapters/ch-01.md') {
+      fake.calls.push(`download:${input.relative}`);
+      return { ok: true, size: 0 };
+    }
+    return await download(input);
+  };
+  const result = await runner.runSeal(
+    runInput(fake.ports, {
+      files: [
+        { path: 'work.json', size: 21 },
+        { path: 'chapters/ch-01.md', size: 109 },
+      ],
+    }),
+  );
+  assert.equal(result.zipWritten, false);
+  assert.deepEqual(result.report.failed, ['chapters/ch-01.md']);
+  assert.equal(result.outcome.tone, 'failed');
+});
+
 test('a network error (no status at all) is still a failure', async () => {
   const fake = memoryPorts({
     fixtures: fixtureSet(),
