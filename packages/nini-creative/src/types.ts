@@ -1,4 +1,5 @@
-/** Public types for the v1 creative runtime. Pure data — no I/O, no clock. */
+/** Public types for the creative runtime. Pure data — no I/O, no clock. */
+import type { MediaMeta } from './media-types';
 
 export const WORK_FORMS = ['novel', 'storyboard', 'podcast-script', 'template-pack'] as const;
 export type WorkForm = (typeof WORK_FORMS)[number];
@@ -32,18 +33,25 @@ export interface Budget {
   tokens: number;
 }
 
-/** `meta.json` — the client-written sidecar. `cover` is reserved and v1-null. */
+/**
+ * `meta.json` — the client-written sidecar.
+ *
+ * `cover` started as a reserved v1 `null`; the image form now fills it with a
+ * work-relative artifact path (`assets/cover.png`), so it is `string | null`.
+ * `media` is the media ledger — it carries wall time and bytes, never tokens.
+ */
 export interface MetaDoc {
   slug: string;
   title: string;
   form: WorkForm;
-  cover: null;
+  cover: string | null;
   created_at: string;
   updated_at: string;
   tokens: TokenUsage;
   chapters_done: number;
   budget: Budget;
   cancelled_at: string | null;
+  media?: MediaMeta;
 }
 
 /**
@@ -84,6 +92,17 @@ export type CreativeErrorCode =
   | 'prompt_multi_chapter'
   | 'prompt_already_sent'
   | 'already_running'
+  | 'media_unavailable'
+  | 'media_meta_unavailable'
+  | 'media_plan_invalid'
+  | 'media_no_source'
+  | 'media_no_generator'
+  | 'media_ext_mismatch'
+  | 'media_job_failed'
+  | 'media_artifact_missing'
+  | 'media_artifact_empty'
+  | 'media_dependency_failed'
+  | 'media_cancelled'
   | 'unknown_error';
 
 export interface CreativeErrorInfo {

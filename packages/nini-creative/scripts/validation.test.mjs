@@ -98,11 +98,21 @@ test('work.json chapters: unsafe paths, duplicate indexes and unknown statuses a
   );
 });
 
-test('meta.json: cover must exist and stay null in v1; form must be one of the four', () => {
+test('meta.json: cover is null or a work-relative path; form must be one of the four', () => {
   const noCover = { ...VALID_META };
   delete noCover.cover;
   expectCode(() => creative.normalizeMeta(noCover), 'missing_field');
-  expectCode(() => creative.normalizeMeta({ ...VALID_META, cover: 'cover.png' }), 'invalid_cover');
+  // v1.1: the image form writes the cover artifact path here, so a relative
+  // path is legal now — an escaped one, or a non-string, still is not.
+  assert.equal(
+    creative.normalizeMeta({ ...VALID_META, cover: 'assets/cover.png' }).cover,
+    'assets/cover.png',
+  );
+  expectCode(
+    () => creative.normalizeMeta({ ...VALID_META, cover: '../escape.png' }),
+    'invalid_path',
+  );
+  expectCode(() => creative.normalizeMeta({ ...VALID_META, cover: 42 }), 'invalid_cover');
   expectCode(() => creative.normalizeMeta({ ...VALID_META, form: 'music' }), 'invalid_form');
   expectCode(
     () => creative.normalizeMeta({ ...VALID_META, tokens: { input: -1, output: 0, reasoning: 0 } }),
