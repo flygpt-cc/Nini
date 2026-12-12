@@ -1985,10 +1985,16 @@ If-None-Match: "<etag>"        # 可选
 - 每个 turn **完全结束后**估算「下一轮请求字符数」：已提交 floor 之后所有请求 unit 的
   `unit_chars` 之和 + 有效 system prompt 长度。**不**复用已经修剪过的
   `assemble_context.stats.chars`（那个数已经回到预算以内，掩盖了真实需求）。
+- 估算**复用该 turn 已经构建好的 units**（`_transcript` 在请求前本来就要读一次），
+  turn 边界不再为估算重读历史；只有 turn 在第一次请求前就失败时，才用
+  `(last_message_id, history_chars, units)` 缓存 + 一页 `list_messages` 的增量尾读补差，
+  缓存里找不到 last id 就跳过本次水位线（绝不整段重扫）。
 - 估算值 `>` `budget.chars * NINI_COMPACT_TRIGGER_RATIO`（默认 `0.5`）时排一个后台任务；
   否则什么也不做（水位线以下不是失败，不发事件）。
 - `NINI_COMPACT_TRIGGER_RATIO` 必须是 `(0, 1]` 的浮点；非法值回退 `0.5` 并打 warning。
 - 少于 `keep + 2` 个 unit（没有可压缩段）时不排任务。
+- 后台任务有一个 `AUTO_COMPACT_DEBOUNCE_SECONDS=0.25` 的合并窗口：连续 turn（队列连续
+  排空）不会每个都买一次摘要调用；turn 本身不等待这个窗口。
 
 ### 42.2 turn 不等待
 

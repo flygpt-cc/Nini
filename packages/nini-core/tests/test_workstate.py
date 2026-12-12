@@ -407,16 +407,13 @@ async def test_cancel_at_the_persist_point_still_writes_the_ledger(tmp_path):
     try:
         await runtime.prompt(session.id, "read a.py")
         await asyncio.wait_for(started.wait(), timeout=5.0)
-        # Cancel the turn exactly while the ledger save is in flight.
-        await runtime.agent.abort(session.id, wait=True)
-        assert blocked["first"] is False
+        # Cancel the turn exactly while the shielded ledger save is in flight.
+        abort_task = asyncio.create_task(runtime.agent.abort(session.id, wait=True))
+        await asyncio.sleep(0.02)  # let the cancellation reach the save point
         release.set()
+        await asyncio.wait_for(abort_task, timeout=5.0)
+        assert blocked["first"] is False
 
-        for _ in range(500):
-            stored = await runtime.store.get_workstate(session.id)
-            if stored and any(entry.get("path") == "a.py" for entry in stored["files"]):
-                break
-            await asyncio.sleep(0.01)
         stored = await runtime.store.get_workstate(session.id)
         assert stored, "the observation must be persisted after the turn was cancelled"
         assert any(entry.get("path") == "a.py" for entry in stored["files"])

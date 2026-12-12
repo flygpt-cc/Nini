@@ -44,6 +44,7 @@ from ._compat import (
 )
 from ._version import __version__
 from .autocompact import (
+    AUTO_COMPACT_DEBOUNCE_SECONDS,
     COMPACT_MAX_UNITS_PER_CALL,
     SKIP_ALREADY_RUNNING,
     SKIP_DISABLED,
@@ -748,15 +749,18 @@ class Agent:
         # holds `_tasks`/`_scopes`, so `is_running` stays false and a new turn
         # starts immediately on the last committed floor + summary.
         self._auto_compact_tasks: dict[str, asyncio.Task[Any]] = {}
+        # T808: the last estimate carried out of a turn, so a fallback (a turn
+        # that failed before `_transcript`, or an estimate call) never has to
+        # re-read the whole history. `{last_id, history_chars, units}`; the
+        # fallback adds only rows after `last_id`.
+        self._context_estimate: dict[str, dict[str, Any]] = {}
         # T808: the floor + summary this *turn* started with. Compaction may
         # finish while the turn is live; the turn keeps sending the snapshot so
         # its system prompt/prefix stays byte-identical ("turn never waits").
         self._turn_compaction: dict[str, dict[str, Any] | None] = {}
-        # T808 (T807 gap): tool observations are persisted by an independent
-        # task, so cancelling a turn while a save is in flight cannot lose the
-        # ledger entry the tool already produced.
-        self._workstate_saves: dict[str, asyncio.Task[None]] = {}
-        self._workstate_dirty: set[str] = set()
+        # T808 (T807 gap): tool observations are persisted inline under a
+        # shielded cancel scope, so a turn cancelled at the persist point still
+        # writes the ledger and no save task can outlive its event loop.
         # Sessions being deleted: a background compaction must not persist a
         # summary or publish an event after the rows are gone.
         self._closing: set[str] = set()
@@ -1328,13 +1332,10 @@ class Agent:
         self._workstate.pop(session_id, None)
         self._workstate_view.pop(session_id, None)
         self._turn_compaction.pop(session_id, None)
+        self._context_estimate.pop(session_id, None)
         task = self._auto_compact_tasks.pop(session_id, None)
         if task is not None and not task.done():
             task.cancel()
-        save = self._workstate_saves.pop(session_id, None)
-        if save is not None and not save.done():
-            save.cancel()
-        self._workstate_dirty.discard(session_id)
         self._closing.discard(session_id)
         self._compact_locks.pop(session_id, None)
         self._compaction_floor_missing.discard(session_id)
@@ -1808,9 +1809,13 @@ class Agent:
         for scope in list(self._scopes.values()):
             scope.cancel()
         tasks = [task for task in self._tasks.values() if not task.done()]
-        for task in tasks:
-            task.cancel()  # covers turns that have not registered a scope yet
         if tasks:
+            # Give a turn a moment to unwind through any shielded ledger save
+            # (T808) before the store closes: raw-cancelling a task inside an
+            # aiosqlite write leaves a worker thread posting to a closed loop.
+            _done, pending = await asyncio.wait(tasks, timeout=5.0)
+            for task in pending:
+                task.cancel()  # covers turns that have not registered a scope yet
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._scopes.clear()
@@ -1829,27 +1834,17 @@ class Agent:
         self._workstate.clear()
         self._workstate_view.clear()
         self._turn_compaction.clear()
+        self._context_estimate.clear()
         self._compact_locks.clear()
         self._compaction_floor_missing.clear()
         # T808: background tasks are not turns; cancel them explicitly. A
-        # cancelled compaction never persisted anything (all-or-nothing), and a
-        # pending ledger save is allowed to finish so an observation a tool
-        # already made is not lost to shutdown.
+        # cancelled compaction never persisted anything (all-or-nothing).
         auto_tasks = [task for task in self._auto_compact_tasks.values() if not task.done()]
         for task in auto_tasks:
             task.cancel()
         if auto_tasks:
             await asyncio.gather(*auto_tasks, return_exceptions=True)
         self._auto_compact_tasks.clear()
-        saves = [task for task in self._workstate_saves.values() if not task.done()]
-        if saves:
-            try:
-                await asyncio.wait_for(asyncio.gather(*saves, return_exceptions=True), timeout=5.0)
-            except TimeoutError:  # pragma: no cover - defensive
-                for task in saves:
-                    task.cancel()
-        self._workstate_saves.clear()
-        self._workstate_dirty.clear()
         self._closing.clear()
         # Design §6.4 rule 2: a stopping daemon settles every still-pending
         # steer as `discarded` (never delivered, never retried). The memory box
@@ -1971,7 +1966,7 @@ class Agent:
             # T808: the watermark is checked *after* the turn is fully over. The
             # work runs on an independent task; a new turn never waits for it.
             try:
-                await self._maybe_schedule_auto_compact(session_id)
+                await self._maybe_schedule_auto_compact(session_id, turn)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - scheduling must not fail a turn
@@ -3486,6 +3481,16 @@ class Agent:
         messages, stats = assemble_context(
             units, budget=budget, system_prompt=self._effective_system(session_id)
         )
+        # T808: carry the *untrimmed* demand of this request to the turn
+        # boundary. `_maybe_schedule_auto_compact` reads it instead of reading
+        # the history again — a turn is the only place that already has the
+        # rows/units, and a long session must not pay O(history) twice per turn.
+        # `units` is exactly what `assemble_context` was given (already after
+        # the compaction floor), so it is the right "next request" estimate.
+        if turn is not None:
+            turn["context_estimate_history_chars"] = sum(unit_chars(unit) for unit in units)
+            turn["context_estimate_units"] = len(units)
+            turn["context_estimate_last_id"] = units[-1].message_id if units else None
         # `/consolelog` prefix fingerprint: the ids + content hashes of the units
         # this request *actually* sends (what `assemble_context` kept). Computed
         # here — the only place that knows the kept units — and read by
@@ -3830,52 +3835,25 @@ class Agent:
         if state is None:
             state = await self._load_workstate(session_id)
         added = add_note(state, kind, text, at=iso_now())
-        # The write is awaited for `note` (the model expects the conclusion to be
-        # durable when the tool returns); the save itself runs on the shared
-        # independent task, so a cancel that lands *during* the save cannot drop
-        # a note that already reached the in-memory ledger.
-        await asyncio.shield(self._schedule_workstate_save(session_id))
+        with anyio.CancelScope(shield=True):
+            await self._persist_workstate(session_id)
         return added
 
-    def _schedule_workstate_save(self, session_id: str) -> asyncio.Task[None]:
-        """Persist the ledger on an independent, coalescing task.
+    async def _persist_workstate(self, session_id: str) -> None:
+        """Write the cached ledger once, deferring cancellation until it lands.
 
-        The ledger is mutated synchronously (`observe_*` / `add_note`) and then
-        marked dirty. The flush loop saves until no new mutation arrived, so a
-        burst of tool calls costs one write, and cancelling the *turn* does not
-        cancel the save (T807 gap: "tool already ran but the ledger was not
-        persisted").
+        Inline (not a detached task) on purpose: a save task that outlives the
+        turn/event loop is exactly the "RuntimeError: Event loop is closed"
+        aiosqlite leak, and it also cannot coalesce with the next observation
+        anymore. The caller wraps this in a shielded ``CancelScope``.
         """
-        self._workstate_dirty.add(session_id)
-        task = self._workstate_saves.get(session_id)
-        if task is None or task.done():
-            task = asyncio.create_task(
-                self._flush_workstate(session_id), name=f"nini-workstate-{session_id}"
-            )
-            self._workstate_saves[session_id] = task
-            task.add_done_callback(
-                lambda finished, sid=session_id: (
-                    self._workstate_saves.pop(sid, None)
-                    if self._workstate_saves.get(sid) is finished
-                    else None
-                )
-            )
-        return task
-
-    async def _flush_workstate(self, session_id: str) -> None:
-        """Write the cached ledger until it is no longer dirty."""
-        while True:
-            self._workstate_dirty.discard(session_id)
-            state = self._workstate.get(session_id)
-            if state is None:
-                return
-            try:
-                await self.store.save_workstate(session_id, state)
-            except Exception:  # noqa: BLE001 - a failed save must not kill a turn
-                log.debug("could not save workstate for %s", session_id, exc_info=True)
-                return
-            if session_id not in self._workstate_dirty:
-                return
+        state = self._workstate.get(session_id)
+        if state is None:
+            return
+        try:
+            await self.store.save_workstate(session_id, state)
+        except Exception:  # noqa: BLE001 - a failed save must not kill a turn
+            log.debug("could not save workstate for %s", session_id, exc_info=True)
 
     async def _record_workstate(self, session_id: str, call: ToolCall, result: ToolResult) -> None:
         """Runtime observation hook, run after every executed tool call.
@@ -3890,10 +3868,10 @@ class Agent:
         before ``_finish_tool_part``. A failing observation must not fail the
         turn: the ledger is an aid, not a gate.
 
-        T808 (closes the T807 gap): the *mutation* is synchronous, the *save* is
-        an independent task awaited through ``asyncio.shield``. A turn cancelled
-        at the persist point therefore still persists the observation — the tool
-        already had its effect, so the ledger must not silently disagree.
+        T808 (closes the T807 gap): the mutation is synchronous and the save runs
+        in a ``finally`` under a shielded cancel scope. A turn cancelled at the
+        persist point therefore still writes the observation — the tool already
+        had its effect, so the ledger and reality must not disagree.
         """
         name = call.name
         meta = result.meta or {}
@@ -3955,8 +3933,10 @@ class Agent:
                 changed = True
         except Exception:  # noqa: BLE001 - observation never fails a turn
             log.debug("could not record workstate for %s", session_id, exc_info=True)
-        if changed:
-            await asyncio.shield(self._schedule_workstate_save(session_id))
+        finally:
+            if changed:
+                with anyio.CancelScope(shield=True):
+                    await self._persist_workstate(session_id)
 
     # -- automatic background compaction (T808) -----------------------------
     async def _estimate_units(self, session_id: str) -> list[TranscriptUnit]:
@@ -3983,9 +3963,17 @@ class Agent:
         effective system prompt. ``assemble_context`` stats are deliberately not
         reused: they describe the already-trimmed request, which hides the
         demand that should trigger compaction.
+
+        The cached turn estimate is preferred, so this never re-reads a history
+        the last turn already paid for.
         """
-        units = await self._estimate_units(session_id)
-        return sum(unit_chars(unit) for unit in units) + len(self._effective_system(session_id))
+        cached = self._context_estimate.get(session_id)
+        if cached is not None and cached.get("history_chars") is not None:
+            history = int(cached["history_chars"])
+        else:
+            units = await self._estimate_units(session_id)
+            history = sum(unit_chars(unit) for unit in units)
+        return history + len(self._effective_system(session_id))
 
     async def auto_compact_due(self, session_id: str) -> tuple[bool, int]:
         """``(should_compact, estimated_next_request_chars)``.
@@ -4002,27 +3990,62 @@ class Agent:
         """
         if not self.autocontext:
             return False, 0
-        try:
-            units = await self._estimate_units(session_id)
-        except Exception:  # noqa: BLE001 - an estimate failure is never a turn failure
-            log.debug("could not estimate context for %s", session_id, exc_info=True)
+        cached = self._context_estimate.get(session_id)
+        if cached is not None and cached.get("history_chars") is not None:
+            history = int(cached["history_chars"])
+            units_count = int(cached.get("units") or 0)
+        else:
+            try:
+                units = await self._estimate_units(session_id)
+            except Exception:  # noqa: BLE001 - an estimate failure is never a turn failure
+                log.debug("could not estimate context for %s", session_id, exc_info=True)
+                return False, 0
+            units_count = len(units)
+            history = sum(unit_chars(unit) for unit in units)
+        if units_count < COMPACT_KEEP_DEFAULT + COMPACT_MIN_DROPPED:
             return False, 0
-        if len(units) < COMPACT_KEEP_DEFAULT + COMPACT_MIN_DROPPED:
-            return False, 0
-        demand = sum(unit_chars(unit) for unit in units) + len(self._effective_system(session_id))
+        demand = history + len(self._effective_system(session_id))
         threshold = int(self.budget.chars * self.compact_trigger_ratio)
         return demand > threshold, demand
 
-    async def _maybe_schedule_auto_compact(self, session_id: str) -> None:
-        """Watermark check at the turn boundary; schedule, never await, the work."""
+    async def _maybe_schedule_auto_compact(
+        self, session_id: str, turn: dict[str, Any] | None = None
+    ) -> None:
+        """Watermark check at the turn boundary; schedule, never await, the work.
+
+        When the finished turn already ran `_transcript` (the normal case) the
+        estimate rides on the turn: **no second history read**. Only a turn that
+        failed before any request (or a caller outside a turn) falls back to the
+        per-session estimate cache, which reads just the rows after the last id
+        it saw.
+        """
         if not self.autocontext or session_id in self._closing:
             return
         running = self._auto_compact_tasks.get(session_id)
         if running is not None and not running.done():
             await self._publish_compact_skipped(session_id, SKIP_ALREADY_RUNNING)
             return
-        due, _demand = await self.auto_compact_due(session_id)
-        if not due:
+        estimate: tuple[int, int] | None = None
+        if turn is not None:
+            history = turn.get("context_estimate_history_chars")
+            units = turn.get("context_estimate_units")
+            if history is not None and units is not None:
+                estimate = (int(history), int(units))
+                self._context_estimate[session_id] = {
+                    "last_id": turn.get("context_estimate_last_id"),
+                    "history_chars": int(history),
+                    "units": int(units),
+                }
+        if estimate is None:
+            estimate = await self._incremental_estimate(session_id)
+        if estimate is None:
+            return
+        history_chars, units_count = estimate
+        if units_count < COMPACT_KEEP_DEFAULT + COMPACT_MIN_DROPPED:
+            return
+        demand = history_chars + len(self._effective_system(session_id))
+        threshold = int(self.budget.chars * self.compact_trigger_ratio)
+        if demand <= threshold:
             return
         task = asyncio.create_task(
             self._auto_compact_worker(session_id), name=f"nini-autocompact-{session_id}"
@@ -4035,8 +4058,41 @@ class Agent:
 
         task.add_done_callback(_done)
 
+    async def _incremental_estimate(self, session_id: str) -> tuple[int, int] | None:
+        """Estimate demand from cached state + only the rows appended since.
+
+        The fallback exists for a turn that failed before `_transcript` ran.
+        It reads one bounded tail page, finds the last id it saw, and adds the
+        delta. If the tail no longer contains that id (the session moved on by
+        more than one page), it skips this boundary rather than scanning the
+        whole history again.
+        """
+        cached = self._context_estimate.get(session_id)
+        if not cached or not cached.get("last_id"):
+            return None
+        limit = max(self.budget.messages + 130, 300)
+        rows = await self.store.list_messages(session_id, limit=limit)
+        ids = [row.get("id") for row in rows]
+        last_id = cached["last_id"]
+        if last_id not in ids:
+            return None
+        new_rows = rows[ids.index(last_id) + 1 :]
+        units = await self._transcript_units(new_rows, None)
+        history = int(cached.get("history_chars") or 0) + sum(unit_chars(unit) for unit in units)
+        units_count = int(cached.get("units") or 0) + len(units)
+        self._context_estimate[session_id] = {
+            "last_id": new_rows[-1]["id"] if new_rows else last_id,
+            "history_chars": history,
+            "units": units_count,
+        }
+        return history, units_count
+
     async def _auto_compact_worker(self, session_id: str) -> None:
         try:
+            # Coalesce back-to-back turns before paying for a summary call.
+            await asyncio.sleep(AUTO_COMPACT_DEBOUNCE_SECONDS)
+            if not self.autocontext or session_id in self._closing:
+                return
             await self.auto_compact_once(session_id)
         except asyncio.CancelledError:
             raise
@@ -4119,11 +4175,6 @@ class Agent:
                 await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5.0)
             except TimeoutError:  # pragma: no cover - defensive
                 log.warning("auto compaction for %s did not stop within 5s", session_id)
-        save = self._workstate_saves.pop(session_id, None)
-        if save is not None and not save.done():
-            save.cancel()
-            await asyncio.gather(save, return_exceptions=True)
-        self._workstate_dirty.discard(session_id)
 
     def auto_compact_task(self, session_id: str) -> asyncio.Task[Any] | None:
         """The live background compaction task, if any (tests / diagnostics)."""

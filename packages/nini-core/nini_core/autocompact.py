@@ -48,6 +48,11 @@ DEFAULT_COMPACT_TRIGGER_RATIO = 0.5
 #: boundary continues from the new floor — a bounded step, never "the whole
 #: history in one request".
 COMPACT_MAX_UNITS_PER_CALL = 12
+#: Coalescing window between "turn ended" and "start the summary call".
+#: Back-to-back turns (a drained prompt queue) should not each buy a summary
+#: call, and the turn-finished / queue-drain bookkeeping gets to settle first.
+#: The turn itself never waits for this window.
+AUTO_COMPACT_DEBOUNCE_SECONDS = 0.25
 
 SKIP_TOO_SMALL = "too_small"
 SKIP_DISABLED = "disabled"
@@ -306,6 +311,7 @@ def summary_sections_of(text: str | None) -> dict[str, Any] | None:
 
 
 __all__ = [
+    "AUTO_COMPACT_DEBOUNCE_SECONDS",
     "COMPACT_MAX_UNITS_PER_CALL",
     "COMPLETED_KEEP",
     "DEFAULT_AUTOCONTEXT",
