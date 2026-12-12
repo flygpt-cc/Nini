@@ -22,6 +22,6 @@ export interface BuildInfo {
 
 export const BUILD_INFO: BuildInfo = {
   version: '1.0.0',
-  build: '202612121458',
-  commit: '88c99919',
+  build: '202612121512',
+  commit: '68173d89',
 };
