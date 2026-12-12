@@ -80,33 +80,43 @@ PyPI / 自建站上可解析；其版本号仍由 `bump-version.py` 一起 bump�
 以下都需要人在网页上操作，脚本不代劳，也需要凭证：
 
 1. **注册 PyPI 账号**（<https://pypi.org/account/register/>）并**开启 2FA**——PyPI 强制要求，
-   没开 2FA 无法创建 API token、也无法用 OIDC 发布。
-2. **创建 API token（备用通道）**：Account settings → API tokens → Add API token。
-   - scope 选 **Project-scoped**，但新项目还不存在 → 先建一个 **Account-scoped** token
-     并把它的用途限定为「首次上传这 10 个名字」，首次上传成功后立刻删除，再为每个项目建
-     Project-scoped token。
+   没开 2FA 无法创建 API token。
+2. **创建 API token**：Account settings → API tokens → Add API token。
+   - 一个 token 要覆盖上 PyPI 的全部 10 个项目：`nini, nini-acp-bridge, nini-adapter,
+     nini-cli, nini-client, nini-computer-use, nini-core, nini-protocol, nini-relay,
+     nini-service`。新项目在 PyPI 上还不存在时，先用 Account-scoped token 完成首次上传，
+     之后换成覆盖这 10 个项目的 token。
    - 本地只放进环境变量，**不要提交**：`export UV_PUBLISH_TOKEN=pypi-...`
      （`~/.pypirc` 亦可，脚本两者都认）。
-3. **在 PyPI 建 trusted publisher**（推荐，CI 无需 secret）：每个项目 → Publishing →
-   Add a new pending publisher，填：
-
-   | 字段 | 值 |
-   | --- | --- |
-   | PyPI Project Name | `nini` / `nini-cli` / … （逐个项目各建一次） |
-   | Owner | `xusai2014` |
-   | Repository name | `Nini` |
-   | Workflow name | `release.yml` |
-   | Environment name | `pypi` |
-
-   10 个项目都要建（`publish-pypi` job 一次上传 10 个包）。
-4. **GitHub 仓库 Settings → Environments** 新建 `pypi`。
+   - 同一个 token 存成仓库 secret：Settings → Secrets and variables → Actions →
+     New repository secret → 名字 `PYPI_API_TOKEN`（CI 兜底 job 用它）。
+3. **GitHub 仓库 Settings → Environments** 新建 `pypi`。
    建议加 Required reviewers（发布前二次确认），并限制 deployment branches 为 tag
-   （`v*` 走 tag 触发）。
-5. **仓库变量** Settings → Variables → Actions：`PUBLISH_TO_PYPI = true`。
+   （`v*` 走 tag 触发）。`environment: pypi` 只用于审批与审计，**不是上传的前提**：
+   CI 用 secret `PYPI_API_TOKEN` 上传，不做 trusted publishing。
+4. **仓库变量** Settings → Variables → Actions：`PUBLISH_TO_PYPI = true`。
    **默认留空**：留空时工作流只出 GitHub Release，不碰 PyPI，避免误发。
-6. （可选）`NPM_REGISTRY` / `CARGO_MIRROR`：桌面端/web 构建走镜像用，与 PyPI 无关。
+5. （可选）`NPM_REGISTRY` / `CARGO_MIRROR`：桌面端/web 构建走镜像用，与 PyPI 无关。
 
-做完 2 与 3 之后，日常发版**不再需要任何 token**：CI 用 OIDC 换短时凭证。
+### 两条发布路径与为什么不用 OIDC
+
+- **主路径（真实发布靠它）**：本地 `./scripts/release-all.sh X.Y.Z`，用上面那个 API token
+  一次覆盖 10 个包。
+- **兜底路径**：CI 的 `publish-pypi` job，opt-in（`vars.PUBLISH_TO_PYPI == 'true'` 才跑），
+  用仓库 secret `PYPI_API_TOKEN` 重传同一批已经构建好的 dists。
+
+**不用 OIDC trusted publishing**：`pypa/gh-action-pypi-publish` 用 OIDC 换到的 token
+只对一个 PyPI 项目有效，而这个 job 一次要传 10 个项目、20 个分发件。v0.4.21 到 v0.6.1
+每一版都因此失败，报错是：
+
+```
+403 Invalid API Token: OIDC scoped token is not valid for project 'nini-acp-bridge'
+```
+
+job 里的 `skip-existing: true` 只跳过 **PyPI 返回「同名文件已存在」** 的那些文件；
+鉴权错误、网络错误、元数据被拒仍然报红。它的稳态就是「已存在」——主路径
+`release-all.sh` 已经把这 10 个包传过了，兜底 job 再跑一次时同名文件必然已存在，
+应当跳过而不是报红。
 
 ## 3. 每次发版的流程
 
@@ -131,7 +141,8 @@ git tag v0.1.1 && git push origin main --tags
 # 3) CI（.github/workflows/release.yml）自动做：
 #    version-check  -> tag 与全部 manifest 不一致就停
 #    python-dist    -> publish-pypi.sh --build-only --smoke（含 twine check 与安装冒烟）
-#    publish-pypi   -> 仅当 vars.PUBLISH_TO_PYPI == 'true'，OIDC 上传 10 个包
+#    publish-pypi   -> 仅当 vars.PUBLISH_TO_PYPI == 'true'，用 secret PYPI_API_TOKEN
+#                      上传 10 个包（兜底；主路径是本地 release-all.sh）
 #    github-release -> 上传 wheel/sdist + install.sh + SHA256SUMS + latest.json
 ```
 
@@ -247,8 +258,8 @@ PyPI yank：
 | --- | --- | --- |
 | `File already exists` / 400 `This filename has already been used` | PyPI 不允许覆盖版本 | bump 版本重发；旧版本 yank |
 | `pip install nini` 报找不到 `nini-core` | 内部依赖没钉版本（直接用 `uv build --all-packages` 的结果） | 用 `publish-pypi.sh` 重新构建，检查 METADATA |
-| `403 Invalid or non-existent authentication information` | token 过期 / scope 不覆盖该包 / 用了 `__token__` 之外的用户名 | 重发 token；OIDC 需 PyPI 端 trusted publisher 配置一致 |
-| `invalid-publisher: Environment 'pypi' ...` | GitHub environment 名或 workflow 文件名与 PyPI 登记不一致 | 两边都写 `release.yml` + `pypi` |
+| `403 Invalid or non-existent authentication information` | token 过期 / scope 不覆盖该包 / 用了 `__token__` 之外的用户名 | 重发 token，并更新仓库 secret `PYPI_API_TOKEN` |
+| `403 ... isn't allowed to upload to project 'nini-adapter'` | `PYPI_API_TOKEN` 的 scope 没覆盖这个项目 | 在 PyPI 重发 token 并勾上全部 10 个项目；改完重跑 job，已传的文件由 `skip-existing` 跳过 |
 | `Ignoring version: requires-python` | `requires-python = ">=3.12"`，用户 Python 太低 | 提示升级；不要为本机降级元数据 |
 | `包名被占` | `nini` 等 10 个名字被别人抢注 | 只能改名字（会破坏依赖链），或发到私有 index |
 | twine `Too many top-level members in sdist archive` | 把 GitHub bundle `.tar.gz` 当 sdist 检查了 | 只 check wheel + 各包 sdist（脚本已按构建清单精确传入） |

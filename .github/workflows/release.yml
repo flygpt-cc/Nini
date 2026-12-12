@@ -9,12 +9,16 @@
 #   deploy-relay   relay on the VPS: git archive -> docker compose build -> /health
 #   desktop-dmg    Tauri macOS universal bundle                   -> Nini_<tag>_universal.dmg
 #   desktop-windows Tauri Windows installers                      -> .exe / .msi
-#   publish-pypi   pypa/gh-action-pypi-publish (OIDC, opt-in)      -> pypi.org
+#   publish-pypi   pypa/gh-action-pypi-publish (token, opt-in)     -> pypi.org
 #   github-release collects the artifacts and creates the GitHub Release
 #
-# PyPI is opt-in on purpose: the upload job only runs when the repository
-# variable `PUBLISH_TO_PYPI` is `true`, and it authenticates with OIDC trusted
-# publishing against the `pypi` environment — there is no API token secret.
+# PyPI is published from two places. The primary path is the local
+# `./scripts/release-all.sh` (one API token, all 10 packages); the CI job is an
+# opt-in fallback that runs only when the repository variable
+# `PUBLISH_TO_PYPI` is `true`, and it authenticates with the repository secret
+# `PYPI_API_TOKEN` — a single token scoped to all 10 projects. OIDC trusted
+# publishing is not usable here: it mints a token valid for exactly one PyPI
+# project, and this job pushes 20 distributions across 10 projects.
 # See docs/PUBLISH.md.
 #
 # Signing
@@ -47,8 +51,6 @@ permissions:
   # download-artifact@v4 reads run artifacts through the Actions API, so the
   # release job needs this when a permissions block is set at all.
   actions: read
-  # OIDC for PyPI trusted publishing (the publish-pypi job narrows this further).
-  id-token: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -421,9 +423,25 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Public discovery channel. Opt-in, OIDC-only, no token secret:
-  #   Settings -> Environments -> `pypi` -> trusted publisher for
-  #   <owner>/Nini / release.yml / environment `pypi` on pypi.org.
+  # Public discovery channel. Opt-in via the repository variable
+  # `PUBLISH_TO_PYPI == 'true'`.
+  #
+  # Two publish paths exist, and the local one is the real one:
+  #   1. PRIMARY — `./scripts/release-all.sh` on the maintainer's machine
+  #      builds and uploads all 10 packages to PyPI.
+  #   2. FALLBACK (this job) — re-publishes the already-built dists from CI
+  #      when the local step was skipped or needs a retry.
+  #
+  # Auth is a repository secret, not OIDC. `pypa/gh-action-pypi-publish` with
+  # OIDC trusted publishing mints a token valid for exactly ONE PyPI project,
+  # while this job uploads 20 distributions across 10 projects; that mismatch
+  # failed on every release from v0.4.21 to v0.6.1 with
+  #   "403 Invalid API Token: OIDC scoped token is not valid for project
+  #    'nini-acp-bridge'".
+  # So: authenticate with `PYPI_API_TOKEN`, one PyPI token covering all 10
+  # packages. Setup: Settings -> Secrets and variables -> Actions -> New
+  # repository secret `PYPI_API_TOKEN`.
+  # `environment: pypi` is kept for approval / audit trail only.
   publish-pypi:
     name: upload to PyPI (opt-in)
     needs: [version-check, python-dist]
@@ -435,7 +453,6 @@ jobs:
       url: https://pypi.org/p/nini
     permissions:
       contents: read
-      id-token: write
     steps:
       - name: Download the built dists
         uses: actions/download-artifact@v4
@@ -500,6 +517,26 @@ jobs:
           )
           PY
 
+      # Fail fast with a readable message instead of letting the publish action
+      # die on an empty password. `secrets.*` cannot be referenced from `if:`,
+      # so the secret is passed through `env:` and checked in the shell. The
+      # value is never printed — only whether it is set and its length.
+      - name: Check for the PyPI token
+        env:
+          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PYPI_API_TOKEN}" ]; then
+            echo "::error::PYPI_API_TOKEN is not set. Add it in Settings ->"
+            echo "::error::Secrets and variables -> Actions -> New repository secret."
+            echo "::error::Use a PyPI API token that covers all 10 packages:"
+            echo "::error::nini, nini-acp-bridge, nini-adapter, nini-cli, nini-client,"
+            echo "::error::nini-computer-use, nini-core, nini-protocol, nini-relay,"
+            echo "::error::nini-service. Then re-run this job."
+            exit 1
+          fi
+          echo "PYPI_API_TOKEN is set (${#PYPI_API_TOKEN} characters); value not printed."
+
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
@@ -508,6 +545,15 @@ jobs:
           # sdist, and it must not be disabled to work around the bundle.
           verify-metadata: 'true'
           print-hash: true
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          # `skip-existing` is not "ignore every failure". It only skips files
+          # PyPI reports as already existing; auth errors, network errors and
+          # metadata rejection still fail the job. The steady state here is
+          # "already exists": the primary publish path is the local
+          # `./scripts/release-all.sh`, which has already uploaded these same
+          # 10 packages. When this opt-in job re-runs, duplicate filenames are
+          # expected, so the job must report success instead of red.
+          skip-existing: true
 
   github-release:
     name: GitHub release
