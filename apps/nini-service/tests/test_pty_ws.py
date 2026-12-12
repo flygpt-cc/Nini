@@ -11,10 +11,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
+import threading
 import time
 from typing import Any
 
+import pytest
 import websockets
+from nini_service.pty import PtyManager
+from nini_service.ws import PtyBridge
+
+# Wall-clock budget for "the shells are gone after the socket died". Not a
+# sleep: the wait itself is the exit event, so a real leak fails at any budget.
+PTY_EXIT_BUDGET = 60.0
 
 # --------------------------------------------------------------------- helpers
 
@@ -59,6 +68,19 @@ def pty_text(frame: dict) -> str:
 
 def open_frame(handle_id: str, **extra: Any) -> dict:
     return {"type": "pty.open", "id": handle_id, "cols": 100, "rows": 30, **extra}
+
+
+class _PublishRecorder:
+    """Minimal `Publisher`: the PTY manager only ever calls `publish`."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict]] = []
+
+    async def publish(
+        self, type_: str, session: str | None = None, data: dict | None = None, *, agent=None
+    ) -> dict:
+        self.events.append((type_, dict(data or {})))
+        return {"type": type_, "data": data}
 
 
 async def open_ws(live):
@@ -274,19 +296,123 @@ def test_socket_disconnect_kills_every_pty_it_opened(live) -> None:
         second = await open_pty_on(ws, "c2")
         handles = [live.app.state.pty.get(first), live.app.state.pty.get(second)]
         assert all(handle is not None for handle in handles)
+        live_handles = [handle for handle in handles if handle is not None]
 
         await ws.close()
         assert all(handle is not None for handle in handles)
         # `close()` unregisters first and signals last: wait for the signal.
-        deadline = time.monotonic() + 10
+        # Two notes on the shape of this wait, both learned the hard way:
+        #  * the handle (and its `asyncio.Event`) belongs to the uvicorn loop in
+        #    another thread, and `asyncio.Event` is not thread-safe — a bare
+        #    `await handle.exit_event.wait()` here is never woken by `set()` on
+        #    that loop, so the wait has to sample the flag from this loop;
+        #  * the budget is wall clock, not a sleep: every teardown step (shell
+        #    spawn on a loaded box, two sequential reaps, two durable `pty.exit`
+        #    commits) has been measured in seconds on a full-suite run next to
+        #    an emulator. A *real* regression never sets the event at all, so
+        #    any finite budget still catches it — 10 s just was not enough.
+        deadline = time.monotonic() + PTY_EXIT_BUDGET
         while time.monotonic() < deadline:
-            if all(handle.exit_event.is_set() for handle in handles if handle is not None):
+            if all(handle.exit_event.is_set() for handle in live_handles):
                 break
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0.05)
         for handle in handles:
             assert handle is not None and handle.exit_event.is_set()
         assert live.app.state.pty.get(first) is None
         assert live.app.state.pty.get(second) is None
+        assert live.app.state.pty._sessions == {}
+
+    asyncio.run(scenario())
+
+
+def _gone(pid: int) -> bool:
+    """True once the child is really gone (a zombie still answers `kill -0`)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:  # pragma: no cover - not our child any more
+        return True
+    return False
+
+
+def _slow_reap(handle: Any, entered: threading.Event, seconds: float = 0.6) -> None:
+    """Keep `await asyncio.wait_for(to_thread(proc.wait))` genuinely pending.
+
+    The real `Popen.wait` returns in microseconds once SIGKILL landed, which
+    leaves no window to cancel in — the bug this guards only exists while
+    `_terminate` is parked on that await. `entered` is what makes the test
+    deterministic: it is set by the reaping thread, so the cancel cannot land
+    before `_terminate` reached the await nor after the await finished.
+    """
+    real_wait = handle.proc.wait
+
+    def slow_wait(timeout: float | None = None) -> int | None:
+        entered.set()
+        time.sleep(seconds)
+        return real_wait(timeout)
+
+    handle.proc.wait = slow_wait
+
+
+def test_a_cancelled_close_all_still_reaps_every_shell(tmp_path) -> None:
+    """§18 must hold when the *handler task itself* is cancelled mid-teardown.
+
+    `ptys.close_all()` runs in `serve_stream`'s `finally`, and a cancelled
+    handler is a real path: `relay._close_channel_local` / `_close_channels`
+    cancel the channel task and uvicorn cancels the handler on shutdown.
+    `CancelledError` is not an `Exception`, so cancelling inside
+    `PtyManager._terminate`'s awaits used to skip `exit_event.set()` and
+    `os.close(master_fd)` for the shell being reaped *and* abort the loop for
+    every later shell — one ghost handle plus one leaked descriptor per
+    dropped connection. The cancel here is injected deterministically (the
+    first shell announces that it is parked on its reap await), not raced
+    against a sleep.
+    """
+
+    async def scenario() -> None:
+        stream = _PublishRecorder()
+        manager = PtyManager(tmp_path, stream)
+        first = await manager.create()
+        second = await manager.create()
+        fds = [first.master_fd, second.master_fd]
+        pids = [first.pid, second.pid]
+        entered = threading.Event()
+        _slow_reap(first, entered)
+        _slow_reap(second, threading.Event())
+
+        class _State:
+            pty = manager
+
+        bridge = PtyBridge(_State(), sender=None)
+        bridge.sessions = {"c1": first.id, "c2": second.id}
+
+        task = asyncio.create_task(bridge.close_all())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not entered.is_set():
+            await asyncio.sleep(0.005)
+        assert entered.is_set(), "the first shell never reached its reap await"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        for handle, fd in zip((first, second), fds, strict=True):
+            assert handle.exit_event.is_set(), handle
+            # The descriptor is really released (not just forgotten).
+            with pytest.raises(OSError):
+                os.fstat(fd)
+            assert handle.master_fd == -1, handle
+        # The reap lands asynchronously (the cancelled `to_thread` still owns
+        # the waitpid), so give it a moment; the kill is already on the wire.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not all(_gone(pid) for pid in pids):
+            await asyncio.sleep(0.02)
+        assert all(_gone(pid) for pid in pids), pids
+        assert manager._sessions == {}
+        assert bridge.sessions == {}
+        # One `pty.exit` per shell, cancellation or not.
+        exits = [data["pty_id"] for kind, data in stream.events if kind == "pty.exit"]
+        assert sorted(exits) == sorted([first.id, second.id])
 
     asyncio.run(scenario())
 

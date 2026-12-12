@@ -21,7 +21,7 @@ import termios
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -190,31 +190,84 @@ class PtyManager:
         handle = self._sessions.pop(pty_id, None)
         if handle is None:
             return
-        await self._terminate(handle)
-        await self._publish_exit(handle, handle.exit_code)
+        try:
+            await self._terminate(handle)
+        finally:
+            # "Always" includes the case where this task is *itself* cancelled
+            # (relay channel teardown, uvicorn shutdown): `_terminate` has
+            # already killed and released the PTY, so the only thing left is
+            # the client-visible half of the promise. `_publish_exit` is
+            # idempotent — it flips `exit_published` before it awaits.
+            with contextlib.suppress(Exception):
+                await self._publish_exit(handle, handle.exit_code)
 
     async def stop_all(self) -> None:
-        for pty_id in list(self._sessions):
-            await self.close(pty_id)
+        await self.close_many(list(self._sessions))
+
+    async def close_many(self, pty_ids: Iterable[str]) -> None:
+        """Close every id, even while this task is being cancelled.
+
+        Called from `PtyBridge.close_all` inside the socket handler's
+        `finally`, which is exactly where a cancelled handler sits. Stopping at
+        the first `CancelledError` there would leave every *later* shell alive —
+        the leak §18 forbids — so the loop finishes and the cancellation is
+        re-raised afterwards.
+        """
+        cancelled: asyncio.CancelledError | None = None
+        for pty_id in list(pty_ids):
+            try:
+                await self.close(pty_id)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+            except Exception:  # noqa: BLE001 - one broken PTY must not spare the rest
+                pass
+        if cancelled is not None:
+            raise cancelled
 
     async def _terminate(self, handle: PtyHandle) -> None:
-        if not handle.exit_event.is_set():
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(os.getpgid(handle.pid), signal.SIGHUP)
-        if handle.pump is not None and not handle.pump.done():
-            handle.pump.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await handle.pump
-        if not handle.exit_event.is_set():
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(os.getpgid(handle.pid), signal.SIGKILL)
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(asyncio.to_thread(handle.proc.wait), timeout=2)
+        """SIGHUP → cancel the pump → SIGKILL → reap. Never leaves bookkeeping behind.
+
+        `CancelledError` is a `BaseException`, so `suppress(Exception)` on the
+        awaits below does not protect the statements *after* them: before this
+        `finally` existed, a `close()` cancelled while parked on the reap left
+        the handle "live" forever (`exit_event` unset, so `get()`/`list()` could
+        never retire it), the `pty.exit` unsent, and the master fd unclosed —
+        one leaked descriptor per dropped connection. The kill and the release
+        are therefore synchronous and unconditional.
+        """
+        reaped = False
+        try:
+            if not handle.exit_event.is_set():
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(os.getpgid(handle.pid), signal.SIGHUP)
+            if handle.pump is not None and not handle.pump.done():
+                handle.pump.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await handle.pump
+            if not handle.exit_event.is_set():
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(os.getpgid(handle.pid), signal.SIGKILL)
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(asyncio.to_thread(handle.proc.wait), timeout=2)
+            reaped = True
+        finally:
+            if not handle.exit_event.is_set():
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(os.getpgid(handle.pid), signal.SIGKILL)
+            if handle.exit_code is None:
+                handle.exit_code = handle.proc.returncode
+            if handle.exit_code is None and not reaped:
+                # Interrupted before the reap landed (cancellation): SIGKILL is
+                # already on the wire, so one *bounded* blocking wait keeps
+                # `pty.exit.code` truthful. Only that path pays the 0.5 s.
+                with contextlib.suppress(Exception):
+                    handle.exit_code = handle.proc.wait(timeout=0.5)
             handle.exit_event.set()
-        if handle.exit_code is None:
-            handle.exit_code = handle.proc.returncode
-        with contextlib.suppress(OSError):
-            os.close(handle.master_fd)
+            with contextlib.suppress(OSError):
+                os.close(handle.master_fd)
+            # Idempotent: the pump's own tail and this path may both run, and a
+            # descriptor number that has been recycled must never be closed twice.
+            handle.master_fd = -1
 
     # ------------------------------------------------------------------ plumbing
     async def _pump(self, handle: PtyHandle) -> None:
@@ -262,6 +315,7 @@ class PtyManager:
             viewer.put_nowait(None)
         with contextlib.suppress(OSError):
             os.close(handle.master_fd)
+        handle.master_fd = -1
 
     async def _publish_exit(self, handle: PtyHandle, code: int | None) -> None:
         """Idempotent `pty.exit`: the pump and an explicit close cannot both send it."""

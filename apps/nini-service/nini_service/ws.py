@@ -368,11 +368,16 @@ class PtyBridge:
             await self._error("pty_failed", str(exc) or "pty io failed", payload.get("id"))
 
     async def close_all(self) -> None:
-        """Contract §18: a dropped connection must not leak shell processes."""
-        for pty_id in list(self.sessions.values()):
-            with contextlib.suppress(Exception):
-                await self.manager.close(pty_id)
-        self.sessions.clear()
+        """Contract §18: a dropped connection must not leak shell processes.
+
+        Runs in the handler's `finally`, i.e. potentially *while* that handler
+        is being cancelled (relay channel teardown, server shutdown); the
+        manager finishes every id first and re-raises afterwards.
+        """
+        try:
+            await self.manager.close_many(list(self.sessions.values()))
+        finally:
+            self.sessions.clear()
 
     # ------------------------------------------------------------------ frames
     async def _open(self, payload: dict[str, Any]) -> None:
