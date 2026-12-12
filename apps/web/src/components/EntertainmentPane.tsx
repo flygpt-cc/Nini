@@ -1,0 +1,249 @@
+/**
+ * 娱乐（T772，窄屏）—— 容器：本地存档 + 对局会话 + 三个页面的切换。
+ *
+ * 与手机端 `EntertainmentScreen` 是**同一套流程**（首页 → 成本确认 → 对局 →
+ * 结算），只是渲染层换成 DOM。它自己不写规则、不复制包：包来自
+ * `@nini/game-runtime/packs`，对局控制器来自两端共用的 `session.ts`。
+ *
+ * 网络口径：首页与成本确认**不发请求**；只有确认之后，`AgentPort` 才会在需要
+ * 模型判定的回合里发一次 prompt。demo（`?mock=1`）、未连接、老 daemon 都走
+ * `createLocalAgentPort()` —— 对局照常可玩，但会明确标注「本地固定台词」。
+ *
+ * 外壳口径：对局页是**详情页**，进对局通过 `onDetailChange(true)` 让 `AppLayout`
+ * 收起窄屏顶栏与底栏；退出 / 结算回到首页时再放回来。
+ */
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+
+import { BUILT_IN_PACKS, builtInPack } from '@nini/game-runtime/packs';
+import type { GamePack, GameState } from '@nini/game-runtime';
+
+import {
+  createGameSession,
+  createLocalAgentPort,
+  createNiniAgentPort,
+  gamePromptPrefix,
+  isResumable,
+  packCards,
+  type AgentPort,
+  type GameSave,
+  type GameSession,
+  type PlayedEntry,
+} from '../lib/entertainment/shared';
+import { createWebArchive, loadWebSave } from '../lib/entertainment/store';
+import { t } from '../lib/i18n';
+import { useStore } from '../store/useStore';
+
+import { EntertainmentConfirm } from './EntertainmentConfirm';
+import { EntertainmentHome } from './EntertainmentHome';
+import { EntertainmentRun } from './EntertainmentRun';
+
+type Flow =
+  | { name: 'home' }
+  | { name: 'confirm'; pack: GamePack }
+  | { name: 'run'; pack: GamePack; session: GameSession; resumed: boolean };
+
+export interface EntertainmentPaneProps {
+  /** False when the pane is kept mounted but another tab is in front. */
+  active: boolean;
+  /** `true` = the run page is in front: the narrow chrome folds away. */
+  onDetailChange(detail: boolean): void;
+}
+
+export function EntertainmentPane({ active, onDetailChange }: EntertainmentPaneProps) {
+  const transport = useStore((state) => state.transport);
+  const appMode = useStore((state) => state.mode);
+  const status = useStore((state) => state.status);
+
+  // One archive per mount; localStorage is the web's storage seam.
+  const archive = useMemo(() => createWebArchive(), []);
+  const cards = useMemo(() => packCards(BUILT_IN_PACKS), []);
+
+  const [flow, setFlow] = useState<Flow>({ name: 'home' });
+  const [played, setPlayed] = useState<PlayedEntry[]>([]);
+  const [saves, setSaves] = useState<Record<string, GameSave | null>>({});
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    // Storage is best effort here: a broken archive must not take the tab down.
+    try {
+      const index = await archive.readIndex();
+      setPlayed(index);
+      const entries = await Promise.all(
+        index.map(async (row) => {
+          const save = await archive.readSave(row.packId);
+          // A finished run's save is spent: drop it so 「继续上一局」 never offers
+          // a game that is already over.
+          if (save && save.ended) {
+            await archive.clearSave(row.packId);
+            return [row.packId, null] as const;
+          }
+          return [row.packId, save] as const;
+        }),
+      );
+      setSaves(Object.fromEntries(entries));
+    } catch {
+      setPlayed([]);
+      setSaves({});
+    }
+  }, [archive]);
+
+  // Refresh on mount and every time this tab comes back to the front, so a save
+  // written by another tab (or the app) shows up without a reload.
+  useEffect(() => {
+    if (active) void refresh();
+  }, [active, refresh]);
+
+  // The chrome flag must follow the pane's own flow (not just the click that
+  // entered a run): a tab switch away and back re-asserts "we are in a detail
+  // page", so the bars never sit on top of a running game.
+  useEffect(() => {
+    onDetailChange(active && flow.name === 'run');
+  }, [active, flow.name, onDetailChange]);
+
+  /** Newest save that is not finished — 「继续上一局」. */
+  const resumable = useMemo(() => {
+    const candidates = Object.values(saves).filter(
+      (save): save is GameSave => save !== null && isResumable(save),
+    );
+    if (candidates.length === 0) return null;
+    return candidates.sort((a, b) => (a.savedAt < b.savedAt ? 1 : -1))[0];
+  }, [saves]);
+
+  /**
+   * Which port a run gets. Only a connected, non-mock daemon may call a model;
+   * everything else plays the pack's own lines (and says so).
+   */
+  const mode = useMemo<'nini' | 'local'>(() => {
+    if (appMode === 'mock') return 'local';
+    if (status !== 'connected' || !transport) return 'local';
+    return 'nini';
+  }, [appMode, status, transport]);
+
+  const buildPort = useCallback(
+    (pack: GamePack): AgentPort => {
+      const http = transport;
+      if (mode === 'local' || !http) return createLocalAgentPort();
+      return createNiniAgentPort({
+        request: (method, path, body) => http.transport.request(method, path, body),
+        prefix: gamePromptPrefix(pack),
+        title: pack.title,
+        timeoutMs: (pack.model_policy?.timeout_s ?? 45) * 1000,
+      });
+    },
+    [mode, transport],
+  );
+
+  const startRun = useCallback(
+    (pack: GamePack, resumeState?: GameState) => {
+      const port = buildPort(pack);
+      const session = createGameSession({
+        pack,
+        port,
+        seed: resumeState ? undefined : Math.floor(Math.random() * 1_000_000_000),
+        resumeState,
+        onSave: (save) => {
+          void archive.writeSave(save).catch(() => undefined);
+          setSaves((prev) => ({ ...prev, [save.packId]: save }));
+        },
+      });
+      setFlow({ name: 'run', pack, session, resumed: Boolean(resumeState) });
+      onDetailChange(true);
+    },
+    [archive, buildPort, onDetailChange],
+  );
+
+  const exitRun = useCallback(
+    (options: { replay: boolean; ended: boolean; outcome: string | null }) => {
+      const current = flow.name === 'run' ? flow : null;
+      if (current) void current.session.dispose();
+      const pack = current?.pack;
+      onDetailChange(false);
+      void (async () => {
+        if (pack && options.ended) {
+          try {
+            await archive.recordPlay({ packId: pack.id, title: pack.title, outcome: options.outcome });
+            await archive.clearSave(pack.id);
+          } catch {
+            // The run is over either way; a missing history row is not a failure.
+          }
+          setSaves((prev) => ({ ...prev, [pack.id]: null }));
+        }
+        await refresh();
+      })();
+      if (pack && options.replay) setFlow({ name: 'confirm', pack });
+      else setFlow({ name: 'home' });
+    },
+    [archive, flow, onDetailChange, refresh],
+  );
+
+  const resume = useCallback(
+    (save: GameSave) => {
+      const pack = builtInPack(save.packId);
+      if (!pack) {
+        setNotice(t('entertainment.save.different'));
+        return;
+      }
+      const loaded = loadWebSave(save, pack);
+      if (!loaded.ok) {
+        setNotice(t(loaded.messageKey));
+        void archive.clearSave(save.packId).catch(() => undefined);
+        setSaves((prev) => ({ ...prev, [save.packId]: null }));
+        return;
+      }
+      setNotice(null);
+      startRun(pack, loaded.state);
+    },
+    [archive, startRun],
+  );
+
+  const pick = useCallback((packId: string) => {
+    const pack = builtInPack(packId);
+    if (!pack) return;
+    setNotice(null);
+    setFlow({ name: 'confirm', pack });
+  }, []);
+
+  let content;
+  if (flow.name === 'run') {
+    content = (
+      <EntertainmentRun
+        pack={flow.pack}
+        session={flow.session}
+        resumed={flow.resumed}
+        active={active}
+        onExit={exitRun}
+      />
+    );
+  } else if (flow.name === 'confirm') {
+    content = (
+      <EntertainmentConfirm
+        pack={flow.pack}
+        mode={mode}
+        onCancel={() => setFlow({ name: 'home' })}
+        onStart={() => startRun(flow.pack)}
+      />
+    );
+  } else {
+    content = (
+      <EntertainmentHome
+        cards={cards}
+        resumable={resumable}
+        played={played}
+        notice={notice}
+        onPick={pick}
+        onResume={resume}
+      />
+    );
+  }
+
+  // Kept mounted while another tab is in front so a run is not torn down by a
+  // tab switch (the phone keeps its panes mounted too). Hidden with an inline
+  // style so the narrow CSS owns layout; the run page pauses its timer via
+  // `active`.
+  return (
+    <div className="ent-host" style={active ? undefined : { display: 'none' }}>
+      {content}
+    </div>
+  );
+}

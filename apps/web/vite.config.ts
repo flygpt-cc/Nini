@@ -46,6 +46,16 @@ export default defineConfig({
         find: /^@nini\/sdk-ts$/,
         replacement: path.join(REPO_ROOT, 'packages/nini-sdk-ts/src/index.ts'),
       },
+      // T772：游戏运行时与 8 个内置包（App 与 Web 共用同一份源码）。`/packs`
+      // 必须先匹配，否则会被根别名吞掉。
+      {
+        find: /^@nini\/game-runtime\/packs$/,
+        replacement: path.join(REPO_ROOT, 'packages/nini-game-runtime/src/packs/index.ts'),
+      },
+      {
+        find: /^@nini\/game-runtime$/,
+        replacement: path.join(REPO_ROOT, 'packages/nini-game-runtime/src/index.ts'),
+      },
       // Shadow data layer (§11 slice 6). Imported dynamically, so it stays a
       // separate chunk that never loads while the switch is off.
       {

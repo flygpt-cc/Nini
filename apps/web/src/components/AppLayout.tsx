@@ -4,7 +4,15 @@ import { useNavigate } from 'react-router-dom';
 
 import { listenDesktop } from '../lib/desktop';
 import { focusHostWindow, modeSwitchView } from '../lib/desktopMode';
-import { blankPane, DEFAULT_TAB, effectiveTab, NARROW_QUERY, type TabId } from '../lib/bottom-tabs';
+import {
+  blankPane,
+  DEFAULT_TAB,
+  effectiveTab,
+  NARROW_QUERY,
+  tabFromQuery,
+  tabQueryUrl,
+  type TabId,
+} from '../lib/bottom-tabs';
 import { t } from '../lib/i18n';
 import { currentWindowMode, type WindowMode } from '../lib/mode';
 import {
@@ -20,6 +28,7 @@ import { ChatView } from './ChatView';
 import { BottomTabs } from './BottomTabs';
 import { BrandMark } from './BrandMark';
 import { ConsoleLogWindow } from './ConsoleLogWindow';
+import { EntertainmentPane } from './EntertainmentPane';
 import { FavoritesWindow } from './FavoritesWindow';
 import { GitDiffWindow } from './GitDiffWindow';
 import { GitFab } from './GitFab';
@@ -203,13 +212,43 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
    * §T659 底部三 tab（对话 / 娱乐 / 创作）。
    *
    * 只在窄屏（≤900px，与样式表里的 `@media (max-width: 900px)` 同一个断点）成立：
-   * `effectiveTab` 在宽屏永远给回 对话，所以 ≥901px 时不渲染空态面板、底栏也被 CSS
+   * `effectiveTab` 在宽屏永远给回 对话，所以 ≥901px 时不渲染娱乐页、底栏也被 CSS
    * 隐藏，桌面布局与改动前一致。切换只是本地 state，不调 `navigate()`。
+   *
+   * T772：`?tab=entertainment` 是深链入口 —— 只在挂载时读一次（未知值回落
+   * 对话），切换时用 `replaceState` 写回，不产生历史记录。
    */
-  const [tab, setTab] = useState<TabId>(DEFAULT_TAB);
+  const [tab, setTab] = useState<TabId>(() =>
+    typeof window === 'undefined' ? DEFAULT_TAB : tabFromQuery(window.location.search),
+  );
   const isNarrow = useMediaQuery(NARROW_QUERY);
   const activeTab = effectiveTab(tab, isNarrow);
+  /** 创作 is still the skeleton; 娱乐 has a real page now (T772). */
   const blank = blankPane(activeTab);
+  /**
+   * T772 娱乐：只在窄屏、对话视图、且底栏选中娱乐时现身。进入过就保持挂载
+   * （切回对话不拆掉正在进行的局），只是用内联 `display:none` 藏起来 —— 与
+   * 对话控制台「藏而不卸」同一口径。
+   */
+  const entertainmentActive = isNarrow && activeTab === 'entertainment' && view === 'chat';
+  const [entertainmentMounted, setEntertainmentMounted] = useState(false);
+  const [entertainmentDetail, setEntertainmentDetail] = useState(false);
+  useEffect(() => {
+    if (entertainmentActive) setEntertainmentMounted(true);
+  }, [entertainmentActive]);
+  const changeTab = useCallback(
+    (next: TabId) => {
+      setTab(next);
+      if (typeof window === 'undefined') return;
+      try {
+        window.history.replaceState(window.history.state, '', tabQueryUrl(window.location.href, next));
+      } catch {
+        /* a replaceState failure must not break switching */
+      }
+    },
+    [],
+  );
+  const hideConsole = blank !== null || entertainmentActive;
   /**
    * §T661 窄屏外壳：会话列表 ↔ 对话 的**两屏**（不是并排两栏，也不是抽屉压在
    * 主区上面）。落地在对话屏（与改动前一致），「‹ 会话」进列表，选中 / 新建
@@ -236,11 +275,17 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
   const activeScreen = screenForView(view, narrowScreen);
   /**
    * §T661（2026-12-11 17:29）：窄屏顶栏与底部 tab 只在**列表页**出现 —— 对话 /
-   * 娱乐 / 创作三个列表页；进了对话、`/settings`、`/insights` 这类详情页就收起来。
+   * 娱乐首页 / 创作三个列表页；进了对话、娱乐对局（T772）、`/settings`、
+   * `/insights` 这类详情页就收起来。
    * 桌面不消费它：`BottomTabs` 的写法是 `!isNarrow || chrome`，宽屏照旧渲染
    * （由 CSS `display:none`），DOM 与改动前逐字相同。
    */
-  const narrowChrome = showsNarrowChrome(view, activeScreen, activeTab);
+  const narrowChrome = showsNarrowChrome(
+    view,
+    activeScreen,
+    activeTab,
+    entertainmentDetail ? 'run' : 'home',
+  );
   /**
    * 「打开会话列表」在两种外壳里是同一个意图，落点不同：
    * ≥901 是左栏/抽屉（`drawerOpen`）；≤900 是列表那一屏。顶栏的 `☰` 在窄屏被
@@ -657,7 +702,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
         </div>
       )}
 
-      <div className="main" style={blank ? { display: 'none' } : undefined}>
+      <div className="main" style={hideConsole ? { display: 'none' } : undefined}>
         {/* Kept mounted so the 180ms fade can play in both directions; below
             1024px the CSS makes it a fixed scrim, above it stays `display:none`. */}
         <div
@@ -757,7 +802,14 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
         )}
       </div>
 
-      {/* §T659 娱乐 / 创作：只有空态，没有列表、没有请求。只在窄屏且切到该 tab
+      {/* §T772 娱乐：真正的首页 / 成本确认 / 对局。窄屏且挂载过才在 DOM 里；
+          切回对话时只是 `display:none`（不拆掉正在进行的局），宽屏整颗不渲染 ——
+          桌面 DOM 一个节点都不多。 */}
+      {isNarrow && entertainmentMounted && (
+        <EntertainmentPane active={entertainmentActive} onDetailChange={setEntertainmentDetail} />
+      )}
+
+      {/* §T659 创作：仍是空态骨架，没有列表、没有请求。只在窄屏且切到该 tab
           时渲染；对话的控制台仍然挂在上面（`display: none`），所以切回来会话与
           滚动位置都还在。 */}
       {blank !== null && (
@@ -778,23 +830,27 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' | 'set
 
       {/* 三 tab：窄屏只在列表页出现（详情页没有导航，T661）；宽屏照旧渲染，
           由 CSS 收起 —— `!isNarrow ||` 保证桌面 DOM 一个节点都不少。 */}
-      {(!isNarrow || narrowChrome) && <BottomTabs active={activeTab} onChange={setTab} />}
+      {(!isNarrow || narrowChrome) && <BottomTabs active={activeTab} onChange={changeTab} />}
 
       <PermissionModal />
       <ConsoleLogWindow />
       <GitPanel />
       {/* §T709 git 浮球：宽屏照旧常驻；**窄屏只在会话详情页**出现。
-          判据是 `view`（路由视图）**加** `activeScreen`（两屏栈的当前屏），两者缺一不可：
+          判据是 `view`（路由视图）**加** `activeScreen`（两屏栈的当前屏）**加**
+          `activeTab`（T772：`?tab=entertainment` 深链进来时 `activeScreen` 还是
+          默认的 `chat`，只看前两项会让球浮在游戏上）。
           `screenForView()` 把 `/settings`、`/insights`、`/search` 也映射成 `chat`
           （它们复用 `.chat-col`），所以只看 `activeScreen === 'chat'` 会让那三页出球；
-          反过来只看 `view` 会在「对话列表那一屏」出球。`activeTab` 不用再判：娱乐 /
-          创作是列表页，那时 `activeScreen` 是 `list`（进它们只能从列表屏点底栏）。
+          反过来只看 `view` 会在「对话列表那一屏」出球。娱乐 / 创作不是对话详情：
+          那里没有球。
           窄屏列表页与这三个整页视图**整颗不渲染**（不是 `display:none`），不压行、
           不挡点击；探测照旧由上面的 `probeGit` effect 按当前会话发一次（缓存 + 单飞），
           不是这里的渲染分支在额外发请求。宽屏 `!isNarrow` 直接放行 —— 桌面 DOM 一个
           节点都不少。`GitFab` 自己的 `if (!probe?.isRoot) return null;` 不变：会话 cwd
           必须就是仓库根（子目录会话本来就没有球）。 */}
-      {(!isNarrow || (view === 'chat' && activeScreen === 'chat')) && <GitFab />}
+      {(!isNarrow || (activeTab === 'chat' && view === 'chat' && activeScreen === 'chat')) && (
+        <GitFab />
+      )}
       <GitDiffWindow />
       <FavoritesWindow />
       <Toasts />
