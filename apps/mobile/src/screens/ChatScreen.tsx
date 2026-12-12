@@ -1177,7 +1177,6 @@ export function ChatScreen({
       page: skillPage,
     });
     // Copy inside (`t()`), so the rows rebuild when the language flips.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `lang` is the invalidation key, not a value
   }, [trigger, hits, searching, searchFailed, skills, skillsFailed, skillPage, lang]);
 
   const menuRows = useMemo<ComposerRow[]>(() => {
@@ -1200,7 +1199,6 @@ export function ChatScreen({
     // `@`: files + the Skills group, merged by the pure builder (web parity).
     return atMenu?.rows ?? [];
     // Copy inside (`t()`), so the rows rebuild when the language flips.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `lang` is the invalidation key, not a value
   }, [trigger, atMenu, lang]);
 
   /** Reaching the last row appends one more page of ranked skills. */
