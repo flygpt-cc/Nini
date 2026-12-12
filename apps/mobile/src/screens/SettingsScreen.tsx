@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { BUILD_INFO } from '../build-info';
 import { formatElapsed } from '../format/time';
 import { t } from '../i18n';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
@@ -247,8 +248,7 @@ export function SettingsScreen({
         freed = report?.bytesFreed ?? 0;
       } catch {
         // The preference is saved; a failed sweep is maintenance and the next
-        // boot runs it again — not a failed save.
-        evicted = 0;
+        // boot runs it again — not a failed save (evicted stays 0).
       }
       setNotice({
         ok: true,
@@ -296,8 +296,7 @@ export function SettingsScreen({
         freed = report?.bytesFreed ?? 0;
       } catch {
         // The preference is saved; a failed sweep is maintenance and the next
-        // boot runs it again — not a failed save.
-        evicted = 0;
+        // boot runs it again — not a failed save (evicted stays 0).
       }
       setNotice({
         ok: true,
@@ -964,14 +963,33 @@ export function SettingsScreen({
 
             {tab === 'service' ? (
               <View style={styles.section}>
-                <Text style={styles.sectionTitle}>{t('settings.service.info')}</Text>
+                {/* T757 — 关于：本机这个包是「哪一次构建」。build 号来自产物
+                    Info.plist（构建时注入），commit 是打包时的 HEAD。它和下面的
+                    daemon 版本是两件不同的事，所以各占一行，标签也不同。 */}
+                <Text style={styles.sectionTitle}>{t('settings.about.title')}</Text>
+                <View style={styles.infoRow}>
+                  <Text style={styles.muted}>{t('settings.about.appLabel')}</Text>
+                  <Text style={styles.infoValue} numberOfLines={1} testID="settings-about-build">
+                    {t('settings.about.buildLine', {
+                      version: BUILD_INFO.version,
+                      build: BUILD_INFO.build,
+                      commit: BUILD_INFO.commit,
+                    })}
+                  </Text>
+                </View>
+
+                <Text style={[styles.sectionTitle, styles.sectionGap]}>
+                  {t('settings.service.info')}
+                </Text>
                 <View style={styles.infoRow}>
                   <Text style={styles.muted}>{t('settings.service.name')}</Text>
                   <Text style={styles.infoValue}>{state.hello?.name ?? '—'}</Text>
                 </View>
                 <View style={styles.infoRow}>
                   <Text style={styles.muted}>{t('settings.service.version')}</Text>
-                  <Text style={styles.infoValue}>{state.hello?.version ?? '—'}</Text>
+                  <Text style={styles.infoValue} testID="settings-daemon-version">
+                    {state.hello?.version ?? '—'}
+                  </Text>
                 </View>
                 <View style={styles.infoRow}>
                   <Text style={styles.muted}>{t('settings.service.workspace')}</Text>

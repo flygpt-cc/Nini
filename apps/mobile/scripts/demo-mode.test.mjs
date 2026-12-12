@@ -362,7 +362,10 @@ test('app config carries the App Store / Play fields the demo relies on', () => 
   assert.equal(app.name, 'Nini');
   assert.equal(app.version, '1.0.0');
   assert.equal(app.ios.bundleIdentifier, 'cc.flygpt.nini');
-  assert.equal(app.ios.buildNumber, '1');
+  // T757: scripts/ios-ota.sh stamps a monotonic UTC build number here on every
+  // build (12 digits), so this is no longer the literal '1'; expo.version above
+  // stays pinned at 1.0.0 (软著 V1.0).
+  assert.match(app.ios.buildNumber, /^\d{12}$/);
   assert.equal(app.ios.infoPlist.ITSAppUsesNonExemptEncryption, false);
   assert.match(app.ios.infoPlist.NSLocalNetworkUsageDescription, /local network/i);
   assert.match(app.ios.infoPlist.NSLocalNetworkUsageDescription, /局域网/);

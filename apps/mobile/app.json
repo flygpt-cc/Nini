@@ -21,7 +21,7 @@
       "supportsTablet": true,
       "requireFullScreen": false,
       "bundleIdentifier": "cc.flygpt.nini",
-      "buildNumber": "1",
+      "buildNumber": "202612121458",
       "infoPlist": {
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true

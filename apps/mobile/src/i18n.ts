@@ -117,6 +117,14 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.import.counts': { zh: '会话 {sessions} · 消息 {messages}', en: '{sessions} sessions · {messages} messages' },
   'settings.identity.files': { zh: '身份文件', en: 'Identity files' },
   'settings.identity.save': { zh: '保存', en: 'Save' },
+  // T757 — 关于：这一行回答「装的是哪一次的包」。它和 daemon 版本（hello.version，
+  // 另一端软件的版本）必须分行显示，不能合成一个数字。
+  'settings.about.title': { zh: '关于', en: 'About' },
+  'settings.about.appLabel': { zh: 'App', en: 'App' },
+  'settings.about.buildLine': {
+    zh: '{version} ({build}) · {commit}',
+    en: '{version} ({build}) · {commit}',
+  },
   'settings.service.info': { zh: '服务信息', en: 'Service' },
   'settings.service.name': { zh: '名称', en: 'Name' },
   'settings.service.version': { zh: '版本', en: 'Version' },
