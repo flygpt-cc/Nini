@@ -16,6 +16,19 @@ mod support;
 use nini_client_db::{Db, SCHEMA_SQL, SCHEMA_VERSION};
 use std::path::PathBuf;
 
+/// Fixed fixture key for file-backed cases: 32 bytes as 64 lowercase hex, the
+/// same shape `tests/sqlcipher.rs` uses. Deliberately constant — "reopen the
+/// same file" only means anything if both opens use the *same* key.
+///
+/// Why not `Db::open`? That constructor reads the key from the macOS Keychain
+/// (`key::load_or_create_key()`). A CI runner has no persistent Keychain item,
+/// so a second open in the same test would get a *different* key and fail with
+/// `EncryptedStoreMismatch`; and on Windows `load_or_create_key()` returns
+/// `KeyUnavailable` outright, so the test could never pass there at all. Tests
+/// therefore inject the key through `Db::open_with_key` — the production
+/// Keychain path is exercised by desktop startup, not by this crate's tests.
+const TEST_KEY: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+
 /// The file `build.rs` reads. Read at **runtime** on purpose: if it changed
 /// after the crate was built, this test reports it instead of hiding it.
 fn shared_schema_path() -> PathBuf {
@@ -256,14 +269,15 @@ fn pragmas_belong_to_the_executor_not_to_the_schema_file() {
         "schema.sql must not carry pragmas, found: {pragma_lines:?}"
     );
 
-    // Behaviour is what matters: `Db::open` + `apply_schema` alone must produce
-    // a WAL file database, with no pragma coming from the schema.
+    // Behaviour is what matters: opening a file db + `apply_schema` alone must
+    // produce a WAL file database, with no pragma coming from the schema. The
+    // key is injected (see `TEST_KEY`) so this runs identically on every platform.
     let dir = std::env::temp_dir().join(format!("nini-pragma-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("client-data.sqlite3");
     let path_text = path.to_str().unwrap().to_string();
     {
-        let db = Db::open(&path_text).unwrap();
+        let db = Db::open_with_key(&path_text, TEST_KEY).unwrap();
         db.apply_schema().unwrap();
         let journal = pragma(&db, "PRAGMA journal_mode");
         let synchronous = pragma(&db, "PRAGMA synchronous");
@@ -298,7 +312,7 @@ fn file_backed_database_persists_across_opens() {
     let path_text = path.to_str().unwrap().to_string();
 
     {
-        let db = Db::open(&path_text).unwrap();
+        let db = Db::open_with_key(&path_text, TEST_KEY).unwrap();
         db.apply_schema().unwrap();
         db.run(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)",
@@ -309,8 +323,8 @@ fn file_backed_database_persists_across_opens() {
         .unwrap();
     }
     {
-        let db = Db::open(&path_text).unwrap();
-        // Parent directories were created by `open`, user_version survived.
+        let db = Db::open_with_key(&path_text, TEST_KEY).unwrap();
+        // Parent directories were created by `open_with_key`, user_version survived.
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         let rows = db.all("SELECT value FROM meta WHERE key = 'probe'", &[]).unwrap();
         assert_eq!(rows[0]["value"], serde_json::json!("shadow"));
