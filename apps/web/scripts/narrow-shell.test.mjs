@@ -121,6 +121,10 @@ test('chrome (top bar + bottom tabs) exists only on the three list pages', () =>
 
 test('the screen never steals itself: hydration keeps the list, a deletion returns to it', () => {
   const step = shell.nextScreenOnSessionChange;
+  // T822 ①：窄屏**首屏初值**就是列表（一个具名常量，不是散落的字面量）。
+  // 商店把上次的 activeSessionId 恢复了也不进对话屏 —— 手机 App 也是这样。
+  assert.equal(shell.INITIAL_NARROW_SCREEN, 'list');
+  assert.deepEqual(shell.NARROW_SCREENS, ['list', 'chat'], 'two screens, list first');
   // 商店水合 / 别处推来的「选中了会话」不抢屏幕：窄屏刷新仍落在列表（与手机一致）。
   assert.equal(step({ current: 'list', activeId: 'a', previousId: null }), 'list');
   assert.equal(step({ current: 'list', activeId: 'b', previousId: 'a' }), 'list');
@@ -244,9 +248,19 @@ test('the bar has no router: switching screens is local state', () => {
 // ------------------------------------------------------------ the layout
 
 test('AppLayout gates the shell on the narrow query (desktop renders nothing new)', () => {
-  // 落地在对话屏（与改动前一致：窄屏打开就是会话，不是空白列表）；「‹ 会话」
-  // 进列表，选中会话或列表头部的 × 回对话。
-  assert.match(layoutSrc, /const \[narrowScreen, setNarrowScreen\] = useState<NarrowScreen>\('chat'\)/);
+  // T822 ①：窄屏打开落在**列表**（常量，不是 'chat' 字面量）；进对话屏永远是
+  // 显式动作。`‹ 会话` 回列表。
+  assert.match(
+    layoutSrc,
+    /const \[narrowScreen, setNarrowScreen\] = useState<NarrowScreen>\(INITIAL_NARROW_SCREEN\)/,
+  );
+  assert.match(layoutSrc, /INITIAL_NARROW_SCREEN,\s*\n\s*nextScreenOnSessionChange,/);
+  // 宽 → 窄拖拽是一次重新落地：只在 false→true 的那一次把屏幕放回列表，之后
+  // 用户在窄屏里的点击不被 effect 抢回去。
+  assert.match(
+    layoutSrc,
+    /const wasNarrow = useRef\(isNarrow\);\s*\n\s*useEffect\(\(\) => \{\s*\n\s*if \(isNarrow && !wasNarrow\.current\) setNarrowScreen\(INITIAL_NARROW_SCREEN\);\s*\n\s*wasNarrow\.current = isNarrow;/,
+  );
   assert.match(layoutSrc, /const activeScreen = screenForView\(view, narrowScreen\)/);
   // 只有窄屏才写 `data-narrow`，值就是当前那一屏。
   assert.match(layoutSrc, /data-narrow=\{isNarrow \? activeScreen : undefined\}/);
