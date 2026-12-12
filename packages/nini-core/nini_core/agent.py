@@ -43,6 +43,19 @@ from ._compat import (
     new_id,
 )
 from ._version import __version__
+from .autocompact import (
+    AUTO_COMPACT_DEBOUNCE_SECONDS,
+    COMPACT_MAX_UNITS_PER_CALL,
+    SKIP_ALREADY_RUNNING,
+    SKIP_DISABLED,
+    SKIP_FAILED,
+    SKIP_TOO_SMALL,
+    SUMMARY_SYSTEM,
+    merge_summary,
+    render_protected_sections,
+    resolve_autocontext,
+    resolve_trigger_ratio,
+)
 from .context import (
     DEFAULT_CONTEXT_CHARS,
     DEFAULT_CONTEXT_MESSAGES,
@@ -55,6 +68,7 @@ from .context import (
     empty_stats,
     message_chars,
     resolve_trigger,
+    unit_chars,
 )
 from .errors import (
     AgentFailure,
@@ -96,6 +110,7 @@ from .tools import (
 )
 from .workstate import (
     add_note,
+    drop_to_limit,
     normalize_workstate,
     observe_bash,
     observe_change,
@@ -160,24 +175,9 @@ COMPACT_MAX_INPUT_CHARS = 60_000
 COMPACTION_HEADER = "## Session summary (earlier messages were compacted)"
 """System-prompt heading the summary is injected under (`_effective_system`)."""
 
-SUMMARY_SYSTEM = (
-    "You compress the earlier part of a long coding session into one hand-over "
-    "note for the same agent, which will continue the work with only this note "
-    "plus the most recent messages. Everything you leave out is lost to it.\n\n"
-    "Write exactly these five sections, in this order, with these headings:\n"
-    "## 目标\n"
-    "## 已做决定\n"
-    "## 改动过的文件\n"
-    "## 未解决的问题\n"
-    "## 下一步\n\n"
-    "Rules:\n"
-    "- Keep the whole note under 1200 tokens.\n"
-    "- No greetings, no apologies, no filler — facts only.\n"
-    "- Name files by their real paths; name commands and their outcomes.\n"
-    "- Prefer decided facts over narration ('we use sqlite' not 'we discussed it').\n"
-    "- Write in the language the conversation is in; keep code/paths verbatim."
-)
-"""Fixed prompt for the summarisation call (`/compact`)."""
+#: ``SUMMARY_SYSTEM`` (the six-section template) lives in
+#: :mod:`nini_core.autocompact` and is re-exported here for compatibility with
+#: the tests / callers that imported it from this module.
 
 
 def _clamp_keep(keep: Any) -> int:
@@ -740,6 +740,30 @@ class Agent:
         # directive depend on). So observations are persisted immediately and
         # snapshotted once at the turn boundary; the next turn sees them.
         self._workstate_view: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        # T808: automatic background compaction. Resolved once at construction
+        # (a shell typo must not flip mid-run); the ledger injection above is
+        # independent of this switch.
+        self.autocontext = resolve_autocontext(env)
+        self.compact_trigger_ratio = resolve_trigger_ratio(env)
+        # One background task per session. A task is *not* a turn: it never
+        # holds `_tasks`/`_scopes`, so `is_running` stays false and a new turn
+        # starts immediately on the last committed floor + summary.
+        self._auto_compact_tasks: dict[str, asyncio.Task[Any]] = {}
+        # T808: the last estimate carried out of a turn, so a fallback (a turn
+        # that failed before `_transcript`, or an estimate call) never has to
+        # re-read the whole history. `{last_id, history_chars, units}`; the
+        # fallback adds only rows after `last_id`.
+        self._context_estimate: dict[str, dict[str, Any]] = {}
+        # T808: the floor + summary this *turn* started with. Compaction may
+        # finish while the turn is live; the turn keeps sending the snapshot so
+        # its system prompt/prefix stays byte-identical ("turn never waits").
+        self._turn_compaction: dict[str, dict[str, Any] | None] = {}
+        # T808 (T807 gap): tool observations are persisted inline under a
+        # shielded cancel scope, so a turn cancelled at the persist point still
+        # writes the ledger and no save task can outlive its event loop.
+        # Sessions being deleted: a background compaction must not persist a
+        # summary or publish an event after the rows are gone.
+        self._closing: set[str] = set()
         # One lock per session: two `/compact` calls must not each spend a model
         # call on the same transcript and then race to overwrite the floor.
         self._compact_locks: dict[str, asyncio.Lock] = {}
@@ -1307,6 +1331,12 @@ class Agent:
         self._compaction.pop(session_id, None)
         self._workstate.pop(session_id, None)
         self._workstate_view.pop(session_id, None)
+        self._turn_compaction.pop(session_id, None)
+        self._context_estimate.pop(session_id, None)
+        task = self._auto_compact_tasks.pop(session_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+        self._closing.discard(session_id)
         self._compact_locks.pop(session_id, None)
         self._compaction_floor_missing.discard(session_id)
         self._turn_system.pop(session_id, None)
@@ -1779,9 +1809,13 @@ class Agent:
         for scope in list(self._scopes.values()):
             scope.cancel()
         tasks = [task for task in self._tasks.values() if not task.done()]
-        for task in tasks:
-            task.cancel()  # covers turns that have not registered a scope yet
         if tasks:
+            # Give a turn a moment to unwind through any shielded ledger save
+            # (T808) before the store closes: raw-cancelling a task inside an
+            # aiosqlite write leaves a worker thread posting to a closed loop.
+            _done, pending = await asyncio.wait(tasks, timeout=5.0)
+            for task in pending:
+                task.cancel()  # covers turns that have not registered a scope yet
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._scopes.clear()
@@ -1799,8 +1833,19 @@ class Agent:
         self._compaction.clear()
         self._workstate.clear()
         self._workstate_view.clear()
+        self._turn_compaction.clear()
+        self._context_estimate.clear()
         self._compact_locks.clear()
         self._compaction_floor_missing.clear()
+        # T808: background tasks are not turns; cancel them explicitly. A
+        # cancelled compaction never persisted anything (all-or-nothing).
+        auto_tasks = [task for task in self._auto_compact_tasks.values() if not task.done()]
+        for task in auto_tasks:
+            task.cancel()
+        if auto_tasks:
+            await asyncio.gather(*auto_tasks, return_exceptions=True)
+        self._auto_compact_tasks.clear()
+        self._closing.clear()
         # Design §6.4 rule 2: a stopping daemon settles every still-pending
         # steer as `discarded` (never delivered, never retried). The memory box
         # is dropped either way; only the projection is best-effort here.
@@ -1844,6 +1889,12 @@ class Agent:
             await self._load_compaction(session_id, session)
         except Exception:  # noqa: BLE001 - a bad metadata blob must not fail a turn
             log.debug("could not load compaction state for %s", session_id, exc_info=True)
+        # T808: freeze the floor + summary for the whole turn. A background
+        # compaction may commit in the middle of this turn; `_effective_system`
+        # and `_apply_compaction_floor` read this snapshot, so the wire keeps the
+        # version the turn started with (prefix-cache / no waiting).
+        snapshot = self._compaction.get(session_id)
+        self._turn_compaction[session_id] = dict(snapshot) if snapshot else None
         # T807: refresh the ledger cache once per turn. A restart (or another
         # daemon) is picked up here, exactly like the compaction state above.
         try:
@@ -1906,11 +1957,20 @@ class Agent:
             self._turn_ctx.pop(session_id, None)
             self._pending_user_message.pop(session_id, None)
             self._pending_enqueued_at.pop(session_id, None)
+            self._turn_compaction.pop(session_id, None)
             # Contract §29: `turn.finished` is the last event of a turn — after
             # the assistant `message.completed`, after the `session.updated(idle)`
             # and (on abort) after the abort cleanup. A failure to publish it must
             # not fail the task; the session is already idle.
             await self._publish_turn_finished(session_id, turn)
+            # T808: the watermark is checked *after* the turn is fully over. The
+            # work runs on an independent task; a new turn never waits for it.
+            try:
+                await self._maybe_schedule_auto_compact(session_id, turn)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - scheduling must not fail a turn
+                log.exception("could not schedule auto compaction for %s", session_id)
 
     def _begin_turn(self, session_id: str, *, stored_model: str | None = None) -> dict[str, Any]:
         # ADR-0014 §2: a child's pinned caps; `None` means "use the engine default".
@@ -3421,6 +3481,16 @@ class Agent:
         messages, stats = assemble_context(
             units, budget=budget, system_prompt=self._effective_system(session_id)
         )
+        # T808: carry the *untrimmed* demand of this request to the turn
+        # boundary. `_maybe_schedule_auto_compact` reads it instead of reading
+        # the history again — a turn is the only place that already has the
+        # rows/units, and a long session must not pay O(history) twice per turn.
+        # `units` is exactly what `assemble_context` was given (already after
+        # the compaction floor), so it is the right "next request" estimate.
+        if turn is not None:
+            turn["context_estimate_history_chars"] = sum(unit_chars(unit) for unit in units)
+            turn["context_estimate_units"] = len(units)
+            turn["context_estimate_last_id"] = units[-1].message_id if units else None
         # `/consolelog` prefix fingerprint: the ids + content hashes of the units
         # this request *actually* sends (what `assemble_context` kept). Computed
         # here — the only place that knows the kept units — and read by
@@ -3686,7 +3756,11 @@ class Agent:
         in hand is after it, so nothing is trimmed and nothing is logged.
         """
 
-        state = await self._compaction_state(session_id)
+        state = (
+            self._turn_compaction[session_id]
+            if session_id in self._turn_compaction
+            else await self._compaction_state(session_id)
+        )
         floor = (state or {}).get("floor")
         if not floor:
             return units
@@ -3729,8 +3803,17 @@ class Agent:
         return state
 
     def _compaction_summary(self, session_id: str) -> str | None:
-        """The summary text to inject into this session's system prompt."""
-        state = self._compaction.get(session_id)
+        """The summary text to inject into this session's system prompt.
+
+        T808: inside a turn this reads the *turn snapshot*, not the live cache —
+        a background compaction that finishes mid-turn must not rewrite the
+        running turn's system prompt (it would invalidate the prefix cache for
+        every remaining step). The next turn reloads the committed state.
+        """
+        if session_id in self._turn_compaction:
+            state = self._turn_compaction[session_id]
+        else:
+            state = self._compaction.get(session_id)
         summary = str((state or {}).get("summary") or "").strip()
         return summary or None
 
@@ -3752,8 +3835,25 @@ class Agent:
         if state is None:
             state = await self._load_workstate(session_id)
         added = add_note(state, kind, text, at=iso_now())
-        await self.store.save_workstate(session_id, state)
+        with anyio.CancelScope(shield=True):
+            await self._persist_workstate(session_id)
         return added
+
+    async def _persist_workstate(self, session_id: str) -> None:
+        """Write the cached ledger once, deferring cancellation until it lands.
+
+        Inline (not a detached task) on purpose: a save task that outlives the
+        turn/event loop is exactly the "RuntimeError: Event loop is closed"
+        aiosqlite leak, and it also cannot coalesce with the next observation
+        anymore. The caller wraps this in a shielded ``CancelScope``.
+        """
+        state = self._workstate.get(session_id)
+        if state is None:
+            return
+        try:
+            await self.store.save_workstate(session_id, state)
+        except Exception:  # noqa: BLE001 - a failed save must not kill a turn
+            log.debug("could not save workstate for %s", session_id, exc_info=True)
 
     async def _record_workstate(self, session_id: str, call: ToolCall, result: ToolResult) -> None:
         """Runtime observation hook, run after every executed tool call.
@@ -3767,9 +3867,15 @@ class Agent:
         final, including partial failures such as ``bash`` exiting non-zero) and
         before ``_finish_tool_part``. A failing observation must not fail the
         turn: the ledger is an aid, not a gate.
+
+        T808 (closes the T807 gap): the mutation is synchronous and the save runs
+        in a ``finally`` under a shielded cancel scope. A turn cancelled at the
+        persist point therefore still writes the observation — the tool already
+        had its effect, so the ledger and reality must not disagree.
         """
         name = call.name
         meta = result.meta or {}
+        changed = False
         try:
             if name == "read" and result.ok and meta.get("path"):
                 state = self._workstate.get(session_id)
@@ -3783,7 +3889,7 @@ class Agent:
                     bytes=meta.get("bytes"),
                     sha256_16=meta.get("sha256_16"),
                 )
-                await self.store.save_workstate(session_id, state)
+                changed = True
             elif name in ("edit", "write") and result.ok and meta.get("path"):
                 state = self._workstate.get(session_id)
                 if state is None:
@@ -3804,7 +3910,7 @@ class Agent:
                     change=change,
                     bytes=meta.get("bytes"),
                 )
-                await self.store.save_workstate(session_id, state)
+                changed = True
             elif name == "bash" and "exit_code" in meta:
                 state = self._workstate.get(session_id)
                 if state is None:
@@ -3824,9 +3930,256 @@ class Agent:
                     at=iso_now(),
                     stderr_head=stderr_head,
                 )
-                await self.store.save_workstate(session_id, state)
+                changed = True
         except Exception:  # noqa: BLE001 - observation never fails a turn
             log.debug("could not record workstate for %s", session_id, exc_info=True)
+        finally:
+            if changed:
+                with anyio.CancelScope(shield=True):
+                    await self._persist_workstate(session_id)
+
+    # -- automatic background compaction (T808) -----------------------------
+    async def _estimate_units(self, session_id: str) -> list[TranscriptUnit]:
+        """Units after the committed floor for a *demand* estimate.
+
+        The first page is the same bounded page ``_transcript`` reads (300+
+        rows). Only when that page is full do we widen to the whole history —
+        an estimate must not turn every turn boundary into a full table scan,
+        and a short page is already the whole session.
+        """
+        limit = max(300, self.budget.messages + 130)
+        rows = await self.store.list_messages(session_id, limit=limit)
+        if len(rows) >= limit:
+            rows = await self.store.list_all_messages(session_id)
+        units = await self._transcript_units(rows, None)
+        # Either a short page *is* the session or we widened to all of it, so a
+        # missing floor means "deleted", which the floor pass may warn about.
+        return await self._apply_compaction_floor(session_id, units, history_complete=True)
+
+    async def estimate_context_chars(self, session_id: str) -> int:
+        """Estimated character cost of the *next* request (before any trim).
+
+        Every request unit after the committed floor (``unit_chars``) plus the
+        effective system prompt. ``assemble_context`` stats are deliberately not
+        reused: they describe the already-trimmed request, which hides the
+        demand that should trigger compaction.
+
+        The cached turn estimate is preferred, so this never re-reads a history
+        the last turn already paid for.
+        """
+        cached = self._context_estimate.get(session_id)
+        if cached is not None and cached.get("history_chars") is not None:
+            history = int(cached["history_chars"])
+        else:
+            units = await self._estimate_units(session_id)
+            history = sum(unit_chars(unit) for unit in units)
+        return history + len(self._effective_system(session_id))
+
+    async def auto_compact_due(self, session_id: str) -> tuple[bool, int]:
+        """``(should_compact, estimated_next_request_chars)``.
+
+        The estimate is the same shape a request would have: every unit after
+        the committed floor (``unit_chars``, the wire estimate) plus the
+        effective system prompt. It is deliberately *not* the trimmed
+        ``assemble_context.stats["chars"]`` — that number is already back under
+        the budget, which is exactly the state we are trying to avoid.
+
+        A session with nothing outside the keep window (fewer than
+        ``keep + COMPACT_MIN_DROPPED`` units) is never "due": a background call
+        there could only answer ``too_small``.
+        """
+        if not self.autocontext:
+            return False, 0
+        cached = self._context_estimate.get(session_id)
+        if cached is not None and cached.get("history_chars") is not None:
+            history = int(cached["history_chars"])
+            units_count = int(cached.get("units") or 0)
+        else:
+            try:
+                units = await self._estimate_units(session_id)
+            except Exception:  # noqa: BLE001 - an estimate failure is never a turn failure
+                log.debug("could not estimate context for %s", session_id, exc_info=True)
+                return False, 0
+            units_count = len(units)
+            history = sum(unit_chars(unit) for unit in units)
+        if units_count < COMPACT_KEEP_DEFAULT + COMPACT_MIN_DROPPED:
+            return False, 0
+        demand = history + len(self._effective_system(session_id))
+        threshold = int(self.budget.chars * self.compact_trigger_ratio)
+        return demand > threshold, demand
+
+    async def _maybe_schedule_auto_compact(
+        self, session_id: str, turn: dict[str, Any] | None = None
+    ) -> None:
+        """Watermark check at the turn boundary; schedule, never await, the work.
+
+        When the finished turn already ran `_transcript` (the normal case) the
+        estimate rides on the turn: **no second history read**. Only a turn that
+        failed before any request (or a caller outside a turn) falls back to the
+        per-session estimate cache, which reads just the rows after the last id
+        it saw.
+        """
+        if not self.autocontext or session_id in self._closing:
+            return
+        running = self._auto_compact_tasks.get(session_id)
+        if running is not None and not running.done():
+            await self._publish_compact_skipped(session_id, SKIP_ALREADY_RUNNING)
+            return
+        estimate: tuple[int, int] | None = None
+        if turn is not None:
+            history = turn.get("context_estimate_history_chars")
+            units = turn.get("context_estimate_units")
+            if history is not None and units is not None:
+                estimate = (int(history), int(units))
+                self._context_estimate[session_id] = {
+                    "last_id": turn.get("context_estimate_last_id"),
+                    "history_chars": int(history),
+                    "units": int(units),
+                }
+        if estimate is None:
+            estimate = await self._incremental_estimate(session_id)
+        if estimate is None:
+            return
+        history_chars, units_count = estimate
+        if units_count < COMPACT_KEEP_DEFAULT + COMPACT_MIN_DROPPED:
+            return
+        demand = history_chars + len(self._effective_system(session_id))
+        threshold = int(self.budget.chars * self.compact_trigger_ratio)
+        if demand <= threshold:
+            return
+        task = asyncio.create_task(
+            self._auto_compact_worker(session_id), name=f"nini-autocompact-{session_id}"
+        )
+        self._auto_compact_tasks[session_id] = task
+
+        def _done(finished: asyncio.Task[Any], sid: str = session_id) -> None:
+            if self._auto_compact_tasks.get(sid) is finished:
+                self._auto_compact_tasks.pop(sid, None)
+
+        task.add_done_callback(_done)
+
+    async def _incremental_estimate(self, session_id: str) -> tuple[int, int] | None:
+        """Estimate demand from cached state + only the rows appended since.
+
+        The fallback exists for a turn that failed before `_transcript` ran.
+        It reads one bounded tail page, finds the last id it saw, and adds the
+        delta. If the tail no longer contains that id (the session moved on by
+        more than one page), it skips this boundary rather than scanning the
+        whole history again.
+        """
+        cached = self._context_estimate.get(session_id)
+        if not cached or not cached.get("last_id"):
+            return None
+        limit = max(self.budget.messages + 130, 300)
+        rows = await self.store.list_messages(session_id, limit=limit)
+        ids = [row.get("id") for row in rows]
+        last_id = cached["last_id"]
+        if last_id not in ids:
+            return None
+        new_rows = rows[ids.index(last_id) + 1 :]
+        units = await self._transcript_units(new_rows, None)
+        history = int(cached.get("history_chars") or 0) + sum(unit_chars(unit) for unit in units)
+        units_count = int(cached.get("units") or 0) + len(units)
+        self._context_estimate[session_id] = {
+            "last_id": new_rows[-1]["id"] if new_rows else last_id,
+            "history_chars": history,
+            "units": units_count,
+        }
+        return history, units_count
+
+    async def _auto_compact_worker(self, session_id: str) -> None:
+        try:
+            # Coalesce back-to-back turns before paying for a summary call.
+            await asyncio.sleep(AUTO_COMPACT_DEBOUNCE_SECONDS)
+            if not self.autocontext or session_id in self._closing:
+                return
+            await self.auto_compact_once(session_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a background task must never escape
+            log.exception("auto compaction crashed for %s", session_id)
+
+    async def auto_compact_once(
+        self, session_id: str, *, keep: int = COMPACT_KEEP_DEFAULT
+    ) -> dict[str, Any]:
+        """One bounded background step; never raises for a skip/failure.
+
+        Returns ``{"status": "compacted", ...}`` or
+        ``{"status": "skipped", "reason": ...}``. Every skip/failure publishes a
+        typed ``context.compact_skipped`` so "nothing happened" is never silent.
+        """
+        if not self.autocontext:
+            return await self._publish_compact_skipped(session_id, SKIP_DISABLED)
+        if session_id in self._closing:
+            return await self._publish_compact_skipped(session_id, SKIP_FAILED, "session closing")
+        lock = self._compact_locks.setdefault(session_id, asyncio.Lock())
+        if lock.locked():
+            return await self._publish_compact_skipped(session_id, SKIP_ALREADY_RUNNING)
+        async with lock:
+            try:
+                result = await self._compact_locked(
+                    session_id,
+                    _clamp_keep(keep),
+                    max_units=COMPACT_MAX_UNITS_PER_CALL,
+                    mode="auto",
+                )
+                return {"status": "compacted", **result}
+            except NothingToCompact as exc:
+                return await self._publish_compact_skipped(session_id, SKIP_TOO_SMALL, str(exc))
+            except SessionNotFound:
+                return await self._publish_compact_skipped(
+                    session_id, SKIP_FAILED, "session not found"
+                )
+            except CompactFailed as exc:
+                return await self._publish_compact_skipped(
+                    session_id, SKIP_FAILED, str(exc) or getattr(exc, "detail", "")
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - surfaced as a structured reason
+                log.warning("auto compaction failed for %s: %s", session_id, exc)
+                return await self._publish_compact_skipped(
+                    session_id, SKIP_FAILED, _error_summary(exc)
+                )
+
+    async def _publish_compact_skipped(
+        self, session_id: str, reason: str, detail: str | None = None
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "session": session_id,
+            "reason": reason,
+            "mode": "auto",
+        }
+        if detail:
+            payload["detail"] = detail
+        # Deleting a session publishes exactly one tombstone (§30). A background
+        # step that loses the race must not append a ghost frame after it.
+        try:
+            if await self.store.get_session(session_id) is None:
+                return {"status": "skipped", "reason": reason, "detail": detail}
+        except Exception:  # noqa: BLE001 - an unreadable row is treated as alive
+            pass
+        try:
+            await self.bus.publish("context.compact_skipped", session_id, payload)
+        except Exception:  # noqa: BLE001 - observability must not fail a task
+            log.debug("could not publish context.compact_skipped for %s", session_id)
+        return {"status": "skipped", "reason": reason, "detail": detail}
+
+    async def cancel_background(self, session_id: str) -> None:
+        """Stop a session's background work before its rows are deleted."""
+        self._closing.add(session_id)
+        task = self._auto_compact_tasks.pop(session_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5.0)
+            except TimeoutError:  # pragma: no cover - defensive
+                log.warning("auto compaction for %s did not stop within 5s", session_id)
+
+    def auto_compact_task(self, session_id: str) -> asyncio.Task[Any] | None:
+        """The live background compaction task, if any (tests / diagnostics)."""
+        task = self._auto_compact_tasks.get(session_id)
+        return task if task is not None and not task.done() else None
 
     def compaction_info(self, session_id: str) -> dict[str, Any] | None:
         """Public view of the compaction state (no summary text).
@@ -3880,8 +4233,22 @@ class Agent:
         async with lock:
             return await self._compact_locked(session_id, _clamp_keep(keep))
 
-    async def _compact_locked(self, session_id: str, keep: int) -> dict[str, Any]:
-        """The body of :meth:`compact`; runs under the per-session lock."""
+    async def _compact_locked(
+        self,
+        session_id: str,
+        keep: int,
+        *,
+        max_units: int | None = None,
+        mode: str = "manual",
+    ) -> dict[str, Any]:
+        """The body of :meth:`compact` / :meth:`auto_compact_once`; under the lock.
+
+        ``max_units`` bounds one background step (T808): fold at most that many
+        units after the previous floor and leave the floor at the first unit not
+        folded, so the next turn boundary continues from there. Manual
+        ``/compact`` passes ``None`` (fold everything outside ``keep``), which is
+        the pre-T808 behaviour.
+        """
         row = await self.store.get_session(session_id)
         if row is None:
             raise SessionNotFound(session_id)
@@ -3897,34 +4264,49 @@ class Agent:
             if index is not None:
                 units = units[index:]
         cut = max(0, len(units) - keep)
-        dropped = units[:cut]
-        kept = units[cut:]
-        if len(dropped) < COMPACT_MIN_DROPPED:
+        window = units[:cut]
+        if max_units is not None:
+            window = window[: max(int(max_units), 0)]
+        if len(window) < COMPACT_MIN_DROPPED:
             raise NothingToCompact(
-                f"only {len(dropped)} unit(s) would be summarised;"
+                f"only {len(window)} unit(s) would be summarised;"
                 f" at least {COMPACT_MIN_DROPPED} are needed"
             )
-        floor = kept[0].message_id if kept else None
+        dropped = window
+        remaining = units[len(dropped) :]
+        floor = remaining[0].message_id if remaining else None
         if not floor:  # pragma: no cover - every stored row has an id
             raise CompactFailed("cannot compact a transcript without message ids")
 
-        segment, trimmed_lines = self._render_units_text(dropped)
+        prompt, trimmed_lines = await self._compaction_prompt(session_id, previous, dropped)
         if trimmed_lines:
             log.info(
                 "compaction input for %s dropped the %d oldest rendered line(s)"
-                " to stay under %d chars",
+                " (tool output / assistant text first) to stay under %d chars",
                 session_id,
                 trimmed_lines,
                 COMPACT_MAX_INPUT_CHARS,
             )
-        prompt = segment
-        if previous is not None:
-            prompt = f"## 已有摘要\n\n{previous.get('summary')}\n\n## 新增对话\n\n{segment}"
         summary, usage = await self._summarize(session_id, row, prompt)
+        # Section-wise merge (T808): the new note replaces the narrative but the
+        # old facts / dead ends are unioned in, so a bounded step can never lose
+        # a conclusion an earlier step recorded. A freeform answer (legacy model)
+        # falls back to replacement, which is the pre-T808 behaviour.
+        facts, dead_ends = await self._ledger_conclusions(session_id)
+        try:
+            summary = merge_summary(
+                (previous or {}).get("summary"),
+                summary,
+                facts=facts,
+                dead_ends=dead_ends,
+            )
+        except Exception as exc:  # noqa: BLE001 - a bad merge is a failed compaction
+            raise CompactFailed(f"compaction summary merge failed: {exc}") from exc
+        if not summary:
+            raise CompactFailed("the merged summary is empty")
 
-        kept_chars = len(self._render_units_text(kept)[0])
-        before_chars = len(segment) + kept_chars
-        after_chars = len(summary) + kept_chars
+        kept_chars = len(self._render_units_text(remaining)[0])
+        before_chars = len(self._render_units_text(dropped)[0]) + kept_chars
         now = iso_now()
         count = int((previous or {}).get("count") or 0) + 1
         usage_view = {
@@ -3933,15 +4315,42 @@ class Agent:
             "cached": int(usage.cached_tokens),
             "reasoning": int(usage.reasoning_tokens),
         }
+        kept_units = len(remaining)
+        dropped_units = len(dropped)
         state = {
             "summary": summary,
             "floor": floor,
             "at": now,
             "count": count,
-            "dropped_messages": len(dropped),
-            "kept_messages": len(kept),
+            "dropped_messages": dropped_units,
+            "kept_messages": kept_units,
+            "kept_units": kept_units,
+            "dropped_units": dropped_units,
+            "mode": mode,
             "usage": usage_view,
         }
+        result: dict[str, Any] = {
+            "session": session_id,
+            "floor": floor,
+            "count": count,
+            "summary_chars": len(summary),
+            "dropped_messages": dropped_units,
+            "kept_messages": kept_units,
+            "kept_units": kept_units,
+            "dropped_units": dropped_units,
+            "before_chars": before_chars,
+            "after_chars": len(summary) + kept_chars,
+            "mode": mode,
+            "usage": usage_view,
+        }
+        if session_id in self._closing:
+            # A delete started while the summary call was in flight: persist
+            # nothing and tell nobody. All-or-nothing still holds.
+            raise CompactFailed("session is being deleted")
+        if await self.store.get_session(session_id) is None:
+            # The row is gone (deleted while the model call was in flight). A
+            # summary for a dead session would be a ghost event, so drop it.
+            raise CompactFailed("session no longer exists")
         # Persist first: the summary is the durable fact, the event is a live
         # notification. A reader that misses the event still sees the summary on
         # the next request and on `GET /api/sessions/{id}`.
@@ -3950,64 +4359,107 @@ class Agent:
         await self.store.update_session(session_id, metadata=metadata)
         self._compaction[session_id] = dict(state)
         self._compaction_floor_missing.discard(session_id)
-        result: dict[str, Any] = {
-            "session": session_id,
-            "floor": floor,
-            "count": count,
-            "summary_chars": len(summary),
-            "dropped_messages": len(dropped),
-            "kept_messages": len(kept),
-            "before_chars": before_chars,
-            "after_chars": after_chars,
-            "usage": usage_view,
-        }
         try:
             await self.bus.publish("context.compacted", session_id, dict(result))
         except Exception:  # noqa: BLE001 - the compaction already happened
             log.exception("could not publish context.compacted for %s", session_id)
         return result
 
-    def _render_units(self, units: list[TranscriptUnit]) -> list[str]:
-        """One line per wire message, tab-free and short (the summary input).
+    async def _compaction_prompt(
+        self,
+        session_id: str,
+        previous: dict[str, Any] | None,
+        units: list[TranscriptUnit],
+    ) -> tuple[str, int]:
+        """Build the summarisation input: old note + transcript + protected ledger.
 
-        Rendering rules (fixed, so two compactions of the same log produce the
-        same input): user / assistant text keeps its first
+        The ledger's facts / dead ends are appended *outside* the 60k transcript
+        budget (:func:`render_protected_sections`): a huge tool output may be
+        dropped, a decided fact may not. The structured template then asks the
+        model to copy those lines verbatim, and :func:`merge_summary` keeps them
+        even if the model rewrites the rest.
+        """
+        facts, dead_ends = await self._ledger_conclusions(session_id)
+        protected = render_protected_sections(facts, dead_ends)
+        prefix = ""
+        previous_summary = str((previous or {}).get("summary") or "").strip()
+        if previous_summary:
+            prefix += f"## 已有摘要\n\n{previous_summary}\n\n"
+        prefix += "## 新增对话\n\n"
+        limit = max(COMPACT_MAX_INPUT_CHARS - len(prefix) - len(protected), 0)
+        segment, trimmed = self._render_units_text(units, limit=limit)
+        prompt = f"{prefix}{segment}"
+        if protected:
+            prompt += f"\n\n{protected}"
+        return prompt, trimmed
+
+    async def _ledger_conclusions(self, session_id: str) -> tuple[list[str], list[str]]:
+        """``(facts, dead_ends)`` from the working-state ledger, verbatim."""
+        state = self._workstate.get(session_id)
+        if state is None:
+            state = await self._load_workstate(session_id)
+        facts = [
+            str(entry.get("text") or "").strip()
+            for entry in state.get("facts") or []
+            if str(entry.get("text") or "").strip()
+        ]
+        dead_ends: list[str] = []
+        for entry in state.get("dead_ends") or []:
+            what = str(entry.get("what") or "").strip()
+            if not what:
+                continue
+            why = str(entry.get("why") or "").strip()
+            dead_ends.append(f"{what}（{why}）" if why else what)
+        return facts, dead_ends
+
+    def _render_units(self, units: list[TranscriptUnit]) -> list[tuple[str, str]]:
+        """``(kind, line)`` per wire message, tab-free and short (summary input).
+
+        Rendering rules are fixed so two compactions of the same log produce the
+        same input: user / assistant text keeps its first
         :data:`COMPACT_TEXT_CHARS` characters, a tool call becomes
         ``[tool] name(第一 120 字参数)`` — never the full arguments JSON — and a
         tool result becomes ``[tool result] ok|error: …`` with the first
-        :data:`COMPACT_TOOL_RESULT_CHARS` characters only. Tool output is the
-        biggest part of a real transcript (4k chars each), so this is what keeps
-        the summary request affordable.
+        :data:`COMPACT_TOOL_RESULT_CHARS` characters only. ``kind`` is what the
+        shared eviction order (:mod:`nini_core.workstate`) drops first.
         """
-        lines: list[str] = []
+        lines: list[tuple[str, str]] = []
         for unit in units:
             for message in unit.messages:
                 role = str(message.get("role") or unit.role or "user")
                 if role == "tool":
                     status = _tool_result_status(message)
                     body = _clip(self._as_text(message.get("content")), COMPACT_TOOL_RESULT_CHARS)
-                    lines.append(f"[tool result] {status}: {body}")
+                    lines.append(("tool_result", f"[tool result] {status}: {body}"))
                     continue
                 text = _clip(self._as_text(message.get("content")), COMPACT_TEXT_CHARS)
                 if text:
-                    lines.append(f"[{role}] {text}")
+                    kind = "assistant_text" if role == "assistant" else "user_text"
+                    lines.append((kind, f"[{role}] {text}"))
                 for call in message.get("tool_calls") or []:
                     function = call.get("function") or {}
                     arguments = _clip(
                         str(function.get("arguments") or ""), COMPACT_TOOL_ARGUMENTS_CHARS
                     )
-                    lines.append(f"[tool] {function.get('name') or 'unknown'}({arguments})")
+                    lines.append(
+                        ("tool_call", f"[tool] {function.get('name') or 'unknown'}({arguments})")
+                    )
         return lines
 
-    def _render_units_text(self, units: list[TranscriptUnit]) -> tuple[str, int]:
-        """`render` + the 60k cap: oldest lines go first. Returns ``(text, dropped)``."""
-        lines = self._render_units(units)
-        total = len("\n".join(lines))
-        dropped = 0
-        while lines and total > COMPACT_MAX_INPUT_CHARS:
-            total -= len(lines[0]) + 1
-            lines.pop(0)
-            dropped += 1
+    def _render_units_text(
+        self, units: list[TranscriptUnit], *, limit: int | None = None
+    ) -> tuple[str, int]:
+        """Render + the 60k cap; returns ``(text, dropped)``.
+
+        Eviction follows the one shared order in
+        :data:`nini_core.workstate.EVICTION_RANKS`: tool results first, then
+        assistant text, then tool-call lines, then the user's own text (oldest
+        first inside each class). The ledger's facts / dead ends are not part of
+        ``units`` and are therefore never lost to this cap.
+        """
+        cap = COMPACT_MAX_INPUT_CHARS if limit is None else max(int(limit), 0)
+        entries = self._render_units(units)
+        lines, dropped = drop_to_limit(entries, cap)
         return "\n".join(lines), dropped
 
     async def _summarize(

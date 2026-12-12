@@ -1,5 +1,5 @@
 {
-  "count": 67,
+  "count": 68,
   "models": {
     "AnswerQuestionsInput": "answer_questions_input.json",
     "Attachment": "attachment.json",
@@ -10,6 +10,7 @@
     "ConsoleCallStartedData": "console_call_started_data.json",
     "ConsoleCallUsageData": "console_call_usage_data.json",
     "ConsolePrefixData": "console_prefix_data.json",
+    "ContextCompactSkippedData": "context_compact_skipped_data.json",
     "ContextCompactedData": "context_compacted_data.json",
     "CreateSessionInput": "create_session_input.json",
     "ErrorData": "error_data.json",

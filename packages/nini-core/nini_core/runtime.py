@@ -345,6 +345,10 @@ CAPABILITIES = [
     # Only the built-in engine owns the transcript it would summarise — an ACP
     # agent keeps its context on its own side (the router answers 501).
     "context.compact",
+    # T808: watermark-triggered background compaction (`context.compacted` /
+    # `context.compact_skipped`, `NINI_AUTOCONTEXT`). Additive: a client that
+    # does not know the bit simply ignores the extra events.
+    "context.autocompact",
 ]
 
 
@@ -1783,6 +1787,7 @@ class RuntimeBase:
         for child_id in descendants:
             self._take_queue(child_id)
             await self.agent.abort(child_id, wait=True, timeout=5.0)
+            await self.agent.cancel_background(child_id)
             self.permissions.clear_session(child_id)
             self.questions.clear_session(child_id)
             child_uploads[child_id] = await self._session_uploads(child_id)
@@ -1793,6 +1798,9 @@ class RuntimeBase:
         # stops the turn-done hook from draining one into a deleted session.
         self._take_queue(session_id)
         await self.agent.abort(session_id, wait=True, timeout=5.0)
+        # T808: a background compaction or a queued ledger save must not write
+        # after the rows are gone (and must not publish for a dead session).
+        await self.agent.cancel_background(session_id)
         # Contract §23: session scopes die with the session.
         self.permissions.clear_session(session_id)
         # Contract §40: so do its decision cards (rows are deleted just below).

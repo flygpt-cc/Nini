@@ -1,0 +1,48 @@
+{
+  "additionalProperties": true,
+  "description": "``context.compact_skipped`` — a background attempt produced no summary.\n\n``reason`` is a closed set (:data:`COMPACT_SKIP_REASONS`); ``detail`` is a\nhuman-readable one-liner for logs/UI. The event is additive: a client that\ndoes not know it ignores it (``Event.known``) and the session is unaffected.",
+  "properties": {
+    "detail": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Detail"
+    },
+    "mode": {
+      "default": "auto",
+      "title": "Mode",
+      "type": "string"
+    },
+    "reason": {
+      "default": "failed",
+      "enum": [
+        "too_small",
+        "disabled",
+        "already_running",
+        "failed"
+      ],
+      "title": "Reason",
+      "type": "string"
+    },
+    "session": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session"
+    }
+  },
+  "title": "ContextCompactSkippedData",
+  "type": "object"
+}

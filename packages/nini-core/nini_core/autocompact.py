@@ -1,0 +1,334 @@
+"""Watermark-triggered, incremental background compaction (T808).
+
+Why this exists
+---------------
+Before T808 compaction only happened when a human typed ``/compact``, and a
+session that crossed the character budget lost its oldest request units
+silently (:mod:`nini_core.context`). The model then re-read files and re-ran
+commands it had already handled.
+
+This module holds the pure parts of the automatic layer:
+
+* the **trigger** knobs — ``NINI_AUTOCONTEXT`` (default on) and
+  ``NINI_COMPACT_TRIGGER_RATIO`` (default ``0.5`` of ``budget.chars``);
+* the **bounded step** — at most :data:`COMPACT_MAX_UNITS_PER_CALL` request
+  units are folded into one summary per background call, so a huge backlog is
+  compacted over several turn boundaries instead of one giant request;
+* the **structured summary template** — six fixed sections, model-written; the
+  facts / dead-end sections are taken *verbatim* from the working-state ledger
+  (:mod:`nini_core.workstate`) and merged by section, never rewritten as a
+  whole.
+
+The scheduling, locking and persistence live in :class:`nini_core.agent.Agent`
+(``auto_compact_due`` / ``auto_compact_once``), because only the agent owns the
+transcript, the compaction state and the event bus.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Iterable
+from typing import Any
+
+log = logging.getLogger("nini_core.autocompact")
+
+ENV_AUTOCONTEXT = "NINI_AUTOCONTEXT"
+ENV_COMPACT_TRIGGER_RATIO = "NINI_COMPACT_TRIGGER_RATIO"
+
+#: Automatic background compaction is on unless ``NINI_AUTOCONTEXT=0``. The
+#: ledger injection (T807) is a separate layer and is *not* affected by this.
+DEFAULT_AUTOCONTEXT = True
+#: Compact once the next request is estimated above this fraction of
+#: ``budget.chars``. ``0.5`` leaves the same 2x headroom a manual compaction
+#: gives the trim target (``TRIM_TARGET_RATIO=0.7``) without waiting for the
+#: budget to actually burst.
+DEFAULT_COMPACT_TRIGGER_RATIO = 0.5
+#: One background call folds at most this many request units. The next turn
+#: boundary continues from the new floor — a bounded step, never "the whole
+#: history in one request".
+COMPACT_MAX_UNITS_PER_CALL = 12
+#: Coalescing window between "turn ended" and "start the summary call".
+#: Back-to-back turns (a drained prompt queue) should not each buy a summary
+#: call, and the turn-finished / queue-drain bookkeeping gets to settle first.
+#: The turn itself never waits for this window.
+AUTO_COMPACT_DEBOUNCE_SECONDS = 0.25
+
+SKIP_TOO_SMALL = "too_small"
+SKIP_DISABLED = "disabled"
+SKIP_ALREADY_RUNNING = "already_running"
+SKIP_FAILED = "failed"
+SKIP_REASONS = (SKIP_TOO_SMALL, SKIP_DISABLED, SKIP_ALREADY_RUNNING, SKIP_FAILED)
+"""Structured reasons a compaction attempt produced no summary. Never silent."""
+
+#: Fixed section order of the hand-over note. The model is told to use these
+#: exact headings; :func:`merge_summary` relies on them to merge old and new
+#: notes by section instead of rewriting the whole text.
+SUMMARY_SECTIONS = ("目标", "已完成", "关键事实", "死路", "未决", "下一步")
+#: Keep only the newest N completed items when two notes are merged.
+COMPLETED_KEEP = 20
+
+SUMMARY_SYSTEM = (
+    "You compress part of a long coding session into a hand-over note for the "
+    "same agent, which continues the work with only this note plus the newest "
+    "messages. Everything you leave out is lost to it.\n\n"
+    "Reply with exactly these six sections, in this order, using these exact "
+    "headings (## followed by the heading on its own line):\n"
+    "## 目标\n"
+    "## 已完成\n"
+    "## 关键事实\n"
+    "## 死路\n"
+    "## 未决\n"
+    "## 下一步\n\n"
+    "Rules:\n"
+    "- 目标: one or two sentences.\n"
+    "- 已完成: one bullet per finished item, each with its evidence — file:line, "
+    "the command that proved it, or the measured number.\n"
+    "- 关键事实: copy the facts from the supplied 工作台状态 关键事实 block "
+    "verbatim. Never paraphrase a path, a number or a value.\n"
+    "- 死路: what was tried and why it did not work; keep the supplied dead ends "
+    "verbatim and add any new one you see.\n"
+    "- 未决 / 下一步: concrete and short.\n"
+    "- No greetings, apologies or filler. Keep the note under 1200 tokens.\n"
+    "- Write in the language the conversation is in; keep code, paths and "
+    "numbers verbatim."
+)
+"""Fixed prompt for the summarisation call (manual ``/compact`` and auto)."""
+
+_HEADING_RE = re.compile(r"^\s*##\s*(目标|已完成|关键事实|死路|未决|下一步)\s*[：:]?\s*$")
+
+
+def _environ() -> dict[str, str]:
+    import os
+
+    return dict(os.environ)
+
+
+def resolve_autocontext(env: dict[str, str] | None = None) -> bool:
+    """``NINI_AUTOCONTEXT`` as a bool; unset/invalid means *on*.
+
+    ``0 / false / off / no`` disable the automatic layer. The ledger injection
+    is deliberately outside this switch: turning compaction off must not also
+    remove the runtime-observed facts.
+    """
+    source = env if env is not None else _environ()
+    raw = str(source.get(ENV_AUTOCONTEXT) or "").strip().lower()
+    if not raw:
+        return DEFAULT_AUTOCONTEXT
+    if raw in {"0", "false", "off", "no"}:
+        return False
+    if raw in {"1", "true", "on", "yes"}:
+        return True
+    log.warning(
+        "invalid %s value %r; falling back to %s", ENV_AUTOCONTEXT, raw, DEFAULT_AUTOCONTEXT
+    )
+    return DEFAULT_AUTOCONTEXT
+
+
+def resolve_trigger_ratio(env: dict[str, str] | None = None) -> float:
+    """``NINI_COMPACT_TRIGGER_RATIO`` as a float in ``(0, 1]``.
+
+    A value outside the range (or not a number) falls back to the default with a
+    warning: a typo must not make the daemon compact on every turn (``0``) or
+    never compact (``>1``).
+    """
+    source = env if env is not None else _environ()
+    raw = str(source.get(ENV_COMPACT_TRIGGER_RATIO) or "").strip()
+    if not raw:
+        return DEFAULT_COMPACT_TRIGGER_RATIO
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        log.warning(
+            "invalid %s value %r; falling back to %.2f",
+            ENV_COMPACT_TRIGGER_RATIO,
+            raw,
+            DEFAULT_COMPACT_TRIGGER_RATIO,
+        )
+        return DEFAULT_COMPACT_TRIGGER_RATIO
+    if not 0.0 < value <= 1.0:
+        log.warning(
+            "%s must be in (0, 1], got %r; falling back to %.2f",
+            ENV_COMPACT_TRIGGER_RATIO,
+            raw,
+            DEFAULT_COMPACT_TRIGGER_RATIO,
+        )
+        return DEFAULT_COMPACT_TRIGGER_RATIO
+    return value
+
+
+def parse_summary(text: str | None) -> dict[str, str] | None:
+    """Split a summary into the fixed sections, or ``None`` when it has none.
+
+    ``None`` is the legacy / freeform case (a pre-T808 summary, or a model that
+    ignored the template). Callers then fall back to replacing the old note, the
+    pre-T808 behaviour, instead of trying to merge prose line by line.
+    """
+    if not text:
+        return None
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    found = 0
+    for line in str(text).splitlines():
+        match = _HEADING_RE.match(line)
+        if match:
+            current = match.group(1)
+            sections.setdefault(current, [])
+            found += 1
+            continue
+        if current is not None:
+            sections[current].append(line)
+    if not found:
+        return None
+    return {name: "\n".join(lines).strip() for name, lines in sections.items()}
+
+
+def _content_lines(text: str | None) -> list[str]:
+    """Non-empty bullet bodies, with a leading ``-`` normalised away."""
+    lines: list[str] = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("-"):
+            line = line[1:].strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _dedupe(items: Iterable[str]) -> list[str]:
+    seen: set[str] = set()
+    kept: list[str] = []
+    for item in items:
+        text = str(item or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            kept.append(text)
+    return kept
+
+
+def _render_sections(sections: dict[str, list[str]]) -> str:
+    lines: list[str] = []
+    for name in SUMMARY_SECTIONS:
+        body = sections.get(name) or []
+        lines.append(f"## {name}")
+        for line in body:
+            lines.append(f"- {line}")
+    return "\n".join(lines).strip()
+
+
+def merge_summary(
+    previous: str | None,
+    new: str,
+    *,
+    facts: Iterable[str] = (),
+    dead_ends: Iterable[str] = (),
+) -> str:
+    """Merge two structured notes by section; never rewrite the old note.
+
+    * new/previous completed items are concatenated and only the last
+      :data:`COMPLETED_KEEP` survive;
+    * ``关键事实`` is the union of the ledger facts (authoritative, verbatim),
+      the previous note's facts and the new note's facts — de-duplicated;
+    * ``死路`` is the same union (previous + new + ledger), de-duplicated;
+    * ``目标`` / ``未决`` / ``下一步`` take the new note, falling back to the old
+      one when the new section is empty.
+
+    A freeform new note (no fixed headings) replaces the old summary, which is
+    exactly the pre-T808 behaviour and what an old model most likely returns.
+    """
+    new_sections = parse_summary(new)
+    if new_sections is None:
+        return str(new or "").strip()
+    old_sections = parse_summary(previous) or {}
+
+    completed = [
+        *[f"{line}" for line in _content_lines(old_sections.get("已完成"))],
+        *[f"{line}" for line in _content_lines(new_sections.get("已完成"))],
+    ]
+    ledger_facts = _dedupe([str(item) for item in facts])
+    if ledger_facts:
+        # Facts are *copied* from the ledger, never authored by the model: when
+        # the ledger has any, the summary's fact section is the ledger (plus the
+        # facts an earlier summary already carried). A model paraphrase that is
+        # not in the ledger is dropped by construction.
+        fact_lines = _dedupe([*ledger_facts, *_content_lines(old_sections.get("关键事实"))])
+    else:
+        fact_lines = _dedupe(
+            [
+                *_content_lines(old_sections.get("关键事实")),
+                *_content_lines(new_sections.get("关键事实")),
+            ]
+        )
+    dead_lines = _dedupe(
+        [
+            *_content_lines(old_sections.get("死路")),
+            *_content_lines(new_sections.get("死路")),
+            *[str(item) for item in dead_ends],
+        ]
+    )
+    merged: dict[str, list[str]] = {
+        "目标": [new_sections.get("目标", "").strip() or old_sections.get("目标", "").strip()],
+        "已完成": completed[-COMPLETED_KEEP:],
+        "关键事实": fact_lines,
+        "死路": dead_lines,
+        "未决": [new_sections.get("未决", "").strip() or old_sections.get("未决", "").strip()],
+        "下一步": [
+            new_sections.get("下一步", "").strip() or old_sections.get("下一步", "").strip()
+        ],
+    }
+    # Drop the wrapper list around multi-line free text sections.
+    merged["目标"] = _content_lines(merged["目标"][0])
+    merged["未决"] = _content_lines(merged["未决"][0])
+    merged["下一步"] = _content_lines(merged["下一步"][0])
+    return _render_sections(merged)
+
+
+def render_protected_sections(facts: Iterable[str], dead_ends: Iterable[str]) -> str:
+    """The never-trimmed part of a summarisation prompt.
+
+    The ledger's facts and dead ends are copied verbatim so the model cannot
+    "clean up" a path or a number. They are appended to the prompt outside the
+    60k transcript cap (see ``Agent._render_units_text``): a huge tool output
+    may be dropped, a decided fact may not.
+    """
+    blocks: list[str] = []
+    fact_lines = _dedupe(facts)
+    if fact_lines:
+        blocks.append("## 关键事实（逐字，来自工作台状态）")
+        blocks.extend(f"- {line}" for line in fact_lines)
+    dead_lines = _dedupe(dead_ends)
+    if dead_lines:
+        blocks.append("## 死路（逐字，来自工作台状态）")
+        blocks.extend(f"- {line}" for line in dead_lines)
+    return "\n".join(blocks)
+
+
+def summary_sections_of(text: str | None) -> dict[str, Any] | None:
+    """Small public alias kept for callers that only need the parser."""
+    return parse_summary(text)
+
+
+__all__ = [
+    "AUTO_COMPACT_DEBOUNCE_SECONDS",
+    "COMPACT_MAX_UNITS_PER_CALL",
+    "COMPLETED_KEEP",
+    "DEFAULT_AUTOCONTEXT",
+    "DEFAULT_COMPACT_TRIGGER_RATIO",
+    "ENV_AUTOCONTEXT",
+    "ENV_COMPACT_TRIGGER_RATIO",
+    "SKIP_ALREADY_RUNNING",
+    "SKIP_DISABLED",
+    "SKIP_FAILED",
+    "SKIP_REASONS",
+    "SKIP_TOO_SMALL",
+    "SUMMARY_SECTIONS",
+    "SUMMARY_SYSTEM",
+    "merge_summary",
+    "parse_summary",
+    "render_protected_sections",
+    "resolve_autocontext",
+    "resolve_trigger_ratio",
+    "summary_sections_of",
+]

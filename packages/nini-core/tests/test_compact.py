@@ -396,8 +396,14 @@ async def test_a_deleted_floor_is_ignored_and_the_summary_still_applies(tmp_path
     await runtime.stop()
 
 
-async def test_a_huge_segment_is_trimmed_from_the_oldest_side(tmp_path, caplog):
-    """The summary request never exceeds 60k chars: the oldest lines go first."""
+async def test_a_huge_segment_is_trimmed_from_the_low_value_side(tmp_path, caplog):
+    """The summary request never exceeds 60k chars; tool/assistant lines go first.
+
+    T808 changed the eviction order: the oldest *assistant* prose is dropped
+    before the user's own lines (tool output is dropped before either). The
+    ledger's facts / dead ends are appended outside this cap and are never part
+    of the dropped set (covered by ``test_autocompact``).
+    """
     runtime, provider = await make_runtime(tmp_path)
     session = await runtime.create_session("huge")
     # One message renders at the 800-char cap, so 120 rows x ~806 chars is ~97k of
@@ -416,7 +422,9 @@ async def test_a_huge_segment_is_trimmed_from_the_oldest_side(tmp_path, caplog):
     assert len(prompt) <= 60_000, "the rendered segment is capped at 60k characters"
     assert "huge 119" not in prompt, "the kept tail is not part of the segment"
     assert "huge 113" in prompt, "the newest folded message stays in the segment"
-    assert "huge 0 " not in prompt, "the oldest lines were dropped first"
+    # The oldest user line survives because assistant prose is evicted first.
+    assert "[assistant] huge 1 " not in prompt, "oldest assistant text goes first"
+    assert "[user] huge 0 " in prompt, "user text is the last thing dropped"
     assert any("oldest rendered line(s)" in record.getMessage() for record in caplog.records), (
         "the engine says how much of the segment it dropped"
     )
