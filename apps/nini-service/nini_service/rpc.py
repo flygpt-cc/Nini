@@ -23,6 +23,8 @@ import json
 from typing import Any
 from urllib.parse import urlsplit
 
+from nini_service import guest_policy as gp
+
 # Contract §15 says 8 MiB of body; the relay caps one bridged payload at 8 MiB of
 # *decoded* payload, and that payload is the whole RPC envelope
 # ({"type","id","method","path","body"}, plus "v"/"seq" once it is a frame), not
@@ -109,13 +111,25 @@ def parse_request(frame: dict[str, Any]) -> tuple[str, str, str, bytes]:
     return method, path, split.query, payload
 
 
-async def handle_rpc(app: Any, frame: dict[str, Any]) -> dict[str, Any]:
-    """Dispatch one `rpc` frame inside `app` and return the `rpc.result` frame."""
+async def handle_rpc(
+    app: Any, frame: dict[str, Any], actor: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Dispatch one `rpc` frame inside `app` and return the `rpc.result` frame.
+
+    `actor` defaults to the host: existing callers keep working and a direct
+    `/ws` peer is the machine owner. A guest actor is checked against the
+    capability map *before* `call_asgi`, so a refused request never runs a route.
+    """
     frame_id = frame.get("id") if isinstance(frame.get("id"), str) else None
     try:
         method, path, query, body = parse_request(frame)
     except RpcRejected as exc:
         return _result(frame_id, exc.status, exc.body())
+
+    if gp.is_guest(actor):
+        denied = _guest_gate(app, actor, frame_id, method, path)
+        if denied is not None:
+            return denied
 
     token = app.state.token_store.read()
     try:
@@ -126,11 +140,50 @@ async def handle_rpc(app: Any, frame: dict[str, Any]) -> dict[str, Any]:
             query=query,
             body=body,
             headers=[(b"authorization", f"Bearer {token}".encode()), *JSON_HEADERS],
+            actor=actor,
         )
     except Exception as exc:  # noqa: BLE001 - never kill the socket over one request
         return _result(frame_id, 500, {"code": "internal", "message": str(exc) or repr(exc)})
 
     return _result(frame_id, status, _decode_body(payload, content_type))
+
+
+def _guest_gate(
+    app: Any,
+    actor: dict[str, Any],
+    frame_id: str | None,
+    method: str,
+    path: str,
+) -> dict[str, Any] | None:
+    """Return a 403 `rpc.result` when a guest may not call `(method, path)`."""
+    state = app.state
+    policy = getattr(state, "guest_policy", None)
+    code_id = actor.get("code_id")
+    # The policy API is host-only by construction: a guest that could rewrite
+    # its own bits would escalate, so it is denied before the map is consulted.
+    if path == "/api/policy" or path.startswith("/api/policy/"):
+        gp.record_denial(state, actor, "guest.policy", gp.DENY, method=method, path=path)
+        return _forbidden(frame_id, "guest.policy", "host_only")
+    required = gp.required_capabilities(method, path)
+    if required is None:
+        # Allow-list semantics: an unlisted /api/** path is a deny, never a
+        # "and now fall through to the route's own auth" default.
+        gp.record_denial(state, actor, None, gp.DENY, method=method, path=path)
+        return _forbidden(frame_id, None, "deny")
+    for capability in required:
+        decision = policy.state(capability, code_id) if policy is not None else gp.DENY
+        if decision != gp.ALLOW:
+            gp.record_denial(state, actor, capability, decision, method=method, path=path)
+            return _forbidden(frame_id, capability, decision)
+    return None
+
+
+def _forbidden(frame_id: str | None, capability: str | None, reason: str) -> dict[str, Any]:
+    return _result(
+        frame_id,
+        403,
+        {"code": "guest_forbidden", "capability": capability, "reason": reason},
+    )
 
 
 def _result(frame_id: str | None, status: int, body: Any) -> dict[str, Any]:
@@ -166,6 +219,7 @@ async def call_asgi(
     query: str = "",
     body: bytes = b"",
     headers: list[tuple[bytes, bytes]] | None = None,
+    actor: dict[str, Any] | None = None,
 ) -> tuple[int, bytes, str]:
     """Run one request through `app`'s full ASGI stack, in-process.
 
@@ -188,7 +242,7 @@ async def call_asgi(
         "headers": request_headers,
         "client": ("127.0.0.1", 0),
         "server": ("nini-service.internal", 80),
-        "state": {},
+        "state": {"actor": actor} if actor is not None else {},
         "app": app,
     }
 

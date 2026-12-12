@@ -1,0 +1,783 @@
+"""Guest identity + capability policy (contract §43).
+
+The bug this closes: `ws.serve_stream` used to accept `pty.*` frames from any
+socket, and the relay reuses it, so a *paired guest* could open an interactive
+shell on the host. Identity now comes from the pairing digest `server_handshake`
+already matched (never from a peer address), and every write path consults
+`guest-policy.json` before doing anything.
+
+The relay transport tests in `test_relay.py` / `test_e2e.py` opt into an
+allow-all policy because they measure the transport, not the policy; these
+tests run against the **shipped default** (deny) and assert the refusals.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import stat
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+from nini_service.app import create_app
+from nini_service.config import Settings
+from nini_service.guest_policy import (
+    ALLOW,
+    CAPABILITIES,
+    DEFAULT_ALLOW,
+    DENY,
+    GuestAudit,
+    GuestPolicy,
+    PolicyError,
+    actor_from_socket,
+    code_id_of,
+    policy_path,
+    required_capabilities,
+)
+from nini_service.relay import RelayClient
+from nini_service.rpc import handle_rpc
+from nini_service.runtime_stub import MemoryRuntime
+
+CH = "ch_policy"
+
+
+# ------------------------------------------------------------------ harness
+class PlainBridge:
+    """Just enough of a relay bridge to send frames on a channel."""
+
+    def __init__(self, app: Any, client: RelayClient, socket: Any) -> None:
+        self.app = app
+        self.relay = client
+        self.socket = socket
+
+    def open(self, ch: str = CH) -> None:
+        self.socket.push({"t": "open", "ch": ch})
+
+    def push(self, frame: dict[str, Any], ch: str = CH) -> None:
+        self.socket.push(_frame(ch, json.dumps(frame).encode()))
+
+    def frames(self, ch: str = CH) -> list[dict[str, Any]]:
+        out = []
+        for message in self.socket.sent:
+            if message.get("t") != "frame" or message.get("ch") != ch:
+                continue
+            out.append(json.loads(base64.b64decode(message["payload"])))
+        return out
+
+    async def wait_frame(self, predicate, ch: str = CH, timeout: float = 5.0) -> dict[str, Any]:
+        return await _wait_until(lambda: _first(self.frames(ch), predicate), timeout=timeout)
+
+    async def rpc(
+        self, method: str, path: str, body: Any = None, ch: str = CH, timeout: float = 5.0
+    ) -> dict[str, Any]:
+        frame_id = f"rpc-{time.monotonic_ns()}"
+        frame: dict[str, Any] = {"type": "rpc", "id": frame_id, "method": method, "path": path}
+        if body is not None:
+            frame["body"] = body
+        self.push(frame, ch)
+        return await self.wait_frame(
+            lambda f: f.get("type") == "rpc.result" and f.get("id") == frame_id,
+            ch,
+            timeout=timeout,
+        )
+
+
+def _frame(ch: str, payload: bytes) -> dict[str, Any]:
+    return {"t": "frame", "ch": ch, "payload": base64.b64encode(payload).decode()}
+
+
+def _first(items: list[Any], predicate) -> Any:
+    for item in items:
+        if predicate(item):
+            return item
+    return None
+
+
+async def _wait_until(getter, timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = getter()
+        if value:
+            return value
+        await asyncio.sleep(0.01)
+    raise AssertionError("timed out waiting for a frame")
+
+
+def _write_policy(home: Path, *, default: dict[str, str] | None = None, codes=None) -> None:
+    path = policy_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {
+        "default": default if default is not None else {cap: DENY for cap in CAPABILITIES},
+        "codes": codes or {},
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+@asynccontextmanager
+async def guest_harness(
+    workspace: Path,
+    home: Path,
+    *,
+    default: dict[str, str] | None = None,
+    codes: dict[str, dict[str, str]] | None = None,
+) -> Any:
+    """A real relay client with a *default-deny* (or explicit) guest policy."""
+    from test_relay import FakeConnector, relay_config
+
+    if default is not None or codes is not None:
+        _write_policy(home, default=default, codes=codes)
+    connector = FakeConnector()
+    settings = Settings(home=home, workspace=workspace, watch_files=False, e2e="off")
+    runtime = MemoryRuntime(workspace=workspace)
+    client = RelayClient(
+        settings,
+        relay_config(),
+        connect=connector,
+        backoff=(0.01, 0.02),
+        resume_grace=0.05,
+        timeout=2.0,
+    )
+    app = create_app(settings=settings, runtime=runtime, relay=client)
+    async with app.router.lifespan_context(app):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not client.connected:
+            await asyncio.sleep(0.01)
+        assert client.connected
+        bridge = PlainBridge(app, client, connector.socket)
+        bridge.open()
+        await bridge.wait_frame(lambda f: f.get("type") == "server.hello")
+        yield bridge
+
+
+# --------------------------------------------------------- the original bug
+def test_guest_pty_open_is_forbidden_and_allocates_no_shell(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """A paired guest must not get an interactive shell on the host."""
+
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            b.push({"type": "pty.open", "id": "c1", "cols": 80, "rows": 24})
+            error = await b.wait_frame(lambda f: f.get("type") == "error")
+            assert error["code"] == "guest_forbidden", error
+            assert error["capability"] == "pty.open", error
+            # nothing was spawned
+            assert b.app.state.pty._sessions == {}, b.app.state.pty._sessions
+
+    asyncio.run(scenario())
+
+
+def test_guest_input_and_resize_are_forbidden_too(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            for index, frame in enumerate(
+                [
+                    {"type": "pty.input", "id": "c1", "data": "id\n"},
+                    {"type": "pty.resize", "id": "c1", "cols": 90, "rows": 20},
+                    {"type": "pty.close", "id": "c1"},
+                ]
+            ):
+                b.push(frame)
+                error = await b.wait_frame(
+                    lambda f, n=index: (
+                        f.get("type") == "error" and f.get("capability") == "pty.open"
+                    )
+                )
+                assert error["code"] == "guest_forbidden", error
+
+    asyncio.run(scenario())
+
+
+def test_guest_prompt_frame_is_gated(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        policy = {cap: ALLOW for cap in CAPABILITIES}
+        policy["sessions.prompt"] = DENY
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            b.push({"type": "prompt", "session": "ses_missing", "text": "hi"})
+            error = await b.wait_frame(lambda f: f.get("type") == "error")
+            assert error["code"] == "guest_forbidden"
+            assert error["capability"] == "sessions.prompt"
+
+    asyncio.run(scenario())
+
+
+# ------------------------------------------------------- rpc allow-list
+def test_guest_unlisted_path_is_denied(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            result = await b.rpc("GET", "/api/settings")
+            assert result["status"] == 403, result
+            assert result["body"]["code"] == "guest_forbidden"
+            assert result["body"]["capability"] is None
+            assert result["body"]["reason"] == "deny"
+
+    asyncio.run(scenario())
+
+
+def test_guest_api_pty_is_still_refused(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            for path in ("/api/pty", "/api/pty/pty_1"):
+                result = await b.rpc("GET", path)
+                assert result["status"] == 403, result
+                assert result["body"]["code"] == "forbidden", result
+
+    asyncio.run(scenario())
+
+
+def test_guest_files_write_is_denied_and_nothing_changes(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            result = await b.rpc(
+                "PUT",
+                "/api/files/content",
+                {"path": "hello.txt", "content": "pwned\n"},
+            )
+            assert result["status"] == 403, result
+            assert result["body"]["capability"] == "files.write", result
+        assert (workspace / "hello.txt").read_text(encoding="utf-8") == "hello\n"
+
+    asyncio.run(scenario())
+
+
+def test_guest_sessions_create_is_denied(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            result = await b.rpc("POST", "/api/sessions", {"title": "from a guest"})
+            assert result["status"] == 403, result
+            assert result["body"]["capability"] == "sessions.create", result
+
+    asyncio.run(scenario())
+
+
+def test_combined_escalation_is_denied_when_one_select_bit_is_deny(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """sessions.create + projects.select + agents.select are all required."""
+
+    async def scenario() -> None:
+        policy = {cap: ALLOW for cap in CAPABILITIES}
+        policy["projects.select"] = DENY
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            result = await b.rpc("POST", "/api/sessions", {"title": "wide"})
+            assert result["status"] == 403, result
+            assert result["body"]["capability"] == "projects.select", result
+
+    asyncio.run(scenario())
+
+
+def test_guest_can_boot_and_read_session_data(workspace: Path, tmp_path: Path) -> None:
+    """The first call (`/api/info`) + session-class reads must survive the gate."""
+
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            info = await b.rpc("GET", "/api/info")
+            assert info["status"] == 200, info
+            body = info["body"]
+            # Capabilities/version/health only: no credential material.
+            serialized = json.dumps(body)
+            assert b.app.state.token not in serialized
+            for needle in ("machine_key", "api_key", "apikey", "password", "authorization"):
+                assert needle not in serialized, needle
+            for key in ("server_id", "version", "protocol", "capabilities", "relay"):
+                assert key in body, key
+
+            search = await b.rpc("GET", "/api/search?q=hello")
+            assert search["status"] == 200, search
+
+            favorites = await b.rpc("GET", "/api/favorites")
+            assert favorites["status"] == 200, favorites
+
+    asyncio.run(scenario())
+
+
+def test_host_and_guest_get_identical_info(app: Any) -> None:
+    """`/api/info` must not depend on the actor: host result == guest result."""
+
+    guest = {"kind": "guest", "code_id": "code-info", "channel": "ch"}
+
+    async def scenario() -> None:
+        host = await handle_rpc(app, _rpc_frame("GET", "/api/info", "h"))
+        visitor = await handle_rpc(app, _rpc_frame("GET", "/api/info", "g"), guest)
+        assert host["status"] == visitor["status"] == 200
+        assert host["body"] == visitor["body"]
+
+    asyncio.run(scenario())
+
+
+def test_guest_reads_still_work(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            listed = await b.rpc("GET", "/api/sessions?limit=5")
+            assert listed["status"] == 200, listed
+            read = await b.rpc("GET", "/api/files/content?path=hello.txt")
+            assert read["status"] == 200, read
+
+    asyncio.run(scenario())
+
+
+def test_ask_refuses_with_reason_and_records_an_ask_event(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        policy = {cap: ALLOW for cap in CAPABILITIES}
+        policy["files.write"] = "ask"
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            result = await b.rpc(
+                "PUT", "/api/files/content", {"path": "hello.txt", "content": "x\n"}
+            )
+            assert result["status"] == 403, result
+            assert result["body"]["reason"] == "ask", result
+            assert result["body"]["capability"] == "files.write"
+            recent = b.app.state.guest_audit.recent()
+            assert recent and recent[-1]["type"] == "guest.ask", recent
+            assert recent[-1]["capability"] == "files.write"
+            assert "snapshot" not in recent[-1] and set(recent[-1]) == {
+                "type",
+                "code_id",
+                "channel",
+                "capability",
+                "method",
+                "path",
+                "at",
+            }
+
+    asyncio.run(scenario())
+
+
+def test_guest_cannot_rewrite_its_own_policy(workspace: Path, tmp_path: Path) -> None:
+    """Even a guest whose bits are all allow must not touch the policy API."""
+
+    async def scenario() -> None:
+        policy = {cap: ALLOW for cap in CAPABILITIES}
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            result = await b.rpc("PUT", "/api/policy/guest", {"default": {"pty.open": "allow"}})
+            assert result["status"] == 403, result
+            assert result["body"]["capability"] == "guest.policy", result
+            # the stored policy is unchanged
+            assert b.app.state.guest_policy.state("pty.open") == ALLOW  # from the fixture
+            assert b.app.state.guest_policy.state("files.write") == ALLOW
+            result_get = await b.rpc("GET", "/api/policy/guest")
+            assert result_get["status"] == 403, result_get
+
+    asyncio.run(scenario())
+
+
+def test_guest_cannot_raise_pty_via_the_code_endpoint(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with guest_harness(workspace, tmp_path / "home") as b:
+            result = await b.rpc("PUT", "/api/policy/guest/abc", {"pty.open": "allow"})
+            assert result["status"] == 403, result
+            assert result["body"]["capability"] == "guest.policy"
+
+    asyncio.run(scenario())
+
+
+# --------------------------------------------------------- unit: the policy
+def test_default_matrix_is_conservative(tmp_path: Path) -> None:
+    policy = GuestPolicy(tmp_path / "guest-policy.json").load()
+    states = policy.default()
+    assert set(states) == set(CAPABILITIES)
+    assert {cap for cap, state in states.items() if state == ALLOW} == DEFAULT_ALLOW
+    for cap in CAPABILITIES:
+        if cap not in DEFAULT_ALLOW:
+            assert states[cap] == DENY, cap
+    # the dangerous ones are deny
+    for cap in ("pty.open", "files.write", "files.upload", "sessions.create", "projects.add"):
+        assert states[cap] == DENY
+    # and the file was created 0600
+    path = tmp_path / "guest-policy.json"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+# Every row of the route map, exercised one-by-one (the card asked for a
+# parametrized test so the table cannot drift). Paths are the *real* router
+# paths where a route exists; `media.generate` and `servers` are card aliases
+# with no live route yet (they can only ever be reached if such a route lands).
+ROUTE_CASES: list[tuple[str, str, tuple[str, ...]]] = [
+    # info.read
+    ("GET", "/api/info", ("info.read",)),
+    # sessions
+    ("GET", "/api/sessions", ("sessions.list",)),
+    ("POST", "/api/sessions", ("sessions.create", "projects.select", "agents.select")),
+    ("GET", "/api/sessions/ses_1", ("sessions.read",)),
+    ("PATCH", "/api/sessions/ses_1", ("sessions.manage",)),
+    ("DELETE", "/api/sessions/ses_1", ("sessions.manage",)),
+    ("POST", "/api/sessions/ses_1/messages", ("sessions.prompt",)),
+    ("POST", "/api/sessions/ses_1/prompt", ("sessions.prompt",)),
+    ("POST", "/api/sessions/ses_1/abort", ("sessions.abort",)),
+    ("GET", "/api/sessions/ses_1/queue", ("sessions.prompt",)),
+    ("DELETE", "/api/sessions/ses_1/queue", ("sessions.prompt",)),
+    ("DELETE", "/api/sessions/ses_1/queue/q1", ("sessions.prompt",)),
+    ("POST", "/api/sessions/ses_1/queue/q1/promote", ("sessions.prompt",)),
+    # session-class reads (route-level only until T803)
+    ("GET", "/api/sessions/ses_1/messages", ("sessions.read",)),
+    ("GET", "/api/sessions/ses_1/snapshot", ("sessions.read",)),
+    ("GET", "/api/sessions/ses_1/children", ("sessions.read",)),
+    ("GET", "/api/sessions/ses_1/console-log", ("sessions.read",)),
+    ("GET", "/api/sessions/ses_1/loop/audit", ("sessions.read",)),
+    # transcript search + favourites are session-class reads (scoping is T803)
+    ("GET", "/api/search", ("sessions.read",)),
+    ("GET", "/api/search/recent", ("sessions.read",)),
+    ("GET", "/api/favorites", ("sessions.read",)),
+    ("POST", "/api/favorites", ("sessions.read",)),
+    ("DELETE", "/api/favorites", ("sessions.read",)),
+    ("DELETE", "/api/favorites/f1", ("sessions.read",)),
+    # agents
+    ("GET", "/api/agents", ("agents.list",)),
+    ("GET", "/api/agents/a1", ("agents.list",)),
+    ("GET", "/api/agents/presets", ("agents.list",)),
+    ("POST", "/api/agents", ("agents.manage",)),
+    ("DELETE", "/api/agents/a1", ("agents.manage",)),
+    ("POST", "/api/agents/a1/sessions", ("sessions.create",)),
+    # projects / workspaces
+    ("GET", "/api/projects", ("projects.list",)),
+    ("GET", "/api/workspaces", ("projects.list",)),
+    ("POST", "/api/projects", ("projects.add",)),
+    ("POST", "/api/workspaces", ("projects.add",)),
+    ("DELETE", "/api/projects/p1", ("projects.remove",)),
+    ("DELETE", "/api/workspaces", ("projects.remove",)),
+    # files
+    ("GET", "/api/files/tree", ("files.read",)),
+    ("GET", "/api/files/content", ("files.read",)),
+    ("GET", "/api/files/search", ("files.read",)),
+    ("GET", "/api/files/raw", ("files.read",)),
+    ("HEAD", "/api/files/raw", ("files.read",)),
+    ("PUT", "/api/files/content", ("files.write",)),
+    ("GET", "/api/files/diff", ("git.read",)),
+    ("POST", "/api/uploads", ("files.upload",)),
+    # terminal
+    ("GET", "/api/shell/jobs", ("shell.jobs",)),
+    ("POST", "/api/shell/jobs", ("shell.jobs",)),
+    ("GET", "/api/shell/jobs/j1", ("shell.jobs",)),
+    ("DELETE", "/api/shell/jobs/j1", ("shell.jobs",)),
+    # git
+    ("GET", "/api/git/probe", ("git.read",)),
+    ("GET", "/api/git/status", ("git.read",)),
+    ("GET", "/api/git/diff", ("git.read",)),
+    ("POST", "/api/git/stage", ("git.write",)),
+    ("POST", "/api/git/unstage", ("git.write",)),
+    ("POST", "/api/git/discard", ("git.write",)),
+    # media (card alias, no live route yet)
+    ("POST", "/api/media/image", ("media.generate",)),
+    # questions / permissions
+    ("GET", "/api/questions", ("questions.answer",)),
+    ("POST", "/api/questions/q1", ("questions.answer",)),
+    ("POST", "/api/permissions/p1", ("permissions.approve",)),
+    # settings / providers / mcp
+    ("GET", "/api/models", ("settings.read",)),
+    ("GET", "/api/mcp/config", ("settings.read",)),
+    ("PUT", "/api/mcp/config", ("settings.write",)),
+    ("GET", "/api/providers", ("providers.manage",)),
+    ("POST", "/api/providers", ("providers.manage",)),
+    ("POST", "/api/providers/p1/test", ("providers.manage",)),
+    ("PUT", "/api/providers/default", ("providers.manage",)),
+    ("GET", "/api/mcp/servers", ("mcp.manage",)),
+    ("POST", "/api/mcp/reload", ("mcp.manage",)),
+    ("POST", "/api/mcp/servers/x/start", ("mcp.manage",)),
+    # imports / relay / restart / insights
+    ("POST", "/api/import/opencode", ("imports.run",)),
+    ("GET", "/api/import/opencode/status", ("imports.run",)),
+    ("POST", "/api/relay/pair", ("pairing.manage",)),
+    ("GET", "/api/relay/status", ("pairing.manage",)),
+    ("POST", "/api/relay/rotate-key", ("pairing.manage",)),
+    ("POST", "/api/service/restart", ("restart",)),
+    ("GET", "/api/insights/context", ("insights.read",)),
+    ("GET", "/api/insights/model", ("insights.read",)),
+    ("GET", "/api/insights/delivery", ("insights.read",)),
+]
+
+# Allow-list semantics: these are *not* in the table and must stay a deny.
+UNLISTED_CASES: list[tuple[str, str]] = [
+    ("GET", "/api/settings"),
+    ("GET", "/api/logs"),
+    ("GET", "/api/skills"),
+    ("GET", "/api/identity"),
+    ("GET", "/api/browse"),
+    ("GET", "/api/local-workspaces"),
+    ("POST", "/api/git/fetch"),
+    ("POST", "/api/git/branch"),
+    ("POST", "/api/pty"),
+    # loop *status* is deliberately not a read we allow (only the audit is)
+    ("GET", "/api/sessions/ses_1/loop"),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "expected"), ROUTE_CASES)
+def test_route_map_entry(method: str, path: str, expected: tuple[str, ...]) -> None:
+    assert required_capabilities(method, path) == expected
+
+
+@pytest.mark.parametrize(("method", "path"), UNLISTED_CASES)
+def test_route_map_unlisted_is_deny(method: str, path: str) -> None:
+    assert required_capabilities(method, path) is None
+
+
+def test_corrupt_policy_file_falls_back_without_crashing(tmp_path: Path) -> None:
+    path = tmp_path / "guest-policy.json"
+    path.write_text("{not json", encoding="utf-8")
+    policy = GuestPolicy(path).load()  # must not raise
+    assert policy.state("sessions.list") == ALLOW
+    assert policy.state("pty.open") == DENY
+
+
+def test_unknown_capability_and_bad_value_are_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "guest-policy.json"
+    path.write_text(
+        json.dumps(
+            {
+                "default": {
+                    "sessions.list": DENY,  # valid override
+                    "bogus.bit": ALLOW,  # unknown -> ignored
+                    "pty.open": "maybe",  # invalid value -> ignored
+                },
+                "codes": {"code-1": {"files.write": ALLOW, "bogus": DENY}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    policy = GuestPolicy(path).load()
+    assert policy.state("sessions.list") == DENY  # applied
+    assert policy.state("pty.open") == DENY  # fell back to built-in
+    assert policy.state("bogus.bit") == DENY  # unknown -> deny, never allow
+    assert policy.state("files.write", "code-1") == ALLOW
+    assert policy.state("files.write") == DENY
+
+
+def test_set_code_stores_only_differences_and_writes_0600(tmp_path: Path) -> None:
+    path = tmp_path / "guest-policy.json"
+    policy = GuestPolicy(path).load()
+    code = "code-xyz"
+    override = policy.set_code(code, {"files.write": ALLOW, "sessions.list": ALLOW})
+    assert override == {"files.write": ALLOW}  # sessions.list already allow -> not stored
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["codes"] == {code: {"files.write": ALLOW}}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert policy.state("files.write", code) == ALLOW
+    assert policy.state("files.write", "other") == DENY
+    with pytest.raises(PolicyError):
+        policy.set_code("", {"files.write": ALLOW})
+    with pytest.raises(PolicyError):
+        policy.set_code("c", {"bogus": ALLOW})
+    with pytest.raises(PolicyError):
+        policy.set_code("c", {"files.write": "nope"})
+
+
+def test_audit_keeps_the_last_200() -> None:
+    audit = GuestAudit()
+    for _index in range(250):
+        audit.record("guest.denied", {"code_id": "c", "channel": "ch"}, "files.write")
+    assert len(audit) == 200
+    recent = audit.recent(3)
+    assert len(recent) == 3
+    assert all(item["type"] == "guest.denied" for item in recent)
+    assert len(audit.recent()) == 200
+
+
+def test_actor_from_socket_uses_the_marker_not_the_address() -> None:
+    class Host:
+        pass
+
+    class Guest:
+        is_guest = True
+        pairing_digest = b"\x01" * 32
+        ch = "ch_1"
+
+    host = actor_from_socket(Host())
+    assert host == {"kind": "host", "code_id": None, "channel": None}
+    guest = actor_from_socket(Guest())
+    assert guest["kind"] == "guest"
+    assert guest["code_id"] == code_id_of(b"\x01" * 32)
+    assert guest["channel"] == "ch_1"
+    assert "code_id" not in json.dumps({"kind": "guest"})  # sanity: not auto-shared
+
+
+def test_handshake_digest_becomes_the_code_id(tmp_path: Path) -> None:
+    from test_e2e import CODE, bridge
+
+    async def scenario() -> None:
+        home = tmp_path / "home"
+        async with bridge(tmp_path, home, codes=(CODE,)) as (b, _runtime):
+            b.open()
+            client, _hello = await b.handshake()
+            await b.wait_payloads(3)
+            # Ask the server which code_id it bound. We do not get it down the
+            # wire, so read it from the live channel object the relay created.
+            channel = next(iter(b.relay.channels.values()))
+            assert channel.is_guest is True
+            sealed = channel.task
+            assert sealed is not None
+            # The policy now knows this code_id when the host configures it.
+            digest = __import__("nini_service.e2e", fromlist=["code_digest"]).code_digest(CODE)
+            assert code_id_of(digest) is not None
+            # And the guest reads work under the allow-all fixture.
+            listed = await b.rpc(client, "ls", "GET", "/api/sessions")
+            assert listed["status"] == 200, listed
+
+    asyncio.run(scenario())
+
+
+# --------------------------------------------------------- rpc unit (gate)
+def _rpc_frame(method: str, path: str, frame_id: str = "r", body: Any = None) -> dict[str, Any]:
+    frame: dict[str, Any] = {"type": "rpc", "id": frame_id, "method": method, "path": path}
+    if body is not None:
+        frame["body"] = body
+    return frame
+
+
+def test_sessions_read_is_route_level_only_until_t803(app: Any) -> None:
+    """T802 only answers "may the guest call it"; row-level scope is T803.
+
+    A guest may open **any** session body until T803 narrows `sessions.read`
+    (same exposure as pre-T802, when guests had every permission — not a new
+    leak). This test pins that route-level behaviour so the transition is
+    deliberate, and pins that the management write methods stay denied.
+    """
+    guest = {"kind": "guest", "code_id": "code-open", "channel": "ch"}
+
+    async def scenario() -> None:
+        runtime = app.state.runtime
+        session = await runtime.create_session(title="guest-open")
+        sid = session.id
+
+        # The stub runtime has no console/loop/subagent hooks; supply no-op
+        # ones so the *gate* is what is measured (a 501 would also mean "not
+        # refused", but 200 is the documented read behaviour).
+        async def console_page(session_id: str, limit: int = 50, before: Any = None):
+            return {"items": [], "has_more": False, "next_before": None, "source": "memory"}
+
+        def subagent_summary(session_id: str):
+            return {"total": 0, "running": 0, "descendants": 0, "children": []}
+
+        async def loop_audit(session_id: str, last: int = 50, round: Any = None):
+            return []
+
+        runtime.console_log_page = console_page
+        runtime.subagent_summary = subagent_summary
+        runtime.loop_audit = loop_audit
+
+        reads = [
+            f"/api/sessions/{sid}",
+            f"/api/sessions/{sid}/messages",
+            f"/api/sessions/{sid}/snapshot",
+            f"/api/sessions/{sid}/children",
+            f"/api/sessions/{sid}/console-log",
+            f"/api/sessions/{sid}/loop/audit",
+            "/api/files/diff?path=hello.txt",
+        ]
+        for index, path in enumerate(reads):
+            result = await handle_rpc(app, _rpc_frame("GET", path, f"r{index}"), guest)
+            assert result["status"] == 200, (path, result)
+
+        # Writers stay denied even on the sessions a guest may read.
+        writes = [
+            ("PATCH", f"/api/sessions/{sid}", "sessions.manage"),
+            ("DELETE", f"/api/sessions/{sid}", "sessions.manage"),
+            ("POST", f"/api/sessions/{sid}/abort", "sessions.abort"),
+            ("PUT", "/api/files/content", "files.write"),
+        ]
+        for index, (method, path, capability) in enumerate(writes):
+            result = await handle_rpc(app, _rpc_frame(method, path, f"w{index}", {}), guest)
+            assert result["status"] == 403, (method, path, result)
+            assert result["body"]["code"] == "guest_forbidden", (method, path, result)
+            assert result["body"]["capability"] == capability, (method, path, result)
+
+    asyncio.run(scenario())
+
+
+def test_handle_rpc_host_actor_is_unaffected(app: Any) -> None:
+    """Same assertions under the host: nothing changed for the machine owner."""
+
+    async def scenario() -> None:
+        created = await handle_rpc(app, _rpc_frame("POST", "/api/sessions", "c", {"title": "host"}))
+        assert created["status"] == 201, created
+        # unlisted path is a normal 404 for the host, not a guest 403
+        settings = await handle_rpc(app, _rpc_frame("GET", "/api/settings", "s"))
+        assert settings["status"] == 404, settings
+        info = await handle_rpc(app, _rpc_frame("GET", "/api/info", "i"))
+        assert info["status"] == 200, info
+        listed = await handle_rpc(app, _rpc_frame("GET", "/api/sessions?limit=5", "ls"))
+        assert listed["status"] == 200, listed
+        searched = await handle_rpc(app, _rpc_frame("GET", "/api/search?q=hello", "sr"))
+        assert searched["status"] == 200, searched
+        favorites = await handle_rpc(app, _rpc_frame("GET", "/api/favorites", "f"))
+        assert favorites["status"] == 200, favorites
+        read = await handle_rpc(app, _rpc_frame("GET", "/api/files/content?path=hello.txt", "r"))
+        assert read["status"] == 200, read
+        wrote = await handle_rpc(
+            app,
+            _rpc_frame("PUT", "/api/files/content", "w", {"path": "hello.txt", "content": "ok\n"}),
+        )
+        assert wrote["status"] == 200, wrote
+        pty = await handle_rpc(app, _rpc_frame("GET", "/api/pty/pty_x", "p"))
+        assert pty["status"] == 403 and pty["body"]["code"] == "forbidden", pty
+
+    asyncio.run(scenario())
+
+
+def test_handle_rpc_guest_gate_and_per_code_override(app: Any) -> None:
+    guest = {"kind": "guest", "code_id": "code-unit", "channel": "ch"}
+
+    async def scenario() -> None:
+        listed = await handle_rpc(app, _rpc_frame("GET", "/api/sessions", "l"), guest)
+        assert listed["status"] == 200, listed
+        denied = await handle_rpc(app, _rpc_frame("GET", "/api/settings", "s"), guest)
+        assert denied["status"] == 403 and denied["body"]["capability"] is None
+        write = await handle_rpc(
+            app,
+            _rpc_frame("PUT", "/api/files/content", "w", {"path": "hello.txt", "content": "x\n"}),
+            guest,
+        )
+        assert write["status"] == 403 and write["body"]["capability"] == "files.write"
+
+        # Widen this one code only; the host is the only one who can do this.
+        app.state.guest_policy.set_code("code-unit", {"files.write": ALLOW})
+        allowed = await handle_rpc(
+            app,
+            _rpc_frame("PUT", "/api/files/content", "w2", {"path": "hello.txt", "content": "ok\n"}),
+            guest,
+        )
+        assert allowed["status"] == 200, allowed
+        # A different code is still denied (per-code, not global).
+        other = await handle_rpc(
+            app,
+            _rpc_frame("PUT", "/api/files/content", "w3", {"path": "hello.txt", "content": "no\n"}),
+            {"kind": "guest", "code_id": "code-other", "channel": "ch2"},
+        )
+        assert other["status"] == 403, other
+
+    asyncio.run(scenario())
+
+
+# ------------------------------------------------------------- host API
+def test_host_policy_api_roundtrip_and_permissions(client, app: Any) -> None:
+    initial = client.get("/api/policy/guest")
+    assert initial.status_code == 200, initial.text
+    body = initial.json()
+    assert body["default"]["pty.open"] == DENY
+    assert body["capabilities"] == list(CAPABILITIES)
+
+    updated = client.put("/api/policy/guest", json={"default": {"pty.open": "allow"}})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["default"]["pty.open"] == ALLOW
+    path = policy_path(app.state.settings.home)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    code = client.put("/api/policy/guest/code-1", json={"files.write": "allow"})
+    assert code.status_code == 200, code.text
+    assert code.json()["override"] == {"files.write": ALLOW}
+    assert client.get("/api/policy/guest/code-1").json()["effective"]["files.write"] == ALLOW
+
+    bad = client.put("/api/policy/guest", json={"default": {"not.a.bit": "allow"}})
+    assert bad.status_code == 422, bad.text
+    assert bad.json()["code"] == "invalid_policy"
+
+
+def test_denied_audit_endpoint_and_capability_bit(client, app: Any) -> None:
+    info = client.get("/api/info").json()
+    assert "guest.policy" in info["capabilities"]
+    audit = client.get("/api/policy/guest/denied?limit=5")
+    assert audit.status_code == 200
+    assert set(audit.json()) == {"items", "total"}

@@ -1033,6 +1033,9 @@ async def info(request: Request) -> dict[str, Any]:
         "relay",
         "relay.pairing.hash",
         "relay.rotate_key",
+        # Contract §43: `GET/PUT /api/policy/guest` — the host-only capability
+        # policy for relayed clients (plus the denial audit).
+        "guest.policy",
         "mcp",
         "import.opencode",
         # R1: workspace ∪ projects.path is what a client may set as `cwd`

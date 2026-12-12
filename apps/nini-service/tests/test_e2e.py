@@ -33,6 +33,7 @@ from nini_service.e2e import (
     proof,
     seal,
 )
+from nini_service.guest_policy import CAPABILITIES, policy_path
 from nini_service.pairing import generate_pairing_code
 from nini_service.pairing_store import (
     PairingStore,
@@ -173,6 +174,15 @@ async def bridge(
 
     connector = FakeConnector()
     settings = Settings(home=home, workspace=workspace, watch_files=False, e2e=e2e)
+    # §43: these tests prove §17 sealing, not the guest policy. A sealed guest
+    # starts at the conservative default; allow it here so the transport path is
+    # what is measured. `test_guest_policy.py` owns the enforcement assertions.
+    allow_path = policy_path(home)
+    allow_path.parent.mkdir(parents=True, exist_ok=True)
+    allow_path.write_text(
+        json.dumps({"default": {cap: "allow" for cap in CAPABILITIES}, "codes": {}}),
+        encoding="utf-8",
+    )
     runtime = MemoryRuntime(workspace=workspace)
     client = RelayClient(
         settings,

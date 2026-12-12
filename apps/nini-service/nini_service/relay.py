@@ -378,6 +378,11 @@ class RelayChannel:
     wraps this class and decrypts instead.
     """
 
+    # Contract §43: every relay channel is a guest, regardless of e2e mode.
+    # `pairing_digest` is filled in by `SecureChannel` when §17 is in use.
+    is_guest = True
+    pairing_digest: bytes | None = None
+
     def __init__(self, client: RelayClient, ch: str) -> None:
         self.client = client
         self.ch = ch

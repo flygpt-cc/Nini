@@ -28,6 +28,8 @@ from nini_service.favorites_api import FavoriteStore
 from nini_service.favorites_api import router as favorites_router
 from nini_service.files import FileService
 from nini_service.git_api import router as git_router
+from nini_service.guest_policy import GuestAudit, GuestPolicy, policy_path
+from nini_service.guest_policy_api import router as guest_policy_router
 from nini_service.identity_api import router as identity_router
 from nini_service.imports import ImportManager
 from nini_service.insights_api import router as insights_router
@@ -127,6 +129,12 @@ def create_app(
     app.state.importer = ImportManager(settings, getattr(runtime, "core_runtime", runtime))
     app.state.started_at = None
     app.state.protocol_version = PROTOCOL_VERSION
+    # Contract §43: what a relayed (guest) client may do. The file is created
+    # with the conservative default on first boot; a corrupt one falls back to
+    # that same default instead of refusing to serve.
+    app.state.guest_policy = GuestPolicy(policy_path(settings.home)).load()
+    # Last 200 guest denials/asks, in memory only (audit is host-only).
+    app.state.guest_audit = GuestAudit()
     # Background search-index maintenance (T683's bigram outbox). On by default
     # — without it a queued part is never built, so 2-char CJK queries would
     # stay on the LIKE path forever. A test that wants a deterministic LIKE
@@ -160,6 +168,8 @@ def create_app(
     app.include_router(insights_router)
     app.include_router(restart_router)
     app.include_router(workspaces_router)
+    # Contract §43: host-only guest-policy read/write + the denial audit.
+    app.include_router(guest_policy_router)
     # `GET/POST/DELETE /api/favorites` (§38): the shared favourite list. Path does
     # not collide with anything in `api_router` (no `/api/favorites` there).
     app.include_router(favorites_router)

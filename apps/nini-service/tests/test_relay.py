@@ -16,6 +16,7 @@ import httpx
 import pytest
 from nini_service.app import create_app
 from nini_service.config import Settings
+from nini_service.guest_policy import CAPABILITIES, policy_path
 from nini_service.pairing import pairing_code_hash
 from nini_service.relay import (
     DEFAULT_BACKOFF,
@@ -153,9 +154,21 @@ async def relay_harness(
     pairing_post=None,
     control_post=None,
     e2e: str = "off",
+    allow_all_guest: bool = True,
+    policy: dict[str, Any] | None = None,
 ) -> Any:
     connector = connector or FakeConnector()
     settings = Settings(home=home, workspace=workspace, watch_files=False, e2e=e2e)
+    if policy is None and allow_all_guest:
+        # These tests exercise the relay *transport*, not the §43 policy. A real
+        # guest starts at the conservative default (deny write/pty/etc.); the
+        # policy-enforcement tests live in `test_guest_policy.py` and build an
+        # app without this fixture, so the default stays what production ships.
+        policy = {"default": {cap: "allow" for cap in CAPABILITIES}, "codes": {}}
+    if policy is not None:
+        path = policy_path(home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(policy), encoding="utf-8")
     runtime = MemoryRuntime(workspace=workspace)
     client = RelayClient(
         settings,
