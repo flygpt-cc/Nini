@@ -2077,6 +2077,63 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '+ 新建',
     en: '+ New',
   },
+  // T818 — the one new-session sheet (agent · model · project · 开始).
+  'mobile.newSession.title': {
+    zh: '新建会话',
+    en: 'New session',
+  },
+  'mobile.newSession.subtitle': {
+    zh: '选择引擎与模型',
+    en: 'Choose the engine and model',
+  },
+  'mobile.newSession.close': {
+    zh: '关闭新建会话',
+    en: 'Close new session',
+  },
+  'mobile.newSession.agent': {
+    zh: 'Agent',
+    en: 'Agent',
+  },
+  'mobile.newSession.primary': {
+    zh: 'Nini 主引擎',
+    en: 'Nini primary engine',
+  },
+  'mobile.newSession.primaryHint': {
+    zh: '内置引擎，可使用模型选择器',
+    en: 'Built-in engine; the model picker stays available',
+  },
+  'mobile.newSession.model': {
+    zh: '模型',
+    en: 'Model',
+  },
+  'mobile.newSession.modelAria': {
+    zh: '模型：{model}',
+    en: 'Model: {model}',
+  },
+  'mobile.newSession.modelChange': {
+    zh: '更改',
+    en: 'Change',
+  },
+  'mobile.newSession.modelManaged': {
+    zh: '模型由该 agent 自己管理',
+    en: 'This agent manages its own model',
+  },
+  'mobile.newSession.project': {
+    zh: '项目',
+    en: 'Project',
+  },
+  'mobile.newSession.create': {
+    zh: '开始',
+    en: 'Start',
+  },
+  'mobile.newSession.createBlocked': {
+    zh: '访客默认不能新建会话，请主机在访客权限里开启',
+    en: 'Guests cannot start sessions by default. Ask the host to enable it for your pairing code.',
+  },
+  'mobile.newSession.offline': {
+    zh: '连接后才能新建会话',
+    en: 'Connect before starting a session',
+  },
   /* 收藏（契约 §38）：回合快照，跨同一台 daemon 的客户端共享。 */
   'mobile.favorites.title': {
     zh: '收藏的回合',
@@ -2364,6 +2421,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'agent',
     en: 'agent',
   },
+  'mobile.context.agent.primary': {
+    zh: 'Nini 主引擎',
+    en: 'Nini primary engine',
+  },
   'mobile.context.agent.title': {
     zh: 'agent 已绑定',
     en: 'Agent is fixed',
@@ -2379,6 +2440,14 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.context.model.none': {
     zh: '未选模型',
     en: 'No model',
+  },
+  'mobile.context.model.agentManaged': {
+    zh: '模型由该 agent 自己管理，不能在这里更改',
+    en: 'This agent manages its own model; it cannot be changed here',
+  },
+  'mobile.context.model.daemonReadonly': {
+    zh: '该服务不支持切换模型',
+    en: 'This daemon does not support switching models',
   },
   'mobile.context.move.title': {
     zh: '移动会话',
@@ -3262,6 +3331,10 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.modelSheet.noteImport': {
     zh: '运行 nini provider import opencode 导入 provider。',
     en: 'Run nini provider import opencode to import a provider.',
+  },
+  'mobile.modelSheet.unavailable': {
+    zh: '当前会话不能选择模型',
+    en: 'This session has no model to choose',
   },
   'mobile.modelSheet.empty': {
     zh: '还没有可选的模型。',

@@ -70,6 +70,8 @@ export interface SessionListProps {
   compact?: boolean;
   /** Horizontal inset for the rows (phone list uses `spacing.lg`). */
   inset?: number;
+  /** T818: no `projects.select` ⇒ rows show no project marker (no `cwd`). */
+  projectVisible?: boolean;
   emptyTitle: string;
   emptyBody: string;
 }
@@ -115,6 +117,7 @@ export function SessionList({
   loadMoreError = null,
   compact = false,
   inset = spacing.lg,
+  projectVisible = true,
   emptyTitle,
   emptyBody,
 }: SessionListProps) {
@@ -215,6 +218,7 @@ export function SessionList({
               onOpenSubagent={(child) => onOpenSubagent?.(item, child)}
               onViewAllSubagents={(parent, value) => onViewAllSubagents?.(parent, value)}
               subagentMarker={pinnedSubagentMarker(item)}
+              projectVisible={projectVisible}
             />
           );
         }}

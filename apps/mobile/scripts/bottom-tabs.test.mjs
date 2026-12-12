@@ -190,7 +190,12 @@ test('actions that land in the 对话 stack also select that tab', () => {
       'settings / files / terminal open back on 对话',
     );
   }
-  assert.match(app, /const newSession = useCallback\(async \(\) => \{\n\s+setTab\('chat'\);/);
+  // T818: opening the new-session sheet still lands on the 对话 tab first, so
+  // the sheet is not opened over a hidden (display:none) panel.
+  assert.match(
+    app,
+    /const newSession = useCallback\(\(\) => \{\n\s+setTab\('chat'\);\n\s+setNewSessionOpen\(true\);/,
+  );
 });
 
 test('both languages are complete and English carries no Chinese', () => {

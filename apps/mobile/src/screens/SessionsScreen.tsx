@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ErrorBanner } from '../components/ErrorBanner';
 import { FavoritesSheet } from '../components/FavoritesSheet';
@@ -14,7 +14,7 @@ import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
 import { projectById } from '../sessions/projects';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
-import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
+import { radius, spacing, mono, useThemedStyles, type Palette } from '../theme';
 import type { Session } from '../api/types';
 import type { FavoriteTurn } from '../favorites/api';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
@@ -26,6 +26,8 @@ export interface SessionsScreenProps {
   onOpenSubagent?(parent: Session, child: SubagentChild): void;
   /** Contract §33: 查看全部 → bottom sheet with lazy `/children`. */
   onViewAllSubagents?(parent: Session, summary: SubagentSummary): void;
+  /** T818: one sheet (App-level) owns agent · model · project for a new session. */
+  onNewSession?(): void;
   /** iPad `⌘K` chip; the phone toolbar only carries the new-session action. */
   onOpenPalette?(): void;
   paletteLabel?: string;
@@ -45,10 +47,10 @@ export function SessionsScreen({
   onOpenSession,
   onOpenSubagent,
   onViewAllSubagents,
+  onNewSession,
   onOpenPalette,
   paletteLabel,
 }: SessionsScreenProps) {
-  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const {
     state,
@@ -60,7 +62,8 @@ export function SessionsScreen({
     sessionLoadingMore,
     sessionLoadMoreError,
     sessionsHydrated,
-    createSession,
+    canCreateSession,
+    createBlockedReason,
     clearError,
     capabilities,
     agents,
@@ -99,7 +102,6 @@ export function SessionsScreen({
     submitRename,
   } = useSessionActions();
   const [refreshing, setRefreshing] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [agentSheet, setAgentSheet] = useState(false);
   const [projectSheet, setProjectSheet] = useState(false);
   // §38: 收藏面板 + 一行局部提示（会话已被删除时）。列表页没有全局 toast sink，
@@ -124,12 +126,9 @@ export function SessionsScreen({
     setRefreshing(false);
   }, [refreshSessions]);
 
-  const onCreate = useCallback(async () => {
-    setCreating(true);
-    const id = await createSession();
-    setCreating(false);
-    if (id) onOpenSession(id);
-  }, [createSession, onOpenSession]);
+  const onCreate = useCallback(() => {
+    onNewSession?.();
+  }, [onNewSession]);
 
   /** §38: the entry opens the panel and refreshes the list in the background. */
   const openFavorites = useCallback(() => {
@@ -263,20 +262,20 @@ export function SessionsScreen({
           ) : null}
           <Pressable
             onPress={onCreate}
-            disabled={creating || !writable}
+            disabled={!writable || !canCreateSession}
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.sessions.new')}
+            accessibilityHint={createBlockedReason ? t(createBlockedReason) : undefined}
+            accessibilityState={{ disabled: !writable || !canCreateSession }}
             style={({ pressed }) => [
               styles.newButton,
-              !writable ? styles.disabled : null,
+              !writable || !canCreateSession ? styles.disabled : null,
               pressed ? styles.toolButtonPressed : null,
             ]}
           >
-            {creating ? (
-              <ActivityIndicator color={colors.onPrimary} size="small" />
-            ) : (
-              <Text style={styles.newButtonText} numberOfLines={1}>
-                {t('mobile.sessions.new')}
-              </Text>
-            )}
+            <Text style={styles.newButtonText} numberOfLines={1}>
+              {t('mobile.sessions.new')}
+            </Text>
           </Pressable>
         </View>
       </View>
@@ -306,6 +305,7 @@ export function SessionsScreen({
         loadingMore={sessionLoadingMore}
         hydrated={sessionsHydrated}
         loadMoreError={sessionLoadMoreError}
+        projectVisible={projectFilterVisible}
         emptyTitle={empty.title}
         emptyBody={empty.body}
       />

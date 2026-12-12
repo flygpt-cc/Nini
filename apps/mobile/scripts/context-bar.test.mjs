@@ -328,7 +328,7 @@ test('model chip opens the sheet; its pick is PATCH sessions.model', () => {
 
 /* --------------------------------------- 8. capability degradation matrix */
 
-test('capability degradation: project hidden, model read-only, agent always', () => {
+test('capability degradation: project hidden, model read-only, agent always (non-echo)', () => {
   const none = contextBarChips({
     capabilities: [],
     session: session(),
@@ -339,7 +339,9 @@ test('capability degradation: project hidden, model read-only, agent always', ()
     none.map((chip) => chip.kind),
     ['agent', 'model'],
   );
-  assert.equal(none[0].label, t('mobile.context.agent.none'));
+  // T818: an unnamed built-in-engine session reads as 「Nini 主引擎」, not the
+  // generic “agent” fallback (the picker's first row is the same label).
+  assert.equal(none[0].label, t('mobile.context.agent.primary'));
   assert.equal(none.find((chip) => chip.kind === 'model').interactive, false);
 
   const projectsOnly = contextBarChips({

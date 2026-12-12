@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ErrorBanner } from './ErrorBanner';
 import { SessionList, sessionEmptyCopy } from './SessionList';
@@ -14,7 +14,7 @@ import { useSessionActions } from '../sessions/useSessionActions';
 import { projectById } from '../sessions/projects';
 import { projectScopeApplies } from '../agents/agents';
 import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
-import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { mono, radius, spacing, useThemedStyles, type Palette } from '../theme';
 import type { Session } from '../api/types';
 
 export interface SessionsSidebarProps {
@@ -31,6 +31,8 @@ export interface SessionsSidebarProps {
   onOpenPalette(): void;
   /** `⌘K` chip label, platform-formatted. */
   paletteLabel: string;
+  /** T818: one sheet (App-level) owns agent · model · project for a new session. */
+  onNewSession?(): void;
 }
 
 /**
@@ -54,8 +56,8 @@ export function SessionsSidebar({
   onViewAllSubagents,
   onOpenPalette,
   paletteLabel,
+  onNewSession,
 }: SessionsSidebarProps) {
-  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const {
     state,
@@ -67,7 +69,8 @@ export function SessionsSidebar({
     sessionLoadingMore,
     sessionLoadMoreError,
     sessionsHydrated,
-    createSession,
+    canCreateSession,
+    createBlockedReason,
     clearError,
     projects,
     projectFilterVisible,
@@ -97,7 +100,6 @@ export function SessionsSidebar({
     submitRename,
   } = useSessionActions();
   const [refreshing, setRefreshing] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [projectSheet, setProjectSheet] = useState(false);
   const writable = canUseRest && phase === 'online';
 
@@ -117,12 +119,9 @@ export function SessionsSidebar({
     setRefreshing(false);
   }, [refreshSessions]);
 
-  const onCreate = useCallback(async () => {
-    setCreating(true);
-    const id = await createSession();
-    setCreating(false);
-    if (id) onOpenSession(id);
-  }, [createSession, onOpenSession]);
+  const onCreate = useCallback(() => {
+    onNewSession?.();
+  }, [onNewSession]);
 
   const empty = sessionEmptyCopy(writable);
 
@@ -133,8 +132,8 @@ export function SessionsSidebar({
         <RailButton
           label={t('mobile.sessions.new')}
           glyph="+"
-          onPress={() => void onCreate()}
-          disabled={creating || !writable}
+          onPress={onCreate}
+          disabled={!writable || !canCreateSession}
           primary
         />
         <RailButton label={t('mobile.sidebar.palette')} glyph="⌘" onPress={onOpenPalette} />
@@ -171,20 +170,20 @@ export function SessionsSidebar({
 
       <View style={styles.actions}>
         <Pressable
-          onPress={() => void onCreate()}
-          disabled={creating || !writable}
+          onPress={onCreate}
+          disabled={!writable || !canCreateSession}
+          accessibilityRole="button"
+          accessibilityLabel={t('mobile.sessions.new')}
+          accessibilityHint={createBlockedReason ? t(createBlockedReason) : undefined}
+          accessibilityState={{ disabled: !writable || !canCreateSession }}
           style={({ pressed }) => [
             styles.newButton,
-            !writable ? styles.disabled : null,
+            !writable || !canCreateSession ? styles.disabled : null,
             pressed ? styles.pressed : null,
           ]}
           testID="sidebar-new-session"
         >
-          {creating ? (
-            <ActivityIndicator color={colors.onPrimary} size="small" />
-          ) : (
-            <Text style={styles.newButtonText}>{t('mobile.sessions.new')}</Text>
-          )}
+          <Text style={styles.newButtonText}>{t('mobile.sessions.new')}</Text>
         </Pressable>
       </View>
 
@@ -244,6 +243,7 @@ export function SessionsSidebar({
           loadMoreError={sessionLoadMoreError}
           compact
           inset={spacing.sm + 2}
+          projectVisible={projectFilterVisible}
           emptyTitle={empty.title}
           emptyBody={empty.body}
         />

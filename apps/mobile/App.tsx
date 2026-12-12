@@ -25,6 +25,7 @@ import { ConnectionBar } from './src/components/ConnectionBar';
 import { DemoBanner } from './src/components/DemoBanner';
 import { DetailsSheet } from './src/components/DetailsSheet';
 import { ModelSheet } from './src/components/ModelSheet';
+import { NewSessionSheet } from './src/components/NewSessionSheet';
 import { ProviderSettingsSheet } from './src/components/ProviderSettingsSheet';
 import { SessionsSidebar } from './src/components/SessionsSidebar';
 import { SubagentSheet } from './src/components/SubagentSheet';
@@ -57,6 +58,8 @@ import {
   type SubagentChild,
   type SubagentSummary,
 } from './src/sessions/subagents';
+import { sessionModelControl } from './src/sessions/engine';
+import { newSessionView } from './src/sessions/new-session';
 import { PairingSheet } from './src/components/PairingSheet';
 import { planPairingSwitch } from './src/layout/addressbook';
 import { removePairing, renamePairing } from './src/pairings/runtime';
@@ -142,6 +145,7 @@ function Shell() {
     lastConfig,
     ready,
     transport,
+    canUseRest,
     model,
     modelSource,
     providerId,
@@ -151,6 +155,11 @@ function Shell() {
     selectModel,
     canSwitchModel,
     createSession,
+    capabilities,
+    agents,
+    selectedAgent,
+    selectAgent,
+    projects,
     connect,
     disconnect,
     api,
@@ -181,6 +190,10 @@ function Shell() {
     summary: SubagentSummary;
   } | null>(null);
   const [modelSheet, setModelSheet] = useState(false);
+  // T818: the new-session sheet is one modal for every entry (toolbar, ＋, ⌘N,
+  // palette). Agent · model · project decisions happen here, then one create.
+  const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [creatingSession, setCreatingSession] = useState(false);
   // Provider management is its own modal, never stacked on the model sheet: the
   // footer entry closes one and opens the other (two native modals at once is
   // the bug model `DetailsSheet` already documents).
@@ -258,9 +271,15 @@ function Shell() {
 
   const headerLabel = useMemo(() => (config ? describeConfig(config) : undefined), [config]);
   const openModelSheet = useCallback(() => {
+    // T818: only the built-in engine may open the picker. A non-primary agent
+    // owns its model (`422 model_not_applicable` would follow a pick) and an
+    // echo session has no model at all — neither may reach the sheet.
+    const sessionId = screen.name === 'chat' ? screen.sessionId : null;
+    const row = sessionId ? state.sessions[sessionId] : undefined;
+    if (row && sessionModelControl(row, { canSwitch: canSwitchModel }).mode !== 'picker') return;
     setModelSheet(true);
     void loadProviders();
-  }, [loadProviders]);
+  }, [screen, state.sessions, canSwitchModel, loadProviders]);
 
   const openProviderSettings = useCallback(() => {
     setModelSheet(false);
@@ -478,11 +497,28 @@ function Shell() {
     });
   }, []);
 
-  const newSession = useCallback(async () => {
+  const newSession = useCallback(() => {
     setTab('chat');
-    const id = await createSession();
-    if (id) setScreen({ name: 'chat', sessionId: id });
-  }, [createSession]);
+    setNewSessionOpen(true);
+  }, []);
+
+  /**
+   * T818: the sheet's 开始. The agent comes from the sheet's own pick (painted
+   * from `selectedAgent`), the project from the sheet's local pick; the store
+   * refuses a create without `sessions.create` before sending anything.
+   */
+  const createFromSheet = useCallback(
+    async (agentId: string, projectId: string | null) => {
+      setCreatingSession(true);
+      const id = await createSession(agentId, projectId);
+      setCreatingSession(false);
+      if (!id) return;
+      setNewSessionOpen(false);
+      setTab('chat');
+      setScreen({ name: 'chat', sessionId: id });
+    },
+    [createSession],
+  );
 
   const runPaletteAction = useCallback(
     (id: PaletteActionId) => {
@@ -606,6 +642,29 @@ function Shell() {
   const currentRef =
     sessionModelRef ??
     (providerId && model && modelSource === 'file' ? `${providerId}/${model}` : null);
+  // T818: the model sheet is only meaningful for the built-in engine. For any
+  // other agent / echo session it stays closed and, if somehow open, renders a
+  // locked note instead of rows (belt and braces — the entry points already check).
+  const modelLock = activeSession
+    ? sessionModelControl(activeSession, { canSwitch: canSwitchModel })
+    : null;
+  const modelLockedReason =
+    activeSession === undefined || modelLock === null || modelLock.mode === 'picker'
+      ? null
+      : t(modelLock.reasonKey ?? 'mobile.modelSheet.unavailable');
+  // The new-session sheet's content: pinned rules live in `sessions/new-session.ts`.
+  // Plain derivation (no `useMemo`): it sits after early returns, and the cost
+  // is a handful of string joins.
+  const newSessionSheetView = newSessionView({
+    catalogue: agents,
+    selectedAgent,
+    capabilities,
+    transport,
+    connected: canUseRest && phase === 'online',
+    projects,
+    selectedProjectId,
+    model,
+  });
 
   const renderPane = () => {
     if (screen.name === 'connect') {
@@ -650,6 +709,7 @@ function Shell() {
           onOpenSession={openSession}
           onOpenTool={openTool}
           onOpenModel={openModelSheet}
+          onOpenNewSession={newSession}
         />
       );
     }
@@ -662,6 +722,7 @@ function Shell() {
         onOpenSession={openSession}
         onOpenSubagent={openSubagent}
         onViewAllSubagents={viewAllSubagents}
+        onNewSession={newSession}
       />
     );
   };
@@ -700,6 +761,7 @@ function Shell() {
             onViewAllSubagents={viewAllSubagents}
             onOpenPalette={() => setPaletteOpen(true)}
               paletteLabel={paletteLabel}
+            onNewSession={newSession}
           />
         ) : null}
         <View style={styles.main}>
@@ -818,9 +880,26 @@ function Shell() {
         modelSource={modelSource}
         hasSession={activeSessionId !== null}
         canSwitchSession={canSwitchModel}
+        lockedReason={modelLockedReason}
         onReload={() => void loadProviders()}
         onManageProviders={openProviderSettings}
         onSelect={(ref) => selectModel(ref, activeSessionId)}
+      />
+
+      <NewSessionSheet
+        visible={newSessionOpen}
+        onClose={() => setNewSessionOpen(false)}
+        view={newSessionSheetView}
+        creating={creatingSession}
+        onSelectAgent={selectAgent}
+        onOpenModel={() => {
+          // One native modal at a time: close this sheet before the picker.
+          setNewSessionOpen(false);
+          openModelSheet();
+        }}
+        onCreate={(projectId) => {
+          void createFromSheet(newSessionSheetView.selectedAgent, projectId);
+        }}
       />
 
       <ProviderSettingsSheet
