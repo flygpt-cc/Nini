@@ -2896,6 +2896,332 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '切换模型失败',
     en: 'Could not switch the model',
   },
+  // 模型提供商管理（契约 §26）。语义与 Web 的 `provider.*` 一一对应，键前缀按 App
+  // 约定用 `mobile.providers.*`；两边改文案时请成对修改，别让三端说两套话。
+  'mobile.providers.manage': {
+    zh: '管理 provider',
+    en: 'Manage providers',
+  },
+  'mobile.providers.title': {
+    zh: '模型提供商',
+    en: 'Model providers',
+  },
+  'mobile.providers.desc': {
+    zh: '管理 OpenAI 兼容端点；密钥只写入 service 的 0600 文件，界面只显示「已配置 / 未配置」。',
+    en: 'Manage OpenAI-compatible endpoints. Keys live in the service’s 0600 file; the UI only shows “configured / not configured”.',
+  },
+  'mobile.providers.loading': {
+    zh: '正在读取提供商…',
+    en: 'Loading providers…',
+  },
+  'mobile.providers.empty.title': {
+    zh: '还没有模型提供商',
+    en: 'No providers yet',
+  },
+  'mobile.providers.empty.body': {
+    zh: '添加一个端点，模型下拉里就能选到它。',
+    en: 'Add an endpoint and its models show up in the picker.',
+  },
+  'mobile.providers.add': {
+    zh: '添加提供商',
+    en: 'Add a provider',
+  },
+  'mobile.providers.addFirst': {
+    zh: '添加第一个提供商',
+    en: 'Add your first provider',
+  },
+  'mobile.providers.choose.title': {
+    zh: '选择提供商',
+    en: 'Choose a provider',
+  },
+  'mobile.providers.choose.hint': {
+    zh: '选一个预设自动填好端点与常见模型，或从空白开始。',
+    en: 'Pick a preset to fill the endpoint and common models, or start from scratch.',
+  },
+  'mobile.providers.loadingPresets': {
+    zh: '正在读取预设…',
+    en: 'Loading presets…',
+  },
+  'mobile.providers.preset.custom.name': {
+    zh: '自定义端点',
+    en: 'Custom endpoint',
+  },
+  'mobile.providers.preset.custom.note': {
+    zh: '任何 OpenAI 兼容网关',
+    en: 'Any OpenAI-compatible gateway',
+  },
+  'mobile.providers.preset.models': {
+    zh: '{n} 个建议模型',
+    en: '{n} suggested models',
+  },
+  'mobile.providers.preset.needsKey': {
+    zh: '需要 Key',
+    en: 'Key required',
+  },
+  'mobile.providers.preset.noKey': {
+    zh: '无需 Key',
+    en: 'No key needed',
+  },
+  'mobile.providers.form.addTitle': {
+    zh: '添加 {name}',
+    en: 'Add {name}',
+  },
+  'mobile.providers.form.editTitle': {
+    zh: '编辑 {name}',
+    en: 'Edit {name}',
+  },
+  'mobile.providers.field.name': {
+    zh: '名称',
+    en: 'Name',
+  },
+  'mobile.providers.field.namePlaceholder': {
+    zh: '例如 My gateway',
+    en: 'e.g. My gateway',
+  },
+  'mobile.providers.field.baseUrl': {
+    zh: 'Base URL',
+    en: 'Base URL',
+  },
+  'mobile.providers.field.baseUrlPlaceholder': {
+    zh: 'https://api.example.com/v1',
+    en: 'https://api.example.com/v1',
+  },
+  'mobile.providers.field.apiKey': {
+    zh: 'API Key',
+    en: 'API Key',
+  },
+  'mobile.providers.field.apiKeyKeep': {
+    zh: '已配置；留空保持不变。',
+    en: 'Configured. Leave blank to keep it.',
+  },
+  'mobile.providers.field.apiKeyRequiredHint': {
+    zh: '该端点需要 API Key；保存后不再回显。',
+    en: 'This endpoint needs an API key. It is never echoed after saving.',
+  },
+  'mobile.providers.field.apiKeyOptionalHint': {
+    zh: '本地端点可留空；保存后不再回显。',
+    en: 'Leave blank for local endpoints. It is never echoed after saving.',
+  },
+  'mobile.providers.field.showKey': {
+    zh: '显示',
+    en: 'Show',
+  },
+  'mobile.providers.field.hideKey': {
+    zh: '隐藏',
+    en: 'Hide',
+  },
+  'mobile.providers.field.models': {
+    zh: '模型清单',
+    en: 'Models',
+  },
+  'mobile.providers.field.modelPlaceholder': {
+    zh: '输入 model id，回车添加',
+    en: 'Type a model id and press Enter',
+  },
+  'mobile.providers.field.addModel': {
+    zh: '添加',
+    en: 'Add',
+  },
+  'mobile.providers.field.noModels': {
+    zh: '还没有模型。手动添加，或勾选下面自动拉取。',
+    en: 'No models yet. Add one, or enable auto-fetch below.',
+  },
+  'mobile.providers.field.refreshModels': {
+    zh: '从端点自动拉取模型',
+    en: 'Fetch models from the endpoint',
+  },
+  'mobile.providers.field.refreshModelsHint': {
+    zh: '保存时请求 {base_url}/models（失败不阻止保存）。',
+    en: 'Requests {base_url}/models on save (a failure does not block the save).',
+  },
+  'mobile.providers.field.removeModel': {
+    zh: '移除 {id}',
+    en: 'Remove {id}',
+  },
+  'mobile.providers.field.modelCount': {
+    zh: '{n} 个模型',
+    en: '{n} models',
+  },
+  'mobile.providers.action.back': {
+    zh: '返回',
+    en: 'Back',
+  },
+  'mobile.providers.action.edit': {
+    zh: '编辑',
+    en: 'Edit',
+  },
+  'mobile.providers.action.delete': {
+    zh: '删除',
+    en: 'Delete',
+  },
+  'mobile.providers.action.setDefault': {
+    zh: '设为默认',
+    en: 'Set as default',
+  },
+  'mobile.providers.action.default': {
+    zh: '默认',
+    en: 'Default',
+  },
+  'mobile.providers.action.test': {
+    zh: '测试连接',
+    en: 'Test connection',
+  },
+  'mobile.providers.action.testing': {
+    zh: '测试中…',
+    en: 'Testing…',
+  },
+  'mobile.providers.action.saving': {
+    zh: '保存中…',
+    en: 'Saving…',
+  },
+  'mobile.providers.action.reload': {
+    zh: '刷新列表',
+    en: 'Reload',
+  },
+  'mobile.providers.status.keySet': {
+    zh: '已配置',
+    en: 'Configured',
+  },
+  'mobile.providers.status.noKey': {
+    zh: '未配置',
+    en: 'Not configured',
+  },
+  'mobile.providers.delete.confirm.title': {
+    zh: '删除 {name}？',
+    en: 'Delete {name}?',
+  },
+  'mobile.providers.delete.confirm.body': {
+    zh: '会从 providers.json 移除该端点；若它是默认，模型会回退到环境变量或演示模型。',
+    en: 'Removes the endpoint from providers.json. If it is the default, the model falls back to the environment or the demo model.',
+  },
+  'mobile.providers.delete.confirm.yes': {
+    zh: '确认删除',
+    en: 'Delete it',
+  },
+  'mobile.providers.toast.created': {
+    zh: '已添加 {name}',
+    en: 'Added {name}',
+  },
+  'mobile.providers.toast.saved': {
+    zh: '已保存 {name}',
+    en: 'Saved {name}',
+  },
+  'mobile.providers.toast.defaultSet': {
+    zh: '已将 {name} 设为默认',
+    en: '{name} is now the default',
+  },
+  'mobile.providers.toast.deleted': {
+    zh: '已删除 {name}',
+    en: 'Deleted {name}',
+  },
+  'mobile.providers.toast.deletedDefaultDemo': {
+    zh: '已删除默认提供商，模型回退到演示模型',
+    en: 'Removed the default provider; the model fell back to the demo model',
+  },
+  'mobile.providers.toast.deletedDefaultEnv': {
+    zh: '已删除默认提供商，模型回退到环境变量的 {model}',
+    en: 'Removed the default provider; the model fell back to {model} from the environment',
+  },
+  'mobile.providers.error.nameRequired': {
+    zh: '名称不能为空',
+    en: 'Name is required',
+  },
+  'mobile.providers.error.baseUrlRequired': {
+    zh: 'Base URL 不能为空',
+    en: 'Base URL is required',
+  },
+  'mobile.providers.error.baseUrlInvalid': {
+    zh: '请输入完整的 http(s) 地址，不能带查询参数',
+    en: 'Enter an absolute http(s) URL without a query or fragment',
+  },
+  'mobile.providers.error.apiKeyRequired': {
+    zh: '该端点需要 API Key',
+    en: 'This endpoint needs an API key',
+  },
+  'mobile.providers.error.modelsRequired': {
+    zh: '模型清单为空：手动添加一个，或勾选「从端点自动拉取模型」',
+    en: 'The model list is empty: add one, or enable “Fetch models from the endpoint”',
+  },
+  'mobile.providers.test.ok': {
+    zh: '连接正常 · {latency} ms · {count} 个模型',
+    en: 'Connected · {latency} ms · {count} models',
+  },
+  'mobile.providers.test.fail': {
+    zh: '连接失败：{reason}',
+    en: 'Connection failed: {reason}',
+  },
+  'mobile.providers.err.providerExists': {
+    zh: '同名提供商已存在，换一个名称',
+    en: 'A provider with that name already exists. Pick another name.',
+  },
+  'mobile.providers.err.providerNotFound': {
+    zh: '提供商已不存在，刷新后再试',
+    en: 'The provider no longer exists. Refresh and try again.',
+  },
+  'mobile.providers.err.invalidBaseUrl': {
+    zh: 'Base URL 不合法：需要完整的 http(s) 地址，且不能带查询参数',
+    en: 'Invalid Base URL: it must be an absolute http(s) URL without a query or fragment',
+  },
+  'mobile.providers.err.invalidProviderId': {
+    zh: '名称生成了非法 id，请换一个英文名称',
+    en: 'The name produced an invalid id. Use a name with ASCII letters.',
+  },
+  'mobile.providers.err.keyRequired': {
+    zh: '该端点需要 API Key',
+    en: 'This endpoint requires an API key',
+  },
+  'mobile.providers.err.keyConflict': {
+    zh: 'API Key 与环境变量名只能留一个',
+    en: 'Use either an API key or an environment variable, not both',
+  },
+  'mobile.providers.err.modelNotFound': {
+    zh: '默认模型不在新清单里，请保留它或先换默认模型',
+    en: 'The default model is missing from the new list. Keep it, or switch the default first.',
+  },
+  'mobile.providers.err.validation': {
+    zh: '表单不完整，检查必填项',
+    en: 'The form is incomplete. Check the required fields.',
+  },
+  'mobile.providers.err.incomplete': {
+    zh: '提供商缺少 Base URL',
+    en: 'The provider has no Base URL',
+  },
+  'mobile.providers.err.timeout': {
+    zh: '连接超时（10 秒），检查地址或网络',
+    en: 'The connection timed out after 10 s. Check the address or network.',
+  },
+  'mobile.providers.err.unauthorized': {
+    zh: '鉴权失败（401），检查 API Key',
+    en: 'Authentication failed (401). Check the API key.',
+  },
+  'mobile.providers.err.forbidden': {
+    zh: '访问被拒绝（403），检查 Key 权限',
+    en: 'Access denied (403). Check the key permissions.',
+  },
+  'mobile.providers.err.notFound': {
+    zh: '端点返回 404，检查 Base URL 是否以 /v1 结尾',
+    en: 'The endpoint returned 404. Check that the Base URL ends with /v1.',
+  },
+  'mobile.providers.err.rateLimited': {
+    zh: '请求过多（429），稍后再试',
+    en: 'Too many requests (429). Try again later.',
+  },
+  'mobile.providers.err.server': {
+    zh: '服务端错误（{status}）',
+    en: 'Server error ({status})',
+  },
+  'mobile.providers.err.invalidResponse': {
+    zh: '返回不是模型清单（期望 data 或 models 数组）',
+    en: 'The response is not a model list (expected a data or models array)',
+  },
+  'mobile.providers.err.network': {
+    zh: '连不上端点，检查地址与网络',
+    en: 'Could not reach the endpoint. Check the address and network.',
+  },
+  'mobile.providers.err.unknown': {
+    zh: '测试失败，检查配置后重试',
+    en: 'The test failed. Check the configuration and try again.',
+  },
   'mobile.modelChip.none': {
     zh: '模型',
     en: 'Model',

@@ -110,6 +110,66 @@ export interface SelectModelResult {
   provider_id: string | null;
 }
 
+/* ---------- provider management (`/api/providers/*`, contract §26) ---------- */
+
+/** `GET /api/providers/presets` — a built-in vendor suggestion; never a key. */
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key_required: boolean;
+  notes?: string;
+  models: ProviderModelInfo[];
+}
+
+/** One entry of the provider form's model list. */
+export interface ProviderModelInput {
+  id: string;
+  name?: string;
+}
+
+/** Body of `POST /api/providers`. */
+export interface ProviderCreatePayload {
+  name: string;
+  base_url: string;
+  api_key?: string;
+  api_key_env?: string;
+  models: ProviderModelInput[];
+  refresh_models: boolean;
+}
+
+/**
+ * Body of `PATCH /api/providers/{id}` (only the fields the form owns).
+ *
+ * A blank `api_key` is **omitted**, never sent as `""`: the service reads
+ * `api_key` present-and-empty as "clear the stored key".
+ */
+export interface ProviderUpdatePayload {
+  name?: string;
+  base_url?: string;
+  api_key?: string;
+  models?: ProviderModelInput[];
+  enabled?: boolean;
+}
+
+/** `POST /api/providers/{id}/test` — always HTTP 200; `ok` carries the verdict. */
+export interface ProviderTestResult {
+  ok: boolean;
+  status?: number | null;
+  latency_ms: number;
+  models: { id: string }[];
+  error?: string;
+}
+
+/** `DELETE /api/providers/{id}` — also reports the fallback the runtime took. */
+export interface ProviderDeleteResult {
+  ok: boolean;
+  deleted: string;
+  default: string | null;
+  model: string | null;
+  model_source: string;
+}
+
 /** Part state is intentionally loose (tool.call / tool.result patch it). */
 export interface ToolState {
   status?: string;

@@ -24,6 +24,7 @@ import { ConnectionBar } from './src/components/ConnectionBar';
 import { DemoBanner } from './src/components/DemoBanner';
 import { DetailsSheet } from './src/components/DetailsSheet';
 import { ModelSheet } from './src/components/ModelSheet';
+import { ProviderSettingsSheet } from './src/components/ProviderSettingsSheet';
 import { SessionsSidebar } from './src/components/SessionsSidebar';
 import { SubagentSheet } from './src/components/SubagentSheet';
 import { SwipeBack } from './src/components/SwipeBack';
@@ -176,6 +177,10 @@ function Shell() {
     summary: SubagentSummary;
   } | null>(null);
   const [modelSheet, setModelSheet] = useState(false);
+  // Provider management is its own modal, never stacked on the model sheet: the
+  // footer entry closes one and opens the other (two native modals at once is
+  // the bug model `DetailsSheet` already documents).
+  const [providerSettings, setProviderSettings] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [detailsFocus, setDetailsFocus] = useState<'addressbook' | null>(null);
@@ -252,6 +257,11 @@ function Shell() {
     setModelSheet(true);
     void loadProviders();
   }, [loadProviders]);
+
+  const openProviderSettings = useCallback(() => {
+    setModelSheet(false);
+    setProviderSettings(true);
+  }, []);
 
   // ------------------------------------------------------- address book
   // The current machine is only ticked when the live transport is the relay:
@@ -778,7 +788,13 @@ function Shell() {
         hasSession={activeSessionId !== null}
         canSwitchSession={canSwitchModel}
         onReload={() => void loadProviders()}
+        onManageProviders={openProviderSettings}
         onSelect={(ref) => selectModel(ref, activeSessionId)}
+      />
+
+      <ProviderSettingsSheet
+        visible={providerSettings}
+        onClose={() => setProviderSettings(false)}
       />
     </View>
   );

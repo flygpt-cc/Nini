@@ -41,6 +41,13 @@ export interface ModelSheetProps {
   /** `/api/info` advertises `sessions.model`. */
   canSwitchSession: boolean;
   onReload: () => void;
+  /**
+   * Opens the provider manager (add / edit / delete / set default). The picker
+   * is the place a missing provider is noticed, so the entry lives in its
+   * footer — but the management UI itself is `ProviderSettingsSheet`, rendered
+   * as a sibling by `App.tsx` (one implementation, one modal at a time).
+   */
+  onManageProviders?: () => void;
   /** `{ok:false, error}` keeps the sheet open and the old ✓ untouched. */
   onSelect: (ref: string) => Promise<ModelSwitchOutcome>;
 }
@@ -72,6 +79,7 @@ export function ModelSheet({
   hasSession,
   canSwitchSession,
   onReload,
+  onManageProviders,
   onSelect,
 }: ModelSheetProps) {
   const { colors } = useTheme();
@@ -255,9 +263,20 @@ export function ModelSheet({
         </ScrollView>
 
         <View style={styles.foot}>
-          <Pressable onPress={onReload} hitSlop={8}>
-            <Text style={styles.footAction}>{t('mobile.modelSheet.refresh')}</Text>
-          </Pressable>
+          <View style={styles.footLeft}>
+            <Pressable onPress={onReload} hitSlop={8}>
+              <Text style={styles.footAction}>{t('mobile.modelSheet.refresh')}</Text>
+            </Pressable>
+            {onManageProviders && (
+              <Pressable
+                onPress={onManageProviders}
+                hitSlop={8}
+                testID="model-sheet-manage-providers"
+              >
+                <Text style={styles.footAction}>{t('mobile.providers.manage')}</Text>
+              </Pressable>
+            )}
+          </View>
           <Text style={styles.footHint}>{t('mobile.modelSheet.credentials')}</Text>
         </View>
       </View>
@@ -371,15 +390,16 @@ const makeStyles = (colors: Palette) =>
   rowName: { fontSize: 13, color: colors.text },
   rowId: { fontFamily: mono, fontSize: 10, color: colors.faint },
   rowMeta: { fontFamily: mono, fontSize: 10, color: colors.muted },
+  // Two rows: the actions, then the credentials note. One row overflowed the
+  // moment 「管理 provider」 joined 「刷新目录」 — the note was clipped mid-sentence.
   foot: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 4,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: colors.line,
   },
+  footLeft: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   footAction: { fontSize: 11, color: colors.indigoText },
   footHint: { fontSize: 10, color: colors.faint },
   });

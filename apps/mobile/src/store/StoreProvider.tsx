@@ -516,6 +516,16 @@ export interface StoreValue {
   loadProviders(): Promise<boolean>;
   setDefaultModel(ref: string): Promise<boolean>;
   /**
+   * Re-read **only** the model trio of `/api/info` (`model` / `model_source` /
+   * `provider_id`).
+   *
+   * Provider management needs it after deleting the default row: the service
+   * answers which fallback it took, but the chat's model chip and the 默认 badge
+   * come from `/api/info`. Deliberately narrower than `loadModelInfo`, whose
+   * capability / project side effects would pull list pages again.
+   */
+  refreshModelInfo(): Promise<void>;
+  /**
    * Contract §35.5: one pick in the model sheet.
    *
    * With an open session **and** `sessions.model` advertised, this
@@ -1670,6 +1680,24 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (ref: string) => (await putDefaultModel(ref)).ok,
     [putDefaultModel],
   );
+
+  /**
+   * Refresh only the model fields of `/api/info` (no capability / project side
+   * effects — see the interface note). A failed read keeps the last known
+   * values: the next reconnect re-reads everything anyway.
+   */
+  const refreshModelInfo = useCallback(async () => {
+    const http = apiRef.current;
+    if (!http) return;
+    try {
+      const info = (await http.info({ cache: false })) as Record<string, unknown>;
+      setModel(typeof info.model === 'string' && info.model ? info.model : null);
+      setModelSource(typeof info.model_source === 'string' ? info.model_source : 'echo');
+      setProviderId(typeof info.provider_id === 'string' ? info.provider_id : null);
+    } catch {
+      /* stale-but-known is better than blank */
+    }
+  }, []);
 
   /**
    * Contract §35.5: one pick in the model sheet.
@@ -3696,6 +3724,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       providersError,
       loadProviders,
       setDefaultModel,
+      refreshModelInfo,
       selectModel,
       agents,
       agentsError,
@@ -3777,6 +3806,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       providersError,
       loadProviders,
       setDefaultModel,
+      refreshModelInfo,
       selectModel,
       agents,
       agentsError,

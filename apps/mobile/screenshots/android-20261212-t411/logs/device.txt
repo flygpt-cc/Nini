@@ -1,0 +1,3 @@
+16
+Physical size: 720x1600
+a56fdd61c6be45a622d77c52e11869d9c0b2479de9e422018b4f976d15a88bc0  /Users/jerry/nini/apps/mobile/android/app/build/outputs/apk/release/app-release.apk
