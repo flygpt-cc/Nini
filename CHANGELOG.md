@@ -1,5 +1,115 @@
 # Changelog
 
+## [0.6.0] - 2026-12-12
+
+### Added
+
+- **a session on this device can be a copy, not a cache**: the client records
+  whether a local conversation is live or a replica (`local_state`), the web and
+  the phone both mark 「仅本地副本」 on the row and say 「可能不是最新」 in the
+  chat, and a replica is **never aged out** — the age rule only touches live
+  rows, and the size cap drops every live body before it reaches a replica. A
+  replica that does lose the size race is retired **together with its summary
+  row**, so a list entry cannot outlive the transcript it points at
+
+- **the phone speaks for itself when a session is gone**: a `session_missing` /
+  404 read shows 「这个会话已经不在了 / 本机只剩副本」 instead of an HTTP status
+  code, and a truncated history adds 「更早的历史本机取不到」 as a second line
+  rather than silently starting mid-conversation
+
+- **many hosts, one search**: a federated query merges several daemons into one
+  time line, the page says **which hosts answered and which did not** (a host
+  that never replied is reported as missing, not as "no results newest to
+  newest"), a mixed-version fleet names the hosts that could not answer and
+  why, and opening another host's hit switches the connection while keeping the
+  conversation. A second host joins only by its `user_id`, and single-host pages
+  stay byte-identical to before
+
+- **a short query returns sessions, not five hits from one chat**: a one- or
+  two-character query is aggregated per conversation — one row per session, its
+  latest matching message — in a single statement, so paging stays keyset and
+  latency is unchanged. On the 180-query set, distinct sessions in the top 5 go
+  from 3.51 to 4.74 (Recall@5 0.380 → 0.531; 57 short-query samples cannot
+  resolve 2pp, so treat the recall delta as a direction, the session count as
+  the result). A cursor from an older daemon restarts the page instead of
+  silently changing shape
+
+- **favourites and saved turns live on the daemon**, shared across clients, with
+  the old local list migrated; on the phone the same saves and the same skills
+  menu (`@`) follow the rules the web and the TUI already used
+
+- **model providers can be added, tested and removed from the phone**, and a
+  project can be registered over a relay as well as locally
+
+- **the ‹＋› on the phone opens a menu whose rows include the camera**, with the
+  permission copy and native manifest entries to match
+
+- **Insights: a model-flow panel** (hand-drawn SVG, three blocks plus coverage)
+  that records the first token, and says what is missing instead of drawing a
+  history it does not have
+
+- **the desktop app ships the real brand mark**: bundle and tray icons come from
+  `docs/brand` byte for byte (the tray is a monochrome template image), and the
+  start window inlines both ink variants instead of drawing a letter in a square
+
+- **TUI**: a project picker on `ctrl+x p` with an empty-project hint, a session
+  picker that spans every project grouped by day, a static send badge on the
+  prompt, and row keys as chords that say what deleting a row costs
+
+- **one-command OTA publishing for the phone**, under a stable install page, and
+  an iOS OTA install page published after a tag
+
+### Changed
+
+- **the web app keeps its own copy of the local mirror in real SQLite**, and a
+  reopened conversation paints its local transcript before any network read; a
+  cold start with no network still opens the database it belongs to
+
+- **history reads no longer claim a 1000-message window is everything**: the
+  read reports `truncated` (registered in the protocol contract), and `oldest_seq`
+  is the post-truncation truth rather than an assumed `1`
+
+- the narrow web shell now takes the app's shape — the composer is the app's
+  input row, the list status bar folds into the sync dot, the git control moves
+  to the detail page, and the controls sit under the text at 390px
+
+- the phone's error banner says what happened instead of `[object Object]`
+
+- `/theme` in the TUI repaints in place, without losing the transcript or the
+  draft
+
+### Fixed
+
+- **the sentence you typed while breaking a turn is answered once, by one turn**:
+  the window between "stop recorded" and "abort takes effect" no longer lets a
+  second turn answer the same sentence
+
+- **a tool card shows the argument, not a JSON dump** — the same rule on the web
+  and the phone (an ordered key list, a fallback to `k: v · k: v` at the top
+  level only, and `tool.input` recovered when `state.input` is missing)
+
+- **an upload that never finishes is cancellable**: 30s deadline, a real abort
+  when a chip is removed, and a cancel is not reported as a failure; sending
+  continues with the attachments that did succeed
+
+- **a rebuild may not delete an agent's session**, and **a tombstone may not
+  take the only copy with it**: a session marked as a replica is exempt from
+  tombstone cascade, so a purge cannot delete the last remaining transcript
+
+- **a summary with no body behind it does not live forever**: bodyless non-core
+  agent summary rows follow the same retention window as bodies
+  (`last_seen_at` → `updated_at` → never), so the sessions table stops growing
+  monotonically with every list refresh
+
+- a half-answered turn keeps its prose and a steer cuts the run
+
+- **the reconcile now says why it did not run**: when a page has no `pinned`
+  field the "only a local copy" marking used to switch off silently; it now
+  names the reason and warns once per agent instead of never
+
+- the pin block and the row no longer disagree (the block won), and a host that
+  never answered is reported as missing rather than as an empty range
+
 ## [0.5.0] - 2026-12-11
 
 ### Added
