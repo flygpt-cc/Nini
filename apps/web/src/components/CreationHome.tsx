@@ -58,10 +58,18 @@ export function CreationHome({
   onContinue,
   onNew,
 }: CreationHomeProps) {
+  // 「读不到」在空态里也必须说出来，否则一个网络故障会被读成「没有作品」。
+  const noticeBlock = notice ? (
+    <p className="cr-notice" role="status" data-testid="creation-notice">
+      {notice}
+    </p>
+  ) : null;
+
   if (cards.length === 0) {
     return (
       <div className="cr-page" data-testid="creation-home">
         <div className="cr-scroll">
+          {noticeBlock}
           <section className="cr-empty" data-testid="creation-empty">
             <span className="cr-empty-glyph" aria-hidden="true">
               ◇
@@ -107,11 +115,7 @@ export function CreationHome({
           ))}
         </div>
 
-        {notice ? (
-          <p className="cr-notice" role="status">
-            {notice}
-          </p>
-        ) : null}
+        {noticeBlock}
 
         {visible.length === 0 ? (
           <p className="cr-footnote" data-testid="creation-segment-empty">

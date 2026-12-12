@@ -757,6 +757,22 @@ test('home renders the works, the segments with counts, and an empty state', () 
   assert.ok(empty.includes(t('creation.home.emptyTitle')));
   assert.ok(empty.includes('◇'));
   assert.match(empty, /data-testid="creation-new"/);
+
+  // 「读不到作品目录」是故障，不能长得像「还没有作品」。
+  const broken = renderToStaticMarkup(
+    createElement(CreationHome, {
+      cards: [],
+      segment: 'all',
+      notice: t('creation.home.readError', { reason: 'relay 断开' }),
+      onSegment: () => {},
+      onOpen: () => {},
+      onContinue: () => {},
+      onNew: () => {},
+    }),
+  );
+  assert.match(broken, /data-testid="creation-notice"/);
+  assert.ok(broken.includes('relay 断开'), 'the reason is shown, not swallowed');
+  assert.ok(broken.includes('不是「没有作品」'), 'the empty state is explicitly disclaimed');
 });
 
 test('new-work lists exactly the four contract forms and says what a missing generator means', () => {
