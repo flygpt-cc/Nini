@@ -43,6 +43,7 @@ from ._compat import (
     new_id,
 )
 from ._version import __version__
+from .authors import author_fields, author_view
 from .autocompact import (
     AUTO_COMPACT_DEBOUNCE_SECONDS,
     COMPACT_MAX_UNITS_PER_CALL,
@@ -1433,6 +1434,7 @@ class Agent:
         client_request_id: str | None = None,
         attachments: list[dict[str, Any]] | None = None,
         message_id: str | None = None,
+        author: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Accept a mid-turn user message, or run an ordinary turn when idle.
 
@@ -1469,7 +1471,9 @@ class Agent:
         message_id = message_id or new_id("msg")
         task = self.current_turn_task(session_id)
         if task is None or task.done():
-            await self._insert_user_message(session_id, text, normalized_attachments, message_id)
+            await self._insert_user_message(
+                session_id, text, normalized_attachments, message_id, author=author
+            )
             self.start(session_id, message_id=message_id)
             return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
 
@@ -1493,6 +1497,7 @@ class Agent:
                 "step": submitted_step,
                 "steer_state": "pending",
             },
+            author=author,
         )
         item: dict[str, Any] = {
             "id": message_id,
@@ -1728,6 +1733,7 @@ class Agent:
         message_id: str,
         *,
         extra_data: dict[str, Any] | None = None,
+        author: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Persist one user message + its parts and publish ``message.created``.
 
@@ -1746,6 +1752,14 @@ class Agent:
             "created_at": iso_now(),
         }
         await self.store.insert_message(message)
+        # T816: identity beside the row, never inside it (the transcript reads
+        # the row; the event carries the author for the UI). See `authors`.
+        fields = author_fields(author)
+        if fields is not None:
+            await self.store.set_message_author(
+                message_id, session_id, at=message["created_at"], **fields
+            )
+            message["author"] = author_view(fields)
         await self.bus.publish(
             "message.created",
             session_id,

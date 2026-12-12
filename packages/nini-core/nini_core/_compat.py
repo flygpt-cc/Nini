@@ -392,6 +392,8 @@ def build_message(row: dict[str, Any], *, parts: list[dict[str, Any]] | None = N
         # Additive: lets `/consolelog` join a call record to its transcript
         # message by turn without exposing the rest of `data`.
         "turn": (row.get("data") or {}).get("turn"),
+        # T816: who said it (read-side only — `unknown` when nothing recorded).
+        "author": row.get("author") or {"kind": "unknown"},
     }
     if parts is not None:
         # REST payloads carry parts (contract v1.1 §11.1); WS messages do not.

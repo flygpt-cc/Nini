@@ -433,7 +433,13 @@ def test_remembered_codes_are_digests_only(workspace: Path, tmp_path: Path) -> N
             stored = json.loads(path.read_text(encoding="utf-8"))
             key = code_sha256(CODE)
             assert list(stored) == [key], stored
-            assert set(stored[key]) == {"machine_id", "client_token_hash", "expires_at"}
+            assert set(stored[key]) == {
+                "machine_id",
+                "client_token_hash",
+                "expires_at",
+                "id",
+                "label",
+            }
             assert stored[key]["machine_id"] == relay.config.machine_id
             assert stored[key]["client_token_hash"] is None
             assert "expires_at" in stored[key]

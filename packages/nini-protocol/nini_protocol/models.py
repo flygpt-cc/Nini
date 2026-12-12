@@ -289,6 +289,45 @@ class SessionCompaction(NiniModel):
     summary_chars: int = 0
 
 
+class MessageAuthor(NiniModel):
+    """Who sent one message — **for humans, never for the model** (T816).
+
+    A session can be spoken to by the host and by several paired visitors. The
+    wire carries that fact so a shared transcript is readable; the provider
+    payload, the compaction input and every other model-facing view must not
+    (identity pollutes the reasoning and is a prompt-injection surface).
+
+    ``kind`` is closed:
+
+    * ``host``    — the machine owner. No ``id``/``label``: the host has nothing
+      to be told apart from.
+    * ``guest``   — a paired visitor. ``id`` is the stable pairing id (a uuid,
+      *not* the code digest), ``label`` the display name **as of that message**
+      (a snapshot: renaming or revoking later never rewrites history).
+    * ``unknown`` — no record (a pre-v14 message, or a runtime that cannot
+      attribute). Deliberately not ``host``: claiming the owner said it would be
+      a false statement about a shared conversation.
+    """
+
+    kind: Literal["host", "guest", "unknown"] = "unknown"
+    id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class Participant(NiniModel):
+    """One entry of ``GET /api/sessions/{id}.participants`` (T816).
+
+    Deduped by pairing id — ``at`` is the visitor's first message in the session
+    and ``label`` the most recent name recorded for them. The host is not a
+    participant (it is the owner), so a host-only session carries no entries and
+    the key is omitted entirely.
+    """
+
+    id: str
+    label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    at: Timestamp | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class Session(NiniModel):
     """``Session { id, title, cwd, model, status, pinned_at?, created_at, updated_at }``.
 
@@ -356,6 +395,14 @@ class Session(NiniModel):
     subagent_summary: SubagentSummary | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    participants: list[Participant] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    """T816: the guests who spoke in this session (deduped, `GET …/{id}` only).
+
+    Omitted when empty, so the list payloads, the snapshot and every host-only
+    session keep their pre-T816 wire shape.
+    """
     compaction: SessionCompaction | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -423,6 +470,14 @@ class Message(NiniModel):
     # Omitted when empty, so an ordinary message keeps the byte-identical shape.
     content: str = Field(default="", exclude_if=lambda value: not value)
     data: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    author: MessageAuthor = Field(default_factory=MessageAuthor)
+    """T816: who sent this message, for the UI — and never for the model.
+
+    Always present (``{"kind": "unknown"}`` when nothing was recorded), because
+    a client must be able to tell "we do not know" from "the host said it". It is
+    attached by the REST/event layer from `message_authors`; it is **not** part of
+    the row the transcript/provider builder reads.
+    """
 
 
 class Attachment(NiniModel):
@@ -1179,6 +1234,8 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     SubagentSummary,
     Part,
     Message,
+    MessageAuthor,
+    Participant,
     Attachment,
     Usage,
     PermissionRequest,

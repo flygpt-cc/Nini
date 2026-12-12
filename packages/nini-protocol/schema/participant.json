@@ -1,0 +1,39 @@
+{
+  "additionalProperties": true,
+  "description": "One entry of ``GET /api/sessions/{id}.participants`` (T816).\n\nDeduped by pairing id — ``at`` is the visitor's first message in the session\nand ``label`` the most recent name recorded for them. The host is not a\nparticipant (it is the owner), so a host-only session carries no entries and\nthe key is omitted entirely.",
+  "properties": {
+    "at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "At"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "label": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Label"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "title": "Participant",
+  "type": "object"
+}

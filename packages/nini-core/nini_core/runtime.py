@@ -48,6 +48,7 @@ from .agent import (
     DEFAULT_TURN_BUDGET_TOKENS,
     Agent,
 )
+from .authors import author_fields, author_view
 from .bus import EventBus
 from .context import (
     DEFAULT_CONTEXT_CHARS,
@@ -2152,13 +2153,29 @@ class RuntimeBase:
             grouped.setdefault(part["message_id"], []).append(part)
         for items in grouped.values():
             items.sort(key=lambda item: int(item.get("idx") or 0))
+        # T816: the author is a *read-side* join, one query for the page. It is
+        # deliberately not a column on `messages`: this is the only place identity
+        # is merged into a message view, and the transcript builder never comes
+        # through here (see `nini_core.authors`).
+        authors = await self.store.message_authors(session_id)
         return [
             build_message(
-                row,
+                {**row, "author": authors.get(row["id"]) or {"kind": "unknown"}},
                 parts=[_json(build_part(part)) for part in grouped.get(row["id"], [])],
             )
             for row in rows
         ]
+
+    async def participants(self, session_id: str) -> list[dict[str, Any]]:
+        """Guests who spoke in this session (T816), deduped by pairing id.
+
+        Additive: the service reaches it through `getattr`, so a runtime without
+        it simply reports no roster. Ids/labels only — never a pairing digest.
+        """
+        reader = getattr(self.store, "session_participants", None)
+        if not callable(reader):
+            return []
+        return await reader(session_id)
 
     async def list_parts(self, message_id: str) -> list[Any]:
         return [build_part(row) for row in await self.store.list_parts(message_id)]
@@ -2323,6 +2340,7 @@ class RuntimeBase:
         priority: bool = False,
         internal: bool = False,
         delivery: str | None = None,
+        author: dict[str, Any] | None = None,
     ) -> str | dict[str, Any]:
         """Create one user message and start the turn. Returns the message id.
 
@@ -2362,6 +2380,15 @@ class RuntimeBase:
         Idempotency covers **every** mode: ``steer`` claims the same prompt key
         as §28 and break (§6.1 — ``delivery`` may not bypass §3's dedupe), so a
         replayed steer answers with the first ``message_id`` and writes nothing.
+
+        ``author`` (T816) is the *caller's* identity — ``{"kind": "host"}`` or
+        ``{"kind": "guest", "id": <pairing uuid>, "label": "访客"}``. It is
+        written beside the message row (``message_authors``) and attached to the
+        ``message.created`` payload and to history reads; it is **never** merged
+        into the row the transcript/provider builder reads (`nini_core.authors`).
+        Every delivery mode below carries it: a queued prompt keeps it on the
+        queue item, a steer hands it to the agent, a break/echo prompt writes it
+        with its own row.
         """
         # docs/IDENTITY-FILES.md: a MEMORY.md edit must apply to the *next* turn.
         # Four stats when nothing changed; a reload only when one did.
@@ -2412,7 +2439,7 @@ class RuntimeBase:
             # mode (steer/break/queue) lands here too; WS prompt and REST both
             # funnel through this one method.
             return await self._echo_prompt(
-                session_id, text, normalized_attachments, key, message_id
+                session_id, text, normalized_attachments, key, message_id, author=author
             )
         # Design §4/§6.1: resolve the delivery *before* the §28 interception, so
         # an explicit `steer`/`break` never silently becomes a queued prompt.
@@ -2429,6 +2456,7 @@ class RuntimeBase:
                 skill_roots,
                 key=key,
                 message_id=message_id,
+                author=author,
             )
         if mode == "break":
             if key is not None:
@@ -2444,7 +2472,13 @@ class RuntimeBase:
                 if not created:
                     return message_id
             return await self._break_turn(
-                session_id, text, normalized_attachments, message_id, skill_append, skill_roots
+                session_id,
+                text,
+                normalized_attachments,
+                message_id,
+                skill_append,
+                skill_roots,
+                author=author,
             )
         if mode == "queue":
             # `awaiting-subagent` (and an explicit `delivery:"queue"`) means "run
@@ -2471,6 +2505,7 @@ class RuntimeBase:
                 skill_append,
                 skill_roots,
                 priority=priority,
+                author=author,
             )
         if key is not None:
             claimed_at = now()
@@ -2490,7 +2525,13 @@ class RuntimeBase:
                 info = self.agent.running_info(session_id)
                 raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
             await self._insert_user_message(
-                session_id, text, normalized_attachments, message_id, skill_append, skill_roots
+                session_id,
+                text,
+                normalized_attachments,
+                message_id,
+                skill_append,
+                skill_roots,
+                author=author,
             )
             # Contract §29: the turn event names the user message that opened it.
             self.agent.start(session_id, message_id=message_id)
@@ -2509,6 +2550,8 @@ class RuntimeBase:
         normalized_attachments: list[dict[str, Any]],
         key: str | None,
         message_id: str,
+        *,
+        author: dict[str, Any] | None = None,
     ) -> str:
         """Store an echo session's question and end the turn with reason `echo`.
 
@@ -2530,7 +2573,12 @@ class RuntimeBase:
                 return message_id
         try:
             await self._insert_user_message(
-                session_id, text, normalized_attachments, message_id, None
+                session_id,
+                text,
+                normalized_attachments,
+                message_id,
+                None,
+                author=author,
             )
         except BaseException:
             if key is not None:
@@ -2568,6 +2616,7 @@ class RuntimeBase:
         *,
         extra_data: dict[str, Any] | None = None,
         apply_turn_scope: bool = True,
+        author: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Persist one user message + parts and publish ``message.created``.
 
@@ -2590,6 +2639,14 @@ class RuntimeBase:
             "created_at": iso_now(),
         }
         await self.store.insert_message(message)
+        # T816: identity is written beside the row and attached to the event —
+        # never into `message` itself, or it would reach the transcript.
+        fields = author_fields(author)
+        if fields is not None:
+            await self.store.set_message_author(
+                message_id, session_id, at=message["created_at"], **fields
+            )
+            message["author"] = author_view(fields)
         await self.bus.publish(
             "message.created",
             session_id,
@@ -2643,6 +2700,7 @@ class RuntimeBase:
         skill_roots: tuple[Path, ...] = (),
         *,
         priority: bool = False,
+        author: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Add one prompt to the per-session queue (idempotent on the key).
 
@@ -2674,6 +2732,9 @@ class RuntimeBase:
             "client_request_id": key,
             "skill_append": skill_append,
             "skill_roots": skill_roots,
+            # T816: the author travels with the item — a queued prompt is
+            # delivered by a later turn and must still be attributed.
+            "author": author_fields(author),
             "created_at": iso_now(),
         }
         if priority:
@@ -2922,6 +2983,7 @@ class RuntimeBase:
                 message_id,
                 item.get("skill_append"),
                 item.get("skill_roots") or (),
+                author=item.get("author"),
             )
         except BaseException:
             if key is not None:
@@ -2965,6 +3027,7 @@ class RuntimeBase:
         *,
         key: str | None,
         message_id: str,
+        author: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Accept a steer, or run an ordinary turn when there is nothing to join.
 
@@ -3005,12 +3068,22 @@ class RuntimeBase:
             task = self.agent.current_turn_task(session_id)
             if task is None or task.done():
                 await self._insert_user_message(
-                    session_id, text, normalized_attachments, message_id, skill_append, skill_roots
+                    session_id,
+                    text,
+                    normalized_attachments,
+                    message_id,
+                    skill_append,
+                    skill_roots,
+                    author=author,
                 )
                 self.agent.start(session_id, message_id=message_id)
                 return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
             result = await self.agent.submit_steer(
-                session_id, text, attachments=normalized_attachments, message_id=message_id
+                session_id,
+                text,
+                attachments=normalized_attachments,
+                message_id=message_id,
+                author=author,
             )
         except BaseException:
             # Nothing landed (busy without a turn id, a store failure …): give
@@ -3273,6 +3346,8 @@ class RuntimeBase:
         message_id: str,
         skill_append: str | None,
         skill_roots: tuple[Path, ...] = (),
+        *,
+        author: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Abort the live turn and let the queue take over (design §6.5.3).
 
@@ -3314,6 +3389,7 @@ class RuntimeBase:
             (),
             extra_data={"break_of": broken_turn_id} if broken_turn_id else None,
             apply_turn_scope=False,
+            author=author,
         )
         task = self.agent.current_turn_task(session_id)
         live = task is not None and not task.done()

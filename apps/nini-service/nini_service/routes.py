@@ -269,6 +269,29 @@ def _actor_of(request: Request) -> dict[str, Any] | None:
     return getattr(request.state, "actor", None)
 
 
+def message_author(state: Any, actor: dict[str, Any] | None) -> dict[str, Any]:
+    """The **public** identity to stamp on a message this actor writes (T816).
+
+    One implementation for both prompt entry points (REST and the WS shortcut),
+    because "who is this" must have exactly one answer. The host is ``host`` and
+    nothing else. A guest is its pairing entry's stable `id` + current `label`;
+    when the pairing store has no entry for the digest (a test actor, a code
+    minted by a relay we no longer know) the kind is still `guest` but no id is
+    invented — an id that cannot be joined back to a pairing is worse than none.
+
+    The digest itself (`actor.code_id`) never leaves this function: it is a
+    credential and a strategy key, not a name.
+    """
+    if not gp.is_guest(actor):
+        return {"kind": "host"}
+    code_id = (actor or {}).get("code_id")
+    pairing = getattr(getattr(state, "relay", None), "pairing", None)
+    entry = pairing.entry_for(code_id) if pairing is not None else None
+    if entry is None or not entry.id:
+        return {"kind": "guest"}
+    return {"kind": "guest", "id": entry.id, "label": entry.label}
+
+
 def _actor_can(request: Request, capability: str) -> bool:
     """True when the actor may use `capability` (the host always may).
 
@@ -953,6 +976,7 @@ async def call_prompt(
     queue: bool = False,
     priority: bool = False,
     delivery: str | None = None,
+    author: dict[str, Any] | None = None,
 ) -> Any:
     """Call `runtime.prompt`, passing only the optional kwargs it supports.
 
@@ -969,6 +993,10 @@ async def call_prompt(
     `delivery` at all (an old core, a plain adapter proxy) degrades to the §28
     queue instead of dropping the message — "steer 不支持的运行时 → queue 送达",
     never a fabricated steer receipt.
+
+    `author` (T816) follows the same rule: a runtime whose `prompt` cannot name
+    an `author` kwarg (the stub, an old adapter) simply gets no identity, and its
+    messages read back `{"kind": "unknown"}` — never a guessed `host`.
     """
     fn = runtime.prompt
     inner = getattr(fn, "__func__", fn)
@@ -976,6 +1004,8 @@ async def call_prompt(
     kwargs: dict[str, Any] = {}
     if client_request_id and _accepts_client_request_id(inner):
         kwargs["client_request_id"] = client_request_id
+    if author is not None and "author" in params:
+        kwargs["author"] = author
     if delivery is not None and "delivery" in params:
         kwargs["delivery"] = delivery
     elif delivery is not None and _accepts_queue(inner):
@@ -2242,11 +2272,32 @@ async def get_session(request: Request, session_id: str) -> dict[str, Any]:
     payload = _dump_session(runtime, session)
     # Contract §33: a parent session carries the collapsed-row aggregate.
     await _attach_summaries(runtime, [payload])
+    # T816: who else spoke here (guests only, deduped by pairing id). Additive
+    # and omitted when empty, so a host-only session keeps its old shape.
+    participants = await _participants_of(runtime, session_id)
+    if participants:
+        payload["participants"] = participants
     # Contract §29: read-only turn summary for cold start ("完成 · N 步" / "空响应").
     last_turn = await _last_turn_of(runtime, session_id)
     if last_turn is not None:
         payload["last_turn"] = last_turn
     return payload
+
+
+async def _participants_of(runtime: Runtime, session_id: str) -> list[dict[str, Any]]:
+    """The session's guest roster, or `[]` for a runtime that keeps no authors.
+
+    Reached through `getattr`: the core runtime owns the reader, the in-memory
+    stub does not, and a roster is additive — never a reason for the detail
+    route to fail.
+    """
+    reader = getattr(runtime, "participants", None)
+    if not callable(reader):
+        return []
+    found = reader(session_id)
+    if inspect.isawaitable(found):
+        found = await found
+    return [dict(item) for item in found or [] if isinstance(item, Mapping)]
 
 
 @router.get("/sessions/{session_id}/children")
@@ -2882,6 +2933,7 @@ async def prompt(
         queue=body.queue,
         priority=body.priority,
         delivery=body.delivery,
+        author=message_author(request.app.state, _actor_of(request)),
     )
     status, payload = _prompt_receipt(session_id, result)
     response.status_code = status
@@ -3623,6 +3675,35 @@ async def relay_rotate_key(request: Request) -> dict[str, Any]:
 @router.get("/relay/status")
 async def relay_status(request: Request) -> dict[str, Any]:
     return request.app.state.relay.status()
+
+
+class PairingLabelIn(BaseModel):
+    label: str | None = Field(default=None, max_length=64)
+
+
+@router.get("/relay/pairings")
+async def list_pairings(request: Request) -> dict[str, Any]:
+    """The codes this machine remembers, **without** their digests (T816).
+
+    Host-only: no `ROUTE_RULES` entry exists for it, and an unmatched path is a
+    deny for a guest. Each item is `{id, label, expires_at}` — the public
+    projection of `PairingEntry.as_json`; the digest is the storage key and the
+    KDF input, and it is never part of an answer.
+    """
+    pairing = request.app.state.relay.pairing
+    return {"items": [entry.as_json() for entry in pairing.entries()]}
+
+
+@router.patch("/relay/pairings/{entry_id}")
+async def rename_pairing(
+    request: Request, entry_id: str, body: PairingLabelIn | None = None
+) -> dict[str, Any]:
+    """Rename one pairing (default 「访客」). History keeps its snapshots (T816)."""
+    label = (body.label if body is not None else None) or ""
+    entry = request.app.state.relay.pairing.set_label(entry_id, label)
+    if entry is None:
+        raise not_found(f"unknown pairing {entry_id}")
+    return {"pairing": entry.as_json()}
 
 
 # --------------------------------------------------------------------- imports
