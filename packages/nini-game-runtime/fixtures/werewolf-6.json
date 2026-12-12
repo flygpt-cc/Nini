@@ -1,0 +1,175 @@
+{
+  "dsl": "nini.game/1",
+  "id": "werewolf-6",
+  "version": 1,
+  "class": "C",
+  "title": "六人狼人杀",
+  "tagline": "两个狼人藏在六个人里，你只能看着。",
+  "objective": "看两个狼人能否撑到最后（你只围观，不参与投票）。",
+  "mood": "封闭的小镇，夜里只有钟声和关门声。",
+  "tags": ["多人", "推理"],
+  "minutes": 25,
+  "difficulty": "hard",
+  "locale": "zh",
+  "requires_model": true,
+  "estimate": { "turns": 30, "chars_per_call": 1400 },
+  "model_policy": {
+    "calls_cap": 60,
+    "timeout_s": 45,
+    "max_retries": 1,
+    "concurrency": 3,
+    "on_error": "fallback"
+  },
+  "players": {
+    "min": 1,
+    "max": 1,
+    "seats": [
+      { "id": "p1", "name": "阿岚", "role": "wolf", "team": "wolf" },
+      { "id": "p2", "name": "老周", "role": "wolf", "team": "wolf" },
+      { "id": "p3", "name": "小满", "role": "seer", "team": "village" },
+      { "id": "p4", "name": "阿青", "role": "villager", "team": "village" },
+      { "id": "p5", "name": "大刘", "role": "villager", "team": "village" },
+      { "id": "p6", "name": "米粒", "role": "villager", "team": "village" }
+    ]
+  },
+  "vars": {
+    "round": { "type": "int", "init": 1, "scope": "public", "min": 1, "max": 8 },
+    "wolf_votes": { "type": "list", "init": [], "scope": "host", "of": "string", "max_items": 2 },
+    "wolf_target": { "type": "seat", "init": "", "scope": "host" },
+    "seer_target": { "type": "seat", "init": "", "scope": "host" },
+    "seer_result": {
+      "type": "string",
+      "init": "",
+      "scope": "seat:p3",
+      "enum": ["wolf", "good", ""]
+    },
+    "votes": { "type": "list", "init": [], "scope": "public", "of": "string", "max_items": 6 },
+    "executed": { "type": "seat", "init": "", "scope": "public" },
+    "last_night": { "type": "seat", "init": "", "scope": "public" }
+  },
+  "start": "night",
+  "scenes": {
+    "night": {
+      "narration": "天黑请闭眼。",
+      "turn": {
+        "kind": "round",
+        "phases": [
+          {
+            "id": "wolves",
+            "actors": ["p1", "p2"],
+            "parallel": true,
+            "ask": {
+              "actor": "seat",
+              "prompt": "你是狼人 {{my_name}}，同伴是 {{teammates}}。活着的玩家：{{alive_names}}。今晚要杀谁？只返回座位 id。",
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target"],
+                "properties": { "target": { "enum": ["p1", "p2", "p3", "p4", "p5", "p6"] } }
+              },
+              "bind": [{ "var": "wolf_votes", "path": "target", "mode": "push" }],
+              "on_error": []
+            }
+          },
+          {
+            "id": "seer",
+            "actors": ["p3"],
+            "parallel": false,
+            "ask": {
+              "actor": "seat",
+              "prompt": "你是预言家。活着的玩家：{{alive_names}}。今晚查验谁？只返回座位 id。",
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target"],
+                "properties": { "target": { "enum": ["p1", "p2", "p3", "p4", "p5", "p6"] } }
+              },
+              "bind": [{ "var": "seer_target", "path": "target" }],
+              "then": [
+                {
+                  "op": "branch",
+                  "if": { "left": "seer_target", "op": "in", "right": ["p1", "p2"] },
+                  "then": [{ "op": "set", "var": "seer_result", "value": "wolf" }],
+                  "else": [{ "op": "set", "var": "seer_result", "value": "good" }]
+                }
+              ]
+            }
+          }
+        ],
+        "then": [
+          { "op": "tally", "var": "wolf_target", "from": "wolf_votes", "agg": "mode" },
+          { "op": "set", "var": "wolf_votes", "value": [] },
+          { "op": "goto", "scene": "dawn" }
+        ]
+      }
+    },
+    "dawn": {
+      "narration": "天亮了。昨晚倒下的是 {{last_night}}。",
+      "on_enter": [
+        { "op": "reveal", "from": "wolf_target", "to": "last_night" },
+        { "op": "kill", "var": "last_night" },
+        { "op": "narrate", "text": "（{{last_night}} 出局。）" }
+      ],
+      "turn": {
+        "kind": "choice",
+        "label": "进入白天讨论",
+        "choices": [{ "id": "go", "label": "继续", "ops": [{ "op": "goto", "scene": "vote" }] }]
+      }
+    },
+    "vote": {
+      "narration": "所有人依次发言，然后投票。",
+      "turn": {
+        "kind": "round",
+        "phases": [
+          {
+            "id": "vote",
+            "actors": ["p1", "p2", "p3", "p4", "p5", "p6"],
+            "parallel": true,
+            "ask": {
+              "actor": "seat",
+              "prompt": "你是 {{my_name}}（{{my_role}}）。活着的玩家：{{alive_names}}。昨晚 {{last_night}} 出局。你投谁？只返回座位 id。",
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target"],
+                "properties": { "target": { "enum": ["p1", "p2", "p3", "p4", "p5", "p6"] } }
+              },
+              "bind": [{ "var": "votes", "path": "target", "mode": "push" }],
+              "on_error": []
+            }
+          }
+        ],
+        "then": [
+          { "op": "tally", "var": "executed", "from": "votes", "agg": "mode" },
+          { "op": "kill", "var": "executed" },
+          { "op": "narrate", "text": "票数最高的是 {{executed}}，他出局了。" },
+          { "op": "set", "var": "votes", "value": [] },
+          { "op": "goto", "scene": "dusk" }
+        ]
+      }
+    },
+    "dusk": {
+      "narration": "夜幕降临。",
+      "on_enter": [{ "op": "add", "var": "round", "by": 1 }],
+      "turn": {
+        "kind": "choice",
+        "choices": [
+          { "id": "next", "label": "下一夜", "ops": [{ "op": "goto", "scene": "night" }] }
+        ]
+      }
+    }
+  },
+  "endings": [
+    {
+      "id": "wolves_win",
+      "when": { "left": "#alive:wolf", "op": "gte", "right_var": "#alive:village" }
+    },
+    { "id": "villagers_win", "when": { "left": "#alive:wolf", "op": "eq", "right": 0 } }
+  ],
+  "outcomes": {
+    "wolves_win": { "title": "狼人获胜", "text": "夜里没人再能阻止他们。", "tone": "lose" },
+    "villagers_win": { "title": "好人获胜", "text": "最后一只狼被投了出去。", "tone": "win" }
+  },
+  "save": { "auto_every_turns": 1, "max_points": 20 },
+  "replay": { "mode": "recorded" }
+}
