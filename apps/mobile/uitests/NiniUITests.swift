@@ -162,6 +162,21 @@ final class NiniUITests: XCTestCase {
     XCTAssertFalse(line.contains("已生成"), "a failed bundle must not claim it wrote a file: \(line)")
   }
 
+  /// The old-daemon path: a daemon without `files.raw` must degrade to T774's
+  /// copy + paths **with the reason on screen**, never offer a zip it cannot fill.
+  func testExportDegradedFlow() throws {
+    try requireExportSeed()
+    let slug = ProcessInfo.processInfo.environment["NINI_EXPORT_SLUG"] ?? "t821-book"
+    try openExportTab(slug: slug)
+
+    let reason = element("creation-export-reason")
+    XCTAssertTrue(reason.waitForExistence(timeout: 15), "no degradation reason\n\(app.debugDescription)")
+    attachScreenshot(named: "30-export-degraded")
+    let line = reason.label
+    XCTAssertTrue(line.contains("files.raw"), "the reason must name the missing capability: \(line)")
+    XCTAssertFalse(line.contains("已生成"), "a degraded export wrote nothing: \(line)")
+  }
+
   // MARK: - T821 helpers
 
   private func requireExportSeed() throws {
