@@ -51,22 +51,28 @@ export function EntertainmentScreen() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const index = await archive.readIndex();
-    setPlayed(index);
-    const entries = await Promise.all(
-      index.map(async (row) => {
-        const save = await archive.readSave(row.packId);
-        // A finished run's save is spent: drop it so 「继续上一局」 never offers
-        // a game that is already over (this also cleans up after a kill on the
-        // outcome screen).
-        if (save && save.ended) {
-          await archive.clearSave(row.packId);
-          return [row.packId, null] as const;
-        }
-        return [row.packId, save] as const;
-      }),
-    );
-    setSaves(Object.fromEntries(entries));
+    // Storage is best effort here: a broken archive must not take the tab down.
+    try {
+      const index = await archive.readIndex();
+      setPlayed(index);
+      const entries = await Promise.all(
+        index.map(async (row) => {
+          const save = await archive.readSave(row.packId);
+          // A finished run's save is spent: drop it so 「继续上一局」 never offers
+          // a game that is already over (this also cleans up after a kill on the
+          // outcome screen).
+          if (save && save.ended) {
+            await archive.clearSave(row.packId);
+            return [row.packId, null] as const;
+          }
+          return [row.packId, save] as const;
+        }),
+      );
+      setSaves(Object.fromEntries(entries));
+    } catch {
+      setPlayed([]);
+      setSaves({});
+    }
   }, [archive]);
 
   useEffect(() => {
@@ -112,7 +118,7 @@ export function EntertainmentScreen() {
         seed: resumeState ? undefined : Math.floor(Math.random() * 1_000_000_000),
         resumeState,
         onSave: (save) => {
-          void archive.writeSave(save);
+          void archive.writeSave(save).catch(() => undefined);
           setSaves((prev) => ({ ...prev, [save.packId]: save }));
         },
       });
@@ -128,8 +134,12 @@ export function EntertainmentScreen() {
       const pack = current?.pack;
       void (async () => {
         if (pack && options.ended) {
-          await archive.recordPlay({ packId: pack.id, title: pack.title, outcome: options.outcome });
-          await archive.clearSave(pack.id);
+          try {
+            await archive.recordPlay({ packId: pack.id, title: pack.title, outcome: options.outcome });
+            await archive.clearSave(pack.id);
+          } catch {
+            // The run is over either way; a missing history row is not a failure.
+          }
           setSaves((prev) => ({ ...prev, [pack.id]: null }));
         }
         await refresh();
@@ -150,7 +160,7 @@ export function EntertainmentScreen() {
       const loaded = loadSave(save, pack);
       if (!loaded.ok) {
         setNotice(t(loaded.messageKey));
-        void archive.clearSave(save.packId);
+        void archive.clearSave(save.packId).catch(() => undefined);
         setSaves((prev) => ({ ...prev, [save.packId]: null }));
         return;
       }
