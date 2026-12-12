@@ -112,8 +112,9 @@ const {
   showsFederatedSidebarEntry,
   hitHostIds,
   hitHostId,
-  previewFromSnapshot,
-  openFederatedHit,
+  switchRisk,
+  switchTo,
+  composerDraft,
 } = openLayer;
 const { countStoredHosts, hostsStorageKey, HOSTS_STORAGE_KEY, HOSTS_CLIENT_STORAGE_KEY } = storageLayer;
 const { NiniApiError } = sdk;
@@ -412,43 +413,9 @@ test('both ends null says the whole range is missing, not 「最新 到 最新�
 });
 
 /* ======================================================================
- * T686 — 侧栏入口（≥2 台）+ 按 host 打开（同一 id 不同 host 不串台）
+ * T686 / T731 — 侧栏入口（≥2 台）+ 按 host 打开
+ *   T731 起非当前主机的行 = 「显式切连接 + 续聊」，不再给只读预览。
  * ====================================================================== */
-
-/** `NiniClient.snapshot` 的最小假实现：只记录被谁调、返回哪一版正文。 */
-class FakeSessionClient {
-  constructor(hostId, body) {
-    this.hostId = hostId;
-    this.body = body;
-    this.calls = [];
-    this.failWith = null;
-  }
-
-  async snapshot(sessionId, options) {
-    this.calls.push({ sessionId, options });
-    if (this.failWith) throw this.failWith;
-    return {
-      session: { id: sessionId, title: `${this.hostId} · ${sessionId}`, cwd: null, model: null, status: 'idle', created_at: micro(T(1)), updated_at: micro(T(2)) },
-      messages: [
-        { id: `${this.hostId}-m1`, session: sessionId, role: 'user', created_at: micro(T(1)), parts: [{ id: 'p1', message_id: `${this.hostId}-m1`, type: 'text', text: this.body }] },
-      ],
-      last_seq: 3,
-    };
-  }
-}
-
-/** 只声明 `searchRecent` 的假主机：用来证明「没有 snapshot 就不打开」。 */
-class SearchOnlyClient {
-  constructor(hostId) {
-    this.hostId = hostId;
-    this.calls = [];
-  }
-
-  async searchRecent(params) {
-    this.calls.push(params);
-    return { order: 'recent', items: [], hasMore: false, next: null, degraded: false, partial: false };
-  }
-}
 
 test('T686 ①: the sidebar entry needs ≥2 hosts; 0/1 host adds no DOM node at all', () => {
   assert.equal(FEDERATED_ENTRY_MIN_HOSTS, 2);
@@ -531,148 +498,294 @@ test('T686 ②: a row picks its own host — current connection first, then disp
   assert.deepEqual(hitHostIds({ hostIds: ['a', 'a', 'b'] }), ['a', 'b'], 'ids are de-duped, order kept');
 });
 
-test('T686 ③: same session id on two hosts opens each on its own client (no cross-talk)', async () => {
-  const alpha = new FakeSessionClient('mac-a', 'alpha-only body');
-  const beta = new FakeSessionClient('mac-b', 'beta-only body');
-  const hosts = [
-    { hostId: 'mac-a', client: alpha },
-    { hostId: 'mac-b', client: beta },
-  ];
-  const opened = [];
-  const openLocal = (sessionId) => opened.push(sessionId);
-  // 当前连接是第三台：两条结果都不是当前连接，都要走「那台主机自己的 client」。
-  const base = { currentHostId: 'mac-current', hostOrder: ['mac-current', 'mac-a', 'mac-b'], hosts, openLocal };
+/** 一条假连接：记录每次换到了哪台、当下打开的是哪条会话。 */
+class FakeConnection {
+  constructor(initialHostId = 'mac-current', initialSessionId = 'ses_current') {
+    this.hostId = initialHostId;
+    this.activeSessionId = initialSessionId;
+    this.pendingSessionId = null;
+    this.status = 'connected';
+    this.error = undefined;
+    this.connects = [];
+    /** 目标 config → 假装的落点（默认「就是那台」）。 */
+    this.landOn = new Map();
+    /** 目标 config → 抛错（模拟网络失败）。 */
+    this.failOn = new Map();
+  }
 
-  const fromA = await openFederatedHit({ ...base, hit: { sessionId: 'ses_same', hostIds: ['mac-a'] } });
-  const fromB = await openFederatedHit({ ...base, hit: { sessionId: 'ses_same', hostIds: ['mac-b'] } });
+  /** `connect` 注入项。 */
+  async connect(config) {
+    this.connects.push(config);
+    const fail = this.failOn.get(config);
+    if (fail) {
+      this.status = 'error';
+      this.error = fail;
+      throw fail;
+    }
+    const landing = this.landOn.get(config);
+    if (landing === 'error') {
+      // `connectLive` 不抛：失败只落在 store 的 status/error 上。
+      this.status = 'error';
+      this.error = 'connect refused';
+      return;
+    }
+    this.hostId = landing ?? config.hostId ?? this.hostId;
+    this.status = 'connected';
+    this.error = undefined;
+    this.activeSessionId = `${this.hostId}-first`;
+  }
 
-  assert.equal(fromA.kind, 'preview');
-  assert.equal(fromA.hostId, 'mac-a');
-  assert.equal(fromB.kind, 'preview');
-  assert.equal(fromB.hostId, 'mac-b');
-  assert.notEqual(fromA.preview.messages[0].text, fromB.preview.messages[0].text, 'different bodies');
-  assert.equal(fromA.preview.messages[0].text, 'alpha-only body');
-  assert.equal(fromB.preview.messages[0].text, 'beta-only body');
-  assert.deepEqual(alpha.calls.map((call) => call.sessionId), ['ses_same']);
-  assert.deepEqual(beta.calls.map((call) => call.sessionId), ['ses_same']);
-  assert.deepEqual(opened, [], 'a foreign row never goes through the global selectSession');
+  async openSession(sessionId) {
+    this.activeSessionId = sessionId;
+  }
+
+  read() {
+    return {
+      status: this.status,
+      hostId: this.hostId,
+      activeSessionId: this.activeSessionId,
+      pendingSessionId: this.pendingSessionId,
+      error: this.error,
+    };
+  }
+}
+
+const direct = (port) => ({ mode: 'direct', baseUrl: `http://127.0.0.1:${port}`, token: `t${port}` });
+
+test('T731 ①: switching is a real connect to that row’s host, then that session is open', async () => {
+  const conn = new FakeConnection('mac-current', 'ses_on_current');
+  const config = { ...direct(7002), hostId: 'mac-b' };
+  const switched = [];
+  const outcome = await switchTo({
+    hostId: 'mac-b',
+    hostLabel: 'stub-b',
+    sessionId: 'ses_same',
+    config,
+    connect: (next) => conn.connect(next),
+    openSession: (id) => conn.openSession(id),
+    readConnection: () => conn.read(),
+    markSwitching: (label) => switched.push(label),
+  });
+
+  assert.equal(outcome.kind, 'switched');
+  assert.deepEqual(conn.connects, [config], 'one connect, with **that row’s** config');
+  assert.equal(conn.hostId, 'mac-b');
+  assert.equal(conn.activeSessionId, 'ses_same', 'the row the user clicked is the open session');
+  assert.deepEqual(switched, ['stub-b', null], '「正在切换到 stub-b」被摆上，又一定被清掉');
 });
 
-test('T686 ②: the current host opens locally and touches no registry client', async () => {
-  const alpha = new FakeSessionClient('mac-a', 'alpha body');
-  const beta = new FakeSessionClient('mac-b', 'beta body');
-  const opened = [];
-  const outcome = await openFederatedHit({
-    hit: { sessionId: 'ses_shared', hostIds: ['mac-a', 'mac-b'] },
-    currentHostId: 'mac-a',
-    hostOrder: ['mac-a', 'mac-b'],
-    hosts: [{ hostId: 'mac-a', client: alpha }, { hostId: 'mac-b', client: beta }],
-    openLocal: (sessionId) => opened.push(sessionId),
-  });
-  assert.equal(outcome.kind, 'local');
-  assert.deepEqual(opened, ['ses_shared']);
-  assert.equal(alpha.calls.length, 0, 'the current connection is already open — no second read');
-  assert.equal(beta.calls.length, 0, 'the other host is not asked for a row the current one also has');
-});
-
-test('T686: a row whose host is gone never falls back to the global connection', async () => {
-  const opened = [];
-  const hosts = [{ hostId: 'mac-a', client: new FakeSessionClient('mac-a', 'body') }];
-
-  const missing = await openFederatedHit({
-    hit: { sessionId: 'ses_x', hostIds: ['mac-gone'] },
-    currentHostId: 'mac-a',
-    hostOrder: ['mac-a', 'mac-gone'],
-    hosts,
-    openLocal: (sessionId) => opened.push(sessionId),
-  });
-  assert.equal(missing.kind, 'missing-host');
-  assert.equal(missing.hostId, 'mac-gone');
-  assert.deepEqual(opened, [], '「找不到那台」不是「用当前这台打开」');
-
-  const noHost = await openFederatedHit({
-    hit: { sessionId: 'ses_y' },
-    currentHostId: 'mac-a',
-    hosts,
-    openLocal: (sessionId) => opened.push(sessionId),
-  });
-  assert.equal(noHost.kind, 'no-host');
-  assert.deepEqual(opened, []);
-
-  // client 存在但没有 snapshot（比如只声明了 search.recent 的旧客户端）⇒ 同样是 missing-host。
-  const searchOnly = await openFederatedHit({
-    hit: { sessionId: 'ses_z', hostIds: ['mac-a2'] },
-    currentHostId: 'mac-a',
-    hosts: [{ hostId: 'mac-a2', client: new SearchOnlyClient('mac-a2') }],
-    openLocal: (sessionId) => opened.push(sessionId),
-  });
-  assert.equal(searchOnly.kind, 'missing-host');
-  assert.deepEqual(opened, []);
-});
-
-test('T686: a failing snapshot is reported with its host, never swallowed', async () => {
-  const alpha = new FakeSessionClient('mac-a', 'x');
-  alpha.failWith = new NiniApiError(404, 'not_found', 'no such session');
-  const outcome = await openFederatedHit({
-    hit: { sessionId: 'ses_x', hostIds: ['mac-a'] },
-    currentHostId: 'mac-current',
-    hosts: [{ hostId: 'mac-a', client: alpha }],
-    openLocal: () => assert.fail('must not open locally'),
-  });
-  assert.equal(outcome.kind, 'failed');
-  assert.equal(outcome.hostId, 'mac-a');
-  assert.match(outcome.reason, /not found|no such session/i);
-});
-
-test('T686 preview: only text parts, last N messages, clipped — sort/dedupe untouched', () => {
-  const message = (index, parts) => ({
-    id: `m${index}`,
-    session: 'ses_p',
-    role: index % 2 === 0 ? 'user' : 'assistant',
-    created_at: micro(T(index)),
-    parts,
-  });
-  const snapshot = {
-    session: { id: 'ses_p', title: 'Preview demo', cwd: null, model: null, status: 'idle', created_at: micro(T(0)), updated_at: micro(T(0)) },
-    messages: [
-      message(1, [{ id: 'p1', type: 'text', text: '  first   message ' }]),
-      message(2, [{ id: 'p2', type: 'reasoning', text: 'internal thinking' }]),
-      message(3, [{ id: 'p3', type: 'tool', tool: 'bash' }, { id: 'p3b', type: 'text', text: 'second message' }]),
-      message(4, [{ id: 'p4', type: 'text', text: 'x'.repeat(400) }]),
-    ],
-    last_seq: 9,
+test('T731 ②: a running turn / an unsent draft asks first — no answer means no switch', async () => {
+  const conn = new FakeConnection();
+  const base = {
+    hostId: 'mac-b',
+    sessionId: 'ses_same',
+    config: { ...direct(7003), hostId: 'mac-b' },
+    connect: (next) => conn.connect(next),
+    openSession: (id) => conn.openSession(id),
+    readConnection: () => conn.read(),
   };
-  const preview = previewFromSnapshot(snapshot, 3);
-  assert.equal(preview.sessionId, 'ses_p');
-  assert.equal(preview.title, 'Preview demo');
-  assert.deepEqual(
-    preview.messages.map((m) => m.role),
-    ['assistant', 'assistant', 'user'],
-    'reasoning-only message dropped, last 3 text messages kept',
-  );
-  assert.equal(preview.messages[0].text, 'first message', 'whitespace squashed');
-  assert.equal(preview.messages[1].text, 'second message', 'tool part skipped, text part kept');
-  assert.ok(preview.messages[2].text.length <= 240, 'long text clipped');
-  assert.match(preview.messages[2].text, /…$/);
 
-  assert.equal(previewFromSnapshot(null), null);
-  assert.equal(previewFromSnapshot({ session: null, messages: [] }), null);
-  // 没有 title 时用 id（不给空标题）。
-  const untitled = previewFromSnapshot({ session: { id: 'ses_u', title: '' }, messages: [] });
-  assert.equal(untitled.title, 'ses_u');
-  assert.deepEqual(untitled.messages, []);
+  // 回合在跑：没有确认通道 ⇒ 一个连接都不许建（宁可不动）。
+  const running = await switchTo({ ...base, pending: { running: true } });
+  assert.equal(running.kind, 'cancelled');
+  assert.equal(running.risk, 'running');
+  assert.deepEqual(conn.connects, []);
+
+  // 草稿：同样先问；用户说「不」⇒ 不切。
+  const asked = [];
+  const draft = await switchTo({
+    ...base,
+    pending: { draft: '还没发出去的话' },
+    confirm: (risk, context) => {
+      asked.push({ risk, host: context.hostLabel ?? context.hostId });
+      return false;
+    },
+  });
+  assert.equal(draft.kind, 'cancelled');
+  assert.equal(draft.risk, 'draft');
+  assert.deepEqual(asked, [{ risk: 'draft', host: 'mac-b' }]);
+  assert.deepEqual(conn.connects, []);
+
+  // 用户说「是」⇒ 照常切；空白草稿不算草稿（不会白问一遍）。
+  const confirmed = await switchTo({
+    ...base,
+    pending: { draft: '   ' },
+    confirm: () => assert.fail('blank draft must not ask'),
+  });
+  assert.equal(confirmed.kind, 'switched');
+
+  // 回合优先于草稿：两者都有时讲回合（断事件流比丢一行字更危险）。
+  const both = await switchTo({ ...base, pending: { running: true, draft: 'x' }, confirm: () => false });
+  assert.equal(both.risk, 'running');
 });
 
-test('T686 copy: sidebar entry and the open-preview lines exist in both languages', () => {
+test('T731 ③: a failed switch returns to the previous connection — never half-switched', async () => {
+  const conn = new FakeConnection('mac-a', 'ses_on_a');
+  const target = { ...direct(7004), hostId: 'mac-b' };
+  const previous = { ...direct(7001), hostId: 'mac-a' };
+  conn.landOn.set(target, 'error');
+
+  const outcome = await switchTo({
+    hostId: 'mac-b',
+    hostLabel: 'stub-b',
+    sessionId: 'ses_same',
+    config: target,
+    previousHostId: 'mac-a',
+    connect: (next) => conn.connect(next),
+    openSession: (id) => conn.openSession(id),
+    readConnection: () => conn.read(),
+    rollback: () => conn.connect(previous),
+  });
+
+  assert.equal(outcome.kind, 'not-connected');
+  assert.equal(outcome.rolledBack, true);
+  assert.match(outcome.reason, /connect refused/);
+  assert.deepEqual(conn.connects, [target, previous], 'target first, original connection second');
+  assert.equal(conn.status, 'connected', 'not left in status:error with no transport');
+  assert.equal(conn.hostId, 'mac-a');
+
+  // 连「落到了别的主机」也算失败：identity 对不上就不是那台，必须回退。
+  const conn2 = new FakeConnection('mac-a', 'ses_on_a');
+  conn2.landOn.set(target, 'mac-other');
+  const wrongHost = await switchTo({
+    hostId: 'mac-b',
+    sessionId: 'ses_same',
+    config: target,
+    previousHostId: 'mac-a',
+    connect: (next) => conn2.connect(next),
+    openSession: (id) => conn2.openSession(id),
+    readConnection: () => conn2.read(),
+    rollback: () => conn2.connect(previous),
+  });
+  assert.equal(wrongHost.kind, 'not-connected');
+  assert.match(wrongHost.reason, /^host:mac-other$/);
+  assert.equal(wrongHost.rolledBack, true);
+
+  // 没有回退通道 ⇒ 照实说「没能回到原来的连接」，不谎报 rolledBack。
+  const conn3 = new FakeConnection();
+  conn3.landOn.set(target, 'error');
+  const detached = await switchTo({
+    hostId: 'mac-b',
+    sessionId: 'ses_same',
+    config: target,
+    connect: (next) => conn3.connect(next),
+    openSession: (id) => conn3.openSession(id),
+    readConnection: () => conn3.read(),
+  });
+  assert.equal(detached.kind, 'not-connected');
+  assert.equal(detached.rolledBack, false);
+});
+
+test('T731 ④: switched but the session is not in that host’s list — reported, not faked', async () => {
+  const conn = new FakeConnection('mac-a', 'ses_on_a');
+  const outcome = await switchTo({
+    hostId: 'mac-b',
+    sessionId: 'ses_gone',
+    config: { ...direct(7005), hostId: 'mac-b' },
+    connect: (next) => conn.connect(next),
+    // 目标主机的首屏里没有这条：`selectSession` 会早退（P0 的 `!sessions[id]`）。
+    openSession: () => undefined,
+    readConnection: () => conn.read(),
+  });
+  assert.equal(outcome.kind, 'session-missing');
+  assert.equal(conn.hostId, 'mac-b', 'the connection itself did switch');
+});
+
+test('T731: 延迟切换（pendingSessionId）也算「打开了」，不误报 session-missing', async () => {
+  const conn = new FakeConnection('mac-a', 'ses_on_a');
+  const outcome = await switchTo({
+    hostId: 'mac-b',
+    sessionId: 'ses_same',
+    config: { ...direct(7006), hostId: 'mac-b' },
+    connect: (next) => conn.connect(next),
+    openSession: () => {
+      // store 的 B3 分支：先点高亮，正文稍后由本地读补上。
+      conn.pendingSessionId = 'ses_same';
+    },
+    readConnection: () => conn.read(),
+  });
+  assert.equal(outcome.kind, 'switched');
+});
+
+test('T731: 本地层先拆、再连新主机（顺序不可换）', async () => {
+  const order = [];
+  const conn = new FakeConnection('mac-a', 'ses_on_a');
+  const outcome = await switchTo({
+    hostId: 'mac-b',
+    sessionId: 'ses_same',
+    config: { ...direct(7007), hostId: 'mac-b' },
+    prepare: () => {
+      order.push('prepare');
+      // 拆分失败也不能把切换当失败：本地层只是缓存，网络读才是真相。
+      if (order.length === 99) throw new Error('never');
+    },
+    connect: async (next) => {
+      order.push('connect');
+      return conn.connect(next);
+    },
+    openSession: (id) => conn.openSession(id),
+    readConnection: () => conn.read(),
+  });
+  assert.equal(outcome.kind, 'switched');
+  assert.deepEqual(order, ['prepare', 'connect'], '本地层必须先拆，再连新主机');
+
+  // 拆的时候抛了也不拦切换（这里用一个会抛的 prepare 再跑一遍）。
+  const conn2 = new FakeConnection('mac-a', 'ses_on_a');
+  const outcome2 = await switchTo({
+    hostId: 'mac-b',
+    sessionId: 'ses_same',
+    config: { ...direct(7008), hostId: 'mac-b' },
+    prepare: () => {
+      throw new Error('local layer busy');
+    },
+    connect: (next) => conn2.connect(next),
+    openSession: (id) => conn2.openSession(id),
+    readConnection: () => conn2.read(),
+  });
+  assert.equal(outcome2.kind, 'switched');
+});
+
+test('T731: the draft probe reads the composer, and an absent composer means no draft', () => {
+  // `/search` 上 composer 未挂载 ⇒ 空串（「没有草稿」的实话）。
+  assert.equal(composerDraft(null), '');
+  assert.equal(
+    composerDraft({ querySelector: () => null }),
+    '',
+  );
+  assert.equal(
+    composerDraft({ querySelector: (selector) => (selector === '.composer textarea' ? { value: ' 半个句子' } : null) }),
+    ' 半个句子',
+  );
+  assert.equal(composerDraft({ querySelector: () => ({ value: 42 }) }), '', 'non-string value is no draft');
+});
+
+test('T731: same session id, two hosts — each row points at its own machine (no cross-talk)', () => {
+  const hostOrder = ['mac-current', 'mac-a', 'mac-b'];
+  assert.equal(hitHostId({ hostIds: ['mac-a'] }, { currentHostId: 'mac-current', hostOrder }), 'mac-a');
+  assert.equal(hitHostId({ hostIds: ['mac-b'] }, { currentHostId: 'mac-current', hostOrder }), 'mac-b');
+  // 一行同时命中两台且当前连接不在里面：按展示顺序取第一台，绝不取「最后一台」。
+  assert.equal(hitHostId({ hostIds: ['mac-b', 'mac-a'] }, { currentHostId: 'mac-current', hostOrder }), 'mac-a');
+});
+
+test('T731 copy: switch confirmation and the switching boot label exist in both languages', () => {
   setLang('zh');
-  assert.match(i18n.t('search.federated.sidebarEntry', { count: 2 }), /2 台/);
-  assert.match(i18n.t('search.federated.open.from', { host: 'mac-b' }), /mac-b/);
-  assert.match(i18n.t('search.federated.open.readonly'), /只读/);
-  assert.match(i18n.t('search.federated.open.failed', { host: 'mac-b', reason: 'boom' }), /mac-b.*boom/);
+  assert.match(i18n.t('search.federated.switch.title', { host: 'stub-b' }), /切换到 stub-b/);
+  assert.match(i18n.t('search.federated.switch.running'), /回合在运行/);
+  assert.match(i18n.t('search.federated.switch.draft'), /草稿/);
+  assert.match(i18n.t('search.federated.switch.proceed'), /仍然切换/);
+  assert.match(
+    i18n.t('search.federated.switch.failed', { host: 'stub-b', reason: 'boom' }),
+    /stub-b.*boom.*回到原来的连接/,
+  );
+  assert.match(i18n.t('search.federated.switch.failedDetached', { host: 'stub-b', reason: 'boom' }), /重新连接/);
+  assert.match(i18n.t('app.switching', { host: 'stub-b' }), /正在切换到 stub-b/);
 
   setLang('en');
-  assert.match(i18n.t('search.federated.sidebarEntry', { count: 2 }), /\(2\)/);
-  assert.match(i18n.t('search.federated.open.from', { host: 'mac-b' }), /mac-b/);
-  assert.match(i18n.t('search.federated.open.readonly'), /Read-only/);
+  assert.match(i18n.t('search.federated.switch.title', { host: 'stub-b' }), /Switch to stub-b/);
+  assert.match(i18n.t('search.federated.switch.running'), /turn is still running/);
+  assert.match(i18n.t('search.federated.switch.draft'), /unsent draft/);
+  assert.match(i18n.t('search.federated.switch.proceed'), /Switch anyway/);
+  assert.match(i18n.t('app.switching', { host: 'stub-b' }), /Switching to stub-b/);
   setLang('zh');
 });
+

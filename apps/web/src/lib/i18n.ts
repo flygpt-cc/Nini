@@ -2235,8 +2235,9 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '搜索所有主机（合并）',
     en: 'Search all hosts (merged)',
   },
-  // T686 — 侧栏入口 + 「按 host 打开一条结果」。入口只在清单 ≥2 台时挂载；打开
-  // 其它主机的结果是**只读预览**（ADR R3-4：浏览器不静默换连接）。
+  // T686 / T731 — 侧栏入口 + 「按 host 打开一条结果」。入口只在清单 ≥2 台时挂载；
+  // T731 起点开**非当前主机**的行是「显式切连接 + 续聊」（R3-4 禁止的是**静默**换
+  // 连接，不是用户点出来的切换），所以这一组文案讲的是「切换」而不是「只读预览」。
   'search.federated.sidebarEntry': {
     zh: '搜索所有主机（{count} 台）',
     en: 'Search all hosts ({count})',
@@ -2249,21 +2250,37 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '在 {host}',
     en: 'on {host}',
   },
-  'search.federated.open.from': {
-    zh: '会话来自 {host}',
-    en: 'Session on {host}',
+  'search.federated.switch.title': {
+    zh: '切换到 {host}？',
+    en: 'Switch to {host}?',
   },
-  'search.federated.open.readonly': {
-    zh: '只读预览：用的是这台主机自己的连接，不是当前窗口的连接。换到这台机器上才能继续对话。',
-    en: 'Read-only preview: read over this host’s own connection, not this window’s. Switch to that machine to keep talking.',
+  'search.federated.switch.reason': {
+    zh: '这条会话在 {host} 上；只有切换到这个窗口的连接才能继续和它对话。',
+    en: 'This session lives on {host}; continuing it means pointing this window at that machine.',
   },
-  'search.federated.open.empty': {
-    zh: '这个会话还没有可预览的文本。',
-    en: 'This session has no text to preview yet.',
+  'search.federated.switch.running': {
+    zh: '当前会话还有回合在运行。切走会断开它的事件流——这个窗口不会再收到这一回合的后续输出（回合本身仍在那台机器上跑）。',
+    en: 'A turn is still running in the current session. Switching drops its event stream: this window will not receive the rest of that turn (it keeps running on that machine).',
   },
-  'search.federated.open.close': {
-    zh: '收起预览',
-    en: 'Close preview',
+  'search.federated.switch.draft': {
+    zh: '当前会话还有未发送的草稿。重建连接会重新挂载输入框，这段文字会丢。',
+    en: 'The current session has an unsent draft. Rebuilding the connection remounts the composer, so that text is lost.',
+  },
+  'search.federated.switch.proceed': {
+    zh: '仍然切换',
+    en: 'Switch anyway',
+  },
+  'search.federated.switch.failed': {
+    zh: '切换到 {host} 失败：{reason}（已回到原来的连接）',
+    en: 'Could not switch to {host}: {reason} (back on the previous connection)',
+  },
+  'search.federated.switch.failedDetached': {
+    zh: '切换到 {host} 失败：{reason}（没能回到原来的连接，请重新连接）',
+    en: 'Could not switch to {host}: {reason} (the previous connection could not be restored — reconnect from the connect page)',
+  },
+  'search.federated.switch.sessionMissing': {
+    zh: '已切换到 {host}，但这条会话不在它的列表里（可能已被删除，或不在首屏）。',
+    en: 'Switched to {host}, but that session is not in its list (deleted, or not on the first page).',
   },
   'search.federated.open.noHost': {
     zh: '这条结果没有主机信息，无法确定在哪台机器上打开。',
@@ -2651,6 +2668,12 @@ export const MESSAGES: Record<string, Entry> = {
   'app.connecting.restore': {
     zh: '恢复上次连接…',
     en: 'Restoring the last connection…',
+  },
+  // T731 — 显式切连接（`lib/federatedOpen.switchTo`）期间整屏是 boot 骨架；文案
+  // 必须说清「这是你点的那一下」，不能和掉线重连混为一谈。
+  'app.switching': {
+    zh: '正在切换到 {host}…',
+    en: 'Switching to {host}…',
   },
   'app.panelFiles': {
     zh: '文件',

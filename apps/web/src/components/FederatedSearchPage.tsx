@@ -1,5 +1,5 @@
 /**
- * T681 阶段 C / T688 R-2 — 「搜索所有主机」页：多 host 的合并结果 + 逐台状态。
+ * T681 阶段 C / T688 R-2 / T731 — 「搜索所有主机」页：多 host 的合并结果 + 逐台状态。
  *
  * 页面本身不做扇出逻辑，全部委托给 `lib/federatedSearch`：
  *   `runFederatedPage` 取页 → `accumulateFederatedPage` 折叠 → 这里只画。
@@ -8,6 +8,11 @@
  * （模块不入 boot，§6.1 M-3），清单为空则短路回今天的单机路径（I1）。旧的注入
  * 路径 `window.__niniFederatedHosts` 保留（T681 的 e2e 与单测仍走它）。
  *
+ * **打开一条结果（T731）**：当前主机的行仍走 `selectSession`；其它主机的行 =
+ * 「显式切连接 + 续聊」——先把这一下会丢什么（运行中的回合 / 未发送的草稿）摆成
+ * 确认条，用户点头后 `switchTo`（内部就是 store 的 `connectLive`）切过去，再把
+ * 那条会话打开并落到会话页。ADR R3-4 禁止的是**静默**换连接，不是用户点出来的。
+ *
  * 三条不可退让的呈现规则（T673 P1-2）：
  *   1. **每台状态逐条显示**（`ok / timeout / unsupported …`），包括降级原因；
  *   2. **空窗要指向主机与时间段**，「缺这段数据」绝不画成「没有结果」；
@@ -15,9 +20,12 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { searchRecentSupport } from '@nini/sdk-ts';
 
+import { loadConnection, type ConnectionConfig } from '../lib/api';
 import { t } from '../lib/i18n';
+import { stopLocal } from '../lib/localBoot';
 import {
   accumulateFederatedPage,
   duplicateNotice,
@@ -33,9 +41,11 @@ import {
   type FederatedView,
 } from '../lib/federatedSearch';
 import {
+  composerDraft,
   hitHostId,
-  openFederatedHit,
-  type SessionPreview,
+  switchRisk,
+  switchTo,
+  type SwitchRisk,
 } from '../lib/federatedOpen';
 import { useStore } from '../store/useStore';
 
@@ -50,12 +60,19 @@ interface RegistryView {
 }
 
 export function FederatedSearchPage() {
+  const navigate = useNavigate();
   const injected = useStore((state) => state.federatedHosts);
   const setFederatedHosts = useStore((state) => state.setFederatedHosts);
   const selectSession = useStore((state) => state.selectSession);
   const server = useStore((state) => state.server);
   const transport = useStore((state) => state.transport);
   const notify = useStore((state) => state.notify);
+  /**
+   * T731 — 切换前要摊给用户看的东西：当前会话有没有回合在跑、composer 里有没有草稿。
+   * 订阅整个 `sessions` 是因为 running 状态随 `session.updated` 变（一次切换要读最新值）。
+   */
+  const sessions = useStore((state) => state.sessions);
+  const activeSessionId = useStore((state) => state.activeSessionId);
 
   const [query, setQuery] = useState('');
   const [view, setView] = useState<FederatedView | null>(null);
@@ -63,22 +80,29 @@ export function FederatedSearchPage() {
   const [error, setError] = useState<string | null>(null);
   const [registry, setRegistry] = useState<RegistryView | null>(null);
   /**
-   * T686 — 打开一条**非当前主机**的结果后的只读预览（当前主机的行不走这里，
-   * 仍由 `selectSession` 打开）。`hostId` 是这一行自己的主机，绝不取全局。
+   * T731 — 点开一行**非当前主机**的结果后，先摆出「这一下会丢什么」的确认条；
+   * 用户点「仍然切换」才真的动连接。`null` = 没有待确认的切换。
    */
-  const [preview, setPreview] = useState<{ hostId: string; preview: SessionPreview } | null>(null);
-  /** 正在读快照的那一行（`hostId:sessionId`），只用于按钮禁用与「打开中」。 */
+  const [pendingSwitch, setPendingSwitch] = useState<{
+    hostId: string;
+    sessionId: string;
+    risk: SwitchRisk;
+  } | null>(null);
+  /** 正在连接/打开的那一行（`hostId:sessionId`），只用于按钮禁用与「打开中」。 */
   const [opening, setOpening] = useState<string | null>(null);
 
   const serverRef = useRef(server);
   serverRef.current = server;
   const userId = server?.user_id ?? null;
+  /** 动态 import 出来的 `lib/hosts`（模块不入 boot）：切换成败判据要用它的 hostId 算法。 */
+  const hostsMod = useRef<typeof import('../lib/hosts') | null>(null);
 
   // 注册表 → 扇出规格。**动态 import**：`hosts.ts` 绝不能被静态拽进入口 chunk。
   useEffect(() => {
     let alive = true;
     void import('../lib/hosts').then((mod) => {
       if (!alive) return;
+      hostsMod.current = mod;
       if (new URLSearchParams(window.location.search).get('e2e') === '1') {
         mod.installE2eHostsSeam();
       }
@@ -142,8 +166,8 @@ export function FederatedSearchPage() {
     setPhase('searching');
     setError(null);
     setView(null);
-    // 换一次查询就换一批行：上一次的只读预览不再属于任何一行。
-    setPreview(null);
+    // 换一次查询就换一批行：上一行留下的确认条不再属于任何一行。
+    setPendingSwitch(null);
     try {
       const page = await runFederatedPage(hosts, q, { limit: PAGE_LIMIT, budgetMs: PAGE_BUDGET_MS });
       setView(accumulateFederatedPage(emptyFederatedView(q, hostOrder), page, hostOrder));
@@ -155,54 +179,124 @@ export function FederatedSearchPage() {
   };
 
   /**
-   * T686 — 打开一条结果。主机身份**只来自这一行**（`item.hostIds`）：
-   * 当前连接就地打开；其它主机用那台主机自己的 client 读快照，给出只读预览。
-   * 返回 `missing-host` / `no-host` / `failed` 时只报错，**不退回**当前连接。
+   * T731 — 真的切过去并打开那条会话。**不新造切换路径**：`connect` 就是 store 的
+   * `connectLive`（持久化 `nini.web.connection` + 重建 transport），这里只补：
+   *
+   *   - 连接现状的判据（`bootstrap` 吞异常，成败只能看 `status` / `hostId`）；
+   *   - 失败回退（`rollback` 回到原连接），绝不把窗口留在半切换状态；
+   *   - 成功后落到会话页 —— 那条会话必须**能接着聊**，不是一张只读快照。
    */
-  const openHit = async (item: FederatedDisplayItem) => {
-    const key = `${hitHostId(item, { currentHostId, hostOrder }) ?? '?'}:${item.sessionId}`;
-    if (opening !== null) return;
-    setOpening(key);
-    setError(null);
+  const runSwitch = async (hostId: string, sessionId: string, config: ConnectionConfig) => {
+    const label = labelFor(hostId);
+    setPendingSwitch(null);
+    setOpening(`${hostId}:${sessionId}`);
     try {
-      const outcome = await openFederatedHit({
-        hit: item,
-        currentHostId,
-        hostOrder,
-        hosts,
-        openLocal: (sessionId) => selectSession(sessionId),
+      const outcome = await switchTo({
+        hostId,
+        hostLabel: label,
+        sessionId,
+        config,
+        // 风险已经在确认条里问过（`pendingSwitch`）；这里不再问第二遍。
+        confirmed: true,
+        previousHostId: currentHostId,
+        connect: (next) => useStore.getState().connectLive(next),
+        openSession: (id) => useStore.getState().selectSession(id),
+        readConnection: () => {
+          const state = useStore.getState();
+          const mod = hostsMod.current;
+          const uid = mod ? mod.userIdOf(state.server) : null;
+          return {
+            status: state.status,
+            hostId: mod && uid ? mod.hostIdFor(uid) : null,
+            activeSessionId: state.activeSessionId ?? null,
+            pendingSessionId: state.pendingSessionId ?? null,
+            error: state.error,
+          };
+        },
+        // 回退走同一条 `connectLive`：从 mock 进来就回 mock，否则回持久化里那条。
+        rollback: () => {
+          const state = useStore.getState();
+          if (state.mode === 'mock') return state.connectMock();
+          const previous = loadConnection();
+          return previous ? state.connectLive(previous) : state.connectMock();
+        },
+        // 本地读层是按账号开库的单例：换主机前必须先拆，否则「本地先行首屏」会把
+        // 上一台的会话行（同一个 session id 还会把旧正文）搬进新主机的列表。
+        prepare: () => stopLocal(),
+        markSwitching: (target) => useStore.getState().setSwitchTarget(target),
       });
       switch (outcome.kind) {
-        case 'local':
-          // 当前主机：与改动前同一条路径（`selectSession`）。预览面板属于上一次的
-          // 其它主机，既然换到了当前连接，就把它收起来。
-          setPreview(null);
+        case 'switched':
+          // 落到会话页 = 点开即续聊（`activeSessionId` 已经是那条）。
+          navigate('/');
           break;
-        case 'preview':
-          setPreview({ hostId: outcome.hostId, preview: outcome.preview });
+        case 'cancelled':
           break;
-        case 'no-host':
-          notify(t('search.federated.open.noHost'), 'error');
-          break;
-        case 'missing-host':
+        case 'not-connected':
           notify(
-            t('search.federated.open.missingHost', { host: labelFor(outcome.hostId) }),
+            outcome.rolledBack
+              ? t('search.federated.switch.failed', { host: label, reason: outcome.reason })
+              : t('search.federated.switch.failedDetached', {
+                  host: label,
+                  reason: outcome.reason,
+                }),
             'error',
           );
           break;
-        case 'failed':
-          notify(
-            t('search.federated.open.failed', {
-              host: labelFor(outcome.hostId),
-              reason: outcome.reason,
-            }),
-            'error',
-          );
+        case 'session-missing':
+          notify(t('search.federated.switch.sessionMissing', { host: label }), 'error');
           break;
       }
     } finally {
       setOpening(null);
     }
+  };
+
+  /**
+   * 打开一条结果。主机身份**只来自这一行**（`item.hostIds`）：
+   *
+   *   - 当前连接 ⇒ `selectSession`（与改动前完全相同的一条路径，DOM 无变化）；
+   *   - 其它主机 ⇒ 先看这一下会丢什么（运行中的回合 / 未发送草稿）：有风险就摆确认
+   *     条，用户点「仍然切换」才走 `runSwitch`；
+   *   - 没有 hostId / 不在清单里 / 没有连接配置 ⇒ 只报错，**绝不**退回当前连接。
+   */
+  const openHit = async (item: FederatedDisplayItem) => {
+    if (opening !== null) return;
+    const hostId = hitHostId(item, { currentHostId, hostOrder });
+    if (hostId === null) {
+      notify(t('search.federated.open.noHost'), 'error');
+      return;
+    }
+    if (hostId === currentHostId) {
+      // 当前主机：与 T686/改动前**完全相同**的一条路径（`selectSession` + 同一段
+      // `data-opening` 过渡），DOM 与行为都不变。
+      setPendingSwitch(null);
+      setOpening(`${hostId}:${item.sessionId}`);
+      try {
+        await selectSession(item.sessionId);
+      } finally {
+        setOpening(null);
+      }
+      return;
+    }
+
+    const spec = hosts.find((entry) => entry.hostId === hostId);
+    if (!spec || !spec.config) {
+      // 旧注入路径（T681 e2e 的 `{hostId, baseUrl, token}`）没有可持久化的配置：
+      // 切不了就说切不了，不退回当前连接。
+      notify(t('search.federated.open.missingHost', { host: labelFor(hostId) }), 'error');
+      return;
+    }
+
+    const risk = switchRisk({
+      running: activeSessionId ? sessions[activeSessionId]?.status === 'running' : false,
+      draft: composerDraft(),
+    });
+    if (risk !== null) {
+      setPendingSwitch({ hostId, sessionId: item.sessionId, risk });
+      return;
+    }
+    await runSwitch(hostId, item.sessionId, spec.config);
   };
 
   const loadMore = async () => {
@@ -370,53 +464,85 @@ export function FederatedSearchPage() {
             })}
           </div>
 
-          {/* T686 — 非当前主机的**只读预览**：内容是这个会话在那台主机上的快照，
-              用那台主机自己的 client 读的（不是当前连接的 transport）。 */}
-          {preview && (
+          {/* T731 — 切到非当前主机前的确认条：说清「这条会话在哪台」以及「这一下会丢
+              什么」（运行中的回合 / 未发送的草稿）。点「仍然切换」才会动连接。 */}
+          {pendingSwitch && (
             <section
-              className="federated-preview"
-              data-testid="federated-session-preview"
-              data-host={preview.hostId}
-              data-session-id={preview.preview.sessionId}
+              className="federated-switch"
+              data-testid="federated-switch-confirm"
+              data-host={pendingSwitch.hostId}
+              data-session-id={pendingSwitch.sessionId}
+              data-risk={pendingSwitch.risk}
+              role="alertdialog"
+              aria-label={t('search.federated.switch.title', {
+                host: labelFor(pendingSwitch.hostId),
+              })}
             >
-              <header className="federated-preview-head">
-                <span className="federated-preview-host" data-testid="federated-preview-host">
-                  {t('search.federated.open.from', { host: labelFor(preview.hostId) })}
-                </span>
-                <strong className="federated-preview-title">{preview.preview.title}</strong>
+              <header className="federated-switch-head">
+                <strong className="federated-switch-title" data-testid="federated-switch-title">
+                  {t('search.federated.switch.title', { host: labelFor(pendingSwitch.hostId) })}
+                </strong>
                 <button
                   type="button"
-                  className="icon-btn federated-preview-close"
-                  data-testid="federated-preview-close"
-                  aria-label={t('search.federated.open.close')}
-                  title={t('search.federated.open.close')}
-                  onClick={() => setPreview(null)}
+                  className="icon-btn federated-switch-close"
+                  data-testid="federated-switch-close"
+                  aria-label={t('action.cancel')}
+                  title={t('action.cancel')}
+                  onClick={() => setPendingSwitch(null)}
                 >
                   ×
                 </button>
               </header>
-              <p className="federated-preview-note" data-testid="federated-preview-note">
-                {t('search.federated.open.readonly')}
+              <p className="federated-switch-reason" data-testid="federated-switch-reason">
+                {t('search.federated.switch.reason', { host: labelFor(pendingSwitch.hostId) })}
               </p>
-              {preview.preview.messages.length === 0 ? (
-                <p className="federated-preview-empty" data-testid="federated-preview-empty">
-                  {t('search.federated.open.empty')}
-                </p>
-              ) : (
-                <ol className="federated-preview-messages" data-testid="federated-preview-messages">
-                  {preview.preview.messages.map((message, index) => (
-                    <li
-                      key={`${message.role}-${index}`}
-                      className="federated-preview-message"
-                      data-testid="federated-preview-message"
-                      data-role={message.role}
-                    >
-                      <span className="federated-preview-role">{message.role}</span>
-                      <span className="federated-preview-text">{message.text}</span>
-                    </li>
-                  ))}
-                </ol>
-              )}
+              <p
+                className="federated-switch-risk"
+                data-testid="federated-switch-risk"
+                data-risk={pendingSwitch.risk}
+              >
+                {t(
+                  pendingSwitch.risk === 'running'
+                    ? 'search.federated.switch.running'
+                    : 'search.federated.switch.draft',
+                )}
+              </p>
+              <div className="federated-switch-actions">
+                <button
+                  type="button"
+                  className="btn small ghost"
+                  data-testid="federated-switch-cancel"
+                  onClick={() => setPendingSwitch(null)}
+                >
+                  {t('action.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="btn small primary"
+                  data-testid="federated-switch-proceed"
+                  disabled={opening !== null}
+                  onClick={() => {
+                    const spec = hosts.find((entry) => entry.hostId === pendingSwitch.hostId);
+                    if (!spec?.config) {
+                      setPendingSwitch(null);
+                      notify(
+                        t('search.federated.open.missingHost', {
+                          host: labelFor(pendingSwitch.hostId),
+                        }),
+                        'error',
+                      );
+                      return;
+                    }
+                    void runSwitch(
+                      pendingSwitch.hostId,
+                      pendingSwitch.sessionId,
+                      spec.config,
+                    );
+                  }}
+                >
+                  {t('search.federated.switch.proceed')}
+                </button>
+              </div>
             </section>
           )}
 

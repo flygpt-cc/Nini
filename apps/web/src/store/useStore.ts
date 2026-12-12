@@ -315,6 +315,16 @@ export interface WebStore extends DataState {
   relayMachine?: string;
   status: ConnState;
   statusDetail?: string;
+  /**
+   * T731 — 「正在切换到 <host>」的人话标签（`null` = 没有在切换）。
+   *
+   * 切到另一台是一次**真的**重建连接（`bootstrap`：关旧 stream/transport → 连新的），
+   * 那段时间控制台整屏变成 boot 骨架。用户必须能分辨「这是我刚才点的那一下」和
+   * 「掉线/重连」；骨架文案因此读这个字段（`App.tsx → Connecting`）。
+   * 只由 `lib/federatedOpen.switchTo` 经 `setSwitchTarget` 摆放，成功/失败/取消都清空。
+   */
+  switchTarget: string | null;
+  setSwitchTarget(label: string | null): void;
   error?: string;
   /** Stable error code (`unauthorized`, `invalid_code`, …) for copy lookup. */
   errorCode?: string;
@@ -3359,6 +3369,7 @@ export const useStore = create<WebStore>()((set, get) => {
     uploadBaseUrl: null,
     uploadToken: null,
     status: 'idle',
+    switchTarget: null,
     booted: false,
     visible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
     sessionHasMore: false,
@@ -4865,6 +4876,9 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     setFederatedHosts: (hosts) => set({ federatedHosts: hosts }),
+
+    /** T731 — 只摆骨架文案；连接本身由既有的 `connectLive` 重建。 */
+    setSwitchTarget: (label) => set({ switchTarget: label }),
 
     primeLocalSummaries: async () => {
       const state = get();

@@ -1,5 +1,5 @@
 /**
- * T686 — 「按 host 打开一条合并搜索结果」，以及侧栏入口的可见性。
+ * T686 / T731 — 「按 host 打开一条合并搜索结果」，以及侧栏入口的可见性。
  *
  * 这一层把 **决策** 和界面分开，只做三件纯/半纯的事：
  *
@@ -8,19 +8,23 @@
  *   2. **命中行 → 主机**（`hitHostId`）：先看这一行命中的主机集合，当前连接在集合里
  *      就选当前连接（ADR §10.3 R3-3「当前机也有 ⇒ 就地打开」），否则按**展示顺序**
  *      取第一台。绝不读「全局 activeHost」——主机身份只来自这一行的 `hostIds`。
- *   3. **用那台主机自己的 client 打开**（`openFederatedHit`）：当前连接走
- *      `openLocal`（store 的 `selectSession`，与今天同一条路径）；非当前连接用
- *      **该行主机**的 client 读一次 `snapshot`，给出只读预览。找不到该主机的 client
- *      时返回 `missing-host` 而**不是**退回全局连接 —— 退回一次就是串台。
+ *   3. **切过去再打开**（`switchTo`）：T686 时非当前主机只给只读预览；T731 起用户
+ *      拍板改成「点开即切连接并续聊」——切完那条会话必须是**可对话**的。
  *
- * 为什么非当前主机是「只读预览」而不是静默换连接：ADR §10.3 R3-4 规定浏览器端
- * 不换连接、不改 `nini.web.connection`（防止「静默换身份」）。桌面窗口的「换
- * client-1」是 R3-2 的另一条路径（`nini_desktop_connect_remote`），不在本模块。
+ * R3-4 与这件事不冲突：ADR 禁止的是**静默**换连接（用户点一下聊天就换了身份）。
+ * 这里是一条**显式**切换 —— 换之前 `switchRisk` 把「这一下会丢什么」摊在用户面前
+ * （运行中的回合 / 未发送的草稿），用户点了「仍然切换」才动连接；失败必须回退到
+ * 原连接，绝不把窗口留在半切换状态（`status: error` + 没有 transport）。
  *
- * 纯逻辑（不含 DOM / React / 存储）：单测直接喂假 client，断言**调用落在哪台**。
+ * 切换本身**不新造一套**：`connect` 就是 store 的 `connectLive`，那条路径已经负责
+ * 持久化 `nini.web.connection`（`saveConnection`）并重建 transport（`bootstrap`
+ * 先关旧 stream/transport 再连）。这里只负责顺序、可见状态与回退。
+ *
+ * 纯逻辑（不含 DOM / React / 存储）：单测直接喂假 connect/readConnection，断言
+ * **调用落在哪台**、失败时回退到哪台。
  */
 
-import type { SessionSnapshot } from '@nini/sdk-ts';
+import type { ConnectionConfig } from './connection';
 
 /** 侧栏入口阈值：清单 ≥2 台（0/1 台 = 单机侧栏，一个节点都不加）。 */
 export const FEDERATED_ENTRY_MIN_HOSTS = 2;
@@ -80,119 +84,121 @@ export function hitHostId(hit: HitHostsLike, options: HitHostOptions = {}): stri
   return hosts[0];
 }
 
-/* ------------------------------------------------------------------ 预览模型 */
+/* ------------------------------------------------------------------ 切换风险 */
 
-/** 一条可渲染的消息（只取文本 part；工具/推理块不在预览里）。 */
-export interface PreviewMessage {
-  role: string;
-  text: string;
+/**
+ * 切换连接会让**这个窗口**离开当前主机。两样东西最容易被静默丢掉：
+ *
+ *   - `running`：当前会话有回合在跑。切走不是「少看一屏」，而是断开这条事件流
+ *     （`turn.*` / `part.*` 不再进来），用户会以为消息已经发出去了；
+ *   - `draft`：composer 里还有没发出去的文本。重建 transport 会重挂 composer，
+ *     这段字就没了。
+ */
+export interface SwitchPending {
+  /** 当前会话 composer 里的文本（`null` / 空白 = 没有草稿）。 */
+  draft?: string | null;
+  /** 当前会话有回合在跑（服务端 `status: running`，或本地下发后的乐观 running）。 */
+  running?: boolean;
 }
 
-export interface SessionPreview {
-  sessionId: string;
-  title: string;
-  /** 最近 N 条，按时间正序（旧 → 新）。 */
-  messages: PreviewMessage[];
-}
+export type SwitchRisk = 'running' | 'draft';
 
-export const PREVIEW_MESSAGE_LIMIT = 6;
-export const PREVIEW_TEXT_CHARS = 240;
-export const PREVIEW_TOTAL_CHARS = 2400;
-
-function squash(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-function textOfParts(message: {
-  parts?: ReadonlyArray<{ type?: unknown; text?: unknown }> | null;
-}): string {
-  const parts = Array.isArray(message.parts) ? message.parts : [];
-  const pieces: string[] = [];
-  for (const part of parts) {
-    if (!part || part.type !== 'text') continue;
-    if (typeof part.text !== 'string') continue;
-    const text = squash(part.text);
-    if (text) pieces.push(text);
-  }
-  return pieces.join(' ');
-}
-
-function clip(text: string, limit: number): string {
-  return text.length <= limit ? text : `${text.slice(0, Math.max(0, limit - 1))}…`;
+/**
+ * 现在切走会让用户损失什么；`null` = 没有需要提醒的东西。
+ *
+ * 回合**优先**于草稿：两者同时存在时先讲回合——只提草稿会让用户以为「把字贴回来
+ * 就没事了」，而真正危险的是断掉的事件流。
+ */
+export function switchRisk(pending: SwitchPending): SwitchRisk | null {
+  if (pending.running === true) return 'running';
+  const draft = typeof pending.draft === 'string' ? pending.draft.trim() : '';
+  return draft.length > 0 ? 'draft' : null;
 }
 
 /**
- * `GET /api/sessions/{id}/snapshot` → 预览。纯函数（不排序、不去重，只截断）：
- * 排序/去重规则属于搜索合并层，这里一个字都不改。
+ * 读当前会话 composer 的草稿。
  *
- * `null` 表示「这份快照没有可用的会话」——调用方据此报错，而不是画一个空壳。
+ * `/search` 路由不挂 composer（`AppLayout` 在 `view === 'search'` 时渲染搜索页而不是
+ * `ChatView`），所以今天的调用点拿到的是空串 —— 这正是「没有草稿」的实话，不是
+ * 「假装检查过」。`root` 可注入，单测不用 DOM 就能钉住选择器与类型守卫。
  */
-export function previewFromSnapshot(
-  snapshot: SessionSnapshot | null | undefined,
-  limit: number = PREVIEW_MESSAGE_LIMIT,
-): SessionPreview | null {
-  const session = snapshot?.session;
-  if (!session || typeof session.id !== 'string' || session.id.length === 0) return null;
-  const rawMessages = Array.isArray(snapshot?.messages) ? snapshot.messages : [];
-  const texts = rawMessages
-    .map((message) => ({
-      role: typeof message.role === 'string' ? message.role : 'system',
-      text: textOfParts(message),
-    }))
-    .filter((message) => message.text.length > 0);
-  const tail = texts.slice(-Math.max(1, limit));
-
-  let budget = PREVIEW_TOTAL_CHARS;
-  const messages: PreviewMessage[] = [];
-  for (const message of tail) {
-    if (budget <= 0) break;
-    const text = clip(message.text, Math.min(PREVIEW_TEXT_CHARS, budget));
-    budget -= text.length;
-    messages.push({ role: message.role, text });
-  }
-
-  return {
-    sessionId: session.id,
-    title: typeof session.title === 'string' && session.title ? session.title : session.id,
-    messages,
-  };
+export function composerDraft(
+  root?: { querySelector(selector: string): unknown } | null,
+): string {
+  const scope = root ?? (typeof document === 'undefined' ? null : document);
+  if (!scope) return '';
+  const element = scope.querySelector('.composer textarea') as { value?: unknown } | null;
+  return typeof element?.value === 'string' ? element.value : '';
 }
 
-/* -------------------------------------------------------------------- 打开 */
+/* -------------------------------------------------------------------- 切换 */
 
-/** `NiniClient.snapshot` 的结构面（测试注入的假 client 也满足它）。 */
-export interface SnapshotCapableClient {
-  snapshot(sessionId: string, options?: { cache?: boolean }): Promise<SessionSnapshot>;
+/** `connect` 之后连接的真实样子（页面从 `useStore.getState()` 读出来）。 */
+export interface SwitchConnection {
+  status: string;
+  /** `server.user_id` → `hostIdFor`；老 daemon 没有 `user_id` ⇒ null。 */
+  hostId: string | null;
+  activeSessionId: string | null;
+  pendingSessionId: string | null;
+  /** 失败时的可读原因（store 的 `error`）。 */
+  error?: string;
 }
 
-/** 一台主机的 client（`FederatedHostSpec` 的 `client` 就长这样）。 */
-export interface HostClientLike {
+export interface SwitchConfirmContext {
   hostId: string;
-  client?: unknown;
+  hostLabel: string;
+  sessionId: string;
 }
 
-export type OpenOutcome =
-  /** 当前连接：走 store 的 `selectSession`（与今天完全相同的一条路径）。 */
-  | { kind: 'local'; hostId: string; sessionId: string }
-  /** 其它主机：用**该主机**的 client 读到的只读预览。 */
-  | { kind: 'preview'; hostId: string; sessionId: string; preview: SessionPreview }
-  /** 这一行没有 hostId（老数据 / 坏行）：不猜，直接报错。 */
-  | { kind: 'no-host'; sessionId: string }
-  /** 行里的主机不在清单里 / 没有可用 client：**不退回全局连接**。 */
-  | { kind: 'missing-host'; hostId: string; sessionId: string }
-  /** 该主机读快照失败（网络 / 404 / 权限）：报出主机与原因。 */
-  | { kind: 'failed'; hostId: string; sessionId: string; reason: string };
-
-export interface OpenFederatedHitInput {
-  hit: HitHostsLike & { sessionId: string };
-  currentHostId?: string | null;
-  hostOrder?: readonly string[] | null;
-  /** 参与扇出的主机（带 client）。 */
-  hosts: readonly HostClientLike[];
-  /** 当前连接的开会话语义（页面传 `selectSession`）。**只会**在 hostId 等于当前连接时被调用。 */
-  openLocal: (sessionId: string) => unknown;
-  previewLimit?: number;
+export interface SwitchToInput {
+  hostId: string;
+  hostLabel?: string;
+  sessionId: string;
+  /** 注册表条目里的连接配置（`loadHosts` 已把秘密合并回来）。 */
+  config: ConnectionConfig;
+  /** 用户马上要失去的东西；见 {@link switchRisk}。 */
+  pending?: SwitchPending;
+  /** 调用方已经问过用户并得到同意（页面自己渲染确认条时用这个）。 */
+  confirmed?: boolean;
+  /** 或者把确认交给这里：返回 `false` / 不提供 = 不切。 */
+  confirm?: (risk: SwitchRisk, context: SwitchConfirmContext) => Promise<boolean> | boolean;
+  /** store 的 `connectLive`：持久化连接 + 重建 transport（既有路径）。 */
+  connect: (config: ConnectionConfig) => Promise<void>;
+  /** store 的 `selectSession`：与「当前主机的行」完全同一条打开路径。 */
+  openSession: (sessionId: string) => Promise<unknown> | unknown;
+  /** 读连接现状（成功判据与「打开的是哪条」都靠它）。 */
+  readConnection: () => SwitchConnection;
+  /** 切失败时回到原来的连接；不提供 = 无法回退（调用方必须提示已断开）。 */
+  rollback?: () => Promise<void>;
+  /** 原连接的 hostId：回退也要验证落回了同一台。 */
+  previousHostId?: string | null;
+  /**
+   * 切之前先拆掉「绑定在旧连接上的本地状态」（页面传 `localBoot.stopLocal`）。
+   *
+   * 这不是可选的美化：本地读层（T654）是按**账号**开库的单例，只 `startLocal`
+   * 一次就复用；不拆就换账号，`bootstrap` 的「本地先行首屏」会把**上一台主机**的
+   * 会话行搬进新主机的列表（同一个 session id 甚至会把旧主机的正文喂给本地读路径）。
+   */
+  prepare?: () => Promise<unknown> | unknown;
+  /** 「正在切换到 <host>」的可见状态；**成功、失败、取消都会清空**。 */
+  markSwitching?: (label: string | null) => void;
 }
+
+export type SwitchOutcome =
+  /** 连接已是那台，且那条会话确实被打开了（= 可以续聊）。 */
+  | { kind: 'switched'; hostId: string; sessionId: string }
+  /** 用户在确认里选了「取消」：一个字节都没动。 */
+  | { kind: 'cancelled'; hostId: string; sessionId: string; risk: SwitchRisk }
+  /** 连接没建起来；`rolledBack` 说明是否已经回到原连接。 */
+  | {
+      kind: 'not-connected';
+      hostId: string;
+      sessionId: string;
+      reason: string;
+      rolledBack: boolean;
+    }
+  /** 切到了那台，但会话不在它的列表里（搜索结果过期 / 已删除）。 */
+  | { kind: 'session-missing'; hostId: string; sessionId: string };
 
 function reasonOf(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -202,42 +208,83 @@ function reasonOf(error: unknown): string {
 }
 
 /**
- * 打开一条结果。**主机身份只来自这一行**（`hit.hostIds` + `hitHostId`）：
+ * 切到 `hostId` 那台，然后把 `sessionId` 打开。
  *
- *   - 当前连接 ⇒ `openLocal(sessionId)`，一次；
- *   - 其它主机 ⇒ `hosts[hostId].client.snapshot(sessionId)`，返回预览；
- *   - client 缺失 / 没有 `snapshot` ⇒ `missing-host`，**绝不**调用 `openLocal`。
+ * 顺序是**不可换**的：
  *
- * 这个「绝不」是 T686 ③「同一 session id 在不同 host 上不串台」的实现位置：
- * 同一 id 出现在 A、B 两台时，两次调用分别打到 A、B 的 client，互不借用。
+ *   1. 风险确认（没有通道就不切 —— 宁可不动，也不静默丢掉运行中的回合）；
+ *   2. `connect(config)`：store 的 `connectLive`，内部 `saveConnection` + `bootstrap`；
+ *   3. 用**连接现状**判定成败（`bootstrap` 吞异常，只看它有没有抛不够）；
+ *      —— 失败 ⇒ `rollback()`，并验证落回了 `previousHostId`；
+ *   4. 成功 ⇒ `openSession(sessionId)`，再验证「打开的就是那条」（`activeSessionId`
+ *      或延迟切换时的 `pendingSessionId`）。验证不过就照实报 `session-missing`，
+ *      绝不假装打开成功。
  */
-export async function openFederatedHit(input: OpenFederatedHitInput): Promise<OpenOutcome> {
-  const sessionId = input.hit.sessionId;
-  const hostId = hitHostId(input.hit, {
-    currentHostId: input.currentHostId ?? null,
-    hostOrder: input.hostOrder ?? null,
-  });
-  if (hostId === null) return { kind: 'no-host', sessionId };
+export async function switchTo(input: SwitchToInput): Promise<SwitchOutcome> {
+  const { hostId, sessionId } = input;
+  const hostLabel = input.hostLabel && input.hostLabel.length > 0 ? input.hostLabel : hostId;
+  const risk = switchRisk(input.pending ?? {});
 
-  if (hostId === (input.currentHostId ?? null)) {
-    await input.openLocal(sessionId);
-    return { kind: 'local', hostId, sessionId };
+  if (risk !== null) {
+    const proceed =
+      input.confirmed === true
+        ? true
+        : input.confirm
+          ? (await input.confirm(risk, { hostId, hostLabel, sessionId })) === true
+          : false;
+    if (!proceed) return { kind: 'cancelled', hostId, sessionId, risk };
   }
 
-  const host = input.hosts.find((entry) => entry.hostId === hostId);
-  const client = host?.client as Partial<SnapshotCapableClient> | undefined;
-  if (!client || typeof client.snapshot !== 'function') {
-    return { kind: 'missing-host', hostId, sessionId };
-  }
-
+  input.markSwitching?.(hostLabel);
   try {
-    const snapshot = await client.snapshot(sessionId, { cache: false });
-    const preview = previewFromSnapshot(snapshot, input.previewLimit ?? PREVIEW_MESSAGE_LIMIT);
-    if (!preview) {
-      return { kind: 'failed', hostId, sessionId, reason: 'snapshot_unreadable' };
+    // 先把旧连接绑定的本地状态拆掉，再连新的：顺序不可换 —— 反过来的话
+    // `bootstrap` 的「本地先行首屏」会拿旧账号的库去填新主机的列表。
+    // 拆失败不拦切换（本地层只是缓存，网络读才是真相），但绝不让它把异常当成
+    // 「切换失败」——那会把用户留在原地还以为换过连接了。
+    if (input.prepare) {
+      try {
+        await input.prepare();
+      } catch {
+        /* best effort：见上 */
+      }
     }
-    return { kind: 'preview', hostId, sessionId, preview };
-  } catch (error) {
-    return { kind: 'failed', hostId, sessionId, reason: reasonOf(error) };
+    let reason = '';
+    try {
+      await input.connect(input.config);
+    } catch (error) {
+      // 既有 `connectLive` 不抛（失败落在 store.status），但别依赖这一点。
+      reason = reasonOf(error);
+    }
+
+    const landed = input.readConnection();
+    if (!reason) {
+      if (landed.status !== 'connected') reason = landed.error || `status:${landed.status}`;
+      else if (landed.hostId !== hostId) reason = `host:${landed.hostId ?? 'unknown'}`;
+    }
+
+    if (reason) {
+      // 半切换 = `status: error` + 没有 transport（控制台已被丢回连接页）。回退。
+      let rolledBack = false;
+      if (input.rollback) {
+        try {
+          await input.rollback();
+          const back = input.readConnection();
+          const sameHost = input.previousHostId == null || back.hostId === input.previousHostId;
+          rolledBack = back.status === 'connected' && sameHost;
+        } catch {
+          rolledBack = false;
+        }
+      }
+      return { kind: 'not-connected', hostId, sessionId, reason, rolledBack };
+    }
+
+    await input.openSession(sessionId);
+    const after = input.readConnection();
+    const opened =
+      after.activeSessionId === sessionId || after.pendingSessionId === sessionId;
+    if (!opened) return { kind: 'session-missing', hostId, sessionId };
+    return { kind: 'switched', hostId, sessionId };
+  } finally {
+    input.markSwitching?.(null);
   }
 }

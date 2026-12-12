@@ -32,7 +32,9 @@ function Connecting({ label }: { label: string }) {
           <span className="file-skeleton-row" />
           <span className="file-skeleton-row is-short" />
         </div>
-        <p className="muted">{label}</p>
+        <p className="muted" data-testid="boot-label">
+          {label}
+        </p>
       </div>
     </div>
   );
@@ -49,6 +51,11 @@ function Shell({ view }: { view: 'chat' | 'insights' | 'settings' | 'search' }) 
   const status = useStore((state) => state.status);
   const transport = useStore((state) => state.transport);
   const booted = useStore((state) => state.booted);
+  /**
+   * T731 — 「正在切换到 <host>」：显式切连接期间控制台整屏是 boot 骨架，文案必须说明
+   * 这是用户刚才点的那一下（而不是掉线重连）。`null` 时保持原来的冷启动/恢复文案。
+   */
+  const switchTarget = useStore((state) => state.switchTarget);
   const connectLive = useStore((state) => state.connectLive);
   const connectMock = useStore((state) => state.connectMock);
 
@@ -141,7 +148,17 @@ function Shell({ view }: { view: 'chat' | 'insights' | 'settings' | 'search' }) 
   // tearing it down would remount the terminal PTY and refetch every panel on
   // each rebuild.
   if (!transport || status === 'idle' || (status === 'connecting' && !booted)) {
-    return <Connecting label={mock ? t('app.connecting.mock') : t('app.connecting.restore')} />;
+    return (
+      <Connecting
+        label={
+          switchTarget
+            ? t('app.switching', { host: switchTarget })
+            : mock
+              ? t('app.connecting.mock')
+              : t('app.connecting.restore')
+        }
+      />
+    );
   }
   return <AppLayout view={view} />;
 }
