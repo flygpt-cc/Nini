@@ -5,3 +5,4 @@ packages:
   - packages/nini-sdk-ts
   - packages/nini-client-data
   - packages/nini-game-runtime
+  - packages/nini-creative
