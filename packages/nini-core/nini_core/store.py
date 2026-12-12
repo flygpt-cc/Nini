@@ -446,6 +446,13 @@ _REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
         "CREATE INDEX IF NOT EXISTS idx_console_calls_session"
         " ON console_calls(session, started_at DESC)",
     ),
+    # T816: every author read is "by session", and a database stamped v14 can
+    # still be missing the index (a hand-edited file, a DROP INDEX, a restore).
+    (
+        "message_authors",
+        "idx_message_authors_session",
+        "CREATE INDEX IF NOT EXISTS idx_message_authors_session ON message_authors(session)",
+    ),
 )
 
 
