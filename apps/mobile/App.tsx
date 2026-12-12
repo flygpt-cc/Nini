@@ -4,6 +4,7 @@ import {
   Alert,
   AppState,
   BackHandler,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -38,6 +39,7 @@ import {
 } from './src/layout/bottom-tabs';
 import { resolveLayout } from './src/layout/breakpoints';
 import type { ChatTool } from './src/layout/chat-tools';
+import { backKind } from './src/layout/detail-back';
 import { EntryOverlay } from './src/launch/EntryOverlay';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
@@ -404,20 +406,37 @@ function Shell() {
   /**
    * One "back" for the header button, edge swipe and Android hardware key.
    * The session list is the root: nothing to pop there.
+   *
+   * The target comes from `backKind()` — the same table the three entry points
+   * share. It must stay *identical* to the `onBack` each screen gets: settings
+   * returns to wherever the ⚙ was pressed (`settingsReturn`, not the list),
+   * files / terminal return to the session they belong to, chat to the list.
+   * (Leaving `settings` out of this switch is exactly what made the edge swipe
+   * in settings a no-op — T760.)
    */
   const goBack = useCallback(() => {
     setScreen((current) => {
-      if (current.name === 'chat') return { name: 'sessions' };
-      if (current.name === 'files' || current.name === 'terminal') return current.backTo;
-      return current;
+      switch (backKind(current.name)) {
+        case 'sessions':
+          return { name: 'sessions' };
+        case 'backTo':
+          return current.name === 'files' || current.name === 'terminal' ? current.backTo : current;
+        case 'settingsReturn':
+          return settingsReturn;
+        default:
+          return current;
+      }
     });
-  }, []);
+  }, [settingsReturn]);
 
-  const canGoBack =
-    screen.name === 'chat' ||
-    screen.name === 'files' ||
-    screen.name === 'terminal' ||
-    screen.name === 'settings';
+  // Derived from the same table: a screen with no previous page never gets the
+  // gesture (and never gets the hardware-key handler) in the first place.
+  const canGoBack = backKind(screen.name) !== 'none';
+
+  // 边缘滑动返回只给 iOS。Android 的左边缘属于系统的「返回手势」，App 再去
+  // capture 就会和系统抢同一次滑动（系统先返回一次、我们再返回一次 = 连退两页），
+  // 而且 Android 本来就有系统返回手势和返回键 —— 后者已经接在同一条 `goBack` 上。
+  const swipeBackEnabled = Platform.OS === 'ios' && canGoBack;
 
   // Android hardware back: pop the same screens the swipe pops; on the session
   // list return `false` so the OS closes the app normally.
@@ -683,7 +702,7 @@ function Shell() {
             style={[styles.tabPane, { display: paneDisplay(tab === 'chat') }]}
           >
             {canGoBack ? (
-              <SwipeBack onBack={goBack} enabled>
+              <SwipeBack onBack={goBack} enabled={swipeBackEnabled}>
                 {renderPane()}
               </SwipeBack>
             ) : (
