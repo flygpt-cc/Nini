@@ -5556,6 +5556,333 @@ kbd {
   border-color: var(--text-faint);
 }
 
+/* ── 决策卡（`question` 工具，契约 §7）────────────────────────────────────
+   内联在对话流里，和 ToolCard 同层次：不是模态、没有遮罩、不抢焦点。卡片
+   只跟着「选项数」长高；答完变成浅色只读行，过期/别人答的用状态字区分。 */
+.question-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--indigo-line);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-permission);
+}
+
+.question-card.is-resolved {
+  border-color: var(--line);
+  background: var(--panel-2);
+  box-shadow: none;
+}
+
+.question-card.is-collapsed {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+  box-shadow: none;
+}
+
+.question-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.question-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--indigo);
+  color: var(--indigo-soft);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.question-eyebrow {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-muted);
+}
+
+.question-position {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.question-status {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.question-status.is-expired {
+  color: var(--text-faint);
+}
+
+.question-reason {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.question-status.is-other {
+  color: var(--warn);
+}
+
+.question-status.is-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--indigo-soft);
+}
+
+.question-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.question-item-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.question-tag {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--indigo-soft);
+  border: 1px solid var(--indigo-line);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+
+.question-text {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.question-multiple {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.question-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.question-option:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--bg-selected);
+}
+
+.question-option:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.question-option.is-selected {
+  border-color: var(--indigo);
+  background: var(--indigo-soft-bg);
+}
+
+.question-option.is-unanswered {
+  cursor: default;
+  border-style: dashed;
+  background: transparent;
+}
+
+.question-option:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.question-key {
+  flex: 0 0 auto;
+  min-width: 16px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--text-faint);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+}
+
+.question-option.is-selected .question-key {
+  color: var(--indigo-soft);
+  border-color: var(--indigo);
+}
+
+.question-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.question-label {
+  font-size: 12.5px;
+}
+
+.question-desc {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.question-check {
+  flex: 0 0 auto;
+  color: var(--indigo-soft);
+  font-size: 12px;
+}
+
+.question-own {
+  align-self: flex-start;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  padding: 5px 9px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.question-own:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--text-faint);
+}
+
+.question-own.has-value {
+  border-style: solid;
+  color: var(--text);
+}
+
+.question-own-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--indigo);
+  border-radius: 9px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.question-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.question-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: var(--err-soft);
+  border: 1px solid var(--err-line);
+}
+
+.question-error-text {
+  flex: 1 1 220px;
+  font-size: 11.5px;
+  color: var(--err);
+}
+
+.question-hint {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+/* 输入坞上方的重开入口：不是浮球（不遮消息），是坞里的一行。 */
+.question-reopen {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 7px 11px;
+  border: 1px solid var(--indigo-line);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.question-reopen:hover {
+  border-color: var(--indigo);
+  background: var(--bg-selected);
+}
+
+.question-reopen-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--indigo);
+  color: var(--indigo-soft);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.question-reopen-text {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.question-reopen-hint {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+
 /* §23: approvals the service served from a granted scope. They fold into one
    quiet, borderless row per (turn, tool) — never a toast, never one row per
    event. Clicking a row reveals the last few timestamps + scopes. */
@@ -11656,6 +11983,37 @@ button.context-chip[aria-expanded='true'] {
 
   .shell[data-narrow] .tool-body {
     padding: 12px;
+  }
+
+  /* 决策卡（窄屏）：与 App 的气泡/卡片同圆角 16，选项行做成 44px 触控高度，
+     数字键提示隐藏（手机没有键盘），自己输入框更高一点。 */
+  .shell[data-narrow] .question-card {
+    border-radius: 16px;
+    padding: 12px;
+  }
+
+  .shell[data-narrow] .question-option {
+    border-radius: 12px;
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .shell[data-narrow] .question-key {
+    display: none;
+  }
+
+  .shell[data-narrow] .question-hint {
+    display: none;
+  }
+
+  .shell[data-narrow] .question-own-input {
+    min-height: 64px;
+    font-size: 14px;
+  }
+
+  .shell[data-narrow] .question-actions .btn,
+  .shell[data-narrow] .question-reopen {
+    min-height: 44px;
   }
 
   /* ------------------------------------------------ 连接配对（App ConnectScreen） */

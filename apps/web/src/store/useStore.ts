@@ -60,6 +60,14 @@ import {
 } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
 import {
+  classifyQuestionError,
+  hasQuestionCapability,
+  mergePendingQuestions,
+  parseQuestionList,
+  parseQuestionSubmit,
+  resolveQuestion,
+} from '../lib/question';
+import {
   createProjectFailureCopy,
   createProjectValue,
   hasProjectsCapability,
@@ -341,6 +349,11 @@ export interface WebStore extends DataState {
   booted: boolean;
   /** Page visibility. `false` means: no WS, no timers, no new requests. */
   visible: boolean;
+  /**
+   * 决策卡的「重开入口」→ 内联卡片的一条指令：每点一次重开，`tick` +1，卡片
+   * 收到新 tick 就展开自己并滚到视野里。只放 UI 意图，不放任何卡片内容。
+   */
+  questionExpand: { id: string; tick: number } | null;
   /** Session list paging: first page is 30 rows, older pages load on scroll. */
   sessionHasMore: boolean;
   /**
@@ -911,6 +924,18 @@ export interface WebStore extends DataState {
     decision: Decision,
     options?: { scope?: PermissionScope; tool?: string },
   ): Promise<void>;
+  /**
+   * `POST /api/questions/{id}` —— 决策卡的提交（契约 §3）。
+   *
+   * `answers` 逐题：`answers[i]` = 第 i 题选中的 label 列表，空数组 = 没答。
+   * 响应里的 `answers` 才是真相（幂等 / 先到先得），所以**用它落地**，而不是
+   * 乐观地拿自己发出去的那一份渲染。失败保留选择：只写 `error`，不动草稿。
+   */
+  submitQuestion(id: string, answers: string[][]): Promise<void>;
+  /** `GET /api/questions?session=` —— 刷新时补齐 reload 前就待答的卡。 */
+  refreshQuestions(sessionId: string): Promise<void>;
+  /** 重开入口：把某个待答卡展开并滚到视野里（`tick` 每点一次 +1）。 */
+  expandQuestion(id: string): void;
 
   handleEvent(event: NiniEvent): void;
   resync(): Promise<void>;
@@ -1028,6 +1053,7 @@ const emptyData: Omit<DataState, 'lastSeq' | 'scope'> = {
   parts: {},
   partById: {},
   permissions: [],
+  questions: [],
   policyNotices: [],
   turnPermissionCount: {},
   turnKey: {},
@@ -1582,6 +1608,7 @@ function dataStateOf(state: WebStore): DataState {
     parts: state.parts,
     partById: state.partById,
     permissions: state.permissions,
+    questions: state.questions,
     policyNotices: state.policyNotices,
     turnPermissionCount: state.turnPermissionCount,
     turnKey: state.turnKey,
@@ -1748,6 +1775,11 @@ export const useStore = create<WebStore>()((set, get) => {
   let visibilityWatching = false;
   /** One `GET /api/shell/jobs` per session at a time (three triggers overlap). */
   const jobsInFlight = new Set<string>();
+  /**
+   * 决策卡的 `GET /api/questions?session=` 单飞：切会话 / 重连 / 首帧可能同时
+   * 触发，一条会话只允许一个读在飞（与 `jobsInFlight` 同一个理由）。
+   */
+  const questionReadsInFlight = new Set<string>();
   /** Last `turn.finished` seq that refreshed jobs, so a replay cannot refetch. */
   const jobTurnSeen = new Map<string, number>();
   /**
@@ -3462,6 +3494,7 @@ export const useStore = create<WebStore>()((set, get) => {
       stream: null,
       status: 'connecting',
       booted: false,
+      questionExpand: null,
       // A connect always reflects the real page state: a console restored into a
       // hidden tab must not open a socket it would immediately suspend.
       visible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
@@ -3781,6 +3814,7 @@ export const useStore = create<WebStore>()((set, get) => {
     status: 'idle',
     switchTarget: null,
     booted: false,
+    questionExpand: null,
     visible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
     sessionHasMore: false,
     sessionCursor: null,
@@ -6258,6 +6292,77 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
+    submitQuestion: async (id, answers) => {
+      const transport = get().transport;
+      if (!transport) return;
+      set((state) => ({
+        questions: state.questions.map((entry) =>
+          entry.request.id === id
+            ? { ...entry, submitting: true, error: undefined }
+            : entry,
+        ),
+      }));
+      try {
+        // 契约 §3：`{answers, by}`。`by` 是「谁答的」，Web 端固定 `web`；CLI /
+        // 手机端各报各的，已答的卡片据此显示「已在其它设备回答」。
+        const raw = await transport.transport.request<unknown>(
+          'POST',
+          `/api/questions/${encodeURIComponent(id)}`,
+          { answers, by: 'web' },
+        );
+        if (get().transport !== transport) return;
+        // 服务端返回的 `answers` 才是真相（幂等、先到先得）：别人先答了，这里
+        // 拿到的就是别人那一份；绝不能拿自己刚发出去的那份去渲染。
+        const resolution = parseQuestionSubmit(raw, id);
+        set((state) => ({
+          questions: resolution
+            ? resolveQuestion(state.questions, id, resolution)
+            : state.questions.map((entry) =>
+                entry.request.id === id ? { ...entry, submitting: false } : entry,
+              ),
+        }));
+      } catch (error) {
+        if (get().transport !== transport) return;
+        const failure = classifyQuestionError(error);
+        // 失败**保留选择**：只挂一条可读错误，草稿在卡片自己的状态机里没动过。
+        set((state) => ({
+          questions: state.questions.map((entry) =>
+            entry.request.id === id ? { ...entry, submitting: false, error: failure } : entry,
+          ),
+        }));
+      }
+    },
+
+    refreshQuestions: async (sessionId) => {
+      const transport = get().transport;
+      if (!transport || !sessionId) return;
+      // 能力位缺席（老 daemon）时一个请求都不发：老服务没有这条路由，也不该
+      // 在它的 console 里出现任何决策卡 UI（契约 §4）。
+      if (!hasQuestionCapability(get().server?.capabilities)) return;
+      if (questionReadsInFlight.has(sessionId)) return;
+      questionReadsInFlight.add(sessionId);
+      try {
+        const raw = await transport.transport.request<unknown>(
+          'GET',
+          `/api/questions?session=${encodeURIComponent(sessionId)}`,
+        );
+        if (get().transport !== transport) return;
+        set((state) => ({
+          questions: mergePendingQuestions(state.questions, parseQuestionList(raw)),
+        }));
+      } catch {
+        // Silent: the card layer is additive. The `question.requested` frame
+        // (and the next session switch) still deliver what is pending.
+      } finally {
+        questionReadsInFlight.delete(sessionId);
+      }
+    },
+
+    expandQuestion: (id) => {
+      const current = get().questionExpand;
+      set({ questionExpand: { id, tick: (current?.tick ?? 0) + 1 } });
+    },
+
     handleEvent: (event) => {
       // §11.1 P0 影子数据层（片 6）：把**同一批**帧喂给影子层。默认关闭 ——
       // 开关未开时这里是一次 `if` 判断，不开库、不订阅、不排队；任何异常都在
@@ -6360,6 +6465,7 @@ export const useStore = create<WebStore>()((set, get) => {
         partById: {},
         historyLoaded: {},
         permissions: [],
+        questions: [],
         policyNotices: [],
         turnKey: {},
         queues: {},

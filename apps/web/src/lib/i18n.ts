@@ -339,6 +339,135 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '关闭不会替你决定；请求仍在等待。',
     en: 'Closing does not decide; the request is still waiting.',
   },
+  /* ── 决策卡（`question` 工具）。契约 §7：内联卡片 + 「N 个问题待回答」重开入口。 */
+  'question.aria': {
+    zh: '待回答的问题',
+    en: 'Questions waiting for you',
+  },
+  'question.eyebrow': {
+    zh: '需要你的选择',
+    en: 'Your call',
+  },
+  'question.queue': {
+    zh: '第 {index}/{total} 个问题',
+    en: 'Question {index} of {total}',
+  },
+  'question.multiple': {
+    zh: '可多选',
+    en: 'Select any',
+  },
+  'question.own.add': {
+    zh: '自己输入',
+    en: 'Type my own',
+  },
+  'question.own.placeholder': {
+    zh: '直接写答案，Enter 提交，Shift+Enter 换行',
+    en: 'Type an answer — Enter submits, Shift+Enter adds a line',
+  },
+  'question.own.value': {
+    zh: '自己输入',
+    en: 'Your answer',
+  },
+  'question.confirm': {
+    zh: '确认',
+    en: 'Confirm',
+  },
+  'question.submitAll': {
+    zh: '提交全部',
+    en: 'Submit all',
+  },
+  'question.submitting': {
+    zh: '提交中…',
+    en: 'Submitting…',
+  },
+  'question.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
+  'question.unanswered': {
+    zh: '未回答',
+    en: 'Unanswered',
+  },
+  'question.answered': {
+    zh: '已回答',
+    en: 'Answered',
+  },
+  'question.answeredBy': {
+    zh: '已在其它设备回答（{by}）',
+    en: 'Answered on another device ({by})',
+  },
+  'question.expired': {
+    zh: '已过期',
+    en: 'Expired',
+  },
+  'question.reason.aborted': {
+    zh: '回合已中止，没有人回答',
+    en: 'The turn was aborted before anyone answered',
+  },
+  'question.reason.loop': {
+    zh: '无人值守循环里跳过',
+    en: 'Skipped in an unattended loop',
+  },
+  'question.reason.noChannel': {
+    zh: '没有人可以回答（子代理 / 无人值守）',
+    en: 'No one could answer (subagent / unattended)',
+  },
+  'question.reason.restart': {
+    zh: '服务重启，这张卡已过期',
+    en: 'The daemon restarted; this card expired',
+  },
+  'question.reason.timeout': {
+    zh: '超过等待时间，自动跳过',
+    en: 'Timed out and skipped automatically',
+  },
+  'question.by.cli': {
+    zh: 'CLI',
+    en: 'CLI',
+  },
+  'question.by.web': {
+    zh: '网页',
+    en: 'web',
+  },
+  'question.by.mobile': {
+    zh: '手机',
+    en: 'phone',
+  },
+  'question.by.system': {
+    zh: '系统',
+    en: 'system',
+  },
+  'question.reopen': {
+    zh: '{n} 个问题待回答',
+    en: '{n} question(s) waiting',
+  },
+  'question.reopen.hint': {
+    zh: '点这里回到卡片',
+    en: 'Jump back to the card',
+  },
+  'question.collapsed': {
+    zh: '已收起 · 点此展开',
+    en: 'Collapsed · click to expand',
+  },
+  'question.error.unknown': {
+    zh: '这个问题已经不在等待了（可能已过期或被处理）。可以重试。',
+    en: 'This question is no longer pending (expired or already handled). You can retry.',
+  },
+  'question.error.badAnswers': {
+    zh: '答案格式不被接受，请重新选择后重试。',
+    en: 'The answers were rejected; pick again and retry.',
+  },
+  'question.error.network': {
+    zh: '提交失败：连不上服务（{message}）。选择已保留，可以重试。',
+    en: 'Submit failed: the daemon is unreachable ({message}). Your choices are kept — retry.',
+  },
+  'question.error.other': {
+    zh: '提交失败：{message}。选择已保留，可以重试。',
+    en: 'Submit failed: {message}. Your choices are kept — retry.',
+  },
+  'question.hint': {
+    zh: '数字键 1–9 选择，Esc 收起（不会提交）',
+    en: 'Number keys 1–9 pick, Esc collapses (never submits)',
+  },
   'error.unauthorized.title': {
     zh: '连接被拒绝',
     en: 'Connection refused',

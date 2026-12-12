@@ -391,6 +391,78 @@ export interface PermissionEntry {
 /** Contract §23 approval lifetime. */
 export type PermissionScope = 'once' | 'turn' | 'session';
 
+/* ---------------------------------------------------------- decision cards */
+
+/**
+ * 决策卡（`question` 工具）冻结契约 v1 —— 见 `docs/question-card.md` 的口径：
+ * 模型用 `question` 向用户提问（「选哪个方案」），用户在对话流里的**内联卡片**
+ * 上作答，答案再回到模型。
+ *
+ * 这不是权限：审批问的是「能不能执行」，决策卡问的是「你要哪一个」。所以它
+ * 没有 scope、没有 allow/deny，答案是一串 label（外加用户手打的自由文本）。
+ */
+export interface QuestionOption {
+  label: string;
+  description: string;
+}
+
+export interface QuestionItem {
+  question: string;
+  /** 极短标签（契约 ≤30 字符），卡片上做小标题。 */
+  header: string;
+  options: QuestionOption[];
+  /** true = checkbox + 确认；false = 点击即选中。 */
+  multiple: boolean;
+}
+
+export interface QuestionRequest {
+  /** `qst_<rand>` */
+  id: string;
+  session: string;
+  /** 产生这次提问的 tool 调用（`call_…`）；老 daemon 可能给 null。 */
+  tool_call_id: string | null;
+  created_at: string;
+  expires_at: string | null;
+  questions: QuestionItem[];
+}
+
+/** 谁答的 —— 三端一致（契约 §2）。 */
+export type QuestionBy = 'cli' | 'web' | 'mobile' | 'system';
+
+/** 没人答时为什么（契约 §5）：超时 / 无通道 / 中断 / 重启 / loop。 */
+export type QuestionReason = 'timeout' | 'no_channel' | 'aborted' | 'restart' | 'loop';
+
+/**
+ * 一次提问的结局。`answers` 逐题：`answers[i]` = 第 i 题选中的 label 列表；
+ * 空数组 = 这题没答；用户手打的文本由客户端原样 append 进该题数组。
+ */
+export interface QuestionResolution {
+  answers: string[][];
+  by: QuestionBy;
+  /** `expired` = 没人答（超时 / daemon 重启）；`resolved` = 有人答了。 */
+  status: 'resolved' | 'expired';
+  reason?: QuestionReason;
+}
+
+/** 一个待答 / 已答的决策卡。 */
+export interface QuestionEntry {
+  request: QuestionRequest;
+  /** 缺席 = 仍待回答。 */
+  resolution?: QuestionResolution;
+  /** `POST /api/questions/{id}` 在途。 */
+  submitting?: boolean;
+  /** 上一次提交失败：保留选择，给可读文案 + 重试。 */
+  error?: QuestionError;
+}
+
+export interface QuestionError {
+  /** 服务端 `code`（`unknown_question` / `bad_answers`），网络失败为空。 */
+  code: string;
+  /** 原始 message（debug / 兜底文案用）。 */
+  message: string;
+  kind: 'unknown' | 'bad_answers' | 'network' | 'other';
+}
+
 /**
  * One aggregated policy approval (contract §23). The service resolves every
  * tool call inside a granted scope with `permission.resolved{by:"policy"}`; the
