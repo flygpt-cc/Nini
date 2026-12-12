@@ -46,6 +46,7 @@ from typing import Any
 
 from nini_cli import loop_ui
 from nini_cli.i18n import error_title, t
+from nini_cli.questions import QuestionEntry
 from nini_cli.retention import (
     RETENTION_DEFAULT_MONTHS,
     RetentionValue,
@@ -264,6 +265,11 @@ class TuiStore:
         self.parts: dict[str, PartData] = {}
         self.part_order: dict[str, list[str]] = {}
         self.permissions: list[PermissionEntry] = []
+        #: Contract §40: decision cards, in arrival order. The first unresolved
+        #: one is what the card widget shows; ``questions_enabled`` is the
+        #: `/api/info.capabilities` gate — an older daemon never gets one.
+        self.questions: list[QuestionEntry] = []
+        self.questions_enabled: bool = False
         self.tokens: dict = {"input_tokens": 0, "output_tokens": 0}
         self.turn_started: bool = False
         self._local_seq: int = 0
@@ -842,6 +848,51 @@ class TuiStore:
             if not entry.decision:
                 return entry
         return None
+
+    # -------------------------------------------------------------- questions
+    def pending_questions(self) -> list[QuestionEntry]:
+        """Every unresolved card, oldest first (arrival order = queue order)."""
+
+        return [entry for entry in self.questions if not entry.resolved]
+
+    def pending_question(self) -> QuestionEntry | None:
+        """The card to show now — §7: the earliest pending one first."""
+
+        pending = self.pending_questions()
+        return pending[0] if pending else None
+
+    def pending_question_position(self) -> tuple[int, int]:
+        """``(index, total)`` for the title's ``(2/2)`` counter.
+
+        The rank is the arrival order of the *batch*: answering the first of two
+        leaves the second showing ``2/2`` (it is still the last of that batch),
+        not ``1/1``.
+        """
+
+        pending = self.pending_questions()
+        if not pending:
+            return (0, 0)
+        total = max(entry.queued for entry in pending)
+        return (pending[0].queued - 1, total)
+
+    def resolve_question(
+        self,
+        request_id: str,
+        answers: list[list[str]],
+        *,
+        by: str = "cli",
+        reason: str | None = None,
+    ) -> bool:
+        """Mark one card answered locally (server truth still comes from events)."""
+
+        entry = next((item for item in self.questions if item.id == request_id), None)
+        if entry is None or entry.resolved:
+            return False
+        entry.answers = [list(item) for item in answers]
+        entry.by = by
+        entry.reason = reason
+        self._trim_questions()
+        return True
 
     def model_name(self) -> str:
         session = self.active
@@ -1588,6 +1639,44 @@ class TuiStore:
             self._trim_permissions()
             return Change(permissions_changed=True)
 
+        if kind == "question.requested":
+            # §4: an older daemon never advertises `questions`; if an event still
+            # arrives it is an *unknown* event, never an error and never a card.
+            if not self.questions_enabled:
+                return Change()
+            request = _as_dict(data.get("request")) or data
+            rid = _str(request.get("id"))
+            if not rid or any(entry.id == rid for entry in self.questions):
+                return Change()
+            # Rank inside the batch: a lone request is 1/1 (no counter), the
+            # second of a queued pair is 2/2 even after the first is answered.
+            pending = self.pending_questions()
+            rank = (max(entry.queued for entry in pending) + 1) if pending else 1
+            self.questions.append(QuestionEntry(request=dict(request), queued=rank))
+            return Change(questions_changed=True)
+
+        if kind == "question.resolved":
+            if not self.questions_enabled:
+                return Change()
+            rid = _str(data.get("request_id"))
+            entry = next(
+                (item for item in self.questions if item.id == rid and not item.resolved),
+                None,
+            )
+            if entry is None:
+                return Change()
+            raw_answers = data.get("answers")
+            answers = [
+                [str(label) for label in item if isinstance(item, str)]
+                for item in (raw_answers if isinstance(raw_answers, list) else [])
+                if isinstance(item, list)
+            ]
+            entry.answers = answers or [[] for _ in entry.prompts]
+            entry.by = _str(data.get("by")) or None
+            entry.reason = _str(data.get("reason")) or None
+            self._trim_questions()
+            return Change(questions_changed=True)
+
         if kind == "error":
             message = _str(data.get("message")) or t("tui.unknownError")
             code = _str(data.get("code"))
@@ -1929,6 +2018,13 @@ class TuiStore:
         pending = [entry for entry in self.permissions if not entry.decision]
         decided = [entry for entry in self.permissions if entry.decision][-8:]
         self.permissions = pending + decided
+
+    def _trim_questions(self) -> None:
+        """Bound the answered cards kept for the transcript (pending never dropped)."""
+
+        pending = [entry for entry in self.questions if not entry.resolved]
+        answered = [entry for entry in self.questions if entry.resolved][-8:]
+        self.questions = pending + answered
 
     # ------------------------------------------------------- background `!cmd`
     def begin_shell_job(

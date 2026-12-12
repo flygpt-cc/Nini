@@ -259,6 +259,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.focus.chat": ("对话", "chat"),
     "tui.focus.sessions": ("会话", "sessions"),
     "tui.focus.approval": ("审批", "approval"),
+    "tui.focus.question": ("回答问题", "question"),
     "tui.hover.open": ("↗ 点击打开", "↗ click to open"),
     "tui.hover.expand": ("↗ 点击展开", "↗ click to expand"),
     "tui.hover.select": ("↗ 点击选择", "↗ click to select"),
@@ -1173,6 +1174,46 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.permission.unrecognised": (
         "无法识别的回答 {choice} —— 按拒绝处理",
         "unrecognised answer {choice} — treating it as no",
+    ),
+    # ----------------------------------------------------------- CLI: question
+    # Decision cards (contract §40). A question is *not* an approval: picking an
+    # option is the answer itself, and Esc only collapses the card.
+    "cli.question.unattended": (
+        "本题未回答，原因：无人值守",
+        "Not answered: nobody is there to answer",
+    ),
+    "cli.question.untitled": ("问题", "question"),
+    "cli.question.custom": ("自己输入", "Type my own answer"),
+    "cli.question.skipped": ("未作答", "Unanswered"),
+    "cli.question.summary": ("确认答案", "Confirm these answers"),
+    "cli.question.summaryRow": ("{number}. {header}：{answer}", "{number}. {header}: {answer}"),
+    "cli.question.summaryHint": (
+        "Enter 提交 · 数字回到该题 · Esc 收起（不提交）",
+        "Enter submits · a number reopens that question · Esc collapses (nothing sent)",
+    ),
+    "cli.question.hint.single": (
+        "数字键 / ↑↓+空格 选择 · 选中即提交 · Esc 收起（不提交）",
+        "Numbers or ↑↓+Space pick · picking submits · Esc collapses (nothing sent)",
+    ),
+    "cli.question.hint.multi": (
+        "数字键切换 · Enter 确认 · Tab 换题 · Esc 收起（不提交）",
+        "Numbers toggle · Enter confirms · Tab switches · Esc collapses (nothing sent)",
+    ),
+    "cli.question.prompt": (
+        "选择（多个用逗号；直接输入文字即自定答案；留空跳过）",
+        "Choose (comma for several, type text for your own answer, empty to skip)",
+    ),
+    "cli.question.collapsed": (
+        "? {count} 个问题待回答 · {key} 重开",
+        "? {count} question(s) waiting · {key} to reopen",
+    ),
+    "cli.question.deliveryFailed": (
+        "决策卡提交失败：{detail}",
+        "Could not send the answer: {detail}",
+    ),
+    "cli.question.resolved": (
+        "问题已由 {by} 回答",
+        "Question answered by {by}",
     ),
     "cli.turn.resync": (
         "事件日志已被裁剪，正在用快照重建",

@@ -419,6 +419,8 @@ class Change:
     structural: bool = False
     sessions_changed: bool = False
     permissions_changed: bool = False
+    #: Contract §40: a decision card arrived / was resolved.
+    questions_changed: bool = False
     usage_changed: bool = False
     resync: bool = False
     #: A policy approval was folded: the transcript's summary block must re-render.
@@ -438,6 +440,7 @@ class Change:
         self.structural = self.structural or other.structural
         self.sessions_changed = self.sessions_changed or other.sessions_changed
         self.permissions_changed = self.permissions_changed or other.permissions_changed
+        self.questions_changed = self.questions_changed or other.questions_changed
         self.usage_changed = self.usage_changed or other.usage_changed
         self.resync = self.resync or other.resync
         self.policy_changed = self.policy_changed or other.policy_changed
@@ -455,6 +458,7 @@ class Change:
             or self.structural
             or self.sessions_changed
             or self.permissions_changed
+            or self.questions_changed
             or self.usage_changed
             or self.resync
             or self.policy_changed

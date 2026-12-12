@@ -19,7 +19,7 @@ import contextlib
 import inspect
 import logging
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -94,6 +94,14 @@ class TuiClient(Protocol):
     async def resolve_permission(
         self, request_id: str, decision: str, *, scope: str = "once"
     ) -> None: ...
+
+    #: Contract §40 decision cards: one POST per answered request. Gated on the
+    #: `questions` capability bit — an older daemon never sees this call.
+    async def resolve_question(
+        self, request_id: str, answers: Sequence[Sequence[str]], *, by: str = "cli"
+    ) -> dict[str, Any]: ...
+
+    async def list_questions(self, session_id: str) -> list[dict[str, Any]]: ...
 
     async def relay_status(self) -> dict[str, Any]: ...
 
@@ -526,6 +534,35 @@ class NiniClientAdapter:
         # `scope` is contract §23: once / turn / session.
         self.requests.add("permission")
         await self._client.resolve_permission(request_id, decision, scope=scope)
+
+    async def resolve_question(
+        self, request_id: str, answers: Sequence[Sequence[str]], *, by: str = "cli"
+    ) -> dict[str, Any]:
+        """``POST /api/questions/{id} {"answers", "by"}`` (contract §40).
+
+        The SDK has no typed call yet, so the frozen route is spoken directly —
+        same token, same error handling as every other REST call. Idempotent,
+        first-writer-wins: a second POST returns the stored answers, not a 409.
+        """
+
+        self.requests.add("question")
+        body = {"answers": [list(item) for item in answers], "by": by}
+        data = await self._client._request(  # noqa: SLF001
+            "POST", f"/api/questions/{_seg(request_id)}", json_body=body
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def list_questions(self, session_id: str) -> list[dict[str, Any]]:
+        """``GET /api/questions?session=`` — pending only, oldest first (§3)."""
+
+        self.requests.add("questions")
+        data = await self._client._request(  # noqa: SLF001
+            "GET", "/api/questions", params={"session": session_id}
+        )
+        items = data.get("questions") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
 
     async def relay_status(self) -> dict[str, Any]:
         """``/api/relay/status`` is not on the SDK surface yet (read-only GET)."""

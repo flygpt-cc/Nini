@@ -17,6 +17,7 @@ from nini_cli.config import Config
 from nini_cli.events import EventPrinter
 from nini_cli.i18n import t
 from nini_cli.permissions import DEFAULT_PROMPT_TIMEOUT, PermissionBroker
+from nini_cli.questions import QuestionBroker
 from nini_cli.roots import ensure_root_registered
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
 from nini_cli.turn import run_turn, with_interrupt_guard
@@ -157,8 +158,20 @@ async def _run(
             timeout=permission_timeout,
             notice=printer.notice,
         )
+        # §40: a decision card is answered on the same stdin. Non-interactive
+        # (`--json`, piped stdin, `--yes`, CI) answers `no_channel` at once —
+        # the default notice is stderr, so `--json` stdout stays parseable.
+        questions = QuestionBroker(interactive=interactive, allow_all=yes)
         guarded = with_interrupt_guard(
-            lambda: run_turn(client, sid, prompt, printer, permissions=broker, timeout=timeout)
+            lambda: run_turn(
+                client,
+                sid,
+                prompt,
+                printer,
+                permissions=broker,
+                questions=questions,
+                timeout=timeout,
+            )
         )
         result = await guarded()
         printer.finish()
