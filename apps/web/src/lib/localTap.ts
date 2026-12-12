@@ -113,6 +113,14 @@ export interface LocalReadProvider {
    * list, and behaviour is the pre-T654 one.
    */
   writeSummaries?(rows: ReadonlyArray<Record<string, unknown>>): Promise<unknown>;
+  /**
+   * T727 — the **one** writer of `local_state: 'replicas'` (ADR §v2.1-2): the
+   * ids a *complete* `(host0, agent)` round trip did not list. Optional so a
+   * fake / older layer keeps working — without it nothing is ever marked a copy,
+   * which is the conservative direction (an over-stale `live`, never a wrongly
+   * demoted row). The layer itself refuses bodyless rows (§v2.1-4 I1).
+   */
+  markReplicas?(updates: ReadonlyArray<{ id: string; last_seen_at: string }>): Promise<unknown>;
   /** T654 — last local access stamp (retention clock). */
   touchSession?(sessionId: string, at?: string): Promise<unknown>;
   /** T654 — what the cache holds (`sessions` = sessions with a body). */

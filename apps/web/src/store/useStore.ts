@@ -36,7 +36,14 @@ import {
   type AgentRemoveOutcome,
 } from '../lib/agentAdd';
 import { hasAgentHistoryCapability } from '../lib/agentHistory';
-import { authUrlFromError, defaultAgentId, isMultiAgent, type AgentCatalogue } from '../lib/agents';
+import {
+  agentState,
+  authUrlFromError,
+  defaultAgentId,
+  isMultiAgent,
+  type AgentCatalogue,
+  type AgentInfo,
+} from '../lib/agents';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
@@ -64,6 +71,7 @@ import {
 } from '../lib/projects';
 import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
 import {
+  CORE_TRANSPORT,
   defaultAgentFilter,
   effectiveAgentFilter,
   isAgentGone,
@@ -1950,6 +1958,184 @@ export const useStore = create<WebStore>()((set, get) => {
       throw error;
     }
   };
+
+  /* ------------------------------------------- T727: `replicas` scope reconcile */
+
+  /**
+   * The ids the **current** scope round trip has seen, across pages: a first
+   * page starts it over, each later page unions into it (§v2.1-2). `null` = no
+   * round trip in progress (`?agent=` is null, or a filter/transport moved).
+   */
+  let scopeSeen: { agentId: string; ids: Set<string> } | null = null;
+
+  /**
+   * T727 (§v2.2 ③) — can this daemon's wire `has_more` be trusted for **this**
+   * scope?
+   *
+   * Only the registry path (`agents.multi`) guarantees `runtime.page_sessions`:
+   * there `has_more` is the pager's truth (a keyset cursor, or a widened union
+   * that says whether *the union* is exhausted). The non-registry `else` branch
+   * hard-codes `has_more=False` and truncates the list to `size`, so a `false`
+   * there means "this is all I was asked for", never "this is all there is".
+   *
+   * `capabilities` not loaded yet (`undefined`) ⇒ `isMultiAgent` is false ⇒
+   * untrusted ⇒ the round trip cannot prove completeness. Conservative: a
+   * missing capability costs a demotion, a wrong one costs the user's rows.
+   */
+  function hasTrustedPager(
+    capabilities: unknown,
+    agentId: string,
+    catalogue: AgentCatalogue | null,
+  ): boolean {
+    if (!isMultiAgent(capabilities)) return false;
+    return (catalogue?.items ?? []).some((item) => item.id === agentId);
+  }
+
+  /**
+   * T727 (§v2.2 三) — does this page prove the **scope round trip** is whole?
+   *
+   * The four conditions, each one a concrete wrong answer the ADR measured:
+   *
+   *   ① `agentState === 'running'` — a sleeping agent answers an empty page with
+   *      `has_more=false` (the service wakes it first, but a failed wake still
+   *      returns 200), which would demote the entire scope the moment it naps;
+   *   ② `page.hasMore === false` — the **raw wire** field, never
+   *      `sessionPageState().hasMore` (that one folds `page.length > 30` into
+   *      `false`, i.e. it reports "done" exactly when the union was *not*
+   *      exhausted but this agent's rows all happened to be in the window);
+   *   ③ a trusted pager, or — for a v1 adapter that truncates to `size` — a page
+   *      that is not even full (`< SESSION_PAGE`): "exactly full" cannot be
+   *      distinguished from "was cut", so it is never complete;
+   *   ④ `page.pinned !== undefined` — a failed pin lookup omits the key, and a
+   *      pinned session outside `items` would then look vanished.
+   *
+   * The ids themselves are accumulated by `reconcilePageScope` (`seen` is the
+   * union over the whole round trip, §v2.1-2), not read from one page.
+   */
+  function scopeRoundTripComplete(args: {
+    agent: AgentInfo | null;
+    page: SessionsPage;
+    capabilities: unknown;
+    catalogue: AgentCatalogue | null;
+    scopeAgent: string;
+  }): boolean {
+    const { agent, page, capabilities, catalogue, scopeAgent } = args;
+    return (
+      agentState(agent) === 'running' &&
+      page.hasMore === false &&
+      (hasTrustedPager(capabilities, scopeAgent, catalogue) ? true : page.length < SESSION_PAGE) &&
+      page.pinned !== undefined
+    );
+  }
+
+  /**
+   * T727 (§v2.1-2) — **the only place a local row becomes `replicas`.**
+   *
+   * Everything that is local for this agent and not in `seen` is a row the
+   * authority no longer lists. The layer keeps the last word on I1 (a bodyless
+   * row stays `live`), because only it can count bytes.
+   *
+   * Reading the rows from the database (not from `state.sessions`) is
+   * deliberate: the list in memory is a view, the database is the copy — a row
+   * that exists locally but was never painted is exactly one we must not lose.
+   */
+  async function reconcileScopeCompletion(args: {
+    scope: { host: 'host0'; agentId: string };
+    seen: ReadonlySet<string>;
+  }): Promise<void> {
+    const provider = localRead();
+    const mark = provider?.markReplicas;
+    if (!provider || !mark) return;
+    let rows: ReadonlyArray<Record<string, unknown>>;
+    try {
+      rows = await provider.readSessions();
+    } catch (error) {
+      warnLocalOnce(provider, error);
+      return;
+    }
+    const lastSeenAt = new Date().toISOString();
+    const updates: Array<{ id: string; local_state: 'replicas'; last_seen_at: string }> = [];
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      // Scope key `(host0, agent)`: only this agent's rows. `doc.agent` is the
+      // profile id (`nini` on the stock install) — never the transport name.
+      if (row['agent'] !== args.scope.agentId) continue;
+      const id = typeof row['id'] === 'string' ? row['id'] : '';
+      if (!id || args.seen.has(id)) continue;
+      if (row['deleted'] === 1) continue;
+      updates.push({ id, local_state: 'replicas', last_seen_at: lastSeenAt });
+    }
+    if (updates.length === 0) return;
+    try {
+      await mark.call(provider, updates);
+    } catch (error) {
+      warnLocalOnce(provider, error);
+    }
+  }
+
+  /**
+   * T727 — after a list page landed: accumulate the ids this round trip saw,
+   * and if the round trip is now complete, demote everything local for the
+   * agent it did not list.
+   *
+   * Called from `refreshSessions` (`firstPage: true`) and `loadMoreSessions`
+   * (`firstPage: false`) and nowhere else. The guards, in order:
+   *
+   *   - `scopeAgent === null` — an "all agents" list only contains what the
+   *     router holds **online**, so its "complete" is a lie about offline
+   *     agents; never reconcile it (§v2.1-2);
+   *   - the transport is still the one the request ran on — a reconnect must not
+   *     apply an old answer;
+   *   - `scopedAgent(get()) === scopeAgent` (§v2.2 飞行中复核): `listScoped`
+   *     silently retries with `agent: null` when the agent disappeared, and that
+   *     response would otherwise demote the whole agent;
+   *   - the scope agent is a **non-core** catalogue row (§v2.1-1): a core
+   *     profile's rows are the engine's live rows, never a copy.
+   *
+   * `scopeSeen` is the scope's evidence, **accumulated across pages** and
+   * restarted by a first page (§v2.1-2: 「`seen` 只在同一 scope 内累积；换
+   * scope、或 `refreshSessions` 重拉第一页时重置」). A later page that finds no
+   * first page for its scope makes no claim at all — a partial union reported as
+   * whole is exactly the "page 2 demotes page 1" bug.
+   */
+  async function reconcilePageScope(args: {
+    scopeAgent: string | null;
+    page: SessionsPage;
+    transport: unknown;
+    firstPage: boolean;
+  }): Promise<void> {
+    const { scopeAgent, page, firstPage } = args;
+    const pageIds = [
+      ...page.items.map((row) => row.id),
+      ...(page.pinned ?? []).map((row) => row.id),
+    ];
+    if (!scopeAgent) {
+      scopeSeen = null;
+      return;
+    }
+    if (get().transport !== args.transport) return;
+    if (scopedAgent(get()) !== scopeAgent) return;
+    if (firstPage) {
+      scopeSeen = { agentId: scopeAgent, ids: new Set(pageIds) };
+    } else if (scopeSeen?.agentId === scopeAgent) {
+      for (const id of pageIds) scopeSeen.ids.add(id);
+    } else {
+      return;
+    }
+    const state = get();
+    const catalogue = state.agents;
+    const item = (catalogue?.items ?? []).find((row) => row.id === scopeAgent) ?? null;
+    if (!item || item.transport === CORE_TRANSPORT) return;
+    const complete = scopeRoundTripComplete({
+      agent: item,
+      page,
+      capabilities: state.server?.capabilities,
+      catalogue,
+      scopeAgent,
+    });
+    if (!complete) return;
+    await reconcileScopeCompletion({ scope: { host: 'host0', agentId: scopeAgent }, seen: scopeSeen.ids });
+  }
 
   /**
    * A filter changed (project or agent): drop the old filter's rows + keyset
@@ -4970,6 +5156,9 @@ export const useStore = create<WebStore>()((set, get) => {
       if (localRead()) await fillSessionsFromLocal();
       const transport = get().transport;
       if (!transport) return;
+      // T727: the `?agent=` this request will carry — captured **before** the
+      // await so the post-await check compares against the same scope.
+      const scopeAgent = scopedAgent(get());
       const listVersion = get().pinVersion;
       try {
         const sessions = await requests.run((signal) =>
@@ -5018,6 +5207,10 @@ export const useStore = create<WebStore>()((set, get) => {
         // and no transcript is pulled here. `selectSession` is the only trigger
         // for a body.
         await syncSummaryPage(sessions);
+        // T727: a complete round trip is also the evidence that decides which
+        // local rows of this agent are gone. Runs strictly after the summaries
+        // landed, so a row this page listed is already `live` when we look.
+        await reconcilePageScope({ scopeAgent, page: sessions, transport, firstPage: true });
         void get().refreshLocalSync();
       } catch (error) {
         if (isAbortError(error)) return;
@@ -5037,6 +5230,8 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!transport || !state.sessionHasMore || state.loadingMoreSessions || !state.visible)
         return;
       const cursor = state.sessionCursor;
+      // T727: same capture-before-await as `refreshSessions`.
+      const scopeAgent = scopedAgent(state);
       const listVersion = state.pinVersion;
       set({ loadingMoreSessions: true, sessionLoadError: null });
       try {
@@ -5080,6 +5275,10 @@ export const useStore = create<WebStore>()((set, get) => {
         // chains a second page here, which is why scrolling page 2 can never
         // pull page 3 on its own.
         await syncSummaryPage(page);
+        // T727: the last page is the other half of "the scope came back whole".
+        // `scopeRoundTripComplete` re-checks the raw wire `hasMore`, so a middle
+        // page (or one the service answered by looping) can never demote.
+        await reconcilePageScope({ scopeAgent, page, transport, firstPage: false });
       } catch (error) {
         if (isAbortError(error)) {
           set({ loadingMoreSessions: false });

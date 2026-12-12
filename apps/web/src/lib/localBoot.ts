@@ -690,6 +690,14 @@ function readSeam(layer: LocalWebLayer): LocalReadProvider {
     ...(typeof layer.writeSummaries === 'function'
       ? { writeSummaries: (rows: ReadonlyArray<Record<string, unknown>>) => layer.writeSummaries(rows) }
       : {}),
+    // T727: the one `replicas` writer. Guarded like the summary seam so an
+    // older package (no `local_state` surface) simply never promotes a copy.
+    ...(typeof layer.markReplicas === 'function'
+      ? {
+          markReplicas: (updates: ReadonlyArray<{ id: string; last_seen_at: string }>) =>
+            layer.markReplicas(updates),
+        }
+      : {}),
     ...(typeof layer.touchSession === 'function'
       ? { touchSession: (sessionId: string, at?: string) => layer.touchSession(sessionId, at) }
       : {}),

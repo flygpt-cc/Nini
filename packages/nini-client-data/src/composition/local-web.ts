@@ -361,6 +361,17 @@ export interface LocalWebLayer {
    */
   writeSummaries(rows: ReadonlyArray<Record<string, unknown>>): Promise<number>;
   /**
+   * T727 — the **only** writer of `local_state: 'replicas'` (ADR §v2.1-2).
+   *
+   * The console calls it exactly once per complete `(host0, agent)` scope round
+   * trip, with the ids that round trip did **not** list. I1 is enforced here
+   * (§v2.1-4): a row with no transcript stays `live` — `replicas` is for a copy
+   * whose whole value is its body. Returns how many rows actually moved.
+   */
+  markReplicas(
+    updates: ReadonlyArray<{ id: string; last_seen_at: string }>,
+  ): Promise<number>;
+  /**
    * T654 retention stamp: remember that this session was opened locally. The
    * stamp lives in `meta` (account-wide), so no event frame can erase it. A
    * failed write is advisory — the cache still works, one pass may just age it
@@ -763,7 +774,11 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     const view = opened.for(HOST0);
     const batches: Array<{ store: StoreName; rows: Record<string, unknown>[] }> = [];
 
-    const session = bundle.session ? [bundle.session] : [];
+    // T727 (§8.4): opening a session is seeing it — the row it back-fills is
+    // live, and saying so is what lets a `replicas` row it replaces come back.
+    const session = bundle.session
+      ? [{ ...bundle.session, local_state: 'live', last_seen_at: nowIso() }]
+      : [];
     const messages = [...(bundle.messages ?? [])];
     const parts = [...(bundle.parts ?? [])];
     if (session.length > 0) batches.push({ store: 'sessions', rows: session });
@@ -798,12 +813,22 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
    * documents (keyed by `id`); no messages/parts are created, and an older page
    * cannot roll back a newer local title (`updated_at` is the guard, the same
    * one `fillSessionsFromLocal` applies in the other direction).
+   *
+   * T727 (§8.4): the guard keeps the **content** from going backwards; it must
+   * not also freeze the **status**. A listed row is live — including when the
+   * server's `updated_at` did not move at all (a title-only edit elsewhere, a
+   * reconnect, an agent that came back online with identical rows). So the
+   * stamp is merged on top in both branches, and `put` receives the whole row:
+   * a status-only `put` would replace the document and wipe `title`/`agent`.
+   * The row is fetched with `engine.get` and re-put as `{...existing, ...stamp}`
+   * so the *older* content survives while the status flips.
    */
   async function writeSummaries(rows: ReadonlyArray<Record<string, unknown>>): Promise<number> {
     const opened = storage;
     const engine = query;
     if (!opened || !engine) return 0;
     const view = opened.for(HOST0);
+    const stamp = { local_state: 'live', last_seen_at: nowIso() };
     const docs: Record<string, unknown>[] = [];
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue;
@@ -812,8 +837,49 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
       const existing = engine.get('sessions', id);
       const next = typeof row.updated_at === 'string' ? row.updated_at : '';
       const current = typeof existing?.updated_at === 'string' ? existing.updated_at : '';
-      if (existing && current >= next) continue;
-      docs.push(row);
+      if (existing && current >= next) {
+        docs.push({ ...existing, ...stamp });
+      } else {
+        docs.push({ ...row, ...stamp });
+      }
+    }
+    if (docs.length === 0) return 0;
+    await view.put('sessions', docs);
+    engine.applyDocs('sessions', docs);
+    return docs.length;
+  }
+
+  /**
+   * T727 (§v2.1-2) — the **only** writer of `local_state: 'replicas'`.
+   *
+   * The caller (the console's `reconcileScopeCompletion`) has already proved
+   * that one `(host0, agent)` scope round trip was complete and that these ids
+   * were not in it. What is left is the invariant (§v2.1-4 I1):
+   *
+   *     replicas ⇒ has_body
+   *
+   * so a namesake row with **no transcript** is left alone — it is a normal
+   * `live` summary-only row, and marking it a copy would create the third state
+   * the ADR deleted (`replicas` + `bytes === 0`,永久豁免时间淘汰).
+   *
+   * Like `writeSummaries`, the write is the whole row (`{...existing, ...stamp}`):
+   * `put` replaces the document, so a status-only payload would drop the title.
+   */
+  async function markReplicas(
+    updates: ReadonlyArray<{ id: string; last_seen_at: string }>,
+  ): Promise<number> {
+    const opened = storage;
+    const engine = query;
+    if (!opened || !engine) return 0;
+    const view = opened.for(HOST0);
+    const withBody = new Set(bodyStats().map((stat) => stat.sessionId));
+    const docs: Record<string, unknown>[] = [];
+    for (const update of updates) {
+      const id = typeof update?.id === 'string' ? update.id : '';
+      if (!id || !withBody.has(id)) continue; // I1: never a bodyless replicas row
+      const existing = engine.get('sessions', id);
+      if (!existing || isTombstone(existing)) continue;
+      docs.push({ ...existing, local_state: 'replicas', last_seen_at: update.last_seen_at });
     }
     if (docs.length === 0) return 0;
     await view.put('sessions', docs);
@@ -1285,6 +1351,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
     readSession,
     writeSession,
     writeSummaries,
+    markReplicas,
     touchSession,
     syncStats,
     search,

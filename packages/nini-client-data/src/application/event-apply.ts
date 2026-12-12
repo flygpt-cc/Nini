@@ -495,7 +495,18 @@ export function projectEvent(input: ProjectionInput): Mutation[] {
       const session = record(data.session);
       const id = text(session?.id) ?? frameSession;
       if (!session || !id) return [];
-      return [put('sessions', id, { ...session, id })];
+      // T727 (§8.4): a frame is the strongest evidence that the session exists —
+      // the row is live, and the status is stamped on every live frame so a row
+      // that was `replicas` while the agent was away flips back the moment the
+      // agent speaks again.
+      return [
+        put('sessions', id, {
+          ...session,
+          id,
+          local_state: 'live',
+          last_seen_at: input.now,
+        }),
+      ];
     }
 
     case 'session.deleted': {
