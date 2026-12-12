@@ -27,16 +27,25 @@ import type { ServerInfo } from '@nini/sdk-ts';
 
 import { createClient, isRelayCode, type ConnectionConfig } from './connection';
 import type { FederatedHostSpec } from './federatedSearch';
+import { HOSTS_BACKUP_SUFFIX, HOST_SECRETS_KEY, HOSTS_STORAGE_KEY, HOSTS_CLIENT_STORAGE_KEY, hostsStorageKey } from './hostsStorage';
 import { t } from './i18n';
 import { currentWindowMode, type WindowMode } from './mode';
 
 /* ------------------------------------------------------------------ 常量 */
 
 export const HOST_LIMIT = 8;
-export const HOSTS_STORAGE_KEY = 'nini.web.hosts';
-export const HOSTS_CLIENT_STORAGE_KEY = 'nini.web.hosts.client';
-export const HOSTS_BACKUP_SUFFIX = '.bak';
-export const HOST_SECRETS_KEY = 'nini.web.hostSecrets';
+/**
+ * 存储键与 `hostsStorageKey()` 在 `hostsStorage.ts`（T686）：侧栏要在 boot 里数
+ * 条目，又不能静态 import 本模块，所以键单独放一个 boot 安全的小模块。这里
+ * 原样 re-export，`hosts.test.mjs` 与既有调用点一个字都不用改。
+ */
+export {
+  HOSTS_STORAGE_KEY,
+  HOSTS_CLIENT_STORAGE_KEY,
+  HOSTS_BACKUP_SUFFIX,
+  HOST_SECRETS_KEY,
+  hostsStorageKey,
+};
 
 /** `h_` + 8 hex。冻结向量见 `apps/web/scripts/hosts.test.mjs`（改算法即红）。 */
 export const HOST_ID_PATTERN = /^h_[0-9a-f]{8}$/;
@@ -244,11 +253,6 @@ export function browserHostsDeps(overrides: Partial<HostsDeps> = {}): HostsDeps 
     now: () => new Date(),
     ...overrides,
   };
-}
-
-/** 与 `mode.ts` 的窗口切分一致：host 窗口 / client 窗口各一张清单。 */
-export function hostsStorageKey(mode: WindowMode | null): string {
-  return mode === 'client' ? HOSTS_CLIENT_STORAGE_KEY : HOSTS_STORAGE_KEY;
 }
 
 function resolveMode(mode?: WindowMode | null): WindowMode | null {

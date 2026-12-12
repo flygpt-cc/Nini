@@ -11815,6 +11815,99 @@ button.context-chip[aria-expanded='true'] {
   align-self: flex-start;
 }
 
+/* ------------------------------------------- T686 打开一行：host 标识 + 只读预览
+ * 结果行右侧的「在 <host>」是这一行自己的主机（当前连接优先），点开时用它；
+ * 下方面板是那台主机用**自己的 client** 读到的快照（不是当前连接的数据）。
+ */
+.federated-item-host {
+  flex: 0 0 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--text-muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.federated-item[data-local="true"] .federated-item-host {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.federated-item[data-opening="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+.federated-preview {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.federated-preview-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.federated-preview-host {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  flex: 0 0 auto;
+}
+.federated-preview-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+.federated-preview-close {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+.federated-preview-note,
+.federated-preview-empty {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+.federated-preview-messages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.federated-preview-message {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.federated-preview-role {
+  flex: 0 0 auto;
+  min-width: 56px;
+  font-size: 11px;
+  color: var(--text-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.federated-preview-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
 /* --------------------------------------------------- insights (model flow)
  * 模型流速看板（`GET /api/insights/model`，T690 §3.8）。只消费既有品牌 token：
  * p50 = indigo，p90 = mint，p75 = text-faint 虚线，分位带 = indigo + opacity。

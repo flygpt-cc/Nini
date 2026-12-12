@@ -28,9 +28,15 @@ import {
   isFederated,
   runFederatedPage,
   skipWindowText,
+  type FederatedDisplayItem,
   type FederatedHostSpec,
   type FederatedView,
 } from '../lib/federatedSearch';
+import {
+  hitHostId,
+  openFederatedHit,
+  type SessionPreview,
+} from '../lib/federatedOpen';
 import { useStore } from '../store/useStore';
 
 const PAGE_LIMIT = 20;
@@ -56,6 +62,13 @@ export function FederatedSearchPage() {
   const [phase, setPhase] = useState<Phase>('idle');
   const [error, setError] = useState<string | null>(null);
   const [registry, setRegistry] = useState<RegistryView | null>(null);
+  /**
+   * T686 — 打开一条**非当前主机**的结果后的只读预览（当前主机的行不走这里，
+   * 仍由 `selectSession` 打开）。`hostId` 是这一行自己的主机，绝不取全局。
+   */
+  const [preview, setPreview] = useState<{ hostId: string; preview: SessionPreview } | null>(null);
+  /** 正在读快照的那一行（`hostId:sessionId`），只用于按钮禁用与「打开中」。 */
+  const [opening, setOpening] = useState<string | null>(null);
 
   const serverRef = useRef(server);
   serverRef.current = server;
@@ -116,7 +129,9 @@ export function FederatedSearchPage() {
     if (Array.isArray(injectedHosts) && injectedHosts.length >= 2) setFederatedHosts(injectedHosts);
   }, [hosts.length, setFederatedHosts]);
 
-  const configured = isFederated(hosts, registry?.currentHostId ?? null);
+  /** 当前连接的 hostId（不可表达时 null）；打开动作**只**用它判「就地」与否。 */
+  const currentHostId = registry?.currentHostId ?? null;
+  const configured = isFederated(hosts, currentHostId);
   const hostOrder = hosts.map((host) => host.hostId);
   const labelOf = new Map(hosts.map((host) => [host.hostId, host.label || host.hostId]));
   const labelFor = (hostId: string): string => labelOf.get(hostId) ?? hostId;
@@ -127,6 +142,8 @@ export function FederatedSearchPage() {
     setPhase('searching');
     setError(null);
     setView(null);
+    // 换一次查询就换一批行：上一次的只读预览不再属于任何一行。
+    setPreview(null);
     try {
       const page = await runFederatedPage(hosts, q, { limit: PAGE_LIMIT, budgetMs: PAGE_BUDGET_MS });
       setView(accumulateFederatedPage(emptyFederatedView(q, hostOrder), page, hostOrder));
@@ -134,6 +151,57 @@ export function FederatedSearchPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setPhase('error');
+    }
+  };
+
+  /**
+   * T686 — 打开一条结果。主机身份**只来自这一行**（`item.hostIds`）：
+   * 当前连接就地打开；其它主机用那台主机自己的 client 读快照，给出只读预览。
+   * 返回 `missing-host` / `no-host` / `failed` 时只报错，**不退回**当前连接。
+   */
+  const openHit = async (item: FederatedDisplayItem) => {
+    const key = `${hitHostId(item, { currentHostId, hostOrder }) ?? '?'}:${item.sessionId}`;
+    if (opening !== null) return;
+    setOpening(key);
+    setError(null);
+    try {
+      const outcome = await openFederatedHit({
+        hit: item,
+        currentHostId,
+        hostOrder,
+        hosts,
+        openLocal: (sessionId) => selectSession(sessionId),
+      });
+      switch (outcome.kind) {
+        case 'local':
+          // 当前主机：与改动前同一条路径（`selectSession`）。预览面板属于上一次的
+          // 其它主机，既然换到了当前连接，就把它收起来。
+          setPreview(null);
+          break;
+        case 'preview':
+          setPreview({ hostId: outcome.hostId, preview: outcome.preview });
+          break;
+        case 'no-host':
+          notify(t('search.federated.open.noHost'), 'error');
+          break;
+        case 'missing-host':
+          notify(
+            t('search.federated.open.missingHost', { host: labelFor(outcome.hostId) }),
+            'error',
+          );
+          break;
+        case 'failed':
+          notify(
+            t('search.federated.open.failed', {
+              host: labelFor(outcome.hostId),
+              reason: outcome.reason,
+            }),
+            'error',
+          );
+          break;
+      }
+    } finally {
+      setOpening(null);
     }
   };
 
@@ -259,25 +327,98 @@ export function FederatedSearchPage() {
                 {t('search.federated.empty')}
               </p>
             )}
-            {view.items.map((item) => (
-              <button
-                key={`${item.sessionId}:${item.messageId}`}
-                type="button"
-                className="federated-item"
-                data-testid="federated-item"
-                data-host-count={item.hostCount}
-                data-created-at={item.createdAt}
-                onClick={() => void selectSession(item.sessionId)}
-              >
-                <span className="federated-item-text">{item.snippet}</span>
-                {item.hostCount > 1 && (
-                  <span className="federated-badge" data-testid="federated-badge">
-                    {hostBadge(item.hostCount)}
+            {view.items.map((item) => {
+              // T686：这一行是哪台机的（`hostIds`）→ 点开时用哪台（当前连接优先）。
+              const hostIds = item.hostIds ?? [];
+              const target = hitHostId(item, { currentHostId, hostOrder });
+              const local = target !== null && target === currentHostId;
+              return (
+                <button
+                  key={`${item.sessionId}:${item.messageId}`}
+                  type="button"
+                  className="federated-item"
+                  data-testid="federated-item"
+                  data-host-count={item.hostCount}
+                  data-created-at={item.createdAt}
+                  data-host-id={target ?? ''}
+                  data-hosts={hostIds.join(',')}
+                  data-local={local ? 'true' : 'false'}
+                  data-opening={opening === `${target ?? '?'}:${item.sessionId}` ? 'true' : undefined}
+                  title={t('search.federated.open.title', {
+                    host: target === null ? '?' : labelFor(target),
+                  })}
+                  onClick={() => void openHit(item)}
+                >
+                  <span className="federated-item-text">{item.snippet}</span>
+                  <span
+                    className="federated-item-host"
+                    data-testid="federated-item-host"
+                    data-host={target ?? ''}
+                    title={hostIds.join(', ')}
+                  >
+                    {t('search.federated.open.hostBadge', {
+                      host: target === null ? '?' : labelFor(target),
+                    })}
                   </span>
-                )}
-              </button>
-            ))}
+                  {item.hostCount > 1 && (
+                    <span className="federated-badge" data-testid="federated-badge">
+                      {hostBadge(item.hostCount)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
+
+          {/* T686 — 非当前主机的**只读预览**：内容是这个会话在那台主机上的快照，
+              用那台主机自己的 client 读的（不是当前连接的 transport）。 */}
+          {preview && (
+            <section
+              className="federated-preview"
+              data-testid="federated-session-preview"
+              data-host={preview.hostId}
+              data-session-id={preview.preview.sessionId}
+            >
+              <header className="federated-preview-head">
+                <span className="federated-preview-host" data-testid="federated-preview-host">
+                  {t('search.federated.open.from', { host: labelFor(preview.hostId) })}
+                </span>
+                <strong className="federated-preview-title">{preview.preview.title}</strong>
+                <button
+                  type="button"
+                  className="icon-btn federated-preview-close"
+                  data-testid="federated-preview-close"
+                  aria-label={t('search.federated.open.close')}
+                  title={t('search.federated.open.close')}
+                  onClick={() => setPreview(null)}
+                >
+                  ×
+                </button>
+              </header>
+              <p className="federated-preview-note" data-testid="federated-preview-note">
+                {t('search.federated.open.readonly')}
+              </p>
+              {preview.preview.messages.length === 0 ? (
+                <p className="federated-preview-empty" data-testid="federated-preview-empty">
+                  {t('search.federated.open.empty')}
+                </p>
+              ) : (
+                <ol className="federated-preview-messages" data-testid="federated-preview-messages">
+                  {preview.preview.messages.map((message, index) => (
+                    <li
+                      key={`${message.role}-${index}`}
+                      className="federated-preview-message"
+                      data-testid="federated-preview-message"
+                      data-role={message.role}
+                    >
+                      <span className="federated-preview-role">{message.role}</span>
+                      <span className="federated-preview-text">{message.text}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          )}
 
           {view.hasMore && (
             <button

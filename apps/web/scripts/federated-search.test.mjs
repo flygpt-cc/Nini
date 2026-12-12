@@ -53,6 +53,8 @@ writeFileSync(
       },
       include: [
         path.join(webDir, 'src/lib/federatedSearch.ts'),
+        path.join(webDir, 'src/lib/federatedOpen.ts'),
+        path.join(webDir, 'src/lib/hostsStorage.ts'),
         path.join(webDir, 'src/lib/i18n.ts'),
       ],
     },
@@ -84,6 +86,12 @@ rewrite(path.join(buildDir, 'apps'));
 const federated = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/lib/federatedSearch.js')).href
 );
+const openLayer = await import(
+  pathToFileURL(path.join(buildDir, 'apps/web/src/lib/federatedOpen.js')).href
+);
+const storageLayer = await import(
+  pathToFileURL(path.join(buildDir, 'apps/web/src/lib/hostsStorage.js')).href
+);
 const i18n = await import(pathToFileURL(path.join(buildDir, 'apps/web/src/lib/i18n.js')).href);
 const sdk = await import(pathToFileURL(sdkOut).href);
 
@@ -99,6 +107,15 @@ const {
   hostBadge,
 } = federated;
 const { setLang } = i18n;
+const {
+  FEDERATED_ENTRY_MIN_HOSTS,
+  showsFederatedSidebarEntry,
+  hitHostIds,
+  hitHostId,
+  previewFromSnapshot,
+  openFederatedHit,
+} = openLayer;
+const { countStoredHosts, hostsStorageKey, HOSTS_STORAGE_KEY, HOSTS_CLIENT_STORAGE_KEY } = storageLayer;
 const { NiniApiError } = sdk;
 
 process.on('exit', () => {
@@ -391,5 +408,271 @@ test('both ends null says the whole range is missing, not 「最新 到 最新�
 
   const oneEn = skipWindowText({ host: 'mac-a', fromT: null, toT: 'T1' });
   assert.match(oneEn, /between the newest and T1/, 'one end known still reads as a range');
+  setLang('zh');
+});
+
+/* ======================================================================
+ * T686 — 侧栏入口（≥2 台）+ 按 host 打开（同一 id 不同 host 不串台）
+ * ====================================================================== */
+
+/** `NiniClient.snapshot` 的最小假实现：只记录被谁调、返回哪一版正文。 */
+class FakeSessionClient {
+  constructor(hostId, body) {
+    this.hostId = hostId;
+    this.body = body;
+    this.calls = [];
+    this.failWith = null;
+  }
+
+  async snapshot(sessionId, options) {
+    this.calls.push({ sessionId, options });
+    if (this.failWith) throw this.failWith;
+    return {
+      session: { id: sessionId, title: `${this.hostId} · ${sessionId}`, cwd: null, model: null, status: 'idle', created_at: micro(T(1)), updated_at: micro(T(2)) },
+      messages: [
+        { id: `${this.hostId}-m1`, session: sessionId, role: 'user', created_at: micro(T(1)), parts: [{ id: 'p1', message_id: `${this.hostId}-m1`, type: 'text', text: this.body }] },
+      ],
+      last_seq: 3,
+    };
+  }
+}
+
+/** 只声明 `searchRecent` 的假主机：用来证明「没有 snapshot 就不打开」。 */
+class SearchOnlyClient {
+  constructor(hostId) {
+    this.hostId = hostId;
+    this.calls = [];
+  }
+
+  async searchRecent(params) {
+    this.calls.push(params);
+    return { order: 'recent', items: [], hasMore: false, next: null, degraded: false, partial: false };
+  }
+}
+
+test('T686 ①: the sidebar entry needs ≥2 hosts; 0/1 host adds no DOM node at all', () => {
+  assert.equal(FEDERATED_ENTRY_MIN_HOSTS, 2);
+  for (const count of [0, 1, -1, 0.9, Number.NaN, Number.POSITIVE_INFINITY * 0]) {
+    assert.equal(
+      showsFederatedSidebarEntry(count),
+      false,
+      `hosts=${String(count)} must not render the entry`,
+    );
+  }
+  for (const count of [2, 3, 8]) {
+    assert.equal(showsFederatedSidebarEntry(count), true, `hosts=${count} renders the entry`);
+  }
+
+  // 源码级钉「0 个新节点」：入口必须是**条件挂载**（`{showFederatedSearch && …}`），
+  // 不是 `display:none`（隐藏的节点也算新增 DOM）。整个 SessionList 只此一处。
+  const source = readFileSync(path.join(webDir, 'src/components/SessionList.tsx'), 'utf8');
+  assert.match(source, /const showFederatedSearch = showsFederatedSidebarEntry\(hostCount\);/);
+  assert.match(source, /\{showFederatedSearch && \(/, 'entry is conditionally mounted');
+  assert.equal(
+    (source.match(/data-testid="session-federated-search"/g) ?? []).length,
+    1,
+    'exactly one mount point for the entry',
+  );
+  // 条数从 boot 安全的 `hostsStorage` 来；侧栏里**一个字都不能**碰 `hosts.ts`
+  // （静态或动态 import 都会让注册表模块进 boot，ADR §6.1 M-3）。
+  assert.match(source, /countStoredHosts\(raw\)/, 'the count is read from the boot-safe helper');
+  assert.doesNotMatch(source, /lib\/hosts['"]/, 'SessionList never imports the registry module');
+});
+
+test('T686 ①: the boot-safe host count reads the envelope, never the secrets', () => {
+  assert.equal(HOSTS_STORAGE_KEY, 'nini.web.hosts');
+  assert.equal(HOSTS_CLIENT_STORAGE_KEY, 'nini.web.hosts.client');
+  assert.equal(hostsStorageKey(null), HOSTS_STORAGE_KEY);
+  assert.equal(hostsStorageKey('client'), HOSTS_CLIENT_STORAGE_KEY);
+
+  const entry = (hostId) => ({
+    hostId,
+    userId: `u_${hostId}`,
+    label: hostId,
+    config: { mode: 'direct', baseUrl: 'http://127.0.0.1:4096' },
+  });
+  const envelope = (hosts) => JSON.stringify({ v: 1, hosts });
+
+  assert.equal(countStoredHosts(null), 0);
+  assert.equal(countStoredHosts(''), 0);
+  assert.equal(countStoredHosts('not json'), 0);
+  assert.equal(countStoredHosts(JSON.stringify({ v: 2, hosts: [entry('a'), entry('b')] })), 0, 'unknown version → 0');
+  assert.equal(countStoredHosts(JSON.stringify([entry('a')])), 0, 'array → 0');
+  assert.equal(countStoredHosts(envelope([])), 0);
+  assert.equal(countStoredHosts(envelope([entry('a')])), 1);
+  assert.equal(countStoredHosts(envelope([entry('a'), entry('b')])), 2);
+  // 坏条目不计（形状与 `parseStoredEntry` 的必要字段同一套）。
+  assert.equal(countStoredHosts(envelope([entry('a'), { hostId: 'b' }, null, 3])), 1);
+  assert.equal(
+    countStoredHosts(envelope([{ ...entry('a'), config: { mode: 'socket' } }])),
+    0,
+    'a config without a direct/relay mode is not a host',
+  );
+  // 数量与条目内容无关：不带秘密也算（入口先出现，/search 页再按缺秘密丢弃并提示）。
+  assert.equal(
+    countStoredHosts(envelope([{ ...entry('a'), persist: 'session' }, entry('b')])),
+    2,
+  );
+});
+
+test('T686 ②: a row picks its own host — current connection first, then display order', () => {
+  // 当前连接在这一行里 ⇒ 就地（R3-3）。
+  assert.equal(hitHostId({ hostIds: ['mac-a', 'mac-b'] }, { currentHostId: 'mac-a', hostOrder: ['mac-a', 'mac-b'] }), 'mac-a');
+  // 只有别的机器 ⇒ 按展示顺序取这一行里最靠前的那台。
+  assert.equal(hitHostId({ hostIds: ['mac-b', 'mac-c'] }, { currentHostId: 'mac-a', hostOrder: ['mac-a', 'mac-c', 'mac-b'] }), 'mac-c');
+  // 没有 hostOrder 时按 hostIds 自己的顺序（仍然只来自这一行）。
+  assert.equal(hitHostId({ hostIds: ['mac-b', 'mac-c'] }, { currentHostId: 'mac-a' }), 'mac-b');
+  // 当前连接不可表达（老 daemon）：不能假装命中当前连接。
+  assert.equal(hitHostId({ hostIds: ['mac-b'] }, { currentHostId: null }), 'mac-b');
+  // 坏行 / 老数据：null，调用方必须报错而不是猜一台。
+  assert.equal(hitHostId({}), null);
+  assert.equal(hitHostId({ hostIds: [] }), null);
+  assert.equal(hitHostId({ hostIds: ['', null, 3] }), null, 'non-string ids are dropped');
+  assert.deepEqual(hitHostIds({ hostIds: ['a', 'a', 'b'] }), ['a', 'b'], 'ids are de-duped, order kept');
+});
+
+test('T686 ③: same session id on two hosts opens each on its own client (no cross-talk)', async () => {
+  const alpha = new FakeSessionClient('mac-a', 'alpha-only body');
+  const beta = new FakeSessionClient('mac-b', 'beta-only body');
+  const hosts = [
+    { hostId: 'mac-a', client: alpha },
+    { hostId: 'mac-b', client: beta },
+  ];
+  const opened = [];
+  const openLocal = (sessionId) => opened.push(sessionId);
+  // 当前连接是第三台：两条结果都不是当前连接，都要走「那台主机自己的 client」。
+  const base = { currentHostId: 'mac-current', hostOrder: ['mac-current', 'mac-a', 'mac-b'], hosts, openLocal };
+
+  const fromA = await openFederatedHit({ ...base, hit: { sessionId: 'ses_same', hostIds: ['mac-a'] } });
+  const fromB = await openFederatedHit({ ...base, hit: { sessionId: 'ses_same', hostIds: ['mac-b'] } });
+
+  assert.equal(fromA.kind, 'preview');
+  assert.equal(fromA.hostId, 'mac-a');
+  assert.equal(fromB.kind, 'preview');
+  assert.equal(fromB.hostId, 'mac-b');
+  assert.notEqual(fromA.preview.messages[0].text, fromB.preview.messages[0].text, 'different bodies');
+  assert.equal(fromA.preview.messages[0].text, 'alpha-only body');
+  assert.equal(fromB.preview.messages[0].text, 'beta-only body');
+  assert.deepEqual(alpha.calls.map((call) => call.sessionId), ['ses_same']);
+  assert.deepEqual(beta.calls.map((call) => call.sessionId), ['ses_same']);
+  assert.deepEqual(opened, [], 'a foreign row never goes through the global selectSession');
+});
+
+test('T686 ②: the current host opens locally and touches no registry client', async () => {
+  const alpha = new FakeSessionClient('mac-a', 'alpha body');
+  const beta = new FakeSessionClient('mac-b', 'beta body');
+  const opened = [];
+  const outcome = await openFederatedHit({
+    hit: { sessionId: 'ses_shared', hostIds: ['mac-a', 'mac-b'] },
+    currentHostId: 'mac-a',
+    hostOrder: ['mac-a', 'mac-b'],
+    hosts: [{ hostId: 'mac-a', client: alpha }, { hostId: 'mac-b', client: beta }],
+    openLocal: (sessionId) => opened.push(sessionId),
+  });
+  assert.equal(outcome.kind, 'local');
+  assert.deepEqual(opened, ['ses_shared']);
+  assert.equal(alpha.calls.length, 0, 'the current connection is already open — no second read');
+  assert.equal(beta.calls.length, 0, 'the other host is not asked for a row the current one also has');
+});
+
+test('T686: a row whose host is gone never falls back to the global connection', async () => {
+  const opened = [];
+  const hosts = [{ hostId: 'mac-a', client: new FakeSessionClient('mac-a', 'body') }];
+
+  const missing = await openFederatedHit({
+    hit: { sessionId: 'ses_x', hostIds: ['mac-gone'] },
+    currentHostId: 'mac-a',
+    hostOrder: ['mac-a', 'mac-gone'],
+    hosts,
+    openLocal: (sessionId) => opened.push(sessionId),
+  });
+  assert.equal(missing.kind, 'missing-host');
+  assert.equal(missing.hostId, 'mac-gone');
+  assert.deepEqual(opened, [], '「找不到那台」不是「用当前这台打开」');
+
+  const noHost = await openFederatedHit({
+    hit: { sessionId: 'ses_y' },
+    currentHostId: 'mac-a',
+    hosts,
+    openLocal: (sessionId) => opened.push(sessionId),
+  });
+  assert.equal(noHost.kind, 'no-host');
+  assert.deepEqual(opened, []);
+
+  // client 存在但没有 snapshot（比如只声明了 search.recent 的旧客户端）⇒ 同样是 missing-host。
+  const searchOnly = await openFederatedHit({
+    hit: { sessionId: 'ses_z', hostIds: ['mac-a2'] },
+    currentHostId: 'mac-a',
+    hosts: [{ hostId: 'mac-a2', client: new SearchOnlyClient('mac-a2') }],
+    openLocal: (sessionId) => opened.push(sessionId),
+  });
+  assert.equal(searchOnly.kind, 'missing-host');
+  assert.deepEqual(opened, []);
+});
+
+test('T686: a failing snapshot is reported with its host, never swallowed', async () => {
+  const alpha = new FakeSessionClient('mac-a', 'x');
+  alpha.failWith = new NiniApiError(404, 'not_found', 'no such session');
+  const outcome = await openFederatedHit({
+    hit: { sessionId: 'ses_x', hostIds: ['mac-a'] },
+    currentHostId: 'mac-current',
+    hosts: [{ hostId: 'mac-a', client: alpha }],
+    openLocal: () => assert.fail('must not open locally'),
+  });
+  assert.equal(outcome.kind, 'failed');
+  assert.equal(outcome.hostId, 'mac-a');
+  assert.match(outcome.reason, /not found|no such session/i);
+});
+
+test('T686 preview: only text parts, last N messages, clipped — sort/dedupe untouched', () => {
+  const message = (index, parts) => ({
+    id: `m${index}`,
+    session: 'ses_p',
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    created_at: micro(T(index)),
+    parts,
+  });
+  const snapshot = {
+    session: { id: 'ses_p', title: 'Preview demo', cwd: null, model: null, status: 'idle', created_at: micro(T(0)), updated_at: micro(T(0)) },
+    messages: [
+      message(1, [{ id: 'p1', type: 'text', text: '  first   message ' }]),
+      message(2, [{ id: 'p2', type: 'reasoning', text: 'internal thinking' }]),
+      message(3, [{ id: 'p3', type: 'tool', tool: 'bash' }, { id: 'p3b', type: 'text', text: 'second message' }]),
+      message(4, [{ id: 'p4', type: 'text', text: 'x'.repeat(400) }]),
+    ],
+    last_seq: 9,
+  };
+  const preview = previewFromSnapshot(snapshot, 3);
+  assert.equal(preview.sessionId, 'ses_p');
+  assert.equal(preview.title, 'Preview demo');
+  assert.deepEqual(
+    preview.messages.map((m) => m.role),
+    ['assistant', 'assistant', 'user'],
+    'reasoning-only message dropped, last 3 text messages kept',
+  );
+  assert.equal(preview.messages[0].text, 'first message', 'whitespace squashed');
+  assert.equal(preview.messages[1].text, 'second message', 'tool part skipped, text part kept');
+  assert.ok(preview.messages[2].text.length <= 240, 'long text clipped');
+  assert.match(preview.messages[2].text, /…$/);
+
+  assert.equal(previewFromSnapshot(null), null);
+  assert.equal(previewFromSnapshot({ session: null, messages: [] }), null);
+  // 没有 title 时用 id（不给空标题）。
+  const untitled = previewFromSnapshot({ session: { id: 'ses_u', title: '' }, messages: [] });
+  assert.equal(untitled.title, 'ses_u');
+  assert.deepEqual(untitled.messages, []);
+});
+
+test('T686 copy: sidebar entry and the open-preview lines exist in both languages', () => {
+  setLang('zh');
+  assert.match(i18n.t('search.federated.sidebarEntry', { count: 2 }), /2 台/);
+  assert.match(i18n.t('search.federated.open.from', { host: 'mac-b' }), /mac-b/);
+  assert.match(i18n.t('search.federated.open.readonly'), /只读/);
+  assert.match(i18n.t('search.federated.open.failed', { host: 'mac-b', reason: 'boom' }), /mac-b.*boom/);
+
+  setLang('en');
+  assert.match(i18n.t('search.federated.sidebarEntry', { count: 2 }), /\(2\)/);
+  assert.match(i18n.t('search.federated.open.from', { host: 'mac-b' }), /mac-b/);
+  assert.match(i18n.t('search.federated.open.readonly'), /Read-only/);
   setLang('zh');
 });

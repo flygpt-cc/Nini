@@ -169,7 +169,9 @@ test('组件真的按能力位隐藏（源码断言）', async () => {
   assert.match(chat, /agentSupportsModel=\{agentSupportsModel\}/);
   const delivery = await source('composer/delivery.ts');
   assert.match(delivery, /longPress === true && input\.queueCapable !== false/);
-  const actions = await source('sessions/useSessionActions.ts');
+  // T702: the per-row gate lives in `sessions/actions.ts` (the menu list both
+  // platforms render); the hook only sequences the chosen action.
+  const actions = await source('sessions/actions.ts');
   assert.match(actions, /hasAgentCap\(agents, agent, 'sessions\.pin'\)/);
   assert.match(actions, /hasAgentCap\(agents, agent, 'sessions\.rename'\)/);
 });

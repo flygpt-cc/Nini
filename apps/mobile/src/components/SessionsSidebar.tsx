@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { ErrorBanner } from './ErrorBanner';
 import { SessionList, sessionEmptyCopy } from './SessionList';
 import { RenameSessionSheet } from './RenameSessionSheet';
+import { SessionActionSheet } from './SessionActionSheet';
 import { ProjectFilterSheet } from './ProjectFilterSheet';
 import { Toast } from './Toast';
 import { t } from '../i18n';
@@ -83,6 +84,9 @@ export function SessionsSidebar({
   const pinned = useMemo(() => pinnedSessions(state), [state]);
   const {
     requestActions,
+    actionSheet,
+    closeActions,
+    runAction,
     toast,
     dismissToast,
     renameTarget,
@@ -247,6 +251,22 @@ export function SessionsSidebar({
         error={renameError}
         onCancel={closeRename}
         onSubmit={(title) => void submitRename(title)}
+      />
+
+      {/* T702: same menu as the phone list — the iPad pointer needs a menu that
+          shows every action too (an Android tablet can host this layout). */}
+      <SessionActionSheet
+        visible={actionSheet !== null}
+        title={actionSheet ? actionSheet.session.title || actionSheet.session.id : undefined}
+        actions={actionSheet?.actions ?? []}
+        onPick={(row) => {
+          if (row.kind === 'cancel') {
+            closeActions();
+            return;
+          }
+          runAction(row.kind);
+        }}
+        onClose={closeActions}
       />
 
       <Toast

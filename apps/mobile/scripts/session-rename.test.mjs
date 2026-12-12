@@ -234,9 +234,18 @@ test('无能力位时动作表不出现「重命名」', () => {
     hook,
     /const \{ deleteSession, setPinned, renameSession, canPin, canRename, agents \} = useStore\(\);/,
   );
-  assert.match(hook, /const renameAction = canRenameRow;/, '入口由能力位决定');
-  assert.match(hook, /if \(renameAction\) \{\s+buttons\.push\(\{ text: t\('session\.rename'\)/);
-  assert.match(hook, /if \(renameAction\) \{\s+options\.push\(t\('session\.rename'\)\);/);
+  // T702：动作表移出 hook（`sessions/actions.ts`），两个平台的菜单都读那一份，
+  // 所以这里断言的是「重命名 由能力位决定」而不是某个平台的按钮数组。
+  const actions = readFileSync(path.join(srcDir, 'sessions', 'actions.ts'), 'utf8');
+  assert.match(
+    actions,
+    /if \(canRename && hasAgentCap\(agents, agent, 'sessions\.rename'\)\)/,
+    '入口由能力位决定',
+  );
+  assert.match(actions, /actions\.push\(row\('delete'\)\);/, '删除 不受能力位约束（T702）');
+  assert.doesNotMatch(actions, /actions\.slice\(/, '动作表不允许截断');
+  assert.match(hook, /ActionSheetIOS\.showActionSheetWithOptions/, 'iOS 仍是系统 sheet');
+  assert.match(hook, /setActionSheet\(\{ session, actions \}\)/, 'Android 走可滚动菜单');
 });
 
 test('改名弹层：空标题禁用保存、失败原地显示、两个布局都渲染', () => {

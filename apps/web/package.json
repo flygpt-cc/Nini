@@ -14,6 +14,7 @@
     "e2e:policy": "node scripts/e2e-policy-summary.mjs",
     "e2e:federated": "node scripts/e2e-federated-search.mjs",
     "e2e:registry": "node scripts/e2e-federated-registry.mjs",
+    "e2e:federated-open": "node scripts/e2e-federated-open.mjs",
     "e2e:provider": "node scripts/e2e-provider-setup.mjs",
     "e2e:skills": "node scripts/e2e-skills-menu.mjs",
     "e2e:upload": "node scripts/e2e-upload.mjs",

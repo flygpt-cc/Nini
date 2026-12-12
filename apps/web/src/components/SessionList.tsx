@@ -14,6 +14,8 @@ import {
   nextMenuItemIndex,
 } from '../lib/sessionActionsMenu';
 import { effectiveAgentFilter } from '../lib/sessionAgentFilter';
+import { countStoredHosts, currentHostsStorageKey } from '../lib/hostsStorage';
+import { showsFederatedSidebarEntry } from '../lib/federatedOpen';
 import {
   filterSessions,
   groupSessionList,
@@ -111,12 +113,22 @@ export function SessionList({
   onClose?: () => void;
 }) {
   const navigate = useNavigate();
-  const onInsights = useLocation().pathname === '/insights';
+  const { pathname } = useLocation();
+  const onInsights = pathname === '/insights';
+  const onSearch = pathname === '/search';
   const isMock = useStore((state) => state.mode === 'mock');
   // Carry `?mock=1` across internal navigation: the guarded shell treats a
   // missing mock flag *and* no saved connection as "not connected".
   const chatPath = isMock ? '/?mock=1' : '/';
   const insightsPath = isMock ? '/insights?mock=1' : '/insights';
+  const searchPath = isMock ? '/search?mock=1' : '/search';
+  /**
+   * T686 — 侧栏「搜索所有主机」入口的条数。清单来自 `lib/hosts`（一台机器 =
+   * 一条 `HostEntry`，不是 token、不是 client）。**只**决定入口是否挂载：
+   * 0/1 台 → `showsFederatedSidebarEntry` 为假 → 条件渲染出 0 个 DOM 节点
+   * （单机侧栏与改动前逐节点相同）。
+   */
+  const [hostCount, setHostCount] = useState(0);
   const sessions = useStore((state) => state.sessions);
   const order = useStore((state) => state.sessionOrder);
   const pinnedIds = useStore((state) => state.pinnedIds);
@@ -159,6 +171,23 @@ export function SessionList({
   const canInsights = hasInsightsCapability(server?.capabilities);
   // Labels (`今天` / `昨天`) are copy, so a language switch must re-render them.
   useLang();
+
+  /**
+   * T686 — 读一次清单条数。**不 import `hosts.ts`**：只从 `hostsStorage` 读键、
+   * 数一次 JSON（那是个 boot 安全的小模块），所以侧栏不会把注册表模块拽进
+   * boot（ADR §6.1 M-3 / `check-hosts-boot-budget.mjs` #7a/#7b/#7c）。依赖
+   * `pathname`：在设置页加了/删了主机再回到列表时立刻重读。
+   */
+  useEffect(() => {
+    let raw: string | null = null;
+    try {
+      raw = window.localStorage.getItem(currentHostsStorageKey());
+    } catch {
+      raw = null;
+    }
+    setHostCount(countStoredHosts(raw));
+  }, [pathname]);
+  const showFederatedSearch = showsFederatedSidebarEntry(hostCount);
 
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState('');
@@ -541,6 +570,30 @@ export function SessionList({
             {onInsights ? '←' : <InsightsIcon />}
           </span>
           <span>{onInsights ? t('insights.back') : t('insights.entry')}</span>
+        </button>
+      )}
+
+      {/* T686 — 多台机器才有的入口（`hostCount >= 2` 才挂载；0/1 台一个节点都不加）。
+          宽屏侧栏与窄屏「列表那一屏」是同一个 `SessionList`，所以两边同时生效，
+          不需要再往 `NarrowTopBar` 里塞一份。 */}
+      {showFederatedSearch && (
+        <button
+          type="button"
+          className={clsx('session-insights-link', 'session-federated-link', onSearch && 'is-active')}
+          title={t('search.federated.title')}
+          aria-current={onSearch ? 'page' : undefined}
+          data-testid="session-federated-search"
+          data-host-count={hostCount}
+          onClick={() => {
+            setActionsFor(null);
+            navigate(onSearch ? chatPath : searchPath);
+            onPick?.();
+          }}
+        >
+          <span className="session-insights-icon" aria-hidden="true">
+            ⌕
+          </span>
+          <span>{t('search.federated.sidebarEntry', { count: hostCount })}</span>
         </button>
       )}
 

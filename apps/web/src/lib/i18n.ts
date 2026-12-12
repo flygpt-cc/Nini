@@ -2230,6 +2230,48 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '搜索所有主机（合并）',
     en: 'Search all hosts (merged)',
   },
+  // T686 — 侧栏入口 + 「按 host 打开一条结果」。入口只在清单 ≥2 台时挂载；打开
+  // 其它主机的结果是**只读预览**（ADR R3-4：浏览器不静默换连接）。
+  'search.federated.sidebarEntry': {
+    zh: '搜索所有主机（{count} 台）',
+    en: 'Search all hosts ({count})',
+  },
+  'search.federated.open.title': {
+    zh: '在 {host} 上打开这个会话',
+    en: 'Open this session on {host}',
+  },
+  'search.federated.open.hostBadge': {
+    zh: '在 {host}',
+    en: 'on {host}',
+  },
+  'search.federated.open.from': {
+    zh: '会话来自 {host}',
+    en: 'Session on {host}',
+  },
+  'search.federated.open.readonly': {
+    zh: '只读预览：用的是这台主机自己的连接，不是当前窗口的连接。换到这台机器上才能继续对话。',
+    en: 'Read-only preview: read over this host’s own connection, not this window’s. Switch to that machine to keep talking.',
+  },
+  'search.federated.open.empty': {
+    zh: '这个会话还没有可预览的文本。',
+    en: 'This session has no text to preview yet.',
+  },
+  'search.federated.open.close': {
+    zh: '收起预览',
+    en: 'Close preview',
+  },
+  'search.federated.open.noHost': {
+    zh: '这条结果没有主机信息，无法确定在哪台机器上打开。',
+    en: 'This result carries no host id, so there is no machine to open it on.',
+  },
+  'search.federated.open.missingHost': {
+    zh: '{host} 不在当前清单里（可能已被移除），没有可用连接。',
+    en: '{host} is not in the host list any more, so there is no connection for it.',
+  },
+  'search.federated.open.failed': {
+    zh: '读取 {host} 上的会话失败：{reason}',
+    en: 'Could not read the session on {host}: {reason}',
+  },
   // T688 / R-2 — 多主机注册表（`lib/hosts.ts` + 设置页「远程主机」区）。
   // 文案纪律（ADR §8.5）：删除 = 「从本机清单移除」，绝不写「已断开访问」；
   // 作废凭据必须写明 `nini rotate` 会踢掉该机**全部**已配对客户端。

@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { ErrorBanner } from '../components/ErrorBanner';
 import { FavoritesSheet } from '../components/FavoritesSheet';
+import { SessionActionSheet } from '../components/SessionActionSheet';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
 import { AgentSheet } from '../components/AgentSheet';
 import { agentById, agentLabel, agentState, isMultiAgent } from '../agents/agents';
@@ -86,6 +87,9 @@ export function SessionsScreen({
   // One action sheet for both layouts (see `sessions/useSessionActions.ts`).
   const {
     requestActions,
+    actionSheet,
+    closeActions,
+    runAction,
     toast,
     dismissToast,
     renameTarget,
@@ -309,6 +313,22 @@ export function SessionsScreen({
         error={renameError}
         onCancel={closeRename}
         onSubmit={(title) => void submitRename(title)}
+      />
+
+      {/* T702: Android's `Alert` caps at 3 buttons, so the menu is a scrollable
+          sheet that renders every action (删除 included, whatever the caps). */}
+      <SessionActionSheet
+        visible={actionSheet !== null}
+        title={actionSheet ? actionSheet.session.title || actionSheet.session.id : undefined}
+        actions={actionSheet?.actions ?? []}
+        onPick={(row) => {
+          if (row.kind === 'cancel') {
+            closeActions();
+            return;
+          }
+          runAction(row.kind);
+        }}
+        onClose={closeActions}
       />
 
       <Toast
