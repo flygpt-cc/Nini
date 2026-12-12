@@ -355,6 +355,107 @@ def test_doctor_accepts_an_agent_the_daemon_lists(tmp_path: Path, monkeypatch) -
     assert "daemon: ok" in output(result)
 
 
+def _http_agent_config(tmp_path: Path, command: list[str]) -> None:
+    """A minimal config with one OpenCode HTTP agent (no core, no daemon)."""
+    rendered = ", ".join(f'"{part}"' for part in command)
+    (tmp_path / "config.toml").write_text(
+        '[runtime]\nkind = "adapter"\n\n'
+        "[[runtime.agents]]\n"
+        'id = "opencode"\n'
+        f"command = [{rendered}]\n",
+        encoding="utf-8",
+    )
+
+
+def test_doctor_accepts_the_new_opencode_http_default(tmp_path: Path, monkeypatch) -> None:
+    """The preset's output is a *passing* config: no `--acp-command` requirement."""
+    patch_opencode(monkeypatch, tmp_path)
+    added = runner.invoke(
+        app, ["agent", "add", "opencode", "--cwd", str(tmp_path)], env=env_for(tmp_path)
+    )
+    assert added.exit_code == 0, output(added)
+    monkeypatch.setattr(agent_cmd, "_probe_daemon", lambda: ("down", set()))
+    monkeypatch.setattr(agent_cmd, "_opencode_service", lambda: "available")
+
+    result = runner.invoke(app, ["agent", "doctor"], env=env_for(tmp_path))
+
+    assert result.exit_code == 0, output(result)
+    text = output(result)
+    assert "缺少 --acp-command" not in text
+    assert "opencode" in text
+
+
+def test_doctor_flags_a_missing_http_adapter(tmp_path: Path, monkeypatch) -> None:
+    _http_agent_config(tmp_path, ["nini-opencode-http", "--workspace", str(tmp_path)])
+    opencode = fake_opencode(tmp_path)
+    monkeypatch.setattr(
+        agent_cmd.shutil,
+        "which",
+        lambda name: str(opencode) if name == "opencode" else None,
+    )
+    monkeypatch.setattr(agent_cmd, "_probe_daemon", lambda: ("down", set()))
+    monkeypatch.setattr(agent_cmd, "_opencode_service", lambda: "available")
+
+    result = runner.invoke(app, ["agent", "doctor"], env=env_for(tmp_path))
+
+    assert result.exit_code == 1
+    assert "重装 nini-cli" in output(result)
+
+
+def test_doctor_flags_a_missing_opencode_binary(tmp_path: Path, monkeypatch) -> None:
+    http = fake_opencode_http(tmp_path)
+    _http_agent_config(tmp_path, [str(http), "--workspace", str(tmp_path)])
+    real_which = agent_cmd.shutil.which
+    monkeypatch.setattr(
+        agent_cmd.shutil,
+        "which",
+        lambda name: None if name == "opencode" else real_which(name),
+    )
+    monkeypatch.setattr(agent_cmd, "_probe_daemon", lambda: ("down", set()))
+    monkeypatch.setattr(agent_cmd, "_opencode_service", lambda: "available")
+
+    result = runner.invoke(app, ["agent", "doctor"], env=env_for(tmp_path))
+
+    assert result.exit_code == 1
+    assert "opencode.ai" in output(result)
+
+
+def test_doctor_warns_but_passes_when_the_opencode_service_is_down(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The adapter discovers the service at startup: a stopped one is a warning."""
+    patch_opencode(monkeypatch, tmp_path)
+    added = runner.invoke(
+        app, ["agent", "add", "opencode", "--cwd", str(tmp_path)], env=env_for(tmp_path)
+    )
+    assert added.exit_code == 0, output(added)
+    monkeypatch.setattr(agent_cmd, "_probe_daemon", lambda: ("down", set()))
+    monkeypatch.setattr(agent_cmd, "_opencode_service", lambda: "missing")
+
+    result = runner.invoke(app, ["agent", "doctor"], env=env_for(tmp_path))
+
+    assert result.exit_code == 0, output(result)
+    text = output(result)
+    assert "⚠" in text
+    assert "opencode serve --service" in text
+
+
+def test_command_shape_branches_acp_http_and_other() -> None:
+    assert (
+        agent_cmd._command_shape(["/x/nini-acp-bridge", "--acp-command", "opencode acp"]) == "acp"
+    )
+    assert (
+        agent_cmd._command_shape(["/x/nini-opencode-http", "--workspace", "/tmp"])
+        == "opencode_http"
+    )
+    # No `--acp-command` but a workspace flag: the HTTP adapter, by name only.
+    assert (
+        agent_cmd._command_shape(["/x/renamed-adapter", "--workspace", "/tmp"]) == "opencode_http"
+    )
+    assert agent_cmd._command_shape(["/bin/echo"]) == "other"
+    assert agent_cmd._command_shape([]) == "other"
+
+
 def test_custom_agent_flags_build_the_bridge_command(tmp_path: Path) -> None:
     result = runner.invoke(
         app,

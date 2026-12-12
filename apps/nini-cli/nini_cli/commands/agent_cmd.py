@@ -21,6 +21,8 @@ from typing import Annotated, Any
 import httpx
 import typer
 from nini_adapter.agents_config import (
+    OPENCODE_HTTP_BINARY,
+    OPENCODE_INSTALL_URL,
     AgentConfigError,
     AgentPreset,
     add_agent,
@@ -276,6 +278,66 @@ def _executable(token: str) -> bool:
     return shutil.which(token) is not None
 
 
+def _command_shape(command: list[str]) -> str:
+    """``acp`` / ``opencode_http`` / ``other`` — doctor validates by shape.
+
+    ACP is anything carrying ``--acp-command`` (WorkBuddy, custom ACP agents).
+    The HTTP adapter is ``nini-opencode-http`` itself, or — for a renamed copy —
+    any command that takes ``--workspace`` and no ``--acp-command``.
+    """
+    if "--acp-command" in command:
+        return "acp"
+    if not command:
+        return "other"
+    if Path(command[0]).name == OPENCODE_HTTP_BINARY:
+        return "opencode_http"
+    if "--workspace" in command:
+        return "opencode_http"
+    return "other"
+
+
+def _flag_value(command: list[str], flag: str) -> str | None:
+    try:
+        index = command.index(flag)
+    except ValueError:
+        return None
+    return command[index + 1] if index + 1 < len(command) else ""
+
+
+def _opencode_service() -> str:
+    """``available`` / ``missing`` — the ``opencode serve --service`` singleton.
+
+    The adapter only discovers it at startup, so a stopped service is a warning
+    here, never a failure: the config is still correct and the adapter will
+    connect as soon as the TUI (or `opencode serve --service`) is up.
+    """
+    from nini_acp_bridge.live import discover
+
+    return "available" if discover() is not None else "missing"
+
+
+def _check_opencode_http(command: list[str], problems: list[str], notes: list[str]) -> None:
+    """Validations for the default OpenCode path (`nini-opencode-http`)."""
+    head = command[0]
+    if not _executable(head):
+        problems.append(f"找不到 {OPENCODE_HTTP_BINARY}（{head}）；重装 nini-cli")
+    if shutil.which("opencode") is None:
+        problems.append(
+            "找不到 opencode 可执行文件（HTTP adapter 需要它启动 serve --service）；"
+            f"先安装：{OPENCODE_INSTALL_URL}"
+        )
+    if _opencode_service() == "available":
+        notes.append("opencode 服务：可发现")
+    else:
+        notes.append(
+            "⚠ opencode 服务未运行：打开 opencode TUI 或 `opencode serve --service` "
+            "后再试（现在建会话会失败）"
+        )
+    model = _flag_value(command, "--model")
+    if model is not None and (not model or "/" not in model):
+        notes.append(f"⚠ --model {model or '(空)'} 不是 provider/id 形态，模型不会被设置")
+
+
 def _acp_executable(command: list[str]) -> str | None:
     """The first token after ``--acp-command``, or ``None`` when unusable."""
     try:
@@ -348,9 +410,16 @@ def _probe_daemon() -> tuple[str, set[str]]:
 
 def _doctor_agent(agent: dict[str, Any], state: str, daemon_ids: set[str]) -> tuple[bool, str]:
     problems: list[str] = []
+    notes: list[str] = []
     command = agent.get("command") or []
+    shape = _command_shape(command)
     if not command:
-        problems.append("command 为空或不是数组")
+        # A core profile is the daemon's built-in engine: it has no process and
+        # therefore no command. Flagging it would fail every stock config.
+        if not agent.get("core"):
+            problems.append("command 为空或不是数组")
+    elif shape == "opencode_http":
+        _check_opencode_http(command, problems, notes)
     else:
         head = command[0]
         if not _executable(head):
@@ -375,7 +444,7 @@ def _doctor_agent(agent: dict[str, Any], state: str, daemon_ids: set[str]) -> tu
         daemon_cell = "daemon: single-agent（无目录）"
     else:
         daemon_cell = "daemon: error（未校验）"
-    return (not problems, "；".join([*problems, daemon_cell]))
+    return (not problems, "；".join([*problems, *notes, daemon_cell]))
 
 
 @app.command("doctor")
