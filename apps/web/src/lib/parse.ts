@@ -224,6 +224,26 @@ export function toolNameFrom(raw: unknown): string {
   return str(value.name, str(value.tool, str(nested.name, str(nested.tool, '')))).trim();
 }
 
+/**
+ * Tool arguments from either wire shape: the state blob (`state.input`) or the
+ * full tool object (`tool.input` / `tool.arguments`).
+ *
+ * The object form is what history import writes, and some of those rows omit
+ * `state.input` entirely — the arguments then lived only under `tool.input`,
+ * so the card showed a name with no summary and an empty body. Returns
+ * `undefined` when neither shape carries arguments, letting the caller keep
+ * whatever `state.input` it already parsed.
+ */
+export function toolInputFrom(raw: unknown): unknown {
+  const value = rec(raw);
+  if (value.input !== undefined && value.input !== null) return value.input;
+  if (value.arguments !== undefined && value.arguments !== null) return value.arguments;
+  const nested = rec(value.call);
+  if (nested.input !== undefined && nested.input !== null) return nested.input;
+  if (nested.arguments !== undefined && nested.arguments !== null) return nested.arguments;
+  return undefined;
+}
+
 export function parseToolState(raw: unknown): ToolState {
   const r = rec(raw);
   const errorValue = r.error;
@@ -245,15 +265,23 @@ export function parsePart(raw: unknown, fallbackMessage = ''): Part | null {
   const type = str(r.type, 'text');
   const text = str(r.text, str(r.content));
   switch (type) {
-    case 'tool':
+    case 'tool': {
+      const state = parseToolState(r.state);
+      // Object-shaped parts keep the call arguments on `tool.input`; when the
+      // row has no `state.input` the summary/body used to come back empty.
+      if (state.input === undefined || state.input === null) {
+        const fromTool = toolInputFrom(r.tool) ?? toolInputFrom(r.call);
+        if (fromTool !== undefined) state.input = fromTool;
+      }
       return {
         id,
         message_id: messageId,
         type: 'tool',
         // `tool` may be a name or a full tool object (both spellings ship).
         tool: toolNameFrom(r.tool) || toolNameFrom(r.call) || 'tool',
-        state: parseToolState(r.state),
+        state,
       };
+    }
     case 'reasoning':
       return { id, message_id: messageId, type: 'reasoning', text };
     case 'file':
