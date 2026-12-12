@@ -133,8 +133,7 @@ final class NiniUITests: XCTestCase {
     }
 
     let outcome = element("creation-export-outcome")
-    XCTAssertTrue(outcome.waitForExistence(timeout: 180), "no export outcome line\n
-\(app.debugDescription)")
+    XCTAssertTrue(outcome.waitForExistence(timeout: 180), "no export outcome line\(app.debugDescription)")
     attachScreenshot(named: "11-export-outcome")
     XCTAssertTrue(sawProgress, "「第 n/总数」 never appeared while sealing")
 
@@ -156,8 +155,7 @@ final class NiniUITests: XCTestCase {
     element("creation-export").tap()
 
     let outcome = element("creation-export-outcome")
-    XCTAssertTrue(outcome.waitForExistence(timeout: 120), "no export outcome line\n
-\(app.debugDescription)")
+    XCTAssertTrue(outcome.waitForExistence(timeout: 120), "no export outcome line\(app.debugDescription)")
     attachScreenshot(named: "20-export-failed")
     let line = outcome.label
     XCTAssertTrue(line.contains("导出失败"), "a failed bundle must read as a failure, got: \(line)")
@@ -175,23 +173,19 @@ final class NiniUITests: XCTestCase {
   /// 创作 tab → 最近作品 row → 导出 tab.
   private func openExportTab(slug: String) throws {
     let tab = element("bottom-tab-creation")
-    XCTAssertTrue(tab.waitForExistence(timeout: 60), "no creation tab\n
-\(app.debugDescription)")
+    XCTAssertTrue(tab.waitForExistence(timeout: 60), "no creation tab\(app.debugDescription)")
     tab.tap()
 
     let home = element("creation-home")
-    XCTAssertTrue(home.waitForExistence(timeout: 30), "no creation home\n
-\(app.debugDescription)")
+    XCTAssertTrue(home.waitForExistence(timeout: 30), "no creation home\(app.debugDescription)")
     attachScreenshot(named: "00-creation-home")
 
     let row = element("creation-recent-\(slug)")
-    XCTAssertTrue(row.waitForExistence(timeout: 15), "no recent work \(slug)\n
-\(app.debugDescription)")
+    XCTAssertTrue(row.waitForExistence(timeout: 15), "no recent work \(slug)\(app.debugDescription)")
     row.tap()
 
     let work = element("creation-work")
-    XCTAssertTrue(work.waitForExistence(timeout: 30), "work screen did not open\n
-\(app.debugDescription)")
+    XCTAssertTrue(work.waitForExistence(timeout: 30), "work screen did not open\(app.debugDescription)")
     attachScreenshot(named: "01-work")
 
     let exportTab = element("creation-tab-export")

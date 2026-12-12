@@ -83,11 +83,11 @@ const manifestPath = path.join(
   'manifest.json',
 );
 
-let manifest = {};
+// A fresh install has no manifest yet: the app creates it on first write.
+let manifest;
 try {
   manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 } catch {
-  // A fresh install has no manifest yet: the app creates it on first write.
   manifest = {};
 }
 
