@@ -297,6 +297,18 @@ class FileService:
         """``path`` is the daemon's home or below it (both already realpath-ed)."""
         return any(_inside(item, path) for item in self._private)
 
+    def in_root(self, root: str | Path) -> FileService:
+        """A service rooted **exactly** at `root` (T803's guest file scope).
+
+        Unlike :meth:`scoped` this does not consult the writable root set: the
+        caller has already decided that `root` is one of the few directories this
+        actor may address, and handing the new service the daemon-wide set would
+        let a second `?root=` widen it again. The private-home refusal list is
+        carried over, so the echo bucket under `$NINI_HOME` keeps its pre-T803
+        answer.
+        """
+        return FileService(real_path(Path(root).expanduser()), private=self._private)
+
     # ------------------------------------------------------------------ paths
     def resolve(
         self,

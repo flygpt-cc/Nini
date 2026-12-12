@@ -47,6 +47,16 @@ ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})
 
 JSON_HEADERS = [(b"content-type", b"application/json")]
 
+#: T803 — a readable refusal for the bits a guest most often trips over. The
+#: wire always carries `code`/`capability`/`reason` (machine readable); this map
+#: adds the one human sentence a phone can render without translating a code. A
+#: capability without an entry keeps the pre-T803 body byte-for-byte.
+GUEST_REFUSAL_MESSAGES: dict[str, str] = {
+    "files.write": "访客只读：不能写入主机文件",
+    "files.upload": "访客只读：不能上传文件到主机",
+    "sessions.create": "访客默认不能新建会话，请主机在访客权限里开启",
+}
+
 
 class RpcRejected(Exception):
     """An RPC frame that must be answered with `rpc.result` and a bad status."""
@@ -196,11 +206,17 @@ def _json_object(body: bytes) -> dict[str, Any] | None:
 
 
 def _forbidden(frame_id: str | None, capability: str | None, reason: str) -> dict[str, Any]:
-    return _result(
-        frame_id,
-        403,
-        {"code": "guest_forbidden", "capability": capability, "reason": reason},
-    )
+    body: dict[str, Any] = {
+        "code": "guest_forbidden",
+        "capability": capability,
+        "reason": reason,
+    }
+    # T803: one readable sentence for the common refusals (a phone shows it
+    # verbatim). Only for a real deny — `ask` keeps its own `reason` semantics.
+    message = GUEST_REFUSAL_MESSAGES.get(capability or "")
+    if message and reason == "deny":
+        body["message"] = message
+    return _result(frame_id, 403, body)
 
 
 def _result(frame_id: str | None, status: int, body: Any) -> dict[str, Any]:

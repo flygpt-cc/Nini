@@ -103,6 +103,9 @@ class Session(BaseModel):
     # null on the wire so a client never renders an "echo" marker.
     project_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     path: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # T803: the pairing digest that created this session (`None` = the host).
+    # Host audit + the guest visibility rule read it; it never reaches a prompt.
+    owner_code_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # `/compact` state (count / at / floor / summary_chars). Additive and
     # optional: a session that was never compacted has no key at all, and the
     # snapshot has to carry it too — a cold start draws the divider from here.

@@ -1761,12 +1761,18 @@ class RuntimeBase:
         label: str | None = None,
         agent: str | None = None,
         project_marker: str | None = None,
+        owner_code_id: str | None = None,
     ) -> Any:
         """Create a session. Additive §33: `parent_id`/`label` make a subagent.
 
         ADR-0006: `agent` records which configured agent owns the session. The
         single-agent daemon never passes it, so every row it writes keeps
         `sessions.agent = NULL` and the wire shape is unchanged.
+
+        T803: `owner_code_id` is the pairing digest of the **guest** that asked
+        for the session (`None` = the host). It is stored, returned for host
+        audit and used by the service's visibility rule; it never reaches a
+        prompt.
 
         The HTTP surface never passes them (clients are read-only towards
         subagents); the engine and tests do. `kind` is derived from `parent_id`
@@ -1810,6 +1816,7 @@ class RuntimeBase:
             "agent": agent,
             "project_id": project,
             "path": relative,
+            "owner_code_id": owner_code_id,
         }
         await self.store.insert_session(row)
         await self.bus.publish("session.created", row["id"], {"session": _json(build_session(row))})

@@ -45,7 +45,7 @@ async def test_the_v9_migration_creates_the_table_and_is_repeatable(tmp_path):
     path = tmp_path / "nini.db"
     store = SqliteStore(path)
     await store.open()
-    assert await store.schema_version() == SCHEMA_VERSION == 12
+    assert await store.schema_version() == SCHEMA_VERSION == 13
     cursor = await store.db.execute("PRAGMA table_info(console_calls)")
     columns = {row[1] for row in await cursor.fetchall()}
     assert columns == {

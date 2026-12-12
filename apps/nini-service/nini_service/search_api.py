@@ -56,6 +56,7 @@ from fastapi import APIRouter, Request
 from nini_core import store as _core_store
 
 from nini_service.errors import ApiError, bad_request
+from nini_service.scope import scope_of
 
 log = logging.getLogger("nini_service.search")
 
@@ -236,6 +237,29 @@ def _recent_hit(row: dict[str, Any], query: str) -> dict[str, Any] | None:
         return None
     hit["createdAt"] = str(row.get("created_at") or "")
     return hit
+
+
+async def visible_hits(request: Any, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop every hit whose session is outside the actor's scope (T803).
+
+    Search is a session-class read: a guest that may call `GET /api/search` must
+    not receive a snippet of somebody else's transcript. The row-level rule is
+    **not** re-implemented here — it is `nini_service.scope.SessionScope`, the
+    same function the session list, the snapshot and the event stream use.
+
+    `hasMore`/`cursor` keep describing the underlying page: they carry no
+    identifier, and the cursor still resumes/terminates correctly. The cost of a
+    filtered page being short is a sparser page, never a leak.
+    """
+    scope = scope_of(request)
+    if not scope.is_guest:
+        return items
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        session_id = str(item.get("sessionId") or "")
+        if session_id and await scope.may_see(session_id):
+            kept.append(item)
+    return kept
 
 
 # ------------------------------------------------------------------- the cursor
@@ -931,6 +955,7 @@ async def search(
         result["restarted"] = True
         result["restart_reason"] = cursor_problem
     items = [item for item in (_hit(row, needle) for row in result["items"]) if item]
+    items = await visible_hits(request, items)
     body: dict[str, Any] = {
         "items": items[:capped],
         "hasMore": bool(result["has_more"]),
@@ -1063,6 +1088,7 @@ async def search_recent(
         await searcher(needle, capped, before_t=anchor_t, before_message_id=anchor_message)
     )
     items = [item for item in (_recent_hit(row, needle) for row in page["items"]) if item]
+    items = await visible_hits(request, items)
     items = items[:capped]
     body: dict[str, Any] = {
         "order": SEARCH_RECENT_ORDER,

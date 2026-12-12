@@ -263,8 +263,10 @@ def test_guest_with_projects_select_can_file_a_session(
 
         runtime = core_live.app.state.runtime
         project = await add_project(runtime, tmp_path / "alpha")
+        # T803: create is denied by default now; this test measures the axes,
+        # so it grants create explicitly alongside the select bits.
         core_live.app.state.guest_policy.set_default(
-            {"projects.select": "allow", "agents.use": "allow"}
+            {"projects.select": "allow", "agents.use": "allow", "sessions.create": "allow"}
         )
         guest = {"kind": "guest", "code_id": None, "channel": "ch"}
         frame = {

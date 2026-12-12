@@ -55,10 +55,13 @@ log = logging.getLogger("nini_core.store")
 # duration / provider id) the model-flow panels read; every column is nullable
 # so the 1,032 v9 rows keep their meaning and read back as `NULL`. v12 adds
 # `session_workstate` (T807): the runtime-observed working-state ledger,
-# independent of `sessions.metadata.compaction`. Migrations are additive only:
-# an existing v1..v11 database opens, gains the new table and is stamped v12
-# without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 12
+# independent of `sessions.metadata.compaction`. v13 adds
+# `sessions.owner_code_id` (T803): the pairing-code digest that created a
+# session, `NULL` for every host-created row, which is what lets the service
+# scope a guest to the echo bucket plus its own sessions. Migrations are
+# additive only: an existing v1..v12 database opens, gains the new table/column
+# and is stamped v13 without touching a single row (see `_migrate`).
+SCHEMA_VERSION = 13
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -346,6 +349,21 @@ _DDL_V12: list[str] = [
     """,
 ]
 
+_DDL_V13: list[str] = [
+    # T803 — guest data scope. `owner_code_id` is the pairing-code digest that
+    # created the row, so "my session" is a stored fact rather than something
+    # inferred from a header (a guest cannot claim another code's session).
+    # Host-created rows keep `NULL`, which is also what every pre-T803 row reads
+    # back as — the wire shape of an existing session is unchanged, and the
+    # column is added behind the `PRAGMA table_info` guard in `_migrate` because
+    # `ALTER TABLE ... ADD COLUMN` is not idempotent.
+    "ALTER TABLE sessions ADD COLUMN owner_code_id TEXT",
+    # A guest's own sessions are looked up by exactly this column on every list
+    # page and on every event; without an index that is a full table scan.
+    "CREATE INDEX IF NOT EXISTS idx_sessions_owner"
+    " ON sessions(owner_code_id) WHERE owner_code_id IS NOT NULL",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -359,6 +377,7 @@ MIGRATIONS: dict[int, list[str]] = {
     10: _DDL_V10,
     11: _DDL_V11,
     12: _DDL_V12,
+    13: _DDL_V13,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -3185,8 +3204,9 @@ class SqliteStore:
         parent_id = row.get("parent_id") or None
         await self.db.execute(
             "INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at,"
-            " pinned_at, project_id, path, parent_id, kind, label, metadata, agent)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " pinned_at, project_id, path, parent_id, kind, label, metadata, agent,"
+            " owner_code_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 row["id"],
                 row.get("title") or "New session",
@@ -3203,6 +3223,9 @@ class SqliteStore:
                 session_label(parent_id, row.get("label")),
                 _metadata_text(row.get("metadata")),
                 row.get("agent"),
+                # T803: `NULL` for a host-created session, the guest's
+                # pairing digest for a guest-created one.
+                row.get("owner_code_id"),
             ),
         )
 
@@ -4537,6 +4560,8 @@ class MemoryStore:
         # Parity with sqlite: the v8 column exists on every row, `NULL` for the
         # single-agent installs that never name one.
         stored.setdefault("agent", None)
+        # Parity with sqlite v13 (T803): `NULL` = host-created.
+        stored.setdefault("owner_code_id", None)
         parent_id = stored.get("parent_id") or None
         stored["parent_id"] = parent_id
         stored["kind"] = derive_kind(parent_id)

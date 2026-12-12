@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     engine TEXT,
     project_id TEXT,
     path TEXT,
-    metadata TEXT
+    metadata TEXT,
+    owner_code_id TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
@@ -429,6 +430,7 @@ class MemoryRuntime:
         label: str | None = None,
         agent: str | None = None,
         project_marker: str | None = None,
+        owner_code_id: str | None = None,
     ) -> Session:
         if parent_id is not None and parent_id not in self._sessions:
             raise LookupError(f"unknown session {parent_id}")
@@ -449,6 +451,8 @@ class MemoryRuntime:
             engine=engine,
             project_id=ECHO_ENGINE if echo_project else None,
             path=None if echo_project else None,
+            # T803: the pairing digest of a guest that opened it (`None` = host).
+            owner_code_id=owner_code_id,
         )
         self._sessions[session.id] = session
         self._messages[session.id] = []
@@ -1373,8 +1377,8 @@ class MemoryRuntime:
         await self._conn.execute(
             "INSERT OR REPLACE INTO sessions"
             " (id, title, cwd, model, status, created_at, updated_at, pinned_at,"
-            "  parent_id, kind, label, agent, engine, project_id, path)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "  parent_id, kind, label, agent, engine, project_id, path, owner_code_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session.id,
                 session.title,
@@ -1391,6 +1395,7 @@ class MemoryRuntime:
                 session.engine,
                 session.project_id,
                 session.path,
+                session.owner_code_id,
             ),
         )
         await self._conn.commit()
@@ -1415,7 +1420,8 @@ class MemoryRuntime:
         assert self._conn is not None
         async with self._conn.execute(
             "SELECT id, title, cwd, model, status, created_at, updated_at, pinned_at,"
-            " parent_id, kind, label, agent, engine, project_id, path FROM sessions"
+            " parent_id, kind, label, agent, engine, project_id, path, owner_code_id"
+            " FROM sessions"
         ) as cur:
             for row in await cur.fetchall():
                 session = Session(
@@ -1434,6 +1440,7 @@ class MemoryRuntime:
                     engine=row[12] or (NINI_ENGINE if not row[11] else row[11]),
                     project_id=row[13],
                     path=row[14],
+                    owner_code_id=row[15],
                 )
                 self._sessions[session.id] = session
                 self._messages.setdefault(session.id, [])
