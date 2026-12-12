@@ -1,19 +1,24 @@
 # @nini/creative
 
-「创作」的 v1 运行时：**作品契约 + 一章一 turn 的产线状态机**。纯 TypeScript，无 UI、无网络、无全局时钟。
+「创作」的运行时：**作品契约 + 一章一 turn 的文本产线 + 五种媒体形态的编排**。
+纯 TypeScript，无 UI、无网络、无全局时钟——所有 I/O 都从外面注入。
 
 ## 作品 = 一个目录
 
 ```
 <workspace>/nini-works/<slug>/
-├── work.json       agent 写：{ title, form, outline: [...], chapters: [{ index, file, status }] }
-├── meta.json       客户端写：{ slug, title, form, cover, created_at, updated_at, tokens, chapters_done, budget, cancelled_at }
-└── CONTRACT.md     一页契约：产出规格 / 字数 / 验收标准（模板生成，用户可改）
+├── work.json       agent 写：{ title, form, outline, chapters, panels? }
+├── meta.json       客户端写：{ slug, title, form, cover, created_at, updated_at, tokens, chapters_done, budget, cancelled_at, media? }
+├── storyboard.json  agent 写：{ panels: [{ index, prompt, caption?, duration_ms? }] }（媒体形态输入）
+├── script.json      agent 写：{ segments: [{ index, speaker, tone, text, duration_ms? }] }（播客输入）
+├── CONTRACT.md     一页契约：产出规格 / 字数 / 验收标准（模板生成，用户可改）
+└── assets/         媒体产物：cover.png / panel-NN.png / seg-NN.m4a / episode.m4a / episode.mp4 / episode.srt / bgm.m4a
 ```
 
 - 正文默认落 `chapters/ch-NN.md`，也允许 `work.json` 里写自定义相对路径。
 - `form` 只接受 v1 四类：`novel` / `storyboard` / `podcast-script` / `template-pack`。
-- `cover` 字段必须存在，v1 只允许 `null`（图片/音频等多模态留到后续版本）。
+- `cover` 字段必须存在：图片形态跑之前是 `null`，跑完是 `assets/cover.png` 这样的作品内相对路径。
+- `meta.tokens` 只记文本 turn 的真实用量；媒体不动它，媒体账记在 `meta.media`。
 
 ## 用法
 
@@ -68,12 +73,52 @@ draft ──(work.json 还没有章节)──▶ outline ──▶ chapter(1) �
 `no_chapters`、`work_unavailable`、`work_recovered`、`meta_recovered`、
 `chapter_file_missing`、`chapter_file_empty`、`budget_exhausted`、`cancelled`、
 `transport_error`、`prompt_multi_chapter`、`prompt_already_sent`、`already_running`、
-`unknown_error`。
+`media_unavailable`、`media_meta_unavailable`、`media_plan_invalid`、`media_no_source`、
+`media_no_generator`、`media_ext_mismatch`、`media_job_failed`、`media_artifact_missing`、
+`media_artifact_empty`、`media_dependency_failed`、`media_cancelled`、`unknown_error`。
+
+## 媒体编排（`MediaOrchestrator`）
+
+文本产线不变；媒体是并排的第二条线，走自己的注入边界 `MediaTransport`
+（`generators / submit / wait / cancel / stat`，`stat` 只探作品目录，不是服务端调用）。
+
+```ts
+import { MediaOrchestrator } from '@nini/creative';
+
+const media = new MediaOrchestrator({
+  transport, // 同一个作品目录的文本 I/O
+  media: mediaTransport,
+  workspace: '/ws',
+  slug: '雨夜书店',
+  now: () => new Date(),
+  capabilities: { 'media.generate': true },
+  seed: 7,
+});
+const result = await media.run(); // 默认五种形态全跑，各自按输入文件自我 gate
+```
+
+| 形态         | 输入                                     | job 序列                   | 产物                                                  |
+| ------------ | ---------------------------------------- | -------------------------- | ----------------------------------------------------- |
+| `cover`      | 任意作品                                 | 1 × `image`                | `assets/cover.png` + `meta.cover`                     |
+| `storyboard` | `storyboard.json`                        | N × `image`（每格 1 个）   | `assets/panel-NN.png` + 写回 `work.json.panels`       |
+| `podcast`    | `script.json`                            | M × `audio` + 1 × `concat` | `assets/seg-NN.m4a` → `assets/episode.m4a`            |
+| `video`      | 已生成的 panel + `duration_ms` + caption | 1 × `video`                | `assets/episode.mp4` + `assets/episode.srt`（无 job） |
+| `music`      | 任意作品                                 | 1 × `music`                | `assets/bgm.<生成器扩展名>`                           |
+
+每个形态统一四步：**plan → 逐个 submit → 校验产物（文件存在 + bytes > 0 + 扩展名匹配）→ 写回 `meta.media`**。
+
+- **幂等 / 断点**：`meta.media.keys[out] = hash(prompt + seed)`；同 key 且产物有效就**不发 job**。
+  单格 / 单段失败只重试那一格（默认 1 次重试），不重跑整本。
+- **成本口径**：媒体 job **不消耗 token**，`meta.tokens` 一个字都不动；`wall_ms` 是墙上时间，不是 token。
+- **降级**：`media.generate` 能力位缺失 → 整体 `unavailable` 并写原因，文本产物照常交付；
+  没有 `kind=music` 生成器 → 该槽位 `skipped` + 原因，绝不静默成功。
+- **判失败**：`bytes = 0`、job 报 done 但文件没落地、生成器扩展名与槽位要求不符，三者都算失败。
 
 ## 明确不做
 
-UI、store、请求、定价/订单/支付、图片/音频生成、跨设备同步。作品目录是唯一真相，
-客户端只负责把目录、`meta.json` 与 `CONTRACT.md` 呈现出来。
+UI、store、请求、定价/订单/支付、跨设备同步。真跑模型/ffmpeg 是服务端与 `MediaTransport`
+实现方的事；本包只负责编排、校验与记账。作品目录是唯一真相，客户端只负责把目录、
+`meta.json` 与 `CONTRACT.md` 呈现出来。
 
 ## 开发
 
@@ -83,4 +128,5 @@ npm run build
 ```
 
 测试先红后绿的基线：`scripts/layout.test.mjs`、`scripts/pipeline.test.mjs`、
-`scripts/validation.test.mjs`。
+`scripts/validation.test.mjs`、`scripts/media.test.mjs`（媒体 fake：`scripts/_fake-media.mjs`，
+不联网、不起子进程）。

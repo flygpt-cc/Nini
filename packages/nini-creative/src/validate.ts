@@ -1,4 +1,14 @@
 import { CreativeError } from './errors';
+import { MEDIA_RUN_STATUSES } from './media-types';
+import type {
+  MediaArtifact,
+  MediaArtifactKind,
+  MediaFailure,
+  MediaMeta,
+  MediaRunStatus,
+  MediaSidecar,
+  MediaSkip,
+} from './media-types';
 import {
   CHAPTER_STATUSES,
   WORK_FORMS,
@@ -11,6 +21,7 @@ import {
 
 const CHAPTER_STATUS_SET = new Set<string>(CHAPTER_STATUSES);
 const WORK_FORM_SET = new Set<string>(WORK_FORMS);
+const MEDIA_STATUS_SET = new Set<string>(MEDIA_RUN_STATUSES);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -74,21 +85,30 @@ export function assertSlug(slug: unknown): string {
   return slug;
 }
 
-/** v1 contract: `cover` must be present, and the only legal value is `null`. */
-export function assertCover(record: Record<string, unknown>, path: string): null {
+/**
+ * `cover` must be present. It is `null` until the image form runs, then a
+ * work-relative artifact path (`assets/cover.png`). Absolute paths and `..` are
+ * rejected here — the cover is rendered from inside the work directory.
+ */
+export function assertCover(record: Record<string, unknown>, path: string): string | null {
   if (!Object.hasOwn(record, 'cover')) {
-    throw new CreativeError('missing_field', `${path}: missing required field "cover" (v1: null)`, {
-      path,
-    });
+    throw new CreativeError(
+      'missing_field',
+      `${path}: missing required field "cover" (null before the image form runs)`,
+      {
+        path,
+      },
+    );
   }
-  if (record.cover !== null) {
+  if (record.cover === null) return null;
+  if (typeof record.cover !== 'string' || record.cover.trim().length === 0) {
     throw new CreativeError(
       'invalid_cover',
-      `${path}: "cover" is reserved and must be null in v1`,
+      `${path}: "cover" must be null or a work-relative artifact path`,
       { path, details: { value: record.cover } },
     );
   }
-  return null;
+  return assertRelativePath(record.cover, path, 'cover');
 }
 
 export function assertRelativePath(value: unknown, path: string, field: string): string {
@@ -269,6 +289,8 @@ export function normalizeMeta(input: unknown, path = 'meta.json'): MetaDoc {
     cancelled_at = isoTimestamp(input.cancelled_at, path, 'cancelled_at');
   }
 
+  const media = normalizeMediaMeta(input.media, path);
+
   return {
     slug,
     title,
@@ -285,6 +307,7 @@ export function normalizeMeta(input: unknown, path = 'meta.json'): MetaDoc {
     chapters_done,
     budget: { tokens: budgetTokens },
     cancelled_at,
+    ...(media === undefined ? {} : { media }),
   };
 }
 
@@ -297,4 +320,84 @@ export function parseMetaJson(text: string, path = 'meta.json'): MetaDoc {
     throw new CreativeError('invalid_json', `${path}: invalid JSON (${message})`, { path });
   }
   return normalizeMeta(parsed, path);
+}
+
+// ── media ledger ────────────────────────────────────────────────────────────
+
+function mediaNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function mediaRecords<T>(value: unknown, map: (entry: Record<string, unknown>) => T | null): T[] {
+  if (!Array.isArray(value)) return [];
+  const out: T[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const mapped = map(entry);
+    if (mapped !== null) out.push(mapped);
+  }
+  return out;
+}
+
+function mediaKind(value: unknown): MediaArtifactKind | 'media' {
+  return typeof value === 'string' ? (value as MediaArtifactKind | 'media') : 'media';
+}
+
+/**
+ * The media ledger is derived data, not source of truth. A malformed entry is
+ * dropped instead of thrown: a bad `meta.media` must never make `meta.json`
+ * unreadable for the text pipeline (which is what pays the bills).
+ */
+function normalizeMediaMeta(value: unknown, _path: string): MediaMeta | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return undefined;
+
+  const keys: Record<string, string> = {};
+  if (isRecord(value.keys)) {
+    for (const [key, entry] of Object.entries(value.keys)) {
+      if (typeof entry === 'string') keys[key] = entry;
+    }
+  }
+
+  const status = MEDIA_STATUS_SET.has(String(value.status))
+    ? (value.status as MediaRunStatus)
+    : 'failed';
+
+  return {
+    status,
+    jobs: mediaNumber(value.jobs, 0),
+    wall_ms: mediaNumber(value.wall_ms, 0),
+    artifacts: mediaRecords<MediaArtifact>(value.artifacts, (entry) => {
+      if (typeof entry.path !== 'string') return null;
+      return {
+        kind: mediaKind(entry.kind) as MediaArtifactKind,
+        path: entry.path,
+        job_id: typeof entry.job_id === 'string' ? entry.job_id : '',
+        bytes: mediaNumber(entry.bytes, 0),
+      };
+    }),
+    failed: mediaRecords<MediaFailure>(value.failed, (entry) => ({
+      kind: mediaKind(entry.kind),
+      out: typeof entry.out === 'string' ? entry.out : null,
+      index: typeof entry.index === 'number' ? entry.index : null,
+      code: (typeof entry.code === 'string' ? entry.code : 'unknown_error') as MediaFailure['code'],
+      message: typeof entry.message === 'string' ? entry.message : '',
+      attempts: mediaNumber(entry.attempts, 0),
+    })),
+    skipped: mediaRecords<MediaSkip>(value.skipped, (entry) => ({
+      kind: mediaKind(entry.kind),
+      out: typeof entry.out === 'string' ? entry.out : null,
+      reason: typeof entry.reason === 'string' ? entry.reason : '',
+    })),
+    sidecars: mediaRecords<MediaSidecar>(value.sidecars, (entry) => {
+      if (typeof entry.path !== 'string') return null;
+      return {
+        kind: 'subtitle',
+        path: entry.path,
+        bytes: mediaNumber(entry.bytes, 0),
+      };
+    }),
+    keys,
+    reason: typeof value.reason === 'string' ? value.reason : null,
+  };
 }
