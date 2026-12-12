@@ -26,7 +26,6 @@
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
-import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -457,7 +456,9 @@ try {
 } finally {
   try {
     cdp?.close();
-  } catch {}
+  } catch {
+    // Already closed (or never opened): nothing left to release here.
+  }
   await stopChrome(chrome);
   await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
 }

@@ -162,7 +162,7 @@ export function readCacheCap(explicit?: RetentionStorage | null): {
     return { mib: sessionValue, fallback: null, configured: true };
   }
 
-  let stored: string | null = null;
+  let stored: string | null;
   try {
     stored = storageOrNull(explicit)?.getItem(CACHE_STORAGE_KEY) ?? null;
   } catch {

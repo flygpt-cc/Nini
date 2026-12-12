@@ -97,7 +97,6 @@ const {
   createSqliteWasmExecutor,
   SqliteWasmClosedError,
   SqliteWasmUnsupportedError,
-  SqliteWasmWorkerError,
 } = await import(pathToFileURL(path.join(buildDir, 'executor.js')).href);
 const { detectSqliteWasmEnvironment, describeUnsupportedEnvironment, describeEnvironmentDiagnostics } =
   await import(pathToFileURL(path.join(buildDir, 'environment.js')).href);

@@ -300,9 +300,6 @@ async function shoot(page, name) {
   log(`· 截图：screenshots/${name}`);
 }
 
-const styleOf = (selector, prop, pseudo = '') =>
-  `getComputedStyle(document.querySelector(${JSON.stringify(selector)})${pseudo ? `, ${JSON.stringify(pseudo)}` : ''}).getPropertyValue(${JSON.stringify(prop)})`;
-
 const rectOf = (selector) => `(() => {
   const el = document.querySelector(${JSON.stringify(selector)});
   if (!el) return null;

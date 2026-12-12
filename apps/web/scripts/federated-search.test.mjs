@@ -18,7 +18,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -112,7 +111,6 @@ const {
   showsFederatedSidebarEntry,
   hitHostIds,
   hitHostId,
-  switchRisk,
   switchTo,
   composerDraft,
 } = openLayer;

@@ -192,7 +192,7 @@ async function handleRequest(req, res, url) {
   if (pathname === '/api/favorites' && method === 'POST') {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    let body = {};
+    let body;
     try {
       body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch {

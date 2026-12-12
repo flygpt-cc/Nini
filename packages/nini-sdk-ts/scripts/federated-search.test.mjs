@@ -77,12 +77,10 @@ const {
   NiniClient,
   NiniApiError,
   SEEN_LIMIT,
-  STALL_LIMIT,
   decodeCursor,
   emptyCursor,
   encodeCursor,
   federatedSearch,
-  mergePage,
   parseInstant,
   searchRecentSupport,
 } = sdk;

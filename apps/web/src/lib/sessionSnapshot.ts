@@ -145,7 +145,7 @@ export function loadSessionSnapshot(
   if (cached) return cached;
   const store = platformStore();
   if (!store) return null;
-  let raw: string | null = null;
+  let raw: string | null;
   try {
     raw = store.getItem(key);
   } catch {

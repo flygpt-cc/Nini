@@ -43,7 +43,7 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'n
 import os from 'node:os';
 import path from 'node:path';
 import test, { mock } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 import {
   compileForNode,
@@ -52,7 +52,6 @@ import {
   WORKSPACE_PATHS,
 } from './lib/compile-ts.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(webDir, '../..');
 const webSrc = path.join(webDir, 'src');
 const read = (...segments) => readFileSync(path.join(webSrc, ...segments), 'utf8');

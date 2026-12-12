@@ -45,7 +45,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { installWatchdog } from '../../../packages/nini-client-data/scripts/_watchdog.mjs';
 import {
@@ -60,9 +59,6 @@ import {
 } from '../../../packages/nini-client-data/scripts/bench/seed.mjs';
 
 installWatchdog();
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, '../..');
 
 /** 判据：50ms。可由 `NINI_FIRST_PAINT_BUDGET_MS` 覆盖（只用于证明能红）。 */
 const BUDGET_MS = Number(process.env.NINI_FIRST_PAINT_BUDGET_MS ?? 50);

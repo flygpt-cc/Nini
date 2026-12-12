@@ -38,7 +38,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   buildWeb,
-  captureFailure,
   clickExpression,
   connectCdp,
   createRunner,
@@ -83,13 +82,6 @@ const visibleExpr = (selector) => `(() => {
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
 })()`;
-
-const styleExpr = (selector, prop) => `(() => {
-  const el = document.querySelector(${JSON.stringify(selector)});
-  return el ? getComputedStyle(el)[${JSON.stringify(prop)}] : null;
-})()`;
-
-const countExpr = (selector) => `document.querySelectorAll(${JSON.stringify(selector)}).length`;
 
 /** The bar's slots, left to right (data-slot is the contract, not the class list). */
 const slotsExpr = `[...document.querySelectorAll('[data-testid="narrow-topbar"] [data-slot]')]
@@ -501,7 +493,7 @@ async function narrowScenario({ runner, cdp, base }) {
 // ---------------------------------------------------------------------------
 
 /** What must be identical before and after T661 at ≥901px. */
-async function desktopFingerprint(page, width, height) {
+async function desktopFingerprint(page) {
   return await page.evaluate(`(() => {
     const box = (selector) => {
       const el = document.querySelector(selector);
@@ -549,7 +541,7 @@ async function desktopScenario({ runner, cdp, base, fingerprints }) {
     await page.send('Page.navigate', { url: `${base}/?mock=1` });
     await waitDesktop(page);
 
-    const fp = await desktopFingerprint(page, width, height);
+    const fp = await desktopFingerprint(page);
     fingerprints[String(width)] = fp;
     const label = `桌面 ${width}×${height}`;
 
@@ -618,7 +610,7 @@ const cdp = await connectCdp(chrome.wsUrl);
 
 // The three screenshots + their byte sizes (the report quotes these).
 const shots = [];
-let failed = 1;
+let failed;
 
 try {
   const fingerprints = {};

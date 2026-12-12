@@ -260,7 +260,7 @@ function resolveMode(mode?: WindowMode | null): WindowMode | null {
 }
 
 function readSecretTable(store: StorageLike): SecretTable {
-  let raw: string | null = null;
+  let raw: string | null;
   try {
     raw = store.getItem(HOST_SECRETS_KEY);
   } catch {
@@ -402,7 +402,7 @@ export interface LoadHostsResult {
  */
 export function loadHosts(deps: HostsDeps, mode?: WindowMode | null): LoadHostsResult {
   const key = hostsStorageKey(resolveMode(mode));
-  let raw: string | null = null;
+  let raw: string | null;
   try {
     raw = deps.storage.getItem(key);
   } catch {
@@ -707,7 +707,7 @@ export async function addHost(
 /** 把 `.bak` 里同一条的明文也去掉（P1-4：「删了但没删」是明确禁止的）。 */
 function scrubBackup(deps: HostsDeps, mode: WindowMode | null, hostId: string): void {
   const key = `${hostsStorageKey(mode)}${HOSTS_BACKUP_SUFFIX}`;
-  let raw: string | null = null;
+  let raw: string | null;
   try {
     raw = deps.storage.getItem(key);
   } catch {

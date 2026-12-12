@@ -292,7 +292,7 @@ const cdp = await connectCdp(chrome.wsUrl);
 const shots = [];
 const shot = (name, file) => shots.push({ name, file });
 
-let failed = 1;
+let failed;
 try {
   await narrowScenario({ runner, cdp, base, shot });
   await desktopScenario({ runner, cdp, base, shot });

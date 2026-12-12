@@ -195,7 +195,7 @@ class StubDaemon {
     if (req.method === 'POST' && pathname === `/api/sessions/${SESSION_ID}/prompt`) {
       let raw = '';
       for await (const chunk of req) raw += chunk;
-      let text = '';
+      let text;
       try {
         const parsed = JSON.parse(raw || '{}');
         text = String(parsed?.text ?? parsed?.parts?.[0]?.text ?? '');

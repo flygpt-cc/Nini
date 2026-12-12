@@ -146,7 +146,7 @@ export function readRetention(explicit?: RetentionStorage | null): {
     return { retention: sessionValue, fallback: null, configured: true };
   }
 
-  let stored: string | null = null;
+  let stored: string | null;
   try {
     stored = storageOrNull(explicit)?.getItem(RETENTION_STORAGE_KEY) ?? null;
   } catch {

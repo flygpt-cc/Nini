@@ -24,7 +24,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -419,7 +419,7 @@ async function scenario({ runner, page, service, webBase }) {
     service.probes === probesBeforeSettings,
     `probes ${probesBeforeSettings} → ${service.probes}`,
   );
-  const settingsShot = await shoot(page, '03-narrow-390-settings-no-fab.png');
+  await shoot(page, '03-narrow-390-settings-no-fab.png');
 
   // ------------------------------------------------ /insights：整页详情，也没有球
   await evaluate(clickExpression('[data-testid="settings-back"]'));

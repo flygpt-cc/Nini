@@ -74,7 +74,6 @@ function fakeStatus(name) {
 }
 
 function fakeStorage(kind) {
-  const name = kind === 'sqlite' ? 'client-data.sqlite3' : 'nini-client-abc';
   return {
     kind,
     opened: false,

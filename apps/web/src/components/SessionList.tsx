@@ -180,7 +180,7 @@ export function SessionList({
    * `pathname`：在设置页加了/删了主机再回到列表时立刻重读。
    */
   useEffect(() => {
-    let raw: string | null = null;
+    let raw: string | null;
     try {
       raw = window.localStorage.getItem(currentHostsStorageKey());
     } catch {

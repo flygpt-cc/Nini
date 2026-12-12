@@ -888,7 +888,7 @@ function defaultWasmStore(): LocalWasmStore {
           reasons: [...environment.reasons],
           diagnostics: [...environment.diagnostics],
         };
-      } catch (error) {
+      } catch {
         // The probe chunk itself failed to load (an old cached bundle, a CSP
         // block). That is not fatal: it reads as "no wasm store here".
         return { supported: false, reasons: ['probe-failed'], diagnostics: [] };
@@ -937,7 +937,7 @@ function defaultWasmStore(): LocalWasmStore {
 async function detectWasm(store: LocalWasmStore): Promise<LocalWasmEnvironmentReport> {
   try {
     return await store.detect();
-  } catch (error) {
+  } catch {
     return { supported: false, reasons: ['probe-failed'], diagnostics: [] };
   }
 }

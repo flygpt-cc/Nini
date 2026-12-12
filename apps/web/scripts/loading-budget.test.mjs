@@ -304,7 +304,7 @@ const { buildPackage, loadPackage } = await import(
 );
 const pkgDir = buildPackage();
 const pkg = await loadPackage(pkgDir);
-const { createLocalWebLayer, MemoryStorage, HOST0 } = pkg;
+const { createLocalWebLayer, MemoryStorage } = pkg;
 
 const account = { server_id: 'srv_loading', user_id: 'web', account_key: 'loadingbudget' };
 const rows = Array.from({ length: SESSION_COUNT }, (_, index) => sessionRow(index));

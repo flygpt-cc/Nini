@@ -139,7 +139,6 @@ test.after(async () => {
 
 const NOW = '2026-12-10T00:00:00.000Z';
 const SESSION = 'ses_local_1';
-const MISSING = 'ses_only_on_server';
 
 /** A `localStorage`-like flag store. `undefined` = nothing configured. */
 function flagStore(value) {

@@ -134,7 +134,9 @@ const calls = [];
  */
 let probePlan = { mode: 'root', root: '/repo/a' };
 
-async function fakeFetch(url, init) {
+// One-arg on purpose: `fetch(input, init)` is the shape the code calls, but this
+// stub only ever reads the URL (`globalThis.fetch = fakeFetch` ignores the rest).
+async function fakeFetch(url) {
   const parsed = new URL(String(url));
   const pathname = parsed.pathname;
   calls.push({ host: parsed.host, path: pathname, search: parsed.search });

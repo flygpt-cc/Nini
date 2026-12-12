@@ -200,7 +200,9 @@ test('blobs use the {"$b64": …} envelope in both directions', async () => {
 
 test('a value SQLite cannot represent is refused locally, not in Rust', () => {
   assert.throws(() => encodeValue(2n ** 63n), /does not fit SQLite INTEGER/);
-  assert.equal(encodeValue(2n ** 63n - 1n), 9223372036854775807);
+  // int64 max is not a double, so writing the literal would silently round it up to
+  // 2**63; build the expectation from the bigint instead of hiding the loss.
+  assert.equal(encodeValue(2n ** 63n - 1n), Number(2n ** 63n - 1n));
   assert.throws(() => encodeValue(Number.NaN), /non-finite number/);
   assert.throws(() => encodeValue(Number.POSITIVE_INFINITY), /non-finite number/);
 });
