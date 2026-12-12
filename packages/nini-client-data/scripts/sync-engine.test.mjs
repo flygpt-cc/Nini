@@ -102,6 +102,12 @@ async function makeEngine(options = {}) {
     },
     now: () => clock.ms,
     nowIso: () => NOW,
+    // T729: a rebuild without a directory is refused, so every engine here is
+    // handed one. Empty `nonCore` = "this install has no agent profiles", which
+    // is the single-agent case the pre-T729 tombstone behaviour assumed.
+    ...(options.agentClasses === 'omit'
+      ? {}
+      : { agentClasses: options.agentClasses ?? (() => ({ nonCore: new Set() })) }),
     ...(options.replayMax === undefined ? {} : { replayMax: options.replayMax }),
   });
 

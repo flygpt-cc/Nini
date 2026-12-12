@@ -121,6 +121,9 @@ async function makeEngine({ storage, rebuild, replay } = {}) {
     },
     now: () => 1000,
     nowIso: () => NOW,
+    // T729: a rebuild without a directory is refused; this install has no
+    // agent profiles, so every local session here is a core row.
+    agentClasses: () => ({ nonCore: new Set() }),
   });
   await engine.start();
   return { engine, storage: store, writeBehind, calls };

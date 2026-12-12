@@ -38,6 +38,10 @@ export {
   withoutIdentityKey,
 } from './domain/types';
 
+/* ------------------------------------------------------ domain/agent-class */
+export type { AgentClassMap } from './domain/agent-class';
+export { isNonCoreAgentRow } from './domain/agent-class';
+
 export type { HostStorage, StoragePort } from './domain/ports';
 export type {
   ChannelPort,

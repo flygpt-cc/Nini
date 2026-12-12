@@ -6,6 +6,7 @@ import type { QueryEngineOptions, QueryLoadOlderFn } from '../application/query-
 import { QueryEngine } from '../application/query-engine';
 import type { AccountScope, HostId, Mutation, SessionBundle, StoreName } from '../domain/types';
 import { HOST0, STORE_NAMES, docKey, isTombstone } from '../domain/types';
+import type { AgentClassMap } from '../domain/agent-class';
 import type { HostStorage, StoragePort } from '../domain/ports';
 import type { SearchBudgetStats, SearchProgress } from '../infrastructure/storage-sqlite';
 import { IndexedDbStorage } from '../infrastructure/storage-indexeddb';
@@ -314,6 +315,13 @@ export interface LocalWebLayerOptions {
   nowIso?: () => string;
   now?: () => number;
   loadOlder?: QueryLoadOlderFn;
+  /**
+   * T729 (§9.3): the agent directory for the rebuild's session sweep. Asked
+   * once per rebuild; `null`/absent means "unknown", and a rebuild is then
+   * refused (no tombstone authority without it). Built by the web layer from
+   * `/api/agents` — this package never holds a catalogue of its own.
+   */
+  agentClasses?: () => AgentClassMap | null;
   /** Notification batching clock (default `queueMicrotask`). */
   scheduler?: QueryEngineOptions['scheduler'];
   /**
@@ -569,6 +577,7 @@ export function createLocalWebLayer(options: LocalWebLayerOptions): LocalWebLaye
         sink,
         createApplier,
         loadOlder: options.loadOlder,
+        agentClasses: options.agentClasses,
         nowIso,
         now,
       });

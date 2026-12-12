@@ -48,6 +48,10 @@ export {
   withoutIdentityKey,
 } from '../domain/types';
 
+/* ------------------------------------------------------ domain/agent-class */
+export type { AgentClassMap } from '../domain/agent-class';
+export { isNonCoreAgentRow } from '../domain/agent-class';
+
 /* --------------------------------------------------- kernel/schema-version */
 /**
  * The schema version every implementation stamps into `meta.schema_version`

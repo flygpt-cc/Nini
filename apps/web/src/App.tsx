@@ -5,6 +5,7 @@ import { AppLayout } from './components/AppLayout';
 import { ConnectPage } from './components/ConnectPage';
 import { HostSetup } from './components/HostSetup';
 import { loadConnection } from './lib/api';
+import { toAgentClasses } from './lib/agentClasses';
 import { desktopBoot } from './lib/desktop';
 import { t } from './lib/i18n';
 import { startLocal } from './lib/localBoot';
@@ -107,6 +108,11 @@ function Shell({ view }: { view: 'chat' | 'insights' | 'settings' | 'search' }) 
       // `pruneLocalBodies` / `setLocalRetention` / `setLocalCacheCap` — no
       // reload.
       syncPolicy: retentionPolicyInput(),
+      // T729: the rebuild's "which rows belong to an agent" directory. A
+      // getter, so a catalogue that only arrives after this boot is still
+      // read at rebuild time (and an unknown one makes the package refuse the
+      // rebuild instead of tombstoning an offline agent's sessions).
+      agentClasses: () => toAgentClasses(useStore.getState().agents),
     }).then((result) => {
       if (result.status !== 'running') return;
       // T656: the list painted before the database opened (memory snapshot /

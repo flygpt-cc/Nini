@@ -174,6 +174,9 @@ async function openClient(server, options = {}) {
     }),
     now: () => 1000,
     nowIso: () => NOW,
+    // T729: the resync path below is a real rebuild, and a rebuild without a
+    // directory is refused. No agent profiles in this server ⇒ all core rows.
+    agentClasses: () => ({ nonCore: new Set() }),
   });
   await engine.start();
   writeBehind.start();

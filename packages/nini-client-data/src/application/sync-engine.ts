@@ -1,5 +1,7 @@
 import { EventApplier, cursorFromDoc } from './event-apply';
 import type { ApplyResult } from './event-apply';
+import { isNonCoreAgentRow } from '../domain/agent-class';
+import type { AgentClassMap } from '../domain/agent-class';
 import type { HostStorage } from '../domain/ports';
 import type { CursorMode, Mutation, StoreName } from '../domain/types';
 
@@ -143,6 +145,18 @@ export interface SyncEngineOptions {
   replay?: ReplayFn;
   rebuild?: RebuildFn;
   loadOlder?: LoadOlderFn;
+  /**
+   * T729 (§9.3 / §v2.1-1): the agent directory, asked **once per rebuild** so a
+   * catalogue that lands after boot is still seen. Returns `null` when the
+   * directory is unknown (no `/api/agents`, or no row declares a transport).
+   *
+   * A rebuild with an unknown directory is **refused** (throws): its "not in
+   * the list ⇒ deleted" inference cannot tell an offline agent's sessions from
+   * sessions the user deleted, and the tombstone cascade deletes their bodies
+   * for good. The catalogue is built by the web layer and injected here — the
+   * package never invents one.
+   */
+  agentClasses?: () => AgentClassMap | null;
   /** §5.4 A: gaps up to this many seqs are replayed instead of rebuilt. */
   replayMax?: number;
   /** Monotonic ms clock for `recovery_ms`. */
@@ -201,6 +215,7 @@ export class SyncEngine {
   readonly #replay?: ReplayFn;
   readonly #rebuild?: RebuildFn;
   readonly #loadOlder?: LoadOlderFn;
+  readonly #agentClasses?: () => AgentClassMap | null;
   readonly #replayMax: number;
   readonly #now: () => number;
   readonly #nowIso: () => string;
@@ -236,6 +251,7 @@ export class SyncEngine {
     this.#replay = options.replay;
     this.#rebuild = options.rebuild;
     this.#loadOlder = options.loadOlder;
+    this.#agentClasses = options.agentClasses;
     this.#replayMax = options.replayMax ?? SYNC_DEFAULTS.replayMax;
     this.#now = options.now ?? (() => Date.now());
     this.#nowIso = options.nowIso ?? (() => new Date().toISOString());
@@ -372,6 +388,26 @@ export class SyncEngine {
     return this.#applier;
   }
 
+  /**
+   * T729 (§v2.1-1): the rebuild's directory, or a refusal.
+   *
+   * Unknown ⇒ throw, never "assume every row is core": that assumption turns a
+   * missing `/api/agents` into a batch tombstone of every offline agent
+   * session. The caller degrades (the web boot treats a throwing `feed()` as
+   * one `feed-failed` and stops reading from the local database) — no rebuild
+   * is better than a wrong one.
+   */
+  #requireAgentClasses(): AgentClassMap {
+    const classes = this.#agentClasses?.() ?? null;
+    if (!classes) {
+      throw new Error(
+        'sync-engine: refusing to rebuild without an agent catalogue (agentClasses); ' +
+          'a missing directory cannot tell an offline agent’s sessions from deleted ones',
+      );
+    }
+    return classes;
+  }
+
   /** Push + bookkeeping shared by live frames and replayed frames. */
   #applyOnce(frame: unknown): ApplyResult {
     const applier = this.#requireApplier();
@@ -502,6 +538,18 @@ export class SyncEngine {
       await this.#rebuilding;
       return;
     }
+    // T729 (§9.3): the directory check happens **before** `startRebuild()` so a
+    // refusal costs no state: the epoch is not bumped, the applier is not
+    // paused, the cursor does not move, and no `deleted: 1` is ever written.
+    // (The check is repeated at the top of `#rebuildMutations`, which is the
+    // ADR's named location; this one only makes the refusal cheap.)
+    try {
+      this.#requireAgentClasses();
+    } catch (error) {
+      // Observable like every other recovery failure, then refused out loud.
+      this.#stats.last_error = describe(error);
+      throw error;
+    }
     const startedAt = this.#gap?.startedAt ?? this.#now();
     this.#stats.strategy = 'global_rebuild';
 
@@ -559,8 +607,17 @@ export class SyncEngine {
    * §5.4 B steps 2/5: sessions present in the list are upserted, local sessions
    * that disappeared are tombstoned, and the snapshot becomes canonical with
    * `server_seq = anchor`.
+   *
+   * T729 (§9.3) — **the rebuild has no delete authority over agent rows.** An
+   * offline agent does not list its sessions, so "disappeared" cannot be read
+   * as "deleted": a non-core agent row is downgraded to `local_state:
+   * 'replicas'` (still `deleted: 0`) and keeps its body. Core rows are
+   * tombstoned exactly as before.
    */
   async #rebuildMutations(data: RebuildResult, anchor: number): Promise<Mutation[]> {
+    // §v2.1-1: without the directory every row would have to be assumed core,
+    // which is precisely the tombstone-everything bug this gate exists for.
+    const classes = this.#requireAgentClasses();
     const mutations: Mutation[] = [];
     const listed = new Set<string>();
 
@@ -575,7 +632,19 @@ export class SyncEngine {
     for (const row of localSessions) {
       const id = text(row.id);
       if (!id || listed.has(id)) continue;
-      mutations.push(this.#doc('sessions', id, { id, deleted: 1 }, anchor));
+      if (!isNonCoreAgentRow(row, classes)) {
+        mutations.push(this.#doc('sessions', id, { id, deleted: 1 }, anchor));
+        continue;
+      }
+      // §9.3 precedence: a live frame > an explicit `session.deleted` > this
+      // inference. A row that already carries a tombstone was deleted by the
+      // user, so the inference leaves it alone (it must not resurrect it, and
+      // it must not dress the tombstone up as a `replicas` copy).
+      if (typeof row.deleted === 'number' && row.deleted === 1) continue;
+      // Passing the row itself is what keeps `deleted: 0` (`#doc` copies a
+      // numeric `row.deleted`); only the state field changes. `local_state`
+      // is the "this body is a local-only copy" mark S2/S3 read.
+      mutations.push(this.#doc('sessions', id, { ...row, local_state: 'replicas' }, anchor));
     }
 
     const snapshot = data.snapshot;

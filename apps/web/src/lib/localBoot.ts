@@ -97,6 +97,7 @@
 
 import type {
   AccountScope,
+  AgentClassMap,
   LocalWebLayer,
   LocalWebLayerOptions,
   StoragePort,
@@ -246,6 +247,15 @@ export interface LocalBootDeps {
    * here); the boot itself never invents a second default.
    */
   syncPolicy?: SyncPolicyInput | null;
+  /**
+   * T729 — the agent directory the package's rebuild gate needs (§9.3): a
+   * rebuild may not tombstone a row that belongs to a non-core agent, and only
+   * `/api/agents` can say which ids those are. A getter, not a snapshot: the
+   * catalogue usually arrives *after* this boot, and each rebuild asks again.
+   * `null` ⇒ unknown ⇒ the package refuses the rebuild rather than assume
+   * "everything is core".
+   */
+  agentClasses?: () => AgentClassMap | null;
 }
 
 export type LocalBootStatus = 'disabled' | 'running' | 'degraded';
@@ -445,6 +455,8 @@ export async function startLocal(deps: LocalBootDeps = {}): Promise<LocalBootRes
   const anchorSeq = toSeq(deps.anchorSeq ?? 0);
   // T654: one policy for every store branch. `null` = the package's defaults.
   const syncPolicy = deps.syncPolicy ?? null;
+  // T729: the rebuild gate's directory (a getter; the catalogue may arrive later).
+  const agentClasses = deps.agentClasses;
   const now = deps.now ?? (() => new Date().toISOString());
   const lifecycle = deps.lifecycle === undefined ? defaultLifecycle() : deps.lifecycle;
 
@@ -483,6 +495,7 @@ export async function startLocal(deps: LocalBootDeps = {}): Promise<LocalBootRes
         storage: (databaseName) => sqliteStorage ?? module.createStorage(databaseName),
         anchorSeq,
         policy: syncPolicy,
+        agentClasses,
       });
       await layer.open();
     } else {
@@ -500,6 +513,7 @@ export async function startLocal(deps: LocalBootDeps = {}): Promise<LocalBootRes
             scope,
             anchorSeq,
             policy: syncPolicy,
+            agentClasses,
             // One executor, one file: the name was fixed at `create()`, so there
             // is nothing per-name left to build.
             storage: () => port,
@@ -542,6 +556,7 @@ export async function startLocal(deps: LocalBootDeps = {}): Promise<LocalBootRes
           scope,
           anchorSeq,
           policy: syncPolicy,
+          agentClasses,
           // The factory is handed the layer's own name (`nini-client-<key>`).
           storage: (databaseName) => {
             const port = module.createStorage(databaseName);
