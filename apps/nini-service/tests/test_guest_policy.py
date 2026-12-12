@@ -261,13 +261,16 @@ def test_guest_sessions_create_is_denied_by_default(workspace: Path, tmp_path: P
 
     async def scenario() -> None:
         async with guest_harness(workspace, tmp_path / "home") as b:
+            # T828: this daemon seeds the host's shared visitor area at boot, so
+            # "nothing was created" is a *delta*, not an empty store.
+            before = set(b.app.state.runtime._sessions)
             denied = await b.rpc("POST", "/api/sessions", {"title": "from a guest"})
             assert denied["status"] == 403, denied
             assert denied["body"]["code"] == "guest_forbidden", denied
             assert denied["body"]["capability"] == "sessions.create", denied
             assert "message" in denied["body"]  # a readable sentence, not a code alone
             # Nothing was created behind the refusal.
-            assert b.app.state.runtime._sessions == {}
+            assert set(b.app.state.runtime._sessions) == before
 
             # Host grants create for this code (the per-code setter is the one
             # the policy API uses).

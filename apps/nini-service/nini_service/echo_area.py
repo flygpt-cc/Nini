@@ -1,0 +1,294 @@
+"""T828 — the host's shared visitor area: one `echo` session, seeded once.
+
+The problem this closes: after T803/T812 the echo bucket is where guests land,
+but **nobody may create a session in it explicitly** — `POST /api/sessions` with
+`agent="echo"` or `project="echo"` is a 400 (echo is the server-side fallback,
+not a client-chosen engine). So on a fresh install a paired guest would open the
+app and find an empty list with no way to leave a message. The bucket has to be
+*seeded by the daemon*.
+
+The recipe (frozen by the task card, 2026-12-13):
+
+    project_id = "echo"   # guests can see it (T803's SessionScope rule)
+    agent      = "echo"   # engine = "echo": the prompt is stored, never answered
+    owner_code_id = NULL  # the host owns it, so the host can PATCH it to nini
+    title      = "访客区"  # fixed, never translated: one row, one name
+
+Four decisions worth spelling out:
+
+* **Seeded on the relay, not unconditionally.** The visitor area only means
+  something when a guest can arrive; a machine with the relay off gets no row.
+  "Enabled later" is a *restart* in this daemon (nini-cli writes
+  `machine.json` and says "restart nini-service"), so the boot check right
+  after `relay.start()` is also the catch-up: no marker + relay on ⇒ seed then.
+  `ensure()` stays re-callable without the marker for exactly that reason.
+* **"Seeded once" is a file, not a row.** `<home>/echo-area.json` (0600) is the
+  durable fact "this machine has already had its visitor area". The *session* is
+  the host's to edit or delete — a deleted area must stay deleted, so the check
+  is the marker, never "does an echo session exist?" (that question is only a
+  duplicate guard for the case where the marker was lost with an old home).
+* **Exclusive claim before the insert.** Two daemons booting against one home
+  (or a test starting two lifespans) must not both seed. `O_CREAT|O_EXCL` on
+  the marker is the cross-process lock; an in-process `asyncio.Lock` covers the
+  same-process case. A create that fails removes the claim, so the next boot
+  retries instead of silently never seeding.
+* **A pure-adapter router is skipped, not failed.** A router with no
+  `transport = "core"` profile owns no local store (T812's `_can_serve_nini`),
+  so it cannot host the echo bucket. Nothing is written and the next boot tries
+  again with whatever runtime is configured by then.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import json
+import logging
+import os
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from nini_service.models import ECHO_ENGINE, ECHO_PROJECT_ID, iso, now
+
+log = logging.getLogger("nini_service.echo_area")
+
+#: The marker's file name under `$NINI_HOME`. Its **existence** is the flag; the
+#: JSON inside is a receipt for a human debugging a machine ("did this seed?").
+FILE_NAME = "echo-area.json"
+
+#: Fixed on purpose: the task card asks for one name on every UI language, so
+#: two guests with different locales cannot end up describing the same row by
+#: two different titles.
+ECHO_AREA_TITLE = "访客区"
+
+#: How many echo rows one duplicate-guard read looks at. An echo bucket has one
+#: seeded row in practice; the cap only exists so a pathological history cannot
+#: turn a boot check into a full table scan.
+_GUARD_PAGE = 50
+
+
+def marker_path(home: str | Path) -> Path:
+    """`$NINI_HOME/echo-area.json` — the durable "already seeded" flag."""
+    return Path(home).expanduser() / FILE_NAME
+
+
+def _write_receipt(path: Path, payload: Mapping[str, Any]) -> None:
+    """Atomically write the marker (0600): a torn file must never exist."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(dict(payload), handle, ensure_ascii=False)
+        handle.write("\n")
+    os.replace(temp, path)
+
+
+def _claim(path: Path) -> bool:
+    """Create the marker exclusively; `False` when another seeder got there first."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        # `state="creating"`: claimed, row not written yet. `_remember` turns it
+        # into the final receipt. Only a hard crash can leave it behind — and
+        # `_marker_state` then lets the next boot finish the job instead of
+        # mistaking the claim for a seeded install.
+        json.dump({"seeded": True, "state": "creating"}, handle)
+        handle.write("\n")
+    return True
+
+
+def _field(row: Any, name: str) -> Any:
+    """One field of a stored dict row or of a `Session` model, or `None`."""
+    if isinstance(row, Mapping):
+        return row.get(name)
+    return getattr(row, name, None)
+
+
+def _can_host_echo(runtime: Any) -> bool:
+    """Can this runtime file a session into the echo bucket?
+
+    Not every runtime can. `nini_adapter.AgentRouter.create_session` takes
+    `(title, cwd, model, *, agent)` and forwards nothing else, so a
+    `project_marker` would be dropped and the "visitor area" would land as a
+    plain default-agent session — outside the bucket, visible to no guest.
+    (T812 hit the same seam and answered it by not offering the echo bucket on a
+    router at all.) The in-tree runtimes that *can* file an echo row — core
+    `SqliteRuntime` and the in-memory double — both name `project_marker` and
+    `agent`, which are exactly the kwargs `routes.create_session_on` forwards.
+    Probing the signature is the operational form of that statement: a router is
+    skipped, and the next boot retries with whatever runtime is configured then.
+    """
+    create = getattr(runtime, "create_session", None)
+    if not callable(create):
+        return False
+    inner = getattr(create, "__func__", create)
+    try:
+        parameters = inspect.signature(inner).parameters
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return False
+    return {"agent", "project_marker"} <= set(parameters)
+
+
+class EchoAreaSeeder:
+    """Seeds the shared visitor area at most once per install."""
+
+    def __init__(
+        self,
+        runtime: Any,
+        home: str | Path,
+        *,
+        relay_enabled: Callable[[], bool],
+    ) -> None:
+        self.runtime = runtime
+        self.path = marker_path(home)
+        self._relay_enabled = relay_enabled
+        #: In-process memo of "the marker exists" so a second call is one
+        #: boolean check. It is **not** set when the seed was skipped (relay
+        #: off, adapter router): those must be re-checkable later.
+        self._seeded = False
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ checks
+    def _marker_state(self) -> str | None:
+        """`None` = no marker, `"done"` = seeded, `"creating"` = claim unfinished.
+
+        Existence alone is the flag **except** for the one state that does not
+        describe a row: a process killed between `_claim()` and the insert. That
+        claim is finished by the next boot rather than read as "already seeded"
+        (which would mean no visitor area, ever). An unreadable or corrupt file
+        counts as `"done"`: a duplicate row is worse than a missing feature, and
+        the marker is the only thing that can prevent one.
+        """
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError:
+            log.warning("echo area marker %s is unreadable; treating it as seeded", self.path)
+            return "done"
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            log.warning("echo area marker %s is corrupt; treating it as seeded", self.path)
+            return "done"
+        if isinstance(data, dict) and data.get("state") == "creating":
+            return "creating"
+        return "done"
+
+    def seeded(self) -> bool:
+        return self._seeded or self._marker_state() == "done"
+
+    async def ensure(self) -> Any | None:
+        """Seed the visitor area when it is due; return the new session or `None`.
+
+        Idempotent and safe to call on every boot (and again after the relay is
+        turned on at runtime): the marker is the only thing that stops a second
+        row from being created.
+        """
+        if self.seeded() or not self._relay_enabled():
+            return None
+        async with self._lock:
+            if self.seeded() or not self._relay_enabled():
+                return None
+            if not _can_host_echo(self.runtime):
+                log.warning(
+                    "echo area not seeded: this runtime's create_session does not take "
+                    "`agent`/`project_marker`, so it cannot file a row into the echo bucket"
+                )
+                return None
+            state = self._marker_state()
+            found = await self._find_area()
+            if found is not None:
+                # The marker went missing with an older home but the row is
+                # still there: adopt it instead of creating a duplicate.
+                self._remember(found, adopted=True)
+                log.info("echo area already present (%s); recorded the marker", found)
+                return None
+            if state != "creating" and not _claim(self.path):
+                return None  # another process seeded while we read the list
+            try:
+                session = await self._create()
+            except BaseException:
+                # Never leave a marker behind for a row that does not exist:
+                # otherwise a fixed environment never gets its visitor area.
+                with contextlib.suppress(OSError):
+                    self.path.unlink()
+                raise
+            session_id = str(_field(session, "id") or "")
+            self._remember(session_id, adopted=False)
+            log.info("seeded the shared visitor area as session %s", session_id)
+            return session
+
+    # ------------------------------------------------------------------ inside
+    async def _find_area(self) -> str | None:
+        """Id of an existing root session in the echo bucket, or `None`.
+
+        Reads the **stored** rows (`store.list_sessions_page(project_id=…)`)
+        because `build_session` masks an echo row's `project_id` (T812). A
+        runtime without a store (the in-memory double) falls back to
+        `list_sessions`, whose models still carry `engine == "echo"`.
+        """
+        store = getattr(self.runtime, "store", None)
+        pager = getattr(store, "list_sessions_page", None)
+        if callable(pager):
+            try:
+                result = pager(_GUARD_PAGE, None, include_all=True, project_id=ECHO_PROJECT_ID)
+                rows = await result if inspect.isawaitable(result) else result
+            except Exception:  # noqa: BLE001 - a read model never blocks boot
+                log.warning("echo area duplicate check could not read the store", exc_info=True)
+                return None
+            for row in (rows[0] if isinstance(rows, tuple) else rows) or []:
+                if str(_field(row, "kind") or "root") != "root":
+                    continue
+                if _field(row, "project_id") == ECHO_PROJECT_ID:
+                    return str(_field(row, "id") or "") or None
+            return None
+        lister = getattr(self.runtime, "list_sessions", None)
+        if not callable(lister):
+            return None
+        with contextlib.suppress(Exception):
+            sessions = await lister(limit=_GUARD_PAGE)
+            for session in sessions or []:
+                if str(_field(session, "kind") or "root") != "root":
+                    continue
+                if (
+                    _field(session, "project_id") == ECHO_PROJECT_ID
+                    or _field(session, "engine") == ECHO_ENGINE
+                ):
+                    return str(_field(session, "id") or "") or None
+        return None
+
+    async def _create(self) -> Any:
+        """One root session: echo engine + echo project, host-owned, fixed title."""
+        from nini_service.routes import create_session_on
+
+        return await create_session_on(
+            self.runtime,
+            title=ECHO_AREA_TITLE,
+            cwd=None,
+            model=None,
+            agent=ECHO_ENGINE,
+            project_marker=ECHO_PROJECT_ID,
+            owner_code_id=None,
+        )
+
+    def _remember(self, session_id: str, *, adopted: bool) -> None:
+        """Write the receipt (the marker was claimed just before, unless adopted)."""
+        with contextlib.suppress(OSError):
+            _write_receipt(
+                self.path,
+                {
+                    "seeded": True,
+                    "session_id": session_id,
+                    "at": iso(now()),
+                    "adopted": adopted,
+                },
+            )
+        self._seeded = True
+
+
+__all__ = ["ECHO_AREA_TITLE", "EchoAreaSeeder", "marker_path"]
