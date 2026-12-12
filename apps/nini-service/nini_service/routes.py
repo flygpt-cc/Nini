@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import StreamingResponse
 from nini_core.roots import real_path
 from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
@@ -18,7 +19,12 @@ from pydantic import BaseModel, Field
 from nini_service import __version__
 from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supported
 from nini_service.errors import ApiError, bad_request, not_found, unprocessable
-from nini_service.files import FileService
+from nini_service.files import (
+    RAW_CACHE_CONTROL,
+    FileService,
+    RangeNotSatisfiable,
+    parse_byte_range,
+)
 from nini_service.insights_api import INSIGHTS_CONTEXT, INSIGHTS_MODEL, insights_available
 from nini_service.models import Message, Session, dump, iso, parse_ts
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
@@ -1010,6 +1016,11 @@ async def info(request: Request) -> dict[str, Any]:
         "files.content",
         "files.diff",
         "files.search",
+        # Contract §41: `GET /api/files/raw` — the read-only byte pipe every
+        # client uses for image/audio/video preview (Range + ETag). An older
+        # daemon does not carry the bit, so the client falls back to showing a
+        # filename and size instead of an `<img>` that would 404.
+        "files.raw",
         "pty",
         # Background `!cmd`: POST starts, kill stops, `/ws` streams. Absent when
         # the adapter owns the shell (no honest way to proxy a process).
@@ -2853,6 +2864,76 @@ async def file_diff(
     session: str | None = None,
 ) -> dict[str, Any]:
     return (await _files_of(request, root, session)).diff(path)
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    """`If-None-Match` hit (weak comparison, RFC 9110 §13.1.2)."""
+    if not header:
+        return False
+    for candidate in header.split(","):
+        candidate = candidate.strip()
+        if candidate == "*":
+            return True
+        if candidate.removeprefix("W/") == etag:
+            return True
+    return False
+
+
+@router.get("/files/raw")
+async def file_raw(
+    request: Request,
+    path: str,
+    root: str | None = None,
+    session: str | None = None,
+) -> Response:
+    """Read-only byte pipe for image/audio/video preview (contract §41).
+
+    The *only* binary channel: `/files/content` is UTF-8 text with a JSON body,
+    so a client that renders media needs the raw bytes plus the HTTP semantics a
+    media element already understands — `Content-Type` by extension,
+    `If-None-Match`/`304` so a re-render is free, and a real `Range`/`206`
+    implementation because audio/video seeking does not work without it.
+
+    Root validation is `_files_of` (workspace ∪ projects.path ∪ the session cwd),
+    i.e. exactly what `/files/tree|content|search` use; `FileService.raw()`
+    reuses `resolve()` for containment. There is no write method and no listing:
+    a directory is `400 not_a_file`.
+    """
+    item = (await _files_of(request, root, session)).raw(path)
+    validators = {
+        "ETag": item.etag,
+        "Cache-Control": RAW_CACHE_CONTROL,
+        "Accept-Ranges": "bytes",
+    }
+    # Revalidation comes before Range: a 304 has no body, so a conditional
+    # *range* request still ends as 304 (RFC 9110 §13.2.2 precedence).
+    if _etag_matches(request.headers.get("if-none-match"), item.etag):
+        return Response(status_code=304, headers=validators)
+    headers = {**validators, "Content-Length": str(item.size)}
+    try:
+        span = parse_byte_range(request.headers.get("range"), item.size)
+    except RangeNotSatisfiable:
+        raise ApiError(
+            416,
+            "range_not_satisfiable",
+            f"requested range cannot be satisfied for a {item.size}-byte file",
+            headers={**validators, "Content-Range": f"bytes */{item.size}"},
+        ) from None
+    if span is None:
+        return StreamingResponse(item.stream(), media_type=item.media_type, headers=headers)
+    start, end = span
+    length = end - start + 1
+    partial = {
+        **headers,
+        "Content-Length": str(length),
+        "Content-Range": f"bytes {start}-{end}/{item.size}",
+    }
+    return StreamingResponse(
+        item.stream(start, length),
+        status_code=206,
+        media_type=item.media_type,
+        headers=partial,
+    )
 
 
 # --------------------------------------------------------------------- pty

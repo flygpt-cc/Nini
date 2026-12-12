@@ -1874,3 +1874,91 @@ meta   = { "answers": string[][], "reason": null | "timeout" | "no_channel" | "l
 | 单 agent / adapter / router | 能力位只有在该 runtime 真能服务时才出现；不出现即按老 daemon 处理 |
 
 未知事件类型仍按 §7 容忍（`Event.known == false`），新增事件不改既有事件形状。
+
+
+## 41. 二进制只读通道（`files.raw`，增量，向后兼容）
+
+图片 / 音频 / 视频的预览**只有这一个通道**：`GET /api/files/raw` 直接返回文件字节。
+`GET /api/files/content` 是 UTF-8 文本接口（JSON 包裹、4 MiB、非文本 422），不能用来预览
+媒体；客户端也不应绕过 daemon 去读本地路径（远程/配对场景根本没有本地路径）。
+
+```
+GET /api/files/raw?path=<相对路径>&root=<绝对根>&session=<会话 id>
+Authorization: Bearer <token>
+Range: bytes=0-1023            # 可选
+If-None-Match: "<etag>"        # 可选
+```
+
+- `path` 必填，相对路径按 `root`（缺省 = daemon workspace）解析；绝对路径必须落在同一个
+  根里。只读：**没有写方法，也不列目录**。
+- 根校验与 `/files/tree|content|search` **完全同一套**（§R2.1）：`workspace ∪ projects.path`，
+  外加 `session=<id>` 时该会话的 `cwd`。不新增第二套允许列表。
+
+### 41.1 成功响应
+
+| 头 | 值 |
+| --- | --- |
+| `Content-Type` | 按扩展名映射，见下；未知扩展名 `application/octet-stream` |
+| `Content-Length` | 本次返回的字节数（206 时是区间长度，不是文件大小） |
+| `ETag` | `"<16 位 hex>"`，`sha256("<mtime_ns>:<size>")` 的前 16 位，强校验（带引号） |
+| `Cache-Control` | `private, max-age=0, must-revalidate` |
+| `Accept-Ranges` | `bytes` |
+
+扩展名映射（小写，取最后一个 `.` 之后）：`png→image/png`、`jpg/jpeg→image/jpeg`、
+`webp→image/webp`、`gif→image/gif`、`pdf→application/pdf`、`mp3→audio/mpeg`、
+`m4a→audio/mp4`、`wav→audio/wav`、`mp4→video/mp4`、`srt→application/x-subrip`。
+
+### 41.2 Range（音频/视频拖动的前提）
+
+- 支持单个区间：`bytes=a-b`、`bytes=a-`（到文件尾）、`bytes=-n`（最后 n 字节）。
+  `b` 超出文件尾按 RFC 9110 §14.1.2 **截断到 `size-1`**。
+- 命中 → `206 Partial Content`，带 `Content-Range: bytes a-b/<size>` 与区间长度的
+  `Content-Length`。
+- 不可满足 → `416`，带 `Content-Range: bytes */<size>`，body 是标准错误体
+  （`code: "range_not_satisfiable"`）。不可满足包括：起点 ≥ 文件大小、`a > b`、非数字、
+  `bytes=-0`、空区间、**多区间（`,`）**——daemon 不合并多区间，客户端应自己拆成单区间重试。
+- 请求头缺失或为空 → `200` 整文件。`If-Range` 不实现：带 `Range` 一律按区间处理。
+
+### 41.3 重校验（304）
+
+- `If-None-Match` 与当前 `ETag` 命中（弱比较，逗号分隔多值、`W/` 前缀、`*` 都支持）→
+  `304 Not Modified`，**无 body**，仍带 `ETag` / `Cache-Control` / `Accept-Ranges`。
+- 比较发生在 `Range` 之前：条件请求永远先得到 304。
+- 文件内容变化会改 `mtime_ns` 或 `size`，因此会换 `ETag`；客户端重新拉取即可。
+
+### 41.4 错误码
+
+| 状态 | `code` | 场景 |
+| --- | --- | --- |
+| 400 | `not_a_file` | `path` 指向目录（或 fifo/socket 等没有字节的东西） |
+| 403 | `path_escape` | `../` / 绝对路径越出根；符号链接指向根外；**daemon 私有目录**（`$NINI_HOME` 与默认 `~/.nini`，即使被注册成 project 也不给） |
+| 403 | `root_not_allowed` | `root=` 不在 `workspace ∪ projects.path ∪ 会话 cwd` 里（与其它文件接口一致） |
+| 404 | `not_found` | 文件不存在（私有目录里的路径也先被 403 拦下，不泄露存在性） |
+| 405 | — | 任何非 GET 方法，`HEAD` 也算（只有 GET 一种方法；响应带 `Allow: GET`） |
+| 413 | `file_too_large` | 文件 > 10 MiB（`details: {size, limit}`）；刚好 10 MiB 允许 |
+| 416 | `range_not_satisfiable` | 见 §41.2 |
+
+### 41.5 能力位
+
+`files.raw` 进 `GET /api/info.capabilities`。**老 daemon 没有这一位**：客户端此时不得把
+媒体渲染成 `<img src>`/`<audio>`/`<video>`，降级为「文件名 + 大小 + 下载/打开」的空态，
+且不得因此报错或反复重试。
+
+### 41.6 安全边界（逐条）
+
+- **只读**：只有 `GET`；`POST`/`PUT`/`DELETE`/`PATCH`/`HEAD` 一律 405，不创建、不修改、
+  不列目录。
+- **私有目录**：daemon 自己的状态目录（`token`、`nini.db`、`uploads/`）**一律拒绝**，这是
+  硬边界，注册成 project 也不解除。
+- **符号链接**：先 `realpath` 再判包含，指向根外的链接与 `../` 同为 `403 path_escape`。
+- **上限**：10 MiB，防止把 daemon 的磁盘带宽变成任意下载通道；更大的媒体由客户端走
+  「打开」入口，而不是内联预览。
+- 响应按块（64 KiB）从磁盘流式读取，不把整个文件读进内存，也不阻塞事件循环。
+
+### 41.7 兼容矩阵
+
+| 组合 | 行为 |
+| --- | --- |
+| 新客户端 + 新 daemon | 内联预览，Range 拖动、ETag 复用 |
+| 老客户端 + 新 daemon | 不认 `files.raw` → 继续只显示文件名/大小；接口不回退、不报错 |
+| 新客户端 + 老 daemon | `/api/info` 没有 `files.raw` → 同「老客户端」降级，不发请求 |

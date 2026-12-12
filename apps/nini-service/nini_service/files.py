@@ -3,6 +3,10 @@
 Every path is resolved (symlinks included) and must stay under the workspace
 root; anything else is a 403. Reads/writes are UTF-8 text with a sha256 hash that
 doubles as the optimistic-lock token (`expected_hash`).
+
+`raw()` is the binary sibling of `read()` (contract §41): a read-only byte pipe
+for image/audio/video preview, with a Range/ETag implementation that never loads
+the whole file into memory.
 """
 
 from __future__ import annotations
@@ -12,15 +16,39 @@ import os
 import shutil
 import subprocess
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from nini_core.roots import RootNotAllowed, RootSet, real_path
 
-from nini_service.errors import conflict, forbidden, not_found, unprocessable
+from nini_service.errors import ApiError, bad_request, conflict, forbidden, not_found, unprocessable
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
+# Contract §41: the binary route is meant for previews, not downloads. 10 MiB
+# is above every screenshot/voice-note/short clip a phone renders inline and
+# small enough that a careless client cannot pin the daemon's disk bandwidth.
+MAX_RAW_BYTES = 10 * 1024 * 1024
+# Chunk handed to the ASGI layer. Starlette runs a *sync* iterator in a worker
+# thread, so a 10 MiB body never blocks the event loop and never allocates more
+# than this at a time.
+RAW_CHUNK_BYTES = 64 * 1024
+RAW_CACHE_CONTROL = "private, max-age=0, must-revalidate"
+RAW_MEDIA_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "gif": "image/gif",
+    "pdf": "application/pdf",
+    "mp3": "audio/mpeg",
+    "m4a": "audio/mp4",
+    "wav": "audio/wav",
+    "mp4": "video/mp4",
+    "srt": "application/x-subrip",
+}
+RAW_DEFAULT_MEDIA_TYPE = "application/octet-stream"
 IGNORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"}
 # Directories the `@` completion never walks into. The tree above keeps a smaller
 # set on purpose (it only prunes dot-directories); search prunes by *name* at any
@@ -46,6 +74,96 @@ SEARCH_MAX_QUERY = 200
 
 def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _raw_media_type(path: Path) -> str:
+    return RAW_MEDIA_TYPES.get(path.suffix.lower().lstrip("."), RAW_DEFAULT_MEDIA_TYPE)
+
+
+def _etag_of(stat: os.stat_result) -> str:
+    """`mtime+size` hashed, first 16 hex, quoted — a strong validator (§41.3).
+
+    `st_mtime_ns` (not the float) matters: two writes inside the same second
+    would otherwise share an ETag and a `must-revalidate` client would show a
+    stale image after a re-encode.
+    """
+    digest = hashlib.sha256(f"{stat.st_mtime_ns}:{stat.st_size}".encode()).hexdigest()[:16]
+    return f'"{digest}"'
+
+
+class RangeNotSatisfiable(ValueError):
+    """The `Range` header asks for something this file cannot deliver (`416`)."""
+
+
+def parse_byte_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """One satisfiable byte range as inclusive ``(start, end)``; ``None`` = whole.
+
+    Supported forms: ``bytes=a-b``, ``bytes=a-`` (to EOF), ``bytes=-n`` (last n
+    bytes). Anything else — a multi-range set (we never merge them), a reversed
+    or non-numeric span, a start at/after EOF, ``-0`` — raises
+    :class:`RangeNotSatisfiable` so the route answers 416 with
+    ``Content-Range: bytes */<size>``. A syntactically valid end past EOF is
+    clamped per RFC 9110 §14.1.2.
+    """
+    raw = (header or "").strip()
+    if not raw:
+        return None
+    if not raw.lower().startswith("bytes="):
+        raise RangeNotSatisfiable(f"unsupported range unit: {raw!r}")
+    spec = raw[len("bytes=") :].strip()
+    if not spec or "," in spec:
+        raise RangeNotSatisfiable(f"only a single byte range is supported: {raw!r}")
+    first, sep, last = spec.partition("-")
+    if not sep:
+        raise RangeNotSatisfiable(f"malformed range: {raw!r}")
+    first, last = first.strip(), last.strip()
+    try:
+        if not first:
+            # `bytes=-n`: the *last* n bytes.
+            suffix = int(last)
+            if suffix <= 0 or size == 0:
+                raise RangeNotSatisfiable(f"empty suffix range: {raw!r}")
+            start = max(0, size - suffix)
+            return start, size - 1
+        start = int(first)
+        if start < 0 or start >= size:
+            raise RangeNotSatisfiable(f"range start out of bounds: {raw!r}")
+        end = size - 1 if not last else min(int(last), size - 1)
+        if end < start:
+            raise RangeNotSatisfiable(f"range end before start: {raw!r}")
+        return start, end
+    except ValueError as exc:
+        if isinstance(exc, RangeNotSatisfiable):
+            raise
+        raise RangeNotSatisfiable(f"malformed range: {raw!r}") from None
+
+
+@dataclass(frozen=True)
+class RawFile:
+    """One servable binary file: its metadata plus a lazy, chunked byte reader."""
+
+    path: Path
+    size: int
+    etag: str
+    media_type: str
+
+    def stream(self, start: int = 0, length: int | None = None) -> Iterator[bytes]:
+        """Yield ``length`` bytes from ``start``, ``RAW_CHUNK_BYTES`` at a time.
+
+        The handle is opened here (not when `raw()` resolved the path) so the
+        route holds no descriptor between requests, and closed as soon as the
+        iterator is exhausted — including a client that disconnects mid-body
+        (Starlette closes the generator).
+        """
+        remaining = self.size - start if length is None else max(0, length)
+        with self.path.open("rb") as handle:
+            handle.seek(start)
+            while remaining > 0:
+                chunk = handle.read(min(RAW_CHUNK_BYTES, remaining))
+                if not chunk:
+                    return
+                remaining -= len(chunk)
+                yield chunk
 
 
 def _inside(base: Path, target: Path) -> bool:
@@ -110,12 +228,18 @@ class FileService:
         root: str | Path,
         *,
         roots: Callable[[], Awaitable[RootSet]] | None = None,
+        private: Sequence[str | Path] = (),
     ) -> None:
         self.root = Path(root).expanduser().resolve()
         # R2.1: the daemon's writable root set (`GET /api/workspaces`), used to
         # validate a caller-supplied `?root=`. None keeps the pre-R2 single-root
         # behaviour for a caller that builds a service directly.
         self._roots = roots
+        # Contract §41.6: the daemon's own state directory (`$NINI_HOME`, plus
+        # the default `~/.nini`) is never servable as bytes — it holds `token`,
+        # `nini.db` and `uploads/`. Realpath-ed once here; a registered project
+        # that happens to *be* the home does not lift this refusal.
+        self._private = tuple(real_path(Path(item).expanduser()) for item in private)
         # `@` completion index: relative path + kind, rebuilt at most every
         # `SEARCH_CACHE_TTL_S`. Keystrokes inside that window are free.
         self._index: list[tuple[str, str, str, str]] | None = None
@@ -149,6 +273,13 @@ class FileService:
         if not candidate.is_absolute():
             candidate = self.root / candidate
         resolved = real_path(candidate)
+        if self.is_private(resolved):
+            # Refused *before* the writable-set check on purpose: a home that is
+            # also a registered project must still not become a byte source.
+            raise forbidden(
+                f"{resolved} is inside the daemon's private home and is never servable",
+                code="path_escape",
+            )
         writable = await self._roots()
         allowed = writable.contains(resolved) or any(
             _inside(real_path(Path(item).expanduser()), resolved) for item in extra
@@ -160,10 +291,26 @@ class FileService:
             )
         if not resolved.is_dir():
             raise unprocessable(f"root {raw!r} is not a directory")
-        return FileService(resolved)
+        return FileService(resolved, private=self._private)
+
+    def is_private(self, path: Path) -> bool:
+        """``path`` is the daemon's home or below it (both already realpath-ed)."""
+        return any(_inside(item, path) for item in self._private)
 
     # ------------------------------------------------------------------ paths
-    def resolve(self, path: str | None, *, must_exist: bool = False) -> Path:
+    def resolve(
+        self,
+        path: str | None,
+        *,
+        must_exist: bool = False,
+        code: str = "forbidden",
+    ) -> Path:
+        """The real path for ``path``, or a 403 when it leaves the service root.
+
+        `code` lets the binary route (contract §41) document `path_escape` for
+        exactly this refusal while the text routes keep sending the historical
+        `forbidden` — the containment logic itself is shared, never copied.
+        """
         raw = (path or ".").strip() or "."
         candidate = Path(raw)
         if not candidate.is_absolute():
@@ -171,9 +318,9 @@ class FileService:
         try:
             resolved = candidate.resolve(strict=False)
         except (OSError, RuntimeError) as exc:  # symlink loops, permission errors
-            raise forbidden(f"cannot resolve {raw!r}: {exc}") from None
+            raise forbidden(f"cannot resolve {raw!r}: {exc}", code=code) from None
         if resolved != self.root and self.root not in resolved.parents:
-            raise forbidden(f"{raw!r} escapes the workspace")
+            raise forbidden(f"{raw!r} escapes the workspace", code=code)
         if must_exist and not resolved.exists():
             raise not_found(f"{raw!r} does not exist")
         return resolved
@@ -237,6 +384,42 @@ class FileService:
             "hash": _hash(data),
             "size": len(data),
         }
+
+    # ------------------------------------------------------------------ raw
+    def raw(self, path: str | None) -> RawFile:
+        """Resolve a binary file for `GET /api/files/raw` (contract §41).
+
+        Same containment as :meth:`read` (`path_escape` instead of the text
+        routes' `forbidden`), plus three refusals the text path does not need:
+        the daemon's private home, a non-regular file, and the 10 MiB preview
+        ceiling. Nothing is read here — the caller streams `RawFile.stream()`.
+        """
+        target = self.resolve(path, code="path_escape")
+        if self.is_private(target):
+            raise forbidden(
+                f"{path!r} is inside the daemon's private home and is never servable",
+                code="path_escape",
+            )
+        if not target.exists():
+            raise not_found(f"{path!r} does not exist")
+        if not target.is_file():
+            # A directory (or a fifo/socket) is a client bug: the panel asked a
+            # *preview* URL for something that has no bytes to preview.
+            raise bad_request(f"{path!r} is not a file", code="not_a_file")
+        stat = target.stat()
+        if stat.st_size > MAX_RAW_BYTES:
+            raise ApiError(
+                413,
+                "file_too_large",
+                f"{path!r} is {stat.st_size} bytes; raw preview is capped at {MAX_RAW_BYTES} bytes",
+                details={"size": stat.st_size, "limit": MAX_RAW_BYTES},
+            )
+        return RawFile(
+            path=target,
+            size=stat.st_size,
+            etag=_etag_of(stat),
+            media_type=_raw_media_type(target),
+        )
 
     # ------------------------------------------------------------------ write
     def write(

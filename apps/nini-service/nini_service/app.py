@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
@@ -98,7 +99,14 @@ def create_app(
     app.state.favorites = FavoriteStore(settings.favorites_path)
     # R2.1: `?root=` on `/api/files/*` resolves through the same set; without
     # it (no parameter) the service is the workspace one, exactly as before.
-    app.state.files = FileService(settings.workspace, roots=app.state.workspaces.root_set)
+    # Contract §41: the daemon's own home (`$NINI_HOME`, and the default
+    # `~/.nini` it falls back to) is never a byte source, even when a project
+    # row points at it — `raw()` would otherwise serve `token`/`nini.db`.
+    app.state.files = FileService(
+        settings.workspace,
+        roots=app.state.workspaces.root_set,
+        private=(settings.home, Path.home() / ".nini"),
+    )
     # PTY stays the daemon's own (contract §25) unless the adapter owns a terminal.
     app.state.pty = pty_manager_for(runtime, settings, stream, workspaces=app.state.workspaces)
     # `/api/info.capabilities` must not advertise a PTY the daemon will refuse.
