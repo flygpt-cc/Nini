@@ -1276,8 +1276,14 @@ class MemoryRuntime:
         *,
         tool_call_id: str | None = None,
         message_id: str | None = None,
+        author: dict[str, Any] | None = None,
     ) -> QuestionRequest:
-        """Open a decision card (test/demo hook; there is no model in the stub)."""
+        """Open a decision card (test/demo hook; there is no model in the stub).
+
+        ``author`` (T1124) is who initiated the turn that asked — the stub has no
+        turns, so a caller building a card says it explicitly; ``None`` reads
+        back as ``{"kind": "unknown"}`` (host-only) exactly like a pre-v17 row.
+        """
         try:
             from nini_core.question import normalize_questions
 
@@ -1290,6 +1296,7 @@ class MemoryRuntime:
             message_id=message_id,
             tool_call_id=tool_call_id,
             questions=questions,
+            author=author,
         )
         self._questions[request.id] = request
         await self._emit(
@@ -1298,6 +1305,21 @@ class MemoryRuntime:
             {"request": self._question_view(request)},
         )
         return request
+
+    async def question_row(self, request_id: str) -> dict[str, Any] | None:
+        """The card's ledger row, `author` included (T1124).
+
+        The same read the real runtime serves from `questions.author`, so the
+        answer gate has one input shape whichever runtime is behind it. An
+        absent card answers ``None`` (the route has already 404'd that case).
+        """
+        request = self._questions.get(request_id)
+        if request is None:
+            return None
+        row = self._question_state(request)
+        author = request.author if isinstance(request.author, dict) else None
+        row["author"] = author or {"kind": "unknown"}
+        return row
 
     async def list_questions(self, session_id: str | None = None) -> list[dict[str, Any]]:
         rows = [

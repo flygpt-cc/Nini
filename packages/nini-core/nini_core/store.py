@@ -72,9 +72,14 @@ log = logging.getLogger("nini_core.store")
 # model-requested `write`/`bash` can be host-only when a visitor's own prompt
 # caused it. One column, not a second table: the identity is created by the same
 # INSERT that creates the row, so it cannot be missing for a row that exists.
+# v17 adds `questions.author` (T1124): the same fact on the *decision card*.
+# A card asks a person to decide, so "who may answer" is "who was asked" — the
+# initiator of the turn, recorded exactly like `permissions.author` (same
+# `turn_author`, same wire shape). A guest could otherwise settle a card another
+# visitor's (or the host's) turn raised in a session both of them can see.
 # Migrations are additive only: an existing v1..v14 database opens, gains the
 # new tables and is stamped v15 without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -479,6 +484,18 @@ _DDL_V16: list[str] = [
     "ALTER TABLE permissions ADD COLUMN author TEXT",
 ]
 
+_DDL_V17: list[str] = [
+    # T1124 — the same fact on the decision card. `questions` records what the
+    # model asked a person; without an initiator a visitor sharing the session
+    # (the echo bucket is a shared area) could settle a card the *host's* turn —
+    # or another visitor's turn — raised, which is the same "who decides for
+    # whom" defect T1028 closed for approvals. Written by the same INSERT that
+    # creates the row (`QuestionManager.request(author=…)`), so a row that exists
+    # always says who was asked; read back only by the service's answer gate,
+    # never by a provider payload or the wire (`_question_payload` whitelists).
+    "ALTER TABLE questions ADD COLUMN author TEXT",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -496,6 +513,7 @@ MIGRATIONS: dict[int, list[str]] = {
     14: _DDL_V14,
     15: _DDL_V15,
     16: _DDL_V16,
+    17: _DDL_V17,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -2067,6 +2085,9 @@ class Store(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     # decision cards (contract §40)
+    # `row["author"]` (T1124) travels with the INSERT, like `permissions`: the
+    # card that exists always says who was asked, and `get_question` reads it
+    # back in the `authors` wire shape (`{"kind": "unknown"}` for a pre-v17 row).
     async def insert_question(self, row: dict[str, Any]) -> None: ...
 
     async def get_question(self, question_id: str) -> dict[str, Any] | None: ...
@@ -4626,8 +4647,9 @@ class SqliteStore:
     async def insert_question(self, row: dict[str, Any]) -> None:
         await self.db.execute(
             "INSERT OR REPLACE INTO questions(id, session, message_id, tool_call_id,"
-            " questions, answers, status, by, reason, created_at, expires_at, resolved_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            " questions, answers, status, by, reason, created_at, expires_at, resolved_at,"
+            " author)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 row["id"],
                 row.get("session"),
@@ -4641,6 +4663,10 @@ class SqliteStore:
                 row["created_at"],
                 row.get("expires_at"),
                 row.get("resolved_at"),
+                # T1124: the initiator as JSON text — the very same encoding
+                # `permissions.author` uses (`_author_text`), so one identity
+                # shape covers both ledgers.
+                _author_text(row.get("author")),
             ),
         )
 
@@ -4649,6 +4675,10 @@ class SqliteStore:
         data = dict(row)
         data["questions"] = _json_list(data.get("questions")) or []
         data["answers"] = _json_list(data.get("answers"))
+        # T1124: like `_permission_row`, an old row (pre-v17) reads back as
+        # `{"kind": "unknown"}` — the honest answer, which the answer gate treats
+        # as "the host must answer this one".
+        data["author"] = author_view(_loads_author(data.get("author")))
         return data
 
     async def get_question(self, question_id: str) -> dict[str, Any] | None:
@@ -5876,6 +5906,10 @@ class MemoryStore:
             **row,
             "questions": [dict(item) for item in (row.get("questions") or [])],
             "answers": row.get("answers"),
+            # T1124: normalised to the wire shape here too, so a test that
+            # builds a card by hand and the service gate read the same thing
+            # out of either store (never `None` vs `{"kind": "unknown"}`).
+            "author": author_view(row.get("author")),
         }
 
     async def get_question(self, question_id: str) -> dict[str, Any] | None:

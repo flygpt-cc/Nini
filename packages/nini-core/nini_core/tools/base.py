@@ -83,6 +83,12 @@ class ToolContext:
     #: bottom and must not import the runtime. ``None`` means "no channel to a
     #: person" — `question` answers ``question_unavailable`` rather than hang.
     questions: Any = None
+    #: T1124: who initiated this turn, read **when the tool asks** (a callable,
+    #: not a snapshot: a steer that arrives mid-turn makes the visitor driving it
+    #: the asker). The agent builds it from `nini_core.permission.turn_author` —
+    #: the same expression its permission requests use — so `permissions.author`
+    #: and `questions.author` are one fact, not two derivations.
+    initiator: Any = None
     #: The `task` tool's door to the runtime (ADR-0020 "agent as tool").
     #:
     #: Typed as ``Any`` on purpose: this module is the bottom of the import

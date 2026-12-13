@@ -90,11 +90,17 @@ class QuestionTool(Tool):
             questions = normalize_questions(args.get("questions"))
         except QuestionValidationError as exc:
             raise ToolError(str(exc), code="bad_arguments") from None
+        # T1124: who was asked travels onto the card (never onto the wire). The
+        # ctx callback is optional so a bare Agent with a hand-built context —
+        # and every tool that does not care — keeps working unchanged.
+        initiator = getattr(ctx, "initiator", None)
+        author = initiator() if callable(initiator) else None
         outcome = await manager.request(
             session=ctx.session_id,
             questions=questions,
             tool_call_id=ctx.tool_call_id,
             message_id=ctx.message_id,
+            author=author,
         )
         answers = outcome.answers
         # Defensive: the manager always returns one list per question, but a

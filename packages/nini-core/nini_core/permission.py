@@ -170,7 +170,11 @@ def turn_author(turn: Mapping[str, Any] | None) -> dict[str, Any]:
     that opened it (the same ``message_authors`` row the transcript reads).
     ``guest_steered`` is set when a visitor steers a running turn: a steer *is* a
     visitor driving the very tool call that follows it, so the ask belongs to
-    them and not to whoever opened the turn.
+    them and not to whoever opened the turn. ``guest_author`` keeps **which**
+    visitor that was when the steer knew it (T1124): the permission verdict only
+    looks at ``kind``, so it is unchanged, but a decision card has to name the
+    person who may answer it. Two visitors steering one turn is not a case this
+    can express — the last steer wins, exactly like the boolean beside it.
 
     The answer is an **identity**, never a tool or capability name: `write`,
     `bash`, and any capability added later are judged by the same question. A
@@ -180,6 +184,9 @@ def turn_author(turn: Mapping[str, Any] | None) -> dict[str, Any]:
     """
     data = turn if isinstance(turn, Mapping) else {}
     if data.get("guest_steered"):
+        steered = data.get("guest_author")
+        if isinstance(steered, Mapping) and str(steered.get("kind") or "") == GUEST:
+            return dict(steered)
         return {"kind": GUEST}
     initiator = data.get("initiator")
     return dict(initiator) if isinstance(initiator, Mapping) else {"kind": UNKNOWN}

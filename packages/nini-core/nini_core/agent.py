@@ -1638,10 +1638,15 @@ class Agent:
                 await self._write_steer_state(session_id, item["id"], "inflight")
                 # T1028: from here on a visitor is driving this turn, so every
                 # ask it creates belongs to them (see `permission.turn_author`).
+                # T1124: and *which* visitor, because a decision card raised in
+                # this turn may only be answered by the person who was asked.
                 if (item.get("author") or {}).get("kind") == GUEST:
                     turn = self._turn_ctx.get(session_id)
                     if turn is not None:
                         turn["guest_steered"] = True
+                        steered = author_view(item.get("author"))
+                        if steered.get("id"):
+                            turn["guest_author"] = steered
             elif new_state == "consumed":
                 turn = self._turn_ctx.get(session_id) or {}
                 turn["steers"] = int(turn.get("steers") or 0) + 1
@@ -2497,6 +2502,12 @@ class Agent:
             request_external=_request_external,
             external_refusals=refusals,
             questions=self.questions,
+            # T1124: a decision card records who was asked, so the answer gate
+            # can tell the visitor's own card from one the host (or another
+            # visitor) raised in a session both of them can see. Same
+            # expression as the permission path below (`turn_author`), read
+            # lazily so a mid-turn steer is reflected.
+            initiator=lambda: turn_author(turn),
             # The skills this turn expanded name their own base directory in the
             # injected text (`dir="…"`, `scripts/…`, `offset=`), so reading it is
             # following instructions, not a new request. Without this the hint was
