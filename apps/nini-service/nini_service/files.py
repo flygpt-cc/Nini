@@ -229,6 +229,7 @@ class FileService:
         *,
         roots: Callable[[], Awaitable[RootSet]] | None = None,
         private: Sequence[str | Path] = (),
+        private_allow: Sequence[str | Path] = (),
     ) -> None:
         self.root = Path(root).expanduser().resolve()
         # R2.1: the daemon's writable root set (`GET /api/workspaces`), used to
@@ -240,6 +241,12 @@ class FileService:
         # `nini.db` and `uploads/`. Realpath-ed once here; a registered project
         # that happens to *be* the home does not lift this refusal.
         self._private = tuple(real_path(Path(item).expanduser()) for item in private)
+        # T836: the one subtree carved *out* of a private root — `$NINI_HOME/echo`,
+        # handed to a guest whose scope holds a visible echo session. It is a list
+        # per service instance (never a global) so the host's own service keeps
+        # refusing the whole home; a carve-out only ever narrows an existing
+        # refusal, it can never add a root.
+        self._private_allow = tuple(real_path(Path(item).expanduser()) for item in private_allow)
         # `@` completion index: relative path + kind, rebuilt at most every
         # `SEARCH_CACHE_TTL_S`. Keystrokes inside that window are free.
         self._index: list[tuple[str, str, str, str]] | None = None
@@ -294,20 +301,34 @@ class FileService:
         return FileService(resolved, private=self._private)
 
     def is_private(self, path: Path) -> bool:
-        """``path`` is the daemon's home or below it (both already realpath-ed)."""
-        return any(_inside(item, path) for item in self._private)
+        """``path`` is the daemon's home or below it (both already realpath-ed).
 
-    def in_root(self, root: str | Path) -> FileService:
+        T836 carves exactly one subtree out: a path under one of
+        ``private_allow`` (realpath-ed) is servable even though a *parent* of it
+        is private. The carve-out never covers the private root itself — asking
+        for `$NINI_HOME` is still refused, which is what keeps `token` and
+        `nini.db` unreachable while `$NINI_HOME/echo` is readable.
+        """
+        if not any(_inside(item, path) for item in self._private):
+            return False
+        return not any(_inside(item, path) for item in self._private_allow)
+
+    def in_root(self, root: str | Path, *, private_allow: Sequence[str | Path] = ()) -> FileService:
         """A service rooted **exactly** at `root` (T803's guest file scope).
 
         Unlike :meth:`scoped` this does not consult the writable root set: the
         caller has already decided that `root` is one of the few directories this
         actor may address, and handing the new service the daemon-wide set would
         let a second `?root=` widen it again. The private-home refusal list is
-        carried over, so the echo bucket under `$NINI_HOME` keeps its pre-T803
-        answer.
+        carried over; `private_allow` is the only way to serve bytes from inside
+        it (T836: the echo bucket, and only for a guest whose scope holds a
+        visible echo session).
         """
-        return FileService(real_path(Path(root).expanduser()), private=self._private)
+        return FileService(
+            real_path(Path(root).expanduser()),
+            private=self._private,
+            private_allow=private_allow,
+        )
 
     # ------------------------------------------------------------------ paths
     def resolve(

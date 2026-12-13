@@ -452,13 +452,16 @@ async def test_guest_file_access_is_limited_to_its_own_session_cwd(app: Any) -> 
     assert explicit["status"] == 403, explicit
     assert explicit["body"]["code"] == "path_escape", explicit
     # ... nor does a *host* session id widen it (only an owned session does).
+    # T836: an id outside the guest's scope answers the §43 answer — 404, the
+    # same as an id that does not exist (a 403 would confirm it exists).
     widened = await _call(
         app,
         "GET",
         f"/api/files/content?path=hello.txt&session={host_work.id}",
         actor=GUEST_A,
     )
-    assert widened["status"] == 403, widened
+    assert widened["status"] == 404, widened
+    assert widened["body"]["code"] == "not_found", widened
 
     # A session the guest created (granted project right) carries its cwd, and
     # that cwd is readable; the write bit stays deny, so only reads work.

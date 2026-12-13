@@ -434,8 +434,16 @@ def test_guest_patch_is_denied_and_host_can_bind_nini(workspace: Path, tmp_path:
     asyncio.run(scenario())
 
 
-def test_guest_echo_project_and_file_access_are_hidden(workspace: Path, tmp_path: Path) -> None:
-    """The echo bucket never shows up as a project/workspace, and files refuse it."""
+def test_guest_echo_project_is_hidden_and_files_stop_at_the_bucket(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """The echo bucket never shows up as a project/workspace (T803).
+
+    T836 changed the second half of this test on purpose: the bucket's **files**
+    are now readable for a guest whose scope holds a visible echo session (that
+    is the whole point of T836), but the home around it is not — `secret.txt`
+    inside the bucket is `200`, `nini.db` one level up is still `403`.
+    """
 
     async def scenario() -> None:
         policy = {cap: ALLOW for cap in CAPABILITIES}
@@ -452,8 +460,16 @@ def test_guest_echo_project_and_file_access_are_hidden(workspace: Path, tmp_path
             home = b.app.state.settings.home
             (home / "echo").mkdir(parents=True, exist_ok=True)
             (home / "echo" / "secret.txt").write_text("x", encoding="utf-8")
+            (home / "nini.db").write_text("db", encoding="utf-8")
             read = await b.rpc("GET", f"/api/files/content?path={home / 'echo' / 'secret.txt'}")
-            assert read["status"] == 403, read
+            assert read["status"] == 200, read
+            assert read["body"]["content"] == "x"
+            outside = await b.rpc("GET", f"/api/files/content?path=nini.db&root={home}")
+            assert outside["status"] == 403, outside
+            assert outside["body"]["code"] == "path_escape", outside
+            absolute = await b.rpc("GET", f"/api/files/content?path={home / 'nini.db'}")
+            assert absolute["status"] == 403, absolute
+            assert absolute["body"]["code"] in {"forbidden", "path_escape"}, absolute
 
     asyncio.run(scenario())
 
@@ -612,9 +628,10 @@ def test_guest_reads_are_scoped_to_the_echo_bucket(workspace: Path, tmp_path: Pa
     """T803: a guest no longer reads the host workspace just by asking nicely.
 
     The list is still `200` (a visitor always has *a* list, possibly empty) and
-    the host's session is not in it; a file read of the host workspace is now
-    `403 path_escape` instead of 200. The positive halves — the echo bucket, a
-    granted own session — are pinned in `test_guest_scope.py`.
+    the host's session is not in it. A read that resolves inside the echo bucket
+    cannot reach the workspace's `hello.txt` at all — since T836 the bucket is
+    readable, so the answer is `404` ("no such file **in the bucket**") rather
+    than the old `403`; naming the workspace as `?root=` is still `403`.
     """
 
     async def scenario() -> None:
@@ -625,8 +642,11 @@ def test_guest_reads_are_scoped_to_the_echo_bucket(workspace: Path, tmp_path: Pa
             ids = [item["id"] for item in listed["body"]["items"]]
             assert host_session.id not in ids, ids
             read = await b.rpc("GET", "/api/files/content?path=hello.txt")
-            assert read["status"] == 403, read
-            assert read["body"]["code"] == "path_escape", read
+            assert read["status"] == 404, read
+            assert read["body"]["code"] == "not_found", read
+            widened = await b.rpc("GET", f"/api/files/content?path=hello.txt&root={workspace}")
+            assert widened["status"] == 403, widened
+            assert widened["body"]["code"] == "path_escape", widened
 
     asyncio.run(scenario())
 
