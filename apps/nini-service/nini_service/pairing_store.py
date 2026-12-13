@@ -437,6 +437,16 @@ class PairingStore:
         self.migrated = {"codes": 0, "users": 0}
 
     # -- lifecycle -----------------------------------------------------
+    def _now(self) -> float:
+        """The store's clock, truncated to the precision the rows keep.
+
+        `created_at` / `revoked_at` are ISO strings with whole seconds, so a
+        float with microseconds would come back different after one read — and
+        "revoke twice is idempotent" would compare two timestamps that differ by
+        the round trip.
+        """
+        return float(int(self.clock()))
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
@@ -483,7 +493,7 @@ class PairingStore:
         or merges it afterwards.
         """
         key = code_sha256(code)
-        now = self.clock()
+        now = self._now()
         expires_at = now + self.ttl if self.ttl is not None else None
         with self._lock, guest_db.txn(self._conn):
             found = self._find_code(key)
@@ -556,7 +566,7 @@ class PairingStore:
         written with (a snapshot), which is what makes the row say who was there
         at the time rather than who they are now.
         """
-        now = self.clock()
+        now = self._now()
         with self._lock, guest_db.txn(self._conn):
             for user in self._rows_as_users():
                 for index, entry in enumerate(user.codes):
@@ -579,7 +589,7 @@ class PairingStore:
         holds, which is the rule the pre-T824 file implemented by dropping
         those records. Their rows stay — history, not authorisation.
         """
-        now = self.clock()
+        now = self._now()
         out: list[bytes] = []
         with self._lock:
             for user in self._rows_as_users():
@@ -589,7 +599,7 @@ class PairingStore:
 
     def entries(self) -> list[PairingEntry]:
         """Every live code (the same set as :meth:`digests`), for the UI."""
-        now = self.clock()
+        now = self._now()
         with self._lock:
             out: list[PairingEntry] = []
             for user in self._rows_as_users():
@@ -635,7 +645,7 @@ class PairingStore:
         token_quota_out: Any = None,
         role: Any = ROLE_MEMBER,
     ) -> GuestUser:
-        now = self.clock()
+        now = self._now()
         user = GuestUser(
             id=new_user_id(),
             name=clean_name(name),
@@ -663,7 +673,7 @@ class PairingStore:
         (the partial unique index makes this the database's answer too, not just
         this function's). Quotas accept `None` = unlimited.
         """
-        now = self.clock()
+        now = self._now()
         with self._lock, guest_db.txn(self._conn):
             user = self._require_user(user_id)
             changes: dict[str, Any] = {}
@@ -697,7 +707,7 @@ class PairingStore:
     def set_role(self, user_id: str, role: Any) -> GuestUser:
         """Promote/demote a user; the **last** admin cannot be demoted (409)."""
         target = _role(role)
-        now = self.clock()
+        now = self._now()
         with self._lock, guest_db.txn(self._conn):
             user = self._require_user(user_id)
             if user.role == ROLE_ADMIN and target != ROLE_ADMIN:
@@ -719,7 +729,7 @@ class PairingStore:
         which is the one thing a delete must not do silently, so it answers
         `409` and the host revokes the codes first (which keeps their history).
         """
-        now = self.clock()
+        now = self._now()
         with self._lock, guest_db.txn(self._conn):
             user = self._require_user(user_id)
             live = self._live_codes(user, now)
@@ -744,7 +754,7 @@ class PairingStore:
         it would silently change who a message author points at.
         """
         key = code_sha256(code)
-        now = self.clock()
+        now = self._now()
         with self._lock, guest_db.txn(self._conn):
             user = self._require_user(user_id)
             found = self._find_code(key)
@@ -786,7 +796,7 @@ class PairingStore:
         :meth:`digests` (so no new handshake succeeds) while its `id` stays
         resolvable, so every message it ever wrote still names its author.
         """
-        now = self.clock()
+        now = self._now()
         with self._lock, guest_db.txn(self._conn):
             user = self._require_user(user_id)
             for index, entry in enumerate(user.codes):
@@ -959,7 +969,7 @@ class PairingStore:
             log.warning("%s is not a JSON object; leaving it alone", path)
             return
         imported = 0
-        now = self.clock()
+        now = self._now()
         try:
             with self._lock, guest_db.txn(self._conn):
                 for key, value in raw.items():

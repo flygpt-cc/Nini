@@ -570,6 +570,19 @@ class GuestPolicy:
     def as_document(self) -> dict[str, Any]:
         return {"default": dict(self._default), "codes": self.codes()}
 
+    def _base_for_code(self, code_id: str) -> dict[str, str]:
+        """What a code would get **without** its own override (user template > default).
+
+        The code tier is stored as a delta against this, not against the shipped
+        default: otherwise "this one code gets the default" would be impossible
+        to express once a user template widened it, and the three tiers would
+        collapse into two.
+        """
+        user_id = self.users.user_for_code(code_id) if self.users is not None else None
+        if user_id:
+            return self.user_effective(user_id)
+        return dict(self._default)
+
     # -- mutate --------------------------------------------------------
     def set_default(self, updates: dict[str, str]) -> dict[str, str]:
         validated = validate_states(updates)
@@ -580,10 +593,11 @@ class GuestPolicy:
         return self.default()
 
     def set_code(self, code_id: str, updates: dict[str, str]) -> dict[str, str]:
-        """Replace one code's override set, storing only diffs from the default."""
+        """Replace one code's override set, storing only diffs from what it inherits."""
         code_id = _require_code_id(code_id)
         validated = validate_states(updates)
-        override = {cap: val for cap, val in validated.items() if self._default[cap] != val}
+        base = self._base_for_code(code_id)
+        override = {cap: val for cap, val in validated.items() if base.get(cap, DENY) != val}
         with self._lock, guest_db.txn(self._conn):
             self._put_overrides("code", code_id, override)
         return dict(override)
@@ -613,8 +627,12 @@ class GuestPolicy:
             if validated_default is not None:
                 self._put_default(merged)
             for code_id, overrides in validated_codes.items():
+                base = dict(merged)
+                user_id = self.users.user_for_code(code_id) if self.users is not None else None
+                if user_id:
+                    base = {**merged, **self._overrides("user", user_id)}
                 override = {
-                    cap: val for cap, val in overrides.items() if merged.get(cap, DENY) != val
+                    cap: val for cap, val in overrides.items() if base.get(cap, DENY) != val
                 }
                 self._put_overrides("code", code_id, override)
             self._default = merged

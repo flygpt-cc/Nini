@@ -2161,10 +2161,17 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 - 策略按 `code_id` 存：改一张码的策略对已连接访客即时生效，无需重连。`e2e=off`（仅测试/
   可信本地跳）时没有 digest，`code_id=null`，只吃 `default`。
 
-### 43.2 策略文档 `$NINI_HOME/guest-policy.json`（0600）
+### 43.2 策略存储：`guest_policy` 表（v15；§43.9 取代 `guest-policy.json`）
+
+> **T824 起**：策略与访客名册存进 daemon 数据库的两张表（`guest_policy` /
+> `guest_users`，schema v15），三档解析 `code 覆盖 > 用户模板 > default`。旧的
+> `$NINI_HOME/guest-policy.json` 只在启动时被**迁移一次**并改名为
+> `guest-policy.json.migrated.<ts>` 留证，内容绝不改写；损坏则打 warning、原样保留、
+> 按内置默认继续服务。细节见 **§43.9**。下面这段 JSON 形状仍是对旧版本 daemon 的
+> 兼容描述（`GET /api/policy/guest` 的返回形状不变）。
 
 `NINI_HOME` 取 `settings.home`。缺失则写内置默认；损坏 / 未知能力位 / 非法取值一律回落
-内置默认且不影响 daemon 启动。写盘为临时文件 + `os.replace` 原子替换，进程内加锁。
+内置默认且不影响 daemon 启动。旧实现写盘为临时文件 + `os.replace` 原子替换，进程内加锁。
 
 ```json
 {
@@ -2173,8 +2180,8 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 }
 ```
 
-`codes` 只存与该码 `default` 不同的项。三态：`allow` / `ask`（待 host-only 审批，T804）/
-`deny`。
+`codes` 只存与该码 `default` 不同的项（T824 起：与该码**本该继承到的值**不同）。三态：
+`allow` / `ask`（待 host-only 审批，T804）/ `deny`。
 
 ### 43.3 能力位（35 位 = 34 功能位 + `guest.policy`）
 
@@ -2412,6 +2419,114 @@ T812 改为：
   打开对应项；`engine` 缺失时按 43.4.1 兼容矩阵推断。
 - 老 daemon 没有本节的闸门与 `guest.policy` 能力位；新客户端据此决定是否渲染策略面板。
 
+### 43.9 访客名册与三档策略（`guest_users` / `guest_policy`，schema v15）
+
+一个配对码认证的是**设备**，权限、配额和显示名属于**人**。43.1–43.8 把 `code_id`（摘要）
+当作策略键，于是一部手机 + 一台笔记本只能是两个人；本节把人变成一等公民。
+
+#### 43.9.1 两张表（迁移 v15，纯增量）
+
+```sql
+CREATE TABLE guest_users (
+  id              TEXT PRIMARY KEY,
+  name            TEXT NOT NULL DEFAULT '未命名',
+  note            TEXT NOT NULL DEFAULT '',
+  avatar          TEXT,
+  email           TEXT,
+  tags            TEXT NOT NULL DEFAULT '[]',   -- JSON 字符串数组
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  token_quota_in  INTEGER,                      -- NULL = 不限（本版只存不扣，见 43.9.7）
+  token_quota_out INTEGER,
+  codes           TEXT NOT NULL DEFAULT '[]',   -- 见下
+  role            TEXT NOT NULL DEFAULT 'member',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_guest_users_name ON guest_users(name) WHERE name <> '未命名';
+
+CREATE TABLE guest_policy (
+  scope      TEXT NOT NULL,   -- default | user | code
+  ref        TEXT NOT NULL DEFAULT '',  -- default:'' / user:<guest_users.id> / code:<code_id>
+  capability TEXT NOT NULL,
+  state      TEXT NOT NULL,   -- allow | ask | deny
+  PRIMARY KEY (scope, ref, capability)
+);
+```
+
+`codes` 是这一行拥有的码的 JSON 数组，一个元素：
+
+```jsonc
+{ "code_id": "<base64url(sha256(code))>", "id": "<uuid>",   // id = PairingEntry.id（§44.2）
+  "label": "访客", "machine_id": "…", "client_token_hash": null,
+  "created_at": "…Z", "expires_at": "…Z" | null, "revoked_at": "…Z" | null }
+```
+
+- **不建独立 `pairings` 表**：码总是被当成「这个人有哪些码」整体读写（0–3 条），拆表会把
+  一次加码/撤销变成两表写入，而丢第二次写入会留下「能认证但不属于任何人」的码。
+- `codes` 是**整列读改写**，因此每个写入者都在 `BEGIN IMMEDIATE` 事务内完成
+  （WAL + `busy_timeout=5000`）。不用事务的后果是可复现的：6 个并发加码只剩 1 条。
+- `name` 的唯一索引是**部分索引**：真实姓名不可重名（`PATCH` 重名 → 409），而迁移占位
+  `未命名` 可以出现在多行（旧文件一个码一行，一个名字都没有）。
+- `guest_policy` 只存**与该层本该继承到的值不同**的位：默认层与内置默认比，用户模板与默认
+  层比，码覆盖与「用户模板 > 默认」比。这样发布默认值改动会被继承，而不是被冻结。
+
+#### 43.9.2 解析顺序：`code 覆盖 > 用户模板 > default`
+
+- 判定在**每次请求**现查（同 43.1），所以改用户模板对**已连接**的码立即生效，无需重连。
+- 码覆盖存的是「与它本该继承到的值」的差异 ⇒ 用户模板放宽后，某张码仍可以被单独收窄回默认。
+- 未知 `code_id`（不属于本机任何用户）只吃 `default`。
+
+#### 43.9.3 `enabled=0`
+
+该用户名下**所有**码立刻从 `digests()`（握手白名单）消失 → 新握手一律 `e2e_failed`。行保留：
+`entry_for(code_id)` 仍能解析出 `id`/`label`，历史消息的作者不变。已建立的通道不会被打断。
+
+#### 43.9.4 撤销码：只写 `revoked_at`
+
+`DELETE /api/guest/users/{id}/codes/{code_id}` **不删条目**，只写 `revoked_at`：码立即不再
+可用于握手，但它的 `id` 永远可解析（§44.2 的作者快照不会变成孤儿）。重复撤销幂等。
+删除**用户**要求名下没有可用码（否则 409 `codes_active`）——不许静默丢码。
+
+#### 43.9.5 API（全部 host-only）
+
+| 方法 / 路径 | 说明 |
+| --- | --- |
+| `GET /api/policy/guest`、`PUT /api/policy/guest`、`GET/PUT /api/policy/guest/{code_id}` | 形状不变（43.6），后端换成表 |
+| `GET /api/guest/users` | `{items, total}` 名册 |
+| `POST /api/guest/users` | 建人（`name`/`note`/`avatar`/`email`/`tags`/`enabled`/`token_quota_*`） |
+| `GET /api/guest/users/{id}` | 单人 |
+| `PATCH /api/guest/users/{id}` | 改名/备注/配额/启停；重名 → **409 `name_taken`** |
+| `DELETE /api/guest/users/{id}` | 有可用码 → **409 `codes_active`** |
+| `PUT /api/guest/users/{id}/template` | 用户模板（中间档）；`GET` 同名返回 `{override, effective}` |
+| `PATCH /api/guest/users/{id}/role` | `member`/`admin`；降级**最后一个** admin → **409 `last_admin`** |
+| `POST /api/guest/users/{id}/codes` | `{"code": "XXXXX-XXXXX", "label"?: …}` 加码；码已属别人 → **409 `code_taken`** |
+| `DELETE /api/guest/users/{id}/codes/{code_id}` | 撤销（43.9.4） |
+| `GET /api/guest/codes` | 全部码扁平列表（含 `user_id`/`user_name`/`active`） |
+
+- 访客访问上述任一 → `403 guest_forbidden`（RPC 闸门先判 `/api/guest/**` 为 host-only，
+  路由内还有第二道锁）。
+- `code_id`（摘要）可以出现在这些 host-only 应答里（host 本来就拥有这些行、且要用它定位一张
+  码），但**不下发访客、不进模型上下文**；`PairingEntry.as_json()` 仍是
+  `{id, label, expires_at}`。
+- `GET /api/info` 新增 `actor_role`：调用者**自己**的 `host` / `admin` / `member`。不返回
+  别人的角色，也不新增任何用户列表。
+
+#### 43.9.6 超级管理员
+
+`is_super_admin(actor)` 是**唯一**实现：本机 host 恒真（`actor.kind != "guest"`），访客仅当
+其码所属用户的 `role == "admin"`。角色在每次 RPC 调用时由 `resolve_actor` 从 `guest_users`
+现查（降级不必等重连）。未解析出角色的 actor 一律按 `member` 处理——失败即收紧。
+
+#### 43.9.7 兼容与边界
+
+- 旧 daemon 没有这两张表；`GET /api/info.capabilities` 里 `guest.policy` 位不变，新客户端
+  用 `GET /api/guest/users` 是否存在判断名册能力。
+- `pairing.json` / `guest-policy.json` 迁移：一个条目 → 一个 `未命名` 用户（**不编造**
+  name/email/tags），全部成功后才把文件改名为 `*.migrated.<ts>`；失败或损坏 → warning +
+  原文件原样保留 + 按空/默认继续（绝不半迁移）。
+- `NINI_E2E=off`（`persist=False`）：配对存储走内存库，**不写库、不迁移**。
+- `token_quota_in` / `token_quota_out` 本版**只存不执行**（扣减是后续任务）。
+
 ## 44. 消息发送人身份（`message_authors`，增量，向后兼容）
 
 一个会话可能有多个人说话：host 在机器上打字，若干配对访客各自从自己设备发消息，同一
@@ -2451,13 +2566,13 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
 ### 44.2 `PairingEntry` 增加稳定身份
 
 - `id`：uuid（**不是**摘要），创建时生成；重复 `add` 同一张码保留原 `id`（一张码多端
-  共用），重启后从 `~/.nini/pairing.json` 读回；T816 之前的文件在首次加载时补发一次并
-  回写，不会每次启动换一个身份。
+  共用），重启后从 `guest_users.codes`（v15，§43.9.1）读回；T816 之前写在
+  `pairing.json` 里的记录在首次加载时迁入并补发一次 `id`，不会每次启动换一个身份。
 - `label`：显示名，默认 `访客`，trim / 单行 / ≤64 字符；`PATCH /api/relay/pairings/{id}`
   改名（host-only）。
 - `as_json()` 是**对外投影**：`{id, label, expires_at}`，不含 `code_sha256`、`machine_id`、
-  `client_token_hash`（都是凭证或摘要）。磁盘记录另走 `to_record()`，文件仍以摘要为 key
-  （KDF 需要），只是多了 `id` / `label` 两个字段。
+  `client_token_hash`（都是凭证或摘要）。旧磁盘记录另走 `to_record()`（迁移仍产出这个形状），
+  存储行则走 `to_column()`（数组元素，见 §43.9.1）。
 
 ### 44.3 写入与出口
 

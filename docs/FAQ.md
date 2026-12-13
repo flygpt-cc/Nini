@@ -123,9 +123,8 @@ nini provider import ccswitch
 ```text
 ~/.nini/
 ├── token                 # 直连 token（0600）
-├── nini.db               # sessions / messages / parts / events（seq 的来源）
+├── nini.db               # sessions / messages / parts / events + 访客名册/策略
 ├── machine.json          # relay 地址、machine_id、machine_key
-├── pairing.json          # 配对码的 sha256（0600）
 ├── providers.json        # 模型 provider（0600）
 ├── mcp.json              # MCP 连接器（0600）
 ├── server_id

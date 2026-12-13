@@ -135,17 +135,24 @@ class Bridge:
         return client, hello
 
     async def rpc(
-        self, client: E2EClient, frame_id: str, method: str, path: str, body: Any = None
+        self,
+        client: E2EClient,
+        frame_id: str,
+        method: str,
+        path: str,
+        body: Any = None,
+        *,
+        ch: str = CH,
     ) -> dict[str, Any]:
         request: dict[str, Any] = {"type": "rpc", "id": frame_id, "method": method, "path": path}
         if body is not None:
             request["body"] = body
-        self.push_bytes(client.seal_json(request))
+        self.push_bytes(client.seal_json(request, aad=ch), ch)
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
-            for payload in self.payloads():
+            for payload in self.payloads(ch):
                 try:
-                    event = client.open_json(payload)
+                    event = client.open_json(payload, aad=ch)
                 except Exception:  # noqa: BLE001 - handshake/other frames are not ours
                     continue
                 if event.get("type") == "rpc.result" and event.get("id") == frame_id:

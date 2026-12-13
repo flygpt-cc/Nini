@@ -179,9 +179,13 @@ def _guest_gate(
     state = app.state
     policy = getattr(state, "guest_policy", None)
     code_id = actor.get("code_id")
-    # The policy API is host-only by construction: a guest that could rewrite
-    # its own bits would escalate, so it is denied before the map is consulted.
+    # The policy and roster APIs are host-only by construction: a guest that
+    # could rewrite its own bits (or promote itself) would escalate in one
+    # request, so they are denied before the map is consulted.
     if path == "/api/policy" or path.startswith("/api/policy/"):
+        gp.record_denial(state, actor, "guest.policy", gp.DENY, method=method, path=path)
+        return _forbidden(frame_id, "guest.policy", "host_only")
+    if path == "/api/guest" or path.startswith("/api/guest/"):
         gp.record_denial(state, actor, "guest.policy", gp.DENY, method=method, path=path)
         return _forbidden(frame_id, "guest.policy", "host_only")
     required = gp.required_capabilities(method, path, _json_object(body))
