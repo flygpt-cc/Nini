@@ -5,7 +5,11 @@
  * and never keeps its bytes in memory as base64. Bytes come from the daemon's
  * raw route:
  *
- *   GET {baseUrl}/api/files/raw?path={workspace-relative}&token={token}
+ *   GET {baseUrl}/api/files/raw?path={workspace-relative}&mt={media token}
+ *
+ * `mt` is a **short-lived, directory-scoped media token** (contract §41.8, see
+ * `media/tokens.ts`), not the daemon bearer: a URL ends up in cache keys and
+ * logs, and the bearer would hand over the whole machine.
  *
  * and the ETag the service returns is replayed as `If-None-Match`, so a second
  * open of the same image/audio/video costs a 304 instead of a full transfer.
@@ -63,16 +67,18 @@ export function safeMediaPath(value: string): string | null {
 }
 
 /**
- * `GET /api/files/raw?path=…&token=…` for one artifact.
+ * `GET /api/files/raw?path=…&mt=…` for one artifact.
  *
- * Throws on an unsafe path: a caller that got this far with a bad path has a
- * bug, and silently encoding it would turn that bug into a server request.
+ * `mediaToken` is the short-lived token from `POST /api/files/raw/token` —
+ * never the daemon bearer (§41.8). Throws on an unsafe path: a caller that got
+ * this far with a bad path has a bug, and silently encoding it would turn that
+ * bug into a server request.
  */
-export function rawMediaUrl(baseUrl: string, artifactPath: string, token: string): string {
+export function rawMediaUrl(baseUrl: string, artifactPath: string, mediaToken: string): string {
   const safe = safeMediaPath(artifactPath);
   if (!safe) throw new Error(`unsafe media path: ${artifactPath}`);
   const base = (baseUrl ?? '').replace(/\/+$/, '');
-  const query = `path=${encodeURIComponent(safe)}&token=${encodeURIComponent(token ?? '')}`;
+  const query = `path=${encodeURIComponent(safe)}&mt=${encodeURIComponent(mediaToken ?? '')}`;
   return `${base}${RAW_PATH}?${query}`;
 }
 
@@ -84,18 +90,20 @@ export function ifNoneMatch(etag: string | null | undefined): Record<string, str
 
 /**
  * The `{ uri, headers }` a native player / `<Image>` takes, or `null` when this
- * connection cannot serve bytes (relay / demo).
+ * connection cannot serve bytes right now (relay / demo / no media token yet).
  */
 export function mediaSourceFor(
   connection: MediaConnection,
   artifact: Pick<MediaArtifact, 'path'>,
   etag: string | null | undefined,
+  mediaToken: string | null,
 ): MediaSource | null {
   if (!connection || connection.mode !== 'direct') return null;
+  if (!mediaToken) return null;
   const safe = safeMediaPath(artifact.path);
   if (!safe) return null;
   return {
-    uri: rawMediaUrl(connection.baseUrl, safe, connection.token),
+    uri: rawMediaUrl(connection.baseUrl, safe, mediaToken),
     headers: ifNoneMatch(etag),
   };
 }

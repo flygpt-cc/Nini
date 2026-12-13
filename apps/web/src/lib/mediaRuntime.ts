@@ -3,7 +3,9 @@
  *
  * 三条来源，各不相同，**不互相冒充**：
  *
- *   direct   `uploadBaseUrl` 在（直连）→ `GET /api/files/raw?path=…&token=…`，
+ *   direct   `uploadBaseUrl` 在（直连）→ 字节 URL 由 `mediaToken` 签发（§41.8）：
+ *            `GET /api/files/raw?path=…&mt=…`，`mt` 是短命、限定目录的媒体令牌，
+ *            **不是** daemon 的长期 bearer（那条 URL 会被缓存、进日志、留在地址栏）。
  *            一切播放器 / `<img>` 都走这条；
  *   demo     `?mock=1` 没有 HTTP 服务 → 字节装成 `data:` URL（`mockMediaDataUrl`），
  *            Range 结论来自 mock 声明的 `Accept-Ranges`（`?range=off` 可以把
@@ -13,12 +15,7 @@
  * 探测永远是一次 `HEAD`，只记 ETag 与 `Accept-Ranges` —— 不把字节读进 JS。
  */
 
-import {
-  MEDIA_GENERATE_PATH,
-  rangeSupportOf,
-  rawMediaUrl,
-  type MediaRangeSupport,
-} from './media';
+import { MEDIA_GENERATE_PATH, rangeSupportOf, type MediaRangeSupport } from './media';
 import { mockMediaDataUrl, mockMediaMeta } from './mockMedia';
 
 /** 已解析的字节来源。`null`（不在这个类型里）表示这个连接根本没有字节通道。 */
@@ -45,14 +42,9 @@ export function mediaOriginFor(state: MediaConnectionState): MediaOrigin | null 
 }
 
 /** 一条产物的字节 URL；路径不安全或没有来源时 `null`。 */
-export function mediaSrcFor(origin: MediaOrigin | null, path: string): string | null {
-  if (!origin) return null;
-  if (origin.mode === 'demo') return mockMediaDataUrl(path);
-  try {
-    return rawMediaUrl(origin.baseUrl, path, origin.token);
-  } catch {
-    return null;
-  }
+export function demoSourceFor(origin: MediaOrigin | null, path: string): string | null {
+  if (!origin || origin.mode !== 'demo') return null;
+  return mockMediaDataUrl(path);
 }
 
 /* ------------------------------------------------------------------- probe */
@@ -97,10 +89,11 @@ export function demoRangeSupport(search: string): MediaRangeSupport {
   return params.get('range') === 'off' ? 'unsupported' : 'supported';
 }
 
-/** 一条产物的探测；演示层在本地回答，直连走 `HEAD`。 */
+/** 一条产物的探测；演示层在本地回答，直连拿 `src`（媒体令牌 URL）走 `HEAD`。 */
 export async function probeArtifact(
   origin: MediaOrigin,
   path: string,
+  src: string | null,
   fetchImpl: FetchLike | null = typeof fetch === 'function' ? fetch : null,
   search: string = typeof location === 'object' ? location.search : '',
 ): Promise<MediaProbe> {
@@ -109,7 +102,6 @@ export async function probeArtifact(
     if (!meta) return { status: 404, range: 'unsupported', etag: null };
     return { status: 200, range: demoRangeSupport(search), etag: meta.etag };
   }
-  const src = mediaSrcFor(origin, path);
   if (!src || !fetchImpl) return { status: 0, range: 'unknown', etag: null };
   return probeMedia(fetchImpl, src);
 }

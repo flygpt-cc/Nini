@@ -29,7 +29,9 @@ import {
   type MediaErrorKind,
   type MediaRangeSupport,
 } from '../lib/media';
-import { mediaSrcFor, probeArtifact, type MediaOrigin } from '../lib/mediaRuntime';
+import { probeArtifact, type MediaOrigin } from '../lib/mediaRuntime';
+import { useMediaSrc, usePinnedSrc } from '../lib/useMediaSrc';
+import { MediaAuthHint } from './MediaAuthHint';
 
 export interface MediaAudioState {
   phase: 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'ended' | 'error';
@@ -243,21 +245,44 @@ export interface MediaAudioProps {
 
 /** 把 `<audio>` 元素接到状态机上：探测一次 Range，剩下全听 DOM 事件。 */
 export function MediaAudio({ artifact, origin }: MediaAudioProps) {
-  const src = mediaSrcFor(origin, artifact.path);
+  const { srcs, phase, refresh } = useMediaSrc(origin, artifact.path);
+  // §41.8：URL 一旦挂上就钉住 —— 续签不换 URL，长播不会被「重新加载」打断。
+  const { src, release } = usePinnedSrc(srcs[artifact.path] ?? null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [range, setRange] = useState<MediaRangeSupport>('unknown');
   const [state, dispatch] = useReducer(audioReducer, undefined, initialAudioState);
   const probed = useRef(false);
+  const recoveries = useRef(0);
+  /** 换 URL 之后要把播放头放回去（第几秒 / 原来在不在播）。 */
+  const resume = useRef<{ at: number; play: boolean } | null>(null);
 
   useEffect(() => {
     dispatch({ type: 'load' });
   }, []);
 
   useEffect(() => {
-    if (probed.current) return;
+    const element = audioRef.current;
+    const target = resume.current;
+    if (!element || !src || !target) return;
+    resume.current = null;
+    element.currentTime = target.at;
+    if (target.play) void element.play().catch(() => undefined);
+  }, [src]);
+
+  const recover = useCallback(() => {
+    const element = audioRef.current;
+    const at = element?.currentTime ?? 0;
+    const play = element ? !element.paused : false;
+    resume.current = { at, play };
+    release(); // 换成最新的 URL
+    refresh(); // 若旧的已经死了，就再签一个
+  }, [release, refresh]);
+
+  useEffect(() => {
+    if (probed.current || !src) return;
     probed.current = true;
     let live = true;
-    void probeArtifact(origin, artifact.path).then((probe) => {
+    void probeArtifact(origin, artifact.path, src).then((probe) => {
       if (!live) return;
       setRange(probe.range);
       if (probe.status === 404 || probe.status === 410) {
@@ -267,7 +292,7 @@ export function MediaAudio({ artifact, origin }: MediaAudioProps) {
     return () => {
       live = false;
     };
-  }, [origin, artifact.path]);
+  }, [origin, artifact.path, src]);
 
   const seekable = canSeek({
     duration: state.duration,
@@ -287,7 +312,7 @@ export function MediaAudio({ artifact, origin }: MediaAudioProps) {
   );
 
   if (!src) {
-    return <p className="media-hint">{t('media.preview.unsupported')}</p>;
+    return <MediaAuthHint phase={phase} onRetry={refresh} />;
   }
 
   return (
@@ -302,6 +327,13 @@ export function MediaAudio({ artifact, origin }: MediaAudioProps) {
       onEnded={() => dispatch({ type: 'ended' })}
       onError={() => {
         const element = audioRef.current;
+        // 第一次 `<audio>` error 先当作「URL 可能过期了」：换一个刚签的 URL 从
+        // 当前秒数继续（§41.8 续期）。再来一次才是真的解码 / 读不到。
+        if (recoveries.current === 0) {
+          recoveries.current += 1;
+          recover();
+          return;
+        }
         const code = element?.error?.code ?? 0;
         dispatch({
           type: 'fail',

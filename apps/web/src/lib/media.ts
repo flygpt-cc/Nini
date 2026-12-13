@@ -228,18 +228,11 @@ export function safeMediaPath(value: string): string | null {
 }
 
 /**
- * `GET {base}/api/files/raw?path=…&token=…`。
+ * 媒体字节的 URL 由 `mediaToken.mediaUrl()` 生成：`path` + 短命的 `mt=`。
  *
- * 路径不安全时抛错：走到这一步还带着坏路径是调用方的 bug，静默编码会把 bug
- * 变成一个真实的服务端请求。
+ * 这里**不再**有 `?token=<daemon bearer>` 的构造函数（T811）：那等于把整机凭证
+ * 写进 DOM 属性、缓存键、地址栏与访问日志。`§41.8` 的媒体令牌只在一处拼。
  */
-export function rawMediaUrl(baseUrl: string, artifactPath: string, token: string): string {
-  const safe = safeMediaPath(artifactPath);
-  if (!safe) throw new Error(`unsafe media path: ${artifactPath}`);
-  const base = (baseUrl ?? '').replace(/\/+$/, '');
-  const query = `path=${encodeURIComponent(safe)}&token=${encodeURIComponent(token ?? '')}`;
-  return `${base}${RAW_PATH}?${query}`;
-}
 
 /* ------------------------------------------------------------------ range */
 

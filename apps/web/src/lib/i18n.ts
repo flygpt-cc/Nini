@@ -1172,6 +1172,19 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '未配置生成器',
     en: 'No generator configured',
   },
+  /* T811 §41.8：媒体令牌签不出来时，唯一的降级文案（不是白屏、不是坏图）。 */
+  'media.auth.pending': {
+    zh: '正在准备媒体…',
+    en: 'Preparing media…',
+  },
+  'media.auth.reauthorize': {
+    zh: '此文件需要重新授权',
+    en: 'This file needs to be re-authorized',
+  },
+  'media.auth.retry': {
+    zh: '重新授权',
+    en: 'Re-authorize',
+  },
   'media.image.failed': {
     zh: '图片加载失败',
     en: 'Image failed to load',

@@ -42,6 +42,7 @@ from nini_service.mcp_api import McpFacade, config_path
 from nini_service.mcp_api import router as mcp_router
 from nini_service.media_api import MediaManager
 from nini_service.media_api import router as media_router
+from nini_service.media_token import MediaTokenAudit, MediaTokenStore
 from nini_service.providers_api import router as providers_router
 from nini_service.relay import RelayClient
 from nini_service.restart_api import router as restart_router
@@ -116,6 +117,12 @@ def create_app(
         roots=app.state.workspaces.root_set,
         private=(settings.home, Path.home() / ".nini"),
     )
+    # Contract §41.8: media elements cannot send `Authorization`, so the byte
+    # pipe also accepts a short-lived, path-scoped `?mt=`. Grants are in memory
+    # (a restart invalidates every URL, which is the point) and the audit ring is
+    # allowlisted so a token string can never be recorded.
+    app.state.media_tokens = MediaTokenStore()
+    app.state.media_token_audit = MediaTokenAudit()
     # PTY stays the daemon's own (contract §25) unless the adapter owns a terminal.
     app.state.pty = pty_manager_for(runtime, settings, stream, workspaces=app.state.workspaces)
     # `/api/info.capabilities` must not advertise a PTY the daemon will refuse.
@@ -178,7 +185,11 @@ def create_app(
 
     install_error_handlers(app)
     # Added first => runs inside CORS, so preflight and 401s both get headers.
-    app.add_middleware(TokenAuthMiddleware, token_store=token_store)
+    app.add_middleware(
+        TokenAuthMiddleware,
+        token_store=token_store,
+        media_audit=app.state.media_token_audit,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

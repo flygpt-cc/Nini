@@ -12,7 +12,7 @@
  * 少一次懒加载，总比整块分镜一片空白好。
  */
 
-import { useEffect, useReducer, useRef } from 'react';
+import { useEffect, useMemo, useReducer, useRef } from 'react';
 
 import { t } from '../lib/i18n';
 import {
@@ -24,12 +24,19 @@ import {
   type MediaPanel,
   type PanelsState,
 } from '../lib/media';
-import { mediaSrcFor, type MediaOrigin } from '../lib/mediaRuntime';
+import type { MediaOrigin } from '../lib/mediaRuntime';
+import { useMediaSrcs } from '../lib/useMediaSrc';
+import { MediaAuthHint } from './MediaAuthHint';
 import { MediaImage } from './MediaImage';
 
 export interface MediaStoryboardViewProps {
   artifact: MediaArtifact & { panels: MediaPanel[] };
   origin: MediaOrigin | null;
+  /** 已签好的每格 URL（`useMediaSrcs` 算的）；`null` 的格画占位。 */
+  srcs?: Record<string, string | null>;
+  /** 全都没有 URL 时的一句话（`pending` / `reauthorize`）。 */
+  authPhase?: 'pending' | 'ready' | 'reauthorize';
+  onReauthorize?(): void;
   state: PanelsState;
   onRetry(index: number): void;
   onLoad?(index: number): void;
@@ -40,7 +47,9 @@ export interface MediaStoryboardViewProps {
 
 export function MediaStoryboardView({
   artifact,
-  origin,
+  srcs,
+  authPhase = 'pending',
+  onReauthorize,
   state,
   onRetry,
   onLoad,
@@ -48,16 +57,21 @@ export function MediaStoryboardView({
   cellRef,
 }: MediaStoryboardViewProps) {
   const panels = artifact.panels;
+  const ready = panels.some((panel) => Boolean(srcs?.[panel.path]));
   return (
     <figure className="media-artifact media-storyboard-frame" data-media-kind="storyboard">
       <figcaption className="media-storyboard-head">
         <span className="media-title">{artifact.title || t('media.storyboard.title')}</span>
         <span className="media-count">{panels.length}</span>
       </figcaption>
+      {/* 一格的 URL 都还没签出来时，只写一句人话（准备中 / 需要重新授权）。 */}
+      {!ready && authPhase !== 'ready' ? (
+        <MediaAuthHint phase={authPhase} onRetry={onReauthorize} />
+      ) : null}
       <ol className="media-storyboard" data-storyboard="1">
         {panels.map((panel, index) => {
           const view = state[index] ?? { phase: 'idle' as const, attempts: 0 };
-          const src = mediaSrcFor(origin, panel.path);
+          const src = srcs?.[panel.path] ?? null;
           return (
             <li
               key={panel.id}
@@ -102,6 +116,9 @@ export function MediaStoryboard({ artifact, origin }: MediaStoryboardProps) {
   const stateRef = useRef<PanelsState>(state);
   stateRef.current = state;
   const cells = useRef(new Map<number, HTMLLIElement>());
+  const panelPaths = useMemo(() => panels.map((panel) => panel.path), [panels]);
+  // §41.8：每格的 URL 由同一张授权表给出（同一目录只签一次）。
+  const { srcs, phase, refresh } = useMediaSrcs(origin, panelPaths);
 
   // 产物描述可能后到：长度一变就把状态数组对齐（否则新格子永远停在 idle）。
   useEffect(() => {
@@ -141,6 +158,9 @@ export function MediaStoryboard({ artifact, origin }: MediaStoryboardProps) {
     <MediaStoryboardView
       artifact={artifact}
       origin={origin}
+      srcs={srcs}
+      authPhase={phase}
+      onReauthorize={refresh}
       state={state}
       cellRef={(index, element) => {
         if (element) {

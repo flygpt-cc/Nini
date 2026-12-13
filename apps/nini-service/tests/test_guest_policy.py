@@ -786,6 +786,9 @@ ROUTE_CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("GET", "/api/files/search", ("files.read",)),
     ("GET", "/api/files/raw", ("files.read",)),
     ("HEAD", "/api/files/raw", ("files.read",)),
+    # §41.8 media token: a *read* grant, no wider than `files.read` itself (the
+    # scope is still `_files_of()`'s answer, guest rules included).
+    ("POST", "/api/files/raw/token", ("files.read",)),
     ("PUT", "/api/files/content", ("files.write",)),
     ("GET", "/api/files/diff", ("git.read",)),
     ("POST", "/api/uploads", ("files.upload",)),

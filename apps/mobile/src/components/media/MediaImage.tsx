@@ -4,7 +4,8 @@
  * Used standalone (a single image artifact) and inside every storyboard cell.
  * Two rules matter:
  *
- *  - the bytes come from `mediaSourceFor` (`/api/files/raw?path=…&token=…`),
+ *  - the bytes come from `useMediaSource` → `mediaSourceFor`
+ *    (`/api/files/raw?path=…&mt=…`, a short-lived media token — §41.8),
  *    never a bare file path and never an inline copy of the bytes;
  *  - the ETag is replayed as `If-None-Match`, so re-opening a panel costs a
  *    `304` instead of a transfer. We probe once with `HEAD` and keep only the
@@ -22,7 +23,7 @@ import { etagForPath, probeMedia, rememberEtag } from '../../media/cache';
 import type { MediaArtifact } from '../../media/capabilities';
 import { formatFileSize } from '../../media/capabilities';
 import { MEDIA_TOUCH_TARGET } from '../../media/player';
-import { ifNoneMatch, mediaSourceFor, rawMediaUrl } from '../../media/url';
+import { useMediaSource } from './useMediaSource';
 import { useStore } from '../../store/StoreProvider';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
 
@@ -44,22 +45,20 @@ export function MediaImage({ artifact, height, onLoaded, onFailed }: MediaImageP
   const probed = useRef(false);
 
   const connection = config && config.mode === 'direct' ? config : null;
-  const source = mediaSourceFor(connection, artifact, etag);
+  // §41.8: the URL carries a short-lived media token, signed before the image
+  // mounts (and renewed ahead of expiry by `useMediaSource`).
+  const { source, phase, retry } = useMediaSource(connection, artifact.path, etag);
 
   // One HEAD per path per mount: learn the ETag, remember it, and turn an
   // explicit status (404 / 410) into the panel's error state immediately.
   useEffect(() => {
-    if (!connection || probed.current) return;
+    if (!connection || !source || probed.current) return;
     probed.current = true;
     let live = true;
     void (async () => {
       const stored = await etagForPath(artifact.path);
       if (!live) return;
-      const probe = await probeMedia(
-        fetch,
-        rawMediaUrl(connection.baseUrl, artifact.path, connection.token),
-        ifNoneMatch(stored),
-      );
+      const probe = await probeMedia(fetch, source.uri, source.headers);
       if (!live) return;
       if (probe.etag) {
         setEtag(probe.etag);
@@ -75,12 +74,29 @@ export function MediaImage({ artifact, height, onLoaded, onFailed }: MediaImageP
     return () => {
       live = false;
     };
-  }, [artifact.path, connection, onFailed]);
+  }, [artifact.path, connection, onFailed, source]);
 
   if (!source) {
+    if (phase === 'reauthorize') {
+      return (
+        <View style={styles.unavailable} testID={`media-image-auth-${artifact.id}`}>
+          <Text style={styles.unavailableTitle}>{t('mobile.media.reauthorize')}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.media.reauthorize')}
+            onPress={retry}
+            style={({ pressed }) => [styles.retry, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.retryText}>{t('mobile.media.retry')}</Text>
+          </Pressable>
+        </View>
+      );
+    }
     return (
       <View style={styles.unavailable}>
-        <Text style={styles.unavailableTitle}>{t('mobile.media.serviceUnsupported')}</Text>
+        <Text style={styles.unavailableTitle}>
+          {phase === 'pending' ? t('mobile.media.pending') : t('mobile.media.serviceUnsupported')}
+        </Text>
         <Text style={styles.unavailableBody} numberOfLines={1}>
           {artifact.title} · {formatFileSize(artifact.size)}
         </Text>
