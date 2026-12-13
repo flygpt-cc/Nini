@@ -352,6 +352,13 @@ class RemoteRuntime:
 
         # Local view of the agent's state (kept in sync by responses + events).
         self._sessions: dict[str, WireSession] = {}
+        #: ``session id → pairing digest`` of the **guest** that created it (T845).
+        #: A host-side fact: the agent has no concept of a pairing code and is
+        #: never told one (the digest is a credential — `pairing_store.code_sha256`),
+        #: so it can only be remembered here and stamped back onto every row this
+        #: runtime reads. The router persists the same fact in its metadata file;
+        #: a bare `RemoteRuntime` (single-adapter mode) keeps it for this process.
+        self._owners: dict[str, str] = {}
         #: Contract §33 aggregates, cached per parent from the last read that
         #: carried them (``sessions.list`` / ``sessions.get`` / pin). The service
         #: asks for the same page it just listed, so this is a cache hit and the
@@ -832,6 +839,14 @@ class RemoteRuntime:
         session = session_from_wire(raw)
         # Host-owned provenance: the agent does not need to know its own id.
         session.agent = self.agent_id
+        # T845: the same is true of the guest that created it. A row read back
+        # from the agent never carries the digest (it is never sent there), so
+        # it is re-stamped from the local view on every read; an id this
+        # process never created keeps whatever the wire said (a proxied core
+        # daemon does report its own `owner_code_id`).
+        owner = self._owners.get(session.id)
+        if owner is not None:
+            session.owner_code_id = owner
         self._sessions[session.id] = session
         summary = raw.get("subagent_summary") if isinstance(raw, Mapping) else None
         if isinstance(summary, Mapping) and summary.get("total"):
@@ -857,9 +872,26 @@ class RemoteRuntime:
         title: str | None = None,
         cwd: str | None = None,
         model: str | None = None,
+        *,
+        owner_code_id: str | None = None,
     ) -> WireSession:
+        """Create a session on the agent, remembering who asked for it (T845).
+
+        ``owner_code_id`` is **optional and additive**: every pre-T845 caller
+        passes three arguments and gets byte-identical behaviour. It is a
+        host-side access-control fact (the pairing digest of the guest that
+        asked, T803) and is therefore **never put on the wire** — the ACP
+        `sessions.create` has no such field and the digest must not leave the
+        host. It is stamped onto the reply here, exactly like ``session.agent``
+        is host-owned provenance, and remembered so every later read through
+        this runtime still answers it.
+        """
         payload = await self._rpc("sessions.create", {"title": title, "cwd": cwd, "model": model})
-        return self._adopt(payload)
+        session = self._adopt(payload)
+        if owner_code_id:
+            self._owners[session.id] = str(owner_code_id)
+            session.owner_code_id = str(owner_code_id)
+        return session
 
     async def get_session(self, session_id: str) -> WireSession:
         return self._adopt(await self._rpc("sessions.get", {"id": session_id}))
@@ -868,6 +900,7 @@ class RemoteRuntime:
         await self._rpc("sessions.delete", {"id": session_id})
         self._sessions.pop(session_id, None)
         self._summaries.pop(session_id, None)
+        self._owners.pop(session_id, None)
         self._pinned = [item for item in self._pinned if item.get("id") != session_id]
 
     # ------------------------------------------------- §33 subagents (read-only)
