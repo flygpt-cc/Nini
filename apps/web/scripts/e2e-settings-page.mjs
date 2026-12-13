@@ -413,6 +413,41 @@ try {
   runner.check('未知 ?tab= 回落首段（外观）', unknownTab === true);
 
   /* --------------------------------------- J. no sideways scroll at 1280 / 390 */
+  /* T1045 — `documentElement` / `body` are structurally blind in this shell:
+     `.shell` is `height:100dvh; overflow:hidden` (src/index.css:282), so the
+     document never widens no matter how wide a page-internal scroller gets.
+     The element that actually scrolls is `.settings-page` (`overflow-y:auto`)
+     — measure *it*, plus the two columns under it. T1011's read-only recheck
+     found 576 vs 390 (service) while this very check said PASS: the old probe
+     was measuring an element that can never grow. */
+  const OVERFLOW_PROBE = `(() => {
+    const pageEl = document.querySelector('.settings-page');
+    if (!pageEl) return { missing: 'settings-page' };
+    const pageClient = pageEl.clientWidth;
+    const pick = (sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      return {
+        scroll: el.scrollWidth,
+        client: el.clientWidth,
+        // over   = the element scrolls sideways inside itself
+        // excess = the element is *wider than the visible page* (it is the
+        //          thing inflating .settings-page scrollWidth). A column
+        //          with align-items:flex-start is exactly this case: it is
+        //          not a scroller, it is just too wide.
+        over: el.scrollWidth - el.clientWidth,
+        excess: el.clientWidth - pageClient,
+      };
+    };
+    return {
+      page: pick('.settings-page'),
+      content: pick('.settings-content'),
+      section: pick('.settings-body'),
+      // document stays in the report as context only — it cannot see inside
+      // .shell, which is the whole point of the bug above.
+      doc: document.documentElement.scrollWidth - innerWidth,
+    };
+  })()`;
   const overflowAt = async (width, height) => {
     await page.send('Emulation.setDeviceMetricsOverride', {
       width,
@@ -421,28 +456,81 @@ try {
       mobile: false,
     });
     await sleep(200);
-    return await page.evaluate(`(() => ({
-      page: document.documentElement.scrollWidth - innerWidth,
-      body: document.body.scrollWidth - innerWidth,
-    }))()`);
+    return await page.evaluate(OVERFLOW_PROBE);
   };
-  await click(page, '[data-testid="settings-tab-storage"]');
-  const wideOverflow = await overflowAt(1280, 900);
-  const narrowOverflow = await overflowAt(390, 844);
-  runner.check(
-    '存储分区在 1280 与 390 都不溢出（无横向滚动条）',
-    wideOverflow.page <= 0 &&
-      wideOverflow.body <= 0 &&
-      narrowOverflow.page <= 0 &&
-      narrowOverflow.body <= 0,
-    JSON.stringify({ wideOverflow, narrowOverflow }),
-  );
+  /** A missing container is a failure, not a pass: a renamed class must not
+   *  turn the check green by measuring nothing. */
+  const worstOverflow = (probe) => {
+    if (!probe?.page || !probe?.content || !probe?.section) return null;
+    return Math.max(
+      probe.page.over,
+      probe.content.over,
+      probe.content.excess,
+      probe.section.over,
+      probe.section.excess,
+      probe.doc,
+    );
+  };
+  /* 三档都量：只修 390 会把 768 弄坏（反之亦然），所以每一档各出一条断言，
+     失败时数字直接落在报告里。 */
+  const OVERFLOW_MATRIX = [
+    { tab: 'storage', width: 1280, height: 900, label: '存储分区 1280（桌面）' },
+    { tab: 'storage', width: 390, height: 844, label: '存储分区 390（窄屏）' },
+    { tab: 'service', width: 390, height: 844, label: '服务段 390（配对行 + 危险块）' },
+    { tab: 'identity', width: 390, height: 844, label: '身份段 390（删除身份）' },
+    { tab: 'service', width: 768, height: 1024, label: '服务段 768（平板）' },
+    { tab: 'identity', width: 768, height: 1024, label: '身份段 768（平板）' },
+  ];
+  for (const entry of OVERFLOW_MATRIX) {
+    await click(page, `[data-testid="settings-tab-${entry.tab}"]`);
+    const probe = await overflowAt(entry.width, entry.height);
+    const worst = worstOverflow(probe);
+    runner.check(`${entry.label} 不溢出`, worst !== null && worst <= 0, JSON.stringify(probe));
+  }
+
+  /* --------------------- K. 危险提示在窄屏**文字完整**（不是靠裁掉换绿） */
+  /* 「没有横向滚动条」可以被 `overflow:hidden` 伪造：内容被裁掉、数字变好看。
+     这里直接量提示本身：`text-overflow:ellipsis` 一旦截断，元素自己的
+     scrollWidth 就大于 clientWidth —— 与容器宽度无关。 */
+  const hintProbe = `(() => {
+    const pageEl = document.querySelector('.settings-page');
+    const pageClient = pageEl ? pageEl.clientWidth : 0;
+    const nodes = [...document.querySelectorAll('.settings-danger-hint')].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    return nodes.map((el) => ({
+      text: (el.textContent || '').trim().slice(0, 24),
+      scroll: el.scrollWidth,
+      client: el.clientWidth,
+      // >0 → text-overflow:ellipsis is eating characters
+      cut: el.scrollWidth - el.clientWidth,
+      // >0 → the hint is itself wider than the visible page (overflow hidden
+      //      would have clipped it silently)
+      widerThanPage: el.clientWidth - pageClient,
+      height: Math.round(el.getBoundingClientRect().height),
+    }));
+  })()`;
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await sleep(200);
   await click(page, '[data-testid="settings-tab-service"]');
-  const serviceOverflow = await overflowAt(390, 844);
+  await sleep(150);
+  const serviceHints = await page.evaluate(hintProbe);
+  await click(page, '[data-testid="settings-tab-identity"]');
+  await sleep(150);
+  const identityHints = await page.evaluate(hintProbe);
+  const allHints = [...serviceHints, ...identityHints];
   runner.check(
-    '服务段（含配对行 + 危险块）在 390 也不溢出',
-    serviceOverflow.page <= 0 && serviceOverflow.body <= 0,
-    JSON.stringify(serviceOverflow),
+    '390 下危险提示文字完整（在页内、且没有被 ellipsis 截断）',
+    serviceHints.length >= 2 &&
+      identityHints.length >= 1 &&
+      allHints.every((item) => item.cut <= 0 && item.widerThanPage <= 0),
+    JSON.stringify({ serviceHints, identityHints }),
   );
 
   /* ------------------------------------------------------- screenshots */

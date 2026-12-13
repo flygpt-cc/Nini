@@ -10386,6 +10386,12 @@ button.context-chip[aria-expanded='true'] {
 @media (max-width: 900px) {
   .settings-layout {
     flex-direction: column;
+    /* T1045 — 列向下 `align-items: flex-start` 让内容列按 **max-content** 定宽：
+       一条 nowrap 的提示就能把 `.settings-content` 撑到 562px，`.settings-page`
+       于是横向可滚（390 下 576 vs 390）。单列布局本来就该占满页宽，stretch
+       回到页宽，列再靠自身的 `min-width: 0` 收缩。≥901 是 row 方向，这条不匹配，
+       桌面几何一位不动。 */
+    align-items: stretch;
   }
 }
 
@@ -10722,6 +10728,24 @@ button.context-chip[aria-expanded='true'] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* T1045 — 窄屏必须折行，不能靠 nowrap + ellipsis。
+   两件事同时发生：① 这条提示的单行宽度 max-content 是 558px，390 页宽只剩
+   ~362px，nowrap 会把它顶出页面（`.settings-page` scrollWidth 576 vs clientWidth
+   390，横向可滚 186px）；② 被 ellipsis 截掉的尾部在这里**拿不回来**：
+   「重新启动」那条根本没有 `title`，触屏也没有 hover。实测 601 / 620 两档
+   右侧控件把文本列压到 456 / 472，cut 分别是 102 / 86 —— 所以断点取 900：
+   和 `.settings-layout` 变单列用的是同一条线（窄屏只有一个定义），≥901 的
+   文本列有 736px，558px 的提示本来就是单行，`>=901` 一位不动。
+   `overflow-wrap: anywhere` 兜住长 token（路径 / ID）。 */
+@media (max-width: 900px) {
+  .settings-danger-hint {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
 }
 
 .settings-danger-confirm {
