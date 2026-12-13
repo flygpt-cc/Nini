@@ -28,7 +28,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -2101,6 +2101,12 @@ class SqliteStore:
         #: The indexer's own connection (see `_bigram_connection`); `None` until
         #: the first batch, and never used for a `:memory:` database.
         self._bigram_conn: aiosqlite.Connection | None = None
+        #: The connection the multi-statement writers (`save_console_call`,
+        #: `import_upsert`) run their `BEGIN IMMEDIATE … COMMIT` on, and the
+        #: lock that serialises them (see `_write_transaction`, T958). `None`
+        #: until the first such write; a `:memory:` store uses `self.db`.
+        self._tx_conn: aiosqlite.Connection | None = None
+        self._tx_lock = asyncio.Lock()
         #: Hard ceiling for one worker batch's write lock (design §3.4: 5 ms
         #: target, 8 ms hard). Exceeding it is logged; it never spams.
         self.bigram_batch_budget_ms = 8.0
@@ -2136,6 +2142,9 @@ class SqliteStore:
         await self._ensure_search_index()
 
     async def close(self) -> None:
+        if self._tx_conn is not None:
+            await self._tx_conn.close()
+            self._tx_conn = None
         if self._bigram_conn is not None:
             await self._bigram_conn.close()
             self._bigram_conn = None
@@ -4240,6 +4249,95 @@ class SqliteStore:
         data["data"] = _loads(data.get("data"))
         return data
 
+    # -- multi-statement writers (T958) ------------------------------------
+    #
+    # `save_console_call` and `import_upsert` are the only writes that span
+    # several statements between `BEGIN IMMEDIATE` and `COMMIT`. On the store's
+    # shared connection that overlap is silent in two directions, both measured
+    # (T958, 10/10 e2e runs):
+    #
+    # * a second `BEGIN IMMEDIATE` raises `cannot start a transaction within a
+    #   transaction`; the losing writer is dropped, and its caller only logs it
+    #   (`_persist_console_call`), which is why the e2e stayed 8/8 while a
+    #   `/consolelog` row went missing;
+    # * a plain `INSERT` from another coroutine (every `append_event`) joins the
+    #   open transaction, so this writer's `ROLLBACK` deletes a row the bus
+    #   already counted — an event lost with its `seq` still advanced.
+    #
+    # A cancelled writer is worse: `abort` cancels the turn inside
+    # `_persist_console_call`'s `finally:`, the `BEGIN` has already run on the
+    # aiosqlite thread, and the shared connection would stay inside a
+    # transaction nothing ever commits — every later event on it becomes
+    # invisible to a second connection (measured). These two writes therefore
+    # get the `_bigram_connection` treatment: their own connection (one, reused,
+    # so a cancelled writer cannot leak a thread) plus a lock, and the `BEGIN`
+    # recovers a transaction that a cancelled run left open.
+
+    async def _transaction_connection(self) -> aiosqlite.Connection:
+        """The connection `save_console_call` / `import_upsert` write through.
+
+        One dedicated connection for a file-backed database: its transactions
+        are invisible to the shared connection, so nothing can join or nest
+        them. `:memory:` has no second connection to give, so it keeps the
+        store's one; the lock still serialises these writers and tests are the
+        only in-memory users (the daemon always has a file).
+        """
+        if str(self.path) == ":memory:":
+            return self.db
+        if self._tx_conn is None:
+            connection = await aiosqlite.connect(str(self.path), isolation_level=None)
+            connection.row_factory = aiosqlite.Row
+            await connection.execute("PRAGMA busy_timeout=5000")
+            self._tx_conn = connection
+        return self._tx_conn
+
+    @contextlib.asynccontextmanager
+    async def _write_transaction(self) -> AsyncIterator[aiosqlite.Connection]:
+        """One `BEGIN IMMEDIATE … COMMIT` that no other coroutine can join."""
+        connection = await self._transaction_connection()
+        async with self._tx_lock:
+            try:
+                await self._begin_transaction(connection)
+                yield connection
+                await connection.execute("COMMIT")
+            except BaseException:
+                await self._rollback(connection)
+                raise
+
+    async def _begin_transaction(self, connection: aiosqlite.Connection) -> None:
+        try:
+            await connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if "within a transaction" not in str(exc):
+                raise
+            # A writer cancelled between its BEGIN and COMMIT left the
+            # transaction open. Reclaim it here, where the lock is held: the
+            # alternative is that every later write nests (or joins) a
+            # transaction nobody will commit.
+            await connection.execute("ROLLBACK")
+            await connection.execute("BEGIN IMMEDIATE")
+
+    async def _rollback(self, connection: aiosqlite.Connection) -> None:
+        """Roll *connection* back even while the caller is being cancelled.
+
+        The cancel that ends a turn (abort) is delivered at whatever await the
+        transaction is inside — including the `BEGIN` itself, whose statement
+        has already run on the aiosqlite thread. A one-shot `except … ROLLBACK`
+        is not enough there: the re-delivered cancel kills the rollback too and
+        the file's write lock stays held for the daemon's lifetime. Same rule
+        as `EventBus.publish`: let the write finish, then re-raise.
+        """
+        task = asyncio.ensure_future(connection.execute("ROLLBACK"))
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+        with contextlib.suppress(sqlite3.OperationalError):
+            # "cannot rollback - no transaction is active": already settled
+            # (a COMMIT that landed before its await was cancelled).
+            task.result()
+
     # -- `/consolelog` history (v9) ---------------------------------------
     async def save_console_call(self, row: dict[str, Any], *, retain: int = 500) -> None:
         """Upsert one finished call and prune this session to *retain* rows.
@@ -4248,11 +4346,12 @@ class SqliteStore:
         atomic, otherwise a crash between them leaves a session above the cap
         until the next write (and a concurrent reader could see the overflow).
         `INSERT OR REPLACE` on `call_id` makes a repeated `console.call.finished`
-        an update, not a second row.
+        an update, not a second row. The transaction runs on the dedicated
+        connection (`_write_transaction`), never on the shared one: two calls
+        finish concurrently whenever two turns do.
         """
-        await self.db.execute("BEGIN IMMEDIATE")
-        try:
-            await self.db.execute(
+        async with self._write_transaction() as connection:
+            await connection.execute(
                 "INSERT OR REPLACE INTO console_calls(call_id, session, turn, model,"
                 " started_at, finished_at, request_json, prefix_json, usage_json,"
                 " response_json, error, first_token_ms, duration_ms, provider)"
@@ -4274,16 +4373,12 @@ class SqliteStore:
                     row.get("provider"),
                 ),
             )
-            await self.db.execute(
+            await connection.execute(
                 "DELETE FROM console_calls WHERE session=? AND rowid NOT IN ("
                 " SELECT rowid FROM console_calls WHERE session=?"
                 " ORDER BY started_at DESC, rowid DESC LIMIT ?)",
                 (row["session"], row["session"], max(int(retain), 1)),
             )
-            await self.db.execute("COMMIT")
-        except BaseException:
-            await self.db.execute("ROLLBACK")
-            raise
 
     async def list_console_calls(
         self, session_id: str, limit: int = 50, before: str | None = None
@@ -4565,15 +4660,23 @@ class SqliteStore:
 
     # -- import provenance -------------------------------------------------
     async def _existing_import_ids(
-        self, table: str, source: str, source_ids: Sequence[str]
+        self,
+        connection: aiosqlite.Connection,
+        table: str,
+        source: str,
+        source_ids: Sequence[str],
     ) -> set[str]:
-        """Source ids already present, queried in chunks small enough for sqlite."""
+        """Source ids already present, queried in chunks small enough for sqlite.
+
+        Reads on the writer's connection, inside its transaction: a second
+        connection would not see this batch's own inserts.
+        """
         found: set[str] = set()
         values = [value for value in source_ids if value]
         for start in range(0, len(values), 900):
             chunk = values[start : start + 900]
             marks = ",".join("?" for _ in chunk)
-            cursor = await self.db.execute(
+            cursor = await connection.execute(
                 f"SELECT source_id FROM {table} WHERE source=? AND source_id IN ({marks})",
                 (source, *chunk),
             )
@@ -4593,7 +4696,10 @@ class SqliteStore:
 
         One ``BEGIN … COMMIT`` per call is what makes an interrupted import
         resumable: either the whole batch (rows + state cursor) lands or nothing
-        does, so the cursor never claims a seq that was not written.
+        does, so the cursor never claims a seq that was not written. The
+        transaction runs on the dedicated connection (`_write_transaction`), so
+        a live turn's `console.call.finished` or `append_event` can neither nest
+        in it nor be rolled back with it.
         """
         counts = {
             "sessions_created": 0,
@@ -4603,13 +4709,12 @@ class SqliteStore:
             "parts_created": 0,
             "parts_updated": 0,
         }
-        await self.db.execute("BEGIN IMMEDIATE")
-        try:
+        async with self._write_transaction() as connection:
             if sessions:
                 existing = await self._existing_import_ids(
-                    "sessions", source, [row["source_id"] for row in sessions]
+                    connection, "sessions", source, [row["source_id"] for row in sessions]
                 )
-                await self.db.executemany(
+                await connection.executemany(
                     _IMPORT_SESSION_SQL,
                     [
                         (
@@ -4634,9 +4739,9 @@ class SqliteStore:
                 counts["sessions_updated"] = len(existing)
             if messages:
                 existing = await self._existing_import_ids(
-                    "messages", source, [row["source_id"] for row in messages]
+                    connection, "messages", source, [row["source_id"] for row in messages]
                 )
-                await self.db.executemany(
+                await connection.executemany(
                     _IMPORT_MESSAGE_SQL,
                     [
                         (
@@ -4656,9 +4761,9 @@ class SqliteStore:
                 counts["messages_updated"] = len(existing)
             if parts:
                 existing = await self._existing_import_ids(
-                    "parts", source, [row["source_id"] for row in parts]
+                    connection, "parts", source, [row["source_id"] for row in parts]
                 )
-                await self.db.executemany(
+                await connection.executemany(
                     _IMPORT_PART_SQL,
                     [
                         (
@@ -4679,7 +4784,7 @@ class SqliteStore:
                 counts["parts_created"] = len(parts) - len(existing)
                 counts["parts_updated"] = len(existing)
             if states:
-                await self.db.executemany(
+                await connection.executemany(
                     _IMPORT_STATE_SQL,
                     [
                         (
@@ -4691,10 +4796,6 @@ class SqliteStore:
                         for row in states
                     ],
                 )
-            await self.db.execute("COMMIT")
-        except BaseException:
-            await self.db.execute("ROLLBACK")
-            raise
         return counts
 
     async def imported_session_ids(self, source: str) -> set[str]:
