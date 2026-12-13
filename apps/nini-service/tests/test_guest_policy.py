@@ -576,12 +576,20 @@ def test_guest_can_boot_and_read_session_data(workspace: Path, tmp_path: Path) -
 def test_host_and_guest_get_identical_info(app: Any) -> None:
     """`/api/info` must not leak the role of anybody else (T824).
 
-    Everything is still actor-independent **except** `actor_role`, which is the
-    caller's own role and therefore must differ (`host` vs `member`); a guest
-    never learns another user's role from this endpoint.
+    Everything is still actor-independent **except** two keys that are, by
+    definition, about *this* caller and therefore must differ:
+
+    * `actor_role` — `host` vs `member` (T824);
+    * `effective`   — the caller's own bit snapshot (T834, contract §48):
+      `host` gets the whole matrix, a guest the three-tier resolution.
+
+    Everything else — including `capabilities`, which still means "what this
+    daemon serves" — stays byte-identical for both, so a guest never learns
+    another user's role or policy from this endpoint.
     """
 
     guest = {"kind": "guest", "code_id": "code-info", "channel": "ch"}
+    per_actor = ("actor_role", "effective")
 
     async def scenario() -> None:
         host = await handle_rpc(app, _rpc_frame("GET", "/api/info", "h"))
@@ -589,8 +597,12 @@ def test_host_and_guest_get_identical_info(app: Any) -> None:
         assert host["status"] == visitor["status"] == 200
         assert host["body"]["actor_role"] == "host"
         assert visitor["body"]["actor_role"] == "member"
-        host_body = {key: value for key, value in host["body"].items() if key != "actor_role"}
-        visitor_body = {key: value for key, value in visitor["body"].items() if key != "actor_role"}
+        assert host["body"]["effective"]["source"] == "host"
+        assert visitor["body"]["effective"]["source"] == "default"
+        host_body = {key: value for key, value in host["body"].items() if key not in per_actor}
+        visitor_body = {
+            key: value for key, value in visitor["body"].items() if key not in per_actor
+        }
         assert host_body == visitor_body
 
     asyncio.run(scenario())

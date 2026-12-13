@@ -311,6 +311,34 @@ def _actor_can(request: Request, capability: str) -> bool:
     return policy.state(capability, (actor or {}).get("code_id")) == gp.ALLOW
 
 
+def _effective_policy(request: Request) -> dict[str, Any]:
+    """**This** caller's effective capability bits (contract §48, T834).
+
+    `/api/info.capabilities` answers "what can this *daemon* serve" (a feature
+    bit list, identical for every caller). It cannot answer "may **I** create a
+    session", which is what a client needs before it renders a disabled button —
+    and `/api/policy/**` is host-only, so a guest had no way to ask. This is the
+    one additive answer: the bits resolved for the actor this request already
+    carries (`rpc.handle_rpc` → `scope["state"]["actor"]`), plus the tier they
+    came from.
+
+    The machine owner is never gated: `host` gets the whole matrix. A guest gets
+    the three-tier resolution (`code > user > default`), **allow-only** because
+    the gate refuses `ask` exactly like `deny` (`rpc._guest_gate`). Nothing here
+    names another pairing: the answer is bit names and one of four tier words.
+    """
+    actor = _actor_of(request)
+    if not gp.is_guest(actor):
+        return {"capabilities": list(gp.CAPABILITIES), "source": "host"}
+    policy = getattr(request.app.state, "guest_policy", None)
+    if policy is None:
+        # No policy object at all: fail closed (the gate refuses everything
+        # except what `info.read` already allowed us to answer with).
+        return {"capabilities": [], "source": "default"}
+    code_id = (actor or {}).get("code_id")
+    return policy.snapshot(code_id)
+
+
 def _invalid_agent(message: str) -> ApiError:
     return ApiError(400, "invalid_agent", message)
 
@@ -1383,6 +1411,13 @@ async def info(request: Request) -> dict[str, Any]:
         # role of anybody else: the answer is derived from the actor the request
         # already carries (resolved from the guest table in `handle_rpc`).
         "actor_role": gp.actor_role(_actor_of(request)),
+        # T834 (contract §48): **this** caller's own effective capability bits —
+        # `{capabilities: [...], source: "host|code|user|default"}`. Additive and
+        # separate from `capabilities` above, which keeps meaning "what this
+        # daemon serves": a client prefers `effective` and falls back to the
+        # contract defaults only when a daemon predates it. Never names another
+        # pairing (bit names + one tier word, nothing else).
+        "effective": _effective_policy(request),
     }
     if isinstance(agents_info, dict):
         payload["agents"] = agents_info

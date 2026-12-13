@@ -2191,7 +2191,7 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | --- | --- | --- |
 | `sessions.list` | allow | 会话列表 |
 | `sessions.read` | allow | 单个会话元数据 + 会话类只读（检索/收藏） |
-| `sessions.create` | **allow** | 建会话（默认允许；显式选 project/agent 另需 select，见 43.4.1） |
+| `sessions.create` | **deny** | 建会话（**T803 起默认 deny**：配对本身不带建会话权；host 按码授予后再另看 select，见 43.4.1） |
 | `sessions.prompt` | allow | 发消息（WS 帧与 REST 同一能力位） |
 | `sessions.manage` | deny | 改名/置顶/删除/清队列 |
 | `sessions.abort` | deny | 中止回合 |
@@ -2235,7 +2235,9 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 >   `echo`（`project_id="echo"`），对外一律 `project_id: null`。
 >
 > 两个轴互不影响：`engine="nini"` + echo 项目是正常组合。`echo` 是所有人的兜底（host 也
-> 一样，只是 host 通常有全部权限）。`sessions.create` 默认 `allow`；`projects.add` 仍 deny。
+> 一样，只是 host 通常有全部权限）。`sessions.create` 默认 **`deny`**（T803，2026-12-13
+> 起；T812 的 `allow` 已被推翻——配对只代表「能聊天」，新建会话是 host 按码授予的权利）；
+> `projects.add` 仍 deny。
 
 ### 43.4 路由 → 能力位（唯一事实来源）
 
@@ -2488,6 +2490,10 @@ CREATE TABLE guest_policy (
 删除**用户**要求名下没有可用码（否则 409 `codes_active`）——不许静默丢码。
 
 #### 43.9.5 API（全部 host-only）
+
+> **T834**：这些端点仍然 host-only（访客一律 `403 guest_forbidden / reason=host_only`，
+> 包括 `role=admin` 的访客）。访客想读**自己**的有效位只有一个出口：
+> `GET /api/info.effective`（**§48**），它不新增权限、不泄漏任何别的码。
 
 | 方法 / 路径 | 说明 |
 | --- | --- |
@@ -2868,3 +2874,103 @@ RELAY_HAS = (await registry.resolve_code(code_hash)) is not None
 源码依据就是 47.1 的注释与 `_revoke_machine_codes`：`registry.py:329`（内存）、
 `:741`（File）。看到 `False` 时先回查「是不是同机又签过一张码」，不要把它当 relay
 异常或客户端 bug。
+
+## 48. 调用者有效策略快照（`/api/info.effective`，增量，向后兼容）
+
+T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**的答案：
+
+- `/api/info.capabilities` 描述的是**这个 daemon 支持哪些功能位**（daemon 能力），
+  与调用者无关；
+- 每码策略在 `GET /api/policy/guest`，是 **host-only**（§43.9.5 + `rpc._guest_gate`
+  对 `/api/policy/**` 的先于一切的 deny），访客读不到自己；
+- 于是客户端只能按契约默认值保守推断。`sessions.create` / `projects.select` 默认
+  `deny`（T803）⇒ **host 真的给某张码开了 `sessions.create`，App / Web 仍显示禁用**；
+  反向也成立：老 daemon 既有该功能位、又没有策略哨兵时，客户端只能「维持旧行为放行」
+  ⇒ 用户点了才吃到 403。
+
+本节只做一件事：把「**我这个调用者的有效位**」加进 `/api/info`，**不新增端点、不改变
+任何现有字段的含义**。
+
+### 48.1 形状
+
+`GET /api/info` 新增一个**顶层** `effective` 对象（其余字段一字不动）：
+
+```jsonc
+{
+  "capabilities": ["sessions", "files.tree", "guest.policy", "..."],  // 原义：daemon 功能位
+  "actor_role": "member",                                            // T824，不变
+  "effective": {
+    "capabilities": ["sessions.list", "sessions.read", "sessions.prompt", "info.read"],
+    "source": "code"                                                 // host|code|user|default
+  }
+}
+```
+
+- `effective.capabilities`：**能力位名**（§43.3 的 35 位之一），按矩阵顺序，**只含
+  `allow`**。
+- `effective.source`：本次快照**由哪一档决定**：`host` / `code` / `user` / `default`。
+- 两个键都是必须的；`effective` 本身在老 daemon 上**不存在**（见 48.4）。
+
+### 48.2 口径（唯一实现：`guest_policy.GuestPolicy.effective_and_source` / `.snapshot`）
+
+1. **host = 全量**：机器主人不受策略门禁（`is_super_admin` 对非 guest 恒真），
+   `effective.capabilities` 就是 §43.3 的 35 位全给，`source = "host"`。
+   **授权默认值不影响 host**：`default` 档只描述访客。
+2. **guest = 三档解析**（§43.9.2）：`code 覆盖 > 用户模板 > default`。
+3. **`ask` 不算可用**：`rpc._guest_gate` 对 `decision != allow` 一律 403，所以
+   `ask` 与 `deny` 一样**不出现在** `effective.capabilities` 里（否则客户端会渲染一个
+   点了 403 的入口）。想表达「可申请」必须等 §43.9.6 的审批流落地并新增字段。
+4. **`source` 的定义**：**实际贡献了至少一位的最高档**——
+   - 该 `code_id` 在本档有存储行（策略只存 diff，有行即有改变）⇒ `code`；
+   - 否则持有该码的用户模板有存储行 ⇒ `user`；
+   - 否则 ⇒ `default`。
+   它描述「这次快照主要吃哪一档」，**不是**每一位各自的来源（逐位来源不对外，避免把
+   别人的策略形状暴露成指纹）。
+5. **每次请求现算**：随 `handle_rpc` 已解析的 actor（`scope["state"]["actor"]`）现查三档，
+   host 改码 / 改用户模板 / 改默认后**下一跳 `/api/info` 即生效，无需重连**（与 §43.1、
+   §43.9.2 同一条语义）。
+6. **失败关闭**：拿不到 `guest_policy` 对象时返回 `{capabilities: [], source: "default"}`，
+   绝不「未知所以放行」。
+
+### 48.3 谁可读、不泄漏什么
+
+- **谁能读**：任何能调 `GET /api/info` 的调用者（`info.read`，默认 allow），即 host 与
+  每个访客都只读得到**自己**的一份。这就是它必须挂在 `/api/info` 而不是
+  `/api/policy/self` 的原因：后者要么在图里开一个 `/api/policy/**` 的例外（把「这一族
+  端点对访客整体不可达」的唯一不变量打破），要么把一条隐藏规则塞进 gate。
+- **不泄漏**：`effective` 只含**能力位名**与一个档位词。任何情况下都不得出现：
+  其它 pairing 的 `id` / `label` / `code_id`（digest）/ 用户名，也包括调用者自己的
+  `code_id`（§43.1：digest 是凭证）。响应体里出现 `code_id` 视为契约违约。
+- **不替代鉴权**：`effective` 是**提示**，不是门禁。真正的判定仍是
+  `rpc._guest_gate` + `guest_policy.ROUTE_RULES`（`/api/policy/**` 与 `/api/guest/**`
+  对访客仍然一律 `403 guest_forbidden / reason=host_only`，`admin` 角色的访客也一样）。
+  客户端读到「有位」而实际 403 时，按 403 的 `capability` 收敛 UI，不要缓存成「允许」。
+
+### 48.4 客户端优先级（T842 适配；服务端已保证向后兼容）
+
+判据**只看位，不看版本**：
+
+1. `/api/info.effective` 存在 ⇒ **以它为准**（`effective.capabilities` 是唯一真源，
+   `source` 只用于诊断 / 文案）。
+2. 没有 `effective`（老 daemon）⇒ 沿用现有规则：功能位 + 契约默认值推断
+   （`capabilities` 里没有该功能 ⇒ 不支持；有 ⇒ 按 §43.3 默认值）。
+3. 两者都没有把握 ⇒ **旧行为放行**（可点击），把 403 当运行时错误提示，而不是把入口
+   永久置灰。
+
+`capabilities` 的语义**不得**被客户端重新解释成「调用者有效位」：它仍表示 daemon 功能
+位，对 host 与访客完全相同（`test_host_and_guest_get_identical_info` 锁住这一点）。
+
+### 48.5 自检（QA 可直接抄）
+
+```bash
+# host：全量 + source=host
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/info | jq '.effective'
+# → {"capabilities": [35 位], "source": "host"}
+
+# 访客（经中继 /ws）：只回自己的位
+# → {"capabilities": ["sessions.list", ...], "source": "user"}
+```
+
+- 给码 X 开 `sessions.create` 后，X 的 `effective.capabilities` 含该位，别的码不含；
+- 改用户模板后**不重连**，下一次 `/api/info` 即反映；
+- 响应体 `grep` 不到任何 `code_id` / `label` / 其它 pairing 的 `id`。

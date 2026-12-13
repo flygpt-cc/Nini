@@ -542,14 +542,48 @@ class GuestPolicy:
 
     def effective(self, code_id: str | None = None) -> dict[str, str]:
         """All 35 bits for one code, in three queries instead of 35."""
+        return self.effective_and_source(code_id)[0]
+
+    def effective_and_source(self, code_id: str | None = None) -> tuple[dict[str, str], str]:
+        """`(bits, tier)` for one code — the single implementation of the 3 tiers.
+
+        `tier` is the **highest tier that actually contributed a bit**:
+        `code` when the code carries at least one stored override, else `user`
+        when the template of the user holding it does, else `default`. Stored
+        rows are diffs, so "has a row" already means "changed something", and a
+        tier that matches what it inherits is never stored (`_put_overrides`).
+
+        `host` is deliberately **not** a tier: the machine owner is not gated at
+        all, so `/api/info` answers it before asking (contract §48).
+        """
         code = self._overrides("code", code_id) if code_id else {}
         user: dict[str, str] = {}
         if code_id and self.users is not None:
             user_id = self.users.user_for_code(code_id)
             if user_id:
                 user = self._overrides("user", user_id)
-        return {
+        merged = {
             cap: code.get(cap, user.get(cap, self._default.get(cap, DENY))) for cap in CAPABILITIES
+        }
+        if code:
+            return merged, "code"
+        return merged, "user" if user else "default"
+
+    def snapshot(self, code_id: str | None = None) -> dict[str, Any]:
+        """The public `effective` object of `/api/info` for one code (§48, T834).
+
+        Exactly two keys — the **allow-only** bit list and the tier that decided
+        — and the only implementation of that projection, so `/api/info` and any
+        future reader cannot drift apart.
+
+        `ask` is excluded on purpose: the gate refuses anything that is not
+        `allow` (an `ask` bit answers 403 `reason="ask"`), so a client must not
+        render an affordance whose bit is merely `ask` — it would 403 on click.
+        """
+        effective, source = self.effective_and_source(code_id)
+        return {
+            "capabilities": [cap for cap in CAPABILITIES if effective.get(cap) == ALLOW],
+            "source": source,
         }
 
     def default(self) -> dict[str, str]:
