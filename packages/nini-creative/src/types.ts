@@ -61,7 +61,13 @@ export interface MetaDoc {
 export interface CreativeTransport {
   createSession(input: { cwd: string; title: string }): Promise<{ sessionId: string }>;
   prompt(input: { sessionId: string; text: string }): Promise<void>;
-  abort(input: { sessionId: string }): Promise<void>;
+  /**
+   * Stop the in-flight turn. The daemon answers `{ aborted: boolean }`, where
+   * `false` means "there was nothing left to abort" — the turn had already
+   * finished. That answer is a **diagnostic only**: a chapter's terminal state
+   * is decided by the file on disk, never by this boolean (T820).
+   */
+  abort(input: { sessionId: string }): Promise<void | { aborted?: boolean }>;
   readText(input: { path: string }): Promise<string>;
   writeText(input: { path: string; text: string }): Promise<void>;
   listDir(input: { path: string }): Promise<{ name: string; kind: 'file' | 'dir' }[]>;
@@ -86,6 +92,7 @@ export type CreativeErrorCode =
   | 'meta_recovered'
   | 'chapter_file_missing'
   | 'chapter_file_empty'
+  | 'chapter_recovered'
   | 'budget_exhausted'
   | 'cancelled'
   | 'transport_error'
@@ -155,11 +162,25 @@ export interface CreatedWork {
 export type PipelineStage = 'draft' | 'outline' | 'chapter' | 'done';
 export type StopReason = 'budget' | 'cancelled' | 'error';
 
+/** Why a chapter was kept as `done` without the usual "turn finished" path. */
+export type ChapterRecoveryReason =
+  /** `abort()` landed after the turn had written the chapter (取消晚到手). */
+  | 'cancelled_turn_wrote_chapter'
+  /** `work.json` said `failed`, but the chapter file already had text. */
+  | 'content_ahead_of_status';
+
 export type CreativeEvent =
   | { type: 'stage:outline' }
   | { type: 'stage:chapter' }
   | { type: 'chapter:start'; chapter: number }
-  | { type: 'chapter:done'; chapter: number; tokens: TokenUsage }
+  | {
+      type: 'chapter:done';
+      chapter: number;
+      tokens: TokenUsage;
+      /** `true` when the content, not the turn, decided the status (T820). */
+      recovered?: boolean;
+      reason?: ChapterRecoveryReason;
+    }
   | { type: 'chapter:failed'; chapter: number; error: CreativeErrorInfo }
   | { type: 'stopped'; reason: StopReason };
 

@@ -35,6 +35,14 @@ export class FakeTransport {
     skipChapterFile = [],
     hook = null,
     failPrompt = null,
+    /**
+     * `'kill'` (default) = abort really kills the in-flight turn.
+     * `'late'` = the turn was already over when the stop arrived, so the daemon
+     * answers `aborted: false` and nothing is killed (T820 竞态 1).
+     */
+    abortMode = 'kill',
+    /** Awaited inside `createSession`: models a session that opens slowly. */
+    createGate = null,
   } = {}) {
     this.files = new Map(Object.entries(files));
     this.tokensPerPrompt = { ...tokensPerPrompt };
@@ -42,10 +50,13 @@ export class FakeTransport {
     this.skipChapterFile = new Set(skipChapterFile);
     this.hook = hook;
     this.failPrompt = failPrompt;
+    this.abortMode = abortMode;
+    this.createGate = createGate;
 
     this.prompts = [];
     this.promptSessions = [];
     this.aborts = [];
+    this.abortReports = [];
     this.sessions = [];
     this.writes = [];
     this.tokenReads = 0;
@@ -55,13 +66,16 @@ export class FakeTransport {
   }
 
   async createSession({ cwd, title }) {
-    if (this.aborted) throw new Error('transport aborted');
     const sessionId = `ses_${this.sessions.length + 1}`;
     this.sessions.push({ sessionId, cwd, title });
+    if (this.createGate) await this.createGate;
     return { sessionId };
   }
 
   async prompt({ sessionId, text }) {
+    // `aborted` describes *the current turn* only: a stop must not poison the
+    // session for the next run (the real transport is a stateless REST client).
+    this.aborted = false;
     this.prompts.push(text);
     this.promptSessions.push(sessionId);
 
@@ -104,8 +118,16 @@ export class FakeTransport {
 
   async abort({ sessionId }) {
     this.aborts.push(sessionId);
+    // `'late'`: the turn had already finished, so the daemon reports
+    // `aborted: false` and kills nothing (T820 竞态 1 — 取消晚到手).
+    if (this.abortMode === 'late') {
+      this.abortReports.push({ aborted: false });
+      return { aborted: false };
+    }
     this.aborted = true;
+    this.abortReports.push({ aborted: true });
     if (this.pending) this.pending.reject(new Error('aborted'));
+    return { aborted: true };
   }
 
   async readText({ path }) {

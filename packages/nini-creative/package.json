@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "tsc --noEmit -p tsconfig.json && node scripts/layout.test.mjs && node scripts/pipeline.test.mjs && node scripts/validation.test.mjs && node scripts/media.test.mjs"
+    "test": "tsc --noEmit -p tsconfig.json && node scripts/layout.test.mjs && node scripts/pipeline.test.mjs && node scripts/cancel.test.mjs && node scripts/turn-wait.test.mjs && node scripts/validation.test.mjs && node scripts/media.test.mjs"
   },
   "devDependencies": {
     "typescript": "~6.0.3"
