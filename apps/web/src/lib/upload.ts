@@ -357,20 +357,98 @@ export async function uploadImageDirect(options: {
  *
  * Caching (the reason a chat can paint 40 images in a scroll without 40
  * download-and-decode passes): an upload id is content-addressed
- * (`up_<sha256[:24]>`) and served `Cache-Control: immutable`, so one object URL
- * per URL for the lifetime of the page is exactly right. Re-renders, re-mounts
- * (scrolling a long transcript) and the lightbox all reuse it. On failure the
- * entry is dropped so a retry really retries, and a 401 stays distinguishable
- * from "network" without leaking into the URL.
+ * (`up_<sha256[:24]>`) and served `Cache-Control: immutable`, so an object URL
+ * can be reused across re-renders, re-mounts (scrolling back) and the lightbox.
+ * On failure the entry is dropped so a retry really retries, and a 401 stays
+ * distinguishable from "network" without leaking into the URL.
+ *
+ * T1078: a `blob:` URL pins a **whole image** in memory until it is revoked
+ * (`URL.createObjectURL` has no GC — the URL string is the only handle). "One
+ * object URL for the lifetime of the page" therefore leaks one image per
+ * distinct upload, forever. The entry now carries a refcount:
+ *
+ *   · `retainAttachmentImage` (what a mounted `<img>` calls) increments it,
+ *   · `releaseAttachmentImage` (unmount / session switch) decrements it,
+ *   · the LRU eviction at `ATTACHMENT_IMAGE_CACHE_LIMIT` **revokes** the object
+ *     URL before dropping the entry, and only ever picks entries whose refcount
+ *     is 0 and whose bytes already arrived (`settled`).
+ *
+ * Ordering matters: revoking a URL that a live `<img>` is painting is exactly
+ * the "the picture turns into a broken icon" bug, so an entry with `refs > 0`
+ * is never evicted (the map may exceed the limit while a long transcript is on
+ * screen — that is the correct trade) and a pending fetch is never revoked (a
+ * promise that resolves *after* eviction would otherwise leak an untracked
+ * object URL; `settled` closes that hole by revoking inside the resolve path).
  */
-const ATTACHMENT_OBJECT_URLS = new Map<string, Promise<string>>();
+interface AttachmentImageEntry {
+  promise: Promise<string>;
+  /** Live `<img>`s painting this URL. 0 = cache-warm, evictable. */
+  refs: number;
+  /** The object URL, once the bytes arrived. `null` = pending / revoked. */
+  url: string | null;
+  /** Bytes arrived: only settled entries can be revoked safely. */
+  settled: boolean;
+  revokeObjectURL: (url: string) => void;
+}
 
-/** Bound the map: 48 live object URLs is plenty for a visible transcript page. */
+const ATTACHMENT_OBJECT_URLS = new Map<string, AttachmentImageEntry>();
+
+/**
+ * The cache key. The **credential is part of it**, because the bytes behind one
+ * upload id can be served or refused depending on it: after a reload the
+ * transcript is painted from local state *before* the connection is restored, so
+ * the first mount asks with an empty token (one 401) and the next mount carries
+ * the real one. Keyed by URL alone, that second mount would join the in-flight
+ * promise of the first, inherit its failure and leave a filename chip in the
+ * transcript for the rest of the session (measured, T1078). A rotated token also
+ * gets its own entry, and the old one is released + revoked like any other.
+ */
+function attachmentCacheKey(url: string, token: string): string {
+  return `${token}\u0000${url}`;
+}
+
+/** Bound the map: 48 unreferenced object URLs is plenty for a transcript page. */
 export const ATTACHMENT_IMAGE_CACHE_LIMIT = 48;
 
-/** Test/dev hook: forget every cached object URL (does not revoke them). */
+function defaultRevokeObjectURL(url: string): void {
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Forget every cached object URL **and revoke** the ones already created. */
 export function clearAttachmentImageCache(): void {
+  for (const entry of ATTACHMENT_OBJECT_URLS.values()) {
+    if (entry.url) {
+      const url = entry.url;
+      entry.url = null;
+      entry.revokeObjectURL(url);
+    }
+  }
   ATTACHMENT_OBJECT_URLS.clear();
+}
+
+/**
+ * Evict least-recently-used **unreferenced, settled** entries (revoking them)
+ * until the cache is back under the limit.
+ *
+ * Only `releaseAttachmentImage` calls this. Trimming on insert instead *thrashes*:
+ * re-mounting a transcript that is larger than the window creates fresh entries
+ * while the 48 cache-warm ones are still being retained, and each insert evicts
+ * a warm entry the same commit is about to need. Measured (T1078, e2e): 101
+ * mounted images, 48 warm → 101 redownloads instead of 53, and the live count
+ * doubles. Trimming on release is the moment entries actually become garbage.
+ */
+function trimAttachmentObjectUrls(): void {
+  if (ATTACHMENT_OBJECT_URLS.size <= ATTACHMENT_IMAGE_CACHE_LIMIT) return;
+  for (const [key, entry] of ATTACHMENT_OBJECT_URLS) {
+    if (ATTACHMENT_OBJECT_URLS.size <= ATTACHMENT_IMAGE_CACHE_LIMIT) return;
+    if (entry.refs > 0 || !entry.settled) continue;
+    const url = entry.url;
+    entry.url = null;
+    if (url) entry.revokeObjectURL(url);
+    ATTACHMENT_OBJECT_URLS.delete(key);
+  }
 }
 
 /** Injected so `upload.test.mjs` can count requests without a DOM. */
@@ -380,6 +458,7 @@ export interface AttachmentImageEnv {
     init?: { headers?: Record<string, string>; credentials?: 'omit' },
   ) => Promise<{ ok: boolean; status: number; blob: () => Promise<Blob> }>;
   createObjectURL?: (blob: Blob) => string;
+  revokeObjectURL?: (url: string) => void;
 }
 
 async function fetchAttachmentBlobUrl(
@@ -410,29 +489,97 @@ async function fetchAttachmentBlobUrl(
   return create(await response.blob());
 }
 
+/** The cache entry for `url`, starting the byte fetch on a miss. */
+function attachmentImageEntry(
+  url: string,
+  token: string,
+  env: AttachmentImageEnv,
+): AttachmentImageEntry {
+  const key = attachmentCacheKey(url, token);
+  const cached = ATTACHMENT_OBJECT_URLS.get(key);
+  if (cached) return cached;
+
+  const revokeObjectURL = env.revokeObjectURL ?? defaultRevokeObjectURL;
+  const entry: AttachmentImageEntry = {
+    // Filled in below; the object is registered in the map first so that the
+    // resolve path can tell whether it is still the live entry.
+    promise: Promise.resolve(''),
+    refs: 0,
+    url: null,
+    settled: false,
+    revokeObjectURL,
+  };
+  entry.promise = fetchAttachmentBlobUrl(url, token, env).then((objectUrl) => {
+    if (ATTACHMENT_OBJECT_URLS.get(key) !== entry) {
+      // The cache was cleared while the bytes were in flight: nobody will ever
+      // release this entry, so its object URL would leak forever.
+      revokeObjectURL(objectUrl);
+      const dropped = new Error('attachment image dropped before its bytes arrived') as Error & {
+        code?: string;
+      };
+      dropped.code = 'dropped';
+      throw dropped;
+    }
+    entry.url = objectUrl;
+    entry.settled = true;
+    return objectUrl;
+  });
+  ATTACHMENT_OBJECT_URLS.set(key, entry);
+  // A failed fetch must not become a permanent "this image is broken".
+  entry.promise.catch(() => {
+    if (ATTACHMENT_OBJECT_URLS.get(key) === entry) ATTACHMENT_OBJECT_URLS.delete(key);
+  });
+  return entry;
+}
+
 /**
  * The `blob:` URL for one attachment, fetched at most once per page.
  *
  * Concurrent callers share the same in-flight promise (two `<img>`s of the same
  * message — thumbnail and lightbox — make one request, not two).
+ *
+ * This variant does **not** take a reference: use `retainAttachmentImage` when
+ * the URL is about to be painted, so the cache knows it must not revoke it.
  */
 export function loadAttachmentImage(
   url: string,
   token: string,
   env: AttachmentImageEnv = {},
 ): Promise<string> {
-  const cached = ATTACHMENT_OBJECT_URLS.get(url);
-  if (cached) return cached;
-  const pending = fetchAttachmentBlobUrl(url, token, env);
-  ATTACHMENT_OBJECT_URLS.set(url, pending);
-  for (const key of ATTACHMENT_OBJECT_URLS.keys()) {
-    if (ATTACHMENT_OBJECT_URLS.size <= ATTACHMENT_IMAGE_CACHE_LIMIT) break;
-    if (key === url) break;
+  return attachmentImageEntry(url, token, env).promise;
+}
+
+/**
+ * Paint one attachment: like `loadAttachmentImage`, but marks the URL as
+ * in use. Every `retainAttachmentImage` must be paired with exactly one
+ * `releaseAttachmentImage` (the `<img>`'s effect cleanup), or the entry is
+ * pinned in memory forever.
+ */
+export function retainAttachmentImage(
+  url: string,
+  token: string,
+  env: AttachmentImageEnv = {},
+): Promise<string> {
+  const key = attachmentCacheKey(url, token);
+  const entry = attachmentImageEntry(url, token, env);
+  entry.refs += 1;
+  // Touch the LRU order: a retained image is the most recently used one. The
+  // eviction loop walks insertion order, oldest first.
+  if (ATTACHMENT_OBJECT_URLS.get(key) === entry) {
     ATTACHMENT_OBJECT_URLS.delete(key);
+    ATTACHMENT_OBJECT_URLS.set(key, entry);
   }
-  // A failed fetch must not become a permanent "this image is broken".
-  pending.catch(() => {
-    if (ATTACHMENT_OBJECT_URLS.get(url) === pending) ATTACHMENT_OBJECT_URLS.delete(url);
-  });
-  return pending;
+  return entry.promise;
+}
+
+/**
+ * The `<img>` stopped painting this URL (unmount, message removed, session
+ * switch). It stays cache-warm so scrolling back does not re-download; once it
+ * falls out of the LRU window its object URL is revoked.
+ */
+export function releaseAttachmentImage(url: string, token: string): void {
+  const entry = ATTACHMENT_OBJECT_URLS.get(attachmentCacheKey(url, token));
+  if (!entry) return;
+  if (entry.refs > 0) entry.refs -= 1;
+  trimAttachmentObjectUrls();
 }
