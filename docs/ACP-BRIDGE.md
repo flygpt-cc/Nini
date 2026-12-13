@@ -80,19 +80,13 @@ cwd = "/path/to/project"          # 新会话默认 cwd（也会成为 title）
   跑，见 §2.2）。
 - `--allow-fs`：是否向 agent 声明并服务 `fs/read_text_file` + `fs/write_text_file`
   （默认关闭；ACP agent 通常用自己的工具读写文件）。
-<<<<<<< HEAD
-- `--list-remote`：**调试开关，默认关闭**。打开后 `sessions.list` 会额外合并 ACP
-  `session/list` 的结果 —— 那是 agent 的**全局历史**（例如本机所有 `opencode` CLI 会话，
-  包括 Nini 从未创建过的），这些会话在 Nini 里没有 transcript，点开会是「还没有消息」。
-  只在排查「Nini 列表 vs agent 历史」差异时临时使用。
+- `--list-remote`：**已废弃，保留兼容（no-op）**。`sessions.list` 现在默认就合并 ACP
+  `session/list`（agent 是会话的唯一事实来源），这个开关不再改变任何行为；老命令行
+  仍然可以解析（`__main__` 里它的 help 已写明 deprecated no-op）。
 - `--session-db PATH`：**给「历史索引在本地 sqlite、但 ACP 不提供 `session/list`」的 agent**
   （WorkBuddy：`~/.workbuddy/workbuddy.db`）。桥接器只读地读那张 `sessions` 表，把行当成
   `session/list` 行合并，于是 `sessions.remote` / `sessions.adopt` 可用，续聊仍走
   `session/load`。表结构、只读与容错承诺见 §3.5。默认关闭。
-=======
-- `--list-remote`：**已废弃，保留兼容**。`sessions.list` 现在默认就合并 ACP
-  `session/list`（agent 是会话的唯一事实来源），这个开关不再改变任何行为。
->>>>>>> feat/agent-no-local-store
 - `--max-restarts` / `--restart-window`：默认 3 次 / 300s，超出后桥接器拒绝重启并报错。
 
 不写 `[[runtime.agents]]` 时也可以临时用环境变量：
