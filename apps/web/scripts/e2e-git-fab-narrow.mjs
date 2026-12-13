@@ -295,7 +295,7 @@ async function scenario({ runner, page, service, webBase }) {
   await must('直连握手后进入控制台', `!!document.querySelector('.chat-col')`, 20000);
   await must('会话列表有一行', `!!document.querySelector('.session-item')`, 20000);
 
-  // 窄屏落地是对话屏：先确认自己在哪一屏，需要时点 `‹ 会话` 回列表。
+  // 窄屏落地在列表屏（T822 ①）：先确认自己在哪一屏，若还停在对话屏才点 `‹ 会话` 回列表。
   const onList = async () =>
     evaluate(`getComputedStyle(document.querySelector('.sessions')).visibility === 'visible'`);
   if (!(await onList())) {

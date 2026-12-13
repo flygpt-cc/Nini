@@ -8,9 +8,10 @@
  * Pins `docs/PROJECTS.md` → “Session lists and the timeline” plus the narrow
  * shell pass (T661) and the drawer visual pass:
  *
- *   A. 390px — **列表屏，不是抽屉**（T661 的两屏栈）：console 落地在对话屏，
- *      `‹ 会话` 把整宽列表屏推到前面（不是 86vw 抽屉、没有遮罩）；列表页顶栏是
- *      状态点 / 连接名 / `⋯` / `⚙`；点行回对话屏，返回后列表 `scrollTop` 保留。
+ *   A. 390px — **列表屏，不是抽屉**（T661 的两屏栈 + T822 ①）：console 落地在
+ *      **会话列表**（整宽可见；不是 86vw 抽屉、没有遮罩）；点一行是进对话屏的显式
+ *      动作，`‹ 会话` 从对话屏回列表。列表页顶栏是状态点 / 连接名 / `⋯` / `⚙`；
+ *      返回后列表 `scrollTop` 保留。
  *   B. paging — three keyset pages (30 / 30 / 15) load on scroll near the
  *      bottom; 75 rows, no duplicates, newest-first; the opaque `before` cursor
  *      is passed back verbatim. Day groups are `今天` / `昨天` / `2026-12-01`
