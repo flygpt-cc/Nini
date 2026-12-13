@@ -520,27 +520,19 @@ async function bootWith(readOldState, accountOverride) {
     hasIndexedDb: () => true,
     now: () => T1,
     readOldState,
-    // T973: **no quiet window** (`0`), deliberately.
+    // A **real** quiet window, so this file keeps locking the clock.
     //
-    // The gate's quiet predicate is `Date.now() - lastEventAt >= quietMs`, i.e. a
-    // difference of two millisecond-truncated wall-clock readings, while the
-    // timeout it waits on runs on the timer's monotonic clock. A window that
-    // really did wait `quietMs` can read back as `quietMs - 1` and is then
-    // rejected as `skipped: 'not-quiet'` — counted `uncomparable`, and the
-    // *terminal* end of that window (nothing re-arms it without a new frame).
-    // Measured: 2/400 runs on macOS with a 20ms window (`skipped: 'not-quiet'`,
-    // `compared: 0`, `uncomparable: 1` — the exact sheet CI printed), and this
-    // file was red on CI for it. A *longer* window does not help: the boundary
-    // is at `quietMs - 1` for every length.
-    //
-    // This file's subject is `readOld` turning the gate on, so it pins the
-    // comparison, not the clock: the quiet + flush rules stay covered
-    // deterministically (fake timer) by
-    // `packages/nini-client-data/scripts/shadow-compare.test.mjs`. Sampling
-    // immediately still exercises the gate's own flush handshake (§11.2
-    // "flushed"), because write-behind holds the four mutations when the window
-    // is taken.
-    shadowQuietMs: 0,
+    // T973 stopped the flake by pinning this to `0`, which disabled the very
+    // predicate it was racing. The defect was in the gate, not here: it decided
+    // "silent for `quietMs`" by subtracting two millisecond-truncated
+    // `Date.now()` readings, while the timeout it waited on runs on the timer's
+    // monotonic clock — a window that really waited could read back
+    // `quietMs - 1`, be dropped as `skipped: 'not-quiet'` (counted
+    // `uncomparable`, a §11.2 fail) and never be re-armed. T977 fixed that in
+    // `ShadowCompareGate` (the fired timeout is the silence proof; nothing is
+    // re-measured against a second clock) and restores `20` here, so a
+    // regression cannot hide behind a zero window.
+    shadowQuietMs: 20,
     shadowMinCompared: 1,
     lifecycle: null,
     loadModule: async () => ({
@@ -673,10 +665,9 @@ test('pagehide stops the shadow layer (write-behind tail flushed, not lost)', as
     target: {},
     hasIndexedDb: () => true,
     readOldState: () => oldStateAfterFrames(),
-    // Same reason as `bootWith`: a positive quiet window can be rejected by the
-    // gate's millisecond-truncated `Date.now()` delta (T973). This test never
-    // waits for a window — it closes the page — so it simply must not race one.
-    shadowQuietMs: 0,
+    // A real window again (see `bootWith`): T977 fixed the gate's two-clock
+    // quiet predicate, so `20` no longer risks a `not-quiet` rejection here.
+    shadowQuietMs: 20,
     shadowMinCompared: 1,
     lifecycle,
     loadModule: async () => ({

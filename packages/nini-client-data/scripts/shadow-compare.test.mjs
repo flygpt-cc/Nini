@@ -13,6 +13,9 @@
  *   uncomparable     entity on one side only fails the window (never a pass)
  *   parts hash       same-length different text is caught by SHA-256
  *   not quiet        sampling mid-stream is skipped and uncomparable
+ *   two clocks       the timeout's firing is the silence proof: a window it
+ *                    opened is compared even when the wall clock reads quietMs-1
+ *   timer clear      a superseded quiet timer is cleared, not sampled
  *   flush pending    sampling before write-behind flushes is skipped
  *   M                compared < minCompared fails even with zero mismatches
  *   quiet timer      499ms → no window, 500ms → window
@@ -67,6 +70,60 @@ function manualTimer() {
       for (;;) {
         const due = [...timers.entries()]
           .filter(([, timer]) => timer.at <= time)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        due[1].handler();
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      }
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    },
+  };
+}
+
+/**
+ * **Production's two clocks**, deliberately out of step.
+ *
+ * `manualTimer()` above advances *one* clock for both the timeout and `now()`,
+ * so it cannot see the defect: the gate proves "quietMs of silence" by
+ * re-reading a clock that is **not** the one the timeout waited on. Production
+ * reads `Date.now()` (two millisecond-truncated wall-clock readings) while the
+ * timeout runs on the timer's monotonic clock, and the two disagree by about a
+ * millisecond — a window that really waited reads back `quietMs - 1`.
+ *
+ * Only a *divergence* between the two clocks reproduces T977, which is why
+ * `manualTimer()` and the "499/500ms" test above are blind to it: they move one
+ * clock for both. The shape here is the one the issue measured
+ * (`setTimeout(20)` → `Date.now()-t0 === 19`, 7/2000 on macOS).
+ */
+function twoClockTimer({ lagMs = 1, start = 1_000 } = {}) {
+  let timerClock = 0;
+  let wallClock = start;
+  let nextId = 1;
+  const timers = new Map();
+  const delays = [];
+  return {
+    /** The wall clock (`Date.now()` in production). */
+    now: () => wallClock,
+    /** The delays each `setTimeout` was asked for — no fudge factor allowed. */
+    delays,
+    setTimeout(handler, ms) {
+      const id = nextId;
+      nextId += 1;
+      delays.push(ms);
+      timers.set(id, { handler, at: timerClock + ms });
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
+    /** `ms` pass on the timer's clock; the wall clock advances `ms - lagMs`. */
+    async fire(ms) {
+      timerClock += ms;
+      wallClock += ms - lagMs;
+      for (;;) {
+        const due = [...timers.entries()]
+          .filter(([, timer]) => timer.at <= timerClock)
           .sort((a, b) => a[1].at - b[1].at)[0];
         if (!due) break;
         timers.delete(due[0]);
@@ -387,6 +444,75 @@ test('the quiet window is exactly 500ms: 499ms is not enough', async () => {
   await timer.advance(1);
   assert.equal(gate.windows.length, 1);
   assert.equal(gate.windows[0].quiet_ms, 500);
+});
+
+test('a window the quiet timer opened is evidence, even when the wall clock reads quietMs-1', async () => {
+  const timer = twoClockTimer({ lagMs: 1 });
+  const gate = new ShadowCompareGate({
+    readNew: () => snapshot(),
+    readOld: () => snapshot(),
+    timer,
+    now: timer.now,
+    quietMs: 20,
+    minCompared: 1,
+  });
+  gate.start();
+  gate.noteEvent(); // wall clock 1000, timeout due 20ms from now on the timer's clock
+
+  await timer.fire(20); // the timeout is due, but `now() - lastEventAt === 19`
+
+  assert.deepEqual(timer.delays, [20], 'the timer waits exactly the quiet window — no +1 slack');
+  assert.equal(gate.windows.length, 1, 'the fired timer sampled one window');
+  const [window] = gate.windows;
+  assert.equal(window.quiet_ms, 20);
+  assert.equal(
+    window.skipped,
+    null,
+    `a window the timer itself opened must not be dropped as not-quiet (got ${window.skipped})`,
+  );
+  assert.ok(window.compared > 0, 'the clean window is compared, not discarded');
+  assert.equal(window.uncomparable, 0);
+  assert.equal(window.passed, true);
+  assert.equal(gate.streak, 1, 'a clean window keeps the §11.2 streak alive');
+});
+
+test('the quiet-timer exemption does not leak into a direct sample', async () => {
+  // `sampleWindow()` did not wait for a timeout, so nothing has established the
+  // silence: it keeps asking the clock, and a mid-stream call still refuses.
+  const timer = twoClockTimer({ lagMs: 1 });
+  const gate = new ShadowCompareGate({
+    readNew: () => snapshot(),
+    readOld: () => snapshot(),
+    timer,
+    now: timer.now,
+    quietMs: 20,
+    minCompared: 1,
+  });
+  gate.start();
+  gate.noteEvent();
+  const window = await gate.sampleWindow();
+  assert.equal(window.skipped, 'not-quiet');
+  assert.equal(window.uncomparable, 1);
+  assert.equal(window.passed, false);
+});
+
+test('a superseded quiet timer is cleared, so only the last event opens a window', async () => {
+  const timer = twoClockTimer({ lagMs: 1 });
+  const gate = new ShadowCompareGate({
+    readNew: () => snapshot(),
+    readOld: () => snapshot(),
+    timer,
+    now: timer.now,
+    quietMs: 20,
+    minCompared: 1,
+  });
+  gate.start();
+  gate.noteEvent();
+  await timer.fire(10); // a second frame lands before the first window opened
+  gate.noteEvent();
+  await timer.fire(20);
+  assert.equal(gate.windows.length, 1, 'exactly one window, opened by the last event');
+  assert.equal(gate.windows[0].skipped, null);
 });
 
 test('a read failure is skipped, not a false pass', async () => {
