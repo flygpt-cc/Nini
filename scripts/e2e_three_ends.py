@@ -625,13 +625,70 @@ class End:
         ]
 
 
-#: Event families a **guest** never receives. `scope.GUEST_SESSION_EVENT_PREFIXES`
-#: is an allow-list and anything outside it is dropped for guests (fail closed):
-#: `file.changed` carries a *host* path, `favorites.changed` carries another
-#: session's message id. Listed here — rather than imported — so this script
-#: states the boundary it expects instead of mirroring whatever the service does
-#: today; a new silently-dropped type makes the gap check below fail loudly.
-HOST_ONLY_FOR_GUESTS: frozenset[str] = frozenset({"file.changed", "favorites.changed"})
+# The guest-side event filter is the **service's** rule, so it is imported from
+# its one implementation instead of copied here. T948 hand-listed the host-only
+# families (`{"file.changed", "favorites.changed"}`) so that the gap check could
+# name them; that copy had a silent failure mode of its own: the shortest way to
+# a green run was to add a type to the local list, and a change to `scope.py`
+# (a new family allowed, or one dropped) left this script asserting yesterday's
+# boundary — loosening either copy makes the e2e green while guests lose events.
+#
+# Importing `SessionScope.delivers` makes drift *impossible* rather than merely
+# detectable: the check asks the production filter what it would do, so the day
+# `scope.py` changes, the expectation changes with it. That direction is safe
+# only because the pin below (`MUST_STAY_HOST_ONLY`) holds the *other* end: a
+# policy loosened to make some other run green turns this script red instead of
+# quietly agreeing with it.
+#
+# Why this script may depend on the service package at all: it already imports
+# `nini_protocol` and spawns `nini-service` as a subprocess, from the same venv
+# (`uv run`), so `nini_service` is present by construction. The `websockets`
+# import above falls back because a missing lib can still run nothing; here a
+# copied fallback would reintroduce exactly the drift this check exists to
+# catch, so a missing package is fatal.
+try:
+    from nini_service.scope import SessionScope
+except ImportError:  # pragma: no cover - only without the workspace installed
+    print("FATAL: nini-service missing; run via `uv run python scripts/e2e_three_ends.py`")
+    raise SystemExit(2) from None
+
+
+async def _always_visible(_session_id: str) -> bool:
+    return True
+
+
+#: A guest scope with the **session** half of the rule pinned to "in scope".
+#: A hole can only be blamed on the event *family* here: the three ends share one
+#: session they are all allowed to see, and session scope is proven separately.
+_GUEST_PROBE = SessionScope(None, {"kind": "guest", "code_id": "e2e-guest-probe"})
+_GUEST_PROBE.may_see = _always_visible  # type: ignore[method-assign]
+
+#: The probe's session id. `delivers` answers `error` and the session families
+#: only for a frame that *names* a session (`error` without one is dropped — fail
+#: closed), so a frame that lost its `session` field must not be excused by that
+#: omission: the question asked is "would this family reach the guest", not "did
+#: this particular frame happen to be malformed".
+_PROBE_SESSION = "e2e-guest-probe-session"
+
+#: Families that must stay host-only **on purpose**, whatever `scope.py` allows
+#: today. The hole check below follows the policy so it can never drift; this pin
+#: is the opposite direction — it goes red when the policy is *loosened*, which is
+#: the shortcut that used to exist here ("add the type to the list, run is green").
+#: `file.changed` carries a host path; `favorites.changed` carries another
+#: session's message id.
+MUST_STAY_HOST_ONLY: frozenset[str] = frozenset({"file.changed", "favorites.changed"})
+
+
+async def guest_could_receive(event: dict[str, Any]) -> bool:
+    """Could any guest receive `event`, were its session in scope?
+
+    The answer comes from `SessionScope.delivers` itself — this function adds no
+    rule of its own. `False` means the family (or its data) is withheld from
+    guests by policy, which is an explanation for a hole; `True` means the frame
+    was lost.
+    """
+    probe = event if event.get("session") else {**event, "session": _PROBE_SESSION}
+    return await _GUEST_PROBE.delivers(probe)
 
 
 class HostFeed:
@@ -641,12 +698,13 @@ class HostFeed:
     by event family, so a guest's seq numbers legitimately have holes. Without a
     host-side view the only honest check left would be "no duplicates", which
     would stop noticing an event that vanished for everybody. This feed supplies
-    the missing half: the seq -> type map, so a hole can be *explained* (host-only
-    family) or reported.
+    the missing half: the seq -> frame map, so a hole can be *explained* (the
+    guest filter withholds it) or reported.
     """
 
     def __init__(self) -> None:
         self.by_seq: dict[int, str] = {}
+        self.events: dict[int, dict[str, Any]] = {}
         self._ws: Any = None
         self._reader: asyncio.Task[None] | None = None
 
@@ -668,6 +726,7 @@ class HostFeed:
                 kind = message.get("type")
                 if isinstance(seq, int) and isinstance(kind, str):
                     self.by_seq[seq] = kind
+                    self.events[seq] = message
         except (ConnectionClosed, asyncio.CancelledError):
             return
 
@@ -679,8 +738,8 @@ class HostFeed:
             await asyncio.sleep(0.05)
         return seq in self.by_seq
 
-    def type_of(self, seq: int) -> str | None:
-        return self.by_seq.get(seq)
+    def event_of(self, seq: int) -> dict[str, Any] | None:
+        return self.events.get(seq)
 
     async def close(self) -> None:
         if self._ws is not None:
@@ -1302,27 +1361,45 @@ async def run(harness: Harness, steps_total: int) -> None:
         # T803 filter, checked instead of assumed: a guest's seq numbers have
         # holes where a host-only event was published, so "1..N with no gap" is
         # false by design (the write in step 6 publishes `file.changed`, which
-        # carries a host path). The host feed supplies the type of every hole,
-        # so a missing frame is either *explained* or a real loss.
+        # carries a host path). The host feed supplies every hole's full frame,
+        # so a missing seq is either *explained* by the guest filter or a real
+        # loss — and which one is decided by `scope.SessionScope.delivers`, not
+        # by a list kept here.
         await harness.host.seen(target)
         gaps = sorted(set(range(1, target + 1)) - set(streams["cli"]))
-        hidden = {seq: harness.host.type_of(seq) for seq in gaps}
+        hidden = {seq: harness.host.event_of(seq) for seq in gaps}
+        types = {seq: (event or {}).get("type") for seq, event in hidden.items()}
+        unexplained: dict[Any, Any] = {}
+        for seq, event in hidden.items():
+            if event is None:
+                # A seq in range the host feed never published: lost for everyone.
+                unexplained[seq] = "no host frame for this seq"
+            elif await guest_could_receive(event):
+                unexplained[seq] = str(event.get("type"))
         step.check(
-            "every seq a guest did not see is a host-only event family",
-            all(kind in HOST_ONLY_FOR_GUESTS for kind in hidden.values()),
-            hidden,
+            "every seq a guest did not see is one the guest filter withholds",
+            not unexplained,
+            unexplained or types,
+        )
+        pinned = {
+            kind: await guest_could_receive({"type": kind}) for kind in sorted(MUST_STAY_HOST_ONLY)
+        }
+        step.check(
+            "the guest filter still withholds every family that must stay host-only",
+            not any(pinned.values()),
+            pinned,
         )
         step.check(
             "the write's file.changed was published and withheld from every guest",
-            "file.changed" in hidden.values(),
-            hidden,
+            "file.changed" in types.values(),
+            types,
         )
         step.check(
             "no seq above the head was delivered",
             max(streams["cli"]) == target,
             (max(streams["cli"]), target),
         )
-        step.note(f"final last_seq {harness.latest_seq}; host-only seqs {sorted(gaps)}")
+        step.note(f"final last_seq {harness.latest_seq}; withheld seqs {types}")
 
     for end in ends.values():
         await end.close()
