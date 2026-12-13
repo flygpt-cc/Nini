@@ -46,7 +46,7 @@ from typing import Any
 
 from nini_cli import loop_ui
 from nini_cli.i18n import error_title, t
-from nini_cli.questions import QuestionEntry
+from nini_cli.questions import QuestionEntry, unanswered_resolution_text
 from nini_cli.retention import (
     RETENTION_DEFAULT_MONTHS,
     RetentionValue,
@@ -1675,7 +1675,15 @@ class TuiStore:
             entry.by = _str(data.get("by")) or None
             entry.reason = _str(data.get("reason")) or None
             self._trim_questions()
-            return Change(questions_changed=True)
+            # T813: a card that closed without an answer must say *why* — an
+            # empty card and 「没人被问过」 are different facts (§40.2).  The
+            # sentence is derived from `reason`, never defaulted.
+            notice = unanswered_resolution_text({**data, "answers": answers or [[]]})
+            if notice is None:
+                return Change(questions_changed=True)
+            # `structural` so the appended system line is painted now: the reader
+            # must see why the card vanished, not on the next unrelated repaint.
+            return Change(questions_changed=True, structural=True, notices=[notice])
 
         if kind == "error":
             message = _str(data.get("message")) or t("tui.unknownError")
