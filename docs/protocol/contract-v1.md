@@ -2481,3 +2481,272 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
 - 旧 daemon 无本节字段；客户端把缺失的 `author` 当作 `unknown`（新 daemon 永远显式给）。
 - 旧库 v12/v13 打开即补表并盖 v14，不重放、不改行；旧消息读回 `unknown`。
 - assistant 消息的行没有「发送人」语义，读回也是 `unknown`（不硬塞 host）。
+
+## 45. Web 本地存储与项目可见性口径（`web-cache` / `projects.select` / echo 访客区，增量，向后兼容）
+
+本节把三条此前只存在于聊天与任务 result 里的口径写进契约。它们都不是新功能，而是
+**已经生效的边界**：一条规定「清空界面缓存」能删什么，一条规定项目 UI 为什么必须挂在
+`projects.select` 上，一条规定 echo 访客区为什么是共享区而不是越权漏洞。
+
+### 45.1 清缓存的边界：三类 + 一条判定线
+
+Web 的「清空界面缓存」只允许删**缓存**，不允许动**偏好**、**用户数据**和**状态标记**。
+实现不是一段散文，而是一张可枚举、可测试的分类表：`apps/web/src/lib/webCache.ts` 的
+`classifyCacheKey`（`webCache.ts:138`）给每个 key 定类，`clearWebCaches`（`webCache.ts:183`）
+只对分类为 `cache` 的 key 调 `removeItem`，并同时清扫 `sessionStorage` 与 `localStorage`
+（`webCache.ts:183-218`）。
+
+| 类别 | key（真实名） | 处置 |
+| --- | --- | --- |
+| 缓存 | `nini.sessionSnapshot:*`（`sessionStorage`，列表快照） | **清** |
+| 缓存 | `nini.consolelog.box`（控制台浮窗位置/尺寸） | **清** |
+| 缓存 | `nini.web.gitBox`（git 浮窗位置/尺寸） | **清** |
+| 缓存 | `nini.web.gitDiffBox`（diff 浮窗尺寸） | **清** |
+| 用户数据（条件缓存） | `nini.web.favorites` | 老 daemon：**不清**（它就是收藏本体）；`favoritesRemote` 为真：只清副本 |
+| 偏好 | `nini.localCacheMb`（名字叫缓存，语义是容量设置）、`nini.theme`、`nini.web.lang`、`nini.web.project`、`nini.web.agentFilter`、`nini.web.showSystem`、`nini.localRetention`、`nini.web.connection` / `nini.web.connection.client`、`nini.desktop.autoConnect` / `nini.desktop.lastClient`、`nini.web.rightWidth`、`nini.web.gitFab.v2`、`nini.dataLayer` / `nini.shadowDataLayer` / `nini.shadowAccount`、`nini.web.hosts` / `nini.web.hosts.bak` / `nini.web.hosts.client` / `nini.web.hosts.client.bak` / `nini.web.hostSecrets` | **不清** |
+| 用户数据 | `nini.web.entertainment.*`（玩家存档） | **不清** |
+| 状态标记 | `nini.web.favorites.migrated` / `nini.web.favorites.remote` | **不清** |
+
+判定线原文：**常驻布局 = 偏好，可开可关的浮窗位置 = 缓存。**
+
+- **常驻布局是偏好**：`nini.web.rightWidth`（右栏宽度）、`nini.web.gitFab.v2`（git 球）
+  是用户拖过一次就希望下次还这样的持久 chrome。清掉等于替用户改选择。
+- **浮窗位置是缓存**：`nini.consolelog.box`、`nini.web.gitBox`、`nini.web.gitDiffBox`
+  只描述「这次打开的框在哪、多大」；窗口关掉再开时按视口默认值重算，丢的只是一个 frame，
+  不是数据，也不是选择。
+- **名单之外一律不清**：`classifyCacheKey` 返回 `unknown` 的 key 被 `clearWebCaches` 跳过
+  （`webCache.ts:198-199`）。新增 key 必须先在这张表里定类；把偏好误加进清缓存名单会被
+  守卫测试直接打红（`apps/web/scripts/web-cache.test.mjs:181`，断言每个 `PREFERENCE_KEYS`
+  都不在 `CACHE_LOCAL_KEYS` 里）。
+- **OPFS 本地转录库不在本动作可达范围**：`nini-opfs-sahpool` / `nini-client-<account>`
+  是用户离线要保留的缓存，`webCache.ts` 的模块注释明确不碰它。
+
+`nini.web.favorites` 必须单独读：它在 `CACHE_LOCAL_KEYS` 里（`webCache.ts:83`），但
+`classifyCacheKey` 在它之前先判偏好/用户数据，只有 `favoritesServerOwned === true` 时才
+把它降级成 `cache`（`webCache.ts:142-147`，favorites 一行在 `:144`）。调用方传的是 `favoritesRemote`
+（`components/SettingsPage.tsx:179`），而 `favoritesRemote` 为真的条件是「daemon 广告了
+`favorites` 能力位，或本机记着 `nini.web.favorites.remote`」
+（`lib/favoritesApi.ts:36` / `:60`；`store/useStore.ts:3916`、`:3328`、`:4261`）。
+
+**老 daemon（没有 `favorites` 能力位）下，`nini.web.favorites` 就是收藏本体，不是副本。**
+此时清掉它等于删用户收藏——这是数据事故，不是「缓存清理」。§38 的 `favorites` 能力位与
+迁移标记就是为这一刻存在的，清缓存必须尊重它。
+
+### 45.2 项目可见性：`projects.list` → `projects.select` 是**收窄**
+
+两个能力位回答两个不同的问题：
+
+- `projects.list`：这个 daemon **有项目行**（`GET /api/projects` 可读；`projects.ts:44`）。
+- `projects.select`：这个客户端**可以决定会话的 cwd / 项目归属**（`projects.ts:56`，
+  契约 §43.3）。
+
+从 `projects.list` 到 `projects.select` 是**收窄**，不是同义词。只有 `projects.select`
+才允许：
+
+1. **渲染项目过滤/选择器**：`components/SessionFilters.tsx:124` 只在 `canSelectProject`
+   为真时构造 `projectSwitcherModel`；`SessionList.tsx:396` 的 `filtersActive` 也只在
+   能选时才把项目算作过滤条件。
+2. **发送 `?project=`**：会话列表的 scope 在 `store/useStore.ts:2083-2090` 同时要求
+   `projects.list` **和** `projects.select`；新建会话的项目值在
+   `lib/projects.ts:330-343` 的 `createProjectValue` 里同样双闸门。只有 `projects.list`
+   的 daemon 永远收不到 `project` 参数，列表请求保持与无项目功能时逐字节一致。
+3. **在列表/详情显示项目名**：`lib/projects.ts:78-84` 的 `sessionProjectLabel` 在
+   `canSelectProject` 为假时直接返回 `''`；`SessionList.tsx:522` 的 footer 项目同样是
+   「没有 select 就没有名字」。
+
+因此，**只广告 `projects.list` 的 daemon 会失去项目 UI——这是有意为之，不是回归。**
+「能看列表但不能选」没有正确的 UI 语义：给一个只读列表加选择器，用户点下去只会得到
+`403 projects.select`；把项目名显示出来，用户就会以为自己能按项目建会话。两个结果都比
+不显示更糟。
+
+这也是访客的默认形态：§43.3 的能力位表里 `projects.list` 默认 `allow`、
+`projects.select` 默认 `deny`。访客能读到项目目录清单（如果 host 给），但没有项目
+选择器、没有 `?project=`、没有项目名。
+
+`lib/sessionCreate.ts` 只管**新建入口**的能力位（`sessions.create`，`sessionCreate.ts:1-30`），
+不携带项目判断；项目轴由 `projects.createProjectValue` 单独决定。两条轴不要混。
+
+若产品日后要改成「只看不选」（渲染列表但不允许选），这与本条的语义冲突：§43.3 已经把
+`projects.list` 定义为「有行」、`projects.select` 定义为「能决定归属」。**必须先改契约**
+（新增一个明确的只读展示位或改写两bit的含义），再改 UI；不能先让 UI 展示、再补契约。
+
+### 45.3 echo 访客区是**共享区**（2026-12-13 用户拍板）
+
+任何新评审第一次看 echo 访客区，都会把它当越权漏洞，因为现象确实是：
+
+- **不同配对码互相可见同一个 echo 会话**：A 码连进来的访客能 `GET` B 码访客所在的
+  echo 会话，能翻它的消息，能在搜索里搜到正文。
+
+这是**有意设计，不是缺陷**。行级规则写在 `apps/nini-service/nini_service/scope.py`：
+
+```python
+# guest sees  = (session.project_id == "echo") | (session.owner_code_id == actor.code_id)
+```
+
+- `SessionScope.may_see_row()`（`scope.py:124-145`）对 `project_id == "echo"` 直接返回
+  `True`（`scope.py:137`），对 `engine == "echo"` 再做一次兜底（`scope.py:139-141`，
+  兼容 wire 上 `project_id` 被 `build_session` 抹成 `null` 的 echo 行）。
+- 单条读取、列表过滤与事件投递都汇到这一条规则：`may_see()` 调 `may_see_row()`
+  （`scope.py:177-190`），`filter()` 走 `may_see()`（`scope.py:202-212`），
+  `delivers()` 也走 `may_see()`（`scope.py:234+`）。所以「共享」不是某个路由忘了过滤，
+  而是唯一规则明确允许。
+
+**若将来要改成「各自独占草稿」**，可见性规则需要加第三态：`owner_code_id` 独占 +
+显式共享标记。**唯一改动点是 `SessionScope.may_see_row()`（`scope.py:124`）**——不要
+在 `routes.py` 里逐路由加判断，也不要在事件过滤器里复制第二套规则；那正是 T803 之前
+两处规则漂移的成因。
+
+**文件域不受此共享影响。** 访客仍然读不到 echo 根目录本身：`routes._guest_files_of`
+（`routes.py:3377-3405`）虽然把 echo 根列进 allowed 集合，但 `FileService.is_private`
+（`files.py:296`）会拒绝 `$NINI_HOME` 及其子目录（`app.py:111-115` 把 `settings.home`
+与 `~/.nini` 设为 private）。这保留了 pre-T803 的拒绝口径（T836）。
+
+## 46. 访客桶属于 core store，不属于 agent（`echo`，增量，向后兼容）
+
+### 46.1 只有一个保留的访客区 id
+
+`echo` 是**一个保留的存储 id**，不是某个 agent 的别名：
+
+- `ECHO_ENGINE = "echo"` 与 `ECHO_PROJECT_ID = "echo"` 定义在
+  `apps/nini-service/nini_service/models.py:24-25`。
+- 访客可见性的唯一判定读的是**存下来的行**：`SessionScope.may_see_row()` 对
+  `project_id == "echo"` 返回 `True`（`scope.py:124-145`，`:137`），对
+  `engine == "echo"` 再做一次兜底（`:139-141`，因为 wire 上的 `project_id` 会被
+  `build_session` 抹成 `null`）。
+- 访客区的种子只有一个：`EchoAreaSeeder.ensure()`（`echo_area.py:207-246`）在首次启用
+  中继的启动时建一条 root 会话，`_find_area()`（`echo_area.py:249-286`）先按
+  `project_id == "echo"` 找已有行并 adopt，marker 是
+  `$NINI_HOME/echo-area.json`（`echo_area.py:76`）。已有行存在就不会再建第二条。
+- 「一个访客区」指**一个保留的桶 id**；桶里可以有多条会话（访客各自建的 echo 会话），
+  但不存在第二个保留桶名，也没有「每个 agent 一个访客区」。
+
+### 46.2 桶不在 agent 身上：命名 agent 不能拥有自己的桶
+
+路由会把 echo 归档从命名 agent 手里拿走，固定落到 core：
+
+```python
+# packages/nini-adapter/nini_adapter/router.py:1523
+echo = agent == ECHO_ENGINE or project_marker == ECHO_ENGINE
+if echo:
+    core = self.registry.core_spec()
+    if core is None:
+        raise EchoUnsupported(...)      # 501 echo_unsupported，绝不误写成默认 agent 的行
+    target = core.id
+```
+
+- `router.create_session(agent="alpha", project_marker="echo")` 会走 `echo=True` 分支，
+  **目标 profile 被改成 core**，命名 agent `alpha` 不会被转发
+  （只有 `agent == ECHO_ENGINE` 才把 `agent` 传给 core，`router.py:1547-1552`）。
+  会话因此落在 core store 的 echo 桶里，绑定也是 core（`_claim`，`router.py:653`；
+  测试 `test_the_visitor_area_is_always_created_on_core`，
+  `packages/nini-adapter/tests/test_router_echo.py:220-230` 断言 binding 为 `nini`）。
+  **这条路径没有「warning 之后仍落 alpha」的中间态**：命名 agent 被直接覆盖。
+- 若 daemon 没有 `transport = "core"` profile，echo 归档没有 store 可落，
+  `create_session` 抛 `EchoUnsupported`（501），而不是写一条访客看不见的默认 agent 行
+  （`router.py:1524-1529`；测试 `test_router_echo.py:261-273`）。
+- 唯一的 `log.warning` 在**非 echo** 的 `project_marker` 被交给外部 agent 时：
+  外部 agent 没有 project store，marker 被丢掉，行仍是那个 agent 自己的普通会话
+  （`router.py:1554-1567`；测试 `test_router_echo.py:249-259`）。这不是第二个桶，
+  也不是 echo 路径。
+- `echo_host()` 是「这个 runtime 能不能归档到 echo 桶」的唯一判断，种子与访客建会话的
+  兜底都调它，不各写一份（`echo_area.py:114`；`echo_supported()` 在
+  `router.py:924`，`routes._create_binding` 在 `routes.py:2242-2246`）。
+
+访客建会话时两条轴是独立的：agent 轴没有 `agents.use`/Nini 时落 echo（`routes.py:2242-2246`）；
+project 轴没有 `projects.select` 时 `project_marker = "echo"`（`routes.py:2138-2146`）。
+两个轴都汇到同一个 core 桶，而不是「某个 agent 的私有区」。
+
+### 46.3 这是有意的限制，不是未实现项
+
+「只支持一个 echo 桶」是当前**有意**的设计，理由不是省事：
+
+1. **可见性是一条存储事实**。`SessionScope` 只认 `project_id == "echo"`；如果桶挂在
+   agent 上，规则就得同时知道「这个 agent 的哪个桶共享给谁」，列表、事件、检索、文件根
+   都要各自复制一份判断——那正是 T803 之前两处规则漂移的老路。
+2. **访客兜底必须有一个所有 agent 都写得进的公共落点**。echo 桶住 daemon 自己的
+   store（`transport = "core"`），所以不论访客选了哪个 agent，都有一条可见的会话行；
+   命名 agent 自己的 store 不保证访客能读。
+3. **多桶先要有规则**。若将来要支持多个访客桶，**先定义「多桶的可见性规则」**
+   （谁能看见哪个桶、`owner_code_id` 与共享标记如何组合、检索/事件/文件根分别落在哪），
+   **再改 `SessionScope`**。不要先加桶、再补规则——规则后补时，列表、事件、收藏、文件
+   往往已经各自漏了一条。
+
+## 47. relay 一台机器只保留一个活码（`pairing`，增量，向后兼容）
+
+### 47.1 规则：`register_code` 先吊销同机旧码
+
+同一台机器**同一时刻只能有一张有效配对码**。每次注册新码，relay 都会先按 `machine_id`
+删掉该机器已有的全部码：
+
+- 进程内 registry：`register_code`（`apps/nini-relay/nini_relay/registry.py:316-343`）
+  在写入新 `CodeEntry` 之前调用 `self._revoke_machine_codes(machine_id)`
+  （注释 `# One live code per machine...`，`registry.py:329`；调用 `:330`；helper
+  `:368-372` 遍历 `self._codes` 删掉同机条目）。
+- Redis registry：`register_code`（`registry.py:495-531`）在 `:509` 调同名 helper
+  （`:624-635`，删 `code:<digest>` 与 `mcode:<machine>` 索引）。
+- File registry：`register_code`（`registry.py:725-751`）在事务里执行
+  `DELETE FROM codes WHERE machine_id=?`（注释 `:741`，SQL `:742`）。
+
+两个注册入口都走这条路径：`POST /v1/pairing/register`（`app.py:271-325`，调用
+`register_code` 在 `:305`）与兼容用的 `POST /v1/pairing`（`app.py:328-361`，调用在 `:349`）。
+所以**再签一张新码，会让同机的旧码立刻失效**（`resolve_code(old) → None`），不是
+「两张码并存、分别给两个客户端」。
+
+### 47.2 正确的多码/多端验证姿势
+
+因为「活码」是单例，验证多端时不要把「同时存在多张待用码」当成前提：
+
+1. **pair → connect → 再 pair 下一个**。
+   - 先 `nini pair`（service `RelayClient.request_pair`，`apps/nini-service/nini_service/relay.py:766-800`），
+     客户端连上；首个成功路由会签发该连接的 `client_token`（`app.py:612-615`）。
+   - 再签下一张码。`_revoke_machine_codes` 只删**码**，不吊销已签发的 token，也不断开
+     已建立的 channel（`revoke_machine_tokens` 是另一个动作，只有 `drop_machine` /
+     轮换等路径才调）。所以已连上的 profile 不受影响。
+2. **一张多用途码让多端接入**。service 层 `request_pair` 默认 `single_use=False`
+   （`relay.py:766-773`），`POST /api/relay/pair` 的 `PairIn.single_use` 也默认 `False`
+   （`routes.py:3648-3653`）；TTL 内 CLI + web + mobile 可以共用同一张码。relay 自己的
+   `PairingRegister.single_use` 默认仍是 `True`（`app.py:132-139`），只有请求显式传
+   `single_use:false` 才多端可用。无论哪种，**同机仍只有一张活码**。
+3. **`?ct=` 重连，不重新消费码**。首次路由成功后，客户端应持久化
+   `relayUrl + client_token` 并用 `WS /v1/client?ct=<client_token>` 重连
+   （`app.py:533-546`，与 §22 一致）：token 路径直接路由到 machine，
+   **不查、也不消费配对码**，所以一次性码保持「已消费」状态。
+
+### 47.3 「多浏览器 profile 各持一张活码」：不支持
+
+**不支持**「同一台机器同时保留多张待用码，让多个浏览器 profile 各自拿一张、稍后逐个连」。
+新码一签发就会顶掉旧码（47.1），后连的 profile 会收到 `invalid_code`
+（测试 `test_reissuing_invalidates_the_previous_code`，`apps/nini-relay/tests/test_pairing.py:45-55`；
+`test_reissuing_replaces_the_previous_code`，`test_pairing_hash.py:247-258`；
+`test_pairing_codes_are_single_use_and_superseded_per_machine`，
+`test_registry_file.py:40-56`）。
+
+这不是 bug，是「一台机器一个活码」的直接结果。替代做法：
+
+- **串行**：pair → connect profile A → pair → connect profile B。A 连上后用自己的
+  `client_token`，不依赖那张已被顶掉的码。
+- **共用一张多用途码**：service 默认 `single_use=false`，TTL 内多个客户端用同一张码接入
+  （各自拿自己的 `client_token`）。
+- **重连用 `?ct=`**：不要为了重连再签一张码；token 就是为此存在的（§22）。
+
+### 47.4 QA 自检：`RELAY HAS <code>` 怎么判
+
+任务里用的那行自检记作：
+
+```text
+RELAY HAS <code> = False/True
+```
+
+它**不是 relay 的运行日志**，而是 QA 侧对 registry 的探测：把展示码按 §16 算成
+`code_hash = base64url(sha256(utf8(canonical_code)))`，再问
+`resolve_code(code_hash)`：
+
+```python
+# True  = 这张码还活着
+# False = 已被同机新码顶掉 / 已被消费 / 已过期
+RELAY_HAS = (await registry.resolve_code(code_hash)) is not None
+```
+
+源码依据就是 47.1 的注释与 `_revoke_machine_codes`：`registry.py:329`（内存）、
+`:741`（File）。看到 `False` 时先回查「是不是同机又签过一张码」，不要把它当 relay
+异常或客户端 bug。
