@@ -10,7 +10,8 @@
     "dev:mobile": "pnpm -C apps/mobile start",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
-    "test": "pnpm -r --if-present run test",
+    "test": "node scripts/test-all.mjs",
+    "test:recursive": "pnpm --no-bail -r --if-present run test",
     "build": "pnpm -r --if-present run build"
   },
   "devDependencies": {

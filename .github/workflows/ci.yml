@@ -149,7 +149,7 @@ jobs:
         # `test` script: web/mobile `tsc --noEmit` plus 600+ node assertions in
         # `scripts/*.test.mjs`, and the SDK's tsc + node tests. No native deps.
         # First, so the test signal is produced before any style gate or build.
-        run: pnpm -r --if-present run test
+        run: pnpm test
 
       - name: ESLint
         # Scope matches the job: the web console and the TS SDK it consumes.
