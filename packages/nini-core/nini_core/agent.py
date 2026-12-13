@@ -89,6 +89,13 @@ from .permission import (
     PermissionManager,
     PermissionOutcome,
 )
+from .project_workstate import (
+    read_archive,
+    render_inherited,
+    resolve_project_root,
+    state_signature,
+    write_archive,
+)
 from .provider.base import (
     Done,
     ErrorEvent,
@@ -741,6 +748,17 @@ class Agent:
         # directive depend on). So observations are persisted immediately and
         # snapshotted once at the turn boundary; the next turn sees them.
         self._workstate_view: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        # T809: project-level inheritance of the ledger's *conclusions* only.
+        # `_project_root` is the tree a session belongs to (its cwd, else the
+        # daemon workspace), resolved once at turn start where the session row is
+        # already loaded. `_project_archive` is the on-disk archive read **once**
+        # per session (the first turn), rendered read-only before the workstate
+        # block; it is never merged into the session ledger. `_project_signature`
+        # is the last facts/dead_ends fingerprint written back, so a tool
+        # observation does not rewrite the file when no conclusion changed.
+        self._project_root: dict[str, Path | None] = {}
+        self._project_archive: dict[str, dict[str, Any] | None] = {}
+        self._project_signature: dict[str, str] = {}
         # T808: automatic background compaction. Resolved once at construction
         # (a shell typo must not flip mid-run); the ledger injection above is
         # independent of this switch.
@@ -970,6 +988,18 @@ class Agent:
         # ledger (and the store) during the turn, but the system prompt itself
         # stays fixed for the whole turn so the provider prefix cache keeps
         # hitting; the next turn picks the new entries up at load time.
+        # T809: the project archive's conclusions, read-only, **before** this
+        # session's own ledger. Rendered from the per-turn view so a text this
+        # session already recorded is not repeated from a previous session
+        # (`render_inherited` de-dupes by text). Absent when there is no
+        # archive, when `NINI_AUTOCONTEXT=0`, or when everything in it is
+        # already in the ledger.
+        inherited = render_inherited(
+            self._project_archive.get(session_id),
+            own=self._workstate_view.get(session_id),
+        )
+        if inherited:
+            parts.append(inherited)
         block = render_workstate(self._workstate_view.get(session_id) or {})
         if block:
             parts.append(block)
@@ -1332,6 +1362,12 @@ class Agent:
         self._compaction.pop(session_id, None)
         self._workstate.pop(session_id, None)
         self._workstate_view.pop(session_id, None)
+        # T809: the inherited archive and the write-back fingerprint are
+        # process-local traces of this session; a recreated id must not inherit
+        # a dead session's view (the archive on disk is unaffected).
+        self._project_root.pop(session_id, None)
+        self._project_archive.pop(session_id, None)
+        self._project_signature.pop(session_id, None)
         self._turn_compaction.pop(session_id, None)
         self._context_estimate.pop(session_id, None)
         task = self._auto_compact_tasks.pop(session_id, None)
@@ -1847,6 +1883,9 @@ class Agent:
         self._compaction.clear()
         self._workstate.clear()
         self._workstate_view.clear()
+        self._project_root.clear()
+        self._project_archive.clear()
+        self._project_signature.clear()
         self._turn_compaction.clear()
         self._context_estimate.clear()
         self._compact_locks.clear()
@@ -1918,6 +1957,21 @@ class Agent:
             self._workstate_view[session_id] = normalize_workstate(self._workstate.get(session_id))
         except Exception:  # noqa: BLE001 - a bad ledger blob must not fail a turn
             log.debug("could not load workstate for %s", session_id, exc_info=True)
+        # T809: the project this session belongs to, plus the archive inherited
+        # from earlier sessions in the same tree. The archive is read once per
+        # session (the first turn) and kept for the rest of the session, so the
+        # injected block cannot drift between turns; the ledger write-back below
+        # is what keeps it current for the *next* session. `NINI_AUTOCONTEXT=0`
+        # disables inheritance only — the archive is still written, exactly like
+        # the ledger injection is independent of the compaction switch.
+        self._project_root[session_id] = resolve_project_root(
+            (session or {}).get("cwd") if session is not None else None,
+            workspace=self.workspace,
+        )
+        if session_id not in self._project_archive:
+            self._project_archive[session_id] = self._inherit_project_archive(
+                self._project_root.get(session_id)
+            )
         try:
             # Contract §29: turn.started comes after the user message and after
             # the session is visibly `running`, before the first model call.
@@ -3868,6 +3922,42 @@ class Agent:
             await self.store.save_workstate(session_id, state)
         except Exception:  # noqa: BLE001 - a failed save must not kill a turn
             log.debug("could not save workstate for %s", session_id, exc_info=True)
+        self._sync_project_archive(session_id, state)
+
+    def _inherit_project_archive(self, root: Path | None) -> dict[str, Any] | None:
+        """Read the project archive for inheritance (``None`` disables it).
+
+        Read failures are already handled by `read_archive` (warning + ``None``);
+        this wrapper only adds the switch. Autocontext off must not remove the
+        *ledger* injection (T807) nor the write-back, only the cross-session
+        inheritance.
+        """
+        if root is None or not self.autocontext:
+            return None
+        return read_archive(root)
+
+    def _sync_project_archive(self, session_id: str, state: Mapping[str, Any] | None) -> None:
+        """Mirror this session's ``facts`` / ``dead_ends`` into the project archive.
+
+        Called after every ledger change, but writes only when the two inherited
+        sections actually changed (a ``read``/``bash`` observation must not touch
+        the file) and only when the session has at least one conclusion. The file
+        is small and the write is atomic, so it stays synchronous: no extra task,
+        no ordering surprise for a test or the next session reading right after.
+        """
+        root = self._project_root.get(session_id)
+        if root is None:
+            return
+        signature = state_signature(state)
+        if self._project_signature.get(session_id) == signature:
+            return
+        try:
+            written = write_archive(root, state, at=iso_now())
+        except Exception:  # noqa: BLE001 - the archive is an aid, never a gate
+            log.warning("could not archive project workstate for %s", session_id, exc_info=True)
+            return
+        if written:
+            self._project_signature[session_id] = signature
 
     async def _record_workstate(self, session_id: str, call: ToolCall, result: ToolResult) -> None:
         """Runtime observation hook, run after every executed tool call.
