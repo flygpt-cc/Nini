@@ -23,7 +23,12 @@ Steps (each prints its own PASS line + elapsed time):
   2. pair with the real `nini pair` CLI (10-char code), check `/api/relay/status`
   3. open 3 independent relay clients on the same code hash (contract v1.3 §16:
      the service owns the code, the relay only ever sees `sha256(code)`)
-  4. all three `server.hello`s are identical and their `seq` streams agree
+  4. the guest capability gate (contract §43): `sessions.create` is refused
+     (403 `guest_forbidden/deny`, and the refusal lands in the host audit), the
+     host grants it over the real `PUT /api/policy/guest`, and the *same* call
+     then answers 201; the bits steps 6/7 need (`permissions.approve`,
+     `sessions.abort`) are proven denied first and granted the same way; all
+     three `seq` streams agree
   5. A prompts (RPC) -> B and C receive the *same* `part.delta` stream
   6. A prompts a `write` tool -> B approves with `by=web` -> A/C see
      `permission.resolved`, the file really lands on disk
@@ -281,12 +286,16 @@ def _opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def http_json(url: str, payload: Any = None, token: str | None = None) -> tuple[int, Any]:
+def http_json(
+    url: str, payload: Any = None, token: str | None = None, method: str | None = None
+) -> tuple[int, Any]:
     data = json.dumps(payload).encode() if payload is not None else None
     headers = {"content-type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    method = "POST" if data is not None else "GET"
+    # T948: the host policy API is a PUT (`PUT /api/policy/guest/{code_id}`), so
+    # the verb has to be choosable; the default keeps every existing caller.
+    method = method or ("POST" if data is not None else "GET")
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with _opener().open(request, timeout=5) as response:
@@ -310,6 +319,46 @@ async def wait_http(url: str, timeout: float = 30.0) -> None:
             pass
         await asyncio.sleep(0.1)
     raise RuntimeError(f"{url} never became healthy")
+
+
+def is_guest_denial(result: dict[str, Any], capability: str) -> bool:
+    """True for the gate's refusal shape (`403` + code/capability/reason=deny).
+
+    The literal triple is the contract a phone branches on (contract §43), so the
+    assertion checks all four fields rather than "not 201".
+    """
+    body = result.get("body")
+    return (
+        result.get("status") == 403
+        and isinstance(body, dict)
+        and body.get("code") == "guest_forbidden"
+        and body.get("capability") == capability
+        and body.get("reason") == "deny"
+    )
+
+
+async def host_grant(api: str, token: str, bits: dict[str, str]) -> tuple[int, Any]:
+    """Widen what a paired guest may do, through the **real** host endpoint.
+
+    `PUT /api/policy/guest` (contract §43, `guest_policy_api.py`) takes
+    `{"default": {capability: state}}` and is host-only. Writing the sqlite row
+    directly would pass even if the endpoint or the gate were broken, so this
+    script never does that.
+
+    Why the default tier and not `PUT /api/policy/guest/{code_id}`: in *this*
+    fixture the clients speak plaintext frames (`NINI_E2E=off`), and only the §17
+    sealed handshake gives a channel a pairing digest (`e2e.SecureChannel`).
+    `actor_from_socket` therefore builds `{"kind":"guest","code_id":None}`, the
+    policy resolves with `code_id=None`, and a per-code override is unreachable —
+    the refusal recorded in the host audit below carries `code_id: null`, which
+    is the evidence. The default tier of the same host-only API is the lever that
+    does reach an anonymous guest. This limits the grant to *this temp daemon*
+    (one machine, one code); the shipped default in `guest_policy.py` is not
+    touched.
+    """
+    return await asyncio.to_thread(
+        http_json, f"{api}/api/policy/guest", {"default": bits}, token, "PUT"
+    )
 
 
 def spawn(module: str, args: list[str], env: dict[str, str]) -> subprocess.Popen:
@@ -576,6 +625,75 @@ class End:
         ]
 
 
+#: Event families a **guest** never receives. `scope.GUEST_SESSION_EVENT_PREFIXES`
+#: is an allow-list and anything outside it is dropped for guests (fail closed):
+#: `file.changed` carries a *host* path, `favorites.changed` carries another
+#: session's message id. Listed here — rather than imported — so this script
+#: states the boundary it expects instead of mirroring whatever the service does
+#: today; a new silently-dropped type makes the gap check below fail loudly.
+HOST_ONLY_FOR_GUESTS: frozenset[str] = frozenset({"file.changed", "favorites.changed"})
+
+
+class HostFeed:
+    """The host's own `GET /ws` feed: the same events, **unfiltered** (contract §4).
+
+    The three ends are guests, and T803 filters their stream by session scope and
+    by event family, so a guest's seq numbers legitimately have holes. Without a
+    host-side view the only honest check left would be "no duplicates", which
+    would stop noticing an event that vanished for everybody. This feed supplies
+    the missing half: the seq -> type map, so a hole can be *explained* (host-only
+    family) or reported.
+    """
+
+    def __init__(self) -> None:
+        self.by_seq: dict[int, str] = {}
+        self._ws: Any = None
+        self._reader: asyncio.Task[None] | None = None
+
+    async def connect(self, url: str) -> None:
+        self._ws = await ws_connect(url, proxy=None, max_size=None)
+        self._reader = asyncio.create_task(self._read(), name="host-feed")
+
+    async def _read(self) -> None:
+        assert self._ws is not None
+        try:
+            async for raw in self._ws:
+                if isinstance(raw, bytes | bytearray | memoryview):
+                    continue
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    continue
+                seq = message.get("seq")
+                kind = message.get("type")
+                if isinstance(seq, int) and isinstance(kind, str):
+                    self.by_seq[seq] = kind
+        except (ConnectionClosed, asyncio.CancelledError):
+            return
+
+    async def seen(self, seq: int, timeout: float = 25.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if seq in self.by_seq:
+                return True
+            await asyncio.sleep(0.05)
+        return seq in self.by_seq
+
+    def type_of(self, seq: int) -> str | None:
+        return self.by_seq.get(seq)
+
+    async def close(self) -> None:
+        if self._ws is not None:
+            with contextlib.suppress(Exception):
+                await self._ws.close()
+            self._ws = None
+        if self._reader is not None:
+            self._reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._reader
+            self._reader = None
+
+
 # ---------------------------------------------------------------------------
 # the run
 # ---------------------------------------------------------------------------
@@ -587,6 +705,7 @@ class Harness:
         self.relay: subprocess.Popen | None = None
         self.service: subprocess.Popen | None = None
         self.model = FakeModel()
+        self.host = HostFeed()
         self.latest_seq = 0
 
     # -- queries -----------------------------------------------------------
@@ -692,6 +811,11 @@ async def run(harness: Harness, steps_total: int) -> None:
         api = f"http://127.0.0.1:{service_port}"
         status, info = await asyncio.to_thread(http_json, f"{api}/api/info", None, token)
         step.check("service /api/info 200", status == 200, f"{status} {info}")
+        # The host's own unfiltered stream (contract §4). It is not one of the
+        # three ends; it is the reference that lets step 8 tell "a guest may not
+        # see this" apart from "this event was lost for everybody".
+        await harness.host.connect(f"ws://127.0.0.1:{service_port}/ws?token={token}&since=0")
+        step.check("host opened its own /ws feed", await harness.host.seen(0))
         step.check(
             "runtime 是真实 nini_core（不是 stub）",
             isinstance(info, dict) and info.get("runtime") == "nini_core",
@@ -786,12 +910,101 @@ async def run(harness: Harness, steps_total: int) -> None:
         step.note(f"channels: {[end.ch for end in ends.values()]}")
 
     # 4 -------------------------------------------------------------------
-    with Step(4, steps_total, "all three see the same seq stream", verbose) as step:
+    with Step(
+        4, steps_total, "guest gate: deny -> host grant -> allow, then the seq stream", verbose
+    ) as step:
+        # T948: a paired guest is **denied** `sessions.create` by default (T803,
+        # owner decision: opening a conversation is a right the host grants, not
+        # something pairing implies). Asserting the refusal first is a product
+        # statement in its own right — a broken gate that let anyone create a
+        # session would fail here.
         created = await ends["cli"].rpc("POST", "/api/sessions", {"title": "three ends"})
-        step.check("A creates a session over RPC", created.get("status") == 201, created)
+        step.check(
+            "guest is denied sessions.create by default (403 guest_forbidden/deny)",
+            is_guest_denial(created, "sessions.create"),
+            created,
+        )
+        step.note(f"denied: status={created.get('status')} body={created.get('body')}")
+        # The owner can see that refusal: `GET /api/policy/guest/denied` is the
+        # host-only audit ring (`GuestAudit`). A gate that refuses silently is
+        # undebuggable from the owner's side, so the evidence is checked here.
+        status, audit = await asyncio.to_thread(
+            http_json, f"{api}/api/policy/guest/denied", None, token
+        )
+        refusal = next(
+            (
+                item
+                for item in ((audit or {}).get("items") or [])
+                if item.get("capability") == "sessions.create"
+                and item.get("path") == "/api/sessions"
+            ),
+            None,
+        )
+        step.check(
+            "the refusal is visible in the host's guest audit",
+            status == 200 and refusal is not None,
+            audit,
+        )
+        step.note(f"audit entry: {refusal}")
+        # 1) grant the one bit this scenario needs to open a conversation.
+        status, granted = await host_grant(api, token, {"sessions.create": "allow"})
+        step.check(
+            "host grants sessions.create over PUT /api/policy/guest",
+            status == 200
+            and ((granted or {}).get("default") or {}).get("sessions.create") == "allow",
+            granted,
+        )
+        step.note(
+            "granted: "
+            + str(((granted or {}).get("default") or {}).get("sessions.create"))
+            + " via PUT /api/policy/guest"
+        )
+        # 2) the *same* call now succeeds: the grant really reached the gate.
+        # No reconnect happened, so this also proves the policy is read per
+        # request rather than cached in the connection.
+        created = await ends["cli"].rpc("POST", "/api/sessions", {"title": "three ends"})
+        step.check(
+            "A creates a session over RPC (201 after the grant)",
+            created.get("status") == 201,
+            created,
+        )
+        step.note(f"allowed: status={created.get('status')} body={created.get('body')}")
         body = created.get("body") or {}
         session_id = str(body.get("id") or "") if isinstance(body, dict) else ""
         step.check("session id came back from the service", bool(session_id), created)
+
+        # T803 also left `sessions.abort` and `permissions.approve` at `deny`, and
+        # steps 6/7 exercise both: the next two stale assumptions, proven gated
+        # and then granted here instead of failing two steps later.
+        denied_abort = await ends["app"].rpc("POST", f"/api/sessions/{session_id}/abort", {})
+        step.check(
+            "guest is denied sessions.abort by default",
+            is_guest_denial(denied_abort, "sessions.abort"),
+            denied_abort,
+        )
+        # Any id works as a probe: the gate answers before the route looks the
+        # request up, so a refused approval never depends on a live request.
+        denied_approve = await ends["web"].rpc(
+            "POST", f"/api/permissions/{session_id}", {"decision": "allow"}
+        )
+        step.check(
+            "guest is denied permissions.approve by default",
+            is_guest_denial(denied_approve, "permissions.approve"),
+            denied_approve,
+        )
+        status, granted = await host_grant(
+            api, token, {"sessions.abort": "allow", "permissions.approve": "allow"}
+        )
+        step.check(
+            "host grants sessions.abort + permissions.approve for the rest of the run",
+            status == 200
+            and all(
+                ((granted or {}).get("default") or {}).get(cap) == "allow"
+                for cap in ("sessions.abort", "permissions.approve")
+            ),
+            granted,
+        )
+
         for end in ends.values():
             ok = await end.wait(
                 lambda end=end: any(
@@ -915,18 +1128,41 @@ async def run(harness: Harness, steps_total: int) -> None:
             finished = await ends[name].wait_event("message.completed", after=boundary)
             step.check(f"{name} saw the turn finish after the tool result", finished is not None)
 
-        written = workspace / WRITE_PATH
+        # T812: a guest has no `projects.select`, so its session is filed in the
+        # **echo bucket** and its cwd is `$NINI_HOME/echo`, not the host's
+        # `--workspace` (the pre-T812 script assumed the latter and would now
+        # "fail" on a file that was written correctly, one directory away). Read
+        # the cwd the service actually stored and check there — that is also the
+        # path the guest's own files API sees.
+        status, detail = await asyncio.to_thread(
+            http_json, f"{api}/api/sessions/{session_id}", None, token
+        )
+        session_cwd = detail.get("cwd") if isinstance(detail, dict) else None
+        step.check(
+            "host can read the guest session's cwd",
+            status == 200 and isinstance(session_cwd, str) and bool(session_cwd),
+            detail,
+        )
+        written = Path(str(session_cwd)) / WRITE_PATH
         step.check("the write tool really wrote the file", written.exists(), str(written))
         step.check(
             "file content matches the approved tool call",
             written.exists() and written.read_text(encoding="utf-8") == WRITE_BODY,
             written.read_text(encoding="utf-8") if written.exists() else "(missing)",
         )
-        changed = await ends["app"].wait_event(
-            "file.changed", where=lambda event: (event.get("data") or {}).get("path") == WRITE_PATH
-        )
-        step.check("C saw file.changed for the new file", changed is not None, changed)
+        # T803: `file.changed` carries a **host path** and no session id, so it is
+        # deliberately never delivered to a guest (`scope.GUEST_SESSION_EVENT_PREFIXES`
+        # has no `file.` family; anything unlisted is dropped, fail closed). The
+        # pre-T803 script expected C to see it — the product answer is the
+        # opposite, and a host path leaking to a visitor is the disclosure bug it
+        # guards against. Assert the **absence** once the stream has settled.
         await harness.settle(list(ends.values()), api, token, session_id)
+        leaked = {name: end.find("file.changed") for name, end in ends.items()}
+        step.check(
+            "no guest received file.changed (it carries host paths)",
+            not any(leaked.values()),
+            leaked,
+        )
 
     # 7 -------------------------------------------------------------------
     with Step(7, steps_total, "C aborts a slow turn; all ends see it end", verbose) as step:
@@ -1059,14 +1295,38 @@ async def run(harness: Harness, steps_total: int) -> None:
             {name: (len(value), value[-3:]) for name, value in streams.items()},
         )
         step.check(
-            "final stream is 1..N with no gap",
-            streams["cli"] == list(range(1, len(streams["cli"]) + 1)),
-            streams["cli"][:20],
+            "final guest stream is strictly increasing (no reordering)",
+            all(low < high for low, high in zip(streams["cli"], streams["cli"][1:], strict=False)),
+            streams["cli"][-10:],
         )
-        step.note(f"final last_seq {harness.latest_seq}")
+        # T803 filter, checked instead of assumed: a guest's seq numbers have
+        # holes where a host-only event was published, so "1..N with no gap" is
+        # false by design (the write in step 6 publishes `file.changed`, which
+        # carries a host path). The host feed supplies the type of every hole,
+        # so a missing frame is either *explained* or a real loss.
+        await harness.host.seen(target)
+        gaps = sorted(set(range(1, target + 1)) - set(streams["cli"]))
+        hidden = {seq: harness.host.type_of(seq) for seq in gaps}
+        step.check(
+            "every seq a guest did not see is a host-only event family",
+            all(kind in HOST_ONLY_FOR_GUESTS for kind in hidden.values()),
+            hidden,
+        )
+        step.check(
+            "the write's file.changed was published and withheld from every guest",
+            "file.changed" in hidden.values(),
+            hidden,
+        )
+        step.check(
+            "no seq above the head was delivered",
+            max(streams["cli"]) == target,
+            (max(streams["cli"]), target),
+        )
+        step.note(f"final last_seq {harness.latest_seq}; host-only seqs {sorted(gaps)}")
 
     for end in ends.values():
         await end.close()
+    await harness.host.close()
 
 
 def main() -> int:
