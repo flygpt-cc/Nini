@@ -100,6 +100,45 @@ class CompactFailed(NiniError):
         self.detail = detail
 
 
+class StoreBusy(NiniError):
+    """A write ran out of its path's budget before it could touch the file.
+
+    The same ``database is locked`` is a *delay* for a turn and a *refusal* for
+    an HTTP request: nobody is waiting on a turn's bookkeeping write (the user
+    is watching the stream), while a client is waiting on ``POST /api/sessions``
+    or ``.../prompt``. So the patience is injected per path
+    (``nini_core.store.BusyWriteBudget``) and this error only exists to say
+    "the budget given to *this* write is spent".
+
+    The service answers ``503 {"code": "store_busy", "retry_after_ms": N,
+    "waited_ms": N}`` — never a ``500`` (nothing is broken) and never a silent
+    success (nothing was written). ``waited_ms`` is measured, not the budget;
+    the two differ whenever the file freed up late inside an attempt.
+    """
+
+    code = "store_busy"
+    http_status = 503
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        budget: str = "",
+        attempts: int = 0,
+        waited_ms: int = 0,
+        retry_after_ms: int = 1000,
+    ) -> None:
+        super().__init__(message)
+        #: ``turn`` or ``request``: which budget ran out.
+        self.budget = budget
+        #: Refusals absorbed before giving up (``1`` = the write never retried).
+        self.attempts = attempts
+        #: Actual time spent trying, from the first attempt to the last refusal.
+        self.waited_ms = waited_ms
+        #: What the client is told to wait before retrying.
+        self.retry_after_ms = retry_after_ms
+
+
 class DuplicateEvent(NiniError):
     """The same ``seq`` was appended twice.
 

@@ -160,4 +160,20 @@ def install_error_handlers(app: FastAPI) -> None:
                     else "a turn is still running for this session"
                 )
                 body["running_ms"] = running_ms
+            if code == "store_busy":
+                # Contract §52 (T1104): the write budget of *this request* is
+                # spent. The two numbers are what a client needs to retry with
+                # a real backoff instead of guessing: `waited_ms` is what this
+                # request already paid, `retry_after_ms` is the hint that came
+                # with the budget, so both sides read one number.
+                waited_ms = int(getattr(exc, "waited_ms", 0) or 0)
+                retry_after_ms = int(getattr(exc, "retry_after_ms", 0) or 0)
+                body["message"] = (
+                    "the session store is busy; nothing was written — retry the request"
+                )
+                body["waited_ms"] = waited_ms
+                body["retry_after_ms"] = retry_after_ms
+                body["budget"] = str(getattr(exc, "budget", "") or "")
+                headers = {"Retry-After": str(max(1, -(-retry_after_ms // 1000)))}
+                return JSONResponse(body, status_code=status, headers=headers)
             return JSONResponse(body, status_code=status)

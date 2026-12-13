@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import inspect
 import logging
 from collections.abc import Mapping
@@ -64,6 +65,31 @@ CLIENT_REQUEST_ID_MAX = 200
 # `nini_core.runtime.SESSION_TITLE_MAX`; the route is the one that turns a
 # violation into the documented `422 invalid_title`.
 SESSION_TITLE_MAX = 200
+
+
+def answers_a_waiter(handler):
+    """Run one HTTP handler under the **request's** write budget (T1104).
+
+    Applies contract §52: the writes a handler performs *before it answers* are
+    synchronous with the response, so a neighbour holding the sqlite write lock
+    must cost this client one busy window, not a turn's twelve (~63 s). The
+    store raises `StoreBusy` when that window is gone and `errors.install_error_
+    handlers` turns it into `503 {"code": "store_busy", …}` — the client is told
+    to retry instead of staring at a spinner.
+
+    Wrapped rather than repeated, because the budget is a property of *who is
+    waiting*: one scope per route, `REQUEST_WRITE_BUDGET` defined once. The turn
+    a handler starts resets to the turn budget itself (`Agent.start`), so this
+    decorator never shortens a turn's patience.
+    """
+    from nini_core.store import REQUEST_WRITE_BUDGET, write_budget_scope
+
+    @functools.wraps(handler)
+    async def wrapper(*args, **kwargs):
+        with write_budget_scope(REQUEST_WRITE_BUDGET):
+            return await handler(*args, **kwargs)
+
+    return wrapper
 
 
 # --------------------------------------------------------------------- payloads
@@ -2290,6 +2316,7 @@ async def list_sessions(
 
 
 @router.post("/sessions", status_code=201)
+@answers_a_waiter
 async def create_session(request: Request, body: CreateSessionIn | None = None) -> dict[str, Any]:
     """Create a session, optionally filed under a project (Phase C).
 
@@ -2541,6 +2568,7 @@ async def list_children(request: Request, session_id: str) -> dict[str, Any]:
 
 
 @router.patch("/sessions/{session_id}")
+@answers_a_waiter
 async def patch_session(
     request: Request,
     session_id: str,
@@ -3157,6 +3185,7 @@ async def session_snapshot(
 
 
 @router.post("/sessions/{session_id}/prompt")
+@answers_a_waiter
 async def prompt(
     request: Request, session_id: str, body: PromptIn, response: Response
 ) -> dict[str, Any]:

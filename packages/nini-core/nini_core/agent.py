@@ -109,7 +109,7 @@ from .provider.base import (
     Usage,
 )
 from .providers import normalize_model_ref
-from .store import Store
+from .store import TURN_WRITE_BUDGET, Store, write_budget_scope
 from .tools import (
     DEFAULT_BASH_TIMEOUT,
     DEFAULT_MAX_OUTPUT,
@@ -1416,10 +1416,28 @@ class Agent:
         else:
             self._pending_enqueued_at.pop(session_id, None)
         self._turn_started[session_id] = time.monotonic()
-        task = asyncio.create_task(self._turn(session_id), name=f"nini-turn-{session_id}")
+        task = asyncio.create_task(self._in_turn_budget(session_id), name=f"nini-turn-{session_id}")
         self._tasks[session_id] = task
         task.add_done_callback(lambda t, sid=session_id: self._forget(sid, t))
         return task
+
+    async def _in_turn_budget(self, session_id: str) -> None:
+        """Run one turn under the **turn's** write budget, not the caller's.
+
+        A turn outlives the request that asked for it, but ``asyncio.create_task``
+        copies the creating context — including the write budget an HTTP handler
+        scoped for *itself* (``store.write_budget_scope(REQUEST_WRITE_BUDGET)``,
+        T1104). Inherited, a busy file would end a whole turn with ``503
+        store_busy`` after one window, which is exactly the failure T1098 fixed.
+
+        So the turn declares its own patience at its single entry point: the
+        user is already watching the stream, and a stalled neighbour is a delay
+        here, never a refusal. (A write the *request* still owns — the user
+        message, its parts, the events published before returning — keeps the
+        short budget, because that caller really is waiting.)
+        """
+        with write_budget_scope(TURN_WRITE_BUDGET):
+            await self._turn(session_id)
 
     async def start_round(
         self,

@@ -22,13 +22,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import logging
 import os
 import re
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -37,7 +39,7 @@ import aiosqlite
 
 from ._compat import iso_now, to_iso
 from .authors import author_view
-from .errors import DuplicateEvent, PromptKeyConflict
+from .errors import DuplicateEvent, PromptKeyConflict, StoreBusy
 
 log = logging.getLogger("nini_core.store")
 
@@ -833,6 +835,122 @@ BUSY_TIMEOUT_MS = 5000
 #: "turn failed", leaving the session with an ``error`` event and no
 #: ``part.delta`` at all.
 BUSY_WRITE_ATTEMPTS = 12
+
+
+@dataclass(frozen=True, slots=True)
+class BusyWriteBudget:
+    """How many busy/locked refusals one write absorbs before it gives up.
+
+    One number, because one attempt has a known worst cost: the connection's
+    ``PRAGMA busy_timeout`` (:data:`BUSY_TIMEOUT_MS`). ``attempts=1`` is
+    therefore "wait at most one busy window"; ``attempts=12`` is "the file may
+    legitimately be held for a minute" (see :data:`BUSY_WRITE_ATTEMPTS`).
+
+    **Which budget a write gets is not a property of the statement.** The same
+    ``INSERT INTO messages`` serves a turn (nobody is blocked on a response —
+    the user is already watching the stream) and an ``POST /api/sessions/{id}
+    /prompt`` (a client is waiting on the other end, and 63 s of it is a hang).
+    It is a property of *who is waiting*, so it is injected instead of retyped:
+    :func:`write_budget_scope` sets it for one HTTP request, and a turn task
+    resets to :data:`TURN_WRITE_BUDGET` when it starts (T1104). Two numbers,
+    one definition each — never a second copy at a call site.
+    """
+
+    #: ``turn`` / ``request``; appears in the log line and in the 503 body.
+    name: str
+    #: How many ``SQLITE_BUSY`` refusals the write absorbs. ``1`` means "no
+    #: retry at all": the single attempt already spends up to one busy window.
+    attempts: int
+    #: What a ``503 store_busy`` tells the client to wait before retrying. The
+    #: turn path never answers a client, so it only carries the same number its
+    #: patience is made of.
+    retry_after_ms: int
+
+    @property
+    def worst_ms(self) -> float:
+        """Worst wall time of one write under this budget (docs, logs, tests).
+
+        Derived, never stored: every attempt may spend a full
+        :data:`BUSY_TIMEOUT_MS` inside SQLite, and the pauses between attempts
+        come from the same :func:`_busy_backoff_s` the loop uses — so the number
+        printed by a doc cannot drift from the number the loop spends.
+        """
+        backoff_ms = sum(_busy_backoff_s(attempt) for attempt in range(1, self.attempts)) * 1000
+        return self.attempts * BUSY_TIMEOUT_MS + backoff_ms
+
+
+def _busy_backoff_s(attempt: int) -> float:
+    """The pause after refusal number *attempt* (1-based), in seconds.
+
+    Small and capped: the wait that matters happens *inside* SQLite
+    (:data:`BUSY_TIMEOUT_MS`); this only stops a retry loop from becoming a spin.
+    """
+    return min(0.05 * attempt, 0.5)
+
+
+#: The budget for **turn** bookkeeping (status rows, messages, parts, events).
+#: Long on purpose: the user is watching a stream, a stalled neighbour must
+#: never become "this turn failed" (T1098, CI run 49136061326).
+TURN_WRITE_BUDGET = BusyWriteBudget(
+    name="turn",
+    attempts=BUSY_WRITE_ATTEMPTS,
+    retry_after_ms=BUSY_TIMEOUT_MS,
+)
+#: The budget for a write made **inside an HTTP request** (T1104).
+#:
+#: One attempt — no application-level retry, but the attempt is still allowed
+#: its full SQLite busy window, so a transient neighbour (a bigram batch commit,
+#: the console/import transaction) is ridden out exactly as before. What it no
+#: longer does is spend *twelve* windows: past the first one the client is told
+#: ``503 store_busy`` with a concrete ``retry_after_ms`` instead of being held
+#: for a minute. The request path's worst case is `BUSY_TIMEOUT_MS` by
+#: construction (`worst_ms`), and it is a *refusal*, not a silent success:
+#: nothing was written.
+REQUEST_WRITE_BUDGET = BusyWriteBudget(
+    name="request",
+    attempts=1,
+    retry_after_ms=1000,
+)
+
+#: The budget a write gets when its caller injected none. ``TURN`` is the
+#: conservative default: code that forgets to scope keeps today's patience
+#: instead of acquiring a new, shorter one by accident.
+_write_budget: contextvars.ContextVar[BusyWriteBudget] = contextvars.ContextVar(
+    "nini_write_budget", default=TURN_WRITE_BUDGET
+)
+
+
+def current_write_budget() -> BusyWriteBudget:
+    """The budget a write in this context gets (see :func:`write_budget_scope`)."""
+    return _write_budget.get()
+
+
+@contextlib.contextmanager
+def write_budget_scope(budget: BusyWriteBudget) -> Iterator[None]:
+    """Run a block with *budget* as the patience of every write inside it.
+
+    The one place an HTTP handler says "a human is waiting on this": the service
+    wraps the routes that answer a request whose writes are synchronous with the
+    response (``POST /api/sessions``, ``PATCH /api/sessions/{id}``,
+    ``POST /api/sessions/{id}/prompt``) in ``write_budget_scope(
+    REQUEST_WRITE_BUDGET)``, and every store write those handlers reach —
+    messages, authors, parts, events, project rows — refuses with
+    :class:`~nini_core.errors.StoreBusy` after one busy window instead of
+    retrying for a minute.
+
+    A task spawned *inside* the scope inherits it (that is how ``ContextVar``
+    works), which is right for a helper that finishes the same response and
+    wrong for a turn — a turn outlives the request that started it. That is why
+    ``Agent.start`` resets to :data:`TURN_WRITE_BUDGET` for the turn task, and
+    why ``test_write_budget_by_path.py`` pins it.
+    """
+    token = _write_budget.set(budget)
+    try:
+        yield
+    finally:
+        _write_budget.reset(token)
+
+
 #: The **title tier**, as SQL. `?2` is the query's `%literal%` LIKE pattern
 #: (built by :func:`_search_like_pattern`), and a session whose **title**
 #: contains the query sorts ahead of the rest: `0` for a title hit, `1` else.
@@ -2256,9 +2374,18 @@ class SqliteStore:
         not, so a retry cannot double-apply it. Explicit transactions
         (`_write_transaction`, the bigram batches) run their own
         ``BEGIN IMMEDIATE`` and are not routed through here.
+
+        *budget* is how long this write may keep trying, and it is **not** read
+        from the statement: the same ``INSERT`` serves a turn (twelve busy
+        windows) and an HTTP request (one, then ``503 store_busy``). It comes
+        from the caller's scope, :func:`write_budget_scope` — one seam, one set
+        of numbers (T1104). The error carries the **measured** wait, never the
+        budget.
         """
 
+        limit = _write_budget.get()
         attempt = 0
+        started = time.monotonic()
         while True:
             try:
                 return await self.db.execute(statement, parameters)
@@ -2268,9 +2395,23 @@ class SqliteStore:
                     raise
                 attempt += 1
                 self.busy_write_retries += 1
-                if attempt >= BUSY_WRITE_ATTEMPTS:
-                    raise
-                await asyncio.sleep(min(0.05 * attempt, 0.5))
+                waited_ms = int((time.monotonic() - started) * 1000)
+                if attempt >= limit.attempts:
+                    log.warning(
+                        "write gave up after %d attempt(s), %d ms (%s budget)",
+                        attempt,
+                        waited_ms,
+                        limit.name,
+                    )
+                    raise StoreBusy(
+                        f"the store stayed busy for {waited_ms} ms"
+                        f" ({attempt} attempt(s), {limit.name} budget)",
+                        budget=limit.name,
+                        attempts=attempt,
+                        waited_ms=waited_ms,
+                        retry_after_ms=limit.retry_after_ms,
+                    ) from exc
+                await asyncio.sleep(_busy_backoff_s(attempt))
 
     async def _migrate(self) -> None:
         cursor = await self.db.execute("PRAGMA user_version")
@@ -3472,7 +3613,11 @@ class SqliteStore:
     # -- sessions ----------------------------------------------------------
     async def insert_session(self, row: dict[str, Any]) -> None:
         parent_id = row.get("parent_id") or None
-        await self.db.execute(
+        # `_write`, not `db.execute`: `POST /api/sessions` answers this row to a
+        # waiting client (T1104), so a busy file must become the request's
+        # budget's `503 store_busy` — not a raw `OperationalError` (a `500`) and
+        # not a turn's minute of patience.
+        await self._write(
             "INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at,"
             " pinned_at, project_id, path, parent_id, kind, label, metadata, agent,"
             " owner_code_id)"
@@ -3936,8 +4081,12 @@ class SqliteStore:
 
         A repeat registration only refreshes ``last_used`` (and any metadata the
         caller filled in); ``id``/``path``/``created_at`` stay put.
+
+        `_write` for the same reason `insert_session` uses it: this row is
+        upserted while serving `POST /api/sessions` and `PATCH /api/sessions
+        /{id}` (T1104), so the request's budget decides how long it waits.
         """
-        await self.db.execute(
+        await self._write(
             "INSERT INTO projects(id, path, name, git_common_dir, remote, created_at, last_used)"
             " VALUES(?,?,?,?,?,?,?)"
             " ON CONFLICT(path) DO UPDATE SET"
@@ -4751,8 +4900,13 @@ class SqliteStore:
 
         Timestamps come from ``_compat.iso_now`` (one fixed ISO-8601 UTC shape),
         which is why the expiry comparison can be done in SQL as text.
+
+        `_write`, not `db.execute`: this is the first write of
+        ``POST /api/sessions/{id}/prompt`` (T1104), so it runs under the
+        caller's budget — one busy window for a request, twelve for the queue
+        drain that reuses it inside a turn.
         """
-        cursor = await self.db.execute(
+        cursor = await self._write(
             "INSERT INTO prompt_keys(session, key, message_id, body_hash, created_at, expires_at)"
             " VALUES(?,?,?,?,?,?)"
             " ON CONFLICT(session, key) DO UPDATE SET"
@@ -4768,7 +4922,7 @@ class SqliteStore:
             # Opportunistic hygiene: the ledger only has to answer for 24 h, so
             # drop expired rows while we are already writing. Never touches the
             # row we just claimed (its expiry is in the future).
-            await self.db.execute(
+            await self._write(
                 "DELETE FROM prompt_keys WHERE expires_at <= ? AND NOT (session=? AND key=?)",
                 (created_at, session, key),
             )
