@@ -166,7 +166,7 @@ function fakeRelay({ singleUse }) {
  */
 function manualEntry(relay, { relayUrl, code, memo = null }) {
   const first = manual.planBeforeProbe({ relayUrl, code, memo });
-  let clientToken = '';
+  let clientToken;
   if (first.kind === 'probe') {
     const probed = relay.dial(first.dial);
     if (!probed.ok) return { ok: false, stage: 'probe', code: probed.code };

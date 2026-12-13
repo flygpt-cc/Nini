@@ -175,7 +175,7 @@ export function encodeRetentionSetting(value: SyncRetention): string {
 export async function readRetentionSetting(
   storage: RetentionSettingStorage | null,
 ): Promise<{ retention: SyncRetention; fallback: RetentionFallback; configured: boolean }> {
-  let stored: string | null = null;
+  let stored: string | null;
   try {
     stored = storage ? await storage.getItem(MOBILE_RETENTION_STORAGE_KEY) : null;
   } catch {
@@ -316,7 +316,7 @@ export function encodeCacheCapSetting(mib: number): string {
 export async function readCacheCapSetting(
   storage: RetentionSettingStorage | null,
 ): Promise<{ mib: number; bytes: number; fallback: RetentionFallback; configured: boolean }> {
-  let stored: string | null = null;
+  let stored: string | null;
   try {
     stored = storage ? await storage.getItem(MOBILE_CACHE_CAP_STORAGE_KEY) : null;
   } catch {
@@ -647,7 +647,7 @@ export async function runMobileRetention(
     // (the durable "this was deleted" record is retention's, not the sweep's).
     const current = await view.get<Record<string, unknown>>('sessions', sessionId);
     const replica = current?.local_state === 'replicas' && !isTombstone(current);
-    let removedBytes = 0;
+    let removedBytes: number;
     if (replica) {
       const removed = await evictReplica(view, sessionId);
       removedBytes = removed.bytes;

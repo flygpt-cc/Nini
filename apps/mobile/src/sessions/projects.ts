@@ -28,8 +28,29 @@ export const PROJECTS_CAPABILITY = 'projects.list';
 /** Stable error code the service answers for an unknown `?project=`. */
 export const PROJECT_NOT_FOUND = 'project_not_found';
 
-/** AsyncStorage key of the persisted pick (one JSON object, like `nini.connection.v1`). */
-export const PROJECT_SCOPE_STORAGE_KEY = 'nini.projects.v1';
+/**
+ * One machine's project pick: `nini.projects.v2.<server_id>` (T756).
+ *
+ * The key used to be global (`nini.projects.v1`), which made one phone's pick
+ * follow it to **every** daemon — the id meant something else there, or nothing
+ * (a `404 project_not_found` on a filter the user never chose on that machine).
+ * A project id is only unique *within* one daemon, so the key is too.
+ *
+ * `null` for a blank server id: without an identity there is no machine to key
+ * by, and the caller must write **nothing** (an empty suffix would be one more
+ * global key, i.e. the bug again).
+ */
+export const PROJECT_SCOPE_STORAGE_PREFIX = 'nini.projects.v2.';
+
+/** One machine's session-list agent filter: `nini.agent.v1.<server_id>`. */
+export const AGENT_SCOPE_STORAGE_PREFIX = 'nini.agent.v1.';
+
+/**
+ * The global key every build before T756 wrote. Migrated **once** to the
+ * machine this phone authenticated against last, then deleted (see
+ * {@link migrateLegacyProjectScope}).
+ */
+export const LEGACY_PROJECT_SCOPE_STORAGE_KEY = 'nini.projects.v1';
 
 /** One row of `GET /api/projects` (normalised; the wire shape is looser). */
 export interface ProjectInfo {
@@ -429,13 +450,205 @@ function isAbortLike(error: unknown): boolean {
   return record.code === 'aborted' || record.name === 'AbortError';
 }
 
-/* --------------------------------------------------------------- the scope */
+/* ---------------------------------------------- per-machine storage (T756) */
 
-/** The two AsyncStorage calls the pick needs (injected so tests stay offline). */
+/**
+ * The AsyncStorage calls the pick needs (injected so tests stay offline).
+ *
+ * `removeItem` is what makes the legacy migration one-shot: the old key is
+ * deleted only after the new one is written, and a missing `removeItem` (an
+ * older adapter) simply leaves the legacy key in place for the next launch.
+ */
 export interface ProjectScopeStorage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
 }
+
+/** `server_id` → a storage key, or `null` for a blank id (nothing may be written). */
+function machineKey(prefix: string, serverId: string | null | undefined): string | null {
+  const id = typeof serverId === 'string' ? serverId.trim() : '';
+  return id ? `${prefix}${id}` : null;
+}
+
+/** `nini.projects.v2.<server_id>`, or `null` while there is no machine. */
+export function projectScopeStorageKey(serverId: string | null | undefined): string | null {
+  return machineKey(PROJECT_SCOPE_STORAGE_PREFIX, serverId);
+}
+
+/** `nini.agent.v1.<server_id>`, or `null` while there is no machine. */
+export function agentScopeStorageKey(serverId: string | null | undefined): string | null {
+  return machineKey(AGENT_SCOPE_STORAGE_PREFIX, serverId);
+}
+
+/** One stored `{ project, agent }` field, or `null` (absent / blank / corrupt). */
+async function readStoredField(
+  storage: ProjectScopeStorage | null | undefined,
+  key: string | null,
+  field: 'project' | 'agent',
+): Promise<string | null> {
+  if (!storage || !key) return null;
+  try {
+    const raw = await storage.getItem(key);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    const value =
+      parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>)[field] : null;
+    return typeof value === 'string' && value ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Best-effort write of one field; a blank id writes nothing at all. */
+async function writeStoredField(
+  storage: ProjectScopeStorage | null | undefined,
+  key: string | null,
+  field: 'project' | 'agent',
+  value: string | null,
+): Promise<void> {
+  if (!storage || !key) return;
+  try {
+    await storage.setItem(key, JSON.stringify({ [field]: value }));
+  } catch {
+    // Persistence is best-effort; the in-memory value still applies.
+  }
+}
+
+/** This machine's persisted project pick (`null` = 全部项目 / no machine / nothing). */
+export function readProjectPick(
+  storage: ProjectScopeStorage | null | undefined,
+  serverId: string | null | undefined,
+): Promise<string | null> {
+  return readStoredField(storage, projectScopeStorageKey(serverId), 'project');
+}
+
+/** Persist (or clear, with `null`) one machine's project pick. */
+export function writeProjectPick(
+  storage: ProjectScopeStorage | null | undefined,
+  serverId: string | null | undefined,
+  projectId: string | null,
+): Promise<void> {
+  return writeStoredField(storage, projectScopeStorageKey(serverId), 'project', projectId);
+}
+
+/**
+ * One machine's saved agent filter.
+ *
+ * `saved: false` is **not** the same as `agent: null`: the latter is the user's
+ * real choice 所有 agent, and a cold start must bring it back (T756 §4). A
+ * missing record is "never picked" and leaves the catalogue default in force.
+ */
+export interface SavedAgentPick {
+  saved: boolean;
+  agent: string | null;
+}
+
+/** This machine's persisted agent filter (`{saved:false}` when there is none). */
+export async function readAgentPick(
+  storage: ProjectScopeStorage | null | undefined,
+  serverId: string | null | undefined,
+): Promise<SavedAgentPick> {
+  const key = agentScopeStorageKey(serverId);
+  if (!storage || !key) return { saved: false, agent: null };
+  try {
+    const raw = await storage.getItem(key);
+    if (!raw) return { saved: false, agent: null };
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { saved: false, agent: null };
+    const value = (parsed as Record<string, unknown>).agent;
+    return {
+      saved: true,
+      agent: typeof value === 'string' && value ? value : null,
+    };
+  } catch {
+    return { saved: false, agent: null };
+  }
+}
+
+/** Persist (or clear, with `null`) one machine's agent filter. */
+export function writeAgentPick(
+  storage: ProjectScopeStorage | null | undefined,
+  serverId: string | null | undefined,
+  agentId: string | null,
+): Promise<void> {
+  return writeStoredField(storage, agentScopeStorageKey(serverId), 'agent', agentId);
+}
+
+/** What {@link migrateLegacyProjectScope} did (all outcomes are final). */
+export type LegacyProjectMigration = 'none' | 'migrated' | 'merged' | 'dropped' | 'deferred';
+
+/**
+ * Move the pre-T756 global pick to one machine's key, **once**.
+ *
+ * `serverId` must be the machine this phone authenticated against *last* (the
+ * persisted boot anchor) — that is the daemon the legacy pick was made on,
+ * because before T756 there was only one key and therefore only one pick: it
+ * belonged to whatever machine was connected when it was written.
+ *
+ * The three rules that make it "once":
+ *
+ *   1. no legacy key ⇒ `none` and **zero** storage calls (the second launch of
+ *      every install takes this path);
+ *   2. the new key is written *before* the old one is removed, so a crash in
+ *      between leaves the legacy key for the next launch (which then takes the
+ *      `merged` path and only deletes it);
+ *   3. a machine that already has its own pick is never overwritten — the
+ *      legacy value is strictly older than anything written by a T756 build.
+ *
+ * With no machine to attribute the pick to the legacy key is **left alone**
+ * (`deferred`): dropping it there would silently lose the user's choice.
+ */
+export async function migrateLegacyProjectScope(
+  storage: ProjectScopeStorage | null | undefined,
+  serverId: string | null | undefined,
+): Promise<LegacyProjectMigration> {
+  if (!storage) return 'deferred';
+  let raw: string | null;
+  try {
+    raw = await storage.getItem(LEGACY_PROJECT_SCOPE_STORAGE_KEY);
+  } catch {
+    return 'deferred';
+  }
+  // Nothing to migrate is the *normal* path of every launch after the first.
+  if (!raw) return 'none';
+  if (typeof storage.removeItem !== 'function') return 'deferred';
+  const target = projectScopeStorageKey(serverId);
+  if (!target) return 'deferred';
+
+  let value: string | null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const project =
+      parsed && typeof parsed === 'object'
+        ? (parsed as Record<string, unknown>).project
+        : undefined;
+    value = typeof project === 'string' && project ? project : null;
+  } catch {
+    value = null; // a corrupt legacy record: nothing to carry over
+  }
+
+  let outcome: LegacyProjectMigration = 'dropped';
+  if (value) {
+    const existing = await readStoredField(storage, target, 'project');
+    if (existing) {
+      outcome = 'merged';
+    } else {
+      await writeStoredField(storage, target, 'project', value);
+      outcome = 'migrated';
+    }
+  }
+  try {
+    await storage.removeItem(LEGACY_PROJECT_SCOPE_STORAGE_KEY);
+  } catch {
+    // The new key (if any) is already written; the next launch retries the
+    // delete and lands on `merged` / `dropped` — never on a second copy.
+    return 'deferred';
+  }
+  return outcome;
+}
+
+/* --------------------------------------------------------------- the scope */
 
 export interface ProjectScopeDeps {
   /** Read `/api/info.capabilities` now — never cached, a reconnect may differ. */
@@ -447,6 +660,23 @@ export interface ProjectScopeDeps {
   /** Rows per page (the store's `SESSION_PAGE`). */
   limit: number;
   storage?: ProjectScopeStorage | null;
+  /**
+   * The **connected daemon's** `server_id` (`/api/info.server_id`), or `null`
+   * while there is no machine.
+   *
+   * T756: every read and write is keyed by it, and a `null` means *nothing is
+   * written* — a pick made while unconnected would otherwise become a global
+   * key again (or, worse, be attributed to whichever machine connects next).
+   */
+  serverId?(): string | null;
+  /**
+   * The `server_id` this phone authenticated against **last** (the boot anchor,
+   * `nini.local.boot.v1`), or `null`.
+   *
+   * Only the one-shot legacy migration reads it: the pre-T756 pick was global,
+   * so the machine it belongs to is "the one that was connected last".
+   */
+  lastServerId?(): string | null;
   /**
    * The agent the next page is filtered by (`null` = 所有 agent).
    *
@@ -556,12 +786,30 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
   /** Identity of that request, so a superseded one cannot clear the new one. */
   let firstPageToken: object | null = null;
   let started: Promise<void> | null = null;
-  /** Projects already announced as gone (`404`) — the user hears it once. */
+  /** Projects already announced as gone (`404` / absent from the list). */
   const goneNotified = new Set<string>();
   /** Scope the loaded rows belong to (`''` = 全部项目, `null` = nothing loaded). */
   let listsScope: string | null = null;
+  /**
+   * True when `projects` really came from the daemon (`/api/projects` resolved).
+   * A failed read also yields `[]`, and that must not be read as "every saved
+   * project was deleted".
+   */
+  let projectsRead = false;
 
   const capable = (): boolean => deps.isCapable() === true;
+  /** The connected daemon's identity, trimmed (`null` = nothing may be written). */
+  const machine = (): string | null => {
+    const value = deps.serverId?.() ?? null;
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    return trimmed ? trimmed : null;
+  };
+  /** The machine the legacy (pre-T756) global pick belongs to. */
+  const lastMachine = (): string | null => {
+    const value = deps.lastServerId?.() ?? null;
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    return trimmed ? trimmed : null;
+  };
   /** The agent filter the wire may carry (`null` on a daemon without agents). */
   const agentScope = (): string | null => deps.agentId?.() ?? null;
   /**
@@ -589,39 +837,34 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
   const scopeKey = (): string => keyOf(scopeId(), agentScope());
 
   async function readPicked(): Promise<string | null> {
-    const storage = deps.storage;
-    if (!storage) return null;
-    try {
-      const raw = await storage.getItem(PROJECT_SCOPE_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed: unknown = JSON.parse(raw);
-      const value =
-        parsed && typeof parsed === 'object' ? (parsed as { project?: unknown }).project : null;
-      return typeof value === 'string' && value ? value : null;
-    } catch {
-      return null;
-    }
+    if (!deps.storage) return null;
+    // The pre-T756 global key moves to the machine connected *last* (or, when
+    // there is no anchor, the one we are talking to now). Once: `ensureStarted`
+    // runs per connection, and the second call finds no legacy key at all.
+    await migrateLegacyProjectScope(deps.storage, machine() ?? lastMachine());
+    return readProjectPick(deps.storage, machine());
   }
 
   async function writePicked(value: string | null): Promise<void> {
-    try {
-      await deps.storage?.setItem(PROJECT_SCOPE_STORAGE_KEY, JSON.stringify({ project: value }));
-    } catch {
-      // Persistence is best-effort; the in-memory pick still applies.
-    }
+    // Unconnected ⇒ no machine ⇒ nothing to key by ⇒ write **nothing**.
+    await writeProjectPick(deps.storage, machine(), value);
   }
 
   async function loadProjectList(): Promise<void> {
     if (!capable()) {
       projects = [];
+      projectsRead = false;
       deps.onProjects?.(projects);
       return;
     }
     try {
       projects = parseProjects(await deps.loadProjects());
+      projectsRead = true;
     } catch {
-      // No list ⇒ the bar offers 全部项目 only; never a banner for this.
+      // No list ⇒ the bar offers 全部项目 only; never a banner for this. The
+      // saved pick is **kept** (a failed read is not "the project is gone").
       projects = [];
+      projectsRead = false;
     }
     deps.onProjects?.(projects);
   }
@@ -632,22 +875,47 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
         picked = await readPicked();
         deps.onSelection?.(scopeId());
         await loadProjectList();
+        await dropUnknownPicked();
       })();
     }
     return started;
   }
 
-  /** `404 project_not_found`: drop the pick, tell once, ask again unscoped. */
-  async function dropProject(projectId: string): Promise<boolean> {
-    const gone = projects.find((project) => project.id === projectId) ?? null;
+  /**
+   * T756 — a restored pick that this machine does not list is not a filter, it
+   * is a leftover from another machine (or a deleted project). Forget it before
+   * the first page is asked for, with the same one-shot notice a `404` shows.
+   *
+   * Skipped when the catalogue could not be read (`projectsRead === false`) and
+   * on a daemon without `projects.list`: both mean "unknown", never "gone".
+   */
+  async function dropUnknownPicked(): Promise<void> {
+    const id = picked;
+    if (!id || !projectsRead || !capable()) return;
+    if (projects.some((project) => project.id === id)) return;
+    await forgetPicked(id, id); // the row is not here, so the id is all we know
+  }
+
+  /**
+   * Forget one pick: 全部项目 in memory, erased for this machine, announced once
+   * per id. The caller decides whether a new first page follows (a `404` does;
+   * the restore path lets `start()` ask for the single first page itself).
+   */
+  async function forgetPicked(projectId: string, name: string): Promise<void> {
     picked = null;
     deps.onSelection?.(null);
     await writePicked(null);
-    // `requestFirstPage` below resets on the scope change (p1 → 全部项目).
     if (!goneNotified.has(projectId)) {
       goneNotified.add(projectId);
-      deps.onProjectGone?.({ id: projectId, name: gone?.name ?? projectId });
+      deps.onProjectGone?.({ id: projectId, name });
     }
+  }
+
+  /** `404 project_not_found`: drop the pick, tell once, ask again unscoped. */
+  async function dropProject(projectId: string): Promise<boolean> {
+    const gone = projects.find((project) => project.id === projectId) ?? null;
+    // `requestFirstPage` below resets on the scope change (p1 → 全部项目).
+    await forgetPicked(projectId, gone?.name ?? projectId);
     if (scopeId() !== null) return false; // capability vanished meanwhile
     return requestFirstPage(false);
   }
@@ -832,6 +1100,7 @@ export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
 
     reset() {
       projects = [];
+      projectsRead = false;
       picked = null;
       cursor = null;
       hasMore = false;
