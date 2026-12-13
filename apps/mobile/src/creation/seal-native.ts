@@ -27,6 +27,7 @@ import {
   bundleEntries,
   bundleZipName,
   planSeal,
+  rawFileHeaders,
   rawFileUrl,
   sealOutcome,
   type SealFileInput,
@@ -49,6 +50,10 @@ export interface NativeSealOptions {
   root: string;
   /** `<baseUrl>` of a direct connection; relay has no byte route. */
   baseUrl: string;
+  /**
+   * Daemon bearer — sent as `Authorization: Bearer …` on every download and
+   * **never** put in a URL (see `rawFileUrl` / `rawFileHeaders`).
+   */
   token: string;
   files: readonly SealFileInput[];
   now: Date;
@@ -114,8 +119,9 @@ export async function sealWork(input: NativeSealOptions): Promise<NativeSealResu
         baseUrl: input.baseUrl,
         path: `${WORK_DIR_PREFIX}${input.slug}/${relative}`,
         root: input.root,
-        token: input.token,
       }),
+    // The bearer goes in a header on every request; the URL stays credential-free.
+    headers: rawFileHeaders(input.token),
     onProgress: input.onProgress,
     ports,
   });
