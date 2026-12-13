@@ -1846,7 +1846,18 @@ class Agent:
         if wait and task is not None and not task.done():
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
-            except TimeoutError:  # pragma: no cover - defensive
+            except TimeoutError:
+                # The turn did not unwind inside its budget — and the budget is
+                # the *same* wall clock the child cascade uses to confirm
+                # (`ABORT_CONFIRM_TIMEOUT_SECONDS`), only started earlier, so on
+                # a slow box this branch fires while the children are still mid
+                # teardown. Returning here used to report a cascade that had not
+                # happened (T1098: CI run 49136061326, both children `running`
+                # right after `abort(parent)` returned True). Do not report it:
+                # take the subtree terminal first (ADR-0021 §3's own orphan
+                # fallback), so "abort returned" means the same thing on a
+                # loaded machine as on an idle one.
+                await self._force_subtree_terminal(session_id)
                 if not task.done():
                     task.cancel()
             except asyncio.CancelledError:  # pragma: no cover - defensive
@@ -1854,6 +1865,34 @@ class Agent:
             except Exception:  # noqa: BLE001 - abort must never raise
                 log.debug("turn for %s ended with an error while aborting", session_id)
         return True
+
+    async def _force_subtree_terminal(self, session_id: str) -> None:
+        """Force every live descendant of *session_id* terminal (ADR-0021 §3).
+
+        Called when :meth:`abort`'s polite wait expired: the children's own
+        confirmation deadline starts *after* the parent's, so waiting longer
+        here would only make the two race again one second later. ``force_cancel``
+        is the hammer the cascade already documents — after it the child's live
+        flag and its row are terminal, whatever the box is doing.
+        """
+
+        pending = [session_id]
+        seen: set[str] = {session_id}
+        while pending:
+            parent = pending.pop()
+            try:
+                rows, _ = await self.store.list_sessions_page(include_all=True, parent_id=parent)
+            except Exception:  # noqa: BLE001 - a listing failure must not block the abort
+                log.exception("could not list the children of %s while aborting", parent)
+                continue
+            for row in rows:
+                child = str(row.get("id") or "")
+                if not child or child in seen:
+                    continue
+                seen.add(child)
+                if self.is_running(child):
+                    await self.force_cancel(child)
+                pending.append(child)
 
     async def stop(self) -> None:
         for scope in list(self._scopes.values()):

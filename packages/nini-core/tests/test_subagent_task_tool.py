@@ -327,6 +327,66 @@ async def test_abort_of_the_parent_leaves_every_child_terminal(tmp_path):
         await runtime.stop()
 
 
+async def test_an_abort_that_cannot_wait_still_leaves_no_child_running(tmp_path):
+    """Abort's return is not a request, it is the end state — even when it gave up.
+
+    `test_abort_of_the_parent_leaves_every_child_terminal` failed on CI run
+    49136061326 while both children were still `running`, because *speed*
+    decided it: `Agent.abort`'s wait for the parent's turn and the child
+    cascade's own confirmation deadline (`ABORT_CONFIRM_TIMEOUT_SECONDS`) are
+    the same number, and the parent's clock starts first. On a box slow enough
+    to stall one child's bookkeeping for ten seconds, the parent therefore
+    always returns first and reports a cascade that had not happened. A longer
+    timeout would only move that race.
+
+    So the guarantee is pinned where the clock cannot reach it: a live child
+    turn registered on the agent, and an `abort` whose budget expires
+    immediately. Whatever the elapsed time, the children are terminal when it
+    returns — that is what makes the slow case correct instead of lucky.
+    """
+
+    runtime = make_sqlite_runtime(tmp_path, EchoProvider([text_turn("unused")]))
+    await runtime.start()
+    parent = await runtime.create_session("root")
+    kids = [
+        await runtime.create_session(f"kid {label}", parent_id=parent.id, label=label)
+        for label in ("a", "b")
+    ]
+    parked: list[asyncio.Task] = []
+
+    def park(session_id: str) -> None:
+        """Register a live turn the way `Agent.start` does, without running one.
+
+        A task that never finishes stands in for a turn whose unwind has not
+        completed — which is precisely what `is_running` reports and what CI
+        observed ten seconds after the abort.
+        """
+
+        task = asyncio.create_task(asyncio.Event().wait())
+        runtime.agent._tasks[session_id] = task
+        parked.append(task)
+
+    try:
+        park(parent.id)
+        for kid in kids:
+            park(kid.id)
+
+        assert await runtime.agent.abort(parent.id, timeout=0.0) is True
+
+        alive = {kid.id: runtime.agent.is_running(kid.id) for kid in kids}
+        rows = {kid.id: await runtime.store.get_session(kid.id) for kid in kids}
+        assert not any(alive.values()), f"abort returned with a child still live: {alive}"
+        for kid in kids:
+            assert rows[kid.id]["status"] == "idle", (
+                f"child {kid.id} is {rows[kid.id]['status']!r} after abort returned"
+            )
+    finally:
+        for task in parked:
+            task.cancel()
+        await asyncio.gather(*parked, return_exceptions=True)
+        await runtime.stop()
+
+
 async def test_task_is_unavailable_without_an_orchestrator(tmp_path):
     """A ctx with no orchestrator says so instead of faking a summary."""
 
