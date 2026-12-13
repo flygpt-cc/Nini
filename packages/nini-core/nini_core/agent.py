@@ -43,7 +43,7 @@ from ._compat import (
     new_id,
 )
 from ._version import __version__
-from .authors import author_fields, author_view
+from .authors import GUEST, author_fields, author_view
 from .autocompact import (
     AUTO_COMPACT_DEBOUNCE_SECONDS,
     COMPACT_MAX_UNITS_PER_CALL,
@@ -88,6 +88,7 @@ from .permission import (
     UNATTENDED_REASON,
     PermissionManager,
     PermissionOutcome,
+    turn_author,
 )
 from .project_workstate import (
     read_archive,
@@ -1545,6 +1546,10 @@ class Agent:
             "submitted_step": submitted_step,
             "requested_at": iso_now(),
             "timer": None,
+            # T1028: a steer is a visitor *driving* the running turn, so its
+            # author travels with it — a guest steer makes the asks that follow
+            # host-only even when the host opened the turn.
+            "author": author_fields(author),
         }
         self._steer_boxes.setdefault(session_id, []).append(item)
 
@@ -1631,6 +1636,12 @@ class Agent:
                 # No event: the client copy does not change (`inflight` reuses
                 # the `pending` text, design §4.3).
                 await self._write_steer_state(session_id, item["id"], "inflight")
+                # T1028: from here on a visitor is driving this turn, so every
+                # ask it creates belongs to them (see `permission.turn_author`).
+                if (item.get("author") or {}).get("kind") == GUEST:
+                    turn = self._turn_ctx.get(session_id)
+                    if turn is not None:
+                        turn["guest_steered"] = True
             elif new_state == "consumed":
                 turn = self._turn_ctx.get(session_id) or {}
                 turn["steers"] = int(turn.get("steers") or 0) + 1
@@ -2381,6 +2392,26 @@ class Agent:
                 return row.get("id")
         return None
 
+    async def _turn_initiator(self, session_id: str, turn: Mapping[str, Any]) -> dict[str, Any]:
+        """The identity that opened this turn (T1028), for the host-only judgement.
+
+        Read from ``message_authors`` — the same row the transcript uses (T816) —
+        keyed by the user message that opened the turn (`turn["message_id"]`,
+        contract §29), falling back to the newest user message for a direct
+        ``start()``. Nothing is inferred: an unreadable or absent row answers
+        ``{"kind": "unknown"}``, which the permission gate treats exactly like the
+        pre-T1028 behaviour instead of inventing a guest.
+        """
+        message_id = turn.get("message_id") or await self._latest_user_message_id(session_id)
+        if not message_id:
+            return {"kind": "unknown"}
+        try:
+            authors = await self.store.message_authors(session_id, message_ids=[message_id])
+        except Exception:  # noqa: BLE001 - attribution must never fail a turn
+            log.debug("could not read the author of %s", message_id, exc_info=True)
+            return {"kind": "unknown"}
+        return authors.get(message_id) or {"kind": "unknown"}
+
     def session_workspace(self, session: Mapping[str, Any] | None) -> Path:
         """The directory this session's tools run in.
 
@@ -2415,6 +2446,10 @@ class Agent:
         # Contract §29/§34: `turn.finished.model` reports the model this turn ran
         # with (recorded before the first call so a failing turn still names it).
         turn["model"] = model
+        # T1028: who opened this turn, read once. Every ask the turn creates names
+        # it on the permission row, so "may this visitor settle this dialog?" is
+        # answered by the *initiator's identity* — never by the tool's name.
+        turn["initiator"] = await self._turn_initiator(session_id, turn)
         # Who refused an outside-workspace path during this turn, in order. The
         # tool only learns `False`, so the decider is captured here, where the
         # permission outcome still exists.
@@ -2440,6 +2475,7 @@ class Agent:
                     "workspace": str(workspace),
                 },
                 turn=self._turns.get(session_id),
+                author=turn_author(turn),
             )
             if not outcome.allowed:
                 # Remember *who* refused so the tool part can be attributed to a
@@ -4799,6 +4835,9 @@ class Agent:
                 payload=call.arguments,
                 message_id=message_id,
                 turn=self._turns.get(session_id),
+                # T1028: the row records who caused this ask, so the rule is "the
+                # initiator decides who may settle it", not "which tool is this".
+                author=turn_author(self._turn_ctx.get(session_id)),
             )
         if outcome.allowed and outcome.by == "policy" and outcome.scope == LOOP_SCOPE:
             # `/loop` audit (design §3.4): every auto-approved call leaves one

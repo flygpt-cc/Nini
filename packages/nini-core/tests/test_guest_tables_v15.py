@@ -57,8 +57,10 @@ def _columns(path: Path, table: str) -> list[str]:
         connection.close()
 
 
-def test_v15_is_15_and_adds_the_two_guest_tables() -> None:
-    assert SCHEMA_VERSION == 15
+def test_v15_adds_the_two_guest_tables() -> None:
+    # The fixture below is a v14 file: the build must be past it (T1028 moved the
+    # current version to 16, so this is a floor, not a literal).
+    assert SCHEMA_VERSION >= 14
     statements = " ".join(MIGRATIONS[15]).lower()
     assert "create table if not exists guest_users" in statements
     assert "create table if not exists guest_policy" in statements
@@ -67,14 +69,16 @@ def test_v15_is_15_and_adds_the_two_guest_tables() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_v14_database_opens_at_v15_without_touching_its_rows(tmp_path: Path) -> None:
+async def test_a_v14_database_opens_at_the_current_version_without_touching_its_rows(
+    tmp_path: Path,
+) -> None:
     path = tmp_path / "nini.db"
     await _v14_database(path)
 
     store = SqliteStore(path)
     await store.open()
     try:
-        assert await store.schema_version() == SCHEMA_VERSION == 15
+        assert await store.schema_version() == SCHEMA_VERSION
         # The pre-existing row is untouched by the migration.
         session = await store.get_session("ses_1")
         assert session is not None and session["title"] == "kept"
@@ -104,7 +108,7 @@ async def test_a_v14_database_opens_at_v15_without_touching_its_rows(tmp_path: P
     again = SqliteStore(path)
     await again.open()
     try:
-        assert await again.schema_version() == 15
+        assert await again.schema_version() == SCHEMA_VERSION
     finally:
         await again.close()
 
@@ -156,7 +160,7 @@ async def test_the_policy_table_is_keyed_by_scope_ref_capability(tmp_path: Path)
     assert count == 3
 
 
-def test_ensure_v5_reaches_v15_on_an_older_database(tmp_path: Path) -> None:
+def test_ensure_v5_reaches_the_current_version_on_an_older_database(tmp_path: Path) -> None:
     """The offline merge path (`ensure_v5`) uses the same migration table."""
     from nini_core.migrate import ensure_v5  # noqa: PLC0415 - offline module
 
@@ -166,8 +170,8 @@ def test_ensure_v5_reaches_v15_on_an_older_database(tmp_path: Path) -> None:
         for statement in statements_for(1, {}):
             connection.execute(statement)
         connection.execute("PRAGMA user_version=1")
-        assert ensure_v5(connection) == SCHEMA_VERSION == 15
-        assert ensure_v5(connection) == 15  # idempotent
+        assert ensure_v5(connection) == SCHEMA_VERSION
+        assert ensure_v5(connection) == SCHEMA_VERSION  # idempotent
         names = {
             str(row[0])
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")

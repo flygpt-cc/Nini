@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from nini_service import __version__
 from nini_service import guest_policy as gp
 from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supported
+from nini_service.approvals import host_only_for_request
 from nini_service.echo_area import echo_host
 from nini_service.errors import ApiError, bad_request, forbidden, not_found, unprocessable
 from nini_service.files import (
@@ -3377,6 +3378,21 @@ async def resolve_permission(
             "requested_by": effective.get("requested_by"),
             "channel": (effective.get("requested_by") or {}).get("channel"),
         }
+    # T1028: the same second lock for a **model-initiated** ask. The rpc gate
+    # already refused a guest before this route ran; this is the direct-HTTP /
+    # future-transport answer, and it asks the same one question — who initiated
+    # the turn — instead of "which capability is this". Only a guest pays for the
+    # ledger read: the host is never gated by it.
+    if gp.is_guest(_actor_of(request)):
+        initiated = await host_only_for_request(request.app.state, request_id)
+        if initiated is not None:
+            tool, _author = initiated
+            raise ApiError(
+                403,
+                "host_only_approval",
+                "only the host may resolve an approval the visitor's own turn triggered",
+                extra={"request_id": request_id, "capability": tool},
+            )
     try:
         row = await _resolve_permission(
             runtime_of(request),

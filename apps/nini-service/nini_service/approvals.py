@@ -33,6 +33,8 @@ runtime's own rows.
 
 from __future__ import annotations
 
+import inspect
+import logging
 import secrets
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -42,6 +44,8 @@ from typing import Any
 
 from nini_service.guest_policy import is_guest
 from nini_service.models import iso
+
+log = logging.getLogger("nini_service.approvals")
 
 MODE_DENY = "deny"
 MODE_ASK_HOST = "ask-host"
@@ -111,6 +115,76 @@ def session_from_path(path: str) -> str | None:
         return None
     candidate = rest.split("/", 1)[0]
     return candidate or None
+
+
+# --------------------------------------------------------------------- T1028
+#: Who may settle a **model-initiated** ask (`write` / `bash` / `edit` / an MCP
+#: tool). T804's queue covers the gate doors (a route bit, a prompt, a PTY); it
+#: cannot cover these, because the runtime creates that request from inside a
+#: turn and T804 had no record of *which visitor opened the turn*. The rule this
+#: adds is one sentence long:
+#:
+#:     the ask is host-only iff the identity that initiated the turn is a guest.
+#:
+#: Deliberately **not** "if the tool is write/bash": a whitelist of dangerous
+#: capability names is the shape T1017/T1015 were burned by — it silently misses
+#: every capability added later, which is exactly the class of bug being fixed.
+#: The initiator is read from the ledger (`permissions.author`, written by core
+#: when the row is created), so it is one fact and it survives a second client
+#: of the same database.
+
+
+async def permission_row(state: Any, request_id: str) -> dict[str, Any] | None:
+    """The runtime's ledger row for `request_id`, or `None` when it has none.
+
+    A runtime that owns no permission ledger (the in-memory stub, a proxied
+    adapter) simply does not declare ``permission_row``; the feature-detect keeps
+    that case on the pre-T1028 answer instead of guessing an identity.
+    """
+    runtime = getattr(state, "runtime", None)
+    reader = getattr(runtime, "permission_row", None)
+    if not callable(reader):
+        return None
+    try:
+        row = reader(request_id)
+        if inspect.isawaitable(row):
+            row = await row
+    except Exception:  # noqa: BLE001 - a ledger read must never 500 the gate
+        log.exception("could not read permission %s", request_id)
+        return None
+    return dict(row) if isinstance(row, Mapping) else None
+
+
+def initiated_by_guest(author: Any) -> bool:
+    """True when the identity that initiated the ask is a paired visitor.
+
+    The judgement is the initiator's *identity* (`authors` kind), nothing else. An
+    unknown initiator answers `False`: an unattributed turn is the pre-v14/direct
+    ``start()`` case, and treating it as a guest would silently revoke the
+    ``permissions.approve`` a host granted to an admin visitor for dialogs that
+    have nothing to do with them.
+    """
+    return is_guest(author if isinstance(author, Mapping) else None)
+
+
+async def host_only_for_request(
+    state: Any, request_id: str | None
+) -> tuple[str | None, dict[str, Any]] | None:
+    """`(tool, author)` when this ledger request was initiated by a guest.
+
+    `None` means "not a host-only request": unknown id, no ledger, no author
+    recorded, or a host-initiated turn. Shared by the RPC gate and the REST route
+    so the two doors cannot answer differently.
+    """
+    if not request_id:
+        return None
+    row = await permission_row(state, request_id)
+    if row is None:
+        return None
+    author = row.get("author")
+    if not initiated_by_guest(author):
+        return None
+    return str(row.get("tool") or "") or None, dict(author)
 
 
 @dataclass
@@ -439,6 +513,9 @@ __all__ = [
     "HostOnlyApprovals",
     "HostOnlyRequest",
     "gate_decision",
+    "host_only_for_request",
+    "initiated_by_guest",
+    "permission_row",
     "requester_identity",
     "session_from_path",
 ]

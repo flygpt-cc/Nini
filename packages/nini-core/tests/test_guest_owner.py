@@ -97,8 +97,8 @@ async def test_v12_database_gains_owner_code_id_and_keeps_rows(tmp_path: Path) -
     store = SqliteStore(db)
     await store.open()
     try:
-        assert SCHEMA_VERSION == 15
-        assert await store.schema_version() == 15
+        assert SCHEMA_VERSION >= 12
+        assert await store.schema_version() == SCHEMA_VERSION
         row = await store.get_session("ses_old")
         assert row is not None
         # A pre-T803 row is host-owned: `NULL`, not "" and not a guess.
@@ -110,7 +110,7 @@ async def test_v12_database_gains_owner_code_id_and_keeps_rows(tmp_path: Path) -
     again = SqliteStore(db)
     await again.open()
     try:
-        assert await again.schema_version() == 15
+        assert await again.schema_version() == SCHEMA_VERSION
         assert (await again.get_session("ses_old"))["owner_code_id"] is None
     finally:
         await again.close()

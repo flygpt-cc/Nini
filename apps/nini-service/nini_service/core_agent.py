@@ -594,6 +594,21 @@ class CoreAgentRuntime:
     async def abort(self, session_id: str) -> bool:
         return bool(await self.runtime.abort(session_id))
 
+    async def permission_row(self, request_id: str) -> dict[str, Any] | None:
+        """Forward the ledger read the T1028 gate needs (`permission.author`).
+
+        A profile that keeps no permission ledger (an adapter) answers ``None``,
+        which the gate reads as "nobody recorded who asked" — the pre-T1028
+        behaviour — rather than inventing an identity.
+        """
+        reader = getattr(self.runtime, "permission_row", None)
+        if not callable(reader):
+            return None
+        try:
+            return await reader(request_id)  # type: ignore[no-any-return]
+        except LookupError:
+            return None
+
     async def resolve_permission(
         self,
         request_id: str,

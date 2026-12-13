@@ -2566,6 +2566,20 @@ T812 改为：
 - **审计**：批准/拒绝都记 `permission.resolved.by` 与触发请求的 `channel`
   （`GET /api/policy/guest/denied` 可读，host-only）。
 
+#### 43.5.3 模型发起的审批（T1028）
+
+43.5.2 的队列只覆盖**闸门**类 `ask`（路由能力位 / WS prompt / PTY）——那些请求由访客自己
+的能力位检查打开。模型在回合里发起的 `write` / `edit` / `bash` / MCP 工具审批不在其中，
+它们的 host-only 判定**不看能力位名，只看发起者身份**：
+
+- **落点**：`permissions.author`（schema v16），core 创建请求时随同一行写入。取值来自开启
+  该回合的用户消息的 `message_authors` 行（§44.2 / T816）；访客 steer 一个进行中的回合时，
+  该回合之后的审批同样归属该访客。旧行 / 无法归属 = `{"kind":"unknown"}`。
+- **规则**：`author.kind == "guest"` ⇒ host-only。主机发起的请求**不是** host-only，持有
+  `permissions.approve` 的访客仍可决议（与 T804 之前一致）；`unknown` 同理，不臆测访客。
+- **拒绝形状**与 43.5.2 相同：`403 {"code":"host_only_approval","capability":"<tool>",
+  "reason":"host_only","approval_id":"<id>"}`，且请求保持 `pending`。
+
 ### 43.6 策略 API（host-only）
 - `GET /api/policy/guest` → `{default, codes, effective, capabilities}`
 - `PUT /api/policy/guest` → 接受 `{"default": {...}, "codes": {...}}` 或扁平的 default map；
