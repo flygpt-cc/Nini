@@ -288,6 +288,15 @@ class _Turn:
     plan_part: Part | None = None
     steps: int = 0
     finished: bool = False
+    #: Who opened this turn (T1145): the ``author`` the daemon put on ``prompt``
+    #: (T816/T847, ``capability: prompt.author``), kept only so a
+    #: ``session/request_permission`` raised **inside** this turn can echo it back
+    #: (contract §25 ``PermissionRequest.author``). ACP has no field for it — the
+    #: agent's own ``session/request_permission`` never carries an identity, and
+    #: ``_meta`` is explicitly not something the spec lets a client rely on — so
+    #: the turn is the only place the fact can live between the two frames. ACP's
+    #: wire is untouched by this.
+    author: dict[str, Any] | None = None
 
     @property
     def assistant(self) -> Message | None:
@@ -516,7 +525,15 @@ class AcpBridge(AdapterServer):
         # `session/set_config_option` method once before answering.
         await self._probe_model_support()
         return {
-            "capabilities": dict(self.capabilities),
+            # T1145: `capabilities_for_wire()`, not `dict(self.capabilities)`.
+            # The base implementation derives bits from the hooks that implement
+            # them — `prompt.author` from `prompt()`'s signature in particular —
+            # and answering with the raw dict silently replaced that map, so the
+            # daemon never learned the bridge could carry an identity and dropped
+            # it (`did not declare 'prompt.author'`). Every other bit is already
+            # stated explicitly in `_apply_capabilities`, which `setdefault`
+            # lets win, so this only adds the derived ones.
+            "capabilities": self.capabilities_for_wire(),
             "agent": self.agent_info,
             "auth_methods": self.auth_methods,
             "acp": {
@@ -1973,7 +1990,17 @@ class AcpBridge(AdapterServer):
         *,
         client_request_id: str | None = None,
         attachments: list[Any] | None = None,
+        author: dict[str, Any] | None = None,
     ) -> str:
+        """Start a turn. ``author`` is who asked (T1145) — see :class:`_Turn`.
+
+        Naming the kwarg is also the whole capability declaration: an
+        ``AdapterServer`` reads its handshake from this signature
+        (``capabilities_for_wire`` → ``declares(prompt, "author")``), so the
+        daemon starts sending the identity the moment this exists. Nothing else
+        in the bridge decides what an identity *means* — the ask merely echoes
+        it back and ``nini_service.approvals`` judges (T1028/T1109/T1145).
+        """
         session = await self.get_session(session_id)  # raises -32010 when unknown
         state = self.store.get(session_id)
         if state is None:
@@ -2033,7 +2060,12 @@ class AcpBridge(AdapterServer):
         )
         await self._event("turn.started", session_id, {"message_id": user.id})
 
-        turn = _Turn(session_id=session_id, user_message_id=user.id, started=time.monotonic())
+        turn = _Turn(
+            session_id=session_id,
+            user_message_id=user.id,
+            started=time.monotonic(),
+            author=dict(author) if isinstance(author, Mapping) else None,
+        )
         self._turns[session_id] = turn
         self._tasks[session_id] = asyncio.create_task(
             self._run_turn(state, turn, text), name=f"acp-turn-{session_id}"
@@ -2272,6 +2304,12 @@ class AcpBridge(AdapterServer):
                     session_id=session_id,
                     message_id=message_id,
                     params=params,
+                    # T1145: echo the identity the daemon handed this turn back on
+                    # the ask (contract §25 `author`). The bridge does not look at
+                    # the value: "guest-initiated ⇒ host-only" is `approvals.py`'s
+                    # judgement (T1028/T1109), and a turn nobody attributed stays
+                    # `None` so the key is omitted and that rule applies.
+                    author=turn.author if turn is not None else None,
                 )
             },
         )

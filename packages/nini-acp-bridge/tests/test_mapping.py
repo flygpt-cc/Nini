@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import UTC
+from pathlib import Path
 
+import nini_acp_bridge
 import pytest
 from nini_acp_bridge import mapping
 from nini_protocol import PartType, TurnReason
@@ -148,10 +150,62 @@ def test_permission_request_and_response() -> None:
     assert request["session"] == "s1"
     assert request["scope_options"] == ["once", "turn", "session"]
     assert request["payload"]["toolCall"]["toolCallId"] == "tc1"
+    # T1145: a turn nobody attributed announces an ask with the key **absent**
+    # (not `null`) — the daemon's `attributed: False` branch (T1109) is what
+    # such a request must fall into.
+    assert "author" not in request
     assert mapping.permission_response("allow_once") == {
         "outcome": {"outcome": "selected", "optionId": "allow_once"}
     }
     assert mapping.permission_response(None) == mapping.PERMISSION_CANCELLED
+
+
+def test_permission_request_carries_the_turn_author_verbatim() -> None:
+    """T1145: the identity rides the ask unchanged — `mapping` adds no opinion."""
+    guest = {"kind": "guest", "id": "pair-1", "label": "甲"}
+    request = mapping.permission_request(
+        request_id="perm_2",
+        session_id="s1",
+        message_id=None,
+        params={"toolCall": {"toolCallId": "tc1", "title": "bash"}},
+        author=guest,
+    )
+    assert request["author"] == guest
+    # A courier, not a judge: no verdict of its own on the ask.
+    assert "host_only" not in request
+    assert "decision" not in request
+    # And it is a copy, so a caller can never mutate the turn's record.
+    request["author"]["label"] = "乙"
+    assert guest["label"] == "甲"
+
+
+def test_the_bridge_package_never_judges_host_only() -> None:
+    """T1145 — the bridge carries `author`; the *service* decides what it means.
+
+    Two halves of one rule, both structural (a behaviour test cannot prove a
+    dependency did not appear):
+
+    * the bridge package must not import ``nini_service`` — the judgement
+      (``approvals.host_only_for_request``: guest-initiated ⇒ host-only, no
+      author ⇒ host-only, host-initiated ⇒ settleable) lives there, and a bridge
+      that re-derived it would be a second copy of the same fact (T1109's
+      lesson: two ledgers, two answers);
+    * neither module may name ``host_only``, so no verdict can be smuggled onto
+      the ask the daemon reads (it derives ``attributed`` from the *presence* of
+      ``author`` alone).
+    """
+    import ast
+
+    root = Path(nini_acp_bridge.__file__).parent
+    for name in ("bridge.py", "mapping.py"):
+        text = (root / name).read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert not (node.module or "").startswith("nini_service"), name
+            elif isinstance(node, ast.Import):
+                assert all(not alias.name.startswith("nini_service") for alias in node.names), name
+        assert "host_only" not in text, f"{name} must not decide host-only (see approvals.py)"
 
 
 def test_part_type_values_are_shared_with_nini_protocol() -> None:
