@@ -15,6 +15,9 @@ import { compareParts } from '../domain/query-model';
  *      ≥ 500ms ago **and** write-behind has flushed. Sampling mid-event or
  *      before the flush compares a row the old store has not landed yet, so it
  *      is not evidence: the window is skipped and counted as `uncomparable`.
+ *      The "≥ 500ms" is decided by **one** clock: the timeout armed when the
+ *      last event arrived *is* the proof of silence, so the window it opens is
+ *      never re-measured against a second clock (`T977`).
  *   2. **The unit is `(entity_id, field, sample_point)`** — e.g.
  *      `session:s1.title@w17`, `part:p3.text_sha256@w17`. Each window reports
  *      absolute `compared / mismatch / uncomparable` and
@@ -808,7 +811,8 @@ export class ShadowCompareGate {
     this.#quietHandle = this.#timer.setTimeout(() => {
       this.#quietHandle = null;
       if (!this.#running) return;
-      void this.sampleWindow();
+      // `true`: this timeout *is* the measured silence (see `#sample()`).
+      void this.#sampleWindow(true);
     }, this.#quietMs);
   }
 
@@ -817,9 +821,18 @@ export class ShadowCompareGate {
    * mid-stream does **not** lie: it produces a skipped window that fails.
    */
   async sampleWindow(): Promise<ShadowWindowMetric> {
+    return this.#sampleWindow(false);
+  }
+
+  /**
+   * `fromQuietTimer` is only ever `true` from the timeout armed in
+   * `noteEvent()`: that firing is the silence proof itself, not a hint to be
+   * re-checked against a second clock (T977).
+   */
+  async #sampleWindow(fromQuietTimer: boolean): Promise<ShadowWindowMetric> {
     this.#clearQuietTimer();
     if (this.#inflight) return this.#inflight;
-    const run = this.#sample();
+    const run = this.#sample(fromQuietTimer);
     this.#inflight = run;
     try {
       return await run;
@@ -902,14 +915,31 @@ export class ShadowCompareGate {
 
   /* -------------------------------------------------------------- private */
 
-  async #sample(): Promise<ShadowWindowMetric> {
+  async #sample(fromQuietTimer: boolean): Promise<ShadowWindowMetric> {
     const windowIndex = this.#windows.length + 1;
     const context: ShadowWindowContext = {
       window_index: windowIndex,
       sample_point: `w${windowIndex}`,
     };
-    const quietFor = this.#now() - this.#lastEventAt;
-    const quiet = quietFor >= this.#quietMs;
+    // T977: one clock per measurement. `#now()` is the wall clock (production
+    // passes `Date.now()`, i.e. two millisecond-truncated readings), while the
+    // timeout above waits on the scheduler's **monotonic** clock, and it fires
+    // once *that* clock's truncated reading reaches `armed + quietMs` — up to a
+    // millisecond before the wall clock has advanced `quietMs`. Re-measuring a
+    // window that really waited reads back `quietMs - 1`, so a clean window is
+    // dropped as `not-quiet`, counted `uncomparable` (§11.2: a fail, and it
+    // resets the 20-window streak), and nothing re-arms it until the next frame.
+    // Measured on the unfixed gate: 21.7% of 500 ms windows (60 runs) and 15.8%
+    // of 20 ms windows (400 runs).
+    //
+    // When the timeout opened this window, its firing **is** the evidence of
+    // silence: one clock ran from the last event to this sample, so nothing is
+    // re-measured across two of them. (The scheduler dispatches on its own
+    // truncated reading of that clock, so the elapsed time is the requested
+    // delay within ~±1ms — bounded, and harmless at 500ms, unlike a window lost
+    // for good.) `sampleWindow()` keeps the wall-clock predicate — it did not
+    // wait for a timeout, so nothing else has established the silence.
+    const quiet = fromQuietTimer || this.#now() - this.#lastEventAt >= this.#quietMs;
 
     let flushed = this.#options.isFlushed ? this.#options.isFlushed() : true;
     if (!flushed && this.#options.flush) {
