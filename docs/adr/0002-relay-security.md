@@ -86,7 +86,13 @@ Code: `apps/nini-relay/nini_relay/app.py`, `registry.register_client_token`.
   still revoked by `machine_key` rotation (§5) or when the machine is dropped.
   Set `NINI_RELAY_CLIENT_TOKEN_TTL=<seconds>` to cap it.
 - Clients reconnect with `?ct=<token>`, so a consumed single-use code does not
-  lock an auto-reconnecting client out.
+  lock an auto-reconnecting client out. **This bypass is relay-layer only.**
+  End-to-end (the default, `NINI_E2E=required`) every new channel re-runs the
+  §17 handshake against the live code digests, so once a code is revoked a
+  `?ct=` reconnect is still routed by the relay but refused by the service with
+  `e2e_failed`, and the client must pair again — see contract §49.3 layer 2
+  (`docs/protocol/contract-v1.md`). `NINI_E2E=off` is the test-only exception
+  where the handshake is skipped and the reconnect succeeds.
 - The service keeps `~/.nini/pairing.json` (mode 0600) with the code hash for
   restart reconnect; `CODE_RETENTION_S = None` keeps those digests until the
   count cap (`MAX_ENTRIES = 64`) evicts them, matching the non-expiring token.
@@ -172,7 +178,10 @@ ids), and cannot read prompts, tool output, file contents or tokens. Compromise
 of an endpoint's memory, or of a code/token in transit to a legitimate client,
 is outside what E2E protects. Because a `client_token` no longer expires on a
 timer, the revocation path is explicit: rotate the machine key (§5) or drop the
-machine; a stolen token otherwise stays usable.
+machine; a stolen token otherwise stays usable. Note that a bare
+`client_token` only buys a *route*: the channel still has to pass the §17
+handshake with a live code, so revoking a code blocks future `?ct=`
+handshakes while open channels keep running (contract §49.3 layers 1–2).
 
 ## Consequences
 
