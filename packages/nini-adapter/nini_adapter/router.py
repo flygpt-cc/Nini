@@ -45,6 +45,7 @@ from .errors import (
     ConsoleLogUnsupported,
     CwdUnsupported,
     DeliveryUnsupported,
+    EchoUnsupported,
     LoopUnsupported,
     ModelSwitchUnsupported,
     PagingUnsupported,
@@ -58,6 +59,13 @@ from .session_cache import SessionMetaCache
 log = logging.getLogger("nini_adapter.router")
 
 ROUTER_VERSION = "0.1.0"
+
+#: T833: the reserved engine id of the shared visitor bucket. A row with
+#: ``project_id="echo"`` lives in the daemon's own store (the echo bucket), and
+#: ``agent="echo"`` additionally means "engine = echo": the prompt is stored and
+#: never answered. Both halves are a **core-store** fact, so only the profile
+#: with ``transport = "core"`` can file one.
+ECHO_ENGINE = "echo"
 
 #: Contract §32: at most this many pins form the `pinned` block; the rest stay
 #: in `items`. Same value as `nini_adapter.server.PINNED_LIMIT`.
@@ -913,6 +921,23 @@ class AgentRouter:
             self.registry.release(agent_id)
 
     # -------------------------------------------- projects (core-only concept)
+    def echo_supported(self) -> bool:
+        """True when this daemon can file a session into the shared echo bucket.
+
+        The bucket is a row in the daemon's own store (T803's guest rule reads
+        `sessions.project_id == "echo"` from storage), so the answer is exactly
+        "is a ``transport = "core"`` profile configured". This is the router's
+        own statement of the one capability `nini_service.echo_area.echo_host`
+        asks about — the service never re-derives it from `registry` internals,
+        and :meth:`create_session` refuses (:class:`EchoUnsupported`) when
+        somebody files echo anyway.
+
+        A pure-adapter daemon (no core profile) answers ``False``: it owns no
+        store, so a "visitor area" there could only ever be a plain session of
+        an external agent — invisible to guests, i.e. the bug T833 fixed.
+        """
+        return self.registry.core_spec() is not None
+
     def projects_supported(self) -> bool:
         """True when the daemon's core profile can answer the project API.
 
@@ -1475,9 +1500,38 @@ class AgentRouter:
         model: str | None = None,
         *,
         agent: str | None = None,
+        project_marker: str | None = None,
+        owner_code_id: str | None = None,
     ) -> WireSession:
-        """New session on *agent* (default when omitted), bound before it is returned."""
-        runtime = await self.registry.acquire(agent)
+        """New session on *agent* (default when omitted), bound before it is returned.
+
+        T833: ``project_marker`` / ``owner_code_id`` are **optional and
+        additive**. Every pre-T833 caller passes three positional-ish arguments
+        and sees byte-identical behaviour; `nini-service` only forwards a kwarg a
+        runtime names (``routes.create_session_on``), so an adapter that never
+        heard of them is unaffected too.
+
+        One filing cannot be left to the target agent: the **echo bucket**
+        (``project_marker="echo"``, or the ``agent="echo"`` engine id). It is a
+        row in the daemon's own store — that is what makes it guest-visible —
+        so it is always created on the ``transport = "core"`` profile, whichever
+        agent the caller named. With no core profile there is nowhere to file it
+        and the call fails loudly (:class:`EchoUnsupported`) instead of writing a
+        default-agent row that no guest can see. Dropping the marker here is
+        exactly how T828's visitor area used to vanish.
+        """
+        echo = agent == ECHO_ENGINE or project_marker == ECHO_ENGINE
+        if echo:
+            core = self.registry.core_spec()
+            if core is None:
+                raise EchoUnsupported(
+                    'this daemon has no `transport = "core"` profile, so it owns no '
+                    "store to file the shared visitor (echo) bucket in"
+                )
+            target = core.id
+        else:
+            target = agent
+        runtime = await self.registry.acquire(target)
         agent_id = runtime.agent_id
         # Subscribe **before** the first RPC: `acquire` runs the handshake, and a
         # WorkBuddy login URL is emitted while `initialize` is still in flight.
@@ -1485,8 +1539,32 @@ class AgentRouter:
         # post-call `_ensure_pump`, so the event would be lost and `/api/agents`
         # would keep answering `auth: null` exactly when the client needs the URL.
         self._ensure_pump(agent_id, runtime)
+        accepted = _hook_params(runtime.create_session)
+        kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
+        if agent == ECHO_ENGINE and "agent" in accepted:
+            # The engine marker, not a routing hint: core turns it into
+            # `sessions.agent="echo"` + `model=NULL` (a stored question, never a
+            # provider call). A named agent is deliberately *not* forwarded —
+            # the router is what stamps `Session.agent` (see `_claim`).
+            kwargs["agent"] = ECHO_ENGINE
+        if project_marker is not None and "project_marker" in accepted:
+            kwargs["project_marker"] = project_marker
+        elif project_marker is not None:
+            # Only the core profile has a bucket to file into. An external agent
+            # (ACP bridge / stock adapter proxy) owns its own workspace and has
+            # no project store at all, so there is nothing to forward to: the row
+            # is that agent's own. Logged, not raised — a guest that picked an
+            # explicit agent still gets a session, exactly as before T833.
+            log.warning(
+                "agent %s cannot file a session under project %r; keeping it as "
+                "a plain session of that agent",
+                agent_id,
+                project_marker,
+            )
+        if owner_code_id is not None and "owner_code_id" in accepted:
+            kwargs["owner_code_id"] = owner_code_id
         try:
-            session = await runtime.create_session(title=title, cwd=cwd, model=model)
+            session = await runtime.create_session(**kwargs)
         finally:
             if agent_id is not None:
                 self.registry.release(agent_id)
