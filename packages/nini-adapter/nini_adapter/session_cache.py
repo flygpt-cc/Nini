@@ -57,6 +57,30 @@ always kept, plus the most recently written other rows up to :data:`LIMIT`.
 Recency is the insertion order of the file's ``sessions`` map (an update moves
 an id to the end), so no extra ``updated_at`` field is needed — that field no
 longer means anything here.
+
+**The merge holds inside one process only** (T1086). ``_path_lock`` is a
+:class:`threading.Lock`, so two *processes* over one home — a ``NINI_HOME``
+pointed at a daemon's directory by a second daemon, say — still interleave: each
+keeps its own in-memory map, so the other one's pins, renames and guest owners
+are invisible here (a lost ``owner_code_id`` is a guest silently losing their own
+session) and a write that lands between another writer's read and its
+``os.replace`` is lost. That arrangement is a configuration error, not a design
+one (``docs/ARCHITECTURE.md``: one workspace = one ``NINI_HOME``, ``nini.db`` is
+owned by one service), but it must not be **silent** — that is all this file
+promises here, not mutual exclusion.
+
+So every path-backed cache *claims* its file. ``agent_sessions.json.lock`` holds
+one JSON row — ``pid``, ``host``, ``claimed_at`` — and the claimant keeps an
+exclusive ``flock`` on it for as long as any cache in this process is alive. A
+process that cannot take the lock therefore knows a **live** process is writing
+the same file and logs :data:`FOREIGN_WRITER_EVENT` at ``WARNING`` (see
+:func:`_warn_foreign_writer`) instead of silently losing rows. Liveness comes
+from the kernel, not from a heuristic: a crashed claimant's lock is released with
+its file descriptors, so a leftover claim can never keep the next writer out and
+a recycled pid cannot fake one (``os.kill(pid, 0)`` would terminate a process on
+Windows, and only proves that *some* process has the pid). Where ``fcntl`` does
+not exist the claim is still written and read, and a claim younger than
+:data:`CLAIM_STALE_AFTER` is reported as a warning — never as a refusal.
 """
 
 from __future__ import annotations
@@ -64,12 +88,20 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import threading
+import time
+import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+try:  # POSIX only: the liveness oracle for the writer claim (see the module docstring)
+    import fcntl
+except ImportError:  # pragma: no cover - Windows has no fcntl
+    fcntl = None  # type: ignore[assignment]
 
 log = logging.getLogger("nini_adapter.session_cache")
 
@@ -93,6 +125,29 @@ unpinned session is dropped. **Owner rows are never evicted** (T845): dropping
 ``owner_code_id`` would silently take a guest's session away from them, and an
 access-control fact must not be a function of how many newer sessions exist.
 """
+
+CLAIM_SUFFIX = ".lock"
+"""Appended to the file name: ``agent_sessions.json.lock`` is the writer claim.
+
+It is **not** a lock around the data file (T1086 keeps the T1038 merge semantics);
+it is the declaration "a live process has a cache for this file", so that a second
+process over the same home can say so instead of silently losing rows.
+"""
+
+CLAIM_VERSION = 1
+"""Shape of the claim row: ``{version, pid, host, claimed_at, file}``."""
+
+CLAIM_STALE_AFTER = 3600.0
+"""Seconds after which a claim is ignored **where ``flock`` is unavailable**.
+
+POSIX needs no such budget: the holder's lock dies with it. Elsewhere the claim
+is a plain file, so a process that dies with a fresh-looking claim would otherwise
+be reported to the next writer for the rest of the day. Being wrong in this
+direction is the safe one either way — the claim only ever *warns*.
+"""
+
+FOREIGN_WRITER_EVENT = "session_cache.foreign_writer"
+"""``extra["event"]`` on the warning; a stable string for logs and greps."""
 
 UI_FIELDS: tuple[str, ...] = (
     "id",
@@ -129,8 +184,40 @@ class _Unset:
 
 _UNSET = _Unset()
 
-_WRITER_LOCK = threading.Lock()
+#: Held while the module's bookkeeping (not the disk I/O) is touched. Re-entrant
+#: because claiming reports its verdict through :func:`_warn_foreign_writer`,
+#: which has to look at the same tables.
+_WRITER_LOCK = threading.RLock()
 _PATH_LOCKS: dict[str, threading.Lock] = {}
+
+
+@dataclass
+class _Claim:
+    """This process's claim on one data file: the ``flock`` descriptor and users."""
+
+    fd: int
+    """Open descriptor holding the exclusive ``flock`` (closing it releases it)."""
+    path: Path
+    users: int = 1
+    """Live caches over this file in this process; the claim drops with the last one."""
+
+
+def claim_path(path: str | Path) -> Path:
+    """Where the writer claim for *path* lives (``…/agent_sessions.json.lock``)."""
+    target = Path(path).expanduser()
+    return target.with_name(target.name + CLAIM_SUFFIX)
+
+
+#: One claim per data file **per process**, shared by every cache over that file:
+#: ``abs path → _Claim``. Two caches over one file in one daemon are the supported
+#: arrangement (T1038), and they must not fight over a lock that means "a process
+#: is here".
+_CLAIMS: dict[str, _Claim] = {}
+
+#: ``(abs path, pid, host)`` already reported, so a second process that writes for
+#: an hour does not turn one fact into a thousand identical warnings. A *different*
+#: foreign process is a different key and speaks again.
+_CLAIM_WARNED: set[tuple[str, Any, Any]] = set()
 
 
 def _path_lock(path: Path) -> threading.Lock:
@@ -138,13 +225,229 @@ def _path_lock(path: Path) -> threading.Lock:
 
     Two instances over one file are the *supported* arrangement since T1038, and
     a merge only holds if no other writer slips between the read and the write.
-    In-process only: the daemon is one process per ``$NINI_HOME``, and the write
-    itself is still atomic (``tmp`` + ``os.replace``), so a second *process*
-    sharing a home degrades to last-writer-wins rather than a torn file.
+    In-process only: the write itself is atomic (``tmp`` + ``os.replace``), and a
+    second *process* sharing a home is now reported as
+    :data:`FOREIGN_WRITER_EVENT` rather than silently degrading to
+    last-writer-wins (T1086; see the module docstring).
     """
     key = os.path.abspath(str(path))
     with _WRITER_LOCK:
         return _PATH_LOCKS.setdefault(key, threading.Lock())
+
+
+def _hostname() -> str:
+    """Best-effort host name for the claim row (never raises)."""
+    try:
+        return socket.gethostname() or "?"
+    except OSError:  # pragma: no cover - gethostname only fails on a broken stack
+        return "?"
+
+
+def _claim_row(path: Path) -> bytes:
+    """The claim's payload: who is writing *path*, from where, since when."""
+    row = {
+        "version": CLAIM_VERSION,
+        "pid": os.getpid(),
+        "host": _hostname(),
+        "claimed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "file": path.name,
+    }
+    return (json.dumps(row, ensure_ascii=False, indent=2) + "\n").encode()
+
+
+def _read_claim(fd: int) -> dict[str, Any]:
+    """The claim currently written in *fd*, or ``{}`` (absent/corrupt/foreign)."""
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, 4096)
+    except OSError:  # pragma: no cover - a claim file we cannot read says nothing
+        return {}
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _read_holder(fd: int, *, attempts: int = 3, pause: float = 0.003) -> dict[str, Any]:
+    """Read the holder's row, out-waiting the gap between its ``flock`` and its write.
+
+    A claimant locks the file and *then* writes its row, so a process that is
+    blocked on the lock can catch the claim still empty. Reporting "pid ?" would
+    throw away the one fact that makes the warning actionable, and the window is
+    microseconds — so look again rather than settle for an anonymous culprit.
+    """
+    holder = _read_claim(fd)
+    for _ in range(attempts - 1):
+        if holder.get("pid") is not None:
+            break
+        time.sleep(pause)
+        holder = _read_claim(fd)
+    return holder
+
+
+def _write_claim(fd: int, path: Path) -> None:
+    """Replace the claim's content with this process's row (same locked inode)."""
+    payload = _claim_row(path)
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.ftruncate(fd, 0)
+    os.write(fd, payload)
+
+
+def _claim_age(claim: Mapping[str, Any]) -> float | None:
+    """Seconds since *claim* was written, or ``None`` when it does not say."""
+    stamp = claim.get("claimed_at")
+    if not isinstance(stamp, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - moment).total_seconds()
+
+
+def _warn_foreign_writer(path: Path, claim: Mapping[str, Any], *, why: str) -> None:
+    """Say, once per foreign process, that another live process writes *path*.
+
+    This is the whole T1086 deliverable: a second writer must be **findable**. A
+    ``log.debug`` would be invisible in the daemon's ``logs/service.log`` (level
+    ``info``), so the line is a warning, names the other pid/host/instant, and
+    carries ``extra["event"] = FOREIGN_WRITER_EVENT`` for greps.
+    """
+    pid = claim.get("pid")
+    host = claim.get("host")
+    claimed_at = claim.get("claimed_at")
+    if pid == os.getpid() and host == _hostname():
+        return  # our own process (a second cache, or a second thread claiming)
+    key = (os.path.abspath(str(path)), pid, host)
+    with _WRITER_LOCK:
+        if key in _CLAIM_WARNED:
+            return
+        _CLAIM_WARNED.add(key)
+    who = (
+        f"pid {pid} on {host or '?'} claimed it at {claimed_at or '?'}"
+        if pid is not None
+        else "a process that holds the claim but has not written its row yet"
+    )
+    log.warning(
+        "another live process is writing %s: %s (%s). "
+        "One NINI_HOME has one daemon: this cache holds its own view of the file, so "
+        "pins, renames and guest owners the other process writes are not visible here "
+        "(a guest can silently lose their own session) and concurrent writes can lose "
+        "rows. Give one of them a different NINI_HOME, or stop the other process.",
+        path,
+        who,
+        why,
+        extra={
+            "event": FOREIGN_WRITER_EVENT,
+            "path": str(path),
+            "pid": pid,
+            "host": host,
+            "claimed_at": claimed_at,
+        },
+    )
+
+
+def _note_previous_claim(path: Path, claim: Mapping[str, Any]) -> None:
+    """Interpret the claim we just replaced (dead writer, or one we cannot rule out).
+
+    With ``flock`` in hand the previous holder is provably gone — its lock died
+    with it — so the takeover is an ``info`` breadcrumb: after an incident,
+    "yesterday's daemon was pid 3111" is the line that explains an empty session
+    list. Without ``flock`` nothing can be proven, so a recent claim is reported.
+    """
+    pid = claim.get("pid")
+    if not isinstance(pid, int) or pid == os.getpid():
+        return
+    if fcntl is not None:
+        log.info(
+            "session metadata %s: taking over the writer claim left by pid %s on %s "
+            "(that process is gone; its lock went with it)",
+            path,
+            pid,
+            claim.get("host") or "?",
+        )
+        return
+    age = _claim_age(claim)
+    if age is None or age <= CLAIM_STALE_AFTER:
+        _warn_foreign_writer(path, claim, why="no flock on this platform, so liveness is a guess")
+
+
+def _open_claim(claim: Path) -> int | None:
+    """Open (creating) the claim file for read/write, or ``None`` if it is unusable."""
+    try:
+        claim.parent.mkdir(parents=True, exist_ok=True)
+        return os.open(claim, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:  # a read-only home is not a reason to refuse anything
+        log.debug("could not open the session-metadata claim %s: %s", claim, exc)
+        return None
+
+
+def _lock_claim(fd: int, path: Path, claim: Path) -> bool:
+    """Take the exclusive ``flock``; ``False`` means a live process holds it."""
+    if fcntl is None:  # pragma: no cover - exercised only where fcntl is missing
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        holder = _read_holder(fd)
+        _warn_foreign_writer(path, holder, why="it holds the claim on this file right now")
+        return False
+    except OSError as exc:  # pragma: no cover - flock refused (some network homes)
+        log.debug("could not lock the session-metadata claim %s: %s", claim, exc)
+        return False
+    return True
+
+
+def _claim_replaced(claim: Path, fd: int) -> bool:
+    """Did the path stop naming the inode we locked (unlinked/replaced under us)?"""
+    try:
+        return os.stat(claim).st_ino != os.fstat(fd).st_ino
+    except OSError:  # pragma: no cover - the claim vanished between open and stat
+        return False
+
+
+def _acquire(path: Path) -> _Claim | None:
+    """Claim *path* for this process, or report the live process that already has it."""
+    claim = claim_path(path)
+    for _attempt in (0, 1):  # a second pass only for a claim replaced under us
+        fd = _open_claim(claim)
+        if fd is None:
+            return None
+        if not _lock_claim(fd, path, claim):
+            os.close(fd)
+            return None
+        if _claim_replaced(claim, fd):
+            os.close(fd)
+            continue  # the file we locked is not the claim file any more
+        previous = _read_claim(fd)
+        try:
+            _write_claim(fd, path)
+        except OSError as exc:  # pragma: no cover - a claim we cannot annotate
+            log.debug("could not write the session-metadata claim %s: %s", claim, exc)
+        _note_previous_claim(path, previous)
+        return _Claim(fd=fd, path=claim)
+    return None
+
+
+def _release_claim(key: str) -> None:
+    """Drop one user of the claim for *key*; the last one releases the ``flock``."""
+    with _WRITER_LOCK:
+        held = _CLAIMS.get(key)
+        if held is None:
+            return
+        held.users -= 1
+        if held.users > 0:
+            return
+        _CLAIMS.pop(key, None)
+    try:
+        os.close(held.fd)  # closing the descriptor is what releases the flock
+    except OSError:  # pragma: no cover - already closed
+        pass
 
 
 @dataclass(frozen=True)
@@ -210,6 +513,12 @@ class SessionMetaCache:
     requires an instance to be the file's only owner: each write replays this
     instance's own changes over a fresh read instead of publishing its whole
     map (:meth:`flush`), so the arrangement is safe instead of silently lossy.
+
+    A writer in **another process** is not safe that way (the merge base is a
+    fresh read, but the map this instance answers reads from is its own), so it is
+    not silent either: every path-backed cache claims the file
+    (:meth:`_claim_file`), and a second live claimant logs
+    :data:`FOREIGN_WRITER_EVENT` at ``WARNING``.
     """
 
     def __init__(self, path: str | Path | None = None, *, limit: int = LIMIT) -> None:
@@ -224,8 +533,14 @@ class SessionMetaCache:
         #: The file was read in an old shape: the next flush rewrites it even
         #: when no row changed.
         self._needs_rewrite = False
+        #: This cache announced its process as a live writer (T1086). Claimed at
+        #: construction — the earliest moment a second daemon's stale view can hurt
+        #: — and retried on every write in case the other process exits later.
+        self._claim_registered = False
+        self._claim_finalizer: weakref.finalize | None = None
         if self.path is not None:
             self._load()
+            self._claim_file()
 
     @classmethod
     def beside(cls, bindings_path: str | Path | None) -> SessionMetaCache:
@@ -412,6 +727,7 @@ class SessionMetaCache:
             return
         if not self._dirty and not self._needs_rewrite:
             return  # nothing changed here: no read, no write
+        self._claim_file()  # the other process may have claimed (or died) since boot
         with _path_lock(self.path):
             fresh, _version, on_disk = self._read_file()
             pending = dict(self._dirty)
@@ -430,11 +746,48 @@ class SessionMetaCache:
                 if meta is not None:
                     self._rows[session_id] = meta
 
-    # ------------------------------------------------------------ internals
+    # ------------------------------------------------------------- internals
+    def _claim_file(self) -> bool:
+        """Announce this process as a live writer of :attr:`path` (T1086).
+
+        Returns whether the claim is ours now. A claim belongs to a **process**,
+        so the router's cache and a ``RemoteRuntime``'s ``owners_path`` store over
+        one file share it (two instances in one daemon are supported, T1038)
+        rather than reporting each other. It is released when the last cache over
+        the file is collected, and always when the process exits.
+
+        Failure is not an error: an unwritable home, or a claim we cannot take
+        because another live process has it, only costs the announcement. A cache
+        never refuses to work, and never refuses to write.
+        """
+        if self.path is None or self._claim_registered:
+            return self._claim_registered
+        key = os.path.abspath(str(self.path))
+        with _WRITER_LOCK:
+            held = _CLAIMS.get(key)
+            if held is not None:
+                held.users += 1
+            else:
+                claim = _acquire(self.path)
+                if claim is None:
+                    return False
+                _CLAIMS[key] = claim
+        self._claim_registered = True
+        self._claim_finalizer = weakref.finalize(self, _release_claim, key)
+        return True
+
     def _write(self, payload: str) -> None:
-        """Atomic write (``tmp`` + ``os.replace``), mode ``0600``."""
+        """Atomic write (per-process ``tmp`` + ``os.replace``), mode ``0600``.
+
+        The temp name carries the pid (T1086): a fixed ``agent_sessions.json.tmp``
+        is itself a cross-process clobber — two live writers truncate one temp
+        file, so a process can publish *another* process's payload and then lose
+        its own row to an ``ENOENT`` that reads like a disk fault. With a private
+        temp file the only thing left between two writers is the read→replace
+        window, which is what the claim reports.
+        """
         assert self.path is not None
-        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -444,6 +797,10 @@ class SessionMetaCache:
             os.replace(tmp, self.path)  # atomic: a crash never leaves half a file
         except Exception as exc:  # pragma: no cover - disk full / read-only home
             log.warning("could not persist session metadata to %s: %s", self.path, exc)
+            try:
+                tmp.unlink()  # a failed write must not leave its payload behind
+            except OSError:
+                pass
 
     def _merge(
         self,
@@ -654,7 +1011,11 @@ def birth_stamp_allows(
 
 __all__ = [
     "BIRTH_STAMP_TOLERANCE",
+    "CLAIM_STALE_AFTER",
+    "CLAIM_SUFFIX",
+    "CLAIM_VERSION",
     "FILE_NAME",
+    "FOREIGN_WRITER_EVENT",
     "FORMAT_VERSION",
     "LEGACY_FORMAT_VERSION",
     "LIMIT",
@@ -663,4 +1024,5 @@ __all__ = [
     "SessionRowCache",
     "UI_FIELDS",
     "birth_stamp_allows",
+    "claim_path",
 ]

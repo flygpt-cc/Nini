@@ -18,10 +18,20 @@ is an exact number, not a timing inference.
 
 from __future__ import annotations
 
+import gc
 import json
+import logging
+import os
+import signal
+import socket
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+from nini_adapter import session_cache
 from nini_adapter.config import AgentSpec
 from nini_adapter.registry import AgentRegistry
 from nini_adapter.router import AgentRouter, SessionBindings
@@ -576,3 +586,252 @@ def test_a_merge_that_would_drop_an_untouched_row_is_refused(
     monkeypatch.setattr(session_cache, "_drop_evictable", _losing_drop)
     with pytest.raises(RuntimeError, match="T1038"):
         cache.set_pin("ses_new", pinned_at="2026-12-14T00:00:09.000Z")
+
+
+# ---------------------------------------------------------------------------
+# 13. T1086: a writer in *another process* is unsupported, so it is never silent
+#
+# `_path_lock` is a `threading.Lock`, so the T1038 merge only holds inside one
+# process. One `NINI_HOME` served by two daemons is a configuration error
+# (`docs/ARCHITECTURE.md`: one workspace = one home, `nini.db` belongs to one
+# service) — but a configuration error must be **findable**: the failure mode
+# without a signal is a guest quietly losing their own session, and nothing in
+# the log to start from. These tests use real processes, because "one process"
+# is exactly what the in-memory tests cannot say anything about.
+# ---------------------------------------------------------------------------
+_CHILD_WRITER = """
+import sys, time
+from nini_adapter.session_cache import SessionMetaCache
+
+cache = SessionMetaCache(sys.argv[1])
+cache.set_pin(sys.argv[2], pinned_at="2026-12-14T00:00:00Z")
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+
+def _spawn_foreign_writer(path: Any, session_id: str) -> subprocess.Popen:
+    """A real second process holding a cache over *path* (it blocks until killed)."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", _CHILD_WRITER, str(path), session_id],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert child.stdout is not None
+    line = child.stdout.readline().strip()  # "ready": claimed, wrote, still alive
+    assert line == "ready", f"the child never claimed the file: {line!r}"
+    return child
+
+
+def _stop(child: subprocess.Popen) -> None:
+    if child.poll() is None:
+        child.kill()
+    child.wait(timeout=10)
+
+
+def _foreign_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == session_cache.FOREIGN_WRITER_EVENT
+    ]
+
+
+def _claim_payload(path: Any) -> dict:
+    return json.loads(session_cache.claim_path(path).read_text(encoding="utf-8"))
+
+
+def test_a_second_live_process_is_reported_not_silent(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The deliverable: two live writers ⇒ a WARNING that names the other one.
+
+    The row loss itself is T1038's read→replace window, and T1086 does not pretend
+    to prevent it (that would be `flock` on the write path). What it refuses is the
+    *silence*: before, this exact arrangement produced zero log lines at any level.
+    """
+    path = tmp_path / "agent_sessions.json"
+    caplog.set_level(logging.DEBUG, logger="nini_adapter.session_cache")
+    child = _spawn_foreign_writer(path, "ses_theirs")
+    try:
+        cache = SessionMetaCache(path)  # the second daemon, pointed at the same home
+        cache.set_pin("ses_ours", pinned_at="2026-12-14T00:00:09Z")
+    finally:
+        _stop(child)
+
+    reported = _foreign_records(caplog)
+    assert reported, "a second live writer must be observable, not silent"
+    assert reported[0].levelno == logging.WARNING, "log.debug on a cache would be unwritten"
+    assert reported[0].pid == child.pid, "the warning must name the other process"
+    assert reported[0].host == socket.gethostname()
+    assert "another live process is writing" in reported[0].getMessage()
+
+    stored = _on_disk(path)
+    assert "ses_theirs" in stored, "the other process's row was on disk all along"
+    assert "ses_ours" in stored
+
+
+def test_a_crashed_claimants_claim_does_not_keep_the_next_writer_out(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Stale claim: SIGKILL runs no cleanup, so the claim file outlives its pid.
+
+    The next writer must not be refused, must not warn about a process that is
+    gone, and must own the claim afterwards (proof it can always take it back).
+    """
+    path = tmp_path / "agent_sessions.json"
+    claim = session_cache.claim_path(path)
+    child = _spawn_foreign_writer(path, "ses_theirs")
+    try:
+        assert claim.is_file(), "a live cache must leave its claim on disk"
+        os.kill(child.pid, signal.SIGKILL)  # no finally, no atexit: a real crash
+    finally:
+        _stop(child)
+
+    caplog.set_level(logging.DEBUG, logger="nini_adapter.session_cache")
+    cache = SessionMetaCache(path)
+    cache.set_pin("ses_ours", pinned_at="2026-12-14T00:00:09Z")
+
+    assert _foreign_records(caplog) == [], "a dead pid is not a second writer"
+    assert _claim_payload(path)["pid"] == os.getpid(), "the claim must be takeable again"
+    stored = _on_disk(path)
+    assert "ses_theirs" in stored, "the crashed writer's committed row is not collateral"
+    assert "ses_ours" in stored
+    # A breadcrumb for the incident log: whose rows were those?
+    assert any(
+        "taking over the writer claim left by pid" in record.getMessage()
+        and str(child.pid) in record.getMessage()
+        for record in caplog.records
+    ), "the dead claimant's pid should survive in the log"
+
+
+def test_two_caches_in_one_daemon_do_not_report_each_other(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The supported topology (T1038) must stay quiet — a false alarm is a bug.
+
+    Router cache + `RemoteRuntime(owners_path=…)` store are two instances over one
+    file *in one process*: they share one claim, so neither may cry "foreign".
+    """
+    path = tmp_path / "agent_sessions.json"
+    caplog.set_level(logging.DEBUG, logger="nini_adapter.session_cache")
+    router_cache = SessionMetaCache(path)
+    runtime_store = SessionMetaCache(path)
+    router_cache.set_pin("ses_pinned", pinned_at="2026-12-14T00:00:00Z")
+    runtime_store.set_owner("ses_guest", "code-A", since="2026-12-14T00:00:05Z")
+
+    assert _foreign_records(caplog) == []
+    assert _claim_payload(path)["pid"] == os.getpid()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "agent_sessions.json",
+        "agent_sessions.json.lock",
+    ], "one claim file, next to the data file, and no temp file left behind"
+
+
+def test_the_claim_names_the_process_and_the_host(tmp_path: Any) -> None:
+    """The claim's content is what makes the warning actionable by a human."""
+    path = tmp_path / "agent_sessions.json"
+    SessionMetaCache(path)  # claiming at construction: the earliest stale-read window
+
+    claim = session_cache.claim_path(path)
+    payload = _claim_payload(path)
+    assert payload["version"] == session_cache.CLAIM_VERSION
+    assert payload["pid"] == os.getpid()
+    assert payload["host"] == socket.gethostname()
+    assert payload["file"] == "agent_sessions.json"
+    claimed_at = datetime.fromisoformat(payload["claimed_at"])
+    assert claimed_at.tzinfo is not None, "an unzoned instant is unreadable next to a pid"
+    assert claim.stat().st_mode & 0o777 == 0o600
+
+
+def test_the_claim_is_released_when_the_last_cache_goes_away(tmp_path: Any) -> None:
+    """One claim per file *per process*, not one leaked descriptor per cache."""
+    path = tmp_path / "agent_sessions.json"
+    key = os.path.abspath(str(path))
+    first = SessionMetaCache(path)
+    second = SessionMetaCache(path)
+    assert session_cache._CLAIMS[key].users == 2
+    del first
+    gc.collect()
+    assert session_cache._CLAIMS[key].users == 1, "a collected cache must not hold the file"
+    del second
+    gc.collect()
+    assert key not in session_cache._CLAIMS, "closing the last descriptor releases the flock"
+
+
+def test_a_write_uses_its_own_temp_file(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shared `agent_sessions.json.tmp` let one process publish another's bytes.
+
+    Two live writers truncating one temp file is a clobber that no merge can undo:
+    the publisher may `os.replace` a payload it did not write, and the other loses
+    its row to an `ENOENT` that reads like a disk fault.
+    """
+    path = tmp_path / "agent_sessions.json"
+    cache = SessionMetaCache(path)
+    replaced: list[str] = []
+    real_replace = os.replace
+
+    def _record(source: Any, target: Any) -> None:
+        replaced.append(Path(source).name)
+        real_replace(source, target)
+
+    monkeypatch.setattr(session_cache.os, "replace", _record)
+    cache.set_pin("ses_a", pinned_at="2026-12-14T00:00:00Z")
+
+    assert replaced == [f".agent_sessions.json.{os.getpid()}.tmp"]
+    assert not (tmp_path / "agent_sessions.json.tmp").exists()
+
+
+def _write_claim(path: Any, *, pid: int, age_seconds: float) -> None:
+    claimed_at = datetime.now(UTC) - timedelta(seconds=age_seconds)
+    session_cache.claim_path(path).write_text(
+        json.dumps(
+            {
+                "version": session_cache.CLAIM_VERSION,
+                "pid": pid,
+                "host": socket.gethostname(),
+                "claimed_at": claimed_at.isoformat(timespec="seconds"),
+                "file": path.name,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_without_flock_a_recent_claim_still_speaks(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No `fcntl` (Windows): liveness is unprovable, so a recent claim is reported.
+
+    Fail-open by design — the claim only warns, never refuses — and it still needs
+    a budget, or one crash would be reported for the rest of the day.
+    """
+    path = tmp_path / "agent_sessions.json"
+    monkeypatch.setattr(session_cache, "fcntl", None)
+    _write_claim(path, pid=999_999, age_seconds=5)
+    caplog.set_level(logging.DEBUG, logger="nini_adapter.session_cache")
+
+    cache = SessionMetaCache(path)  # takes the claim over — and says why it is odd
+    cache.set_pin("ses_ours", pinned_at="2026-12-14T00:00:00Z")
+
+    reported = _foreign_records(caplog)
+    assert reported, "where liveness cannot be proven, a recent claim must still be seen"
+    assert reported[0].pid == 999_999
+    assert _claim_payload(path)["pid"] == os.getpid()
+    assert "ses_ours" in _on_disk(path)
+
+
+def test_without_flock_an_old_claim_is_not_reported(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The budget's other side: a crash from long ago must not page anyone."""
+    path = tmp_path / "agent_sessions.json"
+    monkeypatch.setattr(session_cache, "fcntl", None)
+    _write_claim(path, pid=999_999, age_seconds=session_cache.CLAIM_STALE_AFTER * 2)
+    caplog.set_level(logging.DEBUG, logger="nini_adapter.session_cache")
+
+    SessionMetaCache(path).set_pin("ses_ours", pinned_at="2026-12-14T00:00:00Z")
+
+    assert _foreign_records(caplog) == []
+    assert "ses_ours" in _on_disk(path)
