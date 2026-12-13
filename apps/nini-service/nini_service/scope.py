@@ -37,6 +37,26 @@ and falls back to the runtime's own `Session` object only for runtimes that keep
 no store (the in-memory stub, whose model still carries the unmasked value).
 An adapter runtime that reports nothing recognisable is treated as **not
 visible** — fail closed.
+
+**The router topology (T1016)** has neither shape on its own: an `AgentRouter`
+keeps no store, so the `project_id` half used to read the *masked* wire row and
+silently judged nothing — a guest's row filed in the echo bucket (`engine`
+``nini``, `project_id="echo"` in storage) looked like neither "echo" nor "mine"
+to the *other* visitors, and `/api/sessions` plus `/api/sessions/{id}` went
+404/filtered for a row the T803 rule says is shared. Two host-side sources are
+asked instead, and neither is the wire:
+
+* the **core profile's store** — in-process, so its rows still carry the real
+  `project_id` (set by the service on `AgentRouter.core_runtime`, the same hook
+  the importer uses). It is durable, so the answer survives a restart;
+* the router's **own row** — the adapter-local overlay (T845: `owner_code_id`
+  lives in `agent_sessions.json`, not in the agent's store).
+
+A question is answered by the first source that says *visible*; every source is
+judged by :func:`_is_echo_row`/`may_see_row` and an unclear answer is *hidden*,
+never "visible because we could not tell". A plain runtime has exactly one
+source (its store, or its live row), so single-adapter and core-direct
+behaviour is unchanged.
 """
 
 from __future__ import annotations
@@ -183,28 +203,57 @@ class SessionScope:
         return bool(owner) and bool(self.code_id) and str(owner) == self.code_id
 
     # ---------------------------------------------------------------- raw access
-    async def _raw_row(self, session_id: str) -> Any:
-        """The **stored** row for `session_id`, or `None` when it does not exist.
+    def _store(self) -> Any:
+        """The store that keeps the **unmasked** rows, or `None`.
 
-        The store is the only source that still carries an echo row's real
-        `project_id` (`build_session` masks it), so it is preferred whenever the
-        runtime has one. A runtime without a store (the in-memory stub) falls
-        back to `runtime.get_session`, whose model keeps the unmasked value.
+        A runtime's own store is preferred. A router has none, but the core
+        profile behind it is in-process and its store is the host-side record of
+        the echo bucket (`AgentRouter.core_runtime`, set by the service exactly
+        like the importer's hook) — reading it never touches the wire, and the
+        masked `project_id` on the router's own row cannot undo it.
         """
         store = getattr(self.runtime, "store", None)
+        if store is not None:
+            return store
+        return getattr(getattr(self.runtime, "core_runtime", None), "store", None)
+
+    async def _stored_row(self, session_id: str) -> Any:
+        """The **stored** row for `session_id`, or `None` when there is no row.
+
+        Storage is the only source that still carries an echo row's real
+        `project_id` (`build_session` masks it on the way out), so it is asked
+        first wherever a store is reachable at all.
+        """
+        store = self._store()
         getter = getattr(store, "get_session", None)
-        if callable(getter):
-            try:
-                row = getter(session_id)
-                if inspect.isawaitable(row):
-                    row = await row
-            except (LookupError, KeyError):
-                return None
-            if isinstance(row, Mapping):
-                return dict(row)
-            if row is not None:
-                return row
+        if not callable(getter):
             return None
+        try:
+            row = getter(session_id)
+            if inspect.isawaitable(row):
+                row = await row
+        except (LookupError, KeyError):
+            return None
+        except Exception:  # noqa: BLE001 - one dead source must not 500 a guest read
+            # A store that cannot answer (never opened, closed mid-request) is a
+            # *missing source*, not a missing row: the other source still speaks,
+            # and an unanswered question stays hidden (fail closed). `_probe_
+            # echo_rows` takes the same line for the file carve-out.
+            log.warning("stored row probe failed", exc_info=True)
+            return None
+        if isinstance(row, Mapping):
+            return dict(row)
+        return row
+
+    async def _live_row(self, session_id: str) -> Any:
+        """The runtime's **own** row for `session_id`, or `None`.
+
+        On a router this is the agent's row plus the adapter-local overlay
+        (T845: the guest that created it); on the in-memory stub it is the model
+        that still carries the unmasked values. A `project_id` an adapter row
+        reports cannot be trusted either way — the mask is what T1016 is about —
+        so the row is judged by the same rule as any other.
+        """
         getter = getattr(self.runtime, "get_session", None)
         if not callable(getter):
             return None
@@ -213,6 +262,40 @@ class SessionScope:
         except (LookupError, KeyError):
             return None
 
+    async def _raw_row(self, session_id: str) -> Any:
+        """The **stored** row for `session_id` when there is one, else the live row.
+
+        Kept as the single accessor for the consumers that only need "the row"
+        (`owned_cwd`); the visibility question asks both sources itself, because
+        on a router neither one is complete (see :meth:`_visible`).
+        """
+        stored = await self._stored_row(session_id)
+        if stored is not None:
+            return stored
+        return await self._live_row(session_id)
+
+    async def _visible(self, session_id: str) -> bool:
+        """The rule over **every** source that can answer for `session_id`.
+
+        A plain runtime answers from one place — its store (the built-in
+        runtime) or its live row (an adapter, the in-memory stub) — and the
+        first answer is the only answer. A **router** (T1016) is the one shape
+        with two: the core profile's store carries the real `project_id` and the
+        router's own row carries the adapter-local owner. Both are asked, each
+        fail-closed on its own, so a row the store calls echo is visible and a
+        row only the overlay calls "mine" is visible too — but a row neither
+        recognises stays hidden.
+        """
+        stored = await self._stored_row(session_id)
+        if stored is not None and self.may_see_row(stored):
+            return True
+        if getattr(self.runtime, "store", None) is not None:
+            # The store *is* this runtime's row: there is no second source, and
+            # the stored answer already speaks for both halves.
+            return False
+        live = await self._live_row(session_id)
+        return live is not None and self.may_see_row(live)
+
     async def may_see(self, session_id: str) -> bool:
         """Is `session_id` in scope? Memoised for the life of this scope."""
         cached = self._seen.get(session_id)
@@ -220,8 +303,7 @@ class SessionScope:
             return cached
         if not self.is_guest:
             return True
-        row = await self._raw_row(session_id)
-        visible = row is not None and self.may_see_row(row)
+        visible = await self._visible(session_id)
         self._seen[session_id] = visible
         return visible
 
@@ -309,8 +391,10 @@ class SessionScope:
         return any(_is_echo_row(row) and self.may_see_row(row) for row in rows)
 
     async def _echo_page(self) -> list[Any]:
-        store = getattr(self.runtime, "store", None)
-        pager = getattr(store, "list_sessions_page", None)
+        # T1016: `_store()` — not `runtime.store` — so a router's echo rows are
+        # read from the core profile's store (unmasked). Falling through to the
+        # router's own list is kept for a runtime with no store at all.
+        pager = getattr(self._store(), "list_sessions_page", None)
         if callable(pager):
             result = pager(ECHO_BUCKET_PAGE, None, include_all=True, project_id=ECHO_PROJECT_ID)
             rows = await result if inspect.isawaitable(result) else result
@@ -323,8 +407,7 @@ class SessionScope:
         return list(rows or [])
 
     async def _echo_pins(self) -> list[Any]:
-        holder = getattr(self.runtime, "store", None)
-        lister = getattr(holder, "list_pinned_sessions", None) or getattr(
+        lister = getattr(self._store(), "list_pinned_sessions", None) or getattr(
             self.runtime, "list_pinned_sessions", None
         )
         if not callable(lister):
