@@ -68,9 +68,13 @@ log = logging.getLogger("nini_core.store")
 # live in that row's `codes` JSON, so two codes can belong to one human — plus
 # `guest_policy` (scope/ref/capability/state), which replaces
 # `guest-policy.json` and adds the middle tier (`user`) beside `code`/`default`.
+# v16 adds `permissions.author` (T1028): *who initiated* the ask, so a
+# model-requested `write`/`bash` can be host-only when a visitor's own prompt
+# caused it. One column, not a second table: the identity is created by the same
+# INSERT that creates the row, so it cannot be missing for a row that exists.
 # Migrations are additive only: an existing v1..v14 database opens, gains the
 # new tables and is stamped v15 without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -463,6 +467,18 @@ _DDL_V15: list[str] = [
     """,
 ]
 
+_DDL_V16: list[str] = [
+    # T1028 — *who initiated* the ask. `permissions` records what the model asked
+    # for; without an initiator nothing can tell "the visitor who typed the
+    # prompt" from "the host", so a guest holding `permissions.approve` could
+    # settle the `write` its own sentence caused. The column is the identity that
+    # opened the turn (`nini_core.authors` view: `{"kind": "guest", "id", "label"}`
+    # / `{"kind": "host"}`), written by the same INSERT as the row so a row that
+    # exists always says who caused it. Read back only by the permission gate,
+    # never by a provider payload.
+    "ALTER TABLE permissions ADD COLUMN author TEXT",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -479,6 +495,7 @@ MIGRATIONS: dict[int, list[str]] = {
     13: _DDL_V13,
     14: _DDL_V14,
     15: _DDL_V15,
+    16: _DDL_V16,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -1558,6 +1575,29 @@ def _loads(raw: str | None) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {"value": value}
+
+
+def _author_text(author: Any) -> str | None:
+    """`permissions.author` (T1028): the initiator as JSON text, `None` = unknown.
+
+    The value written is what `authors.author_fields` produced — the same row
+    shape a `message_authors` entry keeps — so "who opened this turn" is one
+    fact, read the same way wherever it is stored.
+    """
+    if not isinstance(author, Mapping):
+        return None
+    return json.dumps(dict(author), ensure_ascii=False, default=str)
+
+
+def _loads_author(raw: Any) -> dict[str, Any] | None:
+    """Read `permissions.author` back; anything unparseable is "no row" (unknown)."""
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _json_list(raw: Any) -> list[Any] | None:
@@ -3383,11 +3423,16 @@ class SqliteStore:
         """Column names of `console_calls` (the v10 guard, same reason)."""
         return await self._table_columns("console_calls")
 
+    async def _permission_columns(self) -> set[str]:
+        """Column names of `permissions` (the v16 guard: `author`, same reason)."""
+        return await self._table_columns("permissions")
+
     async def _migration_columns(self) -> dict[str, set[str]]:
         """Every table a migration may `ALTER` → its current columns."""
         return {
             "sessions": await self._session_columns(),
             "console_calls": await self._console_columns(),
+            "permissions": await self._permission_columns(),
         }
 
     @staticmethod
@@ -4517,8 +4562,8 @@ class SqliteStore:
     async def insert_permission(self, row: dict[str, Any]) -> None:
         await self.db.execute(
             "INSERT OR REPLACE INTO permissions(id, session, message_id, tool, title, payload,"
-            " status, decision, by, created_at, expires_at, resolved_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            " status, decision, by, created_at, expires_at, resolved_at, author)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 row["id"],
                 row.get("session"),
@@ -4532,6 +4577,7 @@ class SqliteStore:
                 row["created_at"],
                 row.get("expires_at"),
                 row.get("resolved_at"),
+                _author_text(row.get("author")),
             ),
         )
 
@@ -4539,6 +4585,10 @@ class SqliteStore:
     def _permission_row(row: Any) -> dict[str, Any]:
         data = dict(row)
         data["payload"] = _loads(data.get("payload"))
+        # T1028: the initiator travels with the row (never a second lookup), and
+        # an old row (pre-v16) reads back as `{"kind": "unknown"}` — the honest
+        # answer, which the gate treats exactly like the pre-T1028 behaviour.
+        data["author"] = author_view(_loads_author(data.get("author")))
         return data
 
     async def get_permission(self, permission_id: str) -> dict[str, Any] | None:
@@ -5789,7 +5839,11 @@ class MemoryStore:
 
     # permissions
     async def insert_permission(self, row: dict[str, Any]) -> None:
-        self.permissions[row["id"]] = dict(row)
+        # T1028: same read-back shape as `SqliteStore._permission_row`, so a test
+        # double and the real store answer "who initiated this?" identically.
+        stored = dict(row)
+        stored["author"] = author_view(row.get("author"))
+        self.permissions[row["id"]] = stored
 
     async def get_permission(self, permission_id: str) -> dict[str, Any] | None:
         row = self.permissions.get(permission_id)

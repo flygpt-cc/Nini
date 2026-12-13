@@ -3713,6 +3713,17 @@ class RuntimeBase:
         }
 
     # -- permissions -------------------------------------------------------
+    async def permission_row(self, request_id: str) -> dict[str, Any] | None:
+        """One stored permission row, `author` included (T1028).
+
+        The service's gate asks this *before* a guest may settle a request: the
+        row's ``author`` says who initiated the turn, and that — not the tool's
+        name — decides whether only the machine owner may answer it. Reading the
+        ledger (rather than a side table kept by the gate) is what makes the
+        answer survive two clients of the same database.
+        """
+        return await self.store.get_permission(request_id)
+
     async def resolve_permission(
         self,
         request_id: str,

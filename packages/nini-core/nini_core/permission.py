@@ -57,13 +57,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
 from ._compat import build_permission_request, new_id, now
 from ._settle import WriteVerdict, settle_conditionally
+from .authors import GUEST, UNKNOWN, author_fields
 
 log = logging.getLogger("nini_core.permission")
 
@@ -160,6 +161,28 @@ def normalize_scope(scope: str | None) -> str:
     if value not in SCOPES:
         raise ValueError(f"invalid permission scope: {scope!r} (expected one of {sorted(SCOPES)})")
     return value
+
+
+def turn_author(turn: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Who initiated the turn an ask belongs to — T1028's host-only judgement.
+
+    ``initiator`` is recorded once, when the turn starts, from the user message
+    that opened it (the same ``message_authors`` row the transcript reads).
+    ``guest_steered`` is set when a visitor steers a running turn: a steer *is* a
+    visitor driving the very tool call that follows it, so the ask belongs to
+    them and not to whoever opened the turn.
+
+    The answer is an **identity**, never a tool or capability name: `write`,
+    `bash`, and any capability added later are judged by the same question. A
+    turn nobody can be shown to have caused answers ``unknown`` — deliberately
+    *not* a guest, so a granted visitor is not locked out of dialogs that have
+    nothing to do with them (the pre-T1028 behaviour, unchanged).
+    """
+    data = turn if isinstance(turn, Mapping) else {}
+    if data.get("guest_steered"):
+        return {"kind": GUEST}
+    initiator = data.get("initiator")
+    return dict(initiator) if isinstance(initiator, Mapping) else {"kind": UNKNOWN}
 
 
 @dataclass(slots=True)
@@ -368,7 +391,18 @@ class PermissionManager:
         message_id: str | None = None,
         timeout: float | None = None,
         turn: str | None = None,
+        author: dict[str, Any] | None = None,
     ) -> PermissionOutcome:
+        """Open one approval and wait for its decision.
+
+        ``author`` (T1028) is **who initiated the turn this ask belongs to** —
+        ``{"kind": "host"}`` or ``{"kind": "guest", "id", "label"}``, from
+        :mod:`nini_core.authors`. It is stored on the row so the gate can tell a
+        visitor's own dialog from the host's; without it every model-requested
+        `write`/`bash` was settleable by any guest holding
+        `permissions.approve`. It never reaches the model: like `message_authors`
+        it is a column the transcript reader does not read.
+        """
         if not self.needs_approval(tool):
             return PermissionOutcome(request_id=None, decision="allow", by="policy", auto=True)
 
@@ -453,6 +487,10 @@ class PermissionManager:
             "status": "pending",
             "created_at": created.isoformat(),
             "expires_at": (created + timedelta(seconds=effective_timeout)).isoformat(),
+            # T1028: who caused this ask. Written with the row (one INSERT), so a
+            # row that exists always names its initiator; `None` means "nobody
+            # recorded" (a direct `start()`), which the gate reads as unknown.
+            "author": author_fields(author),
         }
         future: asyncio.Future[tuple[str, str, str]] = asyncio.get_running_loop().create_future()
         async with self._lock:

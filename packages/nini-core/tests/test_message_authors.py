@@ -159,11 +159,11 @@ async def test_v12_database_gains_message_authors_and_old_messages_read_unknown(
     db = tmp_path / "v12.db"
     _v12_database(db, "ses_old", "msg_old")
 
-    assert SCHEMA_VERSION == 15
+    assert SCHEMA_VERSION >= 12
     store = SqliteStore(db)
     await store.open()
     try:
-        assert await store.schema_version() == 15
+        assert await store.schema_version() == SCHEMA_VERSION
         # The table exists and is empty: history was not back-filled with a guess.
         assert await store.message_authors("ses_old") == {}
         assert await store.session_participants("ses_old") == []
@@ -179,7 +179,7 @@ async def test_v12_database_gains_message_authors_and_old_messages_read_unknown(
     again = SqliteStore(db)
     await again.open()
     try:
-        assert await again.schema_version() == 15
+        assert await again.schema_version() == SCHEMA_VERSION
         assert await again.message_authors("ses_old") == {}
     finally:
         await again.close()
@@ -187,7 +187,7 @@ async def test_v12_database_gains_message_authors_and_old_messages_read_unknown(
     conn = sqlite3.connect(db)
     try:
         assert conn.execute("SELECT COUNT(*) FROM message_authors").fetchone()[0] == 0
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     finally:
         conn.close()
 

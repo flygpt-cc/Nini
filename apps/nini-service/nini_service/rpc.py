@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from nini_service import guest_policy as gp
-from nini_service.approvals import session_from_path
+from nini_service.approvals import host_only_for_request, session_from_path
 
 # Contract §15 says 8 MiB of body; the relay caps one bridged payload at 8 MiB of
 # *decoded* payload, and that payload is the whole RPC envelope
@@ -207,11 +207,27 @@ async def _guest_gate(
     # host_only_approval` **before** the capability map is consulted — and the
     # route leaves the row pending, so a curious click cannot close the queue.
     if method.upper() == "POST" and path.startswith("/api/permissions/"):
+        request_id = path[len("/api/permissions/") :].split("/", 1)[0]
         appro = getattr(state, "approvals", None)
-        target = appro.lookup(path[len("/api/permissions/") :].split("/", 1)[0])
+        target = appro.lookup(request_id) if appro is not None else None
         if target is not None:
             gp.record_denial(state, actor, target.capability, gp.DENY, method=method, path=path)
             return _forbidden(frame_id, target.capability, "host_only", code="host_only_approval")
+        # T1028: the model's own asks are not in that queue — the runtime creates
+        # them from inside a turn. Their ledger row records the initiator, and an
+        # ask a guest's prompt caused is host-only for exactly the same reason,
+        # checked here so a `permissions.approve` grant cannot reach it.
+        initiated = await host_only_for_request(state, request_id)
+        if initiated is not None:
+            tool, _author = initiated
+            gp.record_denial(state, actor, tool, gp.DENY, method=method, path=path)
+            return _forbidden(
+                frame_id,
+                tool,
+                "host_only",
+                code="host_only_approval",
+                approval_id=request_id,
+            )
     required = gp.required_capabilities(method, path, _json_object(body))
     if required is None:
         # Allow-list semantics: an unlisted /api/** path is a deny, never a
