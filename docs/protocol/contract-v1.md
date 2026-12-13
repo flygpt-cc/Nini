@@ -3206,3 +3206,165 @@ curl -s -o /dev/null -w '%{http_code}\n' -X DELETE -H "Authorization: Bearer $TO
 - `member` 访客调上面任一写动作 → `403 admin_required`；
 - 把某个访客的用户 `role` 改成 `admin` → **不重连**，下一次即 200；
 - 把它改回 `member` → **不重连**，下一次即 403。
+
+## 50. 媒体生成后端（`media.generate` / `/api/media/*`，增量，向后兼容）
+
+创作管线（`packages/nini-creative`）在 T795 已经定了「生成什么」：封面、分镜、播客片段、
+成片。本节补上「**由本机哪个进程真的生成**」——一个 kind 一个文件，生成器是本机的
+argv 数组，产出落回工作区，客户端用 `files.raw`（§41）预览字节。
+
+三条不变量：
+
+1. **永不经过 shell**：生成器是 argv 数组，`create_subprocess_exec` 直接 exec；没有
+   `shell=True`、没有 `sh -c`、没有 shlex。占位符只有五个
+   （`{prompt}` / `{out}` / `{duration}` / `{size}` / `{seed}`），每个替换值都**保持为
+   一个 argv 元素**——prompt 里的 `; rm -rf /`、`$(whoami)`、反引号、换行原样到达子进程。
+2. **一个 job 产出一个文件**：批量属于上层编排（`media-plan` 逐个提交），用户可以随时
+   `DELETE` 杀掉一个 job。一个 job 内不循环生成 N 张。
+3. **不报钱**：任何响应 / 事件 / 日志 / 文案里只有**次数 / 墙钟时长 / 字节数**，没有金额
+   （与 token 口径同一条红线）。
+
+### 50.1 形状
+
+```
+GET    /api/media/generators        → {items:[row], config_path, error}
+POST   /api/media/jobs              body {...} → {job_id, status}
+GET    /api/media/jobs?session=     → {items:[job]}
+GET    /api/media/jobs/{id}         → job
+DELETE /api/media/jobs/{id}         → job（已取消 / 已结束时的幂等读）
+```
+
+`row`：
+
+```jsonc
+{
+  "id": "arkcli-image",
+  "kind": "image",                  // image | audio | video | music
+  "label": "arkcli（方舟图像生成）",
+  "available": false,
+  "reason": "未配置 arkcli 图像资源（先 arkcli auth login volc-sso，再 …）",  // null = 可用
+  "argv_template": ["{arkcli}", "+gen", "{prompt}", "…"],
+  "output_ext": ".png",
+  "timeout": 180
+}
+```
+
+`items` 而不是裸数组：`apps/mobile/src/creation/transport.ts` 已经按 `items` 读，且
+`config_path` / `error` 需要一个对象承载。
+
+`POST /api/media/jobs` body：
+
+```jsonc
+{
+  "kind": "image",
+  "work": "book-slug",              // 可选；相对 out 挂在 <workspace>/nini-works/<work>/
+  "prompt": "…",                    // 必填，非空，≤ 20000 字符
+  "out": "assets/cover.png",        // 必填；相对 work 目录，或绝对路径（须在 root 集内）
+  "params": {"duration": 5, "size": "1024x1024", "seed": 0},
+  "session": "ses_…"                // 可选；GET /api/media/jobs?session= 用它过滤
+}
+```
+
+`job`：`job_id` / `kind` / `work` / `out`（**原样回显调用者的键**）/ `path`（解析后的
+绝对真实路径）/ `session` / `status` / `exit_code` / `duration_ms` / `bytes` /
+`error` / `error_code` / `http_status` / `started_at` / `finished_at`。
+
+`status` 四态加一个终态：`queued` → `running` → `done` | `failed`，被取消的是
+`cancelled`（`error_code="cancelled"`）。
+
+### 50.2 生成器注册与探测（`~/.nini/generators.json`）
+
+缺失时由 daemon 用内置模板写出（`0600`）；已存在但读不动时**不覆盖**，而是
+`GET /api/media/generators` 回 `items: []` + `error`，`POST` 回 `400 generator_missing`
+并带上配置路径。行字段：`id` / `kind` / `label` / `enabled` / `reason` / `requires`
+（二进制名数组）/ `out_mode`（`file` | `dir`）/ `output_ext` / `timeout` /
+`argv_template`。
+
+探测结果是**缓存**的（`/api/info` 与 `/api/media/generators` 同一份），`available` 的判据：
+
+| kind | 内置行 | 可用条件 |
+| --- | --- | --- |
+| image | `arkcli-image` | `arkcli` 存在 **且** `arkcli auth status` 有 API Key **且** profile 解析到图像资源（platform 类型） |
+| audio | `say-speech` | `/usr/bin/say` + `ffmpeg` |
+| video | `ffmpeg-video` | `ffmpeg` + `ffprobe`（内置行是**合成测试图案**，不吃 prompt，label 写明） |
+| music | `music-local` | `enabled:false` + reason「需要配置音乐生成器」——**不许假装有** |
+
+- `arkcli --version` 通过**不是**可用性证据：凭证与默认图像资源都要真的读到，否则
+  `available:false` + 可执行的修复文案（`arkcli auth login volc-sso` /
+  `arkcli profile set-default --modality image <ep-id>`）。
+- 探测只读本机状态，启动时一次（`asyncio.to_thread`，不阻塞事件循环）；结果缓存，
+  每个请求不再跑子进程。
+- `out_mode:"dir"`：`arkcli --save-to` 是一个**目录**，daemon 在 `out` 旁的私有 staging
+  目录里运行它，结束后把唯一产物搬到 `out`（staging 会被删除）。
+
+### 50.3 安全边界（每一条都有测试）
+
+1. **argv 注入**：prompt 带 `; rm -rf /` / `$(whoami)` / 反引号 / 换行 → 子进程
+   `sys.argv` 与之**逐字节一致**，且元素个数不变（`test_media_api.py::
+   test_prompt_metacharacters_reach_the_child_byte_identical`）。
+2. **不能是 shell**：`argv_template[0]` 是 `sh`/`bash`/`zsh`/`dash` 的行直接
+   `available:false`；运行时渲染器再拒一次。
+3. **越界 `out`**：`out` 必须 resolve 在 workspace ∪ `projects.path`（§R2.1 同一 root
+   集）内，越界 `403 path_escape`（`..` 与符号链接都先 realpath）。
+4. **扩展名**：`image: .png/.jpg/.webp`、`audio: .m4a/.mp3/.wav`、`video: .mp4`、
+   `music: .m4a/.mp3`，不符 `400 bad_extension`（带 `allowed`）。
+5. **单文件上限**：image 20 MiB / audio 100 MiB / video 500 MiB / music 100 MiB；超限
+   **删除文件**并把 job 标 `failed`，`error_code:"file_too_large"`、`http_status:413`。
+   异步 job 不把 413 当成 POST 的状态码，`http_status` 是给客户端读的「本该是 413」。
+6. **超时杀进程组**：默认 image 180 s / audio 300 s / video 900 s（行可覆盖）；
+   超时 `killpg(SIGTERM)`，2 s 后 `SIGKILL`，job `failed` + `error_code:"timeout"`。
+7. **并发上限 2**：同时最多两个生成器在跑，其余 `queued`（FIFO），**排队而不是打满机器**。
+8. **取消**：`DELETE` 对 `running` 杀进程组、对 `queued` 直接终结；都回 200 + 终态；
+   对已结束的 job 是幂等读。
+
+### 50.4 事件
+
+`media.job.started`（进程真正起来、`status:"running"`）与 `media.job.finished`
+（终态）挂在 job 的 `session` 上，payload 固定带：
+
+```jsonc
+{"job_id":"mj_…","kind":"image","out":"assets/cover.png","path":"/abs/…","session":null,
+ "status":"done","exit_code":0,"duration_ms":1234,"bytes":4567}
+```
+
+失败时追加 `error` / `error_code` / `http_status`。`queued` 阶段不发事件；排队时被
+`DELETE` 的 job 只有一条 `media.job.finished`（`status:"cancelled"`）。
+
+### 50.5 能力位与降级
+
+- **`media.generate`**：`/api/info.capabilities` 里**只有在至少一个生成器可用时才出现**
+  （本机通常来自 `say`/`ffmpeg`，`arkcli` 要看凭证 + 图像资源）。没有任何可用生成器时
+  位不出现，客户端显示「未配置生成器」，不转圈、不画假进度。
+- 客户端必须只看位：没有位就不请求；有位但 `POST` 回 `400 generator_missing` 时展示
+  `message`（里面带 `generators.json` 路径），不要重试循环。
+- 历史笔误：`apps/mobile/src/creation/transport.ts` 用 `media.jobs` 作为闸门（§11.3 的
+  旧名）。本节口径只有 `media.generate`；该文件不在 T794 的改动范围内，客户端兼容由
+  后续卡片处理，**服务端不会为它多报一个位**。
+- 既有的访客路由规则不变：`* /api/media/*` → `media.generate`（§43.3），访客没有该位
+  一律 `403`。
+
+### 50.6 成本口径
+
+`bytes` 是磁盘上的真实大小，`duration_ms` 是墙钟时间；`meta.media` 不写 `tokens`，响应 /
+事件 / 日志里不出现金额。`arkcli` 是按量计费的外部调用，所以它可用与否**必须**由探测
+决定，而不是「装了 CLI 就报可用」。
+
+### 50.7 自检
+
+```bash
+TOKEN=$(cat ~/.nini/token)
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/media/generators | jq '.items[] | {id, kind, available, reason}'
+# → audio/video available:true；image 取决于 arkcli 凭证 + 图像资源；music available:false
+
+curl -s -H "Authorization: Bearer $TOKEN" -X POST http://127.0.0.1:4096/api/media/jobs \
+  -d '{"kind":"audio","work":"demo","prompt":"你好。","out":"assets/seg-01.m4a"}' | jq .
+# → {"job_id":"mj_…","status":"queued"}；轮询 GET /api/media/jobs/<id> 到 done，bytes>0
+
+curl -s -H "Authorization: Bearer $TOKEN" -X POST http://127.0.0.1:4096/api/media/jobs \
+  -d '{"kind":"image","prompt":"x","out":"../../etc/passwd.png"}' | jq .code
+# → "path_escape"（403）
+```
+
+- 没有任何可用生成器时 `POST` → `400 generator_missing`，body 带 `config_path`；
+- prompt 里塞 `; touch /tmp/pwned` 后 `/tmp/pwned` **不存在**，子进程 argv 原样；
+- 超大产物被删（`file_too_large`，`http_status:413`），目录里不留残留文件。

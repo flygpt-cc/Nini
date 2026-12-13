@@ -352,6 +352,10 @@ CAPABILITIES = [
     # `context.compact_skipped`, `NINI_AUTOCONTEXT`). Additive: a client that
     # does not know the bit simply ignores the extra events.
     "context.autocompact",
+    # T794: the daemon-side media job API (contract §50 — `/api/media/*`). The
+    # route and its probe live in `nini_service/media_api.py`; `/api/info` only
+    # advertises the bit while a generator is usable.
+    "media.generate",
 ]
 
 

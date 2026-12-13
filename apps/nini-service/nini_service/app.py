@@ -40,6 +40,8 @@ from nini_service.local_workspaces_api import router as local_workspaces_router
 from nini_service.logs_api import router as logs_router
 from nini_service.mcp_api import McpFacade, config_path
 from nini_service.mcp_api import router as mcp_router
+from nini_service.media_api import MediaManager
+from nini_service.media_api import router as media_router
 from nini_service.providers_api import router as providers_router
 from nini_service.relay import RelayClient
 from nini_service.restart_api import router as restart_router
@@ -127,6 +129,16 @@ def create_app(
         if isinstance(app.state.pty, DisabledPty)
         else ShellJobManager(settings.workspace, stream, roots=app.state.workspaces.root_set)
     )
+    # T794: media generation (`GET /api/media/generators`, `POST /api/media/jobs`).
+    # The table is probed lazily (binaries + arkcli credential/resource) and
+    # cached; `/api/info` advertises `media.generate` only while one is usable.
+    app.state.media = MediaManager(
+        settings.home,
+        settings.workspace,
+        stream,
+        roots=app.state.workspaces.root_set,
+        config_path=settings.home / "generators.json",
+    )
     # Connectors are opt-in and optional: a broken mcp.json is recorded in
     # `state.mcp.error` (surfaced via /api/info) and never blocks the daemon.
     app.state.mcp = McpFacade(config_path(settings), runtime=runtime)
@@ -203,6 +215,9 @@ def create_app(
     app.include_router(git_router)
     app.include_router(skills_router)
     app.include_router(uploads_router)
+    # `/api/media/generators` + `/api/media/jobs` (contract §50). Included after
+    # `api_router` because no path here exists in it.
+    app.include_router(media_router)
     app.include_router(ws_router)
 
     @app.get("/health")
@@ -238,6 +253,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await state.echo_area.ensure()
     except Exception:  # noqa: BLE001 - a visitor area must never block the daemon
         log.exception("could not seed the shared visitor area")
+    # T794: probe media generators once, off the event loop, so the first
+    # `/api/info` already carries (or omits) `media.generate` honestly.
+    with contextlib.suppress(Exception):
+        await state.media.ensure_probed()
     # Connectors start after the runtime so a slow/hanging MCP server only
     # delays optional features; start_all() never raises.
     await state.mcp.start()
@@ -290,6 +309,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         if getattr(state, "shelljobs", None) is not None:
             with contextlib.suppress(Exception):
                 await state.shelljobs.stop_all()
+        with contextlib.suppress(Exception):
+            await state.media.stop_all()
         with contextlib.suppress(Exception):
             await state.mcp.stop()
         with contextlib.suppress(Exception):
