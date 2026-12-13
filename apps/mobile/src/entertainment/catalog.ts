@@ -34,8 +34,8 @@ export interface PackCard {
  * Expected calls for one run (§7.1: "calls = estimate.turns 或 max_turns").
  *
  * `requires_model: false` is the one signal that a pack has no model path at
- * all (互动剧 / 谜题集), so the honest estimate is **zero** — showing "1 call"
- * because the schema's minimum is 1 would be a made-up number.
+ * all (互动剧 / 谜题集 / 成语接龙), so the honest estimate is **zero** — showing
+ * "1 call" because the schema's minimum is 1 would be a made-up number.
  */
 export function estimateCalls(pack: GamePack): number {
   if (pack.requires_model === false) return 0;

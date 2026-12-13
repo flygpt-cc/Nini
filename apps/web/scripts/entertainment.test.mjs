@@ -196,6 +196,34 @@ test('home renders all eight built-in cards (real DOM render)', () => {
   assert.match(html, /data-testid="entertainment-played-empty"/);
 });
 
+test('a card never claims a model the pack does not need (copy ⇔ requires_model)', () => {
+  // T880: same anti-drift invariant as the shared controller test, pinned here
+  // because the web ships its **own** i18n copy — the two must not drift apart.
+  const offlineTitles = [];
+  const modelTitles = [];
+  for (const pack of PACKS) {
+    const card = shared.packCard(pack);
+    assert.equal(
+      card.calls > 0,
+      pack.requires_model === true,
+      `${pack.id}: card ${card.calls > 0 ? 'claims' : 'denies'} a model but requires_model=${String(pack.requires_model)}`,
+    );
+    assert.equal(card.offline, pack.requires_model === false, `${pack.id}: offline chip drift`);
+    (pack.requires_model === false ? offlineTitles : modelTitles).push(pack.title);
+  }
+  const note = t('entertainment.home.offlineNote');
+  for (const title of offlineTitles) {
+    assert.ok(note.includes(title), `offline footnote must name 「${title}」, got: ${note}`);
+  }
+  for (const title of modelTitles) {
+    assert.ok(!note.includes(title), `offline footnote must not call 「${title}」 fully local`);
+  }
+  assert.ok(
+    MESSAGES['entertainment.home.offlineNote'].en.includes('Idiom Chain'),
+    'the English footnote must name Idiom Chain too',
+  );
+});
+
 test('every pack starts and consumes its first turn through step() only', async () => {
   for (const pack of PACKS) {
     let steps = 0;

@@ -4722,8 +4722,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: '{title} · played {plays}×',
   },
   'entertainment.home.offlineNote': {
-    zh: '没有模型时，「谜题集」「雨夜列车」全程本地，其余的 AI 角色改用包内固定台词。',
-    en: 'Without a model, Riddles and Night Train run fully local; the rest fall back to the pack’s own lines.',
+    zh: '没有模型时，「谜题集」「雨夜列车」「成语接龙」全程本地，其余的 AI 角色改用包内固定台词。',
+    en: 'Without a model, Riddles, Night Train and Idiom Chain run fully local; the rest fall back to the pack’s own lines.',
   },
   'entertainment.home.packs': {
     zh: '全部玩法',
