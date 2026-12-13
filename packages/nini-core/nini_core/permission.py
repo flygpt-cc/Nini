@@ -62,6 +62,7 @@ from datetime import timedelta
 from typing import Any
 
 from ._compat import build_permission_request, new_id, now
+from ._settle import WriteVerdict, settle_conditionally
 
 log = logging.getLogger("nini_core.permission")
 
@@ -133,6 +134,8 @@ _DENY = {"deny", "denied", "no", "false", "reject", "rejected", "cancel", "cance
 PublishFn = Callable[[str, str | None, dict[str, Any]], Awaitable[int]]
 PersistFn = Callable[[dict[str, Any]], Awaitable[None]]
 ResolveFn = Callable[[str, str, str], Awaitable[Any]]
+ReadPermissionFn = Callable[[str], Awaitable[dict[str, Any] | None]]
+"""Read one permission row back (T920: the row, not the caller, decides the event)."""
 
 
 def normalize_decision(decision: str) -> str:
@@ -191,12 +194,14 @@ class PermissionManager:
         publish: PublishFn | None = None,
         persist_created: PersistFn | None = None,
         persist_resolved: ResolveFn | None = None,
+        get_permission: ReadPermissionFn | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         auto_allow: set[str] | frozenset[str] | None = None,
     ) -> None:
         self.publish = publish
         self.persist_created = persist_created
         self.persist_resolved = persist_resolved
+        self.get_permission = get_permission
         self.timeout = float(timeout)
         self.auto_allow = frozenset(auto_allow if auto_allow is not None else DEFAULT_AUTO_ALLOW)
         self._pending: dict[str, _Pending] = {}
@@ -471,6 +476,66 @@ class PermissionManager:
                 # (the local service) lied about who decided, so the timeout is
                 # attributed to the system with an explicit reason.
                 decision, by, scope = "deny", "system", DEFAULT_SCOPE
+            # T920: write first, announce second. This used to be the other way
+            # round, so a *failed* write still put `allow` on the bus while the
+            # row stayed `pending` — the next sweep then closed that row as
+            # `deny`, i.e. two opposite events for one request, with the `allow`
+            # first. And a write that *lost* (``rowcount == 0``) announced the
+            # waiter's intent instead of the row's decision, which is how a
+            # `deny` row (and a REST response already returned to the client) got
+            # a second, opposite event. The invariant now: **the event says what
+            # the row says** (see :mod:`nini_core._settle`).
+            if self.persist_resolved is not None:
+                settled = await settle_conditionally(
+                    lambda: self.persist_resolved(request_id, decision, by),
+                    read_back=self.get_permission,
+                    row_id=request_id,
+                    what=f"permission {request_id}",
+                    logger=log,
+                )
+                if settled.verdict is WriteVerdict.LOST:
+                    stored = settled.row or {}
+                    stored_decision = str(stored.get("decision") or "") or decision
+                    stored_by = str(stored.get("by") or "") or by
+                    if (stored_decision, stored_by) != (decision, by):
+                        # The row was closed by a *different* writer than the one
+                        # that woke us — e.g. a 120 s timeout that fired in the
+                        # same tick a REST resolve won the row. That writer's
+                        # decision is the one every replay hands a client, so it
+                        # is the only one we may report, here and on the bus.
+                        # (Before T920 this path announced `deny/timeout` for a row
+                        # — and an HTTP response — that already said `allow`.)
+                        log.info(
+                            "permission %s was closed as %s/%s while this waiter held %s/%s; "
+                            "reporting the stored decision",
+                            request_id,
+                            stored_decision,
+                            stored_by,
+                            decision,
+                            by,
+                        )
+                        # It is no longer a timeout: the stored row answered.
+                        timed_out = False
+                        decision, by = stored_decision, stored_by
+                        # The granted scope lives in the winner's memory table and
+                        # is not a column; claiming one here would be a guess.
+                        scope = None
+                elif not settled.may_announce:
+                    # The write did not land and nobody else closed the row
+                    # (SQLITE_BUSY, full disk). Announcing anything here outruns
+                    # the ledger: the row is still `pending`, the next sweep owns
+                    # it and will announce it once, honestly. Failing loudly also
+                    # keeps the caller from running a tool whose approval has no
+                    # durable record.
+                    log.warning(
+                        "permission %s was %r but its write did not land; announcing nothing "
+                        "(the row stays pending for the next sweep)",
+                        request_id,
+                        decision,
+                    )
+                    raise settled.error or RuntimeError(
+                        f"permission {request_id}: decision could not be persisted"
+                    )
             resolved_payload: dict[str, Any] = {
                 "request_id": request_id,
                 "decision": decision,
@@ -478,15 +543,13 @@ class PermissionManager:
             }
             if timed_out:
                 resolved_payload["reason"] = "timeout"
-            elif decision == "allow":
+            elif decision == "allow" and scope is not None:
                 # §23: echo the granted scope + tool so every client can render
                 # "allowed for this turn/session" next to the tool call.
                 resolved_payload["scope"] = scope
                 resolved_payload["tool"] = tool
             if self.publish is not None:
                 await self.publish("permission.resolved", session, resolved_payload)
-            if self.persist_resolved is not None:
-                await self.persist_resolved(request_id, decision, by)
             return PermissionOutcome(
                 request_id=request_id,
                 decision=decision,

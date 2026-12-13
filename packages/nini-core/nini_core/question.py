@@ -58,6 +58,7 @@ from datetime import timedelta
 from typing import Any
 
 from ._compat import build_question_request, new_id, now
+from ._settle import Settled, WriteVerdict, settle_conditionally
 
 log = logging.getLogger("nini_core.question")
 
@@ -531,20 +532,26 @@ class QuestionManager:
         """Persist (conditionally) and announce a system-closed card.
 
         The conditional write is what keeps this single-shot: if the runtime
-        already closed the row (abort sweep), ``changed`` is false and this
-        manager stays silent instead of publishing a second resolution.
+        already closed the row (abort sweep), the write reports no change and
+        this manager stays silent instead of publishing a second resolution.
 
-        A write that *raises* is not a win (T914): see :meth:`_settle_unwritten`.
+        A write that *raises* is not a win (T914): the probe in
+        :mod:`nini_core._settle` reads the row back (shared with the permission
+        manager, T920) and only ``WRITTEN`` may be announced.
         """
-        changed: Any = True
+        settled = Settled(WriteVerdict.WRITTEN)
         if self.persist_resolved is not None:
-            try:
-                changed = await self.persist_resolved(request_id, answers, by, reason, "expired")
-            except Exception:  # noqa: BLE001 - persistence must not wedge the turn
-                log.warning("could not persist question %s", request_id, exc_info=True)
-                await self._settle_unwritten(request_id, reason=reason, by=by)
-                return
-        if changed is False:
+            settled = await settle_conditionally(
+                lambda: self.persist_resolved(request_id, answers, by, reason, "expired"),
+                read_back=self.get_question,
+                row_id=request_id,
+                what=f"question {request_id}",
+                logger=log,
+            )
+        if settled.verdict is WriteVerdict.PENDING:
+            self._settle_unwritten(request_id, reason=reason, by=by)
+            return
+        if not settled.may_announce:
             return
         if self.publish is not None:
             await self.publish(
@@ -559,8 +566,8 @@ class QuestionManager:
                 },
             )
 
-    async def _settle_unwritten(self, request_id: str, *, reason: str, by: str) -> None:
-        """Decide what a card whose conditional write *failed* may announce (T914).
+    def _settle_unwritten(self, request_id: str, *, reason: str, by: str) -> None:
+        """A card whose write failed and that nobody else closed (T914).
 
         ``changed`` used to be forced to ``True`` here, so a write that never
         landed looked exactly like a won row and the manager published
@@ -570,34 +577,19 @@ class QuestionManager:
         it happens precisely when storage is unhealthy (``SQLITE_BUSY``, a full
         disk), the moment a duplicate wake is least affordable.
 
-        So read the row back instead of assuming:
-
-        * closed by somebody else → stay silent; the winner owns the event;
-        * still ``pending`` → this manager announced nothing and must not pretend
-          it did. Log it, wake the waiter so the tool call cannot hang, and leave
-          the row to the next sweep (which announces it once, honestly);
-        * unreadable / unknown → also silent: publishing on a guess is the bug,
-          and a missed event is repaired by the sweep while a duplicate is not.
+        The probe has already classified the row (:class:`~nini_core._settle.
+        WriteVerdict`): ``LOST`` means the winner owns the event and this method
+        is never reached; ``UNKNOWN`` is silent too. Only a row that is still
+        ``pending`` gets here, and then this manager announced nothing and must
+        not pretend it did. Log it, wake the waiter so the tool call cannot hang,
+        and leave the row to the next sweep (which announces it once, honestly).
         """
-        if not await self._row_is_pending(request_id):
-            return
         log.warning(
             "question %s is still pending after a failed write; waking the waiter without "
             "announcing a resolution (the next sweep owns the row and the event)",
             request_id,
         )
         self.expire(request_id, reason=reason, by=by)
-
-    async def _row_is_pending(self, request_id: str) -> bool:
-        """Is the *stored* row still ``pending``? Unknown answers ``False`` (T914)."""
-        if self.get_question is None:
-            return False
-        try:
-            row = await self.get_question(request_id)
-        except Exception:  # noqa: BLE001 - an unreadable store is no licence to guess
-            log.warning("could not read question %s back", request_id, exc_info=True)
-            return False
-        return bool(row) and row.get("status") == "pending"
 
 
 def _question_row(request_id: str, pending: PendingQuestion) -> dict[str, Any]:
