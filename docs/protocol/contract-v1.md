@@ -2754,7 +2754,7 @@ echo = agent == ECHO_ENGINE or project_marker == ECHO_ENGINE
 if echo:
     core = self.registry.core_spec()
     if core is None:
-        raise EchoUnsupported(...)      # 501 echo_unsupported，绝不误写成默认 agent 的行
+        raise EchoUnsupported(...)  # 501 echo_unsupported，绝不误写成默认 agent 的行
     target = core.id
 ```
 
