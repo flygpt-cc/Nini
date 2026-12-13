@@ -2524,6 +2524,9 @@ CREATE TABLE guest_policy (
 - `pairing.json` / `guest-policy.json` 迁移：一个条目 → 一个 `未命名` 用户（**不编造**
   name/email/tags），全部成功后才把文件改名为 `*.migrated.<ts>`；失败或损坏 → warning +
   原文件原样保留 + 按空/默认继续（绝不半迁移）。
+- **与 §47 并存**：relay 一台机器同一时刻只有一张**活码**（再签新码会顶掉旧码）。名册允许
+  一个人持有多张码，是为了「不同时间接入的设备 / 历史归属 / 配额与人绑定」，**不是**为了
+  同时发放多张待用码；多端接入请按 §47.2（同一张多用途码，或 `?ct=` 重连）。
 - `NINI_E2E=off`（`persist=False`）：配对存储走内存库，**不写库、不迁移**。
 - `token_quota_in` / `token_quota_out` 本版**只存不执行**（扣减是后续任务）。
 
