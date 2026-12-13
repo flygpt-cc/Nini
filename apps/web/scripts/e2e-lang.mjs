@@ -7,17 +7,22 @@
  *
  * What must hold:
  *
- *   A. the top bar carries a `中文 / English` control next to the theme button,
- *      visible at 1360 with the full words;
- *   B. clicking `English` flips the *whole* tree in place (top bar, sidebar,
- *      composer, message role labels, theme button), writes
- *      localStorage['nini.web.lang'] and sets `<html lang="en">`;
+ *   A. 设置 → 外观 carries the `中文 / English` control **under the theme row**
+ *      (T822 ② / T762: 语言与主题一样，唯一的家在「外观」；顶栏不再有它们);
+ *   B. clicking `English` flips the *whole* tree in place (sidebar, composer,
+ *      message role labels, theme label), writes localStorage['nini.web.lang']
+ *      and sets `<html lang="en">`;
  *   C. clicking `中文` flips everything back, storage included;
  *   D. the choice survives a reload; `?lang=zh` wins over the stored choice;
  *   E. at 390px the control shrinks to `中 / EN`, keeps a 44px touch box, and
- *      the top bar does not overflow (status pill still visible);
+ *      the settings page does not scroll sideways;
  *   F. the switch also works in light and dark themes (and saves screenshots;
  *      Chinese/English × 1360/390 → images used in the report).
+ *
+ * The control moved twice: 5ea13c31 took theme/language out of the top bar, and
+ * T762 put them in the settings page's 外观 section. Every measurement below
+ * therefore happens **on `/settings?tab=appearance`**, which is the only place
+ * the control is mounted.
  *
  * Exit code 0 only when every check passes.
  */
@@ -68,18 +73,28 @@ const langBoxOf = `(() => {
   });
   return { w: r.width, h: r.height, right: r.right, inner: window.innerWidth, buttons };
 })()`;
-const pillBoxOf = `(() => {
-  const el = document.querySelector('.pill');
-  if (!el) return null;
-  const r = el.getBoundingClientRect();
-  return { w: r.width, h: r.height, right: r.right };
-})()`;
 
 async function waitConsole(page) {
-  const ok = await page.waitFor(`!!document.querySelector('.topbar .lang-picker')`, 20000);
-  if (!ok) throw new Error('控制台或语言切换没出现');
+  const ok = await page.waitFor(`!!document.querySelector('.topbar')`, 20000);
+  if (!ok) throw new Error('控制台没出现');
   await page.waitFor(`!!document.querySelector('.session-item')`, 15000);
   await page.waitFor(`!!document.querySelector('.msg-user')`, 15000);
+}
+
+/**
+ * 设置 → 外观. The language control lives here now (`LangToggle` is only rendered
+ * in `SettingsPage`'s appearance section), so every check that needs the buttons
+ * goes through this navigation — the console itself no longer carries them.
+ */
+async function openAppearance(page) {
+  await page.evaluate(`window.location.assign('/settings?mock=1&tab=appearance')`);
+  const ok = await page.waitFor(
+    `!!document.querySelector('[data-testid="settings-section-appearance"] .lang-picker')`,
+    20000,
+  );
+  if (!ok) throw new Error('设置页「外观」里的语言切换没出现');
+  await page.waitFor(`!!document.querySelector('.theme-toggle')`, 10000);
+  await sleep(150);
 }
 
 async function emulate(page, width, height, mobile) {
@@ -97,39 +112,6 @@ async function shoot(page, name) {
   const file = path.join(OUT, name);
   await writeFile(file, Buffer.from(data, 'base64'));
   log(`· 截图：${path.relative(WEB_DIR, file)}`);
-}
-
-/** Every copy surface we assert on, in one snapshot. */
-async function copySnapshot(page) {
-  return {
-    htmlLang: await page.evaluate(htmlLang),
-    stored: await page.evaluate(storedLang),
-    sessions: await page.evaluate(textOf('.session-head-title')),
-    composerLabel: await page.evaluate(
-      `document.querySelector('.composer')?.getAttribute('aria-label')`,
-    ),
-    sendLabel: await page.evaluate(
-      `document.querySelector('[data-composer-send]')?.getAttribute('aria-label')`,
-    ),
-    placeholder: await page.evaluate(
-      `document.querySelector('.composer textarea')?.getAttribute('placeholder')`,
-    ),
-    disconnect: await page.evaluate(textOf('.topbar-disconnect')),
-    themeLabel: await page.evaluate(textOf('.theme-toggle-label')),
-    userRole: await page.evaluate(
-      `(() => {
-        const rows = [...document.querySelectorAll('.msg-user')];
-        return {
-          rows: rows.length,
-          labels: rows.filter((row) => row.querySelector('.msg-role')).length,
-          assistantLabel: document.querySelector('.msg-assistant .msg-role')?.textContent ?? null,
-          copy: document.querySelector('.msg-user .msg-copy')?.textContent ?? null,
-        };
-      })()`,
-    ),
-    pressedZh: await page.evaluate(pressedOf('zh')),
-    pressedEn: await page.evaluate(pressedOf('en')),
-  };
 }
 
 const main = async () => {
@@ -161,46 +143,98 @@ const main = async () => {
     await page.evaluate(`localStorage.removeItem('nini.web.lang')`);
     await page.send('Page.navigate', { url: `${base}/?mock=1` });
     await waitConsole(page);
+    await openAppearance(page);
 
     const must = makeMust(runner, page.waitFor);
 
-    // ── A. 入口存在：主题按钮旁边、桌面显示完整词 ──────────────────────────
-    const zh = await copySnapshot(page);
+    /** Surfaces that only exist on the console (settings replaces the column). */
+    async function consoleSnapshot(url = `${base}/?mock=1`) {
+      await page.send('Page.navigate', { url });
+      await waitConsole(page);
+      return {
+        htmlLang: await page.evaluate(htmlLang),
+        stored: await page.evaluate(storedLang),
+        sessions: await page.evaluate(textOf('.session-head-title')),
+        composerLabel: await page.evaluate(
+          `document.querySelector('.composer')?.getAttribute('aria-label')`,
+        ),
+        sendLabel: await page.evaluate(
+          `document.querySelector('[data-composer-send]')?.getAttribute('aria-label')`,
+        ),
+        placeholder: await page.evaluate(
+          `document.querySelector('.composer textarea')?.getAttribute('placeholder')`,
+        ),
+        disconnect: await page.evaluate(textOf('.topbar-disconnect')),
+        userRole: await page.evaluate(
+          `(() => {
+            const rows = [...document.querySelectorAll('.msg-user')];
+            return {
+              rows: rows.length,
+              labels: rows.filter((row) => row.querySelector('.msg-role')).length,
+              assistantLabel: document.querySelector('.msg-assistant .msg-role')?.textContent ?? null,
+              copy: document.querySelector('.msg-user .msg-copy')?.textContent ?? null,
+            };
+          })()`,
+        ),
+      };
+    }
+
+    /** Surfaces of the settings 外观 section (theme label, pressed states). */
+    async function settingsSnapshot() {
+      return {
+        sessions: await page.evaluate(textOf('.session-head-title')),
+        disconnect: await page.evaluate(textOf('.topbar-disconnect')),
+        themeLabel: await page.evaluate(textOf('.theme-toggle-label')),
+        pressedZh: await page.evaluate(pressedOf('zh')),
+        pressedEn: await page.evaluate(pressedOf('en')),
+      };
+    }
+
+    // ── A. 入口存在：设置 → 外观的第二行（主题之下） ───────────────────────
+    const zhSettings = await settingsSnapshot();
     runner.check(
       '默认中文：<html lang="zh-CN">，没有写 localStorage',
-      zh.htmlLang === 'zh-CN' && zh.stored === null,
-      JSON.stringify(zh),
+      (await page.evaluate(htmlLang)) === 'zh-CN' && (await page.evaluate(storedLang)) === null,
+      JSON.stringify(zhSettings),
     );
+    const zhConsole = await consoleSnapshot();
+    await openAppearance(page);
     runner.check(
       '默认中文：侧栏「会话」/ 输入区 aria「输入区」/ 占位符中文 / 顶栏「断开」',
-      zh.sessions === '会话' &&
-        zh.composerLabel === '输入区' &&
-        zh.sendLabel === '发送' &&
-        (zh.placeholder ?? '').includes('问点什么') &&
-        zh.disconnect === '断开',
-      JSON.stringify(zh),
+      zhConsole.sessions === '会话' &&
+        zhConsole.composerLabel === '输入区' &&
+        zhConsole.sendLabel === '发送' &&
+        (zhConsole.placeholder ?? '').includes('问点什么') &&
+        zhConsole.disconnect === '断开',
+      JSON.stringify(zhConsole),
     );
     runner.check(
       '默认中文：语言按钮 aria-pressed 指向 中',
-      zh.pressedZh === 'true' && zh.pressedEn === 'false',
-      `zh=${zh.pressedZh} en=${zh.pressedEn}`,
+      zhSettings.pressedZh === 'true' && zhSettings.pressedEn === 'false',
+      `zh=${zhSettings.pressedZh} en=${zhSettings.pressedEn}`,
     );
 
     const desktopBox = await page.evaluate(langBoxOf);
-    const themeBox = await page.evaluate(`(() => {
-      const el = document.querySelector('.theme-toggle');
-      const r = el.getBoundingClientRect();
-      return { w: r.width, h: r.height, left: r.left, right: r.right };
-    })()`);
-    const adjacent = await page.evaluate(`(() => {
-      const lang = document.querySelector('.lang-picker').getBoundingClientRect();
-      const theme = document.querySelector('.theme-toggle').getBoundingClientRect();
-      return { gap: lang.left - theme.right, sameRow: Math.abs(lang.top - theme.top) < 8 };
+    // The two controls are two **rows** of the appearance section now, not two
+    // items in the top bar. The row order is the section's IA: 主题 then 语言.
+    const rows = await page.evaluate(`(() => {
+      const section = document.querySelector('[data-testid="settings-section-appearance"]');
+      return [...section.querySelectorAll('.settings-row')].map((row) => ({
+        theme: !!row.querySelector('.theme-toggle'),
+        lang: !!row.querySelector('.lang-picker'),
+        top: Math.round(row.getBoundingClientRect().top),
+      }));
     })()`);
     runner.check(
-      '≥1024：语言按钮在主题按钮右侧同一行（相邻）',
-      adjacent.sameRow && adjacent.gap >= 0 && adjacent.gap <= 16,
-      JSON.stringify(adjacent),
+      '外观段恰好两行：先主题、后语言（同一个家）',
+      rows.length === 2 && rows[0].theme && rows[1].lang && rows[0].top < rows[1].top,
+      JSON.stringify(rows),
+    );
+    runner.check(
+      '顶栏不再有语言 / 主题控件（它们唯一的家在设置 → 外观）',
+      (await page.evaluate(
+        `!document.querySelector('.topbar .lang-picker') && !document.querySelector('.topbar .theme-toggle')`,
+      )) === true,
     );
     runner.check(
       '≥1024：两段显示完整词「中文」「English」',
@@ -209,16 +243,13 @@ const main = async () => {
         desktopBox.buttons[1].text === 'English',
       JSON.stringify(desktopBox.buttons),
     );
-    runner.check(
-      '≥1024：语言按钮与主题按钮同高（28px 行内控件）',
-      Math.abs(desktopBox.h - themeBox.h) <= 2,
-      `lang=${desktopBox.h} theme=${themeBox.h}`,
-    );
 
     // ── B. 点 English：整棵树就地切换 ──────────────────────────────────────
     await page.evaluate(clickExpression('.lang-btn[data-lang-choice="en"]'));
     await must('点 English 后侧栏变 Sessions', textIs('.session-head-title', 'Sessions'), 4000);
-    const en = await copySnapshot(page);
+    const enSettings = await settingsSnapshot();
+    const en = await consoleSnapshot();
+    await openAppearance(page);
     runner.check(
       '切换后立即生效（无需刷新）：<html lang="en"> + localStorage=en',
       en.htmlLang === 'en' && en.stored === 'en',
@@ -231,8 +262,8 @@ const main = async () => {
         en.sendLabel === 'Send' &&
         (en.placeholder ?? '').startsWith('Ask anything') &&
         en.disconnect === 'Disconnect' &&
-        en.themeLabel === 'Follow system',
-      JSON.stringify(en),
+        enSettings.themeLabel === 'Follow system',
+      JSON.stringify({ ...en, themeLabel: enSettings.themeLabel }),
     );
     runner.check(
       '历史消息（memo 行）也跟着切：用户行无角色标签，复制按钮「复制」→「Copy」',
@@ -244,21 +275,23 @@ const main = async () => {
     );
     runner.check(
       '语言按钮 aria-pressed 指向 EN',
-      en.pressedZh === 'false' && en.pressedEn === 'true',
-      `zh=${en.pressedZh} en=${en.pressedEn}`,
+      enSettings.pressedZh === 'false' && enSettings.pressedEn === 'true',
+      `zh=${enSettings.pressedZh} en=${enSettings.pressedEn}`,
     );
 
     await shoot(page, 'lang-web-en-1360.png');
 
     // ── C. 点中文：切回去，storage 也跟着变 ────────────────────────────────
     await page.evaluate(clickExpression('.lang-btn[data-lang-choice="zh"]'));
-    const backZh = await copySnapshot(page);
+    const backSettings = await settingsSnapshot();
+    await must('点「中文」后侧栏回「会话」', textIs('.session-head-title', '会话'), 4000);
+    const backZh = {
+      ...(await page.evaluate(`({ htmlLang: document.documentElement.lang, stored: localStorage.getItem('nini.web.lang') })`)),
+      ...backSettings,
+    };
     runner.check(
       '点「中文」切回：<html lang="zh-CN">、storage=zh、侧栏回「会话」',
-      backZh.htmlLang === 'zh-CN' &&
-        backZh.stored === 'zh' &&
-        backZh.sessions === '会话' &&
-        backZh.composerLabel === '输入区',
+      backZh.htmlLang === 'zh-CN' && backZh.stored === 'zh' && backZh.sessions === '会话',
       JSON.stringify(backZh),
     );
 
@@ -266,7 +299,7 @@ const main = async () => {
     await page.evaluate(clickExpression('.lang-btn[data-lang-choice="en"]'));
     await page.send('Page.navigate', { url: `${base}/?mock=1` });
     await waitConsole(page);
-    const afterReload = await copySnapshot(page);
+    const afterReload = await consoleSnapshot();
     runner.check(
       '刷新后仍是英文（localStorage 优先）',
       afterReload.htmlLang === 'en' &&
@@ -275,15 +308,20 @@ const main = async () => {
       JSON.stringify(afterReload),
     );
 
-    await page.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
-    await waitConsole(page);
-    const queryZh = await copySnapshot(page);
+    const queryZh = await consoleSnapshot(`${base}/?mock=1&lang=zh`);
     runner.check(
       '?lang=zh 压过已存选择（URL > storage）',
       queryZh.htmlLang === 'zh-CN' && queryZh.sessions === '会话',
       JSON.stringify(queryZh),
     );
-    // 页面上的切换仍以点击为准：点了 EN 后 URL 里的 lang 不再压住运行时选择。
+    // The page-level switch still wins over a stale `?lang=`: click EN on the
+    // appearance section (carrying the same `?lang=zh` through the navigation, so
+    // the check is about the click, not about losing the query).
+    await page.evaluate(`window.location.assign('/settings?mock=1&tab=appearance&lang=zh')`);
+    await page.waitFor(
+      `!!document.querySelector('[data-testid="settings-section-appearance"] .lang-picker')`,
+      20000,
+    );
     await page.evaluate(clickExpression('.lang-btn[data-lang-choice="en"]'));
     await must('?lang=zh 页面上点 EN 仍能切', textIs('.session-head-title', 'Sessions'), 4000);
     await page.evaluate(clickExpression('.lang-btn[data-lang-choice="zh"]'));
@@ -293,8 +331,9 @@ const main = async () => {
     // ── F. 深浅主题下都能切换 ─────────────────────────────────────────────
     for (const theme of ['light', 'dark']) {
       await page.evaluate(`localStorage.setItem('nini.theme', ${JSON.stringify(theme)})`);
-      await page.send('Page.reload', {});
+      await page.send('Page.navigate', { url: `${base}/?mock=1` });
       await waitConsole(page);
+      await openAppearance(page);
       const applied = await page.evaluate(htmlLang);
       await page.evaluate(clickExpression('.lang-btn[data-lang-choice="en"]'));
       await must(`${theme} 主题下点 EN 切换`, textIs('.session-head-title', 'Sessions'), 4000);
@@ -322,10 +361,10 @@ const main = async () => {
     await sleep(250);
     await page.send('Page.reload', {});
     await waitConsole(page);
+    await openAppearance(page);
     await sleep(250);
 
     const phoneBox = await page.evaluate(langBoxOf);
-    const phonePill = await page.evaluate(pillBoxOf);
     const phoneOverflow = await page.evaluate(overflowOf);
     runner.check(
       '390 宽：语言按钮收缩为「中」「EN」两段',
@@ -340,14 +379,9 @@ const main = async () => {
       JSON.stringify(phoneBox),
     );
     runner.check(
-      '390 宽：顶栏不横向溢出',
-      phoneOverflow.doc <= phoneOverflow.inner + 1,
-      JSON.stringify(phoneOverflow),
-    );
-    runner.check(
-      '390 宽：状态胶囊仍在视口内（未被语言按钮挤出）',
-      Boolean(phonePill) && phonePill.right <= phoneOverflow.inner + 1 && phonePill.h >= 43.5,
-      JSON.stringify(phonePill),
+      '390 宽：外观段不横向溢出（控件都在视口内）',
+      phoneOverflow.doc <= phoneOverflow.inner + 1 && phoneBox.right <= phoneOverflow.inner + 1,
+      JSON.stringify({ ...phoneOverflow, right: phoneBox.right }),
     );
 
     await page.evaluate(clickExpression('.lang-btn[data-lang-choice="en"]'));
@@ -364,6 +398,7 @@ const main = async () => {
     await must('390 宽点中文切回', textIs('.session-head-title', '会话'), 4000);
     await sleep(250);
     await shoot(page, 'lang-web-zh-390.png');
+
 
     // ── 收尾：全程没有 i18n 缺键告警 ─────────────────────────────────────
     const warnings = await page.evaluate(`window.__i18nWarnings ?? []`);

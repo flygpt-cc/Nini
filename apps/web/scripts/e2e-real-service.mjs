@@ -302,29 +302,32 @@ async function sendPrompt(runner, page, text) {
   await evaluate(clickExpression('.composer-actions .btn.primary'));
 }
 
-async function approveWrite(runner, page, expectedFile) {
+/**
+ * A `write` inside the session's own tree is **auto-allowed by policy** since
+ * 2026-12-09 (`apps/nini-service/tests/test_permission_scope.py`: "Writing
+ * inside the session's own project tree is auto-allowed"), so there is no
+ * dialog to approve any more. What the console must show is the quiet
+ * auto-approval row, and the file must really land — both are asserted.
+ */
+async function expectPolicyAutoApprove(runner, page, tool) {
   const { evaluate, waitFor } = page;
-  const must = makeMust(runner, waitFor);
-  await must(
-    '收到 write 权限请求并弹窗',
-    `!!document.querySelector('.modal-actions .btn.primary')`,
+  await waitFor(
+    `!!document.querySelector('.policy-summary [data-policy-notice][data-tool="${tool}"]')`,
     25000,
   );
-  const modal = await evaluate(`document.querySelector('.modal')?.textContent || ''`);
-  runner.check('权限弹窗展示 write 工具', modal.includes('write'), modal.slice(0, 160));
-  await evaluate(clickExpression('.modal-actions .btn.primary'));
-  await must('点「允许」后弹窗关闭', `!document.querySelector('.modal-backdrop')`, 15000);
-  await must(
-    'toast 标注审批人 web（by=web 来自真实 service）',
-    `document.querySelector('.toasts')?.textContent.includes('web 允许') === true`,
-    15000,
+  const notice = await evaluate(`(() => {
+    const el = document.querySelector('.policy-summary [data-policy-notice][data-tool="${tool}"]');
+    return el ? { tool: el.getAttribute('data-tool'), scope: el.getAttribute('data-scope'), count: el.getAttribute('data-count'), text: el.textContent } : null;
+  })()`);
+  runner.check(
+    `「${tool}」按策略自动放行并记在回合摘要里（无弹窗）`,
+    Boolean(notice) && notice.count === '1' && /自动放行|Auto-allowed/.test(notice.text),
+    JSON.stringify(notice),
   );
-  await must(
-    '工具卡片渲染为已执行',
-    `document.querySelector('.tool .tool-status')?.textContent.match(/完成|已执行|completed/) !== null`,
-    20000,
+  runner.check(
+    '没有任何审批弹窗出现（工作区内写不再询问）',
+    (await evaluate(`!document.querySelector('.modal-backdrop')`)) === true,
   );
-  runner.check('权限请求针对的是 write 工具', modal.includes('write'), expectedFile);
 }
 
 // ---------------------------------------------------------------------------
@@ -349,9 +352,41 @@ async function runDirectScenario({ runner, cdp, page, service, workspace }) {
     info.body?.runtime === 'nini_core',
     info.body?.runtime,
   );
+  // T818 + 5ea13c31: the model control left the top bar for the bar under the
+  // composer, and it exists only on a **nini-engine** conversation — the daemon
+  // opens a 访客区 **echo** session on first connect, where the bar is hidden on
+  // purpose. So the model assertions run after a real nini session is created
+  // (below), not right after the handshake.
   runner.check(
-    '顶栏模型按钮显示 service 报告的模型',
-    (await evaluate(`document.querySelector('.model-trigger-name')?.textContent`)) === 'nini-e2e',
+    'echo 演示会话里没有模型控件（T818 三态：echo 不显示）',
+    (await evaluate(`!document.querySelector('[data-context="model"]')`)) === true,
+  );
+  runner.check(
+    '直连模式没有中继标记',
+    (await evaluate(`!document.querySelector('.badge-relay')`)) === true,
+  );
+
+  // -- create session + streamed reply ------------------------------------
+  await createSession(runner, page, 'web real e2e');
+
+  // The console shows the daemon's workspace: the file panel's root row is the
+  // workspace directory (the full path is not printed anywhere any more — the
+  // top bar carries the session title, not the path).
+  const wsName = path.basename(workspace);
+  runner.check(
+    `文件面板的根就是 service 的 workspace（${wsName}）`,
+    (await evaluate(`document.body.textContent.includes(${JSON.stringify(wsName)})`)) === true,
+  );
+  runner.check(
+    'workspace 里的真实文件出现在文件面板',
+    (await waitFor(`document.body.textContent.includes('hello.txt')`, 15000)) === true,
+  );
+
+  // A nini-engine conversation is what mounts the model picker (T818); it is
+  // the only path to the provider panel, so it is exercised here.
+  await must(
+    '新建会话的模型 chip 显示 service 报告的模型（nini-e2e）',
+    `document.querySelector('.model-trigger-name')?.textContent === 'nini-e2e'`,
   );
   await evaluate(clickExpression('.model-trigger'));
   await must('模型面板打开', `!!document.querySelector('.model-pop')`);
@@ -367,17 +402,7 @@ async function runDirectScenario({ runner, cdp, page, service, workspace }) {
   );
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
   await must('Esc 关闭模型面板', `!document.querySelector('.model-pop')`);
-  runner.check(
-    '顶栏显示真实 workspace',
-    (await evaluate(`document.body.textContent.includes(${JSON.stringify(workspace)})`)) === true,
-  );
-  runner.check(
-    '直连模式没有中继标记',
-    (await evaluate(`!document.querySelector('.badge-relay')`)) === true,
-  );
 
-  // -- create session + streamed reply ------------------------------------
-  await createSession(runner, page, 'web real e2e');
   const sessions = await httpJson(`${service.base}/api/sessions?limit=50`, {
     headers: { Authorization: `Bearer ${service.token}` },
   });
@@ -396,7 +421,7 @@ async function runDirectScenario({ runner, cdp, page, service, workspace }) {
 
   // -- permission + write tool -------------------------------------------
   await sendPrompt(runner, page, 'please write the web e2e file');
-  await approveWrite(runner, page, WRITE_PATH);
+  await expectPolicyAutoApprove(runner, page, 'write');
   const written = path.join(workspace, WRITE_PATH);
   const writtenOk = await waitUntil(async () => {
     const text = await readFile(written, 'utf8').catch(() => null);
@@ -425,17 +450,25 @@ async function runDirectScenario({ runner, cdp, page, service, workspace }) {
     return true;
   })()`);
   runner.check('文件树可以打开 hello.txt', Boolean(opened));
+  // Clicking a tree row opens the read-only **preview dialog**
+  // (`FilePreviewDialog`, `data-testid="file-preview"`); the `.file-preview`
+  // <pre> inside the side panel is the in-panel preview tab, which the dialog's
+  // 编辑 button switches to.
   await must(
-    '文件预览加载真实内容',
-    `document.querySelector('.file-preview')?.textContent.includes('hello from the web real-chain e2e') === true`,
+    '预览对话框加载真实内容',
+    `document.querySelector('[data-testid="file-preview"] pre')?.textContent.includes('hello from the web real-chain e2e') === true`,
     15000,
   );
+  await evaluate(`document.querySelector('[data-testid="file-preview-edit"]')?.click()`);
+  // The dialog's 编辑 closes it and selects the file **in the side panel**; the
+  // panel then opens on its 预览 tab, so the edit tab is one click away.
   await evaluate(`(() => {
     const tab = [...document.querySelectorAll('.file-tabs .tab')].find((el) => el.textContent.trim() === '编辑');
     if (!tab) return false;
     tab.click();
     return true;
   })()`);
+  await must('点「编辑」后进入面板编辑页', `!!document.querySelector('.file-textarea')`, 15000);
   await must('编辑页可输入', `!!document.querySelector('.file-textarea')`);
   await evaluate(setterExpression('.file-textarea', 'edited by the real web e2e\n'));
   await must(
@@ -451,8 +484,10 @@ async function runDirectScenario({ runner, cdp, page, service, workspace }) {
   runner.check('编辑内容真的写回磁盘（PUT /api/files/content）', Boolean(saved));
 
   // -- terminal (real PTY over /api/pty/{id}) ------------------------------
+  // The 文件/终端 tabs moved into the conversation head (`ChatView`, the global
+  // top bar no longer offers them); `.seg-btn` is the host/client switch now.
   await evaluate(`(() => {
-    const btn = [...document.querySelectorAll('.seg-btn')].find((el) => el.textContent.includes('终端'));
+    const btn = document.querySelector('.chat-panel-tab[data-panel-tab="terminal"]');
     if (!btn) return false;
     btn.click();
     return true;
@@ -497,7 +532,7 @@ async function runDirectScenario({ runner, cdp, page, service, workspace }) {
   runner.check('lastSeq 已推进', /\d/.test(String(lastSeq)), String(lastSeq));
 }
 
-async function runRelayScenario({ runner, page, service }) {
+async function runRelayScenario({ runner, page, service, relayWorkspace }) {
   const { evaluate, waitFor } = page;
   const must = makeMust(runner, waitFor);
 
@@ -520,6 +555,10 @@ async function runRelayScenario({ runner, page, service }) {
     sessions.body?.items?.some((item) => item.title === 'web relay e2e'),
     sessions.body,
   );
+  // A guest-created conversation lands in the shared echo bucket (§43/T803),
+  // so its `cwd` — not the host's workspace — is where a guest's tools run.
+  const guestSession = (sessions.body?.items ?? []).find((item) => item.title === 'web relay e2e');
+  const guestCwd = guestSession?.cwd ?? '';
 
   await sendPrompt(runner, page, 'say hello through the relay');
   await must(
@@ -529,21 +568,32 @@ async function runRelayScenario({ runner, page, service }) {
   );
 
   await sendPrompt(runner, page, 'please write the relay file');
-  await approveWrite(runner, page, WRITE_PATH);
+  await expectPolicyAutoApprove(runner, page, 'write');
   const written = await waitUntil(async () => {
-    const response = await httpJson(`${service.base}/api/files/content?path=${WRITE_PATH}`, {
-      headers: { Authorization: `Bearer ${service.token}` },
-    });
-    return response.status === 200 && response.body?.content === WRITE_BODY;
+    if (!guestCwd) return false;
+    const text = await readFile(path.join(guestCwd, WRITE_PATH), 'utf8').catch(() => null);
+    return text === WRITE_BODY;
   }, 20000);
-  runner.check('中继审批通过后工具真的写了文件', Boolean(written));
+  runner.check(
+    '中继：按策略放行的 write 真的写了文件（落在访客会话自己的目录）',
+    Boolean(written),
+    `cwd=${guestCwd}`,
+  );
+
+  // The other half of §43: a guest's write must **not** reach the host's tree.
+  const hostCopy = await readFile(path.join(relayWorkspace, WRITE_PATH), 'utf8').catch(() => null);
+  runner.check(
+    '访客的 write 没有落到主机工作区（同一文件仍是原来那句）',
+    hostCopy !== WRITE_BODY,
+    `host=${JSON.stringify(hostCopy)}`,
+  );
 
   const files = await httpJson(`${service.base}/api/files/tree?path=.&depth=1`, {
     headers: { Authorization: `Bearer ${service.token}` },
   });
   runner.check(
-    'service 的文件树能看到新文件',
-    Boolean(files.body?.children?.some((node) => node.name === WRITE_PATH)),
+    'service 的文件树（主机视角）仍只列主机工作区',
+    Array.isArray(files.body?.children) && !files.body.children.some((node) => node.name === WRITE_PATH),
     files.body,
   );
 
@@ -689,10 +739,42 @@ async function main() {
       pairing.body,
     );
 
+    // §43 guest policy: a paired visitor may **read** by default but not create
+    // a conversation (`sessions.create` is deny in `guest_policy.DEFAULT_ALLOW`).
+    // The console's own refusal says what to do — 「请主机在访客权限里开启」 — so
+    // this is the host doing exactly that: one template bit on the person who
+    // holds this pairing code. Without it the relay leg can only read.
+    const codes = await httpJson(`${state.relayService.base}/api/guest/codes`, {
+      headers: { Authorization: `Bearer ${state.relayService.token}` },
+    });
+    const codeRow =
+      (codes.body?.items ?? []).find((row) => row.id === pairing.body?.id) ??
+      (codes.body?.items ?? []).at(-1);
+    const granted = codeRow
+      ? await httpJson(`${state.relayService.base}/api/guest/users/${codeRow.user_id}/template`, {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: `Bearer ${state.relayService.token}`,
+          },
+          body: JSON.stringify({ 'sessions.create': 'allow' }),
+        })
+      : { status: 0, body: null };
+    runner.check(
+      '主机给配对的访客开了 sessions.create（§43 默认 deny）',
+      granted.status === 200 && granted.body?.effective?.['sessions.create'] === 'allow',
+      JSON.stringify({ status: granted.status, body: granted.body, codes: codes.body }),
+    );
+
     const relayPage = await openPage(state.cdp, `${webBase}/connect`);
     try {
       await connectRelay(runner, relayPage, relayWs, String(pairing.body?.code ?? ''));
-      await runRelayScenario({ runner, page: relayPage, service: state.relayService });
+      await runRelayScenario({
+        runner,
+        page: relayPage,
+        service: state.relayService,
+        relayWorkspace: relayWsDir,
+      });
     } catch (error) {
       await captureFailure(state.cdp, relayPage.sessionId);
       if (!(error instanceof Error && /step failed/.test(error.message))) {

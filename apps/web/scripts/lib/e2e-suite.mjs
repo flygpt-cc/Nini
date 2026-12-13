@@ -11,7 +11,9 @@
  * cards that leaned on them (T762 / T1045 / T1053 / T1056 / T1078 …) were
  * therefore only ever proven by a human running them by hand, on the day they
  * were written — and they rotted exactly as expected: on 03c13fed, 15 of the 43
- * are red (`e2e-upload` itself had been red since T1056, see the table below).
+ * were red (`e2e-upload` itself had been red since T1056, see the table below).
+ * T1099 triaged that 15: 10 were assertion drift (now `pr`), 1 was a flaky mock
+ * (`flaky`), and 4 are confirmed product bugs (`red`, one card each).
  *
  * Same failure shape as T976 ("green because it never ran"), so the same fix
  * shape: a declared list, a hard failure when the list and the disk disagree,
@@ -39,11 +41,11 @@
  *           rate + the assertion that flips are in the note). NOT in CI: a job
  *           that goes red 1 run in 9 teaches people to re-run it, and after that
  *           it is not a gate any more. Stabilising the script moves it to `pr`.
- *   red     red on main at the commit this table was measured (03c13fed). NOT
- *           run by CI: a permanently red job is noise, and noise is how the
- *           whole suite got ignored in the first place. Each entry carries the
- *           failing assertion and the date; fixing it means moving the line
- *           into `pr` (or `main`) in the same commit.
+ *   red     a **confirmed product bug**, not assertion drift, measured at
+ *           6c641f89 by T1099. NOT run by CI: a permanently red job is noise,
+ *           and noise is how the whole suite got ignored in the first place.
+ *           Each entry names its card; fixing the product (not the assertion)
+ *           is what moves the line into `pr` (or `main`).
  *
  * Adding a script? `--check-coverage` (run by CI before the tests) fails while
  * any `e2e-*.mjs` / `*.e2e.mjs` in the directory is in none of these lists, so
@@ -113,6 +115,15 @@ const PR = [
   'e2e-running-motion.mjs', // computed breathing animation; 2.7s
   'narrow-session-footer.e2e.mjs', // T708 footer hidden ≤900px; 6.0s
   'narrow-shell.e2e.mjs', // T661 two-screen narrow shell; 6.3s
+  // T1099 triage — these ten were red on 03c13fed and are now green on main
+  // (both macOS and the Ubuntu Node 22 runner). See
+  // `~/aitest/reports/20261214-t1099-e2e-red-triage.md`.
+  'e2e-context-bar.mjs', // T818 context chips (project/agent/model); 4s
+  'e2e-drawer.mjs', // sidebar drawer geometry incl. footer; 8s
+  'e2e-composer-commands.mjs', // slash menu now 13 (/consolelog); 5s
+  'e2e-composer-safe-area.mjs', // gapAboveDock / dock==tabs / 34px inset; 4s
+  'e2e-lang.mjs', // language switch lives in 设置 → 外观; 6s
+  'e2e-direct-web.mjs', // direct + mock handshake, context-bar model switch; 4s
 ];
 
 /**
@@ -124,6 +135,11 @@ const MAIN = [
   'e2e-permission-scope-real.mjs', // real nini_service + real bash tool (venv); 2.3s
   'e2e-head-turn-status.mjs', // vite dev (window.__nini.store); 3.8s
   'e2e-local-state.mjs', // vite dev + fake local-read provider; 5.9s
+  // T1099 — green, but the bill a PR should not pay: `.venv`/`uv` or > 35 s.
+  'e2e-real-service.mjs', // real nini_service (uv + .venv); ~40s
+  'e2e-scroll.mjs', // real nini_service, 665 messages (uv + .venv); ~30s
+  'e2e-relay-web.mjs', // spawns `uv run nini-relay` (relay leg); ~35s
+  'e2e-stream-stability.mjs', // fake service, but a 54 s soak; 54s
 ];
 
 /**
@@ -134,12 +150,20 @@ const MAIN = [
 const MANUAL = [];
 
 /**
- * red — red at 03c13fed, excluded from CI until someone fixes the assertion.
- * `--list` prints the reason; the report
- * (`~/aitest/reports/20261214-t1092-e2e-in-ci.md`) has the full first-failure
- * text. Not a junkyard: each line is one known product/assertion drift.
+ * red — confirmed product bugs at 6c641f89 (T1099 triage), excluded from CI
+ * until the **product** is fixed. `--list` prints the reason; the report
+ * (`~/aitest/reports/20261214-t1099-e2e-red-triage.md`) has the reproduction and
+ * the card id. Not a junkyard: each line is a real defect, not a drifted
+ * assertion — do not "fix" one by loosening it.
  */
 const FLAKY = {
+  'e2e-federated-open.mjs':
+    'T1099: 2 green / 1 red in 3 local runs on this commit, and 0/3 on 03c13fed — ' +
+    'the flip is always 『T731 (b) 打开的是 B 的标题，A 的正文不在页面上』. Two ' +
+    'hosts answer on loopback; when B’s federated row is opened before its body ' +
+    'frame lands, the panel keeps A’s body. Product path is covered elsewhere ' +
+    '(T686 legs are 5/5 green); this one needs its mock ordering stabilised before ' +
+    'it can rejoin `pr`.',
   'e2e-pin.mjs':
     '1 red in 9 local runs (2 of the runs were green 5/5 in a row): ' +
     '『390 置顶失败回滚并提示（无置顶组、8 条不变）』 saw rolledBack=true but the ' +
@@ -149,24 +173,16 @@ const FLAKY = {
 };
 
 const RED = {
-  'e2e-composer-commands.mjs':
-    'command menu lists 13 (/consolelog added), script pins 12; /model no longer opens .model-pop',
-  'e2e-composer-safe-area.mjs':
-    '390/430 composer gap 68px (script wants 12–24px) and drawer padding-bottom 0px',
-  'e2e-context-bar.mjs': 'project chip / model chip left the top bar; selector finds nothing',
-  'e2e-direct-web.mjs':
-    'top bar model trigger + .model-pop groups gone (same drift as context-bar)',
-  'e2e-drawer.mjs': '1 of 54: 390 footer/list-bottom geometry (candidate flake, see report)',
-  'e2e-federated-open.mjs': 'T731 (b): opening B’s row does not show B’s body',
-  'e2e-lang.mjs': 'language control not found in the top bar',
-  'e2e-provider-setup.mjs': '`.model-trigger-name` never gets text (real service, echo demo)',
-  'e2e-real-service.mjs': 'real chain red — see log; first failure in the direct-mode leg',
-  'e2e-relay-web.mjs': 'relay mode red — see log; pairing/frame leg',
-  'e2e-request-hygiene.mjs': 'request counts drift from the pinned 1×/0× numbers',
-  'e2e-scroll.mjs': 'real-service leg (665 messages) red — open time / page numbers',
-  'e2e-skills-menu.mjs': '`@` panel Skills group assertions drifted',
-  'e2e-stream-stability.mjs': 'soak run red (500-delta burst / backlog resync)',
-  'e2e-theme.mjs': 'theme button/labels drifted; reload persistence assertion',
+  // T1099 — confirmed product bugs, each with a card. Scripts stay red on purpose;
+  // see the per-script header for the card id and the root cause.
+  'e2e-provider-setup.mjs':
+    'echo demo reports modelControlMode=hidden and ModelPicker is the only ProviderDialog entry → no reachable setup; card …-52ae75',
+  'e2e-request-hygiene.mjs':
+    'foreground resume does 4 reads (resume + onHello both refresh) where 2 are promised; card …-6e9e66',
+  'e2e-skills-menu.mjs':
+    'IME commit of `@` never re-opens the panel (finishComposition → text:null → early return); card …-32a404',
+  'e2e-theme.mjs':
+    '390 px 外观 menu hangs 124 px off the left edge; ThemeToggle menu has no UI entry; card …-f56591',
 };
 
 const TIERS = { pr: PR, main: MAIN, manual: MANUAL };

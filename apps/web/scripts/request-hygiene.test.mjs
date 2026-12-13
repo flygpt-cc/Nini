@@ -4,6 +4,11 @@
  *
  *   node apps/web/scripts/request-hygiene.test.mjs
  *
+ * NOT the browser E2E of the same name (T1092): `e2e-request-hygiene.mjs` drives
+ * headless Chrome against a fake/real service and counts the requests on the
+ * wire; this file only exercises the store's `connectLive` / hydrate bookkeeping
+ * in node. Green here does **not** mean the E2E is green, and vice versa.
+ *
  * What this pins, at the store level:
  *
  *   1. `connectLive` is idempotent under the StrictMode double effect: two

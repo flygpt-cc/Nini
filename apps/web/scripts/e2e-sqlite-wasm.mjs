@@ -98,8 +98,19 @@ async function startServer({ distDir }) {
 /** Navigate, wait for `window.__sqliteWasmSmoke`, and hand back the report. */
 async function runPage(page, url, timeout = 60000) {
   await page.send('Page.navigate', { url });
+  // The predicate must not be satisfiable by "the element is not in the DOM yet":
+  // `document.querySelector('#out')?.textContent !== 'booting…'` is **true** while
+  // the document is still empty (`undefined !== 'booting…'`), so a slower first
+  // paint (a cold CI runner) made the wait resolve immediately and the script read
+  // `#out` before the page had even parsed — reported as
+  // 「只留下了：booting…」 in 2.7 s (GitHub run 49144715813). Wait for the
+  // result, or for `#out` to *exist* and have moved off the boot placeholder.
   const ready = await page.waitFor(
-    `!!window.__sqliteWasmSmoke || document.querySelector('#out')?.textContent !== 'booting…'`,
+    `(() => {
+      if (window.__sqliteWasmSmoke) return true;
+      const out = document.querySelector('#out');
+      return Boolean(out) && out.textContent !== 'booting…';
+    })()`,
     timeout,
   );
   if (!ready) throw new Error(`页面在 ${timeout}ms 内没有给出结果：${url}`);

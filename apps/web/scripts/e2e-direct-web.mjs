@@ -59,7 +59,10 @@ const SESSION = {
   id: SESSION_ID,
   title: 'Direct demo session',
   cwd: '/tmp/nini-direct',
-  model: 'nini-direct',
+  // A nini-engine session (no `agent`, has a `model`) → the context bar shows
+  // the picker; `shortName` is the last path segment, so the trigger reads
+  // `deepseek-flash` (matches `/api/info.model`).
+  model: 'deepseek-mainland/deepseek-flash',
   status: 'idle',
   created_at: '2026-12-02T00:00:00.000Z',
   updated_at: '2026-12-02T00:00:00.000Z',
@@ -129,7 +132,12 @@ class FakeDirectService {
         version: '0.1.0-direct',
         protocol: 1,
         workspace: '/tmp/nini-direct',
-        capabilities: ['files', 'pty', 'providers'],
+        // T1099: the model control moved out of the top bar into the context
+        // bar (below the composer) and only mounts for a nini-engine session
+        // that declares `sessions.model`; the project chip needs both
+        // `projects.list` (the label) and `projects.select` (the chip). Without
+        // these the console renders exactly as before but hides both controls.
+        capabilities: ['files', 'pty', 'providers', 'sessions.model', 'projects.list', 'projects.select'],
         model: modelId,
         model_source: 'file',
         provider_id: providerId,
@@ -171,6 +179,19 @@ class FakeDirectService {
         model_source: 'file',
         provider_id: provider.id,
       });
+      return true;
+    }
+    // §35.5: the open conversation switches its model with
+    // `PATCH /api/sessions/{id}`; the acknowledgement is the session dump.
+    if (req.method === 'PATCH' && pathname === `/api/sessions/${SESSION_ID}`) {
+      const ref = String(body?.model ?? '').trim();
+      if (!MODEL_CATALOGUE.some((item) => ref.startsWith(`${item.id}/`))) {
+        this.json(res, 422, { code: 'model_not_found', message: `no model for ${ref}` });
+        return true;
+      }
+      this.modelRef = ref;
+      SESSION.model = ref;
+      this.json(res, 200, { session: { ...SESSION, updated_at: new Date().toISOString() } });
       return true;
     }
     if (req.method === 'GET' && pathname === '/api/sessions') {
@@ -399,9 +420,16 @@ async function runDirectScenario({ runner, page, service, webBase }) {
   await evaluate(clickExpression('button[type="submit"]'));
 
   await must('直连握手后进入控制台', `!!document.querySelector('.topbar')`, 20000);
+  // The workspace is no longer echoed in the top bar: the open session names it
+  // in the context bar's project chip (`nini-direct` = basename of the session
+  // cwd, which the file panel uses as its tree root).
+  const projectChip = await evaluate(
+    `document.querySelector('[data-testid="context-project"]')?.textContent ?? ''`,
+  );
   runner.check(
-    '顶栏显示服务端 workspace',
-    (await evaluate(`document.body.textContent.includes('/tmp/nini-direct')`)) === true,
+    '上下文栏项目 chip 显示服务端 workspace（nini-direct）',
+    projectChip.includes('nini-direct'),
+    JSON.stringify(projectChip),
   );
   const triggerLabel = await evaluate(`document.querySelector('.model-trigger-name')?.textContent`);
   runner.check('顶栏模型按钮显示当前模型', triggerLabel === 'deepseek-flash', String(triggerLabel));
@@ -426,9 +454,9 @@ async function runDirectScenario({ runner, page, service, webBase }) {
     10000,
   );
   runner.check(
-    '切换走 PUT /api/providers/default',
+    '切换走 PATCH /api/sessions/{id}（会话级，§35.5）',
     service.requests.some(
-      (item) => item.method === 'PUT' && item.path === '/api/providers/default',
+      (item) => item.method === 'PATCH' && item.path === `/api/sessions/${SESSION_ID}`,
     ),
   );
   await evaluate(clickExpression('.model-trigger'));
@@ -462,11 +490,20 @@ async function runDirectScenario({ runner, page, service, webBase }) {
     'prompt 经 REST 发出并渲染用户消息',
     `document.body.textContent.includes('请删除 /tmp/nini-direct')`,
   );
+  // The user row paints optimistically, so `requests` can lag the render by a
+  // tick: converge (bounded) on the POST actually being on the wire, then assert
+  // with the request log as evidence.
+  let promptPosted = false;
+  for (let attempt = 0; attempt < 80 && !promptPosted; attempt += 1) {
+    promptPosted = service.requests.some(
+      (item) => item.method === 'POST' && item.path === `/api/sessions/${SESSION_ID}/prompt`,
+    );
+    if (!promptPosted) await sleep(25);
+  }
   runner.check(
     'prompt 以 REST POST 发出',
-    service.requests.some(
-      (item) => item.method === 'POST' && item.path === `/api/sessions/${SESSION_ID}/prompt`,
-    ),
+    promptPosted,
+    JSON.stringify(service.requests.slice(-8).map((item) => `${item.method} ${item.path}`)),
   );
 
   await must('收到权限请求并弹窗', `!!document.querySelector('.modal-actions .btn.primary')`);

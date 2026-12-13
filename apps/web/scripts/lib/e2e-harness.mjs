@@ -53,11 +53,27 @@ export function createRunner() {
       log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? `  — ${detail}` : ''}`);
       return ok;
     },
+    /**
+     * A check that **cannot be observed on this browser** — never a "pass".
+     *
+     * Use it only when the platform genuinely lacks the capability the assertion
+     * needs (e.g. headless Linux Chromium reports `(hover: none)` and this CDP
+     * version cannot forge a mouse modality, so mouse-hover behaviour is simply
+     * not observable there). The line prints `SKIP` with the reason, it counts
+     * toward no pass, and it never fails the run. A real regression on a capable
+     * browser still fails — the assertion itself is unchanged.
+     */
+    skip(name, reason) {
+      results.push({ name, ok: true, skipped: true, detail: reason });
+      log(`SKIP  ${name}${reason ? `  — ${reason}` : ''}`);
+      return true;
+    },
     summary(label) {
-      const passed = results.filter((item) => item.ok).length;
-      const failed = results.length - passed;
+      const skipped = results.filter((item) => item.skipped).length;
+      const passed = results.filter((item) => item.ok && !item.skipped).length;
+      const failed = results.length - passed - skipped;
       log('');
-      log(`${label}: ${passed} passed, ${failed} failed, ${results.length} total`);
+      log(`${label}: ${passed} passed, ${failed} failed, ${skipped} skipped, ${results.length} total`);
       if (failed > 0) {
         for (const item of results.filter((entry) => !entry.ok)) {
           log(`  FAILED: ${item.name}${item.detail ? ` — ${item.detail}` : ''}`);

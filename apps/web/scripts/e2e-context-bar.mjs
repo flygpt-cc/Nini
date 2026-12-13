@@ -97,7 +97,18 @@ class FakeService {
         version: '0.1.0',
         protocol: 1,
         workspace: '/w/nini',
-        capabilities: ['files', 'providers', 'sessions.model', 'projects.list', 'agents.multi'],
+        // T818: naming a project is `projects.select`, not `projects.list` — a
+        // daemon that only lists project rows shows no project chip at all
+        // (`lib/projects.ts#canSelectProject`). The fixture used to advertise
+        // only `projects.list`, which is why the chip silently disappeared.
+        capabilities: [
+          'files',
+          'providers',
+          'sessions.model',
+          'projects.list',
+          'projects.select',
+          'agents.multi',
+        ],
         model: 'alpha/alpha-1',
         model_source: 'file',
         provider_id: 'alpha',
@@ -425,7 +436,15 @@ async function main() {
       chips.agent === 'Claude Code',
       String(chips.agent),
     );
-    runner.check('B. 模型 chip 是 alpha-1', chips.model === 'alpha-1', String(chips.model));
+    // T818: this row is bound to an **external** agent (`agent: 'claude'`), and an
+    // external agent owns its model — the chip is the read-only line
+    // 「模型 · 由该 agent 自己管理」, never a picker (`lib/engine.ts#modelControlMode`).
+    // Pinned in full, so "the model name is shown" stays a real assertion.
+    runner.check(
+      'B. 模型 chip 是「alpha-1 · 模型由该 agent 自己管理」（外部 agent 只读）',
+      chips.model === 'alpha-1 · 模型由该 agent 自己管理',
+      String(chips.model),
+    );
     await shoot(page, 'context-bar-desktop.png');
 
     // C. pick → confirm dialog → cancel sends nothing.

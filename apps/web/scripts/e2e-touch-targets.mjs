@@ -67,7 +67,14 @@ const OUT = screenshots(WEB_DIR);
 const HIT = 44;
 const SEND_VISUAL = 32;
 const COPY_PILL = { w: 38, h: 19 };
-const PLUS_GLYPH = { w: 10, h: 15 };
+/**
+ * The narrow-screen `＋` is a **15px/700 glyph with `line-height: 1`** — its
+ * *typography*, not its ink box. The ink **width** of `＋` is the font's advance
+ * (≈10px on macOS, ≈12.6px on a Linux CJK fallback), so pinning a width here
+ * would pin one platform's font metrics and go red on the other. Height and the
+ * declared type are what the design actually fixes.
+ */
+const PLUS_GLYPH = { fontSize: '15px', fontWeight: 700, height: 15, maxWidth: 20 };
 const TOLERANCE = 0.5;
 
 const PHONES = [
@@ -135,6 +142,16 @@ const MEASURE = `(() => {
       head: box(copy && copy.closest('.msg-head')),
       punch: punch(copy) },
     attach: { hit: box(attach), visual: box(attach && attach.querySelector('.composer-attach-plus')),
+      plus: (() => {
+        const el = attach && attach.querySelector('.composer-attach-plus');
+        if (!el) return null;
+        const style = getComputedStyle(el);
+        return {
+          fontSize: style.fontSize,
+          fontWeight: Number(style.fontWeight) || 0,
+          lineHeight: style.lineHeight,
+        };
+      })(),
       // 宽屏胶囊是 ::after 画的（44 盒里的 32 高胶囊）；窄屏 content: none。
       ring: attachRing
         ? { w: attachRing.width, h: attachRing.height, content: attachRing.content }
@@ -326,12 +343,17 @@ function checkTargets(runner, label, m, layout = { plus: 'glyph' }) {
       JSON.stringify(m.attach.ring),
     );
   } else {
+    // 断言**排版参数 + 行盒高度**，不量字形墨迹宽度：`＋` 的 advance 由字体决定
+    // （macOS ≈10px、Linux CJK fallback ≈12.6px），量它等于把某一端的字体度量钉进
+    // 断言。`line-height: 1` 让高度正好等于 font-size，字体无关；宽度只做上界。
     runner.check(
-      `${label}「＋」字形视觉仍是 10×15（没把图标画大）`,
+      `${label}「＋」视觉仍是 15px/700 的字形，行盒 15 高（没把图标画大）`,
       Boolean(m.attach.visual) &&
-        near(m.attach.visual.w, PLUS_GLYPH.w) &&
-        near(m.attach.visual.h, PLUS_GLYPH.h),
-      size(m.attach.visual),
+        m.attach.plus?.fontSize === PLUS_GLYPH.fontSize &&
+        m.attach.plus?.fontWeight === PLUS_GLYPH.fontWeight &&
+        near(m.attach.visual.h, PLUS_GLYPH.height) &&
+        m.attach.visual.w <= PLUS_GLYPH.maxWidth,
+      JSON.stringify({ visual: m.attach.visual, type: m.attach.plus }),
     );
   }
   runner.check(
