@@ -178,12 +178,14 @@ The daemon dials **out** to `nini-relay`, so users behind NAT are reachable.
   `{enabled,connected,relay_url,machine_id,paired_clients,pairings,source,default_url}`
   (`source` = `default|env|file|off`, `pairings` = how many codes work right
   now) and `/api/info` embeds the same block.
-- **Pairing administration (contract §49, T799)**: `GET /api/relay/pairings`
-  lists every code (`id` = digest, `pairing_id` = stable uuid, `label`,
+- **Pairing administration (contract §49, T799 / T866)**: `GET /api/relay/pairings`
+  lists every code (`pairing_id` = stable uuid, `label`,
   `created_at`/`expires_at`/`revoked_at`, the owning user) ordered by expiry
-  with revoked rows last; `DELETE /api/relay/pairings/{id}` stamps
-  `revoked_at` (idempotent, `{revoked:false}` for an unknown id) and
-  `POST /api/relay/pairings/revoke-all` kills them all in one transaction.
+  with revoked rows last — never the sha256 digest (a 50-bit code makes the
+  digest a plaintext); `DELETE /api/relay/pairings/{pairing_id}` stamps
+  `revoked_at` (idempotent, `{revoked:false}` for an unknown well-formed uuid;
+  a digest path is a `404`) and `POST /api/relay/pairings/revoke-all` kills them
+  all in one transaction.
   Revoking stops a **new** handshake only: a client that already holds a relay
   token keeps its channel — `rotate-key` is the one "kick everyone". The daemon
   never learns a device name, so the roster has none. All five pairing-admin

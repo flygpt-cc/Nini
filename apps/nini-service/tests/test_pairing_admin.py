@@ -69,6 +69,12 @@ def _digest(code: str) -> str:
     return code_sha256(code)
 
 
+def _digest_bytes(digest: str) -> bytes:
+    from nini_service.pairing_store import digest_bytes
+
+    return digest_bytes(digest)
+
+
 def _parse(stamp: str) -> float:
     from nini_service.pairing_store import parse_iso
 
@@ -142,8 +148,9 @@ async def test_pair_answers_id_and_created_at_and_stores_only_a_digest(
             "machine_id",
             "single_use",
         }, body
-        # `id` **is** `base64url(sha256(canonical_code))` — the same string the
-        # roster names the code by and `DELETE` takes.
+        # `id` **is** `base64url(sha256(canonical_code))`: the digest of a code
+        # whose plaintext is right next to it, so nothing is leaked here (T866
+        # removed it from the roster for exactly that reason).
         assert body["id"] == pairing_code_hash(canonical)
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", body["created_at"])
 
@@ -190,9 +197,12 @@ async def test_the_plaintext_never_appears_in_a_later_response(
         for where, text in (("roster", roster), ("status", status), ("info", info)):
             assert canonical not in text, where
             assert paired["code"] not in text, where
-        # The roster can only name it by digest, and that is all it says.
+        # T866: the roster names the code by its stable uuid and never by the
+        # digest that `POST /api/relay/pair` answered with.
         rows = json.loads(roster)["pairings"]
-        assert [row["id"] for row in rows] == [paired["id"]]
+        entry = h.relay.pairing.entry_for(paired["id"])
+        assert [row["pairing_id"] for row in rows] == [entry.id]
+        assert paired["id"] not in roster, "the digest must not reach the roster"
 
 
 # ------------------------------------------------------------- 2. the roster
@@ -227,14 +237,13 @@ def test_the_roster_orders_expiry_and_keeps_revoked_rows_last(app: Any, client: 
     assert body["capability"] == {"device_names": False}
 
     rows = body["pairings"]
-    assert [row["id"] for row in rows] == [
-        later.code_sha256,  # expires in 1 h
-        forever.code_sha256,  # never expires → last among the live ones
-        soon.code_sha256,  # revoked → after every live code
+    assert [row["pairing_id"] for row in rows] == [
+        later.id,  # expires in 1 h
+        forever.id,  # never expires → last among the live ones
+        soon.id,  # revoked → after every live code
     ]
-    by_id = {row["id"]: row for row in rows}
-    assert set(by_id[later.code_sha256]) == {
-        "id",
+    by_id = {row["pairing_id"]: row for row in rows}
+    assert set(by_id[later.id]) == {
         "pairing_id",
         "label",
         "created_at",
@@ -243,13 +252,21 @@ def test_the_roster_orders_expiry_and_keeps_revoked_rows_last(app: Any, client: 
         "user_id",
         "user_name",
     }
-    assert by_id[forever.code_sha256]["expires_at"] is None
-    assert by_id[forever.code_sha256]["revoked_at"] is None
-    assert by_id[soon.code_sha256]["revoked_at"] is not None, "revocation is a timestamp"
-    assert by_id[soon.code_sha256]["user_id"] == user.id
-    assert by_id[soon.code_sha256]["user_name"] == "甲"
-    assert by_id[later.code_sha256]["created_at"].endswith("Z")
-    assert by_id[later.code_sha256]["pairing_id"] == later.id, "the uuid stays addressable"
+    assert by_id[forever.id]["expires_at"] is None
+    assert by_id[forever.id]["revoked_at"] is None
+    assert by_id[soon.id]["revoked_at"] is not None, "revocation is a timestamp"
+    assert by_id[soon.id]["user_id"] == user.id
+    assert by_id[soon.id]["user_name"] == "甲"
+    assert by_id[later.id]["created_at"].endswith("Z")
+
+    # T866's core judgement. A pairing code carries 50 bits (`pairing.py`), and
+    # sha256 is fast enough that a GPU rig walks the whole space in hours, so a
+    # digest of a code this daemon issued *is* that code to an attacker. Not one
+    # of them may appear anywhere in the answer, under any key name.
+    wire = json.dumps(body)
+    for code in (CODE_A, CODE_B, CODE_C):
+        assert _digest(code) not in wire, f"the roster leaked the digest of {code!r}"
+    assert "sha256" not in wire.lower()
 
 
 @pytest.mark.asyncio
@@ -264,47 +281,64 @@ async def test_the_roster_is_200_when_the_relay_is_configured_but_offline(
         workspace, tmp_path / "home", connector=connector, allow_all_guest=False
     ) as h:
         await asyncio.sleep(0.05)
-        h.relay.pairing.add(CODE_A)
+        entry = h.relay.pairing.add(CODE_A)
         async with await h.api() as api:
             response = await api.get("/api/relay/pairings")
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["enabled"] is True
         assert body["connected"] is False
-        assert [row["id"] for row in body["pairings"]] == [_digest(CODE_A)]
+        assert [row["pairing_id"] for row in body["pairings"]] == [entry.id]
 
 
 # --------------------------------------------------------- 3. revoke / rotate
 def test_delete_is_idempotent_and_an_unknown_id_is_not_an_error(app: Any, client: Any) -> None:
     store = app.state.relay.pairing
     user = store.create_user(name="甲")
-    store.add_code(user.id, CODE_A)
-    code_id = _digest(CODE_A)
+    entry = store.add_code(user.id, CODE_A)
+    pairing_id = entry.id
 
-    first = client.delete(f"/api/relay/pairings/{code_id}")
+    first = client.delete(f"/api/relay/pairings/{pairing_id}")
     assert first.status_code == 200, first.text
     assert first.json()["revoked"] is True
     revoked_at = first.json()["pairing"]["revoked_at"]
     assert revoked_at is not None
+    assert first.json()["pairing"]["pairing_id"] == pairing_id
 
-    second = client.delete(f"/api/relay/pairings/{code_id}")
+    second = client.delete(f"/api/relay/pairings/{pairing_id}")
     assert second.status_code == 200
     assert second.json()["revoked"] is True
     assert second.json()["pairing"]["revoked_at"] == revoked_at, "idempotent: same moment"
 
-    missing = client.delete("/api/relay/pairings/nope")
-    assert missing.status_code == 200, "unknown id is not an error (§49.2)"
-    assert missing.json() == {"revoked": False, "id": "nope"}
+    absent = "0" * 32  # a well-formed uuid that names nothing
+    missing = client.delete(f"/api/relay/pairings/{absent}")
+    assert missing.status_code == 200, "an unknown pairing_id is not an error (§49.2)"
+    assert missing.json() == {"revoked": False, "pairing_id": absent}
 
     # A revoked code is out of the handshake allow-list immediately.
     assert store.digests() == []
-    # ... and the uuid spelling addresses the same row.
-    assert (
-        client.delete(f"/api/relay/pairings/{first.json()['pairing']['pairing_id']}").json()[
-            "revoked"
-        ]
-        is True
-    )
+
+
+def test_the_digest_is_not_a_route_key_and_the_old_path_is_a_404(app: Any, client: Any) -> None:
+    """T866: the sha256 spelling is gone — no compatibility route, no alias.
+
+    The old path existed for one release and no UI ever shipped against it
+    (T800/T801 are still todo), so leaving it would only keep the leak surface.
+    A digest is not a uuid, so it can never resolve to a row.
+    """
+    store = app.state.relay.pairing
+    user = store.create_user(name="甲")
+    store.add_code(user.id, CODE_A)
+    digest = _digest(CODE_A)
+
+    revoked = client.delete(f"/api/relay/pairings/{digest}")
+    assert revoked.status_code == 404, revoked.text
+    renamed = client.patch(f"/api/relay/pairings/{digest}", json={"label": "乙"})
+    assert renamed.status_code == 404, renamed.text
+
+    # ... and the failed calls changed nothing: the code still opens channels.
+    assert store.digests() == [_digest_bytes(digest)]
+    assert store.entry_for(digest).revoked_at is None
 
 
 def test_revoke_all_revokes_every_code_and_keeps_the_first_timestamp(app: Any, client: Any) -> None:
@@ -322,12 +356,12 @@ def test_revoke_all_revokes_every_code_and_keeps_the_first_timestamp(app: Any, c
     assert all(row["revoked_at"] for row in body["pairings"])
     assert store.digests() == []
 
-    stamps = {row["id"]: row["revoked_at"] for row in body["pairings"]}
+    stamps = {row["pairing_id"]: row["revoked_at"] for row in body["pairings"]}
     # A repeat kills nothing and rewrites no timestamp: revocation is a moment.
     again = client.post("/api/relay/pairings/revoke-all").json()
     assert again == {"revoked": 0, "pairings": []}, again
-    assert {entry.code_sha256: entry.revoked_at for entry in store.codes()} == {
-        code_id: _parse(stamp) for code_id, stamp in stamps.items()
+    assert {entry.id: entry.revoked_at for entry in store.codes()} == {
+        pairing_id: _parse(stamp) for pairing_id, stamp in stamps.items()
     }
 
 
@@ -371,7 +405,8 @@ async def test_a_revoked_code_cannot_open_a_new_channel_but_does_not_kill_an_ope
         assert b.relay.channels, "the channel is open"
 
         async with _http_api(b.app) as api:
-            revoked = await api.delete(f"/api/relay/pairings/{_digest(CODE_A)}")
+            entry = b.relay.pairing.entry_for(_digest(CODE_A))
+            revoked = await api.delete(f"/api/relay/pairings/{entry.id}")
         assert revoked.status_code == 200, revoked.text
         assert revoked.json()["revoked"] is True
         assert b.relay.pairing.digests() == [], "the digest left the allow-list"
@@ -399,7 +434,7 @@ async def test_a_revoked_code_cannot_open_a_new_channel_but_does_not_kill_an_ope
     [
         ("POST", "/api/relay/pair", None),
         ("GET", "/api/relay/pairings", None),
-        ("DELETE", "/api/relay/pairings/" + "0" * 43, None),
+        ("DELETE", "/api/relay/pairings/" + "0" * 32, None),
         ("POST", "/api/relay/pairings/revoke-all", None),
         ("POST", "/api/relay/rotate-key", None),
     ],
@@ -461,16 +496,21 @@ async def test_an_admin_guest_passes_every_pairing_endpoint(
 
         paired = await _call(h.app, "POST", "/api/relay/pair", actor=actor)
         assert paired["status"] == 200, paired
-        code_id = paired["body"]["id"]
+        minted = h.app.state.relay.pairing.entry_for(paired["body"]["id"])
+        assert minted is not None
+        admitted = h.app.state.relay.pairing.entry_for(_digest(CODE_A))
+        assert admitted is not None
 
         roster = await _call(h.app, "GET", "/api/relay/pairings", actor=actor)
         assert roster["status"] == 200, roster
-        assert set(row["id"] for row in roster["body"]["pairings"]) == {
-            code_id,
-            _digest(CODE_A),  # the code the admin is holding
+        assert {row["pairing_id"] for row in roster["body"]["pairings"]} == {
+            minted.id,
+            admitted.id,  # the code the admin is holding
         }
+        # T866: the digest of a freshly minted code is in no row.
+        assert paired["body"]["id"] not in json.dumps(roster["body"])
 
-        revoked = await _call(h.app, "DELETE", f"/api/relay/pairings/{code_id}", actor=actor)
+        revoked = await _call(h.app, "DELETE", f"/api/relay/pairings/{minted.id}", actor=actor)
         assert revoked["status"] == 200 and revoked["body"]["revoked"] is True, revoked
 
         again = await _call(h.app, "POST", "/api/relay/pair", actor=actor)
@@ -579,7 +619,8 @@ async def test_status_counts_live_codes_not_history(workspace: Path, tmp_path: P
             assert (await api.get("/api/relay/status")).json()["pairings"] == 0
             first = (await api.post("/api/relay/pair")).json()
             assert (await api.get("/api/relay/status")).json()["pairings"] == 1
-            await api.delete(f"/api/relay/pairings/{first['id']}")
+            minted = h.relay.pairing.entry_for(first["id"])
+            await api.delete(f"/api/relay/pairings/{minted.id}")
             assert (await api.get("/api/relay/status")).json()["pairings"] == 0, (
                 "a revoked code is history, not a pairing"
             )

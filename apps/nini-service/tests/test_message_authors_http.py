@@ -61,34 +61,35 @@ def test_a_guest_prompt_and_the_session_detail_over_http(workspace: Path, tmp_pa
         assert "sha256" not in str(pairings).lower()
 
 
-def test_a_renamed_pairing_keeps_the_plaintext_out_of_the_roster(
+def test_a_renamed_pairing_keeps_the_digest_out_of_the_roster(
     workspace: Path, tmp_path: Path
 ) -> None:
-    """T799: the roster names a code by digest for the host; never its plaintext.
+    """T866: the roster names a code by its uuid, never by its sha256.
 
-    Before T799 the answer carried no digest at all, because every caller of it
-    was a client that only needed a label. The pairing-admin surface has to let
-    the host revoke **one** code, so `id` is now the digest — and the invariant
-    that still holds, unchanged, is that the code itself never appears.
+    A 50-bit code plus a fast hash means a digest is a plaintext to whoever can
+    afford a GPU rig, so the digest must not be addressable *or* visible. The
+    rename is driven by `pairing_id` all the way through.
     """
     app = _app(workspace, tmp_path / "home")
     with TestClient(app) as client:
         client.headers["Authorization"] = f"Bearer {app.state.token}"
         entry = app.state.relay.pairing.add(CODE, label="访客 甲")
         listed = client.get("/api/relay/pairings").json()["pairings"]
-        assert [(row["id"], row["label"], row["expires_at"]) for row in listed] == [
-            (code_sha256(CODE), "访客 甲", None)
+        assert [(row.get("pairing_id"), row["label"], row["expires_at"]) for row in listed] == [
+            (entry.id, "访客 甲", None)
         ]
-        assert listed[0]["pairing_id"] == entry.id
+        assert "id" not in listed[0], "a row names a code once, by `pairing_id`"
         renamed = client.patch(f"/api/relay/pairings/{entry.id}", json={"label": "乙"}).json()
         assert renamed["pairing"]["label"] == "乙"
-        # The uuid still addresses the row for a rename, and the digest for a
-        # revoke: one row, two spellings (`_pairing_of`).
-        renamed_by_id = client.patch(
-            f"/api/relay/pairings/{code_sha256(CODE)}", json={"label": "丙"}
-        ).json()
-        assert renamed_by_id["pairing"]["label"] == "丙"
+        # The digest is not a second spelling any more (T866).
+        assert (
+            client.patch(
+                f"/api/relay/pairings/{code_sha256(CODE)}", json={"label": "丙"}
+            ).status_code
+            == 404
+        )
         body = client.get("/api/relay/pairings").text
+        assert code_sha256(CODE) not in body, "the digest reached the roster"
         assert CODE.replace("-", "") not in body
         assert CODE not in body
 

@@ -3793,14 +3793,15 @@ class PairingLabelIn(BaseModel):
 def _pairing_row(entry: Any, users: dict[str, str]) -> dict[str, Any]:
     """One roster row (§49.2).
 
-    `id` is the `code_id` (a digest): it names the code for `DELETE`, which is
-    the one thing a roster must be able to do. `pairing_id` is the stable uuid a
-    message author and `PATCH` address. There is **no** device name: this daemon
-    never learns which device used a code (the relay token is opaque), so the
-    only honest label is the one the host typed.
+    T866: **no digest.** A pairing code is 50 bits (`pairing.py`), so its sha256
+    is not a fingerprint but a reversible encoding: a GPU rig walks the whole
+    50-bit space in hours and the digest becomes a login. The only identity a
+    row carries is `pairing_id`, the stable uuid that `DELETE` / `PATCH` and
+    `participants[].id` address. There is also no device name: this daemon never
+    learns which device used a code (the relay token is opaque), so the only
+    honest label is the one the host typed.
     """
     return {
-        "id": entry.code_sha256,
         "pairing_id": entry.id,
         "label": entry.label,
         "created_at": iso_utc(entry.created_at) if entry.created_at else None,
@@ -3827,27 +3828,40 @@ def _pairing_store(request: Request) -> Any:
     return store
 
 
-def _pairing_of(store: Any, identifier: str) -> Any:
-    """Resolve `id` OR `pairing_id` to one entry, or `None`.
+def _is_pairing_id(value: str) -> bool:
+    """A `pairing_id` is `uuid4().hex`: 32 lowercase hex chars, nothing else.
 
-    Both spellings are accepted because the roster names a code twice: `id`
-    (digest, what `DELETE` takes) and `pairing_id` (uuid, what `PATCH` and
-    `participants[].id` take). One resolver keeps them from drifting.
+    T866: the path parameter is checked, not merely looked up. A digest
+    (`base64url(sha256(code))`, 43 chars) must answer `404` — accepting it as a
+    compatibility spelling would keep exactly the leak this card removes. The
+    shape check is also what separates "malformed" (`404`) from "well-formed but
+    gone" (idempotent `200 {"revoked": false}`, §49.2).
     """
-    return store.by_id(identifier) or store.entry_for(identifier)
+    return len(value) == 32 and all(ch in "0123456789abcdef" for ch in value)
+
+
+def _pairing_of(store: Any, pairing_id: str) -> Any:
+    """Resolve one `pairing_id` to its entry, or `None`.
+
+    One spelling only (T866). `store.by_id` is the stable-identity index, the
+    same value `participants[].id` and a message author snapshot carry.
+    """
+    return store.by_id(pairing_id)
 
 
 @router.get("/relay/pairings")
 async def list_pairings(request: Request) -> dict[str, Any]:
-    """The pairing roster, with the code named by its digest (§49.2).
+    """The pairing roster, with each code named by its stable uuid (§49.2).
 
     `enabled` / `connected` are **not** errors: a daemon whose relay is switched
     off still answers `200` with `enabled=false` and the rows it remembers, so a
     UI can render "this machine cannot pair right now" instead of an empty
     error state (a `503` here would look like "no pairings").
 
-    Nothing in this answer lets a reader reconstruct a plaintext code: `id` is
-    sha256's digest, `label` is host-typed text, and the timestamps are seconds.
+    T866: nothing here is credential material. The digest of a 50-bit code is a
+    plaintext to anyone who can run sha256 at GPU speed, so the answer carries
+    the uuid, the host-typed label and second-precision timestamps — no digest
+    under any name, and no `client_token_hash`.
     """
     _require_pairing_admin(request)
     relay = request.app.state.relay
@@ -3866,9 +3880,9 @@ async def list_pairings(request: Request) -> dict[str, Any]:
     }
 
 
-@router.delete("/relay/pairings/{identifier}")
-async def revoke_pairing(request: Request, identifier: str) -> dict[str, Any]:
-    """Revoke one code by `id` (digest) or `pairing_id` (uuid). Idempotent (§49.2).
+@router.delete("/relay/pairings/{pairing_id}")
+async def revoke_pairing(request: Request, pairing_id: str) -> dict[str, Any]:
+    """Revoke one code by `pairing_id` (uuid). Idempotent (§49.2).
 
     Revocation is a timestamp on the row, not a delete: the code leaves the
     handshake allow-list (`PairingStore.digests`) at once, while its identity
@@ -3876,13 +3890,18 @@ async def revoke_pairing(request: Request, identifier: str) -> dict[str, Any]:
     open** is not touched — it holds a token the relay minted, so this daemon
     has nothing to close. `POST /api/relay/rotate-key` is the only "kick
     everyone" (one relay identity, one link).
+
+    T866: a digest is not a `pairing_id`, so `DELETE .../<sha256>` is a `404` —
+    there is no compatibility spelling that would keep the digest addressable.
     """
     _require_pairing_admin(request)
+    if not _is_pairing_id(pairing_id):
+        raise not_found(f"unknown pairing {pairing_id}")
     store = _pairing_store(request)
-    entry = _pairing_of(store, identifier)
+    entry = _pairing_of(store, pairing_id)
     if entry is None:
         # Idempotent, and not a 404: "this code is not working" is already true.
-        return {"revoked": False, "id": identifier}
+        return {"revoked": False, "pairing_id": pairing_id}
     stored = store.revoke_code(entry.user_id, entry.code_sha256)
     users = {user.id: user.name for user in store.users()}
     return {"revoked": True, "pairing": _pairing_row(stored, users)}
@@ -3905,23 +3924,26 @@ async def revoke_all_pairings(request: Request) -> dict[str, Any]:
     }
 
 
-@router.patch("/relay/pairings/{identifier}")
+@router.patch("/relay/pairings/{pairing_id}")
 async def rename_pairing(
-    request: Request, identifier: str, body: PairingLabelIn | None = None
+    request: Request, pairing_id: str, body: PairingLabelIn | None = None
 ) -> dict[str, Any]:
     """Rename one pairing (default 「访客」). History keeps its snapshots (T816).
 
-    Addressable by either identifier for the same reason as `DELETE`. Renaming
-    is not revoking: the code keeps working, only the name a host sees changes.
+    Addressed by `pairing_id` only (T866) — a digest path answers `404`, the
+    same rule as `DELETE`. Renaming is not revoking: the code keeps working,
+    only the name a host sees changes.
     """
     label = (body.label if body is not None else None) or ""
+    if not _is_pairing_id(pairing_id):
+        raise not_found(f"unknown pairing {pairing_id}")
     store = _pairing_store(request)
-    entry = _pairing_of(store, identifier)
+    entry = _pairing_of(store, pairing_id)
     if entry is None:
-        raise not_found(f"unknown pairing {identifier}")
+        raise not_found(f"unknown pairing {pairing_id}")
     renamed = store.set_label(entry.id, label)
     if renamed is None:  # pragma: no cover - resolved a moment ago
-        raise not_found(f"unknown pairing {identifier}")
+        raise not_found(f"unknown pairing {pairing_id}")
     return {"pairing": renamed.as_json()}
 
 

@@ -2577,14 +2577,14 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
 - `id`：uuid（**不是**摘要），创建时生成；重复 `add` 同一张码保留原 `id`（一张码多端
   共用），重启后从 `guest_users.codes`（v15，§43.9.1）读回；T816 之前写在
   `pairing.json` 里的记录在首次加载时迁入并补发一次 `id`，不会每次启动换一个身份。
-- `label`：显示名，默认 `访客`，trim / 单行 / ≤64 字符；`PATCH /api/relay/pairings/{id}`
-  改名（host-only，可写 uuid 或 §49.2 的 `code_id`）。
+- `label`：显示名，默认 `访客`，trim / 单行 / ≤64 字符；`PATCH /api/relay/pairings/{pairing_id}`
+  改名（host 或 admin，寻址键是 uuid，见 §49.2）。
 - `as_json()` 是**对外投影**：`{id, label, expires_at}`，不含 `code_sha256`、`machine_id`、
   `client_token_hash`（都是凭证或摘要）。旧磁盘记录另走 `to_record()`（迁移仍产出这个形状），
   存储行则走 `to_column()`（数组元素，见 §43.9.1）。
-- **例外（T799 / §49.2）**：配对管理端点 `GET /api/relay/pairings` 是 **admin 级**（host 或
-  `role=admin` 的访客），它把一张码命名为 `id = code_id`，因为撤销**一张**码必须能寻址它。
-  `as_json()` 与所有访客可见载荷的规则不变；`participants[].id` 仍是 uuid。
+- **T866 修订（撤销 T799 的例外）**：配对管理端点 `GET /api/relay/pairings` 也不再按
+  `code_id` 命名一张码。摘要对 50 bit 的码就是明文（见 §44.3），因此列表与
+  `DELETE` / `PATCH` 的路径参数都只用 `pairing_id`（uuid）；`participants[].id` 仍是 uuid。
 
 ### 44.3 写入与出口
 
@@ -2600,11 +2600,20 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
 - `GET /api/sessions/{id}` 追加 `participants: [{id, label, at}]`（空则整个 key 省略）：
   按 `pairing_id` 去重，`at` = 首次出现，`label` = 该 pairing 最近一次快照；host 不是
   participant（它是 owner）。跨会话可见性仍由 §43 / T803 的行级规则决定。
-- 摘要绝不下发：`GET /api/relay/pairings` 在 T816 之前只回 `as_json()`；任何 REST/事件响应体里
-  不出现 `code_sha256` / `sha256` / `machine_id` / `client_token_hash`。
-  **T799 修订（§49.2）**：`GET /api/relay/pairings` 现在是配对管理端点，按 `code_id` 命名一张码
-  （admin 级，见 §49.4），并带 `machine_id`；这条「不出现摘要」的规则从此只约束**访客可见载荷**
-  与 `/api/info`（§48.3），不再约束该端点。消息正文 / `participants` / 事件流仍然干净。
+- 摘要绝不下发：任何 REST/事件响应体里都不出现 `code_sha256` / `sha256` /
+  `client_token_hash`，包括 `GET /api/relay/pairings`。任何端点都不拿摘要当路径参数。
+  **T866 修订（撤销 T799 的豁免）**：T799 曾把本端点豁免出这条规则，理由是「主机要按
+  `code_id` 撤掉一张码」。这个豁免是错的：配对码只有 50 bit（`pairing.py`：10 位
+  Crockford Base32；旧版中继签发的 6 位码更少），sha256 是快速哈希，消费级 GPU 每秒可算
+  数十亿次 —— 枚举完整个码空间只需数小时。拿到摘要 = 拿到明文码 = 能以那个访客的身份
+  **新开通道**，读它可见的会话（不是「撤销全机码」那么轻，是冒充一个具体访客）。
+  因此本端点只按 `pairing_id`（uuid）命名一张码，摘要既不出现、也不接受（旧摘要路径 →
+  `404`，§49.2）。消息正文 / `participants` / 事件流同样干净（一直如此）。
+- `machine_id` **保留**（T866 的判断）：它是**本机身份**，不是凭证 —— 由本机生成，原本就在
+  `/api/relay/status`、`POST /api/relay/pair` 响应（§16）与本端点的信封里下发，作用只是让
+  host 区分多台机器；它与任何配对码的摘要无关，反推不出码。本条禁发清单约束的是
+  「凭证 / 摘要」，不含本机标识。**若发现某字符串能单独认证或开通道，它就不是 machine_id**
+  —— 那种情况删掉，并在此处记录依据。
 
 ### 44.4 兼容性
 
@@ -2947,7 +2956,8 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 - **不泄漏**：`effective` 只含**能力位名**与一个档位词。任何情况下都不得出现：
   其它 pairing 的 `id` / `label` / `code_id`（digest）/ 用户名，也包括调用者自己的
   `code_id`（§43.1：digest 是凭证）。响应体里出现 `code_id` 视为契约违约。
-  （`/api/info` 专属约束；配对管理端点 `GET /api/relay/pairings` 按 §49.2 另有规定。）
+  （这是 `/api/info` 的专属约束；配对管理端点 `GET /api/relay/pairings` 同样不下发摘要，
+  见 §44.3 / §49.2。）
 - **不替代鉴权**：`effective` 是**提示**，不是门禁。真正的判定仍是
   `rpc._guest_gate` + `guest_policy.ROUTE_RULES`（`/api/policy/**` 与 `/api/guest/**`
   对访客仍然一律 `403 guest_forbidden / reason=host_only`，`admin` 角色的访客也一样）。
@@ -2998,6 +3008,10 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 - 五个端点的准入统一为 `is_super_admin(actor)`，错误码 `admin_required`（49.4）；
 - 能力位 `relay.pairings` 与客户端的降级方式（49.5）。
 
+> **T866 修订**：本节最初让列表按 `code_id`（sha256 摘要）命名一张码，并把该摘要作为
+> `DELETE` / `PATCH` 的路径参数。这是错的 —— 50 bit 的码在 GPU 面前等于明文，摘要即凭证
+> （§44.3）。列表行里已删除 `id`，路径参数改为 `pairing_id`（uuid），旧摘要路径返回 `404`。
+
 ### 49.1 生成端点：只加 `id` 与 `created_at`
 
 `POST /api/relay/pair` 响应（§16 的字段一个不少）：
@@ -3014,8 +3028,10 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 }
 ```
 
-- `id` 与 §43.1 的 `code_id`、`DELETE /api/relay/pairings/{id}` 的 `{id}` 是**同一个字符串**：
-  `base64url(sha256(utf8(canonical_code)))`，无 padding。
+- `id` 与 §43.1 的 `code_id` 是**同一个字符串**：
+  `base64url(sha256(utf8(canonical_code)))`，无 padding。它**只在这一响应里**出现，因为明文码
+  就在旁边（T866）；此后它既不接受为路径参数，也不出现在任何列表里 —— 配对管理的寻址键是
+  `pairing_id`（§49.2）。
 - `created_at` 是 ISO8601 秒精度（`…Z`），来自 `guest_users.codes[].created_at`。
 - **不变量（T799 的硬约束，三条都有测试）**：
   1. 明文配对码**只在这一个响应里出现**：既不落库（库里只有 `code_id` 摘要），也不写
@@ -3035,7 +3051,7 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
   "machine_id": "mac-1",
   "paired_clients": 2,                   // 当前打开的 channel 数
   "pairings": [
-    { "id": "<code_id>", "pairing_id": "<uuid>", "label": "iPhone",
+    { "pairing_id": "<uuid>", "label": "iPhone",
       "created_at": "...", "expires_at": null, "revoked_at": null,
       "user_id": "<guest_users.id>", "user_name": "Jerry" }
   ],
@@ -3048,20 +3064,23 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 - **`revoked_at` 不为空的行仍然出现**：撤销是时间戳，不是删除；历史与归因都靠这一行。
 - **`enabled=false` / `connected=false` 仍是 `200`**：relay 关掉或掉线是**状态**，不是错误。
   `503` 会让客户端把「这台机器现在不能配对」渲染成「没有配对」，那是两件事。
-- **`id` 是摘要**（§44.2 的例外，只对本端点成立）：主机要用它撤掉**一张**码。`pairing_id`
-  是稳定 uuid（`PATCH` 改名、`participants[].id` 都指向它）。两个都可作为下方 `/pairings/{id}`
-  的寻址键，同一个 resolver。
-- **不返回任何可反推明文码的东西**：`id` 是 sha256 摘要（反推是 2^50 暴力），`label` 是主机
-  自己打的字，时间是秒。响应体里不出现明文码、`client_token_hash`。
+- **一行只按 `pairing_id`（uuid）命名一张码**（T866）：`DELETE` / `PATCH` 的路径参数、
+  `participants[].id`、消息作者快照指向的都是这个 uuid。**没有 `id` 字段，没有摘要别名。**
+- **不返回任何凭证或可反推凭证的东西**：行里只有 uuid、主机自己打的 `label`、秒级时间戳、
+  `user_id` / `user_name`；信封里的 `machine_id` 是本机身份（§44.3），不是凭证。
+  响应体里不出现明文码、`code_sha256` / `sha256`、`client_token_hash`。
+  这不是风格问题：配对码只有 50 bit，sha256 的摘要对 GPU 是数小时可枚举的空间，
+  下发摘要等于下发明文码（§44.3 有完整推导）。
 
-#### `DELETE /api/relay/pairings/{id}`
+#### `DELETE /api/relay/pairings/{pairing_id}`
 
 - 写 `revoked_at`，返回 `{"revoked": true, "pairing": {…该行…}}`。
 - **幂等**：同一张码再撤一次仍返回 `revoked: true`，且 `revoked_at` **保持第一次的值**
   （「凭证什么时候死的」是历史，不是最近一次调用时间）。
-- **不存在**：`200 {"revoked": false, "id": "<原样回显>"}`，**不报 404**。
+- **`pairing_id` 形如 32 位小写 hex（`uuid4().hex`）**；不是这个形状的路径（包括旧摘要
+  `base64url(sha256(code))`）一律 **`404`** —— 不留兼容口，因为兼容口就是泄漏面（T866）。
+- **形状正确但不存在**：`200 {"revoked": false, "pairing_id": "<原样回显>"}`，**不报 404**。
   「这张码已经没有用了」这句话在它从来没存在过时同样成立。
-- 接受 `id`（`code_id`）或 `pairing_id`（uuid）。
 
 #### `POST /api/relay/pairings/revoke-all`
 
@@ -3100,7 +3119,7 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 ```
 POST   /api/relay/pair
 GET    /api/relay/pairings
-DELETE /api/relay/pairings/{id}
+DELETE /api/relay/pairings/{pairing_id}
 POST   /api/relay/pairings/revoke-all
 POST   /api/relay/rotate-key
 ```
@@ -3169,9 +3188,19 @@ sqlite3 ~/.nini/nini.db "select codes from guest_users" | grep -v 'AB12CDE34F'
 NINI_RELAY_ENABLED=0 nini-service & sleep 1
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/relay/pairings | jq '{enabled,connected,capability}'
 
-# 4) 撤销幂等
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/relay/pairings/$ID | jq .revoked
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/relay/pairings/does-not-exist | jq .revoked  # false
+# 3b) T866：列表里没有任何一张已发码的摘要（用上一步 pair 的 code 现算）
+python - <<'PY' "$body" "$(curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/relay/pairings)"
+import sys, json
+from nini_service.pairing import pairing_code_hash
+pair, roster = json.loads(sys.argv[1]), sys.argv[2]
+assert pairing_code_hash(pair["code"].replace("-", "")) not in roster
+PY
+
+# 4) 撤销幂等（PAIRING_ID 取列表行的 pairing_id，不是摘要）
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/relay/pairings/$PAIRING_ID | jq .revoked
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/relay/pairings/0123456789abcdef0123456789abcdef | jq .revoked  # false
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:4096/api/relay/pairings/$(python -c "from nini_service.pairing import pairing_code_hash;print(pairing_code_hash('AB12CDE34F'))")  # 404
 ```
 
 - `member` 访客调上面任一写动作 → `403 admin_required`；

@@ -326,20 +326,24 @@ async def test_no_response_or_event_carries_a_pairing_digest(core_app: Any) -> N
     for where, answer in bodies.items():
         assert_no_digest(answer, where=where, forbidden=forbidden)
 
-    # T799: the pairing-admin roster *does* name a code by digest (`id`) and does
-    # carry the machine id — it is the same trust level as `GET /api/relay/status`
-    # (host or `admin` guest only, §49.4). What still must never appear is the
-    # plaintext code, the §17 client-token hash, or the digest of a code in any
-    # *guest-visible* body.
+    # T866: the pairing-admin roster is held to the same rule again — a digest of
+    # any issued code (and the §17 client-token hash) must not appear. The only
+    # needle it is still exempt from is `machine_id`: that is this machine's own
+    # public identity (it is already in `/api/relay/status` and in the pair
+    # answer, §16), not a credential, and a host UI needs it to tell machines
+    # apart (contract §44.3).
     roster = await _call(core_app, "GET", "/api/relay/pairings")
     assert roster["status"] == 200, roster
-    assert_no_digest(roster, where="pairings", forbidden=["client_token_hash"])
+    assert_no_digest(
+        roster,
+        where="pairings",
+        forbidden=[code_sha256(CODE_A), code_sha256(CODE_B), "client_token_hash"],
+    )
     rows = roster["body"]["pairings"]
     assert len(rows) == 2
-    assert {row["id"] for row in rows} == {code_sha256(CODE_A), code_sha256(CODE_B)}
+    assert {row["pairing_id"] for row in rows} == {guest_a["entry"].id, guest_b["entry"].id}
     for item in rows:
         assert set(item) == {
-            "id",
             "pairing_id",
             "label",
             "created_at",
