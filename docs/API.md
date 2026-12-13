@@ -1518,6 +1518,10 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
   返回库里的**当前状态**，不会因为第二次带了 `scope` 就改写已生效的决议。
 - `GET /api/info.capabilities` 含 `permission.scope`，客户端可据此决定是否渲染作用域选项；
   `permission.requested` 里的 `request.scope_options` 固定是 `["once","turn","session"]`。
+- `request.author`（T1109，可选）说明**谁开启了这一轮**：`{kind:"host"}` 或
+  `{kind:"guest", id, label}`；缺省表示无法判断。只有主机能批一条由访客回合触发的
+  审批（访客请求得 `403 host_only_approval{capability, approval_id}`，弹窗保持
+  pending）；缺省/`unknown` 也按主机处理（老 adapter 的安全默认值）。
 
 ### 17.2 轮次上限：`max_iterations`（默认 32）
 

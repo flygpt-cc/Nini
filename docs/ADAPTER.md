@@ -179,6 +179,25 @@ agent 主动推送，`seq` **由 agent 持久化**：
 | `session.deleted` | 列表移除 |
 | `error` | 错误提示 |
 
+### 4.1 审批弹窗属于谁（契约 §25，T1109）
+
+`permission.requested` 的 `request` 可以带一个 **`author`**（与消息作者同形：
+`{kind: "host"|"guest"|"unknown", id?, label?}`），表示**是哪个身份开启了这一轮**
+——也就是 daemon 在 `prompt` 上递给你的那个 `author`。请原样回写，不要自己判断：
+
+- 回了 `host` → 这条弹窗属于主机，拿到 `permissions.approve` 的访客可以替主机批；
+- 回了 `guest` → 属于该访客自己的回合，只有主机能批（访客请求会被
+  `403 host_only_approval` 拒绝，弹窗保持 pending）；
+- **不回**（或回 `unknown`）→ daemon 无法判断是谁发起的，一律按主机处理：
+  访客批不了，主机照常能批。这是老 adapter 的安全默认值 —— 以前这里漏判成
+  「谁都能批」，拿着 `permissions.approve` 的访客可以给自己 prompt 触发的
+  `write`/`bash` 签字，工具就在主机上真的执行了。
+
+`author` 是可选的：不带这个字段的 adapter **不会被拒绝**，只是它的弹窗一律
+按主机处理（主机在网页/手机/CLI 上照常批）。`capability: prompt.author` 声明
+了「我收得到 `prompt.author`」，能不能把这条身份写到自己的审批行上，由 agent
+自己决定（它的账本是它自己的，daemon 看不到）。
+
 ## 5. 职责边界
 
 | 能力 | nini-service | adapter |

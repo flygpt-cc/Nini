@@ -124,7 +124,7 @@ def session_from_path(path: str) -> str | None:
 #: turn and T804 had no record of *which visitor opened the turn*. The rule this
 #: adds is one sentence long:
 #:
-#:     the ask is host-only iff the identity that initiated the turn is a guest.
+#:     the ask is host-only unless the daemon knows the host opened the turn.
 #:
 #: Deliberately **not** "if the tool is write/bash": a whitelist of dangerous
 #: capability names is the shape T1017/T1015 were burned by — it silently misses
@@ -132,14 +132,35 @@ def session_from_path(path: str) -> str | None:
 #: The initiator is read from the ledger (`permissions.author`, written by core
 #: when the row is created), so it is one fact and it survives a second client
 #: of the same database.
+#:
+#: T1109 — the same rule, for a ledger the daemon does not own. An adapter's
+#: ``permission.requested`` is created in **the agent's** process, so there is no
+#: local row to read; the pre-T1028 feature-detect then answered "no author" and
+#: a granted visitor could sign off the ``write`` its own sentence caused, which
+#: the agent executed on the host's disk. The question the gate asks is therefore
+#: not "do I have a row" but "**can I name the initiator?**" — and an ask nobody
+#: can attribute is the machine owner's to settle. Two honest ways to name it:
+#:
+#: * core's own ledger row (``attributed`` is implicit: the daemon wrote it, so
+#:   ``{"kind": "unknown"}`` is a positive statement that no visitor opened it);
+#: * an adapter that echoes the identity the daemon handed it on ``prompt``
+#:   (``prompt.author``, T816/T847) back on its request (contract §25
+#:   ``PermissionRequest.author``). ``RemoteRuntime`` marks those rows
+#:   ``attributed: True``; an adapter that says nothing keeps ``False`` and its
+#:   asks stay host-only, which is T1109's answer to "what about old adapters".
 
 
 async def permission_row(state: Any, request_id: str) -> dict[str, Any] | None:
-    """The runtime's ledger row for `request_id`, or `None` when it has none.
+    """What the live runtime can say about `request_id`, or `None` when nothing.
 
-    A runtime that owns no permission ledger (the in-memory stub, a proxied
-    adapter) simply does not declare ``permission_row``; the feature-detect keeps
-    that case on the pre-T1028 answer instead of guessing an identity.
+    Three shapes reach this reader, and the caller must not conflate them:
+
+    * core (`SqliteRuntime.permission_row`) — a real ledger row of *this*
+      process, ``author`` included, no ``attributed`` key (implicitly true);
+    * an adapter (`RemoteRuntime.permission_row`) — the announcement the agent
+      pushed, with ``attributed`` saying whether the agent named the initiator;
+    * a runtime that declares no reader at all — the in-memory stub, a third
+      party embedder. It answers ``None`` and the caller fails closed.
     """
     runtime = getattr(state, "runtime", None)
     reader = getattr(runtime, "permission_row", None)
@@ -162,7 +183,10 @@ def initiated_by_guest(author: Any) -> bool:
     unknown initiator answers `False`: an unattributed turn is the pre-v14/direct
     ``start()`` case, and treating it as a guest would silently revoke the
     ``permissions.approve`` a host granted to an admin visitor for dialogs that
-    have nothing to do with them.
+    have nothing to do with them. The reverse question — "may a visitor settle an
+    ask nobody attributed?" — is **not** answered here: it is answered by
+    :func:`host_only_for_request` as a fail-closed branch, because the two cases
+    live in different ledgers (see the T1109 note above).
     """
     return is_guest(author if isinstance(author, Mapping) else None)
 
@@ -170,21 +194,33 @@ def initiated_by_guest(author: Any) -> bool:
 async def host_only_for_request(
     state: Any, request_id: str | None
 ) -> tuple[str | None, dict[str, Any]] | None:
-    """`(tool, author)` when this ledger request was initiated by a guest.
+    """`(tool, author)` when this request is the machine owner's to settle.
 
-    `None` means "not a host-only request": unknown id, no ledger, no author
-    recorded, or a host-initiated turn. Shared by the RPC gate and the REST route
-    so the two doors cannot answer differently.
+    `None` means "a visitor may settle it": the daemon named the initiator and it
+    was not a guest. Every other answer is host-only, including the two the
+    pre-T1109 gate let through:
+
+    * no row anywhere (the runtime keeps no ledger in this process, or the id is
+      not one of ours) — nobody can say who asked;
+    * a row whose transport cannot attribute it (an adapter announcing a dialog
+      without echoing the turn's ``author``).
+
+    Shared by the RPC gate and the REST route so the two doors cannot answer
+    differently. ``author`` is ``{}`` when the request is host-only for want of an
+    attribution: the callers only quote the *tool* back to the refused client.
     """
     if not request_id:
         return None
     row = await permission_row(state, request_id)
     if row is None:
-        return None
+        return None, {}
+    tool = str(row.get("tool") or "") or None
+    if not row.get("attributed", True):
+        return tool, {}
     author = row.get("author")
     if not initiated_by_guest(author):
         return None
-    return str(row.get("tool") or "") or None, dict(author)
+    return tool, dict(author)
 
 
 @dataclass

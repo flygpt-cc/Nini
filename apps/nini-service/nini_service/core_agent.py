@@ -597,9 +597,10 @@ class CoreAgentRuntime:
     async def permission_row(self, request_id: str) -> dict[str, Any] | None:
         """Forward the ledger read the T1028 gate needs (`permission.author`).
 
-        A profile that keeps no permission ledger (an adapter) answers ``None``,
-        which the gate reads as "nobody recorded who asked" — the pre-T1028
-        behaviour — rather than inventing an identity.
+        A profile that keeps no permission ledger (an adapter) answers ``None``.
+        T1109: ``None`` no longer means "keep the pre-T1028 answer" — the gate
+        reads it as "this process cannot name the initiator" and refuses a
+        visitor's signature, because the ask belongs to another process.
         """
         reader = getattr(self.runtime, "permission_row", None)
         if not callable(reader):

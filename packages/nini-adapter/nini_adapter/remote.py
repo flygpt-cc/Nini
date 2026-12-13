@@ -88,6 +88,16 @@ away for good. Two independently complete lists is the smallest evidence that
 survives one bad read.
 """
 
+ASK_INDEX_CAPACITY = 200
+"""How many announced-and-unsettled asks the daemon remembers (T1109).
+
+It is an index of *pending* rows only — a settled ask is dropped by its
+``permission.resolved`` — so the bound matches the approval queue's own
+(``nini_service.approvals.CAPACITY``): an agent that leaves hundreds of dialogs
+open is a broken install, and the oldest rows going first keeps a live one from
+being forgotten in favour of a stale one.
+"""
+
 
 def _iso(moment: datetime | None = None) -> str:
     value = moment or datetime.now(UTC)
@@ -481,6 +491,15 @@ class RemoteRuntime:
         #: then at debug level, so an ACP install that simply cannot attribute
         #: speakers neither hides the fact nor floods the log on every prompt.
         self._author_drop_logged = False
+        #: T1109: the daemon's only view of the **agent's** approval queue.
+        #: ``request_id → {tool, author}``, learned from the ``permission.requested``
+        #: events the agent pushes and dropped when it settles one. The ledger
+        #: itself lives in the agent's process (it is the one that runs the tool),
+        #: so this index cannot be a source of truth — only the "who opened this
+        #: turn" the agent chose to echo (``PermissionRequest.author``), plus the
+        #: tool name a refusal can quote. A row here without an author is the
+        #: pre-T1109 adapter: the daemon refuses a guest's signature on it.
+        self._asks: dict[str, dict[str, Any]] = {}
         self._last_adapter_seq = 0
         # Wire-side view: the service bus owns the real numbering; this ring is
         # only what `replay()` can answer from (contract §9 completeness).
@@ -811,6 +830,40 @@ class RemoteRuntime:
             if isinstance(parent, str) and data.get("total"):
                 summary = {key: value for key, value in data.items() if key != "session_id"}
                 self._summaries[parent] = summary
+        elif type_ == "permission.requested":
+            request = data.get("request")
+            if isinstance(request, Mapping):
+                self._remember_ask(request, session)
+        elif type_ == "permission.resolved":
+            key = data.get("request_id")
+            if not isinstance(key, str):
+                request = data.get("request")
+                key = request.get("id") if isinstance(request, Mapping) else None
+            if isinstance(key, str):
+                self._asks.pop(key, None)
+
+    def _remember_ask(self, request: Mapping[str, Any], session: str | None) -> None:
+        """Index one announced ask (T1109); a stale twin is replaced, not merged.
+
+        ``author`` is kept **as announced**: the daemon must be able to tell "the
+        agent said this was the host" from "the agent said nothing", so an absent
+        key stays absent rather than becoming ``{"kind": "unknown"}``.
+        """
+        request_id = request.get("id")
+        if not isinstance(request_id, str) or not request_id:
+            return
+        author = request.get("author")
+        row_session = request.get("session")
+        tool = request.get("tool")
+        self._asks.pop(request_id, None)
+        self._asks[request_id] = {
+            "id": request_id,
+            "session": row_session if isinstance(row_session, str) else session,
+            "tool": tool if isinstance(tool, str) else None,
+            "author": dict(author) if isinstance(author, Mapping) else None,
+        }
+        while len(self._asks) > ASK_INDEX_CAPACITY:
+            self._asks.pop(next(iter(self._asks)))
 
     async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]:
         since = max(int(since or 0), 0)
@@ -1434,6 +1487,37 @@ class RemoteRuntime:
             },
         )
         return dict(payload) if isinstance(payload, Mapping) else None
+
+    async def permission_row(self, request_id: str) -> dict[str, Any] | None:
+        """The T1028/T1109 attribution read, answered from what the agent announced.
+
+        The row itself is the **agent's** (it is the process that runs the tool),
+        so this is not a ledger read like ``SqliteRuntime.permission_row``: it is
+        the announcement this runtime saw, replayed with one derived fact —
+        ``attributed``, meaning *the agent positively named the initiator*. That
+        flag is what keeps the two "no author" cases apart:
+
+        * core: no initiator recorded (a direct ``start()``) is a positive
+          statement about a row the daemon owns — the visitor keeps its grant;
+        * adapter: no ``author`` on the request is an **absence** of information
+          (an adapter written before the field existed) — the daemon, which never
+          saw the row, must not let a visitor settle it.
+
+        An unknown id answers ``None`` like any runtime that has no row for it.
+        """
+        row = self._asks.get(request_id)
+        if row is None:
+            return None
+        author = row.get("author")
+        kind = author.get("kind") if isinstance(author, Mapping) else None
+        return {
+            "id": row["id"],
+            "session": row.get("session"),
+            "tool": row.get("tool"),
+            "author": dict(author) if isinstance(author, Mapping) else None,
+            # `unknown` is not an attribution: it says the agent could not tell.
+            "attributed": bool(kind) and kind != "unknown",
+        }
 
     # ------------------------------------------------------------------ extras
     @property

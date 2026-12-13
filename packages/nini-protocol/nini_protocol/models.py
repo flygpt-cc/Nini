@@ -558,6 +558,15 @@ class PermissionRequest(NiniModel):
     ``scope_options`` (contract §23) is the list of scopes the requester supports,
     so a UI renders only choices the service understands. It defaults to the three
     contract scopes and never contains anything else.
+
+    ``author`` (T1109, contract §25) is **who opened the turn that caused this
+    ask** — the same shape a message carries (T816), and the same fact core keeps
+    in ``permissions.author``. It is optional and omitted (not ``null``) when the
+    adapter cannot say, which keeps the pre-T1109 wire byte-identical. An adapter
+    that *can* say must echo the identity the daemon handed it on ``prompt``
+    (``capability: prompt.author``); the daemon treats an ask with no author as
+    the machine owner's to settle, because an unattributable ask is not a
+    visitor's to sign off.
     """
 
     id: str
@@ -569,6 +578,7 @@ class PermissionRequest(NiniModel):
     created_at: Timestamp = Field(default_factory=utcnow)
     expires_at: Timestamp | None = None
     scope_options: list[PermissionScope] = Field(default_factory=lambda: list(PERMISSION_SCOPES))
+    author: MessageAuthor | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("scope_options")
     @classmethod
