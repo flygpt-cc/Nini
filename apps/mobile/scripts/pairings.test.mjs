@@ -35,6 +35,9 @@ execFileSync(
   tscBin,
   [
     path.join(appRoot, 'src/pairings/store.ts'),
+    // T953 — the typed-code + address-book decisions, compiled by the same pass
+    // (it imports nothing, so no extra resolution flags are needed).
+    path.join(appRoot, 'src/pairings/manual-entry.ts'),
     '--outDir',
     outDir,
     '--rootDir',
@@ -66,6 +69,7 @@ const {
   upsertPairing,
   NEVER_EXPIRES,
 } = await import(pathToFileURL(path.join(outDir, 'pairings', 'store.js')).href);
+const manual = await import(pathToFileURL(path.join(outDir, 'pairings', 'manual-entry.js')).href);
 const { MESSAGES } = await import(pathToFileURL(path.join(appRoot, 'src/i18n.ts')).href);
 
 const BASE = Date.UTC(2026, 11, 3, 12, 0, 0);
@@ -577,6 +581,9 @@ const PAIRING_KEYS = [
   'mobile.pairings.cancelUpdate',
   'mobile.pairings.manualTitle',
   'mobile.pairings.manualHint',
+  // T953 — the "connected, but not saved" alert.
+  'mobile.pairings.notRememberedTitle',
+  'mobile.pairings.notRememberedBody',
 ];
 
 test('every new copy key is present in zh and en, and en has no CJK', () => {
@@ -617,4 +624,219 @@ test('upsert keeps the old id when only the token changes', () => {
   assert.equal(second.pairing.clientToken, 'two');
   assert.equal(second.pairing.code, 'NEWCODE234');
   assert.equal(second.pairings.length, 1);
+});
+
+/* ------------------------------------------------------------------------- *
+ * T953 — a typed single-use code reaches the address book, and the reconnect
+ * dial hands the relay the token instead of the spent code.
+ *
+ * T940 made the confirm dial present the probe's `client_token` (`?ct=`), and a
+ * token route mints nothing — so `StoreProvider.syncPairing`, which records a
+ * row only for a token *its own* dial received, sees `issuedToken = null` and
+ * merely `touch`es. The screen therefore owes the write, and it used to decide
+ * that with an inline `plan.recordsPairing && memoToken` inside a React
+ * component: no node test could reach it, and `planConnect` changing its mind
+ * would silently drop the machine (for a one-use code, the only way back).
+ * The decision is now `planAddressBookWrite` in `pairings/manual-entry.ts`;
+ * these tests drive it against the **real** store and a fake relay that spends
+ * a code exactly like `nini_relay/registry.py::consume_code` and mints a
+ * `client_token` on the same code route, exactly like `nini_relay/app.py`.
+ * ------------------------------------------------------------------------- */
+
+const MT = 'wss://relay.flygpt.cc';
+const MT_CODE = 'GH7K2M9PQR';
+const MT_MACHINE = 'mac-mini-t953-0a1b';
+
+/** `/v1/client` reduced to the two credentials and the code they may spend. */
+function fakeRelay({ singleUse = true, mintToken = true } = {}) {
+  const state = { spent: false, codeDials: 0, tokenDials: 0 };
+  const dial = (payload) => {
+    if ((payload.clientToken ?? '').trim()) {
+      state.tokenDials += 1;
+      // `?ct=` is resolved against the token table; the code registry is never
+      // consulted, so a spent code cannot be refused here.
+      return { ok: true, machine: MT_MACHINE };
+    }
+    state.codeDials += 1;
+    if (state.spent) return { ok: false, code: 'invalid_code' };
+    if (singleUse) state.spent = true;
+    return { ok: true, machine: MT_MACHINE, clientToken: mintToken ? `ct_${state.codeDials}` : '' };
+  };
+  return { state, dial };
+}
+
+/**
+ * `ConnectScreen`'s typed entry with the renderer removed: submit → probe →
+ * confirm card → `confirmAndConnect`. `dropMemoToken` is the worst case the
+ * screen has to survive: the probe connected but the memo came back empty
+ * (relay too old to mint, or the token frame lost in a weak network).
+ */
+function typedConnect(
+  relay,
+  h,
+  { code = MT_CODE, relayUrl = MT, machineId = MT_MACHINE, dropMemoToken = false } = {},
+) {
+  const probe = manual.planBeforeProbe({ relayUrl, code });
+  assert.equal(probe.kind, 'probe');
+  const probed = relay.dial(probe.dial);
+  assert.equal(probed.ok, true, 'the probe opens the machine');
+  const memo = {
+    relayUrl,
+    code,
+    clientToken: dropMemoToken ? '' : (probed.clientToken ?? ''),
+  };
+
+  const memoToken = manual.usableMemo(memo, relayUrl, code)?.clientToken ?? '';
+  const plan = manual.planConnect({ relayUrl, code, clientToken: memoToken });
+  assert.equal(plan.afterConfirm, true);
+  const connected = relay.dial(plan.dial);
+  assert.equal(connected.ok, true, 'the confirm dial must not re-present a spent code');
+
+  const write = manual.planAddressBookWrite({ dial: plan.dial, machineId });
+  if (write.kind === 'remember') {
+    const result = h.store.remember(write);
+    assert.equal(result.ok, true, JSON.stringify(result));
+  } else if (write.kind === 'store' && connected.clientToken) {
+    // The branch `StoreProvider.syncPairing` takes for a code dial:
+    // `issuedToken ? remember(code, token) : touch`. Pinned here so "the store
+    // owns this write" is a checked claim, not a comment.
+    h.store.remember({
+      machineId,
+      machine: machineId,
+      relayUrl,
+      code,
+      clientToken: connected.clientToken,
+    });
+  }
+  return { plan, write, connected, probed };
+}
+
+test('T953: a typed single-use code is in the address book afterwards', () => {
+  const h = harness();
+  const relay = fakeRelay({ singleUse: true });
+  const { write } = typedConnect(relay, h);
+
+  // The dial carried the token, so the *caller* owes the row.
+  assert.equal(write.kind, 'remember');
+  assert.equal(write.machineId, MT_MACHINE);
+  assert.equal(write.clientToken, 'ct_1');
+  // The typed code is kept: §17 derives the E2E key from it on every handshake.
+  assert.equal(write.code, MT_CODE);
+
+  const state = h.store.getState();
+  assert.equal(state.pairings.length, 1, 'one row for one machine');
+  const row = state.pairings[0];
+  assert.equal(row.machineId, MT_MACHINE);
+  assert.equal(row.relayUrl, MT);
+  assert.equal(row.clientToken, 'ct_1');
+  assert.equal(row.code, MT_CODE);
+  assert.equal(state.activeId, row.id, 'the fresh row is the active one');
+  // …and it reached storage, not just memory.
+  assert.equal(JSON.parse(h.raw).length, 1);
+});
+
+test('T953: reconnecting dials the token, never the spent code', () => {
+  const h = harness();
+  const relay = fakeRelay({ singleUse: true });
+  typedConnect(relay, h);
+  assert.equal(relay.state.spent, true, 'the one-use code is spent by the probe');
+
+  const row = h.store.getState().pairings[0];
+  const plan = manual.planSavedReconnect(row);
+  assert.equal(plan.kind, 'dial');
+  // The code travels on the dial (KDF input) but is **not presented**:
+  // `relayClientUrl` builds `?ct=` and drops `h=` whenever a token exists.
+  assert.equal(plan.dial.code, MT_CODE);
+  assert.equal(plan.dial.clientToken, 'ct_1');
+  assert.equal(manual.codeDials([plan.dial]), 0, 'a spent code must never be presented');
+  assert.equal(manual.tokenDials([plan.dial]), 1);
+
+  // And the relay agrees: the reconnect succeeds although the code is gone.
+  const reconnect = relay.dial(plan.dial);
+  assert.equal(reconnect.ok, true);
+  assert.equal(relay.state.codeDials, 1, 'still only the probe ever presented the code');
+  assert.equal(relay.state.tokenDials, 2);
+});
+
+test('T953: the row must keep its code — a token alone cannot decrypt', () => {
+  // This is why the token path writes `code: <typed>` and not `code: null`:
+  // §17 derives the E2E key from the code, so a code-less row is refused before
+  // dialling instead of failing inside the handshake.
+  assert.deepEqual(manual.planSavedReconnect({ relayUrl: MT, code: '', clientToken: 'ct_1' }), {
+    kind: 'blocked',
+    reason: 'missing-code',
+  });
+  assert.deepEqual(manual.planSavedReconnect({ relayUrl: MT, code: '   ', clientToken: 'ct_1' }), {
+    kind: 'blocked',
+    reason: 'missing-code',
+  });
+});
+
+test('T953: no memo token → the store records it (a code dial mints its own)', () => {
+  const h = harness();
+  // Multi-use code, but the probe's token never reached the memo: the confirm
+  // dial presents the code and the route mints a fresh token instead.
+  const relay = fakeRelay({ singleUse: false });
+  const { plan, write, connected } = typedConnect(relay, h, { dropMemoToken: true });
+
+  assert.equal(plan.recordsPairing, false);
+  assert.equal('clientToken' in plan.dial, false, 'the dial carries the code');
+  assert.equal(write.kind, 'store', 'the store owns this write, it is not skipped');
+  assert.equal(connected.clientToken, 'ct_2', 'the confirm dial got its own token');
+
+  const state = h.store.getState();
+  assert.equal(state.pairings.length, 1, 'the machine still reaches the book');
+  assert.equal(state.pairings[0].clientToken, 'ct_2');
+  assert.equal(state.pairings[0].code, MT_CODE);
+});
+
+test('T953: a relay that mints no token leaves the code as the way back', () => {
+  const h = harness();
+  // §22-less relay: no token on the probe, none on the dial. There is nothing
+  // to store (a row needs a token), but the code was never spent either, so
+  // re-typing it is the reconnect path — not a silent dead end.
+  const relay = fakeRelay({ singleUse: false, mintToken: false });
+  const { write, connected } = typedConnect(relay, h, { dropMemoToken: true });
+
+  assert.equal(write.kind, 'store');
+  assert.equal(connected.clientToken, '');
+  assert.equal(h.store.getState().pairings.length, 0);
+  // The same code still opens the machine a second time (it is not single-use).
+  assert.equal(relay.dial({ mode: 'relay', relayUrl: MT, code: MT_CODE }).ok, true);
+  assert.equal(relay.state.codeDials, 3);
+});
+
+test('T953: no machine identity is reported, not swallowed', () => {
+  // A token dial plus an empty `relay.machine_id` is the one case where the
+  // row cannot exist at all. The screen must say so (an alert, not a silent
+  // no-op): "connected now, gone tomorrow" is the worst outcome here.
+  const tokenDial = manual.planConnect({ relayUrl: MT, code: MT_CODE, clientToken: 'ct_1' }).dial;
+  assert.deepEqual(manual.planAddressBookWrite({ dial: tokenDial, machineId: '  ' }), {
+    kind: 'unavailable',
+    reason: 'missing-machine-id',
+  });
+  // A code dial is the store's write, identity or not.
+  const codeDial = manual.planConnect({ relayUrl: MT, code: MT_CODE }).dial;
+  assert.deepEqual(manual.planAddressBookWrite({ dial: codeDial, machineId: '' }), {
+    kind: 'store',
+    reason: 'code-dial',
+  });
+});
+
+test('T953: the address-book write follows the dial, not a second flag', () => {
+  // A single source of truth: whatever credential the dial ends up carrying is
+  // what the decision reads. Anything else is the drift this task fixed.
+  const token = manual.planConnect({ relayUrl: MT, code: MT_CODE, clientToken: 'ct_9' });
+  assert.equal(token.recordsPairing, true);
+  assert.equal(
+    manual.planAddressBookWrite({ dial: token.dial, machineId: MT_MACHINE }).kind,
+    'remember',
+  );
+
+  const code = manual.planConnect({ relayUrl: MT, code: MT_CODE, clientToken: '   ' });
+  assert.equal(code.recordsPairing, false);
+  assert.equal(
+    manual.planAddressBookWrite({ dial: code.dial, machineId: MT_MACHINE }).kind,
+    'store',
+  );
 });

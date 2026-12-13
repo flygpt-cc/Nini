@@ -21,7 +21,13 @@ import { PairingList } from '../components/PairingList';
 import { PairingSheet } from '../components/PairingSheet';
 import { t } from '../i18n';
 import type { PairPayload } from '../pairings/link';
-import { planBeforeProbe, planConnect, usableMemo } from '../pairings/manual-entry';
+import {
+  planAddressBookWrite,
+  planBeforeProbe,
+  planConnect,
+  planSavedReconnect,
+  usableMemo,
+} from '../pairings/manual-entry';
 import type { ProbeMemo } from '../pairings/manual-entry';
 import { PairScanner } from '../pairings/PairScanner';
 import {
@@ -196,24 +202,20 @@ export function ConnectScreen({
   const connectSaved = async (pairing: Pairing) => {
     if (busy) return;
     // A token authenticates the route, but §17 still derives the E2E key from
-    // the code — a record without one must ask for a fresh code.
-    if (isPairingExpired(pairing) || !pairing.code) {
+    // the code — a record without one must ask for a fresh code. T953: which
+    // credential is presented is `planSavedReconnect`'s call (token presented,
+    // code kept for the KDF), so a `single_use` code that is already spent is
+    // never handed to the relay a second time.
+    const plan = planSavedReconnect(pairing);
+    if (isPairingExpired(pairing) || plan.kind === 'blocked') {
       promptExpired(pairing);
       return;
     }
     setError(null);
     setBusy(true);
     try {
-      // No typing: the stored code + 7-day client token reopen the E2E bridge.
-      await connect(
-        {
-          mode: 'relay',
-          relayUrl: pairing.relayUrl,
-          code: pairing.code,
-          clientToken: pairing.clientToken,
-        },
-        { pairingId: pairing.id },
-      );
+      // No typing: the stored code + non-expiring client token reopen the E2E bridge.
+      await connect(plan.dial, { pairingId: pairing.id });
       // The route callback marks `lastUsedAt`/active once the machine identity
       // is confirmed; a failed dial must not claim this row was used.
       onConnected();
@@ -343,6 +345,21 @@ export function ConnectScreen({
     }
   };
 
+  /**
+   * T953 — connected, but this machine cannot be written to the address book.
+   *
+   * Not an error (the session is live), and not something to swallow either:
+   * for a `single_use` code the address-book row is the only way back, so the
+   * user has to learn that today's connect will not be one tap tomorrow. The
+   * copy names the machine and what to do (mint a fresh code on it).
+   */
+  const warnNotRemembered = (machineId: string) => {
+    Alert.alert(
+      t('mobile.pairings.notRememberedTitle'),
+      t('mobile.pairings.notRememberedBody', { name: machineId }),
+    );
+  };
+
   /** Actually connect, after the confirm card was accepted. */
   const confirmAndConnect = async () => {
     if (!pendingPeer) return;
@@ -357,21 +374,34 @@ export function ConnectScreen({
     const plan = planConnect({ relayUrl: relay, code: typed, clientToken: memoToken });
     try {
       await connect(plan.dial, pairingTarget ? { pairingId: pairingTarget.id } : undefined);
-      // T940 — with a token dial the relay mints nothing new, and the store only
-      // writes the address book for a token *its own* dial received
-      // (`syncPairing`). Without this the machine would never reach the book —
-      // and for a `single_use` code that is the only way back in, since the code
-      // is already spent. Keyed exactly like the store does it (machine id, not
-      // the relay host).
-      if (plan.recordsPairing && memoToken) {
-        rememberPairing({
-          pairingId: pairingTarget ? pairingTarget.id : null,
-          machineId: pendingPeer.machineId,
-          machine: pendingPeer.machineId,
-          relayUrl: relay,
-          code: typed,
-          clientToken: memoToken,
+      // T953 — who writes the address book, and with what, is a decision of its
+      // own (`planAddressBookWrite`): a *token* dial mints nothing, so the
+      // store's `syncPairing` only `touch`es and this machine would never get a
+      // row — for a `single_use` code that row is the only way back, since the
+      // code is already spent. A *code* dial is the opposite case: the route
+      // mints a fresh token into the store's own path, so writing here too
+      // would race it with a second, different credential.
+      const write = planAddressBookWrite({
+        dial: plan.dial,
+        machineId: pendingPeer.machineId,
+        pairingId: pairingTarget ? pairingTarget.id : null,
+      });
+      if (write.kind === 'remember') {
+        const remembered = rememberPairing({
+          pairingId: write.pairingId,
+          machineId: write.machineId,
+          machine: write.machine,
+          relayUrl: write.relayUrl,
+          code: write.code,
+          clientToken: write.clientToken,
         });
+        // `remember` only refuses for a missing identity/token; if it ever
+        // does, the session is live but the way back is not — say so.
+        if (!remembered.ok) warnNotRemembered(pendingPeer.machineId);
+      } else if (write.kind === 'unavailable') {
+        // Not silent: without a machine identity there is no row at all, and
+        // the user is about to leave this screen believing there is one.
+        warnNotRemembered(pendingPeer.machineId);
       }
       probeMemoRef.current = null;
       setPendingPeer(null);
