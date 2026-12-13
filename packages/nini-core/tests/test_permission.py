@@ -70,7 +70,9 @@ async def test_approval_flow_publishes_request_and_resolution():
     )
     await wait_until(lambda: manager.pending_count == 1)
     request_id = manager.pending_ids[0]
-    assert manager.resolve(request_id, "allow", by="web") is True
+    # T927: `resolve` returns the outcome it woke (None = nothing was woken),
+    # so the caller can echo the scope that was actually stored.
+    assert manager.resolve(request_id, "allow", by="web") is not None
     outcome = await asyncio.wait_for(task, timeout=10.0)
 
     assert outcome.allowed and outcome.by == "web" and outcome.request_id == request_id
@@ -139,7 +141,7 @@ async def test_resolve_rejects_system_as_decider():
     manager = PermissionManager(timeout=0.05)
     task = asyncio.create_task(manager.request(session="ses_1", tool="write", title="w"))
     await wait_until(lambda: manager.pending_count == 1)
-    assert manager.resolve(manager.pending_ids[0], "allow", by="system") is False
+    assert manager.resolve(manager.pending_ids[0], "allow", by="system") is None
     outcome = await asyncio.wait_for(task, timeout=10.0)
     assert outcome.by == "system" and outcome.timed_out is True
 
@@ -160,10 +162,10 @@ async def test_concurrent_requests_are_independent():
 
 async def test_resolve_unknown_request_and_invalid_decision():
     manager = PermissionManager()
-    assert manager.resolve("perm_missing", "allow") is False
+    assert manager.resolve("perm_missing", "allow") is None
     with pytest.raises(ValueError):
         normalize_decision("maybe")
-    assert manager.resolve("perm_missing", "maybe") is False
+    assert manager.resolve("perm_missing", "maybe") is None
     assert normalize_decision("ALLOW") == "allow"
     assert normalize_decision("deny") == "deny"
 
@@ -209,7 +211,7 @@ async def _pending(manager, **kwargs):
 async def test_session_scope_answers_later_requests_without_a_dialog():
     manager, published = _manager()
     task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
-    assert manager.resolve(request_id, "allow", by="cli", scope="session") is True
+    assert manager.resolve(request_id, "allow", by="cli", scope="session") is not None
     first = await asyncio.wait_for(task, timeout=10.0)
     assert first.allowed and first.scope == "session"
 
@@ -353,7 +355,7 @@ async def test_turn_scope_without_an_active_turn_degrades_to_once():
     manager, published = _manager()
     task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
     # No `turn=` on the request (e.g. a caller that predates §23).
-    assert manager.resolve(request_id, "allow", by="cli", scope="turn") is True
+    assert manager.resolve(request_id, "allow", by="cli", scope="turn") is not None
     outcome = await asyncio.wait_for(task, timeout=10.0)
     assert outcome.allowed
     assert outcome.scope == "once"  # not stored, so not advertised
@@ -379,7 +381,7 @@ async def test_invalid_scope_is_rejected_by_normalize_and_ignored_by_resolve():
 
     manager, _ = _manager()
     task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
-    assert manager.resolve(request_id, "allow", by="cli", scope="forever") is True
+    assert manager.resolve(request_id, "allow", by="cli", scope="forever") is not None
     outcome = await asyncio.wait_for(task, timeout=10.0)
     assert outcome.allowed and outcome.scope == "once"
     assert manager.match_scope("ses_1", "write") is None

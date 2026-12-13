@@ -372,6 +372,20 @@ FileDiff { path, diff }
   记「谁决定的」，事件用 `reason=restart` 记「为什么」；两者都随 `seq` 重放，所以理由在重启之后
   仍然可追溯。它同样不进 `Part.state`——重启后没有在等的工具调用，写一条 `state.reason` 只会是
   没有读者的猜测（与 §40.6 对 `restart` 的处理一致）。
+- **谁负责播报：写成功的那一方，且恰好一条**（T927）。`permission.resolved` 属于**把该行从
+  `pending` 写成 `resolved` 的那一次条件写**（`WHERE id=? AND status='pending'`），不属于挂在上面的
+  等待者：
+  - REST/CLI 的 `permissions.resolve`：路由自己写、自己发；
+  - 回合中止/失败 sweep（`Agent._settle_pending_permissions`）与启动 sweep（上一条）：各自写成功后各自发；
+  - 只有 waiter 自己写成功时（120s 超时那条路径）waiter 才发。
+  同一行只会有一个写者拿到 `rowcount=1`；输的一方（`rowcount=0`）**不发任何事件**，只把行里的
+  `decision`/`by` 当作自己的结论返回。因此「有 waiter / 没 waiter / 重启遗留 / 另一个进程或另一端点决议」
+  四种情形都恰好一条 `permission.resolved`——既不会「行改了没人播报」（旧实现：没有活 waiter 时永远静默，
+  而权限表既无启动 sweep（上一条）也无 `GET`，沉默就是永久的），也不会「一行两条」。
+- 没有 waiter 时事件**不带 `scope`**：缺省即 `once`。没有任何在等的请求可以授予 `turn`/`session`
+  规则，事件声称一条并不存在的规则比不声称更糟（与 §23 的「事件只回显实际存下的 scope」同一口径）。
+- 时序：`permission.resolved` 在 `seq` 上先于被它放行的工具随后产生的事件（`tool.*`）——写行走在派发之前，
+  播报走在唤醒之后但仍在同一个协程、同一个总线锁内取号，所以重放不会出现「先跑了、后批准」。
 - `no_approval_channel`：会话无人值守（子代理会话），没有客户端能应答，立即拒绝而不空等超时。
   它必须与 `timeout` 区分：前者是「问了没人」，后者是「没人来得及答」，混写会让模型向用户
   报告一次并不存在的拒绝。

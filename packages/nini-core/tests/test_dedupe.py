@@ -410,35 +410,47 @@ async def test_replay_is_strictly_greater_than_since(tmp_path):
 
 # --------------------------------------------------------- permissions & abort
 async def test_resolving_a_permission_twice_applies_once(tmp_path):
+    # `try/finally`: a failing assertion must not skip `stop()`, or interpreter
+    # shutdown blocks forever on the store's writer thread instead of reporting
+    # a red test (T927 measured this the hard way).
     runtime = await make_runtime(tmp_path)
-    await runtime.store.insert_session(
-        {
-            "id": "ses_1",
-            "title": "perm",
-            "cwd": str(tmp_path / "ws"),
-            "model": "echo",
-            "status": "idle",
-            "created_at": "2026-12-02T00:00:00+00:00",
-            "updated_at": "2026-12-02T00:00:00+00:00",
-        }
-    )
-    await runtime.store.insert_permission(dict(PERMISSION))
+    try:
+        await runtime.store.insert_session(
+            {
+                "id": "ses_1",
+                "title": "perm",
+                "cwd": str(tmp_path / "ws"),
+                "model": "echo",
+                "status": "idle",
+                "created_at": "2026-12-02T00:00:00+00:00",
+                "updated_at": "2026-12-02T00:00:00+00:00",
+            }
+        )
+        await runtime.store.insert_permission(dict(PERMISSION))
 
-    first = await runtime.resolve_permission("perm_1", "allow", by="web")
-    second = await runtime.resolve_permission("perm_1", "deny", by="cli")
+        first = await runtime.resolve_permission("perm_1", "allow", by="web")
+        second = await runtime.resolve_permission("perm_1", "deny", by="cli")
 
-    assert first["decision"] == "allow"
-    # The second call is not a lie: the stored state still says allow.
-    assert second["decision"] == "allow"
-    assert second["by"] == "web"
-    assert second["status"] == "resolved"
-    row = await runtime.store.get_permission("perm_1")
-    assert row is not None and row["decision"] == "allow"
-    resolved = [
-        event for event in await runtime.replay(0) if event_type(event) == "permission.resolved"
-    ]
-    assert resolved == []  # no live waiter: no event, no duplicate decision
-    await runtime.stop()
+        assert first["decision"] == "allow"
+        # The second call is not a lie: the stored state still says allow.
+        assert second["decision"] == "allow"
+        assert second["by"] == "web"
+        assert second["status"] == "resolved"
+        row = await runtime.store.get_permission("perm_1")
+        assert row is not None and row["decision"] == "allow"
+        resolved = [
+            event for event in await runtime.replay(0) if event_type(event) == "permission.resolved"
+        ]
+        # T927: exactly one event — the write that closed the row announces it,
+        # and no waiter is needed for that. Before T927 this was ``[]`` ("no live
+        # waiter: no event"), which pinned the silence: the row was closed, no
+        # client was ever told, and nothing swept it later. The retry above is a
+        # no-op on the row, so it announces nothing (a duplicate would be a
+        # second event here).
+        assert [event["data"]["request_id"] for event in resolved] == ["perm_1"]
+        assert (resolved[0]["data"]["decision"], resolved[0]["data"]["by"]) == ("allow", "web")
+    finally:
+        await runtime.stop()
 
 
 async def test_abort_without_a_turn_is_silent_and_idempotent(tmp_path):

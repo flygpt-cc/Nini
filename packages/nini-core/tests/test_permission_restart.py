@@ -8,7 +8,7 @@ dialog instead of keeping one nobody can answer. The approval side had **no**
 symmetric sweep: ``Agent._settle_pending_permissions`` only fires per session
 when a turn ends abnormally (abort / failure / forced idle), so a row written by
 a process that was killed stayed ``pending`` forever — no event (T927's
-``resolve_permission`` stays silent without a live waiter) and no sweep.
+``resolve_permission`` used to stay silent without a live waiter) and no sweep.
 
 What these tests pin, in the same two places T925's audit pointed at (§3.2):
 
@@ -18,7 +18,12 @@ What these tests pin, in the same two places T925's audit pointed at (§3.2):
 * the sweep is process-wide, so *every* leftover row is closed, each with its own
   event and its own session — one row never speaks for another;
 * a row that some other writer already closed (a human `allow`) is left alone and
-  announces nothing: a restart must not overwrite a real decision.
+  announces nothing: a restart must not overwrite a real decision;
+* a client that retries the resolve *after* the sweep closed the row announces
+  nothing either (T927: the sweep's write won, so the sweep is the announcer —
+  the retry is a no-op on the row). This is the pairing T927 had to get right:
+  the sweep closes rows without a waiter, the route closes rows without a waiter,
+  and the ledger must hear about each row exactly once from whichever of them won.
 """
 
 from __future__ import annotations
@@ -157,5 +162,40 @@ async def test_the_restart_sweep_closes_every_leftover_and_spares_closed_rows(tm
             "perm_b": beta.id,
         }
         assert await second.pending_permissions() == []
+    finally:
+        await second.stop()
+
+
+async def test_a_retry_after_the_restart_sweep_announces_nothing_extra(tmp_path):
+    """Two announcers, one row: the sweep won the write, the retry must be mute.
+
+    A client that was showing the dialog before the restart still holds the
+    request id and may answer it once the daemon is back. The sweep has already
+    closed that row (``deny``/``system``/``restart``), so the retry's conditional
+    write is a no-op — and a no-op announces nothing. Without that rule T927
+    would fix one silence by creating one duplicate.
+    """
+    db = tmp_path / "nini.db"
+    first = SqliteRuntime(db, workspace=tmp_path / "ws", provider=EchoProvider([text_turn("x")]))
+    await first.start()
+    try:
+        session = await first.create_session("restart-retry")
+        await first.store.insert_permission(_permission("perm_retry", session.id))
+    finally:
+        await first.stop()
+
+    second = SqliteRuntime(db, workspace=tmp_path / "ws", provider=EchoProvider([text_turn("x")]))
+    await second.start()
+    try:
+        swept = await _resolved_events(second)
+        assert [event_data(item)["request_id"] for item in swept] == ["perm_retry"]
+
+        # The late client answers the card it still has on screen.
+        row = await second.resolve_permission("perm_retry", "allow", by="web")
+        assert (row["status"], row["decision"], row["by"]) == ("resolved", "deny", "system")
+
+        after = await _resolved_events(second)
+        assert len(after) == 1, "the retry announced a second decision for a closed row"
+        assert event_data(after[0])["reason"] == "restart"
     finally:
         await second.stop()
