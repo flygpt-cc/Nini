@@ -99,11 +99,20 @@ const STAMP = '20261213';
 /**
  * Write the bytes to a temp file so the real tools can judge the archive.
  *
- * `unzip` here is Info-ZIP 6.0 from macOS: it validates the structure and every
- * CRC (`-t`) and extracts stored members (`-p`), but it prints non-ASCII names in
- * whatever charset its build assumes. Member **names** are therefore checked with
- * `ditto -x -k` — the same UTF-8-aware extraction path macOS / iOS uses — and
- * `unzip` is only asked about ASCII members.
+ * Three independent extractors look at every archive:
+ *
+ *   - `unzip` (Info-ZIP 6.0) validates the structure and every CRC (`-t`) and
+ *     extracts stored members (`-p`), but it prints non-ASCII names in whatever
+ *     charset its build assumes, so it is only asked about ASCII members.
+ *   - `python3`'s `zipfile` is the portable **UTF-8-aware** reader: it decodes a
+ *     name as UTF-8 when bit 11 of the general-purpose flags is set — which
+ *     `zipStore` always sets — so a Chinese member name must survive it, and it
+ *     writes that exact name. This is the assertion that runs everywhere,
+ *     `ubuntu-latest` included.
+ *   - `ditto -x -k` is the extractor Apple ships, i.e. the path macOS / iOS
+ *     actually use. It is kept as a **supplementary** check on darwin only: the
+ *     main assertions never depend on it, and it is skipped when the binary is
+ *     absent or not working.
  */
 function writeZip(zipBytes) {
   const file = path.join(outDir, `bundle-${(writeZip.count = (writeZip.count ?? 0) + 1)}.zip`);
@@ -118,33 +127,100 @@ function unzip(zipBytes, flags, members = [], { binary = false } = {}) {
   });
 }
 
+/**
+ * Extract every member into `target` with `python3`'s `zipfile`.
+ *
+ * `zipfile` reads the UTF-8 flag (bit 11) that `zipStore` sets, decodes the name
+ * accordingly and writes exactly that name; extracting also runs each member's
+ * CRC. It ships with every Linux CI image and with macOS, so the same assertion
+ * means the same thing on both.
+ */
+function extractWithPython(zipBytes, target) {
+  execFileSync(
+    'python3',
+    [
+      '-c',
+      [
+        'import sys, zipfile',
+        'zip_path, target = sys.argv[1], sys.argv[2]',
+        'with zipfile.ZipFile(zip_path) as archive:',
+        '    for info in archive.infolist():',
+        '        archive.extract(info, target)',
+      ].join('\n'),
+      writeZip(zipBytes),
+      target,
+    ],
+    { stdio: 'ignore' },
+  );
+}
+
+/** Every member path under `target`, walked as plain relative names. */
+function walkNames(target) {
+  const out = [];
+  const walk = (dir, prefix) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), rel);
+      else out.push(rel);
+    }
+  };
+  walk(target, '');
+  return out.sort();
+}
+
 /** One member's raw bytes, read back through a UTF-8-aware extraction. */
 function readMember(zipBytes, member) {
   const target = mkdtempSync(path.join(tmpdir(), 'nini-member-'));
   try {
-    execFileSync('ditto', ['-x', '-k', writeZip(zipBytes), target]);
+    extractWithPython(zipBytes, target);
     return readFileSync(path.join(target, member));
   } finally {
     rmSync(target, { recursive: true, force: true });
   }
 }
 
-/** Every member path, decoded as UTF-8 by extracting with `ditto`. */
+/** Every member path, decoded as UTF-8 by `python3`'s `zipfile`. */
 function memberNames(zipBytes) {
-  const file = writeZip(zipBytes);
   const target = mkdtempSync(path.join(tmpdir(), 'nini-unzip-'));
   try {
-    execFileSync('ditto', ['-x', '-k', file, target]);
-    const out = [];
-    const walk = (dir, prefix) => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) walk(path.join(dir, entry.name), rel);
-        else out.push(rel);
-      }
-    };
-    walk(target, '');
-    return out.sort();
+    extractWithPython(zipBytes, target);
+    return walkNames(target);
+  } finally {
+    rmSync(target, { recursive: true, force: true });
+  }
+}
+
+let dittoUsable;
+/**
+ * Whether `ditto` can extract at all — probed once, with an archive that must
+ * work. A missing `ditto` (every Linux box) or a broken one is simply "no extra
+ * check"; it never decides whether the suite passes.
+ */
+function dittoWorks() {
+  if (dittoUsable !== undefined) return dittoUsable;
+  dittoUsable = false;
+  if (process.platform !== 'darwin') return dittoUsable;
+  const target = mkdtempSync(path.join(tmpdir(), 'nini-ditto-probe-'));
+  try {
+    const probe = writeZip(
+      zip.zipStore([{ name: 'probe.txt', bytes: new Uint8Array([0x2e]) }], NOW),
+    );
+    execFileSync('ditto', ['-x', '-k', probe, target], { stdio: 'ignore' });
+    dittoUsable = existsSync(path.join(target, 'probe.txt'));
+  } catch {
+    dittoUsable = false;
+  } finally {
+    rmSync(target, { recursive: true, force: true });
+  }
+  return dittoUsable;
+}
+
+/** Supplementary darwin-only view: what Apple's own extractor makes of it. */
+function dittoMemberNames(zipBytes) {
+  const target = mkdtempSync(path.join(tmpdir(), 'nini-ditto-'));
+  try {
+    execFileSync('ditto', ['-x', '-k', writeZip(zipBytes), target], { stdio: 'ignore' });
+    return walkNames(target);
   } finally {
     rmSync(target, { recursive: true, force: true });
   }
@@ -170,8 +246,19 @@ test('the archive is a real zip: unzip lists it, extracts it, keeps CJK names', 
   assert.equal(extracted, chapter.toString('utf8'), 'the stored bytes come back verbatim');
 
   // `unzip` 6.0 cannot address a non-ASCII member by name, so the binary member
-  // is read back through the same `ditto` extraction that proved the name.
+  // is read back through the same UTF-8-aware extraction that proved the name.
   assert.deepEqual([...readMember(bytes, 'assets/封面.png')], [0x89, 0x50, 0x4e, 0x47]);
+
+  // Supplementary, darwin only: Apple's own extractor must agree about the
+  // names. The assertions above do not depend on it — `python3`'s `zipfile`
+  // already proved them, and that is what runs on Linux CI.
+  if (dittoWorks()) {
+    assert.deepEqual(dittoMemberNames(bytes), [
+      'assets/封面.png',
+      'chapters/ch-01.md',
+      'work.json',
+    ]);
+  }
 
   // `unzip -t` runs the CRC of every member: the header CRC must be right.
   assert.match(unzip(bytes, ['-t']), /No errors detected/);
