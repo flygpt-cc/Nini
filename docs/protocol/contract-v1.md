@@ -1880,6 +1880,16 @@ Request = {
   `expired` + `reason="no_channel"`，事件同口径；工具侧拿到的仍是 `Unanswered`
   （`meta.reason=null`，引擎没把自己判定为无人可答），要不要把客户端的声明透给模型是
   后续增量，不影响行与事件这两处口径。
+- **收口粒度是「一张卡」，不是「一个会话」**（T814）：一张卡超时或被关掉，**只关它
+  自己**。引擎的 `expire_question(request_id, reason=…)` 只把这一行写成 `expired`、
+  只发一条带该 `reason` 的 `question.resolved`、只唤醒这一个等待中的工具调用；同一会话
+  里其它 pending 卡的行、事件与 waiter 都不受影响。它是幂等的「结果型」API：卡片已答、
+  已过期、乃至 id 不存在都不抛异常，而是回 `applied=false` + 当前 `status`/`reason`
+  （不存在时 `status=null`），调用方据此区分「已答」与「已过期」。`POST
+  /api/questions/{id}` 的未知 id 仍按 §40.4 回 `404 code=unknown_question`：那是回答
+  一张不存在的卡，与「已经关掉的卡再关一次」不是一回事。
+  `reason` 只落在行与事件里，**不进模型上下文**（工具返回仍是 `Unanswered`；客户端
+  声明的 `no_channel` 仍按上一条给模型 `meta.reason=null`）。
 
 ### 40.6 工具返回（给模型看）
 
