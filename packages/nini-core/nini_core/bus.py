@@ -4,7 +4,12 @@ Guarantees
 ----------
 * **No gaps, no duplicates**: `seq` starts at 1 and is assigned under one lock;
   the row is written to the store *before* the counter advances and before any
-  subscriber sees the event. A failed write therefore leaves `seq` untouched.
+  subscriber sees the event. A failed write therefore leaves `seq` untouched —
+  and "failed" is a fact about the *store*, never about the caller: a cancelled
+  write is read back (``count_since``), because `SqliteStore.append_event` runs
+  its ``INSERT`` in aiosqlite's worker thread and a cancel can land with the row
+  already committed. "Row exists" and "counter advanced" hold together or the
+  failure path repairs them explicitly; neither is inferred from the cancel.
 * **A durable event is always announced**: cancellation is honoured only *up to*
   the write. Once the row exists, the counter advances and every subscriber is
   offered the frame **before** the `CancelledError` is re-raised, so
@@ -28,11 +33,14 @@ Guarantees
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from typing import Any
 
 from ._compat import WireEvent, iso_now, make_event, to_iso
 from .store import Store
+
+log = logging.getLogger(__name__)
 
 _RESYNC = object()
 _CLOSED = object()
@@ -229,8 +237,7 @@ class EventBus:
                 try:
                     await asyncio.shield(write)
                 except asyncio.CancelledError:
-                    # Keep waiting even if cancellation is re-delivered; a
-                    # `write` that was itself cancelled is a failed write (no row).
+                    # Keep waiting even if cancellation is re-delivered.
                     while not write.done():
                         try:
                             await asyncio.shield(write)
@@ -243,6 +250,12 @@ class EventBus:
                         # skipping it left the seq in sqlite and no frame on any
                         # subscriber, which a client cannot repair — it was never
                         # told a seq was missing).
+                        self._announce(seq, event)
+                    elif write.cancelled() and await self._write_landed(seq):
+                        # A cancelled *task* is not a cancelled *statement*
+                        # (T1019): the INSERT may have committed before the
+                        # cancel reached the awaiting coroutine. Read back — the
+                        # row, not the cancel, decides whether `seq` may advance.
                         self._announce(seq, event)
                     raise
             else:
@@ -266,6 +279,52 @@ class EventBus:
         self._seq = max(self._seq, seq)
         for sub in list(self._subs):
             sub.offer(event)
+
+    async def _write_landed(self, seq: int) -> bool:
+        """Is row *seq* in the store, even though the write task was cancelled?
+
+        ``write.cancelled()`` is a fact about the *task*, not about the
+        statement. `SqliteStore.append_event` hands the ``INSERT`` to
+        aiosqlite's worker thread and then awaits the result: in autocommit
+        (``isolation_level=None``) the row is durable the moment the thread runs
+        it, so a cancel delivered between the two leaves "task cancelled, row
+        committed" — the case `publish` used to conflate with "no row".
+
+        The shielded write task can only be cancelled by a cancel wave covering
+        *every* task: event-loop shutdown (``asyncio.run()`` →
+        ``_cancel_all_tasks()``). That wave does not end the loop — it keeps
+        running until the cancelled tasks settle — so a shutdown path that
+        suppresses ``CancelledError`` and keeps working (``runtime._watch``,
+        ``PtyBridge.close_all``) can publish again and would then reuse
+        ``_seq + 1`` against a row nobody counted: the ``DuplicateEvent`` T1019
+        reproduced.
+
+        The read-back is the ``_settle.py`` rule applied to an unconditional
+        write: ask the store, do not infer from the caller. ``False`` here means
+        "the probe answered: no such row", or "the probe could not answer" — and
+        an unreadable store is not a licence to advance either, because a
+        phantom frame is unrepairable while a skipped seq is at least visible.
+        A write that *failed* (raised) is never read back this way: a row with
+        our ``seq`` that we did not write belongs to another bus on the same
+        database, and announcing our payload over it would be a lie.
+        """
+        store = self._store
+        if store is None:  # pragma: no cover - guarded by the caller
+            return False
+        probe = asyncio.ensure_future(store.count_since(max(seq - 1, 0), seq))
+        while not probe.done():
+            try:
+                await asyncio.shield(probe)
+            except asyncio.CancelledError:
+                continue  # re-delivery must not turn "unknown" into "not there"
+        if probe.cancelled():
+            log.warning("event seq %d: cancelled write could not be read back", seq)
+            return False
+        error = probe.exception()
+        if error is not None:
+            log.warning("event seq %d: cancelled write could not be read back", seq, exc_info=error)
+            return False
+        return bool(probe.result())
 
     # -- subscription ------------------------------------------------------
     def subscribe(self) -> Subscription:

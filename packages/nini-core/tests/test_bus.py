@@ -8,6 +8,7 @@ import pytest
 from core_helpers import event_data, event_seq, event_type, seqs
 from nini_core import EchoProvider, SqliteRuntime, text_turn
 from nini_core.bus import EventBus
+from nini_core.errors import DuplicateEvent
 from nini_core.store import SqliteStore
 
 pytestmark = pytest.mark.asyncio
@@ -156,6 +157,10 @@ class _GatedStore:
         await self.release.wait()
         self.rows.append(seq)
 
+    async def count_since(self, since: int, until: int | None = None) -> int:
+        cap = 10**9 if until is None else int(until)
+        return sum(1 for seq in self.rows if since < seq <= cap)
+
 
 async def test_repeated_cancellation_does_not_reuse_a_seq():
     """Abort cancels a publish at an await point — possibly more than once.
@@ -213,6 +218,10 @@ class _RowFirstGatedStore:
         self.rows.append(seq)  # durable
         self.landed.set()
         await self.release.wait()  # still inside publish's await
+
+    async def count_since(self, since: int, until: int | None = None) -> int:
+        cap = 10**9 if until is None else int(until)
+        return sum(1 for seq in self.rows if since < seq <= cap)
 
 
 async def test_a_cancelled_publish_still_reaches_every_subscriber():
@@ -272,6 +281,167 @@ async def test_a_failed_write_is_still_never_announced():
     assert bus.latest_seq == 0, "a failed write must not move the counter"
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(sub.__anext__(), timeout=0.05)
+    await sub.aclose()
+
+
+class _DurableGatedStore:
+    """Row lands, then an await the cancel holds open — aiosqlite's real shape.
+
+    ``SqliteStore.append_event`` ends by awaiting the aiosqlite future, so the
+    row is already committed (autocommit, ``isolation_level=None``) when the
+    cancel arrives. This store refuses a repeated ``seq`` the way sqlite's UNIQUE
+    constraint does, which is what turns a stale counter into the
+    ``DuplicateEvent`` T1019 is about.
+    """
+
+    def __init__(self) -> None:
+        self.landed = asyncio.Event()
+        self.gate = asyncio.Event()
+        self.rows: list[tuple[int, str]] = []
+
+    async def max_seq(self) -> int:
+        return 0
+
+    async def append_event(self, *, seq: int, type: str, **_: object) -> None:
+        if any(existing == seq for existing, _ in self.rows):
+            raise DuplicateEvent(f"event seq {seq} already exists ({type})")
+        self.rows.append((seq, type))  # durable before the cancel below
+        if type == "part.delta":
+            self.landed.set()
+            await self.gate.wait()  # never released: cancellation lands here
+
+    async def count_since(self, since: int, until: int | None = None) -> int:
+        cap = 10**9 if until is None else int(until)
+        return sum(1 for seq, _ in self.rows if since < seq <= cap)
+
+
+def _shutdown_cancel_wave(*actors: asyncio.Task) -> None:
+    """Cancel *actors* and the shielded write task — what ``asyncio.run()`` does.
+
+    ``_cancel_all_tasks`` walks ``asyncio.all_tasks(loop)``, so the shielded
+    ``append_event`` task `publish` created with ``ensure_future`` is in the wave
+    too — and that is the *only* writer that ever cancels it: a task cancel from
+    ``abort()``/``wait_for``/an anyio cancel scope stops at the shield. The wave
+    does not end the loop — it keeps running until the tasks settle — so a
+    shutdown path that suppresses ``CancelledError`` can still publish afterwards.
+
+    Everything else in the loop (pytest's own tasks) is spared, so the test does
+    not fight the harness; the actors below plus the write task are exactly the
+    set the real shutdown touches in this scenario.
+    """
+    current = asyncio.current_task()
+
+    def shielded_write(task: asyncio.Task) -> bool:
+        return "append_event" in getattr(task.get_coro(), "__qualname__", "")
+
+    for task in asyncio.all_tasks():
+        if task is current:
+            continue
+        if task in actors or shielded_write(task):
+            task.cancel()
+
+
+async def test_a_cancelled_write_that_landed_is_counted_and_delivered():
+    """T1019: a cancelled *task* is not a cancelled *statement*.
+
+    `publish` treated ``write.cancelled()`` as "no row". aiosqlite runs the
+    ``INSERT`` in a worker thread, so the loop-shutdown wave can cancel the write
+    task with the row already committed: the counter stayed put, and the next
+    publish — a shutdown path that survived the wave and kept working — reused
+    that seq and hit ``DuplicateEvent`` against a row nobody counted. Read the
+    row back and both halves of the invariant hold: the counter advances and the
+    frame is delivered.
+    """
+    store = _DurableGatedStore()
+    bus = EventBus(store)
+    await bus.start()
+    sub = bus.subscribe()
+
+    publisher = asyncio.create_task(bus.publish("part.delta", "ses_1", {"n": 1}))
+    while not store.landed.is_set():  # the row is in; the coroutine has not returned
+        await asyncio.sleep(0)
+
+    followed: dict[str, object] = {}
+
+    async def shutdown_writer() -> None:
+        # The shape of `runtime._watch` / `PtyBridge.close_all`: cancellation is
+        # swallowed and the cleanup goes on writing.
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            pass
+        try:
+            followed["seq"] = await bus.publish("session.closed", "ses_1", {})
+        except BaseException as exc:  # noqa: BLE001 - the test reports, not raises
+            followed["error"] = exc
+
+    writer = asyncio.create_task(shutdown_writer())
+    await asyncio.sleep(0)
+    _shutdown_cancel_wave(publisher, writer)
+
+    with pytest.raises(asyncio.CancelledError):
+        await publisher
+    await writer  # completes: the landed row owns seq 1
+    assert "error" not in followed, f"the next publish collided: {followed.get('error')}"
+    assert followed["seq"] == 2
+    assert store.rows == [(1, "part.delta"), (2, "session.closed")]
+    assert bus.latest_seq == 2
+
+    frame = await asyncio.wait_for(sub.__anext__(), timeout=5.0)
+    assert (event_seq(frame), event_type(frame)) == (1, "part.delta"), (
+        "the row that landed must still be announced, cancelled task or not"
+    )
+    await sub.aclose()
+
+
+async def test_a_cancelled_write_whose_row_never_landed_does_not_advance_the_seq():
+    """The other direction: nothing landed ⇒ nothing counted, and no gap.
+
+    A write cancelled *before* the statement runs must leave the counter alone —
+    advancing on a bare cancel would punch a hole in the sequence, which every
+    reconnecting client would then have to guess about. The read-back answers
+    "no row" here, so the next publish legitimately takes seq 1.
+    """
+
+    class _NeverLanded:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.rows: list[int] = []
+            self._gated = False
+
+        async def max_seq(self) -> int:
+            return 0
+
+        async def append_event(self, *, seq: int, **_: object) -> None:
+            if not self._gated:  # the first attempt is the one the cancel hits
+                self._gated = True
+                self.started.set()
+                await asyncio.Event().wait()  # the INSERT never runs
+            self.rows.append(seq)
+
+        async def count_since(self, since: int, until: int | None = None) -> int:
+            cap = 10**9 if until is None else int(until)
+            return sum(1 for seq in self.rows if since < seq <= cap)
+
+    store = _NeverLanded()
+    bus = EventBus(store)
+    await bus.start()
+    sub = bus.subscribe()
+
+    publisher = asyncio.create_task(bus.publish("lost", None, {"n": 1}))
+    await store.started.wait()
+    _shutdown_cancel_wave(publisher)
+    with pytest.raises(asyncio.CancelledError):
+        await publisher
+
+    assert bus.latest_seq == 0, "no row ⇒ the counter must not move"
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(sub.__anext__(), timeout=0.05)
+    assert store.rows == []
+
+    assert await bus.publish("after", None, {}) == 1  # the seq is free again
+    frame = await asyncio.wait_for(sub.__anext__(), timeout=5.0)
+    assert (event_seq(frame), event_type(frame)) == (1, "after")
     await sub.aclose()
 
 
