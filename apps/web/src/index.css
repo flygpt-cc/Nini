@@ -10446,6 +10446,159 @@ button.context-chip[aria-expanded='true'] {
   box-shadow: var(--ring);
 }
 
+/* T800 — 配对管理（别人连我）：状态行 / 配对码列表 / 生成码 / 轮换密钥 / 说明。
+   与上面的「远程机器」行是相反方向的两件事，所以用分隔线 + 自己的标题隔开。 */
+.pairing-admin {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.pairing-admin-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.pairing-admin-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pairing-admin-subtitle {
+  margin: 2px 0 0;
+}
+
+.pairing-admin-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin: 4px 0;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.pairing-admin-row code {
+  overflow-wrap: anywhere;
+}
+
+.pairing-admin-status {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+.pairing-admin-list-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.pairing-admin-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.pairing-admin-code-row:last-child {
+  border-bottom: 0;
+}
+
+.pairing-admin-code-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pairing-admin-armed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 460px;
+  text-align: right;
+}
+
+.pairing-admin-armed-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.pairing-admin-generate {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.pairing-admin-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pairing-admin-check input {
+  margin: 0;
+}
+
+.pairing-admin-ttl {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.pairing-admin-note {
+  margin: 0;
+}
+
+/* 明文码只显示一次，所以它必须**好读又好抄**：大字号 + 等宽 + 可整段选中。 */
+.pairing-admin-plaintext {
+  display: inline-block;
+  padding: 10px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 26px;
+  letter-spacing: 0.12em;
+  user-select: all;
+}
+
+.pairing-admin-generated {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+.pairing-admin-generated-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 /* T655 — local retention: a number input (months) plus a "permanent" switch. */
 .settings-retention {
   display: flex;

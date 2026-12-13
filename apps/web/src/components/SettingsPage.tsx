@@ -46,11 +46,24 @@ import {
   type RetentionValue,
 } from '../lib/retentionSetting';
 import { clearSessionSnapshot } from '../lib/sessionSnapshot';
+import {
+  PAIRING_FAILURE_COPY,
+  canManagePairings,
+  pairingFailureKind,
+  pairingRequestBody,
+  parseGeneratedCode,
+  parseRoster,
+  type GeneratedPairingCode,
+  type PairingCodeRow,
+  type PairingRoster,
+  type PairingTtl,
+} from '../lib/pairingAdmin';
 import { sectionFrom, SETTINGS_SECTIONS, type SettingsSection } from '../lib/settingsSections';
 import { useLang } from '../lib/useLang';
 import { browserCaches, clearWebCaches } from '../lib/webCache';
 import { useStore } from '../store/useStore';
 import { LangToggle } from './LangToggle';
+import { PairingAdmin } from './PairingAdmin';
 import { DangerAction, InfoHint } from './SettingsInfo';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -140,6 +153,22 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
 
   /* ---- T688 / R-2 远程主机（本窗口清单；注册表逻辑全在 lib/hosts.ts） ---- */
   const server = useStore((state) => state.server);
+
+  /* ---- T800 配对管理（别人连我；contract §49） ---- */
+  /**
+   * §49.5 gate: the daemon bit answered **and** this caller is host/admin.
+   * Everything else — old daemon, member — renders nothing at all. Read from
+   * `/api/info` (`server`), so a demotion takes effect on the next bootstrap;
+   * a 403 on the next call is still handled by `pairingText` below.
+   */
+  const pairingVisible = canManagePairings(server?.capabilities, server?.actor_role);
+  const [pairingRoster, setPairingRoster] = useState<PairingRoster | null>(null);
+  const [pairingLoading, setPairingLoading] = useState(false);
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  // Plaintext lives in this state only until you leave 服务; it is never
+  // written to storage, the store, or a log (§49.1).
+  const [pairingGenerated, setPairingGenerated] = useState<GeneratedPairingCode | null>(null);
   /**
    * §38 — does the daemon own the favourites list? Only then is the local
    * `nini.web.favorites` list a *copy* (a cache). On a daemon without the
@@ -193,6 +222,86 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
     },
     [transport],
   );
+
+  /* ---------------------------- T800 配对管理（§49） ---------------------------- */
+
+  const pairingText = useCallback((error: unknown): string => {
+    return t(PAIRING_FAILURE_COPY[pairingFailureKind(error)]);
+  }, []);
+
+  const loadPairings = useCallback(async () => {
+    setPairingLoading(true);
+    try {
+      // §49.2: `enabled=false` / `connected=false` are **200**, not errors —
+      // parse and render the state instead of treating it as "no pairings".
+      setPairingRoster(parseRoster(await request('GET', '/api/relay/pairings')));
+      setPairingError(null);
+    } catch (error) {
+      setPairingError(pairingText(error));
+    } finally {
+      setPairingLoading(false);
+    }
+  }, [request, pairingText]);
+
+  // Only load while the block is actually reachable: no capability ⇒ no call.
+  useEffect(() => {
+    if (section !== 'service' || !pairingVisible) return;
+    void loadPairings();
+  }, [section, pairingVisible, loadPairings]);
+
+  const mintPairing = useCallback(
+    async (ttl: PairingTtl, singleUse: boolean) => {
+      setPairingBusy(true);
+      try {
+        // §49.1: this response is the **only** place the plaintext exists. The
+        // parse whitelists `code` + `expires_at`, so the digest the peer also
+        // sends (`id`) never reaches state.
+        const raw = await request('POST', '/api/relay/pair', pairingRequestBody(ttl, singleUse));
+        const code = parseGeneratedCode(raw);
+        if (!code) throw new Error(t('settings.pairing.failed'));
+        setPairingGenerated(code);
+        setPairingError(null);
+        setNotice({ ok: true, text: t('settings.pairing.generatedNotice') });
+        await loadPairings();
+      } catch (error) {
+        setPairingError(pairingText(error));
+      } finally {
+        setPairingBusy(false);
+      }
+    },
+    [request, loadPairings, pairingText],
+  );
+
+  const revokePairing = useCallback(
+    async (row: PairingCodeRow) => {
+      setPairingBusy(true);
+      try {
+        // §49.2 / T866: the path carries the stable uuid — never a digest.
+        await request('DELETE', `/api/relay/pairings/${row.pairingId}`);
+        await loadPairings();
+        setNotice({ ok: true, text: t('settings.pairing.revokedNotice') });
+      } catch (error) {
+        setPairingError(pairingText(error));
+      } finally {
+        setPairingBusy(false);
+      }
+    },
+    [request, loadPairings, pairingText],
+  );
+
+  const rotatePairingKey = useCallback(async () => {
+    setPairingBusy(true);
+    try {
+      // §19 / §49.3 layer 3: the only action that actually drops every device.
+      await request('POST', '/api/relay/rotate-key');
+      await loadPairings();
+      setNotice({ ok: true, text: t('settings.pairing.rotatedNotice') });
+    } catch (error) {
+      setPairingError(pairingText(error));
+    } finally {
+      setPairingBusy(false);
+    }
+  }, [request, loadPairings, pairingText]);
 
   const loadServers = useCallback(async () => {
     const raw = (await request('GET', '/api/mcp/servers')) as { items?: McpServer[] };
@@ -1254,19 +1363,37 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                     ))}
                   </ul>
                 )}
-                {/* T762 — 配对入口（App 的 settings-pairing-row）：进服务段，
-                    点它打开现有的「配对与机器」流程（AppLayout 拥有该流程）。
-                    配对**管理**（码列表 / 生成码 / 轮换密钥）属于 T800，另起一卡。 */}
+                {/* T800 — 配对管理（别人连我；contract §49）。渲染顺序固定：
+                    状态行 → 码列表 → 生成码 → 轮换密钥 → 诚实说明。
+                    能力位缺失 / relay 未启用 / 空列表三种降级都在组件里。 */}
+                <PairingAdmin
+                  visible={pairingVisible}
+                  roster={pairingRoster}
+                  loading={pairingLoading}
+                  error={pairingError}
+                  generated={pairingGenerated}
+                  busy={pairingBusy}
+                  onRefresh={() => void loadPairings()}
+                  onGenerate={(ttlChoice, singleUse) => void mintPairing(ttlChoice, singleUse)}
+                  onRevoke={(row) => void revokePairing(row)}
+                  onRotate={() => void rotatePairingKey()}
+                />
+
+                {/* T762 / T800 — 「远程机器」= **我连别人**（本窗口地址簿，
+                    沿用 App 的 settings-pairing-row 标记）。它与上面的「配对管理」
+                    （别人连我）是相反方向的两件事，文案不许混用。 */}
                 <button
                   type="button"
                   className="settings-row settings-pairing-row"
                   data-testid="settings-pairing-row"
-                  title={t('settings.quick.pairingHint')}
+                  title={t('settings.service.remoteMachinesHint')}
                   onClick={() => onOpenPairing?.()}
                 >
                   <span className="settings-row-text">
-                    <span className="settings-row-label">{t('settings.quick.pairing')}</span>
-                    <span className="muted small">{t('settings.quick.pairingHint')}</span>
+                    <span className="settings-row-label">
+                      {t('settings.service.remoteMachines')}
+                    </span>
+                    <span className="muted small">{t('settings.service.remoteMachinesHint')}</span>
                   </span>
                   <span className="muted" aria-hidden="true">
                     ›

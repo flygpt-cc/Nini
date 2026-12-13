@@ -117,6 +117,11 @@ export interface ServerInfo {
    */
   user_id?: string;
   capabilities?: string[];
+  /**
+   * T800 / §49.5 — this caller's own role (`host` / `admin` / `member`).
+   * Older daemons omit it; the pairing block then stays hidden.
+   */
+  actor_role?: string;
   /** Model a *new* session will use; `model_source=echo` ⇒ 演示模型. */
   model?: string | null;
   model_source?: string;
