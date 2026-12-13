@@ -3376,6 +3376,16 @@ textarea {
    * 视觉胶囊用 `padding-top` 顶到原来的 8px 处、`right: 5px` 抵消 3px 的居中差。
    * 热区整块落在代码块内部，不越过上下边界。 */
   margin: 0;
+  /* T838：单行代码块在 ≥1024 只有 42.92 高（padding 10+10、border 1+1、
+   * 行高 1.5×12.5 ≈ 22.92），44 的盒子从块顶往下量会多出 1.08px 落到下一段
+   * `<p>` 的上边距里 —— 手指按的是「代码块外」，视觉上也像压住下一行。
+   * 这里让高度跟随块：块 ≥44 时仍是 44，块更矮时收进块里（`min-height: 0`
+   * 为了压掉 `.copy-btn` 上那条 44 的下限；百分比高度对绝对定位元素解析的是
+   * 包含块 `.code-block` 的 padding box 高度，是确定的）。
+   * 不用「盒子直接溢出父级」的办法：溢出的部分会被后面的兄弟节点盖住。 */
+  min-height: 0;
+  height: 44px;
+  max-height: 100%;
   padding-top: 8px;
   align-items: flex-start;
   opacity: 0.65;
@@ -11409,6 +11419,14 @@ button.context-chip[aria-expanded='true'] {
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
+  /* T838：头部高 43.59，装不下居中的 44 热区 —— 盒子下沿 0.3px 探进
+   * `.file-preview-body`，而那 0.3px 被 body 里 `<pre>` 的第一行盖住（实测
+   * `elementFromPoint` 打到 PRE，不是按钮），热区最下沿 0.75px 是死的。
+   * 把头部显式抬到 body 之上（同 T835 的 `.msg-copy` 手法）：热区完整可点，
+   * 头部与 body 都没有背景色/内容落在重叠的那 0.3px 里，画面一格不动。
+   * 不用 `overflow: visible` 放开弹窗：内容会溢出圆角。 */
+  position: relative;
+  z-index: 1;
 }
 .file-preview-path {
   flex: 1;
