@@ -47,6 +47,16 @@ import {
   type PairingRoster,
   type RelayStatus,
 } from '../pairings/admin';
+import { buildPairLink, formatCode as formatPairCode } from '../pairings/link';
+import {
+  SHOWN_CODE_REQUEST,
+  codeExpired,
+  countdownText,
+  missingQrReason,
+  secondsLeft,
+  shownPairQrInput,
+} from '../pairings/present';
+import { QrCode } from '../components/QrCode';
 import { useStore } from '../store/StoreProvider';
 import {
   mono,
@@ -474,13 +484,35 @@ export function SettingsScreen({
   const [pairingLoading, setPairingLoading] = useState(false);
   const [pairingError, setPairingError] = useState<string | null>(null);
   const [generatedCode, setGeneratedCode] = useState<PairingCode | null>(null);
+  /**
+   * T826 — 「让别人连这台」的那一张：10 分钟、一码一用。
+   *
+   * 和 `generatedCode` 分开是刻意的：那张是不限期、可多次使用的通用码，
+   * 这张会变成二维码。两者都只活在这个组件的 state 里（见下面的 effect）。
+   */
+  const [pairQr, setPairQr] = useState<PairingCode | null>(null);
+  /** 1 Hz tick, only while a QR is on screen (no timer on an idle tab). */
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [renaming, setRenaming] = useState<{ pairingId: string; draft: string } | null>(null);
 
   // The plaintext is shown once (§49.1): leaving the tab drops it from state
   // instead of keeping a credential in memory behind another section.
   useEffect(() => {
-    if (tab !== 'pairing') setGeneratedCode(null);
+    if (tab !== 'pairing') {
+      setGeneratedCode(null);
+      setPairQr(null);
+    }
   }, [tab]);
+
+  // Countdown for the QR card. A single interval while the card is visible; it
+  // is cleared the moment the code is dropped, so an idle settings tab has no
+  // running timer.
+  useEffect(() => {
+    if (!pairQr) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [pairQr]);
 
   /** Minting needs a live relay: `request_pair` refuses while it is off/redialling. */
   const canCreateCode = relayStatus ? relayStatus.enabled && relayStatus.connected : true;
@@ -539,6 +571,27 @@ export function SettingsScreen({
       if (!code) throw new Error(t('settings.pairing.failed'));
       setGeneratedCode(code);
       setNotice({ ok: true, text: t('settings.pairing.generatedNotice') });
+      await loadPairings();
+    });
+
+  /**
+   * T826 — mint the QR card's code: `{ttl: 600, single_use: true}`.
+   *
+   * Deliberately a **separate** call from `createCode`: the general code is
+   * unlimited and reusable (one code onboards CLI + web + mobile), while this
+   * one is a ten-minute secret that dies on first use. Same endpoint, different
+   * contract — see `src/pairings/present.ts` for the frozen request.
+   *
+   * The plaintext lands in `pairQr` (component state) and nowhere else: no
+   * storage write, no log line, no store dispatch.
+   */
+  const createPairQr = () =>
+    void pairingRun(async () => {
+      const raw = await request('POST', '/api/relay/pair', { ...SHOWN_CODE_REQUEST });
+      const code = parsePairCode(raw);
+      if (!code) throw new Error(t('settings.pairing.failed'));
+      setPairQr(code);
+      setNowMs(Date.now());
       await loadPairings();
     });
 
@@ -606,6 +659,19 @@ export function SettingsScreen({
       await loadPairings();
       setNotice({ ok: true, text: t('settings.pairing.renamed') });
     });
+
+  // T826 — everything the QR card paints, derived once (`present.ts`, tested).
+  const pairQrLeft = pairQr ? secondsLeft(pairQr.expiresAt, nowMs) : null;
+  const pairQrExpired = codeExpired(pairQrLeft);
+  const pairQrInput = pairQr ? shownPairQrInput(pairQr) : null;
+  const pairQrLink = pairQrInput ? buildPairLink(pairQrInput) : null;
+  const pairQrMissing = pairQr ? missingQrReason(pairQr) : null;
+  const pairQrMissingCopy =
+    pairQrMissing === 'relay'
+      ? t('settings.pairing.qrNoRelay')
+      : pairQrMissing === 'machine'
+        ? t('settings.pairing.qrNoMachine')
+        : t('settings.pairing.qrNoCode');
 
   // ------------------------------------------------------------- connectors
   const [servers, setServers] = useState<McpServer[]>([]);
@@ -1316,6 +1382,87 @@ export function SettingsScreen({
               </Text>
               <Text style={styles.noteText}>{t('settings.pairing.deviceHint')}</Text>
 
+              {/* T826 — 「让别人连这台」：一张 10 分钟、一码一用的码，配二维码。
+                  和下面的「生成配对码」是两个不同的承诺（那张不限时、可复用），
+                  所以是两个入口、两张卡，不合并。 */}
+              <View style={styles.card} testID="settings-pairing-qr-entry">
+                <Text style={styles.cardTitle}>{t('settings.pairing.showQr')}</Text>
+                <Text style={styles.muted}>{t('settings.pairing.showQrHint')}</Text>
+                <Pressable
+                  onPress={createPairQr}
+                  disabled={busy || !canCreateCode}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('settings.pairing.showQr')}
+                  style={({ pressed }) => [
+                    styles.primaryButton,
+                    busy || !canCreateCode ? styles.disabled : null,
+                    pressed ? styles.pressed : null,
+                  ]}
+                  testID="settings-pairing-show-qr"
+                >
+                  <Text style={styles.primaryButtonText}>{t('settings.pairing.showQr')}</Text>
+                </Pressable>
+              </View>
+
+              {/* 这张卡里的明文码与二维码只显示一次（§49.1）：不写 storage、
+                  不进 store、不打日志；离开这一页即从 state 消失。 */}
+              {pairQr ? (
+                <View style={styles.card} testID="settings-pairing-qr-card">
+                  <Text style={styles.cardTitle}>{t('settings.pairing.qrTitle')}</Text>
+                  {pairQrExpired ? (
+                    <Text style={styles.errorText} testID="settings-pairing-qr-expired">
+                      {t('settings.pairing.qrExpired')}
+                    </Text>
+                  ) : pairQrLink ? (
+                    <View style={styles.qrWrap}>
+                      <QrCode
+                        value={pairQrLink}
+                        size={220}
+                        accessibilityLabel={t('settings.pairing.qrTitle')}
+                        testID="settings-pairing-qr"
+                      />
+                    </View>
+                  ) : (
+                    <Text style={styles.noteText} testID="settings-pairing-qr-missing">
+                      {pairQrMissingCopy}
+                    </Text>
+                  )}
+
+                  {!pairQrExpired && pairQrLeft !== null ? (
+                    <Text style={styles.cardTitle} testID="settings-pairing-qr-countdown">
+                      {t('settings.pairing.qrCountdown', { time: countdownText(pairQrLeft) })}
+                    </Text>
+                  ) : null}
+
+                  {!pairQrExpired ? (
+                    <>
+                      <Text
+                        selectable
+                        style={styles.pairingCode}
+                        testID="settings-pairing-qr-code"
+                      >
+                        {formatPairCode(pairQr.code)}
+                      </Text>
+                      <Text style={styles.noteText}>{t('settings.pairing.qrSingleUse')}</Text>
+                    </>
+                  ) : (
+                    <Pressable
+                      onPress={createPairQr}
+                      disabled={busy || !canCreateCode}
+                      accessibilityRole="button"
+                      style={({ pressed }) => [
+                        styles.smallButton,
+                        busy || !canCreateCode ? styles.disabled : null,
+                        pressed ? styles.pressed : null,
+                      ]}
+                      testID="settings-pairing-qr-again"
+                    >
+                      <Text style={styles.smallButtonText}>{t('settings.pairing.qrAgain')}</Text>
+                    </Pressable>
+                  )}
+                </View>
+              ) : null}
+
               <Pressable
                 onPress={createCode}
                 disabled={busy || !canCreateCode}
@@ -1766,6 +1913,13 @@ const makeStyles = (colors: Palette) =>
       fontWeight: '700',
       letterSpacing: 1,
       paddingVertical: 4,
+    },
+    /* T826 — 二维码：白底居中。背景由 QrCode 自己保证（黑码白底，不跟主题），
+       这里只负责留白与居中对齐，扫码时才不会被卡片边框挤到取景框外。 */
+    qrWrap: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: spacing.md,
     },
     /* 行内改名输入框：和数字框同高，宽度吃掉剩余空间。 */
     renameInput: {

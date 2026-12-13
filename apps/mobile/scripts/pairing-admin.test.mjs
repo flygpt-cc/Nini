@@ -368,9 +368,18 @@ test('T801: the pairing section never persists the code or a digest field', () =
   // No bare `id` token anywhere in the pairing UI (rows, keys, state).
   assert.equal(/\bid\b/.test(section), false, 'pairing UI must not mention a bare id field');
   // The generated code is page state, not a stored record, and leaving the tab
-  // drops it (a credential is not kept behind another section).
+  // drops it (a credential is not kept behind another section). T826 moved the
+  // drop into a block so the QR card's one-time code is dropped by the same
+  // effect; the assertion pins the *rule* (both setters called when the tab is
+  // left), not the one-line spelling it happened to have.
   assert.match(settings, /const \[generatedCode, setGeneratedCode\] = useState<PairingCode \| null>\(null\)/);
-  assert.match(settings, /if \(tab !== 'pairing'\) setGeneratedCode\(null\)/);
+  const dropEffect = settings.slice(
+    settings.indexOf("useEffect(() => {\n    if (tab !== 'pairing')"),
+    settings.indexOf('}, [tab]);', settings.indexOf("useEffect(() => {\n    if (tab !== 'pairing')")),
+  );
+  assert.match(dropEffect, /if \(tab !== 'pairing'\) \{/);
+  assert.match(dropEffect, /setGeneratedCode\(null\)/);
+  assert.match(dropEffect, /setPairQr\(null\)/, 'the QR card code is dropped too (T826)');
   // Minting is gated on a live relay (`request_pair` refuses otherwise).
   assert.match(settings, /disabled=\{busy \|\| !canCreateCode\}/);
   assert.doesNotMatch(section, /AsyncStorage|localStorage|SecureStore|savePairing/);

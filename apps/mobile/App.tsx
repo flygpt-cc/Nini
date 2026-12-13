@@ -43,6 +43,7 @@ import type { ChatTool } from './src/layout/chat-tools';
 import { backKind } from './src/layout/detail-back';
 import { EntryOverlay } from './src/launch/EntryOverlay';
 import { ChatScreen } from './src/screens/ChatScreen';
+import { landingPlan } from './src/pairings/landing';
 import { ConnectScreen } from './src/screens/ConnectScreen';
 import { CreationScreen } from './src/screens/CreationScreen';
 import { EntertainmentScreen } from './src/screens/EntertainmentScreen';
@@ -166,12 +167,24 @@ function Shell() {
     primeSession,
     selectedProjectId,
     localData,
+    actorRole,
+    sessionsHydrated,
     canRestart,
     restart,
     startRestart,
   } = useStore();
   const pairingState = usePairings();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
+  /**
+   * T826 — 配对后的落地。
+   *
+   * `landingPending` 从连接成功那一下打开，由下面的 effect 决定去哪：访客
+   * （member/admin）直接打开最近有活动的 root 会话；会话区为空则退回列表并挂
+   * 一条「主机还没给你开会话区」的空态；host 什么都不做（今天的列表行为不变）。
+   * 决策本身在 `pairings/landing.ts`（纯函数，有测试），这里只做跳转。
+   */
+  const [landingPending, setLandingPending] = useState(false);
+  const [guestEmpty, setGuestEmpty] = useState(false);
   // 底部 tab 的**前景**选择（T659）。对话 tab 里的东西全在 `screen` 栈上：
   // 切到娱乐再切回来时 `screen` 没动过，又因为面板是隐藏而不是卸载，会话列表
   // 与会话页连滚动位置都还在（见 `layout/bottom-tabs.ts` 的 `paneDisplay`）。
@@ -239,6 +252,11 @@ function Shell() {
   // the chat while the new route is being opened.
   useEffect(() => {
     if (config === null && !switchingRef.current) setScreen({ name: 'connect' });
+    // T826: a disconnect ends the landing window; the next connect opens it.
+    if (config === null) {
+      setLandingPending(false);
+      setGuestEmpty(false);
+    }
   }, [config]);
 
   // The session list has been populated once, so "this chat's session is not in
@@ -612,6 +630,26 @@ function Shell() {
     [shortcuts.platform, lang],
   );
 
+  // T826 — resolve the landing once the guest's first page has landed.
+  useEffect(() => {
+    if (!landingPending) return;
+    const plan = landingPlan({
+      rows: Object.values(state.sessions),
+      actorRole,
+      hydrated: sessionsHydrated,
+    });
+    // `wait`: the role or the first page is not known yet. Staying put is the
+    // only honest answer — the alternative is an empty state that is a guess.
+    if (plan.kind === 'wait') return;
+    setLandingPending(false);
+    if (plan.kind === 'open') setScreen({ name: 'chat', sessionId: plan.sessionId });
+    else if (plan.kind === 'empty') {
+      setGuestEmpty(true);
+      setScreen({ name: 'sessions' });
+    }
+    // `host`: leave the session list exactly as it was.
+  }, [landingPending, state.sessions, actorRole, sessionsHydrated]);
+
   const paletteSessions = useMemo(() => timelineSessionRows(sortedSessions(state)), [state]);
   const paletteLabel = shortcutLabel('palette', shortcuts.platform);
 
@@ -670,7 +708,11 @@ function Shell() {
     if (screen.name === 'connect') {
       return (
         <ConnectScreen
-          onConnected={() => setScreen({ name: 'sessions' })}
+          onConnected={() => {
+            setGuestEmpty(false);
+            setLandingPending(true);
+            setScreen({ name: 'sessions' });
+          }}
           reconnectConfig={lastConfig}
           updatePairing={
             screen.updatePairingId
@@ -723,6 +765,7 @@ function Shell() {
         onOpenSubagent={openSubagent}
         onViewAllSubagents={viewAllSubagents}
         onNewSession={newSession}
+        guestEmpty={guestEmpty}
       />
     );
   };
