@@ -315,7 +315,10 @@ def test_list_without_project_is_byte_for_byte_the_old_payload(
                 "id": session_id,
                 "title": session_id,
                 "cwd": str(root.resolve()),
-                "model": "echo",
+                # T854: this fixture stores the reserved demo model, so the wire
+                # masks it while `engine` stays `nini`. Everything else here is
+                # the pre-Phase-B body this test pins.
+                "model": None,
                 "status": "idle",
                 "pinned_at": wire(pinned) if pinned is not None else None,
                 "engine": "nini",

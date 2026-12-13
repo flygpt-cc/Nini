@@ -22,7 +22,10 @@ from fastapi.testclient import TestClient
 from nini_service.app import create_app
 from nini_service.config import Settings
 
-#: Every payload a picker reads a model name from (T819 + `/api/info`).
+#: Every payload a picker reads a model name from (T819 + `/api/info`). T854 adds
+#: the session views: web `ContextBar` reads `session.model` *first*
+#: (`session?.model ?? agentRow?.model ?? info.model`), so a session row that
+#: spells `echo` undoes every mask the picker endpoints apply.
 MODEL_BEARING_PATHS = ("/api/agents", "/api/projects", "/api/workspaces", "/api/info")
 
 #: The one place `/api/info` may spell `echo`: the capability bit `agent.echo`
@@ -31,9 +34,24 @@ MODEL_BEARING_PATHS = ("/api/agents", "/api/projects", "/api/workspaces", "/api/
 #: nothing else. Any other `echo` in these payloads is a leak.
 CAPABILITY_BIT = "agent.echo"
 
+#: `engine` is the T812 switch (`nini` | `echo`), a protocol token clients read
+#: and hide agent/model/project on — it is *not* a name. The sweep drops it and
+#: the focused tests assert it is one of these two values, so "engine survives
+#: the mask" stays checked without letting the token through as a leak.
+ENGINE_VALUES = frozenset({"nini", "echo"})
+
 
 def _without_capability_bits(body: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in body.items() if key != "capabilities"}
+
+
+def _without_engine_names(value: Any) -> Any:
+    """Drop every `engine` key from a payload tree (see ``ENGINE_VALUES``)."""
+    if isinstance(value, dict):
+        return {key: _without_engine_names(item) for key, item in value.items() if key != "engine"}
+    if isinstance(value, list):
+        return [_without_engine_names(item) for item in value]
+    return value
 
 
 def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -112,21 +130,75 @@ def test_a_configured_provider_still_reports_its_model(configured) -> None:
     assert info["model_source"] in {"env", "file"}
 
 
+def _create_session(client: Any) -> str:
+    """One real session, on the daemon's own default model."""
+    response = client.post("/api/sessions", json={"title": "model mask"})
+    assert response.status_code in (200, 201), response.text
+    return response.json()["id"]
+
+
+def _session_views(client: Any, session_id: str) -> dict[str, dict[str, Any]]:
+    """Every read path that ships a session row to a client (T854 sweep)."""
+    paths = {
+        "/api/sessions": lambda body: body["items"][0],
+        f"/api/sessions/{session_id}": lambda body: body,
+        f"/api/sessions/{session_id}/snapshot": lambda body: body["session"],
+    }
+    views: dict[str, dict[str, Any]] = {}
+    for path, extract in paths.items():
+        response = client.get(path)
+        assert response.status_code == 200, (path, response.text)
+        row = extract(response.json())
+        assert row["engine"] in ENGINE_VALUES, (path, row)
+        views[path] = row
+    return views
+
+
+def test_a_session_stored_on_the_demo_model_never_wires_it(unconfigured) -> None:
+    """T854: the session row's own `model` is masked, not just the agent's.
+
+    An unconfigured daemon creates sessions on `EchoProvider`, so the stored
+    `model` is literally `echo` while `engine` is `nini` (the session is a real
+    nini-engine session, not an echo-bucket one). `ContextBar` reads
+    `session.model` first, so leaving it in place hides the picker's `null`.
+    """
+    session_id = _create_session(unconfigured)
+    for path, row in _session_views(unconfigured, session_id).items():
+        assert row["id"] == session_id
+        assert row["engine"] == "nini", (path, row)  # engine must not be collateral
+        assert row["model"] is None, (path, row)
+
+
+def test_a_real_session_model_is_untouched(configured) -> None:
+    """Regression: a configured daemon's session keeps its model name."""
+    session_id = _create_session(configured)
+    for path, row in _session_views(configured, session_id).items():
+        assert row["engine"] == "nini", (path, row)
+        assert row["model"] == "deepseek-chat", (path, row)
+
+
 def test_no_reserved_word_in_any_model_bearing_payload(unconfigured) -> None:
     """防复发: the whole JSON of every model-bearing endpoint is `echo`-free.
 
     T818's clients filter the reserved word out of *agent ids* only, so a leak in
     any other field (`model`, `model_source`, a project name…) reaches the UI.
+    T854 adds the session views: they carry `engine` (a T812 token, dropped here
+    and asserted separately above) and must be echo-free in every other field.
     """
-    payloads: dict[str, Any] = {}
-    for path in MODEL_BEARING_PATHS:
+    session_id = _create_session(unconfigured)
+    paths = (
+        *MODEL_BEARING_PATHS,
+        "/api/sessions",
+        f"/api/sessions/{session_id}",
+        f"/api/sessions/{session_id}/snapshot",
+    )
+    for path in paths:
         response = unconfigured.get(path)
         assert response.status_code == 200, (path, response.text)
-        payloads[path] = response.json()
-        body = payloads[path]
+        body = response.json()
         if path == "/api/info":
             # `agent.echo` is the daemon's capability bit (T812), not a name.
             assert CAPABILITY_BIT in body["capabilities"]
             body = _without_capability_bits(body)
-        blob = json.dumps(body)
+        blob = json.dumps(_without_engine_names(body))
         assert "echo" not in blob, (path, blob)
