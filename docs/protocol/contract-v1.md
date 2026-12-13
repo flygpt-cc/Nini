@@ -3758,6 +3758,16 @@ engine 判据优先 —— 任何 `?agent=<id>` 都不返回它（否则「Nini 
 - `501 agent_switch_unsupported`：**只**表示这个运行时没有 `bind_session_agent`
   （它连改绑都不支持），与上面两个码不是同一个意思。
 
+**判定只有一处实现**（T1089）：上表的两个写入口（`POST` / `PATCH`）都走 `_require_bindable_agent`，它从
+`_servable_agent_ids` / `_agent_catalogue` 读同一份事实。旧的那份 `_validate_agent`
+已删除——它对「目录里有但不可服务」的 id 答 `422 unknown_agent`（客户端刚读到的目录里
+明明有它），与本节相反；两份只在「严格的那份恰好先跑」时才一致，下一次单独改任一份就会
+让创建与改绑**静默**分叉。改绑对同一个 id 不再二次判定：`POST` 与 `PATCH` 的拒绝
+body 逐字相同。
+
+`echo` 的 `400 invalid_agent` 属于**判定**，先于能力探测：同一个 body 在 `POST` 与
+`PATCH` 上都是 `400`，不会因为运行时没有 `bind_session_agent` 而变成 `501`。
+
 ### 51.4 自检
 
 ```bash
@@ -3787,3 +3797,4 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application
 | 单 adapter 上的 `PATCH agent="nini"`（T1049） | 由 `501 agent_switch_unsupported` 变为 `422 agent_not_available`，body 与 `POST` 逐字相同 |
 | 有 binder、无 core profile 的 router 上的 `PATCH agent="nini"`（T1049） | 由 `200`（行被静默写成 `agent=null`、`engine="nini"`）变为 `422`，**行不被修改** |
 | 单 adapter 上的 `PATCH agent="<adapter 自己的 id>"` | 无：仍然 `501 agent_switch_unsupported`（确实没有改绑能力） |
+| 没有 `bind_session_agent` 的运行时上的 `PATCH agent="echo"`（T1089） | 由 `501 agent_switch_unsupported` 变为 `400 invalid_agent`，body 与 `POST` 逐字相同（`echo` 是判定拒绝，不是能力缺失） |
