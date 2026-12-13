@@ -2670,3 +2670,83 @@ project 轴没有 `projects.select` 时 `project_marker = "echo"`（`routes.py:2
    （谁能看见哪个桶、`owner_code_id` 与共享标记如何组合、检索/事件/文件根分别落在哪），
    **再改 `SessionScope`**。不要先加桶、再补规则——规则后补时，列表、事件、收藏、文件
    往往已经各自漏了一条。
+
+## 47. relay 一台机器只保留一个活码（`pairing`，增量，向后兼容）
+
+### 47.1 规则：`register_code` 先吊销同机旧码
+
+同一台机器**同一时刻只能有一张有效配对码**。每次注册新码，relay 都会先按 `machine_id`
+删掉该机器已有的全部码：
+
+- 进程内 registry：`register_code`（`apps/nini-relay/nini_relay/registry.py:316-343`）
+  在写入新 `CodeEntry` 之前调用 `self._revoke_machine_codes(machine_id)`
+  （注释 `# One live code per machine...`，`registry.py:329`；调用 `:330`；helper
+  `:368-372` 遍历 `self._codes` 删掉同机条目）。
+- Redis registry：`register_code`（`registry.py:495-531`）在 `:509` 调同名 helper
+  （`:624-635`，删 `code:<digest>` 与 `mcode:<machine>` 索引）。
+- File registry：`register_code`（`registry.py:725-751`）在事务里执行
+  `DELETE FROM codes WHERE machine_id=?`（注释 `:741`，SQL `:742`）。
+
+两个注册入口都走这条路径：`POST /v1/pairing/register`（`app.py:271-325`，调用
+`register_code` 在 `:305`）与兼容用的 `POST /v1/pairing`（`app.py:328-361`，调用在 `:349`）。
+所以**再签一张新码，会让同机的旧码立刻失效**（`resolve_code(old) → None`），不是
+「两张码并存、分别给两个客户端」。
+
+### 47.2 正确的多码/多端验证姿势
+
+因为「活码」是单例，验证多端时不要把「同时存在多张待用码」当成前提：
+
+1. **pair → connect → 再 pair 下一个**。
+   - 先 `nini pair`（service `RelayClient.request_pair`，`apps/nini-service/nini_service/relay.py:766-800`），
+     客户端连上；首个成功路由会签发该连接的 `client_token`（`app.py:612-615`）。
+   - 再签下一张码。`_revoke_machine_codes` 只删**码**，不吊销已签发的 token，也不断开
+     已建立的 channel（`revoke_machine_tokens` 是另一个动作，只有 `drop_machine` /
+     轮换等路径才调）。所以已连上的 profile 不受影响。
+2. **一张多用途码让多端接入**。service 层 `request_pair` 默认 `single_use=False`
+   （`relay.py:766-773`），`POST /api/relay/pair` 的 `PairIn.single_use` 也默认 `False`
+   （`routes.py:3648-3653`）；TTL 内 CLI + web + mobile 可以共用同一张码。relay 自己的
+   `PairingRegister.single_use` 默认仍是 `True`（`app.py:132-139`），只有请求显式传
+   `single_use:false` 才多端可用。无论哪种，**同机仍只有一张活码**。
+3. **`?ct=` 重连，不重新消费码**。首次路由成功后，客户端应持久化
+   `relayUrl + client_token` 并用 `WS /v1/client?ct=<client_token>` 重连
+   （`app.py:533-546`，与 §22 一致）：token 路径直接路由到 machine，
+   **不查、也不消费配对码**，所以一次性码保持「已消费」状态。
+
+### 47.3 「多浏览器 profile 各持一张活码」：不支持
+
+**不支持**「同一台机器同时保留多张待用码，让多个浏览器 profile 各自拿一张、稍后逐个连」。
+新码一签发就会顶掉旧码（47.1），后连的 profile 会收到 `invalid_code`
+（测试 `test_reissuing_invalidates_the_previous_code`，`apps/nini-relay/tests/test_pairing.py:45-55`；
+`test_reissuing_replaces_the_previous_code`，`test_pairing_hash.py:247-258`；
+`test_pairing_codes_are_single_use_and_superseded_per_machine`，
+`test_registry_file.py:40-56`）。
+
+这不是 bug，是「一台机器一个活码」的直接结果。替代做法：
+
+- **串行**：pair → connect profile A → pair → connect profile B。A 连上后用自己的
+  `client_token`，不依赖那张已被顶掉的码。
+- **共用一张多用途码**：service 默认 `single_use=false`，TTL 内多个客户端用同一张码接入
+  （各自拿自己的 `client_token`）。
+- **重连用 `?ct=`**：不要为了重连再签一张码；token 就是为此存在的（§22）。
+
+### 47.4 QA 自检：`RELAY HAS <code>` 怎么判
+
+任务里用的那行自检记作：
+
+```text
+RELAY HAS <code> = False/True
+```
+
+它**不是 relay 的运行日志**，而是 QA 侧对 registry 的探测：把展示码按 §16 算成
+`code_hash = base64url(sha256(utf8(canonical_code)))`，再问
+`resolve_code(code_hash)`：
+
+```python
+# True  = 这张码还活着
+# False = 已被同机新码顶掉 / 已被消费 / 已过期
+RELAY_HAS = (await registry.resolve_code(code_hash)) is not None
+```
+
+源码依据就是 47.1 的注释与 `_revoke_machine_codes`：`registry.py:329`（内存）、
+`:741`（File）。看到 `False` 时先回查「是不是同机又签过一张码」，不要把它当 relay
+异常或客户端 bug。
