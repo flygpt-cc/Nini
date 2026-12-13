@@ -862,3 +862,24 @@ def test_deleting_a_user_forgets_their_template_and_their_codes_policy(
     assert guest_client.delete(f"/api/guest/users/{user['id']}").status_code == 200
     assert policy.user_template(user["id"]) == {}
     assert policy.codes() == {}
+
+
+def test_a_disabled_or_revoked_code_loses_its_admin_role(tmp_path: Path) -> None:
+    """`role_for_code` is fail-closed: switching a person off drops the admin bit.
+
+    Their codes are already out of `digests()`, so an already-open channel is the
+    only place the old role could survive — and it must not.
+    """
+    store = _store(tmp_path)
+    user = store.create_user(name="甲")
+    store.add_code(user.id, CODE_A)
+    store.set_role(user.id, "admin")
+    assert store.role_for_code(code_sha256(CODE_A)) == "admin"
+
+    store.update_user(user.id, enabled=False)
+    assert store.role_for_code(code_sha256(CODE_A)) == "member"
+    store.update_user(user.id, enabled=True)
+    assert store.role_for_code(code_sha256(CODE_A)) == "admin"
+
+    store.revoke_code(user.id, code_sha256(CODE_A))
+    assert store.role_for_code(code_sha256(CODE_A)) == "member"

@@ -54,7 +54,7 @@ e2e: pass
 | 10 | 损坏文件 | `{not json` / `[1,2,3]` 启动 | 不崩、原文件保留、按空/内置默认继续 | 通过 | `test_a_damaged_pairing_file_...` / `test_a_damaged_policy_file_...` |
 | 11 | `persist=False`（`NINI_E2E=off`） | 带旧文件启动 | 库里 0 行、不迁移、文件不动、不建库 | 通过 | `test_persist_off_writes_no_rows_and_migrates_nothing` |
 | 12 | 访客调新端点 | 11 个 `/api/guest/**` 路由 × guest actor | 全部 403 `guest_forbidden` + `reason=host_only` | 通过 | `test_a_guest_is_refused_on_every_roster_endpoint` |
-| 13 | `is_super_admin` / 最后一个 admin | member/admin/host/未解析；降级唯一 admin | 假/真/恒真/默认 member；409 `last_admin` | 通过 | `test_is_super_admin_is_the_single_role_check` 等 3 条 |
+| 13 | `is_super_admin` / 最后一个 admin | member/admin/host/未解析；降级唯一 admin；停用/撤销后掉 admin | 假/真/恒真/默认 member；409 `last_admin`；停用或撤销 → member | 通过 | `test_is_super_admin_is_the_single_role_check` 等 4 条 |
 | 14 | T816 `as_json()` 形状不回归 | 取一张码的公开投影 | 仍为 `{id,label,expires_at}`，无 digest/machine_id | 通过 | `test_the_t816_public_projection_is_unchanged` |
 
 端到端（真 daemon，真 HTTP，截图 01）：
@@ -68,7 +68,7 @@ e2e: pass
 
 ## 3. 回归清单
 
-- [x] 受影响范围测试：`apps/nini-service` **1111 passed**（基线 1062；rebase 后的 main 自身已增加 6 条），
+- [x] 受影响范围测试：`apps/nini-service` **1112 passed**（基线 1062；rebase 后的 main 自身已增加 6 条），
       `packages/nini-core` **967 passed**（基线 962），`packages/nini-protocol` **190 passed**（不变）
 - [x] 构建 / 类型检查 / lint：`ruff check apps packages` 全绿、`ruff format --check` 632 files 已格式化、
       `export_schema.py --check` **71 files up to date**（未新增协议模型，生成文件无需改动）

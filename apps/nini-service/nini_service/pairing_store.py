@@ -833,12 +833,22 @@ class PairingStore:
         return None if found is None else found[0].id
 
     def role_for_code(self, code_id: str | None) -> str:
-        """`admin` / `member` for the user behind a digest (never a digest back)."""
+        """`admin` / `member` for the user behind a digest (never a digest back).
+
+        A **disabled** user answers `member`: their codes are out of the
+        handshake list, so an already-open channel must not keep super-admin
+        powers while the host has switched the person off (§43.9.3, fail closed).
+        """
         if not code_id:
             return ROLE_MEMBER
         with self._lock:
             found = self._find_code(code_id)
-        return ROLE_MEMBER if found is None else found[0].role
+        if found is None:
+            return ROLE_MEMBER
+        user, entry = found
+        if not user.enabled or entry.revoked_at is not None:
+            return ROLE_MEMBER
+        return user.role
 
     # -- sqlite plumbing -----------------------------------------------
     def _rows_as_users(self) -> list[GuestUser]:
