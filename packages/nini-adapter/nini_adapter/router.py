@@ -53,7 +53,7 @@ from .errors import (
 from .protocol import session_from_wire, session_to_wire
 from .registry import AgentRegistry, UnknownAgent
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
-from .session_cache import SessionMetaCache
+from .session_cache import SessionMetaCache, birth_stamp_allows
 from .signature import declares, note_drop, takes
 
 log = logging.getLogger("nini_adapter.router")
@@ -87,6 +87,22 @@ def _parse_ts(value: str) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
+
+
+def _instant(value: Any) -> str | None:
+    """A wire ``created_at`` as the stored birth stamp (T1040), or ``None``."""
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            moment = _parse_ts(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _declares(runtime: Any, bit: str) -> bool:
@@ -588,7 +604,25 @@ class AgentRouter:
             # T845: the guest that created it. The agent's live row never
             # carries this (it is never sent there), so the metadata file is
             # what keeps the T803 visibility rule answering across a restart.
-            session.owner_code_id = meta.owner_code_id
+            # T1040: only for a row that can be the session it was recorded for —
+            # an id the agent recycled must not hand a previous guest a *new*
+            # session. The birth stamp decides; a mismatch fails closed (no
+            # owner on the row) and the stale record is dropped.
+            if birth_stamp_allows(meta.owner_since, session.created_at):
+                session.owner_code_id = meta.owner_code_id
+            else:
+                # The whole row goes with the fact (same cleanup `remote.py` does):
+                # a pin/title on the previous incarnation belongs to nothing here.
+                self.sessions_cache.drop(session.id)
+                session.owner_code_id = None
+                log.warning(
+                    "not stamping owner on session %s: the live row's created_at "
+                    "(%s) predates the owner's birth stamp (%s); the agent reused "
+                    "the id for another session, dropping the record",
+                    session.id,
+                    session.created_at,
+                    meta.owner_since,
+                )
         return session
 
     async def _metadata_row(self, session_id: str) -> WireSession:
@@ -1559,6 +1593,20 @@ class AgentRouter:
         self._clear_auth(agent_id)
         claimed = self._claim(session, agent_id=agent_id)
         result = claimed if claimed is not None else session
+        if claimed is not None and self.sessions_cache.owner_of(result.id) is not None:
+            # T1040: a *create* is a new session by definition, so an id the
+            # metadata file already carries an owner for was **recycled** by the
+            # agent (its own cleanup never went through the router, so the fact
+            # is stale). Dropping it here is the same rule
+            # `RemoteRuntime.create_session` applies; without it the next read
+            # would stamp the previous guest onto the new row (fail open).
+            log.warning(
+                "not stamping owner on session %s: the agent reused an id the "
+                "metadata file already had an owner for; dropping the stale record",
+                result.id,
+            )
+            self.sessions_cache.drop(result.id)
+            result.owner_code_id = None
         # T845: **who asked** is an adapter-local fact. The agent is never told
         # (the pairing digest is a host credential), the target runtime may not
         # be able to store it (a `RemoteRuntime` keeps it for the process only),
@@ -1567,7 +1615,12 @@ class AgentRouter:
         # carries it straight away. Only a row this agent actually claimed is
         # stamped: a collision (another agent's id) is not ours to assign.
         if owner_code_id and claimed is not None:
-            self.sessions_cache.set_owner(result.id, owner_code_id)
+            # T1040: the recorded fact carries the row's birth instant, so a
+            # later read can refuse to apply it to a *different* session on the
+            # same (agent-minted, possibly recycled) id.
+            self.sessions_cache.set_owner(
+                result.id, owner_code_id, since=_instant(result.created_at)
+            )
             result.owner_code_id = owner_code_id
         if result.model:
             # A new session's model is part of the adapter-local UI metadata from

@@ -795,6 +795,13 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?agent=nope" | jq -
 - agent 那边删掉的会话同样从列表、置顶块里消失，但 pin 记录不删除 —— 会话再次被列出时它仍置顶；
 - `POST/DELETE /api/sessions/{id}/pin` 与 `PATCH /api/sessions/{id}` 的 `title` **只改本地元数据**，
   不会调用 agent 的置顶/改名；`cwd` 仍属于 agent（core）的会话事实。
+- **访客归属（T845/T1040）**：guest 建的会话在元数据里多一条 `owner_code_id`（配对码的
+  sha256，**永不进 wire**）与 `owner_since`（建档时那一行的 `created_at`）。会话 id 由 agent
+  分配，所以「id 已被 agent 复用」时这条归属**不能跟着走**：读路径会拿 live 行的 `created_at`
+  与 `owner_since` 比对（只拒「比记录更早」的行；agent 只报 `updatedAt` 时 `created_at` 会
+  前进，前进是合法的，不拒），`create` 拿到一个已有归属的 id 也会直接换归属并记 warning；
+  **连续两次**完整列表（`has_more:false`）里都不出现的 id 会清掉归属。
+  失败方向一律是 fail-closed：宁可少一个 owner，不给错的 owner。
 
 ---
 

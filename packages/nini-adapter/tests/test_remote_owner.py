@@ -163,7 +163,10 @@ async def test_a_new_runtime_seeds_the_owner_from_disk(tmp_path: Path) -> None:
 
     # Nothing carried over in memory — this is what the daemon's next boot sees.
     second = RemoteRuntime(_spec(), workspace="/tmp", owners_path=path)
-    assert second._owners == {created.id: "code-A"}  # noqa: SLF001 - the fact itself
+    # T1040: the record is (code, birth instant), not a bare digest.
+    assert {sid: owner.code for sid, owner in second._owners.items()} == {  # noqa: SLF001
+        created.id: "code-A"
+    }
 
     # The seeded map is what `_adopt` stamps onto every row it reads back, so a
     # live agent that still has the session answers the owner (the stub agent's
@@ -194,7 +197,9 @@ async def test_no_owners_path_keeps_the_process_lifetime_behaviour(tmp_path: Pat
     await runtime.start()
     try:
         created = await runtime.create_session(title="guest work", owner_code_id="code-A")
-        assert runtime._owners == {created.id: "code-A"}  # noqa: SLF001
+        assert {sid: owner.code for sid, owner in runtime._owners.items()} == {  # noqa: SLF001
+            created.id: "code-A"
+        }
         assert runtime._owner_store is None  # noqa: SLF001 - no disk home was given
     finally:
         await runtime.stop()

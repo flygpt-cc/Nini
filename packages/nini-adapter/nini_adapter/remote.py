@@ -26,7 +26,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from nini_protocol import Message as WireMessage
 from nini_protocol import Session as WireSession
@@ -60,7 +60,7 @@ from .protocol import (
     session_from_wire,
     to_wire,
 )
-from .session_cache import SessionMetaCache
+from .session_cache import SessionMetaCache, birth_stamp_allows
 
 log = logging.getLogger("nini_adapter.remote")
 
@@ -72,10 +72,68 @@ RECONNECT_WAIT = 5.0
 INTERNAL_FAILURE = -32012
 """``adapter_failed`` when the adapter sends an error object without a code."""
 
+OWNER_RECONCILE_PAGE = 200
+"""Rows per page while reconciling owner records against the agent (T1040)."""
+
+OWNER_RECONCILE_MAX_PAGES = 10
+"""Upper bound on the paging a reconcile may do (a cache fact, not a query)."""
+
+OWNER_MISSES_BEFORE_DROP = 2
+"""Complete lists an id must be missing from before its owner record goes.
+
+An empty or short list is not always proof of a deletion: the ACP bridge *swallows*
+a transient agent error and answers an empty list (``_raw_acp_rows`` logs and
+returns ``[]``), and dropping owner rows on that would take a live guest's session
+away for good. Two independently complete lists is the smallest evidence that
+survives one bad read.
+"""
+
 
 def _iso(moment: datetime | None = None) -> str:
     value = moment or datetime.now(UTC)
     return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _short(code: str, keep: int = 8) -> str:
+    """A pairing digest is a credential: never log more than its head (T845)."""
+    return code if len(code) <= keep else f"{code[:keep]}…"
+
+
+def _row_ids(payload: Mapping[str, Any]) -> set[str]:
+    """Every session id a ``sessions.list`` reply mentions (items + pin block)."""
+    found: set[str] = set()
+    for key in ("items", "pinned"):
+        for row in payload.get(key) or ():
+            session_id = row.get("id") if isinstance(row, Mapping) else None
+            if isinstance(session_id, str) and session_id:
+                found.add(session_id)
+    return found
+
+
+def _page_complete(payload: Mapping[str, Any]) -> bool:
+    """Did the adapter itself say this list is the whole list?
+
+    Only an explicit ``has_more: false`` counts (contract §27). A reply that
+    omits the key — an adapter built on the stock ``AdapterServer``, which does
+    not answer it — or a page that fills the window is **not** evidence of
+    completeness, and a reconcile that guessed there could take a live guest's
+    session away for a row that simply fell outside the page.
+    """
+    return payload.get("has_more") is False
+
+
+class _Owner(NamedTuple):
+    """One host-side access-control fact: who created a session (T845/T1007).
+
+    ``since`` is the **birth instant** of the row the owner was stamped on — the
+    ``created_at`` the agent answered at create time (T1040). It is the only
+    thing that lets a later read tell "the same session" from "the same id, a
+    different session" when an agent recycles ids; the comparison itself lives in
+    :func:`nini_adapter.session_cache.birth_stamp_allows`.
+    """
+
+    code: str
+    since: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -355,13 +413,22 @@ class RemoteRuntime:
 
         # Local view of the agent's state (kept in sync by responses + events).
         self._sessions: dict[str, WireSession] = {}
-        #: ``session id → pairing digest`` of the **guest** that created it (T845).
+        #: ``session id → _Owner`` of the **guest** that created it (T845).
         #: A host-side fact: the agent has no concept of a pairing code and is
         #: never told one (the digest is a credential — `pairing_store.code_sha256`),
         #: so it can only be remembered here and stamped back onto every row this
         #: runtime reads. The router persists the same fact in its metadata file;
         #: a bare `RemoteRuntime` (single-adapter mode) keeps it for this process.
-        self._owners: dict[str, str] = {}
+        #:
+        #: T1040: an owner is only applied to a live row it *belongs* to — the
+        #: record carries the row's birth instant and every stamp is checked
+        #: against it (`_owner_for`), and records whose id the agent no longer
+        #: lists are dropped (`_reconcile_owners`). The agent mints the ids, so a
+        #: recycled id must never inherit a previous guest's access.
+        self._owners: dict[str, _Owner] = {}
+        #: T1040: how many consecutive *complete* lists missed an owner id, per
+        #: id. An owner row goes only after :data:`OWNER_MISSES_BEFORE_DROP`.
+        self._owner_misses: dict[str, int] = {}
         #: T1007: the durable home of ``_owners``, when the wiring gave us one.
         #:
         #: In the **router** topology the digest is persisted by the router in
@@ -379,10 +446,12 @@ class RemoteRuntime:
         )
         if self._owner_store is not None:
             # Seed the read path from disk: an id created before this process
-            # existed must answer its guest immediately (the whole point).
+            # existed must answer its guest immediately (the whole point). The
+            # birth stamp comes with it, so a later read can still refuse to
+            # apply the owner to a *different* session on the same id (T1040).
             self._owners.update(
                 {
-                    session_id: meta.owner_code_id
+                    session_id: _Owner(meta.owner_code_id, meta.owner_since)
                     for session_id, meta in self._owner_store.all().items()
                     if meta.owner_code_id
                 }
@@ -877,7 +946,10 @@ class RemoteRuntime:
         # it is re-stamped from the local view on every read; an id this
         # process never created keeps whatever the wire said (a proxied core
         # daemon does report its own `owner_code_id`).
-        owner = self._owners.get(session.id)
+        # T1040: only a row that *is* the session the fact was recorded for is
+        # stamped — the birth stamp in the record decides, so a recycled id
+        # cannot inherit a previous guest's access (fail closed).
+        owner = self._owner_for(session)
         if owner is not None:
             session.owner_code_id = owner
         self._sessions[session.id] = session
@@ -889,7 +961,8 @@ class RemoteRuntime:
         return session
 
     async def list_sessions(self, limit: int = 50) -> list[WireSession]:
-        payload = await self._rpc("sessions.list", {"limit": max(int(limit), 1)})
+        asked = max(int(limit), 1)
+        payload = await self._rpc("sessions.list", {"limit": asked})
         result = payload if isinstance(payload, Mapping) else {}
         sessions = [self._adopt(raw) for raw in result.get("items") or ()]
         pinned = result.get("pinned")
@@ -898,6 +971,12 @@ class RemoteRuntime:
         for raw in self._pinned:
             with contextlib.suppress(Exception):
                 self._adopt(raw)
+        # T1040: an owner row for an id the agent no longer lists describes a
+        # session that is gone (it was deleted or reaped *outside* the host, so
+        # `delete_session` never ran). Keeping it would let a later id recycle
+        # hand that guest someone else's new session; drop it while the evidence
+        # is in hand. Only ever done against a list that is known complete.
+        await self._reconcile_owners(result)
         return sessions
 
     async def create_session(
@@ -920,11 +999,26 @@ class RemoteRuntime:
         this runtime still answers it (T1007: in memory *and*, when this runtime
         was wired with ``owners_path``, in ``agent_sessions.json`` — so it also
         survives a restart, the same way the router's copy does).
+
+        T1040: the agent mints the id, so the id alone does not promise this is
+        a *new* session. An id this runtime already holds an owner record for is
+        proof the agent recycled it (the previous session is gone from the
+        agent's side — its cleanup never went through :meth:`delete_session`):
+        the old record is dropped with a warning, and the new row is stamped
+        only for the guest that asked for it now. Without that, a host-made "new
+        chat" on a recycled id would be handed to the previous guest.
         """
         payload = await self._rpc("sessions.create", {"title": title, "cwd": cwd, "model": model})
-        session = self._adopt(payload)
+        fresh = session_from_wire(payload)
+        if fresh.id in self._owners:
+            self._clear_owner(
+                fresh.id,
+                reason="the agent handed out a session id it had already used "
+                "(recycled id: the previous session is gone from the agent's own store)",
+            )
+        session = self._adopt(fresh)
         if owner_code_id:
-            self._remember_owner(session.id, str(owner_code_id))
+            self._remember_owner(session.id, str(owner_code_id), since=_iso(session.created_at))
             session.owner_code_id = str(owner_code_id)
         return session
 
@@ -943,11 +1037,117 @@ class RemoteRuntime:
             self._owner_store.drop(session_id)
         self._pinned = [item for item in self._pinned if item.get("id") != session_id]
 
-    def _remember_owner(self, session_id: str, owner_code_id: str) -> None:
+    def _remember_owner(self, session_id: str, owner_code_id: str, *, since: str | None) -> None:
         """Keep a guest's digest in memory **and**, when wired, on disk (T1007)."""
-        self._owners[session_id] = owner_code_id
+        self._owners[session_id] = _Owner(owner_code_id, since)
+        self._owner_misses.pop(session_id, None)
         if self._owner_store is not None:
-            self._owner_store.set_owner(session_id, owner_code_id)
+            self._owner_store.set_owner(session_id, owner_code_id, since=since)
+
+    def _owner_for(self, session: WireSession) -> str | None:
+        """The digest to stamp on *session*, or ``None`` when the guard refuses.
+
+        The owner record is applied only when the live row can be the session it
+        was recorded for (T1040). A row that provably belongs to a *different*
+        incarnation of the same id — its ``created_at`` predates the recorded
+        birth stamp — is answered **without** the owner, the stale record is
+        dropped, and one warning records why (a silent drop would leave the next
+        reader guessing). An id with no record, or a record with no stamp (one
+        written before T1040), keeps the old behaviour: an unknown is not a
+        mismatch, or every pre-existing guest session would lose its owner.
+        """
+        record = self._owners.get(session.id)
+        if record is None:
+            return None
+        if birth_stamp_allows(record.since, session.created_at):
+            return record.code
+        self._clear_owner(
+            session.id,
+            reason=(
+                "the live row's created_at "
+                f"({_iso(session.created_at)}) predates the owner's birth stamp "
+                f"({record.since}): the agent reused the id for another session"
+            ),
+        )
+        return None
+
+    def _clear_owner(self, session_id: str, *, reason: str) -> None:
+        """Drop one stale owner row (memory + file) and log why (T1040).
+
+        The whole row goes, not just the digest: it described a session the
+        agent no longer has (or a *different* session now holding the id), so its
+        pin/title belong to nothing either. This is the same cleanup
+        :meth:`delete_session` does when the host is the one that learns first.
+        """
+        record = self._owners.pop(session_id, None)
+        self._owner_misses.pop(session_id, None)
+        if self._owner_store is not None:
+            self._owner_store.drop(session_id)
+        if record is not None:
+            log.warning(
+                "not stamping owner %s on session %s: %s; the record is dropped",
+                _short(record.code),
+                session_id,
+                reason,
+            )
+
+    async def _reconcile_owners(self, payload: Mapping[str, Any]) -> None:
+        """Drop owner records whose session the agent no longer lists (T1040).
+
+        A cache fact must never fail a read, and it must never invent a
+        deletion: the check runs only when the adapter itself answered
+        ``has_more: false`` — silence about completeness is not completeness.
+        Paging is followed up to :data:`OWNER_RECONCILE_MAX_PAGES` while unknown
+        owner ids remain, and an id must miss :data:`OWNER_MISSES_BEFORE_DROP`
+        complete lists before its record goes (one empty or short reply — a
+        bridge that swallowed an agent error — must not take a live guest's
+        session away).
+        """
+        if not self._owners:
+            return
+        try:
+            seen = _row_ids(payload)
+            complete = _page_complete(payload)
+            cursor = payload.get("next_before")
+            pages = 0
+            while (
+                not complete
+                and set(self._owners) - seen
+                and pages < OWNER_RECONCILE_MAX_PAGES
+                and isinstance(cursor, str)
+                and cursor
+            ):
+                pages += 1
+                page = await self._rpc(
+                    "sessions.list", {"limit": OWNER_RECONCILE_PAGE, "before": cursor}
+                )
+                if not isinstance(page, Mapping):
+                    return
+                seen |= _row_ids(page)
+                complete = _page_complete(page)
+                cursor = page.get("next_before")
+        except Exception as exc:  # a cache fact never breaks a read
+            log.debug("owner reconcile skipped for %s: %s", self.agent_id, exc)
+            return
+        if not complete:
+            return
+        stale: list[str] = []
+        for session_id in self._owners:
+            if session_id in seen:
+                self._owner_misses.pop(session_id, None)
+                continue
+            misses = self._owner_misses.get(session_id, 0) + 1
+            if misses < OWNER_MISSES_BEFORE_DROP:
+                self._owner_misses[session_id] = misses
+                continue
+            stale.append(session_id)
+        for session_id in stale:
+            self._clear_owner(
+                session_id,
+                reason=f"the agent no longer lists the session in {OWNER_MISSES_BEFORE_DROP} "
+                "complete lists (deleted or reaped outside the host, so its owner "
+                "record is stale)",
+            )
 
     # ------------------------------------------------- §33 subagents (read-only)
     async def _subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
