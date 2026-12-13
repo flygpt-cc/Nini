@@ -1,24 +1,27 @@
 #!/usr/bin/env node
 /**
- * T658 — Settings is a page, and its left rail has exactly three shortcuts.
+ * T762 — Settings is a page whose IA matches the App (no left rail).
  *
  *   node apps/web/scripts/e2e-settings-page.mjs
  *   E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-settings-page.mjs
  *
  * Real browser (CDP + `?mock=1`), real DOM:
  *
- *   A. ⚙ navigates to `/settings` — **no modal/backdrop appears**, the console
- *      route is history-replace-free so Back returns to the conversation;
- *   B. the left rail holds exactly 配对 / 语言 / 主题 (no section tabs in it);
+ *   A. ⚙ navigates to `/settings` — no modal/backdrop appears;
+ *   B. **there is no left rail** (the App deleted it in T761 too) and no
+ *      `settings-quick-*` shortcut; 语言 / 主题 still live in「外观」;
  *   C. language + theme switch in place, immediately (html lang / data-theme);
- *   D. the seven sections (外观 / 存储 / 连接器 / 导入 / 身份 / 服务 / 危险操作)
- *      all render, and T655's local-retention row is now in 存储 (not 外观);
- *   E. a deep link to `/settings?mock=1` renders the page directly;
- *   F. browser Back leaves Settings and lands on the console.
- *
- * Screenshots (real pixels, `Page.captureScreenshot`):
- *   screenshots/t658-web-desktop.png   1280×900
- *   screenshots/t658-web-narrow.png     390×844
+ *   D. the six sections (外观 / 存储 / 连接器 / 导入 / 身份 / 服务) all render,
+ *      and there is **no `danger` section** any more;
+ *   E. **配对 is in 服务** (`settings-pairing-row`, the App's landing spot);
+ *   F. danger / low-frequency items live where the App puts them:
+ *      清缓存 + 重启入口 → 服务；永久保留 → 存储；删除身份 → 身份；
+ *      清空主机清单（App 无此项）→ 连接器；
+ *   G. every danger item is two-step (first press arms, second press runs);
+ *   H. the 重启 entry is a jump to `/insights` (single control stays there);
+ *   I. deep links: `?tab=service` → 服务 + 配对行, `?tab=storage` → 存储,
+ *      retired `?tab=danger` / unknown → first section (外观);
+ *   J. no sideways scroll at 1280 / 390.
  *
  * Exit code 0 only when every check passes.
  */
@@ -52,18 +55,8 @@ const runner = createRunner();
 const COUNT_BACKDROPS = `document.querySelectorAll('.modal-backdrop').length`;
 const COUNT_DIALOGS = `document.querySelectorAll('[role="dialog"]').length`;
 const SETTINGS_PAGE = `document.querySelector('[data-testid="settings-page"]') !== null`;
-const RAIL = `(() => {
-  const rail = document.querySelector('[data-testid="settings-rail"]');
-  if (!rail) return null;
-  return {
-    quick: [...rail.querySelectorAll('[data-testid^="settings-quick-"]')].map((el) =>
-      el.getAttribute('data-testid'),
-    ),
-    labels: [...rail.querySelectorAll('.settings-quick-label')].map((el) => el.textContent.trim()),
-    tabs: rail.querySelectorAll('[role="tab"]').length,
-    links: rail.querySelectorAll('a').length,
-  };
-})()`;
+const SECTION = (key) =>
+  `document.querySelector('[data-testid="settings-section-${key}"]') !== null`;
 
 async function click(page, selector) {
   return await page.evaluate(`(() => {
@@ -114,7 +107,7 @@ try {
     mobile: false,
   });
 
-  /* ------------------------------------------- A/B. ⚙ → /settings, no modal */
+  /* ------------------------------------------- A. ⚙ → /settings, no modal */
   await page.evaluate(`window.location.assign(${JSON.stringify(`${webBase}/connect`)}); true`);
   await page.waitFor(`location.origin === ${JSON.stringify(webBase)}`, 10000);
   await page.evaluate(`window.localStorage.setItem('nini.theme', 'dark'); true`);
@@ -162,38 +155,21 @@ try {
   );
   runner.check('跳到设置页时保留 ?mock=1', after.search.includes('mock=1'), after.search);
 
-  const rail = await page.evaluate(RAIL);
+  /* ---------------------------------------- B. no left rail any more (T762) */
+  const rail = await page.evaluate(`({
+    rail: document.querySelector('[data-testid="settings-rail"]') !== null,
+    quick: document.querySelectorAll('[data-testid^="settings-quick-"]').length,
+    content: document.querySelector('.settings-content') !== null,
+  })`);
   runner.check(
-    '左侧只有三个快捷项：配对 / 语言 / 主题',
-    rail !== null &&
-      JSON.stringify(rail.quick) ===
-        JSON.stringify([
-          'settings-quick-pairing',
-          'settings-quick-language',
-          'settings-quick-theme',
-        ]) &&
-      JSON.stringify(rail.labels) === JSON.stringify(['配对', '语言', '主题']) &&
-      rail.tabs === 0 &&
-      rail.links === 0,
+    '左栏不存在：没有 settings-rail、没有 settings-quick-*（T762 对齐 App）',
+    rail.rail === false && rail.quick === 0 && rail.content === true,
     JSON.stringify(rail),
   );
 
-  /* ------------------------------- C. 左栏语言 / 主题只是跳转（T822 ②） */
-  // 同一设置项同一屏只渲染一次：左栏不再带控件，点它只把「外观」推到前面。
-  const railControls = await page.evaluate(`(() => {
-    const rail = document.querySelector('[data-testid="settings-rail"]');
-    return {
-      toggles: rail ? rail.querySelectorAll('.theme-toggle, [data-lang-choice]').length : -1,
-      section: document.querySelector('[data-testid^="settings-section-"]')?.getAttribute('data-testid') ?? '',
-    };
-  })()`);
-  runner.check(
-    '左栏没有任何切换控件（主题 / 语言只有一个控件，在「外观」里）',
-    railControls.toggles === 0,
-    JSON.stringify(railControls),
-  );
-  await click(page, '[data-testid="settings-quick-language"]');
-  const jumpedToAppearance = await page.waitFor(
+  /* ------------------- C. 外观 still owns the theme / language controls */
+  await click(page, '[data-testid="settings-tab-appearance"]');
+  await page.waitFor(
     `document.querySelector('[data-testid="settings-section-appearance"]') !== null`,
     5000,
   );
@@ -202,10 +178,8 @@ try {
     lang: document.querySelectorAll('[data-testid="settings-section-appearance"] [data-lang-choice]').length,
   }))()`);
   runner.check(
-    '点左栏「语言」跳到外观，外观里正好一个主题控件 + 一组语言选择',
-    jumpedToAppearance === true &&
-      appearanceControls.theme === 1 &&
-      appearanceControls.lang >= 1,
+    '删左栏后「外观」里仍有一个主题控件 + 一组语言选择（入口没丢）',
+    appearanceControls.theme === 1 && appearanceControls.lang >= 1,
     JSON.stringify(appearanceControls),
   );
 
@@ -237,9 +211,6 @@ try {
     themeAfter === true && (htmlTheme === 'dark' || htmlTheme === 'light'),
     JSON.stringify({ themeBefore, htmlTheme }),
   );
-  // Put the theme back to the canonical dark face for the screenshots: cycle
-  // the same control until `data-theme-pref` is `dark` (no direct localStorage
-  // write — the screenshots must show a state a user can reach by tapping).
   for (let step = 0; step < 3; step += 1) {
     const pref = await page.evaluate(
       `document.querySelector('[data-testid="settings-section-appearance"] .theme-toggle')?.getAttribute('data-theme-pref')`,
@@ -250,44 +221,52 @@ try {
   }
   await page.waitFor(`document.documentElement.getAttribute('data-theme') === 'dark'`, 5000);
 
-  /* ------------------------------- D. seven sections + T655 retention intact */
+  /* ------------------- D. six sections, and no `danger` section */
   const sections = [];
-  for (const key of ['appearance', 'storage', 'connectors', 'import', 'identity', 'service', 'danger']) {
+  for (const key of ['appearance', 'storage', 'connectors', 'import', 'identity', 'service']) {
     const clicked = await click(page, `[data-testid="settings-tab-${key}"]`);
-    const shown =
-      clicked === true &&
-      (await page.waitFor(
-        `document.querySelector('[data-testid="settings-section-${key}"]') !== null`,
-        5000,
-      ));
+    const shown = clicked === true && (await page.waitFor(SECTION(key), 5000));
     sections.push({ key, shown: shown === true });
   }
+  const noDangerTab = await page.evaluate(
+    `document.querySelector('[data-testid="settings-tab-danger"]') === null`,
+  );
   runner.check(
-    '七个内容分区都还在内容区（外观/存储/连接器/导入/身份/服务/危险操作）',
-    sections.every((item) => item.shown),
-    JSON.stringify(sections),
+    '六个分区都在（外观/存储/连接器/导入/身份/服务），危险分区已删除',
+    sections.every((item) => item.shown) && noDangerTab === true,
+    JSON.stringify({ sections, noDangerTab }),
   );
 
-  // T822 ②：外观只有 主题 / 语言，存储类不在这里。
+  // 外观里没有存储类设置。
   await click(page, '[data-testid="settings-tab-appearance"]');
-  const appearanceOnly = await page.waitFor(`(() => {
+  const appearanceOnly = await page.waitFor(
+    `(() => {
     const body = document.querySelector('[data-testid="settings-section-appearance"]');
     if (!body) return false;
     return body.querySelector('[data-testid="settings-retention-row"]') === null &&
       body.querySelector('[data-testid="settings-cache-cap"]') === null;
-  })()`, 5000);
+  })()`,
+    5000,
+  );
   runner.check('外观里没有存储类设置（保留期 / 容量）', appearanceOnly === true);
 
   await click(page, '[data-testid="settings-tab-storage"]');
-  const retention = await page.waitFor(
+  const storage = await page.waitFor(
     `document.querySelector('[data-testid="settings-retention-row"]') !== null &&
      document.querySelector('[data-testid="retention-months"]') !== null &&
      document.querySelector('[data-testid="settings-cache-cap"]') !== null`,
     5000,
   );
-  runner.check('T655 / T677「存储」分区：保留期 + 本地容量都在', retention === true);
+  const permanentInStorage = await page.evaluate(
+    `document.querySelector('[data-testid="settings-section-storage"] [data-testid="settings-retention-permanent"]') !== null`,
+  );
+  runner.check(
+    'T655 / T677「存储」分区：保留期 + 本地容量 + 永久保留（App 的落点）',
+    storage === true && permanentInStorage === true,
+    JSON.stringify({ storage, permanentInStorage }),
+  );
 
-  // ⓘ：默认折叠，点一下就展开（长解释不会挤在每一行下面）。
+  // ⓘ：默认折叠，点一下就展开。
   const infoBefore = await page.evaluate(`(() => {
     const btn = document.querySelector('[data-testid="retention-info-more"]');
     return btn ? { expanded: btn.getAttribute('aria-expanded'), detail: !!document.querySelector('[data-testid="retention-info-detail"]') } : null;
@@ -306,38 +285,83 @@ try {
     JSON.stringify({ infoBefore, infoAfter }),
   );
 
-  // 危险操作：五项集中一屏；每条第一下只 arm，第二下才执行。
-  await click(page, '[data-testid="settings-tab-danger"]');
-  await page.waitFor(`document.querySelector('[data-testid="settings-danger"]') !== null`, 5000);
-  const danger = await page.evaluate(`(() => {
-    const root = document.querySelector('[data-testid="settings-danger"]');
-    const ids = ['settings-cache-clear', 'settings-retention-permanent', 'settings-hosts-clear', 'settings-identity-delete'];
+  /* ------------------- E. 配对 is in 服务 (the App's landing spot) */
+  await click(page, '[data-testid="settings-tab-service"]');
+  await page.waitFor(SECTION('service'), 5000);
+  const pairingInService = await page.evaluate(`(() => {
+    const body = document.querySelector('[data-testid="settings-section-service"]');
+    const row = body ? body.querySelector('[data-testid="settings-pairing-row"]') : null;
+    return { inService: !!row, anywhere: document.querySelectorAll('[data-testid="settings-pairing-row"]').length };
+  })()`);
+  runner.check(
+    '配对在服务段：settings-pairing-row 在 settings-section-service 里，且整页只有一个',
+    pairingInService.inService === true && pairingInService.anywhere === 1,
+    JSON.stringify(pairingInService),
+  );
+
+  // 点配对行会触发 AppLayout 的配对流程（会打开机器/配对表单）。
+  await click(page, '[data-testid="settings-pairing-row"]');
+  const pairingOpened = await page.waitFor(
+    `(() => {
+    // AppLayout owns the flow: any remote/pairing sheet or dialog appearing counts.
+    return document.querySelectorAll('[role="dialog"], .remote-sheet, .modal-backdrop').length > 0;
+  })()`,
+    5000,
+  );
+  runner.check('点配对行触发配对流程（出现表单/弹层）', pairingOpened === true);
+  // Close whatever opened so the rest of the run is clean.
+  await page.evaluate(
+    `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`,
+  );
+  await sleep(300);
+
+  /* ------------------- F/G. danger items distributed + two-step */
+  await click(page, '[data-testid="settings-tab-service"]');
+  const serviceDanger = await page.evaluate(`(() => {
+    const body = document.querySelector('[data-testid="settings-section-service"]');
     return {
-      present: ids.filter((id) => root.querySelector('[data-testid="' + id + '"]')),
-      restartJump: !!root.querySelector('[data-testid="settings-restart-jump"]'),
+      cache: !!body.querySelector('[data-testid="settings-cache-clear"]'),
+      restart: !!body.querySelector('[data-testid="settings-restart-jump"]'),
     };
   })()`);
   runner.check(
-    '危险操作一屏集中五项（清缓存 / 永久保留 / 清空主机 / 删除身份 / 重启跳转）',
-    danger.present.length === 4 && danger.restartJump === true,
-    JSON.stringify(danger),
+    '服务段：清空界面缓存 + 重启服务入口（App 的服务段 danger block）',
+    serviceDanger.cache === true && serviceDanger.restart === true,
+    JSON.stringify(serviceDanger),
   );
-  const postsBefore = await page.evaluate(
-    `window.__niniStats ? JSON.stringify(window.__niniStats) : 'stats-missing'`,
+
+  await click(page, '[data-testid="settings-tab-identity"]');
+  await page.waitFor(SECTION('identity'), 5000);
+  const identityDanger = await page.evaluate(
+    `document.querySelector('[data-testid="settings-section-identity"] [data-testid="settings-identity-delete"]') !== null`,
   );
+  runner.check('身份段：删除身份（App 的身份段）', identityDanger === true);
+
+  await click(page, '[data-testid="settings-tab-connectors"]');
+  await page.waitFor(SECTION('connectors'), 5000);
+  const hostsDanger = await page.evaluate(
+    `document.querySelector('[data-testid="settings-section-connectors"] [data-testid="settings-hosts-clear"]') !== null`,
+  );
+  runner.check(
+    '连接器段：清空主机清单（App 无此项，留在主机列表旁，两步确认）',
+    hostsDanger === true,
+  );
+
+  // G. two-step: cache clear arms first, then runs.
+  await click(page, '[data-testid="settings-tab-service"]');
+  await page.waitFor(SECTION('service'), 5000);
   await click(page, '[data-testid="settings-cache-clear-action"]');
   const armed = await page.waitFor(
     `document.querySelector('[data-testid="settings-cache-clear-confirm"]') !== null`,
     5000,
   );
-  // 第一下只 arm：动作按钮收起、确认条出现（同一项没有第二个控件）。
   const actionGone = await page.evaluate(
     `document.querySelector('[data-testid="settings-cache-clear-action"]') === null`,
   );
   runner.check(
     '第一下只 arm（出现确认条，原按钮收起），没有第二套控件',
     armed === true && actionGone === true,
-    JSON.stringify({ armed, actionGone, postsBefore }),
+    JSON.stringify({ armed, actionGone }),
   );
   await click(page, '[data-testid="settings-cache-clear-go"]');
   const clearedDone = await page.waitFor(
@@ -346,59 +370,49 @@ try {
   );
   runner.check('第二下才真的清空（出现「已清空界面缓存」）', clearedDone === true);
 
-  // 危险操作里点「重启服务」只跳去洞察页（唯一控件与二次确认在那里）。
+  /* ------------------- H. restart entry is a jump, not a second control */
   await click(page, '[data-testid="settings-restart-jump"]');
   const wentInsights = await page.waitFor(`location.pathname === '/insights'`, 8000);
-  runner.check('危险操作里的「重启服务」是跳转到 /insights（不是第二个按钮）', wentInsights === true);
-  await page.evaluate(`window.location.assign(${JSON.stringify(`${webBase}/settings?mock=1&tab=storage`)}); true`);
-  await page.waitFor(`${SETTINGS_PAGE}`, 10000);
-  const deepTab = await page.evaluate(
-    `document.querySelector('[data-testid="settings-section-storage"]') !== null`,
-  );
-  runner.check('?tab=storage 深链直达存储分区', deepTab === true);
+  runner.check('服务段的「重启服务」是跳转到 /insights（不是第二个按钮）', wentInsights === true);
 
-  /* ------------------------------ 窄屏落地：控制台打开 = 会话列表（T822 ①） */
-  await page.send('Emulation.setDeviceMetricsOverride', {
-    width: 390,
-    height: 844,
-    deviceScaleFactor: 2,
-    mobile: true,
-  });
-  await page.evaluate(`window.location.assign(${JSON.stringify(`${webBase}/?mock=1`)}); true`);
-  await page.waitFor(`document.querySelector('[data-testid="narrow-topbar"]') !== null`, 15000);
-  const landingState = await page.evaluate(`(() => {
-    const chat = document.querySelector('.chat-col');
-    return {
-      narrow: document.querySelector('.shell')?.getAttribute('data-narrow') ?? null,
-      // 对话屏仍在 DOM 里（隐藏不卸载），所以判「看不见」而不是「不存在」。
-      chatHidden: chat ? getComputedStyle(chat).visibility === 'hidden' : false,
-      chatBackVisible: (() => {
-        const el = document.querySelector('[data-testid="chat-back"]');
-        return el ? getComputedStyle(el).visibility !== 'hidden' : false;
-      })(),
-      rows: document.querySelectorAll('[data-testid="session-scroll"] .session-item').length,
-    };
-  })()`);
+  /* ------------------- I. deep links */
+  const goto = async (query) => {
+    await page.evaluate(
+      `window.location.assign(${JSON.stringify(`${webBase}/settings?mock=1${query}`)}); true`,
+    );
+    await page.waitFor(SETTINGS_PAGE, 10000);
+    await sleep(150);
+  };
+  await goto('&tab=service');
+  const deepService = await page.evaluate(`({
+    service: ${SECTION('service')},
+    pairing: document.querySelector('[data-testid="settings-pairing-row"]') !== null,
+  })`);
   runner.check(
-    '390 打开控制台落在会话列表：data-narrow=list、对话屏被藏起、行已渲染',
-    landingState.narrow === 'list' &&
-      landingState.chatHidden === true &&
-      landingState.chatBackVisible === false &&
-      landingState.rows > 0,
-    JSON.stringify(landingState),
+    '?tab=service 深链直达服务段，且配对行可见（配对在服务段）',
+    deepService.service === true && deepService.pairing === true,
+    JSON.stringify(deepService),
   );
-  const landingShot = await shot(page, 't822-narrow-landing.png', 390, 844);
-  // 点一行才是进对话屏的显式动作（短验一下，详细的两屏导航在 e2e:drawer）。
-  await click(page, '.session-item');
-  const entered = await page.waitFor(
-    `document.querySelector('.shell')?.getAttribute('data-narrow') === 'chat'`,
-    5000,
-  );
-  runner.check('390 点一行才进对话屏（显式动作）', entered === true);
-  await page.evaluate(`window.location.assign(${JSON.stringify(`${webBase}/settings?mock=1&tab=storage`)}); true`);
-  await page.waitFor(`${SETTINGS_PAGE}`, 10000);
 
-  /* --------------------------------------- no sideways scroll at 1024 / 390 */
+  await goto('&tab=storage');
+  const deepStorage = await page.evaluate(SECTION('storage'));
+  runner.check('?tab=storage 深链直达存储分区', deepStorage === true);
+
+  await goto('&tab=danger');
+  const retiredDanger = await page.evaluate(
+    `({ appearance: ${SECTION('appearance')}, danger: ${SECTION('danger')} })`,
+  );
+  runner.check(
+    '已退役的 ?tab=danger 回落到首段（外观），不存在 danger 分区',
+    retiredDanger.appearance === true && retiredDanger.danger === false,
+    JSON.stringify(retiredDanger),
+  );
+
+  await goto('&tab=nope');
+  const unknownTab = await page.evaluate(SECTION('appearance'));
+  runner.check('未知 ?tab= 回落首段（外观）', unknownTab === true);
+
+  /* --------------------------------------- J. no sideways scroll at 1280 / 390 */
   const overflowAt = async (width, height) => {
     await page.send('Emulation.setDeviceMetricsOverride', {
       width,
@@ -417,42 +431,35 @@ try {
   const narrowOverflow = await overflowAt(390, 844);
   runner.check(
     '存储分区在 1280 与 390 都不溢出（无横向滚动条）',
-    wideOverflow.page <= 0 && wideOverflow.body <= 0 && narrowOverflow.page <= 0 && narrowOverflow.body <= 0,
+    wideOverflow.page <= 0 &&
+      wideOverflow.body <= 0 &&
+      narrowOverflow.page <= 0 &&
+      narrowOverflow.body <= 0,
     JSON.stringify({ wideOverflow, narrowOverflow }),
   );
-  await click(page, '[data-testid="settings-tab-danger"]');
-  const dangerOverflow = await overflowAt(390, 844);
+  await click(page, '[data-testid="settings-tab-service"]');
+  const serviceOverflow = await overflowAt(390, 844);
   runner.check(
-    '危险操作在 390 也不溢出',
-    dangerOverflow.page <= 0 && dangerOverflow.body <= 0,
-    JSON.stringify(dangerOverflow),
+    '服务段（含配对行 + 危险块）在 390 也不溢出',
+    serviceOverflow.page <= 0 && serviceOverflow.body <= 0,
+    JSON.stringify(serviceOverflow),
   );
-  await click(page, '[data-testid="settings-tab-appearance"]');
 
   /* ------------------------------------------------------- screenshots */
-  const desktopShot = await shot(page, 't658-web-desktop.png', 1280, 900);
-  const wideShot = await shot(page, 't822-settings-wide.png', 1280, 900);
-  const narrowShot = await shot(page, 't658-web-narrow.png', 390, 844);
-  const narrowSettings = await shot(page, 't822-settings-narrow.png', 390, 844);
-  const narrowRail = await page.evaluate(RAIL);
-  const narrowStacked = await page.evaluate(`(() => {
-    const rail = document.querySelector('[data-testid="settings-rail"]');
-    const content = document.querySelector('.settings-content');
-    if (!rail || !content) return null;
-    const a = rail.getBoundingClientRect();
-    const b = content.getBoundingClientRect();
-    return { railBottom: Math.round(a.bottom), contentTop: Math.round(b.top), railWidth: Math.round(a.width) };
-  })()`);
-  runner.check(
-    '窄屏：三个快捷项折成一行，仍在内容区上方（无横向溢出）',
-    narrowRail !== null &&
-      narrowRail.quick.length === 3 &&
-      narrowStacked !== null &&
-      narrowStacked.contentTop >= narrowStacked.railBottom - 1,
-    JSON.stringify({ narrowRail, narrowStacked, shot: narrowShot }),
-  );
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 900,
+    deviceScaleFactor: 2,
+    mobile: false,
+  });
+  await click(page, '[data-testid="settings-tab-appearance"]');
+  const desktopShot = await shot(page, 't762-settings-appearance-wide.png', 1280, 900);
+  await click(page, '[data-testid="settings-tab-service"]');
+  const serviceShot = await shot(page, 't762-settings-service-wide.png', 1280, 900);
+  await click(page, '[data-testid="settings-tab-storage"]');
+  const narrowStorage = await shot(page, 't762-settings-storage-narrow.png', 390, 844);
 
-  /* ------------------------------------ E. deep link + F. browser Back */
+  /* ------------------------------------ K. deep link + browser Back */
   await page.send('Emulation.setDeviceMetricsOverride', {
     width: 1280,
     height: 900,
@@ -461,9 +468,7 @@ try {
   });
   page = await openPage(cdp, `${webBase}/settings?mock=1`);
   const deepLinked = await page.waitFor(`${SETTINGS_PAGE}`, 15000);
-  const deepState = await page.evaluate(
-    `({ path: location.pathname, modal: ${COUNT_BACKDROPS} })`,
-  );
+  const deepState = await page.evaluate(`({ path: location.pathname, modal: ${COUNT_BACKDROPS} })`);
   runner.check(
     '深链直达 /settings?mock=1（无需先点 ⚙，且没有遮罩）',
     deepLinked === true && deepState.path === '/settings' && deepState.modal === 0,
@@ -485,12 +490,10 @@ try {
   runner.check('浏览器前进再回到设置页（路由真实存在）', forwardAgain === true);
 
   log('');
-  log(`· 截图 1：${desktopShot}`);
-  log(`· 截图 2：${narrowShot}`);
-  log(`· 截图 3（宽 · T822）：${wideShot}`);
-  log(`· 截图 4（窄 · T822）：${narrowSettings}`);
-  log(`· 截图 5（窄屏落地列表 · T822）：${landingShot}`);
-  const failed = runner.summary('T658 settings-page e2e');
+  log(`· 截图 1（外观 · 宽）：${desktopShot}`);
+  log(`· 截图 2（服务 · 宽）：${serviceShot}`);
+  log(`· 截图 3（存储 · 窄）：${narrowStorage}`);
+  const failed = runner.summary('T762 settings-page e2e');
   process.exitCode = failed === 0 ? 0 : 1;
 } catch (error) {
   log(`FAIL  e2e crashed: ${error instanceof Error ? error.stack : String(error)}`);

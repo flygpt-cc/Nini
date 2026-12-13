@@ -397,7 +397,13 @@ try {
     `document.querySelectorAll('[data-testid="host-row"]').length === 3`,
     20000,
   );
-  await page.evaluate(clickExpression('[data-testid="hosts-clear"]'));
+  await page.evaluate(clickExpression('[data-testid="settings-hosts-clear-action"]'));
+  await must(
+    '清空主机清单需要二次确认（T762：两步确认，第一下只 arm）',
+    `!!document.querySelector('[data-testid="settings-hosts-clear-go"]')`,
+    8000,
+  );
+  await page.evaluate(clickExpression('[data-testid="settings-hosts-clear-go"]'));
   await must(
     '清空注册表后主机行为 0',
     `document.querySelectorAll('[data-testid="host-row"]').length === 0`,

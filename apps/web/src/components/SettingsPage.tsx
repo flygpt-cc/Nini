@@ -1,20 +1,24 @@
 /**
  * Settings is a **page**, not a modal (T658).
  *
- * 用户要求（2026-12-11）：两端统一「设置 = 整页」，左侧只留 配对 / 语言 / 主题
- * 三个快捷项。顶栏的 ⚙ 因此改成一次真实的路由跳转（`/settings`）：深链直达、
- * 浏览器后退与「返回控制台」都由 router 负责，没有遮罩、没有 `aria-modal`。
+ * 用户要求（2026-12-11）：两端统一「设置 = 整页」。顶栏的 ⚙ 因此改成一次真实
+ * 的路由跳转（`/settings`）：深链直达、浏览器后退与「返回控制台」都由 router
+ * 负责，没有遮罩、没有 `aria-modal`。
  *
- * T822 ② 信息架构（2026-12-13）：
+ * T762（2026-12-13）— 用户拍板「Web 设置页对齐 App」（不是反过来）：
  *
- *   · 左栏三项只有**配对**触发流程；**语言 / 主题**只是跳到「外观」——同一个
- *     设置在整页只渲染**一个**控件，rail 不再是第二套控件；
- *   · `appearance` 只剩 主题 / 语言；本地保留期与本地容量搬进 `storage`；
- *   · 说明文案每块一行，长解释收进默认折叠的 `ⓘ`（`SettingsInfo.tsx`）；
- *   · 危险 / 低频（清空界面缓存 / 永久保留 / 清空主机清单 / 删除身份 / 重启服务
- *     入口）集中在 `danger` 一屏，每条两步确认；其余分区只给**跳转**。
+ *   · **左栏整列已删除**。它上面只有 配对 / 语言 / 主题 三张卡；语言 / 主题只是
+ *     跳到「外观」，控件本来就在 `appearance` 里，配对则按 App 的落点搬进
+ *     `service`（App 的 `settings-pairing-row`）——删 rail 不丢任何入口；
+ *   · **没有独立的 `danger` 分区**。危险 / 低频项按 App 的语义各自归段：
+ *     清空界面缓存 / 重启服务入口 → `service`；永久保留 → `storage`；删除身份 →
+ *     `identity`；清空主机清单（App **无此项**）→ `connectors`（紧挨它影响的
+ *     主机列表）。安全性质不变：每条仍是**两步确认**（`DangerAction`），同一项
+ *     只渲染**一个**控件；
+ *   · 说明文案每块一行，长解释收进默认折叠的 `ⓘ`（`SettingsInfo.tsx`）。
  *
- * 分区清单与 `?tab=` 解析在 `lib/settingsSections.ts`（纯函数，node 测试直接编）。
+ * 分区清单与 `?tab=` 解析在 `lib/settingsSections.ts`（纯函数，node 测试直接编）；
+ * 与 App 的 `TABS` 同序由 `scripts/settings-sections-parity.test.mjs` 守。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -517,55 +521,6 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
       </header>
 
       <div className="settings-layout">
-        {/* Left rail: exactly three entries. 配对 triggers the existing machine
-            flow; 语言 / 主题 only **jump** to 外观 (T822 ②) — the control itself
-            renders once, in the section. */}
-        <nav className="settings-rail" aria-label={t('settings.railAria')} data-testid="settings-rail">
-          <button
-            type="button"
-            className="settings-quick settings-quick-button"
-            data-testid="settings-quick-pairing"
-            title={t('settings.quick.pairingHint')}
-            onClick={() => onOpenPairing?.()}
-          >
-            <span className="settings-quick-glyph" aria-hidden="true">
-              ⇄
-            </span>
-            <span className="settings-quick-label">{t('settings.quick.pairing')}</span>
-            <span className="settings-quick-hint">{t('settings.quick.pairingHint')}</span>
-          </button>
-          <button
-            type="button"
-            className="settings-quick settings-quick-button"
-            data-testid="settings-quick-language"
-            title={t('settings.quick.jumpHint')}
-            onClick={() => setSection('appearance')}
-          >
-            <span className="settings-quick-head">
-              <span className="settings-quick-glyph" aria-hidden="true">
-                文
-              </span>
-              <span className="settings-quick-label">{t('settings.quick.language')}</span>
-            </span>
-            <span className="settings-quick-hint">{t('settings.quick.jumpHint')}</span>
-          </button>
-          <button
-            type="button"
-            className="settings-quick settings-quick-button"
-            data-testid="settings-quick-theme"
-            title={t('settings.quick.jumpHint')}
-            onClick={() => setSection('appearance')}
-          >
-            <span className="settings-quick-head">
-              <span className="settings-quick-glyph" aria-hidden="true">
-                ◐
-              </span>
-              <span className="settings-quick-label">{t('settings.quick.theme')}</span>
-            </span>
-            <span className="settings-quick-hint">{t('settings.quick.jumpHint')}</span>
-          </button>
-        </nav>
-
         <section className="settings-content" aria-label={t('settings.title')}>
           <div className="settings-sections" role="tablist">
             {SETTINGS_SECTIONS.map((item) => {
@@ -625,8 +580,8 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
 
             {section === 'storage' && (
               <div className="connectors-body">
-                {/* T655 / T677 — 本地保留期与本地容量。控件与 testid 原样搬来；
-                    永久保留的开关在「危险操作」里（同一项只渲染一个控件）。 */}
+                {/* T655 / T677 — 本地保留期与本地容量。T762：永久保留的**开关**也在
+                    这里（App 在存储段），仍是两步确认（DangerAction）。 */}
                 <div className="settings-row" data-testid="settings-retention-row">
                   <div className="settings-row-text">
                     <span className="settings-row-label">{t('settings.localRetention.title')}</span>
@@ -647,16 +602,8 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                       </span>
                     )}
                     {retention.value === 'permanent' && (
-                      <span className="settings-inline-note">
-                        {t('settings.localRetention.permanentOn')}{' '}
-                        <button
-                          type="button"
-                          className="settings-link-btn"
-                          data-testid="retention-permanent-jump"
-                          onClick={() => setSection('danger')}
-                        >
-                          {t('settings.localRetention.permanentJump')}
-                        </button>
+                      <span className="settings-inline-note" data-testid="retention-permanent-on">
+                        {t('settings.localRetention.permanentOn')}
                       </span>
                     )}
                     {retentionError && (
@@ -697,6 +644,32 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                     />
                   </div>
                 </div>
+                {/* T762 — 永久保留（App 在存储段）：两步确认，按下 确认 才保存。 */}
+                <DangerAction
+                  testId="settings-retention-permanent"
+                  label={t('settings.localRetention.permanent')}
+                  hint={t('settings.danger.permanentHint')}
+                  actionLabel={
+                    retention.value === 'permanent'
+                      ? t('settings.danger.permanentOff')
+                      : t('settings.danger.permanentOn')
+                  }
+                  confirmLabel={t('settings.danger.confirm')}
+                  cancelLabel={t('settings.danger.cancel')}
+                  confirmQuestion={
+                    retention.value === 'permanent'
+                      ? t('settings.danger.permanentOff')
+                      : t('settings.danger.permanentOn')
+                  }
+                  busy={busy}
+                  onConfirm={() => {
+                    void applyRetention(
+                      retention.value === 'permanent'
+                        ? retention.draft.trim() || RETENTION_DEFAULT_MONTHS
+                        : RETENTION_PERMANENT,
+                    );
+                  }}
+                />
                 <div className="settings-row" data-testid="settings-cache-cap">
                   <div className="settings-row-text">
                     <span className="settings-row-label">{t('settings.localCache.title')}</span>
@@ -974,18 +947,21 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                   </div>
 
                   <p className="muted small">{t('settings.hosts.removeHint')}</p>
-                  <div className="modal-actions">
-                    {/* T822 ② — 清空清单的**控件**在「危险操作」里（两步确认）；
-                        这里只给跳转，不再是第二个按钮。 */}
-                    <button
-                      type="button"
-                      className="btn small ghost"
-                      data-testid="hosts-clear-jump"
-                      onClick={() => setSection('danger')}
-                    >
-                      {t('settings.hosts.clear')} →
-                    </button>
-                  </div>
+                  {/* T762 — App 没有「清空主机清单」，所以它留在连接器段（紧挨它
+                      影响的主机列表），仍是两步确认。 */}
+                  <DangerAction
+                    testId="settings-hosts-clear"
+                    label={t('settings.danger.hosts')}
+                    hint={t('settings.danger.hostsHint')}
+                    actionLabel={t('settings.danger.hosts')}
+                    confirmLabel={t('settings.danger.confirm')}
+                    cancelLabel={t('settings.danger.cancel')}
+                    confirmQuestion={t('settings.danger.hostsConfirm')}
+                    busy={hostBusy}
+                    onConfirm={() => {
+                      void clearHostRows();
+                    }}
+                  />
                   <p className="muted small">{t('settings.hosts.clearHint')}</p>
 
                   <div className="connectors-config" data-testid="settings-hosts-add">
@@ -1202,6 +1178,27 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                     {t('action.save')}
                   </button>
                 </div>
+                {/* T762 — 删除身份（App 在身份段）：两步确认，写回四个文件空内容。 */}
+                <DangerAction
+                  testId="settings-identity-delete"
+                  label={t('settings.danger.identity')}
+                  hint={t('settings.danger.identityHint')}
+                  actionLabel={t('settings.danger.identity')}
+                  confirmLabel={t('settings.danger.confirm')}
+                  cancelLabel={t('settings.danger.cancel')}
+                  confirmQuestion={t('settings.danger.identityConfirm')}
+                  busy={busy}
+                  onConfirm={() => {
+                    void run(async () => {
+                      for (const name of ['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md']) {
+                        await request('PUT', '/api/identity', { file: name, content: '' });
+                      }
+                      setIdentityFiles({});
+                      setIdentityDraft('');
+                      setNotice({ ok: true, text: t('settings.danger.identityDone') });
+                    });
+                  }}
+                />
               </div>
             )}
 
@@ -1257,111 +1254,54 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                     ))}
                   </ul>
                 )}
-                <div className="modal-actions">
-                  {/* T822 ② — 重启服务的唯一控件是 `/insights` 的确认卡（它已经有
-                      二次确认、正在重启的状态与 409 处理）。设置页只给**跳转**，
-                      同一项不出现第二个控件。 */}
-                  <button
-                    type="button"
-                    className="btn small ghost"
-                    data-testid="service-restart-jump"
-                    onClick={() => navigate(insightsPath)}
-                  >
-                    {t('settings.danger.restart')} →
-                  </button>
-                </div>
-              </div>
-            )}
+                {/* T762 — 配对入口（App 的 settings-pairing-row）：进服务段，
+                    点它打开现有的「配对与机器」流程（AppLayout 拥有该流程）。
+                    配对**管理**（码列表 / 生成码 / 轮换密钥）属于 T800，另起一卡。 */}
+                <button
+                  type="button"
+                  className="settings-row settings-pairing-row"
+                  data-testid="settings-pairing-row"
+                  title={t('settings.quick.pairingHint')}
+                  onClick={() => onOpenPairing?.()}
+                >
+                  <span className="settings-row-text">
+                    <span className="settings-row-label">{t('settings.quick.pairing')}</span>
+                    <span className="muted small">{t('settings.quick.pairingHint')}</span>
+                  </span>
+                  <span className="muted" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
 
-            {section === 'danger' && (
-              <div className="connectors-body" data-testid="settings-danger">
-                <h3 data-testid="settings-danger-title">{t('settings.danger.title')}</h3>
-                <p className="muted small" data-testid="settings-danger-intro">
-                  {t('settings.danger.intro')}
-                </p>
-                <DangerAction
-                  testId="settings-cache-clear"
-                  label={t('settings.danger.cache')}
-                  hint={t('settings.danger.cacheHint')}
-                  actionLabel={t('settings.danger.cache')}
-                  confirmLabel={t('settings.danger.confirm')}
-                  cancelLabel={t('settings.danger.cancel')}
-                  confirmQuestion={t('settings.danger.cacheConfirm')}
-                  onConfirm={clearWebCache}
-                />
-                <DangerAction
-                  testId="settings-retention-permanent"
-                  label={t('settings.localRetention.permanent')}
-                  hint={t('settings.danger.permanentHint')}
-                  actionLabel={
-                    retention.value === 'permanent'
-                      ? t('settings.danger.permanentOff')
-                      : t('settings.danger.permanentOn')
-                  }
-                  confirmLabel={t('settings.danger.confirm')}
-                  cancelLabel={t('settings.danger.cancel')}
-                  confirmQuestion={
-                    retention.value === 'permanent'
-                      ? t('settings.danger.permanentOff')
-                      : t('settings.danger.permanentOn')
-                  }
-                  busy={busy}
-                  onConfirm={() => {
-                    void applyRetention(
-                      retention.value === 'permanent'
-                        ? retention.draft.trim() || RETENTION_DEFAULT_MONTHS
-                        : RETENTION_PERMANENT,
-                    );
-                  }}
-                />
-                <DangerAction
-                  testId="settings-hosts-clear"
-                  label={t('settings.danger.hosts')}
-                  hint={t('settings.danger.hostsHint')}
-                  actionLabel={t('settings.danger.hosts')}
-                  confirmLabel={t('settings.danger.confirm')}
-                  cancelLabel={t('settings.danger.cancel')}
-                  confirmQuestion={t('settings.danger.hostsConfirm')}
-                  busy={hostBusy}
-                  onConfirm={() => {
-                    void clearHostRows();
-                  }}
-                />
-                <DangerAction
-                  testId="settings-identity-delete"
-                  label={t('settings.danger.identity')}
-                  hint={t('settings.danger.identityHint')}
-                  actionLabel={t('settings.danger.identity')}
-                  confirmLabel={t('settings.danger.confirm')}
-                  cancelLabel={t('settings.danger.cancel')}
-                  confirmQuestion={t('settings.danger.identityConfirm')}
-                  busy={busy}
-                  onConfirm={() => {
-                    void run(async () => {
-                      for (const name of ['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md']) {
-                        await request('PUT', '/api/identity', { file: name, content: '' });
-                      }
-                      setIdentityFiles({});
-                      setIdentityDraft('');
-                      setNotice({ ok: true, text: t('settings.danger.identityDone') });
-                    });
-                  }}
-                />
-                <div className="settings-row settings-danger-row" data-testid="settings-restart">
-                  <div className="settings-row-text">
-                    <span className="settings-row-label">{t('settings.danger.restart')}</span>
-                    <span className="settings-danger-hint muted small">
-                      {t('settings.danger.restartHint')}
-                    </span>
+                {/* T762 — 危险 / 低频（App 在服务段的 danger block）：清缓存 + 重启入口。
+                    重启的唯一控件仍是 `/insights` 的确认卡，这里只给跳转。 */}
+                <div data-testid="settings-service-danger">
+                  <DangerAction
+                    testId="settings-cache-clear"
+                    label={t('settings.danger.cache')}
+                    hint={t('settings.danger.cacheHint')}
+                    actionLabel={t('settings.danger.cache')}
+                    confirmLabel={t('settings.danger.confirm')}
+                    cancelLabel={t('settings.danger.cancel')}
+                    confirmQuestion={t('settings.danger.cacheConfirm')}
+                    onConfirm={clearWebCache}
+                  />
+                  <div className="settings-row settings-danger-row" data-testid="settings-restart">
+                    <div className="settings-row-text">
+                      <span className="settings-row-label">{t('settings.danger.restart')}</span>
+                      <span className="settings-danger-hint muted small">
+                        {t('settings.danger.restartHint')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      data-testid="settings-restart-jump"
+                      onClick={() => navigate(insightsPath)}
+                    >
+                      {t('settings.danger.restart')} →
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="btn small ghost"
-                    data-testid="settings-restart-jump"
-                    onClick={() => navigate(insightsPath)}
-                  >
-                    {t('settings.danger.restart')} →
-                  </button>
                 </div>
               </div>
             )}

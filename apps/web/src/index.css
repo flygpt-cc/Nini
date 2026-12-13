@@ -10340,71 +10340,6 @@ button.context-chip[aria-expanded='true'] {
   gap: 18px;
 }
 
-.settings-rail {
-  flex: 0 0 220px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg-raised);
-}
-
-/* One shortcut cell. The painted target is >= 44px tall even when the control
-   inside it (a 28px toggle) is smaller. */
-.settings-quick {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-height: 44px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg-raised-2);
-  color: var(--text);
-  text-align: left;
-}
-
-.settings-quick-button {
-  cursor: pointer;
-  font: inherit;
-}
-
-.settings-quick-button:hover {
-  border-color: var(--line-strong);
-  background: var(--bg-selected);
-}
-
-.settings-quick-button:focus-visible {
-  outline: none;
-  --ring-gap: var(--bg-raised-2);
-  box-shadow: var(--ring);
-}
-
-.settings-quick-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.settings-quick-glyph {
-  font-size: 16px;
-  line-height: 1;
-  color: var(--text);
-}
-
-.settings-quick-label {
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.settings-quick-hint {
-  color: var(--text-faint);
-  font-size: 11.5px;
-}
-
 .settings-content {
   flex: 1 1 auto;
   min-width: 0;
@@ -10446,23 +10381,11 @@ button.context-chip[aria-expanded='true'] {
   min-width: 0;
 }
 
-/* Narrow console window: the rail folds into a three-column strip above the
-   content so the phone-width layout keeps every shortcut on screen. */
+/* Narrow console window: the content column is already full width, so the
+   layout just stacks (a single column). */
 @media (max-width: 900px) {
   .settings-layout {
     flex-direction: column;
-  }
-
-  .settings-rail {
-    flex: none;
-    width: 100%;
-    flex-direction: row;
-    align-items: stretch;
-  }
-
-  .settings-quick {
-    flex: 1 1 0;
-    min-width: 0;
   }
 }
 
@@ -10498,6 +10421,29 @@ button.context-chip[aria-expanded='true'] {
 .settings-row-label {
   color: var(--text);
   font-size: 13px;
+}
+
+/* T762 — the pairing entry is a full-width row that opens the existing
+   「配对与机器」 flow (App's `settings-pairing-row`). It is a <button>, so the
+   UA border/background are reset while `.settings-row`'s padding still applies. */
+.settings-pairing-row {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-pairing-row:hover {
+  background: var(--bg-raised);
+}
+
+.settings-pairing-row:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 /* T655 — local retention: a number input (months) plus a "permanent" switch. */
