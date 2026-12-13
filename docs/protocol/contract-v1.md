@@ -2600,3 +2600,73 @@ Web 的「清空界面缓存」只允许删**缓存**，不允许动**偏好**�
 （`routes.py:3377-3405`）虽然把 echo 根列进 allowed 集合，但 `FileService.is_private`
 （`files.py:296`）会拒绝 `$NINI_HOME` 及其子目录（`app.py:111-115` 把 `settings.home`
 与 `~/.nini` 设为 private）。这保留了 pre-T803 的拒绝口径（T836）。
+
+## 46. 访客桶属于 core store，不属于 agent（`echo`，增量，向后兼容）
+
+### 46.1 只有一个保留的访客区 id
+
+`echo` 是**一个保留的存储 id**，不是某个 agent 的别名：
+
+- `ECHO_ENGINE = "echo"` 与 `ECHO_PROJECT_ID = "echo"` 定义在
+  `apps/nini-service/nini_service/models.py:24-25`。
+- 访客可见性的唯一判定读的是**存下来的行**：`SessionScope.may_see_row()` 对
+  `project_id == "echo"` 返回 `True`（`scope.py:124-145`，`:137`），对
+  `engine == "echo"` 再做一次兜底（`:139-141`，因为 wire 上的 `project_id` 会被
+  `build_session` 抹成 `null`）。
+- 访客区的种子只有一个：`EchoAreaSeeder.ensure()`（`echo_area.py:207-246`）在首次启用
+  中继的启动时建一条 root 会话，`_find_area()`（`echo_area.py:249-286`）先按
+  `project_id == "echo"` 找已有行并 adopt，marker 是
+  `$NINI_HOME/echo-area.json`（`echo_area.py:76`）。已有行存在就不会再建第二条。
+- 「一个访客区」指**一个保留的桶 id**；桶里可以有多条会话（访客各自建的 echo 会话），
+  但不存在第二个保留桶名，也没有「每个 agent 一个访客区」。
+
+### 46.2 桶不在 agent 身上：命名 agent 不能拥有自己的桶
+
+路由会把 echo 归档从命名 agent 手里拿走，固定落到 core：
+
+```python
+# packages/nini-adapter/nini_adapter/router.py:1523
+echo = agent == ECHO_ENGINE or project_marker == ECHO_ENGINE
+if echo:
+    core = self.registry.core_spec()
+    if core is None:
+        raise EchoUnsupported(...)      # 501 echo_unsupported，绝不误写成默认 agent 的行
+    target = core.id
+```
+
+- `router.create_session(agent="alpha", project_marker="echo")` 会走 `echo=True` 分支，
+  **目标 profile 被改成 core**，命名 agent `alpha` 不会被转发
+  （只有 `agent == ECHO_ENGINE` 才把 `agent` 传给 core，`router.py:1547-1552`）。
+  会话因此落在 core store 的 echo 桶里，绑定也是 core（`_claim`，`router.py:653`；
+  测试 `test_the_visitor_area_is_always_created_on_core`，
+  `packages/nini-adapter/tests/test_router_echo.py:220-230` 断言 binding 为 `nini`）。
+  **这条路径没有「warning 之后仍落 alpha」的中间态**：命名 agent 被直接覆盖。
+- 若 daemon 没有 `transport = "core"` profile，echo 归档没有 store 可落，
+  `create_session` 抛 `EchoUnsupported`（501），而不是写一条访客看不见的默认 agent 行
+  （`router.py:1524-1529`；测试 `test_router_echo.py:261-273`）。
+- 唯一的 `log.warning` 在**非 echo** 的 `project_marker` 被交给外部 agent 时：
+  外部 agent 没有 project store，marker 被丢掉，行仍是那个 agent 自己的普通会话
+  （`router.py:1554-1567`；测试 `test_router_echo.py:249-259`）。这不是第二个桶，
+  也不是 echo 路径。
+- `echo_host()` 是「这个 runtime 能不能归档到 echo 桶」的唯一判断，种子与访客建会话的
+  兜底都调它，不各写一份（`echo_area.py:114`；`echo_supported()` 在
+  `router.py:924`，`routes._create_binding` 在 `routes.py:2242-2246`）。
+
+访客建会话时两条轴是独立的：agent 轴没有 `agents.use`/Nini 时落 echo（`routes.py:2242-2246`）；
+project 轴没有 `projects.select` 时 `project_marker = "echo"`（`routes.py:2138-2146`）。
+两个轴都汇到同一个 core 桶，而不是「某个 agent 的私有区」。
+
+### 46.3 这是有意的限制，不是未实现项
+
+「只支持一个 echo 桶」是当前**有意**的设计，理由不是省事：
+
+1. **可见性是一条存储事实**。`SessionScope` 只认 `project_id == "echo"`；如果桶挂在
+   agent 上，规则就得同时知道「这个 agent 的哪个桶共享给谁」，列表、事件、检索、文件根
+   都要各自复制一份判断——那正是 T803 之前两处规则漂移的老路。
+2. **访客兜底必须有一个所有 agent 都写得进的公共落点**。echo 桶住 daemon 自己的
+   store（`transport = "core"`），所以不论访客选了哪个 agent，都有一条可见的会话行；
+   命名 agent 自己的 store 不保证访客能读。
+3. **多桶先要有规则**。若将来要支持多个访客桶，**先定义「多桶的可见性规则」**
+   （谁能看见哪个桶、`owner_code_id` 与共享标记如何组合、检索/事件/文件根分别落在哪），
+   **再改 `SessionScope`**。不要先加桶、再补规则——规则后补时，列表、事件、收藏、文件
+   往往已经各自漏了一条。
