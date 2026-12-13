@@ -25,6 +25,7 @@ import os
 from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from nini_protocol import Message as WireMessage
@@ -59,6 +60,7 @@ from .protocol import (
     session_from_wire,
     to_wire,
 )
+from .session_cache import SessionMetaCache
 
 log = logging.getLogger("nini_adapter.remote")
 
@@ -327,6 +329,7 @@ class RemoteRuntime:
         reconnect_wait: float = RECONNECT_WAIT,
         event_buffer: int = EVENT_BUFFER,
         capabilities: Mapping[str, Any] | None = None,
+        owners_path: str | Path | None = None,
     ) -> None:
         self.spec = spec
         self.workspace = workspace
@@ -359,6 +362,31 @@ class RemoteRuntime:
         #: runtime reads. The router persists the same fact in its metadata file;
         #: a bare `RemoteRuntime` (single-adapter mode) keeps it for this process.
         self._owners: dict[str, str] = {}
+        #: T1007: the durable home of ``_owners``, when the wiring gave us one.
+        #:
+        #: In the **router** topology the digest is persisted by the router in
+        #: ``agent_sessions.json`` (T845), so a restart keeps it. A bare
+        #: `RemoteRuntime` (one profile, no router) is the *only* host-side
+        #: holder of the fact, and keeping it in a dict alone meant a restart
+        #: took every guest's own session away (a 404 for the guest that had
+        #: just created it — fail-closed, but still "my session vanished").
+        #: ``owners_path`` points this runtime at the **same** metadata file the
+        #: router would use, so both topologies read and write one schema and a
+        #: home moved between them keeps the fact. ``None`` keeps the old
+        #: process-lifetime behaviour (a probe, a test double, an embedder).
+        self._owner_store: SessionMetaCache | None = (
+            SessionMetaCache(owners_path) if owners_path is not None else None
+        )
+        if self._owner_store is not None:
+            # Seed the read path from disk: an id created before this process
+            # existed must answer its guest immediately (the whole point).
+            self._owners.update(
+                {
+                    session_id: meta.owner_code_id
+                    for session_id, meta in self._owner_store.all().items()
+                    if meta.owner_code_id
+                }
+            )
         #: Contract §33 aggregates, cached per parent from the last read that
         #: carried them (``sessions.list`` / ``sessions.get`` / pin). The service
         #: asks for the same page it just listed, so this is a cache hit and the
@@ -889,12 +917,14 @@ class RemoteRuntime:
         `sessions.create` has no such field and the digest must not leave the
         host. It is stamped onto the reply here, exactly like ``session.agent``
         is host-owned provenance, and remembered so every later read through
-        this runtime still answers it.
+        this runtime still answers it (T1007: in memory *and*, when this runtime
+        was wired with ``owners_path``, in ``agent_sessions.json`` — so it also
+        survives a restart, the same way the router's copy does).
         """
         payload = await self._rpc("sessions.create", {"title": title, "cwd": cwd, "model": model})
         session = self._adopt(payload)
         if owner_code_id:
-            self._owners[session.id] = str(owner_code_id)
+            self._remember_owner(session.id, str(owner_code_id))
             session.owner_code_id = str(owner_code_id)
         return session
 
@@ -906,7 +936,18 @@ class RemoteRuntime:
         self._sessions.pop(session_id, None)
         self._summaries.pop(session_id, None)
         self._owners.pop(session_id, None)
+        if self._owner_store is not None:
+            # Same rule the router applies (T845): once the agent says the id is
+            # gone, its owner row goes too — an id the agent later recycles must
+            # not come back owned by the previous guest.
+            self._owner_store.drop(session_id)
         self._pinned = [item for item in self._pinned if item.get("id") != session_id]
+
+    def _remember_owner(self, session_id: str, owner_code_id: str) -> None:
+        """Keep a guest's digest in memory **and**, when wired, on disk (T1007)."""
+        self._owners[session_id] = owner_code_id
+        if self._owner_store is not None:
+            self._owner_store.set_owner(session_id, owner_code_id)
 
     # ------------------------------------------------- §33 subagents (read-only)
     async def _subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:

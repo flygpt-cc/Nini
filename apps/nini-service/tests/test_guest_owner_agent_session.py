@@ -22,7 +22,11 @@ What this file pins, over the real stack (a real adapter subprocess):
 5. the single-adapter topology (no router: ``routes`` → `RemoteRuntime`) behaves
    the same as the multi-agent one (``routes`` → `AgentRouter` → `RemoteRuntime`);
 6. all three create paths name the same optional keyword (core / router /
-   remote) — one spelling of the seam, not one per mode.
+   remote) — one spelling of the seam, not one per mode;
+7. T1007: **both topologies keep the owner across a daemon restart** — a guest
+   reads back their own row (200), another guest still gets 404, and the host is
+   unchanged. The bare runtime needed the wiring to hand it the router's own
+   metadata file; the fact was never on the wire and must not become so.
 """
 
 from __future__ import annotations
@@ -55,18 +59,38 @@ HOST: dict[str, Any] | None = None
 #: params are still visible — a leaked digest fails this test instead of being
 #: silently ignored by the double.
 HANDLER = r"""
-import asyncio, sys
+import asyncio, json, sys
+from pathlib import Path
 
 from nini_adapter import AdapterServer
 from nini_protocol import Message, Part, Session
 
 LABEL = sys.argv[1]
+#: T1007: optional third argv — a real agent keeps its sessions on disk, so a
+#: restart test needs one that does too. Without it the rows stay in memory.
+STATE = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 
 
 class Echo(AdapterServer):
     def __init__(self):
         super().__init__(name=LABEL, version="1.0.0")
         self.rows = {}
+        self._path = STATE / "rows.json" if STATE is not None else None
+        if self._path is not None and self._path.exists():
+            for raw in json.loads(self._path.read_text(encoding="utf-8")):
+                self.rows[raw["id"]] = Session(**raw)
+
+    def _save(self):
+        if self._path is None:
+            return
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(
+            json.dumps([
+                {"id": row.id, "title": row.title, "cwd": row.cwd, "model": row.model}
+                for row in self.rows.values()
+            ]),
+            encoding="utf-8",
+        )
 
     async def _rpc_sessions_create(self, params):
         # A pairing digest is host-side; it must never cross this wire.
@@ -80,6 +104,7 @@ class Echo(AdapterServer):
     async def create_session(self, *, title=None, cwd=None, model=None):
         row = Session(id=f"ses_{LABEL}_{len(self.rows)}", title=title or LABEL)
         self.rows[row.id] = row
+        self._save()
         return row
 
     async def get_session(self, session_id):
@@ -87,6 +112,7 @@ class Echo(AdapterServer):
 
     async def delete_session(self, session_id):
         self.rows.pop(session_id, None)
+        self._save()
 
     async def list_messages(self, session_id, *, limit=200, before=None):
         return []
@@ -105,11 +131,14 @@ asyncio.run(Echo().run_stdio())
 """
 
 
-def _command(label: str) -> list[str]:
-    return [sys.executable, "-c", HANDLER, label]
+def _command(label: str, state: Path | None = None) -> list[str]:
+    command = [sys.executable, "-c", HANDLER, label]
+    if state is not None:
+        command.append(str(state))
+    return command
 
 
-def _router_config() -> str:
+def _router_config(state: Path | None = None) -> str:
     """nini (`transport = "core"`) + one ACP agent: the topologies a user can have."""
     return (
         '[runtime]\nkind = "adapter"\ndefault = "alpha"\n\n'
@@ -120,18 +149,18 @@ def _router_config() -> str:
         "[[runtime.agents]]\n"
         'id = "alpha"\n'
         'name = "Alpha"\n'
-        f"command = {json.dumps(_command('alpha'))}\n"
+        f"command = {json.dumps(_command('alpha', state))}\n"
     )
 
 
-def _single_config() -> str:
+def _single_config(state: Path | None = None) -> str:
     """One profile only: the daemon builds a bare `RemoteRuntime` (no router)."""
     return (
         '[runtime]\nkind = "adapter"\ndefault = "alpha"\n\n'
         "[[runtime.agents]]\n"
         'id = "alpha"\n'
         'name = "Alpha"\n'
-        f"command = {json.dumps(_command('alpha'))}\n"
+        f"command = {json.dumps(_command('alpha', state))}\n"
     )
 
 
@@ -335,3 +364,54 @@ def test_all_three_create_paths_name_the_same_optional_keyword() -> None:
         assert parameters["owner_code_id"].kind is inspect.Parameter.KEYWORD_ONLY, (
             f"{runtime.__name__}: a positional slot would break old callers"
         )
+
+
+# ------------------------------------------- 4. T1007: the fact survives a restart
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topology", ["router", "single"])
+async def test_the_owner_survives_a_daemon_restart_in_either_topology(
+    tmp_path: Path, topology: str
+) -> None:
+    """T1007: "my own session" must not mean "until the daemon restarts".
+
+    The router already persisted the digest (T845). A bare `RemoteRuntime` kept
+    it in a dict, so the next boot had no record of the guest and answered 404
+    for the row that guest had just created — fail-closed, but from the user's
+    side the session simply vanished. Both topologies are driven through the
+    *same* scenario here, so the two cannot drift again.
+
+    The agent persists its rows (a third argv state dir), because a real agent's
+    sessions outlive the daemon — otherwise the restart would be data loss on
+    the agent side and prove nothing about the owner.
+    """
+    state = tmp_path / "agent-state"
+    config = _router_config(state) if topology == "router" else _single_config(state)
+
+    async with boot(tmp_path, config=config) as app:
+        created = await _create_on_alpha(app, GUEST_A)
+        session_id = created["id"]
+        assert (await rpc(app, "GET", f"/api/sessions/{session_id}", actor=GUEST_A))[
+            "status"
+        ] == 200
+
+        # The durable home: the same `agent_sessions.json` the router uses.
+        cache_file = tmp_path / "home" / "agent_sessions.json"
+        stored = json.loads(cache_file.read_text(encoding="utf-8"))
+        assert stored["sessions"][session_id]["owner_code_id"] == "code-A"
+
+    # ---- the restart: a fresh app over the same home and the same agent store
+    async with boot(tmp_path, config=config) as app:
+        detail = await rpc(app, "GET", f"/api/sessions/{session_id}", actor=GUEST_A)
+        assert detail["status"] == 200, detail
+        assert detail["body"]["id"] == session_id
+
+        # Visibility is still ownership, not "everyone": the other guest's
+        # answer is the same 404 as before the restart (no over-permission).
+        other = await rpc(app, "GET", f"/api/sessions/{session_id}", actor=GUEST_B)
+        assert other["status"] == 404, other
+        assert other["body"]["code"] == "not_found"
+        listed = await rpc(app, "GET", "/api/sessions", actor=GUEST_B)
+        assert session_id not in [item["id"] for item in listed["body"]["items"]]
+
+        # ... and the host is unchanged, as it was before T1007.
+        assert (await rpc(app, "GET", f"/api/sessions/{session_id}"))["status"] == 200
