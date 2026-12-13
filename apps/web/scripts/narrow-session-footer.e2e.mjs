@@ -32,7 +32,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   buildWeb,
-  clickExpression,
   connectCdp,
   createRunner,
   freePort,
