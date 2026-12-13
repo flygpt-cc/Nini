@@ -7,7 +7,10 @@ only keeps what an agent has no concept of:
 * ``pinned_at``      — contract §32 pin;
 * ``title_override`` — a user rename (§35, a string or ``null``);
 * ``model``          — the last effective model (§35.5);
-* ``agent``          — the id that claimed the session (routing recovery).
+* ``agent``          — the id that claimed the session (routing recovery);
+* ``owner_code_id``  — T845: the guest that created it (the T803 visibility
+                       rule), which the agent is never told because the digest
+                       is a host credential.
 
 Every test here uses duck-typed in-process runtimes, so "the agent answered"
 is an exact number, not a timing inference.
@@ -25,7 +28,7 @@ from nini_adapter.router import AgentRouter, SessionBindings
 from nini_adapter.session_cache import LIMIT, SessionMetaCache
 from nini_protocol import Session
 
-META_KEYS = {"id", "agent", "pinned_at", "title_override", "model"}
+META_KEYS = {"id", "agent", "pinned_at", "title_override", "model", "owner_code_id"}
 
 
 def _stamp(index: int) -> str:
@@ -421,3 +424,64 @@ def test_the_file_is_a_metadata_whitelist(tmp_path: Any) -> None:
     assert stored["version"] == 2
     assert set(stored["sessions"]["ses_a"]) <= META_KEYS
     assert LIMIT == 500
+
+
+# ---------------------------------------------------------------------------
+# 11. T845: the guest that created a row is adapter-local metadata
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_guest_owner_survives_a_daemon_restart(harness: _Harness) -> None:
+    """`_Agent.create_session` names only `(title, cwd, model)` — an external agent.
+
+    The router must therefore keep the owner itself, and a **fresh router on the
+    same file** (a restart) must hand it back: the agent's row never carries it,
+    and nothing else on the machine remembers who asked.
+    """
+    first, _agents = harness.make("opencode")
+    try:
+        await first.start()
+        session = await first.create_session(
+            title="guest work", agent="opencode", owner_code_id="code-A"
+        )
+        assert session.owner_code_id == "code-A", "the created row answers its owner"
+    finally:
+        await first.stop()
+    assert harness.cache()["sessions"][session.id]["owner_code_id"] == "code-A"
+
+    # The agent restarts with the same conversation and no idea who asked.
+    harness.feed("opencode", {session.id: _row(session.id, title="guest work")})
+    second, _agents = harness.make("opencode")
+    try:
+        await second.registry.acquire("opencode")
+        second.registry.release("opencode")
+        fresh = await second.get_session(session.id)
+        assert fresh.owner_code_id == "code-A", "the metadata file is the durable home"
+    finally:
+        await second.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_host_session_keeps_no_owner(harness: _Harness) -> None:
+    """Additive and optional: the pre-T845 call shape writes nothing new."""
+    router, _agents = harness.make("opencode")
+    try:
+        await router.start()
+        session = await router.create_session("host work", None, None, agent="opencode")
+        assert session.owner_code_id is None
+        assert "owner_code_id" not in harness.cache()["sessions"][session.id]
+    finally:
+        await router.stop()
+
+
+def test_an_owner_row_is_never_trimmed_away(tmp_path: Any) -> None:
+    """Capacity is a recent-history budget, not an access-control budget."""
+    cache = SessionMetaCache(tmp_path / "agent_sessions.json", limit=2)
+    cache.set_owner("ses_guest", "code-A")
+    for index in range(6):
+        cache.touch(f"ses_{index}", agent="a")
+
+    assert "ses_guest" in cache, "dropping it would take the session from its guest"
+    assert len(cache) == 3, "the owner row does not consume the 2-row budget either"
+
+    again = SessionMetaCache(tmp_path / "agent_sessions.json", limit=2)
+    assert again.owner_of("ses_guest") == "code-A"

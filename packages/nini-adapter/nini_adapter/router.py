@@ -603,6 +603,11 @@ class AgentRouter:
             session.title = meta.title_override
         if meta.model:
             session.model = meta.model
+        if meta.owner_code_id:
+            # T845: the guest that created it. The agent's live row never
+            # carries this (it is never sent there), so the metadata file is
+            # what keeps the T803 visibility rule answering across a restart.
+            session.owner_code_id = meta.owner_code_id
         return session
 
     async def _metadata_row(self, session_id: str) -> WireSession:
@@ -1574,6 +1579,16 @@ class AgentRouter:
         self._clear_auth(agent_id)
         claimed = self._claim(session, agent_id=agent_id)
         result = claimed if claimed is not None else session
+        # T845: **who asked** is an adapter-local fact. The agent is never told
+        # (the pairing digest is a host credential), the target runtime may not
+        # be able to store it (a `RemoteRuntime` keeps it for the process only),
+        # and the registry may reap that runtime at any moment — so the router's
+        # own metadata file is the one durable home, and the row it returns
+        # carries it straight away. Only a row this agent actually claimed is
+        # stamped: a collision (another agent's id) is not ours to assign.
+        if owner_code_id and claimed is not None:
+            self.sessions_cache.set_owner(result.id, owner_code_id)
+            result.owner_code_id = owner_code_id
         if result.model:
             # A new session's model is part of the adapter-local UI metadata from
             # the start: a restart must not forget the user's choice before the

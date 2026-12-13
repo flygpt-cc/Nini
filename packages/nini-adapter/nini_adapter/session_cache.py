@@ -11,7 +11,14 @@ only keeps the things an agent has no concept of:
                        means "use the agent's own title";
 * ``model``          — the last model ACP reported as effective (§35.5);
 * ``agent``          — the id that claimed the session, so an id whose routing
-                       entry was lost can be re-bound to the right agent.
+                       entry was lost can be re-bound to the right agent;
+* ``owner_code_id``  — T845: the pairing digest of the **guest** that created
+                       the session (``null`` = the host), so the T803 rule
+                       ("guest sees ``project_id == "echo"`` or its own rows")
+                       still answers after a restart or an agent reap. It is a
+                       host-side access-control fact: the agent has no concept
+                       of a pairing code and is never sent one, so this file is
+                       its only durable home.
 
 ``cwd`` / ``status`` / ``updated_at`` / ``project_id`` / ``path`` are **not**
 written and never read any more: they are the agent's to report. An old file
@@ -29,13 +36,15 @@ mode ``0600`` (a user title is user content)::
     {"version": 2,
      "sessions": {
        "ses_…": {"id": "ses_…", "agent": "opencode",
-                  "pinned_at": "…", "title_override": "my name", "model": "…"}
+                  "pinned_at": "…", "title_override": "my name", "model": "…",
+                  "owner_code_id": "…"}
      }}
 
-Capacity: every pinned row is always kept, plus the most recently written
-non-pinned rows up to :data:`LIMIT`. Recency is the insertion order of the file's
-``sessions`` map (an update moves an id to the end), so no extra ``updated_at``
-field is needed — that field no longer means anything here.
+Capacity: every pinned row and every row that carries an ``owner_code_id`` is
+always kept, plus the most recently written other rows up to :data:`LIMIT`.
+Recency is the insertion order of the file's ``sessions`` map (an update moves
+an id to the end), so no extra ``updated_at`` field is needed — that field no
+longer means anything here.
 """
 
 from __future__ import annotations
@@ -66,10 +75,19 @@ A session list is a *recent history* index, and pinned rows are always kept, so
 500 non-pinned rows is years of a normal user's pins/renames. An evicted row is
 not lost data — its agent still owns the conversation and the row reappears with
 the agent's own facts; only the local pin/rename/model override for an old,
-unpinned session is dropped.
+unpinned session is dropped. **Owner rows are never evicted** (T845): dropping
+``owner_code_id`` would silently take a guest's session away from them, and an
+access-control fact must not be a function of how many newer sessions exist.
 """
 
-UI_FIELDS: tuple[str, ...] = ("id", "agent", "pinned_at", "title_override", "model")
+UI_FIELDS: tuple[str, ...] = (
+    "id",
+    "agent",
+    "pinned_at",
+    "title_override",
+    "model",
+    "owner_code_id",
+)
 """The only fields written to disk (a whitelist, so a message body — or an
 agent-owned fact we no longer own — can never leak into the cache)."""
 
@@ -93,6 +111,8 @@ class SessionMeta:
     pinned_at: str | None = None
     title_override: str | None = None
     model: str | None = None
+    owner_code_id: str | None = None
+    """T845: the pairing digest of the guest that created the row (host = None)."""
 
     def to_row(self) -> dict[str, Any]:
         row: dict[str, Any] = {"id": self.id}
@@ -104,6 +124,8 @@ class SessionMeta:
             row["title_override"] = self.title_override
         if self.model is not None:
             row["model"] = self.model
+        if self.owner_code_id is not None:
+            row["owner_code_id"] = self.owner_code_id
         return row
 
     @classmethod
@@ -123,6 +145,7 @@ class SessionMeta:
             pinned_at=_text("pinned_at"),
             title_override=_text("title_override"),
             model=_text("model"),
+            owner_code_id=_text("owner_code_id"),
         )
 
 
@@ -162,6 +185,11 @@ class SessionMetaCache:
     def agent_of(self, session_id: str) -> str | None:
         meta = self._rows.get(session_id)
         return meta.agent if meta is not None else None
+
+    def owner_of(self, session_id: str) -> str | None:
+        """The pairing digest of the guest that created the row (T845), or None."""
+        meta = self._rows.get(session_id)
+        return meta.owner_code_id if meta is not None else None
 
     def pinned(self, limit: int = 50) -> list[SessionMeta]:
         """Pinned metadata rows, newest pin first (the pin block's candidate set)."""
@@ -210,6 +238,15 @@ class SessionMetaCache:
         """Persist the last model the agent reported as effective."""
         self.set_fields(session_id, model=model)
 
+    def set_owner(self, session_id: str, owner_code_id: str | None) -> None:
+        """Persist the guest that created the row (T845; ``None`` = the host).
+
+        Written once, on the create path: the owner never changes afterwards
+        (a session is not handed to another visitor), so there is no writer that
+        clears it. The agent is never told — see the module docstring.
+        """
+        self.set_fields(session_id, owner_code_id=owner_code_id)
+
     def set_fields(
         self,
         session_id: str,
@@ -218,6 +255,7 @@ class SessionMetaCache:
         pinned_at: Any = _UNSET,
         title_override: Any = _UNSET,
         model: Any = _UNSET,
+        owner_code_id: Any = _UNSET,
     ) -> None:
         """Update the named metadata keys and persist (an update means recent)."""
         if not session_id:
@@ -233,12 +271,16 @@ class SessionMetaCache:
             changes["title_override"] = clean or None
         if model is not _UNSET:
             changes["model"] = model or None
+        if owner_code_id is not _UNSET:
+            clean_owner = owner_code_id.strip() if isinstance(owner_code_id, str) else None
+            changes["owner_code_id"] = clean_owner or None
         candidate = SessionMeta(
             id=meta.id,
             agent=changes.get("agent", meta.agent),
             pinned_at=changes.get("pinned_at", meta.pinned_at),
             title_override=changes.get("title_override", meta.title_override),
             model=changes.get("model", meta.model),
+            owner_code_id=changes.get("owner_code_id", meta.owner_code_id),
         )
         if candidate == meta and session_id in self._rows:
             return
@@ -278,6 +320,7 @@ class SessionMetaCache:
             "pinned_at": meta.pinned_at,
             "title_override": meta.title_override,
             "model": meta.model,
+            "owner_code_id": meta.owner_code_id,
         }
         values.update(changes)
         updated = SessionMeta(**values)
@@ -297,12 +340,22 @@ class SessionMetaCache:
         )
 
     def _trim(self) -> int:
-        """Drop the oldest non-pinned rows beyond :attr:`limit`; pinned always stay."""
-        non_pinned = [sid for sid, meta in self._rows.items() if meta.pinned_at is None]
-        excess = len(non_pinned) - self.limit
+        """Drop the oldest evictable rows beyond :attr:`limit`.
+
+        Pinned rows always stay, and so do **owner rows** (T845): an evicted
+        ``owner_code_id`` would take a guest's session away from them with no
+        way to recover it (the agent never knew who asked), so an access-control
+        fact is not subject to the recent-history budget.
+        """
+        evictable = [
+            sid
+            for sid, meta in self._rows.items()
+            if meta.pinned_at is None and meta.owner_code_id is None
+        ]
+        excess = len(evictable) - self.limit
         if excess <= 0:
             return 0
-        for session_id in non_pinned[:excess]:
+        for session_id in evictable[:excess]:
             self._rows.pop(session_id, None)
         return excess
 

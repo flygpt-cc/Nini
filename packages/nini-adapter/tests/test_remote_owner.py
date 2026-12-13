@@ -1,0 +1,119 @@
+"""T845 — `RemoteRuntime` remembers the guest that asked, and never tells the agent.
+
+The seam the bug lived in: `nini_service.routes.create_session_on` forwards an
+optional keyword **only to a runtime that declares it**, and this runtime named
+only `(title, cwd, model)`. `owner_code_id` therefore died one hop before the
+adapter, so a guest's session on an external agent was owned by nobody and
+`SessionScope` (project "echo" or my own row) answered 404 to the guest that had
+just created it.
+
+What this file pins:
+
+1. `create_session(owner_code_id=…)` is **accepted, optional and additive** — the
+   pre-T845 three-argument call still works and changes nothing;
+2. the digest is stamped on the reply *host-side*, exactly like `session.agent`,
+   and every later `get_session` / `list_sessions` through this runtime answers
+   it again;
+3. it is **never put on the wire**: the stub agent's RPC handler refuses the key
+   outright (a pairing digest is a credential — `pairing_store.code_sha256`),
+   so a leak fails loudly instead of being ignored by a whitelist;
+4. a deleted session forgets it (no id is recycled with a stale owner).
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import AsyncIterator
+
+import pytest
+import pytest_asyncio
+from nini_adapter import AdapterSpec, RemoteRuntime
+
+pytestmark = pytest.mark.asyncio
+
+HANDLER = r"""
+import asyncio, sys
+
+from nini_adapter import AdapterServer
+from nini_protocol import Session
+
+
+class Strict(AdapterServer):
+    def __init__(self):
+        super().__init__(name="strict", version="1.0.0")
+        self.rows = {}
+
+    async def _rpc_sessions_create(self, params):
+        # The one assertion this agent makes: no host-only fact crosses the wire.
+        if "owner_code_id" in params:
+            raise RuntimeError("owner_code_id reached the agent")
+        return await super()._rpc_sessions_create(params)
+
+    async def list_sessions(self, limit=50, *, include_all=False, parent_id=None):
+        return list(self.rows.values())[:limit]
+
+    async def create_session(self, *, title=None, cwd=None, model=None):
+        row = Session(id=f"ses_{len(self.rows)}", title=title or "New session")
+        self.rows[row.id] = row
+        return row
+
+    async def get_session(self, session_id):
+        return self.rows[session_id]
+
+    async def delete_session(self, session_id):
+        self.rows.pop(session_id, None)
+
+    async def list_messages(self, session_id, *, limit=200, before=None):
+        return []
+
+    async def prompt(self, session_id, text, *, client_request_id=None, attachments=None):
+        return {"message_id": "m1"}
+
+    async def abort(self, session_id):
+        return True
+
+    async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
+        return {"request_id": request_id, "decision": decision}
+
+
+asyncio.run(Strict().run_stdio())
+"""
+
+
+@pytest_asyncio.fixture
+async def runtime() -> AsyncIterator[RemoteRuntime]:
+    spec = AdapterSpec(command=[sys.executable, "-c", HANDLER], restart_backoff=(0.05, 0.1))
+    proxy = RemoteRuntime(spec, workspace="/tmp")
+    await proxy.start()
+    try:
+        yield proxy
+    finally:
+        await proxy.stop()
+
+
+async def test_the_owner_is_stamped_and_never_sent(runtime: RemoteRuntime) -> None:
+    created = await runtime.create_session(title="guest work", owner_code_id="code-A")
+    assert created.owner_code_id == "code-A", "a reply from the agent cannot carry it"
+
+    # Every later read re-stamps it from the runtime's own view: the agent may
+    # answer from disk, a restart, another client — the owner stays host-side.
+    fetched = await runtime.get_session(created.id)
+    assert fetched.owner_code_id == "code-A"
+    listed = await runtime.list_sessions()
+    assert [row.owner_code_id for row in listed if row.id == created.id] == ["code-A"]
+
+
+async def test_a_host_session_has_no_owner(runtime: RemoteRuntime) -> None:
+    """The pre-T845 call shape: three arguments, nothing new on the wire or row."""
+    created = await runtime.create_session("host work", None, None)
+    assert created.owner_code_id is None
+    assert (await runtime.get_session(created.id)).owner_code_id is None
+
+
+async def test_deleting_a_session_forgets_its_owner(runtime: RemoteRuntime) -> None:
+    created = await runtime.create_session(title="gone", owner_code_id="code-A")
+    await runtime.delete_session(created.id)
+    # The agent may reuse the id; a stale owner must not follow it.
+    again = await runtime.create_session(title="new", owner_code_id=None)
+    assert again.owner_code_id is None
+    assert created.id not in runtime._owners  # noqa: SLF001 - the fact itself
