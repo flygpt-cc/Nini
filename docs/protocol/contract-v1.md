@@ -3043,7 +3043,7 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 
 - 生成端点**只加字段**（49.1）；
 - 新增列表 / 撤销 / 全撤销三个动作，并给 `status` 补计数（49.2）；
-- 写清「撤销码 ≠ 踢人」与「本机不知道设备名」两条语义（49.3）；
+- 写清撤销的**三层语义**（已开通道 / `?ct=` 重连 / 主动断开）与「本机不知道设备名」（49.3）；
 - 六个端点的准入统一为 `is_super_admin(actor)`，错误码 `admin_required`（49.4）；
 - 能力位 `relay.pairings` 与客户端的降级方式（49.5）。
 
@@ -3131,21 +3131,78 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 - 增量字段 `pairings`：**当前可用**的码张数（启用用户 + 未撤销 + 未过期 + 本机 `machine_id`）。
   已撤销的码是历史，不计入。
 
-### 49.3 语义：撤销 ≠ 踢人；本机不知道设备名
+### 49.3 语义：撤销按「三层」生效；本机不知道设备名
 
-这两条不是实现细节，是客户端文案与产品承诺的依据。
+这一节的每一条都不是实现细节，是客户端文案与产品承诺的依据。
 
-1. **撤销一张码 = 该码不能再用于新的握手**。它会立刻从
-   `guest_policy` / `e2e.server_handshake` 的白名单（`PairingStore.digests()`）里消失，
-   用该码派生密钥的客户端会收到 `e2e_failed`。
-2. **已经连上的客户端不会被踢**。它们持有**中继签发的 `client_token`**，后续用
-   `?ct=<token>` 重连时中继直接路由到本机，**不查、也不消费配对码**（§47.2 第 3 条）。
-   本机没有那条连接的关闭句柄，也不尝试去关。测试用真握手证明：
-   `test_a_revoked_code_cannot_open_a_new_channel_but_does_not_kill_an_open_one`。
-3. **要踢所有人只有一条路**：`POST /api/relay/rotate-key`（§19）。它换掉机器密钥、通知
-   中继并重拨，旧链路（含所有 token）随之失效。界面上「撤销单个」和「断开所有」是两个
-   动作，文案不得混用。
-4. **本机不知道每个码是哪台设备用的**：中继签发的 token 是不透明的，握手只证明「持有某个
+> **T875 修订（用户已拍板「接受真实语义」，不改代码行为）**：本节原文第 2 条把两层混成了
+> 一句话 ——「`?ct=` 重连时中继直接路由到本机，**不查、也不消费配对码**」。那半句只对
+> **中继**成立（T870 用真 `nini_relay` 进程验过：撤销后 `?ct=` 仍被 `route`），
+> **对 service 不成立**：每个新 channel（`?ct=` 重连就是一个新 channel）都要过 §17 握手，
+> 而撤销的码已经不在 `PairingStore.digests()` 里，于是重连被 `e2e_failed` 打回。
+> 原样实现那条文案，用户会先看到「已连上」再被打回，且文案里找不到原因。下面是**可执行**
+> 的三层语义：每层写清**谁负责**、**失败时客户端看到什么**、**钉这条的测试**。
+
+**适用前提**：「拒绝」只在 §17 开启时存在（`NINI_E2E != off`，`config.py:186-188`）。
+`e2e=off` 时 service 不做握手，`?ct=` 重连在撤销后仍然成功 —— 那不是承诺，是「关掉加密就
+没有 §17 语义」的直接结果；生产默认开启，客户端文案按**开启**写。
+
+| 层 | 场景 | 谁负责 | 结果 | 客户端看到什么 |
+|---|---|---|---|---|
+| 1 | 已经打开、正在用的通道 | service（**不动作**） | 不受影响，继续可用 | 无变化 |
+| 2 | 断线后用 `?ct=` 重连 | relay **放行** + service **拒绝** | **失败，必须重新配对** | `e2e_failed` 帧 + 断开 |
+| 3 | 要立刻断开一台/所有 | service `rotate-key` → relay §19 | 全部 token 与通道失效 | 旧 token `4405` / 断开 |
+
+1. **层 1：已经打开的通道不踢。** 撤销只写 `revoked_at`（`pairing_store.py:797-817`，
+   注释原文：*the code immediately leaves `digests` (so no new handshake succeeds)*），
+   不看 `relay.channels`，也不给中继发 `t:close`。已建立的会话用它握手时拿到的密钥继续跑，
+   `SecureChannel` 之后只做 AEAD，不再回头查码。**谁负责**：service，而它**没有**那条连接的
+   关闭句柄（中继签发的 token 只有中继认识），也不尝试去关。
+   测试：`test_layer1_an_open_channel_keeps_answering_after_its_code_is_revoked`。
+
+2. **层 2：断线后 `?ct=` 重连失败 → 必须重新配对。** 两个半场各有一句话：
+   - **relay 半场：放行。** `?ct=` 只校验 token（`nini_relay/app.py:533-546`），不查、也不
+     消费配对码；撤销码**不吊销已签发的 token**（`_revoke_machine_codes` 只删码），所以中继
+     照样 `route` 到本机并开一个新 channel（T870 实测 `ch_000002` → `ch_000003`）。
+   - **service 半场：拒绝。** 每个新 channel 都跑 `server_handshake(channel,
+     code_digests())`（`relay.py:686-700`；`code_digests()` = `PairingStore.digests()`，
+     `relay.py:560-561` / `pairing_store.py:587-603`）。客户端密钥是
+     HKDF(`shared || sha256(canonical_code)`)（`e2e.py:92-95`），`client_token` **不参与**；
+     重连变不出新密钥，永远匹配不到活码 → `e2e_failed`（`e2e.py:255-266`）。
+   - **客户端看到什么**（顺序是契约）：先 `e2e.hello`，再
+     `{"t":"error","code":"e2e_failed","message":"client proof does not match any live pairing code"}`，
+     随后 service 发 `t:close` 给中继，中继以 **1000** 关闭客户端 socket
+     （`nini_relay/app.py:731-745`）。SDK 把它当**致命**错误并提示「请重新配对」，不自动重连
+     （`packages/nini-sdk-ts/src/relay-transport.ts:894-900`）。
+   - **文案规则**：可以说「这台设备下次连上时需要重新配对」，**不许**说「撤销后已连接的设备
+     不受影响」然后让重连静默死掉；也不许把 `e2e_failed` 渲染成网络错误。
+   - **为什么这不是特例分支**：中继的 `t:open` 只带 `{"t":"open","ch":…}`（`app.py:626`），
+     没有码、没有 token、没有「这是重连」的标记 —— service **无法**（也不需要）区分，规则只有
+     一条。测试：`test_layer2_a_ct_reconnect_after_the_revoke_is_refused_with_e2e_failed`、
+     `test_layer2_the_service_applies_one_rule_to_reconnects_and_fresh_connects`、
+     `test_layer2_another_live_code_does_not_rescue_a_revoked_one`。
+   - **§22 与 §47.2 第 3 条里的「不消费 / 不要求码仍有效」说的是中继的路由决定**，
+     端到端结论以本节层 2 为准；那两节不是「重连一定能连上」的承诺。
+
+3. **层 3：要主动断开，只有 `POST /api/relay/rotate-key`（§19）。** 它换掉机器密钥、
+   通知中继并重拨：`rotate_key()` → `reconnect()` → `stop()` → `_close_channels("shutdown")`
+   （`relay.py:863-894`），旧链路（含所有 token）随之失效。**本版没有单通道
+   `channels/{ch}/close` 这类端点**：`/api/relay/*` 只有 pair / rotate-key / status /
+   pairings / revoke-all（`routes.py:3759-3935`）。所以「断开这一台」在客户端只能翻译成
+   「撤销这张码（它**下次**连上时失效）」或「轮换密钥（**现在**失效）」，
+   界面上「撤销单个」和「断开所有」是两个动作，文案不得混用。
+   测试：`test_layer3_rotate_key_is_what_drops_every_channel`。
+
+4. **撤销 ≠ 踢人 ≠ 吊销 token**：三个动作三种范围 —— 撤销码 = 这张码不能再用于任何新握手
+   （`?ct=` 重连时的 service 握手也算）；`rotate-key` = 换机器密钥重拨，token 与 channel
+   一起死；中继吊销单个 token = `4405`（`nini_relay/protocol.py:87`）。**本版没有任何动作能
+   在「不换机器密钥」的前提下断开某台已连接的设备**，实现里没有这个原语
+   （`routes.py:3897-3901` 的 docstring 是同一句话），客户端不许渲染成有。
+   T799 的 `test_a_revoked_code_cannot_open_a_new_channel_but_does_not_kill_an_open_one`
+   覆盖层 1 与层 2 的「新握手」半边；`?ct=` 那一半由本节的
+   `apps/nini-service/tests/test_revoke_reconnect.py` 补齐。
+
+5. **本机不知道每个码是哪台设备用的**：中继签发的 token 是不透明的，握手只证明「持有某个
    码的摘要」，不告诉本机型号、平台或客户端名。因此列表里**没有**「设备名」字段，
    只有主机自己填的 `label`；`capability.device_names: false` 就是告诉客户端
    「不要去找设备名，也不要用猜的填一个」。**不许编。**
