@@ -57,11 +57,12 @@ export function createRunner() {
      * A check that **cannot be observed on this browser** — never a "pass".
      *
      * Use it only when the platform genuinely lacks the capability the assertion
-     * needs (e.g. headless Linux Chromium reports `(hover: none)` and this CDP
-     * version cannot forge a mouse modality, so mouse-hover behaviour is simply
-     * not observable there). The line prints `SKIP` with the reason, it counts
-     * toward no pass, and it never fails the run. A real regression on a capable
-     * browser still fails — the assertion itself is unchanged.
+     * needs. Since T1118 that should be rare: `startChrome` launches with a
+     * mouse-capable device (`MOUSE_CAPABLE_FLAGS`), so `(hover: hover)` is true
+     * at desktop width on Linux too. A `SKIP` here now means the launch pin
+     * stopped working — `e2e-suite.mjs` prints the per-script skip count for
+     * exactly that reason, so it cannot be quiet. The line prints `SKIP` with the
+     * reason, counts toward no pass, and never fails the run.
      */
     skip(name, reason) {
       results.push({ name, ok: true, skipped: true, detail: reason });
@@ -210,6 +211,41 @@ export async function stopChrome(chrome) {
   }
 }
 
+/**
+ * Give the headless browser a **mouse** at launch (T1118).
+ *
+ * Headless Chromium on Linux reports `(hover: none)` / `(pointer: none)` — the
+ * machine has no pointing device — while macOS reports `(hover: hover)`. Every
+ * `@media (hover: hover)` rule in the console (the session row's `⋯`, `⌫`, `✎`
+ * reveal) is therefore dead on CI, and the mouse-hover assertions in
+ * `e2e-drawer` used to `SKIP` there: green CI, 0 hover coverage.
+ *
+ * CDP cannot fix that. `Emulation.setEmulatedMedia` — both the `media` form and
+ * the `features:{name:'hover'|'pointer'}` form — is a **measured no-op** on
+ * Chromium 156 for these two features (probe: `matchMedia` and a real
+ * `@media (hover: hover)` rule both stay `false`/`none` after the call), and
+ * `setTouchEmulationEnabled` / `setDeviceMetricsOverride{mobile:false}` only
+ * ever *remove* the pointer, never add one. Chromium 156 does not expose the
+ * hover/pointer types through CDP at all.
+ *
+ * The device *capability* is a Blink setting, so the honest place to change it
+ * is the launch: this is the browser being told it has a fine pointer that can
+ * hover — exactly what `setDeviceMetricsOverride` does for the viewport.
+ * `HoverType` 2 = hover, 1 = none; `PointerType` 4 = fine, 2 = coarse, 1 = none.
+ * Measured on both macOS Chrome 156.0.8078.80 and Debian 12 Chromium
+ * 156.0.8078.114: `matchMedia('(hover: hover)')` and the CSS rule agree at
+ * boot, and `Emulation.setTouchEmulationEnabled{enabled:true}` still flips the
+ * phone legs back to `(hover: none)` / `(pointer: coarse)` — so the touch
+ * assertions keep their own modality.
+ *
+ * Do not delete this because "it looks like a hack": without it, 5 mouse-hover
+ * assertions run zero times on CI (see T1118 / `e2e-suite.mjs` prints the SKIP
+ * count per script, so a platform that loses this shows up as `SKIP 5`).
+ */
+export const MOUSE_CAPABLE_FLAGS = [
+  '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
+];
+
 export async function startChrome() {
   assertMemoryHeadroom();
   const port = await freePort();
@@ -231,6 +267,7 @@ export async function startChrome() {
       // screenshots use `?lang=en` instead.
       '--lang=zh-CN',
       '--accept-lang=zh-CN,zh',
+      ...MOUSE_CAPABLE_FLAGS,
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${userDataDir}`,
       'about:blank',

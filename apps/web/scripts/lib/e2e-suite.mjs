@@ -57,6 +57,16 @@
  * no per-script `NINI_E2E_ALLOW_HIGH_SWAP` or other escape hatches — CI has
  * enough memory, and that switch is a local-machine workaround.
  *
+ * Mouse-only legs (T1118): a script that asserts pointer behaviour needs a
+ * browser that reports `(hover: hover)`. Headless Chromium on Linux reports
+ * `(hover: none)` and CDP cannot emulate it (`Emulation.setEmulatedMedia` is a
+ * measured no-op for hover/pointer on 156), so `startChrome` launches with
+ * `MOUSE_CAPABLE_FLAGS` — a fine, hover-capable device — and touch emulation
+ * still flips the phone legs back to `(hover: none)`. Before that pin, the five
+ * mouse-hover assertions in `e2e-drawer` ran **zero** times on CI while every
+ * job was green. The per-script `SKIP` count printed below is the tripwire: a
+ * platform that loses the pin shows `SKIP 5  e2e-drawer.mjs`, not a green PASS.
+ *
  * Usage
  *   node apps/web/scripts/lib/e2e-suite.mjs --tier pr
  *   node apps/web/scripts/lib/e2e-suite.mjs --tier main --only e2e-upload.mjs
@@ -119,7 +129,7 @@ const PR = [
   // (both macOS and the Ubuntu Node 22 runner). See
   // `~/aitest/reports/20261214-t1099-e2e-red-triage.md`.
   'e2e-context-bar.mjs', // T818 context chips (project/agent/model); 4s
-  'e2e-drawer.mjs', // sidebar drawer geometry incl. footer; 8s
+  'e2e-drawer.mjs', // sidebar drawer geometry incl. footer; 8s (5 mouse-hover assertions included — see MOUSE_CAPABLE_FLAGS)
   'e2e-composer-commands.mjs', // slash menu now 13 (/consolelog); 5s
   'e2e-composer-safe-area.mjs', // gapAboveDock / dock==tabs / 34px inset; 4s
   'e2e-lang.mjs', // language switch lives in 设置 → 外观; 6s
@@ -359,8 +369,18 @@ for (const name of selected) {
   const ms = Date.now() - started;
   if (opt.logDir) writeFileSync(path.join(opt.logDir, `${name.replace(/\.mjs$/, '')}.log`), output);
   const ok = code === 0;
-  results.push({ name, ok, ms, code });
+  // A `SKIP` is not a pass (see `runner.skip` in lib/e2e-harness.mjs) and the
+  // pass/fail totals above cannot see it: a green script that skipped its
+  // assertions reads exactly like a green script that ran them. T1118 is the
+  // cost of that — 5 mouse-hover assertions ran zero times on Linux CI while
+  // every job was green. So surface the count here, on the one command CI runs.
+  const skipped = output.split('\n').filter((line) => line.startsWith('SKIP  '));
+  results.push({ name, ok, ms, code, skipped: skipped.length });
   process.stdout.write(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${(ms / 1000).toFixed(1)}s\n`);
+  if (skipped.length) {
+    process.stdout.write(`SKIP  ${skipped.length}  ${name} — these assertions did NOT run:\n`);
+    for (const line of skipped) process.stdout.write(`      ${line.replace(/^SKIP  /, '')}\n`);
+  }
   if (!ok) {
     // The last summary line is what a human reads first; keep it in the job log
     // so a red run does not need the artifact to be understood.
@@ -377,9 +397,14 @@ for (const name of selected) {
 
 const failed = results.filter((item) => !item.ok);
 const totalS = (results.reduce((sum, item) => sum + item.ms, 0) / 1000).toFixed(1);
+const totalSkipped = results.reduce((sum, item) => sum + (item.skipped || 0), 0);
+const skippedScripts = results.filter((item) => item.skipped);
 process.stdout.write(
   `\ne2e ${opt.tier}: ${results.length - failed.length} passed, ` +
-    `${failed.length} failed, ${results.length} total — ${totalS}s\n`,
+    `${failed.length} failed, ${results.length} total — ${totalS}s` +
+    // 0 is the honest number to print when the suite covered everything; a
+    // non-zero one means the run is greener than the coverage (T1118).
+    `${totalSkipped ? `, ${totalSkipped} assertions skipped in ${skippedScripts.length} script(s)` : ', 0 assertions skipped'}\n`,
 );
 if (failed.length) {
   process.stdout.write(`  FAILED: ${failed.map((item) => item.name).join(', ')}\n`);

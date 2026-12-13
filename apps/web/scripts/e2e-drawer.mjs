@@ -347,24 +347,17 @@ async function setViewport(page, width, height, mobile) {
     mobile,
   });
   // `mobile:true` alone does NOT flip `(hover: none)`; touch emulation is what
-  // makes the CSS modality queries (hover / pointer) match a real phone.
+  // makes the CSS modality queries (hover / pointer) match a real phone. It is
+  // also the *only* thing that moves the modality at all: `Emulation.
+  // setEmulatedMedia` (both the `media` and the `features:{name:'hover'}`
+  // forms) is a measured no-op for hover/pointer on Chromium 156 — see
+  // `MOUSE_CAPABLE_FLAGS` in lib/e2e-harness.mjs, which is what gives the
+  // desktop legs a mouse. So: touch on ⇒ `(hover: none)` / `(pointer: coarse)`,
+  // touch off ⇒ back to the launcher's mouse ⇒ `(hover: hover)`.
   await page.send(
     'Emulation.setTouchEmulationEnabled',
     mobile ? { enabled: true, maxTouchPoints: 1 } : { enabled: false },
   );
-  // Touch emulation alone is not enough on every platform: **headless Chromium
-  // on Linux answers `(hover: none)` even with a mouse** (no pointing device is
-  // reported), while macOS answers `(hover: hover)`. That made the pointer leg
-  // red only on CI. Pin the modality the leg is *about* — this is an emulated
-  // input device, exactly like `setDeviceMetricsOverride` emulates a viewport —
-  // so the CSS media query and `matchMedia` agree on both platforms. The
-  // assertions below still read the *CSS-computed* dots visibility, so a real
-  // regression still fails.
-  await page.send('Emulation.setEmulatedMedia', {
-    features: mobile
-      ? [{ name: 'hover', value: 'none' }, { name: 'pointer', value: 'coarse' }]
-      : [{ name: 'hover', value: 'hover' }, { name: 'pointer', value: 'fine' }],
-  });
 }
 
 /** The pointer modality the page sees (`matchMedia`, i.e. what the CSS gate reads). */
@@ -374,9 +367,17 @@ async function hoverModality(page) {
   );
 }
 
-/** Headless Linux Chromium reports `(hover: none)` and this CDP cannot forge a mouse modality. */
+/**
+ * Read when the browser did not hand us a mouse.
+ *
+ * This is no longer a known platform limit — `MOUSE_CAPABLE_FLAGS` gives the
+ * launcher a fine/hover pointer on Linux too (T1118) — so a hit here means the
+ * launch pin stopped working (a Chromium that dropped `--blink-settings`, a
+ * different `CHROME_BIN`, …). The assertions skip **visibly** (they are printed
+ * and counted, never a pass) rather than pretending to cover hover.
+ */
 const NO_MOUSE_REASON =
-  '浏览器报告 (hover: none)：headless Linux Chromium 无鼠标设备，Emulation.setEmulatedMedia 也不生效，鼠标 hover 行为不可观测（真机/CI 前置，非断言放宽）';
+  '浏览器没有鼠标模态（hover:none）：MOUSE_CAPABLE_FLAGS 没生效（换过 CHROME_BIN / Chromium 丢了 --blink-settings？），鼠标 hover 行为不可观测（非断言放宽）';
 
 /** Seed the direct connection (same origin) so `/` boots without the form. */
 async function bootConsole(page, base, theme) {
@@ -897,6 +898,15 @@ async function phoneScenario({ runner, page, base, service }) {
   );
 
   // --- touch affordance: one `⋯` at the row end; tapping it opens the menu
+  // Guard the premise first: the touch leg is only *touch* if the browser says
+  // so. `⋯` 常显 comes from `@media (hover: none)`, so if touch emulation ever
+  // stopped landing, the assertion below would pass off the mouse CSS instead.
+  const touchModality = await hoverModality(page);
+  runner.check(
+    '390 触屏腿命中 hover:none 媒体查询（⋯ 常显的前提）',
+    touchModality.none === true && touchModality.hover === false,
+    JSON.stringify(touchModality),
+  );
   const touch = await evaluate(`(() => {
     const row = document.querySelectorAll('.session-row')[2];
     const dots = row.querySelector('.session-dots');
@@ -962,8 +972,10 @@ async function pointerScenario({ runner, page, base }) {
   if (!(modality.hover === true && modality.none === false)) {
     // The whole 390-mouse leg is unobservable here: the CSS hides `⋯` behind
     // `@media (hover: hover)` and a `hover: none` browser keeps it permanent, so
-    // "no hover ⇒ no ⋯" cannot be reproduced. Skip (counted, never a pass) rather
-    // than weaken the assertions — on a hover-capable browser they all still run.
+    // "no hover ⇒ no ⋯" cannot be reproduced. Skip (printed and counted, never a
+    // pass) rather than weaken the assertions — and note that since T1118 this
+    // path should be dead on Linux too (`MOUSE_CAPABLE_FLAGS` gives the launcher
+    // a mouse), so a skip here is a regression in the harness, not the platform.
     runner.skip('390（鼠标）命中 hover:hover 媒体查询', `${NO_MOUSE_REASON} ${JSON.stringify(modality)}`);
     runner.skip('390（鼠标）未 hover：列表没有任何 ⋯', NO_MOUSE_REASON);
     runner.skip('390（鼠标）hover 一行：只有该行出现 ⋯', NO_MOUSE_REASON);
