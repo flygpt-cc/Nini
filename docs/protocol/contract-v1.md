@@ -2411,3 +2411,73 @@ T812 改为：
   → 数据层 echo 项目（对外 null）。旧 daemon 默认直接 403。客户端按 `capability` 提示 host
   打开对应项；`engine` 缺失时按 43.4.1 兼容矩阵推断。
 - 老 daemon 没有本节的闸门与 `guest.policy` 能力位；新客户端据此决定是否渲染策略面板。
+
+## 44. 消息发送人身份（`message_authors`，增量，向后兼容）
+
+一个会话可能有多个人说话：host 在机器上打字，若干配对访客各自从自己设备发消息，同一
+会话可以同时出现多个 `pairing_id`。**谁说的**必须能被看见，但**绝不能进入模型上下文**。
+
+### 44.1 存哪：独立表，不是 `messages` 的列
+
+```sql
+CREATE TABLE message_authors (
+  message_id TEXT PRIMARY KEY,
+  session    TEXT NOT NULL,
+  actor_kind TEXT,          -- 'host' | 'guest'
+  pairing_id TEXT,          -- PairingEntry.id（稳定 uuid），host 为 NULL
+  label      TEXT,          -- 快照，host 为 NULL
+  at         TEXT
+);
+CREATE INDEX idx_message_authors_session ON message_authors(session);
+```
+
+迁移 **v14**（v13 是 T803 的 `sessions.owner_code_id`）。没有外键：行在消息落库的同一次
+调用里写入，删会话时显式清理（`_delete_session_rows`），缺行即 `unknown`。
+
+**为什么是独立表**——这是本节的核心约束，理由是两条，都不是风格问题：
+
+1. **污染推理**：`[访客 3] 你好` 不是模型该模仿或推理的东西；回合是关于请求本身，
+   不是关于说话人的来源。
+2. **prompt 注入面**：`label` 是攻击者相邻的自由文本（访客可以被命名成任何东西）；
+   一旦它出现在 provider payload 里，模型无法把它和「该遵守的指令」区分开。
+
+因此身份只落在 `message_authors`，`messages` 行保持 v14 之前的列集；转录构建
+（`_transcript_units` / `_render_units_text`）、压缩摘要输入、provider 请求体读的都是
+消息行 ⇒ 「模型看不到作者」是**结构事实**，不是靠每个写代码的人记得不合并。测试仍然
+直接断言**真实 provider payload 与压缩输入**里没有 `author` / `pairing_id` / `label` /
+`actor_kind` 任一键（`EchoProvider.calls`），因为只读代码的测试在有人把作者并回消息行
+那天照样会绿。
+
+### 44.2 `PairingEntry` 增加稳定身份
+
+- `id`：uuid（**不是**摘要），创建时生成；重复 `add` 同一张码保留原 `id`（一张码多端
+  共用），重启后从 `~/.nini/pairing.json` 读回；T816 之前的文件在首次加载时补发一次并
+  回写，不会每次启动换一个身份。
+- `label`：显示名，默认 `访客`，trim / 单行 / ≤64 字符；`PATCH /api/relay/pairings/{id}`
+  改名（host-only）。
+- `as_json()` 是**对外投影**：`{id, label, expires_at}`，不含 `code_sha256`、`machine_id`、
+  `client_token_hash`（都是凭证或摘要）。磁盘记录另走 `to_record()`，文件仍以摘要为 key
+  （KDF 需要），只是多了 `id` / `label` 两个字段。
+
+### 44.3 写入与出口
+
+- `POST /api/sessions/{id}/prompt` 与 WS `prompt` 帧共用 `routes.call_prompt` ⇒
+  `routes.message_author(state, actor)` 是唯一身份实现：host → `{"kind":"host"}`；
+  guest → `{kind:"guest", id:<uuid>, label:<快照>}`；配对表查不到该 digest 时**不编造
+  id**，只回 `{"kind":"guest"}`。HTTP 请求体里没有任何身份字段可供客户端伪造。
+- 所有投递模式都带作者：普通、排队（item 携带）、steer（agent 侧插入接收）、break、echo。
+- `label` 是**快照**：撤销/改名不重写历史消息。
+- 出口：`GET /api/sessions/{id}/messages`、`/snapshot`、`message.created` 的每条消息带
+  `author: {kind, id?, label?}`；无记录（v14 之前的历史、不支持的运行时）为
+  `{"kind":"unknown"}`——**不假装 host**。
+- `GET /api/sessions/{id}` 追加 `participants: [{id, label, at}]`（空则整个 key 省略）：
+  按 `pairing_id` 去重，`at` = 首次出现，`label` = 该 pairing 最近一次快照；host 不是
+  participant（它是 owner）。跨会话可见性仍由 §43 / T803 的行级规则决定。
+- 摘要绝不下发：`GET /api/relay/pairings` 只回 `as_json()`；任何 REST/事件响应体里
+  不出现 `code_sha256` / `sha256` / `machine_id` / `client_token_hash`。
+
+### 44.4 兼容性
+
+- 旧 daemon 无本节字段；客户端把缺失的 `author` 当作 `unknown`（新 daemon 永远显式给）。
+- 旧库 v12/v13 打开即补表并盖 v14，不重放、不改行；旧消息读回 `unknown`。
+- assistant 消息的行没有「发送人」语义，读回也是 `unknown`（不硬塞 host）。

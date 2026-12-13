@@ -36,6 +36,7 @@ from typing import Any, Protocol, runtime_checkable
 import aiosqlite
 
 from ._compat import iso_now, to_iso
+from .authors import author_view
 from .errors import DuplicateEvent, PromptKeyConflict
 
 log = logging.getLogger("nini_core.store")
@@ -58,10 +59,14 @@ log = logging.getLogger("nini_core.store")
 # independent of `sessions.metadata.compaction`. v13 adds
 # `sessions.owner_code_id` (T803): the pairing-code digest that created a
 # session, `NULL` for every host-created row, which is what lets the service
-# scope a guest to the echo bucket plus its own sessions. Migrations are
-# additive only: an existing v1..v12 database opens, gains the new table/column
-# and is stamped v13 without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 13
+# scope a guest to the echo bucket plus its own sessions. v14 adds
+# `message_authors` (T816): one row per message naming its speaker (host vs a
+# specific pairing id, with the label stored as a snapshot). It is a *separate
+# table* precisely so identity cannot ride along on a `messages` row into a
+# transcript or a provider payload (see `nini_core.authors`). Migrations are
+# additive only: an existing v1..v13 database opens, gains the new table and is
+# stamped v14 without touching a single row (see `_migrate`).
+SCHEMA_VERSION = 14
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -364,6 +369,39 @@ _DDL_V13: list[str] = [
     " ON sessions(owner_code_id) WHERE owner_code_id IS NOT NULL",
 ]
 
+_DDL_V14: list[str] = [
+    # T816 — who spoke. One row per message; `actor_kind` is `host` / `guest`,
+    # `pairing_id` is the stable `PairingEntry.id` (a uuid, **not** the code
+    # digest) and `label` is a snapshot of the visitor's display name at the
+    # moment they sent the message: revoking the code or renaming the visitor
+    # later must not rewrite what the conversation says about who was there.
+    #
+    # Deliberately a *separate table*, never a column on `messages`: the
+    # transcript reader (`Agent._transcript_units` → provider payload) and the
+    # compaction input read message rows, so identity stored there would reach
+    # the model. Kept apart, "the model cannot see the author" is structural —
+    # and `Store.list_messages` still returns the pre-v14 column set unchanged.
+    #
+    # No foreign key to `messages`: a row is written right after its message in
+    # the same call, `PRAGMA foreign_keys` is per-connection, and a delete
+    # clears this table explicitly (`_delete_session_rows`) exactly like the
+    # other per-session tables. A missing row is `{"kind":"unknown"}` on the
+    # wire, which is also what every pre-v14 message reads back as.
+    """
+    CREATE TABLE IF NOT EXISTS message_authors (
+        message_id TEXT PRIMARY KEY,
+        session    TEXT NOT NULL,
+        actor_kind TEXT,
+        pairing_id TEXT,
+        label      TEXT,
+        at         TEXT
+    )
+    """,
+    # The read path is always "every author of one session" (REST history, the
+    # snapshot, `GET …/participants`), so the index is on `session`.
+    "CREATE INDEX IF NOT EXISTS idx_message_authors_session ON message_authors(session)",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -378,6 +416,7 @@ MIGRATIONS: dict[int, list[str]] = {
     11: _DDL_V11,
     12: _DDL_V12,
     13: _DDL_V13,
+    14: _DDL_V14,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -406,6 +445,13 @@ _REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
         "idx_console_calls_session",
         "CREATE INDEX IF NOT EXISTS idx_console_calls_session"
         " ON console_calls(session, started_at DESC)",
+    ),
+    # T816: every author read is "by session", and a database stamped v14 can
+    # still be missing the index (a hand-edited file, a DROP INDEX, a restore).
+    (
+        "message_authors",
+        "idx_message_authors_session",
+        "CREATE INDEX IF NOT EXISTS idx_message_authors_session ON message_authors(session)",
     ),
 )
 
@@ -1772,6 +1818,31 @@ class Store(Protocol):
     async def list_all_messages(self, session_id: str) -> list[dict[str, Any]]: ...
 
     async def update_message(self, message_id: str, **fields: Any) -> None: ...
+
+    # message authors (T816): who spoke, kept **outside** the message row so it
+    # can never reach a transcript or a provider payload (see `nini_core.authors`).
+    # `set_message_author` is write-once per message (the label is a snapshot);
+    # `message_authors` answers `{message_id: {"kind", "id"?, "label"?}}` for one
+    # session (`unknown` for any row without a record), and
+    # `session_participants` answers the deduped guest roster
+    # `[{"id", "label", "at"}]`.
+    async def set_message_author(
+        self,
+        message_id: str,
+        session: str,
+        *,
+        kind: str,
+        pairing_id: str | None = None,
+        label: str | None = None,
+        at: str | None = None,
+    ) -> None: ...
+
+    async def message_authors(
+        self, session_id: str, *, message_ids: Sequence[str] | None = None
+    ) -> dict[str, dict[str, Any]]: ...
+
+    async def session_participants(self, session_id: str) -> list[dict[str, Any]]: ...
+
     async def reset_running_sessions(self) -> list[str]: ...
 
     # transcript search (`GET /api/search`): one keyset page —
@@ -3412,6 +3483,9 @@ class SqliteStore:
             )
         await self.db.execute("DELETE FROM parts WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM messages WHERE session=?", (session_id,))
+        # T816: identity rows outlive their message only if we let them; a
+        # deleted session must not leave a roster of who used to be here.
+        await self.db.execute("DELETE FROM message_authors WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM console_calls WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM permissions WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM questions WHERE session=?", (session_id,))
@@ -3837,6 +3911,98 @@ class SqliteStore:
         data = dict(row)
         data["data"] = _loads(data.get("data"))
         return data
+
+    # -- message authors (T816) -------------------------------------------
+    async def set_message_author(
+        self,
+        message_id: str,
+        session: str,
+        *,
+        kind: str,
+        pairing_id: str | None = None,
+        label: str | None = None,
+        at: str | None = None,
+    ) -> None:
+        """Record the speaker of one message. **Write-once**: the snapshot wins.
+
+        ``DO NOTHING`` on conflict is the point, not an optimisation: a retried
+        prompt (same ``message_id`` via the prompt key) and a later rename must
+        both leave the stored label alone, so the transcript keeps the name the
+        visitor had when they sent *that* message.
+        """
+        await self.db.execute(
+            "INSERT INTO message_authors(message_id, session, actor_kind, pairing_id, label, at)"
+            " VALUES(?,?,?,?,?,?) ON CONFLICT(message_id) DO NOTHING",
+            (message_id, session, kind, pairing_id, label, at or iso_now()),
+        )
+
+    async def message_authors(
+        self, session_id: str, *, message_ids: Sequence[str] | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """`{message_id: {"kind", "id"?, "label"?}}` for one session.
+
+        A message with no row is simply absent here; the reader maps absence to
+        ``{"kind": "unknown"}`` (`authors.author_view(None)`).
+
+        ``message_ids`` bounds the read to one page. The REST/WS read path always
+        has the page in hand, and a 10k-message session would otherwise read 10k
+        author rows to decorate 50 bubbles. Chunked because a page can exceed
+        SQLite's bound-parameter limit (`SNAPSHOT_LIMIT` is 1000).
+        """
+        if message_ids is not None:
+            wanted = [str(item) for item in message_ids]
+            views: dict[str, dict[str, Any]] = {}
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                cursor = await self.db.execute(
+                    "SELECT message_id, actor_kind, pairing_id, label FROM message_authors"
+                    f" WHERE session=? AND message_id IN ({placeholders})",
+                    (session_id, *chunk),
+                )
+                for row in await cursor.fetchall():
+                    views[str(row["message_id"])] = author_view(dict(row))
+                await cursor.close()
+            return views
+        cursor = await self.db.execute(
+            "SELECT message_id, actor_kind, pairing_id, label FROM message_authors WHERE session=?",
+            (session_id,),
+        )
+        views = {str(row["message_id"]): author_view(dict(row)) for row in await cursor.fetchall()}
+        await cursor.close()
+        return views
+
+    async def session_participants(self, session_id: str) -> list[dict[str, Any]]:
+        """The guest roster of one session, deduped by `pairing_id`.
+
+        Dedup rule (the one the card froze): **one entry per pairing id**, ordered
+        by first appearance; ``at`` is that first appearance and ``label`` is the
+        *most recent* snapshot for that pairing — the roster answers "who is here
+        and what are they called now", while each message keeps its own frozen
+        label. Rows without a `pairing_id` (host, and any legacy guest row) are
+        not roster entries: the host is the owner, not a participant.
+        """
+        cursor = await self.db.execute(
+            "SELECT pairing_id, label, at FROM message_authors"
+            " WHERE session=? AND pairing_id IS NOT NULL"
+            " ORDER BY at, rowid",
+            (session_id,),
+        )
+        roster: dict[str, dict[str, Any]] = {}
+        for row in await cursor.fetchall():
+            pairing_id = str(row["pairing_id"])
+            label = row["label"]
+            entry = roster.get(pairing_id)
+            if entry is None:
+                roster[pairing_id] = {
+                    "id": pairing_id,
+                    "label": label or None,
+                    "at": row["at"],
+                }
+            elif label:
+                entry["label"] = label
+        await cursor.close()
+        return list(roster.values())
 
     # -- parts -------------------------------------------------------------
     async def upsert_part(self, row: dict[str, Any]) -> None:
@@ -4527,6 +4693,10 @@ class MemoryStore:
         self.permissions: dict[str, dict[str, Any]] = {}
         # Decision cards (contract §40), same row shape as the sqlite table.
         self.questions: dict[str, dict[str, Any]] = {}
+        # Message authors (T816), same row shape as `message_authors` in sqlite.
+        # Insertion order is the write order, which is what `session_participants`
+        # sorts by on the tie of equal timestamps.
+        self.author_rows: dict[str, dict[str, Any]] = {}
         # (session, client_request_id) -> claim row; same contract as the sqlite
         # table, kept in dict form because a MemoryStore never outlives a process.
         self.prompt_keys: dict[tuple[str, str], dict[str, Any]] = {}
@@ -4713,6 +4883,11 @@ class MemoryStore:
         imported = self.sessions.get(session_id) or {}
         self.sessions.pop(session_id, None)
         self.workstates.pop(session_id, None)
+        # T816: identity rows go with their session (same rule as sqlite).
+        for mid in [
+            mid for mid, row in self.author_rows.items() if row.get("session") == session_id
+        ]:
+            self.author_rows.pop(mid, None)
         for mid in [m["id"] for m in self.messages.values() if m.get("session") == session_id]:
             self.messages.pop(mid, None)
             self._message_order = [x for x in self._message_order if x != mid]
@@ -4972,6 +5147,60 @@ class MemoryStore:
         if row is None:
             return
         row.update({k: v for k, v in fields.items() if k in _MESSAGE_FIELDS})
+
+    # -- message authors (T816) -------------------------------------------
+    async def set_message_author(
+        self,
+        message_id: str,
+        session: str,
+        *,
+        kind: str,
+        pairing_id: str | None = None,
+        label: str | None = None,
+        at: str | None = None,
+    ) -> None:
+        """Same contract as :meth:`SqliteStore.set_message_author` (write-once)."""
+        if message_id in self.author_rows:
+            return
+        self.author_rows[message_id] = {
+            "message_id": message_id,
+            "session": session,
+            "actor_kind": kind,
+            "pairing_id": pairing_id,
+            "label": label,
+            "at": at or iso_now(),
+        }
+
+    async def message_authors(
+        self, session_id: str, *, message_ids: Sequence[str] | None = None
+    ) -> dict[str, dict[str, Any]]:
+        wanted = None if message_ids is None else {str(item) for item in message_ids}
+        return {
+            message_id: author_view(row)
+            for message_id, row in self.author_rows.items()
+            if row.get("session") == session_id and (wanted is None or message_id in wanted)
+        }
+
+    async def session_participants(self, session_id: str) -> list[dict[str, Any]]:
+        rows = [
+            row
+            for row in self.author_rows.values()
+            if row.get("session") == session_id and row.get("pairing_id")
+        ]
+        rows.sort(key=lambda row: str(row.get("at") or ""))
+        roster: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            pairing_id = str(row["pairing_id"])
+            entry = roster.get(pairing_id)
+            if entry is None:
+                roster[pairing_id] = {
+                    "id": pairing_id,
+                    "label": row.get("label") or None,
+                    "at": row.get("at"),
+                }
+            elif row.get("label"):
+                entry["label"] = row["label"]
+        return list(roster.values())
 
     async def search_messages(
         self,

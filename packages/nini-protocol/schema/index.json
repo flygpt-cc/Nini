@@ -1,5 +1,5 @@
 {
-  "count": 68,
+  "count": 70,
   "models": {
     "AnswerQuestionsInput": "answer_questions_input.json",
     "Attachment": "attachment.json",
@@ -26,12 +26,14 @@
     "Items[Message]": "items_message.json",
     "Items[Session]": "items_session.json",
     "Message": "message.json",
+    "MessageAuthor": "message_author.json",
     "MessageCompletedData": "message_completed_data.json",
     "MessageCreatedData": "message_created_data.json",
     "MessageUpdatedData": "message_updated_data.json",
     "Part": "part.json",
     "PartDeltaData": "part_delta_data.json",
     "PartUpdatedData": "part_updated_data.json",
+    "Participant": "participant.json",
     "PermissionRequest": "permission_request.json",
     "PermissionRequestedData": "permission_requested_data.json",
     "PermissionResolvedData": "permission_resolved_data.json",

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from nini_protocol import SessionCompaction
+from nini_protocol import MessageAuthor, Participant, SessionCompaction
 from pydantic import BaseModel, Field, field_serializer
 
 Role = Literal["user", "assistant", "system"]
@@ -71,6 +71,11 @@ class Message(BaseModel):
     # Omitted when empty: an ordinary message keeps the byte-identical shape.
     content: str = Field(default="", exclude_if=lambda value: not value)
     data: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    # T816: who sent it — for the UI only, never for the model. Always present
+    # (`unknown` when nothing was recorded) because this model re-validates the
+    # runtime's rows, and a field missing here is silently dropped on the way out
+    # (the same trap `data` documents above).
+    author: MessageAuthor = Field(default_factory=MessageAuthor)
 
     @field_serializer("created_at")
     def _ts(self, value: datetime) -> str:
@@ -111,6 +116,11 @@ class Session(BaseModel):
     # snapshot has to carry it too — a cold start draws the divider from here.
     compaction: SessionCompaction | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    # T816: the guests who spoke here, deduped by pairing id. Omitted when empty
+    # so the list/snapshot payloads keep their pre-T816 shape.
+    participants: list[Participant] = Field(
+        default_factory=list, exclude_if=lambda value: not value
     )
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)

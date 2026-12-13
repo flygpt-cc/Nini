@@ -36,7 +36,7 @@ from nini_service.bus import SlowSubscriber
 from nini_service.errors import ApiError
 from nini_service.guest_policy import actor_from_socket, is_guest, record_denial
 from nini_service.models import envelope, iso, now
-from nini_service.routes import call_prompt
+from nini_service.routes import call_prompt, message_author
 from nini_service.rpc import handle_rpc
 from nini_service.scope import SessionScope
 from nini_service.stream import EventStream
@@ -358,6 +358,10 @@ async def _prompt(
             text,
             payload.get("attachments"),
             client_request_id,
+            # T816: the socket shortcut stamps the same identity the REST route
+            # does — one implementation (`routes.message_author`), so a guest
+            # cannot be attributed differently depending on which door it used.
+            author=message_author(state, actor),
         )
     except (LookupError, KeyError):
         await _error(sender, state, "not_found", f"unknown session {session}")
