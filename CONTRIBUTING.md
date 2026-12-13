@@ -263,6 +263,7 @@ make desktop-dev                   # Tauri dev，自动起 Vite :5173
 - [ ] 协议改动已同时更新模型、Schema、SDK/各端类型、契约文档与测试。
 - [ ] CLI/TUI 改动附行为说明；UI 改动附截图。
 - [ ] 没有提交密钥、token、`~/.nini` 数据或本机路径。
+- [ ] 改 `*.sh` 时，变量后紧跟中文全角字符（`（` `：` `，` `。` `「`）必须写成 `${VAR}`：bash 3.2 会把紧跟的全角字符吞进变量名，`set -u` 下报 `unbound variable`、否则静默变空串，且 `bash -n` 查不出来。
 - [ ] 更新了 `CHANGELOG.md` 的 `Unreleased`（用户可见变化时）。
 
 提交 PR 时使用 `.github/pull_request_template.md`，把「测试证据（命令 + 输出）」填成可复现的
