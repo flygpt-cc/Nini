@@ -824,9 +824,9 @@ class RelayClient:
             "code": display_pairing_code(code),
             # T799: the code's stable identity and birthday, so a host UI can
             # say "this one is the iPhone, minted 10 minutes ago" without ever
-            # holding the code. `id` is `base64url(sha256(canonical_code))` —
-            # the same digest that later names it in `GET /api/relay/pairings`
-            # and in `DELETE /api/relay/pairings/{id}`.
+            # holding the code. `id` is `base64url(sha256(canonical_code))` and
+            # appears **only here**, next to the plaintext it hashes (T866): the
+            # roster names a code by `pairing_id`, never by this digest.
             "id": entry.code_sha256,
             "created_at": iso_utc(entry.created_at) if entry.created_at else None,
             "expires_at": body.get("expires_at") if isinstance(body, dict) else None,
