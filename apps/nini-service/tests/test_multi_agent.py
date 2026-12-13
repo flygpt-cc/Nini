@@ -245,4 +245,30 @@ def test_unknown_agent_on_a_single_agent_daemon_is_422(tmp_path: Path) -> None:
         assert wrong.json()["code"] == "unknown_agent"
 
 
+def test_a_router_served_runtime_is_not_a_second_owner_file_writer(tmp_path: Path) -> None:
+    """T1038: in multi-adapter mode exactly one object writes ``agent_sessions.json``.
+
+    The file *tolerates* a second writer since T1038 (each write merges over a
+    fresh read), but a `RemoteRuntime` seeds its in-memory owner map once, at
+    construction, so wiring ``owners_path`` here would make reads answer from a
+    stale snapshot while the router owns the live view. The router's
+    ``sessions_cache`` is the single live writer/reader; every runtime under it
+    must keep ``owners_path`` unset.
+    """
+    app = _app(tmp_path)
+    with _client(app) as client:
+        created = client.post("/api/sessions", json={"title": "on alpha", "agent": "alpha"})
+        assert created.status_code == 201
+        router = app.state.runtime
+        runtime = router.registry.runtime("alpha")
+        assert runtime._owner_store is None, (  # noqa: SLF001 - the wiring itself
+            "a router-served runtime must not be handed owners_path: the router's "
+            "cache is the owner file's one live writer (T1038)"
+        )
+        # The router itself did persist the binding/agent fact, so the file is in
+        # use by exactly that one writer.
+        stored = json.loads((tmp_path / "home" / "agent_sessions.json").read_text("utf-8"))
+        assert stored["sessions"][created.json()["id"]]["agent"] == "alpha"
+
+
 pytestmark = pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")

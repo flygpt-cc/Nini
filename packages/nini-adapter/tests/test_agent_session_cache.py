@@ -488,3 +488,91 @@ def test_an_owner_row_is_never_trimmed_away(tmp_path: Any) -> None:
 
     again = SessionMetaCache(tmp_path / "agent_sessions.json", limit=2)
     assert again.owner_of("ses_guest") == "code-A"
+
+
+# ---------------------------------------------------------------------------
+# 12. T1038: one file, two live writers — a write is a merge, never a snapshot
+#
+# The daemon can point two caches at `agent_sessions.json`: the router's
+# `sessions_cache` (multi-adapter mode) and a bare `RemoteRuntime`'s
+# `owners_path` store (single-adapter mode, T1007). Before T1038 each `flush()`
+# published its own in-memory map, so the instance that wrote last erased the
+# other's rows — silently, and a lost `owner_code_id` takes a guest's own
+# session away with no signal.
+# ---------------------------------------------------------------------------
+def _on_disk(path: Any) -> dict[str, dict]:
+    return json.loads(path.read_text(encoding="utf-8"))["sessions"]
+
+
+def test_two_writers_over_one_file_keep_each_others_rows(tmp_path: Any) -> None:
+    """The exact shape T1007 warned about in a comment, now a tested property."""
+    path = tmp_path / "agent_sessions.json"
+    router_cache = SessionMetaCache(path)  # multi-adapter mode
+    runtime_store = SessionMetaCache(path)  # single-adapter mode, `owners_path`
+
+    router_cache.set_pin("ses_pinned", pinned_at="2026-12-14T00:00:00.000Z")
+    runtime_store.set_owner("ses_guest", "code-A", since="2026-12-14T00:00:05.000Z")
+
+    stored = _on_disk(path)
+    assert "ses_pinned" in stored, "the router's pin must survive the owner write"
+    assert "ses_guest" in stored, "the guest's owner must survive the router's write"
+    # T1040's birth stamp is part of the row, not collateral damage of a merge.
+    assert stored["ses_guest"]["owner_since"] == "2026-12-14T00:00:05.000Z"
+
+    # A *second* write from the first instance must also land: a "nothing new to
+    # flush" check based on our own last payload would skip it (the other writer
+    # changed the file underneath us).
+    router_cache.set_pin("ses_pinned", pinned_at="2026-12-14T00:00:09.000Z")
+    stored = _on_disk(path)
+    assert stored["ses_pinned"]["pinned_at"] == "2026-12-14T00:00:09.000Z"
+    assert "ses_guest" in stored, "the re-pin must not erase the guest's owner"
+
+
+def test_a_stale_reader_does_not_resurrect_a_row_another_writer_deleted(tmp_path: Any) -> None:
+    """Merging is only safe because a delete is journaled, not inferred.
+
+    A naive "re-read and union" would bring back every row this instance still
+    has in memory — which is the same lost-update bug with the sign flipped (a
+    deleted guest record would come back).
+    """
+    path = tmp_path / "agent_sessions.json"
+    router_cache = SessionMetaCache(path)
+    runtime_store = SessionMetaCache(path)
+
+    router_cache.set_owner("ses_gone", "code-A", since="2026-12-14T00:00:05.000Z")
+    assert "ses_gone" in _on_disk(path)
+
+    runtime_store.drop("ses_gone")  # the T1040 cleanup path: the id was recycled
+    assert "ses_gone" not in _on_disk(path)
+
+    # The router's cache still holds the row in memory; its next write must not
+    # put it back on disk.
+    router_cache.set_pin("ses_other", pinned_at="2026-12-14T00:00:09.000Z")
+    stored = _on_disk(path)
+    assert "ses_gone" not in stored, "a deleted owner row must stay deleted"
+    assert "ses_other" in stored
+
+
+def test_a_merge_that_would_drop_an_untouched_row_is_refused(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The comment "same file, two writers, lost updates" is now a raise.
+
+    A whole-file write from a stale snapshot drops rows it never deleted. The
+    tripwire in `_merge` makes that class of regression a `RuntimeError` instead
+    of a guest quietly losing their session; here the eviction helper "loses" a
+    row without reporting it, which is what such a bug looks like from inside.
+    """
+    from nini_adapter import session_cache
+
+    path = tmp_path / "agent_sessions.json"
+    SessionMetaCache(path).set_owner("ses_guest", "code-A", since="2026-12-14T00:00:05.000Z")
+    cache = SessionMetaCache(path)
+
+    def _losing_drop(rows: dict, limit: int) -> set[str]:
+        rows.pop("ses_guest", None)  # drops an on-disk row it did not delete
+        return set()
+
+    monkeypatch.setattr(session_cache, "_drop_evictable", _losing_drop)
+    with pytest.raises(RuntimeError, match="T1038"):
+        cache.set_pin("ses_new", pinned_at="2026-12-14T00:00:09.000Z")

@@ -262,6 +262,13 @@ def _multi_adapter(settings: Settings, specs: list[Any]) -> tuple[object, str]:
     def factory(spec: Any) -> Any:
         if spec.transport == "core":
             return CoreAgentRuntime(core_runtime, spec)
+        # No ``owners_path`` here (T1007/T1038): the router's `sessions_cache` is
+        # the live owner of ``agent_sessions.json`` in this topology, and it
+        # stamps ``owner_code_id`` on create itself. The *file* tolerates a
+        # second writer (each write merges over a fresh read —
+        # `SessionMetaCache.flush`), but a `RemoteRuntime` seeds its in-memory
+        # owner map once at construction, so wiring a second one in would answer
+        # reads from a stale snapshot. One writer, one reader: the router.
         return RemoteRuntime(spec, workspace=str(settings.workspace))
 
     registry = AgentRegistry(specs, workspace=str(settings.workspace), factory=factory)

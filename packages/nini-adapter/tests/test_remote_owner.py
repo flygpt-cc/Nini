@@ -204,3 +204,38 @@ async def test_no_owners_path_keeps_the_process_lifetime_behaviour(tmp_path: Pat
     finally:
         await runtime.stop()
     assert not (tmp_path / "agent_sessions.json").exists()
+
+
+# ---------------------------------------------------------------------------
+# T1038 — one file, two topologies: the write is a merge, so neither row dies
+# ---------------------------------------------------------------------------
+async def test_a_router_cache_and_an_owner_store_over_one_file_keep_both_rows(
+    tmp_path: Path,
+) -> None:
+    """The arrangement T1007 only forbade in a comment, now exercised directly.
+
+    ``SessionMetaCache`` is the router's ``sessions_cache``; the runtime's
+    ``owners_path`` store is the second writer over the same path. Both were
+    loaded from the same (empty) file, so this is the stale-snapshot case: before
+    T1038 whichever flushed last erased the other's rows.
+    """
+    from nini_adapter.session_cache import SessionMetaCache
+
+    path = tmp_path / "agent_sessions.json"
+    router_cache = SessionMetaCache(path)  # the router's cache, loaded first
+    runtime = RemoteRuntime(_spec(), workspace="/tmp", owners_path=path)
+
+    await runtime.start()
+    try:
+        created = await runtime.create_session(title="guest work", owner_code_id="code-A")
+    finally:
+        await runtime.stop()
+
+    # The router writes afterwards (a pin, its normal write path).
+    router_cache.set_pin("ses_host", pinned_at="2026-12-14T00:00:00.000Z")
+
+    stored = json.loads(path.read_text(encoding="utf-8"))["sessions"]
+    assert stored[created.id]["owner_code_id"] == "code-A", "the guest's owner survived"
+    # T1040's birth stamp travels with the row; a merge must not drop it.
+    assert stored[created.id]["owner_since"], "the birth stamp is part of the owner row"
+    assert "ses_host" in stored, "the runtime's earlier write did not eat the pin"

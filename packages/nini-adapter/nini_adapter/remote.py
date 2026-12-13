@@ -441,6 +441,15 @@ class RemoteRuntime:
         #: router would use, so both topologies read and write one schema and a
         #: home moved between them keeps the fact. ``None`` keeps the old
         #: process-lifetime behaviour (a probe, a test double, an embedder).
+        #:
+        #: T1038: one file with two writers no longer loses updates — the store
+        #: merges each write over a fresh read (`SessionMetaCache.flush`), so a
+        #: runtime and a router pointed at the same path cannot erase each
+        #: other's rows. The multi-adapter factory still leaves this unset, for
+        #: a different reason: this runtime seeds ``_owners`` **once, at
+        #: construction**, so a second reader would answer from a stale snapshot
+        #: while the router owns the live view. Sharing the *file* is safe now;
+        #: sharing the *memory map* is what a second reader would get wrong.
         self._owner_store: SessionMetaCache | None = (
             SessionMetaCache(owners_path) if owners_path is not None else None
         )
