@@ -5,7 +5,7 @@
  *
  *   POST {baseUrl}/api/uploads?name=<urlencoded>   raw bytes, ≤10 MiB
  *        → { id, name, mime, size, sha256, width?, height? }
- *   GET  {baseUrl}/api/uploads/{id}?token=<token>  image bytes
+ *   GET  {baseUrl}/api/uploads/{id}                 image bytes, `Authorization: Bearer`
  *
  * A direct connection uploads over HTTP and sends `{ id, type:"image", … }` in
  * the prompt. A relay connection cannot reach the service over HTTP, so the
@@ -255,19 +255,32 @@ export function isRenderableImage(state: AttachmentState | null | undefined): bo
 }
 
 /**
- * `src` for a rendered attachment: direct uploads read the HTTP route, relay
- * uploads carry their own bytes. Returns `null` when neither is usable.
+ * `src` for a rendered attachment — **without any credential**.
+ *
+ * T1056: this used to append `?token=<the daemon bearer>`, because an `<img>`
+ * cannot send a header. That wrote a machine-wide secret into every place a URL
+ * goes (DOM attribute, browser cache key, history, the daemon's access log) —
+ * and the same credential the composer was already sending as a header on
+ * `POST /api/uploads`. The bytes are now fetched by `loadAttachmentImage`
+ * (header in, `blob:` URL out).
+ *
+ * A relay attachment still renders its own bytes inline; an attachment with
+ * neither `id` nor `data` has nothing to paint.
  */
 export function attachmentImageSrc(
   state: AttachmentState | null | undefined,
-  connection: { baseUrl?: string | null; token?: string | null },
+  connection: { baseUrl?: string | null },
 ): string | null {
   if (!isRenderableImage(state)) return null;
   if (state?.data) return `data:${state.mime};base64,${state.data}`;
   if (!state?.id) return null;
   const base = (connection.baseUrl ?? '').replace(/\/+$/, '');
-  const token = connection.token ?? '';
-  return `${base}/api/uploads/${encodeURIComponent(state.id)}?token=${encodeURIComponent(token)}`;
+  return `${base}/api/uploads/${encodeURIComponent(state.id)}`;
+}
+
+/** True for the `data:` half of `attachmentImageSrc` (no request needed). */
+export function isInlineAttachmentSrc(src: string): boolean {
+  return src.startsWith('data:');
 }
 
 /** Send is allowed with text, with ready attachments, or both (only-image). */
@@ -327,4 +340,99 @@ export async function uploadImageDirect(options: {
     throw error;
   }
   return (await response.json()) as UploadResult;
+}
+
+/* --------------------------------------------------- browser-only: byte fetch */
+
+/**
+ * `GET /api/uploads/{id}` with the bearer in a **header** → one `blob:` URL.
+ *
+ * The transcript needs an `<img src>`; the daemon needs a credential. An `<img>`
+ * cannot send a header, so the bytes are fetched here and handed back as a blob
+ * URL whose own URL carries nothing (T1056). `Authorization` is the same header
+ * the composer already sends on `POST /api/uploads`, verified against the daemon
+ * (it accepts `Bearer` on every `/api/**` route; `?mt=` media tokens are refused
+ * on `uploads` — contract §41.8 scopes them to `files.raw`). So this is not a
+ * second credential and needs no minting.
+ *
+ * Caching (the reason a chat can paint 40 images in a scroll without 40
+ * download-and-decode passes): an upload id is content-addressed
+ * (`up_<sha256[:24]>`) and served `Cache-Control: immutable`, so one object URL
+ * per URL for the lifetime of the page is exactly right. Re-renders, re-mounts
+ * (scrolling a long transcript) and the lightbox all reuse it. On failure the
+ * entry is dropped so a retry really retries, and a 401 stays distinguishable
+ * from "network" without leaking into the URL.
+ */
+const ATTACHMENT_OBJECT_URLS = new Map<string, Promise<string>>();
+
+/** Bound the map: 48 live object URLs is plenty for a visible transcript page. */
+export const ATTACHMENT_IMAGE_CACHE_LIMIT = 48;
+
+/** Test/dev hook: forget every cached object URL (does not revoke them). */
+export function clearAttachmentImageCache(): void {
+  ATTACHMENT_OBJECT_URLS.clear();
+}
+
+/** Injected so `upload.test.mjs` can count requests without a DOM. */
+export interface AttachmentImageEnv {
+  fetchImpl?: (
+    input: string,
+    init?: { headers?: Record<string, string>; credentials?: 'omit' },
+  ) => Promise<{ ok: boolean; status: number; blob: () => Promise<Blob> }>;
+  createObjectURL?: (blob: Blob) => string;
+}
+
+async function fetchAttachmentBlobUrl(
+  url: string,
+  token: string,
+  env: AttachmentImageEnv,
+): Promise<string> {
+  const fetchImpl = env.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
+  const create =
+    env.createObjectURL ??
+    (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+      ? (blob: Blob) => URL.createObjectURL(blob)
+      : null);
+  if (!fetchImpl || !create) throw new Error('no byte channel for an attachment image');
+  const response = await fetchImpl(url, {
+    // The URL carries no credential; the header does. `omit` keeps any ambient
+    // cookie jar out of a request that is authenticated explicitly.
+    headers: { Authorization: `Bearer ${token ?? ''}` },
+    credentials: 'omit',
+  });
+  if (!response.ok) {
+    const error = new Error(`attachment bytes failed (${response.status})`) as Error & {
+      code?: string;
+    };
+    error.code = response.status === 401 || response.status === 403 ? 'unauthorized' : 'network';
+    throw error;
+  }
+  return create(await response.blob());
+}
+
+/**
+ * The `blob:` URL for one attachment, fetched at most once per page.
+ *
+ * Concurrent callers share the same in-flight promise (two `<img>`s of the same
+ * message — thumbnail and lightbox — make one request, not two).
+ */
+export function loadAttachmentImage(
+  url: string,
+  token: string,
+  env: AttachmentImageEnv = {},
+): Promise<string> {
+  const cached = ATTACHMENT_OBJECT_URLS.get(url);
+  if (cached) return cached;
+  const pending = fetchAttachmentBlobUrl(url, token, env);
+  ATTACHMENT_OBJECT_URLS.set(url, pending);
+  for (const key of ATTACHMENT_OBJECT_URLS.keys()) {
+    if (ATTACHMENT_OBJECT_URLS.size <= ATTACHMENT_IMAGE_CACHE_LIMIT) break;
+    if (key === url) break;
+    ATTACHMENT_OBJECT_URLS.delete(key);
+  }
+  // A failed fetch must not become a permanent "this image is broken".
+  pending.catch(() => {
+    if (ATTACHMENT_OBJECT_URLS.get(url) === pending) ATTACHMENT_OBJECT_URLS.delete(url);
+  });
+  return pending;
 }

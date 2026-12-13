@@ -55,7 +55,7 @@ import type {
   ToolPart,
 } from '../lib/types';
 import { subagentSummaryOf } from '../lib/sessions';
-import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
+import { attachmentImageSrc, isInlineAttachmentSrc, loadAttachmentImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import {
   hasQuestionCapability,
@@ -163,6 +163,52 @@ const ROLE_KEY: Record<Message['role'], string> = {
 const PART_FILE_FALLBACK = '';
 
 /**
+ * The `<img>` src for one attachment (T1056).
+ *
+ * A relay attachment carries `data:` bytes and paints directly. A direct upload
+ * is a URL with **no credential** in it: `<img>` cannot send a header, so the
+ * bytes are fetched with `Authorization: Bearer` and painted from a `blob:` URL
+ * (`loadAttachmentImage` keeps one object URL per image, so re-renders and
+ * re-mounts do not re-download).
+ *
+ * `pending` is the "bytes are still coming" state: the caller draws nothing for
+ * it and the filename chip only after a failure, so a slow image never looks
+ * like a broken one.
+ */
+function useAttachmentSrc(
+  state: FilePart['state'],
+  baseUrl: string | null,
+  token: string | null,
+): { src: string | null; pending: boolean } {
+  const plain = useMemo(() => attachmentImageSrc(state, { baseUrl }), [state, baseUrl]);
+  const inline = plain !== null && isInlineAttachmentSrc(plain);
+  const remote = plain !== null && !inline ? plain : null;
+  const [loaded, setLoaded] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setLoaded(null);
+    setFailed(false);
+    if (!remote) return;
+    let live = true;
+    loadAttachmentImage(remote, token ?? '')
+      .then((url) => {
+        if (live) setLoaded(url);
+      })
+      .catch(() => {
+        if (live) setFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [remote, token]);
+
+  if (plain !== null && inline) return { src: plain, pending: false };
+  if (failed) return { src: null, pending: false };
+  return { src: loaded, pending: remote !== null && loaded === null };
+}
+
+/**
  * A `file` part whose `state.mime` is a known raster type renders as a
  * thumbnail; anything else keeps the plain text chip so `@path` attachments
  * and future file kinds never regress.
@@ -174,9 +220,9 @@ const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart
   const token = useStore((state) => state.uploadToken);
   const [open, setOpen] = useState(false);
   const label = part.state?.name || part.path || part.text || PART_FILE_FALLBACK;
-  const src = isRenderableImage(part.state)
-    ? attachmentImageSrc(part.state, { baseUrl, token })
-    : null;
+  const image = useAttachmentSrc(part.state, baseUrl, token);
+  const src = image.src;
+  if (!src && image.pending) return null;
   if (!src) {
     return (
       <div className="file-part">
