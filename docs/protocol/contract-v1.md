@@ -3828,3 +3828,97 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application
 | 有 binder、无 core profile 的 router 上的 `PATCH agent="nini"`（T1049） | 由 `200`（行被静默写成 `agent=null`、`engine="nini"`）变为 `422`，**行不被修改** |
 | 单 adapter 上的 `PATCH agent="<adapter 自己的 id>"` | 无：仍然 `501 agent_switch_unsupported`（确实没有改绑能力） |
 | 没有 `bind_session_agent` 的运行时上的 `PATCH agent="echo"`（T1089） | 由 `501 agent_switch_unsupported` 变为 `400 invalid_agent`，body 与 `POST` 逐字相同（`echo` 是判定拒绝，不是能力缺失） |
+
+## 52. 写锁预算按路径分级（`store_busy`，增量，向后兼容）
+
+> **T1104**。§29 的回合写与本章的请求写共用同一批 store 写（`nini_core.store
+> ._write`）。T1098 给它们配了一份**很长的**重试预算（12 次 × 5s busy 窗口 ≈ 63s），
+> 这对回合是对的（用户在看着流式输出，等得起），对 HTTP 是错的：`POST /api/sessions`
+> 与 `.../prompt` 的写入是**同步**的，一次永久锁会让请求安静卡一分钟，最后还不一定是
+> 503。本章只新增一种响应形状，不改任何既有成功响应。
+
+### 52.1 规则：预算是「谁在等」的属性，不是语句的属性
+
+同一条 `INSERT INTO messages` 既服务回合，也服务 `POST .../prompt`。所以预算按
+**调用方**注入，两处各定义一次、调用点只引用常量，不复制数字：
+
+| 路径 | 预算 | 最坏等待 | 用尽时 |
+| --- | --- | --- | --- |
+| 回合内后台写（状态行、消息、parts、事件、作者） | `TURN_WRITE_BUDGET`（12 次尝试） | `12 × BUSY_TIMEOUT_MS` ≈ 63s | 回合按既有语义失败（§29 `error` 事件），**不变** |
+| 请求内同步写（`POST /api/sessions`、`PATCH /api/sessions/{id}`、`POST /api/sessions/{id}/prompt`） | `REQUEST_WRITE_BUDGET`（1 次尝试） | `1 × BUSY_TIMEOUT_MS` ≈ 5s | **`503 store_busy`**，什么都没写 |
+
+- 「1 次尝试」不是「不等」：这一次尝试仍然吃满一个 SQLite busy 窗口
+  （`PRAGMA busy_timeout`），所以瞬时邻居（bigram 批次、console/import 事务）照旧被
+  等过去；变的只是**不再连续等十二个窗口**。
+- 一次尝试的失败是**拒绝**，不是静默成功：语句在 autocommit 下单语句执行，要么提交要么
+  没提交，503 意味着**没有写入**。客户端重试不会产生重复消息（幂等仍由
+  `client_request_id` → `prompt_keys` 保证，§3/§28 不变）。
+- **约束错误不属于 busy**：`UNIQUE`/`CHECK` 等照旧在第一次就抛（`409 duplicate_event`、
+  `409 prompt_key_conflict`…），预算与它们无关。
+
+### 52.2 响应形状（唯一新增）
+
+```jsonc
+// 503 Service Unavailable
+{
+  "code": "store_busy",
+  "message": "the session store is busy; nothing was written — retry the request",
+  "waited_ms": 5013,        // 这次请求**实测**等了多久（不是预算）
+  "retry_after_ms": 1000,   // 建议客户端等多久再重试（预算带来的具体值）
+  "budget": "request"       // 哪个预算用尽了（"request" / "turn"）
+}
+```
+
+同时回 `Retry-After: 1`（秒，`ceil(retry_after_ms/1000)`），让不读 body 的通用 HTTP
+客户端也能退避。
+
+- `waited_ms` 是**实测**值：文件在第 N 毫秒放手、或某次尝试提前失败，都会让它小于预算。
+  客户端拿它做日志/提示，不要拿它做判定。
+- `retry_after_ms` 是**常量**（来自 `REQUEST_WRITE_BUDGET`，当前 1000ms），同一台
+  daemon 上恒定，便于客户端退避策略可预测。**不要**把它当「再等这么久一定成功」——
+  永久锁下重试会再拿一个 503，客户端应做有上限的指数退避并给用户可操作提示。
+- 既有错误形状不变：写不进去的**非 busy** 原因仍是原来的码（`409` / `422` / `500`）。
+
+### 52.3 覆盖哪些写（口径，不是清单的复制）
+
+请求预算按**路由**注入（`routes.answers_a_waiter`），覆盖该 handler 在返回响应之前
+触发的**每一个** store 写 —— 会话行、项目行、用户消息、作者行、parts、以及
+`bus.publish` 同步落盘的 `events` 行。加新的同步写不需要再写一遍数字，它天然落在
+同一个 scope 里。
+
+回合同样在**唯一入口**（`Agent.start` → 回合任务）把预算重置为
+`TURN_WRITE_BUDGET`：`asyncio.create_task` 会复制创建时的 context，不重置的话「请求
+里发起的回合」会继承那份只有 1 次尝试的短预算（那正是 T1098 修掉的回归）。
+
+WS / JSON-RPC 路径（`ws.py` / `rpc.py` 的 prompt）**不在本章范围**：它们没有 HTTP
+响应语义，仍走回合预算。若要收口，另开一章而不是在这里悄悄改。
+
+### 52.4 自检
+
+```bash
+TOKEN=$(cat ~/.nini/token); BASE=http://127.0.0.1:4096
+# 另一个连接按住写锁（永久锁），30s 后自己放开
+python3 -c 'import os, sqlite3, time
+c = sqlite3.connect(os.path.expanduser("~/.nini/nini.db"), isolation_level=None)
+c.execute("BEGIN IMMEDIATE"); time.sleep(30)' &
+sleep 1
+# 请求路径：约一个 busy 窗口后 503（这里是 5s），body 带两个数字
+curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' \
+  -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"title":"busy"}' $BASE/api/sessions
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"title":"busy"}' $BASE/api/sessions | jq '{code, waited_ms, retry_after_ms}'
+# → 503 / {"code":"store_busy","waited_ms":5xxx,"retry_after_ms":1000}
+# 锁释放后同一个 daemon 立刻恢复：201
+```
+
+### 52.5 兼容矩阵
+
+| 消费者 | 影响 |
+| --- | --- |
+| 回合内写（流式输出、工具、事件） | 无：预算与用尽后的失败语义都照旧（12 次） |
+| 空闲时的 `POST /api/sessions` / `PATCH` / `prompt` | 无：文件不 busy 时一次成功，响应逐字节不变 |
+| 瞬时邻居（< 1 个 busy 窗口，约 5s） | 无：仍被等过去，不出现 503 |
+| 永久锁下的上述三个请求 | 由「卡 ≈63s 后可能 500」变为「≈5s 后 503 `store_busy` + 两个数字」 |
+| 不认识 `store_busy` 的旧客户端 | 仍是 `5xx`，按既有失败路径提示；body 是合法 JSON，多出的键被忽略 |
+| WS / RPC prompt | 无：本章不覆盖，仍走回合预算 |
