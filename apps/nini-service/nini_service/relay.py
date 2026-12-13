@@ -48,7 +48,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from nini_service.e2e import E2EFailed, server_handshake
 from nini_service.pairing import display_pairing_code, generate_pairing_code, pairing_code_hash
-from nini_service.pairing_store import PairingStore, pairing_path
+from nini_service.pairing_store import PairingStore
 
 log = logging.getLogger("nini_service.relay")
 
@@ -482,12 +482,14 @@ class RelayClient:
         self._ws: Any | None = None
         self._send_lock: asyncio.Lock | None = None
         self._attempt = 0
-        # §17: the KDF needs `sha256(code)`, never the code itself. Digests are
-        # kept in `~/.nini/pairing.json` (0600) so a `?ct=` reconnect keeps working
-        # after a restart, for as long as the relay honours the token (7 days).
-        # `persist=False` when NINI_E2E=off: a disabled feature writes nothing.
+        # §17: the KDF needs `sha256(code)`, never the code itself. The digests
+        # live in the daemon database (`guest_users.codes`, schema v15) since
+        # T824 — one row per *person*, with the codes they hold — so a `?ct=`
+        # reconnect keeps working after a restart and two codes can belong to
+        # one human. `persist=False` when NINI_E2E=off: a disabled feature
+        # writes nothing and migrates nothing (in-memory database).
         self.pairing = PairingStore(
-            pairing_path(self.settings.home),
+            settings.db_path,
             self.config.machine_id,
             ttl=CODE_RETENTION_S,
             persist=settings.e2e_required,

@@ -136,6 +136,10 @@ async def handle_rpc(
     except RpcRejected as exc:
         return _result(frame_id, exc.status, exc.body())
 
+    # T824: refresh the caller's role from the guest table on **every** call, so
+    # a promotion/demotion reaches an already-connected guest without a
+    # reconnect. `resolve_actor` also normalises a host actor (`role: host`).
+    actor = gp.resolve_actor(app.state, actor)
     if gp.is_guest(actor):
         denied = _guest_gate(app, actor, frame_id, method, path, body)
         if denied is not None:

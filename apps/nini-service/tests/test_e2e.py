@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import stat
+import sqlite3
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -415,7 +415,12 @@ def test_any_registered_code_can_open_the_channel(workspace: Path, tmp_path: Pat
 
 
 def test_remembered_codes_are_digests_only(workspace: Path, tmp_path: Path) -> None:
-    """`~/.nini/pairing.json`: 0600, one digest per code, never the code itself."""
+    """The v15 row holds one digest per code, **never the code itself** (T824).
+
+    Storage moved from `~/.nini/pairing.json` into `guest_users.codes`; what must
+    not change is that the plaintext code is nowhere on disk and the digest is
+    what the KDF gets.
+    """
 
     async def scenario() -> None:
         home = tmp_path / "home"
@@ -427,23 +432,16 @@ def test_remembered_codes_are_digests_only(workspace: Path, tmp_path: Path) -> N
             for digest in relay.code_digests():
                 assert len(digest) == 32
 
-            path = pairing_path(home)
-            assert path.exists(), "NINI_E2E=required must persist the digest"
-            assert stat.S_IMODE(path.stat().st_mode) == 0o600
-            stored = json.loads(path.read_text(encoding="utf-8"))
-            key = code_sha256(CODE)
-            assert list(stored) == [key], stored
-            assert set(stored[key]) == {
-                "machine_id",
-                "client_token_hash",
-                "expires_at",
-                "id",
-                "label",
-            }
-            assert stored[key]["machine_id"] == relay.config.machine_id
-            assert stored[key]["client_token_hash"] is None
-            assert "expires_at" in stored[key]
-            assert CODE not in path.read_text(encoding="utf-8"), "the code must never be stored"
+            assert not pairing_path(home).exists(), "the pre-T824 file is not written any more"
+            rows = relay.pairing.raw_rows()
+            assert len(rows) == 1
+            stored = json.loads(rows[0]["codes"])
+            assert [item["code_id"] for item in stored] == [code_sha256(CODE)]
+            assert stored[0]["machine_id"] == relay.config.machine_id
+            assert stored[0]["client_token_hash"] is None
+            assert stored[0]["expires_at"] is None
+            assert rows[0]["name"] == "未命名"
+            assert CODE not in json.dumps([dict(row) for row in rows])
 
     asyncio.run(scenario())
 
@@ -471,7 +469,8 @@ def test_a_restarted_service_completes_the_handshake_from_the_file(
     asyncio.run(second_run())
 
 
-def test_an_expired_digest_is_refused_and_pruned(workspace: Path, tmp_path: Path) -> None:
+def test_an_expired_digest_is_refused_and_kept_as_history(workspace: Path, tmp_path: Path) -> None:
+    """An expired code cannot handshake; its row is history, not garbage (T824)."""
     home = tmp_path / "home"
     path = pairing_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -487,7 +486,6 @@ def test_an_expired_digest_is_refused_and_pruned(workspace: Path, tmp_path: Path
         ),
         encoding="utf-8",
     )
-    assert stat.S_IMODE(path.stat().st_mode) != 0o600  # written by hand above
 
     async def scenario() -> None:
         async with bridge(workspace, home) as (b, _runtime):
@@ -502,11 +500,20 @@ def test_an_expired_digest_is_refused_and_pruned(workspace: Path, tmp_path: Path
             await b.wait_closed()
 
     asyncio.run(scenario())
-    assert json.loads(path.read_text(encoding="utf-8")) == {}, "expired entry must be pruned"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600, "rewriting must tighten permissions"
+    # The migration renamed the file aside (evidence, never rewritten) and the
+    # expired code stays as a row — `digests()` is what refuses it.
+    archived = list(home.glob("pairing.json.migrated.*"))
+    assert len(archived) == 1, archived
+    store = PairingStore(home / "nini.db", "mac-test", clock=lambda: 1_700_000_000.0 + 10_000)
+    try:
+        assert store.digests() == []
+        assert [entry.code_sha256 for entry in store.codes()] == [code_sha256(CODE)]
+    finally:
+        store.close()
 
 
 def test_e2e_off_never_writes_the_pairing_file(workspace: Path, tmp_path: Path) -> None:
+    """`NINI_E2E=off` writes nothing and migrates nothing (T824, card item 11)."""
     home = tmp_path / "home"
 
     async def scenario() -> None:
@@ -516,11 +523,24 @@ def test_e2e_off_never_writes_the_pairing_file(workspace: Path, tmp_path: Path) 
             assert not pairing_path(home).exists()
 
     asyncio.run(scenario())
+    # The guest *policy* always persists (the host may configure it before the
+    # relay is switched on), but a disabled pairing feature writes no code: the
+    # roster must be empty and the in-memory digest is gone with the process.
+    with sqlite3.connect(home / "nini.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM guest_users").fetchone()[0] == 0
 
 
-def test_pairing_store_prunes_expired_and_other_machine_entries(tmp_path: Path) -> None:
+def test_pairing_store_loads_only_live_entries_of_this_machine(tmp_path: Path) -> None:
+    """T824: the legacy file migrates, but only *live + this machine* may pair.
+
+    Four records in, four rows kept as history, **one** live digest: the expired
+    one and the one minted for a replaced `machine.json` cannot open a channel,
+    and the malformed record is dropped from the import. The file is renamed
+    aside, not rewritten — the archive is the migration's evidence.
+    """
     now = 1_700_000_000.0
-    path = pairing_path(tmp_path / "home")
+    home = tmp_path / "home"
+    path = pairing_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     live = code_sha256(CODE)
     expired = code_sha256("ZZZZZ-ZZZZZ")
@@ -548,18 +568,22 @@ def test_pairing_store_prunes_expired_and_other_machine_entries(tmp_path: Path) 
         ),
         encoding="utf-8",
     )
-    store = PairingStore(path, "mac-test", clock=lambda: now)
-    assert store.load() == 1
-    assert [entry.code_sha256 for entry in store.entries()] == [live]
-    stored = json.loads(path.read_text(encoding="utf-8"))
-    assert list(stored) == [live]
-    assert stored[live]["expires_at"] == iso_utc(now + 60)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    original = path.read_text(encoding="utf-8")
+    store = PairingStore(home / "nini.db", "mac-test", clock=lambda: now)
+    try:
+        assert store.load() == 1
+        assert store.migrated == {"codes": 3, "users": 3}
+        assert [entry.code_sha256 for entry in store.entries()] == [live]
+        assert {entry.code_sha256 for entry in store.codes()} == {live, expired, foreign}
+        archived = list(home.glob("pairing.json.migrated.*"))
+        assert len(archived) == 1, archived
+        assert archived[0].read_text(encoding="utf-8") == original, "content is never rewritten"
+        assert not path.exists()
 
-    # A digest that expires later is dropped by the next prune.
-    later = PairingStore(path, "mac-test", clock=lambda: now + 120)
-    assert later.load() == 0
-    assert json.loads(path.read_text(encoding="utf-8")) == {}
+        # A code that expires later simply stops being live; its row stays.
+        assert PairingStore(home / "nini.db", "mac-test", clock=lambda: now + 120).load() == 0
+    finally:
+        store.close()
 
 
 def test_e2e_defaults_to_required_and_env_can_disable_it(

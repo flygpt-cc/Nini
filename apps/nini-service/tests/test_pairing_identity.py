@@ -34,11 +34,12 @@ CODE = "AB12C-DE34F"
 
 
 def _store(path: Path) -> PairingStore:
+    """`path` is the daemon database; the legacy file is read from beside it."""
     return PairingStore(path, "mac-test")
 
 
 def test_an_entry_gets_an_id_and_the_default_label(tmp_path: Path) -> None:
-    entry = _store(tmp_path / "pairing.json").add(CODE)
+    entry = _store(tmp_path / "nini.db").add(CODE)
     assert entry.id
     assert entry.code_sha256 == code_sha256(CODE)
     assert entry.label == DEFAULT_LABEL == "访客"
@@ -46,7 +47,7 @@ def test_an_entry_gets_an_id_and_the_default_label(tmp_path: Path) -> None:
 
 def test_re_adding_the_same_code_keeps_its_identity(tmp_path: Path) -> None:
     """Pairing is multi-use: a second device must not become a second person."""
-    store = _store(tmp_path / "pairing.json")
+    store = _store(tmp_path / "nini.db")
     first = store.add(CODE, label="甲")
     again = store.add(CODE, label="甲")
     assert again.id == first.id
@@ -57,7 +58,7 @@ def test_re_adding_the_same_code_keeps_its_identity(tmp_path: Path) -> None:
 
 
 def test_the_identity_survives_a_restart(tmp_path: Path) -> None:
-    path = tmp_path / "pairing.json"
+    path = tmp_path / "nini.db"
     first = _store(path).add(CODE, label="甲")
     reloaded = _store(path)
     assert reloaded.load() == 1
@@ -68,7 +69,12 @@ def test_the_identity_survives_a_restart(tmp_path: Path) -> None:
 
 
 def test_a_pre_t816_file_mints_an_id_once(tmp_path: Path) -> None:
-    """The legacy shape has no `id`; it must be written back, not re-minted."""
+    """The legacy shape has no `id`; it must be persisted, not re-minted (T824).
+
+    The file becomes a `guest_users` row named `未命名` holding that one code;
+    the minted id has to survive the *next* open, or every boot would hand
+    history a different identity.
+    """
     path = tmp_path / "pairing.json"
     path.write_text(
         json.dumps(
@@ -82,22 +88,19 @@ def test_a_pre_t816_file_mints_an_id_once(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    first = _store(path)
+    first = _store(tmp_path / "nini.db")
     assert first.load() == 1
     minted = first.entry_for(code_sha256(CODE))
     assert minted is not None and minted.id
 
-    on_disk = json.loads(path.read_text(encoding="utf-8"))[code_sha256(CODE)]
-    assert on_disk["id"] == minted.id, "the minted id has to be persisted"
-
-    second = _store(path)
+    second = _store(tmp_path / "nini.db")
     second.load()
     again = second.entry_for(code_sha256(CODE))
     assert again is not None and again.id == minted.id
 
 
 def test_the_public_projection_has_no_digest_material(tmp_path: Path) -> None:
-    entry = _store(tmp_path / "pairing.json").add(CODE, label="甲")
+    entry = _store(tmp_path / "nini.db").add(CODE, label="甲")
     public = entry.as_json()
     assert set(public) == {"id", "label", "expires_at"}
     serialized = json.dumps(public)
@@ -110,7 +113,7 @@ def test_the_public_projection_has_no_digest_material(tmp_path: Path) -> None:
 
 
 def test_a_rename_is_not_retroactive_but_is_persisted(tmp_path: Path) -> None:
-    path = tmp_path / "pairing.json"
+    path = tmp_path / "nini.db"
     store = _store(path)
     entry = store.add(CODE, label="甲")
     renamed = store.set_label(entry.id, "  乙   同学  ")

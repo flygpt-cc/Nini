@@ -34,7 +34,12 @@ from nini_protocol import PROTOCOL_VERSION
 from nini_service import __version__
 from nini_service.bus import SlowSubscriber
 from nini_service.errors import ApiError
-from nini_service.guest_policy import actor_from_socket, is_guest, record_denial
+from nini_service.guest_policy import (
+    actor_from_socket,
+    is_guest,
+    record_denial,
+    resolve_actor,
+)
 from nini_service.models import envelope, iso, now
 from nini_service.routes import call_prompt, message_author
 from nini_service.rpc import handle_rpc
@@ -152,6 +157,9 @@ async def serve_stream(
     state = app.state
     if actor is None:
         actor = actor_from_socket(socket)
+    # T824: the actor carries the role of the user that holds its code, resolved
+    # once here and refreshed per RPC call in `handle_rpc`.
+    actor = resolve_actor(state, actor)
     stream: EventStream = state.stream
     sender = _Sender(socket)
     # Contract §18: every PTY opened on this socket belongs to this connection
