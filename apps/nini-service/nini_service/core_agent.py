@@ -21,6 +21,7 @@ reaping must never tear the built-in agent down.
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
@@ -33,6 +34,8 @@ from nini_adapter.errors import (
     LoopUnsupported,
     ModelSwitchUnsupported,
 )
+
+log = logging.getLogger("nini_service.core_agent")
 
 
 def _params(func: Any) -> frozenset[str]:
@@ -541,6 +544,7 @@ class CoreAgentRuntime:
         delivery: str | None = None,
         queue: bool = False,
         priority: bool = False,
+        author: dict[str, Any] | None = None,
     ) -> Any:
         """Forward to the built-in runtime, §36 ``delivery`` included.
 
@@ -551,9 +555,24 @@ class CoreAgentRuntime:
         (``nini`` core + one ACP agent). Each kwarg is still forwarded only when
         the inner runtime's signature names it, so an older core degrades to a
         ``TypeError``-free plain prompt instead of a false promise.
+
+        T847: ``author`` is one of those kwargs. This wrapper sits on the
+        ``routes → router → core`` path, so it naming the kwarg (and forwarding
+        it) is what lets T816's identity reach ``message_authors`` at all — a
+        drop here is the same "every bubble says 未知" bug as a drop anywhere
+        else, so it is logged rather than swallowed.
         """
         accepted = _params(self.runtime.prompt)
         kwargs: dict[str, Any] = {}
+        if author is not None:
+            if "author" in accepted:
+                kwargs["author"] = author
+            else:
+                log.warning(
+                    "core runtime does not declare 'author' on prompt: dropping the speaker "
+                    "identity for session %s (its messages will read back {'kind': 'unknown'})",
+                    session_id,
+                )
         if delivery is not None:
             if "delivery" in accepted:
                 kwargs["delivery"] = delivery

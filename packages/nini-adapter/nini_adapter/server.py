@@ -622,6 +622,20 @@ class AdapterServer(ABC):
         for name in ("delivery", "queue", "priority"):
             if name in params and name in accepts:
                 extra[name] = params[name]
+        # T847: the speaker identity (T816) travels the same way. The daemon only
+        # sends it to an adapter that declared ``prompt.author``; forwarding it
+        # here is still signature-gated, so an adapter that grew the hook keeps
+        # working and one that never did is told the drop out loud.
+        if "author" in params:
+            if "author" in accepts:
+                extra["author"] = params["author"]
+            else:
+                log.warning(
+                    "prompt carries an 'author' but this adapter's prompt does not take it: "
+                    "dropping the speaker identity for session %s (its messages will read "
+                    "back {'kind': 'unknown'})",
+                    session_id,
+                )
         raw = await self.prompt(
             session_id,
             text,
@@ -684,6 +698,10 @@ class AdapterServer(ABC):
             caps.setdefault("sessions.remote", True)
         if _overrides(cls, "adopt_session", AdapterServer):
             caps.setdefault("sessions.adopt", True)
+        # T847: "this adapter can persist who spoke", answered from the hook's own
+        # signature — the same rule `_rpc_prompt` uses before forwarding `author`.
+        if "author" in _param_names(self.prompt):
+            caps.setdefault("prompt.author", True)
         return caps
 
     async def _list_sessions_for(

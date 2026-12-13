@@ -997,6 +997,22 @@ def _accepts_kwarg(func: Any, name: str) -> bool:
         return False
 
 
+def _accepts_var_kwargs(func: Any) -> bool:
+    """True when *func* swallows unknown keywords (``**kwargs``)."""
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
+def _runtime_label(runtime: Any) -> str:
+    """A short name for *runtime* in a drop warning (agent id when it has one)."""
+    agent_id = getattr(runtime, "agent_id", None)
+    name = type(runtime).__name__
+    return f"{name} agent {agent_id!r}" if agent_id else name
+
+
 async def call_prompt(
     runtime: Runtime,
     session_id: str,
@@ -1028,6 +1044,12 @@ async def call_prompt(
     `author` (T816) follows the same rule: a runtime whose `prompt` cannot name
     an `author` kwarg (the stub, an old adapter) simply gets no identity, and its
     messages read back `{"kind": "unknown"}` — never a guessed `host`.
+
+    T847: "simply gets no identity" used to mean *silently*. Now a drop is a
+    warning naming the runtime plus the consequence, because the operator's only
+    other clue was every bubble in the UI saying 「未知」 with nothing in the log.
+    The same goes for `client_request_id`, whose loss quietly costs retry
+    idempotency. This hop must be as loud as the router's and core's.
     """
     fn = runtime.prompt
     inner = getattr(fn, "__func__", fn)
@@ -1035,8 +1057,22 @@ async def call_prompt(
     kwargs: dict[str, Any] = {}
     if client_request_id and _accepts_client_request_id(inner):
         kwargs["client_request_id"] = client_request_id
-    if author is not None and "author" in params:
-        kwargs["author"] = author
+    elif client_request_id:
+        log.warning(
+            "%s does not declare 'client_request_id' on prompt: dropping it (a retry of this "
+            "prompt is no longer idempotent there)",
+            _runtime_label(runtime),
+        )
+    if author is not None:
+        if "author" in params or _accepts_var_kwargs(inner):
+            kwargs["author"] = author
+        else:
+            log.warning(
+                "%s does not declare 'author' on prompt: dropping the speaker identity for "
+                "session %s (its messages will read back {'kind': 'unknown'})",
+                _runtime_label(runtime),
+                session_id,
+            )
     if delivery is not None and "delivery" in params:
         kwargs["delivery"] = delivery
     elif delivery is not None and _accepts_queue(inner):

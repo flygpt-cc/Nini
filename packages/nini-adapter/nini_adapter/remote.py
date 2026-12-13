@@ -370,6 +370,11 @@ class RemoteRuntime:
         #: ``_pinned`` is a *complete* snapshot (a list/pin reply filled it), so an
         #: empty block means "nothing pinned", not "never asked".
         self._pinned_known = False
+        #: T847: whether the "this adapter cannot store an author" warning was
+        #: already emitted. The drop is reported once per adapter (a warning) and
+        #: then at debug level, so an ACP install that simply cannot attribute
+        #: speakers neither hides the fact nor floods the log on every prompt.
+        self._author_drop_logged = False
         self._last_adapter_seq = 0
         # Wire-side view: the service bus owns the real numbering; this ring is
         # only what `replay()` can answer from (contract §9 completeness).
@@ -1094,6 +1099,7 @@ class RemoteRuntime:
         delivery: str | None = None,
         queue: bool = False,
         priority: bool = False,
+        author: dict[str, Any] | None = None,
     ) -> str:
         """Deliver a prompt, forwarding §36 values **only** when declared.
 
@@ -1102,12 +1108,43 @@ class RemoteRuntime:
         and then receives the same kwargs core gets. A bridge that declares
         neither is told the truth (``DeliveryUnsupported`` → 409
         `delivery_unsupported`); the daemon never invents steer semantics for it.
+
+        ``author`` (T816/T847) is message metadata, so it rides the **nini** RPC,
+        never the ACP wire: an adapter that can persist who spoke declares
+        ``prompt.author`` in its handshake (an `AdapterServer` does that
+        automatically when its ``prompt`` names the kwarg), and only then is the
+        identity sent. A bridge (ACP, OpenCode's HTTP API) has nowhere to store
+        it and never sees it — the drop is logged here, in the daemon's own log,
+        instead of disappearing at a hop the operator cannot see.
         """
         params: dict[str, Any] = {"session": session_id, "text": text}
         if client_request_id:
             params["client_request_id"] = client_request_id
         if attachments:
             params["attachments"] = attachments
+        if author is not None:
+            if self.capabilities.get("prompt.author"):
+                params["author"] = author
+            elif not self._author_drop_logged:
+                # Once per adapter, not once per message: an install whose agent
+                # simply cannot store an author would otherwise flood the log on
+                # every guest prompt. The first drop is the trace an operator
+                # needs; the rest are debug (T847: never silent, never a storm).
+                self._author_drop_logged = True
+                log.warning(
+                    "adapter %s did not declare 'prompt.author': dropping the speaker identity "
+                    "for session %s (its messages read back {'kind': 'unknown'}; further drops "
+                    "are logged at debug level)",
+                    self.agent_id or self.name or self.spec.describe(),
+                    session_id,
+                )
+            else:
+                log.debug(
+                    "adapter %s dropped the speaker identity for session %s (no prompt.author)",
+                    self.agent_id or self.name or self.spec.describe(),
+                    session_id,
+                )
+
         if delivery is not None:
             self._require_delivery()
             params["delivery"] = delivery

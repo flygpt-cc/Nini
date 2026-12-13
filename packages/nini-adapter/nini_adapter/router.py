@@ -108,6 +108,27 @@ def _prompt_params(runtime: Any) -> frozenset[str]:
     return frozenset() if fn is None else _hook_params(fn)
 
 
+def _prompt_takes(runtime: Any, name: str) -> bool:
+    """True when *runtime*'s ``prompt`` can take keyword *name*.
+
+    A named parameter counts, and so does ``**kwargs`` (a sink that declares it
+    accepts anything) — the same rule `nini_service.routes._hook_accepts` uses.
+    Everything else is a "no", which is what makes the caller log the drop
+    instead of throwing the value away in silence (T847).
+    """
+    fn = getattr(runtime, "prompt", None)
+    if fn is None:
+        return False
+    inner = getattr(fn, "__func__", fn)
+    try:
+        params = inspect.signature(inner).parameters
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return False
+    if name in params:
+        return True
+    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
+
+
 def _declares(runtime: Any, bit: str) -> bool:
     """True when *runtime*'s handshake explicitly declares capability *bit*.
 
@@ -1861,6 +1882,7 @@ class AgentRouter:
         delivery: str | None = None,
         queue: bool = False,
         priority: bool = False,
+        author: dict[str, Any] | None = None,
     ) -> Any:
         """Deliver a prompt to the agent that owns the session (contract §25/§28/§36).
 
@@ -1881,13 +1903,39 @@ class AgentRouter:
         ``queue``/``priority`` are forwarded only when the target's signature
         names them; an agent with neither keeps today's behaviour (busy →
         ``session_busy`` → 409) instead of pretending it queued something.
+
+        T847: ``author`` (who is speaking - T816's message metadata) and
+        ``client_request_id`` (retry idempotency) are forwarded by the same
+        per-target rule. Before this hop named them, an adapter probe upstream
+        saw "no such kwarg" and **silently** dropped the identity, so every
+        message written through the router read back
+        ``{"kind": "unknown"}`` — T817 rendered "未知" for every bubble. A target
+        that cannot take one now gets it dropped *out loud* (a warning naming the
+        agent), never in silence.
         """
         async with self._use(session_id) as runtime:
             params = _prompt_params(runtime)
-            kwargs: dict[str, Any] = {
-                "attachments": attachments,
-                "client_request_id": client_request_id,
-            }
+            kwargs: dict[str, Any] = {"attachments": attachments}
+            if _prompt_takes(runtime, "client_request_id"):
+                kwargs["client_request_id"] = client_request_id
+            elif client_request_id:
+                log.warning(
+                    "agent %s does not declare 'client_request_id' on prompt: dropping it for "
+                    "session %s (a retry of this prompt is no longer idempotent there)",
+                    runtime.agent_id,
+                    session_id,
+                )
+            if author is not None:
+                if _prompt_takes(runtime, "author"):
+                    kwargs["author"] = author
+                else:
+                    log.warning(
+                        "agent %s does not declare 'author' on prompt: dropping the speaker "
+                        "identity for session %s (its messages will read back "
+                        "{'kind': 'unknown'})",
+                        runtime.agent_id,
+                        session_id,
+                    )
             if delivery is not None:
                 if "delivery" in params and _accepts_delivery(runtime):
                     kwargs["delivery"] = delivery
