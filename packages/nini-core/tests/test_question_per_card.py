@@ -207,11 +207,20 @@ async def test_expire_question_is_idempotent_and_reports_the_stored_state(tmp_pa
         await runtime.stop()
 
 
-async def test_resolve_question_keeps_the_documented_404_for_unknown_ids(tmp_path):
-    """``resolve_question`` answers REST (§40.3 ``404 unknown_question``).
+async def test_unknown_id_is_404_for_resolve_and_an_outcome_for_expire(tmp_path):
+    """The two unknown-id answers are **deliberately** different (contract §40.4).
 
-    The per-card *idempotent* close is :meth:`expire_question`; the answering
-    path must not silently turn "no such card" into a 200 ``resolved`` row.
+    ``resolve_question`` *names* one card — the id is picked from the list or
+    typed by the caller — so a mistyped id must fail loudly as the documented
+    ``404 unknown_question`` instead of reading back as a ``200 resolved`` row
+    whose wake never comes. Its idempotent sibling :meth:`expire_question` is a
+    *sweep* (timeout / abort / restart) that runs when the card may already be
+    closed by another path, so it never raises: the same unknown id comes back as
+    ``applied=False`` / ``known=False``.
+
+    This test is the executable half of §40.4 「两种未知 id」. Do not "unify" it
+    into a 200 for resolve (that hides a typo) or into a raise for expire (that
+    breaks a teardown); both changes would contradict that paragraph.
     """
     runtime = SqliteRuntime(
         tmp_path / "nini.db", workspace=tmp_path / "ws", provider=EchoProvider([])
@@ -220,6 +229,11 @@ async def test_resolve_question_keeps_the_documented_404_for_unknown_ids(tmp_pat
     try:
         with pytest.raises(QuestionNotFound):
             await runtime.resolve_question("qst_missing", [["src/a.py"]], by="web")
+        # The sweep half: same unknown id, an outcome instead of an exception.
+        ghost = await runtime.expire_question("qst_missing")
+        assert ghost.applied is False
+        assert ghost.known is False
+        assert ghost.status is None
     finally:
         await runtime.stop()
 
