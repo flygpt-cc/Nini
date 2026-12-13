@@ -20,6 +20,12 @@
  *   5. 热区不越出容器：`＋` / `↵` 完整落在输入卡 border box 内，复制按钮完整落在
  *      消息列内；整页无横向溢出；
  *   6. 底部安全区（模拟 34px 刘海条）：卡片让开之后三者仍 ≥44、仍不相交。
+ *   7. 单行代码块的 `.code-copy` 与文件预览弹窗里的「复制」（T838）：
+ *      · 代码块在 ≥1024 只有 42.92 高，44 的热区不许下探出块（否则压住下一段），
+ *        水平仍要 44；四角 + 中心点得到；
+ *      · 弹窗（`overflow: hidden`）里那枚 44 热区：头部 43.59 高装不下居中的
+ *        44 盒子，下沿 0.3px 探进 `.file-preview-body` 并被正文 `<pre>` 盖住 ——
+ *        修前最下沿 0.75px 是死的；四角 + 最外沿都要点得到。
  *
  * 视口：390×844 / 430×932（手机，横屏档也在这里跑一遍），768×1024（平板，同一份
  * ≤900px 输入行规则），1024×768 / 1280×900（宽屏：触屏笔记本与小平板横屏就落在
@@ -147,6 +153,111 @@ const MEASURE = `(() => {
   };
 })()`;
 
+/**
+ * 单行代码块的 `.code-copy`（T838）：T832 把 `.copy-btn` 统一成 44×44，而 `.md pre`
+ * 在 ≥1024 只有 42.92 高（上下 padding 10+10、border 1+1、行高 1.5×12.5 ≈ 22.92）。
+ * 44 的盒子从块顶往下量，底部 1.08px 落到代码块外面（下一段 `<p>` 的上边距里）——
+ * 手指按到的是「代码块之外」，视觉上也像压住下一行。修法是让热区高度跟随块
+ * （`max-height: 100%`，块 ≥44 时仍是 44），**不是**把绝对定位的盒子直接溢出父级。
+ *
+ * 断言口径：① 热区上/下都不越出 `.code-block`，水平仍是 44；② 四角 + 中心点得到
+ * （内缩 3px，与其余三个目标同口径）。
+ */
+const MEASURE_CODE = `(() => {
+  const round = (n) => Math.round(n * 100) / 100;
+  const box = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: round(r.x), y: round(r.y), w: round(r.width), h: round(r.height),
+      right: round(r.right), bottom: round(r.bottom) };
+  };
+  const blocks = [...document.querySelectorAll('.code-block')]
+    .filter((node) => node.querySelector('.code-copy'))
+    .map((node) => ({ node, rect: node.getBoundingClientRect() }))
+    .sort((a, b) => a.rect.height - b.rect.height);
+  if (!blocks.length) return null;
+  const { node, rect } = blocks[0];
+  const btn = node.querySelector('.code-copy');
+  const hit = btn.getBoundingClientRect();
+  const inset = 3;
+  const points = [
+    ['center', hit.left + hit.width / 2, hit.top + hit.height / 2],
+    ['tl', hit.left + inset, hit.top + inset],
+    ['tr', hit.right - inset, hit.top + inset],
+    ['bl', hit.left + inset, hit.bottom - inset],
+    ['br', hit.right - inset, hit.bottom - inset],
+  ];
+  return {
+    block: box(node),
+    hit: box(btn),
+    // 露出块外的像素：>0 就是热区越界（T838 修前在 1024/1280 是 1.08）。
+    overflowAbove: round(rect.top - hit.top),
+    overflowBelow: round(hit.bottom - rect.bottom),
+    punch: points.map(([side, x, y]) => {
+      const el = document.elementFromPoint(x, y);
+      return { side, ok: Boolean(el) && (el === btn || btn.contains(el)),
+        got: el ? (el.className || el.tagName) : null };
+    }),
+  };
+})()`;
+
+/**
+ * 文件预览弹窗里的「复制」（T838）：`.file-preview-modal` 是 `overflow: hidden`
+ * （裁在 padding box，也就是 border 内侧），头部 43.59 高装不下居中的 44 盒子：
+ * 上沿 0.7px 越过裁切线（视觉上被裁，实测 `elementFromPoint` 在 90.1 仍返回按钮，
+ * 不算命中死区），下沿 0.3px 探进 `.file-preview-body`，被正文的 `<pre>` 盖住 ——
+ * 修前最下沿 0.75px 点不到（栈顶是 PRE，不是按钮）。
+ *
+ * 断言口径：① 四角（内缩 3px）+ 中心点得到；② 最外沿真的能被点到 —— 沿着
+ * 上/下边缘每 0.25px 打一枪，量「第一枪打中之前有多少像素是死的」（`deadTop` /
+ * `deadBottom`），修前 deadBottom ≈ 0.75、修后 0.25（0.25 是探针步长：盒子边界
+ * 本身是半开区间，最后 0.25px 落在边界上不算死区，所以门槛取 ≤0.5）。
+ */
+const MEASURE_MODAL_COPY = `(() => {
+  const round = (n) => Math.round(n * 100) / 100;
+  const box = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: round(r.x), y: round(r.y), w: round(r.width), h: round(r.height),
+      right: round(r.right), bottom: round(r.bottom) };
+  };
+  const modal = document.querySelector('[data-testid="file-preview"]');
+  const head = modal && modal.querySelector('.file-preview-head');
+  const btn = head && head.querySelector('.copy-btn');
+  if (!modal || !btn) return null;
+  const hit = btn.getBoundingClientRect();
+  const hits = (el) => Boolean(el) && (el === btn || btn.contains(el));
+  const probe = ([side, x, y]) => {
+    const el = document.elementFromPoint(x, y);
+    return { side, ok: hits(el), got: el ? (el.className || el.tagName) : null };
+  };
+  const inset = 3;
+  const corners = [
+    ['center', hit.left + hit.width / 2, hit.top + hit.height / 2],
+    ['tl', hit.left + inset, hit.top + inset],
+    ['tr', hit.right - inset, hit.top + inset],
+    ['bl', hit.left + inset, hit.bottom - inset],
+    ['br', hit.right - inset, hit.bottom - inset],
+  ];
+  // 0.25px 一枪往下 / 往上走，第一枪点中按钮之前的那段就是死区。
+  const scan = (fromTop) => {
+    const x = hit.left + hit.width / 2;
+    for (let k = 0; k <= 12; k += 1) {
+      const y = fromTop ? hit.top + k * 0.25 : hit.bottom - k * 0.25;
+      if (hits(document.elementFromPoint(x, y))) return round(k * 0.25);
+    }
+    return null;
+  };
+  return {
+    modal: box(modal),
+    head: box(head),
+    hit: box(btn),
+    overflow: getComputedStyle(modal).overflow,
+    clipMargin: getComputedStyle(modal).overflowClipMargin,
+    deadTop: scan(true),
+    deadBottom: scan(false),
+    punch: corners.map(probe),
+  };
+})()`;
+
 const near = (actual, want) => Math.abs(actual - want) <= TOLERANCE;
 
 /** 相交面积（>0 即「热区打架」）；只挨着不算。 */
@@ -264,6 +375,72 @@ function checkTargets(runner, label, m, layout = { plus: 'glyph' }) {
   );
 }
 
+/** T838 ①：单行代码块的热区必须收在块里。 */
+function checkCodeCopy(runner, label, m) {
+  if (!m) {
+    runner.check(`${label} 单行代码块：找得到 .code-copy`, false, 'missing');
+    return;
+  }
+  runner.check(
+    `${label} 单行代码块：热区不越出代码块（块高 ${m.block.h}px，水平仍是 44）`,
+    m.overflowAbove <= TOLERANCE && m.overflowBelow <= TOLERANCE && m.hit.w >= HIT - TOLERANCE,
+    `block=${size(m.block)} hit=${size(m.hit)} overflowAbove=${m.overflowAbove} overflowBelow=${m.overflowBelow}`,
+  );
+  runner.check(
+    `${label} 单行代码块：热区四角 + 中心都点得到（没被下一段盖住）`,
+    m.punch.every((p) => p.ok),
+    JSON.stringify(m.punch),
+  );
+}
+
+/** T838 ②：文件预览弹窗里那枚 44 热区不许被 `overflow: hidden` 裁掉一条边。 */
+function checkModalCopy(runner, label, m) {
+  if (!m) {
+    runner.check(`${label} 文件预览弹窗：找得到「复制」热区`, false, 'missing');
+    return;
+  }
+  runner.check(
+    `${label} 文件预览弹窗：热区四角 + 中心都点得到`,
+    m.punch.every((p) => p.ok),
+    JSON.stringify(m.punch),
+  );
+  runner.check(
+    `${label} 文件预览弹窗：热区最外沿点得到（上/下死区 ≤0.5px）`,
+    m.deadTop !== null && m.deadBottom !== null && m.deadTop <= 0.5 && m.deadBottom <= 0.5,
+    `deadTop=${m.deadTop} deadBottom=${m.deadBottom} hit=${size(m.hit)} ` +
+      `head=${size(m.head)} overflow=${m.overflow} clipMargin=${m.clipMargin}`,
+  );
+}
+
+/** 打开文件预览弹窗（点右侧面板的文件页签 → 第一行文件）。宽屏才有右侧面板。 */
+async function openFilePreview(page, label) {
+  const tab = await page.evaluate(`(() => {
+    const el = document.querySelector('[data-panel-tab="files"]');
+    if (el && !el.classList.contains('is-active')) el.click();
+    return Boolean(el);
+  })()`);
+  if (!tab) throw new Error(`${label}：没有文件面板页签，打不开预览弹窗`);
+  await sleep(500);
+  const row = await page.evaluate(`(() => {
+    const el = document.querySelector('.tree-row.is-file');
+    if (el) el.click();
+    return el ? el.textContent : null;
+  })()`);
+  if (!row) throw new Error(`${label}：文件树里没有文件行`);
+  await sleep(700);
+  return row;
+}
+
+async function closeFilePreview(page) {
+  await page.evaluate(`(() => {
+    const el = document.querySelector('[data-testid="file-preview-close"]');
+    if (el) el.click();
+    return Boolean(el);
+  })()`);
+  await page.waitFor(`!document.querySelector('[data-testid="file-preview"]')`, 5000);
+  await sleep(200);
+}
+
 async function shoot(page, name, clip) {
   const { data } = await page.send('Page.captureScreenshot', {
     format: 'png',
@@ -373,6 +550,16 @@ const main = async () => {
       );
       checkTargets(runner, label, m);
 
+      // T838 ①：单行代码块（最矮的那一块）的热区不许下探出块。
+      const codeCopy = await page.evaluate(MEASURE_CODE);
+      if (codeCopy) {
+        log(
+          `· ${label} 单行代码块：block ${size(codeCopy.block)} · hit ${size(codeCopy.hit)}` +
+            ` · overflowAbove=${codeCopy.overflowAbove} overflowBelow=${codeCopy.overflowBelow}`,
+        );
+      }
+      checkCodeCopy(runner, label, codeCopy);
+
       if (viewport.width === PHONES[0].width) {
         // 复制按钮在 hover 有指针的设备上是「悬停才出现」；把指针挪上去，截图里才有胶囊。
         // 挪完重新量一次：截图的取景框必须跟着（hover 前后 DOM 一旦重排，旧的 y 会取偏）。
@@ -476,6 +663,30 @@ const main = async () => {
           ` · 复制 opacity=${m.copy.opacity}`,
       );
       checkTargets(runner, label, m, { plus: 'capsule' });
+
+      // T838 ①：宽屏的代码块更矮（42.92），这一档正是修前红的那一格。
+      const wideCode = await page.evaluate(MEASURE_CODE);
+      if (wideCode) {
+        log(
+          `· ${label} 单行代码块：block ${size(wideCode.block)} · hit ${size(wideCode.hit)}` +
+            ` · overflowAbove=${wideCode.overflowAbove} overflowBelow=${wideCode.overflowBelow}`,
+        );
+      }
+      checkCodeCopy(runner, label, wideCode);
+
+      // T838 ②：文件预览弹窗（居中 modal）里的「复制」热区——弹窗是
+      // `overflow: hidden`，44 的盒子贴边时下沿被 body 的 `<pre>` 盖掉 0.75px。
+      log(`· ${label} 打开预览：${await openFilePreview(page, label)}`);
+      const modalCopy = await page.evaluate(MEASURE_MODAL_COPY);
+      if (modalCopy) {
+        log(
+          `· ${label} 弹窗「复制」：hit ${size(modalCopy.hit)} · head ${size(modalCopy.head)}` +
+            ` · deadTop=${modalCopy.deadTop} deadBottom=${modalCopy.deadBottom}` +
+            ` · overflow=${modalCopy.overflow}`,
+        );
+      }
+      checkModalCopy(runner, label, modalCopy);
+      await closeFilePreview(page);
 
       // 反向断言：宽屏的 `＋` 仍在**输入右侧** —— 窄屏那条 `order: -1` 换位不许外泄，
       // 胶囊的两段文案（`▧` / 「图片」）也还在（窄屏才下线）。
