@@ -70,6 +70,7 @@ from .protocol import (
     session_to_wire,
 )
 from .seq import SeqStore
+from .signature import declares, note_drop, params, takes
 
 log = logging.getLogger("nini_adapter.server")
 
@@ -85,13 +86,6 @@ SESSION_TITLE_MAX = 200
 def _overrides(cls: type[Any], name: str, base: type[Any]) -> bool:
     """True when ``cls`` replaces ``base.name`` (i.e. implements that hook)."""
     return getattr(cls, name, None) is not getattr(base, name, None)
-
-
-def _param_names(fn: Callable[..., Any]) -> set[str]:
-    try:
-        return set(inspect.signature(fn).parameters)
-    except (TypeError, ValueError):  # pragma: no cover - builtins/C callables
-        return set()
 
 
 class AdapterServer(ABC):
@@ -130,7 +124,7 @@ class AdapterServer(ABC):
         #: Whether the subclass's ``list_sessions`` knows the §33 scope keywords.
         #: Cached once: the override is fixed at class definition time, and the
         #: probe decides whether to push `include`/`parent_id` down or filter here.
-        self._list_sessions_scoped = {"include_all", "parent_id"} <= _param_names(
+        self._list_sessions_scoped = {"include_all", "parent_id"} <= params(
             type(self).list_sessions
         )
 
@@ -509,15 +503,15 @@ class AdapterServer(ABC):
         if raw_subagents is not None and not isinstance(raw_subagents, bool):
             raise AdapterError("include_subagents must be a boolean", code=INVALID_PARAMS)
         cwd = (raw_cwd or "").strip() or None
-        accepted = _param_names(type(self).remote_sessions)
+        remote = type(self).remote_sessions
         options: dict[str, Any] = {"before": before}
-        if "cwd" in accepted:
+        if takes(remote, "cwd"):
             options["cwd"] = cwd
-        if "scope" in accepted:
+        if takes(remote, "scope"):
             options["scope"] = scope
-        if raw_subagents is not None and "include_subagents" in accepted:
+        if raw_subagents is not None and takes(remote, "include_subagents"):
             options["include_subagents"] = raw_subagents
-        if "cwd" not in accepted:
+        if not takes(remote, "cwd"):
             log.debug("remote_sessions does not accept cwd; filtering the page here")
         result = await self.remote_sessions(limit, **options)
         payload = dict(result) if isinstance(result, Mapping) else {}
@@ -617,20 +611,24 @@ class AdapterServer(ABC):
         # gets the same values core gets, verbatim. A stock adapter (no such
         # parameter) is never handed kwargs it cannot take — the daemon's
         # `_accepts_delivery` already refused the call before it reached here.
-        accepts = _param_names(self.prompt)
+        prompt_hook = self.prompt
         extra: dict[str, Any] = {}
         for name in ("delivery", "queue", "priority"):
-            if name in params and name in accepts:
+            if name in params and takes(prompt_hook, name):
                 extra[name] = params[name]
         # T847: the speaker identity (T816) travels the same way. The daemon only
         # sends it to an adapter that declared ``prompt.author``; forwarding it
         # here is still signature-gated, so an adapter that grew the hook keeps
         # working and one that never did is told the drop out loud.
         if "author" in params:
-            if "author" in accepts:
+            if takes(prompt_hook, "author"):
                 extra["author"] = params["author"]
             else:
-                log.warning(
+                note_drop(
+                    log,
+                    self,
+                    "server.prompt",
+                    "author",
                     "prompt carries an 'author' but this adapter's prompt does not take it: "
                     "dropping the speaker identity for session %s (its messages will read "
                     "back {'kind': 'unknown'})",
@@ -700,7 +698,7 @@ class AdapterServer(ABC):
             caps.setdefault("sessions.adopt", True)
         # T847: "this adapter can persist who spoke", answered from the hook's own
         # signature — the same rule `_rpc_prompt` uses before forwarding `author`.
-        if "author" in _param_names(self.prompt):
+        if declares(self.prompt, "author"):
             caps.setdefault("prompt.author", True)
         return caps
 

@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
 import json
 import logging
 import os
@@ -55,6 +54,7 @@ from .protocol import session_from_wire, session_to_wire
 from .registry import AgentRegistry, UnknownAgent
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
 from .session_cache import SessionMetaCache
+from .signature import declares, note_drop, takes
 
 log = logging.getLogger("nini_adapter.router")
 
@@ -89,46 +89,6 @@ def _parse_ts(value: str) -> datetime:
     return parsed.astimezone(UTC)
 
 
-def _hook_params(fn: Any) -> frozenset[str]:
-    """The keyword names a runtime hook really accepts (empty when unknown)."""
-    inner = getattr(fn, "__func__", fn)
-    try:
-        return frozenset(inspect.signature(inner).parameters)
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return frozenset()
-
-
-def _prompt_params(runtime: Any) -> frozenset[str]:
-    """The keyword names a runtime's ``prompt`` really accepts.
-
-    Read from the signature — the same probe `nini-service` uses — so an agent
-    that never declared §36 answers a plain "no" instead of a `hasattr` guess.
-    """
-    fn = getattr(runtime, "prompt", None)
-    return frozenset() if fn is None else _hook_params(fn)
-
-
-def _prompt_takes(runtime: Any, name: str) -> bool:
-    """True when *runtime*'s ``prompt`` can take keyword *name*.
-
-    A named parameter counts, and so does ``**kwargs`` (a sink that declares it
-    accepts anything) — the same rule `nini_service.routes._hook_accepts` uses.
-    Everything else is a "no", which is what makes the caller log the drop
-    instead of throwing the value away in silence (T847).
-    """
-    fn = getattr(runtime, "prompt", None)
-    if fn is None:
-        return False
-    inner = getattr(fn, "__func__", fn)
-    try:
-        params = inspect.signature(inner).parameters
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return False
-    if name in params:
-        return True
-    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
-
-
 def _declares(runtime: Any, bit: str) -> bool:
     """True when *runtime*'s handshake explicitly declares capability *bit*.
 
@@ -161,7 +121,7 @@ def _accepts_delivery(runtime: Any) -> bool:
             return bool(value)
         except Exception:  # noqa: BLE001 - a capability probe must never raise
             return False
-    if "delivery" not in _prompt_params(runtime):
+    if not declares(getattr(runtime, "prompt", None), "delivery"):
         return False
     capabilities = getattr(runtime, "capabilities", None)
     if isinstance(capabilities, Mapping) and capabilities.get("prompt.delivery") is False:
@@ -1464,11 +1424,10 @@ class AgentRouter:
                 raise NotImplementedError(
                     f"agent {agent_id!r} cannot list its own sessions (no `sessions.remote`)"
                 )
-            accepted = _hook_params(hook)
             options: dict[str, Any] = {"before": before, "cwd": cwd}
-            if "scope" in accepted:
+            if takes(hook, "scope"):
                 options["scope"] = scope
-            if "include_subagents" in accepted:
+            if takes(hook, "include_subagents"):
                 options["include_subagents"] = include_subagents
             return await hook(limit, **options)
         finally:
@@ -1565,15 +1524,15 @@ class AgentRouter:
         # post-call `_ensure_pump`, so the event would be lost and `/api/agents`
         # would keep answering `auth: null` exactly when the client needs the URL.
         self._ensure_pump(agent_id, runtime)
-        accepted = _hook_params(runtime.create_session)
+        create = runtime.create_session
         kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
-        if agent == ECHO_ENGINE and "agent" in accepted:
+        if agent == ECHO_ENGINE and takes(create, "agent"):
             # The engine marker, not a routing hint: core turns it into
             # `sessions.agent="echo"` + `model=NULL` (a stored question, never a
             # provider call). A named agent is deliberately *not* forwarded —
             # the router is what stamps `Session.agent` (see `_claim`).
             kwargs["agent"] = ECHO_ENGINE
-        if project_marker is not None and "project_marker" in accepted:
+        if project_marker is not None and takes(create, "project_marker"):
             kwargs["project_marker"] = project_marker
         elif project_marker is not None:
             # Only the core profile has a bucket to file into. An external agent
@@ -1587,7 +1546,7 @@ class AgentRouter:
                 agent_id,
                 project_marker,
             )
-        if owner_code_id is not None and "owner_code_id" in accepted:
+        if owner_code_id is not None and takes(create, "owner_code_id"):
             kwargs["owner_code_id"] = owner_code_id
         try:
             session = await runtime.create_session(**kwargs)
@@ -1914,22 +1873,30 @@ class AgentRouter:
         agent), never in silence.
         """
         async with self._use(session_id) as runtime:
-            params = _prompt_params(runtime)
+            prompt = runtime.prompt
             kwargs: dict[str, Any] = {"attachments": attachments}
-            if _prompt_takes(runtime, "client_request_id"):
+            if takes(prompt, "client_request_id"):
                 kwargs["client_request_id"] = client_request_id
             elif client_request_id:
-                log.warning(
+                note_drop(
+                    log,
+                    runtime,
+                    "router.prompt",
+                    "client_request_id",
                     "agent %s does not declare 'client_request_id' on prompt: dropping it for "
                     "session %s (a retry of this prompt is no longer idempotent there)",
                     runtime.agent_id,
                     session_id,
                 )
             if author is not None:
-                if _prompt_takes(runtime, "author"):
+                if takes(prompt, "author"):
                     kwargs["author"] = author
                 else:
-                    log.warning(
+                    note_drop(
+                        log,
+                        runtime,
+                        "router.prompt",
+                        "author",
                         "agent %s does not declare 'author' on prompt: dropping the speaker "
                         "identity for session %s (its messages will read back "
                         "{'kind': 'unknown'})",
@@ -1937,9 +1904,9 @@ class AgentRouter:
                         session_id,
                     )
             if delivery is not None:
-                if "delivery" in params and _accepts_delivery(runtime):
+                if declares(prompt, "delivery") and _accepts_delivery(runtime):
                     kwargs["delivery"] = delivery
-                elif delivery == "queue" and "queue" in params:
+                elif delivery == "queue" and takes(prompt, "queue"):
                     # §36's `queue` spelling is §28 verbatim: an agent that only
                     # speaks §28 still gets the message.
                     kwargs["queue"] = True
@@ -1949,9 +1916,9 @@ class AgentRouter:
                         f"(delivery={delivery!r} needs contract §36)"
                     )
             else:
-                if queue and "queue" in params:
+                if queue and takes(prompt, "queue"):
                     kwargs["queue"] = True
-                if priority and "priority" in params:
+                if priority and takes(prompt, "priority"):
                     kwargs["priority"] = True
             return await runtime.prompt(session_id, text, **kwargs)
 
