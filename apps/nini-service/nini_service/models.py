@@ -171,6 +171,10 @@ class QuestionRequest(BaseModel):
     answers: list[list[str]] | None = None
     by: str | None = None
     reason: str | None = None
+    #: T1124 — who initiated the turn that asked (`authors` wire shape). Kept
+    #: off the wire views (`_question_view`) on purpose: the answer gate reads
+    #: it, a client never needs another visitor's pairing id.
+    author: dict[str, Any] | None = None
 
     @field_serializer("created_at", "expires_at")
     def _ts(self, value: datetime | None) -> str | None:

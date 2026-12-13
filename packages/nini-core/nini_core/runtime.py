@@ -3724,6 +3724,17 @@ class RuntimeBase:
         """
         return await self.store.get_permission(request_id)
 
+    async def question_row(self, request_id: str) -> dict[str, Any] | None:
+        """One stored decision card, `author` included (T1124).
+
+        The same read shape as :meth:`permission_row`, for the same reason: a
+        card records who opened the turn that asked (`questions.author`), and
+        the service's answer gate decides with that fact instead of with the
+        session's visibility — a session can be shared by several visitors.
+        A runtime with no ledger returns ``None`` (the caller fails closed).
+        """
+        return await self.store.get_question(request_id)
+
     async def resolve_permission(
         self,
         request_id: str,

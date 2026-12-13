@@ -223,6 +223,86 @@ async def host_only_for_request(
     return tool, dict(author)
 
 
+# --------------------------------------------------------------------- T1124
+#: Who may settle a **decision card** (the `question` tool). The family it
+#: belongs to: T804 (who may settle a guest's `ask` bit), T1028 (`permissions
+#: .author`), T1109 (an adapter that cannot attribute). T1124 is the third door:
+#: a card asks *a person* to decide, and before this the answer route only asked
+#: "may this actor see the session the card sits in?" — which is not the same
+#: question at all. The echo bucket is a **shared** visitor area (T803: every
+#: guest sees every echo session), so a card raised in a visitor's own turn was
+#: answerable by any other visitor — the same "who decides for whom" defect,
+#: with a smaller blast radius than an approval but the same rule behind it:
+#:
+#:     the card belongs to the initiator of the turn that asked; host-only when
+#:     nobody can say who that was.
+#:
+#: Deliberately not "only the session owner": in the shared area the session's
+#: owner is the *first* visitor to speak, and a second visitor's turn raises its
+#: own card in a conversation that already belongs to someone else. Not "only a
+#: host": that would make a visitor's question unanswerable and park their turn
+#: on the 1800 s timeout. Not a role name either (T1017/T1015's lesson).
+#:
+#: The initiator is read from the ledger (`questions.author`, written by core
+#: from the same `turn_author` that writes `permissions.author`), so the two
+#: doors cannot drift: one fact, two ledgers.
+
+
+async def question_row(state: Any, request_id: str) -> dict[str, Any] | None:
+    """One stored card, `author` included (T1124), or `None` when nothing.
+
+    Three shapes reach this reader, exactly like :func:`permission_row`:
+
+    * core (`SqliteRuntime.question_row`) — the ledger row, `author` decoded to
+      the `authors` wire shape (``{"kind": "unknown"}`` for a pre-v17 card);
+    * a runtime that declares no reader (an adapter profile, a third-party
+      embedder) — ``None``, and the caller fails closed;
+    * a card that does not exist — also ``None``; the *route* has already
+      answered 404 for that case, so this reader never has to tell them apart.
+    """
+    runtime = getattr(state, "runtime", None)
+    reader = getattr(runtime, "question_row", None)
+    if not callable(reader):
+        return None
+    try:
+        row = reader(request_id)
+        if inspect.isawaitable(row):
+            row = await row
+    except Exception:  # noqa: BLE001 - a ledger read must never 500 the answer
+        log.exception("could not read question %s", request_id)
+        return None
+    return dict(row) if isinstance(row, Mapping) else None
+
+
+def may_answer_question(
+    row: Mapping[str, Any] | None,
+    actor: Mapping[str, Any] | None,
+    *,
+    identity: str | None,
+) -> bool:
+    """May **this** caller answer the card `row`? (T1124, one sentence)
+
+    * the machine owner may answer anything — it owns the machine, and nothing
+      here restricts the host (T804's reading of `ask`, unchanged);
+    * a visitor may answer only a card its **own** turn asked: the recorded
+      `author` is a guest and its pairing id is this caller's (`identity`, the
+      stable id `authors`/T804 already use — never the digest);
+    * everything else is host-only: a card the host asked, a card whose author
+      names no person (a code the pairing store no longer knows), and — T1109's
+      lesson — a card nobody can attribute at all (no ledger, a pre-v17 row).
+
+    Callers pass the *row*, so the answer is a function of the ledger. There is
+    no second copy of "who asked this" anywhere in the service.
+    """
+    if not is_guest(actor):
+        return True
+    author = row.get("author") if isinstance(row, Mapping) else None
+    if not initiated_by_guest(author):
+        return False
+    named = (author or {}).get("id") if isinstance(author, Mapping) else None
+    return bool(named) and bool(identity) and str(named) == str(identity)
+
+
 @dataclass
 class HostOnlyRequest:
     """One queued approval. `code_id` stays internal (see the module docstring)."""
@@ -551,7 +631,9 @@ __all__ = [
     "gate_decision",
     "host_only_for_request",
     "initiated_by_guest",
+    "may_answer_question",
     "permission_row",
+    "question_row",
     "requester_identity",
     "session_from_path",
 ]

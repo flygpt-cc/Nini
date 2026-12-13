@@ -638,6 +638,21 @@ class CoreAgentRuntime:
             return []
         return await lister(session_id)
 
+    async def question_row(self, request_id: str) -> dict[str, Any] | None:
+        """Forward the ledger read the T1124 answer gate needs (`questions.author`).
+
+        Same shape as :meth:`permission_row`: a profile whose agent keeps the
+        card in another process answers ``None``, and the gate reads that as
+        "nobody can name the asker" — the card stays the host's to answer.
+        """
+        reader = getattr(self.runtime, "question_row", None)
+        if not callable(reader):
+            return None
+        try:
+            return await reader(request_id)  # type: ignore[no-any-return]
+        except LookupError:
+            return None
+
     async def resolve_question(
         self, request_id: str, answers: list[list[str]], by: str = "cli"
     ) -> dict[str, Any]:

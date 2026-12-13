@@ -535,8 +535,22 @@ async def test_question_list_and_answer_are_scoped(app: Any) -> None:
         app, "POST", f"/api/questions/{hidden['id']}", {"answers": [["a"]]}, actor=GUEST_A
     )
     assert refused["status"] == 404, refused
+    # T1124: **seeing** the shared card is not permission to answer it. These
+    # two cards were asked unattributed (`create_question` without an `author`),
+    # so they belong to the machine owner — a visitor's answer is refused and the
+    # card stays pending. Who *may* answer (the asker itself) is pinned in
+    # `test_question_author.py`, which drives a real pairing identity; the old
+    # assertion here (`200` for any visible card) was exactly the defect.
     allowed_row = next(row for row in guest["body"]["questions"])
     answered = await _call(
         app, "POST", f"/api/questions/{allowed_row['id']}", {"answers": [["a"]]}, actor=GUEST_A
     )
-    assert answered["status"] == 200, answered
+    assert answered["status"] == 403, answered
+    assert answered["body"]["code"] == "question_not_yours", answered
+    still_pending = await _call(app, "GET", "/api/questions", actor=GUEST_A)
+    assert [row["id"] for row in still_pending["body"]["questions"]] == [allowed_row["id"]]
+
+    # The machine owner answers both, in either session (§40.4 unchanged).
+    for row in host["body"]["questions"]:
+        settled = await _call(app, "POST", f"/api/questions/{row['id']}", {"answers": [["a"]]})
+        assert settled["status"] == 200, settled

@@ -39,6 +39,15 @@ Differences from permission (contract §40 — do not copy the approval defaults
   dialog the user cannot affect (see :meth:`RuntimeBase._expire_pending_questions`).
 * Answering is never an error. Neither is not answering.
 
+T1124 — **who was asked** travels with the card. ``request(author=…)`` records
+the initiator of the turn (``questions.author``, schema v17), written with the
+very columns ``permissions.author`` uses (``authors.author_fields``) and from the
+same source (``permission.turn_author``). The service's answer gate reads that
+row, so "may this visitor answer?" is "was this card asked *of* them?" rather
+than "can they see the session?" — a shared visitor area (T803's echo bucket)
+makes those two questions very different. A card nobody can attribute reads back
+as ``{"kind": "unknown"}`` and is the machine owner's to answer.
+
 Who publishes what: a live waiter publishes ``question.resolved`` for every
 outcome it observes; the runtime publishes for rows whose waiter is already
 gone (abort / restart). Persistence is conditional (``status='pending'``), so
@@ -52,13 +61,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
 from ._compat import build_question_request, new_id, now
 from ._settle import Settled, WriteVerdict, settle_conditionally
+from .authors import author_fields
 
 log = logging.getLogger("nini_core.question")
 
@@ -292,6 +302,9 @@ class PendingQuestion:
     message_id: str | None
     created_at: str
     expires_at: str | None
+    #: T1124: who initiated the turn that asked — the row's `author`, kept in
+    #: memory too so `list_pending` renders the same fact the ledger holds.
+    author: dict[str, Any] | None = None
 
 
 class QuestionManager:
@@ -350,7 +363,18 @@ class QuestionManager:
         tool_call_id: str | None = None,
         message_id: str | None = None,
         timeout: float | None = None,
+        author: Mapping[str, Any] | None = None,
     ) -> QuestionOutcome:
+        """Open one card and wait for an answer.
+
+        ``author`` (T1124) is *who initiated the turn that asked* — the same
+        identity `permissions.author` records (T1028), from the same source
+        (`nini_core.permission.turn_author`) — so "who may answer this card" is
+        answered by "who was asked", not by which session the card happens to
+        sit in. ``None``/an unknown identity is stored as such and reads back as
+        ``{"kind": "unknown"}``: a card nobody can attribute is the machine
+        owner's to answer (the service gate's fail-closed branch).
+        """
         prompts = normalize_questions(questions)
 
         # Nobody can answer: a subagent has no client, a loop has no watcher.
@@ -373,6 +397,12 @@ class QuestionManager:
             "status": "pending",
             "created_at": created.isoformat(),
             "expires_at": (created + timedelta(seconds=effective_timeout)).isoformat(),
+            # T1124: the asker travels with the card (see the docstring), so the
+            # service's answer gate never has to guess from the session row. The
+            # columns are the *same ones* `permissions.author` stores
+            # (`authors.author_fields`), which is what makes the two ledgers one
+            # fact: one writer expression, two rows.
+            "author": author_fields(author),
         }
         future: asyncio.Future[tuple[list[list[str]], str, str | None]] = (
             asyncio.get_running_loop().create_future()
@@ -386,6 +416,7 @@ class QuestionManager:
                 message_id=message_id,
                 created_at=row["created_at"],
                 expires_at=row["expires_at"],
+                author=row["author"],
             )
         try:
             if self.persist_created is not None:
@@ -602,6 +633,7 @@ def _question_row(request_id: str, pending: PendingQuestion) -> dict[str, Any]:
         "status": "pending",
         "created_at": pending.created_at,
         "expires_at": pending.expires_at,
+        "author": pending.author,
     }
 
 

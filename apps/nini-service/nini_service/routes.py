@@ -18,6 +18,7 @@ from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
 
 from nini_service import __version__
+from nini_service import approvals as approvals_mod
 from nini_service import guest_policy as gp
 from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supported
 from nini_service.approvals import host_only_for_request
@@ -3596,6 +3597,23 @@ async def answer_question(
                     break
         if candidate is None or not await scope.may_see(str(_field_of(candidate, "session"))):
             raise ApiError(404, "unknown_question", f"unknown question {request_id}")
+        # T1124: visibility is not permission. The echo bucket is a *shared*
+        # visitor area (T803), so a second guest can see — and used to settle —
+        # a card raised by the host's turn or by another visitor's. The card
+        # belongs to the initiator of the turn that asked it: `questions.author`
+        # (same `turn_author` that writes `permissions.author`), read here and
+        # judged by `approvals.may_answer_question` — one rule, one source.
+        card_row = await approvals_mod.question_row(request.app.state, request_id)
+        if not approvals_mod.may_answer_question(
+            card_row, _actor_of(request), identity=scope.guest_identity()
+        ):
+            raise ApiError(
+                403,
+                "question_not_yours",
+                "this decision card was raised by another turn; only the person "
+                "who was asked (or the machine owner) may answer it",
+                extra={"request_id": request_id},
+            )
     try:
         row = await _answer_question(runtime, request_id, body.answers, body.by, body.reason)
     except (LookupError, KeyError):
