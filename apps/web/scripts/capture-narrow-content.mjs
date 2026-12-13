@@ -250,7 +250,7 @@ async function loadMock(page, base, theme, viewport) {
   await sleep(450);
 }
 
-/** 落地是对话页；返回列表用会话头部的 `‹ 会话`。 */
+/** 窄屏落地在会话列表（T822 ①）；只有停在对话屏时才用会话头部的 `‹ 会话` 回列表。 */
 async function toList(page) {
   if (await page.evaluate(`!!document.querySelector('[data-testid="chat-back"]')`)) {
     await page.evaluate(clickExpression('[data-testid="chat-back"]'));

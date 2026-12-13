@@ -386,7 +386,8 @@ const main = async () => {
     });
     await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
     await sleep(400);
-    // 窄屏落地是对话页：用会话头上的 `‹ 会话` 回列表。
+    // 窄屏落地在列表屏（T822 ①），宽 → 窄重排也是一次重新落地；只有停在对话屏时才
+    // 需要点会话头上的 `‹ 会话` 回列表（已在列表时这个点击是空转）。
     if (await page.evaluate(`!!document.querySelector('[data-testid="chat-back"]')`)) {
       await page.evaluate(`document.querySelector('[data-testid="chat-back"]').click(); true`);
     }
