@@ -3670,3 +3670,98 @@ curl -s -H "Authorization: Bearer $TOKEN" -X POST http://127.0.0.1:4096/api/medi
 - 没有任何可用生成器时 `POST` → `400 generator_missing`，body 带 `config_path`；
 - prompt 里塞 `; touch /tmp/pwned` 后 `/tmp/pwned` **不存在**，子进程 argv 原样；
 - 超大产物被删（`file_too_large`，`http_status:413`），目录里不留残留文件。
+
+---
+
+## 51. agent 目录、`?agent=` 与创建绑定同一条口径（增量，向后兼容）
+
+T1034 定下的一句话：**「目录里有的，过滤一定认」；用户要哪个就是哪个，要不到就明确报错。**
+
+### 51.1 唯一目录：`GET /api/agents`
+
+`GET /api/agents`（`{"default": <id>, "items": [{id, name, transport, builtin, default, ...}]}`）
+是**唯一**的 agent 目录。服务端所有「这个 id 算不算 agent」的判定都读同一份实现
+（`_agent_catalogue`）：`?agent=` 过滤、`POST /api/sessions {agent}`、`GET /api/agents/{id}/sessions`。
+目录与判定**不可能**各说一套 —— 只改目录不改过滤（或反之）会让客户端默认过滤落到
+core 之后把单 agent 列表清空（T840 的教训）。
+
+目录内容按运行时形状决定（不变）：
+
+| 形状 | `runtime` | `agents.multi` | 目录 `items` |
+| --- | --- | --- | --- |
+| 内建引擎（`nini_core` / stub） | `nini_core` / `stub` | 否 | `[nini]` |
+| 单 adapter（裸 `[runtime] command`） | `adapter` | 否 | `[nini]`（adapter 自己的 id 见 51.3） |
+| 单 adapter 声明 `agents.multi` | `adapter` | **否**（`/api/info.agents` 只有 router 发布） | `[nini, <agent 自己的行>]` |
+| router（`[[runtime.agents]]` 多个） | `adapter` | 是 | 配置里的每个 profile（`nini` 恒在） |
+
+> `nini` 行是 T812 的「主引擎」行：单 adapter 部署下它**不是**「本 daemon 的默认引擎」
+> 的别名，而是「内建 core 引擎」这个**引擎本身**。没有 core store 的 daemon 上它不可服务
+> （见 51.2 第三行），这是 T1034 推翻的旧语义（旧实现把 `agent:"nini"` 静默当成默认引擎）。
+
+### 51.2 判定表（三个判定 × 两个入口）
+
+「**可服务**」= 这个 daemon 真能把它绑定成会话：router 的每个 profile；单 adapter 的
+`agent_id`（旧配置是 `"default"`）；内建运行时（core/stub）的 `nini`。
+
+| 请求里的 id | `GET /api/sessions?agent=<id>` | `POST /api/sessions {"agent": "<id>"}` |
+| --- | --- | --- |
+| 可服务 | `200` + **该 agent 的真实集合**（`items` 与 `pinned` 同过滤） | `201` + 该 agent 的会话 |
+| 不可服务但目录里有 | `200` + **该 id 的真实集合**（这里是空集）；行里若出现，必属该 id | `422 agent_not_available`，**不写任何东西** |
+| 可服务性/目录都没有 | `404 unknown_agent` | `422 unknown_agent` |
+
+两条口径的理由：
+
+- **过滤为什么是 200 而不是 4xx**：过滤回答的是「这个 agent 有哪些会话」。目录列了它，
+  客户端的选择器就会把它摆出来（`lib/sessionAgentFilter.ts` 的默认值就是 core 行），
+  对它回 404 等于「目录有、过滤不认」。它在这个 daemon 上没有 store，真实集合就是空集
+  —— 回空集是**真话**，也让「没有会话」与「没有这个 agent」（404）能被客户端区分开。
+  **写路径**才是「要不到就明确报错」的地方：建会话要求确有落点，所以 `422`。
+- **单 adapter 上 `nini` 为什么不可服务**：会话只能落在 adapter 上（没有 core store）。
+  旧实现把 `agent:"nini"` 映射成「不带 agent」，于是行被写成 adapter 的 id —— 客户端
+  要的是 Nini，拿到的是另一个引擎。T1034 起这条路直接拒绝，不再有静默吸附。
+
+`_belongs_to_agent` 同步补一条：**行里没有 `agent` 的会话属于「本 daemon 自己的 store」**，
+所以 `?agent=nini` 在内建引擎 daemon 上返回**整张列表**（那些行存的就是 `agent=NULL`），
+不是空列表 —— 否则目录里唯一的 id 查不到任何东西。
+
+唯一的例外是 **echo 访客区**（`engine="echo"` 的兜底会话，来自访客提问的服务端归档）：
+router 会把 core profile 的 id 盖在它的 `agent` 上，但它**不属于任何引擎**，所以
+engine 判据优先 —— 任何 `?agent=<id>` 都不返回它（否则「Nini 的会话」里会混进一条
+没人回答的访客提问）。
+
+### 51.3 错误码（新增一个）
+
+```jsonc
+// 422
+{"code": "agent_not_available",
+ "message": "agent 'nini' is listed by this daemon but cannot serve sessions here (it has no store behind it); pick an agent this daemon really runs"}
+```
+
+- `422 agent_not_available`：id 在目录里，但这个 daemon 没有能承载它的 store/进程
+  （单 adapter 上的 `nini`；router 没有 `transport="core"` profile 时目录里那个 `nini` 行）。
+- `422 unknown_agent`：既有语义不变（目录里没有、也不可服务）。
+- `404 unknown_agent`：`?agent=` / `GET /api/agents/{id}/sessions` 的既有语义不变。
+
+### 51.4 自检
+
+```bash
+TOKEN=$(cat ~/.nini/token); BASE=http://127.0.0.1:4096
+# 目录里每个 id 都必须 200（单 adapter 上 nini 是空集，adapter 自己的 id 有行）
+for id in $(curl -s -H "Authorization: Bearer $TOKEN" $BASE/api/agents | jq -r '.items[].id'); do
+  printf '%s -> ' "$id"; curl -s -o /dev/null -w '%{http_code}\n' \
+    -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?agent=$id"
+done
+# 单 adapter 上显式要 nini：422，且没有多出一条会话
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"agent":"nini"}' $BASE/api/sessions | jq -r .code   # → agent_not_available
+```
+
+### 51.5 兼容矩阵
+
+| 消费者 | 影响 |
+| --- | --- |
+| 老客户端（不发 `?agent=`） | 无：不传该参数时响应逐字节不变 |
+| T840 起的 Web/Mobile | 只有在 `agents.multi`（router）时才发 `?agent=`；单 adapter 上 filter 保持 `null`，行为不变 |
+| router（多 profile） | 无：每个 profile 照旧 200，未知 id 照旧 404 |
+| 内建引擎 daemon | `?agent=nini` 由 404 变为 200 + 整张列表（修的就是这条） |
+| 单 adapter 上的 `POST agent="nini"` | 由 `201`（吸附到 adapter）变为 `422 agent_not_available` |
