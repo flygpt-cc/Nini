@@ -507,6 +507,7 @@ class RuntimeBase:
             publish=self.bus.publish,
             persist_created=self._persist_permission,
             persist_resolved=self._persist_decision,
+            get_permission=self._read_permission_row,
             timeout=permission_timeout,
             auto_allow=auto_allow,
         )
@@ -850,8 +851,23 @@ class RuntimeBase:
     async def _persist_permission(self, row: dict[str, Any]) -> None:
         await self.store.insert_permission(row)
 
-    async def _persist_decision(self, request_id: str, decision: str, by: str) -> None:
-        await self.store.resolve_permission(request_id, decision, by, iso_now())
+    async def _persist_decision(self, request_id: str, decision: str, by: str) -> bool:
+        """Conditional write; ``False`` means another writer already closed the row.
+
+        The boolean used to be dropped on the floor, so the manager could not
+        tell "I closed it" from "the HTTP route got there first" and announced a
+        decision the row might contradict (T920). It is returned now for the same
+        reason ``_persist_question_decision`` already was.
+        """
+        return await self.store.resolve_permission(request_id, decision, by, iso_now())
+
+    async def _read_permission_row(self, request_id: str) -> dict[str, Any] | None:
+        """Read one permission row back after a decision write (T920).
+
+        A *method*, like :meth:`_read_question_row`: the lookup happens per call,
+        so a store whose read seam is patched is the one that answers.
+        """
+        return await self.store.get_permission(request_id)
 
     # -- decision-card persistence hooks (contract §40) --------------------
     async def _persist_question(self, row: dict[str, Any]) -> None:
