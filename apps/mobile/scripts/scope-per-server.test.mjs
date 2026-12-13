@@ -611,7 +611,10 @@ test('接线：agent 的恢复走目录校验，回退值写回磁盘（下次�
   );
   assert.match(block, /readAgentPick\(projectScopeStorage, serverIdRef\.current\)/);
   assert.match(block, /restoredAgentFilter\(catalogue, saved\)/);
-  assert.match(block, /if \(restored\?\.fallenBack\)/);
+  // T840: the self-heal only applies where the pick can go on the wire — a
+  // single-profile daemon lands on 所有 agent (no `?agent=`), so there is no
+  // fallback to record.
+  assert.match(block, /if \(multi && restored\?\.fallenBack\)/);
   assert.match(block, /writeAgentPick\(projectScopeStorage, serverIdRef\.current, next\)/);
   // The adopted value is the validated one — never the raw saved id.
   assert.match(block, /adoptAgentFilter\(next\)/);

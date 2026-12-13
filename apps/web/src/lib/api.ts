@@ -21,12 +21,17 @@ import { parseAgents, type AgentCatalogue } from './agents';
 import { parseChildrenResponse, type SubagentChild } from './sessions';
 
 /**
- * `GET /api/agents` (ADR-0006) — the agents behind a multi-agent daemon.
+ * `GET /api/agents` (ADR-0006).
  *
- * Only meaningful when `/api/info.capabilities` carries `agents.multi`; the
- * single-agent daemon answers 404, which the caller treats as "no catalogue".
- * Parsing is tolerant (`agents.ts#parseAgents`), so an odd payload degrades to
- * an empty list instead of breaking the console.
+ * Since T812 every daemon answers it: a router answers
+ * `registry.describe()` (built-in row always present), and a single-agent daemon
+ * answers the built-in `nini` row instead of the old 404 — plus any external row
+ * its adapter exposes through `agents.list`. `needsAgentCatalogue()` decides
+ * whether reading it can add anything (see `lib/agents.ts`).
+ *
+ * Parsing is tolerant (`agents.ts#parseAgents`), so an odd payload degrades to an
+ * empty list instead of breaking the console; a 404 from a pre-T812 daemon is the
+ * caller's "no catalogue" answer.
  */
 export async function listAgents(
   client: NiniClientType,

@@ -271,13 +271,20 @@ test('目录发布默认 agent 走 adopt（不是 reset），过滤页只收窄�
     /setSessionAgentFilterValue\(keepFilter \? current : coreAgentId\(catalogue\)\);/,
     'the default must not be published as a plain state change (that reset the list)',
   );
-  // T756 kept this rule and made the fallback explicit: the value adopted is
-  // the validated one (`keepFilter ? current : …`), which is also why a saved
-  // pick from this machine is written back instead of a dead id.
+  // T756 kept this rule and made the fallback explicit: the value validated
+  // against the catalogue (`keepFilter ? current : …`) is what gets adopted.
+  // T840 added one gate on top: only a router (`agents.multi`) may default the
+  // list filter — on a single-profile daemon `?agent=<core>` is a 404, so the
+  // adopted value is 所有 agent (`null`).
   assert.match(
     agentsBlock,
-    /const next = keepFilter/,
+    /const validated = keepFilter/,
     'keep the live filter while the catalogue still has it',
+  );
+  assert.match(
+    agentsBlock,
+    /const next = multi \? validated : null;/,
+    'T840: only a router lands on the built-in engine; elsewhere 所有 agent',
   );
   assert.match(
     agentsBlock,
