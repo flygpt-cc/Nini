@@ -17,13 +17,20 @@ What this file pins:
 3. it is **never put on the wire**: the stub agent's RPC handler refuses the key
    outright (a pairing digest is a credential — `pairing_store.code_sha256`),
    so a leak fails loudly instead of being ignored by a whitelist;
-4. a deleted session forgets it (no id is recycled with a stale owner).
+4. a deleted session forgets it (no id is recycled with a stale owner);
+5. T1007: when the daemon wires `owners_path` (the single-adapter topology, which
+   has no router to persist the fact), the digest is written to the same
+   ``agent_sessions.json`` the router uses and read back on the next runtime —
+   the difference between "the guest still owns their session after a restart"
+   and "the row they just made answers 404".
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -117,3 +124,78 @@ async def test_deleting_a_session_forgets_its_owner(runtime: RemoteRuntime) -> N
     again = await runtime.create_session(title="new", owner_code_id=None)
     assert again.owner_code_id is None
     assert created.id not in runtime._owners  # noqa: SLF001 - the fact itself
+
+
+# ---------------------------------------------------------------------------
+# T1007 — the fact outlives the process that learned it
+# ---------------------------------------------------------------------------
+
+
+def _spec() -> AdapterSpec:
+    return AdapterSpec(command=[sys.executable, "-c", HANDLER], restart_backoff=(0.05, 0.1))
+
+
+async def test_the_wired_owner_file_is_written_with_the_same_schema(tmp_path: Path) -> None:
+    """``owners_path`` → the router's ``agent_sessions.json``, no new format."""
+    path = tmp_path / "agent_sessions.json"
+    runtime = RemoteRuntime(_spec(), workspace="/tmp", owners_path=path)
+    await runtime.start()
+    try:
+        created = await runtime.create_session(title="guest work", owner_code_id="code-A")
+    finally:
+        await runtime.stop()
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["version"] == 2, "the same format the router reads and writes"
+    assert stored["sessions"][created.id]["owner_code_id"] == "code-A"
+    assert "title" not in stored["sessions"][created.id], "the whitelist holds"
+
+
+async def test_a_new_runtime_seeds_the_owner_from_disk(tmp_path: Path) -> None:
+    """A restart is a new object: the read path must answer from the file."""
+    path = tmp_path / "agent_sessions.json"
+    first = RemoteRuntime(_spec(), workspace="/tmp", owners_path=path)
+    await first.start()
+    try:
+        created = await first.create_session(title="guest work", owner_code_id="code-A")
+    finally:
+        await first.stop()
+
+    # Nothing carried over in memory — this is what the daemon's next boot sees.
+    second = RemoteRuntime(_spec(), workspace="/tmp", owners_path=path)
+    assert second._owners == {created.id: "code-A"}  # noqa: SLF001 - the fact itself
+
+    # The seeded map is what `_adopt` stamps onto every row it reads back, so a
+    # live agent that still has the session answers the owner (the stub agent's
+    # rows are in-process, so the wire is faked here — nothing crosses it).
+    adopted = second._adopt(  # noqa: SLF001 - the read path itself
+        {"id": created.id, "title": "guest work", "cwd": None, "model": None}
+    )
+    assert adopted.owner_code_id == "code-A"
+
+
+async def test_deleting_a_session_drops_its_row_from_the_owner_file(tmp_path: Path) -> None:
+    path = tmp_path / "agent_sessions.json"
+    runtime = RemoteRuntime(_spec(), workspace="/tmp", owners_path=path)
+    await runtime.start()
+    try:
+        created = await runtime.create_session(title="gone", owner_code_id="code-A")
+        await runtime.delete_session(created.id)
+    finally:
+        await runtime.stop()
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert created.id not in stored["sessions"], "no recycled id carries a stale owner"
+
+
+async def test_no_owners_path_keeps_the_process_lifetime_behaviour(tmp_path: Path) -> None:
+    """The default stays additive: a runtime without a path writes no file."""
+    runtime = RemoteRuntime(_spec(), workspace="/tmp")
+    await runtime.start()
+    try:
+        created = await runtime.create_session(title="guest work", owner_code_id="code-A")
+        assert runtime._owners == {created.id: "code-A"}  # noqa: SLF001
+        assert runtime._owner_store is None  # noqa: SLF001 - no disk home was given
+    finally:
+        await runtime.stop()
+    assert not (tmp_path / "agent_sessions.json").exists()

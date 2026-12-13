@@ -159,6 +159,7 @@ def _adapter(settings: Settings, *, forced: bool) -> tuple[object, str] | None:
         from nini_adapter.config import resolve_agents
         from nini_adapter.errors import AdapterConfigError
         from nini_adapter.remote import RemoteRuntime, probe_sync
+        from nini_adapter.session_cache import FILE_NAME as SESSIONS_FILE
     except Exception as exc:  # SDK not installed (pip/uv without the workspace)
         if not forced:
             return None
@@ -203,6 +204,11 @@ def _adapter(settings: Settings, *, forced: bool) -> tuple[object, str] | None:
         spec,
         workspace=str(settings.workspace),
         capabilities=info.get("capabilities") or {},
+        # T1007: with one profile there is no router to persist the guest that
+        # created a session (T845), so the runtime itself keeps that fact in
+        # the same `agent_sessions.json` the router would use. Without this a
+        # restart dropped the owner and the guest's own session answered 404.
+        owners_path=settings.home / SESSIONS_FILE,
     )
     log.info(
         "using adapter runtime %s (%s, transport=%s)",
