@@ -3444,16 +3444,33 @@ def _echo_root_of(request: Request) -> Path:
 async def _guest_files_of(
     request: Request, scope: Any, root: str | None, session: str | None
 ) -> FileService:
-    """The guest root set (T803): echo bucket ∪ the visitor's own session cwds."""
+    """The guest root set (T803): echo bucket ∪ the visitor's own session cwds.
+
+    T836 opens exactly one subtree of `$NINI_HOME`: the echo bucket, and only
+    when this actor's scope holds a visible echo session (`sees_echo_bucket` —
+    the same rule `may_see_row` already answers, asked once). Everything else
+    under the home keeps the §41.6 refusal, including the home itself.
+
+    A `?session=` outside the actor's scope is `404`, not `403` (§43): a 403
+    would confirm the id exists. That check runs before `owned_cwd` so the two
+    answers can never disagree.
+    """
     service: FileService = request.app.state.files
     echo_root = _echo_root_of(request)
-    allowed: list[Path] = [echo_root]
     session_root: Path | None = None
     if session:
+        if not await scope.may_see(session):
+            raise not_found(f"unknown session {session}")
         cwd = await scope.owned_cwd(session)
         if cwd:
             session_root = real_path(Path(cwd))
-            allowed.append(session_root)
+    echo_visible = await scope.sees_echo_bucket()
+    # The echo bucket joins the allowed set only while it is visible; a guest
+    # whose scope holds no echo row therefore cannot even *name* it as `?root=`
+    # (and the default base below ends in the pre-T836 403).
+    allowed: list[Path] = [echo_root] if echo_visible else []
+    if session_root is not None:
+        allowed.append(session_root)
     # Default base: the guest's own session directory when it names one (that is
     # the "workspace" a visitor actually works in), else the echo bucket. An
     # explicit `?root=` overrides both, inside the allowed set only.
@@ -3466,14 +3483,18 @@ async def _guest_files_of(
         if not any(_path_within(resolved, item) for item in allowed):
             raise forbidden(f"{resolved} is outside the guest file scope", code="path_escape")
         base = resolved
-    if service.is_private(base):
-        # The daemon's own home is never a byte source (contract §41.6) — the
-        # echo bucket lives inside it, so this keeps the pre-T803 refusal.
+    # The private-home refusal is *narrowed*, never lifted: the bucket is carved
+    # out only while it is in scope, and the carve-out list is empty otherwise,
+    # so the pre-T836 403 stays for the home, its siblings and the bucket itself
+    # when no echo session is visible.
+    carve: list[Path] = [echo_root] if echo_visible and _path_within(base, echo_root) else []
+    scoped = service.in_root(base, private_allow=carve)
+    if scoped.is_private(base):
         raise forbidden(
             f"{base} is inside the daemon's private home and is never servable",
             code="path_escape",
         )
-    return service.in_root(base)
+    return scoped
 
 
 @router.get("/files/tree")

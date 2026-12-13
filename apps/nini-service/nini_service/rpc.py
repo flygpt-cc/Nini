@@ -18,6 +18,7 @@ The guard rails live here and nowhere else:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from typing import Any
@@ -312,12 +313,21 @@ async def call_asgi(
     response_headers: list[tuple[bytes, bytes]] = []
     chunks: list[bytes] = []
     body_sent = False
+    # T836: a *streaming* response (`files.raw`, §41) reads `receive()` through
+    # Starlette's `listen_for_disconnect` task. Answering `http.disconnect` on
+    # the second poll cancelled that task group **before** the first body chunk
+    # was sent, so a relayed guest got `200` with an empty body — the one channel
+    # it has for image/audio bytes delivered nothing. The listener now waits for
+    # this request to finish (and is cancelled by the task group when the stream
+    # completes), which is what an in-process ASGI client is supposed to do.
+    finished = asyncio.Event()
 
     async def receive() -> dict[str, Any]:
         nonlocal body_sent
         if not body_sent:
             body_sent = True
             return {"type": "http.request", "body": body, "more_body": False}
+        await finished.wait()
         return {"type": "http.disconnect"}
 
     async def send(message: dict[str, Any]) -> None:
@@ -329,5 +339,8 @@ async def call_asgi(
         elif kind == "http.response.body":
             chunks.append(message.get("body") or b"")
 
-    await app(scope, receive, send)
+    try:
+        await app(scope, receive, send)
+    finally:
+        finished.set()
     return status, b"".join(chunks), _header(response_headers, b"content-type")

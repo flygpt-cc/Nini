@@ -2063,7 +2063,9 @@ If-None-Match: "<etag>"        # 可选
 - **只读**：只有 `GET`/`HEAD`；`POST`/`PUT`/`DELETE`/`PATCH` 一律 405，不创建、不修改、
   不列目录。`HEAD` 是只读探针，语义等同 GET 的头部（§41.1）。
 - **私有目录**：daemon 自己的状态目录（`token`、`nini.db`、`uploads/`）**一律拒绝**，这是
-  硬边界，注册成 project 也不解除。
+  硬边界，注册成 project 也不解除。唯一例外是 T836 的访客 echo 桶：`$NINI_HOME/echo`
+  子树只对「作用域里有可见 echo 会话」的访客开放（§45.4），`$NINI_HOME` 自身与其余
+  子目录仍拒绝，主机也仍全部拒绝。
 - **符号链接**：先 `realpath` 再判包含，指向根外的链接与 `../` 同为 `403 path_escape`。
 - **上限**：10 MiB，防止把 daemon 的磁盘带宽变成任意下载通道；更大的媒体由客户端走
   「打开」入口，而不是内联预览。
@@ -2394,8 +2396,9 @@ T812 改为：
 
 > **echo 项目只存在于数据层**：`sessions.project_id="echo"`、`sessions.cwd=$NINI_HOME/echo`
 > （0700，按需创建）。对外一律 `project_id/path = null`（不是字符串 `"echo"`），且
-> `GET /api/projects` / `GET /api/workspaces` 不返回它；`files.*` 拒绝 `$NINI_HOME/echo`
-> （daemon private home 本来就不服务）。「无项目」由 `project_id: null` 表达，客户端**不渲染
+> `GET /api/projects` / `GET /api/workspaces` 不返回它；`files.*` 只对**可见 echo 会话的
+> 访客**开放 `$NINI_HOME/echo` 子树（T836，见 §45.4），其余 `$NINI_HOME/**` 仍是
+> `403 path_escape`。「无项目」由 `project_id: null` 表达，客户端**不渲染
 > 项目选择器/项目标记**；不要再发明 `project:"echo"` 这种会漏到 UI 的值。
 >
 > **显式 `"echo"` 一律 400**：`agent:"echo"` → `400 invalid_agent`，`project:"echo"` →
@@ -2815,23 +2818,60 @@ Web 的「清空界面缓存」只允许删**缓存**，不允许动**偏好**�
 # guest sees  = (session.project_id == "echo") | (session.owner_code_id == actor.code_id)
 ```
 
-- `SessionScope.may_see_row()`（`scope.py:124-145`）对 `project_id == "echo"` 直接返回
-  `True`（`scope.py:137`），对 `engine == "echo"` 再做一次兜底（`scope.py:139-141`，
+- `SessionScope.may_see_row()`（`scope.py:148-172`）对 `project_id == "echo"` 直接返回
+  `True`（`scope.py:161`），对 `engine == "echo"` 再做一次兜底（同一行 `_is_echo_row()`，
   兼容 wire 上 `project_id` 被 `build_session` 抹成 `null` 的 echo 行）。
 - 单条读取、列表过滤与事件投递都汇到这一条规则：`may_see()` 调 `may_see_row()`
-  （`scope.py:177-190`），`filter()` 走 `may_see()`（`scope.py:202-212`），
-  `delivers()` 也走 `may_see()`（`scope.py:234+`）。所以「共享」不是某个路由忘了过滤，
+  （`scope.py:197-218`），`filter()` 走 `may_see()`（`scope.py:222-232`），
+  `delivers()` 也走 `may_see()`（`scope.py:321+`）。所以「共享」不是某个路由忘了过滤，
   而是唯一规则明确允许。
 
 **若将来要改成「各自独占草稿」**，可见性规则需要加第三态：`owner_code_id` 独占 +
-显式共享标记。**唯一改动点是 `SessionScope.may_see_row()`（`scope.py:124`）**——不要
+显式共享标记。**唯一改动点是 `SessionScope.may_see_row()`（`scope.py:148`）**——不要
 在 `routes.py` 里逐路由加判断，也不要在事件过滤器里复制第二套规则；那正是 T803 之前
 两处规则漂移的成因。
 
-**文件域不受此共享影响。** 访客仍然读不到 echo 根目录本身：`routes._guest_files_of`
-（`routes.py:3377-3405`）虽然把 echo 根列进 allowed 集合，但 `FileService.is_private`
-（`files.py:296`）会拒绝 `$NINI_HOME` 及其子目录（`app.py:111-115` 把 `settings.home`
-与 `~/.nini` 设为 private）。这保留了 pre-T803 的拒绝口径（T836）。
+**文件域跟着这条可见性走（T836）。** 访客能读的磁盘范围是「echo 桶 + 自己建的会话
+cwd」，其中 echo 桶（`$NINI_HOME/echo`）的开放条件就是**本规则**——作用域里存在一条可见
+echo 行。反过来，**其它任何 `$NINI_HOME/**` 仍然 `403 path_escape`**，包括父目录
+`$NINI_HOME` 自己（`token`、`nini.db` 在那里）。完整的四类判定与拒绝形状见 §45.4。
+
+### 45.4 访客的文件域：`$NINI_HOME/echo` 是唯一被开放的子树（T836）
+
+T803 把访客的文件根集收成「echo 桶 ∪ 自己会话的 cwd」，但 `FileService.is_private`
+（`files.py`）把 `$NINI_HOME` 及其**全部子目录**列为永不服务——而 echo 桶正在其中。
+后果是 T803 自己的自曝缺口：访客能在 echo 区**聊天**，却**读不了 echo 区的文件**。
+本节把那一棵子树按「恰好一条、且必须可见」的口径开出来。
+
+| 请求 | 访客 | 主机 |
+| --- | --- | --- |
+| `echo/**`（作用域里有可见 echo 行） | **200**（经 `/files/{content,raw,tree,search}`） | **403 `path_escape`** |
+| `echo/**`（作用域里**没有**可见 echo 行） | **403 `path_escape`**（pre-T836 形状不变） | 同上 |
+| `$NINI_HOME` 本身 / `$NINI_HOME/<其它>` | **403 `path_escape`** | **403 `path_escape`** |
+| `..` 或符号链接逃出 echo 桶 | **403**（text 路由历史 `forbidden`，raw 为 `path_escape`） | 同左 |
+| `?session=<不在作用域的 id>` | **404 `not_found`**（§43：不确认 id 存在） | 不适用（主机全可见） |
+
+实现口径（三处，各只做一件事）：
+
+1. **可见性是唯一规则**：`SessionScope.sees_echo_bucket()` 问「作用域里有没有一条可见
+   echo 行」，答案直接取 `may_see_row()`（`scope.py`）。路由层**不重写**
+   `project_id == "echo"`，也不抄一份会话名单；没有可见 echo 行时连 `?root=` 都不接受
+   echo 桶（`_guest_files_of`）。
+2. **私有名单只做减法**：`FileService(private=..., private_allow=...)`
+   （`files.py`）中 `private_allow` 只会把**已属于 private 的子树**重新判为可服务；
+   它不新增根，也**不覆盖父目录**——`$NINI_HOME` 仍 private。`?root=` 无法把它带出
+   echo 桶：候选值必须落在 `echo 桶 ∪ 自己的会话 cwd` 内。
+3. **不新开路由、不新开能力位**：仍是 §41 的 `files.raw` 与 `files.read` /
+   `files.write` 能力位；写仍然是 deny（访客只读）。
+
+`sees_echo_bucket()` 只看「是否存在可见 echo 行」，因此**主机恒为 `False`**——
+§41.6 的私有目录硬边界对机器主人同样成立（那正是 T836 之前的断言，回归测试在
+`tests/test_guest_echo_files.py` 的 `test_host_still_cannot_read_the_private_home`）。
+
+`?session=` 的 404 是 §43「越权等于不存在」在文件域的落地：A 码访客传**不在它作用域里**
+的会话 id（主机的工作会话、别的码的非 echo 会话、subagent、不存在的 id）得到
+`404 not_found`，不是 `403`——`403` 会承认这个 id 存在。**能看见的 echo 会话仍是 200**
+（§45.3 的共享区口径）：共享桶里没有「别人的 echo 文件」这种东西。
 
 ## 46. 访客桶属于 core store，不属于 agent（`echo`，增量，向后兼容）
 

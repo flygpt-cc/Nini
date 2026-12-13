@@ -42,12 +42,15 @@ visible** — fail closed.
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from nini_service.errors import not_found
 from nini_service.guest_policy import is_guest
 from nini_service.models import ECHO_ENGINE, ECHO_PROJECT_ID
+
+log = logging.getLogger("nini_service.scope")
 
 #: Event types a guest connection may receive **without** a session scope:
 #: the handshake pair the client cannot work without, and the one event that
@@ -84,12 +87,30 @@ GUEST_SESSION_EVENT_PREFIXES: tuple[str, ...] = (
 
 SESSION_KIND_SUBAGENT = "subagent"
 
+#: How many stored rows the echo-bucket probe looks at. The bucket is one row
+#: per visitor area (plus the visitors' own echo sessions); a page is not a
+#: sample — it is the whole question, because only the *existence* of one
+#: visible echo row is asked.
+ECHO_BUCKET_PAGE = 200
+
 
 def _field(row: Any, name: str) -> Any:
     """One field of a stored dict row or of a `Session` model, or `None`."""
     if isinstance(row, Mapping):
         return row.get(name)
     return getattr(row, name, None)
+
+
+def _is_echo_row(row: Any) -> bool:
+    """Is this stored row filed in the echo bucket? (the same test `may_see_row`)
+
+    Kept next to the rule it belongs to: `project_id == "echo"` in storage, and
+    `engine == "echo"` as the belt-and-braces half for a runtime that reports the
+    engine but not the (wire-masked) project id.
+    """
+    return bool(
+        _field(row, "project_id") == ECHO_PROJECT_ID or _field(row, "engine") == ECHO_ENGINE
+    )
 
 
 def _session_id_of(row: Any) -> str | None:
@@ -115,6 +136,9 @@ class SessionScope:
         #: `pty_id` instead of a session, so they cannot be scoped by session).
         self._pty_ids = pty_ids
         self._seen: dict[str, bool] = {}
+        #: T836: memoised "is the echo bucket servable?" (one store probe per
+        #: request, not one per file route).
+        self._echo_bucket: bool | None = None
 
     # ------------------------------------------------------------------ identity
     @property
@@ -134,11 +158,7 @@ class SessionScope:
         # event source of its own.
         if str(_field(row, "kind") or "") == SESSION_KIND_SUBAGENT:
             return False
-        if _field(row, "project_id") == ECHO_PROJECT_ID:
-            return True
-        if _field(row, "engine") == ECHO_ENGINE:
-            # Belt and braces for a runtime that reports the engine but masks
-            # the project id (the wire shape of an echo row).
+        if _is_echo_row(row):
             return True
         owner = _field(row, "owner_code_id")
         return bool(owner) and bool(self.code_id) and str(owner) == self.code_id
@@ -229,6 +249,73 @@ class SessionScope:
             return None
         cwd = _field(row, "cwd")
         return str(cwd) if isinstance(cwd, str) and cwd else None
+
+    async def sees_echo_bucket(self) -> bool:
+        """May this actor read the **files** of the shared echo bucket? (T836)
+
+        The question is the visibility rule again, not a new one: the bucket on
+        disk (`$NINI_HOME/echo`) is servable exactly when a stored echo session
+        is in scope (`may_see_row`). Two consequences worth stating:
+
+        * a guest whose scope holds no echo row keeps the pre-T836 refusal even
+          if the directory exists — the carve-out is a *visibility* fact, never
+          a path rule;
+        * the host is `False`. Contract §41.6 keeps the daemon home out of the
+          byte pipe for its owner too (`token`, `nini.db`); the echo bucket is a
+          visitor area, not a host feature.
+
+        A runtime that cannot enumerate its sessions fails closed (`False`), the
+        same direction every other "unknown" answer takes.
+        """
+        if not self.is_guest:
+            return False
+        if self._echo_bucket is None:
+            self._echo_bucket = await self._probe_echo_rows()
+        return self._echo_bucket
+
+    async def _probe_echo_rows(self) -> bool:
+        """Is one stored, in-scope echo row present? (bounded, never raises)
+
+        Two sources, because both stores lift **pinned** rows out of the ordinary
+        page (contract §32) and pinning the visitor area is a normal host action:
+        the project-filtered page plus that project's pins. Each candidate is then
+        judged by `may_see_row`, so neither source is trusted on its own.
+        """
+        rows: list[Any] = []
+        for source in (self._echo_page, self._echo_pins):
+            try:
+                rows.extend(await source())
+            except Exception:  # noqa: BLE001 - one dead source must not close/over-open
+                log.warning("echo bucket probe source failed", exc_info=True)
+        return any(_is_echo_row(row) and self.may_see_row(row) for row in rows)
+
+    async def _echo_page(self) -> list[Any]:
+        store = getattr(self.runtime, "store", None)
+        pager = getattr(store, "list_sessions_page", None)
+        if callable(pager):
+            result = pager(ECHO_BUCKET_PAGE, None, include_all=True, project_id=ECHO_PROJECT_ID)
+            rows = await result if inspect.isawaitable(result) else result
+            return list(rows[0] if isinstance(rows, tuple) else rows or [])
+        lister = getattr(self.runtime, "list_sessions", None)
+        if not callable(lister):
+            return []
+        result = lister(limit=ECHO_BUCKET_PAGE)
+        rows = await result if inspect.isawaitable(result) else result
+        return list(rows or [])
+
+    async def _echo_pins(self) -> list[Any]:
+        holder = getattr(self.runtime, "store", None)
+        lister = getattr(holder, "list_pinned_sessions", None) or getattr(
+            self.runtime, "list_pinned_sessions", None
+        )
+        if not callable(lister):
+            return []
+        try:
+            result = lister(project_id=ECHO_PROJECT_ID)
+        except TypeError:  # a runtime whose pin list predates the project filter
+            result = lister()
+        rows = await result if inspect.isawaitable(result) else result
+        return list(rows or [])
 
     # -------------------------------------------------------------- event filter
     async def delivers(self, event: Mapping[str, Any]) -> bool:
