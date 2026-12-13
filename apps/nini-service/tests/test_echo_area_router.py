@@ -246,6 +246,25 @@ def guest_default() -> dict[str, str]:
     return policy
 
 
+@pytest_asyncio.fixture
+def plain_visitor() -> dict[str, str]:
+    """A visitor that may use nini but may not pick a project (T812/T1016).
+
+    The created session is a *real* engine row (`engine="nini"`) filed into the
+    echo bucket, which is the shape the bug is about: an echo row whose `engine`
+    says nothing and whose `project_id` is masked.
+    """
+    policy = {cap: ALLOW for cap in CAPABILITIES}
+    policy["projects.select"] = DENY
+    return policy
+
+
+@pytest_asyncio.fixture
+def full_visitor() -> dict[str, str]:
+    """A visitor with every bit: its own sessions live *outside* the bucket."""
+    return {cap: ALLOW for cap in CAPABILITIES}
+
+
 # ------------------------------------------------------- 1. what boot creates
 async def test_a_multi_agent_daemon_seeds_exactly_one_echo_area(tmp_path: Path) -> None:
     async with boot(tmp_path) as app:
@@ -387,3 +406,142 @@ async def test_a_router_without_a_core_profile_still_skips_the_seed(
         created = await rpc(app, "POST", "/api/sessions", {"title": "x"}, actor=GUEST_A)
         assert created["status"] == 201, created
         assert created["body"]["engine"] == "alpha", created["body"]
+
+
+# ------------------- 6. T1016: an echo row whose engine is *not* the marker
+async def test_a_guest_row_filed_in_the_echo_bucket_is_shared(
+    tmp_path: Path, plain_visitor: dict[str, str]
+) -> None:
+    """The `project_id == "echo"` half, on a runtime that keeps no store.
+
+    A visitor without `projects.select` gets a real nini session filed into the
+    echo bucket (T812): storage says `project_id="echo"`, `agent=NULL`, while the
+    wire masks the project and reports `engine="nini"`. Neither source the scope
+    used before could tell this row was in the bucket — `AgentRouter` has no
+    store, and the row it returns has no `project_id` — so the *other* visitor
+    lost a row the T803 rule calls shared (404 / filtered out of the list).
+
+    The stored row is read through the core profile's store (host-side, in this
+    process) and the owner half through the router's own row (T845's overlay);
+    both are judged by the same rule.
+    """
+    async with boot(tmp_path, guest_default=plain_visitor) as app:
+        area = (await echo_rows(app))[0]
+        created = await rpc(app, "POST", "/api/sessions", {"title": "留个言"}, actor=GUEST_A)
+        assert created["status"] == 201, created
+        body = created["body"]
+        assert body["engine"] == "nini", "a real engine, not the echo marker"
+        assert body.get("project_id") is None, "the bucket is masked on the wire"
+        stored = await core_of(app).store.get_session(body["id"])
+        assert stored is not None and stored["project_id"] == ECHO_PROJECT_ID, stored
+
+        other = {"kind": "guest", "code_id": "code-B", "channel": "c"}
+        listed = await rpc(app, "GET", "/api/sessions", actor=other)
+        ids = {item["id"] for item in listed["body"]["items"]}
+        assert {area["id"], body["id"]} <= ids, ids
+
+        detail = await rpc(app, "GET", f"/api/sessions/{body['id']}", actor=other)
+        assert detail["status"] == 200, detail
+
+        scope = SessionScope(app.state, other)
+        assert await scope.may_see(body["id"]) is True
+
+
+async def test_a_non_echo_row_stays_404_for_another_guest(
+    tmp_path: Path, full_visitor: dict[str, str]
+) -> None:
+    """The counter-proof: opening the store half must not widen the owner half.
+
+    Same router topology, same visitor: a row that is **not** in the echo bucket
+    (a nini session in a real project directory, and an agent-owned session that
+    has no core store row at all) is out of scope for the other visitor — 404,
+    exactly like an unknown id — and missing from their list.
+    """
+    async with boot(tmp_path, guest_default=full_visitor) as app:
+        private = await rpc(app, "POST", "/api/sessions", {"title": "A private"}, actor=GUEST_A)
+        assert private["status"] == 201, private
+        own_id = private["body"]["id"]
+        stored = await core_of(app).store.get_session(own_id)
+        assert stored is not None and stored["project_id"] != ECHO_PROJECT_ID, stored
+
+        on_agent = await rpc(
+            app, "POST", "/api/sessions", {"title": "A on alpha", "agent": "alpha"}, actor=GUEST_A
+        )
+        assert on_agent["status"] == 201, on_agent
+        agent_id = on_agent["body"]["id"]
+        assert await core_of(app).store.get_session(agent_id) is None, (
+            "alpha's row lives in alpha's store; the core store has no echo fact for it"
+        )
+
+        host = await rpc(app, "POST", "/api/sessions", {"title": "host work"})
+        host_id = host["body"]["id"]
+
+        assert (await rpc(app, "GET", f"/api/sessions/{own_id}", actor=GUEST_A))["status"] == 200
+        assert (await rpc(app, "GET", f"/api/sessions/{agent_id}", actor=GUEST_A))["status"] == 200
+        assert (await rpc(app, "GET", f"/api/sessions/{host_id}"))["status"] == 200
+
+        other = {"kind": "guest", "code_id": "code-B", "channel": "c"}
+        for sid in (own_id, agent_id, host_id):
+            denied = await rpc(app, "GET", f"/api/sessions/{sid}", actor=other)
+            assert denied["status"] == 404, (sid, denied)
+        assert (await rpc(app, "GET", f"/api/sessions/{host_id}", actor=GUEST_A))["status"] == 404
+
+        listed = await rpc(app, "GET", "/api/sessions", actor=other)
+        leaked = {own_id, agent_id, host_id} & {item["id"] for item in listed["body"]["items"]}
+        assert not leaked, leaked
+
+
+async def test_the_owner_half_still_answers_when_the_store_forgot_it(
+    tmp_path: Path, full_visitor: dict[str, str]
+) -> None:
+    """The other half of T1016's two sources: the router's own row.
+
+    A row that predates T845's durable owner (or outlived a lost metadata
+    restore) has no `owner_code_id` in storage; the adapter's metadata file is
+    the only place that remembers who asked. Reading the store first must not
+    make the owner disappear — the router's own row is asked as well.
+    """
+    async with boot(tmp_path, guest_default=full_visitor) as app:
+        created = await rpc(app, "POST", "/api/sessions", {"title": "A's own"}, actor=GUEST_A)
+        sid = created["body"]["id"]
+        store = core_of(app).store
+        assert (await store.get_session(sid))["owner_code_id"] == "code-A"
+
+        await store.db.execute("UPDATE sessions SET owner_code_id=NULL WHERE id=?", (sid,))
+        await store.db.commit()
+        assert (await store.get_session(sid))["owner_code_id"] is None
+
+        scope_a = SessionScope(app.state, GUEST_A)
+        assert await scope_a.may_see(sid) is True, "the router's row still names the owner"
+        assert (await rpc(app, "GET", f"/api/sessions/{sid}", actor=GUEST_A))["status"] == 200
+
+        other = {"kind": "guest", "code_id": "code-B", "channel": "c"}
+        assert (await rpc(app, "GET", f"/api/sessions/{sid}", actor=other))["status"] == 404, (
+            "no owner anywhere → not the other guest's row either"
+        )
+
+
+async def test_the_guest_file_carve_out_reads_the_core_store_on_a_router(
+    tmp_path: Path, plain_visitor: dict[str, str]
+) -> None:
+    """T836's carve-out is the same rule, so it needs the same source (T1016).
+
+    With the seeded echo-engine row deleted, the only echo row left is the
+    visitor's nini session — a row whose `project_id` only the store still
+    carries. A scope that probed the router's list (masked) would close the
+    carve-out on a bucket that is very much in scope.
+    """
+    async with boot(tmp_path, guest_default=plain_visitor) as app:
+        area = (await echo_rows(app))[0]
+        created = await rpc(app, "POST", "/api/sessions", {"title": "留个言"}, actor=GUEST_A)
+        assert created["status"] == 201, created
+        sid = created["body"]["id"]
+
+        removed = await rpc(app, "DELETE", f"/api/sessions/{area['id']}")
+        assert removed["status"] in (200, 204), removed
+        assert await echo_rows(app) != [], "the visitor's own echo row stays"
+
+        other = {"kind": "guest", "code_id": "code-B", "channel": "c"}
+        scope = SessionScope(app.state, other)
+        assert await scope.sees_echo_bucket() is True
+        assert await scope.may_see(sid) is True
