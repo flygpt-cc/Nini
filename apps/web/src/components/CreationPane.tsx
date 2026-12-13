@@ -35,6 +35,7 @@ import {
 } from '../lib/creation/works';
 import type { WorkDetail } from '../lib/creation/load';
 import {
+  chapterBytesOf,
   createWorkOnDaemon,
   loadUsage,
   loadWorkCards,
@@ -269,7 +270,11 @@ export function CreationPane({ active, onScreenChange }: CreationPaneProps) {
   const runKind: CreationTurnKind =
     activeDetail && activeDetail.work.outline.length > 0 ? 'chapter' : 'outline';
   const runChapter =
-    runKind === 'chapter' && activeDetail ? nextChapterOf(activeDetail.work.chapters) : null;
+    runKind === 'chapter' && activeDetail
+      ? nextChapterOf(activeDetail.work.chapters, (chapter) =>
+          chapterBytesOf(activeDetail, chapter),
+        )
+      : null;
 
   const beginTurn = useCallback(async () => {
     if (!client || !workspace || screen.name !== 'run') return;
@@ -284,7 +289,8 @@ export function CreationPane({ active, onScreenChange }: CreationPaneProps) {
       return;
     }
     const kind: CreationTurnKind = loaded.work.outline.length > 0 ? 'chapter' : 'outline';
-    const index = nextChapterOf(loaded.work.chapters);
+    // 内容优先（T884）：被停过但正文已落盘的章不再重写，那一章的钱已经花过了。
+    const index = nextChapterOf(loaded.work.chapters, (chapter) => chapterBytesOf(loaded, chapter));
     const chapterRow = kind === 'chapter' ? loaded.work.chapters.find((row) => row.index === index) : null;
     if (kind === 'chapter' && !chapterRow) {
       setTurnError(t('creation.run.noChapter'));
@@ -468,7 +474,9 @@ export function CreationPane({ active, onScreenChange }: CreationPaneProps) {
           chaptersTotal: loaded.work.chapters.length,
           tokens: loaded.meta?.tokens.total ?? 0,
           updatedAt: loaded.meta?.updated_at ?? '',
-          nextChapter: nextChapterOf(loaded.work.chapters),
+          nextChapter: nextChapterOf(loaded.work.chapters, (chapter) =>
+            chapterBytesOf(loaded, chapter),
+          ),
           done: false,
           metaError: loaded.metaError,
         }
@@ -530,7 +538,9 @@ export function CreationPane({ active, onScreenChange }: CreationPaneProps) {
           }}
           onChapter={(index, file) => void openChapter(index, file)}
           onContinue={() => {
-            const next = nextChapterOf(loaded.work.chapters);
+            const next = nextChapterOf(loaded.work.chapters, (chapter) =>
+              chapterBytesOf(loaded, chapter),
+            );
             if (next === null && loaded.work.chapters.length > 0) {
               setExportNote(t('creation.work.allDone'));
               return;

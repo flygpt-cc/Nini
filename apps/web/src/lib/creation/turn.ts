@@ -23,6 +23,10 @@
  * 如果取消发生在 `createSession` 还在飞的时刻，会话一回来就立刻 abort，**prompt
  * 永不发出**（否则用户点了停止，章节还在写）。
  *
+ * **abort 的答复只是诊断**（T884，与包层 T820 对齐）：`aborted: false` 的意思是
+ * 「这一轮已经结束，没东西可停」，abort 请求本身失败也只是断线。两者都进
+ * `snapshot.abortReport`，**不进 `error`** —— 章节终态由文件决定，不由这个布尔值决定。
+ *
  * 这个类不读时钟、不发请求、不写文件：`now` 与 `transport` 都是注入的。
  */
 
@@ -67,8 +71,24 @@ export interface CreationTurnSnapshot {
   /** 停止的原因（只有用户点停止才是 `'user'`）。 */
   stopReason: 'user' | null;
   error: CreativeErrorInfo | null;
+  /**
+   * abort 的答复 —— **诊断，不是失败**（T820 / T884）。
+   *
+   * `aborted: false` 只说明「这一轮已经结束了，没东西可停」，章节终态由文件决定；
+   * abort 请求本身失败（连接断了）也只记在这里，不进 `error`：状态仍落到
+   * `stopped`，「已停止 · 已生成的章节保留」这句话依然成立，界面不该把断线
+   * 写成「这一章失败了」。
+   */
+  abortReport: CreationTurnAbortReport | null;
   startedAt: string | null;
   updatedAt: string | null;
+}
+
+/** `transport.abort()` 的答复 + 它为什么没答复。两者都只供诊断。 */
+export interface CreationTurnAbortReport {
+  /** `true` / `false` 来自 daemon；`null` = 请求失败，没拿到答复。 */
+  aborted: boolean | null;
+  error: CreativeErrorInfo | null;
 }
 
 export interface CreationTurnOptions {
@@ -167,6 +187,7 @@ export function createCreationTurn(options: CreationTurnOptions): CreationTurn {
   let promptCalls = 0;
   let stopReason: 'user' | null = null;
   let error: CreativeErrorInfo | null = null;
+  let abortReport: CreationTurnAbortReport | null = null;
   let startedAt: string | null = null;
   let updatedAt: string | null = null;
 
@@ -189,6 +210,7 @@ export function createCreationTurn(options: CreationTurnOptions): CreationTurn {
     promptCalls,
     stopReason,
     error: error ? { ...error } : null,
+    abortReport: abortReport ? { ...abortReport } : null,
     startedAt,
     updatedAt,
   });
@@ -202,11 +224,19 @@ export function createCreationTurn(options: CreationTurnOptions): CreationTurn {
     const target = sessionId;
     abortPromise = (async () => {
       try {
-        await transport.abort({ sessionId: target });
+        const report = await transport.abort({ sessionId: target });
+        // `aborted: false` = 这一轮已经结束，没东西可停 —— 它**不说明**这一章失败，
+        // 章节终态由文件决定（T820）。所以只留诊断。
+        const aborted =
+          report && typeof report === 'object' && typeof report.aborted === 'boolean'
+            ? report.aborted
+            : null;
+        if (aborted !== null) abortReport = { aborted, error: null };
       } catch (failure) {
-        // abort 失败不能把 UI 卡在 stopping：状态仍要落到 stopped，错误照录。
-        // （daemon 侧 abort 是幂等的；这里失败通常意味着连接断了。）
-        error = error ?? infoOf(failure);
+        // abort 失败不能把 UI 卡在 stopping：状态仍要落到 stopped，但**不能记成
+        // error**（T884）：用户点的是「停止」，断线不代表这一章失败，也不影响
+        // 「已生成的章节保留」。原因留作诊断。
+        abortReport = { aborted: null, error: infoOf(failure) };
       }
     })();
     return abortPromise;

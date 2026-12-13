@@ -23,6 +23,7 @@ import {
   META_FILE,
   CONTRACT_FILE,
   chapterFilePath,
+  chapterIsWritten,
   parseMetaJson,
   normalizeWork,
   type MetaDoc,
@@ -103,12 +104,26 @@ export function chapterPath(index: number): string {
 }
 
 /**
- * 下一个要写的章节。`writing` 也算「未完成」——上次被中断的那一章要重写，
- * 不能因为状态停在 writing 就跳到下一章。
+ * 下一个要写的章节 —— **内容优先**，与包层 T820 同一条判据（T884）。
+ *
+ * `status !== 'done'` 不是判据：被停的章如果正文已经落盘，`work.json` 里可能还是
+ * `failed`，照旧写法会把这一章再写一遍 —— 那一章的钱已经花过一次了。所以判定交给
+ * 包层的 `chapterIsWritten`（正文优先，`status` 只在读不到正文时兜底），这里只挑
+ * 最小的未完成章号。
+ *
+ * `contentOf` 的约定（不传 = 没有正文信息）：
+ *   - 读到正文 → 给 `string`；
+ *   - 只有目录列举（`files/tree` 的 `size`）→ 给 `number`（字节数，`> 0` 算有正文）；
+ *   - 读不到 / 不知道 → 给 `null`（`status` 兜底，不能把每章都算成待写）。
+ *
+ * 不传就是首页那条路（只读 work.json）：行为与以前一致，按 `status` 判断。
  */
-export function nextChapterOf(chapters: readonly WorkChapter[]): number | null {
+export function nextChapterOf(
+  chapters: readonly WorkChapter[],
+  contentOf?: (chapter: WorkChapter) => string | number | null | undefined,
+): number | null {
   const pending = chapters
-    .filter((chapter) => chapter.status !== 'done')
+    .filter((chapter) => !chapterIsWritten(chapter, contentOf ? contentOf(chapter) : null))
     .map((chapter) => chapter.index)
     .sort((a, b) => a - b);
   return pending[0] ?? null;

@@ -282,6 +282,67 @@ test('work.json is the truth: card projection, meta optional, bad files degrade'
   assert.equal(works.filterWorkCards([card, finished], 'all').length, 2);
 });
 
+/**
+ * T884 — 下一章按**内容**挑，不按 `status !== 'done'` 挑。
+ *
+ * 与包层 T820 同一条判据（`chapterIsWritten`）：被停的章只要正文已经落盘就是写完的，
+ * 哪怕 `work.json` 还写着 `failed`；照 `status` 挑会把它再写一遍 —— 用户为同一章
+ * 付第二次钱。反过来，`failed` + 空文件**仍然**是下一章（内容优先不能变成永不重试）。
+ */
+test('next chapter is content-first: a failed chapter with text is skipped, an empty one is not', () => {
+  const work = makeWork(6); // 1–4 done，5–6 planned
+  const chapters = work.chapters.map((row) =>
+    row.index === 5 ? { ...row, status: 'failed' } : row,
+  );
+
+  // 没有正文信息（首页只读 work.json）：按 status，和以前一致。
+  assert.equal(works.nextChapterOf(chapters), 5, 'without content the status still decides');
+
+  // 正文形态（详情页读到的那一段文字）。
+  const texts = { 1: '第一章正文', 5: '# 第五章\n\n雨停了，书店的灯还亮着。' };
+  assert.equal(
+    works.nextChapterOf(chapters, (chapter) => texts[chapter.index] ?? null),
+    6,
+    'failed + 已落盘的正文 = 写完：跳过它，别让用户为同一章付第二次钱',
+  );
+  assert.equal(
+    works.nextChapterOf(chapters, (chapter) =>
+      chapter.index === 5 ? '' : (texts[chapter.index] ?? null),
+    ),
+    5,
+    'failed + 空文件 = 没写完：仍然返回这一章',
+  );
+
+  // 目录列举形态（`files/tree` 的字节数）：只读 work.json 之外的第二次机会。
+  const bytes = { 1: 2310, 2: 1980, 3: 2400, 4: 2120, 6: 0 };
+  assert.equal(
+    works.nextChapterOf(chapters, (chapter) =>
+      chapter.index === 5 ? 640 : (bytes[chapter.index] ?? 0),
+    ),
+    6,
+    'failed + 有字节 = 写完（一次列目录就够，不用把 30 章正文全读一遍）',
+  );
+  assert.equal(
+    works.nextChapterOf(chapters, (chapter) => bytes[chapter.index] ?? 0),
+    5,
+    'failed + 0 字节 = 空文件：仍然返回这一章',
+  );
+
+  // 列举读不到（`null`）= 不知道 → 退回 status，不能把每章都算成待写。
+  assert.equal(
+    works.nextChapterOf(chapters, () => null),
+    5,
+  );
+  assert.equal(
+    works.nextChapterOf(
+      chapters.map((row) => ({ ...row, status: 'done' })),
+      () => null,
+    ),
+    null,
+    'a finished work stays finished when the listing is unavailable',
+  );
+});
+
 test('the pre-flight estimate is a token range with no invented precision or money', () => {
   const estimate = works.estimateWork(12);
   assert.equal(estimate.calls, 13, 'one outline turn + one turn per chapter');
@@ -539,6 +600,70 @@ test('cancel while the session is still opening: abort on arrival, prompt never 
   assert.equal(fake.calls.prompts.length, 0, 'a stopped turn never sends its prompt');
   assert.deepEqual(fake.calls.aborts, [{ sessionId: 'ses_creation_1' }], 'the session is aborted as soon as it exists');
   assert.equal(turn.snapshot.phase, 'stopped');
+});
+
+/**
+ * T884 — abort 的答复是诊断，不是 error。
+ *
+ * `aborted: false` 只说明「这一轮已经结束，没东西可停」，abort 请求失败也只是断线；
+ * 两者都不该让「已停止」变成「这一章失败了」（T820 的内容优先：终态由文件决定）。
+ */
+test('a failed abort is a diagnostic: the turn still stops, and no error is recorded', async () => {
+  const work = makeWork(3);
+  const fake = fakeTransport();
+  fake.transport.abort = async () => {
+    throw new Error('socket closed');
+  };
+  const turn = turnLib.createCreationTurn({
+    transport: fake.transport,
+    work,
+    kind: 'chapter',
+    chapter: work.chapters[0],
+    workDir: '/tmp/ws/nini-works/w_1-ab',
+    now: () => new Date(),
+  });
+
+  await turn.submit();
+  await turn.cancel();
+  assert.equal(
+    turn.snapshot.phase,
+    'stopped',
+    'a dead connection does not leave the UI stuck in stopping',
+  );
+  assert.equal(turn.snapshot.error, null, 'abort failures are not chapter failures');
+  assert.equal(turn.snapshot.abortReport.aborted, null);
+  assert.equal(
+    turn.snapshot.abortReport.error.message,
+    'socket closed',
+    'the reason is kept as a diagnostic',
+  );
+});
+
+test('aborted: false is recorded as a diagnostic and never turns the chapter into a failure', async () => {
+  const work = makeWork(3);
+  const fake = fakeTransport();
+  fake.transport.abort = async (input) => {
+    fake.calls.aborts.push(input);
+    return { aborted: false };
+  };
+  const turn = turnLib.createCreationTurn({
+    transport: fake.transport,
+    work,
+    kind: 'chapter',
+    chapter: work.chapters[0],
+    workDir: '/tmp/ws/nini-works/w_1-ab',
+    now: () => new Date(),
+  });
+
+  await turn.submit();
+  await turn.cancel();
+  assert.equal(turn.snapshot.phase, 'stopped');
+  assert.equal(turn.snapshot.error, null);
+  assert.equal(
+    turn.snapshot.abortReport.aborted,
+    false,
+    'too late to abort says nothing about the chapter',
+  );
 });
 
 test('cancel before submit sends nothing at all', async () => {
