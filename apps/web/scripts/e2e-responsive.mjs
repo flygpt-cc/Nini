@@ -21,6 +21,12 @@
  * 动效、文件↔终端切换不卸载、权限卡片停在输入框上方、触控目标 ≥44px、
  * 代码块内部横向滚动而整页不滚。
  *
+ * T1053 — 探针的「有意横滚」白名单是**数据 + 证明**（`lib/responsive-allowlist.mjs`）：
+ * 元素只有在白名单条目上、且该条目的证明在当前 DOM 上成立时才被跳过；
+ * 证明不成立就照旧报出来（`unproven` + `why`）。跑完 5 个视口后再做一遍
+ * 「白名单自检」：把 T1045 的旧 CSS 注回页面（必须抓到 .settings-page 576/390），
+ * 再把 `.settings-page` 塞进白名单（必须仍然红）——量具自己也要被量。
+ *
  * 截图写入 `apps/web/screenshots/responsive-<width>.png`（手机再补
  * `-drawer` / `-sheet` / `-permission` 三张过程图）。退出码 0 才算通过。
  */
@@ -44,6 +50,11 @@ import {
   startChrome,
   startStaticServer,
 } from './lib/e2e-harness.mjs';
+import {
+  ALLOWED_HORIZONTAL_SCROLLERS,
+  allowlistSelector,
+  validateAllowlist,
+} from './lib/responsive-allowlist.mjs';
 import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -98,53 +109,164 @@ const clickByText = (selector, text) => `(() => {
   return true;
 })()`;
 
-const overflowExpr = `(() => {
+const overflowExpr = (extraAllow = []) => `(() => {
   const main = document.querySelector('.main');
   // T1045 — documentElement / body are structurally blind in this shell:
   // .shell is 100dvh tall with overflow:hidden, so nothing a page does can
   // widen the document. .main 也是盲的（实测：.settings-page 576 时
   // .main 仍报 390/390 —— 中间还隔着定位祖先 .chat-col），所以真正有牙的
   // 口径是「谁在横向滚」：凡是 overflow-x 为 auto/scroll、且
-  // scrollWidth > clientWidth 的元素都要报出来。代码块 / 终端 / 输入框
-  // 的横滚是设计（e2e 里另有断言），用 allowlist 排除。
-  const INTENTIONAL = 'pre, code, .code-block, .terminal, .terminal-panel, .diff-view, textarea, .md-table';
+  // scrollWidth > clientWidth 的元素都要报出来。
+  //
+  // T1053 — 白名单不再是「一句 closest('pre, code, …')」。它带着理由和证明：
+  // 元素只有落在白名单条目上、**且**该条目的证明在当前 DOM 上成立时才被跳过；
+  // 证明不成立（或根本没有这个证明）就照旧报出来（带 unproven / why）。
+  // 所以「把真 bug 容器塞进白名单」不会变绿，只会换来一条 why。
+  const ALLOW = ${JSON.stringify(
+    [...ALLOWED_HORIZONTAL_SCROLLERS, ...extraAllow].map(({ selector, proof }) => ({ selector, proof })),
+  )};
   const label = (el) => {
     const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).join('.') : '';
     return el.tagName.toLowerCase() + (cls ? '.' + cls : '');
   };
+  // 内容**完整可达**：把 scrollLeft 推到上限再读回来（读完立刻还原，
+  // 不影响后面的场景断言）。这是白名单唯一能接受「藏起来」的理由 ——
+  // 不是「看起来像代码块」，而是「滚得到行尾」。
+  const reachable = (el) => {
+    const max = el.scrollWidth - el.clientWidth;
+    if (max <= 1) return { ok: true, max: 0, at: 0 };
+    const before = el.scrollLeft;
+    el.scrollLeft = max + 16;
+    const at = el.scrollLeft;
+    el.scrollLeft = before;
+    return { ok: at >= max - 2, max, at: Math.round(at) };
+  };
+  const PROOF_FNS = {
+    'preformatted-scroll': (anc, scroller) => {
+      const ws = getComputedStyle(scroller).whiteSpace;
+      if (!String(ws).startsWith('pre')) return { ok: false, why: 'not-preformatted:' + ws };
+      const r = reachable(scroller);
+      if (!r.ok) return { ok: false, why: 'unreachable:' + JSON.stringify(r) };
+      return { ok: true, note: 'white-space=' + ws + ' scroll=' + scroller.scrollWidth + '/' + scroller.clientWidth };
+    },
+    'code-block-wrapper': (anc) => {
+      if (!anc.classList.contains('code-block')) return { ok: false, why: 'not-a-code-block' };
+      const pre = anc.querySelector('pre');
+      if (!pre) return { ok: false, why: 'no-pre-inside' };
+      const ws = getComputedStyle(pre).whiteSpace;
+      if (!String(ws).startsWith('pre')) return { ok: false, why: 'pre-not-preformatted:' + ws };
+      const own = getComputedStyle(anc).overflowX;
+      if (own === 'hidden' || own === 'clip') return { ok: false, why: 'wrapper-clips:' + own };
+      const r = reachable(pre);
+      if (!r.ok) return { ok: false, why: 'unreachable:' + JSON.stringify(r) };
+      return { ok: true, note: 'pre white-space=' + ws + ' scroll=' + pre.scrollWidth + '/' + pre.clientWidth };
+    },
+    'textarea-reachable': (anc) => {
+      if (anc.tagName !== 'TEXTAREA') return { ok: false, why: 'not-textarea:' + anc.tagName };
+      const cs = getComputedStyle(anc);
+      if (cs.overflowX === 'hidden' || cs.overflowX === 'clip') return { ok: false, why: 'textarea-clips:' + cs.overflowX };
+      if (anc.scrollWidth <= anc.clientWidth + 1) return { ok: false, why: 'not-a-scroller' };
+      const r = reachable(anc);
+      if (!r.ok) return { ok: false, why: 'unreachable:' + JSON.stringify(r) };
+      return { ok: true, note: 'scroll=' + anc.scrollWidth + '/' + anc.clientWidth };
+    },
+    'table-scroll-on-narrow': (anc) => {
+      if (anc.tagName !== 'TABLE') return { ok: false, why: 'not-a-table:' + anc.tagName };
+      const cs = getComputedStyle(anc);
+      if (cs.display !== 'block') return { ok: false, why: 'display:' + cs.display };
+      if (cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') return { ok: false, why: 'overflow-x:' + cs.overflowX };
+      if (!anc.querySelector('thead, tbody tr')) return { ok: false, why: 'no-rows' };
+      const r = reachable(anc);
+      if (!r.ok) return { ok: false, why: 'unreachable:' + JSON.stringify(r) };
+      return { ok: true, note: 'display=block overflow-x=' + cs.overflowX };
+    },
+    'diff-preformatted': (anc) => {
+      if (!anc.classList.contains('git-diff-body')) return { ok: false, why: 'not-a-diff-body' };
+      const lines = anc.querySelector('.diff-lines, .diff-line');
+      if (!lines) return { ok: false, why: 'no-diff-lines' };
+      const ws = getComputedStyle(lines).whiteSpace;
+      if (!String(ws).startsWith('pre')) return { ok: false, why: 'diff-lines-not-preformatted:' + ws };
+      const r = reachable(anc);
+      if (!r.ok) return { ok: false, why: 'unreachable:' + JSON.stringify(r) };
+      return { ok: true, note: 'diff white-space=' + ws };
+    },
+  };
+  const prove = (entry, anc, scroller) => {
+    const fn = PROOF_FNS[entry.proof];
+    if (!fn) return { ok: false, why: 'unknown-proof:' + entry.proof };
+    try {
+      return fn(anc, scroller);
+    } catch (error) {
+      return { ok: false, why: 'proof-threw:' + (error && error.message) };
+    }
+  };
   const scrollers = [];
+  const hidden = [];
   for (const el of document.body.querySelectorAll('*')) {
     const cs = getComputedStyle(el);
     if (cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') continue;
     if (el.scrollWidth <= el.clientWidth + 1) continue;
-    if (el.closest(INTENTIONAL)) continue;
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
-    scrollers.push({ sel: label(el), scroll: el.scrollWidth, client: el.clientWidth });
+    let matched = null;
+    let anc = el;
+    while (anc && !matched) {
+      matched = ALLOW.find((entry) => {
+        try {
+          return anc.matches(entry.selector);
+        } catch {
+          return false;
+        }
+      }) ?? null;
+      if (!matched) anc = anc.parentElement;
+    }
+    const row = { sel: label(el), scroll: el.scrollWidth, client: el.clientWidth };
+    if (!matched) {
+      scrollers.push(row);
+      continue;
+    }
+    const verdict = prove(matched, anc, el);
+    if (verdict.ok) hidden.push({ via: matched.selector, proof: matched.proof, sel: row.sel, note: verdict.note });
+    else scrollers.push({ ...row, unproven: matched.selector, proof: matched.proof, why: verdict.why });
   }
   return {
     doc: document.documentElement.scrollWidth,
     body: document.body.scrollWidth,
     main: main ? { scroll: main.scrollWidth, client: main.clientWidth } : null,
     scrollers: scrollers.slice(0, 8),
+    hidden: hidden.slice(0, 8),
     inner: window.innerWidth,
     height: window.innerHeight,
   };
 })()`;
 
-async function checkNoOverflow(runner, page, label) {
-  const metrics = await page.evaluate(overflowExpr);
-  // A missing `.main` means we measured nothing: that must not read as "ok".
-  const mainOver = metrics.main ? metrics.main.scroll - metrics.main.client : null;
-  const ok =
+/** 「没溢出」的唯一口径：三个容器都不宽，且没有**没被证明**的横向滚动容器。 */
+function probeOk(metrics) {
+  if (!metrics || !metrics.main) return false;
+  const mainOver = metrics.main.scroll - metrics.main.client;
+  return (
     metrics.doc <= metrics.inner + 1 &&
     metrics.body <= metrics.inner + 1 &&
-    mainOver !== null &&
     mainOver <= 0 &&
-    (metrics.scrollers?.length ?? -1) === 0;
+    Array.isArray(metrics.scrollers) &&
+    metrics.scrollers.length === 0
+  );
+}
+
+async function checkNoOverflow(runner, page, label, extraAllow = []) {
+  const metrics = await page.evaluate(overflowExpr(extraAllow));
+  // 白名单真正「藏起来」的东西要留痕：哪一条、靠哪条证明、被藏的元素与数字。
+  if (metrics.hidden?.length) {
+    log(
+      `· 白名单生效：${metrics.hidden
+        .map((item) => `${item.via} ← ${item.proof}（${item.sel} ${item.note}）`)
+        .join('；')}`,
+    );
+  }
+  // A missing `.main` means we measured nothing: that must not read as "ok".
   runner.check(
     `${label} 无横向溢出（document / .main / 页内滚动容器都不横滚）`,
-    ok,
+    probeOk(metrics),
     JSON.stringify(metrics),
   );
   return metrics;
@@ -393,6 +515,73 @@ async function phoneScenario({ runner, page, viewport, base }) {
     ) >= 44,
   );
 
+  // --- 白名单证据①：`textarea`（T1045 只写了 class 名，没有断言） ------------
+  // 两步：先量**默认行为**（长 token 折行 → 输入框根本不横滚），再关掉折行逼它
+  // 横滚，验证 scrollLeft 能到行尾。白名单里那句「输入框横滚是设计」只有在
+  // 「滚得到行尾」时才成立 —— 否则它就是一条能把真溢出藏起来的空话。
+  const LONG_TOKEN = `https://example.com/${'a'.repeat(180)}`;
+  await page.evaluate(setterExpression('.composer textarea', LONG_TOKEN));
+  await sleep(200);
+  const taWrap = await page.evaluate(`(() => {
+    const el = document.querySelector('.composer textarea');
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    return {
+      scroll: el.scrollWidth,
+      client: el.clientWidth,
+      whiteSpace: cs.whiteSpace,
+      overflowWrap: cs.overflowWrap,
+      len: el.value.length,
+      height: Math.round(el.getBoundingClientRect().height),
+    };
+  })()`);
+  runner.check(
+    `${label} 输入框长 token 默认折行（不横滚 → 没有东西被白名单藏起来）`,
+    Boolean(taWrap) &&
+      taWrap.len === LONG_TOKEN.length &&
+      taWrap.scroll <= taWrap.client + 1 &&
+      taWrap.overflowWrap === 'break-word',
+    JSON.stringify(taWrap),
+  );
+  await page.evaluate(`(() => {
+    const el = document.querySelector('.composer textarea');
+    if (!el) return false;
+    el.style.whiteSpace = 'pre';
+    el.style.overflowWrap = 'normal';
+    return true;
+  })()`);
+  await sleep(150);
+  const taScroll = await page.evaluate(`(() => {
+    const el = document.querySelector('.composer textarea');
+    if (!el) return null;
+    const cs = getComputedStyle(el);
+    const max = el.scrollWidth - el.clientWidth;
+    const before = el.scrollLeft;
+    el.scrollLeft = max + 16;
+    const at = el.scrollLeft;
+    el.scrollLeft = before;
+    return { scroll: el.scrollWidth, client: el.clientWidth, overflowX: cs.overflowX, whiteSpace: cs.whiteSpace, max, at: Math.round(at) };
+  })()`);
+  runner.check(
+    `${label} 输入框关掉折行后横滚且行尾可达（textarea 白名单的证据）`,
+    Boolean(taScroll) &&
+      taScroll.max > 0 &&
+      taScroll.at >= taScroll.max - 2 &&
+      taScroll.overflowX === 'auto' &&
+      String(taScroll.whiteSpace).startsWith('pre'),
+    JSON.stringify(taScroll),
+  );
+  await checkNoOverflow(runner, page, `${label} 输入框横滚时`);
+  await page.evaluate(`(() => {
+    const el = document.querySelector('.composer textarea');
+    if (!el) return false;
+    el.style.whiteSpace = '';
+    el.style.overflowWrap = '';
+    return true;
+  })()`);
+  await page.evaluate(setterExpression('.composer textarea', ''));
+  await sleep(150);
+
   // --- 返回列表 → 再进对话（换的是屏幕，不是抽屉） ---------------------------
   // 完整的滚动位置断言在 `narrow-shell.e2e.mjs`（390×420 才滚得动）。
   await page.evaluate(clickExpression('[data-testid="chat-back"]'));
@@ -425,6 +614,38 @@ async function phoneScenario({ runner, page, viewport, base }) {
     `${label} 长代码块内部横向滚动`,
     Boolean(code) && code.scrollWidth > code.clientWidth,
     JSON.stringify(code),
+  );
+  // --- 白名单证据②：`.code-block`（外层只放复制按钮，不许裁掉 pre 的横滚） --
+  const codeBlock = await page.evaluate(`(() => {
+    const wrap = document.querySelector('.code-block');
+    if (!wrap) return null;
+    const pre = wrap.querySelector('pre');
+    if (!pre) return null;
+    const cs = getComputedStyle(wrap);
+    const pcs = getComputedStyle(pre);
+    const max = pre.scrollWidth - pre.clientWidth;
+    const before = pre.scrollLeft;
+    pre.scrollLeft = max + 16;
+    const at = pre.scrollLeft;
+    pre.scrollLeft = before;
+    return {
+      wrapOverflowX: cs.overflowX,
+      preWhiteSpace: pcs.whiteSpace,
+      scroll: pre.scrollWidth,
+      client: pre.clientWidth,
+      max,
+      at: Math.round(at),
+    };
+  })()`);
+  runner.check(
+    `${label} 代码块外层不裁横滚（.code-block 无 hidden/clip，pre 能滚到行尾）`,
+    Boolean(codeBlock) &&
+      codeBlock.wrapOverflowX !== 'hidden' &&
+      codeBlock.wrapOverflowX !== 'clip' &&
+      String(codeBlock.preWhiteSpace).startsWith('pre') &&
+      codeBlock.max > 0 &&
+      codeBlock.at >= codeBlock.max - 2,
+    JSON.stringify(codeBlock),
   );
   await checkNoOverflow(runner, page, `${label} 长代码块`);
 
@@ -786,6 +1007,126 @@ async function desktopScenario({ runner, page, viewport }) {
 }
 
 // ---------------------------------------------------------------------------
+// allowlist self-test (T1053)
+// ---------------------------------------------------------------------------
+
+/**
+ * 白名单自检：**反证** + 「旧 CSS 必抓到 / 新 CSS 必为空」。
+ *
+ * 这不是产品页面的一部分，而是**量具的校准**：把 T1045 修掉的那条真 bug
+ * 重新放回去（旧 CSS 注回页面），确认探针抓得到；再把「真 bug 容器
+ * `.settings-page`」塞进白名单，确认加了也白加（证明不成立 → 照旧红）。
+ *
+ * 为什么这条反证成立：`.settings-page` 自己就是那个横向滚动容器
+ * （`overflow-y:auto` 让 overflow-x 计算出 `auto`，旧 CSS 下 scrollWidth 576 /
+ * clientWidth 390），所以 `closest('.settings-page')` 命中它自己 → 老写法一句
+ * `closest()` 就能把溢出整个吞掉。现在吞不掉，因为：
+ *   · 白名单里没有 `.settings-page`，`validateAllowlist` 的反向清单也拒收它；
+ *   · 强行塞进来（`E2E_ALLOW_EXTRA` 这种测试注入）也没有证明：id 不存在 →
+ *     `unknown-proof`；借一条真证明（`textarea-reachable`）→ `not-textarea`。
+ */
+async function whitelistSelfTest({ runner, cdp, base }) {
+  const page = await openPage(cdp, 'about:blank');
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 1,
+    mobile: true,
+  });
+  await page.send('Page.navigate', { url: `${base}/settings?mock=1` });
+  await page.waitFor(`!!document.querySelector('.settings-page')`, 20000);
+  // T1045 的现场是「服务」段（配对行 + 危险块，576 vs 390），不是首屏外观段。
+  await page.evaluate(clickExpression('[data-testid="settings-tab-service"]'));
+  await sleep(400);
+
+  const fresh = await page.evaluate(overflowExpr());
+  runner.check(
+    '白名单自检：新 CSS 下设置页(服务段) 0 个横向滚动容器（量具不误报）',
+    probeOk(fresh) && (fresh.scrollers?.length ?? -1) === 0,
+    JSON.stringify(fresh),
+  );
+
+  // 旧 CSS（T1045 修之前）：单列按 max-content 定宽 + 提示 nowrap。
+  await page.evaluate(`(() => {
+    const style = document.createElement('style');
+    style.id = 't1053-old-css';
+    style.textContent = '@media (max-width: 900px) {\\n' +
+      '  .settings-layout { align-items: flex-start; }\\n' +
+      '  .settings-danger-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\\n' +
+      '}';
+    document.head.append(style);
+    return true;
+  })()`);
+  await sleep(400);
+  const broken = await page.evaluate(overflowExpr());
+  const brokenPage = (broken.scrollers ?? []).filter((row) => row.sel.includes('settings-page'));
+  log(
+    `· 旧 CSS 实测：${brokenPage
+      .map((row) => `${row.sel} scroll=${row.scroll} client=${row.client} over=${row.scroll - row.client}`)
+      .join('; ') || '(没抓到)'}`,
+  );
+  runner.check(
+    '白名单自检：旧 CSS 必抓到（.settings-page 横向滚，overflow 数字进报告）',
+    !probeOk(broken) && brokenPage.length > 0,
+    JSON.stringify(broken),
+  );
+
+  // 反证 ①：把已知 bug 容器塞进白名单，但不给证明。
+  const noProof = await page.evaluate(
+    overflowExpr([{ selector: '.settings-page', proof: 'settings-page-is-fine' }]),
+  );
+  log(
+    `· 反证①（无证明）：${JSON.stringify(noProof.scrollers?.[0] ?? null)}`,
+  );
+  runner.check(
+    '反证①：白名单里塞 .settings-page（无证明）仍然红（unknown-proof）',
+    !probeOk(noProof) &&
+      noProof.scrollers.some(
+        (row) => row.unproven === '.settings-page' && String(row.why).startsWith('unknown-proof'),
+      ),
+    JSON.stringify(noProof.scrollers),
+  );
+
+  // 反证 ②：借一条**真实存在**的证明（textarea 那条），证明在设置页上不成立。
+  const borrowed = await page.evaluate(
+    overflowExpr([{ selector: '.settings-page', proof: 'textarea-reachable' }]),
+  );
+  log(`· 反证②（借证明）：${JSON.stringify(borrowed.scrollers?.[0] ?? null)}`);
+  runner.check(
+    '反证②：借 textarea 的证明给 .settings-page 仍然红（not-textarea）',
+    !probeOk(borrowed) &&
+      borrowed.scrollers.some(
+        (row) => row.unproven === '.settings-page' && String(row.why).includes('not-textarea'),
+      ),
+    JSON.stringify(borrowed.scrollers),
+  );
+
+  // 反证 ③：白名单条目的 selector 写错了（打错 class）→ 命中不到元素本身的
+  // 溢出照旧被报，说明白名单不是「按名字放行」而是「按元素+证明放行」。
+  const typo = await page.evaluate(
+    overflowExpr([{ selector: '.settings-page-typo', proof: 'textarea-reachable' }]),
+  );
+  runner.check(
+    '反证③：白名单 selector 打错 → 溢出照旧被报（不是按名字放行）',
+    !probeOk(typo) && typo.scrollers.some((row) => row.sel.includes('settings-page') && !row.unproven),
+    JSON.stringify(typo.scrollers),
+  );
+
+  await page.evaluate(`(() => {
+    document.querySelector('#t1053-old-css')?.remove();
+    return true;
+  })()`);
+  await sleep(150);
+  const restored = await page.evaluate(overflowExpr());
+  runner.check(
+    '白名单自检：注入的旧 CSS 移除后回到 0 个横向滚动容器（没有污染后续断言）',
+    probeOk(restored) && (restored.scrollers?.length ?? -1) === 0,
+    JSON.stringify(restored),
+  );
+  return page;
+}
+
+// ---------------------------------------------------------------------------
 // orchestration
 // ---------------------------------------------------------------------------
 
@@ -807,6 +1148,13 @@ async function main() {
 
   try {
     await mkdir(OUT, { recursive: true });
+    // 白名单先过形状/证明校验：证明找不到的条目在跑之前就该红。
+    const allowProblems = validateAllowlist();
+    runner.check(
+      '白名单合法（每项有 reason + 存在的 proof，且不命中反向清单）',
+      allowProblems.length === 0,
+      allowProblems.join(' | ') || `allowlist=${allowlistSelector()}`,
+    );
     buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
 
     const port = await freePort();
@@ -852,6 +1200,18 @@ async function main() {
           );
         }
       }
+    }
+
+    log('');
+    log('▶ 白名单自检（反证 + 旧 CSS / 新 CSS 复验）');
+    try {
+      await whitelistSelfTest({ runner, cdp: state.cdp, base });
+    } catch (error) {
+      runner.check(
+        '白名单自检无异常',
+        false,
+        error instanceof Error ? error.message : String(error),
+      );
     }
   } catch (error) {
     runner.check(
