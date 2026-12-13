@@ -248,7 +248,16 @@ export function sealOutcome(report: SealReport): SealOutcome {
 /* --------------------------------------------------------------------- url */
 
 /**
- * `GET /api/files/raw?path=…&root=…&token=…` for one work file.
+ * `GET /api/files/raw?path=…&root=…` for one work file — **no credential**.
+ *
+ * The daemon bearer used to ride along as `?token=`. That put a machine-wide
+ * secret into a string the device does not own: URLs are what proxies log, what
+ * the download error message quotes (`UnableToDownloadException("… status: 413")`)
+ * and what shows up in a network panel. `expo-file-system` can attach request
+ * headers on both platforms — `DownloadOptions.headers` becomes OkHttp
+ * `addHeader` on Android and `URLRequest.addValue` on iOS — so the credential
+ * now travels in `rawFileHeaders(token)` and this URL carries only what the
+ * route needs to find the file.
  *
  * `root` is the work's workspace, exactly like the `files/tree` call that produced
  * the list: a work can live under a registered project, whose root is not the
@@ -263,17 +272,30 @@ export function rawFileUrl(input: {
   path: string;
   /** Absolute workspace on the daemon (`server.hello.workspace`). */
   root: string;
-  token: string;
 }): string {
   const safe = safeMediaPath(input.path);
   if (!safe) throw new Error(`unsafe export path: ${input.path}`);
   const base = (input.baseUrl ?? '').replace(/\/+$/, '');
-  const query = [
-    `path=${encodeURIComponent(safe)}`,
-    `root=${encodeURIComponent(input.root)}`,
-    `token=${encodeURIComponent(input.token ?? '')}`,
-  ].join('&');
+  const query = [`path=${encodeURIComponent(safe)}`, `root=${encodeURIComponent(input.root)}`].join(
+    '&',
+  );
   return `${base}/api/files/raw?${query}`;
+}
+
+/**
+ * The header `files.raw` authenticates with: `Authorization: Bearer <token>`.
+ *
+ * One header for the whole bundle. Unlike `?mt=` (§41.8), which exists because a
+ * media element cannot send a header, a bearer has no 300 s budget to outlive —
+ * so 30 chapters are 30 requests under the same header, with no minting, no
+ * refresh mid-export and no token count to bound.
+ *
+ * An empty token still produces `Bearer ` (not a missing header), which is the
+ * same 401 the old `?token=` produced: the failure stays visible instead of
+ * silently turning into an unauthenticated request.
+ */
+export function rawFileHeaders(token: string | null | undefined): Record<string, string> {
+  return { Authorization: `Bearer ${token ?? ''}` };
 }
 
 /** 「第 n/总数」 for the progress line; `total` is the planned file count. */

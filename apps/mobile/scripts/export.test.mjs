@@ -438,19 +438,27 @@ test('failed is not partial: the failure state never maps to the success copy', 
 
 /* ---------------------------------------------------------------------- url */
 
-test('files.raw URLs carry path + root + token, and refuse traversal', () => {
+test('files.raw URLs carry path + root, never the bearer, and refuse traversal', () => {
   const url = seal.rawFileUrl({
     baseUrl: 'http://192.168.1.10:4096/',
     path: 'nini-works/book/chapters/ch-01.md',
     root: '/Users/me/作品 目录',
-    token: 'abc123',
   });
   assert.equal(
     url,
-    'http://192.168.1.10:4096/api/files/raw?path=nini-works%2Fbook%2Fchapters%2Fch-01.md&root=%2FUsers%2Fme%2F%E4%BD%9C%E5%93%81%20%E7%9B%AE%E5%BD%95&token=abc123',
+    'http://192.168.1.10:4096/api/files/raw?path=nini-works%2Fbook%2Fchapters%2Fch-01.md&root=%2FUsers%2Fme%2F%E4%BD%9C%E5%93%81%20%E7%9B%AE%E5%BD%95',
   );
+  // T1052: the old expectation pinned `&token=abc123` into this string — the
+  // exact thing that must never appear in a URL again. Asserting absence is what
+  // makes this test guard the hole instead of hardening it.
+  assert.doesNotMatch(url, /[?&]token=/, 'the daemon bearer must never enter a URL');
+  assert.doesNotMatch(url, /%3Ftoken|token%3D/i, 'not even percent-encoded in the query');
+
+  // …because it travels in a header instead.
+  assert.deepEqual(seal.rawFileHeaders('abc123'), { Authorization: 'Bearer abc123' });
+  assert.deepEqual(seal.rawFileHeaders(''), { Authorization: 'Bearer ' });
   assert.throws(
-    () => seal.rawFileUrl({ baseUrl: 'http://x', path: '../etc/passwd', root: '/w', token: 't' }),
+    () => seal.rawFileUrl({ baseUrl: 'http://x', path: '../etc/passwd', root: '/w' }),
     /unsafe export path/,
   );
 });
@@ -470,20 +478,24 @@ function memoryPorts(options = {}) {
   const zipChunks = [];
   const calls = [];
   const progress = [];
+  const auths = [];
   let zipDeleted = false;
 
   return {
     calls,
     progress,
+    auths,
     zipBytes: () => Buffer.concat(zipChunks),
     zipDeleted: () => zipDeleted,
     ports: {
       async prepare() {
         calls.push('prepare');
       },
-      async download({ relative, url }) {
+      async download({ relative, url, headers }) {
         calls.push(`download:${relative}`);
         assert.match(url, /^http:\/\/daemon\/api\/files\/raw\?/, 'every byte goes through files.raw');
+        assert.doesNotMatch(url, /[?&]token=/, 'no credential in the export URL');
+        auths.push(headers?.Authorization);
         if (options.download) {
           const answer = options.download(relative);
           if (answer) return answer;
@@ -550,6 +562,21 @@ test('a full run downloads every file, ticks progress, and writes one readable z
   assert.deepEqual(memberNames(bytes), ['assets/cover.png', 'chapters/ch-01.md', 'work.json']);
   assert.equal(unzip(bytes, ['-p'], ['chapters/ch-01.md']), '# 第 1 章\n\n雨声。\n');
   assert.match(unzip(bytes, ['-t']), /No errors detected/);
+});
+
+test('every download in a bundle authenticates with a header, not a URL', async () => {
+  const fake = memoryPorts({ fixtures: fixtureSet() });
+  const result = await runner.runSeal(
+    runInput(fake.ports, { headers: seal.rawFileHeaders('s3cret') }),
+  );
+
+  assert.equal(result.zipWritten, true);
+  assert.equal(result.report.written, 3);
+  // One header value, reused for every file: no per-file signing, no TTL budget.
+  assert.deepEqual(fake.auths, ['Bearer s3cret', 'Bearer s3cret', 'Bearer s3cret']);
+  for (const call of fake.calls.filter((c) => c.startsWith('download:'))) {
+    assert.doesNotMatch(call, /token=/, 'a download step never names a credential');
+  }
 });
 
 test('a file above the cap is skipped without crashing, and the rest still ships', async () => {
@@ -739,6 +766,17 @@ test('the screen drives the gate / progress / outcome, and never lies about succ
   assert.match(native, /from 'expo-file-system'/);
   assert.match(native, /from 'expo-sharing'/);
   assert.match(native, /File\.downloadFileAsync/, 'bytes stream to disk, never base64 in memory');
+  assert.match(
+    native,
+    /downloadFileAsync\(url, target, \{\s*headers,/,
+    'the header reaches the SDK download call (DownloadOptions.headers)',
+  );
+  assert.match(native, /headers: rawFileHeaders\(input\.token\)/, 'the bearer travels in a header');
+  assert.doesNotMatch(
+    native,
+    /token:\s*input\.token/,
+    'the bearer is never handed to rawFileUrl (no ?token= on files.raw)',
+  );
   assert.match(native, /target\.exists/, 'a partial Android download is deleted on failure');
 });
 
