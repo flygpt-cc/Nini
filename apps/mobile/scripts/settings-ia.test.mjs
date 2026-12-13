@@ -120,9 +120,10 @@ test('T761: every setting control renders exactly once (no rail duplicate)', () 
 // --------------------------------------------------------- 2. 分类：存储
 test('T761: retention + cache cap are 存储, not 外观', () => {
   // The union and TABS gained one key; the five existing keys are untouched.
+  // T801 added `pairing` (gated by actor_role); every T761 key is untouched.
   assert.match(
     settings,
-    /type Tab = 'appearance' \| 'storage' \| 'connectors' \| 'import' \| 'identity' \| 'service'/,
+    /type Tab = 'appearance' \| 'storage' \| 'connectors' \| 'import' \| 'identity' \| 'pairing' \| 'service'/,
   );
   for (const key of ['appearance', 'connectors', 'import', 'identity', 'service', 'storage']) {
     assert.ok(

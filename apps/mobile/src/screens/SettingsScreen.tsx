@@ -13,7 +13,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BUILD_INFO } from '../build-info';
-import { formatElapsed } from '../format/time';
+import { formatElapsed, formatStamp } from '../format/time';
 import { t } from '../i18n';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
 import { useLang, useLangChoice } from '../lang/useLang';
@@ -32,6 +32,21 @@ import {
   saveMobileCacheCap,
   saveMobileRetentionSetting,
 } from '../local/retentionRuntime';
+import {
+  PAIRING_FAILURE_COPY,
+  canManagePairings,
+  pairingFailure,
+  parsePairCode,
+  parseRelayStatus,
+  parseRevokedCount,
+  parseRoster,
+  parseRotateResult,
+  visibleSettingsTabs,
+  type PairingCode,
+  type PairingCodeRow,
+  type PairingRoster,
+  type RelayStatus,
+} from '../pairings/admin';
 import { useStore } from '../store/StoreProvider';
 import {
   mono,
@@ -55,7 +70,7 @@ import { formatBytes } from '../uploads/limits';
  * `connectors`, `import`, `identity`, `service`) — the tests and `settings-tab-*`
  * testIDs are keyed by these strings, so nothing else had to move.
  */
-type Tab = 'appearance' | 'storage' | 'connectors' | 'import' | 'identity' | 'service';
+type Tab = 'appearance' | 'storage' | 'connectors' | 'import' | 'identity' | 'pairing' | 'service';
 
 interface McpServer {
   name: string;
@@ -78,6 +93,10 @@ const TABS: readonly { key: Tab; labelKey: string }[] = [
   { key: 'connectors', labelKey: 'settings.tab.connectors' },
   { key: 'import', labelKey: 'settings.tab.import' },
   { key: 'identity', labelKey: 'settings.tab.identity' },
+  // T801 — 配对管理（contract §49）。这一项**不是**恒定的：`visibleSettingsTabs`
+  // 只在 `/api/info.capabilities` 含 `relay.pairings` **且** `actor_role` 是
+  // host/admin 时保留它；member 连这个 tab 键都不出现（§49.5，不是禁用按钮）。
+  { key: 'pairing', labelKey: 'settings.tab.pairing' },
   { key: 'service', labelKey: 'settings.tab.service' },
 ];
 
@@ -184,7 +203,7 @@ export function SettingsScreen({
   /** 服务 tab 的「配对与机器」：打开现有的配对 / 机器流程（地址簿 + 配对码）。 */
   onOpenPairing?: () => void;
 }) {
-  const { api, state, disconnect, evictLocalBodies } = useStore();
+  const { api, state, disconnect, evictLocalBodies, capabilities, actorRole } = useStore();
   const { colors, pref, setPref } = useTheme();
   const langChoice = useLangChoice();
   const styles = useThemedStyles(makeStyles);
@@ -203,6 +222,17 @@ export function SettingsScreen({
    */
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
 
+  /**
+   * T801 — 配对入口的**唯一**判据（contract §49.5）：daemon 的 capability 列表
+   * 含 `relay.pairings` **且** `/api/info.actor_role ∈ {host, admin}`。
+   *
+   * `tabs` is what the strip maps, not `TABS`: a member sees no pairing key at
+   * all (not a disabled chip, not an empty section). A daemon that predates §49
+   * has no bit and therefore no entry — its `rotate-key` never had this gate.
+   */
+  const pairingAllowed = canManagePairings(capabilities, actorRole);
+  const tabs = visibleSettingsTabs(TABS, pairingAllowed);
+
   // A notice belongs to the section that produced it *and* to the copy that was
   // on screen at that moment. Switching section or language must drop it —
   // otherwise "扫描到 1059 会话" hangs over the identity tab, and a Chinese
@@ -212,6 +242,12 @@ export function SettingsScreen({
     setNotice(null);
     setOpenNotes({});
   }, [tab, langChoice]);
+
+  // §49.4: a demotion takes effect on the next call, so a tab that was legal a
+  // moment ago may not be any more. Fall back instead of painting a 403 page.
+  useEffect(() => {
+    if (!pairingAllowed && tab === 'pairing') setTab('appearance');
+  }, [pairingAllowed, tab]);
 
   const toggleNote = useCallback((id: string) => {
     setOpenNotes((current) => ({ ...current, [id]: current[id] !== true }));
@@ -419,6 +455,158 @@ export function SettingsScreen({
     }
   }, []);
 
+  // ---------------------------------------------------------------- pairing
+  /**
+   * T801 — 本机发出的配对码（contract §49）。
+   *
+   * 与 `src/pairings/` 的地址簿相反：那是「这台手机配对到过哪些机器」，这里是
+   * 「这台机器发出过哪些码」。三件事只在这里发生一次：
+   *
+   *   - 行只按 `pairing_id` 寻址（`DELETE` / `PATCH` 都带它）；
+   *   - `POST /api/relay/pair` 的明文码只进 `generatedCode`（页面状态），离开
+   *     这一页即消失，不写 storage / 日志；响应里的摘要字段根本不被读取；
+   *   - 撤销 / 全撤销 / 轮换密钥的后果按 §49.3（T875 三层）写文案：已打开的
+   *     通道不踢；断线后的 `?ct=` 重连会被 service 以 `e2e_failed` 拒绝（必须
+   *     重新配对）；要**现在**断开只有「轮换密钥」（换机器密钥 + 重连，旧 token 失效）。
+   */
+  const [roster, setRoster] = useState<PairingRoster | null>(null);
+  const [relayStatus, setRelayStatus] = useState<RelayStatus | null>(null);
+  const [pairingLoading, setPairingLoading] = useState(false);
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  const [generatedCode, setGeneratedCode] = useState<PairingCode | null>(null);
+  const [renaming, setRenaming] = useState<{ pairingId: string; draft: string } | null>(null);
+
+  // The plaintext is shown once (§49.1): leaving the tab drops it from state
+  // instead of keeping a credential in memory behind another section.
+  useEffect(() => {
+    if (tab !== 'pairing') setGeneratedCode(null);
+  }, [tab]);
+
+  /** Minting needs a live relay: `request_pair` refuses while it is off/redialling. */
+  const canCreateCode = relayStatus ? relayStatus.enabled && relayStatus.connected : true;
+
+  /** Failure → one readable line (403 / 502 / 503 / 409 / 断网). */
+  const pairingText = useCallback((error: unknown): string => {
+    const kind = pairingFailure(error);
+    if (kind === 'unknown' && error instanceof Error && error.message) return error.message;
+    return t(PAIRING_FAILURE_COPY[kind]);
+  }, []);
+
+  const loadPairings = useCallback(async () => {
+    if (!api) return;
+    setPairingLoading(true);
+    try {
+      // `pairings` carries the rows; `status` carries the live-code count (§49.2).
+      const [rosterRaw, statusRaw] = await Promise.all([
+        request('GET', '/api/relay/pairings'),
+        request('GET', '/api/relay/status'),
+      ]);
+      setRoster(parseRoster(rosterRaw));
+      setRelayStatus(parseRelayStatus(statusRaw));
+      setPairingError(null);
+    } catch (error) {
+      setPairingError(pairingText(error));
+    } finally {
+      setPairingLoading(false);
+    }
+  }, [api, pairingText, request]);
+
+  /** Same shape as `run`, but every failure goes through the pairing copy. */
+  const pairingRun = useCallback(
+    async (task: () => Promise<void>) => {
+      setBusy(true);
+      setNotice(null);
+      try {
+        await task();
+      } catch (error) {
+        setNotice({ ok: false, text: pairingText(error) });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [pairingText],
+  );
+
+  const rowLabel = useCallback(
+    (row: PairingCodeRow) => row.label || row.userName || t('settings.pairing.defaultLabel'),
+    [],
+  );
+
+  const createCode = () =>
+    void pairingRun(async () => {
+      const raw = await request('POST', '/api/relay/pair', {});
+      const code = parsePairCode(raw);
+      if (!code) throw new Error(t('settings.pairing.failed'));
+      setGeneratedCode(code);
+      setNotice({ ok: true, text: t('settings.pairing.generatedNotice') });
+      await loadPairings();
+    });
+
+  const revokeCode = (row: PairingCodeRow) =>
+    confirmDanger(
+      {
+        title: t('settings.pairing.revokeTitle', { label: rowLabel(row) }),
+        message: t('settings.pairing.revokeMessage'),
+        confirm: t('settings.pairing.revoke'),
+      },
+      () =>
+        void pairingRun(async () => {
+          // The path is the row's `pairing_id`; nothing else addresses a code.
+          await request('DELETE', `/api/relay/pairings/${row.pairingId}`);
+          await loadPairings();
+          setNotice({ ok: true, text: t('settings.pairing.revokedNotice') });
+        }),
+    );
+
+  const confirmRevokeAll = () =>
+    confirmDanger(
+      {
+        title: t('settings.pairing.revokeAllTitle'),
+        message: t('settings.pairing.revokeAllMessage'),
+        confirm: t('settings.pairing.revokeAll'),
+      },
+      () =>
+        void pairingRun(async () => {
+          const raw = await request('POST', '/api/relay/pairings/revoke-all');
+          await loadPairings();
+          setNotice({
+            ok: true,
+            text: t('settings.pairing.revokeAllDone', { n: parseRevokedCount(raw) }),
+          });
+        }),
+    );
+
+  /**
+   * §19 — the only "kick everyone". The response carries the **new machine
+   * key**; it is never read (only `rotated_at` is), so it cannot leak into
+   * state, a notice or a log line.
+   */
+  const confirmRotate = () =>
+    confirmDanger(
+      {
+        title: t('settings.pairing.rotateTitle'),
+        message: t('settings.pairing.rotateMessage'),
+        confirm: t('settings.pairing.rotate'),
+      },
+      () =>
+        void pairingRun(async () => {
+          const raw = await request('POST', '/api/relay/rotate-key');
+          void parseRotateResult(raw);
+          await loadPairings();
+          setNotice({ ok: true, text: t('settings.pairing.rotated') });
+        }),
+    );
+
+  /** PATCH is addressed by `pairing_id`; a 403 here is the §49.4 fallback. */
+  const saveRename = (row: PairingCodeRow) =>
+    void pairingRun(async () => {
+      const label = renaming?.pairingId === row.pairingId ? renaming.draft.trim() : '';
+      await request('PATCH', `/api/relay/pairings/${row.pairingId}`, { label });
+      setRenaming(null);
+      await loadPairings();
+      setNotice({ ok: true, text: t('settings.pairing.renamed') });
+    });
+
   // ------------------------------------------------------------- connectors
   const [servers, setServers] = useState<McpServer[]>([]);
   const [configPath, setConfigPath] = useState('');
@@ -533,8 +721,10 @@ export function SettingsScreen({
       void loadStatus().catch(() => undefined);
     } else if (tab === 'identity') {
       void loadIdentity().catch(() => undefined);
+    } else if (tab === 'pairing') {
+      void loadPairings();
     }
-  }, [tab, api, loadServers, loadConfig, loadStatus, loadIdentity]);
+  }, [tab, api, loadServers, loadConfig, loadStatus, loadIdentity, loadPairings]);
 
   // ------------------------------------------------------------- danger ops
   /** 清缓存：按当前策略立刻清算一次（只删超期 / 超量的正文，设置不变）。 */
@@ -646,7 +836,7 @@ export function SettingsScreen({
             never eat the body's height again (QA P1). */}
         <View style={styles.tabsBar} testID="settings-tabs">
           <View style={styles.tabs}>
-            {TABS.map((item) => {
+            {tabs.map((item) => {
               const active = item.key === tab;
               return (
                 <Pressable
@@ -1071,6 +1261,236 @@ export function SettingsScreen({
             </View>
           ) : null}
 
+          {/* T801 — 配对管理（contract §49）。整个 tab 只在 host / admin 时存在，
+              所以这里不需要「无权」空态；403 仍是兜底（降级在下一帧生效）。 */}
+          {tab === 'pairing' ? (
+            <View style={styles.section} testID="settings-pairing">
+              <View style={styles.rowBetween}>
+                <Text style={styles.sectionTitle}>{t('settings.pairing.title')}</Text>
+                <Pressable
+                  onPress={() => void loadPairings()}
+                  disabled={pairingLoading}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.linkButton, pressed ? styles.pressed : null]}
+                  testID="settings-pairing-refresh"
+                >
+                  <Text style={styles.link}>{t('settings.pairing.refresh')}</Text>
+                </Pressable>
+              </View>
+
+              {pairingLoading ? (
+                <Text style={styles.muted} testID="settings-pairing-loading">
+                  {t('settings.pairing.loading')}
+                </Text>
+              ) : null}
+
+              {pairingError ? (
+                <Text style={styles.errorText} testID="settings-pairing-error">
+                  {pairingError}
+                </Text>
+              ) : null}
+
+              {relayStatus ? (
+                <View style={styles.card} testID="settings-pairing-status">
+                  <View style={styles.infoRow}>
+                    <Text style={styles.muted}>{t('settings.pairing.relay')}</Text>
+                    <Text style={styles.infoValue} testID="settings-pairing-relay">
+                      {!relayStatus.enabled
+                        ? t('settings.pairing.disabled')
+                        : relayStatus.connected
+                          ? t('settings.pairing.connected')
+                          : t('settings.pairing.disconnected')}
+                    </Text>
+                  </View>
+                  <View style={styles.infoRow}>
+                    <Text style={styles.muted}>{t('settings.pairing.liveCodes')}</Text>
+                    <Text style={styles.infoValue} testID="settings-pairing-count">
+                      {t('settings.pairing.liveCodesValue', { n: relayStatus.liveCodes })}
+                    </Text>
+                  </View>
+                </View>
+              ) : null}
+
+              <Text style={styles.warnNote} testID="settings-pairing-warning">
+                {t('settings.pairing.warning')}
+              </Text>
+              <Text style={styles.noteText}>{t('settings.pairing.deviceHint')}</Text>
+
+              <Pressable
+                onPress={createCode}
+                disabled={busy || !canCreateCode}
+                accessibilityRole="button"
+                style={({ pressed }) => [
+                  styles.primaryButton,
+                  busy || !canCreateCode ? styles.disabled : null,
+                  pressed ? styles.pressed : null,
+                ]}
+                testID="settings-pairing-generate"
+              >
+                <Text style={styles.primaryButtonText}>{t('settings.pairing.generate')}</Text>
+              </Pressable>
+
+              {/* 明文码只在这里出现一次（§49.1）；它不写 storage，离开即消失。 */}
+              {generatedCode ? (
+                <View style={styles.card} testID="settings-pairing-generated">
+                  <Text style={styles.cardTitle}>{t('settings.pairing.generated')}</Text>
+                  <Text selectable style={styles.pairingCode} testID="settings-pairing-code">
+                    {generatedCode.code}
+                  </Text>
+                  <Text style={styles.noteText}>{t('settings.pairing.generatedHint')}</Text>
+                </View>
+              ) : null}
+
+              {roster && roster.rows.length === 0 && !pairingLoading ? (
+                <View style={styles.block} testID="settings-pairing-empty">
+                  <Text style={styles.cardTitle}>{t('settings.pairing.empty')}</Text>
+                  <Text style={styles.muted}>{t('settings.pairing.emptyHint')}</Text>
+                </View>
+              ) : null}
+
+              {(roster?.rows ?? []).map((row) => {
+                const revoked = row.revokedAt !== null;
+                return (
+                  <View
+                    // The row key is the stable uuid; the pair response's digest
+                    // field never reaches this list (§49.2 / T866).
+                    key={row.pairingId}
+                    style={styles.card}
+                    testID={`settings-pairing-row-${row.pairingId}`}
+                  >
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.cardTitle}>{rowLabel(row)}</Text>
+                      {revoked ? (
+                        <Text style={styles.muted}>{t('settings.pairing.revoked')}</Text>
+                      ) : null}
+                    </View>
+                    <Text style={styles.muted}>
+                      {t('settings.pairing.created', { when: formatElapsed(row.createdAt) })}
+                    </Text>
+                    <Text style={styles.muted}>
+                      {row.expiresAt
+                        ? t('settings.pairing.expires', { when: formatStamp(row.expiresAt) })
+                        : t('settings.pairing.neverExpires')}
+                    </Text>
+                    {revoked ? null : renaming?.pairingId === row.pairingId ? (
+                      <View style={styles.chips}>
+                        <TextInput
+                          value={renaming.draft}
+                          onChangeText={(text) =>
+                            setRenaming((current) =>
+                              current && current.pairingId === row.pairingId
+                                ? { ...current, draft: text.slice(0, 64) }
+                                : current,
+                            )
+                          }
+                          maxLength={64}
+                          autoCapitalize="none"
+                          accessibilityLabel={t('settings.pairing.renameLabel')}
+                          placeholder={t('settings.pairing.renameLabel')}
+                          placeholderTextColor={colors.faint}
+                          style={styles.renameInput}
+                          testID="settings-pairing-rename-input"
+                        />
+                        <Pressable
+                          onPress={() => saveRename(row)}
+                          disabled={busy}
+                          accessibilityRole="button"
+                          style={({ pressed }) => [
+                            styles.smallButton,
+                            busy ? styles.disabled : null,
+                            pressed ? styles.pressed : null,
+                          ]}
+                          testID="settings-pairing-rename-save"
+                        >
+                          <Text style={styles.smallButtonText}>{t('settings.pairing.save')}</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => setRenaming(null)}
+                          accessibilityRole="button"
+                          style={({ pressed }) => [
+                            styles.smallButton,
+                            pressed ? styles.pressed : null,
+                          ]}
+                          testID="settings-pairing-rename-cancel"
+                        >
+                          <Text style={styles.smallButtonText}>{t('settings.pairing.cancel')}</Text>
+                        </Pressable>
+                      </View>
+                    ) : (
+                      <View style={styles.chips}>
+                        <Pressable
+                          onPress={() =>
+                            setRenaming({ pairingId: row.pairingId, draft: row.label })
+                          }
+                          accessibilityRole="button"
+                          style={({ pressed }) => [
+                            styles.smallButton,
+                            pressed ? styles.pressed : null,
+                          ]}
+                          testID="settings-pairing-rename"
+                        >
+                          <Text style={styles.smallButtonText}>{t('settings.pairing.rename')}</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => revokeCode(row)}
+                          disabled={busy}
+                          accessibilityRole="button"
+                          style={({ pressed }) => [
+                            styles.smallButton,
+                            styles.dangerButton,
+                            busy ? styles.disabled : null,
+                            pressed ? styles.pressed : null,
+                          ]}
+                          testID="settings-pairing-revoke"
+                        >
+                          <Text style={[styles.smallButtonText, styles.dangerText]}>
+                            {t('settings.pairing.revoke')}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+
+              <View style={styles.dangerBlock} testID="settings-pairing-danger">
+                <Text style={styles.dangerTitle}>{t('settings.pairing.danger')}</Text>
+                <Text style={styles.hintText}>{t('settings.pairing.dangerHint')}</Text>
+                <View style={styles.chips}>
+                  <Pressable
+                    onPress={confirmRevokeAll}
+                    disabled={busy}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      busy ? styles.disabled : null,
+                      pressed ? styles.pressed : null,
+                    ]}
+                    testID="settings-pairing-revoke-all"
+                  >
+                    <Text style={styles.smallButtonText}>{t('settings.pairing.revokeAll')}</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={confirmRotate}
+                    disabled={busy}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.dangerButton,
+                      busy ? styles.disabled : null,
+                      pressed ? styles.pressed : null,
+                    ]}
+                    testID="settings-pairing-rotate"
+                  >
+                    <Text style={[styles.smallButtonText, styles.dangerText]}>
+                      {t('settings.pairing.rotate')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+          ) : null}
+
           {tab === 'service' ? (
             <View style={styles.section}>
               {/* T757 — 关于：本机这个包是「哪一次构建」。build 号来自产物
@@ -1336,6 +1756,29 @@ const makeStyles = (colors: Palette) =>
       borderRadius: radius.md,
       backgroundColor: colors.codeBg,
       borderWidth: 1,
+      borderColor: colors.line,
+    },
+    /* T801 — 明文码：等宽、大字号、可长按选择（只显示一次）。 */
+    pairingCode: {
+      color: colors.text,
+      fontFamily: mono,
+      fontSize: 22,
+      fontWeight: '700',
+      letterSpacing: 1,
+      paddingVertical: 4,
+    },
+    /* 行内改名输入框：和数字框同高，宽度吃掉剩余空间。 */
+    renameInput: {
+      flexGrow: 1,
+      flexShrink: 1,
+      minWidth: 120,
+      height: 34,
+      paddingHorizontal: 10,
+      color: colors.text,
+      fontSize: 13,
+      borderRadius: radius.md,
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.line,
     },
     notice: { marginTop: 8, fontSize: 13 },

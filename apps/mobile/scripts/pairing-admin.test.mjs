@@ -1,0 +1,389 @@
+#!/usr/bin/env node
+/**
+ * T801 — host-side pairing console (contract §49), no device, no renderer.
+ *
+ *   node apps/mobile/scripts/pairing-admin.test.mjs
+ *
+ * What must hold, each one a promise the contract makes:
+ *
+ *   1. **Entry visibility (§49.5)** — `relay.pairings` in `/api/info.capabilities`
+ *      *and* `actor_role ∈ {host, admin}`. A `member` gets no tab key at all.
+ *   2. **One addressing key** — a roster row is `pairing_id` (uuid). The pair
+ *      response's digest field is never read, never a row key, never state.
+ *   3. **A code is a full-access credential**, not read-only — the copy says so.
+ *   4. **撤销 ≠ 踢人 / 轮换密钥 = 踢所有人** (§49.3.2/§49.3.3) — the confirm copy
+ *      must not blur them.
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(here, '..');
+const repoRoot = path.resolve(appRoot, '..', '..');
+const tscBin = path.join(repoRoot, 'node_modules', '.bin', 'tsc');
+const outDir = mkdtempSync(path.join(tmpdir(), 'nini-mobile-pairing-admin-'));
+test.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+execFileSync(
+  tscBin,
+  [
+    path.join(appRoot, 'src/pairings/admin.ts'),
+    path.join(appRoot, 'src/i18n.ts'),
+    '--outDir',
+    outDir,
+    '--rootDir',
+    path.join(appRoot, 'src'),
+    '--module',
+    'commonjs',
+    '--moduleResolution',
+    'node10',
+    '--target',
+    'es2022',
+    '--strict',
+    '--skipLibCheck',
+    '--ignoreDeprecations',
+    '6.0',
+    '--ignoreConfig',
+  ],
+  { stdio: ['ignore', 'ignore', 'inherit'] },
+);
+
+const admin = await import(pathToFileURL(path.join(outDir, 'pairings', 'admin.js')).href);
+const { MESSAGES, setLang, t } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
+
+const {
+  PAIRING_FAILURE_COPY,
+  PAIRING_TAB_KEY,
+  RELAY_PAIRINGS_CAPABILITY,
+  canManagePairings,
+  normalizeActorRole,
+  pairingFailure,
+  parsePairCode,
+  parseRelayStatus,
+  parseRevokedCount,
+  parseRoster,
+  parseRotateResult,
+  visibleSettingsTabs,
+} = admin;
+
+const settings = readFileSync(path.join(appRoot, 'src/screens/SettingsScreen.tsx'), 'utf8');
+const adminSource = readFileSync(path.join(appRoot, 'src/pairings/admin.ts'), 'utf8');
+
+const CAPS = ['sessions', RELAY_PAIRINGS_CAPABILITY];
+const PAIRING_ID = '0123456789abcdef0123456789abcdef';
+const DIGEST = 'Rk9PLUJBUi1CQVotRElHRVNULVZBTFVF'; // what the pair response carries
+
+// ------------------------------------------------- 1. §49.5 entry visibility
+test('T801: host and admin see the pairing tab; member and unknown roles do not', () => {
+  assert.equal(RELAY_PAIRINGS_CAPABILITY, 'relay.pairings');
+  assert.equal(PAIRING_TAB_KEY, 'pairing');
+
+  assert.equal(canManagePairings(CAPS, 'host'), true);
+  assert.equal(canManagePairings(CAPS, 'admin'), true);
+  assert.equal(canManagePairings(CAPS, 'member'), false);
+  assert.equal(canManagePairings(CAPS, null), false);
+  assert.equal(canManagePairings(CAPS, undefined), false);
+  assert.equal(canManagePairings(CAPS, 'owner'), false);
+  assert.equal(normalizeActorRole('admin'), 'admin');
+  assert.equal(normalizeActorRole('root'), null);
+});
+
+test('T801: an old daemon without the capability bit hides the entry (even for host)', () => {
+  // §49.5: `relay` / `relay.rotate_key` predate the gate and must NOT imply it.
+  assert.equal(canManagePairings(['relay', 'relay.rotate_key'], 'host'), false);
+  assert.equal(canManagePairings([], 'host'), false);
+  assert.equal(canManagePairings(null, 'host'), false);
+  assert.equal(canManagePairings(undefined, 'admin'), false);
+});
+
+test('T801: a member gets no tab key — the strip filters it out, not disables it', () => {
+  const tabs = [
+    { key: 'appearance' },
+    { key: 'identity' },
+    { key: PAIRING_TAB_KEY },
+    { key: 'service' },
+  ];
+  assert.deepEqual(
+    visibleSettingsTabs(tabs, false).map((tab) => tab.key),
+    ['appearance', 'identity', 'service'],
+  );
+  assert.deepEqual(
+    visibleSettingsTabs(tabs, true).map((tab) => tab.key),
+    ['appearance', 'identity', 'pairing', 'service'],
+  );
+  // Order is preserved and the input is not mutated for the allowed case.
+  assert.equal(visibleSettingsTabs(tabs, true), tabs);
+  assert.equal(tabs.length, 4);
+});
+
+test('T801: the settings screen gates the real TABS list on capability + actor_role', () => {
+  // The tab exists in the literal list…
+  assert.match(settings, /\{ key: 'pairing', labelKey: 'settings\.tab\.pairing' \}/);
+  // …the strip maps the filtered list (not `TABS`), so a filtered key has no node…
+  assert.match(settings, /const tabs = visibleSettingsTabs\(TABS, pairingAllowed\)/);
+  assert.match(settings, /\{tabs\.map\(\(item\) => \{/);
+  assert.doesNotMatch(settings, /\{TABS\.map\(/);
+  // …and the input is the store's own role from `/api/info.actor_role`.
+  assert.match(settings, /const pairingAllowed = canManagePairings\(capabilities, actorRole\)/);
+  assert.match(settings, /\{[^}]*actorRole[^}]*\} = useStore\(\)/);
+  // A demotion after the page opened falls back instead of painting a 403 tab.
+  assert.match(settings, /if \(!pairingAllowed && tab === 'pairing'\) setTab\('appearance'\)/);
+});
+
+// ------------------------------------------------------- 2. roster addressing
+test('T801: roster rows are keyed by pairing_id and keep the honest fields', () => {
+  const roster = parseRoster({
+    enabled: true,
+    connected: true,
+    relay_url: 'wss://relay.example',
+    machine_id: 'machine-1',
+    paired_clients: 2,
+    capability: { device_names: false },
+    pairings: [
+      {
+        pairing_id: PAIRING_ID,
+        label: 'iPhone',
+        created_at: '2026-12-13T10:00:00Z',
+        expires_at: null,
+        revoked_at: null,
+        user_id: 'user-1',
+        user_name: '访客',
+      },
+      {
+        pairing_id: 'abcdefabcdefabcdefabcdefabcdefab',
+        label: '',
+        created_at: null,
+        expires_at: '2026-12-13T11:00:00Z',
+        revoked_at: '2026-12-13T10:30:00Z',
+        user_id: null,
+        user_name: null,
+      },
+    ],
+  });
+  assert.equal(roster.rows.length, 2);
+  assert.equal(roster.rows[0].pairingId, PAIRING_ID);
+  assert.equal(roster.rows[0].label, 'iPhone');
+  assert.equal(roster.rows[0].expiresAt, null, 'no expiry is null, rendered as 永不过期');
+  assert.equal(roster.rows[1].revokedAt, '2026-12-13T10:30:00Z');
+  assert.equal(roster.rows[1].userName, null);
+  assert.equal(roster.enabled, true);
+  assert.equal(roster.connected, true);
+  assert.equal(roster.pairedClients, 2);
+  // §49.3.4 — no device names exist; the client must not look for one.
+  assert.equal(roster.deviceNames, false);
+  assert.equal(Object.hasOwn(roster.rows[0], 'id'), false);
+});
+
+test('T801: a row named only by a digest is dropped, not rendered with a dead button', () => {
+  const roster = parseRoster({
+    pairings: [
+      // No `pairing_id` — anything else (a digest, a label) cannot address it.
+      { pairing_id: DIGEST, label: 'ghost', revoked_at: null },
+      { id: DIGEST, label: 'digest-keyed', revoked_at: null },
+      { pairing_id: 42, label: 'number', revoked_at: null },
+      { pairing_id: PAIRING_ID, label: 'real', revoked_at: null },
+    ],
+  });
+  assert.deepEqual(
+    roster.rows.map((row) => row.label),
+    ['real'],
+  );
+  assert.equal(roster.rows[0].pairingId, PAIRING_ID);
+});
+
+test('T801: relay status reports the live-code count and a switched-off relay', () => {
+  const status = parseRelayStatus({
+    enabled: false,
+    connected: false,
+    relay_url: null,
+    machine_id: 'machine-1',
+    pairings: 3,
+    source: 'off',
+  });
+  assert.equal(status.enabled, false);
+  assert.equal(status.connected, false);
+  assert.equal(status.liveCodes, 3);
+  assert.equal(status.source, 'off');
+  // Missing fields never throw and never render `undefined`.
+  const empty = parseRelayStatus(null);
+  assert.equal(empty.liveCodes, 0);
+  assert.equal(empty.enabled, false);
+});
+
+test('T801: revoke-all reads the count it killed', () => {
+  assert.equal(parseRevokedCount({ revoked: 4, pairings: [] }), 4);
+  assert.equal(parseRevokedCount({ revoked: 0, pairings: [] }), 0);
+  assert.equal(parseRevokedCount(null), 0);
+});
+
+// ---------------------------------------------- 3. the pair response's digest
+test('T801: the pair response yields the code once — its digest is never read', () => {
+  const parsed = parsePairCode({
+    code: 'AB12C-DE34F',
+    // §49.1: the response also carries base64url(sha256(code)); ignore it.
+    id: DIGEST,
+    created_at: '2026-12-13T10:00:00Z',
+    expires_at: '2026-12-13T10:30:00Z',
+    relay_url: 'wss://relay.example',
+    machine_id: 'machine-1',
+    single_use: false,
+  });
+  assert.ok(parsed);
+  assert.deepEqual(Object.keys(parsed).sort(), [
+    'code',
+    'createdAt',
+    'expiresAt',
+    'machineId',
+    'relayUrl',
+    'singleUse',
+  ]);
+  assert.equal(Object.hasOwn(parsed, 'id'), false);
+  assert.equal(JSON.stringify(parsed).includes(DIGEST), false);
+  assert.equal(parsed.code, 'AB12C-DE34F');
+});
+
+test('T801: a pair response without a code is a failure, not an empty card', () => {
+  assert.equal(parsePairCode({ id: DIGEST }), null);
+  assert.equal(parsePairCode({ code: '   ' }), null);
+  assert.equal(parsePairCode(null), null);
+});
+
+test('T801: rotate-key exposes rotated_at and never the new machine key', () => {
+  const result = parseRotateResult({
+    machine_key: 'mk-super-secret-new-key',
+    rotated_at: '2026-12-13T10:00:00Z',
+  });
+  assert.deepEqual(result, { rotatedAt: '2026-12-13T10:00:00Z' });
+  assert.equal(JSON.stringify(result).includes('mk-super-secret-new-key'), false);
+});
+
+// ------------------------------------------------------------- 4. failure copy
+test('T801: 403 / 502 / 503 / 409 / network map to distinct copy kinds', () => {
+  assert.equal(pairingFailure({ status: 403, code: 'admin_required' }), 'admin_required');
+  assert.equal(pairingFailure({ status: 403, code: 'http_403' }), 'admin_required');
+  assert.equal(pairingFailure({ status: 503, code: 'relay_offline' }), 'relay_offline');
+  assert.equal(pairingFailure({ status: 502, code: 'relay_error' }), 'relay_error');
+  assert.equal(pairingFailure({ status: 409, code: 'conflict' }), 'conflict');
+  assert.equal(pairingFailure({ status: 0, code: 'network_error' }), 'network');
+  assert.equal(pairingFailure({ code: 'rpc_offline' }), 'network');
+  assert.equal(pairingFailure({ code: 'rpc_timeout' }), 'network');
+  assert.equal(pairingFailure(new Error('boom')), 'unknown');
+  assert.equal(pairingFailure(null), 'unknown');
+
+  for (const kind of Object.keys(PAIRING_FAILURE_COPY)) {
+    const key = PAIRING_FAILURE_COPY[kind];
+    assert.ok(MESSAGES[key], `missing copy ${key}`);
+    assert.ok(MESSAGES[key].zh, `${key} missing zh`);
+    assert.ok(MESSAGES[key].en, `${key} missing en`);
+    assert.doesNotMatch(MESSAGES[key].en, /[\u4e00-\u9fff]/, `${key} has Chinese in en`);
+  }
+  // Every string this tab prints is shipped in both languages, and English
+  // never leaks Chinese (the failure copy above is a subset).
+  const pairingKeys = Object.keys(MESSAGES).filter(
+    (key) => key.startsWith('settings.pairing.') || key === 'settings.tab.pairing',
+  );
+  assert.ok(pairingKeys.length >= 40, `expected the full tab copy, saw ${pairingKeys.length}`);
+  for (const key of pairingKeys) {
+    assert.ok(MESSAGES[key].zh.trim(), `${key} missing zh`);
+    assert.ok(MESSAGES[key].en.trim(), `${key} missing en`);
+    assert.doesNotMatch(MESSAGES[key].en, /[\u4e00-\u9fff]/, `${key} has Chinese in en`);
+  }
+});
+
+test('T801: the copy says a code is full access, and keeps 撤销 ≠ 断开 apart', () => {
+  setLang('zh');
+  assert.match(t('settings.pairing.warning'), /不是只读/);
+  assert.match(t('settings.pairing.warning'), /完整访问权限/);
+  // §49.3 (T875) layer 1 + layer 2: an open channel keeps running, but a
+  // reconnect after a drop is refused — the copy must say both, never
+  // "already-connected devices are unaffected" (that dies silently later).
+  assert.match(t('settings.pairing.revokeMessage'), /不会立刻断开/);
+  assert.match(t('settings.pairing.revokeMessage'), /重连/);
+  assert.match(t('settings.pairing.revokeMessage'), /重新配对/);
+  assert.match(t('settings.pairing.revokeAllMessage'), /重新配对/);
+  assert.match(t('settings.pairing.revokeAllMessage'), /轮换密钥/);
+  assert.doesNotMatch(t('settings.pairing.revokeMessage'), /不会被断开/);
+  // §49.3 layer 3 / §19 — rotation drops every channel and token now.
+  assert.match(t('settings.pairing.rotateMessage'), /重新配对/);
+  assert.match(t('settings.pairing.rotateMessage'), /令牌/);
+  setLang('en');
+  assert.match(t('settings.pairing.warning'), /not read-only/);
+  assert.match(t('settings.pairing.revokeMessage'), /reconnect/);
+  assert.match(t('settings.pairing.revokeMessage'), /pair again/);
+  assert.match(t('settings.pairing.rotateMessage'), /pair again/);
+  setLang(null);
+
+  // Both failure surfaces (the roster error line and a failed action notice)
+  // go through the same mapping, so a 403 reads the same in both places.
+  assert.match(settings, /t\(PAIRING_FAILURE_COPY\[kind\]\)/);
+  assert.match(settings, /setPairingError\(pairingText\(error\)\)/);
+  assert.match(settings, /setNotice\(\{ ok: false, text: pairingText\(error\) \}\)/);
+});
+
+// --------------------------------------------------- 5. screen wiring (source)
+test('T801: revoke / rename / revoke-all all address the row by pairing_id', () => {
+  assert.match(settings, /request\('DELETE', `\/api\/relay\/pairings\/\$\{row\.pairingId\}`\)/);
+  assert.match(settings, /request\('PATCH', `\/api\/relay\/pairings\/\$\{row\.pairingId\}`, \{ label \}\)/);
+  assert.match(settings, /key=\{row\.pairingId\}/);
+  assert.match(settings, /setRenaming\(\{ pairingId: row\.pairingId, draft: row\.label \}\)/);
+  assert.match(settings, /parseRevokedCount\(raw\)/);
+  assert.match(settings, /request\('POST', '\/api\/relay\/rotate-key'\)/);
+});
+
+test('T801: the three destructive actions all ask twice through confirmDanger', () => {
+  for (const key of [
+    'settings.pairing.revokeTitle',
+    'settings.pairing.revokeAllTitle',
+    'settings.pairing.rotateTitle',
+  ]) {
+    assert.ok(settings.includes(key), `missing ${key}`);
+    assert.ok(MESSAGES[key], `missing copy ${key}`);
+  }
+  // One confirm path: revoke single, revoke-all, rotate all go through it.
+  assert.ok((settings.match(/confirmDanger\(/g) ?? []).length >= 8);
+  assert.match(settings, /const revokeCode = \(row: PairingCodeRow\) =>\s*confirmDanger\(/);
+  assert.match(settings, /const confirmRevokeAll = \(\) =>\s*confirmDanger\(/);
+  assert.match(settings, /const confirmRotate = \(\) =>\s*confirmDanger\(/);
+  assert.match(settings, /testID="settings-pairing-danger"/);
+  assert.match(settings, /testID="settings-pairing-revoke-all"/);
+  assert.match(settings, /testID="settings-pairing-rotate"/);
+});
+
+test('T801: the pairing section never persists the code or a digest field', () => {
+  // The module itself does not even name the digest field.
+  assert.equal(/\bid\b/.test(adminSource), false, 'admin.ts must not mention a bare id field');
+  // No storage at all in the new module — the code lives in screen state only.
+  assert.doesNotMatch(adminSource, /AsyncStorage|localStorage|SecureStore|writeFile/);
+
+  const start = settings.indexOf("{tab === 'pairing' ?");
+  const end = settings.indexOf("{tab === 'service' ?", start);
+  assert.ok(start > 0 && end > start, 'pairing tab section is missing');
+  const section = settings.slice(start, end);
+  // No bare `id` token anywhere in the pairing UI (rows, keys, state).
+  assert.equal(/\bid\b/.test(section), false, 'pairing UI must not mention a bare id field');
+  // The generated code is page state, not a stored record, and leaving the tab
+  // drops it (a credential is not kept behind another section).
+  assert.match(settings, /const \[generatedCode, setGeneratedCode\] = useState<PairingCode \| null>\(null\)/);
+  assert.match(settings, /if \(tab !== 'pairing'\) setGeneratedCode\(null\)/);
+  // Minting is gated on a live relay (`request_pair` refuses otherwise).
+  assert.match(settings, /disabled=\{busy \|\| !canCreateCode\}/);
+  assert.doesNotMatch(section, /AsyncStorage|localStorage|SecureStore|savePairing/);
+});
+
+test('T801: empty / loading / error states each have their own node', () => {
+  assert.match(settings, /testID="settings-pairing-loading"/);
+  assert.match(settings, /testID="settings-pairing-error"/);
+  assert.match(settings, /testID="settings-pairing-empty"/);
+  assert.match(settings, /testID="settings-pairing-status"/);
+  assert.match(settings, /testID="settings-pairing-count"/);
+  assert.match(settings, /testID="settings-pairing-relay"/);
+  assert.match(settings, /t\('settings\.pairing\.emptyHint'\)/);
+  assert.match(settings, /t\('settings\.pairing\.neverExpires'\)/);
+  assert.match(settings, /formatStamp\(row\.expiresAt\)/);
+});
