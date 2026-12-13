@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from nini_service import __version__
 from nini_service import guest_policy as gp
 from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supported
+from nini_service.echo_area import echo_host
 from nini_service.errors import ApiError, bad_request, forbidden, not_found, unprocessable
 from nini_service.files import (
     RAW_CACHE_CONTROL,
@@ -2238,11 +2239,16 @@ def _create_binding(
         return explicit, explicit
     if _actor_can(request, "agents.use") and _can_serve_nini(runtime):
         return (NINI_ENGINE if multi else None), NINI_ENGINE
+    if echo_host(runtime):
+        # T833: the bucket exists wherever a store does — the single runtime, or
+        # a router with a `transport = "core"` profile. Same row either way, and
+        # the same judgement the boot seeder uses (`echo_host`), never a copy.
+        return ECHO_ENGINE, ECHO_ENGINE
     registry = getattr(runtime, "registry", None)
     if registry is not None:
-        # A pure-adapter router owns no local store, so it cannot host the echo
-        # bucket; fall back to its configured default agent instead of a broken
-        # create. Every daemon that owns its DB (core/stub) does get echo.
+        # Only a *pure-adapter* router gets here: it owns no local store, so it
+        # cannot host the echo bucket; fall back to its configured default agent
+        # instead of a broken create.
         try:
             spec = registry.default_spec()
         except Exception:  # noqa: BLE001 - no default configured

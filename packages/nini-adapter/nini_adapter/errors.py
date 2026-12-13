@@ -238,6 +238,27 @@ class CwdUnsupported(AdapterFailed):
     http_status = 501
 
 
+class EchoUnsupported(AdapterFailed):
+    """This daemon has no store to file the echo bucket in (T833).
+
+    The echo bucket (`project_id="echo"`, `agent="echo"`) is a **stored** row:
+    guests see it through the visibility rule, and it lives in the daemon's own
+    (core) store. A router configured with no ``transport = "core"`` profile
+    owns no store at all, so "create an echo session" has nowhere to land — it
+    would become a plain session of the default agent, outside the bucket and
+    visible to no guest, which is the bug T833 fixes.
+
+    ``501`` for the same reason ``cwd_unsupported`` / ``loop_unsupported`` are
+    501: an optional capability this daemon does not have. Callers normally
+    never see it: the service asks ``echo_supported()`` / probes the signature
+    first (the one judgement in ``nini_service.echo_area.echo_host``). It exists
+    so a caller that skips that check fails loudly instead of misfiling a row.
+    """
+
+    code = "echo_unsupported"
+    http_status = 501
+
+
 class LoopUnsupported(AdapterFailed):
     """The agent a session was routed to cannot run loop mode (``/loop``).
 
@@ -314,6 +335,7 @@ __all__ = [
     "CompactUnsupported",
     "CwdUnsupported",
     "DeliveryUnsupported",
+    "EchoUnsupported",
     "LoopUnsupported",
     "ModelSwitchUnsupported",
     "PagingUnsupported",

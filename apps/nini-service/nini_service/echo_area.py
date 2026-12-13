@@ -33,9 +33,12 @@ Four decisions worth spelling out:
   same-process case. A create that fails removes the claim, so the next boot
   retries instead of silently never seeding.
 * **A pure-adapter router is skipped, not failed.** A router with no
-  `transport = "core"` profile owns no local store (T812's `_can_serve_nini`),
-  so it cannot host the echo bucket. Nothing is written and the next boot tries
-  again with whatever runtime is configured by then.
+  ``transport = "core"`` profile owns no local store, so it cannot host the echo
+  bucket. T833: that is now the *router's* own answer (``echo_supported()``),
+  read through :func:`echo_host` — the same judgement `POST /api/sessions` uses
+  for a guest with no ``agents.use``, so the seed and the fallback can never
+  disagree again. With a core profile the router does file the row, and this
+  seeder runs on it like on the single runtime.
 """
 
 from __future__ import annotations
@@ -108,20 +111,39 @@ def _field(row: Any, name: str) -> Any:
     return getattr(row, name, None)
 
 
-def _can_host_echo(runtime: Any) -> bool:
-    """Can this runtime file a session into the echo bucket?
+def echo_host(runtime: Any) -> bool:
+    """Can this runtime file a session into the echo bucket? **The one judgement.**
 
-    Not every runtime can. `nini_adapter.AgentRouter.create_session` takes
-    `(title, cwd, model, *, agent)` and forwards nothing else, so a
-    `project_marker` would be dropped and the "visitor area" would land as a
-    plain default-agent session — outside the bucket, visible to no guest.
-    (T812 hit the same seam and answered it by not offering the echo bucket on a
-    router at all.) The in-tree runtimes that *can* file an echo row — core
-    `SqliteRuntime` and the in-memory double — both name `project_marker` and
-    `agent`, which are exactly the kwargs `routes.create_session_on` forwards.
-    Probing the signature is the operational form of that statement: a router is
-    skipped, and the next boot retries with whatever runtime is configured then.
+    Two call sites ask this question and neither is allowed its own copy
+    (T833 — the seeder and T812's guest fallback drifted apart exactly that way,
+    so a multi-agent install had no visitor area *and* no echo landing place):
+
+    * :meth:`EchoAreaSeeder.ensure` — "seed the visitor area at boot?" and
+    * ``routes._create_binding`` — "a guest that may not use `agents.use` lands
+      in the bucket, right?" (``POST /api/sessions``).
+
+    The answer, in order of authority:
+
+    1. a runtime that states it (``echo_supported()``) is believed — that is
+       how `AgentRouter` answers, because the bucket lives in the daemon's own
+       store and only a ``transport = "core"`` profile owns one. A pure-adapter
+       router says ``False``;
+    2. otherwise the signature decides: the row can only be filed if
+       ``create_session`` takes ``project_marker`` (and ``agent``, the engine
+       marker). Core's `SqliteRuntime` and the in-memory double both do; a
+       router-style runtime that forwards nothing does not.
+
+    A ``False`` is never an error: it means "this daemon has no visitor area",
+    and both callers degrade honestly (no seed; the guest gets the router's
+    default agent) instead of writing a row outside the bucket.
     """
+    probe = getattr(runtime, "echo_supported", None)
+    if callable(probe):
+        try:
+            return bool(probe())
+        except Exception:  # noqa: BLE001 - a capability probe must never block boot
+            log.warning("echo_supported() probe failed", exc_info=True)
+            return False
     create = getattr(runtime, "create_session", None)
     if not callable(create):
         return False
@@ -194,10 +216,10 @@ class EchoAreaSeeder:
         async with self._lock:
             if self.seeded() or not self._relay_enabled():
                 return None
-            if not _can_host_echo(self.runtime):
+            if not echo_host(self.runtime):
                 log.warning(
-                    "echo area not seeded: this runtime's create_session does not take "
-                    "`agent`/`project_marker`, so it cannot file a row into the echo bucket"
+                    "echo area not seeded: this runtime has no echo bucket to file a "
+                    "row into (no core store and no `project_marker` support)"
                 )
                 return None
             state = self._marker_state()
@@ -291,4 +313,4 @@ class EchoAreaSeeder:
         self._seeded = True
 
 
-__all__ = ["ECHO_AREA_TITLE", "EchoAreaSeeder", "marker_path"]
+__all__ = ["ECHO_AREA_TITLE", "EchoAreaSeeder", "echo_host", "marker_path"]

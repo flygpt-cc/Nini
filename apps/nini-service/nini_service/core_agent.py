@@ -229,8 +229,31 @@ class CoreAgentRuntime:
         title: str | None = None,
         cwd: str | None = None,
         model: str | None = None,
+        *,
+        agent: str | None = None,
+        project_marker: str | None = None,
+        owner_code_id: str | None = None,
     ) -> Any:
-        return await self.runtime.create_session(title=title, cwd=cwd, model=model)
+        """Create a session in the built-in store, forwarding the T812/T803/T833 facts.
+
+        T833: this wrapper used to take ``(title, cwd, model)`` only, so the
+        router's echo filing died one hop after it was forwarded. Each extra
+        keyword is passed **only when the inner runtime names it**, so an older
+        core keeps working unchanged: ``agent`` is the engine marker
+        (``"echo"``: store the question, never call a provider),
+        ``project_marker`` the bucket (``"echo"``: guest-visible), and
+        ``owner_code_id`` the pairing digest of the guest that asked (T803).
+        """
+        kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
+        accepted = _params(self.runtime.create_session)
+        for name, value in (
+            ("agent", agent),
+            ("project_marker", project_marker),
+            ("owner_code_id", owner_code_id),
+        ):
+            if value is not None and name in accepted:
+                kwargs[name] = value
+        return await self.runtime.create_session(**kwargs)
 
     async def get_session(self, session_id: str) -> Any:
         return await self.runtime.get_session(session_id)
