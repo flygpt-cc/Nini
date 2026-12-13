@@ -281,7 +281,7 @@ async def test_unattended_answers_empty_without_reading(capsys) -> None:
     assert outcome.delivers is True
 
     err = capsys.readouterr().err
-    assert "本题未回答，原因：无人值守" in err
+    assert "本题未回答，原因：没人被问过（无人值守 / 无可用通道）" in err
     assert "Which environment should I deploy to?" in err  # the original text travels
 
 
@@ -357,9 +357,9 @@ async def test_an_empty_questions_array_is_never_sent_as_bad_answers() -> None:
 
 
 async def test_unanswered_text_names_every_question() -> None:
-    text = unanswered_text(TWO_QUESTIONS)
+    text = unanswered_text(TWO_QUESTIONS, reason="no_channel")
 
-    assert "本题未回答，原因：无人值守" in text
+    assert "本题未回答，原因：没人被问过（无人值守 / 无可用通道）" in text
     assert "first?" in text and "second?" in text
 
 
@@ -434,8 +434,8 @@ async def test_outcome_is_the_only_thing_that_can_stop_a_delivery() -> None:
 async def test_unattended_copy_exists_in_both_languages() -> None:
     """The unattended sentence is a gate, not decoration — it must be translated."""
 
-    zh, en = CATALOG["cli.question.unattended"]
-    assert "无人值守" in zh
+    zh, en = CATALOG["cli.question.reason.noChannel"]
+    assert "没人被问过" in zh and "无人值守" in zh
     assert en.strip()
     for key in ("cli.question.custom", "cli.question.hint.multi", "cli.question.summaryHint"):
         assert key in CATALOG, key

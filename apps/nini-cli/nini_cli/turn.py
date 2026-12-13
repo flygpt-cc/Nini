@@ -36,9 +36,11 @@ from nini_cli.events import EventPrinter
 from nini_cli.i18n import error_title, t
 from nini_cli.permissions import Decision, PermissionBroker
 from nini_cli.questions import (
+    BY,
     QuestionBroker,
     QuestionDeliveryError,
     submit,
+    unanswered_resolution_text,
 )
 
 
@@ -200,12 +202,9 @@ async def _consume(
                 completed = False
                 idle = False
             elif etype == "question.resolved":
-                pending_questions.discard(str(data.get("request_id") or ""))
-                by = str(data.get("by") or "")
-                if by in {"web", "mobile"}:
-                    # Somebody else answered first: say so instead of silently
-                    # finishing with an answer the reader never gave.
-                    printer.notice(t("cli.question.resolved", by=by))
+                request_id = str(data.get("request_id") or "")
+                pending_questions.discard(request_id)
+                _announce_resolution(printer, data, echo_of_ours=request_id in asked_questions)
             elif etype == "permission.resolved":
                 pending.discard(str(data.get("request_id") or ""))
                 # §23: a grant from the scope table is silent (no human decided).
@@ -305,10 +304,36 @@ async def _answer_question(
         # service's own 1800 s timer (or an abort) closes it later (§5/§7).
         return row
     try:
-        await submit(client, request_id, outcome.answers, by=asker.by)
+        await submit(client, request_id, outcome.answers, by=asker.by, reason=outcome.reason)
     except (NiniClientError, OSError) as exc:
         raise QuestionDeliveryError(t("cli.question.deliveryFailed", detail=exc)) from exc
     return row
+
+
+def _announce_resolution(
+    printer: EventPrinter, data: dict[str, Any], *, echo_of_ours: bool = False
+) -> None:
+    """Say what a ``question.resolved`` meant, in the reader's words (T813).
+
+    A resolution that carries at least one label is an *answer*: keep naming the
+    client that gave it.  One that answered nobody is the case this task exists
+    for — the reason decides the sentence, and an event with no ``reason`` field
+    says 「原因未知」 instead of being guessed into ``no_channel`` (§40.3).
+    """
+
+    unanswered = unanswered_resolution_text(data)
+    if unanswered is not None:
+        if echo_of_ours and str(data.get("by") or "") == BY:
+            # The service echoed the submission this process just made: the
+            # broker already printed that exact sentence for the card.
+            return
+        printer.notice(unanswered)
+        return
+    by = str(data.get("by") or "")
+    if by in {"web", "mobile"}:
+        # Somebody else answered first: say so instead of silently finishing
+        # with an answer the reader never gave.
+        printer.notice(t("cli.question.resolved", by=by))
 
 
 async def _answer_permission(

@@ -143,12 +143,14 @@ async def test_unattended_answers_immediately_without_waiting(
             questions=QuestionBroker(interactive=False),
         )
 
-    assert bodies == [{"answers": [[]], "by": "cli"}]
+    # §40.4 (T813): the submission declares why the answers are empty, so the
+    # row is stored `expired` instead of "the user picked nothing".
+    assert bodies == [{"answers": [[]], "by": "cli", "reason": "no_channel"}]
     assert result.status == "done"
     assert result.elapsed < 3.0  # no 30 s prompt, no 1800 s wait
     assert result.questions == [{"request_id": "qst_1", "answers": [[]], "reason": "no_channel"}]
     err = capsys.readouterr().err
-    assert "本题未回答，原因：无人值守" in err
+    assert "本题未回答，原因：没人被问过（无人值守 / 无可用通道）" in err
     assert "Which environment should I deploy to?" in err
 
 

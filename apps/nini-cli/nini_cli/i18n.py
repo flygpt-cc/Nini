@@ -1178,10 +1178,23 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     # ----------------------------------------------------------- CLI: question
     # Decision cards (contract §40). A question is *not* an approval: picking an
     # option is the answer itself, and Esc only collapses the card.
-    "cli.question.unattended": (
-        "本题未回答，原因：无人值守",
-        "Not answered: nobody is there to answer",
+    "cli.question.unanswered": (
+        "本题未回答，原因：{reason}",
+        "Not answered: {reason}",
     ),
+    # T813: why a card went unanswered is never guessed — these are the only
+    # sentences, and an unknown/missing token falls back to the last one.
+    "cli.question.reason.noChannel": (
+        "没人被问过（无人值守 / 无可用通道）",
+        "nobody was ever asked (unattended / no channel)",
+    ),
+    "cli.question.reason.timeout": ("等待超时", "timed out waiting"),
+    "cli.question.reason.declined": ("已询问，未选择", "asked, but nothing was chosen"),
+    "cli.question.reason.restart": (
+        "服务重启，卡片已过期",
+        "the service restarted; the card expired",
+    ),
+    "cli.question.reason.unknown": ("原因未知", "reason unknown"),
     "cli.question.untitled": ("问题", "question"),
     "cli.question.custom": ("自己输入", "Type my own answer"),
     "cli.question.skipped": ("未作答", "Unanswered"),

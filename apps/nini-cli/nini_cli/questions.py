@@ -17,8 +17,14 @@ console and the app:
 
 Unattended is the rule that is easiest to get wrong: with no TTY (``--yes``, CI,
 piped stdin, a subagent) the CLI answers **immediately** with empty answers and
-``reason="no_channel"``, prints 「本题未回答，原因：无人值守」 plus the original
-question to stderr, and never blocks a turn on a prompt nobody can see (§5).
+``reason="no_channel"``, prints 「本题未回答，原因：没人被问过（无人值守 / 无可用
+通道）」 plus the original question to stderr, and never blocks a turn on a prompt
+nobody can see (§5).
+
+An empty answer and "nobody was ever asked" are different facts (§40.2), so the
+copy is derived from the reason and never defaulted: :func:`reason_text` is the
+single place a wire token becomes a sentence, and a missing/unknown token says
+「原因未知」 instead of guessing ``no_channel``.
 
 The module is dependency-free on purpose (no Textual, no client): the TUI widget
 (:mod:`nini_cli.tui.question_card`) and ``nini run`` / ``nini attach``
@@ -85,14 +91,91 @@ def empty_answers(request: Any) -> list[list[str]]:
     return [[] for _ in prompts(request)]
 
 
-def unanswered_text(request: Any) -> str:
+class _Missing:
+    """Sentinel: the field was **absent**, which is not the same as `null` (§40.3)."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return "MISSING"
+
+
+MISSING = _Missing()
+"""Arg sentinel for :func:`reason_text`: "no ``reason`` field at all"."""
+
+#: The only place a wire token becomes a sentence.  A token that is not in here
+#: is deliberately **not** mapped to a guess — it renders 「原因未知」.
+REASON_KEYS: dict[str, str] = {
+    "no_channel": "cli.question.reason.noChannel",
+    # §40.5: a `/loop` bypass never consults a human either.
+    "loop": "cli.question.reason.noChannel",
+    "timeout": "cli.question.reason.timeout",
+    "declined": "cli.question.reason.declined",
+    # §40.5: abort closes every pending card; nobody picked.
+    "aborted": "cli.question.reason.declined",
+    "restart": "cli.question.reason.restart",
+}
+
+
+def reason_text(reason: object = MISSING) -> str:
+    """Translate one ``reason`` into the sentence the reader sees (T813).
+
+    * absent (:data:`MISSING`) or an unknown token → 「原因未知」 — never guessed,
+      and in particular never defaulted to ``no_channel`` (§40.3: an old daemon
+      that omits the field must not be reported as "nobody could answer");
+    * explicit ``None`` → 「已询问，未选择」: contract §40.2 case 1, the human
+      looked at the card and picked nothing;
+    * a known token → its own sentence.
+    """
+
+    if reason is MISSING:
+        return t("cli.question.reason.unknown")
+    if reason is None:
+        return t("cli.question.reason.declined")
+    key = REASON_KEYS.get(str(reason))
+    if key is None:
+        return t("cli.question.reason.unknown")
+    return t(key)
+
+
+def unanswered_line(reason: object = MISSING) -> str:
+    """The one-line statement for a card that answered nobody."""
+
+    return t("cli.question.unanswered", reason=reason_text(reason))
+
+
+def unanswered_text(request: Any, reason: object = MISSING) -> str:
     """The 「Unanswered」 block printed for a card nobody could answer (§5)."""
 
-    lines = [t("cli.question.unattended")]
+    lines = [unanswered_line(reason)]
     for index, prompt in enumerate(prompts(request), start=1):
         header = prompt["header"] or t("cli.question.untitled")
         lines.append(f"  {index}. [{header}] {prompt['question']}".rstrip())
     return "\n".join(lines)
+
+
+def answered_nobody(answers: Any) -> bool:
+    """True when no question carries a label (contract §40.2's "unanswered")."""
+
+    rows = answers if isinstance(answers, list) else []
+    return not any(isinstance(row, list) and row for row in rows)
+
+
+def unanswered_resolution_text(data: Any) -> str | None:
+    """The sentence for a ``question.resolved`` that answered nobody, else ``None``.
+
+    An answer is a different fact from an unanswered card: a resolution that
+    carries at least one label is rendered 「已由 <client> 回答」 and gets no line
+    here.  For the rest, the *why* comes from ``data["reason"]``; an event that
+    predates the field is reported as 「原因未知」 rather than guessed (§40.3).
+    """
+
+    if not isinstance(data, dict):
+        return None
+    if not answered_nobody(data.get("answers")):
+        return None
+    reason: object = data["reason"] if "reason" in data else MISSING
+    return unanswered_line(reason)
 
 
 # ------------------------------------------------------------------- state machine
@@ -495,9 +578,15 @@ class QuestionBroker:
             return Outcome([], reason="aborted")
         if not self.interactive or self.allow_all:
             # §5: no channel at all — answer *now* with empty arrays and say why.
-            self.notice(unanswered_text(request))
-            return Outcome(empty_answers(request), reason="no_channel")
-        return await self._ask(card)
+            outcome = Outcome(empty_answers(request), reason="no_channel")
+            self.notice(unanswered_text(request, reason=outcome.reason))
+            return outcome
+        outcome = await self._ask(card)
+        if card.count and answered_nobody(outcome.answers):
+            # T813: a card the human walked past is 「已询问，未选择」, not a
+            # silent empty answer; `aborted` says the same about the card.
+            self.notice(unanswered_text(request, reason=outcome.reason))
+        return outcome
 
     # ------------------------------------------------------------ internals
     async def _ask(self, card: QuestionCard) -> Outcome:
@@ -572,13 +661,22 @@ def _uncancel() -> None:
 
 
 # ------------------------------------------------------------------- transport
-async def submit(client: Any, request_id: str, answers: list[list[str]], *, by: str = BY) -> dict:
+async def submit(
+    client: Any,
+    request_id: str,
+    answers: list[list[str]],
+    *,
+    by: str = BY,
+    reason: str | None = None,
+) -> dict:
     """``POST /api/questions/{id}`` — one place, one body (§3).
 
-    The body is exactly ``{"answers", "by"}``: the contract is frozen and the
-    service (another card) is being written against the same file.  The
-    ``resolve_question`` probe keeps this working when the SDK grows the typed
-    call; until then the client's REST entry point speaks the documented route.
+    The body is exactly ``{"answers", "by"}`` plus ``reason`` when the caller has
+    one the client is entitled to declare (§40.4 — only ``no_channel``): that is
+    how the service knows to store ``expired`` instead of "the user picked
+    nothing".  The ``resolve_question`` probe keeps this working when the SDK
+    grows the typed call; until then the client's REST entry point speaks the
+    documented route.
     """
 
     typed = getattr(client, "resolve_question", None)
@@ -590,11 +688,21 @@ async def submit(client: Any, request_id: str, answers: list[list[str]], *, by: 
         raise QuestionDeliveryError(f"this client cannot answer question {request_id}")
     from urllib.parse import quote
 
-    data = await request(
-        "POST",
-        f"/api/questions/{quote(request_id, safe='')}",
-        json_body={"answers": answers, "by": by},
-    )
+    from nini_client import NiniHTTPError  # local: questions.py stays client-free at import
+
+    path = f"/api/questions/{quote(request_id, safe='')}"
+    body: dict[str, Any] = {"answers": answers, "by": by}
+    if reason:
+        body["reason"] = reason
+    try:
+        data = await request("POST", path, json_body=body)
+    except NiniHTTPError as exc:
+        # An older daemon (or a remote adapter) whose body model predates T806:
+        # the answer still has to land, so retry without the field.  §40.4 only
+        # promises `501 reason_unsupported`; a strict body model answers 400/422.
+        if not reason or exc.status_code not in {400, 422, 501}:
+            raise
+        data = await request("POST", path, json_body={"answers": answers, "by": by})
     return data if isinstance(data, dict) else {}
 
 
@@ -638,18 +746,23 @@ class QuestionDeliveryError(Exception):
 __all__ = [
     "BY",
     "DIGITS",
+    "MISSING",
     "Outcome",
     "QuestionBroker",
     "QuestionCard",
     "QuestionDeliveryError",
     "QuestionEntry",
     "Row",
+    "answered_nobody",
     "card_lines",
     "empty_answers",
     "list_pending",
     "prompts",
     "questions_capable",
     "read_answer",
+    "reason_text",
     "submit",
+    "unanswered_line",
+    "unanswered_resolution_text",
     "unanswered_text",
 ]
