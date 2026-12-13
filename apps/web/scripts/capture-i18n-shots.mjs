@@ -32,12 +32,13 @@ import {
   startChrome,
   startStaticServer,
 } from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
-const OUT = path.join(WEB_DIR, 'screenshots');
+const OUT = screenshots(WEB_DIR);
 const PYTHON = path.join(REPO_ROOT, '.venv', 'bin', 'python');
 
 const WIDTH = 1360;

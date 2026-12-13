@@ -44,12 +44,13 @@ import {
   startStaticServer,
   stopChrome,
 } from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
-const OUT = path.join(WEB_DIR, 'screenshots', 'narrow-20261212-t708');
+const OUT = screenshots(WEB_DIR, 'narrow-20261212-t708');
 
 const NARROW = [
   { name: '390', width: 390, height: 844 },

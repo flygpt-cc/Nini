@@ -36,12 +36,13 @@ import {
   startChrome,
   startStaticServer,
 } from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
-const SHOTS = path.join(WEB_DIR, 'screenshots');
+const SHOTS = screenshots(WEB_DIR);
 
 const click = (selector) => `(() => {
   const el = document.querySelector(${JSON.stringify(selector)});

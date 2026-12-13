@@ -29,13 +29,14 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const CSS = readFileSync(path.join(WEB_DIR, 'src', 'index.css'), 'utf8');
 const DOC = readFileSync(path.join(REPO_ROOT, 'docs', 'brand', 'COMPOSER.md'), 'utf8');
-const OUT = path.join(WEB_DIR, 'screenshots');
+const OUT = screenshots(WEB_DIR);
 
 const NARROW_QUERY = '@media (max-width: 767px)';
 
