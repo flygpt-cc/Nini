@@ -10,6 +10,8 @@
  *   `work.json` 读不到 / 解析失败                            → 这张卡不存在
  *   `meta.json` 读不到                                      → 卡片在，用量写 0，`metaError` 记原因
  *   章节正文读不到                                          → 该章标「读不到」，不画半截正文
+ *   `chapters/` 列举读不到                                  → `chapterFiles = null`
+ *                                                            （「不知道」，不是「没有文件」：见 `chapterBytesOf`）
  *
  * 每次装载都可以被 `AbortSignal` 打断（切走 tab / 换作品），不留下迟到的 setState。
  */
@@ -20,6 +22,7 @@ import {
   normalizeWork,
   parseMetaJson,
   type MetaDoc,
+  type WorkChapter,
   type WorkDoc,
   type WorkForm,
 } from './shared';
@@ -40,8 +43,17 @@ export interface WorkDetail {
   /** `meta.json`；坏了就是 `null` + `metaError`。 */
   meta: MetaDoc | null;
   metaError: string | null;
-  /** 每个章节文件是否已经写出来了（`files/tree` 里有它）。 */
-  chapterFiles: string[];
+  /**
+   * `chapters/` 的目录项。`null` = 这次列举**没读到**（老 daemon 没这个目录、
+   * 网络断了）——「不知道」不能被写成「没有文件」，否则每章都会被当成待写。
+   */
+  chapterFiles: ChapterFile[] | null;
+}
+
+/** `chapters/` 里的一个文件。`size` 是老 daemon 不给时的 `null`（不知道，不冒充 0）。 */
+export interface ChapterFile {
+  name: string;
+  size: number | null;
 }
 
 function errorText(error: unknown): string {
@@ -68,12 +80,16 @@ async function readTextOrNull(
   }
 }
 
-/** 作品目录下的目录项（`chapters/`、`assets/` …），读不到就是空。 */
+/**
+ * `chapters/` 的目录项。**读不到就是 `null`**（不是空数组）：空数组会让
+ * `chapterBytesOf()` 把每一章都判成「文件不存在 = 空」，于是一本写完的书在首页
+ * 显示成「从第 1 章开始」。`size` 只在 daemon 真的给了数字时才带上。
+ */
 async function listFiles(
   client: CreationRequestClient,
   path: string,
   signal?: AbortSignal,
-): Promise<string[]> {
+): Promise<ChapterFile[] | null> {
   try {
     const raw = await client.transport.request<unknown>(
       'GET',
@@ -87,16 +103,37 @@ async function listFiles(
       : Array.isArray(body.entries)
         ? body.entries
         : [];
-    const names: string[] = [];
+    const rows: ChapterFile[] = [];
     for (const entry of list) {
       if (!entry || typeof entry !== 'object') continue;
       const row = entry as Record<string, unknown>;
-      if (typeof row.name === 'string' && row.name) names.push(row.name);
+      if (typeof row.name !== 'string' || !row.name) continue;
+      rows.push({ name: row.name, size: typeof row.size === 'number' ? row.size : null });
     }
-    return names;
+    return rows;
   } catch {
-    return [];
+    return null;
   }
+}
+
+/**
+ * 一章正文的**有无**（给 `nextChapterOf` 的 `contentOf` 用）。
+ *
+ * daemon 的 `files/tree` 只给字节数，所以这里交回 `number`：内容优先的判定规则
+ * 仍然只有包层一份（`chapterIsWritten`），这里只负责「这个文件有没有字节」。
+ *
+ *   - 列举没读到 → `null`（不知道，`status` 兜底）；
+ *   - 列举读了但没这个文件 → `0`（文件不存在 = 没写）；
+ *   - 有文件没 size（老 daemon）→ `null`（不知道）。
+ */
+export function chapterBytesOf(
+  detail: Pick<WorkDetail, 'chapterFiles'>,
+  chapter: Pick<WorkChapter, 'file'>,
+): number | null {
+  if (!detail.chapterFiles) return null;
+  const name = chapter.file.split('/').pop() ?? chapter.file;
+  const entry = detail.chapterFiles.find((row) => row.name === name);
+  return entry ? entry.size : 0;
 }
 
 /**

@@ -34,6 +34,52 @@ function emptyUsage(): TokenUsage {
 }
 
 /**
+ * **Content is the terminal state** (T820) — the one judgement, exported (T884).
+ *
+ * `work.json` is written by the client while `chapters/` is written by the
+ * agent's turn, so the two can disagree: a stop that lands after the turn
+ * finished leaves `failed` next to a full chapter. The file is the authority,
+ * and this is the only place that says what "has content" means — text that is
+ * not whitespace.
+ *
+ * `null` / `undefined` = the file could not be read → `false`: the pipeline
+ * treats an unreadable chapter as unwritten and retries it.
+ */
+export function chapterHasContent(content: string | null | undefined): boolean {
+  return typeof content === 'string' && content.trim().length > 0;
+}
+
+/**
+ * Is this chapter already written? — content first, `status` only as a fallback
+ * for when the content cannot be read at all.
+ *
+ * Exported because a client that picks the next chapter by `status !== 'done'`
+ * makes the user pay a second time for a chapter that already landed (T884).
+ *
+ * `content` has two honest shapes, because the daemon answers two questions:
+ *
+ *   - the chapter text (`string`) — what the pipeline and a detail page read;
+ *   - the byte count (`number`) from `GET /api/files/tree`, where one listing
+ *     covers every chapter and `> 0` means the file holds bytes. Reading 30
+ *     chapter files just to pick the next one would cost 30 requests; a chapter
+ *     file that is only whitespace is the one case this cannot see, and the
+ *     pipeline re-checks the text on its next run anyway.
+ *
+ * `null` / `undefined` = unknown (no listing / an older daemon): fall back to
+ * `status === 'done'`, so a finished work never reads as "write chapter 1".
+ * A *known* empty file is not written whatever `status` claims — that is the
+ * whole point of content-first.
+ */
+export function chapterIsWritten(
+  chapter: Pick<WorkChapter, 'status'>,
+  content: string | number | null | undefined,
+): boolean {
+  if (typeof content === 'number') return Number.isFinite(content) && content > 0;
+  if (typeof content === 'string') return chapterHasContent(content);
+  return chapter.status === 'done';
+}
+
+/**
  * `draft → outline → chapter(i) → … → done`, one prompt per chapter.
  *
  * The pipeline owns *chapter status* in `work.json`; the agent owns title,
@@ -684,7 +730,7 @@ export class CreativePipeline {
    */
   private async settleFromContent(chapter: WorkChapter): Promise<boolean> {
     const statusBefore = chapter.status;
-    if (!(await this.chapterHasContent(chapter.file))) {
+    if (!(await this.fileHasContent(chapter.file))) {
       // `writing` / `done` with no text is not a written chapter: retry it. The
       // reset is persisted so a paused run never leaves a `writing` row behind
       // (no turn is in flight once the run is over).
@@ -705,7 +751,7 @@ export class CreativePipeline {
    */
   private async settleStoppedChapter(chapter: WorkChapter): Promise<'done' | 'failed'> {
     const index = chapter.index;
-    if (await this.chapterHasContent(chapter.file)) {
+    if (await this.fileHasContent(chapter.file)) {
       const statusBefore = chapter.status;
       await this.markChapter(index, 'done');
       this.emitRecovered(index, chapter.file, 'cancelled_turn_wrote_chapter', statusBefore);
@@ -759,9 +805,8 @@ export class CreativePipeline {
     );
   }
 
-  private async chapterHasContent(path: string): Promise<boolean> {
-    const content = await this.readChapterFile(path);
-    return content !== null && content.trim().length > 0;
+  private async fileHasContent(path: string): Promise<boolean> {
+    return chapterHasContent(await this.readChapterFile(path));
   }
 
   private async readChapterFile(path: string): Promise<string | null> {
