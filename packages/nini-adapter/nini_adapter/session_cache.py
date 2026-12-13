@@ -777,9 +777,17 @@ class SessionMetaCache:
         return True
 
     def _write(self, payload: str) -> None:
-        """Atomic write (``tmp`` + ``os.replace``), mode ``0600``."""
+        """Atomic write (per-process ``tmp`` + ``os.replace``), mode ``0600``.
+
+        The temp name carries the pid (T1086): a fixed ``agent_sessions.json.tmp``
+        is itself a cross-process clobber — two live writers truncate one temp
+        file, so a process can publish *another* process's payload and then lose
+        its own row to an ``ENOENT`` that reads like a disk fault. With a private
+        temp file the only thing left between two writers is the read→replace
+        window, which is what the claim reports.
+        """
         assert self.path is not None
-        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -789,6 +797,10 @@ class SessionMetaCache:
             os.replace(tmp, self.path)  # atomic: a crash never leaves half a file
         except Exception as exc:  # pragma: no cover - disk full / read-only home
             log.warning("could not persist session metadata to %s: %s", self.path, exc)
+            try:
+                tmp.unlink()  # a failed write must not leave its payload behind
+            except OSError:
+                pass
 
     def _merge(
         self,

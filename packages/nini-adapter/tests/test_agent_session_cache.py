@@ -27,6 +27,7 @@ import socket
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -757,6 +758,29 @@ def test_the_claim_is_released_when_the_last_cache_goes_away(tmp_path: Any) -> N
     del second
     gc.collect()
     assert key not in session_cache._CLAIMS, "closing the last descriptor releases the flock"
+
+
+def test_a_write_uses_its_own_temp_file(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shared `agent_sessions.json.tmp` let one process publish another's bytes.
+
+    Two live writers truncating one temp file is a clobber that no merge can undo:
+    the publisher may `os.replace` a payload it did not write, and the other loses
+    its row to an `ENOENT` that reads like a disk fault.
+    """
+    path = tmp_path / "agent_sessions.json"
+    cache = SessionMetaCache(path)
+    replaced: list[str] = []
+    real_replace = os.replace
+
+    def _record(source: Any, target: Any) -> None:
+        replaced.append(Path(source).name)
+        real_replace(source, target)
+
+    monkeypatch.setattr(session_cache.os, "replace", _record)
+    cache.set_pin("ses_a", pinned_at="2026-12-14T00:00:00Z")
+
+    assert replaced == [f".agent_sessions.json.{os.getpid()}.tmp"]
+    assert not (tmp_path / "agent_sessions.json.tmp").exists()
 
 
 def _write_claim(path: Any, *, pid: int, age_seconds: float) -> None:
