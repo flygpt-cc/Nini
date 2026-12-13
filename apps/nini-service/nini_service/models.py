@@ -24,6 +24,23 @@ NINI_ENGINE = "nini"
 ECHO_ENGINE = "echo"
 ECHO_PROJECT_ID = "echo"
 
+#: T844: the ids that are *server-side only* — no client payload may carry one.
+#: `echo` is two things at once: the reserved engine id above and the model name
+#: of `EchoProvider`, i.e. the model an unconfigured daemon reports. This set is
+#: the single place that decides "this name must not reach a client"; routes ask
+#: :func:`is_reserved_engine` instead of comparing against a literal.
+RESERVED_ENGINES: frozenset[str] = frozenset({ECHO_ENGINE})
+
+
+def is_reserved_engine(name: object) -> bool:
+    """True when ``name`` is a reserved server-side id (currently only ``echo``).
+
+    One predicate for the whole service: the built-in agent row (`/api/agents`)
+    and `/api/info`'s model pair both route through it, so a future reserved id
+    is added here once instead of in every route that maps a name to the wire.
+    """
+    return isinstance(name, str) and name.strip().casefold() in RESERVED_ENGINES
+
 
 def now() -> datetime:
     return datetime.now(UTC)

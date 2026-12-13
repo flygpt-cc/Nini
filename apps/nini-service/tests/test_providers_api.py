@@ -82,8 +82,11 @@ def test_providers_empty_catalog_is_echo_not_an_error(workspace: Path, tmp_path:
         assert body == {"default": None, "providers": []}
         assert client.get("/api/models").json() == []
         info = client.get("/api/info").json()
-        assert info["model"] == "echo"
-        assert info["model_source"] == "echo"
+        # T844: the demo engine's name is server-side only — `model` /
+        # `model_source` are masked to `null` (clients keep labelling 演示模型
+        # from their own `source ?? 'echo'` fallback).
+        assert info["model"] is None
+        assert info["model_source"] is None
         assert info["provider_id"] is None
 
 
@@ -152,7 +155,8 @@ def test_providers_report_the_mid_system_message_flag_only_when_recorded(
 def test_put_default_hot_swaps_runtime_and_writes_file_0600(catalog_client) -> None:
     client, home = catalog_client
     before = client.get("/api/info").json()
-    assert before["model"] == "echo"
+    # T844: no provider yet — the demo engine is masked, not named.
+    assert before["model"] is None
 
     response = client.put("/api/providers/default", json={"model": "glm-mainland/glm-5.3"})
     assert response.status_code == 200, response.text

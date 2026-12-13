@@ -375,8 +375,9 @@ def test_delete_default_clears_it_and_falls_back_to_echo(admin_client) -> None:
     assert _read(home / "providers.json") == {"default": None, "providers": {}}
 
     info = client.get("/api/info").json()
-    assert info["model"] == "echo"
-    assert info["model_source"] == "echo"
+    # T844: deleting the default drops back to the (masked) demo engine.
+    assert info["model"] is None
+    assert info["model_source"] is None
     assert client.get("/api/providers").json() == {"default": None, "providers": []}
 
 

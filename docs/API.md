@@ -1325,6 +1325,15 @@ nini workspace remove <path> [--force] [--yes]
 返回与 `/api/info.agents` 相同的 `{items, default}`。单 agent daemon 没有目录，返回
 `404 agents_unsupported`。
 
+内置 Nini 行带 `"model"`（T818：选择器里那一行只读/下拉用的模型）：
+
+- 配置了真实 provider → 回该模型名（如 `"deepseek-flash"`）；
+- **未配置 provider**（运行时回退到演示引擎）→ `"model": null`。`echo` 是保留字
+  （引擎 id + 演示 provider 的模型名），**不出现在任何客户端载荷里**；
+  `GET /api/info` 的 `model` / `model_source` 同理置 `null`，客户端按自己的
+  `model_source ?? 'echo'` 兜底继续标注「演示模型」。唯一保留的 `echo` 标记是能力位
+  `agent.echo`（协议 token，非模型名）。
+
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7654/api/agents
 ```

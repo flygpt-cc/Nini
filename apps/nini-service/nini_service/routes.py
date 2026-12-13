@@ -35,6 +35,7 @@ from nini_service.models import (
     Message,
     Session,
     dump,
+    is_reserved_engine,
     iso,
     now,
     parse_ts,
@@ -1311,6 +1312,16 @@ async def info(request: Request) -> dict[str, Any]:
     # routes enforce.
     if agents_manage_supported(request):
         capabilities.append(AGENTS_MANAGE_CAPABILITY)
+    # T844: the reserved demo engine's name never reaches a client. With no
+    # provider configured the runtime reports `model="echo"` (EchoProvider's own
+    # name) and `model_source="echo"`, and both are rendered as a *model* by the
+    # pickers. Mask them as a pair (`null`): clients derive 「演示模型」 from
+    # their own `source ?? 'echo'` fallback, so the label survives unchanged
+    # while the reserved word stays server-side. A real provider is untouched.
+    info_model = runtime_info.get("model")
+    info_model_source = runtime_info.get("model_source", "echo")
+    if is_reserved_engine(info_model) or is_reserved_engine(info_model_source):
+        info_model, info_model_source = None, None
     payload = {
         "server_id": settings.server_id(),
         "name": settings.name,
@@ -1336,8 +1347,9 @@ async def info(request: Request) -> dict[str, Any]:
         # a degraded runtime must say so instead of pretending the agent is live.
         "runtime_error": getattr(runtime, "runtime_error", None),
         # Model the agent will use; clients label "演示模型" when source=echo.
-        "model": runtime_info.get("model"),
-        "model_source": runtime_info.get("model_source", "echo"),
+        # T844: `null` here when the reserved demo engine is what answered.
+        "model": info_model,
+        "model_source": info_model_source,
         "provider_id": runtime_info.get("provider_id"),
         # Bounded-context stats of the last transcript assembly + configured
         # limits (null with the stub runtime, which never calls a model).
@@ -1419,12 +1431,17 @@ def _builtin_agent_row(runtime: Any, *, default: bool = False) -> dict[str, Any]
                 info = loaded
         except Exception:  # noqa: BLE001 - a broken runtime must not break the picker
             info = {}
+    model = info.get("model") or getattr(runtime, "default_model", None)
     return {
         "id": NINI_ENGINE,
         "name": "Nini",
         "transport": "core",
         "builtin": True,
-        "model": info.get("model") or getattr(runtime, "default_model", None),
+        # T844: with no provider configured the runtime's default model *is* the
+        # reserved demo engine (`echo`), which a picker would render as a model
+        # name. Report "no model" instead — `null` is the documented shape for a
+        # row that has nothing to report, and it keeps the key present.
+        "model": None if is_reserved_engine(model) else model,
         "default": default,
     }
 
