@@ -3677,11 +3677,16 @@ curl -s -H "Authorization: Bearer $TOKEN" -X POST http://127.0.0.1:4096/api/medi
 
 T1034 定下的一句话：**「目录里有的，过滤一定认」；用户要哪个就是哪个，要不到就明确报错。**
 
+> **T1049**：这句口径覆盖**两个写入口**——`POST /api/sessions` 的创建绑定与
+> `PATCH /api/sessions/{id}` 的改绑。改绑复用同一个判定函数、同一个错误码，
+> 见 51.2 的第三列。
+
 ### 51.1 唯一目录：`GET /api/agents`
 
 `GET /api/agents`（`{"default": <id>, "items": [{id, name, transport, builtin, default, ...}]}`）
 是**唯一**的 agent 目录。服务端所有「这个 id 算不算 agent」的判定都读同一份实现
-（`_agent_catalogue`）：`?agent=` 过滤、`POST /api/sessions {agent}`、`GET /api/agents/{id}/sessions`。
+（`_agent_catalogue`）：`?agent=` 过滤、`POST /api/sessions {agent}`、
+`PATCH /api/sessions/{id} {agent}`、`GET /api/agents/{id}/sessions`。
 目录与判定**不可能**各说一套 —— 只改目录不改过滤（或反之）会让客户端默认过滤落到
 core 之后把单 agent 列表清空（T840 的教训）。
 
@@ -3698,16 +3703,16 @@ core 之后把单 agent 列表清空（T840 的教训）。
 > 的别名，而是「内建 core 引擎」这个**引擎本身**。没有 core store 的 daemon 上它不可服务
 > （见 51.2 第三行），这是 T1034 推翻的旧语义（旧实现把 `agent:"nini"` 静默当成默认引擎）。
 
-### 51.2 判定表（三个判定 × 两个入口）
+### 51.2 判定表（三个判定 × 三个入口）
 
 「**可服务**」= 这个 daemon 真能把它绑定成会话：router 的每个 profile；单 adapter 的
 `agent_id`（旧配置是 `"default"`）；内建运行时（core/stub）的 `nini`。
 
-| 请求里的 id | `GET /api/sessions?agent=<id>` | `POST /api/sessions {"agent": "<id>"}` |
-| --- | --- | --- |
-| 可服务 | `200` + **该 agent 的真实集合**（`items` 与 `pinned` 同过滤） | `201` + 该 agent 的会话 |
-| 不可服务但目录里有 | `200` + **该 id 的真实集合**（这里是空集）；行里若出现，必属该 id | `422 agent_not_available`，**不写任何东西** |
-| 可服务性/目录都没有 | `404 unknown_agent` | `422 unknown_agent` |
+| 请求里的 id | `GET /api/sessions?agent=<id>` | `POST /api/sessions {"agent": "<id>"}` | `PATCH /api/sessions/{id} {"agent": "<id>"}` |
+| --- | --- | --- | --- |
+| 可服务 | `200` + **该 agent 的真实集合**（`items` 与 `pinned` 同过滤） | `201` + 该 agent 的会话 | `200` + 行改成该 agent；运行时**没有** `bind_session_agent` 时 `501 agent_switch_unsupported`（「这个 daemon 不支持改绑」） |
+| 不可服务但目录里有 | `200` + **该 id 的真实集合**（这里是空集）；行里若出现，必属该 id | `422 agent_not_available`，**不写任何东西** | `422 agent_not_available`（**与创建同一份 body，逐字相同**），**行不被修改** |
+| 可服务性/目录都没有 | `404 unknown_agent` | `422 unknown_agent` | `422 unknown_agent`，行不被修改 |
 
 两条口径的理由：
 
@@ -3719,6 +3724,13 @@ core 之后把单 agent 列表清空（T840 的教训）。
 - **单 adapter 上 `nini` 为什么不可服务**：会话只能落在 adapter 上（没有 core store）。
   旧实现把 `agent:"nini"` 映射成「不带 agent」，于是行被写成 adapter 的 id —— 客户端
   要的是 Nini，拿到的是另一个引擎。T1034 起这条路直接拒绝，不再有静默吸附。
+- **改绑为什么复用创建判定（T1049）**：PATCH 曾经先问「这个运行时有没有绑钩子」
+  （没有就 `501`），再问「这个 id 是谁」，于是同一个洞换了个动词：一个**有** binder 但
+  **没有** `transport="core"` profile 的 router 会回 `200` 并把行写成内建引擎
+  （`agent=null`、`engine="nini"`），而它后面的 store 根本不在。所以改绑走**同一个**
+  `_require_bindable_agent`、给**同一个** `agent_not_available`；`501` 只保留它本来的
+  意思——「这个 daemon 没有改绑这个操作」，与「你选的 agent 在这里不可用」是两句话，
+  客户端对它们的处理也不同（前者降级为只改新会话，后者换一个可选 agent）。
 
 `_belongs_to_agent` 同步补一条：**行里没有 `agent` 的会话属于「本 daemon 自己的 store」**，
 所以 `?agent=nini` 在内建引擎 daemon 上返回**整张列表**（那些行存的就是 `agent=NULL`），
@@ -3739,8 +3751,12 @@ engine 判据优先 —— 任何 `?agent=<id>` 都不返回它（否则「Nini 
 
 - `422 agent_not_available`：id 在目录里，但这个 daemon 没有能承载它的 store/进程
   （单 adapter 上的 `nini`；router 没有 `transport="core"` profile 时目录里那个 `nini` 行）。
+  **创建与改绑共用这一个码、这一份 body**（T1049）：客户端已经处理了 `POST` 的它，
+  就不该为 `PATCH` 再写一个分支。
 - `422 unknown_agent`：既有语义不变（目录里没有、也不可服务）。
 - `404 unknown_agent`：`?agent=` / `GET /api/agents/{id}/sessions` 的既有语义不变。
+- `501 agent_switch_unsupported`：**只**表示这个运行时没有 `bind_session_agent`
+  （它连改绑都不支持），与上面两个码不是同一个意思。
 
 ### 51.4 自检
 
@@ -3754,6 +3770,9 @@ done
 # 单 adapter 上显式要 nini：422，且没有多出一条会话
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"agent":"nini"}' $BASE/api/sessions | jq -r .code   # → agent_not_available
+# 改绑同一个 id（T1049）：同样是 422 + 同一份 body，行不变
+curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"agent":"nini"}' $BASE/api/sessions/ses_… | jq -r .code   # → agent_not_available
 ```
 
 ### 51.5 兼容矩阵
@@ -3765,3 +3784,6 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 | router（多 profile） | 无：每个 profile 照旧 200，未知 id 照旧 404 |
 | 内建引擎 daemon | `?agent=nini` 由 404 变为 200 + 整张列表（修的就是这条） |
 | 单 adapter 上的 `POST agent="nini"` | 由 `201`（吸附到 adapter）变为 `422 agent_not_available` |
+| 单 adapter 上的 `PATCH agent="nini"`（T1049） | 由 `501 agent_switch_unsupported` 变为 `422 agent_not_available`，body 与 `POST` 逐字相同 |
+| 有 binder、无 core profile 的 router 上的 `PATCH agent="nini"`（T1049） | 由 `200`（行被静默写成 `agent=null`、`engine="nini"`）变为 `422`，**行不被修改** |
+| 单 adapter 上的 `PATCH agent="<adapter 自己的 id>"` | 无：仍然 `501 agent_switch_unsupported`（确实没有改绑能力） |

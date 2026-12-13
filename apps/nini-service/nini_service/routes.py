@@ -1005,6 +1005,11 @@ async def _require_bindable_agent(runtime: Any, requested: str | None) -> None:
     — it used to answer 201 and quietly bind the session to the adapter instead
     (the client asked for Nini and got another engine). An id that is neither
     servable nor listed stays ``422 unknown_agent``.
+
+    T1049: this is **the** judgement for every write that names an agent, not
+    just create — `PATCH /api/sessions/{id} {"agent": …}` calls the same
+    function, so the rebind entry point cannot keep a variant of the hole the
+    create path closed.
     """
     explicit = (requested or "").strip()
     if not explicit or explicit == ECHO_ENGINE:
@@ -2562,6 +2567,13 @@ async def patch_session(
     * None of the three changes `updated_at` / `pinned_at` / `status` — an edit
       must never reorder `items`, invalidate a paging cursor, or move a pinned
       row.
+    * `agent` rebinds the **future** turns to that engine (T812, host-only). The
+      id must be one this daemon can really serve, judged by the **same**
+      function the create path uses (``_require_bindable_agent``, T1049): a
+      listed-but-unservable id (``nini`` with no core store behind the daemon)
+      answers ``422 agent_not_available`` and writes nothing — never the ``501``
+      that means "this daemon has no rebind hook at all", and never a 200 whose
+      row was quietly absorbed by the built-in engine.
     * A body without any field (or with all empty) is ``422 invalid_patch``.
     * Unknown session → ``404 not_found``. One `session.updated` is published per
       changed field group (a `title`+`cwd` pair still emits one; a `model`
@@ -2657,6 +2669,18 @@ async def patch_session(
         # the runtime hook so a router without `bind_session_agent` still
         # answers the documented 422 instead of a 501.
         raise _model_not_applicable(target_agent)
+    if target_agent is not None:
+        # T1049: a rebind is the create path's judgement, not a second one. The
+        # very same `_require_bindable_agent` decides here, so an id the
+        # directory lists but this daemon cannot serve (`nini` on a daemon with
+        # no core store — single adapter, or a router without a
+        # `transport="core"` profile) is `422 agent_not_available`, **before**
+        # the capability check: "the operation is unsupported" (501) and "the
+        # agent you named is not available here" (422) are different answers,
+        # and a client acts on them differently. Without this, a runtime that
+        # *does* have a binder silently wrote the row onto the built-in engine
+        # (the same absorption T1034 removed from `POST /api/sessions`).
+        await _require_bindable_agent(runtime, target_agent)
     binder = getattr(runtime, "bind_session_agent", None)
     if target_agent is not None and not callable(binder):
         raise ApiError(
