@@ -365,7 +365,11 @@ test('T665: the sweep is wired through the store, not called on the layer direct
     'utf8',
   );
   // The screen asks the store; it never reaches into `localRef` / boot itself.
-  assert.match(settings, /const \{ api, state, disconnect, evictLocalBodies \} = useStore\(\)/);
+  // T801 added `capabilities` + `actorRole` to the same destructure (pairing tab).
+  assert.match(
+    settings,
+    /const \{ api, state, disconnect, evictLocalBodies, capabilities, actorRole \} = useStore\(\)/,
+  );
   assert.doesNotMatch(settings, /from '\.\.\/local\/boot'/);
   // Interface + implementation + memo (a value the provider forgets to return
   // is `undefined` at the call site, which tsc catches — but not a stale one).

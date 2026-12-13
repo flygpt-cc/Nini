@@ -26,8 +26,8 @@ export const MESSAGES: Record<string, Entry> = {
   // T761 — 标题下的一行副标题：只描述这一页装了什么，不再复述快捷卡片
   // （左栏已删除，一个设置项只出现一次）。
   'settings.subtitle': {
-    zh: '外观、存储、连接器、导入、身份与服务',
-    en: 'Appearance, storage, connectors, import, identity and service',
+    zh: '外观、存储、连接器、导入、身份、配对与服务',
+    en: 'Appearance, storage, connectors, import, identity, pairing and service',
   },
   'settings.railAria': { zh: '设置快捷项', en: 'Settings shortcuts' },
   'settings.quick.pairing': { zh: '配对', en: 'Pairing' },
@@ -48,6 +48,8 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.tab.import': { zh: '导入', en: 'Import' },
   'settings.tab.identity': { zh: '身份', en: 'Identity' },
   'settings.tab.service': { zh: '服务', en: 'Service' },
+  // T801 — 配对管理：只在 host / admin 时出现（§49.5），member 连 tab 都不渲染。
+  'settings.tab.pairing': { zh: '配对', en: 'Pairing' },
   'settings.appearance.theme': { zh: '主题', en: 'Theme' },
   'settings.appearance.themeHint': {
     zh: '跟随系统或固定浅色 / 深色，立即生效',
@@ -187,6 +189,97 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'The file is written back empty and takes effect immediately; the agent prompt no longer includes it. This cannot be undone.',
   },
   'settings.danger.identityCleared': { zh: '已清空 {file}', en: '{file} cleared' },
+  // T801 — 配对管理（contract §49）。文案是产品承诺的一部分：
+  //   - 码 = **完整访问权限凭据**，不是只读（§49.1 码即口令）；
+  //   - 撤销按**三层**生效（T875 / §49.3）：① 已打开的通道不踢；② 断线后用
+  //     `?ct=` 重连**会被拒**（service 握手查不到活码 → `e2e_failed`），必须
+  //     重新配对；③ 要**现在**断开只有「轮换密钥」。
+  // 所以撤销文案既不能说「撤销即断开」，也不能说「已连接不受影响」——后者会让
+  // 设备在下次重连时静默死掉。
+  'settings.pairing.title': { zh: '配对管理', en: 'Pairing management' },
+  'settings.pairing.refresh': { zh: '刷新', en: 'Refresh' },
+  'settings.pairing.relay': { zh: '中继', en: 'Relay' },
+  'settings.pairing.connected': { zh: '已连接', en: 'Connected' },
+  'settings.pairing.disconnected': { zh: '可达但未连上', en: 'Reachable, not connected' },
+  'settings.pairing.disabled': { zh: '本机未启用中继', en: 'Relay is off on this machine' },
+  'settings.pairing.liveCodes': { zh: '可用码', en: 'Live codes' },
+  'settings.pairing.liveCodesValue': { zh: '{n} 张', en: '{n}' },
+  'settings.pairing.warning': {
+    zh: '配对码 = 完整访问权限凭据，不是只读：拿到码的人可以操作这台机器。',
+    en: 'A pairing code is a full access credential, not read-only: whoever holds it can act on this machine.',
+  },
+  'settings.pairing.deviceHint': {
+    zh: '本机无法知道每张码是哪台设备用的，列表只显示你填的备注。',
+    en: 'This machine cannot tell which device used a code; rows show only the label you typed.',
+  },
+  'settings.pairing.generate': { zh: '生成配对码', en: 'Create code' },
+  'settings.pairing.generated': { zh: '新配对码（只显示这一次）', en: 'New pairing code (shown once)' },
+  'settings.pairing.generatedHint': {
+    zh: '离开这一页后无法再次查看；请在另一台设备上输入。它等同于这台机器的完整访问权限。',
+    en: 'It cannot be shown again after you leave this page. Enter it on the other device. It grants full access to this machine.',
+  },
+  'settings.pairing.generatedNotice': { zh: '已生成新的配对码', en: 'New pairing code created' },
+  'settings.pairing.loading': { zh: '正在读取配对码…', en: 'Loading pairings…' },
+  'settings.pairing.empty': { zh: '还没有可用的配对码', en: 'No live pairing codes' },
+  'settings.pairing.emptyHint': {
+    zh: '生成一张码，在另一台设备上输入即可连接。',
+    en: 'Create one and enter it on another device to connect.',
+  },
+  'settings.pairing.defaultLabel': { zh: '访客', en: 'Guest' },
+  'settings.pairing.created': { zh: '生成于 {when}', en: 'Created {when}' },
+  'settings.pairing.expires': { zh: '{when} 过期', en: 'expires {when}' },
+  'settings.pairing.neverExpires': { zh: '永不过期', en: 'Never expires' },
+  'settings.pairing.revoked': { zh: '已撤销', en: 'Revoked' },
+  'settings.pairing.revoke': { zh: '撤销', en: 'Revoke' },
+  'settings.pairing.revokeTitle': { zh: '撤销「{label}」？', en: 'Revoke “{label}”?' },
+  'settings.pairing.revokeMessage': {
+    zh: '这张码不能再用于任何新的握手（断线后的重连也算）；已经打开的会话不会立刻断开，但该设备下次连上时需要重新配对。',
+    en: 'This code can no longer complete any new handshake, including a reconnect after a drop. Open sessions are not dropped right away, but that device must pair again the next time it connects.',
+  },
+  'settings.pairing.revokedNotice': { zh: '已撤销这张码', en: 'Code revoked' },
+  'settings.pairing.rename': { zh: '改名', en: 'Rename' },
+  'settings.pairing.renameLabel': { zh: '备注名', en: 'Label' },
+  'settings.pairing.save': { zh: '保存', en: 'Save' },
+  'settings.pairing.cancel': { zh: '取消', en: 'Cancel' },
+  'settings.pairing.renamed': { zh: '已改名', en: 'Renamed' },
+  'settings.pairing.danger': { zh: '危险操作', en: 'Danger zone' },
+  'settings.pairing.dangerHint': {
+    zh: '以下操作影响所有已配对设备，均需二次确认',
+    en: 'These affect every paired device and each asks for confirmation',
+  },
+  'settings.pairing.revokeAll': { zh: '全部撤销', en: 'Revoke all' },
+  'settings.pairing.revokeAllTitle': { zh: '撤销全部配对码？', en: 'Revoke every pairing code?' },
+  'settings.pairing.revokeAllMessage': {
+    zh: '所有未撤销的码立刻失效，无法再建立新连接；已经打开的会话不会立刻断开，但断线重连会失败、需要重新配对。想现在断开所有设备，请用「轮换密钥」。',
+    en: 'Every live code stops working at once and cannot open a new connection. Open sessions are not dropped right away, but a dropped device cannot reconnect and must pair again. To drop every device now, use “Rotate key”.',
+  },
+  'settings.pairing.revokeAllDone': { zh: '已撤销 {n} 张码', en: 'Revoked {n} codes' },
+  'settings.pairing.rotate': { zh: '轮换密钥', en: 'Rotate key' },
+  'settings.pairing.rotateTitle': { zh: '轮换机器密钥？', en: 'Rotate the machine key?' },
+  'settings.pairing.rotateMessage': {
+    zh: '本机立刻以新密钥重连中继：所有已连接的设备会断开，中继令牌随之失效，需要重新配对；配对码列表本身不受影响。',
+    en: 'This machine reconnects to the relay with a new key immediately: every connected device is dropped and its relay token stops working, so devices must pair again. The code list itself is unaffected.',
+  },
+  'settings.pairing.rotated': { zh: '密钥已轮换，中继正在重连', en: 'Key rotated; the relay is reconnecting' },
+  'settings.pairing.needAdmin': {
+    zh: '需要管理员权限：当前账号不能管理配对',
+    en: 'Admin required: this account cannot manage pairings',
+  },
+  'settings.pairing.relayOffline': {
+    zh: '中继不可达：请检查这台机器的中继配置或网络',
+    en: 'Relay unreachable: check this machine’s relay config or network',
+  },
+  'settings.pairing.relayError': {
+    zh: '中继拒绝了这次操作，请稍后重试',
+    en: 'The relay refused this action; try again later',
+  },
+  'settings.pairing.conflict': { zh: '状态冲突，请刷新后重试', en: 'State conflict; refresh and try again' },
+  'settings.pairing.network': {
+    zh: '网络中断：没能连上这台机器',
+    en: 'Network interrupted: could not reach this machine',
+  },
+  'settings.pairing.unknown': { zh: '操作失败，请重试', en: 'Failed; try again' },
+  'settings.pairing.failed': { zh: '服务没有返回配对码', en: 'The service returned no pairing code' },
   // T757 — 关于：这一行回答「装的是哪一次的包」。它和 daemon 版本（hello.version，
   // 另一端软件的版本）必须分行显示，不能合成一个数字。
   'settings.about.title': { zh: '关于', en: 'About' },

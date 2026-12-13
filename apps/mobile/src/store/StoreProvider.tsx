@@ -472,6 +472,12 @@ export interface StoreValue {
   providerId: string | null;
   /** Capability names advertised by `GET /api/info` (`null` until it answers). */
   capabilities: string[] | null;
+  /**
+   * T801 / contract §49.5: **this caller's** role from `/api/info.actor_role`
+   * (`host` / `admin` / `member`), or `null` when an older daemon omits it.
+   * The settings page gates the pairing tab on it — a `member` gets no tab.
+   */
+  actorRole: string | null;
   /** `sessions.pin` is advertised: the action sheet offers 置顶 / 取消置顶. */
   canPin: boolean;
   /** `sessions.rename` is advertised: the action sheet offers 重命名. */
@@ -822,6 +828,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [modelSource, setModelSource] = useState('echo');
   const [providerId, setProviderId] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<string[] | null>(null);
+  // T801 — `/api/info.actor_role`; `null` until it answers (or on an old daemon,
+  // which hides the pairing tab: §49.5 says an absent role is not host/admin).
+  const [actorRole, setActorRole] = useState<string | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [providersError, setProvidersError] = useState<string | undefined>(undefined);
   // ADR-0006: `null` until a multi-agent daemon answers `/api/agents`.
@@ -1652,6 +1661,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setModelSource('echo');
     setProviderId(null);
     setCapabilities(null);
+    setActorRole(null);
     setProviders(null);
     setProvidersError(undefined);
     setAgents(null);
@@ -1742,6 +1752,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
           ? info.capabilities.filter((item): item is string => typeof item === 'string')
           : [];
         setCapabilities(capabilities);
+        // T801 / §49.5: the pairing tab needs this caller's own role, not the
+        // daemon's capability list (both halves are required).
+        setActorRole(typeof info.actor_role === 'string' ? info.actor_role : null);
         // `service.restart`: keep the daemon's own report of a failed restart
         // (written by the helper) so opening the sheet can warn + print the
         // recovery command even before the user asks for anything.
@@ -1785,6 +1798,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // Keep echo (the connection bar still explains the state).
         capabilitiesRef.current = null;
         setCapabilities(null);
+        setActorRole(null);
       }
     },
     [applyRestart, loadAgents, loadFavorites, loadJobs, refreshQuestions],
@@ -3965,6 +3979,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       modelSource,
       providerId,
       capabilities,
+      actorRole,
       canPin: hasPinCapability(capabilities),
       canRename: hasRenameCapability(capabilities),
       canSwitchModel: hasModelCapability(capabilities),
@@ -4062,6 +4077,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       modelSource,
       providerId,
       capabilities,
+      actorRole,
       restart,
       startRestart,
       favorites,
