@@ -188,6 +188,18 @@ def _guest_gate(
     if path == "/api/guest" or path.startswith("/api/guest/"):
         gp.record_denial(state, actor, "guest.policy", gp.DENY, method=method, path=path)
         return _forbidden(frame_id, "guest.policy", "host_only")
+    if gp.is_admin_only(method, path):
+        # T799: `/api/relay/pair*` + `rotate-key` admit on **role alone**
+        # (`is_super_admin`), not on `pairing.manage`. `handle_rpc` re-resolved
+        # this actor's role from the guest table on this very call, so a guest
+        # that was demoted a second ago is refused here — no reconnect, no cache.
+        # An admin passes *instead of* the capability check: the card's rule is
+        # "super admin", and layering a second allow-bit on top would make the
+        # role answer unreachable.
+        if gp.is_super_admin(actor):
+            return None
+        gp.record_denial(state, actor, None, gp.DENY, method=method, path=path)
+        return _forbidden(frame_id, None, "admin_required", code="admin_required")
     required = gp.required_capabilities(method, path, _json_object(body))
     if required is None:
         # Allow-list semantics: an unlisted /api/** path is a deny, never a
@@ -213,9 +225,15 @@ def _json_object(body: bytes) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _forbidden(frame_id: str | None, capability: str | None, reason: str) -> dict[str, Any]:
+def _forbidden(
+    frame_id: str | None,
+    capability: str | None,
+    reason: str,
+    *,
+    code: str = "guest_forbidden",
+) -> dict[str, Any]:
     body: dict[str, Any] = {
-        "code": "guest_forbidden",
+        "code": code,
         "capability": capability,
         "reason": reason,
     }
@@ -224,6 +242,9 @@ def _forbidden(frame_id: str | None, capability: str | None, reason: str) -> dic
     message = GUEST_REFUSAL_MESSAGES.get(capability or "")
     if message and reason == "deny":
         body["message"] = message
+    if reason == "admin_required":
+        # T799: the client hides the pairing entry when it reads this.
+        body["message"] = "只有主机或管理员可以管理配对"
     return _result(frame_id, 403, body)
 
 

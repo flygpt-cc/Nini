@@ -56,24 +56,41 @@ def test_a_guest_prompt_and_the_session_detail_over_http(workspace: Path, tmp_pa
         assert page["items"][0]["author"] == {"kind": "host"}
 
         pairings = client.get("/api/relay/pairings").json()
-        assert pairings == {"items": []}, "a fresh daemon remembers no codes"
+        assert pairings["pairings"] == [], "a fresh daemon remembers no codes"
+        assert pairings["capability"] == {"device_names": False}
         assert "sha256" not in str(pairings).lower()
 
 
-def test_a_renamed_pairing_keeps_the_digest_out_of_the_roster(
+def test_a_renamed_pairing_keeps_the_plaintext_out_of_the_roster(
     workspace: Path, tmp_path: Path
 ) -> None:
+    """T799: the roster names a code by digest for the host; never its plaintext.
+
+    Before T799 the answer carried no digest at all, because every caller of it
+    was a client that only needed a label. The pairing-admin surface has to let
+    the host revoke **one** code, so `id` is now the digest — and the invariant
+    that still holds, unchanged, is that the code itself never appears.
+    """
     app = _app(workspace, tmp_path / "home")
     with TestClient(app) as client:
         client.headers["Authorization"] = f"Bearer {app.state.token}"
         entry = app.state.relay.pairing.add(CODE, label="访客 甲")
-        listed = client.get("/api/relay/pairings").json()
-        assert listed["items"] == [{"id": entry.id, "label": "访客 甲", "expires_at": None}]
+        listed = client.get("/api/relay/pairings").json()["pairings"]
+        assert [(row["id"], row["label"], row["expires_at"]) for row in listed] == [
+            (code_sha256(CODE), "访客 甲", None)
+        ]
+        assert listed[0]["pairing_id"] == entry.id
         renamed = client.patch(f"/api/relay/pairings/{entry.id}", json={"label": "乙"}).json()
         assert renamed["pairing"]["label"] == "乙"
+        # The uuid still addresses the row for a rename, and the digest for a
+        # revoke: one row, two spellings (`_pairing_of`).
+        renamed_by_id = client.patch(
+            f"/api/relay/pairings/{code_sha256(CODE)}", json={"label": "丙"}
+        ).json()
+        assert renamed_by_id["pairing"]["label"] == "丙"
         body = client.get("/api/relay/pairings").text
-        assert code_sha256(CODE) not in body
-        assert "sha256" not in body.lower()
+        assert CODE.replace("-", "") not in body
+        assert CODE not in body
 
 
 def test_a_replayed_prompt_does_not_duplicate_the_message(workspace: Path, tmp_path: Path) -> None:

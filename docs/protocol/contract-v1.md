@@ -265,8 +265,8 @@ FileDiff { path, diff }
 ```
 - 启动时若 `enabled`，service 主动连 relay（指数退避 1/2/4/8/16/30s，永不放弃）。
 - 新增端点：
-  - `POST /api/relay/pair` → `{code, expires_at, relay_url, machine_id}`（调用 relay 的 `POST /v1/pairing`；未连接时 503 `relay_offline`）
-  - `GET /api/relay/status` → `{enabled, connected, relay_url, machine_id, paired_clients}`
+  - `POST /api/relay/pair` → `{code, id, created_at, expires_at, relay_url, machine_id, single_use}`（调用 relay 的 `POST /v1/pairing/register`，只登记摘要；未连接时 503 `relay_offline`。`id` / `created_at` 是 §49.1 的增量字段）
+  - `GET /api/relay/status` → `{enabled, connected, relay_url, machine_id, paired_clients, pairings}`（`pairings` 是 §49.2 的增量计数）
 - 收到 relay `open` → 建一个虚拟 WS 会话，喂给与 `/ws` **同一套**处理逻辑（事件补发、ping、RPC）。
 - 客户端断开 → 关闭虚拟会话并释放订阅。
 
@@ -2578,10 +2578,13 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
   共用），重启后从 `guest_users.codes`（v15，§43.9.1）读回；T816 之前写在
   `pairing.json` 里的记录在首次加载时迁入并补发一次 `id`，不会每次启动换一个身份。
 - `label`：显示名，默认 `访客`，trim / 单行 / ≤64 字符；`PATCH /api/relay/pairings/{id}`
-  改名（host-only）。
+  改名（host-only，可写 uuid 或 §49.2 的 `code_id`）。
 - `as_json()` 是**对外投影**：`{id, label, expires_at}`，不含 `code_sha256`、`machine_id`、
   `client_token_hash`（都是凭证或摘要）。旧磁盘记录另走 `to_record()`（迁移仍产出这个形状），
   存储行则走 `to_column()`（数组元素，见 §43.9.1）。
+- **例外（T799 / §49.2）**：配对管理端点 `GET /api/relay/pairings` 是 **admin 级**（host 或
+  `role=admin` 的访客），它把一张码命名为 `id = code_id`，因为撤销**一张**码必须能寻址它。
+  `as_json()` 与所有访客可见载荷的规则不变；`participants[].id` 仍是 uuid。
 
 ### 44.3 写入与出口
 
@@ -2597,8 +2600,11 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
 - `GET /api/sessions/{id}` 追加 `participants: [{id, label, at}]`（空则整个 key 省略）：
   按 `pairing_id` 去重，`at` = 首次出现，`label` = 该 pairing 最近一次快照；host 不是
   participant（它是 owner）。跨会话可见性仍由 §43 / T803 的行级规则决定。
-- 摘要绝不下发：`GET /api/relay/pairings` 只回 `as_json()`；任何 REST/事件响应体里
+- 摘要绝不下发：`GET /api/relay/pairings` 在 T816 之前只回 `as_json()`；任何 REST/事件响应体里
   不出现 `code_sha256` / `sha256` / `machine_id` / `client_token_hash`。
+  **T799 修订（§49.2）**：`GET /api/relay/pairings` 现在是配对管理端点，按 `code_id` 命名一张码
+  （admin 级，见 §49.4），并带 `machine_id`；这条「不出现摘要」的规则从此只约束**访客可见载荷**
+  与 `/api/info`（§48.3），不再约束该端点。消息正文 / `participants` / 事件流仍然干净。
 
 ### 44.4 兼容性
 
@@ -2941,6 +2947,7 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 - **不泄漏**：`effective` 只含**能力位名**与一个档位词。任何情况下都不得出现：
   其它 pairing 的 `id` / `label` / `code_id`（digest）/ 用户名，也包括调用者自己的
   `code_id`（§43.1：digest 是凭证）。响应体里出现 `code_id` 视为契约违约。
+  （`/api/info` 专属约束；配对管理端点 `GET /api/relay/pairings` 按 §49.2 另有规定。）
 - **不替代鉴权**：`effective` 是**提示**，不是门禁。真正的判定仍是
   `rpc._guest_gate` + `guest_policy.ROUTE_RULES`（`/api/policy/**` 与 `/api/guest/**`
   对访客仍然一律 `403 guest_forbidden / reason=host_only`，`admin` 角色的访客也一样）。
@@ -2974,3 +2981,199 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/info | jq '.
 - 给码 X 开 `sessions.create` 后，X 的 `effective.capabilities` 含该位，别的码不含；
 - 改用户模板后**不重连**，下一次 `/api/info` 即反映；
 - 响应体 `grep` 不到任何 `code_id` / `label` / 其它 pairing 的 `id`。
+
+## 49. 配对管理 API 与超级管理员闸门（`relay.pairings`，增量，向后兼容）
+
+T816 / §44 给了配对码一个显示名，T824 / §43.9 把码与人搬进了库（`guest_users.codes`，
+schema v15）。但**管理**一个码的动作一直缺三样东西：生成时不知道它是谁（没有 id /
+出生时间）、列表里没有身份（拿不到 `code_id`，撤不掉单独一张码）、以及「谁能管」这条
+线从来没写过（`/api/relay/**` 只按 `pairing.manage` 能力位，一个被授予该位的访客即可
+轮换机器密钥、踢掉所有已连接客户端）。
+
+本节补齐这三样，**不新增数据表、不改变任何现有字段的含义**：
+
+- 生成端点**只加字段**（49.1）；
+- 新增列表 / 撤销 / 全撤销三个动作，并给 `status` 补计数（49.2）；
+- 写清「撤销码 ≠ 踢人」与「本机不知道设备名」两条语义（49.3）；
+- 五个端点的准入统一为 `is_super_admin(actor)`，错误码 `admin_required`（49.4）；
+- 能力位 `relay.pairings` 与客户端的降级方式（49.5）。
+
+### 49.1 生成端点：只加 `id` 与 `created_at`
+
+`POST /api/relay/pair` 响应（§16 的字段一个不少）：
+
+```jsonc
+{
+  "code": "AB12C-DE34F",             // 明文，见下方不变量
+  "id": "1pTa2rYTWd5...",            // = code_id = base64url(sha256(canonical_code))
+  "created_at": "2026-12-13T06:09:54Z",
+  "expires_at": "2026-12-13T07:09:54Z",  // 可为 null
+  "relay_url": "wss://relay.example/v1/agent",
+  "machine_id": "mac-1",
+  "single_use": false
+}
+```
+
+- `id` 与 §43.1 的 `code_id`、`DELETE /api/relay/pairings/{id}` 的 `{id}` 是**同一个字符串**：
+  `base64url(sha256(utf8(canonical_code)))`，无 padding。
+- `created_at` 是 ISO8601 秒精度（`…Z`），来自 `guest_users.codes[].created_at`。
+- **不变量（T799 的硬约束，三条都有测试）**：
+  1. 明文配对码**只在这一个响应里出现**：既不落库（库里只有 `code_id` 摘要），也不写
+     日志，也不进事件流；
+  2. 中继只收到摘要（`code_hash`），明文从不上线；
+  3. 此后的任何响应（`/api/relay/pairings` / `/api/relay/status` / `/api/info`）都不含明文。
+
+### 49.2 列表 / 撤销 / 全撤销
+
+#### `GET /api/relay/pairings`
+
+```jsonc
+{
+  "enabled": true,                       // relay 是否配置启用
+  "connected": true,                     // 当前是否连着中继
+  "relay_url": "wss://relay.example/v1/agent",
+  "machine_id": "mac-1",
+  "paired_clients": 2,                   // 当前打开的 channel 数
+  "pairings": [
+    { "id": "<code_id>", "pairing_id": "<uuid>", "label": "iPhone",
+      "created_at": "...", "expires_at": null, "revoked_at": null,
+      "user_id": "<guest_users.id>", "user_name": "Jerry" }
+  ],
+  "capability": { "device_names": false }
+}
+```
+
+- **顺序**：未撤销按 `expires_at` 升序（`null` 永不过期的排在这些之后），**已撤销排在其后**
+  （已撤销组内同样按到期升序）。顺序是一份契约，不是一个实现的副作用。
+- **`revoked_at` 不为空的行仍然出现**：撤销是时间戳，不是删除；历史与归因都靠这一行。
+- **`enabled=false` / `connected=false` 仍是 `200`**：relay 关掉或掉线是**状态**，不是错误。
+  `503` 会让客户端把「这台机器现在不能配对」渲染成「没有配对」，那是两件事。
+- **`id` 是摘要**（§44.2 的例外，只对本端点成立）：主机要用它撤掉**一张**码。`pairing_id`
+  是稳定 uuid（`PATCH` 改名、`participants[].id` 都指向它）。两个都可作为下方 `/pairings/{id}`
+  的寻址键，同一个 resolver。
+- **不返回任何可反推明文码的东西**：`id` 是 sha256 摘要（反推是 2^50 暴力），`label` 是主机
+  自己打的字，时间是秒。响应体里不出现明文码、`client_token_hash`。
+
+#### `DELETE /api/relay/pairings/{id}`
+
+- 写 `revoked_at`，返回 `{"revoked": true, "pairing": {…该行…}}`。
+- **幂等**：同一张码再撤一次仍返回 `revoked: true`，且 `revoked_at` **保持第一次的值**
+  （「凭证什么时候死的」是历史，不是最近一次调用时间）。
+- **不存在**：`200 {"revoked": false, "id": "<原样回显>"}`，**不报 404**。
+  「这张码已经没有用了」这句话在它从来没存在过时同样成立。
+- 接受 `id`（`code_id`）或 `pairing_id`（uuid）。
+
+#### `POST /api/relay/pairings/revoke-all`
+
+- 一次事务内撤销**所有用户的所有码**，返回 `{"revoked": <本次撤掉的张数>, "pairings": [...]}`。
+- 重复调用返回 `{"revoked": 0, "pairings": []}`：已经死掉的码不再记一次死亡时间。
+
+#### `GET /api/relay/status`
+
+- 增量字段 `pairings`：**当前可用**的码张数（启用用户 + 未撤销 + 未过期 + 本机 `machine_id`）。
+  已撤销的码是历史，不计入。
+
+### 49.3 语义：撤销 ≠ 踢人；本机不知道设备名
+
+这两条不是实现细节，是客户端文案与产品承诺的依据。
+
+1. **撤销一张码 = 该码不能再用于新的握手**。它会立刻从
+   `guest_policy` / `e2e.server_handshake` 的白名单（`PairingStore.digests()`）里消失，
+   用该码派生密钥的客户端会收到 `e2e_failed`。
+2. **已经连上的客户端不会被踢**。它们持有**中继签发的 `client_token`**，后续用
+   `?ct=<token>` 重连时中继直接路由到本机，**不查、也不消费配对码**（§47.2 第 3 条）。
+   本机没有那条连接的关闭句柄，也不尝试去关。测试用真握手证明：
+   `test_a_revoked_code_cannot_open_a_new_channel_but_does_not_kill_an_open_one`。
+3. **要踢所有人只有一条路**：`POST /api/relay/rotate-key`（§19）。它换掉机器密钥、通知
+   中继并重拨，旧链路（含所有 token）随之失效。界面上「撤销单个」和「断开所有」是两个
+   动作，文案不得混用。
+4. **本机不知道每个码是哪台设备用的**：中继签发的 token 是不透明的，握手只证明「持有某个
+   码的摘要」，不告诉本机型号、平台或客户端名。因此列表里**没有**「设备名」字段，
+   只有主机自己填的 `label`；`capability.device_names: false` 就是告诉客户端
+   「不要去找设备名，也不要用猜的填一个」。**不许编。**
+
+### 49.4 超级管理员闸门：`admin_required`
+
+下列端点的准入是 **`guest_policy.is_super_admin(actor) == True`**，且这是**唯一**判据
+（唯一实现来自 T824 / §43.9.6，路由不得各自判 `actor["kind"] == "host"`）：
+
+```
+POST   /api/relay/pair
+GET    /api/relay/pairings
+DELETE /api/relay/pairings/{id}
+POST   /api/relay/pairings/revoke-all
+POST   /api/relay/rotate-key
+```
+
+- `is_super_admin`：**主机恒真**；访客当且仅当其码所属用户在 `guest_users.role` 上写着
+  `admin` 时为真。
+- 拒绝形状（REST 与 RPC 同码）：
+
+```jsonc
+// HTTP 403
+{"code": "admin_required", "message": "only the host or an admin guest may manage pairings",
+ "capability": null, "reason": "admin_required"}
+// rpc.result
+{"type":"rpc.result","id":"…","status":403,
+ "body":{"code":"admin_required","capability":null,"reason":"admin_required","message":"只有主机或管理员可以管理配对"}}
+```
+
+#### `admin_required` 与 `host_only` 的区别（契约原文，勿混用）
+
+> **`host_only`** = 只有本机主人可用：没有任何角色能把它放宽（例：`/api/policy/**`、
+> `/api/guest/**`，它们改的是授权本身，一个能改自己权限的访客等于一步提权）。
+> **`admin_required`** = 本机主人 **或** `role == 'admin'` 的访客可用：判据是**角色**，
+> 不是路径，因此满足条件的访客**能通过**。
+> 客户端读到 `host_only` 可以把入口永久隐藏；读到 `admin_required` 只能说「需要管理员」，
+> 对 host / admin 仍然照常渲染。
+
+（`rpc.py` 里对 `/api/policy/**` 的「按路径一刀切」**不是**本节的实现：那条规则对
+所有访客都 deny，与角色无关，也不能回答「谁是 admin」。）
+
+#### 降级立刻生效
+
+`resolve_actor` **每次调用**都从 `guest_users` 现读角色（不缓存、不按连接缓存），并随
+`handle_rpc` 的每一帧重新解析；REST 门禁在路由里再解析一次。因此：
+
+- 用户被降级（`admin` → `member`）后，**已连接**的会话**下一次** `/api/relay/*` 即 `403
+  admin_required`，不需要重连、不需要等 token 过期；
+- 晋升同样立刻生效（对称）；
+- 被 `enabled=false` 的用户或已撤销的码，角色一律按 `member` 处理（fail closed，§43.9.3）。
+
+### 49.5 能力位与客户端降级
+
+- `/api/info.capabilities` 新增 `relay.pairings`（daemon 功能位，对所有调用者相同）。
+- **客户端判定顺序**：有 `relay.pairings` **且** `/api/info.actor_role ∈ {host, admin}`
+  ⇒ 渲染配对管理入口；否则**整段不渲染**（不要渲染成禁用按钮，也不要显示空列表）。
+- 老 daemon（无 `relay.pairings`）：不渲染。老的 `POST /api/relay/pair` 也**没有**本节的
+  闸门，把入口渲染出来会让一个 `member` 直接轮换机器密钥。
+- 已经有 `relay` / `relay.rotate_key` 位的客户端**不能**据此推断本节存在：那两个位在
+  T799 之前就有了，且当时的 `rotate-key` 只受 `pairing.manage` 管。
+
+### 49.6 自检（QA 可直接抄）
+
+```bash
+# 1) 生成：id 必须是 code 的 sha256 摘要，且有 created_at
+body=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" -d '{}' \
+  http://127.0.0.1:4096/api/relay/pair)
+echo "$body" | jq '{id, created_at, code}'
+python - <<'PY' "$body"
+import sys, json
+from nini_service.pairing import pairing_code_hash
+b = json.loads(sys.argv[1]); assert b["id"] == pairing_code_hash(b["code"].replace("-",""))
+PY
+# 2) 库里只有摘要、没有明文（把码换成上一步的 code）
+sqlite3 ~/.nini/nini.db "select codes from guest_users" | grep -v 'AB12CDE34F'
+
+# 3) 列表：关掉 relay 也是 200
+NINI_RELAY_ENABLED=0 nini-service & sleep 1
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/relay/pairings | jq '{enabled,connected,capability}'
+
+# 4) 撤销幂等
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/relay/pairings/$ID | jq .revoked
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/relay/pairings/does-not-exist | jq .revoked  # false
+```
+
+- `member` 访客调上面任一写动作 → `403 admin_required`；
+- 把某个访客的用户 `role` 改成 `admin` → **不重连**，下一次即 200；
+- 把它改回 `member` → **不重连**，下一次即 403。

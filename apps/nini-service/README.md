@@ -44,9 +44,9 @@ is re-read when it changes, so a rotated token takes effect without a restart.
 | PUT    | `/api/files/content`          | `{path,content,expected_hash?}`   | `{path,hash,size,created}`                                         |
 | GET    | `/api/files/diff`             | `path=`                           | `{path,diff,is_git}`                                               |
 | POST   | `/api/pty`                    | `{cwd?,cols,rows}`                | `{pty_id,pid,cwd,cols,rows}`                                       |
-| POST   | `/api/relay/pair`             | `{ttl?, single_use?}`             | `{code,expires_at,relay_url,machine_id,single_use}`                |
+| POST   | `/api/relay/pair`             | `{ttl?, single_use?}`             | `{code,id,created_at,expires_at,relay_url,machine_id,single_use}`   |
 | POST   | `/api/relay/rotate-key`       | –                                 | `{machine_key, rotated_at}`                                        |
-| GET    | `/api/relay/status`           | –                                 | `{enabled,connected,relay_url,machine_id,paired_clients,source,default_url}` |
+| GET    | `/api/relay/status`           | –                                 | `{enabled,connected,relay_url,machine_id,paired_clients,pairings,source,default_url}` |
 | WS     | `/api/pty/{id}`               | –                                 | text = bytes, JSON = control                                       |
 | WS     | `/ws`                         | `since=<seq>&token=`              | event stream                                                       |
 
@@ -175,8 +175,22 @@ The daemon dials **out** to `nini-relay`, so users behind NAT are reachable.
   by the old one), persists the new key to `~/.nini/machine.json` (0600) and
   redials; a refused rotation leaves the old key in place so access is never lost.
 - `GET /api/relay/status` reports
-  `{enabled,connected,relay_url,machine_id,paired_clients,source,default_url}`
-  (`source` = `default|env|file|off`) and `/api/info` embeds the same block.
+  `{enabled,connected,relay_url,machine_id,paired_clients,pairings,source,default_url}`
+  (`source` = `default|env|file|off`, `pairings` = how many codes work right
+  now) and `/api/info` embeds the same block.
+- **Pairing administration (contract §49, T799)**: `GET /api/relay/pairings`
+  lists every code (`id` = digest, `pairing_id` = stable uuid, `label`,
+  `created_at`/`expires_at`/`revoked_at`, the owning user) ordered by expiry
+  with revoked rows last; `DELETE /api/relay/pairings/{id}` stamps
+  `revoked_at` (idempotent, `{revoked:false}` for an unknown id) and
+  `POST /api/relay/pairings/revoke-all` kills them all in one transaction.
+  Revoking stops a **new** handshake only: a client that already holds a relay
+  token keeps its channel — `rotate-key` is the one "kick everyone". The daemon
+  never learns a device name, so the roster has none. All five pairing-admin
+  endpoints (pair / list / delete / revoke-all / rotate-key) admit on
+  `guest_policy.is_super_admin(actor)` and answer `403 admin_required` to a
+  `member`; `/api/info.capabilities` carries `relay.pairings` so a client can
+  hide the entry on an older daemon.
 - Every relay `open` becomes a **virtual `/ws` session**: `relay.RelayChannel`
   implements the same four socket methods as a real websocket
   (`send_json/send_text/receive_text/close`) and `ws.serve_stream()` runs on it,

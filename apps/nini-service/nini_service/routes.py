@@ -42,6 +42,7 @@ from nini_service.models import (
     session_wire,
 )
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
+from nini_service.pairing_store import iso_utc
 from nini_service.relay import RelayError, RelayOffline
 from nini_service.restart_api import RESTART_CAPABILITY, restart_info
 from nini_service.runtime_stub import Runtime
@@ -1182,6 +1183,11 @@ async def info(request: Request) -> dict[str, Any]:
         "relay",
         "relay.pairing.hash",
         "relay.rotate_key",
+        # T799: `GET/DELETE /api/relay/pairings`, `POST …/revoke-all` and the
+        # `pair`/`rotate-key` admin gate exist. A client without this bit must
+        # render **no** pairing-management entry at all (an older daemon would
+        # answer 404/405 and, worse, would not gate on `admin_required`).
+        "relay.pairings",
         # Contract §43: `GET/PUT /api/policy/guest` — the host-only capability
         # policy for relayed clients (plus the denial audit).
         "guest.policy",
@@ -3701,6 +3707,39 @@ async def kill_shell_job(request: Request, job_id: str) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------- relay
+# T799 (contract §49): every endpoint below that changes pairing state admits on
+# `guest_policy.is_super_admin(actor)` **and nothing else** — the owner always
+# passes, a paired visitor passes only while the user holding their code carries
+# `role == "admin"`. One implementation of that question exists (§43.9.6); these
+# routes must not re-derive it from `actor["kind"]`, a header, or a peer address.
+#
+# The refusal is `403 admin_required`, which is **not** `host_only`:
+#   host_only      — only the machine owner; no role exists that widens it.
+#   admin_required — the owner **or** a guest whose user role is `admin`.
+# `resolve_actor` re-reads the role on every call, so a demotion takes effect on
+# the caller's next request; an open channel is not exempt (test:
+# `test_a_demoted_admin_loses_pairing_admin_on_the_next_call`).
+def _require_pairing_admin(request: Request) -> dict[str, Any]:
+    """Raise `403 admin_required` unless this caller is a super admin (§49)."""
+    resolved = gp.resolve_actor(request.app.state, _actor_of(request))
+    if gp.is_super_admin(resolved):
+        return resolved
+    gp.record_denial(
+        request.app.state,
+        resolved,
+        None,
+        gp.DENY,
+        method=request.method,
+        path=request.url.path,
+    )
+    raise ApiError(
+        403,
+        "admin_required",
+        "only the host or an admin guest may manage pairings",
+        extra={"capability": None, "reason": "admin_required"},
+    )
+
+
 class PairIn(BaseModel):
     ttl: float | None = Field(default=None, gt=0, le=3600)
     # One code onboards CLI + web + mobile, so service-level pairing is multi-use
@@ -3711,7 +3750,13 @@ class PairIn(BaseModel):
 
 @router.post("/relay/pair")
 async def relay_pair(request: Request, body: PairIn | None = None) -> dict[str, Any]:
-    """Mint a 10-char pairing code here and register its hash with the relay (§16)."""
+    """Mint a 10-char pairing code here and register its hash with the relay (§16).
+
+    This response is the **only** place the plaintext code ever appears (§49.1):
+    the store keeps `id = base64url(sha256(canonical_code))`, the relay is told
+    the same digest, and no log line or event carries the code.
+    """
+    _require_pairing_admin(request)
     payload = body or PairIn()
     relay = request.app.state.relay
     try:
@@ -3725,6 +3770,7 @@ async def relay_pair(request: Request, body: PairIn | None = None) -> dict[str, 
 @router.post("/relay/rotate-key")
 async def relay_rotate_key(request: Request) -> dict[str, Any]:
     """Rotate the machine key, persist it and redial the relay (contract §19)."""
+    _require_pairing_admin(request)
     relay = request.app.state.relay
     try:
         return await relay.rotate_key()
@@ -3736,6 +3782,7 @@ async def relay_rotate_key(request: Request) -> dict[str, Any]:
 
 @router.get("/relay/status")
 async def relay_status(request: Request) -> dict[str, Any]:
+    """Reachability + how many codes are live (`pairings`, T799). Never a code."""
     return request.app.state.relay.status()
 
 
@@ -3743,29 +3790,139 @@ class PairingLabelIn(BaseModel):
     label: str | None = Field(default=None, max_length=64)
 
 
+def _pairing_row(entry: Any, users: dict[str, str]) -> dict[str, Any]:
+    """One roster row (§49.2).
+
+    `id` is the `code_id` (a digest): it names the code for `DELETE`, which is
+    the one thing a roster must be able to do. `pairing_id` is the stable uuid a
+    message author and `PATCH` address. There is **no** device name: this daemon
+    never learns which device used a code (the relay token is opaque), so the
+    only honest label is the one the host typed.
+    """
+    return {
+        "id": entry.code_sha256,
+        "pairing_id": entry.id,
+        "label": entry.label,
+        "created_at": iso_utc(entry.created_at) if entry.created_at else None,
+        "expires_at": iso_utc(entry.expires_at) if entry.expires_at is not None else None,
+        "revoked_at": iso_utc(entry.revoked_at) if entry.revoked_at is not None else None,
+        "user_id": entry.user_id or None,
+        "user_name": users.get(entry.user_id or ""),
+    }
+
+
+def _roster_order(entry: Any) -> tuple[int, int, float]:
+    """未撤销按到期升序（永不过期排最后），已撤销排其后 (§49.2)."""
+    return (
+        1 if entry.revoked_at is not None else 0,
+        1 if entry.expires_at is None else 0,
+        float(entry.expires_at) if entry.expires_at is not None else 0.0,
+    )
+
+
+def _pairing_store(request: Request) -> Any:
+    store = getattr(getattr(request.app.state, "relay", None), "pairing", None)
+    if store is None:  # pragma: no cover - the relay client always builds one
+        raise ApiError(503, "relay_offline", "the pairing store is not available")
+    return store
+
+
+def _pairing_of(store: Any, identifier: str) -> Any:
+    """Resolve `id` OR `pairing_id` to one entry, or `None`.
+
+    Both spellings are accepted because the roster names a code twice: `id`
+    (digest, what `DELETE` takes) and `pairing_id` (uuid, what `PATCH` and
+    `participants[].id` take). One resolver keeps them from drifting.
+    """
+    return store.by_id(identifier) or store.entry_for(identifier)
+
+
 @router.get("/relay/pairings")
 async def list_pairings(request: Request) -> dict[str, Any]:
-    """The codes this machine remembers, **without** their digests (T816).
+    """The pairing roster, with the code named by its digest (§49.2).
 
-    Host-only: no `ROUTE_RULES` entry exists for it, and an unmatched path is a
-    deny for a guest. Each item is `{id, label, expires_at}` — the public
-    projection of `PairingEntry.as_json`; the digest is the storage key and the
-    KDF input, and it is never part of an answer.
+    `enabled` / `connected` are **not** errors: a daemon whose relay is switched
+    off still answers `200` with `enabled=false` and the rows it remembers, so a
+    UI can render "this machine cannot pair right now" instead of an empty
+    error state (a `503` here would look like "no pairings").
+
+    Nothing in this answer lets a reader reconstruct a plaintext code: `id` is
+    sha256's digest, `label` is host-typed text, and the timestamps are seconds.
     """
-    pairing = request.app.state.relay.pairing
-    return {"items": [entry.as_json() for entry in pairing.entries()]}
+    _require_pairing_admin(request)
+    relay = request.app.state.relay
+    store = _pairing_store(request)
+    status = relay.status()
+    users = {user.id: user.name for user in store.users()}
+    rows = [_pairing_row(entry, users) for entry in sorted(store.all_codes(), key=_roster_order)]
+    return {
+        "enabled": bool(status.get("enabled")),
+        "connected": bool(status.get("connected")),
+        "relay_url": status.get("relay_url"),
+        "machine_id": status.get("machine_id"),
+        "paired_clients": int(status.get("paired_clients") or 0),
+        "pairings": rows,
+        "capability": {"device_names": False},
+    }
 
 
-@router.patch("/relay/pairings/{entry_id}")
-async def rename_pairing(
-    request: Request, entry_id: str, body: PairingLabelIn | None = None
-) -> dict[str, Any]:
-    """Rename one pairing (default 「访客」). History keeps its snapshots (T816)."""
-    label = (body.label if body is not None else None) or ""
-    entry = request.app.state.relay.pairing.set_label(entry_id, label)
+@router.delete("/relay/pairings/{identifier}")
+async def revoke_pairing(request: Request, identifier: str) -> dict[str, Any]:
+    """Revoke one code by `id` (digest) or `pairing_id` (uuid). Idempotent (§49.2).
+
+    Revocation is a timestamp on the row, not a delete: the code leaves the
+    handshake allow-list (`PairingStore.digests`) at once, while its identity
+    keeps naming the messages it already wrote. A channel that is **already
+    open** is not touched — it holds a token the relay minted, so this daemon
+    has nothing to close. `POST /api/relay/rotate-key` is the only "kick
+    everyone" (one relay identity, one link).
+    """
+    _require_pairing_admin(request)
+    store = _pairing_store(request)
+    entry = _pairing_of(store, identifier)
     if entry is None:
-        raise not_found(f"unknown pairing {entry_id}")
-    return {"pairing": entry.as_json()}
+        # Idempotent, and not a 404: "this code is not working" is already true.
+        return {"revoked": False, "id": identifier}
+    stored = store.revoke_code(entry.user_id, entry.code_sha256)
+    users = {user.id: user.name for user in store.users()}
+    return {"revoked": True, "pairing": _pairing_row(stored, users)}
+
+
+@router.post("/relay/pairings/revoke-all")
+async def revoke_all_pairings(request: Request) -> dict[str, Any]:
+    """Revoke every code of every user, in one transaction (§49.2).
+
+    `revoked` counts the codes this call killed (`0` on a repeat — the work is
+    already done), and `pairings` lists exactly those rows.
+    """
+    _require_pairing_admin(request)
+    store = _pairing_store(request)
+    revoked = store.revoke_all()
+    users = {user.id: user.name for user in store.users()}
+    return {
+        "revoked": len(revoked),
+        "pairings": [_pairing_row(entry, users) for entry in revoked],
+    }
+
+
+@router.patch("/relay/pairings/{identifier}")
+async def rename_pairing(
+    request: Request, identifier: str, body: PairingLabelIn | None = None
+) -> dict[str, Any]:
+    """Rename one pairing (default 「访客」). History keeps its snapshots (T816).
+
+    Addressable by either identifier for the same reason as `DELETE`. Renaming
+    is not revoking: the code keeps working, only the name a host sees changes.
+    """
+    label = (body.label if body is not None else None) or ""
+    store = _pairing_store(request)
+    entry = _pairing_of(store, identifier)
+    if entry is None:
+        raise not_found(f"unknown pairing {identifier}")
+    renamed = store.set_label(entry.id, label)
+    if renamed is None:  # pragma: no cover - resolved a moment ago
+        raise not_found(f"unknown pairing {identifier}")
+    return {"pairing": renamed.as_json()}
 
 
 # --------------------------------------------------------------------- imports

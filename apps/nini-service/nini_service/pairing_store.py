@@ -816,6 +816,50 @@ class PairingStore:
                 return revoked
             raise KeyError(code_id)
 
+    def revoke_all(self) -> list[PairingEntry]:
+        """Revoke **every** live code in one transaction (T799 `revoke-all`).
+
+        Returns only the codes this call actually revoked, so a second call
+        answers "nothing left" instead of re-reporting history. An already
+        revoked code keeps the timestamp it was given the first time — that
+        timestamp is the record of when the credential died.
+        """
+        now = self._now()
+        revoked: list[PairingEntry] = []
+        with self._lock, guest_db.txn(self._conn):
+            for user in self._rows_as_users():
+                if not user.codes:
+                    continue
+                codes: list[PairingEntry] = []
+                fresh: list[PairingEntry] = []
+                for entry in user.codes:
+                    if entry.revoked_at is None:
+                        entry = replace(entry, revoked_at=now)
+                        fresh.append(entry)
+                    codes.append(entry)
+                if not fresh:
+                    continue
+                self._write_codes(user, codes, now)
+                revoked.extend(fresh)
+        return revoked
+
+    def all_codes(self) -> list[PairingEntry]:
+        """Every code **of this machine**, revoked and expired ones included.
+
+        The roster's input (T799). Same `machine_id` rule as :meth:`digests`: a
+        code minted under a *previous* `machine.json` cannot open a channel, so
+        it must not appear as a pairing either. One rule, three surfaces — the
+        handshake allow-list, the roster, and `status.pairings`.
+        """
+        with self._lock:
+            out: list[PairingEntry] = []
+            for user in self._rows_as_users():
+                for entry in user.codes:
+                    if entry.machine_id and entry.machine_id != self.machine_id:
+                        continue
+                    out.append(replace(entry, user_id=user.id))
+        return out
+
     def codes(self) -> list[PairingEntry]:
         """Every code of every user, revoked and expired ones included."""
         with self._lock:

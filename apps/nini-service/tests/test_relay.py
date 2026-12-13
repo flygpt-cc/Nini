@@ -402,6 +402,8 @@ def test_status_and_pair_on_a_disabled_daemon(app, client) -> None:
         "relay_url": "wss://relay.flygpt.cc/v1/agent",
         "machine_id": app.state.relay.config.machine_id,
         "paired_clients": 0,
+        # T799: live codes this machine can hand out (none on a fresh daemon).
+        "pairings": 0,
         "source": "default",
         "default_url": True,
     }
@@ -461,6 +463,7 @@ def test_connects_after_a_failed_attempt_and_reports_status(workspace, tmp_path)
                 "relay_url": "ws://relay.test:47001/v1/agent",
                 "machine_id": "mac-test",
                 "paired_clients": 0,
+                "pairings": 0,
                 "source": "file",
                 "default_url": False,
             }
