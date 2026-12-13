@@ -9,6 +9,15 @@
  * starting point is the echo demo. The only fake part is the remote endpoint:
  * a local `/v1/models` stub answers both probes, so no request leaves the box.
  *
+ * KNOWN RED (T1099) — product bug, card
+ * `task-e2e-provider-setup-echo-provider-modelpicker-providerdialog-modelcontrolmode-hidden-52ae75`.
+ * The echo demo reports `modelControlMode: hidden`, and `ModelPicker` (the top
+ * bar's model trigger) is the **only** way into `ProviderDialog`. So in the demo
+ * there is no reachable provider setup at all, and the 顶栏模型按钮 stays empty —
+ * `A. 顶栏模型按钮有值` times out (3/3 runs). The script stays red on purpose; the
+ * fix belongs to the product (give the demo a reachable entry, or drop the dead
+ * echo copy inside ModelPicker). Do not loosen the assertion.
+ *
  * A. preset — open the model dropdown → "+ 添加模型提供商" → DeepSeek card fills
  *    name / endpoint / suggested models → point the Base URL at the stub → key →
  *    test (ok + latency + 2 models) → save → set as default → the top bar shows

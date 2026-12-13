@@ -4,6 +4,10 @@
  *
  *   node apps/web/scripts/upload.test.mjs
  *
+ * NOT the browser E2E of the same name (T1092): `e2e-upload.mjs` drives the real
+ * composer + `/api/uploads` in headless Chrome (lazy images, earlier-page
+ * paging); this file only checks the pure `src/lib/upload.ts` rules in node.
+ *
  * `src/lib/upload.ts` has no DOM imports for the parts tested here, so node's
  * type stripping loads it directly. Pinned:
  *

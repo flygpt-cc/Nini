@@ -58,6 +58,16 @@ const MEASURE = `(() => {
   const published = Number.parseFloat(
     getComputedStyle(document.documentElement).getPropertyValue('--composer-h'),
   );
+  // Narrow shells put the console above the bottom tab bar (T659), so "the gap
+  // under the card" is the page background *inside the dock*, not to the viewport
+  // edge — the 56px tab strip is neither padding nor dead space.
+  const dock = document.querySelector('.composer-dock');
+  const tabs = document.querySelector('.bottom-tabs');
+  const box = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height) };
+  };
   return {
     gap: Math.round(window.innerHeight - rect.bottom),
     bottom: Math.round(rect.bottom),
@@ -66,6 +76,10 @@ const MEASURE = `(() => {
     radius: style.borderRadius,
     published: Math.round(published * 10) / 10,
     viewport: window.innerHeight,
+    dock: box(dock),
+    tabs: tabs ? { ...box(tabs), display: getComputedStyle(tabs).display } : null,
+    /** Card → dock bottom: the breathing room the card is meant to have. */
+    gapAboveDock: dock ? Math.round(dock.getBoundingClientRect().bottom - rect.bottom) : null,
   };
 })()`;
 
@@ -160,10 +174,27 @@ const main = async () => {
       await phoneMust(`输入区渲染（${width}）`, `!!document.querySelector('.composer')`, 25000);
       await sleep(300);
       const geometry = await phone.evaluate(MEASURE);
+      // T659: the narrow shell owns a bottom tab strip that is `display:none`
+      // above 901px. The card's breathing room is measured against the dock, and
+      // the strip must account for the rest of the viewport — otherwise the 68px
+      // "gap" this test used to report is really 12px of margin plus a 56px bar
+      // nobody counted.
       runner.check(
-        `${width}px 输入区离底边 12–24px`,
-        geometry && geometry.gap >= 12 && geometry.gap <= 24,
+        `${width}px 底部 tab 条存在且贴住视口底边`,
+        geometry?.tabs?.display === 'flex' &&
+          geometry.tabs.bottom === geometry.viewport &&
+          geometry.tabs.height >= 48,
+        JSON.stringify(geometry?.tabs),
+      );
+      runner.check(
+        `${width}px 输入卡离控制台底边 12–24px（tab 条不算留白）`,
+        geometry && geometry.gapAboveDock >= 12 && geometry.gapAboveDock <= 24,
         JSON.stringify(geometry),
+      );
+      runner.check(
+        `${width}px 控制台底边正好接上 tab 条（中间没有空档）`,
+        geometry?.dock?.bottom === geometry?.tabs?.top,
+        JSON.stringify({ dock: geometry?.dock, tabs: geometry?.tabs }),
       );
       runner.check(
         `${width}px 输入区不越出视口`,
@@ -171,22 +202,75 @@ const main = async () => {
         JSON.stringify(geometry),
       );
 
+      if (width === 390) {
+        // A 34px home indicator, when this Chrome can emulate one.
+        const tabsBefore = geometry.tabs?.height ?? 0;
+        const supported = await trySafeArea(phone, { top: 0, left: 0, bottom: 34, right: 0 });
+        if (supported) {
+          // `setSafeAreaInsetsOverride` drops the device-metrics override on this
+          // Chrome build (the page falls back to a desktop window, where
+          // `.bottom-tabs` is not even mounted) — put the phone back before
+          // measuring, or the numbers describe the wrong shell.
+          await phone.send('Emulation.setDeviceMetricsOverride', {
+            width,
+            height,
+            deviceScaleFactor: 2,
+            mobile: true,
+          });
+          // A real inset change arrives with a layout/resize; nudge the
+          // listener the composer installed for exactly this case.
+          await phone.evaluate(`window.dispatchEvent(new Event('resize'))`);
+          await sleep(300);
+          const inset = await phone.evaluate(MEASURE);
+          // Two owners, one inset: the tab strip grows by the 34px (it pads
+          // itself with `env(safe-area-inset-bottom)`), and the card's own margin
+          // becomes `max(12px, inset + 8px)` — 42px — instead of pushing the
+          // console up by an unaccounted amount.
+          runner.check(
+            '390px + 34px safe-area：tab 条正好长高 34px（自己吃掉安全区）',
+            inset?.tabs?.height === tabsBefore + 34 && inset.tabs.bottom === inset.viewport,
+            JSON.stringify({ before: tabsBefore, after: inset?.tabs }),
+          );
+          runner.check(
+            '390px + 34px safe-area：输入卡底距 = max(12, 34+8)（卡自己让出安全区）',
+            inset?.gapAboveDock === Math.max(12, 34 + 8),
+            JSON.stringify(inset),
+          );
+          runner.check(
+            '390px + safe-area：--composer-h 把安全区算进去',
+            Math.abs(inset.published - (inset.height + inset.margin)) <= 1,
+            JSON.stringify(inset),
+          );
+          await shot(phone, path.join(OUT, 'phone-composer-gap-390-inset.png'));
+        } else {
+          log('· 跳过 safe-area 模拟：这个 Chrome 没有 setSafeAreaInsetsOverride');
+        }
+      }
       // Drawer: opens over the console; its last row must clear the inset.
       await phone.evaluate(`document.querySelector('.topbar-menu')?.click()`);
       await phone.waitFor(`document.querySelector('.sessions')?.classList.contains('is-open')`, 4000);
       const drawer = await phone.evaluate(`(() => {
         const el = document.querySelector('.sessions');
         const style = getComputedStyle(el);
+        const tabs = document.querySelector('.bottom-tabs');
         return {
           open: el.classList.contains('is-open'),
           paddingBottom: style.paddingBottom,
           bottom: Math.round(el.getBoundingClientRect().bottom),
           viewport: window.innerHeight,
+          tabsTop: tabs ? Math.round(tabs.getBoundingClientRect().top) : null,
         };
       })()`);
+      // The tab strip eats the home-indicator inset itself
+      // (`.bottom-tabs { padding-bottom: env(safe-area-inset-bottom) }`), so the
+      // drawer ends exactly on the strip and must NOT add an inset of its own —
+      // padding there would be double-counting it.
       runner.check(
-        `${width}px 抽屉覆盖到底边（自身 padding 兜住 safe-area）`,
-        drawer.open && drawer.bottom === drawer.viewport,
+        `${width}px 抽屉底边停在 tab 条上沿（safe-area 由 tab 条吃掉）`,
+        drawer.open &&
+          drawer.tabsTop !== null &&
+          Math.abs(drawer.bottom - drawer.tabsTop) <= 1 &&
+          drawer.paddingBottom === '0px',
         JSON.stringify(drawer),
       );
       await phone.evaluate(
@@ -201,30 +285,6 @@ const main = async () => {
 
       await shot(phone, path.join(OUT, `phone-composer-gap-${width}.png`));
 
-      if (width === 390) {
-        // A 34px home indicator, when this Chrome can emulate one.
-        const supported = await trySafeArea(phone, { top: 0, left: 0, bottom: 34, right: 0 });
-        if (supported) {
-          // A real inset change arrives with a layout/resize; nudge the
-          // listener the composer installed for exactly this case.
-          await phone.evaluate(`window.dispatchEvent(new Event('resize'))`);
-          await sleep(250);
-          const inset = await phone.evaluate(MEASURE);
-          runner.check(
-            '390px + 34px safe-area：输入区让出安全区',
-            inset && inset.gap >= 34,
-            JSON.stringify(inset),
-          );
-          runner.check(
-            '390px + safe-area：--composer-h 把安全区算进去',
-            Math.abs(inset.published - (inset.height + inset.margin)) <= 1,
-            JSON.stringify(inset),
-          );
-          await shot(phone, path.join(OUT, 'phone-composer-gap-390-inset.png'));
-        } else {
-          log('· 跳过 safe-area 模拟：这个 Chrome 没有 setSafeAreaInsetsOverride');
-        }
-      }
       await phone.send('Page.close');
     }
 

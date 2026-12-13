@@ -10,8 +10,18 @@
  * client puts on the wire:
  *
  *   A. cold open (665 sessions seeded, one with 665 messages)
- *      → exactly 1 × /api/info, 1 × /api/sessions?limit=30, 1 × snapshot?limit=50,
- *        1 × WebSocket. Nothing scales with the session/message count.
+ *      → exactly the allow-listed reads (info + sessions?limit=30 + one snapshot
+ *        page + one git probe + one file tree), 1 × WebSocket. Nothing scales
+ *        with the session/message count.
+ *
+ * KNOWN RED (T1099) — product bug, card
+ * `task-resumefromforeground-onhello-hellos-1-4-2-6e9e66`. Section F counts what
+ * a foreground resume puts on the wire. It gets **four** reads
+ * (snapshot, sessions, snapshot, sessions) where the store's own comment promises
+ * "exactly 2 reads": `resumeFromForeground` refreshes the list + the open tail,
+ * and the stream it re-attaches then fires `server.hello` → `onHello` (hellos>1)
+ * → the same two refreshes again. Script stays red on purpose; do not change
+ * `=== 2` to `<= 4`.
  *   B. opening another conversation → 1 snapshot, 0 info, 0 sessions.
  *   C. re-opening an already loaded conversation → 0 requests.
  *   D. scroll to the bottom of the session list → exactly 1 more page request.
@@ -197,6 +207,23 @@ class FakeService {
           oldest_seq: page.oldestSeq,
         });
       }
+      return true;
+    }
+    // `/api/git/probe` — one cheap `rev-parse` per conversation per connection
+    // (`useStore.probeGit`). It must answer with a **real** result here: the
+    // store only caches real answers (404 / 503 are "we learned nothing"), so a
+    // fake that 404s makes every re-open probe again and the "0 requests"
+    // checks below measure the fake's behaviour instead of the client's.
+    if (req.method === 'GET' && pathname === '/api/git/probe') {
+      const sessionId = url.searchParams.get('session') || '';
+      const session = this.sessions.find((item) => item.id === sessionId);
+      this.json(res, 200, {
+        is_git: true,
+        is_root: true,
+        root: session?.cwd ?? '/tmp/nini-hygiene',
+        branch: 'main',
+        sha: 'a1b2c3d',
+      });
       return true;
     }
     if (req.method === 'GET' && pathname === '/api/files/tree') {
@@ -387,6 +414,29 @@ function createNetworkRecorder() {
   };
 }
 
+/**
+ * Every API path a cold open may talk to, and **why** — an allow-list, so a new
+ * request cannot slip into the "cold open" count by simply existing.
+ *
+ *   /api/info       capabilities + protocol for the handshake
+ *   /api/sessions   the list's first page (limit=30, never the whole list)
+ *   /snapshot       the open conversation's newest page
+ *   /api/git/probe  one cheap `rev-parse` per conversation per connection; the
+ *                   git chip in the context bar needs it, it is cached per
+ *                   (host, session) and a failed probe is not cached
+ *   /api/files/tree the right panel's default tab is 文件, root only, depth=1
+ */
+const COLD_OPEN_PATHS = [
+  '/api/info',
+  '/api/sessions',
+  'snapshot',
+  '/api/git/probe',
+  '/api/files/tree',
+];
+
+/** Paths one *newly opened* conversation may add (snapshot + its git probe). */
+const OPEN_CONVERSATION_PATHS = ['snapshot', '/api/git/probe'];
+
 const apiCalls = (requests) =>
   requests.filter((request) => {
     const url = new URL(request.url, 'http://local');
@@ -447,12 +497,15 @@ async function runScenario({ runner, page, service, real, webBase, token }) {
         .every((call) => queryOf(call).get('limit') === String(FIRST_PAGE)),
     JSON.stringify(service.requests),
   );
+  const snapshotCalls = coldCalls.filter((call) => /\/snapshot/.test(call.url));
+  const snapshotLimit = Number(snapshotCalls[0] ? queryOf(snapshotCalls[0]).get('limit') : NaN);
   runner.check(
-    '冷启动 snapshot 只有 1 次且 limit=50（不是 665 条消息）',
-    countPath(coldCalls, /\/snapshot(\?|$)/) === 1 &&
-      coldCalls
-        .filter((call) => /\/snapshot/.test(call.url))
-        .every((call) => queryOf(call).get('limit') === '50'),
+    `冷启动 snapshot 只有 1 次且是一页（limit=${snapshotLimit}，1..200，不是 665 条消息）`,
+    snapshotCalls.length === 1 &&
+      Number.isInteger(snapshotLimit) &&
+      snapshotLimit > 0 &&
+      snapshotLimit <= 200 &&
+      snapshotLimit < MESSAGE_COUNT,
     JSON.stringify(coldPaths),
   );
   runner.check(
@@ -477,14 +530,21 @@ async function runScenario({ runner, page, service, real, webBase, token }) {
     JSON.stringify(coldPaths),
   );
   runner.check(
-    '冷启动 API 总数 ≤ 4（info + sessions + snapshot + 默认打开的文件面板）',
-    coldCalls.length <= 4,
+    `冷启动只碰白名单里的路径（${COLD_OPEN_PATHS.join(' + ')}），一条不多`,
+    coldCalls.length === COLD_OPEN_PATHS.length &&
+      COLD_OPEN_PATHS.every(
+        (pattern) =>
+          countPath(
+            coldCalls,
+            pattern.startsWith('/api/') ? new RegExp(`${pattern}(\\?|$)`) : new RegExp(pattern),
+          ) === 1,
+      ),
     `${coldCalls.length}: ${JSON.stringify(coldPaths)}`,
   );
   runner.check(
-    'RequestStats：没有重复请求、wsConnects=1',
+    `RequestStats：没有重复请求、wsConnects=1、requests=${COLD_OPEN_PATHS.length}`,
     (await evaluate(
-      `window.__niniStats && window.__niniStats.wsConnects === 1 && window.__niniStats.requests <= 4`,
+      `window.__niniStats && window.__niniStats.wsConnects === 1 && window.__niniStats.requests <= ${COLD_OPEN_PATHS.length}`,
     )) === true,
     JSON.stringify(
       await evaluate('window.__niniStats && JSON.parse(JSON.stringify(window.__niniStats))'),
@@ -538,8 +598,11 @@ async function runScenario({ runner, page, service, real, webBase, token }) {
   await sleep(500);
   const bCalls = apiCalls(CONTEXT.net.requests).slice(beforeB);
   runner.check(
-    '打开会话 = 1 次 snapshot（0 info / 0 sessions）',
-    bCalls.length === 1 && /\/snapshot(\?|$)/.test(bCalls[0].url),
+    `打开会话 = 1 次 snapshot + 1 次 git/probe（0 info / 0 sessions）`,
+    bCalls.length === OPEN_CONVERSATION_PATHS.length &&
+      OPEN_CONVERSATION_PATHS.every((pattern) =>
+        bCalls.some((call) => new RegExp(pattern).test(call.url)),
+      ),
     JSON.stringify(pathsOf(bCalls)),
   );
   runner.check(

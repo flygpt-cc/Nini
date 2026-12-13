@@ -7,7 +7,17 @@
  *
  * A fake `nini-service` on the **same origin** as `dist` so the console runs its
  * real transport; `GET /api/skills` and `GET /api/files/search` are stubbed from
- * one workspace index. Pinned:
+ * one workspace index.
+ *
+ * KNOWN RED (T1099) — product bug, card
+ * `task-composer-ime-finishcomposition-text-null-oncompositionend-return-synctrigger-32a404`.
+ * Step 9 drives Chrome's **own** IME (`Input.imeSetComposition` + `Input.insertText`,
+ * not hand-built `CompositionEvent`s). After an IME composition commits `@`, the
+ * `@` panel never re-opens: `Composer.finishComposition` yields `text: null`, and
+ * `onCompositionEnd` returns early on that null, skipping `syncTrigger`. A plain
+ * `insertText('@')` opens the panel, which is why the rest of the run is green.
+ * The script stays red on purpose — the bug is in the product, not the assertion.
+ * Pinned:
  *
  *   1. the first `@` lazily fetches `/api/skills` exactly once and shows both
  *      groups (「文件」 + 「Skills」), each skill row as `◆ name` + one
@@ -293,13 +303,6 @@ const pressExpression = (key, extra = '') => `(() => {
   return true;
 })()`;
 
-const composeExpression = (type) => `(() => {
-  const el = document.querySelector('[data-composer-input]');
-  if (!el) return false;
-  el.dispatchEvent(new CompositionEvent(${JSON.stringify(type)}, { bubbles: true, data: 'sk' }));
-  return true;
-})()`;
-
 const skillRows = `Array.from(document.querySelectorAll('.composer-menu-item[data-group="skills"]')).map((el) => ({
   name: el.querySelector('.composer-menu-skill-name')?.textContent?.trim() ?? '',
   desc: el.querySelector('.composer-menu-skill-desc')?.textContent?.trim() ?? '',
@@ -529,13 +532,18 @@ async function main() {
     runner.check('Esc 不改动草稿', escDraft === '@sk', `draft=${JSON.stringify(escDraft)}`);
 
     // ---- 9. IME composing keeps the panel shut ----------------------------
+    // Driven through Chrome's **own** IME input (`Input.imeSetComposition` +
+    // `Input.insertText`), not hand-built `CompositionEvent`s: a real commit
+    // fires compositionend and the text edit in the browser's order, and the
+    // hand-built version could not tell a product bug from an impossible event
+    // sequence. The input is focused first, exactly like a user's caret.
     await page.evaluate(typeExpression('[data-composer-input]', ''));
-    await page.evaluate(composeExpression('compositionstart'));
-    await page.evaluate(typeExpression('[data-composer-input]', '@'));
+    await page.evaluate(`(() => { document.querySelector('[data-composer-input]').focus(); return true; })()`);
+    await page.send('Input.imeSetComposition', { text: '@', selectionStart: 1, selectionEnd: 1 });
     await sleep(250);
     const duringCompose = await page.evaluate(`!document.querySelector('.composer-menu')`);
     runner.check('组字期间不弹菜单', duringCompose);
-    await page.evaluate(composeExpression('compositionend'));
+    await page.send('Input.insertText', { text: '@' });
     await must('组字结束后重新判定', `!!document.querySelector('.composer-menu[data-kind="at"]')`, 5000);
 
     // ---- 10. empty registry state -----------------------------------------

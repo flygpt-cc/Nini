@@ -352,6 +352,34 @@ function fingerprintDiff(left, right, at = 'body') {
   return null;
 }
 
+/**
+ * 结构骨架的**规范化多重集**：每个节点一条 `tag[attrs]`（属性已排序），排序后
+ * 逐条比对。比的是「有哪些节点、各自带什么属性、各多少条」，**不比兄弟顺序**——
+ * 异步渲染快慢只改顺序，不改骨架；而**增删一个节点 / 改一个属性**都会让多重集
+ * 不等（这是这条断言真正要抓的东西，T952/T984 口径：比结构，不比某一瞬的字符串）。
+ */
+function skeleton(node, out = []) {
+  out.push(`${node.tag}[${node.attrs.join(' ')}]`);
+  for (const child of node.children) skeleton(child, out);
+  return out;
+}
+
+/** 稳定后的 DOM 才算：没有骨架/加载中标记，连续三帧都是如此。 */
+const SETTLED = `(async () => {
+  const busy = () =>
+    Boolean(
+      document.querySelector(
+        '[aria-busy="true"], .chat-skeleton, .file-skeleton, .session-skeleton, .is-loading',
+      ),
+    );
+  let quiet = 0;
+  for (let frame = 0; frame < 180 && quiet < 3; frame += 1) {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    quiet = busy() ? 0 : quiet + 1;
+  }
+  return quiet >= 3;
+})()`;
+
 const KEYS = `(() => ({
   local: Object.keys(localStorage).sort(),
   session: Object.keys(sessionStorage).sort(),
@@ -437,6 +465,8 @@ try {
   await page.waitFor(`document.readyState === 'complete'`, 20000);
   await must('G-ZERO 冷启动：控制台挂载', `!!document.querySelector('[data-testid="session-search"]')`, 25000);
 
+  const settledCold = await page.evaluate(SETTLED);
+  runner.check('G-ZERO 冷启动在取指纹前已稳定（无骨架/加载中）', settledCold === true);
   const fingerprintCold = await evaluate(FINGERPRINT);
   const keysCold = await evaluate(KEYS);
   const textCold = await evaluate(STABLE_TEXT);
@@ -491,6 +521,8 @@ try {
   await page.waitFor(`document.readyState === 'complete'`, 20000);
   await must('G-ZERO 热启动：控制台挂载', `!!document.querySelector('[data-testid="session-search"]')`, 25000);
 
+  const settledWarm = await page.evaluate(SETTLED);
+  runner.check('G-ZERO 热启动在取指纹前已稳定（无骨架/加载中）', settledWarm === true);
   const fingerprintWarm = await evaluate(FINGERPRINT);
   const keysWarm = await evaluate(KEYS);
   const textWarm = await evaluate(STABLE_TEXT);
@@ -499,14 +531,22 @@ try {
   const crossOriginWarm = stubA.hits.length + stubB.hits.length + stubG.hits.length;
   const hostsBytes = await evaluate(`localStorage.getItem('nini.web.hosts')`);
 
-  const fingerprintEqual = JSON.stringify(fingerprintCold) === JSON.stringify(fingerprintWarm);
+  const skeletonCold = skeleton(fingerprintCold).sort();
+  const skeletonWarm = skeleton(fingerprintWarm).sort();
+  const fingerprintEqual = JSON.stringify(skeletonCold) === JSON.stringify(skeletonWarm);
   if (!fingerprintEqual) {
-    log(`· 结构差异：${JSON.stringify(fingerprintDiff(fingerprintCold, fingerprintWarm))}`);
+    const onlyCold = skeletonCold.filter((line) => !skeletonWarm.includes(line));
+    const onlyWarm = skeletonWarm.filter((line) => !skeletonCold.includes(line));
+    log(`· 结构差异（多重集）：onlyCold=${JSON.stringify(onlyCold.slice(0, 5))}`);
+    log(`· 结构差异（多重集）：onlyWarm=${JSON.stringify(onlyWarm.slice(0, 5))}`);
+    log(`· 结构差异（树的第一个不同点）：${JSON.stringify(fingerprintDiff(fingerprintCold, fingerprintWarm))}`);
   }
   runner.check(
-    'G-ZERO #3 同构建差分：结构指纹逐节点相等（排除文本节点）',
+    'G-ZERO #3 同构建差分：结构骨架的多重集相等（排除文本节点与兄弟顺序）',
     fingerprintEqual,
-    fingerprintEqual ? undefined : `cold=${JSON.stringify(fingerprintCold).length} chars`,
+    fingerprintEqual
+      ? undefined
+      : `cold=${skeletonCold.length} 条 / warm=${skeletonWarm.length} 条`,
   );
   const whitelisted = Object.keys(textCold);
   runner.check(

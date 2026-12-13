@@ -103,7 +103,12 @@ class FakeService {
         version: '0.1.0-composer',
         protocol: 1,
         workspace: '/tmp/nini-composer',
-        capabilities: ['files', 'files.search', 'pty', 'providers'],
+        // `/model` opens the *same* picker as the chip under the composer, and
+        // that chip is the ModelPicker only on a daemon that can switch the open
+        // conversation (`sessions.model`, T818). Without the capability the bar
+        // renders a read-only line, nothing listens for `nini:open-model`, and
+        // the `/model` assertion below would be checking an unmounted panel.
+        capabilities: ['files', 'files.search', 'pty', 'providers', 'sessions.model'],
         model: 'deepseek-flash',
         model_source: 'file',
         provider_id: 'deepseek-mainland',
@@ -326,7 +331,10 @@ async function main() {
     const commands = await page.evaluate(menuRows('slash'));
     runner.check(
       '面板列出全部命令',
-      commands.length === 12,
+      // One row per `COMMANDS` entry (`lib/composerCommands.ts`) — 13 since
+      // `/consolelog` (T822) joined the catalogue. Pinned as a number *and*
+      // checked by name below, so a silent addition still shows up here.
+      commands.length === 13,
       `got ${commands.length}: ${commands.join(' | ')}`,
     );
     const labels = commands.map((row) => row.split(/[\u4e00-\u9fff]/)[0].trim());
@@ -336,6 +344,11 @@ async function main() {
       labels.join(' | '),
     );
     runner.check('面板包含 /stop', labels.includes('/stop'), labels.join(' | '));
+    runner.check(
+      '面板包含 /consolelog（调试窗口，不进快捷键表）',
+      labels.includes('/consolelog'),
+      labels.join(' | '),
+    );
 
     await page.evaluate(typeExpression('[data-composer-input]', '/mo'));
     await must('输入 /mo 过滤', `!!document.querySelector('.composer-menu[data-kind="slash"]')`, 3000);

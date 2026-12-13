@@ -61,6 +61,13 @@ const TOKEN = 'e2e-scroll-token';
 const SESSION_ID = 'ses_scroll_fake';
 const FAKE_TOTAL = 600;
 const IMPORTED_TOTAL = 665;
+/**
+ * Upper bound for "one page" in both legs. The client's own page sizes are
+ * `INITIAL_PAGE` (100) and `OLDER_PAGE` (50) today; the assertions read the real
+ * `limit`/`data-loaded` numbers and use this only as a sanity ceiling, so a
+ * deliberate page-size change does not turn the test red for the wrong reason.
+ */
+const PAGE_BOUND = 200;
 
 const SESSION = {
   id: SESSION_ID,
@@ -286,13 +293,24 @@ const METRICS = `(() => {
   };
 })()`;
 
+/**
+ * The message at the top of the viewport, as `{ id, offset }`. Anchoring by
+ * `elementFromPoint` was a coin flip (a 100-row page puts a gap, the paging bar
+ * or a nested block under that point), so the check reads the first row whose
+ * bottom is still below the container's top edge and remembers *its* offset —
+ * after prepending a page that same row must sit at the same offset.
+ */
 const ANCHOR = `(() => {
   const el = document.querySelector('.chat-scroll');
   if (!el) return null;
-  const rect = el.getBoundingClientRect();
-  const node = document.elementFromPoint(rect.left + 80, rect.top + 200);
-  const row = node && node.closest ? node.closest('.msg') : null;
-  return row ? (row.textContent || '').slice(0, 24) : null;
+  const top = el.getBoundingClientRect().top;
+  const rows = [...el.querySelectorAll('.msg')];
+  const first = rows.find((row) => row.getBoundingClientRect().bottom > top + 1) ?? rows[0];
+  if (!first) return null;
+  return {
+    id: first.getAttribute('data-message-id'),
+    offset: Math.round(first.getBoundingClientRect().top - top),
+  };
 })()`;
 
 /** Save the message pane as a PNG under apps/web/screenshots/. */
@@ -303,6 +321,22 @@ async function shot(page, name) {
   await writeFile(file, Buffer.from(result.data, 'base64'));
   log(`· 截图：${file}`);
   return file;
+}
+
+/**
+ * Where that message sits now, relative to the container's top edge — `null`
+ * when it is no longer in the DOM.
+ */
+function anchorAt(id) {
+  return `(() => {
+  const el = document.querySelector('.chat-scroll');
+  if (!el) return null;
+  const row = [...el.querySelectorAll('.msg')].find(
+    (candidate) => candidate.getAttribute('data-message-id') === ${JSON.stringify(id)},
+  );
+  if (!row) return null;
+  return Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top);
+})()`;
 }
 
 const SCROLL_TO_MIDDLE = `(() => {
@@ -328,21 +362,37 @@ async function runFakeScenario({ runner, page, service }) {
   await must('进入控制台', `!!document.querySelector('.topbar')`, 25000);
   await must('消息已渲染', `document.querySelectorAll('.msg').length > 0`, 15000);
 
-  // Snapshot asked for one page, not the whole session.
+  // The first paint asks for **one bounded page**, not the whole session. The
+  // number is the client's (`INITIAL_PAGE` is 100 today); what this pins is the
+  // *property*, so a future page size does not go red for the wrong reason:
+  //   - exactly one snapshot request, whose `limit` is a positive number small
+  //     enough to be a page (`PAGE_BOUND`) and strictly smaller than the 600
+  //     messages the fake holds;
+  //   - the DOM mounts exactly that many rows — one page, never the session.
+  const snapshotPage = service.pages.find((item) => item.route === 'snapshot');
+  const initialPage = Number(snapshotPage?.limit ?? 0);
   runner.check(
-    'snapshot 请求带 limit=50',
-    service.pages.some((item) => item.route === 'snapshot' && item.limit === '50'),
-    JSON.stringify(service.pages[0]),
+    `snapshot 请求一页且 limit 有界（1..${PAGE_BOUND}，实测 ${snapshotPage?.limit}）`,
+    service.pages.filter((item) => item.route === 'snapshot').length === 1 &&
+      Number.isInteger(initialPage) &&
+      initialPage > 0 &&
+      initialPage <= PAGE_BOUND &&
+      initialPage < FAKE_TOTAL,
+    JSON.stringify(service.pages),
   );
 
   await sleep(300); // let the double-rAF tail scroll settle
   const initial = await evaluate(METRICS);
   runner.check(
-    '初始 DOM 消息数 ≤ 60',
-    initial.dom > 0 && initial.dom <= 60,
+    `初始 DOM 正好一页（= 请求的 limit，${initialPage}）`,
+    initial.dom === initialPage,
+    `dom=${initial.dom} limit=${initialPage}`,
+  );
+  runner.check(
+    `初始 DOM 不超过受控上界 ${PAGE_BOUND}，且不是整个会话`,
+    initial.dom > 0 && initial.dom <= PAGE_BOUND && initial.dom < FAKE_TOTAL,
     JSON.stringify(initial),
   );
-  runner.check('初始只渲染一页（50 条）', initial.dom === 50, `dom=${initial.dom}`);
   runner.check(
     '初始停在底部（距尾部 < 4px）',
     initial.distance < 4,
@@ -418,22 +468,39 @@ async function runFakeScenario({ runner, page, service }) {
   const grew = await waitFor(`(${METRICS})?.loaded > ${beforeLoad}`, 8000);
   runner.check('滚到顶部自动加载更早一页', Boolean(grew), `data-loaded 仍是 ${beforeLoad}`);
   const older = await evaluate(METRICS);
-  runner.check(
-    '加载后内容增加 50 条',
-    older.loaded - beforeLoad === 50,
-    `loaded=${older.loaded} (before=${beforeLoad})`,
+  // The older page has its own size (`OLDER_PAGE`, 50 today) — read it from the
+  // request the client actually made instead of pinning a second magic number.
+  const olderPage = Number(
+    service.pages.find((item) => item.route === 'messages' && item.before !== null)?.limit ?? 0,
   );
-  runner.check('加载后 DOM 仍 ≤ 60 之外的一页量（≤ 110）', older.dom <= 110, `dom=${older.dom}`);
+  runner.check(
+    `加载后内容增加一页（= /messages 的 limit，${olderPage}）`,
+    olderPage > 0 && olderPage <= PAGE_BOUND && older.loaded - beforeLoad === olderPage,
+    `loaded=${older.loaded} (before=${beforeLoad}) limit=${olderPage}`,
+  );
+  // Every loaded message is mounted, and the DOM holds exactly one row per
+  // loaded message (two were pushed live during this scenario, so the total is
+  // `data-loaded`, not "two page sizes").
+  // Every loaded message is mounted, and the DOM holds exactly one row per
+  // loaded message. The scenario streamed two more messages in the meantime, so
+  // the total is "one page + the older page + the live ones".
+  runner.check(
+    '加载后 DOM 行数 = 已加载消息数（首屏 + 更早一页 + 直播到达的两条）',
+    older.dom === older.loaded && older.loaded === initialPage + olderPage + 2,
+    `dom=${older.dom} loaded=${older.loaded} 期望 ${initialPage + olderPage + 2}`,
+  );
   runner.check(
     '更早一页来自 /messages?before=',
     service.pages.some((item) => item.route === 'messages' && item.before !== null),
     JSON.stringify(service.pages.at(-1)),
   );
-  const anchorAfter = await evaluate(ANCHOR);
+  const anchorAfter = anchorBefore ? await evaluate(anchorAt(anchorBefore.id)) : null;
   runner.check(
-    '加载更早后视口未跳变（锚点消息仍在原处）',
-    Boolean(anchorBefore) && anchorBefore === anchorAfter,
-    `${anchorBefore} → ${anchorAfter}`,
+    '加载更早后视口未跳变（同一条消息仍停在原来的位置）',
+    Boolean(anchorBefore) &&
+      anchorAfter !== null &&
+      Math.abs(anchorAfter - anchorBefore.offset) <= 2,
+    `${JSON.stringify(anchorBefore)} → ${anchorAfter}`,
   );
   runner.check('加载更早后没有回到顶部', older.scrollTop > 100, `scrollTop=${older.scrollTop}`);
 }
@@ -586,47 +653,124 @@ async function runImportedScenario({ runner, cdp, webBase, service }) {
   await first.evaluate(clickExpression('button[type="submit"]'));
   const connected = await first.waitFor(`!!document.querySelector('.topbar')`, 30000);
   runner.check('直连真实 service 进入控制台', Boolean(connected));
-  const hasMessages = await first.waitFor(`document.querySelectorAll('.msg').length > 0`, 20000);
+  // The daemon seeds a 访客区 **echo** conversation on first boot, so the console
+  // does not necessarily land on the imported one — pick the 665-message row by
+  // name instead of trusting "whichever session opened first".
+  const picked = await first.waitFor(
+    `(() => {
+      const row = [...document.querySelectorAll('.session-item')].find((el) =>
+        el.textContent.includes('665'),
+      );
+      if (!row) return false;
+      row.click();
+      return true;
+    })()`,
+    20000,
+  );
+  runner.check('会话列表里能点到导入的 665 条会话', Boolean(picked));
+  const hasMessages = await first.waitFor(
+    `document.querySelector('.chat-title h2')?.textContent?.includes('665') === true && document.querySelectorAll('.msg').length > 0`,
+    20000,
+  );
   runner.check('真实会话消息渲染', Boolean(hasMessages));
   await sleep(400);
 
   const warm = await first.evaluate(METRICS);
-  runner.check('真实会话初始 DOM ≤ 60', warm.dom > 0 && warm.dom <= 60, `dom=${warm.dom}`);
+  runner.check(
+    '真实会话初始 DOM 一页且不超过受控上界',
+    warm.dom > 0 && warm.dom === warm.loaded && warm.dom <= PAGE_BOUND && warm.dom < IMPORTED_TOTAL,
+    JSON.stringify(warm),
+  );
   runner.check('真实会话停在底部', warm.distance < 4, `distance=${warm.distance}`);
 
-  // Now a genuinely fresh navigation with the saved connection → measure open time.
+  // Now a genuinely fresh navigation with the saved connection → measure open
+  // time. The saved connection restores the *connection*, not the open
+  // conversation (that is a per-window choice), and the daemon's first row is
+  // the echo 访客区 — so pick the 665-message row first; `ChatView` re-keys
+  // `.chat-scroll` per session, so the stamp measured below is *this* open.
   const second = await openPage(cdp, `${webBase}/`);
+  // Open time is measured **in the page**, from the click to the first rendered
+  // message, on a requestAnimationFrame loop — not by polling from node (which
+  // would add the polling interval to the number) and not from
+  // `data-rendered-at`, which is stamped by the tail-scroll effect and can fire
+  // before the snapshot lands.
+  const openMs = await second.evaluate(`(async () => {
+    const started = performance.now();
+    const deadline = started + 8000;
+    while (performance.now() < deadline) {
+      const row = [...document.querySelectorAll('.session-item')].find((el) =>
+        el.textContent.includes('665'),
+      );
+      if (row) {
+        row.click();
+        break;
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    while (performance.now() < deadline) {
+      if (document.querySelectorAll('.msg').length > 0) {
+        return Math.round(performance.now() - started);
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    return -1;
+  })()`);
+  runner.check('重新打开：列表出现并能点到 665 条会话', openMs > 0, `openMs=${openMs}`);
+  runner.check(
+    `重新打开：点开 665 条会话到最新消息上屏 < 1500ms（实测 ${openMs}ms）`,
+    openMs > 0 && openMs < 1500,
+    `ms=${openMs}`,
+  );
   const rendered = await second.waitFor(
     `document.querySelector('.chat-scroll')?.dataset.renderedAt`,
     20000,
   );
   const opened = await second.evaluate(METRICS);
   const ms = Number(rendered);
-  runner.check('重新打开：导航到最新消息上屏耗时记录', Number.isFinite(ms) && ms > 0, `ms=${ms}`);
-  runner.check(`打开 665 条会话 < 1500ms（实测 ${Math.round(ms)}ms）`, ms < 1500, `ms=${ms}`);
-  runner.check('重新打开后 DOM ≤ 60', opened.dom > 0 && opened.dom <= 60, `dom=${opened.dom}`);
+  runner.check('打开耗时埋点仍在（data-rendered-at）', Number.isFinite(ms) && ms > 0, `ms=${ms}`);
+  runner.check(
+    '重新打开后 DOM = 已加载数（一页挂载）',
+    opened.dom > 0 && opened.dom === opened.loaded,
+    JSON.stringify(opened),
+  );
+  runner.check(
+    `重新打开只加载一页（≤ ${PAGE_BOUND} 条，不是 665 条）`,
+    opened.loaded > 0 && opened.loaded <= PAGE_BOUND && opened.loaded < IMPORTED_TOTAL,
+    `loaded=${opened.loaded}`,
+  );
   runner.check('重新打开后停在底部', opened.distance < 4, `distance=${opened.distance}`);
-  runner.check('重新打开只加载一页', opened.loaded === 50, `loaded=${opened.loaded}`);
 
   // Scroll to the top → the real service must serve the previous page.
   const anchorBefore = await second.evaluate(
     `(() => { const el = document.querySelector('.chat-scroll'); el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); return ${ANCHOR}; })()`,
   );
-  const paged = await second.waitFor(`(${METRICS})?.loaded > 50`, 10000);
-  runner.check('真实 service：滚到顶部加载更早一页', Boolean(paged), 'data-loaded 仍是 50');
+  const paged = await second.waitFor(`(${METRICS})?.loaded > ${opened.loaded}`, 15000);
+  runner.check(
+    '真实 service：滚到顶部加载更早一页',
+    Boolean(paged),
+    `data-loaded 仍是 ${opened.loaded}`,
+  );
   const after = await second.evaluate(METRICS);
-  runner.check('真实 service：加载后 100 条', after.loaded === 100, `loaded=${after.loaded}`);
-  const anchorAfter = await second.evaluate(ANCHOR);
+  runner.check(
+    '真实 service：加载后多出正好一页（有界，且不是整条会话）',
+    after.loaded > opened.loaded &&
+      after.loaded - opened.loaded <= PAGE_BOUND &&
+      after.loaded < IMPORTED_TOTAL &&
+      after.dom === after.loaded,
+    `loaded=${opened.loaded} → ${after.loaded} dom=${after.dom}`,
+  );
+  const anchorAfter = anchorBefore ? await second.evaluate(anchorAt(anchorBefore.id)) : null;
   runner.check(
     '真实 service：加载更早后视口未跳变',
-    Boolean(anchorBefore) && anchorBefore === anchorAfter,
-    `${anchorBefore} → ${anchorAfter}`,
+    Boolean(anchorBefore) && anchorAfter !== null && Math.abs(anchorAfter - anchorBefore.offset) <= 2,
+    `${JSON.stringify(anchorBefore)} → ${anchorAfter}`,
   );
   return {
     openMs: Math.round(ms),
     dom: opened.dom,
     afterLoadDom: after.dom,
-    anchorKept: anchorBefore === anchorAfter,
+    anchorKept:
+      anchorBefore !== null && anchorAfter !== null && Math.abs(anchorAfter - anchorBefore.offset) <= 2,
   };
 }
 

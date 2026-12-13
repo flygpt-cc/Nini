@@ -595,8 +595,10 @@ async function runScenario({ runner, page, service }) {
     `opens=${JSON.stringify(service.ptyOpens)}`,
   );
 
+  // The 文件 / 终端 tabs live in the conversation head (`ChatView`); the top bar
+  // keeps only the host/client switch, whose `.seg-btn` never mentions 终端.
   await evaluate(`(() => {
-    const btn = [...document.querySelectorAll('.topbar .seg-btn')].find((el) => el.textContent.includes('终端'));
+    const btn = document.querySelector('.chat-panel-tab[data-panel-tab="terminal"]');
     if (!btn) return false;
     btn.click();
     return true;
@@ -674,13 +676,16 @@ async function runScenario({ runner, page, service }) {
 
   // back to the file panel for the oversized-file check below
   await evaluate(`(() => {
-    const btn = [...document.querySelectorAll('.topbar .seg-btn')].find((el) => el.textContent.includes('文件'));
+    const btn = document.querySelector('.chat-panel-tab[data-panel-tab="files"]');
     if (!btn) return false;
     btn.click();
     return true;
   })()`);
 
   // -- oversized file is refused with a CLI hint (2 MiB guard) ------------
+  // Clicking a tree row opens the read-only **preview dialog** now (2026-12-09,
+  // centered modal); the 2 MiB guard (`MAX_FILE_BYTES`) lives in the panel's
+  // editor, which is what 编辑 switches to. The guard is asserted where it is.
   await evaluate(`(() => {
     const row = [...document.querySelectorAll('.tree-row.is-file')].find((el) => el.textContent.includes('big.txt'));
     if (!row) return false;
@@ -688,7 +693,13 @@ async function runScenario({ runner, page, service }) {
     return true;
   })()`);
   await must(
-    '打开 3 MiB 文件时出现「文件过大，请用 CLI 查看」提示',
+    '3 MiB 文件的预览对话框打开（弹窗只读预览）',
+    `!!document.querySelector('[data-testid="file-preview"]')`,
+    15000,
+  );
+  await evaluate(`document.querySelector('[data-testid="file-preview-edit"]')?.click()`);
+  await must(
+    '3 MiB 文件在编辑页被 2 MiB 上限拒绝，并提示「文件过大，请用 CLI 查看」',
     `[...document.querySelectorAll('.banner.is-error')].some((el) => el.textContent.includes('文件过大，请用 CLI 查看'))`,
     15000,
   );
@@ -748,19 +759,40 @@ async function runScenario({ runner, page, service }) {
   const messageCount = await evaluate(`document.querySelectorAll('.msg').length`);
   runner.check('重连没有重复渲染消息', messageCount === 2, `messages=${messageCount}`);
 
-  // -- machine goes offline → explicit warning, no silent hang ----------
+  // -- machine goes offline → explicit, honest state; no silent hang ------
+  // 2026-12-08 (`342ab4d0`, "a daemon restart must not kill the client's relay
+  // reconnect"): a machine-offline close (4403/4411) is **not fatal** any more —
+  // the transport keeps reconnecting on a capped backoff instead of freezing the
+  // console behind a `.relay-alert` banner. `.relay-alert` is left for the fatal
+  // closes (a revoked token), which is a different scenario. What must still hold
+  // is that the user is *told*: the pill says 重连中, the detail names the reason,
+  // the composer says so, and nothing is silently wiped.
   service.stop();
-  await must('service 掉线时出现中继断开提示条', `!!document.querySelector('.relay-alert')`, 15000);
-  const alertText = await evaluate(`document.querySelector('.relay-alert')?.textContent || ''`);
-  runner.check(
-    '提示条说明原因（机器离线）',
-    /机器离线|离线|断开/.test(alertText),
-    alertText.slice(0, 160),
+  await must(
+    'service 掉线时状态条切到「重连中」（不是静默卡住）',
+    `document.querySelector('.pill-label')?.textContent === '重连中'`,
+    20000,
+  );
+  const pillTitle = await evaluate(
+    `document.querySelector('.pill')?.getAttribute('title') || ''`,
   );
   runner.check(
-    '状态条切到连接失败',
-    (await evaluate(`document.querySelector('.pill-label')?.textContent || ''`)) === '连接失败',
-    await evaluate(`document.querySelector('.pill-label')?.textContent || ''`),
+    '状态说明原因（机器离线 / 断开）',
+    /机器离线|离线|断开/.test(pillTitle),
+    pillTitle.slice(0, 200),
+  );
+  const composerOffline = await evaluate(
+    `document.querySelector('.composer textarea')?.getAttribute('placeholder') || ''`,
+  );
+  runner.check(
+    '输入区写明「连接已断开，恢复后再发送」',
+    composerOffline.includes('连接已断开'),
+    composerOffline,
+  );
+  runner.check(
+    '掉线前已渲染的消息没有被清空（不静默丢内容）',
+    (await evaluate(`document.querySelectorAll('.msg').length`)) === 2,
+    String(await evaluate(`document.querySelectorAll('.msg').length`)),
   );
 }
 
