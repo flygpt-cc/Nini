@@ -48,7 +48,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from nini_service.e2e import E2EFailed, server_handshake
 from nini_service.pairing import display_pairing_code, generate_pairing_code, pairing_code_hash
-from nini_service.pairing_store import PairingStore
+from nini_service.pairing_store import PairingEntry, PairingStore, iso_utc
 
 log = logging.getLogger("nini_service.relay")
 
@@ -522,20 +522,40 @@ class RelayClient:
             "relay_url": self.agent_url,
             "machine_id": self.config.machine_id,
             "paired_clients": self.paired_clients,
+            # T799: how many codes this machine can hand out right now (live =
+            # enabled user, unrevoked, unexpired, minted under this machine id).
+            # A count only — the roster with `created_at`/`user_name` is
+            # `GET /api/relay/pairings`, and a code is always a digest.
+            "pairings": self.pairing_count(),
             # Where the URL came from (`default` / `env` / `file` / `off`) so
             # `nini status`, `/api/info` and clients can label "official relay".
             "source": self.config.source_label,
             "default_url": self.config.uses_default_url,
         }
 
+    def pairing_count(self) -> int:
+        """Live codes for this machine (what `status.pairings` reports).
+
+        A broken store must not break `GET /api/relay/status` — the count is
+        diagnostics, and a client that cannot read it still pairs.
+        """
+        with contextlib.suppress(Exception):
+            return len(self.pairing.entries())
+        return 0
+
     def bind(self, app: Any) -> RelayClient:
         self.app = app
         return self
 
     # -- §17 key material ---------------------------------------------
-    def remember_code(self, code: str, *, client_token_hash: str | None = None) -> None:
-        """Persist `sha256(canonical code)` so later channels can derive the key."""
-        self.pairing.add(code, client_token_hash=client_token_hash)
+    def remember_code(self, code: str, *, client_token_hash: str | None = None) -> PairingEntry:
+        """Persist `sha256(canonical code)` so later channels can derive the key.
+
+        Returns the entry so a caller that has the only plaintext copy
+        (`request_pair`) can answer with the code's `id` (= digest) and
+        `created_at` without a second read. Only the digest is stored.
+        """
+        return self.pairing.add(code, client_token_hash=client_token_hash)
 
     def code_digests(self) -> list[bytes]:
         return self.pairing.digests()
@@ -797,9 +817,18 @@ class RelayClient:
         if status != 200:
             message = body.get("message") if isinstance(body, dict) else None
             raise RelayError(message or f"relay refused pairing (status {status})", status=status)
-        self.remember_code(code)
+        entry = self.remember_code(code)
         return {
+            # The **only** place the plaintext code ever appears (T799): it is
+            # not stored, not logged and not published on the event stream.
             "code": display_pairing_code(code),
+            # T799: the code's stable identity and birthday, so a host UI can
+            # say "this one is the iPhone, minted 10 minutes ago" without ever
+            # holding the code. `id` is `base64url(sha256(canonical_code))` —
+            # the same digest that later names it in `GET /api/relay/pairings`
+            # and in `DELETE /api/relay/pairings/{id}`.
+            "id": entry.code_sha256,
+            "created_at": iso_utc(entry.created_at) if entry.created_at else None,
             "expires_at": body.get("expires_at") if isinstance(body, dict) else None,
             "relay_url": self.agent_url,
             "machine_id": self.config.machine_id,
@@ -820,9 +849,11 @@ class RelayClient:
         if status != 200 or not isinstance(body, dict) or not body.get("code"):
             message = body.get("message") if isinstance(body, dict) else None
             raise RelayError(message or f"relay refused pairing (status {status})", status=status)
-        self.remember_code(str(body["code"]))
+        entry = self.remember_code(str(body["code"]))
         return {
             "code": str(body["code"]),
+            "id": entry.code_sha256,
+            "created_at": iso_utc(entry.created_at) if entry.created_at else None,
             "expires_at": body.get("expires_at"),
             "relay_url": self.agent_url,
             "machine_id": self.config.machine_id,

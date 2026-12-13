@@ -20,6 +20,10 @@ truth for **what a guest may do**:
 * `is_super_admin` / `resolve_actor` — the **only** implementation of "is this
   caller a super admin": the machine owner always is, and a paired visitor is
   one only when the user that holds their code carries `role == "admin"`.
+* `ADMIN_ONLY_RULES` / `is_admin_only` — the second, *role*-based gate (T799
+  §49): `/api/relay/pair*` and `rotate-key` are admitted by `is_super_admin`
+  alone, not by a capability bit. The map above stays the truth for everything
+  else, including the `/api/relay/**` capability those routes also carry.
 
 Identity never comes from a peer address or a header: `server_handshake`
 already learns which pairing digest matched, and `ws.serve_stream` turns that
@@ -253,6 +257,40 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     # --- insights -------------------------------------------------------
     _rule(None, r"/api/insights/.*", "insights.read"),
 )
+
+
+# --------------------------------------------------- role-gated (T799, §49)
+#: Routes whose admission rule is **only** `is_super_admin(actor)` — not a
+#: capability bit. T799: pairing administration is the machine owner's, and a
+#: paired visitor gets it only when the user holding their code is an `admin`.
+#: It is a *second* gate, not a replacement for the map above: `ROUTE_RULES`
+#: still matches `/api/relay/.*` to `pairing.manage`, so a guest that reaches
+#: `rpc.py` is stopped here first (role), and a REST caller is stopped by the
+#: route's own check.
+#:
+#: Deliberately **not** implemented as "`/api/policy/**` is host only": that
+#: rule is about a *path prefix* and would answer `host_only`, which a client
+#: cannot tell apart from "you lack one bit". An admin is refused neither.
+AdminRule = tuple[frozenset[str], re.Pattern[str]]
+
+
+def _admin_rule(methods: str, pattern: str) -> AdminRule:
+    return (frozenset(methods.split("|")), re.compile(pattern))
+
+
+ADMIN_ONLY_RULES: tuple[AdminRule, ...] = (
+    _admin_rule("POST", r"/api/relay/pair"),
+    _admin_rule("GET", r"/api/relay/pairings"),
+    _admin_rule("DELETE", r"/api/relay/pairings/[^/]+"),
+    _admin_rule("POST", r"/api/relay/pairings/revoke-all"),
+    _admin_rule("POST", r"/api/relay/rotate-key"),
+)
+
+
+def is_admin_only(method: str, path: str) -> bool:
+    """True when `(method, path)` admits on role alone (`is_super_admin`)."""
+    verb = method.upper()
+    return any(verb in methods and pattern.fullmatch(path) for methods, pattern in ADMIN_ONLY_RULES)
 
 
 #: Body fields of `POST /api/sessions` that **explicitly** pick something the

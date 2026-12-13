@@ -322,16 +322,34 @@ async def test_no_response_or_event_carries_a_pairing_digest(core_app: Any) -> N
         "messages": await _call(core_app, "GET", f"/api/sessions/{session_id}/messages"),
         "snapshot": await _call(core_app, "GET", f"/api/sessions/{session_id}/snapshot"),
         "session": await _call(core_app, "GET", f"/api/sessions/{session_id}"),
-        "pairings": await _call(core_app, "GET", "/api/relay/pairings"),
     }
     for where, answer in bodies.items():
         assert_no_digest(answer, where=where, forbidden=forbidden)
 
-    # The public pairing shape is exactly id/label/expires_at.
-    items = bodies["pairings"]["body"]["items"]
-    assert len(items) == 2
-    for item in items:
-        assert set(item) == {"id", "label", "expires_at"}, item
+    # T799: the pairing-admin roster *does* name a code by digest (`id`) and does
+    # carry the machine id — it is the same trust level as `GET /api/relay/status`
+    # (host or `admin` guest only, §49.4). What still must never appear is the
+    # plaintext code, the §17 client-token hash, or the digest of a code in any
+    # *guest-visible* body.
+    roster = await _call(core_app, "GET", "/api/relay/pairings")
+    assert roster["status"] == 200, roster
+    assert_no_digest(roster, where="pairings", forbidden=["client_token_hash"])
+    rows = roster["body"]["pairings"]
+    assert len(rows) == 2
+    assert {row["id"] for row in rows} == {code_sha256(CODE_A), code_sha256(CODE_B)}
+    for item in rows:
+        assert set(item) == {
+            "id",
+            "pairing_id",
+            "label",
+            "created_at",
+            "expires_at",
+            "revoked_at",
+            "user_id",
+            "user_name",
+        }, item
+    for code in (CODE_A, CODE_B):
+        assert code.replace("-", "") not in json.dumps(roster)
 
     # ... and the events of the same session are clean too.
     async with guest_stream(core_app, HOST) as socket:
@@ -341,11 +359,17 @@ async def test_no_response_or_event_carries_a_pairing_digest(core_app: Any) -> N
 
 
 async def test_a_guest_cannot_read_the_pairing_roster_of_codes(core_app: Any) -> None:
-    """The roster is host administration; a guest gets the allow-list refusal."""
+    """The roster is pairing administration: a member gets `admin_required`.
+
+    T799 renamed this refusal on purpose. `guest_forbidden` said "no guest may",
+    which is no longer true — an `admin` guest may. The code a client reads has
+    to tell it the difference, otherwise the UI cannot say "ask your host for
+    admin" and would hide the entry from the one person who could use it.
+    """
     guest = _pair(core_app, CODE_A)
     denied = await _call(core_app, "GET", "/api/relay/pairings", actor=guest["actor"])
     assert denied["status"] == 403, denied
-    assert denied["body"]["code"] == "guest_forbidden"
+    assert denied["body"]["code"] == "admin_required"
 
 
 # --------------------------------------------------------------- participants
