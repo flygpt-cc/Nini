@@ -55,7 +55,12 @@ import type {
   ToolPart,
 } from '../lib/types';
 import { subagentSummaryOf } from '../lib/sessions';
-import { attachmentImageSrc, isInlineAttachmentSrc, loadAttachmentImage } from '../lib/upload';
+import {
+  attachmentImageSrc,
+  isInlineAttachmentSrc,
+  releaseAttachmentImage,
+  retainAttachmentImage,
+} from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import {
   hasQuestionCapability,
@@ -168,8 +173,10 @@ const PART_FILE_FALLBACK = '';
  * A relay attachment carries `data:` bytes and paints directly. A direct upload
  * is a URL with **no credential** in it: `<img>` cannot send a header, so the
  * bytes are fetched with `Authorization: Bearer` and painted from a `blob:` URL
- * (`loadAttachmentImage` keeps one object URL per image, so re-renders and
- * re-mounts do not re-download).
+ * (`retainAttachmentImage` keeps one object URL per image, so re-renders and
+ * re-mounts do not re-download; `releaseAttachmentImage` on unmount lets the
+ * cache revoke it — a `blob:` URL pins a whole image in memory until revoked,
+ * so an image that is never released is a leak, T1078).
  *
  * `pending` is the "bytes are still coming" state: the caller draws nothing for
  * it and the filename chip only after a failure, so a slow image never looks
@@ -191,7 +198,7 @@ function useAttachmentSrc(
     setFailed(false);
     if (!remote) return;
     let live = true;
-    loadAttachmentImage(remote, token ?? '')
+    retainAttachmentImage(remote, token ?? '')
       .then((url) => {
         if (live) setLoaded(url);
       })
@@ -200,6 +207,11 @@ function useAttachmentSrc(
       });
     return () => {
       live = false;
+      // The `<img>` is going away; the object URL may now be revoked once it
+      // falls out of the cache window. This cleanup is the *only* release, so
+      // the retain above must never be skipped. The token identifies the cache
+      // entry — the same upload fetched with two credentials is two entries.
+      releaseAttachmentImage(remote, token ?? '');
     };
   }, [remote, token]);
 
@@ -219,11 +231,13 @@ const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart
   const baseUrl = useStore((state) => state.uploadBaseUrl);
   const token = useStore((state) => state.uploadToken);
   const [open, setOpen] = useState(false);
+  /** The src that failed to decode/paint — a revoked blob URL lands here. */
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   const label = part.state?.name || part.path || part.text || PART_FILE_FALLBACK;
   const image = useAttachmentSrc(part.state, baseUrl, token);
   const src = image.src;
   if (!src && image.pending) return null;
-  if (!src) {
+  if (!src || brokenSrc === src) {
     return (
       <div className="file-part">
         {t('chat.attachment', { path: part.path ?? part.text ?? '' })}
@@ -239,7 +253,16 @@ const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart
         aria-label={t('chat.image.open', { name: label })}
         onClick={() => setOpen(true)}
       >
-        <img className="msg-image" src={src} alt={label} loading="lazy" />
+        <img
+          className="msg-image"
+          src={src}
+          alt={label}
+          loading="lazy"
+          // A `blob:` URL that was revoked (or bytes that failed to decode)
+          // must not paint the browser's broken-image glyph: fall back to the
+          // same filename chip a failed fetch shows.
+          onError={() => setBrokenSrc(src)}
+        />
       </button>
       {open && <ImageLightbox src={src} alt={label} onClose={() => setOpen(false)} />}
     </>

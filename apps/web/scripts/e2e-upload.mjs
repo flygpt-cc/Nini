@@ -193,12 +193,19 @@ class FakeUploadService {
     const pathname = url.pathname;
     if (pathname !== '/health' && !pathname.startsWith('/api/')) return false;
 
-    // <img> cannot send an Authorization header; the frozen route takes ?token.
+    // T1056: the bytes route takes `Authorization: Bearer` — the URL carries no
+    // credential. `token` is still recorded so a regression back to `?token=`
+    // shows up as a failed assertion instead of a silently-served request.
     const uploadGet = /^\/api\/uploads\/([^/]+)$/.exec(pathname);
     if (uploadGet && req.method === 'GET') {
-      this.uploadGets.push({ id: uploadGet[1], token: url.searchParams.get('token') });
-      if (url.searchParams.get('token') !== TOKEN) {
-        this.text(res, 403, 'forbidden');
+      const auth = req.headers.authorization || '';
+      this.uploadGets.push({
+        id: uploadGet[1],
+        token: url.searchParams.get('token'),
+        auth,
+      });
+      if (auth !== `Bearer ${TOKEN}`) {
+        this.text(res, 401, 'unauthorized');
         return true;
       }
       const entry = this.uploads.get(uploadGet[1]);
@@ -533,7 +540,7 @@ async function main() {
     // A. history file part renders as an image (snapshot path).
     await must('历史里的图片渲染成缩略图', `${IMAGE_COUNT} === 1`, 10000);
     await must(
-      '缩略图真的加载了字节（走 /api/uploads/:id?token）',
+      '缩略图真的加载了字节（走 /api/uploads/:id + Authorization 头）',
       `(() => {
         const img = document.querySelector('[data-message-image] img');
         return !!img && img.complete && img.naturalWidth > 0;
@@ -541,9 +548,19 @@ async function main() {
       10000,
     );
     runner.check(
-      '图片地址携带 token',
-      service.uploadGets.some((item) => item.id === 'up_seed' && item.token === TOKEN),
+      '图片请求带 Authorization 头，URL 里没有 token（T1056 / T1078）',
+      service.uploadGets.some((item) => item.id === 'up_seed' && item.auth === `Bearer ${TOKEN}`) &&
+        service.uploadGets.every((item) => item.token === null),
       JSON.stringify(service.uploadGets),
+    );
+    runner.check(
+      '图片的 <img src> 是 blob:（字节由调用方取）',
+      (await evaluate(
+        `(() => {
+          const img = document.querySelector('[data-message-image] img');
+          return !!img && img.src.startsWith('blob:');
+        })()`,
+      )) === true,
     );
 
     // Lightbox: click → open, Esc → close.
@@ -639,8 +656,8 @@ async function main() {
       await sleep(100);
     }
     runner.check(
-      '懒加载图片同样走 /api/uploads/:id?token',
-      service.uploadGets.some((item) => item.id === 'up_old' && item.token === TOKEN),
+      '懒加载图片同样走 /api/uploads/:id + Authorization 头',
+      service.uploadGets.some((item) => item.id === 'up_old' && item.auth === `Bearer ${TOKEN}`),
       JSON.stringify(service.uploadGets.map((item) => item.id)),
     );
 
@@ -731,9 +748,15 @@ async function main() {
         return !!button && button.disabled;
       })()`)) === true,
     );
+    // The copy lives on the disabled button's `title` (a tooltip), not in the
+    // page text — the old `document.body.textContent` probe could never pass.
     runner.check(
       'mock 模式提示「演示模式不支持上传」',
-      String(await mockPage.evaluate(`document.body.textContent`)).includes('演示模式不支持上传'),
+      String(
+        await mockPage.evaluate(
+          `document.querySelector('[data-composer-attach]')?.getAttribute('title') || ''`,
+        ),
+      ).includes('演示模式不支持上传'),
     );
 
     const failed = runner.summary('e2e-upload');

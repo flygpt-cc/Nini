@@ -46,6 +46,8 @@ const {
   isInlineAttachmentSrc,
   loadAttachmentImage,
   normalizeImageMime,
+  releaseAttachmentImage,
+  retainAttachmentImage,
   splitImagePaths,
   validateImageFile,
 } = await import(pathToFileURL(path.join(libDir, 'upload.ts')).href);
@@ -288,6 +290,187 @@ test('attachment bytes: 401 is unauthorized and is not cached as "broken"', asyn
     createObjectURL: () => 'blob:never',
   };
   await assert.rejects(loadAttachmentImage('/api/uploads/up_off', 'tok', offline), /offline/);
+  clearAttachmentImageCache();
+});
+
+test('attachment bytes: 100 mounted images leak nothing — create vs revoke is balanced', async () => {
+  clearAttachmentImageCache();
+  let created = 0;
+  let revoked = 0;
+  const live = new Set();
+  const env = {
+    fetchImpl: async () => ({ ok: true, status: 200, blob: async () => new Blob(['bytes']) }),
+    createObjectURL: () => {
+      created += 1;
+      const url = `blob:fake/${created}`;
+      live.add(url);
+      return url;
+    },
+    revokeObjectURL: (url) => {
+      revoked += 1;
+      live.delete(url);
+    },
+  };
+  const urls = Array.from({ length: 100 }, (_, i) => `/api/uploads/up_${i}`);
+
+  // 100 images rendered (each `<img>` retains its URL for as long as it is up).
+  for (const url of urls) await retainAttachmentImage(url, 'tok', env);
+  assert.equal(created, 100, 'one object URL per image, as before');
+  assert.equal(revoked, 0, 'nothing is revoked while the transcript is on screen');
+
+  // Session switch: every `<img>` unmounts and releases.
+  for (const url of urls) releaseAttachmentImage(url, 'tok');
+
+  assert.equal(created, 100);
+  assert.equal(revoked, 100 - 48, 'the LRU window keeps 48 warm; the other 52 are revoked');
+  assert.equal(live.size, 48, 'live object URLs are bounded by the cache window');
+  clearAttachmentImageCache();
+  assert.equal(live.size, 0, 'clearing the cache revokes what is left');
+
+  // The pre-T1078 shape had no revoke at all: the same loop would end with 100
+  // live object URLs (each one a whole decoded image) and 0 revokes.
+});
+
+test('attachment bytes: a URL painted by 60 <img>s is never revoked under them', async () => {
+  clearAttachmentImageCache();
+  let created = 0;
+  let revoked = 0;
+  const env = {
+    fetchImpl: async () => ({ ok: true, status: 200, blob: async () => new Blob(['bytes']) }),
+    createObjectURL: () => `blob:fake/${++created}`,
+    revokeObjectURL: () => {
+      revoked += 1;
+    },
+  };
+  const urls = Array.from({ length: 60 }, (_, i) => `/api/uploads/up_hot_${i}`);
+  // All 60 mount before any of them release: over the 48 limit, all referenced.
+  for (const url of urls) await retainAttachmentImage(url, 'tok', env);
+  assert.equal(created, 60);
+  assert.equal(revoked, 0, 'the cache window must not revoke a picture that is on screen');
+  // Release 50; only the unreferenced ones may go, and only down to the window.
+  for (const url of urls.slice(0, 50)) releaseAttachmentImage(url, 'tok');
+  assert.equal(revoked, 12, '60 entries settle to the 48-entry window');
+  for (const url of urls.slice(50)) releaseAttachmentImage(url, 'tok');
+  assert.equal(revoked, 12, 'the 10 still-referenced entries stay until they release');
+  clearAttachmentImageCache();
+});
+
+test('attachment bytes: retain → release → retain reuses the object URL', async () => {
+  clearAttachmentImageCache();
+  const calls = [];
+  const env = {
+    fetchImpl: async (url) => {
+      calls.push(url);
+      return { ok: true, status: 200, blob: async () => new Blob(['bytes']) };
+    },
+    createObjectURL: () => 'blob:fake/reused',
+    revokeObjectURL: () => {},
+  };
+  const url = '/api/uploads/up_back';
+  const first = await retainAttachmentImage(url, 'tok', env);
+  releaseAttachmentImage(url, 'tok'); // scrolled away
+  const second = await retainAttachmentImage(url, 'tok', env); // scrolled back
+  assert.equal(first, second);
+  assert.equal(calls.length, 1, 'scrolling back paints the cached URL, no second request');
+  clearAttachmentImageCache();
+});
+
+test('attachment bytes: bytes that arrive after the cache was cleared are revoked', async () => {
+  clearAttachmentImageCache();
+  const revoked = [];
+  /** @type {(value: { ok: boolean, status: number, blob: () => Promise<Blob> }) => void} */
+  let deliver;
+  const env = {
+    fetchImpl: () =>
+      new Promise((resolve) => {
+        deliver = resolve;
+      }),
+    createObjectURL: () => 'blob:fake/late',
+    revokeObjectURL: (url) => revoked.push(url),
+  };
+  const pending = loadAttachmentImage('/api/uploads/up_late', 'tok', env);
+  // The session that asked for it went away before the bytes landed.
+  clearAttachmentImageCache();
+  deliver({ ok: true, status: 200, blob: async () => new Blob(['bytes']) });
+  await assert.rejects(pending, (error) => error.code === 'dropped');
+  assert.deepEqual(revoked, ['blob:fake/late'], 'an untracked object URL is revoked at once');
+});
+
+test('attachment bytes: re-mounting a 101-image transcript reuses the 48 warm URLs', async () => {
+  clearAttachmentImageCache();
+  let created = 0;
+  let revoked = 0;
+  const gets = new Map();
+  const env = {
+    fetchImpl: async (url) => {
+      gets.set(url, (gets.get(url) ?? 0) + 1);
+      return { ok: true, status: 200, blob: async () => new Blob(['bytes']) };
+    },
+    createObjectURL: () => `blob:fake/${++created}`,
+    revokeObjectURL: () => {
+      revoked += 1;
+    },
+  };
+  const ids = Array.from({ length: 100 }, (_, i) => `/api/uploads/up_warm_${i}`);
+  const mount = async () => {
+    for (const id of ids) await retainAttachmentImage(id, 'tok', env);
+    // One upload painted by three components: 3 retains, 1 entry.
+    for (let n = 0; n < 3; n += 1)
+      await retainAttachmentImage('/api/uploads/up_warm_shared', 'tok', env);
+  };
+  const unmount = () => {
+    for (const id of ids) releaseAttachmentImage(id, 'tok');
+    for (let n = 0; n < 3; n += 1) releaseAttachmentImage('/api/uploads/up_warm_shared', 'tok');
+  };
+
+  await mount();
+  assert.equal(created, 101);
+  unmount();
+  assert.equal(revoked, 53, 'switch away revokes everything past the window');
+
+  await mount();
+  assert.equal(created, 154, 'remount downloads only the 53 that left the window');
+  assert.equal(
+    [...gets.values()].filter((n) => n === 1).length,
+    48,
+    '48 images paint from the warm cache',
+  );
+  assert.equal(
+    [...gets.values()].filter((n) => n === 2).length,
+    53,
+    '53 images are downloaded again',
+  );
+  unmount();
+  clearAttachmentImageCache();
+});
+
+test('attachment bytes: a mount before the token arrives does not poison the next one', async () => {
+  clearAttachmentImageCache();
+  const auths = [];
+  const env = {
+    fetchImpl: async (_url, init) => {
+      const auth = init?.headers?.Authorization ?? '';
+      auths.push(auth);
+      return auth === 'Bearer tok'
+        ? { ok: true, status: 200, blob: async () => new Blob(['bytes']) }
+        : { ok: false, status: 401, blob: async () => new Blob([]) };
+    },
+    createObjectURL: () => 'blob:fake/after-reload',
+    revokeObjectURL: () => {},
+  };
+  const url = '/api/uploads/up_reload';
+  // A reload paints the transcript from local state before the connection (and
+  // its token) is restored: one request with an empty bearer, and a 401.
+  await assert.rejects(
+    retainAttachmentImage(url, '', env),
+    (error) => error.code === 'unauthorized',
+  );
+  // The same image mounts again with the real token and must really retry; it
+  // must not join the in-flight/failed entry of the empty-token request.
+  const src = await retainAttachmentImage(url, 'tok', env);
+  assert.equal(src, 'blob:fake/after-reload');
+  assert.deepEqual(auths, ['Bearer ', 'Bearer tok'], 'two requests, each with its own credential');
+  releaseAttachmentImage(url, 'tok');
   clearAttachmentImageCache();
 });
 
