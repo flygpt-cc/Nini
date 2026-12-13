@@ -1367,6 +1367,10 @@ async def info(request: Request) -> dict[str, Any]:
         # True while a `POST /api/import/opencode` is running (desktop pill).
         "importing": bool(getattr(request.app.state, "importer", None))
         and bool(request.app.state.importer.active),
+        # T824: **this** caller's role — `host`, `admin` or `member`. Never the
+        # role of anybody else: the answer is derived from the actor the request
+        # already carries (resolved from the guest table in `handle_rpc`).
+        "actor_role": gp.actor_role(_actor_of(request)),
     }
     if isinstance(agents_info, dict):
         payload["agents"] = agents_info

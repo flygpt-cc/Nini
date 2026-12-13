@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import stat
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -575,7 +574,12 @@ def test_guest_can_boot_and_read_session_data(workspace: Path, tmp_path: Path) -
 
 
 def test_host_and_guest_get_identical_info(app: Any) -> None:
-    """`/api/info` must not depend on the actor: host result == guest result."""
+    """`/api/info` must not leak the role of anybody else (T824).
+
+    Everything is still actor-independent **except** `actor_role`, which is the
+    caller's own role and therefore must differ (`host` vs `member`); a guest
+    never learns another user's role from this endpoint.
+    """
 
     guest = {"kind": "guest", "code_id": "code-info", "channel": "ch"}
 
@@ -583,7 +587,11 @@ def test_host_and_guest_get_identical_info(app: Any) -> None:
         host = await handle_rpc(app, _rpc_frame("GET", "/api/info", "h"))
         visitor = await handle_rpc(app, _rpc_frame("GET", "/api/info", "g"), guest)
         assert host["status"] == visitor["status"] == 200
-        assert host["body"] == visitor["body"]
+        assert host["body"]["actor_role"] == "host"
+        assert visitor["body"]["actor_role"] == "member"
+        host_body = {key: value for key, value in host["body"].items() if key != "actor_role"}
+        visitor_body = {key: value for key, value in visitor["body"].items() if key != "actor_role"}
+        assert host_body == visitor_body
 
     asyncio.run(scenario())
 
@@ -668,7 +676,7 @@ def test_guest_cannot_raise_pty_via_the_code_endpoint(workspace: Path, tmp_path:
 
 # --------------------------------------------------------- unit: the policy
 def test_default_matrix_is_conservative(tmp_path: Path) -> None:
-    policy = GuestPolicy(tmp_path / "guest-policy.json").load()
+    policy = GuestPolicy(tmp_path / "nini.db").load()
     states = policy.default()
     assert set(states) == set(CAPABILITIES)
     assert {cap for cap, state in states.items() if state == ALLOW} == DEFAULT_ALLOW
@@ -686,9 +694,11 @@ def test_default_matrix_is_conservative(tmp_path: Path) -> None:
     assert states["agents.use"] == ALLOW
     assert states["projects.select"] == DENY
     assert states["agents.select"] == DENY
-    # and the file was created 0600
-    path = tmp_path / "guest-policy.json"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # T824: the policy lives in `guest_policy` (schema v15), not in a file. The
+    # built-in default is inherited, so a fresh database stores **no** rows —
+    # that is what lets a later release change a default instead of freezing it.
+    assert policy.codes() == {}
+    assert policy.user_template("nobody") == {}
 
 
 # Every row of the route map, exercised one-by-one (the card asked for a
@@ -864,11 +874,13 @@ def test_route_map_unlisted_is_deny(method: str, path: str) -> None:
 
 
 def test_corrupt_policy_file_falls_back_without_crashing(tmp_path: Path) -> None:
+    """T824: a damaged legacy file must not stop the daemon or be rewritten."""
     path = tmp_path / "guest-policy.json"
     path.write_text("{not json", encoding="utf-8")
-    policy = GuestPolicy(path).load()  # must not raise
+    policy = GuestPolicy(tmp_path / "nini.db").load()  # must not raise
     assert policy.state("sessions.list") == ALLOW
     assert policy.state("pty.open") == DENY
+    assert path.read_text(encoding="utf-8") == "{not json", "never rewrite a file it cannot parse"
 
 
 def test_unknown_capability_and_bad_value_are_ignored(tmp_path: Path) -> None:
@@ -886,7 +898,7 @@ def test_unknown_capability_and_bad_value_are_ignored(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    policy = GuestPolicy(path).load()
+    policy = GuestPolicy(tmp_path / "nini.db").load()
     assert policy.state("sessions.list") == DENY  # applied
     assert policy.state("pty.open") == DENY  # fell back to built-in
     assert policy.state("bogus.bit") == DENY  # unknown -> deny, never allow
@@ -894,15 +906,16 @@ def test_unknown_capability_and_bad_value_are_ignored(tmp_path: Path) -> None:
     assert policy.state("files.write") == DENY
 
 
-def test_set_code_stores_only_differences_and_writes_0600(tmp_path: Path) -> None:
-    path = tmp_path / "guest-policy.json"
-    policy = GuestPolicy(path).load()
+def test_set_code_stores_only_differences(tmp_path: Path) -> None:
+    """Only bits that differ from the default become rows (v15 storage)."""
+    db = tmp_path / "nini.db"
+    policy = GuestPolicy(db).load()
     code = "code-xyz"
     override = policy.set_code(code, {"files.write": ALLOW, "sessions.list": ALLOW})
     assert override == {"files.write": ALLOW}  # sessions.list already allow -> not stored
-    stored = json.loads(path.read_text(encoding="utf-8"))
-    assert stored["codes"] == {code: {"files.write": ALLOW}}
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert policy.codes() == {code: {"files.write": ALLOW}}
+    # A fresh connection reads the same answer back from the database.
+    assert GuestPolicy(db).load().codes() == {code: {"files.write": ALLOW}}
     assert policy.state("files.write", code) == ALLOW
     assert policy.state("files.write", "other") == DENY
     with pytest.raises(PolicyError):
@@ -1141,8 +1154,9 @@ def test_host_policy_api_roundtrip_and_permissions(client, app: Any) -> None:
     updated = client.put("/api/policy/guest", json={"default": {"pty.open": "allow"}})
     assert updated.status_code == 200, updated.text
     assert updated.json()["default"]["pty.open"] == ALLOW
-    path = policy_path(app.state.settings.home)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # T824: the policy is durable in the v15 table, so a restart re-reads it.
+    reopened = GuestPolicy(app.state.settings.db_path).load()
+    assert reopened.state("pty.open") == ALLOW
 
     code = client.put("/api/policy/guest/code-1", json={"files.write": "allow"})
     assert code.status_code == 200, code.text

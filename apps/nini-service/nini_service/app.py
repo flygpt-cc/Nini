@@ -30,7 +30,8 @@ from nini_service.favorites_api import FavoriteStore
 from nini_service.favorites_api import router as favorites_router
 from nini_service.files import FileService
 from nini_service.git_api import router as git_router
-from nini_service.guest_policy import GuestAudit, GuestPolicy, policy_path
+from nini_service.guest_api import router as guest_router
+from nini_service.guest_policy import GuestAudit, GuestPolicy
 from nini_service.guest_policy_api import router as guest_policy_router
 from nini_service.identity_api import router as identity_router
 from nini_service.imports import ImportManager
@@ -133,12 +134,6 @@ def create_app(
     app.state.importer = ImportManager(settings, getattr(runtime, "core_runtime", runtime))
     app.state.started_at = None
     app.state.protocol_version = PROTOCOL_VERSION
-    # Contract §43: what a relayed (guest) client may do. The file is created
-    # with the conservative default on first boot; a corrupt one falls back to
-    # that same default instead of refusing to serve.
-    app.state.guest_policy = GuestPolicy(policy_path(settings.home)).load()
-    # Last 200 guest denials/asks, in memory only (audit is host-only).
-    app.state.guest_audit = GuestAudit()
     # Background search-index maintenance (T683's bigram outbox). On by default
     # — without it a queued part is never built, so 2-char CJK queries would
     # stay on the LIKE path forever. A test that wants a deterministic LIKE
@@ -148,6 +143,17 @@ def create_app(
     # The relay dials out (contract §14). Disabled unless a relay_url is configured.
     relay_client = relay if relay is not None else RelayClient(settings)
     app.state.relay = relay_client.bind(app)
+    # Contract §43 (T824): what a relayed (guest) client may do, resolved over
+    # three tiers — the code's override, the template of the user that holds the
+    # code, then the shipped default. The rows live beside the sessions
+    # (`guest_policy`, schema v15) and `pairing` is what maps a digest to its
+    # user; a corrupt legacy `guest-policy.json` falls back to the default
+    # instead of refusing to serve, and is left on disk untouched.
+    app.state.guest_policy = GuestPolicy(
+        settings.db_path, users=getattr(relay_client, "pairing", None)
+    ).load()
+    # Last 200 guest denials/asks, in memory only (audit is host-only).
+    app.state.guest_audit = GuestAudit()
     # T828: the shared visitor area (`project_id="echo"`, `agent="echo"`) is
     # seeded once per install, and only while the relay is on — a machine no
     # guest can reach gets no row. The seeder reads `state.relay.enabled`
@@ -183,6 +189,8 @@ def create_app(
     app.include_router(workspaces_router)
     # Contract §43: host-only guest-policy read/write + the denial audit.
     app.include_router(guest_policy_router)
+    # Contract §43.9: host-only guest roster (people, their codes, their role).
+    app.include_router(guest_router)
     # `GET/POST/DELETE /api/favorites` (§38): the shared favourite list. Path does
     # not collide with anything in `api_router` (no `/api/favorites` there).
     app.include_router(favorites_router)
@@ -265,6 +273,14 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await watcher
         with contextlib.suppress(Exception):
             await state.relay.stop()
+        # T824: the guest tables live in `nini.db`; closing the two connections
+        # checkpoints the WAL instead of leaving it for the next boot to recover.
+        with contextlib.suppress(Exception):
+            pairing = getattr(state.relay, "pairing", None)
+            if pairing is not None:
+                pairing.close()
+        with contextlib.suppress(Exception):
+            state.guest_policy.close()
         if pump is not None:
             pump.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

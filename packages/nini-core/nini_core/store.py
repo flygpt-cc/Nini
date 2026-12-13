@@ -63,10 +63,14 @@ log = logging.getLogger("nini_core.store")
 # `message_authors` (T816): one row per message naming its speaker (host vs a
 # specific pairing id, with the label stored as a snapshot). It is a *separate
 # table* precisely so identity cannot ride along on a `messages` row into a
-# transcript or a provider payload (see `nini_core.authors`). Migrations are
-# additive only: an existing v1..v13 database opens, gains the new table and is
-# stamped v14 without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 14
+# transcript or a provider payload (see `nini_core.authors`). v15 adds
+# `guest_users` (T824): one row per paired *person* — the codes a person holds
+# live in that row's `codes` JSON, so two codes can belong to one human — plus
+# `guest_policy` (scope/ref/capability/state), which replaces
+# `guest-policy.json` and adds the middle tier (`user`) beside `code`/`default`.
+# Migrations are additive only: an existing v1..v14 database opens, gains the
+# new tables and is stamped v15 without touching a single row (see `_migrate`).
+SCHEMA_VERSION = 15
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -402,6 +406,63 @@ _DDL_V14: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_message_authors_session ON message_authors(session)",
 ]
 
+_DDL_V15: list[str] = [
+    # T824 — a pairing code authenticates a *device*, but permissions belong to
+    # a *person*. One row per person, and the codes that person holds live in
+    # this row's `codes` JSON array (contract §43.9):
+    #
+    #   [{"code_id": "<base64url sha256>", "id": "<uuid>", "label": "访客",
+    #     "machine_id": "…", "client_token_hash": null,
+    #     "created_at": "…Z", "expires_at": "…Z"|null, "revoked_at": null}]
+    #
+    # A separate `pairings` table was rejected: "which codes belong to this
+    # person" is always read and written as one unit (the list the UI shows),
+    # and a second table would make every add/revoke a two-table transaction
+    # for a value that is only ever 0–3 entries long. The whole column is
+    # read-modify-written, so every writer takes `BEGIN IMMEDIATE` on this
+    # table — a lost update here is a silently unusable pairing code.
+    #
+    # `name` is the placeholder `未命名` until a human renames it; the unique
+    # index is **partial** so several not-yet-named visitors can share the
+    # placeholder (the migration from `pairing.json` creates one row per code,
+    # i.e. possibly several `未命名` rows) while every real name stays unique.
+    """
+    CREATE TABLE IF NOT EXISTS guest_users (
+        id              TEXT PRIMARY KEY,
+        name            TEXT NOT NULL DEFAULT '未命名',
+        note            TEXT NOT NULL DEFAULT '',
+        avatar          TEXT,
+        email           TEXT,
+        tags            TEXT NOT NULL DEFAULT '[]',
+        enabled         INTEGER NOT NULL DEFAULT 1,
+        token_quota_in  INTEGER,
+        token_quota_out INTEGER,
+        codes           TEXT NOT NULL DEFAULT '[]',
+        role            TEXT NOT NULL DEFAULT 'member',
+        created_at      TEXT NOT NULL,
+        updated_at      TEXT NOT NULL
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_guest_users_name"
+    " ON guest_users(name) WHERE name <> '未命名'",
+    # T824 — the capability policy, replacing `guest-policy.json`. `scope` is
+    # `default` / `user` / `code` and `ref` is the empty string for `default`,
+    # a `guest_users.id` for `user` and a code digest (`code_id`) for `code`;
+    # resolution is code > user > default (§43.9.2). Only bits that differ from
+    # the built-in default are stored, exactly like the JSON document stored
+    # `codes[<id>]` as a diff, so a row per capability cannot rot into a full
+    # copy of a matrix that later changes.
+    """
+    CREATE TABLE IF NOT EXISTS guest_policy (
+        scope      TEXT NOT NULL,
+        ref        TEXT NOT NULL DEFAULT '',
+        capability TEXT NOT NULL,
+        state      TEXT NOT NULL,
+        PRIMARY KEY (scope, ref, capability)
+    )
+    """,
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -417,6 +478,7 @@ MIGRATIONS: dict[int, list[str]] = {
     12: _DDL_V12,
     13: _DDL_V13,
     14: _DDL_V14,
+    15: _DDL_V15,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -452,6 +514,15 @@ _REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
         "message_authors",
         "idx_message_authors_session",
         "CREATE INDEX IF NOT EXISTS idx_message_authors_session ON message_authors(session)",
+    ),
+    # T824: `name` uniqueness is what turns "rename to a taken name" into a 409
+    # instead of a silent duplicate person. Same rule as above — a stamped v15
+    # database can still be missing it.
+    (
+        "guest_users",
+        "idx_guest_users_name",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_guest_users_name"
+        " ON guest_users(name) WHERE name <> '未命名'",
     ),
 )
 

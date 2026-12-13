@@ -9,13 +9,17 @@ truth for **what a guest may do**:
   from the task card, plus `guest.policy` for the policy API itself).
 * `ROUTE_RULES` — the only truth for `(method, path) → capabilities`. A path
   that matches no rule is a **deny**; this is an allow-list, never a deny-list.
-* `GuestPolicy` — reads/writes `$NINI_HOME/guest-policy.json` (mode 0600,
-  atomic replace), keyed by pairing-code digest (`code_id`) so one code can be
-  narrowed without touching the others. A corrupt file or an unknown bit falls
-  back to the built-in default instead of crashing the daemon.
+* `GuestPolicy` — reads/writes the `guest_policy` table (schema v15) and
+  resolves three tiers: **code override > user template > default** (§43.9.2).
+  A corrupt `guest-policy.json` (or an unknown bit) falls back to the built-in
+  default instead of crashing the daemon, and the pre-T824 file is migrated
+  once and renamed away, never rewritten.
 * `GuestAudit` — the last 200 refusals/asks, in memory only. The payload never
   carries a request body; `code_id` is a digest (a credential), so audit is
   readable by the host only (`GET /api/policy/guest/denied`).
+* `is_super_admin` / `resolve_actor` — the **only** implementation of "is this
+  caller a super admin": the machine owner always is, and a paired visitor is
+  one only when the user that holds their code carries `role == "admin"`.
 
 Identity never comes from a peer address or a header: `server_handshake`
 already learns which pairing digest matched, and `ws.serve_stream` turns that
@@ -28,22 +32,30 @@ import base64
 import contextlib
 import json
 import logging
-import os
 import re
-import secrets
+import sqlite3
 import threading
+import time
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from nini_service import guest_db
 from nini_service.models import iso, now
 
 log = logging.getLogger("nini_service.guest_policy")
 
 FILE_NAME = "guest-policy.json"
 AUDIT_CAPACITY = 200
+
+#: The two guest roles (§43.9.6). `host` is not a stored role — it is what the
+#: machine owner is by definition, and `is_super_admin` answers it without a row.
+ROLE_HOST = "host"
+ROLE_MEMBER = "member"
+ROLE_ADMIN = "admin"
+ROLES = (ROLE_MEMBER, ROLE_ADMIN)
 
 ALLOW = "allow"
 ASK = "ask"
@@ -312,6 +324,58 @@ def is_guest(actor: dict[str, Any] | None) -> bool:
     return bool(actor) and actor.get("kind") == "guest"
 
 
+# ---------------------------------------------------------------------- roles
+def is_super_admin(actor: dict[str, Any] | None) -> bool:
+    """The **only** implementation of "may this caller act as a super admin".
+
+    The machine owner (anything that is not a guest — a real `/ws` peer, a
+    REST call, `actor = None`) is always a super admin: they hold the token and
+    the files. A paired visitor is one only when the user that holds their
+    pairing code carries `role == "admin"`, which `resolve_actor` put on the
+    actor dict from `guest_users.role`.
+
+    A raw actor without a resolved role is a **member**: fail closed, never
+    "unknown therefore trusted".
+    """
+    if not is_guest(actor):
+        return True
+    return str((actor or {}).get("role") or "") == ROLE_ADMIN
+
+
+def resolve_actor(state: Any, actor: dict[str, Any] | None) -> dict[str, Any]:
+    """Return `actor` with its `role` filled in from the guest table.
+
+    Called per RPC call (and once per socket) rather than once per connection:
+    a host who demotes a visitor must see the change on the next request, not
+    after a reconnect.
+    """
+    resolved = dict(actor or {"kind": "host", "code_id": None, "channel": None})
+    if not is_guest(resolved):
+        resolved["kind"] = "host"
+        resolved["role"] = ROLE_HOST
+        return resolved
+    code_id = resolved.get("code_id")
+    pairing = getattr(getattr(state, "relay", None), "pairing", None)
+    role = ROLE_MEMBER
+    if pairing is not None and code_id:
+        with contextlib.suppress(Exception):
+            role = str(pairing.role_for_code(code_id) or ROLE_MEMBER)
+    resolved["role"] = ROLE_ADMIN if role == ROLE_ADMIN else ROLE_MEMBER
+    return resolved
+
+
+def actor_role(actor: dict[str, Any] | None) -> str:
+    """`host` / `admin` / `member` for **this** caller (`GET /api/info`).
+
+    Never resolves anybody else's role: the answer is derived from the actor
+    this request already carries.
+    """
+    role = (actor or {}).get("role")
+    if isinstance(role, str) and role in (*ROLES, ROLE_HOST):
+        return role
+    return ROLE_MEMBER if is_guest(actor) else ROLE_HOST
+
+
 def actor_from_socket(socket: Any) -> dict[str, Any]:
     """Build the actor at the `serve_stream` boundary.
 
@@ -390,90 +454,162 @@ def record_denial(
 
 # ------------------------------------------------------------------- policy
 class GuestPolicy:
-    """`$NINI_HOME/guest-policy.json` (0600) plus the built-in default."""
+    """The `guest_policy` table (v15) plus the built-in default.
 
-    def __init__(self, path: str | Path) -> None:
+    Three tiers, resolved in this order (§43.9.2)::
+
+        code override  >  user template  >  default  >  built-in default
+
+    Only bits that *differ* from the built-in default are stored, exactly like
+    the pre-T824 JSON stored `codes[<id>]` as a diff, so a later change of the
+    shipped default is inherited instead of frozen.
+
+    The default map is kept in memory (it is read on every gated request and
+    written by the host only); the code/user tiers are read from the database on
+    demand, which is what makes "change the user template" apply to an already
+    connected code **without a reconnect** — and what keeps a second writer
+    inside a transaction honest.
+    """
+
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        users: Any | None = None,
+        persist: bool = True,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        #: The sqlite database (`settings.db_path`), not a JSON file any more.
         self.path = Path(path)
-        self._lock = threading.Lock()
+        #: Where the pre-T824 file would be; only `load()` reads it.
+        self.legacy_path = self.path.parent / FILE_NAME
+        #: Anything with `user_for_code(code_id) -> str | None` (the middle tier).
+        self.users = users
+        self.persist = bool(persist)
+        self.clock = clock
+        self._lock = threading.RLock()
+        self._conn = guest_db.connect(self.path, persist=self.persist)
         self._default: dict[str, str] = default_states()
-        self._codes: dict[str, dict[str, str]] = {}
+        #: Evidence for the caller/log: what the one migration pass imported.
+        self.migrated = {"default": 0, "codes": 0}
 
-    # -- load/save -----------------------------------------------------
+    # -- lifecycle -----------------------------------------------------
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self) -> GuestPolicy:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
     def load(self) -> GuestPolicy:
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            self._default = default_states()
-            self._codes = {}
-            self.write()
-            return self
-        except (OSError, ValueError):
-            log.warning("guest-policy at %s is unreadable; using the built-in default", self.path)
-            self._default = default_states()
-            self._codes = {}
-            return self
-        self._default, self._codes = _parse_document(raw)
+        """Migrate `guest-policy.json` once, then read the default tier.
+
+        A corrupt or unreadable file is logged and **left exactly as it was**;
+        the built-in default applies and the daemon keeps serving.
+        """
+        with self._lock:
+            if self.persist:
+                self._migrate_legacy_file()
+            self._reload_default()
         return self
 
     def write(self) -> None:
-        with self._lock:
-            self._write_locked()
+        """No-op, kept for the pre-T824 API: every mutation commits itself.
 
-    def _write_locked(self) -> None:
-        """Atomic replace at 0600 (`tmp` + `os.replace`); caller holds `_lock`."""
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        payload = json.dumps(self.as_document(), indent=2) + "\n"
-        temporary = self.path.with_name(f".{self.path.name}.{secrets.token_hex(8)}.tmp")
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.replace(temporary, self.path)
-        with contextlib.suppress(OSError):
-            os.chmod(self.path, 0o600)
-
-    def as_document(self) -> dict[str, Any]:
-        return {"default": dict(self._default), "codes": _copy_codes(self._codes)}
+        The old implementation rewrote the whole document by hand; now each
+        setter validates first and then commits one transaction, so there is
+        never a half-written policy to flush.
+        """
 
     # -- query ---------------------------------------------------------
     def state(self, capability: str, code_id: str | None = None) -> str:
-        """Tri-state for one bit under one code; falls back to the default map."""
+        """Tri-state for one bit under one code: code > user > default."""
         if capability not in CAPABILITY_SET:
             return DENY
-        if code_id and code_id in self._codes:
-            override = self._codes[code_id]
-            if capability in override:
-                return override[capability]
+        if code_id:
+            override = self._override("code", code_id, capability)
+            if override is not None:
+                return override
+            user_id = self.users.user_for_code(code_id) if self.users is not None else None
+            if user_id:
+                template = self._override("user", user_id, capability)
+                if template is not None:
+                    return template
         return self._default.get(capability, DENY)
 
     def effective(self, code_id: str | None = None) -> dict[str, str]:
-        return {cap: self.state(cap, code_id) for cap in CAPABILITIES}
+        """All 35 bits for one code, in three queries instead of 35."""
+        code = self._overrides("code", code_id) if code_id else {}
+        user: dict[str, str] = {}
+        if code_id and self.users is not None:
+            user_id = self.users.user_for_code(code_id)
+            if user_id:
+                user = self._overrides("user", user_id)
+        return {
+            cap: code.get(cap, user.get(cap, self._default.get(cap, DENY))) for cap in CAPABILITIES
+        }
 
     def default(self) -> dict[str, str]:
         return dict(self._default)
 
     def codes(self) -> dict[str, dict[str, str]]:
-        return _copy_codes(self._codes)
+        return self._all_overrides("code")
+
+    def user_template(self, user_id: str) -> dict[str, str]:
+        """The stored bits of one user's template (diffs against the default)."""
+        return self._overrides("user", user_id)
+
+    def user_effective(self, user_id: str) -> dict[str, str]:
+        """What a code of this user gets when it has no override of its own."""
+        template = self._overrides("user", user_id)
+        return {cap: template.get(cap, self._default.get(cap, DENY)) for cap in CAPABILITIES}
+
+    def as_document(self) -> dict[str, Any]:
+        return {"default": dict(self._default), "codes": self.codes()}
+
+    def _base_for_code(self, code_id: str) -> dict[str, str]:
+        """What a code would get **without** its own override (user template > default).
+
+        The code tier is stored as a delta against this, not against the shipped
+        default: otherwise "this one code gets the default" would be impossible
+        to express once a user template widened it, and the three tiers would
+        collapse into two.
+        """
+        user_id = self.users.user_for_code(code_id) if self.users is not None else None
+        if user_id:
+            return self.user_effective(user_id)
+        return dict(self._default)
 
     # -- mutate --------------------------------------------------------
     def set_default(self, updates: dict[str, str]) -> dict[str, str]:
         validated = validate_states(updates)
-        with self._lock:
-            self._default.update(validated)
-            self._write_locked()
-            return self.default()
+        with self._lock, guest_db.txn(self._conn):
+            merged = {**self._default, **validated}
+            self._put_default(merged)
+            self._default = merged
+        return self.default()
 
     def set_code(self, code_id: str, updates: dict[str, str]) -> dict[str, str]:
-        """Store only the bits that differ from the default (keeps the file small)."""
+        """Replace one code's override set, storing only diffs from what it inherits."""
         code_id = _require_code_id(code_id)
         validated = validate_states(updates)
-        with self._lock:
-            override = {cap: val for cap, val in validated.items() if self._default[cap] != val}
-            if override:
-                self._codes[code_id] = override
-            else:
-                self._codes.pop(code_id, None)
-            self._write_locked()
-            return dict(override)
+        base = self._base_for_code(code_id)
+        override = {cap: val for cap, val in validated.items() if base.get(cap, DENY) != val}
+        with self._lock, guest_db.txn(self._conn):
+            self._put_overrides("code", code_id, override)
+        return dict(override)
+
+    def set_user(self, user_id: str, updates: dict[str, str]) -> dict[str, str]:
+        """Replace one user's template (the tier between a code and the default)."""
+        user_id = _require_code_id(user_id)
+        validated = validate_states(updates)
+        override = {cap: val for cap, val in validated.items() if self._default[cap] != val}
+        with self._lock, guest_db.txn(self._conn):
+            self._put_overrides("user", user_id, override)
+        return dict(override)
 
     def apply(
         self,
@@ -481,21 +617,138 @@ class GuestPolicy:
         default: dict[str, str] | None = None,
         codes: dict[str, dict[str, str]] | None = None,
     ) -> None:
-        """Validate the whole request, then commit + write once (no partial file)."""
+        """Validate the whole request, then commit once (no partial policy)."""
         validated_default = validate_states(default) if default is not None else None
         validated_codes: dict[str, dict[str, str]] = {}
         for code_id, overrides in (codes or {}).items():
             validated_codes[_require_code_id(code_id)] = validate_states(overrides)
-        with self._lock:
-            if validated_default:
-                self._default.update(validated_default)
+        with self._lock, guest_db.txn(self._conn):
+            merged = {**self._default, **(validated_default or {})}
+            if validated_default is not None:
+                self._put_default(merged)
             for code_id, overrides in validated_codes.items():
-                override = {cap: val for cap, val in overrides.items() if self._default[cap] != val}
-                if override:
-                    self._codes[code_id] = override
-                else:
-                    self._codes.pop(code_id, None)
-            self._write_locked()
+                base = dict(merged)
+                user_id = self.users.user_for_code(code_id) if self.users is not None else None
+                if user_id:
+                    base = {**merged, **self._overrides("user", user_id)}
+                override = {
+                    cap: val for cap, val in overrides.items() if base.get(cap, DENY) != val
+                }
+                self._put_overrides("code", code_id, override)
+            self._default = merged
+
+    def drop_user(self, user_id: str) -> None:
+        """Forget one user's template (called when the user row is deleted)."""
+        with self._lock, guest_db.txn(self._conn):
+            self._conn.execute("DELETE FROM guest_policy WHERE scope='user' AND ref=?", (user_id,))
+
+    def drop_code(self, code_id: str) -> None:
+        """Forget one code's override (not called on revoke: history stays)."""
+        with self._lock, guest_db.txn(self._conn):
+            self._conn.execute("DELETE FROM guest_policy WHERE scope='code' AND ref=?", (code_id,))
+
+    # -- sqlite plumbing -----------------------------------------------
+    def _reload_default(self) -> None:
+        stored = self._overrides("default", "")
+        default = default_states()
+        default.update(stored)
+        self._default = default
+
+    def _override(self, scope: str, ref: str, capability: str) -> str | None:
+        cursor = self._conn.execute(
+            "SELECT state FROM guest_policy WHERE scope=? AND ref=? AND capability=?",
+            (scope, ref, capability),
+        )
+        row = cursor.fetchone()
+        if row is None or row[0] not in DECISIONS:
+            return None
+        return str(row[0])
+
+    def _overrides(self, scope: str, ref: str | None) -> dict[str, str]:
+        if ref is None:
+            return {}
+        cursor = self._conn.execute(
+            "SELECT capability, state FROM guest_policy WHERE scope=? AND ref=?", (scope, ref)
+        )
+        return {
+            str(row[0]): str(row[1])
+            for row in cursor.fetchall()
+            if row[0] in CAPABILITY_SET and row[1] in DECISIONS
+        }
+
+    def _all_overrides(self, scope: str) -> dict[str, dict[str, str]]:
+        cursor = self._conn.execute(
+            "SELECT ref, capability, state FROM guest_policy WHERE scope=?", (scope,)
+        )
+        out: dict[str, dict[str, str]] = {}
+        for ref, capability, state in cursor.fetchall():
+            if capability not in CAPABILITY_SET or state not in DECISIONS:
+                continue
+            out.setdefault(str(ref), {})[str(capability)] = str(state)
+        return out
+
+    def _put_default(self, merged: dict[str, str]) -> None:
+        builtin = default_states()
+        diff = {cap: val for cap, val in merged.items() if builtin.get(cap) != val}
+        self._put_overrides("default", "", diff)
+        self.migrated["default"] = len(diff)
+
+    def _put_overrides(self, scope: str, ref: str, overrides: dict[str, str]) -> None:
+        """Replace every row of `(scope, ref)` with `overrides` (caller in a txn)."""
+        self._conn.execute("DELETE FROM guest_policy WHERE scope=? AND ref=?", (scope, ref))
+        if not overrides:
+            return
+        self._conn.executemany(
+            "INSERT INTO guest_policy(scope, ref, capability, state) VALUES(?,?,?,?)",
+            [(scope, ref, capability, state) for capability, state in overrides.items()],
+        )
+
+    # -- legacy migration ----------------------------------------------
+    def _migrate_legacy_file(self) -> None:
+        """`guest-policy.json` → rows, then rename the file (never rewrite it).
+
+        All-or-nothing: the rows and the rename happen only after the whole
+        document parsed and one transaction committed.
+        """
+        path = self.legacy_path
+        if not path.exists():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            log.warning("%s is unreadable; using the built-in default", path)
+            return
+        if not isinstance(raw, dict):
+            log.warning("%s is not a JSON object; using the built-in default", path)
+            return
+        default, codes = _parse_document(raw)
+        try:
+            with self._lock, guest_db.txn(self._conn):
+                builtin = default_states()
+                self._put_overrides(
+                    "default", "", {cap: val for cap, val in default.items() if builtin[cap] != val}
+                )
+                for code_id, overrides in codes.items():
+                    self._put_overrides(
+                        "code",
+                        code_id,
+                        {cap: val for cap, val in overrides.items() if default[cap] != val},
+                    )
+            self.migrated = {
+                "default": len([cap for cap, val in default.items() if builtin[cap] != val]),
+                "codes": len(codes),
+            }
+        except sqlite3.Error:
+            log.warning("could not migrate %s; it is left untouched", path, exc_info=True)
+            return
+        if codes or self.migrated["default"]:
+            log.info(
+                "migrated guest policy from %s (%d default bit(s), %d code override(s))",
+                path,
+                self.migrated["default"],
+                self.migrated["codes"],
+            )
+        guest_db.rename_aside(path)
 
 
 class PolicyError(ValueError):
@@ -551,11 +804,8 @@ def _parse_document(raw: Any) -> tuple[dict[str, str], dict[str, dict[str, str]]
     return default, codes
 
 
-def _copy_codes(codes: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
-    return {code_id: dict(overrides) for code_id, overrides in codes.items()}
-
-
 def policy_path(home: str | Path) -> Path:
+    """The legacy `guest-policy.json` path (migration input only)."""
     return Path(home).expanduser() / FILE_NAME
 
 
@@ -572,13 +822,20 @@ __all__ = [
     "GuestAudit",
     "GuestPolicy",
     "PolicyError",
+    "ROLES",
+    "ROLE_ADMIN",
+    "ROLE_HOST",
+    "ROLE_MEMBER",
     "ROUTE_RULES",
     "actor_from_socket",
+    "actor_role",
     "code_id_of",
     "default_states",
     "is_guest",
+    "is_super_admin",
     "policy_path",
     "record_denial",
     "required_capabilities",
+    "resolve_actor",
     "validate_states",
 ]

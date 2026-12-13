@@ -60,14 +60,18 @@ channel id，不解析业务帧；配对码只以单向指纹形式存在 relay�
   多个桌面窗口；
 - 所有客户端共享同一份会话、事件和审批队列，任何一个端都能批准/拒绝工具调用
   （`permission.resolved.by ∈ cli | web | mobile | system`）；
-- 没有账号、角色、按用户隔离或审计：拿到同一个 token / 配对码的人权限相同，能看到同样的
-  工作区与会话。
+- 没有独立账号，也**不隔离数据**：`~/.nini/token` 仍是唯一的管理员凭据（host），拿到同一张
+  配对码的人看到的是一样的工作区与会话。
+- 有**访客名册与能力位**（v15 起，契约 §43.9）：host 可以在名册里给访客起名、加备注、标记
+  角色，并按「按码覆盖 > 按人模板 > 默认」三档分配能力位；但这是**授权**而不是分账号——
+  访客之间**没有**数据隔离，`token_quota_in/out` 目前只存不执行。
 
-所以「两个人临时看同一个会话」可以；「给每个同事独立权限」目前不支持。要做到隔离，用不同的
-`NINI_HOME` / workspace profile 起不同 service。
+所以「两个人临时看同一个会话」可以；「给每个同事一套独立数据」仍然不支持，要做到数据隔离请用
+不同的 `NINI_HOME` / workspace profile 起不同 service。
 
 依据：`docs/adr/0002-relay-security.md` §3；`README.md`「安全边界」；
-`apps/nini-service/nini_service/config.py`（单一 token）；`docs/CLI.md`「审批」。
+`apps/nini-service/nini_service/config.py`（单一 token）；`docs/CLI.md`「审批」；
+`docs/protocol/contract-v1.md` §43.9（访客名册与三档策略）。
 
 ---
 
@@ -123,9 +127,9 @@ nini provider import ccswitch
 ```text
 ~/.nini/
 ├── token                 # 直连 token（0600）
-├── nini.db               # sessions / messages / parts / events（seq 的来源）
+├── nini.db               # sessions / messages / parts / events + 访客名册/策略
+├── pairing.json.migrated.<ts>  # 旧配对码文件：启动时已迁入 nini.db（只读留证，可删）
 ├── machine.json          # relay 地址、machine_id、machine_key
-├── pairing.json          # 配对码的 sha256（0600）
 ├── providers.json        # 模型 provider（0600）
 ├── mcp.json              # MCP 连接器（0600）
 ├── server_id
