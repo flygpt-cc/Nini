@@ -32,6 +32,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from nini_protocol import PROTOCOL_VERSION
 
 from nini_service import __version__
+from nini_service.approvals import gate_decision
 from nini_service.bus import SlowSubscriber
 from nini_service.errors import ApiError
 from nini_service.guest_policy import (
@@ -338,7 +339,23 @@ async def _prompt(
     state = app.state
     if is_guest(actor):
         decision = state.guest_policy.state("sessions.prompt", actor.get("code_id"))
-        if decision != "allow":
+        if decision == "ask":
+            # T804: an `ask` bit becomes a host-only approval; only a grant the
+            # host already handed back lets this frame through.
+            session_id = payload.get("session") or payload.get("session_id")
+            decision, approval_id = await gate_decision(
+                state,
+                actor,
+                "sessions.prompt",
+                session=session_id if isinstance(session_id, str) else None,
+                method="prompt",
+                path=f"/api/sessions/{session_id}/prompt" if session_id else None,
+            )
+            if decision != "allow":
+                record_denial(state, actor, "sessions.prompt", decision, method="prompt")
+                await _guest_forbidden(sender, "sessions.prompt", decision, approval_id=approval_id)
+                return
+        elif decision != "allow":
             record_denial(state, actor, "sessions.prompt", decision, method="prompt")
             await _guest_forbidden(sender, "sessions.prompt", decision)
             return
@@ -400,12 +417,14 @@ async def _error(sender: _Sender, state: Any, code: str, message: str) -> None:
     )
 
 
-async def _guest_forbidden(sender: _Sender, capability: str, decision: str) -> None:
+async def _guest_forbidden(
+    sender: _Sender, capability: str, decision: str, *, approval_id: str | None = None
+) -> None:
     """Contract §43: a guest tried something the host's policy does not allow.
 
     Shape is the card's `{"type":"error","code":"guest_forbidden",
-    "capability":...}`; `reason` only appears for the `ask` case (T804 will
-    route that into a host-only approval instead of a flat refusal).
+    "capability":...}`; `reason` only appears for the `ask` case, which T804
+    routes into a host-only approval and names by `approval_id`.
     """
     frame: dict[str, Any] = {
         "type": "error",
@@ -414,6 +433,8 @@ async def _guest_forbidden(sender: _Sender, capability: str, decision: str) -> N
     }
     if decision == "ask":
         frame["reason"] = "ask"
+    if approval_id is not None:
+        frame["approval_id"] = approval_id
     await sender.send(frame)
 
 
@@ -451,7 +472,19 @@ class PtyBridge:
         # unless the host explicitly set `pty.open` to `allow`.
         if is_guest(self.actor):
             decision = self.state.guest_policy.state("pty.open", self.actor.get("code_id"))
-            if decision != "allow":
+            if decision == "ask":
+                decision, approval_id = await gate_decision(
+                    self.state,
+                    self.actor,
+                    "pty.open",
+                    method=kind,
+                    path="/api/pty",
+                )
+                if decision != "allow":
+                    record_denial(self.state, self.actor, "pty.open", decision, method=kind)
+                    await self._guest_forbidden(payload.get("id"), decision, approval_id)
+                    return
+            elif decision != "allow":
                 record_denial(self.state, self.actor, "pty.open", decision, method=kind)
                 await self._guest_forbidden(payload.get("id"), decision)
                 return
@@ -582,7 +615,9 @@ class PtyBridge:
             frame["id"] = handle_id
         await self.sender.send(frame)
 
-    async def _guest_forbidden(self, handle_id: Any, decision: str) -> None:
+    async def _guest_forbidden(
+        self, handle_id: Any, decision: str, approval_id: str | None = None
+    ) -> None:
         frame: dict[str, Any] = {
             "type": "error",
             "code": "guest_forbidden",
@@ -590,6 +625,8 @@ class PtyBridge:
         }
         if decision == "ask":
             frame["reason"] = "ask"
+        if approval_id is not None:
+            frame["approval_id"] = approval_id
         if isinstance(handle_id, str):
             frame["id"] = handle_id
         await self.sender.send(frame)

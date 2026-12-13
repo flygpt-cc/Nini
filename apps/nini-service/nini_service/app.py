@@ -22,6 +22,7 @@ from nini_protocol import PROTOCOL_VERSION
 
 from nini_service import __version__
 from nini_service.agents_api import router as agents_router
+from nini_service.approvals import ApprovalPolicy, HostOnlyApprovals
 from nini_service.browse_api import router as browse_router
 from nini_service.config import Settings, TokenStore
 from nini_service.echo_area import EchoAreaSeeder
@@ -101,6 +102,20 @@ def create_app(
     app.state.runtime_source = runtime_source
     app.state.stream = stream
     app.state.stream_source = stream_source
+    # T804: a guest's `ask` capability becomes a host-only approval queue (or a
+    # plain refusal when `policy.approval.mode = "deny"`). The publisher is the
+    # same event stream every client follows, so the request lands on `/ws` and
+    # in `?since=` replay; the scope filter hides it from every guest but its
+    # requester (and the host).
+    app.state.approvals = HostOnlyApprovals(
+        ApprovalPolicy(
+            mode=settings.guest_approval_mode,
+            timeout_s=settings.guest_approval_timeout_s,
+        )
+    )
+    app.state.approvals.bind_publisher(
+        lambda type_, session, data: stream.publish(type_, session, data)
+    )
     # R1 writable roots = workspace ∪ projects.path; the registry is also what
     # the session route and the PTY validate a caller's cwd against.
     app.state.workspaces = WorkspaceRegistry(settings.workspace, runtime)
@@ -173,6 +188,20 @@ def create_app(
     ).load()
     # Last 200 guest denials/asks, in memory only (audit is host-only).
     app.state.guest_audit = GuestAudit()
+
+    def _audit_host_only(request: Any, decision: str, by: str) -> None:
+        """T804 rule ④: approval/denial names `by` and the triggering channel."""
+        app.state.guest_audit.record(
+            "permission.resolved",
+            {"code_id": request.code_id, "channel": request.channel},
+            request.capability,
+            method=request.method,
+            path=request.path,
+            decision=decision,
+            by=by,
+        )
+
+    app.state.approvals.bind_audit(_audit_host_only)
     # T828: the shared visitor area (`project_id="echo"`, `agent="echo"`) is
     # seeded once per install, and only while the relay is on — a machine no
     # guest can reach gets no row. The seeder reads `state.relay.enabled`

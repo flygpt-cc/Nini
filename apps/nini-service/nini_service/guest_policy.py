@@ -241,6 +241,12 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule("POST", r"/api/questions.*", "questions.answer"),
     # --- permission approvals (a guest must not approve itself) ---------
     _rule("POST", r"/api/permissions/[^/]+", "permissions.approve"),
+    # T804 rule ③: a guest may read the queue, but the route returns only the
+    # rows **it** triggered (the filter lives in the route, not here). The bit
+    # is `sessions.read` so the default visitor can see its own pending ask
+    # without being handed `permissions.approve` — which stays deny by default
+    # and could never widen a host-only row anyway.
+    _rule("GET", r"/api/permissions(?:/.*)?", "sessions.read"),
     # --- settings / config ---------------------------------------------
     _rule("GET", r"/api/models.*", "settings.read"),
     _rule("GET", r"/api/mcp/config", "settings.read"),
@@ -458,6 +464,8 @@ class GuestAudit:
         *,
         method: str | None = None,
         path: str | None = None,
+        decision: str | None = None,
+        by: str | None = None,
     ) -> dict[str, Any]:
         actor = actor or {}
         entry = {
@@ -469,6 +477,13 @@ class GuestAudit:
             "path": path,
             "at": iso(now()),
         }
+        # T804 rule ④: a host-only approval/denial also names who decided and
+        # which client/pipe they used. Left out unless provided, so the
+        # pre-T804 `guest.denied` / `guest.ask` shape is unchanged.
+        if decision is not None:
+            entry["decision"] = decision
+        if by is not None:
+            entry["by"] = by
         self._records.append(entry)
         return entry
 

@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Query, Request
 
 from nini_service import guest_policy as gp
+from nini_service.approvals import MODES, ApprovalPolicy
 from nini_service.errors import ApiError
 
 router = APIRouter(prefix="/api/policy")
@@ -44,12 +45,37 @@ def _policy(request: Request) -> gp.GuestPolicy:
 def _payload(request: Request) -> dict[str, Any]:
     policy = _policy(request)
     codes = policy.codes()
+    approvals = getattr(request.app.state, "approvals", None)
     return {
         "default": policy.default(),
         "codes": codes,
         "effective": {code_id: policy.effective(code_id) for code_id in codes},
         "capabilities": list(gp.CAPABILITIES),
+        # T804: `policy.approval` — who answers an `ask` bit. Readable here so a
+        # host UI can show "guest asks go to you" vs "guest asks are refused".
+        "approval": approvals.policy.as_json() if approvals is not None else None,
     }
+
+
+def _apply_approval(request: Request, body: Any) -> None:
+    """Update `policy.approval` (in memory; see `approvals` module docstring)."""
+    approvals = getattr(request.app.state, "approvals", None)
+    if approvals is None:
+        raise gp.PolicyError("approval policy is unavailable")
+    if not isinstance(body, dict):
+        raise gp.PolicyError("approval must be an object of {mode, timeout_s}")
+    current = approvals.policy
+    updates = {key: body[key] for key in ("mode", "timeout_s") if key in body}
+    unknown = set(body) - {"mode", "timeout_s"}
+    if unknown:
+        raise gp.PolicyError(f"unknown approval setting(s) {sorted(unknown)}")
+    merged = ApprovalPolicy(
+        mode=updates.get("mode", current.mode),
+        timeout_s=updates.get("timeout_s", current.timeout_s),
+    )
+    if "mode" in updates and merged.mode != str(updates["mode"]).strip().lower():
+        raise gp.PolicyError(f"approval.mode must be one of {list(MODES)}")
+    approvals.policy = merged
 
 
 @router.get("/guest")
@@ -67,12 +93,14 @@ async def put_guest_policy(
     _require_host(request)
     policy = _policy(request)
     try:
+        if "approval" in body:
+            _apply_approval(request, body.get("approval"))
         if "default" in body or "codes" in body:
             codes = body.get("codes")
             if codes is not None and not isinstance(codes, dict):
                 raise gp.PolicyError("codes must be an object of {code_id: overrides}")
             policy.apply(default=body.get("default"), codes=codes or {})
-        else:
+        elif "approval" not in body:
             policy.apply(default=body)
     except gp.PolicyError as exc:
         raise ApiError(422, "invalid_policy", str(exc)) from None

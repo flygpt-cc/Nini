@@ -139,11 +139,30 @@ class SessionScope:
         #: T836: memoised "is the echo bucket servable?" (one store probe per
         #: request, not one per file route).
         self._echo_bucket: bool | None = None
+        #: T804: this guest's pairing entry id (its public identity), memoised.
+        self._identity: str | None | bool = False
 
     # ------------------------------------------------------------------ identity
     @property
     def is_guest(self) -> bool:
         return is_guest(self.actor)
+
+    def guest_identity(self) -> str | None:
+        """This guest's pairing entry id (never the digest), or `None`.
+
+        Used by the T804 event filter: a host-only approval is addressed to the
+        *stable id* the pairing store gave this code (the id message authors
+        carry, §44.2), so the filter never has to expose or compare a digest.
+        """
+        if self._identity is not False:
+            return self._identity  # type: ignore[return-value]
+        value: str | None = None
+        if self.is_guest and self.code_id:
+            pairing = getattr(getattr(self.state, "relay", None), "pairing", None)
+            entry = pairing.entry_for(self.code_id) if pairing is not None else None
+            value = getattr(entry, "id", None) if entry is not None else None
+        self._identity = value
+        return value
 
     def may_see_row(self, row: Any) -> bool:
         """The rule itself, over a stored row (or a `Session` model).
@@ -329,6 +348,17 @@ class SessionScope:
             data = event.get("data")
             code_id = data.get("code_id") if isinstance(data, Mapping) else None
             return bool(code_id) and code_id == self.code_id
+        if type_.startswith("permission."):
+            data = event.get("data")
+            if isinstance(data, Mapping) and data.get("host_only"):
+                # T804 rule ②/③: a host-only approval is addressed to the guest
+                # that triggered it. Without this filter every guest sharing the
+                # session (the echo bucket is shared!) would receive another
+                # visitor's request — a queue leak, even with no body.
+                requested_by = data.get("requested_by")
+                requester = requested_by.get("id") if isinstance(requested_by, Mapping) else None
+                identity = self.guest_identity()
+                return bool(requester) and bool(identity) and requester == identity
         if type_.startswith("pty."):
             # A PTY frame names a `pty_id`, not a session: it is this
             # connection's own shell or nobody's. Without this a guest granted
