@@ -175,25 +175,28 @@ test('transcript reserves the dock height + a 12px gap, on both layouts', () => 
   );
 });
 
-test('card anatomy: 22px radius, 32px circle send, 56px chip', () => {
+test('card anatomy: 22px radius, 32px circle inside a 44px hit box, 56px chip', () => {
   assert.match(
     norm(ruleBody(CSS, '.composer', 0, { topLevel: true })),
     /border-radius: var\(--dock-radius\)/,
   );
 
+  // 2026-12-13 T835：宽屏（≥901px）也是 44 命中区 / 32 视觉 —— 盒放大、圆由
+  // `::after` 画，负边距把多出的 12 收回去，布局占位仍是 32。
   const send = norm(ruleBody(CSS, '.composer .composer-send', 0, { topLevel: true }));
-  assert.match(send, /width: 32px/);
-  assert.match(send, /height: 32px/);
-  assert.match(send, /border-radius: 50%/);
+  assert.match(send, /width: 44px/);
+  assert.match(send, /height: 44px/);
+  assert.match(send, /margin: -6px/);
+  assert.match(send, /border-radius: 8px/, '命中形状是方形（hitSlop），不是 50%');
+  const ring = norm(ruleBody(CSS, '.composer .composer-send::after', 0, { topLevel: true }));
+  assert.match(ring, /width: 32px/, '视觉圆仍是 32（由 ::after 画）');
+  assert.match(ring, /border-radius: 50%/);
 
   const chip = norm(ruleBody(CSS, '.attach-chip', 0, { topLevel: true }));
   assert.match(chip, /min-height: 56px/);
   assert.match(chip, /border-radius: 8px/);
 
-  // Phones: the circle keeps its **32px visual** while the *element box* carries the
-  // 44px touch target (T832 — the hit area is the button, not a `::after`; the
-  // `::after` now draws the 32 circle). `docs/brand/COMPOSER.md` § Send button says
-  // the same thing.
+  // Phones: same numbers, but the box fills the 44px input row (no vertical inset).
   const row = mediaBodies(CSS, '@media (max-width: 900px)').find((body) =>
     ruleBody(body, '.composer-body'),
   );
@@ -202,11 +205,6 @@ test('card anatomy: 22px radius, 32px circle send, 56px chip', () => {
   assert.match(phoneSend, /width: 44px/, '窄屏发送圆的可点区域 = 元素盒 = 44');
   assert.match(phoneSend, /height: 44px/);
   assert.match(phoneSend, /margin: 0 -6px/, '44 盒 / 32 占位：负边距把多出的 12 收回去');
-  assert.match(
-    norm(ruleBody(row, '.composer .composer-send::after')),
-    /width: 32px/,
-    '视觉圆仍是 32（由 ::after 画）',
-  );
 });
 
 // --------------------------------------------------------------------------

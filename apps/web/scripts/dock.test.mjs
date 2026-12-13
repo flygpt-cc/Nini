@@ -383,24 +383,44 @@ test('11. 三个 chip 的点击处理未变（复用既有函数）', () => {
   }
 });
 
-test('12. 发送按钮是 32px 圆形，实底 / 禁用 / 停止三态仍是既有语义', () => {
+test('12. 发送按钮是 32px 圆形（44 命中区），实底 / 禁用 / 停止三态仍是既有语义', () => {
   const send = norm(ruleBody(CSS, '.composer .composer-send', 0, { topLevel: true }));
-  assert.match(send, /width: 32px/);
-  assert.match(send, /height: 32px/);
-  assert.match(send, /border-radius: 50%/);
+  assert.match(send, /width: 44px/);
+  assert.match(send, /height: 44px/);
+  assert.match(send, /border-radius: 8px/);
   assert.match(send, /font-size: 15px/);
+  // 视觉圆 32（T835：宽窄同一套——盒是命中区，圆由 ::after 画）。
+  assert.match(
+    norm(ruleBody(CSS, '.composer .composer-send::after', 0, { topLevel: true })),
+    /width: 32px/,
+  );
+  assert.match(
+    norm(ruleBody(CSS, '.composer .composer-send::after', 0, { topLevel: true })),
+    /border-radius: 50%/,
+  );
 
   const dim = norm(ruleBody(CSS, ".composer .composer-send[data-tone='dim']", 0, { topLevel: true }));
-  assert.match(dim, /background: transparent/);
-  assert.match(dim, /border-color: var\(--border\)/, '禁用是透明底 + 1px 描边');
   assert.match(dim, /color: var\(--text-faint\)/);
+  assert.match(
+    norm(ruleBody(CSS, ".composer .composer-send[data-tone='dim']::after", 0, { topLevel: true })),
+    /border-color: var\(--border\)/,
+    '禁用是透明底 + 1px 描边（画在圆上）',
+  );
 
   const filled = norm(ruleBody(CSS, ".composer .composer-send[data-tone='filled']", 0, { topLevel: true }));
-  assert.match(filled, /background: var\(--indigo\)/);
   assert.match(filled, /color: #ffffff/, '实底上是白色箭头');
+  assert.match(
+    norm(ruleBody(CSS, ".composer .composer-send[data-tone='filled']::after", 0, { topLevel: true })),
+    /background: var\(--indigo\)/,
+  );
 
   const stop = norm(ruleBody(CSS, ".composer .composer-send[data-tone='stop']", 0, { topLevel: true }));
-  assert.match(stop, /background: var\(--err\)/, '运行态仍是 ■ + err 底色（abort/break 不变）');
+  assert.match(stop, /color: #ffffff/);
+  assert.match(
+    norm(ruleBody(CSS, ".composer .composer-send[data-tone='stop']::after", 0, { topLevel: true })),
+    /background: var\(--err\)/,
+    '运行态仍是 ■ + err 底色（abort/break 不变）',
+  );
 });
 
 /* -------------------------------------------------------------------------- */

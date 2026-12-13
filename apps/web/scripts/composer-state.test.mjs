@@ -149,14 +149,33 @@ test('running breathes the halo every 2.4s and freezes under reduced motion', ()
   assert.doesNotMatch(reduced, /composer-edge-breathe/, 'reduced motion 块里不能再引用该动画');
 });
 
-test('send is a 32px circle with a dim / filled / stop ladder, no glow', () => {
+test('send is a 32px circle inside a 44px hit box, with a dim / filled / stop ladder', () => {
+  // 2026-12-13 T835：宽窄同一套机制 —— 盒 = 命中区（44），视觉圆 32 由 `::after` 画。
   const send = rule('.composer .composer-send');
-  assert.match(send, /width:\s*32px/);
-  assert.match(send, /height:\s*32px/);
-  assert.match(send, /border-radius:\s*50%/);
-  assert.match(rule(".composer .composer-send[data-tone='dim']"), /background:\s*transparent/);
-  assert.match(rule(".composer .composer-send[data-tone='filled']"), /background:\s*var\(--indigo\)/);
-  assert.match(rule(".composer .composer-send[data-tone='stop']"), /background:\s*var\(--err\)/);
+  assert.match(send, /width:\s*44px/);
+  assert.match(send, /height:\s*44px/);
+  assert.match(send, /border-radius:\s*8px/, '44 盒的命中形状是方形（hitSlop）');
+  const ring = rule('.composer .composer-send::after');
+  assert.match(ring, /width:\s*32px/);
+  assert.match(ring, /height:\s*32px/);
+  assert.match(ring, /border-radius:\s*50%/);
+  // 三态画在圆上（盒子透明无边）。
+  assert.match(
+    rule(".composer .composer-send[data-tone='dim']::after"),
+    /border-color:\s*var\(--border\)/,
+  );
+  assert.match(
+    rule(".composer .composer-send[data-tone='filled']::after"),
+    /background:\s*var\(--indigo\)/,
+  );
+  assert.match(
+    rule(".composer .composer-send[data-tone='stop']::after"),
+    /background:\s*var\(--err\)/,
+  );
+  // 实底上是白色箭头；盒本身不许再有底色/描边（否则 44 的方块会露出来）。
+  assert.match(rule(".composer .composer-send[data-tone='filled']"), /color:\s*#ffffff/);
+  assert.match(send, /background:\s*none/);
+  assert.match(send, /border:\s*0/);
   // The editable line owns no box: no ring, no glow on focus.
   assert.match(rule('.composer textarea:focus'), /box-shadow:\s*none/);
   assert.match(rule('.composer textarea'), /border:\s*0/);
