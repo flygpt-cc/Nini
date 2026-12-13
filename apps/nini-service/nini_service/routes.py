@@ -1183,10 +1183,11 @@ async def info(request: Request) -> dict[str, Any]:
         "relay",
         "relay.pairing.hash",
         "relay.rotate_key",
-        # T799: `GET/DELETE /api/relay/pairings`, `POST …/revoke-all` and the
-        # `pair`/`rotate-key` admin gate exist. A client without this bit must
-        # render **no** pairing-management entry at all (an older daemon would
-        # answer 404/405 and, worse, would not gate on `admin_required`).
+        # T799/T867: `GET/PATCH/DELETE /api/relay/pairings`, `POST …/revoke-all`
+        # and the `pair`/`rotate-key` admin gate exist. A client without this
+        # bit must render **no** pairing-management entry at all (an older
+        # daemon would answer 404/405 and, worse, would not gate on
+        # `admin_required`).
         "relay.pairings",
         # Contract §43: `GET/PUT /api/policy/guest` — the host-only capability
         # policy for relayed clients (plus the denial audit).
@@ -3940,7 +3941,15 @@ async def rename_pairing(
     Addressed by `pairing_id` only (T866) — a digest path answers `404`, the
     same rule as `DELETE`. Renaming is not revoking: the code keeps working,
     only the name a host sees changes.
+
+    T867: renaming is *administration*, not a plain `pairing.manage` action. A
+    `label` is the only human-readable name for who a code is
+    (`device_names: false`, §49.3.4), so a member who could relabel another
+    user's code would turn guest A into "guest B" for every later audit and
+    revocation. Admission is `is_super_admin(actor)` — the same rule as the
+    other five pairing endpoints (§49.4).
     """
+    _require_pairing_admin(request)
     label = (body.label if body is not None else None) or ""
     if not _is_pairing_id(pairing_id):
         raise not_found(f"unknown pairing {pairing_id}")
