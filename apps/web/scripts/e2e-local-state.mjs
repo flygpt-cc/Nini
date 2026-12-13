@@ -36,11 +36,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { connectCdp, createRunner, freePort, log, openPage, sleep, startChrome, stopChrome } from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
-const OUT = path.join(WEB_DIR, 'screenshots', 't730');
+const OUT = screenshots(WEB_DIR, 't730');
 
 const REPLICA = 'ses_demo_replica';
 const LIVE = 'ses_demo_auth';

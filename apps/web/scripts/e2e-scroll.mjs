@@ -49,6 +49,7 @@ import {
   startChrome,
   startStaticServer,
 } from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
@@ -298,7 +299,7 @@ const ANCHOR = `(() => {
 async function shot(page, name) {
   const result = await page.send('Page.captureScreenshot', { format: 'png' });
   if (!result?.data) return null;
-  const file = path.join(WEB_DIR, 'screenshots', name);
+  const file = screenshots(WEB_DIR, name);
   await writeFile(file, Buffer.from(result.data, 'base64'));
   log(`· 截图：${file}`);
   return file;

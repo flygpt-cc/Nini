@@ -51,12 +51,13 @@ import {
   startStaticServer,
   stopChrome,
 } from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = process.env.E2E_DIST ? path.resolve(process.env.E2E_DIST) : path.join(WEB_DIR, 'dist');
-const OUT = path.join(WEB_DIR, 'screenshots');
+const OUT = screenshots(WEB_DIR);
 /** Baselines build the same page without the shell; their shots must not overwrite ours. */
 const PREFIX = process.env.E2E_SHOT_PREFIX ?? '';
 /** `desktop` / `narrow` — run one scenario (baselines only need the desktop boxes). */

@@ -49,13 +49,14 @@ import {
   startStaticServer,
   stopChrome,
 } from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
 /** T731 的截图落自己的目录（T686 那一批保持原样）。 */
-const OUT = path.join(WEB_DIR, 'screenshots', 't731');
+const OUT = screenshots(WEB_DIR, 't731');
 
 /** `hosts.test.mjs` 里的冻结向量（userId → hostId）；改算法这里就红。 */
 const HOST_A = 'h_348b37a4'; // u_sut_alpha

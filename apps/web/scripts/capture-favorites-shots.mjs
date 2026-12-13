@@ -42,12 +42,13 @@ import {
   startStaticServer,
   stopChrome,
 } from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
-const OUT = path.join(WEB_DIR, 'screenshots', 'narrow-20261212-t711');
+const OUT = screenshots(WEB_DIR, 'narrow-20261212-t711');
 
 const WORKSPACE = '/work/nini';
 const SESSION_A = 'ses_t711_a';

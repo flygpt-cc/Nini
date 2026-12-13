@@ -41,13 +41,14 @@ import {
   startStaticServer,
   stopChrome,
 } from './lib/e2e-harness.mjs';
+import { screenshots } from './screenshot-out.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
 const PYTHON = path.join(REPO_ROOT, '.venv', 'bin', 'python');
-const OUT = path.join(WEB_DIR, 'screenshots', 'insights-20261212-t692');
+const OUT = screenshots(WEB_DIR, 'insights-20261212-t692');
 const SOURCE_DB = process.env.NINI_FLOW_SOURCE_DB
   ? path.resolve(process.env.NINI_FLOW_SOURCE_DB)
   : path.join(os.homedir(), '.nini', 'workspaces', 'default', 'nini.db');
