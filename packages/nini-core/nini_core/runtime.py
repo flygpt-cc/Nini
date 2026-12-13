@@ -915,6 +915,11 @@ class RuntimeBase:
         # client reconnecting after the restart clears the dialog instead of
         # keeping a card the user can no longer affect.
         await self._expire_pending_questions()
+        # Contract §21: neither can an approval. Same place, same reasoning, and
+        # `reason="restart"` keeps it distinguishable from a timeout or a human
+        # refusal (§21: nobody approved this, so `deny`/`system` is the honest
+        # state).
+        await self._expire_pending_permissions()
         if self.mcp is not None:
             # A broken connector is reported in ``mcp.status()``; it must not
             # prevent the runtime (and the built-in tools) from starting.
@@ -3918,6 +3923,51 @@ class RuntimeBase:
                 await self._close_card(row, reason="restart")
             except Exception:  # noqa: BLE001
                 log.debug("could not expire question %s", row.get("id"), exc_info=True)
+
+    async def _expire_pending_permissions(self) -> None:
+        """Restart sweep: every approval a previous process left pending is denied.
+
+        The approval twin of :meth:`_expire_pending_questions` (T928, contract
+        §21): a row a dead daemon left ``pending`` has no waiter, and no sweep
+        used to close it — ``Agent._settle_pending_permissions`` only runs per
+        session when a turn ends abnormally. Closing it as ``deny``/``system``
+        is the honest state (nobody approved it), and the announced
+        ``reason="restart"`` is what keeps the reason traceable: the row says
+        who decided, the event says why, and the event replays after the restart.
+
+        Deliberately *not* routed through :meth:`resolve_permission`: that path
+        owns a live waiter's wake-up (and T927 owns whether it announces), while
+        a boot sweep can only ever be the single writer of rows nobody waits on.
+        """
+        try:
+            rows = await self.store.list_permissions(status="pending")
+        except Exception:  # noqa: BLE001 - a boot sweep must not block startup
+            log.warning("could not list pending permissions on start", exc_info=True)
+            return
+        for row in rows:
+            request_id = row.get("id")
+            if not request_id:
+                continue
+            try:
+                # Same conditional write as every other permission closer: if
+                # some other writer already closed the row, `changed` is False
+                # and this sweep stays silent instead of contradicting it.
+                changed = await self.store.resolve_permission(
+                    request_id, "deny", "system", iso_now()
+                )
+                if changed:
+                    await self.bus.publish(
+                        "permission.resolved",
+                        row.get("session"),
+                        {
+                            "request_id": request_id,
+                            "decision": "deny",
+                            "by": "system",
+                            "reason": "restart",
+                        },
+                    )
+            except Exception:  # noqa: BLE001 - one row must not stop the boot sweep
+                log.debug("could not expire permission %s", request_id, exc_info=True)
 
     # -- events ------------------------------------------------------------
     async def replay(self, since: int, limit: int = 5000) -> list[Any]:

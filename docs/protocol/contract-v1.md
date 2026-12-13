@@ -363,8 +363,15 @@ FileDiff { path, diff }
 
 - `permission.resolved.by` 枚举增加 `system`。
 - 超时拒绝写作 `{decision:"deny", by:"system", reason:"timeout"}`。
-- `reason` 为可选字符串，枚举 `timeout|client_lost|policy|no_approval_channel`。
+- `reason` 为可选字符串，枚举 `timeout|client_lost|policy|no_approval_channel|restart`。
   「用户主动拒绝」不设 reason：它由 `by ∈ cli|web|mobile` 表达。
+- **审批不能活过守护进程**（T928）：daemon 重启时，上一个进程遗留的 `pending` 审批行一律收口为
+  `{decision:"deny", by:"system", reason:"restart"}`，并补发一条 `permission.resolved`，让重连的
+  客户端撤掉一条已经无法回答的审批条——与 §40.5 的决策卡同一口径（`start()` 里两条 sweep 相邻）。
+  `reason` 只出现在事件里：`permissions` 行没有 reason 列，行用 `decision=deny` / `by=system`
+  记「谁决定的」，事件用 `reason=restart` 记「为什么」；两者都随 `seq` 重放，所以理由在重启之后
+  仍然可追溯。它同样不进 `Part.state`——重启后没有在等的工具调用，写一条 `state.reason` 只会是
+  没有读者的猜测（与 §40.6 对 `restart` 的处理一致）。
 - `no_approval_channel`：会话无人值守（子代理会话），没有客户端能应答，立即拒绝而不空等超时。
   它必须与 `timeout` 区分：前者是「问了没人」，后者是「没人来得及答」，混写会让模型向用户
   报告一次并不存在的拒绝。
@@ -511,6 +518,9 @@ adapter 主动向 host 推送（stdio 时同样是 JSON-RPC notification）：
 - `permission.resolved` 事件回显 `scope` 与 `tool`，便于其他端显示「本轮已全部允许」。
 - 服务端在 `permission.requested` 前先查作用域表，命中则直接放行并补发 `permission.resolved{by:"policy", scope}`，不再打扰用户。
 - `by` 枚举新增 `policy`（自动放行，非人类决策）。
+- 作用域表在内存里，**重启即空**：`session` 档的「已同意」不跨守护进程延续。重启时上一个进程遗留的
+  `pending` 审批行按 §21 收口为 `deny` / `by="system"` / `reason="restart"`：既不让它悬着，也不会
+  把「问过一次」在重启后算成「同意过」。
 
 ## 24. 工具轮次上限
 
