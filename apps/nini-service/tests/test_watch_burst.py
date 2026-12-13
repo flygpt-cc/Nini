@@ -1,12 +1,17 @@
 """Watcher dedup/limit: one event per path per second, 20/s globally, drops on the heartbeat.
 
-The numbers in `test_five_thousand_writes_stay_bounded` are the acceptance
-measurement for this module. On the development machine:
+The acceptance measurement for this module is 5,000 writes into one directory.
+On the development machine the old watcher (200 ms debounce only) turned them
+into 5,030 `file.changed` with 3 duplicate pairs and peaks of 3,123/s; merge +
+20/s + the drop counter produces about one window per elapsed second and reports
+the rest on `server.heartbeat.file_events_dropped` (one run: 60 published /
+4,941 dropped = 5,001 accounted — 5,000 files plus the `src/` directory).
 
-    before: 5,000 writes -> 5,030 file.changed (peak 3,123/s), 3 duplicate pairs
-    after:  5,000 writes -> 20 x write-seconds events (40-80; peak exactly 20/s)
-             + the rest reported on `server.heartbeat.file_events_dropped`
-             (one run: 60 published / 4,941 dropped = 5,001 accounted)
+Those numbers are diagnostics, not assertions. What the tests assert is
+*structure*: how many admission windows the test opened and how many events
+each one let through. A wall-clock budget ("5000 writes must take < 15 s",
+"at most 20 * (write_seconds + 2.5)") measures the disk of whatever box runs the
+suite, so it goes red while the watcher is perfectly fine — see T1051.
 
 `seq` is assigned by the bus *after* coalescing, so dropping never leaves holes.
 """
@@ -14,7 +19,6 @@ measurement for this module. On the development machine:
 from __future__ import annotations
 
 import asyncio
-import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -30,13 +34,10 @@ class Recorder:
 
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
-        self.stamps: list[float] = []
 
     async def publish(
         self, type_: str, session: str | None = None, data: dict[str, Any] | None = None
     ) -> Any:
-        if type_ == "file.changed":
-            self.stamps.append(time.monotonic())
         self.events.append({"type": type_, "session": session, "data": dict(data or {})})
         return None
 
@@ -70,13 +71,13 @@ def _coalescer(recorder: Recorder, clock: Clock, stats: WatchStats | None = None
     )
 
 
-async def _wait_until(predicate: Any, timeout: float = 2.0, interval: float = 0.01) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+async def _wait_until(predicate: Any, attempts: int = 200, interval: float = 0.01) -> None:
+    """Poll a predicate a bounded number of times — an attempt budget, not a deadline."""
+    for _ in range(attempts):
         if predicate():
             return
         await asyncio.sleep(interval)
-    raise AssertionError("condition not met in time")
+    raise AssertionError("condition not met within the attempt budget")
 
 
 # -- layer 2: same-path merge ------------------------------------------------
@@ -195,9 +196,11 @@ def test_burst_end_is_marked_once_after_the_quiet_window() -> None:
 
 
 def _state(stream: Any, heartbeat_s: float = 30.0) -> Any:
+    # `started_at = 0.0` is falsy, so `heartbeat_data` falls back to "now" and
+    # reports an uptime of 0; the test needs no clock of its own.
     return SimpleNamespace(
         settings=SimpleNamespace(heartbeat_s=heartbeat_s),
-        started_at=time.monotonic(),
+        started_at=0.0,
         stream=stream,
     )
 
@@ -329,9 +332,9 @@ def test_ignored_directories_produce_no_events(tmp_path) -> None:
             # mkdir; a write that lands inside that gap is reported for `src`
             # only (or not at all), which made this test pass on a fast laptop
             # and fail on a loaded CI box.  Keep writing until the event for the
-            # file shows up, then let the merge window drain.
-            deadline = time.monotonic() + 10.0
-            while time.monotonic() < deadline:
+            # file shows up, then let the merge window drain.  Bounded attempts,
+            # not a deadline: the point is "it arrives", not "it arrives in N ms".
+            for _ in range(50):
                 (workspace / "src" / "app.py").write_text("print('hi')")
                 await asyncio.sleep(0.2)
                 if any(event["data"]["path"] == "src/app.py" for event in recorder.changed):
@@ -352,24 +355,40 @@ def test_ignored_directories_produce_no_events(tmp_path) -> None:
 # -- acceptance: 5,000 writes ------------------------------------------------
 
 
-def _peak_per_second(stamps: list[float]) -> int:
-    peak, left = 0, 0
-    for right, stamp in enumerate(stamps):
-        while stamp - stamps[left] > 1.0:
-            left += 1
-        peak = max(peak, right - left + 1)
-    return peak
-
-
 def test_five_thousand_writes_stay_bounded(tmp_path) -> None:
-    """5,000 files in one directory: bounded by 20/s, <=20 in any second, all accounted."""
+    """5,000 real writes: at most `per_second` per admission window, all accounted.
 
-    async def scenario() -> tuple[Recorder, float]:
+    The assertion is a *count*, not a duration. `watch_workspace` takes an
+    injectable clock (that seam exists so tests can drive the merge/quiet windows
+    without sleeping), so the number of admission windows is a counter this test
+    advances — one `clock.advance()` per round — and the limiter may publish at
+    most `per_second` events per window.
+
+    What this replaces measured the box rather than the watcher: `write_seconds`
+    is how fast *this machine* writes 5,000 files (≈0.5 s idle, 2–5 s at load
+    280), and `20 * (write_seconds + 2.5) + 10` only holds as long as the drain
+    after the writes stays inside the +2.5 s of budget, while the drain itself
+    always spends the fixed 3 s sleep plus one `drain()` window — a margin of
+    about one window of events. `write_seconds < 15` was pure disk speed. That is
+    the failure T1034 reported from the full-suite run: red under load, green
+    when the same file ran alone (T1051).
+
+    The real filesystem writes are kept on purpose: the point of 5,000 is that a
+    real FSEvents/inotify burst cannot flood `file.changed` nor lose a write
+    silently (published + dropped accounts for every one of them).
+    """
+    window_step = watcher.MERGE_WINDOW_S + 0.05
+
+    async def scenario() -> tuple[Recorder, int]:
         workspace = tmp_path / "ws"
         (workspace / "src").mkdir(parents=True)
         recorder = Recorder()
+        clock = Clock()  # frozen: nothing is due until the test opens a window
         stop = asyncio.Event()
-        task = asyncio.create_task(watch_workspace(workspace, recorder, stop_event=stop))
+        task = asyncio.create_task(
+            watch_workspace(workspace, recorder, stop_event=stop, clock=clock)
+        )
+        windows = 0
         try:
             await asyncio.sleep(0.4)  # let FSEvents/inotify attach
 
@@ -377,35 +396,71 @@ def test_five_thousand_writes_stay_bounded(tmp_path) -> None:
                 for index in range(5000):
                     (workspace / "src" / f"f{index:05d}.txt").write_text(str(index))
 
-            started = time.monotonic()
             await asyncio.to_thread(work)
-            write_seconds = time.monotonic() - started
-            await asyncio.sleep(3.0)  # merge window + quiet window + slack
+            # The clock stands still while the writes land, so the coalescer can
+            # only release what the test lets it release. Open one window per
+            # round and stop once every write has been published or dropped.
+            stats = recorder.watch_stats
+            for _ in range(600):
+                if len(recorder.changed) + stats.dropped_total >= 5000:
+                    break
+                clock.advance(window_step)
+                windows += 1
+                await asyncio.sleep(0.06)  # one TICK_S: let a flush_due run
         finally:
             stop.set()
             await asyncio.wait_for(task, 15)
-        return recorder, write_seconds
+            windows += 1  # shutdown `drain()` is one more admission window
+        return recorder, windows
 
-    recorder, write_seconds = asyncio.run(scenario())
-    changed = len(recorder.changed)
+    recorder, windows = asyncio.run(scenario())
     stats = recorder.watch_stats
-    peak = _peak_per_second(recorder.stamps)
+    changed = len(recorder.changed)
     print(
-        f"\n5,000 writes -> {changed} file.changed, {stats.dropped_total} dropped, "
-        f"peak {peak}/s, writes took {write_seconds:.2f}s"
+        f"\n5,000 writes -> {changed} file.changed over {windows} window(s), "
+        f"{stats.dropped_total} dropped"
     )
-    # Upper bound follows the write duration: 20/s while writes land, then the
-    # merge window drains. A fixed constant would only encode this machine's disk.
-    assert changed <= watcher.MAX_EVENTS_PER_SECOND * (write_seconds + 2.5) + 10, changed
-    assert changed > 0
-    assert peak <= watcher.MAX_EVENTS_PER_SECOND, peak
-    assert stats.dropped_total > 0
+    assert changed > 0, "a 5,000-file burst must publish something"
+    # Structure: one admission window admits at most `per_second` events, however
+    # long the writes took on this machine.
+    assert changed <= watcher.MAX_EVENTS_PER_SECOND * windows, (changed, windows)
     # Every write is either published or counted as dropped (plus the src/ dir).
-    assert changed + stats.dropped_total >= 5000
-    assert write_seconds < 15
+    assert changed + stats.dropped_total >= 5000, (changed, stats.dropped_total)
     # No duplicates: each path appears at most once.
     paths = [event["data"]["path"] for event in recorder.changed]
     assert len(paths) == len(set(paths)), "duplicate paths escaped the 1 s merge"
+
+
+def test_five_thousand_notes_are_cut_to_twenty_per_window() -> None:
+    """The limiter at 5,000 scale, with no clock and no filesystem involved.
+
+    This is the per-window bound the burst test above relies on, measured where
+    it is exact: 5,000 distinct paths that all come due in the same window can
+    publish at most `per_second` events; the other 4,980 are counted as dropped;
+    the limiter's admission bookkeeping stays `per_second` long instead of
+    growing with the burst.
+
+    The spacing check this replaces timed publish *stamps*: two batches admitted
+    one whisker over a second apart in coalescer time (flush start) can land a
+    whisker *under* a second apart on the wall clock (publish), so a busy box saw
+    40 events in one measured second and went red. Counting admissions per
+    window has no such gap — the window is the coalescer's own unit.
+    """
+    recorder, clock, stats = Recorder(), Clock(), WatchStats()
+    coal = _coalescer(recorder, clock, stats)
+
+    for index in range(5000):
+        coal.note(f"f{index:05d}.txt", "modified")
+
+    clock.advance(watcher.MERGE_WINDOW_S)
+    assert asyncio.run(coal.flush_due()) == 5000  # every path came due
+
+    per_second = watcher.MAX_EVENTS_PER_SECOND
+    assert len(recorder.changed) == per_second
+    assert stats.dropped_total == 5000 - per_second
+    # Bounded state: the limiter remembers `per_second` admissions, not 5,000.
+    assert len(coal.recent) == per_second
+    assert coal.pending == {}
 
 
 # -- seq stays a dense, durable sequence ------------------------------------
