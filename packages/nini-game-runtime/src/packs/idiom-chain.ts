@@ -1,11 +1,18 @@
 /**
- * D 对手 · 成语接龙（§4.1 "接龙：`bind_input + starts_with/ends_with + ask(host)`"）。
+ * D 对手 · 成语接龙（§4.1 "接龙：`bind_input + starts_with/ends_with`"）。
  *
  * Six rounds on a curated ladder, so the game is winnable with **zero** model
- * calls: each round lists the one bank idiom that both starts with the required
- * character and ends on the next round's character. Typing anything else goes
- * through the judge (one call); when the judge is unavailable the fixed line
- * says so and the bank is still there (`on_error`).
+ * calls. The rule check is the runtime's, not the model's:
+ *
+ *   `bind_input: 'answer'` puts the typed text into a declared string var, and
+ *   `turn.then` decides with two predicates — `starts_with` (must begin on the
+ *   previous idiom's tail) and `ends_with` (must end on the next rung's head).
+ *
+ * Before T810 this pack asked a `host` judge on every typed word and only
+ * advanced when the judge said yes ("模型会放水", design §4.1). The predicates
+ * replace that call: a click on a bank idiom and the same idiom typed by hand
+ * now take the exact same code path. The buttons stay as shortcuts — they just
+ * `set answer` and let the same branch judge them.
  */
 
 import type { Choice, GamePack } from '../types';
@@ -32,52 +39,49 @@ RUNGS.forEach((rung, index) => {
       label: `接一个以「${rung.from}」开头、以「${rung.to}」结尾的四字成语`,
       placeholder: '四个字',
       max_chars: 12,
-      handler: {
-        kind: 'ask',
-        ask: {
-          actor: 'host',
-          prompt:
-            '你在当成语接龙的裁判。玩家要接一个四字成语：第一个字必须是「{{last_char}}」，' +
-            `最后一个字必须是「${rung.to}」。只判断规则是否成立（是不是四字成语、首尾字对不对），不评判文采。\n` +
-            '玩家的输入：{{input}}\n只返回 JSON。',
-          schema: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['ok'],
-            properties: { ok: { type: 'boolean' } },
-          },
+      bind_input: 'answer',
+      then: [
+        {
+          op: 'branch',
+          if: { left: 'answer', op: 'starts_with', right: rung.from },
           then: [
-            { op: 'add', var: 'score', by: 10 },
-            { op: 'set', var: 'last_char', value: rung.to },
-            { op: 'narrate', text: '接上了。' },
-            { op: 'goto', scene: next },
+            {
+              op: 'branch',
+              if: { left: 'answer', op: 'ends_with', right: rung.to },
+              then: [
+                { op: 'add', var: 'score', by: 10 },
+                { op: 'set', var: 'last_char', value: rung.to },
+                { op: 'goto', scene: next },
+              ],
+              else: [
+                { op: 'add', var: 'strikes', by: 1 },
+                { op: 'narrate', text: `「{{answer}}」接不上「${rung.from}」。` },
+              ],
+            },
           ],
-          on_error: [
-            { op: 'narrate', text: '（裁判没听见。你只能从下面的选项里挑一个。）' },
+          else: [
+            { op: 'add', var: 'strikes', by: 1 },
+            { op: 'narrate', text: `「{{answer}}」接不上「${rung.from}」。` },
           ],
         },
-      },
+      ],
     },
+    // Shortcuts only: each one writes the word into `answer` and lets the
+    // branch above be the single judge (no scoring lives in a choice).
     choices: [
       {
         id: 'right',
         label: rung.idiom,
         match: [rung.idiom],
-        ops: [
-          { op: 'add', var: 'score', by: 10 },
-          { op: 'set', var: 'last_char', value: rung.to },
-          { op: 'goto', scene: next },
-        ],
+        ops: [{ op: 'set', var: 'answer', value: rung.idiom }],
       },
       ...rung.decoys.map(
         (idiom, decoyIndex): Choice => ({
           id: `no${decoyIndex + 1}`,
           label: idiom,
+          match: [idiom],
           when: { left: 'strikes', op: 'lt', right: 3 },
-          ops: [
-            { op: 'add', var: 'strikes', by: 1 },
-            { op: 'narrate', text: `「${idiom}」接不上「${rung.from}」。` },
-          ],
+          ops: [{ op: 'set', var: 'answer', value: idiom }],
         }),
       ),
     ],
@@ -106,20 +110,16 @@ export const idiomChain: GamePack = {
   minutes: 8,
   difficulty: 'normal',
   locale: 'zh',
-  requires_model: true,
-  estimate: { turns: 8, chars_per_call: 900 },
-  model_policy: {
-    calls_cap: 16,
-    timeout_s: 45,
-    max_retries: 0,
-    concurrency: 1,
-    on_error: 'fallback',
-  },
+  // Rule-checked, not judged: the whole ladder needs no model call at all.
+  requires_model: false,
+  estimate: { turns: 8 },
   players: { min: 1, max: 1, seats: [] },
   vars: {
     strikes: { type: 'int', init: 0, scope: 'public', min: 0, max: 3 },
     score: { type: 'int', init: 0, scope: 'public', min: 0, max: 60 },
     last_char: { type: 'string', init: '意', scope: 'public', max_chars: 4 },
+    /** `bind_input` target: the word being judged this turn. */
+    answer: { type: 'string', init: '', scope: 'public', max_chars: 12 },
   },
   start: 'r1',
   scenes,
@@ -129,7 +129,6 @@ export const idiomChain: GamePack = {
   outcomes: {
     clear: { title: '接完了', text: '六个成语，一个没断。', tone: 'win' },
     stuck: { title: '接不上了', text: '三次接不上，这局到这儿。', tone: 'lose' },
-    budget: { title: '本局到上限', text: '模型调用达到上限，本局到此为止。', tone: 'neutral' },
   },
   save: { auto_every_turns: 1, max_points: 10 },
   replay: { mode: 'recorded' },

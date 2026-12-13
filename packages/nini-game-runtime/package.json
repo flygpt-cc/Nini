@@ -19,8 +19,8 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "tsc --noEmit -p tsconfig.json && node scripts/pack.test.mjs && node scripts/ops.test.mjs && node scripts/round.test.mjs && node scripts/replay.test.mjs && node scripts/security.test.mjs",
-    "test:unit": "node scripts/pack.test.mjs && node scripts/ops.test.mjs && node scripts/round.test.mjs && node scripts/replay.test.mjs && node scripts/security.test.mjs"
+    "test": "tsc --noEmit -p tsconfig.json && node scripts/pack.test.mjs && node scripts/ops.test.mjs && node scripts/round.test.mjs && node scripts/replay.test.mjs && node scripts/security.test.mjs && node scripts/packs.test.mjs",
+    "test:unit": "node scripts/pack.test.mjs && node scripts/ops.test.mjs && node scripts/round.test.mjs && node scripts/replay.test.mjs && node scripts/security.test.mjs && node scripts/packs.test.mjs"
   },
   "devDependencies": {
     "typescript": "~6.0.3"

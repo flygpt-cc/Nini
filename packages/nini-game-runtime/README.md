@@ -29,7 +29,7 @@ Everything here is **data + pure functions**:
 | `src/sha256.ts`      | SHA-256 in pure TS (no platform crypto)                                                 |
 | `src/rng.ts`         | deterministic dice from `(seed, turn, counter)`                                         |
 | `src/template.ts`    | `{{var}}` substitution only (no expressions)                                            |
-| `scripts/*.test.mjs` | `node:test` suites (pack, ops, round/view, replay, security)                            |
+| `scripts/*.test.mjs` | `node:test` suites (pack, ops, round/view, replay, security, packs behaviour)           |
 | `fixtures/*.json`    | the two example packs from the design doc, verbatim                                     |
 
 ## Quick start
@@ -94,6 +94,44 @@ const restored = restoreState(pack, json); // rejects a different pack hash
 compares state hashes and narration. The hash chain proves "the file was not
 casually edited"; because SHA-256 is unkeyed, it is **not** a signature — the
 re-execution is what catches a forger who recomputes the hashes.
+
+## 原语表 (§3.3：15 个原子 + 11 个谓词)
+
+包数据只能由这张表拼出来；表外的东西校验器一律拒绝（不是"没实现"，是"不允许"）。
+
+| 原子 | 字段 | 语义 / 边界 |
+| --- | --- | --- |
+| `set` | `var, value` | 类型化写入；list 收数组字面量并按 `max_items` 截断 |
+| `add` / `sub` | `var, by` | 仅 int；写入按 `[min, max]` 夹取并发出 `clamp` 事件 |
+| `toggle` | `var` | **仅 bool**：取反；非 bool 是 no-op + `warn` |
+| `push` | `var, value` | 仅 list：尾部追加（元素按 `of` 归一化）；满 `max_items` → no-op + `list-full` |
+| `pop` | `var, [index]` | 仅 list：默认删末尾，`index` 支持负数；越界是 **静默 no-op + warn**，空列表直接 no-op |
+| `tally` | `var, from, agg` | `sum/max/min/count/any/all/mode`；`mode` 平票按座位声明序或字典序 |
+| `roll` | `var, dice{count,sides}, [modifier]` | 仅由 `(seed, turn, counter)` 派生，counter 进存档与状态哈希 |
+| `goto` | `scene` | 每回合一次；重复是 no-op + `goto-budget` |
+| `narrate` | `text` | 只做 `{{var}}` 替换（无表达式），单次渲染 ≤2000 字 |
+| `reveal` | `from, to` | 跨 scope 复制变量，并发 `reveal` 事件 |
+| `offer` | `option{id,label,when}` | 本回合选项，≤6/turn |
+| `end` | `outcome, [reason]` | 立即停止当前 op 列表 |
+| `kill` | `var` | 变量必须指向 seat；已死 / 未知座位是 no-op |
+| `branch` | `if, then, else` | 嵌套深度 ≤3；`then` / `else` 共用 16 op 的回合预算 |
+
+| 谓词 | 说明 |
+| --- | --- |
+| `eq` `ne` `lt` `lte` `gt` `gte` | 标量比较；`lt…gte` 只吃有限数字，类型不符 → `false` |
+| `in` | 右操作数是数组时做成员判断；两边都是字符串时退化为「右包含左」 |
+| `contains` | list 含元素 / 字符串含子串 |
+| `empty` | 一元谓词：空串 / 空列表 / 未定义 → `true` |
+| `starts_with` `ends_with` | **纯字符串前后缀**（无正则）；两侧都必须是 string，否则 `false` |
+
+右操作数可以是字面量 `right`，也可以是 `right_var`（变量对变量）；左操作数
+额外支持运行期派生的 `#alive:<team>` / `#alive:all`（int）。求值总是全函数：
+类型不符或标识符缺失返回 `false`，不会抛异常。
+
+接龙类（D）就用 `bind_input` + `starts_with` / `ends_with` 判定首尾字，不需要
+每回合调一次模型裁判；状态类玩法（密室）用 `toggle` / `push` / `pop` 管开关与
+背包。这五个原语在 `src/packs/` 里都有真实落点，`scripts/packs.test.mjs` 会断言
+"没有任何内置包用到它" 这种回退不会悄悄发生。
 
 ## Pack limits (validated, not just documented)
 

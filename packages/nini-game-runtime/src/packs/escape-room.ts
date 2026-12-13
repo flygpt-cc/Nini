@@ -4,6 +4,10 @@
  * A three-room map with an item gate, a three-digit lock and one seeded dice
  * roll for the final stairway. The host only speaks when asked for a hint, and
  * a missing answer keeps the room playable (`on_error` → fixed line).
+ *
+ * T810 wired the state primitives into the map: the wall switch is `toggle`,
+ * the brass key goes into `bag` with `push`, and using it takes it back out
+ * with `pop` — the inventory is real state, not a narration-only prop.
  */
 
 import type { GamePack } from '../types';
@@ -39,6 +43,10 @@ export const escapeRoom: GamePack = {
     tries: { type: 'int', init: 0, scope: 'public', min: 0, max: 3 },
     luck: { type: 'int', init: 0, scope: 'public', min: 0, max: 20 },
     reply: { type: 'string', init: '', scope: 'public', max_chars: 200 },
+    /** `toggle` target: the bulb over the workbench. */
+    lamp: { type: 'bool', init: true, scope: 'public' },
+    /** `push` / `pop` target: what you are actually carrying. */
+    bag: { type: 'list', init: [], scope: 'public', of: 'string', max_items: 5 },
   },
   start: 'hall',
   scenes: {
@@ -61,7 +69,21 @@ export const escapeRoom: GamePack = {
             when: { left: 'has_key', op: 'eq', right: false },
             ops: [
               { op: 'set', var: 'has_key', value: true },
+              { op: 'push', var: 'bag', value: '黄铜钥匙' },
               { op: 'narrate', text: '地毯下面压着一把黄铜钥匙。你把它收进口袋。' },
+            ],
+          },
+          {
+            id: 'lamp',
+            label: '拨一下墙上的开关',
+            ops: [
+              { op: 'toggle', var: 'lamp' },
+              {
+                op: 'branch',
+                if: { left: 'lamp', op: 'eq', right: true },
+                then: [{ op: 'narrate', text: '灯亮了。墙皮上的裂缝看得很清楚。' }],
+                else: [{ op: 'narrate', text: '灯灭了。只有地毯下面那个声音还在响。' }],
+              },
             ],
           },
           { id: 'door', label: '走到铁门前', ops: [{ op: 'goto', scene: 'door' }] },
@@ -122,6 +144,17 @@ export const escapeRoom: GamePack = {
             ops: [
               { op: 'add', var: 'tries', by: 1 },
               { op: 'narrate', text: '号码盘空转了一下。不对。' },
+            ],
+          },
+          {
+            id: 'unlock',
+            label: '把口袋里的钥匙插进锁孔',
+            when: { left: 'has_key', op: 'eq', right: true },
+            ops: [
+              { op: 'pop', var: 'bag' },
+              { op: 'set', var: 'has_key', value: false },
+              { op: 'narrate', text: '钥匙插进锁孔，转了半圈，锁舌弹开了。钥匙留在了里面。' },
+              { op: 'goto', scene: 'stair' },
             ],
           },
           { id: 'back', label: '先回房间看看', ops: [{ op: 'goto', scene: 'hall' }] },
