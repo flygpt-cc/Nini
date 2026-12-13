@@ -103,6 +103,25 @@ function flagStore(value, override) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Wait for an **event** with a hard deadline.
+ *
+ * Not a guessed delay: the predicate is asked again every few milliseconds and
+ * the wait ends the moment the state says the event happened, or fails with the
+ * label after `timeoutMs`. A fixed `await sleep(80)` answering "did the gate
+ * sample yet?" is the T973 flake: on a loaded runner the answer is a coin flip,
+ * and on macOS it was right often enough to look stable.
+ */
+async function waitFor(probe, label, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = probe();
+    if (value) return value;
+    if (Date.now() >= deadline) throw new Error(`${label}: still not true after ${timeoutMs}ms`);
+    await sleep(5);
+  }
+}
+
 /** A `DataState` shaped like the store's, with no slices beyond what we read. */
 function oldState(overrides = {}) {
   return {
@@ -501,9 +520,27 @@ async function bootWith(readOldState, accountOverride) {
     hasIndexedDb: () => true,
     now: () => T1,
     readOldState,
-    // Real timers, short gate: a 20ms quiet window keeps the test fast while
-    // the §11.2 rules (quiet + flushed) stay exactly the production ones.
-    shadowQuietMs: 20,
+    // T973: **no quiet window** (`0`), deliberately.
+    //
+    // The gate's quiet predicate is `Date.now() - lastEventAt >= quietMs`, i.e. a
+    // difference of two millisecond-truncated wall-clock readings, while the
+    // timeout it waits on runs on the timer's monotonic clock. A window that
+    // really did wait `quietMs` can read back as `quietMs - 1` and is then
+    // rejected as `skipped: 'not-quiet'` — counted `uncomparable`, and the
+    // *terminal* end of that window (nothing re-arms it without a new frame).
+    // Measured: 2/400 runs on macOS with a 20ms window (`skipped: 'not-quiet'`,
+    // `compared: 0`, `uncomparable: 1` — the exact sheet CI printed), and this
+    // file was red on CI for it. A *longer* window does not help: the boundary
+    // is at `quietMs - 1` for every length.
+    //
+    // This file's subject is `readOld` turning the gate on, so it pins the
+    // comparison, not the clock: the quiet + flush rules stay covered
+    // deterministically (fake timer) by
+    // `packages/nini-client-data/scripts/shadow-compare.test.mjs`. Sampling
+    // immediately still exercises the gate's own flush handshake (§11.2
+    // "flushed"), because write-behind holds the four mutations when the window
+    // is taken.
+    shadowQuietMs: 0,
     shadowMinCompared: 1,
     lifecycle: null,
     loadModule: async () => ({
@@ -513,52 +550,86 @@ async function bootWith(readOldState, accountOverride) {
     }),
   });
   assert.equal(result.status, 'running', `boot degraded: ${result.reason ?? ''}`);
-  return { factory, target, warnings };
+  return { factory, target, warnings, layer: result.layer };
 }
 
-/** Feed the frames, wait for write-behind + the gate's quiet window, read the sheet. */
-async function sampleSheet(target) {
+/**
+ * Feed the frames, then **wait for the gate's window** and return both the
+ * published sheet and the window the gate actually recorded.
+ *
+ * The window is what the assertions need to name when they fail: a sheet says
+ * `compared: 0`, only the window says *why* (`skipped: 'not-quiet'` vs
+ * `'flush-pending'` vs `'read-failed'`) — the difference between "the gate has
+ * not looked yet" and "the gate looked and rejected the evidence".
+ */
+async function sampleSheet(layer, target) {
   for (const frame of frames()) tap.publishShadowFrame(frame);
   await boot.shadowIdle();
-  // 40ms: write-behind's timer (the gate flushes before sampling anyway) and the
-  // 20ms quiet window both elapse.
-  await sleep(80);
-  await boot.shadowIdle();
-  return target[SHADOW_METRICS_KEY];
+  const windows = await waitFor(
+    () => (layer.opsGate?.windows.length ? layer.opsGate.windows : null),
+    'the §11.2 gate must take a window once the frames are in',
+  );
+  const [windowMetric] = windows;
+  return {
+    sheet: target[SHADOW_METRICS_KEY],
+    window: {
+      sample_point: windowMetric.sample_point,
+      skipped: windowMetric.skipped,
+      compared: windowMetric.compared,
+    },
+  };
 }
 
 test('end-to-end: readOld turns the §11.2 gate on — an equal window reports compared > 0', async () => {
-  const { target, warnings } = await bootWith(() => oldStateAfterFrames(), 'case-equal');
+  const { layer, target, warnings } = await bootWith(() => oldStateAfterFrames(), 'case-equal');
 
-  const sheet = await sampleSheet(target);
-  console.log('window.__niniShadow (equal) =', JSON.stringify(sheet));
+  try {
+    const { sheet, window } = await sampleSheet(layer, target);
+    console.log('window.__niniShadow (equal) =', JSON.stringify(sheet));
 
-  assert.ok(sheet, 'window.__niniShadow must be published');
-  assert.ok(sheet.compared > 0, `compared must move off 0 (got ${sheet.compared})`);
-  assert.equal(sheet.mismatch, 0, 'both sides describe the same rows');
-  assert.equal(sheet.uncomparable, 0, 'no field may be unreadable on either side');
-  assert.equal(sheet.window_index, 1);
-  assert.equal(sheet.verdict, 'continue', 'one window never promotes');
-  assert.deepEqual(warnings, []);
-
-  await boot.stopShadow();
+    assert.ok(sheet, 'window.__niniShadow must be published');
+    assert.ok(
+      sheet.compared > 0,
+      `compared must move off 0 (got ${sheet.compared}; window=${JSON.stringify(window)})`,
+    );
+    assert.equal(sheet.mismatch, 0, 'both sides describe the same rows');
+    assert.equal(sheet.uncomparable, 0, 'no field may be unreadable on either side');
+    assert.equal(sheet.window_index, 1);
+    assert.equal(sheet.verdict, 'continue', 'one window never promotes');
+    assert.deepEqual(warnings, []);
+  } finally {
+    // Stop even when an assertion above failed: leaving the layer running makes
+    // the next `startShadow()` short-circuit (it is idempotent and returns the
+    // *previous* boot's layer + target), which turns one red into three (T973).
+    await boot.stopShadow();
+  }
 });
 
 test('end-to-end: a divergent row is a real mismatch and the verdict is rollback', async () => {
-  const { factory, target, warnings } = await bootWith(
+  const { factory, layer, target, warnings } = await bootWith(
     () => oldStateAfterFrames('影子会话（旧）'),
     'case-diverged',
   );
 
-  const sheet = await sampleSheet(target);
-  console.log('window.__niniShadow (diverged) =', JSON.stringify(sheet));
+  try {
+    const { sheet, window } = await sampleSheet(layer, target);
+    console.log('window.__niniShadow (diverged) =', JSON.stringify(sheet));
 
-  assert.ok(sheet.compared > 0, `compared must move off 0 (got ${sheet.compared})`);
-  assert.ok(sheet.mismatch > 0, `title differs → mismatch (got ${sheet.mismatch})`);
-  assert.equal(sheet.verdict, 'rollback', 'a real mismatch is never averaged away');
-  assert.deepEqual(warnings, []);
-
-  await boot.stopShadow();
+    // Without this, a layer that never published reads as
+    // `TypeError: Cannot read properties of undefined (reading 'compared')` —
+    // the first CI failure of T973 hid behind exactly that.
+    assert.ok(sheet, 'window.__niniShadow must be published');
+    assert.ok(
+      sheet.compared > 0,
+      `compared must move off 0 (got ${sheet.compared}; window=${JSON.stringify(window)})`,
+    );
+    assert.ok(sheet.mismatch > 0, `title differs → mismatch (got ${sheet.mismatch})`);
+    assert.equal(sheet.verdict, 'rollback', 'a real mismatch is never averaged away');
+    assert.deepEqual(warnings, []);
+  } finally {
+    // See the equal case: a live layer here would short-circuit the next boot.
+    await boot.stopShadow();
+  }
 
   // §11.2 "差异只记录，不自动采纳": the evidence outlives the tab, desensitised —
   // entity + field + window + two value digests, never the text itself.
@@ -602,7 +673,10 @@ test('pagehide stops the shadow layer (write-behind tail flushed, not lost)', as
     target: {},
     hasIndexedDb: () => true,
     readOldState: () => oldStateAfterFrames(),
-    shadowQuietMs: 20,
+    // Same reason as `bootWith`: a positive quiet window can be rejected by the
+    // gate's millisecond-truncated `Date.now()` delta (T973). This test never
+    // waits for a window — it closes the page — so it simply must not race one.
+    shadowQuietMs: 0,
     shadowMinCompared: 1,
     lifecycle,
     loadModule: async () => ({
@@ -612,21 +686,24 @@ test('pagehide stops the shadow layer (write-behind tail flushed, not lost)', as
         new clientData.IndexedDbStorage({ factory: createFakeIndexedDB(), databaseName: name }),
     }),
   });
-  assert.equal(result.status, 'running');
-  assert.equal(typeof listeners.get('pagehide'), 'function', 'the boot must subscribe');
+  try {
+    assert.equal(result.status, 'running');
+    assert.equal(typeof listeners.get('pagehide'), 'function', 'the boot must subscribe');
 
-  // The page closes: the handler runs `stopShadow()` (detach → flush → close).
-  listeners.get('pagehide')();
-  await sleep(60);
+    // The page closes: the handler runs `stopShadow()` (detach → flush → close).
+    listeners.get('pagehide')();
+    await sleep(60);
 
-  const sheet = boot.shadowMetrics();
-  assert.equal(sheet?.mode, 'off', 'the layer must be stopped, not left half open');
-  assert.equal(sheet.persisted_seq, sheet.applied_seq, 'the ≤200ms tail must be landed');
-  assert.ok(
-    removed.some(
-      ([type, listener]) => type === 'pagehide' && listener === listeners.get('pagehide'),
-    ),
-    'stopping must remove the listener (a bfcache restore re-boots)',
-  );
-  await boot.stopShadow();
+    const sheet = boot.shadowMetrics();
+    assert.equal(sheet?.mode, 'off', 'the layer must be stopped, not left half open');
+    assert.equal(sheet.persisted_seq, sheet.applied_seq, 'the ≤200ms tail must be landed');
+    assert.ok(
+      removed.some(
+        ([type, listener]) => type === 'pagehide' && listener === listeners.get('pagehide'),
+      ),
+      'stopping must remove the listener (a bfcache restore re-boots)',
+    );
+  } finally {
+    await boot.stopShadow();
+  }
 });
