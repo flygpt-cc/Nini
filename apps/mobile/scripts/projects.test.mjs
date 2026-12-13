@@ -33,7 +33,6 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.resolve(here, '..', 'src');
 
 const {
-  PROJECT_SCOPE_STORAGE_KEY,
   PROJECTS_CAPABILITY,
   createProjectScope,
   fetchSessionsPage,
@@ -43,10 +42,18 @@ const {
   parseSessionsPage,
   projectDisplayName,
   projectFilterOptions,
+  projectScopeStorageKey,
   relativeToProject,
   sessionProjectLabel,
   sessionsPath,
 } = await import(pathToFileURL(path.join(srcDir, 'sessions', 'projects.ts')).href);
+
+/**
+ * T756: every pick is keyed by the daemon it was made on. These tests are about
+ * the *scope* (capability / request shape / 404 / paging), so they all speak to
+ * one machine; `scope-per-server.test.mjs` owns the multi-machine cases.
+ */
+const SERVER = 'srv-a';
 
 // T749: the same directory rule the store hands to the scope (`transport !==
 // 'core'`), plus the UI's own copy of it.
@@ -81,7 +88,7 @@ const projectNotFound = () =>
 function memoryStorage(seed) {
   const map = new Map();
   if (seed) {
-    map.set(PROJECT_SCOPE_STORAGE_KEY, JSON.stringify({ project: seed }));
+    map.set(projectScopeStorageKey(SERVER), JSON.stringify({ project: seed }));
   }
   return {
     map,
@@ -90,6 +97,9 @@ function memoryStorage(seed) {
     },
     async setItem(key, value) {
       map.set(key, value);
+    },
+    async removeItem(key) {
+      map.delete(key);
     },
   };
 }
@@ -111,6 +121,8 @@ function harness({
   const upcoming = [...pages];
   const scope = createProjectScope({
     isCapable: () => (typeof capable === 'function' ? capable() : capable),
+    serverId: () => SERVER,
+    lastServerId: () => SERVER,
     limit: 30,
     loadProjects: async () => {
       calls.projects += 1;
@@ -353,7 +365,7 @@ test('持久化：重启 store 后选中的项目仍然生效', async () => {
   await first.scope.start();
   await first.scope.select('p1');
   assert.equal(first.scope.selectedId, 'p1');
-  assert.equal(storage.map.get(PROJECT_SCOPE_STORAGE_KEY), JSON.stringify({ project: 'p1' }));
+  assert.equal(storage.map.get(projectScopeStorageKey(SERVER)), JSON.stringify({ project: 'p1' }));
 
   // A fresh store (new scope object, same storage) = app relaunched.
   const second = harness({ projects: PROJECT_ROWS, pages: [page([session('s1')])], storage });
@@ -413,7 +425,7 @@ test('404 project_not_found：清选择、退回全部、只提示一次', async
   assert.equal(ok, true, 'the fallback page succeeded');
   assert.equal(scope.selectedId, null);
   assert.equal(scope.projectId, null);
-  assert.equal(JSON.parse(storage.map.get(PROJECT_SCOPE_STORAGE_KEY)).project, null);
+  assert.equal(JSON.parse(storage.map.get(projectScopeStorageKey(SERVER))).project, null);
   assert.deepEqual(events.gone, [{ id: 'p1', name: 'Nini' }]);
   const last = calls.pages.at(-1);
   assert.equal(last.project, null, 'fell back to 全部项目');

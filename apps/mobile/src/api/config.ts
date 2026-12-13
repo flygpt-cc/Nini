@@ -115,6 +115,18 @@ export const projectScopeStorage: ProjectScopeStorage = {
       // ignore
     }
   },
+  /**
+   * T756: the one-shot legacy migration deletes `nini.projects.v1` here. A
+   * failure is swallowed — the migrated value is already written, so the only
+   * consequence is that the next launch retries the delete.
+   */
+  async removeItem(key) {
+    try {
+      await AsyncStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  },
 };
 
 /** Human readable summary for the connection header. */

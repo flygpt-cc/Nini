@@ -60,6 +60,7 @@ import {
   isMultiAgent,
   parseAgents,
   projectScopeApplies,
+  restoredAgentFilter,
 } from '../agents/agents';
 import type { DeliveryMode } from '../composer/delivery';
 import { steerCapable } from '../composer/delivery';
@@ -137,6 +138,8 @@ import {
   createProjectScope,
   fetchSessionsPage,
   hasProjectsCapability,
+  readAgentPick,
+  writeAgentPick,
   type ProjectInfo,
   type ProjectScope,
   type SessionPage,
@@ -1009,6 +1012,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const capabilitiesRef = useRef<string[] | null>(null);
   capabilitiesRef.current = capabilities;
   /**
+   * T756 — the connected daemon's `server_id` (`/api/info`), the machine every
+   * persisted filter is keyed by. Written by `loadModelInfo` *before* the agent
+   * catalogue and the project scope are read (both restore from it), cleared on
+   * teardown: a disconnect means "no machine", and nothing may be written then.
+   */
+  const serverIdRef = useRef<string | null>(null);
+  /**
    * T818: how REST travels, mirrored in a ref for the same reason as
    * `capabilitiesRef` — the project scope and the create guard ask whether this
    * connection is a §43 guest exactly when the request is built.
@@ -1667,6 +1677,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setAgents(null);
     setAgentsError(undefined);
     setSelectedAgent(null);
+    // T756: no connection, no machine — a filter written from here would be
+    // attributed to the wrong daemon (and `null` is what makes it write nothing).
+    serverIdRef.current = null;
     // A new connection starts from the built-in engine (the next `/api/agents`
     // decides), never from the previous daemon's filter.
     setSessionAgentFilterValue(null);
@@ -1716,11 +1729,33 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // in the catalogue (「Nini 主引擎」, or 所有 agent without a core row).
       const current = sessionAgentFilterRef.current;
       const keepFilter = current && catalogue.items.some((item) => item.id === current);
+      // T756: the filter is per machine, so a cold start restores **this**
+      // machine's pick (`nini.agent.v1.<server_id>`) instead of always opening
+      // on the catalogue default. It is validated against the catalogue that
+      // just answered: an id this daemon does not have (another machine's agent,
+      // or one removed since) must never go on the wire — the built-in engine is
+      // the fallback. A null `current` is a fresh connection: only then may the
+      // saved pick decide. A stale `current` (the catalogue changed under a live
+      // filter) keeps today's rule — core, not the older saved value.
+      const saved = await readAgentPick(projectScopeStorage, serverIdRef.current);
+      const restored = restoredAgentFilter(catalogue, saved);
+      const next = keepFilter
+        ? current
+        : current
+          ? coreAgentId(catalogue)
+          : restored
+            ? restored.agent // a saved 所有 agent (`null`) is a real choice too
+            : coreAgentId(catalogue);
+      if (restored?.fallenBack) {
+        // Self-heal: the dead id is replaced on disk, so the next launch does
+        // not retry a pick this machine can never honour.
+        void writeAgentPick(projectScopeStorage, serverIdRef.current, next);
+      }
       // T754: the catalogue **publishing** the default agent for a cold start is
       // not a user pick. `adoptAgentFilter` re-bases the list scope on it, so the
       // first page requested before this answer (key `*|`) is not treated as
       // 「another scope's rows」 — that `sessions-reset` was the 「内容 → 空」 flash.
-      projectScopeRef.current?.adoptAgentFilter(keepFilter ? current : coreAgentId(catalogue));
+      projectScopeRef.current?.adoptAgentFilter(next);
       return true;
     } catch (error) {
       // Not fatal: no chip/badge, i.e. exactly the single-agent layout.
@@ -1766,6 +1801,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // from state *after* this render — stamp it now so `start()` below
         // already sees the new daemon's bits (and drops a stale project=).
         capabilitiesRef.current = capabilities;
+        // T756: `/api/info` carries the same `server_id` as `server.hello`, and
+        // it has *answered* here — the frame may still be in flight. Stamped
+        // before the catalogue/project reads below, which key by it.
+        serverIdRef.current = typeof info.server_id === 'string' ? info.server_id.trim() : '';
         // §38: favorites live on the daemon. A capable one gets the full list
         // pulled now (the panel may already be open on a resumed app); a daemon
         // without the bit hides the entry and keeps whatever the cache holds
@@ -1797,6 +1836,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       } catch {
         // Keep echo (the connection bar still explains the state).
         capabilitiesRef.current = null;
+        serverIdRef.current = null;
         setCapabilities(null);
         setActorRole(null);
       }
@@ -2188,6 +2228,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
         hasProjectsCapability(capabilitiesRef.current) &&
         canSelectProjectNow(capabilitiesRef.current, transportRef.current),
       agentId: () => sessionAgentFilterRef.current,
+      // T756: which machine this pick belongs to. Read per call (a machine
+      // switch reuses the same scope object) and `null` while unconnected —
+      // a pick made then is kept in memory but written nowhere.
+      serverId: () => serverIdRef.current,
+      // T756: the machine this phone authenticated against last, i.e. the one
+      // the pre-T756 global pick was made on (the one-shot migration's target).
+      lastServerId: () => bootAnchorRef.current,
       // T749: an adopted ACP agent's sessions live outside every project view,
       // so this agent's pages must not carry `project=`. `agentsRef` is read per
       // call; no catalogue ⇒ `true` (the request does not change).
@@ -2251,6 +2298,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
       const catalogue = agents;
       if (!catalogue) return false;
       const next = agentId && catalogue.items.some((item) => item.id === agentId) ? agentId : null;
+      // T756: remember the pick **for this machine** (`nini.agent.v1.<id>`), so
+      // the next cold start on it opens on the same agent. Unconnected = `null`
+      // machine = no write. The scope applies it to the list.
+      void writeAgentPick(projectScopeStorage, serverIdRef.current, next);
       return projectScopeRef.current?.selectAgent(next) ?? false;
     },
     [agents],

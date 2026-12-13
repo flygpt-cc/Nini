@@ -252,7 +252,6 @@ async function rowsOf(storage, store, sessionId) {
 
 test('stats: localState is filled only for an exact `replicas`, anything else is live', async () => {
   const storage = await openStorage();
-  const view = storage.for(HOST0);
   await seedSession(storage, 's-replica', RECENT, 1, { local_state: 'replicas' });
   await seedSession(storage, 's-live', RECENT, 1, { local_state: 'live' });
   await seedSession(storage, 's-missing', RECENT, 1);

@@ -138,6 +138,34 @@ export function primaryEngineAgent(catalogue: AgentCatalogue | null): AgentInfo 
 }
 
 /**
+ * T756 — the session-list filter a **persisted** pick resolves to.
+ *
+ * The filter is per machine now (`nini.agent.v1.<server_id>`), but a stored id
+ * can still name an agent this daemon does not have: another machine's agent
+ * (the key is per machine, yet a machine's catalogue *changes*), or one that was
+ * removed / renamed since. Such an id must never reach the request — the
+ * daemon's own built-in engine is the fallback (and 所有 agent when it has no
+ * core row).
+ *
+ * `null` for nothing saved (`{saved:false}`): "no saved pick" is not "saved
+ * 所有 agent" — the caller keeps whatever default it already adopted, and a
+ * pick that was never made is never written back as if it had been.
+ */
+export function restoredAgentFilter(
+  catalogue: AgentCatalogue | null,
+  pick: { saved: boolean; agent: string | null } | null | undefined,
+): { agent: string | null; fallenBack: boolean } | null {
+  if (!pick?.saved) return null;
+  const wanted = typeof pick.agent === 'string' ? pick.agent.trim() : '';
+  // A saved `null` is the user's own 所有 agent — restore it as such.
+  if (!wanted) return { agent: null, fallenBack: false };
+  if (catalogue?.items.some((item) => item.id === wanted)) {
+    return { agent: wanted, fallenBack: false };
+  }
+  return { agent: coreAgentId(catalogue), fallenBack: true };
+}
+
+/**
  * T818 — the agent picker's rows for an **echo-free** new session.
  *
  * The built-in engine is pinned first (「Nini 主引擎」), the rest follow the

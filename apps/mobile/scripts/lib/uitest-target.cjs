@@ -39,7 +39,6 @@ const path = require('node:path');
 const APP_TARGET = 'Nini';
 const TEST_TARGET = 'NiniUITests';
 const TEST_BUNDLE_ID = 'cc.flygpt.nini.uitests';
-const OBJ_VERSION = '54';
 const SCHEME_RELATIVE = path.join('Nini.xcodeproj', 'xcshareddata', 'xcschemes', 'Nini.xcscheme');
 
 function unquote(value) {

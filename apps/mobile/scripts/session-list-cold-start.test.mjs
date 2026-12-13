@@ -271,10 +271,23 @@ test('目录发布默认 agent 走 adopt（不是 reset），过滤页只收窄�
     /setSessionAgentFilterValue\(keepFilter \? current : coreAgentId\(catalogue\)\);/,
     'the default must not be published as a plain state change (that reset the list)',
   );
+  // T756 kept this rule and made the fallback explicit: the value adopted is
+  // the validated one (`keepFilter ? current : …`), which is also why a saved
+  // pick from this machine is written back instead of a dead id.
   assert.match(
     agentsBlock,
-    /adoptAgentFilter\(keepFilter \? current : coreAgentId\(catalogue\)\)/,
+    /const next = keepFilter/,
+    'keep the live filter while the catalogue still has it',
+  );
+  assert.match(
+    agentsBlock,
+    /adoptAgentFilter\(next\)/,
     'the same value, through the scope, so the key re-bases without clearing',
+  );
+  assert.doesNotMatch(
+    agentsBlock,
+    /adoptAgentFilter\(saved/,
+    'never the raw saved id — it is validated against the catalogue first',
   );
 
   const pageBlock = storeSource.slice(

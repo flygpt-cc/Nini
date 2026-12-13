@@ -462,7 +462,7 @@ test('8. 空态：当前没有未结束的任务', async () => {
   // ADR-0006: an agent without subagents has no 子代理段, so only jobs count.
   assert.match(
     panel,
-    /const empty =\n    \(canSubagents \? data\.subagents\.length === 0 : true\) && data\.jobs\.length === 0;/,
+    /const empty =\n {4}\(canSubagents \? data\.subagents\.length === 0 : true\) && data\.jobs\.length === 0;/,
   );
 
   try {
