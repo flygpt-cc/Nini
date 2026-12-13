@@ -64,6 +64,24 @@ members = [
 [tool.pytest.ini_options]
 testpaths = ["apps", "packages"]
 python_files = ["test_*.py"]
+# Test trees carry no ``__init__.py``. Under the default ``prepend`` mode two
+# same-named files fight over one module name and collection dies (e.g.
+# ``apps/nini-cli/tests/test_questions.py`` vs
+# ``packages/nini-protocol/tests/test_questions.py``). ``importlib`` mode names
+# each test module after its path, so basenames may repeat. pytest only exposes
+# the mode as a CLI flag (no ``importmode`` ini option), hence ``addopts``.
+addopts = "--import-mode=importlib"
+# ``importlib`` mode stops prepending each test directory to ``sys.path``, so the
+# shared helpers those suites import by bare name must be listed explicitly.
+pythonpath = [
+    "apps/nini-service/tests",
+    "apps/nini-relay/tests",
+    "apps/nini-computer-use/tests",
+    "apps/nini-cli/tests",
+    "packages/nini-core/tests",
+    "packages/nini-adapter/tests",
+    "packages/nini-acp-bridge/tests",
+]
 
 [tool.ruff]
 line-length = 100
