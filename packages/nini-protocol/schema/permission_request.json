@@ -1,7 +1,62 @@
 {
+  "$defs": {
+    "MessageAuthor": {
+      "additionalProperties": true,
+      "description": "Who sent one message — **for humans, never for the model** (T816).\n\nA session can be spoken to by the host and by several paired visitors. The\nwire carries that fact so a shared transcript is readable; the provider\npayload, the compaction input and every other model-facing view must not\n(identity pollutes the reasoning and is a prompt-injection surface).\n\n``kind`` is closed:\n\n* ``host``    — the machine owner. No ``id``/``label``: the host has nothing\n  to be told apart from.\n* ``guest``   — a paired visitor. ``id`` is the stable pairing id (a uuid,\n  *not* the code digest), ``label`` the display name **as of that message**\n  (a snapshot: renaming or revoking later never rewrites history).\n* ``unknown`` — no record (a pre-v14 message, or a runtime that cannot\n  attribute). Deliberately not ``host``: claiming the owner said it would be\n  a false statement about a shared conversation.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "kind": {
+          "default": "unknown",
+          "enum": [
+            "host",
+            "guest",
+            "unknown"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        }
+      },
+      "title": "MessageAuthor",
+      "type": "object"
+    }
+  },
   "additionalProperties": true,
-  "description": "``PermissionRequest { id, session, message_id, tool, title, payload, ... }``.\n\n``scope_options`` (contract §23) is the list of scopes the requester supports,\nso a UI renders only choices the service understands. It defaults to the three\ncontract scopes and never contains anything else.",
+  "description": "``PermissionRequest { id, session, message_id, tool, title, payload, ... }``.\n\n``scope_options`` (contract §23) is the list of scopes the requester supports,\nso a UI renders only choices the service understands. It defaults to the three\ncontract scopes and never contains anything else.\n\n``author`` (T1109, contract §25) is **who opened the turn that caused this\nask** — the same shape a message carries (T816), and the same fact core keeps\nin ``permissions.author``. It is optional and omitted (not ``null``) when the\nadapter cannot say, which keeps the pre-T1109 wire byte-identical. An adapter\nthat *can* say must echo the identity the daemon handed it on ``prompt``\n(``capability: prompt.author``); the daemon treats an ask with no author as\nthe machine owner's to settle, because an unattributable ask is not a\nvisitor's to sign off.",
   "properties": {
+    "author": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MessageAuthor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "created_at": {
       "title": "Created At",
       "type": "string"
