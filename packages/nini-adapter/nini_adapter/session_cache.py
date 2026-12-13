@@ -18,7 +18,14 @@ only keeps the things an agent has no concept of:
                        still answers after a restart or an agent reap. It is a
                        host-side access-control fact: the agent has no concept
                        of a pairing code and is never sent one, so this file is
-                       its only durable home.
+                       its only durable home;
+* ``owner_since``    — T1040: the **birth instant of the row the owner was
+                       stamped on** (the ``created_at`` the agent answered when
+                       the session was created). The agent mints the ids, and an
+                       id the agent recycles would make an access-control fact
+                       apply to a *different* session — the guard compares this
+                       stamp with the live row before stamping (see
+                       :func:`birth_stamp_allows`).
 
 ``cwd`` / ``status`` / ``updated_at`` / ``project_id`` / ``path`` are **not**
 written and never read any more: they are the agent's to report. An old file
@@ -37,7 +44,7 @@ mode ``0600`` (a user title is user content)::
      "sessions": {
        "ses_…": {"id": "ses_…", "agent": "opencode",
                   "pinned_at": "…", "title_override": "my name", "model": "…",
-                  "owner_code_id": "…"}
+                  "owner_code_id": "…", "owner_since": "…"}
      }}
 
 Capacity: every pinned row and every row that carries an ``owner_code_id`` is
@@ -54,6 +61,7 @@ import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -87,9 +95,23 @@ UI_FIELDS: tuple[str, ...] = (
     "title_override",
     "model",
     "owner_code_id",
+    "owner_since",
 )
 """The only fields written to disk (a whitelist, so a message body — or an
 agent-owned fact we no longer own — can never leak into the cache)."""
+
+BIRTH_STAMP_TOLERANCE = 60.0
+"""Seconds of slack when the owner's birth stamp is compared with a live row.
+
+The two instants come from different clocks (the agent's reply at create time
+vs. whatever the agent reports later), so equality is not the question; the
+question is whether the live row can *predate* the row the owner was stamped on.
+A session's ``created_at`` only ever moves forward (an agent that reports no
+``createdAt`` derives it from ``updatedAt``, which advances with every turn), so
+a live instant earlier than the stamp by more than this tolerance proves the row
+is a **different incarnation** of a recycled id. The same slack absorbs a
+sub-second clock difference on a slow create round trip.
+"""
 
 
 class _Unset:
@@ -114,6 +136,10 @@ class SessionMeta:
     owner_code_id: str | None = None
     """T845: the pairing digest of the guest that created the row (host = None)."""
 
+    owner_since: str | None = None
+    """T1040: the birth instant (the row's ``created_at``) the owner was stamped
+    on, ISO-8601. ``None`` on a legacy row written before this field existed."""
+
     def to_row(self) -> dict[str, Any]:
         row: dict[str, Any] = {"id": self.id}
         if self.agent:
@@ -126,6 +152,8 @@ class SessionMeta:
             row["model"] = self.model
         if self.owner_code_id is not None:
             row["owner_code_id"] = self.owner_code_id
+        if self.owner_since is not None:
+            row["owner_since"] = self.owner_since
         return row
 
     @classmethod
@@ -146,6 +174,7 @@ class SessionMeta:
             title_override=_text("title_override"),
             model=_text("model"),
             owner_code_id=_text("owner_code_id"),
+            owner_since=_text("owner_since"),
         )
 
 
@@ -238,14 +267,28 @@ class SessionMetaCache:
         """Persist the last model the agent reported as effective."""
         self.set_fields(session_id, model=model)
 
-    def set_owner(self, session_id: str, owner_code_id: str | None) -> None:
+    def set_owner(
+        self,
+        session_id: str,
+        owner_code_id: str | None,
+        *,
+        since: str | None = None,
+    ) -> None:
         """Persist the guest that created the row (T845; ``None`` = the host).
 
         Written once, on the create path: the owner never changes afterwards
-        (a session is not handed to another visitor), so there is no writer that
-        clears it. The agent is never told — see the module docstring.
+        (a session is not handed to another visitor), so the only other writer
+        is the T1040 guard **clearing** it when the live row proves to be a
+        different incarnation of a recycled id.
+
+        ``since`` (T1040) is the row's ``created_at`` as the agent answered at
+        create time — the birth stamp :func:`birth_stamp_allows` compares a later
+        live row against. The agent is never told any of this (see the module
+        docstring).
         """
-        self.set_fields(session_id, owner_code_id=owner_code_id)
+        if owner_code_id is None and session_id not in self._rows:
+            return  # nothing to clear; do not invent an empty row
+        self.set_fields(session_id, owner_code_id=owner_code_id, owner_since=since)
 
     def set_fields(
         self,
@@ -256,6 +299,7 @@ class SessionMetaCache:
         title_override: Any = _UNSET,
         model: Any = _UNSET,
         owner_code_id: Any = _UNSET,
+        owner_since: Any = _UNSET,
     ) -> None:
         """Update the named metadata keys and persist (an update means recent)."""
         if not session_id:
@@ -274,6 +318,13 @@ class SessionMetaCache:
         if owner_code_id is not _UNSET:
             clean_owner = owner_code_id.strip() if isinstance(owner_code_id, str) else None
             changes["owner_code_id"] = clean_owner or None
+            if not clean_owner:
+                # A cleared owner has no birth stamp: the fact is gone, and a
+                # stamp without an owner would be a landmine for the next id.
+                changes["owner_since"] = None
+        if owner_since is not _UNSET:
+            clean_since = owner_since.strip() if isinstance(owner_since, str) else None
+            changes["owner_since"] = clean_since or None
         candidate = SessionMeta(
             id=meta.id,
             agent=changes.get("agent", meta.agent),
@@ -281,6 +332,7 @@ class SessionMetaCache:
             title_override=changes.get("title_override", meta.title_override),
             model=changes.get("model", meta.model),
             owner_code_id=changes.get("owner_code_id", meta.owner_code_id),
+            owner_since=changes.get("owner_since", meta.owner_since),
         )
         if candidate == meta and session_id in self._rows:
             return
@@ -321,6 +373,7 @@ class SessionMetaCache:
             "title_override": meta.title_override,
             "model": meta.model,
             "owner_code_id": meta.owner_code_id,
+            "owner_since": meta.owner_since,
         }
         values.update(changes)
         updated = SessionMeta(**values)
@@ -405,7 +458,55 @@ class SessionMetaCache:
 #: metadata, but an older import path keeps working.
 SessionRowCache = SessionMetaCache
 
+
+def _as_instant(value: Any) -> datetime | None:
+    """A datetime or an ISO-8601 string as an aware datetime, or ``None``."""
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def birth_stamp_allows(
+    owner_since: Any,
+    created_at: Any,
+    *,
+    tolerance: float = BIRTH_STAMP_TOLERANCE,
+) -> bool:
+    """May an owner stamped at *owner_since* be applied to a row born *created_at*?
+
+    The guard reads "no" only when the live row **provably predates** the row the
+    owner was stamped on: a session cannot have been created before it existed,
+    so a live ``created_at`` earlier than the stamp (by more than *tolerance*)
+    means the agent handed out the same id for a **different** session — the
+    access-control fact must not follow it (fail closed).
+
+    Everything else answers "yes", on purpose:
+
+    * a **newer** live instant is *not* evidence of a different session. The
+      agent is free to report no ``createdAt`` at all (the shipped ACP path for
+      ``opencode`` reports only ``updatedAt``, and the bridge derives
+      ``created_at`` from it), so the instant legitimately moves forward on
+      every turn and on every restart. Failing closed there would take a guest's
+      own used session away — the exact regression this guard must not create;
+    * no stamp (a row written before T1040) or no live instant means there is
+      nothing to compare, so the owner is kept (an unknown is not a mismatch).
+    """
+    stamp = _as_instant(owner_since)
+    live = _as_instant(created_at)
+    if stamp is None or live is None:
+        return True
+    return (stamp - live).total_seconds() <= tolerance
+
+
 __all__ = [
+    "BIRTH_STAMP_TOLERANCE",
     "FILE_NAME",
     "FORMAT_VERSION",
     "LEGACY_FORMAT_VERSION",
@@ -414,4 +515,5 @@ __all__ = [
     "SessionMetaCache",
     "SessionRowCache",
     "UI_FIELDS",
+    "birth_stamp_allows",
 ]

@@ -448,8 +448,11 @@ async def test_a_guest_owner_survives_a_daemon_restart(harness: _Harness) -> Non
         await first.stop()
     assert harness.cache()["sessions"][session.id]["owner_code_id"] == "code-A"
 
-    # The agent restarts with the same conversation and no idea who asked.
-    harness.feed("opencode", {session.id: _row(session.id, title="guest work")})
+    # The agent restarts with the same conversation and no idea who asked. Its
+    # row keeps the birth instant it answered at create time — an agent never
+    # rewrites a session's `created_at` (T1040: the owner's birth stamp is
+    # compared with it, so a replay has to be the same incarnation).
+    harness.feed("opencode", {session.id: session.model_dump(mode="json")})
     second, _agents = harness.make("opencode")
     try:
         await second.registry.acquire("opencode")
