@@ -1,4 +1,4 @@
-"""A decision is announced only after the store holds it (T920).
+"""A decision is announced only after the store holds it — and by its writer (T920, T927).
 
 ``PermissionManager.request`` published ``permission.resolved`` *before* its
 ``persist_resolved`` write. When that write failed the bus already carried an
@@ -13,10 +13,18 @@ client can act on is decided by the row, not by the caller's optimism.**
 * write raises, row still ``pending`` → no resolution event, and the caller is
   never handed an ``allow`` it could execute;
 * write loses the race (``rowcount == 0``), row says ``deny`` → the stored
-  decision wins, no ``allow`` reaches the bus;
-* write loses the race, row agrees → exactly one event (the REST resolve path:
-  the route writes the row, the waiter announces it — silence here would leave
-  every dialog open forever).
+  decision is what the caller is told, and the waiter adds no event of its own;
+* write loses the race, row agrees → still no event from the waiter — but the
+  caller is handed the stored decision.
+
+T927 changed *who* announces on the last two. Until then this module assumed the
+REST route stayed silent and the loser announced on its behalf; that assumption
+is exactly the hole T927 closed (a row closed with no live waiter was announced
+by nobody). The rule is now uniform: **whoever's conditional write lands
+publishes, and only they do** — so a loser stays silent in every case, and the
+end-to-end "one row, one event" proof lives in
+``test_permission_same_tick.py`` (both race winners) and
+``test_permission_always_announced.py`` (waiter present / absent).
 """
 
 from __future__ import annotations
@@ -59,7 +67,7 @@ def _manager(*, persist, row):
 async def _ask_and_answer(manager, decision: str = "allow", by: str = "cli") -> asyncio.Task:
     task = asyncio.create_task(manager.request(session="ses_t920", tool="bash", title="bash: ls"))
     await wait_until(lambda: manager.pending_count == 1)
-    assert manager.resolve(manager.pending_ids[0], decision, by=by) is True
+    assert manager.resolve(manager.pending_ids[0], decision, by=by) is not None
     return task
 
 
@@ -99,20 +107,25 @@ async def test_a_lost_write_never_turns_a_stored_deny_into_an_allow_event():
 
     assert stored, "the losing write was never attempted"
     decisions = [data["decision"] for kind, data in published if kind == "permission.resolved"]
-    # The red half of T920: before the fix this list said ``["allow"]``.
-    assert decisions == ["deny"]
+    # The red half of T920: before the fix this list said ``["allow"]``. Since
+    # T927 it is empty: the writer that closed the row announced it, and a second
+    # event from the loser would be the very duplicate the row exists to prevent.
+    assert decisions == []
     # Fail closed: the ledger's deny is the answer the model gets, not the click.
     assert outcome.allowed is False
     assert (outcome.decision, outcome.by) == ("deny", "system")
 
 
-async def test_a_lost_write_that_agrees_with_the_row_is_announced_once():
-    """The REST path: the route writes the row, the waiter announces it (1 event).
+async def test_a_lost_write_that_agrees_with_the_row_is_not_announced_again():
+    """The REST path: the route writes the row **and announces it** (T927).
 
     ``runtime.resolve_permission`` writes the row *first* and only then wakes the
     waiter, so the waiter's own conditional write legitimately reports
-    ``rowcount == 0``. Reading that as "someone else owns the event" would drop
-    every resolution made through the HTTP API — the dialog would never close.
+    ``rowcount == 0``. Until T927 this test pinned the waiter as the announcer
+    ("someone else owns the event" would drop every HTTP resolution) — a
+    workaround that silently cost the event whenever no waiter existed at all.
+    The route is the announcer now, so the waiter must add nothing: one row, one
+    event, waiter or not.
     """
     stored: list[tuple[str, str, str]] = []
 
@@ -127,16 +140,11 @@ async def test_a_lost_write_that_agrees_with_the_row_is_announced_once():
     outcome = await asyncio.wait_for(task, timeout=5)
 
     assert stored
-    assert [kind for kind, _ in published] == ["permission.requested", "permission.resolved"]
-    assert published[1][1] == {
-        "request_id": outcome.request_id,
-        "decision": "allow",
-        "by": "web",
-        "scope": "once",
-        "tool": "bash",
-    }
+    assert [kind for kind, _ in published] == ["permission.requested"]
     assert isinstance(outcome, PermissionOutcome)
     assert outcome.allowed is True
+    # The caller is still handed the row's decision, not its own intent.
+    assert (outcome.decision, outcome.by) == ("allow", "web")
 
 
 async def test_a_failed_write_then_the_abort_sweep_never_inverts_the_decision(tmp_path):

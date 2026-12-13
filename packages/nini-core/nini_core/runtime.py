@@ -3730,6 +3730,18 @@ class RuntimeBase:
         Returns the permission row *as stored* (``status``/``decision``/``by``),
         not the requested decision — a second caller asking for `deny` after an
         `allow` must be told the request is already allowed, not be lied to.
+
+        **This route is the announcer when its conditional write lands** (T927,
+        contract §21): the row is ledger and the event is how clients hear about
+        it, so a resolution made over REST must not depend on a waiter being
+        parked in this process. An approval left over from a previous daemon, or
+        one resolved from another process (a second client of the ledger), has no
+        waiter at all — before this, the write succeeded and **nothing** was ever
+        published, and with no startup sweep and no `GET /api/permissions` that
+        silence was permanent.
+        Exactly one event per row: :meth:`PermissionManager.resolve` only wakes
+        (a woken waiter stays silent, its own write lost), and the two sweeps that
+        close rows announce on their own write too.
         """
         row = await self.store.get_permission(request_id)
         if row is None:
@@ -3739,8 +3751,26 @@ class RuntimeBase:
         normalized = normalize_decision(decision)
         updated = await self.store.resolve_permission(request_id, normalized, by, iso_now())
         if updated:
-            # Only the winner wakes the waiter; the loser is a retry.
-            self.permissions.resolve(request_id, normalized, by, scope=scope, tool=tool)
+            # Only the winner wakes the waiter; the loser is a retry. The wake
+            # also normalizes `scope` against the grants it actually stored, which
+            # is why it runs before the event is built. No `await` between the
+            # wake and the `publish` below: `bus.publish` takes its sequence lock
+            # without yielding, so this `permission.resolved` is sequenced ahead
+            # of anything the woken tool publishes.
+            woke = self.permissions.resolve(request_id, normalized, by, scope=scope, tool=tool)
+            payload: dict[str, Any] = {
+                "request_id": request_id,
+                "decision": normalized,
+                "by": by,
+            }
+            if normalized == "allow" and woke is not None:
+                # §23: echo the scope that was *stored* (a `turn` grant without a
+                # live turn is downgraded to `once`) plus the request's own tool.
+                # With no waiter there is no grant table entry to speak for, so
+                # omitting `scope` (= `once` on the wire) is the only honest echo.
+                payload["scope"] = woke.scope
+                payload["tool"] = row.get("tool")
+            await self.bus.publish("permission.resolved", row.get("session"), payload)
         return await self.store.get_permission(request_id) or row
 
     async def pending_permissions(self, session_id: str | None = None) -> list[dict[str, Any]]:
@@ -3936,8 +3966,12 @@ class RuntimeBase:
         who decided, the event says why, and the event replays after the restart.
 
         Deliberately *not* routed through :meth:`resolve_permission`: that path
-        owns a live waiter's wake-up (and T927 owns whether it announces), while
-        a boot sweep can only ever be the single writer of rows nobody waits on.
+        wakes a live waiter and stamps a client's ``by``, while a boot sweep can
+        only ever be the single writer of rows nobody waits on and must state
+        ``reason="restart"`` — which ``resolve_permission`` has no parameter for.
+        Both are writers, and both announce on their own write (T927); the sweep
+        therefore cannot double-publish a row ``resolve_permission`` already
+        closed, because the conditional write returns ``False`` for it.
         """
         try:
             rows = await self.store.list_permissions(status="pending")

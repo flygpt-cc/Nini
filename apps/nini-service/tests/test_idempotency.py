@@ -297,7 +297,7 @@ def test_duplicate_permission_resolution_reports_effective_state(live) -> None:
     asyncio.run(scenario())
 
 
-def test_duplicate_permission_resolution_appends_no_events(core_live) -> None:
+def test_duplicate_permission_resolution_appends_exactly_one_event(core_live) -> None:
     server = core_live
 
     async def scenario() -> None:
@@ -330,9 +330,16 @@ def test_duplicate_permission_resolution_appends_no_events(core_live) -> None:
 
         assert first.json()["decision"] == "allow"
         assert second.json()["decision"] == "allow"
-        # Nobody is waiting on this request, so no `permission.resolved` may be
-        # published — and certainly not twice.
-        assert runtime.latest_seq == before
+        # T927: the write that closes the row is the announcer, so resolving an
+        # approval **with nobody parked on it** publishes exactly one
+        # `permission.resolved`. The old assertion here was ``latest_seq ==
+        # before`` — it pinned that silence, which left a reconnecting client
+        # showing a dialog nobody could answer any more. The duplicate POST is a
+        # no-op on the row and must not append a second event.
+        appended = [event for event in await runtime.replay(before)]
+        assert [event["type"] for event in appended] == ["permission.resolved"]
+        assert appended[0]["data"]["decision"] == "allow"
+        assert runtime.latest_seq == before + 1
         row = await runtime.store.get_permission("perm_dup")
         assert row is not None and row["status"] == "resolved"
         assert row["decision"] == "allow"

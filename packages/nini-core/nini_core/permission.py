@@ -20,7 +20,8 @@ Policy (contract v1)
   the outcome keeps ``by="system"`` and ``reason="timeout"`` so callers can tell
   a timeout apart from a user clicking "no".
 * ``resolve()`` is idempotent and concurrency-safe: it only wakes the exact
-  waiter for ``request_id`` and never raises for unknown/expired ids.
+  waiter for ``request_id`` and never raises for unknown/expired ids. It never
+  publishes: the row's writer announces (T927, contract §21).
 
 Scopes (contract §23 — batch approval, so one task stops asking ten times)
 -------------------------------------------------------------------------
@@ -480,11 +481,17 @@ class PermissionManager:
             # round, so a *failed* write still put `allow` on the bus while the
             # row stayed `pending` — the next sweep then closed that row as
             # `deny`, i.e. two opposite events for one request, with the `allow`
-            # first. And a write that *lost* (``rowcount == 0``) announced the
-            # waiter's intent instead of the row's decision, which is how a
-            # `deny` row (and a REST response already returned to the client) got
-            # a second, opposite event. The invariant now: **the event says what
-            # the row says** (see :mod:`nini_core._settle`).
+            # first. The invariant: **the event says what the row says** (see
+            # :mod:`nini_core._settle`).
+            #
+            # T927: and it is published by **whoever wrote the row**. This waiter
+            # announces only when its own conditional write landed; when it lost
+            # (``rowcount == 0``) the writer that won is the announcer — the
+            # REST/CLI route, the turn's abort sweep, the restart sweep all
+            # publish on the same write. That is the one rule that also holds
+            # when there is no waiter at all, which is what used to keep an
+            # approval resolved over REST silent forever.
+            announce = self.persist_resolved is None
             if self.persist_resolved is not None:
                 settled = await settle_conditionally(
                     lambda: self.persist_resolved(request_id, decision, by),
@@ -502,7 +509,7 @@ class PermissionManager:
                         # that woke us — e.g. a 120 s timeout that fired in the
                         # same tick a REST resolve won the row. That writer's
                         # decision is the one every replay hands a client, so it
-                        # is the only one we may report, here and on the bus.
+                        # is the only one we may report to the caller.
                         # (Before T920 this path announced `deny/timeout` for a row
                         # — and an HTTP response — that already said `allow`.)
                         log.info(
@@ -520,7 +527,10 @@ class PermissionManager:
                         # The granted scope lives in the winner's memory table and
                         # is not a column; claiming one here would be a guess.
                         scope = None
-                elif not settled.may_announce:
+                    # Silent either way: the winner announced this row (T927).
+                elif settled.may_announce:
+                    announce = True
+                else:
                     # The write did not land and nobody else closed the row
                     # (SQLITE_BUSY, full disk). Announcing anything here outruns
                     # the ledger: the row is still `pending`, the next sweep owns
@@ -548,7 +558,7 @@ class PermissionManager:
                 # "allowed for this turn/session" next to the tool call.
                 resolved_payload["scope"] = scope
                 resolved_payload["tool"] = tool
-            if self.publish is not None:
+            if announce and self.publish is not None:
                 await self.publish("permission.resolved", session, resolved_payload)
             return PermissionOutcome(
                 request_id=request_id,
@@ -570,8 +580,18 @@ class PermissionManager:
         by: str = "cli",
         scope: str = DEFAULT_SCOPE,
         tool: str | None = None,
-    ) -> bool:
+    ) -> PermissionOutcome | None:
         """Wake the waiter for ``request_id`` and remember the grant. Idempotent.
+
+        **Wake only — this method never publishes** (T927). The
+        ``permission.resolved`` event belongs to whoever closed the row in the
+        store: the REST/CLI route, the turn's abort sweep, the restart sweep.
+        That writer is the one thing that exists *whether or not* a waiter is
+        parked here (an approval left over from a previous process has none), and
+        it is the only one that may speak for the row. A waiter that is itself
+        the writer — its own 120 s deadline — announces from :meth:`request`; a
+        waiter woken from outside stays silent, or one decision would be
+        published twice.
 
         ``by`` must be a connected client (``cli|web|mobile``): ``system`` and
         ``policy`` are reserved for decisions the service makes by itself
@@ -580,18 +600,25 @@ class PermissionManager:
         * ``deny`` ignores ``scope`` — a refusal never becomes a standing rule.
         * ``scope="turn"`` needs a live turn; without one the grant is dropped
           (the request is still answered) rather than escalated to the session.
+          The returned outcome carries the scope that was *actually* stored, which
+          is what the waker must echo on the event.
         * ``tool="*"`` widens the grant to every tool; any other value that is not
           the request's own tool is ignored, so an approval for ``write`` cannot
           quietly whitelist ``bash``.
+
+        Returns what the waiter was woken with, or ``None`` when nothing was
+        woken (unknown/gone id, an already ended waiter, an invalid ``by`` or
+        ``scope``). ``None`` is not "the row stayed pending": the caller has
+        already written the row, and is still the one that announces it.
         """
         try:
             normalized = normalize_decision(decision)
         except ValueError:
             log.warning("ignoring invalid decision %r for %s", decision, request_id)
-            return False
+            return None
         if by not in CLIENT_DECIDERS:
             log.warning("ignoring permission resolution with invalid by=%r (%s)", by, request_id)
-            return False
+            return None
         try:
             normalized_scope = normalize_scope(scope)
         except ValueError:
@@ -599,7 +626,7 @@ class PermissionManager:
             normalized_scope = DEFAULT_SCOPE
         pending = self._pending.get(request_id)
         if pending is None or pending.future.done():
-            return False
+            return None
         if normalized == "allow" and normalized_scope != DEFAULT_SCOPE:
             granted_tool = pending.tool
             if tool is not None and tool != pending.tool:
@@ -623,7 +650,13 @@ class PermissionManager:
                 # `once`, so the UI never claims a rule that does not exist.
                 normalized_scope = DEFAULT_SCOPE
         pending.future.set_result((normalized, by, normalized_scope))
-        return True
+        return PermissionOutcome(
+            request_id=request_id,
+            decision=normalized,
+            by=by,
+            scope=normalized_scope,
+            tool=pending.tool,
+        )
 
     def cancel(self, request_id: str) -> bool:
         pending = self._pending.get(request_id)
