@@ -13,7 +13,7 @@ Four things are pinned here, and each one is a sentence in the contract:
    relay identity) can end every session at once. Proven on the real §17
    handshake, not by reading the code.
 4. **Admission is `is_super_admin(actor)`** (§49.4) and nothing else: a `member`
-   gets `403 admin_required` from all five endpoints, an `admin` guest passes,
+   gets `403 admin_required` from all six endpoints, an `admin` guest passes,
    and a demotion is visible on the **next call** of a session that is already
    connected (`resolve_actor` re-reads the role per call). The older `host_only`
    refusal still means what it always meant — see the last test.
@@ -435,6 +435,9 @@ async def test_a_revoked_code_cannot_open_a_new_channel_but_does_not_kill_an_ope
         ("POST", "/api/relay/pair", None),
         ("GET", "/api/relay/pairings", None),
         ("DELETE", "/api/relay/pairings/" + "0" * 32, None),
+        # T867: renaming is administration too — a member must be refused here
+        # *before* the path is looked up, so an unknown id still answers 403.
+        ("PATCH", "/api/relay/pairings/" + "0" * 32, {"label": "x"}),
         ("POST", "/api/relay/pairings/revoke-all", None),
         ("POST", "/api/relay/rotate-key", None),
     ],
@@ -465,7 +468,128 @@ async def test_a_member_guest_is_refused_with_admin_required(
 
     assert answer["status"] == 403, answer
     assert answer["body"]["code"] == "admin_required", answer
-    assert answer["body"]["reason"] == "admin_required"
+    assert answer["body"]["reason"] == "admin_required", answer
+
+
+@pytest.mark.asyncio
+async def test_a_member_that_may_pair_cannot_rename_someone_elses_code(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """T867: `pairing.manage` admits the *capability*, not the *identity*.
+
+    A member can be handed `pairing.manage` (the bit `/api/relay/*` maps to), and
+    that is enough to reach the route. But `label` is the only human-readable name
+    for *who* a code is (`device_names: false`, §49.3.4), so relabelling somebody
+    else's code is identity tampering, not a rename: it makes guest A's code read
+    as guest B, and every later audit or revocation looks at the wrong person.
+    The super-admin gate is the only thing between the two — and a refused call
+    must leave the row byte-for-byte as it was.
+    """
+    from nini_service.guest_policy import ALLOW, CAPABILITIES, DENY
+
+    policy = {
+        "default": {cap: DENY for cap in CAPABILITIES},
+        "codes": {_digest(CODE_A): {"pairing.manage": ALLOW}},
+    }
+    async with await _harness(
+        workspace, tmp_path / "home", policy=policy, allow_all_guest=False
+    ) as h:
+        store = h.app.state.relay.pairing
+        _add_member(h.app, CODE_A)
+        other = store.create_user(name="乙")
+        target = store.add_code(other.id, CODE_B)
+        store.set_label(target.id, "访客 B")
+        assert store.by_id(target.id).label == "访客 B"
+
+        answer = await _call(
+            h.app,
+            "PATCH",
+            f"/api/relay/pairings/{target.id}",
+            {"label": "访客 A"},
+            actor=_guest_actor(CODE_A),
+        )
+
+        assert answer["status"] == 403, answer
+        assert answer["body"]["code"] == "admin_required", answer
+        assert answer["body"]["reason"] == "admin_required", answer
+        # A refused rename changed nothing: the row still names guest 乙.
+        assert store.by_id(target.id).label == "访客 B"
+
+
+@pytest.mark.asyncio
+async def test_an_admin_renaming_an_unknown_pairing_is_a_404(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """The gate admits the caller; an unknown `pairing_id` is still `404` (§49.2)."""
+    async with await _harness(
+        workspace, tmp_path / "home", policy=None, allow_all_guest=False
+    ) as h:
+        _add_admin(h.app, CODE_A)
+        absent = "0" * 32
+        answer = await _call(
+            h.app,
+            "PATCH",
+            f"/api/relay/pairings/{absent}",
+            {"label": "谁"},
+            actor=_guest_actor(CODE_A),
+        )
+    assert answer["status"] == 404, answer
+
+
+def test_every_relay_route_is_in_the_admin_gate_or_explicitly_not() -> None:
+    """T867's real judgement: no `/api/relay/*` method may be missed.
+
+    This is a **table check against the router itself**, not a hand-written
+    list: every route the app actually serves is enumerated, and each one must
+    say where it lives. `GET /api/relay/status` is the one deliberate omission
+    (reachability + a count, no code material — it stays a `pairing.manage`
+    capability read); everything else admits on role alone. If somebody adds a
+    `/api/relay/*` route later and forgets the table, this fails instead of a
+    member slipping through.
+    """
+    from nini_service.guest_policy import is_admin_only, required_capabilities
+    from nini_service.routes import router
+
+    concrete = {
+        "pairing_id": "0" * 32,
+    }
+    seen: set[tuple[str, str]] = set()
+    for route in router.routes:
+        path = getattr(route, "path", "")
+        if not path.startswith("/api/relay"):
+            continue
+        for verb in sorted(getattr(route, "methods", set())):
+            sample = path
+            for name, value in concrete.items():
+                sample = sample.replace("{" + name + "}", value)
+            seen.add((verb, sample))
+            if (verb, path) == ("GET", "/api/relay/status"):
+                assert not is_admin_only(verb, sample), "status stays a capability read"
+                assert required_capabilities(verb, sample) == ("pairing.manage",)
+            else:
+                assert is_admin_only(verb, sample), f"{verb} {path} escaped the gate"
+
+    # The five pairing endpoints the contract names must all be present, so the
+    # router cannot silently lose one and make this test vacuously pass.
+    assert seen == {
+        ("POST", "/api/relay/pair"),
+        ("POST", "/api/relay/rotate-key"),
+        ("GET", "/api/relay/status"),
+        ("GET", "/api/relay/pairings"),
+        ("PATCH", "/api/relay/pairings/" + "0" * 32),
+        ("DELETE", "/api/relay/pairings/" + "0" * 32),
+        ("POST", "/api/relay/pairings/revoke-all"),
+    }, seen
+
+    # Reverse direction: every rule in the gate table must name a route that is
+    # actually served. A stale or mistyped regex would otherwise sit in the
+    # table forever, looking like protection while matching nothing.
+    from nini_service.guest_policy import ADMIN_ONLY_RULES
+
+    for methods, pattern in ADMIN_ONLY_RULES:
+        assert any(verb in methods and pattern.fullmatch(sample) for verb, sample in seen), (
+            f"stale admin rule: {sorted(methods)} {pattern.pattern}"
+        )
 
 
 @pytest.mark.asyncio
@@ -509,6 +633,17 @@ async def test_an_admin_guest_passes_every_pairing_endpoint(
         }
         # T866: the digest of a freshly minted code is in no row.
         assert paired["body"]["id"] not in json.dumps(roster["body"])
+
+        # T867: an admin renames as well — the gate decides *who*, not *what*.
+        renamed = await _call(
+            h.app,
+            "PATCH",
+            f"/api/relay/pairings/{minted.id}",
+            {"label": "工作站"},
+            actor=actor,
+        )
+        assert renamed["status"] == 200, renamed
+        assert renamed["body"]["pairing"]["label"] == "工作站", renamed
 
         revoked = await _call(h.app, "DELETE", f"/api/relay/pairings/{minted.id}", actor=actor)
         assert revoked["status"] == 200 and revoked["body"]["revoked"] is True, revoked

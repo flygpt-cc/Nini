@@ -3015,7 +3015,7 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 - 生成端点**只加字段**（49.1）；
 - 新增列表 / 撤销 / 全撤销三个动作，并给 `status` 补计数（49.2）；
 - 写清「撤销码 ≠ 踢人」与「本机不知道设备名」两条语义（49.3）；
-- 五个端点的准入统一为 `is_super_admin(actor)`，错误码 `admin_required`（49.4）；
+- 六个端点的准入统一为 `is_super_admin(actor)`，错误码 `admin_required`（49.4）；
 - 能力位 `relay.pairings` 与客户端的降级方式（49.5）。
 
 > **T866 修订**：本节最初让列表按 `code_id`（sha256 摘要）命名一张码，并把该摘要作为
@@ -3129,10 +3129,17 @@ schema v15）。但**管理**一个码的动作一直缺三样东西：生成时
 ```
 POST   /api/relay/pair
 GET    /api/relay/pairings
+PATCH  /api/relay/pairings/{pairing_id}
 DELETE /api/relay/pairings/{pairing_id}
 POST   /api/relay/pairings/revoke-all
 POST   /api/relay/rotate-key
 ```
+
+> **T867 修订**：`PATCH /api/relay/pairings/{pairing_id}`（改名）此前漏在本清单外 ——
+> 一个被授予 `pairing.manage` 的 `member` 能改别人码的 `label`。`label` 是「这张码是谁」
+> 的**唯一人类可读标识**（§49.3.4 没有设备名），改它等于把访客 A 指向成「访客 B」，
+> 后续审计与撤销都会认错人。因此它与另外五个端点同规则：`is_super_admin(actor)`
+> 是唯一判据，失败同为 `403 admin_required`。
 
 - `is_super_admin`：**主机恒真**；访客当且仅当其码所属用户在 `guest_users.role` 上写着
   `admin` 时为真。

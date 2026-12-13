@@ -281,6 +281,11 @@ def _admin_rule(methods: str, pattern: str) -> AdminRule:
 ADMIN_ONLY_RULES: tuple[AdminRule, ...] = (
     _admin_rule("POST", r"/api/relay/pair"),
     _admin_rule("GET", r"/api/relay/pairings"),
+    # T867: `PATCH` and `DELETE` address one row by `pairing_id`; both are
+    # administration. Renaming is in this table for the same reason revoking
+    # is: `label` names *who* a code is, so letting a member rewrite it is
+    # identity tampering, not a harmless edit.
+    _admin_rule("PATCH", r"/api/relay/pairings/[^/]+"),
     _admin_rule("DELETE", r"/api/relay/pairings/[^/]+"),
     _admin_rule("POST", r"/api/relay/pairings/revoke-all"),
     _admin_rule("POST", r"/api/relay/rotate-key"),
