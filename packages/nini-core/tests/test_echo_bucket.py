@@ -106,7 +106,11 @@ def test_binding_an_echo_session_to_nini_makes_it_runnable(tmp_path: Path) -> No
         rebound = await runtime.bind_session_agent(session.id, None)
         assert rebound.engine == "nini"
         assert rebound.agent is None
-        assert rebound.model == "echo"
+        # T854: the session object is the wire shape, so the reserved demo model
+        # is masked here; the stored binding is untouched and the next prompt
+        # still runs on it.
+        assert rebound.model is None
+        assert (await runtime.store.get_session(session.id))["model"] == "echo"
 
         await runtime.prompt(session.id, "now run")
         await wait_until(lambda: len(runtime.provider.calls) == 1)

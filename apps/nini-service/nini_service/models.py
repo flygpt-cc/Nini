@@ -10,6 +10,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+# The reserved-name predicate is owned by core (`_compat` serialises sessions);
+# importing it directly keeps one implementation across the two layers.
+from nini_core._compat import RESERVED_NAMES, is_reserved_name
 from nini_protocol import MessageAuthor, Participant, SessionCompaction
 from pydantic import BaseModel, Field, field_serializer
 
@@ -24,22 +27,14 @@ NINI_ENGINE = "nini"
 ECHO_ENGINE = "echo"
 ECHO_PROJECT_ID = "echo"
 
-#: T844: the ids that are *server-side only* — no client payload may carry one.
-#: `echo` is two things at once: the reserved engine id above and the model name
-#: of `EchoProvider`, i.e. the model an unconfigured daemon reports. This set is
-#: the single place that decides "this name must not reach a client"; routes ask
-#: :func:`is_reserved_engine` instead of comparing against a literal.
-RESERVED_ENGINES: frozenset[str] = frozenset({ECHO_ENGINE})
-
-
-def is_reserved_engine(name: object) -> bool:
-    """True when ``name`` is a reserved server-side id (currently only ``echo``).
-
-    One predicate for the whole service: the built-in agent row (`/api/agents`)
-    and `/api/info`'s model pair both route through it, so a future reserved id
-    is added here once instead of in every route that maps a name to the wire.
-    """
-    return isinstance(name, str) and name.strip().casefold() in RESERVED_ENGINES
+#: T844/T854: the ids that are *server-side only* — no client payload may carry
+#: one. `echo` is three things at once: the reserved engine id above, the stored
+#: agent marker of an echo session, and the model name of `EchoProvider` (what an
+#: unconfigured daemon reports). The predicate itself lives in `nini_core` (the
+#: layer that serialises sessions) so the service and the core share one
+#: implementation; both names below are aliases, never a second copy.
+RESERVED_ENGINES: frozenset[str] = RESERVED_NAMES
+is_reserved_engine = is_reserved_name
 
 
 def now() -> datetime:
@@ -231,6 +226,11 @@ def session_wire(session: Any) -> dict[str, Any]:
     payload["engine"] = engine
     if engine == ECHO_ENGINE:
         payload["agent"] = None
+        payload["model"] = None
+    elif is_reserved_engine(payload.get("model")):
+        # T854: a session's own `model` can be the reserved word (an unconfigured
+        # daemon stores `echo` as the model while the engine stays real). Mask
+        # the field on its own — `engine` is what clients switch on.
         payload["model"] = None
     if payload.get("project_id") == ECHO_PROJECT_ID or engine == ECHO_ENGINE:
         # The echo bucket is an internal archive only: clients get null for the

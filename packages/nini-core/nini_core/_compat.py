@@ -35,6 +35,25 @@ ECHO_AGENT = "echo"
 ECHO_PROJECT_ID = "echo"
 NINI_ENGINE = "nini"
 
+#: T854: `echo` is *both* the reserved engine/agent id above and the model name
+#: of the built-in echo provider. One predicate decides whether a name is
+#: server-side only; the service re-exports it as `is_reserved_engine` so the
+#: whole stack has a single implementation instead of one copy per layer.
+RESERVED_NAMES: frozenset[str] = frozenset({ECHO_AGENT})
+
+
+def is_reserved_name(name: object) -> bool:
+    """True when ``name`` is a reserved, server-side-only id (currently ``echo``).
+
+    The reserved set is shared by the *engine* id and the *model* name of the
+    echo provider, so both mask through this one call: an engine mask keeps
+    `agent`/`model` off the wire, and a stored `model` that is literally the
+    reserved word is dropped on its own (T854 — a historical row can carry it
+    while its `engine` is a real one).
+    """
+    return isinstance(name, str) and name.strip().casefold() in RESERVED_NAMES
+
+
 # ---------------------------------------------------------------------------
 # fallback models (contract v1 shapes) — only used if nini_protocol lacks them
 # ---------------------------------------------------------------------------
@@ -321,6 +340,13 @@ def build_session(row: dict[str, Any]) -> BaseModel:
         out_agent, out_model, engine = agent, row.get("model"), agent
     else:
         out_agent, out_model, engine = None, row.get("model"), NINI_ENGINE
+    # T854: a stored `model` may be the reserved word on its own — an
+    # unconfigured daemon stores `echo` as the session's model while `engine`
+    # is a real one. Mask the field and leave `engine` alone; clients read
+    # `engine` to decide what to hide, and a session is not an echo session
+    # just because its model fell back to the demo provider.
+    if is_reserved_name(out_model):
+        out_model = None
     echo_project = row.get("project_id") == ECHO_PROJECT_ID or engine == ECHO_AGENT
     return _pack(
         SessionModel,
