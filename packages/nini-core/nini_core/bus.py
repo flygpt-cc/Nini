@@ -5,6 +5,12 @@ Guarantees
 * **No gaps, no duplicates**: `seq` starts at 1 and is assigned under one lock;
   the row is written to the store *before* the counter advances and before any
   subscriber sees the event. A failed write therefore leaves `seq` untouched.
+* **A durable event is always announced**: cancellation is honoured only *up to*
+  the write. Once the row exists, the counter advances and every subscriber is
+  offered the frame **before** the `CancelledError` is re-raised, so
+  "row landed" ⇒ "delivered at least once" (mirrors the `_settle.py` rule: the
+  row decides, not the caller's intent). Aborting a turn can therefore cancel
+  the turn without silently dropping the event it was publishing.
 * **Restart continues the sequence**: `start()` seeds the counter from
   `store.max_seq()`.
 * **Slow subscribers never block publishing**: each subscriber gets a bounded
@@ -231,15 +237,35 @@ class EventBus:
                         except asyncio.CancelledError:
                             continue
                     if not write.cancelled() and write.exception() is None:
-                        self._seq = max(self._seq, seq)
+                        # The row is durable: the cancel arrived *after* the
+                        # INSERT but *before* the fan-out below. Announcing here
+                        # is what keeps "row landed ⇒ delivered" true (T1004:
+                        # skipping it left the seq in sqlite and no frame on any
+                        # subscriber, which a client cannot repair — it was never
+                        # told a seq was missing).
+                        self._announce(seq, event)
                     raise
             else:
                 self._ring.append(event)
             # Only advance after the durable write succeeded: no gaps on failure.
-            self._seq = seq
-            for sub in list(self._subs):
-                sub.offer(event)
+            self._announce(seq, event)
             return seq
+
+    def _announce(self, seq: int, event: WireEvent) -> None:
+        """Advance `_seq` and offer *event* to every subscriber — in one sync block.
+
+        The settlement point for a durable event: called on the normal path *and*
+        on the cancelled path of `publish`, because the row, not the caller's
+        intent, decides whether the event may be announced (the rule
+        :func:`nini_core._settle.settle_conditionally` codifies for conditional
+        writes). Deliberately contains no ``await``: cancellation can only be
+        delivered at an await point, so counter and fan-out cannot be split apart
+        — which is the whole bug: a `CancelledError` between them persisted the
+        row and told nobody.
+        """
+        self._seq = max(self._seq, seq)
+        for sub in list(self._subs):
+            sub.offer(event)
 
     # -- subscription ------------------------------------------------------
     def subscribe(self) -> Subscription:

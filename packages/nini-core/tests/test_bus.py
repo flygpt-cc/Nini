@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 from core_helpers import event_data, event_seq, event_type, seqs
+from nini_core import EchoProvider, SqliteRuntime, text_turn
 from nini_core.bus import EventBus
 from nini_core.store import SqliteStore
 
@@ -189,6 +190,151 @@ async def test_repeated_cancellation_does_not_reuse_a_seq():
     assert store.rows == [1], "the shielded write still landed"
     assert await bus.publish("next", None, {}) == 2
     assert store.rows == [1, 2]
+
+
+class _RowFirstGatedStore:
+    """Durable row, then an await the test holds open — sqlite's real shape.
+
+    ``SqliteStore.append_event`` runs ``INSERT`` in autocommit and *then* awaits
+    the aiosqlite future's delivery, so a cancel can land with the row already in
+    the file. Blocking *after* the row (not before it) is what makes that window
+    reachable in a test.
+    """
+
+    def __init__(self) -> None:
+        self.landed = asyncio.Event()
+        self.release = asyncio.Event()
+        self.rows: list[int] = []
+
+    async def max_seq(self) -> int:
+        return 0
+
+    async def append_event(self, *, seq: int, **_: object) -> None:
+        self.rows.append(seq)  # durable
+        self.landed.set()
+        await self.release.wait()  # still inside publish's await
+
+
+async def test_a_cancelled_publish_still_reaches_every_subscriber():
+    """T1004: "row landed" must mean "delivered at least once", cancel or not.
+
+    ``abort()`` cancels the turn task at whatever await it is sitting in — often
+    the shielded ``append_event``. The old cancellation branch advanced ``_seq``
+    and re-raised *before* ``sub.offer``: the row was in sqlite, the counter
+    agreed with it, and no subscriber ever saw the frame. A client cannot repair
+    that: it is never told a seq went missing (``replay(since)`` starts at the
+    last frame it *did* get, so the hole is only visible to someone reading the
+    store). Repeated 20x so the assertion is a rate, not one lucky schedule.
+    """
+    for n in range(20):
+        store = _RowFirstGatedStore()
+        bus = EventBus(store)
+        await bus.start()
+        sub = bus.subscribe()
+
+        task = asyncio.create_task(bus.publish("part.delta", "ses_1", {"n": n}))
+        while not store.landed.is_set():  # let the write become durable
+            await asyncio.sleep(0)
+        task.cancel()  # abort lands after the INSERT, before the fan-out
+        store.release.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert store.rows == [1], "the row really landed"
+        assert bus.latest_seq == 1, "the counter agrees with the row"
+        frame = await asyncio.wait_for(sub.__anext__(), timeout=5.0)
+        assert (event_seq(frame), event_type(frame)) == (1, "part.delta"), (
+            f"iteration {n}: the durable event never reached the subscriber"
+        )
+        await sub.aclose()
+
+
+async def test_a_failed_write_is_still_never_announced():
+    """The other half of the rule: no row ⇒ no frame, no counter advance.
+
+    `publish` now fans out on the cancelled path too, so this pins that the
+    *only* thing licensing an announcement is a write that landed.
+    """
+
+    class _Failing(_RowFirstGatedStore):
+        async def append_event(self, *, seq: int, **_: object) -> None:
+            self.rows.append(seq)
+            raise RuntimeError("disk full")
+
+    store = _Failing()
+    bus = EventBus(store)
+    await bus.start()
+    sub = bus.subscribe()
+
+    with pytest.raises(RuntimeError):
+        await bus.publish("x", None, {})
+    assert bus.latest_seq == 0, "a failed write must not move the counter"
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(sub.__anext__(), timeout=0.05)
+    await sub.aclose()
+
+
+async def test_an_abort_never_strands_a_stored_seq_no_subscriber_saw(tmp_path):
+    """Same invariant through the **production** abort path (not a fake store).
+
+    A real ``SqliteRuntime`` streams a real turn; ``store.append_event`` is held
+    open for one ``part.delta`` *after* its row landed, then ``runtime.abort()``
+    cancels the turn there. Every seq in sqlite must appear on a live subscriber:
+    before T1004 exactly that delta was stored and never fanned out, which is what
+    showed up in the E2E as ``{N: 'no host frame'}``.
+    """
+    tmp = tmp_path
+    runtime = SqliteRuntime(
+        tmp / "nini.db",
+        workspace=tmp / "ws",
+        provider=EchoProvider([text_turn("z" * 200, chunk_size=1)]),
+    )
+    await runtime.start()
+    runtime.provider.delay = 0.01  # type: ignore[attr-defined]
+    session = await runtime.create_session()
+
+    store = runtime.store
+    original = store.append_event
+    landed = asyncio.Event()
+    release = asyncio.Event()
+
+    async def gated(**kwargs: object) -> None:
+        await original(**kwargs)  # type: ignore[arg-type]
+        if kwargs.get("type") == "part.delta" and not landed.is_set():
+            landed.set()
+            await release.wait()
+
+    store.append_event = gated  # type: ignore[method-assign]
+
+    # Subscribe after `session.created`, so every seq after it is a fact of the
+    # turn rather than a registration race.
+    subscription = runtime.bus.subscribe()
+    floor = runtime.bus.latest_seq
+    try:
+        await runtime.prompt(session.id, "talk")
+        await asyncio.wait_for(landed.wait(), timeout=10)
+
+        abort = asyncio.create_task(runtime.abort(session.id))
+        await asyncio.sleep(0.05)  # let the cancel be delivered into publish's await
+        release.set()
+        await asyncio.wait_for(abort, timeout=10)
+
+        live: list[int] = []
+        while True:
+            try:
+                live.append(int((await asyncio.wait_for(subscription.__anext__(), 0.2))["seq"]))
+            except (TimeoutError, StopAsyncIteration):
+                break
+
+        stored = [item["seq"] for item in await runtime.replay(0)]
+    finally:
+        release.set()
+        await subscription.aclose()
+        await runtime.stop()
+
+    stranded = sorted({seq for seq in stored if seq > floor} - set(live))
+    assert stranded == [], f"stored but never delivered: {stranded}"
 
 
 class _SlowReplayStore(_GatedStore):
