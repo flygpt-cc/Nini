@@ -98,17 +98,55 @@ const clickByText = (selector, text) => `(() => {
   return true;
 })()`;
 
-const overflowExpr = `(() => ({
-  doc: document.documentElement.scrollWidth,
-  body: document.body.scrollWidth,
-  inner: window.innerWidth,
-  height: window.innerHeight,
-}))()`;
+const overflowExpr = `(() => {
+  const main = document.querySelector('.main');
+  // T1045 — documentElement / body are structurally blind in this shell:
+  // .shell is 100dvh tall with overflow:hidden, so nothing a page does can
+  // widen the document. .main 也是盲的（实测：.settings-page 576 时
+  // .main 仍报 390/390 —— 中间还隔着定位祖先 .chat-col），所以真正有牙的
+  // 口径是「谁在横向滚」：凡是 overflow-x 为 auto/scroll、且
+  // scrollWidth > clientWidth 的元素都要报出来。代码块 / 终端 / 输入框
+  // 的横滚是设计（e2e 里另有断言），用 allowlist 排除。
+  const INTENTIONAL = 'pre, code, .code-block, .terminal, .terminal-panel, .diff-view, textarea, .md-table';
+  const label = (el) => {
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\\s+/).filter(Boolean).join('.') : '';
+    return el.tagName.toLowerCase() + (cls ? '.' + cls : '');
+  };
+  const scrollers = [];
+  for (const el of document.body.querySelectorAll('*')) {
+    const cs = getComputedStyle(el);
+    if (cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') continue;
+    if (el.scrollWidth <= el.clientWidth + 1) continue;
+    if (el.closest(INTENTIONAL)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    scrollers.push({ sel: label(el), scroll: el.scrollWidth, client: el.clientWidth });
+  }
+  return {
+    doc: document.documentElement.scrollWidth,
+    body: document.body.scrollWidth,
+    main: main ? { scroll: main.scrollWidth, client: main.clientWidth } : null,
+    scrollers: scrollers.slice(0, 8),
+    inner: window.innerWidth,
+    height: window.innerHeight,
+  };
+})()`;
 
 async function checkNoOverflow(runner, page, label) {
   const metrics = await page.evaluate(overflowExpr);
-  const ok = metrics.doc <= metrics.inner + 1 && metrics.body <= metrics.inner + 1;
-  runner.check(`${label} 无横向溢出（scrollWidth ≤ innerWidth）`, ok, JSON.stringify(metrics));
+  // A missing `.main` means we measured nothing: that must not read as "ok".
+  const mainOver = metrics.main ? metrics.main.scroll - metrics.main.client : null;
+  const ok =
+    metrics.doc <= metrics.inner + 1 &&
+    metrics.body <= metrics.inner + 1 &&
+    mainOver !== null &&
+    mainOver <= 0 &&
+    (metrics.scrollers?.length ?? -1) === 0;
+  runner.check(
+    `${label} 无横向溢出（document / .main / 页内滚动容器都不横滚）`,
+    ok,
+    JSON.stringify(metrics),
+  );
   return metrics;
 }
 

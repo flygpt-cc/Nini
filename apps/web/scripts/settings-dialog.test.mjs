@@ -358,3 +358,28 @@ test('CSS: the settings page never scrolls sideways at 1024 or 390', () => {
   assert.match(css, /\.settings-hint-detail \{/);
   assert.match(css, /@media \(max-width: 900px\) \{\s*\.settings-layout \{\s*flex-direction: column;/);
 });
+
+test('CSS: 窄屏单列按页宽排版，危险提示可折行（T1045）', () => {
+  // T1045 — 两条都是「没有横向滚动条」的必要条件，去掉任一条 390 就会 576 vs 390：
+  //   ① 列向下 `align-items: flex-start` 让内容列按 max-content 定宽（一条 nowrap
+  //      的提示就能撑到 562），单列必须 stretch 回页宽；
+  //   ② 提示本身在窄屏必须允许折行（nowrap + ellipsis 会把尾巴裁掉，而重启那条
+  //      连 title 都没有，触屏没有 hover 可救）。
+  // 只落 ≤900 断点：≥901 是 row 方向 / 文本列有 736px，桌面几何不动。
+  assert.match(
+    css,
+    /@media \(max-width: 900px\) \{\s*\.settings-layout \{\s*flex-direction: column;[^}]*align-items: stretch;/,
+    '≤900 的单列布局必须 align-items: stretch（否则内容列按 max-content 定宽）',
+  );
+  assert.match(
+    css,
+    /@media \(max-width: 900px\) \{\s*\.settings-danger-hint \{\s*white-space: normal;/,
+    '≤900 的危险提示必须折行（nowrap + ellipsis 会丢文字）',
+  );
+  // 折行不等于允许溢出：不允许用 overflow-x: hidden 把横向溢出藏起来。
+  assert.doesNotMatch(
+    css,
+    /\.settings-page \{[^}]*overflow-x: hidden;/,
+    '不许用 overflow-x: hidden 藏掉设置页的横向溢出',
+  );
+});
