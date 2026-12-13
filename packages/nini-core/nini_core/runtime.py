@@ -3742,9 +3742,13 @@ class RuntimeBase:
         reasons (``timeout``/``aborted``/``restart``/``loop``) are refused here —
         they belong to :meth:`expire_question` and the sweeps below.
 
-        An unknown id still raises :class:`QuestionNotFound`: ``POST
+        An unknown id raises :class:`QuestionNotFound`: ``POST
         /api/questions/{id}`` must answer ``404 unknown_question`` (§40.4). The
-        *idempotent* per-card close is :meth:`expire_question`.
+        *idempotent* per-card close is :meth:`expire_question`. The asymmetry is
+        deliberate (§40.4 「两种未知 id」): answering *names* one card, so a
+        mistyped id must fail loudly instead of reading back as ``200 resolved``
+        — the caller would wait for a wake that never comes. A sweep cannot
+        afford that, so ``expire_question`` reports ``known=False`` instead.
         """
         row = await self.store.get_question(request_id)
         if row is None:
