@@ -2481,3 +2481,122 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
 - 旧 daemon 无本节字段；客户端把缺失的 `author` 当作 `unknown`（新 daemon 永远显式给）。
 - 旧库 v12/v13 打开即补表并盖 v14，不重放、不改行；旧消息读回 `unknown`。
 - assistant 消息的行没有「发送人」语义，读回也是 `unknown`（不硬塞 host）。
+
+## 45. Web 本地存储与项目可见性口径（`web-cache` / `projects.select` / echo 访客区，增量，向后兼容）
+
+本节把三条此前只存在于聊天与任务 result 里的口径写进契约。它们都不是新功能，而是
+**已经生效的边界**：一条规定「清空界面缓存」能删什么，一条规定项目 UI 为什么必须挂在
+`projects.select` 上，一条规定 echo 访客区为什么是共享区而不是越权漏洞。
+
+### 45.1 清缓存的边界：三类 + 一条判定线
+
+Web 的「清空界面缓存」只允许删**缓存**，不允许动**偏好**、**用户数据**和**状态标记**。
+实现不是一段散文，而是一张可枚举、可测试的分类表：`apps/web/src/lib/webCache.ts` 的
+`classifyCacheKey`（`webCache.ts:138`）给每个 key 定类，`clearWebCaches`（`webCache.ts:183`）
+只对分类为 `cache` 的 key 调 `removeItem`，并同时清扫 `sessionStorage` 与 `localStorage`
+（`webCache.ts:183-218`）。
+
+| 类别 | key（真实名） | 处置 |
+| --- | --- | --- |
+| 缓存 | `nini.sessionSnapshot:*`（`sessionStorage`，列表快照） | **清** |
+| 缓存 | `nini.consolelog.box`（控制台浮窗位置/尺寸） | **清** |
+| 缓存 | `nini.web.gitBox`（git 浮窗位置/尺寸） | **清** |
+| 缓存 | `nini.web.gitDiffBox`（diff 浮窗尺寸） | **清** |
+| 用户数据（条件缓存） | `nini.web.favorites` | 老 daemon：**不清**（它就是收藏本体）；`favoritesRemote` 为真：只清副本 |
+| 偏好 | `nini.localCacheMb`（名字叫缓存，语义是容量设置）、`nini.theme`、`nini.web.lang`、`nini.web.project`、`nini.web.agentFilter`、`nini.web.showSystem`、`nini.localRetention`、`nini.web.connection` / `nini.web.connection.client`、`nini.desktop.autoConnect` / `nini.desktop.lastClient`、`nini.web.rightWidth`、`nini.web.gitFab.v2`、`nini.dataLayer` / `nini.shadowDataLayer` / `nini.shadowAccount`、`nini.web.hosts` / `nini.web.hosts.bak` / `nini.web.hosts.client` / `nini.web.hosts.client.bak` / `nini.web.hostSecrets` | **不清** |
+| 用户数据 | `nini.web.entertainment.*`（玩家存档） | **不清** |
+| 状态标记 | `nini.web.favorites.migrated` / `nini.web.favorites.remote` | **不清** |
+
+判定线原文：**常驻布局 = 偏好，可开可关的浮窗位置 = 缓存。**
+
+- **常驻布局是偏好**：`nini.web.rightWidth`（右栏宽度）、`nini.web.gitFab.v2`（git 球）
+  是用户拖过一次就希望下次还这样的持久 chrome。清掉等于替用户改选择。
+- **浮窗位置是缓存**：`nini.consolelog.box`、`nini.web.gitBox`、`nini.web.gitDiffBox`
+  只描述「这次打开的框在哪、多大」；窗口关掉再开时按视口默认值重算，丢的只是一个 frame，
+  不是数据，也不是选择。
+- **名单之外一律不清**：`classifyCacheKey` 返回 `unknown` 的 key 被 `clearWebCaches` 跳过
+  （`webCache.ts:198-199`）。新增 key 必须先在这张表里定类；把偏好误加进清缓存名单会被
+  守卫测试直接打红（`apps/web/scripts/web-cache.test.mjs:181`，断言每个 `PREFERENCE_KEYS`
+  都不在 `CACHE_LOCAL_KEYS` 里）。
+- **OPFS 本地转录库不在本动作可达范围**：`nini-opfs-sahpool` / `nini-client-<account>`
+  是用户离线要保留的缓存，`webCache.ts` 的模块注释明确不碰它。
+
+`nini.web.favorites` 必须单独读：它在 `CACHE_LOCAL_KEYS` 里（`webCache.ts:83`），但
+`classifyCacheKey` 在它之前先判偏好/用户数据，只有 `favoritesServerOwned === true` 时才
+把它降级成 `cache`（`webCache.ts:142-147`，favorites 一行在 `:144`）。调用方传的是 `favoritesRemote`
+（`components/SettingsPage.tsx:179`），而 `favoritesRemote` 为真的条件是「daemon 广告了
+`favorites` 能力位，或本机记着 `nini.web.favorites.remote`」
+（`lib/favoritesApi.ts:36` / `:60`；`store/useStore.ts:3916`、`:3328`、`:4261`）。
+
+**老 daemon（没有 `favorites` 能力位）下，`nini.web.favorites` 就是收藏本体，不是副本。**
+此时清掉它等于删用户收藏——这是数据事故，不是「缓存清理」。§38 的 `favorites` 能力位与
+迁移标记就是为这一刻存在的，清缓存必须尊重它。
+
+### 45.2 项目可见性：`projects.list` → `projects.select` 是**收窄**
+
+两个能力位回答两个不同的问题：
+
+- `projects.list`：这个 daemon **有项目行**（`GET /api/projects` 可读；`projects.ts:44`）。
+- `projects.select`：这个客户端**可以决定会话的 cwd / 项目归属**（`projects.ts:56`，
+  契约 §43.3）。
+
+从 `projects.list` 到 `projects.select` 是**收窄**，不是同义词。只有 `projects.select`
+才允许：
+
+1. **渲染项目过滤/选择器**：`components/SessionFilters.tsx:124` 只在 `canSelectProject`
+   为真时构造 `projectSwitcherModel`；`SessionList.tsx:396` 的 `filtersActive` 也只在
+   能选时才把项目算作过滤条件。
+2. **发送 `?project=`**：会话列表的 scope 在 `store/useStore.ts:2083-2090` 同时要求
+   `projects.list` **和** `projects.select`；新建会话的项目值在
+   `lib/projects.ts:330-343` 的 `createProjectValue` 里同样双闸门。只有 `projects.list`
+   的 daemon 永远收不到 `project` 参数，列表请求保持与无项目功能时逐字节一致。
+3. **在列表/详情显示项目名**：`lib/projects.ts:78-84` 的 `sessionProjectLabel` 在
+   `canSelectProject` 为假时直接返回 `''`；`SessionList.tsx:522` 的 footer 项目同样是
+   「没有 select 就没有名字」。
+
+因此，**只广告 `projects.list` 的 daemon 会失去项目 UI——这是有意为之，不是回归。**
+「能看列表但不能选」没有正确的 UI 语义：给一个只读列表加选择器，用户点下去只会得到
+`403 projects.select`；把项目名显示出来，用户就会以为自己能按项目建会话。两个结果都比
+不显示更糟。
+
+这也是访客的默认形态：§43.3 的能力位表里 `projects.list` 默认 `allow`、
+`projects.select` 默认 `deny`。访客能读到项目目录清单（如果 host 给），但没有项目
+选择器、没有 `?project=`、没有项目名。
+
+`lib/sessionCreate.ts` 只管**新建入口**的能力位（`sessions.create`，`sessionCreate.ts:1-30`），
+不携带项目判断；项目轴由 `projects.createProjectValue` 单独决定。两条轴不要混。
+
+若产品日后要改成「只看不选」（渲染列表但不允许选），这与本条的语义冲突：§43.3 已经把
+`projects.list` 定义为「有行」、`projects.select` 定义为「能决定归属」。**必须先改契约**
+（新增一个明确的只读展示位或改写两bit的含义），再改 UI；不能先让 UI 展示、再补契约。
+
+### 45.3 echo 访客区是**共享区**（2026-12-13 用户拍板）
+
+任何新评审第一次看 echo 访客区，都会把它当越权漏洞，因为现象确实是：
+
+- **不同配对码互相可见同一个 echo 会话**：A 码连进来的访客能 `GET` B 码访客所在的
+  echo 会话，能翻它的消息，能在搜索里搜到正文。
+
+这是**有意设计，不是缺陷**。行级规则写在 `apps/nini-service/nini_service/scope.py`：
+
+```python
+# guest sees  = (session.project_id == "echo") | (session.owner_code_id == actor.code_id)
+```
+
+- `SessionScope.may_see_row()`（`scope.py:124-145`）对 `project_id == "echo"` 直接返回
+  `True`（`scope.py:137`），对 `engine == "echo"` 再做一次兜底（`scope.py:139-141`，
+  兼容 wire 上 `project_id` 被 `build_session` 抹成 `null` 的 echo 行）。
+- 单条读取、列表过滤与事件投递都汇到这一条规则：`may_see()` 调 `may_see_row()`
+  （`scope.py:177-190`），`filter()` 走 `may_see()`（`scope.py:202-212`），
+  `delivers()` 也走 `may_see()`（`scope.py:234+`）。所以「共享」不是某个路由忘了过滤，
+  而是唯一规则明确允许。
+
+**若将来要改成「各自独占草稿」**，可见性规则需要加第三态：`owner_code_id` 独占 +
+显式共享标记。**唯一改动点是 `SessionScope.may_see_row()`（`scope.py:124`）**——不要
+在 `routes.py` 里逐路由加判断，也不要在事件过滤器里复制第二套规则；那正是 T803 之前
+两处规则漂移的成因。
+
+**文件域不受此共享影响。** 访客仍然读不到 echo 根目录本身：`routes._guest_files_of`
+（`routes.py:3377-3405`）虽然把 echo 根列进 allowed 集合，但 `FileService.is_private`
+（`files.py:296`）会拒绝 `$NINI_HOME` 及其子目录（`app.py:111-115` 把 `settings.home`
+与 `~/.nini` 设为 private）。这保留了 pre-T803 的拒绝口径（T836）。
