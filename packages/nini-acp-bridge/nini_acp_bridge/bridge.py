@@ -53,14 +53,6 @@ sqlite rows are re-spelled as ``session/list`` rows and merged (ACP wins on an
 id both sides know) before the one existing paging path runs. The database is
 opened read-only and a broken one only means "empty history" plus one warning.
 
-``messages.list`` / ``snapshot`` answer from ``transcripts.db`` (sqlite under
-``--state-dir``). The first read of a session this bridge has no messages for
-replays ACP ``session/load`` **once** — persisting frame by frame, so a 5 000
-message history never sits in Python memory — and every later read pages that
-store (≤1000 rows per response). ``session/load`` makes the agent replay its
-whole transcript synchronously before answering, which is the only end-of-replay
-marker ACP gives us.
-
 ``messages.list`` / ``snapshot`` answer from an **in-memory** transcript cache
 (see ``history.py``; 200 sessions LRU, 2000 messages / 4000 parts per session).
 Nothing is written to disk any more. The first read of a session this process has
@@ -71,13 +63,14 @@ the first read after a restart replays again — slower, never stale.
 answering, which is the only end-of-replay marker ACP gives us.
 
 Having the transcript is **not** the same as the agent having the session. ACP
-sessions live in the agent process's memory, so after a bridge (or agent) restart
-an id exists only in ``transcripts.db`` and ``session/prompt`` answers
-``-32602 session not found``. ``prompt`` therefore calls
-:meth:`AcpBridge._ensure_acp_loaded` first: one ``session/load`` per agent
-process with a **null recorder** (nothing is written, nothing is emitted — the
-rows are already here), and ``session_missing`` when the agent really no longer
-knows the id.
+sessions live in the agent process's memory while the transcript lives in this
+process's cache, so an id can still be cached here and be unknown to the agent:
+``session/prompt`` then answers ``-32602 session not found``. ``prompt``
+therefore calls :meth:`AcpBridge._ensure_acp_loaded` first: one ``session/load``
+per agent process with a **null recorder** (nothing is recorded, nothing is
+emitted: history is read from the cache, so a replay kept here would only
+duplicate the messages the turn itself mints), and ``session_missing`` when the
+agent really no longer knows the id.
 
 Deliberate non-goals: image parts, fork/resume, and any Nini business rule
 (queueing, budgets, approvals) — those stay in the host. Rename/pin (§32/§35)
@@ -189,9 +182,9 @@ table is frozen, so the extra detail rides in ``data`` (``code`` is overridden b
 SESSION_MISSING = "session_missing"
 """``error.data.code`` for "the agent no longer knows this session id".
 
-ACP keeps its sessions **in memory**: a bridge restart (or an agent restart)
-leaves the id only in ``transcripts.db``, so ``session/prompt`` for it answers
-``-32602 Invalid params: session not found``. The numeric code stays
+ACP keeps its sessions **in memory on the agent side**: a restarted agent no
+longer knows an id this bridge may still have cached, so ``session/prompt`` for
+it answers ``-32602 Invalid params: session not found``. The numeric code stays
 ``adapter_failed`` (-32012) for the same reason as :data:`AUTH_REQUIRED`; hosts
 switch on ``data.code`` instead of re-reading that JSON-RPC text.
 """
@@ -314,11 +307,13 @@ class _NullRecorder:
     """A ``session/load`` recorder that persists nothing (and emits nothing).
 
     ``_ensure_acp_loaded`` replays a transcript only to make the *agent* accept a
-    prompt for this id: the frames are already in ``transcripts.db`` (that is
-    exactly why nothing loaded the id in the first place), so writing them again
-    would duplicate every message, and emitting them would re-render a history
-    the client already has. ``_on_session_update`` prefers a registered recorder
-    over emitting events, so a null one is the "consume, do not record" switch.
+    prompt for this id, never to build one: this process reads history from its
+    own in-memory cache (``history.py``), a cold cache is replayed by the read
+    path itself, and keeping these frames would add a second copy of every
+    message next to the ones the turn mints. Emitting them would re-render a
+    history the client already has. ``_on_session_update`` prefers a registered
+    recorder over emitting events, so a null one is the "consume, do not record"
+    switch.
     """
 
     def feed(self, update: Mapping[str, Any]) -> None:
@@ -464,7 +459,7 @@ class AcpBridge(AdapterServer):
         """Ids the **live agent process** accepts a ``session/prompt`` for.
 
         ACP sessions are in-memory on the agent side, so this is per (bridge,
-        agent) *process*, not per transcript: ``transcripts.db`` says "we have
+        agent) *process*, not per transcript: the transcript cache says "we have
         the messages" and this set says "the agent has the session". A restart
         clears it (a fresh set here, ``clear()`` in :meth:`_on_agent_exit`) and
         the next prompt re-loads the id — see :meth:`_ensure_acp_loaded`.
@@ -1858,13 +1853,15 @@ class AcpBridge(AdapterServer):
         ACP keeps sessions in the agent's memory, so ``session/load`` is the only
         way to hand it an id it did not create in *this* process. The read path
         (``messages.list`` / ``snapshot``) is a different question: it answers
-        from ``transcripts.db`` and returns ``local`` as soon as rows exist —
-        which, after a bridge restart, is exactly why nothing ever loaded the id
-        and the first prompt died on ``-32602 session not found``.
+        from the cache (:attr:`history`) and returns ``loaded`` / ``local`` as
+        soon as the cache holds anything — which is exactly why nothing ever told
+        the agent about the id, and the first prompt died on ``-32602 session not
+        found``.
 
-        So this is deliberately *not* part of :meth:`_ensure_history`: no
-        transcript is written (an empty recorder swallows the replay — the rows
-        are already here) and no ``message.created`` is emitted. It only asks
+        So this is deliberately *not* part of :meth:`_ensure_history`: nothing is
+        recorded (an empty recorder swallows the replay — the cache is filled by
+        the read path, and a copy kept here would sit next to the messages this
+        turn mints) and no ``message.created`` is emitted. It only asks
         "does the agent know this id yet?" and answers by loading it once per
         agent process.
         """
@@ -1996,9 +1993,9 @@ class AcpBridge(AdapterServer):
         blocked = await self._prime_auth()
         if blocked is not None:
             raise self._cooldown_auth_required(blocked)
-        # The agent must know the id *before* `session/prompt`: after a bridge or
-        # agent restart it only exists in transcripts.db, and ACP answers -32602
-        # for it. Loading first also keeps a failed load out of the transcript —
+        # The agent must know the id *before* `session/prompt`: a restarted agent
+        # does not, and ACP answers -32602 for it (cached messages do not change
+        # that). Loading first also keeps a failed load out of the transcript —
         # a user message that can never be sent would stay there forever.
         await self._ensure_acp_loaded(session_id)
 
