@@ -26,12 +26,17 @@ Steps (each prints its own PASS line + elapsed time):
   4. the guest capability gate (contract §43): `sessions.create` is refused
      (403 `guest_forbidden/deny`, and the refusal lands in the host audit), the
      host grants it over the real `PUT /api/policy/guest`, and the *same* call
-     then answers 201; the bits steps 6/7 need (`permissions.approve`,
-     `sessions.abort`) are proven denied first and granted the same way; all
-     three `seq` streams agree
+     then answers 201; an ask nobody can attribute is refused (403
+     `host_only_approval`, T1109's fail-closed branch) and `sessions.abort` is
+     proven denied then granted the same way; all three `seq` streams agree
   5. A prompts (RPC) -> B and C receive the *same* `part.delta` stream
-  6. A prompts a `write` tool -> B approves with `by=web` -> A/C see
-     `permission.resolved`, the file really lands on disk
+  6. a *guest* prompts a `write` tool -> the host hands that guest
+     `permissions.approve` (the grant T1028 was about) -> the guest still cannot
+     settle the ask its own sentence caused: `403 host_only_approval`, the ask
+     left **pending** (§43.5, T1028/T1109) -> the **host** settles the same ask
+     -> all three ends see `permission.resolved` and the file really lands on
+     disk; then the reverse case: the host prompts its own turn, and the same
+     guest *may* settle that ask — the rule is "who asked", not "which tool"
   7. C aborts a slow turn -> all three see `message.completed{aborted}`, no
      delta follows it
   8. B disconnects, events are produced while it is away, B reconnects with
@@ -56,6 +61,7 @@ import os
 import random
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -121,6 +127,21 @@ WRITE_PATH = "e2e-written.txt"
 WRITE_BODY = "written by the real nini write tool\n"
 SLOW_CHUNKS = 60
 SLOW_DELAY = 0.03
+
+#: Which end plays the **guest that clicks approve**, and what its wire `by`
+#: says. All three relay clients in this fixture are guests of one pairing code
+#: (§16: three independent connections, one code); the host is the daemon's
+#: owner, reached with `(home / "token")` and never over the relay.
+#:
+#: `by` (§23) is a *client type* — `cli` / `web` / `mobile` — not a role, so the
+#: two are named apart on purpose: `by=web` means "the web client clicked", never
+#: "the web end approved". The pre-T1028 script read it as the latter, which is
+#: how an e2e asserting "a guest may approve the write its own prompt caused"
+#: stayed in the tree after T1028 closed that hole.
+GUEST_END = "web"
+GUEST_BY = "web"
+#: The host's own client type (§23 default, the daemon's local token has no end).
+HOST_BY = "cli"
 
 
 # ---------------------------------------------------------------------------
@@ -335,6 +356,44 @@ def is_guest_denial(result: dict[str, Any], capability: str) -> bool:
         and body.get("capability") == capability
         and body.get("reason") == "deny"
     )
+
+
+def core_permission_row(db_path: Path, request_id: str, timeout: float = 5.0) -> dict[str, Any]:
+    """The daemon's own `permissions` row for `request_id` (read-only sqlite).
+
+    Why not an endpoint: core's approval queue has **no** read route — `GET
+    /api/permissions` answers the *host-only* queue (`HostOnlyApprovals`), which
+    is a different ledger — so "this ask is still pending" has no HTTP face.
+    T1028's unit test asserts exactly this fact through
+    `runtime.pending_permissions`, i.e. this table; reading the same table from
+    outside keeps the e2e assertion honest (the daemon stays the only writer:
+    this opens `mode=ro`).
+
+    `author` is decoded to the `{"kind": …}` view on purpose: *who opened the
+    turn* is the one fact the §43.5 gate is decided on, so the step asserts it
+    rather than assuming it.
+    """
+    query = "SELECT id, session, tool, status, decision, by, author FROM permissions WHERE id=?"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found: Any = None
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+                conn.row_factory = sqlite3.Row
+                found = conn.execute(query, (request_id,)).fetchone()
+        except sqlite3.Error:
+            found = None
+        if found is not None:
+            row = dict(found)
+            raw = row.get("author")
+            decoded: Any = {"kind": "unknown"}
+            if isinstance(raw, str) and raw:
+                with contextlib.suppress(ValueError):
+                    decoded = json.loads(raw)
+            row["author"] = decoded
+            return row
+        time.sleep(0.05)
+    return {}
 
 
 async def host_grant(api: str, token: str, bits: dict[str, str]) -> tuple[int, Any]:
@@ -1033,34 +1092,42 @@ async def run(harness: Harness, steps_total: int) -> None:
         step.check("session id came back from the service", bool(session_id), created)
 
         # T803 also left `sessions.abort` and `permissions.approve` at `deny`, and
-        # steps 6/7 exercise both: the next two stale assumptions, proven gated
-        # and then granted here instead of failing two steps later.
+        # steps 6/7 exercise both: the next two stale assumptions. `abort` is
+        # proven gated and granted right here; `permissions.approve` is granted in
+        # step 6, where a real ask exists that the bit alone decides.
         denied_abort = await ends["app"].rpc("POST", f"/api/sessions/{session_id}/abort", {})
         step.check(
             "guest is denied sessions.abort by default",
             is_guest_denial(denied_abort, "sessions.abort"),
             denied_abort,
         )
-        # Any id works as a probe: the gate answers before the route looks the
-        # request up, so a refused approval never depends on a live request.
-        denied_approve = await ends["web"].rpc(
-            "POST", f"/api/permissions/{session_id}", {"decision": "allow"}
+        # An approval id nobody can attribute is the **host's** to settle — T1109
+        # made that branch fail closed, so the gate answers before the route
+        # looks the id up ("no row anywhere" means nobody can say who asked).
+        # `session_id` is reused as a syntactically valid, certainly-unknown id:
+        # the answer is about attribution, not about the id existing. (This probe
+        # used to expect `guest_forbidden/deny permissions.approve`, the pre-T1109
+        # answer; the bit's own default is pinned by the capability table in
+        # `apps/nini-service/tests/test_guest_policy.py`, and step 6 grants it
+        # deliberately so its absence cannot explain that step's refusal.)
+        unattributable = await ends[GUEST_END].rpc(
+            "POST", f"/api/permissions/{session_id}", {"decision": "allow", "by": GUEST_BY}
         )
         step.check(
-            "guest is denied permissions.approve by default",
-            is_guest_denial(denied_approve, "permissions.approve"),
-            denied_approve,
+            "an ask nobody can attribute is refused to a guest (403 host_only_approval)",
+            unattributable.get("status") == 403
+            and (unattributable.get("body") or {}).get("code") == "host_only_approval"
+            and (unattributable.get("body") or {}).get("reason") == "host_only",
+            unattributable,
         )
-        status, granted = await host_grant(
-            api, token, {"sessions.abort": "allow", "permissions.approve": "allow"}
-        )
+        # `permissions.approve` is *not* granted here: step 6 hands the guest that
+        # exact bit **before** its first attempt, so the refusal there cannot be
+        # explained by "the visitor lacked the capability" (T1028's own setup).
+        status, granted = await host_grant(api, token, {"sessions.abort": "allow"})
         step.check(
-            "host grants sessions.abort + permissions.approve for the rest of the run",
+            "host grants sessions.abort for step 7",
             status == 200
-            and all(
-                ((granted or {}).get("default") or {}).get(cap) == "allow"
-                for cap in ("sessions.abort", "permissions.approve")
-            ),
+            and ((granted or {}).get("default") or {}).get("sessions.abort") == "allow",
             granted,
         )
 
@@ -1117,7 +1184,13 @@ async def run(harness: Harness, steps_total: int) -> None:
         await harness.settle(list(ends.values()), api, token, session_id)
 
     # 6 -------------------------------------------------------------------
-    with Step(6, steps_total, "write tool needs approval; B approves, A/C see it", verbose) as step:
+    with Step(
+        6, steps_total, "a guest's write ask is the host's to settle (403 -> host allow)", verbose
+    ) as step:
+        # Who is who — because the pre-T1028 script wrote `by="web"` and read it
+        # as "the web end approved it", which hid the question this step is
+        # about. All three ends are **guests** of one pairing code; the host is
+        # the daemon's owner (local token, no relay, no `End`).
         index = {name: len(end.events) for name, end in ends.items()}
         marks = {name: (end.seqs()[-1] if end.seqs() else 0) for name, end in ends.items()}
         reply = await ends["cli"].rpc(
@@ -1146,12 +1219,92 @@ async def run(harness: Harness, steps_total: int) -> None:
             request_ids,
         )
         request_id = next(iter(request_ids.values()))
-
-        # B (the "web" end) approves over its own relay channel: by=web.
-        approved = await ends["web"].rpc(
-            "POST", f"/api/permissions/{request_id}", {"decision": "allow", "by": "web"}
+        author = core_permission_row(home / "nini.db", request_id).get("author") or {}
+        step.check(
+            "the ask names its initiator: the guest that prompted (author.kind=guest)",
+            author.get("kind") == "guest",
+            author,
         )
-        step.check("B approves via RPC -> 200", approved.get("status") == 200, approved)
+
+        # (0) hand the guest **the very grant T1028 was about**. Without it the
+        # refusal below could be read as "this visitor may not approve anything",
+        # which is a weaker, different statement; with it, the only thing left
+        # that can refuse the click is *who opened the turn* — and that is what
+        # the next assertion has to prove. (T1028's unit test sets up the same
+        # grant for the same reason.)
+        status, granted = await host_grant(api, token, {"permissions.approve": "allow"})
+        step.check(
+            "host grants the guest permissions.approve (the grant T1028 was about)",
+            status == 200
+            and ((granted or {}).get("default") or {}).get("permissions.approve") == "allow",
+            granted,
+        )
+
+        # (1) the guest tries to settle the ask its **own sentence** caused.
+        # 403 is the contract's answer (§43.5), not a regression: T1028 closed
+        # this hole — a guest holding `permissions.approve` could sign off the
+        # `write` its own prompt triggered, and core executed it on the host's
+        # disk. The gate refuses **before** that bit is read, so the grant above
+        # cannot reach it.
+        refused = await ends[GUEST_END].rpc(
+            "POST", f"/api/permissions/{request_id}", {"decision": "allow", "by": GUEST_BY}
+        )
+        refusal = refused.get("body") if isinstance(refused.get("body"), dict) else {}
+        step.check(
+            "guest approves its own prompt's ask -> 403 host_only_approval",
+            refused.get("status") == 403
+            and refusal.get("code") == "host_only_approval"
+            and refusal.get("capability") == "write"
+            and refusal.get("reason") == "host_only",
+            refused,
+        )
+        step.check(
+            "the refusal names the request back (a UI can render 'waiting for the host')",
+            refusal.get("approval_id") == request_id,
+            refused,
+        )
+        # (2) …and the row is untouched: a curious click cannot close the queue.
+        # T1028's assertion — the same table `runtime.pending_permissions` reads.
+        # Both faces of "pending" are checked (the ledger row *and* the absence of
+        # a `permission.resolved` frame), so a settlement that never wrote the row
+        # cannot pass by being silent on one side only.
+        pending = core_permission_row(home / "nini.db", request_id)
+        step.check(
+            "after the guest's 403 the ask is still pending",
+            pending.get("status") == "pending" and not pending.get("decision"),
+            pending,
+        )
+        await harness.settle(list(ends.values()), api, token, session_id)
+        early = {
+            name: end.find(
+                "permission.resolved",
+                lambda event, rid=request_id: (event.get("data") or {}).get("request_id") == rid,
+            )
+            for name, end in ends.items()
+        }
+        step.check(
+            "the 403 announced nothing (no permission.resolved yet)", not any(early.values()), early
+        )
+        step.note(
+            f"guest(by={GUEST_BY}) -> 403 host_only_approval; "
+            f"row status={pending.get('status')}; no resolved frame on any end"
+        )
+
+        # (3) the host settles the very same ask, through the host API.
+        status, settled = await asyncio.to_thread(
+            http_json, f"{api}/api/permissions/{request_id}", {"decision": "allow"}, token
+        )
+        step.check(
+            "host approves the same ask -> 200 allow",
+            status == 200
+            and isinstance(settled, dict)
+            and settled.get("decision") == "allow"
+            and settled.get("request_id") == request_id,
+            settled,
+        )
+        decision = settled.get("decision") if isinstance(settled, dict) else settled
+        step.note(f"host(by={HOST_BY}) -> {status} decision={decision}")
+
         for name in ("cli", "web", "app"):
             ok = await ends[name].wait(
                 lambda end=ends[name]: any(
@@ -1169,8 +1322,8 @@ async def run(harness: Harness, steps_total: int) -> None:
             ][0]
             data = resolved.get("data") or {}
             step.check(
-                f"{name} resolved decision=allow by=web",
-                data.get("decision") == "allow" and data.get("by") == "web",
+                f"{name} resolved decision=allow by={HOST_BY} (the host's client)",
+                data.get("decision") == "allow" and data.get("by") == HOST_BY,
                 data,
             )
         tool_results: dict[str, dict[str, Any]] = {}
@@ -1221,6 +1374,103 @@ async def run(harness: Harness, steps_total: int) -> None:
             "no guest received file.changed (it carries host paths)",
             not any(leaked.values()),
             leaked,
+        )
+
+        # ---- the rule is "who asked", not "which tool" (T1028 ③) ----------
+        # A host-initiated ask is **not** host-only: a guest the host granted
+        # `permissions.approve` may settle it. Without this arm the rule could be
+        # read as "a visitor may never approve a write", which would lock every
+        # granted admin visitor out of dialogs that are not theirs — the
+        # judgement is by initiator identity, so both directions belong in the
+        # e2e and not only in the unit test.
+        #
+        # The three ends are guests and cannot open a turn, so the host prompts
+        # its **own** turn over the host API on the same session; the model asks
+        # for the same `write`, which is exactly the shape T1028 ③ pins.
+        reverse_marks = {name: (end.seqs()[-1] if end.seqs() else 0) for name, end in ends.items()}
+        status, receipt = await asyncio.to_thread(
+            http_json,
+            f"{api}/api/sessions/{session_id}/prompt",
+            {"text": "please write the e2e file"},
+            token,
+        )
+        step.check("host prompts its own turn on that session -> 200", status == 200, receipt)
+        host_request_ids: dict[str, str] = {}
+        for name, end in ends.items():
+            ok = await end.wait(
+                lambda end=end, mark=reverse_marks[name]: any(
+                    event.get("type") == "permission.requested"
+                    and event.get("seq", 0) > mark
+                    and (event.get("data") or {}).get("request", {}).get("tool") == "write"
+                    for event in end.events
+                ),
+                timeout=25,
+            )
+            step.check(f"{name} received the host's permission.requested(write)", ok)
+            for event in end.events:
+                request = (event.get("data") or {}).get("request") or {}
+                if (
+                    event.get("type") == "permission.requested"
+                    and event.get("seq", 0) > reverse_marks[name]
+                    and request.get("tool") == "write"
+                ):
+                    host_request_ids[name] = str(request.get("id"))
+        step.check(
+            "all ends agree on the host's request id",
+            len(set(host_request_ids.values())) == 1 and bool(host_request_ids),
+            host_request_ids,
+        )
+        host_request_id = next(iter(host_request_ids.values()), "")
+        step.check(
+            "the host's ask is a second, distinct request",
+            host_request_id not in ("", request_id),
+            host_request_id,
+        )
+        host_author = core_permission_row(home / "nini.db", host_request_id).get("author") or {}
+        step.check(
+            "the host's ask names the host as initiator (author.kind=host)",
+            host_author.get("kind") == "host",
+            host_author,
+        )
+
+        # …and the same grant now *does* work on a dialog that is not the
+        # guest's: that is what keeps this judgement "by initiator" instead of
+        # "a visitor may never approve a write".
+        guest_settled = await ends[GUEST_END].rpc(
+            "POST", f"/api/permissions/{host_request_id}", {"decision": "allow", "by": GUEST_BY}
+        )
+        step.check(
+            "the same guest settles the host's ask -> 200 allow",
+            guest_settled.get("status") == 200
+            and (guest_settled.get("body") or {}).get("decision") == "allow",
+            guest_settled,
+        )
+        for name, end in ends.items():
+            ok = await end.wait(
+                lambda end=end, rid=host_request_id: any(
+                    event.get("type") == "permission.resolved"
+                    and (event.get("data") or {}).get("request_id") == rid
+                    for event in end.events
+                )
+            )
+            step.check(f"{name} saw the host's ask resolved", ok)
+        # Let this turn finish: step 7 prompts the same session and must start a
+        # *new* turn, not steer a running one (that would measure something else).
+        bound = int(reverse_marks["cli"] or 0)
+        ran = await ends["cli"].wait_event(
+            "tool.result",
+            after=bound,
+            where=lambda event: (event.get("data") or {}).get("status") == "completed",
+        )
+        step.check("the host's write really ran (tool.result completed)", ran is not None)
+        finished = await ends["cli"].wait_event(
+            "message.completed", after=int((ran or {}).get("seq") or bound)
+        )
+        step.check("the host's turn finished", finished is not None)
+        step.note(
+            f"host-initiated ask: guest(by={GUEST_BY}) -> "
+            f"{guest_settled.get('status')} "
+            f"{(guest_settled.get('body') or {}).get('decision')}"
         )
 
     # 7 -------------------------------------------------------------------
