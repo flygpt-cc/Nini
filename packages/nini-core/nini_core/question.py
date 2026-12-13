@@ -15,7 +15,10 @@ lifecycles cannot leak into each other):
 * one pending :class:`asyncio.Future` per card, keyed by ``qst_…``;
 * ``question.requested`` published when the card opens, ``question.resolved``
   when it closes;
-* idempotent ``resolve()``: only the first submission wakes the waiter.
+* idempotent ``resolve()``: only the first submission wakes the waiter;
+* **one card at a time can be closed**: ``expire(request_id)`` is the per-card
+  counterpart of ``expire_session()`` (T814). Two cards of the same session are
+  independent waiters; closing one never touches the other's row or future.
 
 Differences from permission (contract §40 — do not copy the approval defaults):
 
@@ -77,6 +80,14 @@ REASON_LOOP = "loop"
 SYSTEM_REASONS = frozenset(
     {REASON_TIMEOUT, REASON_NO_CHANNEL, REASON_ABORTED, REASON_RESTART, REASON_LOOP}
 )
+
+CLIENT_REASONS = frozenset({REASON_NO_CHANNEL})
+"""The one reason a *caller* may attach to a submission (contract §40.4).
+
+``timeout`` / ``aborted`` / ``restart`` / ``loop`` describe what the **engine**
+did, so a client may not claim them; they are produced by this manager or by the
+runtime's per-card sweeps. ``no_channel`` is the caller's own fact: its client
+has no channel to the user (non-tty ``nini run``, ``--yes``, CI)."""
 
 CLIENT_ANSWERERS = frozenset({"cli", "web", "mobile"})
 """Who may answer over REST/WS; ``system`` is produced internally (contract §40)."""
@@ -228,6 +239,40 @@ class QuestionOutcome:
     by: str
     reason: str | None = None
     tool_call_id: str | None = None
+
+
+@dataclass(slots=True)
+class CardClose:
+    """What closing *one* card actually did (T814).
+
+    A per-card close is *asked for*, not guaranteed: the card may already be
+    answered, already expired by the 1800 s timer, or never exist (a client
+    retrying after a reconnect, a sweep racing the waiter). All three are
+    outcomes, not errors — raising would force every caller to re-implement the
+    "was it already closed?" check. The stored row comes back with the answer:
+
+    * ``applied`` — did **this** call change a ``pending`` row?
+    * ``status`` / ``reason`` — what the ledger says now (``resolved`` /
+      ``expired``), which is how "already answered" is told apart from "already
+      expired" instead of re-deriving it from timestamps;
+    * ``known`` — false only for an id that was never a card.
+    """
+
+    request_id: str
+    applied: bool
+    row: dict[str, Any] | None = None
+
+    @property
+    def known(self) -> bool:
+        return self.row is not None
+
+    @property
+    def status(self) -> str | None:
+        return None if self.row is None else self.row.get("status")
+
+    @property
+    def reason(self) -> str | None:
+        return None if self.row is None else self.row.get("reason")
 
 
 @dataclass(slots=True)
@@ -410,6 +455,22 @@ class QuestionManager:
             expired.append(request_id)
         return expired
 
+    def expire(self, request_id: str, reason: str = REASON_TIMEOUT, by: str = "system") -> bool:
+        """Close *one* card's waiter — never its siblings (T814).
+
+        The per-card counterpart of :meth:`expire_session`, and the only place
+        that decides "this card's tool call is over". The runtime writes and
+        announces the row *first* (conditional ``UPDATE ... WHERE
+        status='pending'``), so if this call loses a race with the 1800 s timer
+        or a real submission, the waiter it wakes is already the loser: the
+        manager's own ``_settle`` sees ``changed == False`` and stays silent.
+        """
+        pending = self._pending.get(request_id)
+        if pending is None or pending.future.done():
+            return False
+        pending.future.set_result((unanswered_answers(pending.questions), by, reason))
+        return True
+
     def clear_session(self, session: str) -> None:
         """Forget a deleted session's cards (rows are deleted with the session)."""
         for request_id, pending in list(self._pending.items()):
@@ -504,6 +565,7 @@ def _question_row(request_id: str, pending: PendingQuestion) -> dict[str, Any]:
 
 __all__ = [
     "CLIENT_ANSWERERS",
+    "CLIENT_REASONS",
     "DEFAULT_QUESTION_TIMEOUT",
     "MAX_DESCRIPTION_CHARS",
     "MAX_HEADER_CHARS",
@@ -511,6 +573,7 @@ __all__ = [
     "MAX_OPTIONS",
     "MAX_QUESTIONS",
     "MAX_QUESTION_CHARS",
+    "CardClose",
     "PendingQuestion",
     "QuestionManager",
     "QuestionOutcome",

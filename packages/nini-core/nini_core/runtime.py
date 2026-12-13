@@ -74,8 +74,13 @@ from .permission import PermissionManager, normalize_decision
 from .provider import provider_from_env
 from .provider.base import Provider
 from .question import (
+    CLIENT_REASONS,
     DEFAULT_QUESTION_TIMEOUT,
+    REASON_TIMEOUT,
+    SYSTEM_REASONS,
+    CardClose,
     QuestionManager,
+    QuestionValidationError,
     normalize_answers,
     unanswered_answers,
 )
@@ -3712,7 +3717,12 @@ class RuntimeBase:
         return await self.store.list_questions(session=session_id, status="pending")
 
     async def resolve_question(
-        self, request_id: str, answers: Any, by: str = "cli"
+        self,
+        request_id: str,
+        answers: Any,
+        by: str = "cli",
+        *,
+        reason: str | None = None,
     ) -> dict[str, Any]:
         """Submit an answer; first submission wins and later ones are no-ops.
 
@@ -3720,19 +3730,42 @@ class RuntimeBase:
         that lost the race with a timeout/abort) answers with the state that is
         actually stored instead of rewriting it — the REST layer renders that
         verbatim, so "idempotent" is visible to the client, not just internal.
+
+        ``reason`` (T814, contract §40.4) is the caller's own "nobody was asked"
+        statement and the **only** caller-owned value is ``no_channel``: the row
+        then closes ``expired`` with empty answers (an answer cannot ride along
+        with "no one was asked") and the event carries the same reason. Engine
+        reasons (``timeout``/``aborted``/``restart``/``loop``) are refused here —
+        they belong to :meth:`expire_question` and the sweeps below.
+
+        An unknown id still raises :class:`QuestionNotFound`: ``POST
+        /api/questions/{id}`` must answer ``404 unknown_question`` (§40.4). The
+        *idempotent* per-card close is :meth:`expire_question`.
         """
         row = await self.store.get_question(request_id)
         if row is None:
             raise QuestionNotFound(request_id)
         if row.get("status") != "pending":
             return row  # idempotent: already answered / expired
-        normalized = normalize_answers(answers, row.get("questions") or [])
+        status = "resolved"
+        effective_reason: str | None = None
+        if reason is not None:
+            if reason not in CLIENT_REASONS:
+                raise QuestionValidationError(
+                    f"reason {reason!r} is the engine's to produce, not a caller's"
+                )
+            status = "expired"
+            effective_reason = reason
+            # §40.4: `no_channel` is a complete statement — no answer rides along.
+            normalized = unanswered_answers(row.get("questions") or [])
+        else:
+            normalized = normalize_answers(answers, row.get("questions") or [])
         updated = await self.store.resolve_question(
             request_id,
             answers=normalized,
             by=by,
-            reason=None,
-            status="resolved",
+            reason=effective_reason,
+            status=status,
             resolved_at=iso_now(),
         )
         if updated:
@@ -3748,11 +3781,79 @@ class RuntimeBase:
                     "answers": normalized,
                     "by": by,
                     "tool_call_id": row.get("tool_call_id"),
-                    "reason": None,
+                    "reason": effective_reason,
                 },
             )
+            # §40.5: a client-declared `no_channel` stays a client fact — the
+            # model is handed `Unanswered` with no reason of its own, so the
+            # wake never carries `effective_reason`.
             self.questions.resolve(request_id, normalized, by)
         return await self.store.get_question(request_id) or row
+
+    async def expire_question(
+        self,
+        request_id: str,
+        *,
+        reason: str = REASON_TIMEOUT,
+        by: str = "system",
+    ) -> CardClose:
+        """Close **exactly one** card (T814) — its siblings keep waiting.
+
+        Every other sweep in this file is session- or process-wide on purpose
+        (abort, restart); a single card timing out is not a reason to close the
+        session's other dialogs. Idempotent and never raises for an unknown id:
+        a reconnect that retries an expiry after the card was already answered
+        gets :class:`CardClose` with ``applied=False`` and the stored state, so
+        "already resolved" and "already expired" stay distinguishable.
+        """
+        if reason not in SYSTEM_REASONS:
+            raise QuestionValidationError(
+                f"reason {reason!r} is not a system closure reason (contract §40)"
+            )
+        row = await self.store.get_question(request_id)
+        if row is None:
+            return CardClose(request_id, applied=False, row=None)
+        if row.get("status") != "pending":
+            return CardClose(request_id, applied=False, row=row)
+        return await self._close_card(row, reason=reason, by=by)
+
+    async def _close_card(
+        self, row: dict[str, Any], *, reason: str, by: str = "system"
+    ) -> CardClose:
+        """Close one stored card as ``expired`` and wake just that waiter.
+
+        The conditional ``UPDATE ... WHERE status='pending'`` is the single
+        writer guarantee: whichever path gets there first (submission, timer,
+        abort, this call) persists and publishes, and every later path sees
+        ``applied=False`` and stays silent.
+        """
+        request_id = str(row.get("id"))
+        answers = unanswered_answers(row.get("questions") or [])
+        changed = await self.store.resolve_question(
+            request_id,
+            answers=answers,
+            by=by,
+            reason=reason,
+            status="expired",
+            resolved_at=iso_now(),
+        )
+        if changed:
+            await self.bus.publish(
+                "question.resolved",
+                row.get("session"),
+                {
+                    "request_id": request_id,
+                    "answers": answers,
+                    "by": by,
+                    "tool_call_id": row.get("tool_call_id"),
+                    "reason": reason,
+                },
+            )
+            # Only this card's future: the other pending cards of the session
+            # are separate waiters and must keep waiting.
+            self.questions.expire(request_id, reason=reason, by=by)
+        stored = await self.store.get_question(request_id)
+        return CardClose(request_id, applied=bool(changed), row=stored or row)
 
     async def _settle_pending_questions(self, session_id: str, *, reason: str) -> None:
         """Close every still-pending card of *session* with a system reason."""
@@ -3762,33 +3863,12 @@ class RuntimeBase:
             log.debug("could not list pending questions for %s", session_id, exc_info=True)
             return
         for row in rows:
-            request_id = row.get("id")
-            if not request_id:
+            if not row.get("id"):
                 continue
             try:
-                answers = unanswered_answers(row.get("questions") or [])
-                changed = await self.store.resolve_question(
-                    request_id,
-                    answers=answers,
-                    by="system",
-                    reason=reason,
-                    status="expired",
-                    resolved_at=iso_now(),
-                )
-                if changed:
-                    await self.bus.publish(
-                        "question.resolved",
-                        session_id,
-                        {
-                            "request_id": request_id,
-                            "answers": answers,
-                            "by": "system",
-                            "tool_call_id": row.get("tool_call_id"),
-                            "reason": reason,
-                        },
-                    )
+                await self._close_card(row, reason=reason)
             except Exception:  # noqa: BLE001 - one row must not stop the cleanup
-                log.debug("could not settle question %s", request_id, exc_info=True)
+                log.debug("could not settle question %s", row.get("id"), exc_info=True)
 
     async def _expire_pending_questions(self) -> None:
         """Restart sweep: every card a previous process left pending is expired."""
@@ -3798,33 +3878,12 @@ class RuntimeBase:
             log.warning("could not list pending questions on start", exc_info=True)
             return
         for row in rows:
-            request_id = row.get("id")
-            if not request_id:
+            if not row.get("id"):
                 continue
             try:
-                answers = unanswered_answers(row.get("questions") or [])
-                changed = await self.store.resolve_question(
-                    request_id,
-                    answers=answers,
-                    by="system",
-                    reason="restart",
-                    status="expired",
-                    resolved_at=iso_now(),
-                )
-                if changed:
-                    await self.bus.publish(
-                        "question.resolved",
-                        row.get("session"),
-                        {
-                            "request_id": request_id,
-                            "answers": answers,
-                            "by": "system",
-                            "tool_call_id": row.get("tool_call_id"),
-                            "reason": "restart",
-                        },
-                    )
+                await self._close_card(row, reason="restart")
             except Exception:  # noqa: BLE001
-                log.debug("could not expire question %s", request_id, exc_info=True)
+                log.debug("could not expire question %s", row.get("id"), exc_info=True)
 
     # -- events ------------------------------------------------------------
     async def replay(self, since: int, limit: int = 5000) -> list[Any]:
