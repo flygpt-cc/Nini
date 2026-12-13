@@ -213,7 +213,7 @@ def test_the_roster_orders_expiry_and_keeps_revoked_rows_last(app: Any, client: 
     soon = store.add_code(user.id, CODE_A, expires_at=time.time() + 60)
     later = store.add_code(user.id, CODE_B, expires_at=time.time() + 3600)
     forever = store.add_code(user.id, CODE_C)
-    store.revoke_code(user.id, _digest(CODE_A))
+    store.revoke_code(user.id, soon.id)
 
     response = client.get("/api/relay/pairings")
     assert response.status_code == 200, response.text

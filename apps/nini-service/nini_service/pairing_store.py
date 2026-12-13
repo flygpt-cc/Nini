@@ -27,9 +27,12 @@ brute force.
 
 **Public projection.** `PairingEntry.as_json()` is `{id, label, expires_at}`
 exactly (T816, contract §44.2): `code_sha256` / `machine_id` /
-`client_token_hash` are credential material and are not part of it. The
-host-only guest API may name a code by its digest (`code_id`) because the host
-already owns the file/rows; a *guest* never sees one (§43.9.5).
+`client_token_hash` are credential material and are not part of it. **No
+answer names a code by its digest** (T871, §44.3): the host-only guest API used
+to expose `code_id`, and a digest is the code after a ~2^50 brute force, so it
+was a credential on the wire. A code is addressed by its stable `id` in every
+response and in the revoke path; the digest stays where it is needed — the
+stored column and the KDF (§43.9.1).
 """
 
 from __future__ import annotations
@@ -250,13 +253,14 @@ class PairingEntry:
     def public_json(self) -> dict[str, Any]:
         """What the **host-only** guest API shows about one code.
 
-        `code_id` is the digest: the host needs it to revoke one code
-        (`DELETE /api/guest/users/{id}/codes/{code_id}`) and already owns the
-        rows it came from. It is not part of `as_json()`, and no guest-facing
-        payload or model context ever carries it.
+        No `code_id` (T871): the digest is the credential, and the host does not
+        need it on the wire — the stable `id` addresses the row in the revoke
+        path (`DELETE /api/guest/users/{id}/codes/{entry_id}`) exactly as it
+        already addresses the message author (§44.2). Keeping the digest here
+        made §44.3's "no response body carries a digest" false, and a browser,
+        an extension or a screenshot would carry it off the machine.
         """
         return {
-            "code_id": self.code_sha256,
             "id": self.id,
             "label": self.label,
             "created_at": iso_utc(self.created_at) if self.created_at is not None else None,
@@ -297,9 +301,9 @@ class GuestUser:
     def as_json(self) -> dict[str, Any]:
         """The **host-only** projection (the roster API). Never a guest payload.
 
-        It names each code by its digest (`code_id`) because the host addresses
-        one code with it; `PairingEntry.as_json()` — what a client sees about a
-        pairing — deliberately does not.
+        Each code is named by its stable `id` + `label` (T871), never by the
+        digest: `PairingEntry.public_json()` is the single place that decides
+        what a code row may say, and it says no digest.
         """
         return {
             "id": self.id,
@@ -794,8 +798,14 @@ class PairingStore:
             self._write_codes(user, codes, now)
         return entry
 
-    def revoke_code(self, user_id: str, code_id: str) -> PairingEntry:
+    def revoke_code(self, user_id: str, entry_id: str) -> PairingEntry:
         """Stop a code working **without deleting the row** (§43.9.4).
+
+        Addressed by the code's stable `PairingEntry.id`, not by its digest
+        (T871): the digest never leaves the machine, so a caller — the route, a
+        UI, a test — has no business holding one. A positional index was the
+        other candidate and is worse: re-adding a known code re-appends it, so a
+        stale index would revoke a different device of the same person.
 
         Revocation is a timestamp, not a delete: the code immediately leaves
         :meth:`digests` (so no new handshake succeeds) while its `id` stays
@@ -805,7 +815,7 @@ class PairingStore:
         with self._lock, guest_db.txn(self._conn):
             user = self._require_user(user_id)
             for index, entry in enumerate(user.codes):
-                if entry.code_sha256 != code_id:
+                if entry.id != entry_id:
                     continue
                 if entry.revoked_at is not None:
                     return replace(entry, user_id=user.id)
@@ -814,7 +824,7 @@ class PairingStore:
                 codes[index] = revoked
                 self._write_codes(user, codes, now)
                 return revoked
-            raise KeyError(code_id)
+            raise KeyError(entry_id)
 
     def revoke_all(self) -> list[PairingEntry]:
         """Revoke **every** live code in one transaction (T799 `revoke-all`).

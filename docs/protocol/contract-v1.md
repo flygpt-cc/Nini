@@ -2508,6 +2508,9 @@ CREATE TABLE guest_policy (
   （WAL + `busy_timeout=5000`）。不用事务的后果是可复现的：6 个并发加码只剩 1 条。
 - `name` 的唯一索引是**部分索引**：真实姓名不可重名（`PATCH` 重名 → 409），而迁移占位
   `未命名` 可以出现在多行（旧文件一个码一行，一个名字都没有）。
+- **`codes[].code_id` 只是库内键**：它是 `base64url(sha256(code))`，用来做 KDF 和
+  `guest_policy` 的码层 ref，**不出现在任何响应体里**（§43.9.5 / §44.3，T871）。
+  对外一张码只有 `id`（稳定 uuid，§44.2）+ `label` + 时间戳。
 - `guest_policy` 只存**与该层本该继承到的值不同**的位：默认层与内置默认比，用户模板与默认
   层比，码覆盖与「用户模板 > 默认」比。这样发布默认值改动会被继承，而不是被冻结。
 
@@ -2524,9 +2527,13 @@ CREATE TABLE guest_policy (
 
 #### 43.9.4 撤销码：只写 `revoked_at`
 
-`DELETE /api/guest/users/{id}/codes/{code_id}` **不删条目**，只写 `revoked_at`：码立即不再
+`DELETE /api/guest/users/{id}/codes/{entry_id}` **不删条目**，只写 `revoked_at`：码立即不再
 可用于握手，但它的 `id` 永远可解析（§44.2 的作者快照不会变成孤儿）。重复撤销幂等。
 删除**用户**要求名下没有可用码（否则 409 `codes_active`）——不许静默丢码。
+
+`entry_id` 是 `PairingEntry.id`（稳定 uuid），**不是**摘要（T871）：摘要不出现在任何应答里，
+所以客户端手上没有任何摘要可用作路径；而序号（数组下标）不安全——重复加同一张码会把它
+挪到数组末尾，旧下标就会指向同一个人的**另一台**设备。稳定 `id` 在重复 `add` / 重启后都不变。
 
 #### 43.9.5 API（全部 host-only）
 
@@ -2545,14 +2552,21 @@ CREATE TABLE guest_policy (
 | `PUT /api/guest/users/{id}/template` | 用户模板（中间档）；`GET` 同名返回 `{override, effective}` |
 | `PATCH /api/guest/users/{id}/role` | `member`/`admin`；降级**最后一个** admin → **409 `last_admin`** |
 | `POST /api/guest/users/{id}/codes` | `{"code": "XXXXX-XXXXX", "label"?: …}` 加码；码已属别人 → **409 `code_taken`** |
-| `DELETE /api/guest/users/{id}/codes/{code_id}` | 撤销（43.9.4） |
+| `DELETE /api/guest/users/{id}/codes/{entry_id}` | 撤销（43.9.4），`entry_id` = 稳定 `id`，不是摘要 |
 | `GET /api/guest/codes` | 全部码扁平列表（含 `user_id`/`user_name`/`active`） |
 
 - 访客访问上述任一 → `403 guest_forbidden`（RPC 闸门先判 `/api/guest/**` 为 host-only，
   路由内还有第二道锁）。
-- `code_id`（摘要）可以出现在这些 host-only 应答里（host 本来就拥有这些行、且要用它定位一张
-  码），但**不下发访客、不进模型上下文**；`PairingEntry.as_json()` 仍是
-  `{id, label, expires_at}`。
+- `code_id`（摘要）**不出现在这些应答里**，也不出现在这条撤销路由的路径里（T871）。
+  一张码在库里确实有摘要（`guest_users.codes[].code_id`，§43.9.1；握手白名单和
+  `guest_policy` 的码层 ref 都用它），但**本节所有应答都不下发摘要**：对外只有稳定 `id` +
+  `label` + 时间戳（`PairingEntry.public_json()`）。撤销按 `id` 寻址（§43.9.4），所以
+  「一张码」既能被定位、又不把凭据交出去。`PairingEntry.as_json()` 仍是
+  `{id, label, expires_at}`。行内 `id` 与 §49.2 名册里那个 `pairing_id` 是同一个值（uuid），
+  只是 §43.9.5 沿用 T824 的字段名。
+- 理由不是「host-only 就无所谓」：host 本来就有库，但浏览器 devtools、扩展、截图和日志会
+  把它带出机器；10 位 Crockford 配对码只有 2^50 量级，单卡枚举约 15 小时，**摘要 = 那张码**，
+  拿到就能以那个访客身份新开通道。T800/T801 的名册 UI 一旦把码渲染进前端状态就会扩散。
 - `GET /api/info` 新增 `actor_role`：调用者**自己**的 `host` / `admin` / `member`。不返回
   别人的角色，也不新增任何用户列表。
 
@@ -2653,6 +2667,22 @@ CREATE INDEX idx_message_authors_session ON message_authors(session);
   host 区分多台机器；它与任何配对码的摘要无关，反推不出码。本条禁发清单约束的是
   「凭证 / 摘要」，不含本机标识。**若发现某字符串能单独认证或开通道，它就不是 machine_id**
   —— 那种情况删掉，并在此处记录依据。
+- **T871 把 §43.9.5 名册族收干净**：`GET/POST/PATCH /api/guest/users*`、
+  `GET /api/guest/codes`、`POST /api/guest/users/{id}/codes`、
+  `DELETE /api/guest/users/{id}/codes/{entry_id}` 的应答里没有任何活码的摘要，撤销也不再
+  拿摘要当路径参数（摘要路径 → `404`）。守卫是逐端点的反向断言：按测试自己给的明文算出每
+  张活码的摘要，再断言整段 `json.dumps` 里一个都不出现
+  （`test_guest_users.py::test_no_guest_endpoint_body_carries_a_code_digest`）。
+- **同类出口仍有三处没归零**（各自要改的契约形状不同，T871 没有静默改；按卡处理）：
+  1. `GET/PUT /api/policy/guest` 的 `codes` / `effective` 以 `code_id`（摘要）为键，
+     `GET/PUT /api/policy/guest/{code_id}` 还把摘要当路径参数并在正文回显
+     （`guest_policy_api.py:49-50`、`:93-113`）。改成按 `id` 寻址要动 §43.6 的形状。
+  2. `GET /api/policy/guest/denied` 的审计条目带 `code_id`（`guest_policy.py:461`）。
+  3. `GET/POST/PATCH /api/sessions*` 在访客建的会话上带 `owner_code_id`
+     （`models.py:125`，T803 的主机审计位）。
+  三处的共同解法都是「对外用 `PairingEntry.id`，库内 ref 不动」，但都超出 §43.9.5 的边界。
+- `POST /api/relay/pair` 的 `id` 也是摘要（`relay.py:830`、`:855`）。它紧挨着明文 `code`
+  一起下发，T866 当时保留了它（拿到它的人已经拿到明文），由 **T872** 收口——不在 T871 范围。
 
 ### 44.4 兼容性
 

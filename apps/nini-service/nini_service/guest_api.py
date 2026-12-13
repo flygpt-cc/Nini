@@ -18,13 +18,19 @@ The paths (all `host`):
     PUT    /api/guest/users/{id}/template          the middle policy tier
     PATCH  /api/guest/users/{id}/role              409 when demoting the last admin
     POST   /api/guest/users/{id}/codes             attach a code
-    DELETE /api/guest/users/{id}/codes/{code_id}   revoke (row stays)
+    DELETE /api/guest/users/{id}/codes/{entry_id}  revoke (row stays)
     GET    /api/guest/codes                        every code, flat
 
-`code_id` is a digest (a credential). It appears in these answers because the
-host needs it to address **one** code, and the host already owns the rows; it is
-not part of `PairingEntry.as_json()`, never reaches a guest, and never enters a
-model context.
+**No answer names a code by its digest** (T871, contract §43.9.5 / §44.3). A
+code is `sha256(canonical_code)` in the database and in the KDF, and a 10-char
+Crockford code is only ~2^50 candidates, so the digest *is* the credential after
+a ~15-hour brute force. It used to be `codes[].code_id` here "because the host
+owns the rows" — but a browser devtools panel, an extension, a screenshot or a
+log line carries it off the machine, and §44.3 says no response body carries a
+digest at all. So a row says `{id, label, created_at, expires_at, revoked_at}`
+(:meth:`PairingEntry.public_json`) and the revoke path addresses the row by the
+same stable `id` the message author uses (§44.2). The digest stays inside the
+daemon: the stored column, `digests()`, and the policy key.
 """
 
 from __future__ import annotations
@@ -252,7 +258,7 @@ async def put_template(request: Request, user_id: str, body: dict[str, Any]) -> 
 # ---------------------------------------------------------------------- codes
 @router.get("/codes")
 async def list_codes(request: Request) -> dict[str, Any]:
-    """Every code of every user, flattened (`code_id` is a host-only credential)."""
+    """Every code of every user, flattened. Each row is named by its stable `id`."""
     _require_host(request)
     store = _store(request)
     names = {user.id: user.name for user in store.users()}
@@ -277,12 +283,16 @@ async def add_code(request: Request, user_id: str, body: CodeIn) -> dict[str, An
     return {"code": _code_payload(entry), "user_id": user_id}
 
 
-@router.delete("/users/{user_id}/codes/{code_id}")
-async def revoke_code(request: Request, user_id: str, code_id: str) -> dict[str, Any]:
-    """Revoke a code: `revoked_at` is stamped and **the row stays**."""
+@router.delete("/users/{user_id}/codes/{entry_id}")
+async def revoke_code(request: Request, user_id: str, entry_id: str) -> dict[str, Any]:
+    """Revoke a code: `revoked_at` is stamped and **the row stays**.
+
+    `entry_id` is the code's stable id (§44.2), the one the roster row already
+    carries — never its digest (T871).
+    """
     _require_host(request)
     try:
-        entry = _store(request).revoke_code(user_id, code_id)
+        entry = _store(request).revoke_code(user_id, entry_id)
     except KeyError:
         raise not_found(f"unknown code for guest {user_id}") from None
     except GuestStoreError as exc:
