@@ -60,18 +60,26 @@ draft ──(work.json 还没有章节)──▶ outline ──▶ chapter(1) �
 - **预算**：每章开跑前用 `estimatePromptTokens`（调用次数 × 字符量）做本地估算；
   `max(真实已花费, 已估算) + 本章估算 > budget` 时**不 prompt**，当前章标 `failed`，`stopReason: 'budget'`。
   跑完发现真实用量超预算同样停止，不静默继续。
-- **取消**：`abort()` 后已落盘章节保留，当前章 `failed`，`meta.cancelled_at` 有值；
-  重复取消幂等。
+- **取消**：`abort()` 后已落盘章节保留，`meta.cancelled_at` 有值，重复取消幂等。
+  **章节终态由内容决定，不由 `abort()` 的布尔值决定**（T820）：被停的那一章如果文件里
+  已有正文（取消晚到手 / 回合刚好写完），它就是 `done`（事件带 `recovered: true` +
+  `reason`），下次 `run()` 不会再为它花一个回合；只有文件为空/缺失才是 `failed`。
+  取消若发生在 prompt 发出之前（会话刚建好），那一章保持 `planned`，不算失败也不算进度。
 - **容错**：`work.json` 非法/缺字段/读取失败都是带 `code` 的结构化错误；
   能从 `chapters/` 重建时继续跑；单章缺产出只判该章 `failed`，后续章节照跑。
 - **用量**：`meta.tokens` 逐项来自 `transport.tokens()` 的真实回报（不吃估算值）。
+- **`prompt()` 的等待**（`waitForTurnEnd` / `planTurnWait`，T820）：transport 的
+  `prompt` 在回合结束后才 resolve。判据与超时按 prompt 响应分层——有 `message_id` 用
+  1800 s 长超时（「该 message 之后出现 assistant 文本」）；没有 `message_id`（老 daemon）
+  用 **120 s 短兜底**（「assistant 文本条数 > 发 prompt 前的 baseline」），超时错误带
+  `no_message_id` 诊断。极快回合不会因为「没见到 running」白等到 15 分钟。
 
 ## 错误码
 
 `invalid_json`、`missing_field`、`invalid_field`、`invalid_form`、`invalid_cover`、
 `invalid_slug`、`invalid_path`、`invalid_chapter_status`、`duplicate_chapter`、
 `no_chapters`、`work_unavailable`、`work_recovered`、`meta_recovered`、
-`chapter_file_missing`、`chapter_file_empty`、`budget_exhausted`、`cancelled`、
+`chapter_file_missing`、`chapter_file_empty`、`chapter_recovered`、`budget_exhausted`、`cancelled`、
 `transport_error`、`prompt_multi_chapter`、`prompt_already_sent`、`already_running`、
 `media_unavailable`、`media_meta_unavailable`、`media_plan_invalid`、`media_no_source`、
 `media_no_generator`、`media_ext_mismatch`、`media_job_failed`、`media_artifact_missing`、
@@ -128,5 +136,6 @@ npm run build
 ```
 
 测试先红后绿的基线：`scripts/layout.test.mjs`、`scripts/pipeline.test.mjs`、
-`scripts/validation.test.mjs`、`scripts/media.test.mjs`（媒体 fake：`scripts/_fake-media.mjs`，
-不联网、不起子进程）。
+`scripts/cancel.test.mjs`（取消 / 恢复的终态语义）、`scripts/turn-wait.test.mjs`
+（prompt 等待的分层超时）、`scripts/validation.test.mjs`、`scripts/media.test.mjs`
+（媒体 fake：`scripts/_fake-media.mjs`，不联网、不起子进程）。

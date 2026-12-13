@@ -19,9 +19,15 @@
  * No React, no `fetch`: the `request` function is injected (the store's transport
  * in the app, a fake in `scripts/creation.test.mjs`).
  */
-import type { CreativeTransport, MediaGenerator } from '@nini/creative';
-
-import { WORK_ROOT, workDirPath } from '@nini/creative';
+import {
+  TURN_TIMEOUT_MS,
+  WORK_ROOT,
+  countAssistantText,
+  waitForTurnEnd,
+  workDirPath,
+  type CreativeTransport,
+  type MediaGenerator,
+} from '@nini/creative';
 
 /** The store's transport, narrowed to what 创作 needs. */
 export type RequestFn = (method: string, path: string, body?: unknown) => Promise<unknown>;
@@ -31,8 +37,14 @@ export const FILES_RAW_CAPABILITY = 'files.raw';
 /** `media.jobs` (§11.3) — the daemon has a generator wired. */
 export const MEDIA_JOBS_CAPABILITY = 'media.jobs';
 
-/** 15 minutes is the per-turn wall-clock ceiling on the daemon's side (§5.3: 1800 s). */
-export const DEFAULT_TURN_TIMEOUT_MS = 1_800_000;
+/**
+ * 15 minutes is the per-turn wall-clock ceiling on the daemon's side (§5.3: 1800 s).
+ *
+ * The *wait* policy itself lives in the package (`waitForTurnEnd` / `planTurnWait`):
+ * a prompt response without `message_id` gets a 120 s fallback instead of this
+ * ceiling so an old daemon cannot make a fast turn look stuck for 15 minutes (T820).
+ */
+export const DEFAULT_TURN_TIMEOUT_MS = TURN_TIMEOUT_MS;
 export const DEFAULT_POLL_MS = 500;
 
 export interface CreationCaps {
@@ -201,48 +213,46 @@ export function createDaemonTransport(options: DaemonTransportOptions): DaemonTr
   const requestId = options.requestId ?? counter('nini-create');
   const dir = workDirPath(workspace, slug);
   let session: string | null = null;
+  /**
+   * `null` until a prompt response proves whether this daemon sends `message_id`.
+   * While it is not `true`, `prompt` reads the assistant count before sending, so
+   * a fast turn can still be recognised (T820).
+   */
+  let messageIdDaemon: boolean | null = null;
 
   const fullPath = (relative: string): string => {
     const clean = String(relative ?? '').replace(/^\/+/, '');
     return clean ? `${WORK_ROOT}/${slug}/${clean}` : `${WORK_ROOT}/${slug}`;
   };
 
+  const snapshotPath = (sessionId: string): string =>
+    `/api/sessions/${encodeURIComponent(sessionId)}/snapshot`;
+
+  /**
+   * How many assistant messages with text the session already has.
+   *
+   * `Infinity` on a failed read: "no baseline" then means **only `running` ends
+   * the turn**, which is slower but never resolves a turn that has not started.
+   */
+  const assistantBaseline = async (sessionId: string): Promise<number> => {
+    try {
+      return countAssistantText(await request('GET', snapshotPath(sessionId)));
+    } catch {
+      return Number.POSITIVE_INFINITY;
+    }
+  };
+
   /**
    * Wait until the turn that was just queued is over.
    *
-   * The prompt POST answers with the *user* message id; the turn is over when
-   * the session is no longer `running` **and** an assistant message follows that
-   * user message. Two signals are needed because a fast turn may start and
-   * finish between two polls (then we never observe `running`), while a slow one
-   * is covered by the status. Without the second half a snapshot taken before
-   * the turn begins would look like "already finished" and the pipeline would
-   * read a chapter file nobody has written yet.
+   * Two signals are needed because a fast turn may start and finish between two
+   * polls (then `running` is never observed), while a slow one is covered by the
+   * status. The policy — which signal, and which ceiling — lives in the package
+   * (`waitForTurnEnd`): 1800 s when the response carried a `message_id`, the
+   * 120 s `no_message_id` fallback when it did not (T820).
    */
-  const waitForTurn = async (sessionId: string, messageId: string): Promise<void> => {
-    const deadline = now() + turnTimeoutMs;
-    let seenRunning = false;
-    for (;;) {
-      let snapshot: Record<string, unknown> = {};
-      try {
-        snapshot = asRecord(
-          await request('GET', `/api/sessions/${encodeURIComponent(sessionId)}/snapshot`),
-        );
-      } catch {
-        // A transient snapshot failure is not a finished turn.
-      }
-      const status = String(asRecord(snapshot.session).status ?? '');
-      if (status === 'running') seenRunning = true;
-      if (status !== 'running' && (seenRunning || repliedAfter(snapshot, messageId))) return;
-
-      if (now() >= deadline) {
-        await request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/abort`).catch(
-          () => undefined,
-        );
-        throw new Error(`turn did not finish within ${turnTimeoutMs} ms`);
-      }
-      await sleep(pollMs);
-    }
-  };
+  const readSnapshot = async (sessionId: string): Promise<unknown> =>
+    request('GET', snapshotPath(sessionId));
 
   return {
     sessionId() {
@@ -265,18 +275,37 @@ export function createDaemonTransport(options: DaemonTransportOptions): DaemonTr
     async prompt(input) {
       const id = input.sessionId || session;
       if (!id) throw new Error('prompt before createSession');
+
+      // Read the assistant count *before* sending while the daemon has not yet
+      // proven it answers with `message_id`: without an id this baseline is the
+      // only way to tell a finished fast turn from one that never started.
+      const baseline = messageIdDaemon === true ? 0 : await assistantBaseline(id);
+
       const raw = await request('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, {
         text: input.text,
         client_request_id: requestId(),
       });
-      const messageId = String(asRecord(raw).message_id ?? '');
-      await waitForTurn(id, messageId);
+      const messageId = String(asRecord(raw).message_id ?? '') || null;
+      if (messageId) messageIdDaemon = true;
+
+      await waitForTurnEnd({
+        messageId,
+        baseline,
+        snapshot: () => readSnapshot(id),
+        abort: () => request('POST', `/api/sessions/${encodeURIComponent(id)}/abort`),
+        now,
+        sleep,
+        pollMs,
+        turnTimeoutMs,
+      });
     },
 
     async abort(input) {
       const id = input.sessionId || session;
       if (!id) return;
-      await request('POST', `/api/sessions/${encodeURIComponent(id)}/abort`);
+      // The daemon's `{ aborted }` is passed through for the diagnostic path; the
+      // pipeline never decides a chapter's status from it (T820).
+      return asRecord(await request('POST', `/api/sessions/${encodeURIComponent(id)}/abort`));
     },
 
     async readText(input) {
@@ -350,30 +379,6 @@ export async function readWorkTree(input: {
 
 function positive(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-/**
- * Did an assistant message with text land *after* the prompt we sent?
- *
- * `false` when the snapshot predates the turn (no such user message yet): that is
- * "not started", which must not be mistaken for "finished".
- */
-function repliedAfter(snapshot: Record<string, unknown>, messageId: string): boolean {
-  if (!messageId) return false;
-  const messages = snapshot.messages;
-  if (!Array.isArray(messages)) return false;
-  const rows = messages.map((message) => asRecord(message));
-  const at = rows.findIndex((row) => String(row.id ?? '') === messageId);
-  if (at < 0) return false;
-  return rows.slice(at + 1).some((row) => {
-    if (row.role !== 'assistant') return false;
-    const parts = row.parts;
-    if (!Array.isArray(parts)) return false;
-    return parts.some((part) => {
-      const entry = asRecord(part);
-      return entry.type === 'text' && typeof entry.text === 'string' && entry.text.trim() !== '';
-    });
-  });
 }
 
 function counter(prefix: string): () => string {

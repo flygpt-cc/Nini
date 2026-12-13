@@ -65,6 +65,14 @@ export class CreativePipeline {
   private cancelledAt: string | null = null;
   private cancelPromise: Promise<void> | null = null;
   private abortSent = false;
+  /** What `transport.abort()` answered — recorded, never obeyed (see `settleStoppedChapter`). */
+  private abortReport: { aborted?: boolean } | null = null;
+  /** A prompt is on the wire for `currentChapter` (so a stop has a turn to settle). */
+  private promptInFlight = false;
+  /** Chapters whose stop has already been recorded once. */
+  private readonly stoppedChapters = new Set<number>();
+  /** Chapters already reported as `recovered` — one event, one entry per chapter. */
+  private readonly recoveredChapters = new Set<number>();
   private running = false;
   private finished = false;
   private writeChain: Promise<void> = Promise.resolve();
@@ -99,8 +107,9 @@ export class CreativePipeline {
   }
 
   /**
-   * Idempotent cancel: abort the in-flight turn, keep finished chapters, mark
-   * the in-flight chapter `failed` and stamp `meta.cancelled_at`.
+   * Idempotent cancel: abort the in-flight turn, keep finished chapters, and
+   * settle the in-flight chapter **by its file** — a stop that arrives after the
+   * turn wrote the chapter must not turn it into a retry (T820).
    */
   async cancel(): Promise<void> {
     if (this.finished) return;
@@ -113,16 +122,29 @@ export class CreativePipeline {
 
   private async cancelInternal(): Promise<void> {
     await this.abortSession();
-    if (this.currentChapter !== null) {
-      const chapter = this.currentChapter;
-      try {
-        await this.markChapter(chapter, 'failed');
-      } catch (error) {
-        this.record(error);
+    const chapter =
+      this.currentChapter === null
+        ? null
+        : (this.work?.chapters.find((item) => item.index === this.currentChapter) ?? null);
+    if (chapter) {
+      if (this.promptInFlight) {
+        try {
+          await this.settleStoppedChapter(chapter);
+        } catch (error) {
+          this.record(error);
+        }
+      } else {
+        // The turn was never sent (the stop arrived while the session or the
+        // prompt guard was still in flight): nothing was spent, nothing failed.
+        // A leftover `writing` row would read as progress in the UI, so it goes
+        // back to `planned`.
+        if (chapter.status === 'writing') await this.markChapter(chapter.index, 'planned');
+        this.record(
+          new CreativeError('cancelled', `run stopped before chapter ${chapter.index} was sent`, {
+            chapter: chapter.index,
+          }),
+        );
       }
-      this.record(
-        new CreativeError('cancelled', `chapter ${chapter} stopped by user`, { chapter }),
-      );
     }
     if (this.meta) {
       try {
@@ -224,16 +246,11 @@ export class CreativePipeline {
         );
         continue;
       }
-      if (chapter.status === 'done' || chapter.status === 'writing') {
-        const content = await this.readChapterFile(chapter.file);
-        if (content !== null && content.trim().length > 0) {
-          if (chapter.status !== 'done') {
-            await this.markChapter(index, 'done');
-          }
-          continue;
-        }
-        chapter.status = 'planned';
-      }
+      // Content is the authority (T820): any chapter whose file already has text
+      // is written, whatever `work.json` says. A `failed` (or `writing`) row with
+      // content used to fall through to `prompt` — that is the "取消晚到手会重写
+      // 一章" money bug: the user pays for a turn that already landed.
+      if (await this.settleFromContent(chapter)) continue;
 
       const promptText = buildChapterPrompt(this.work!, chapter);
       // One chapter per turn is checked, not assumed: two markers never pass.
@@ -268,13 +285,20 @@ export class CreativePipeline {
       }
 
       try {
+        this.promptInFlight = true;
         await this.promptChapter(sessionId, promptText, chapter);
       } catch (error) {
         await this.snapshotTokens();
         const wasCancelled = this.cancelled;
-        await this.markChapter(index, 'failed');
         this.currentChapter = null;
-        if (wasCancelled) break;
+        this.promptInFlight = false;
+        if (wasCancelled) {
+          // The turn died — but it may have written the chapter before dying, and
+          // `abort()` cannot tell us (`aborted: false` just means "too late").
+          await this.settleStoppedChapter(chapter);
+          break;
+        }
+        await this.markChapter(index, 'failed');
         const info = this.record(error, { chapter: index });
         this.emit({ type: 'chapter:failed', chapter: index, error: info });
         continue;
@@ -282,8 +306,10 @@ export class CreativePipeline {
 
       await this.snapshotTokens();
       this.currentChapter = null;
+      this.promptInFlight = false;
       if (this.cancelled) {
-        await this.markChapter(index, 'failed');
+        // Same rule as above: only the file decides.
+        await this.settleStoppedChapter(chapter);
         break;
       }
 
@@ -331,6 +357,17 @@ export class CreativePipeline {
         this.meta.cancelled_at = this.cancelledAt ?? this.nowIso();
       }
       this.emit({ type: 'stopped', reason: 'cancelled' });
+    }
+    // A run never *ends* with a chapter left `writing`: no turn is in flight any
+    // more, so the file decides — `done` when it has text, `planned` when it does
+    // not (T820; also covers a stop that raced the `writing` write).
+    for (const chapter of this.work?.chapters ?? []) {
+      if (chapter.status !== 'writing') continue;
+      try {
+        await this.settleFromContent(chapter);
+      } catch (error) {
+        this.record(error);
+      }
     }
     try {
       await this.persistMeta();
@@ -533,7 +570,11 @@ export class CreativePipeline {
     if (!this.sessionId || this.abortSent) return;
     this.abortSent = true;
     try {
-      await this.transport.abort({ sessionId: this.sessionId });
+      const report = await this.transport.abort({ sessionId: this.sessionId });
+      // Recorded for the diagnostic only. `aborted: false` means the turn had
+      // already finished — it says nothing about the chapter, so nothing on the
+      // status path may read this field (T820).
+      if (isRecord(report)) this.abortReport = { aborted: report.aborted === true };
     } catch (error) {
       this.record(transportError('abort', error));
     }
@@ -627,8 +668,100 @@ export class CreativePipeline {
   private async markChapter(index: number, status: ChapterStatus): Promise<void> {
     const chapter = this.work?.chapters.find((item) => item.index === index);
     if (!chapter) return;
-    chapter.status = status === 'done' && this.cancelled ? 'failed' : status;
+    chapter.status = status;
     await this.persistWork();
+  }
+
+  /**
+   * **Content is the terminal state** (T820).
+   *
+   * `work.json` is written by the client while the agent writes `chapters/` from
+   * another turn, so the two can disagree: a stop that lands after the turn
+   * finished leaves `failed` next to a full chapter. Reading the file is the only
+   * way to tell "the chapter was never written" from "the status just lagged".
+   *
+   * Returns `true` when the chapter already had text (nothing to do).
+   */
+  private async settleFromContent(chapter: WorkChapter): Promise<boolean> {
+    const statusBefore = chapter.status;
+    if (!(await this.chapterHasContent(chapter.file))) {
+      // `writing` / `done` with no text is not a written chapter: retry it. The
+      // reset is persisted so a paused run never leaves a `writing` row behind
+      // (no turn is in flight once the run is over).
+      if (statusBefore !== 'planned') await this.markChapter(chapter.index, 'planned');
+      return false;
+    }
+    if (statusBefore === 'done') return true;
+
+    await this.markChapter(chapter.index, 'done');
+    this.emitRecovered(chapter.index, chapter.file, 'content_ahead_of_status', statusBefore);
+    return true;
+  }
+
+  /**
+   * Settle the chapter a stop interrupted — by reading its file, never by
+   * `abort()`'s boolean (which is `false` exactly when the turn was too late,
+   * i.e. usually when the chapter *did* land).
+   */
+  private async settleStoppedChapter(chapter: WorkChapter): Promise<'done' | 'failed'> {
+    const index = chapter.index;
+    if (await this.chapterHasContent(chapter.file)) {
+      const statusBefore = chapter.status;
+      await this.markChapter(index, 'done');
+      this.emitRecovered(index, chapter.file, 'cancelled_turn_wrote_chapter', statusBefore);
+      return 'done';
+    }
+    await this.markChapter(index, 'failed');
+    if (!this.stoppedChapters.has(index)) {
+      this.stoppedChapters.add(index);
+      // NB: extras go *flat* (errorInfo hoists `path`/`chapter` and puts the rest
+      // under `details`); the older `{ details: { … } }` call sites in this file
+      // predate that and are left alone (out of T820's scope).
+      this.record(
+        new CreativeError('cancelled', `chapter ${index} stopped by user`, {
+          chapter: index,
+          ...(this.abortReport ? { abort: this.abortReport } : {}),
+        }),
+      );
+    }
+    return 'failed';
+  }
+
+  /** One `chapter:done` + one `reason` entry per recovered chapter, no duplicates. */
+  private emitRecovered(
+    index: number,
+    file: string,
+    reason: 'cancelled_turn_wrote_chapter' | 'content_ahead_of_status',
+    statusBefore: ChapterStatus,
+  ): void {
+    if (this.recoveredChapters.has(index)) return;
+    this.recoveredChapters.add(index);
+    this.emit({
+      type: 'chapter:done',
+      chapter: index,
+      tokens: this.currentTokens(),
+      recovered: true,
+      reason,
+    });
+    const detail = {
+      recovered: true,
+      status_before: statusBefore,
+      ...(this.abortReport ? { abort: this.abortReport } : {}),
+    };
+    this.record(
+      new CreativeError(
+        reason === 'content_ahead_of_status' ? 'chapter_recovered' : 'cancelled',
+        reason === 'content_ahead_of_status'
+          ? `chapter ${index} was marked ${statusBefore} but ${file} has content; kept as done`
+          : `chapter ${index} was stopped but ${file} already had content; kept as done`,
+        { chapter: index, path: file, ...detail },
+      ),
+    );
+  }
+
+  private async chapterHasContent(path: string): Promise<boolean> {
+    const content = await this.readChapterFile(path);
+    return content !== null && content.trim().length > 0;
   }
 
   private async readChapterFile(path: string): Promise<string | null> {

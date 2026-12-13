@@ -536,15 +536,18 @@ test('cancel keeps the chapters already on disk and resumes at the next one', as
   const chapterOne = transport.files.get('chapters/ch-01.md');
   const workAfterCancel = JSON.parse(transport.files.get('work.json'));
   assert.equal(workAfterCancel.chapters[0].status, 'done');
-  assert.equal(workAfterCancel.chapters[1].status, 'failed');
+  // T820: this fake lets the in-flight turn finish after `abort` (取消晚到手). The
+  // chapter therefore lands, and the content — not `abort()`'s boolean — decides
+  // that it is `done`. Marking it `failed` is what made the next run rewrite it.
+  assert.equal(workAfterCancel.chapters[1].status, 'done');
+  assert.equal(runner.snapshot.chapters[1].status, 'done');
 
-  // Resuming starts at chapter 2 and never rewrites chapter 1.
+  // Resuming starts at chapter 3 and never rewrites chapter 2.
   transport.__state.onPrompt = null;
   const resumed = await runner.start();
   assert.equal(resumed.ok, true);
-  assert.equal(transport.prompts.length, 4, 'only chapter 2 and 3 are prompted again');
-  assert.equal(chapterIndex(transport.prompts[2]), 2);
-  assert.equal(chapterIndex(transport.prompts[3]), 3);
+  assert.equal(transport.prompts.length, 3, 'only chapter 3 is prompted again');
+  assert.equal(chapterIndex(transport.prompts[2]), 3);
   assert.equal(transport.files.get('chapters/ch-01.md'), chapterOne, 'chapter 1 untouched');
   assert.equal(runner.snapshot.phase, 'done');
 });
@@ -631,7 +634,9 @@ test('the daemon transport maps the work directory, waits for the turn and reads
     if (method === 'POST' && pathname.endsWith('/prompt')) return { message_id: 'msg_1' };
     if (method === 'GET' && pathname.includes('/snapshot')) {
       snapshotReads += 1;
-      const running = snapshotReads === 1;
+      // Read 1 is the assistant baseline `prompt` takes before sending; reads 2
+      // and 3 are the two polls below (running → idle).
+      const running = snapshotReads <= 2;
       return {
         session: { id: 'ses_book', status: running ? 'running' : 'idle' },
         messages: [
@@ -697,10 +702,84 @@ test('the daemon transport maps the work directory, waits for the turn and reads
 
   snapshotReads = 0;
   await transport.prompt({ sessionId: 'ses_book', text: '[[nini:chapter:1]]' });
-  assert.equal(snapshotReads, 2, 'one poll while running, one that sees it idle');
+  assert.equal(
+    snapshotReads,
+    3,
+    'one baseline read before sending, one poll while running, one that sees it idle',
+  );
 
   const tokens = await transport.tokens({ sessionId: 'ses_book' });
   assert.deepEqual(tokens, { input: 1500, output: 300, reasoning: 30 });
+});
+
+/* ── T820: an old daemon without `message_id` ─────────────────────────────── */
+
+function oldDaemonRequest(state) {
+  return async (method, pathname) => {
+    if (method === 'GET' && pathname.includes('/snapshot')) {
+      state.reads += 1;
+      // The assistant count is only read once (the baseline); after the prompt
+      // the very next poll already carries the reply — a fast turn.
+      const replied = state.replies && state.reads > 1;
+      return {
+        session: { id: 'ses_old', status: 'idle' },
+        messages: replied
+          ? [{ id: 'm2', role: 'assistant', parts: [{ id: 'p1', type: 'text', text: '写好了。' }] }]
+          : [],
+      };
+    }
+    if (method === 'POST' && pathname.endsWith('/prompt')) return state.promptAnswer; // no message_id
+    if (method === 'POST' && pathname.endsWith('/abort')) {
+      state.aborts += 1;
+      return { ok: true, aborted: false };
+    }
+    throw new Error(`unexpected ${method} ${pathname}`);
+  };
+}
+
+test('a fast turn on a daemon that sends no message_id completes without waiting', async () => {
+  const state = { reads: 0, aborts: 0, replies: true, promptAnswer: {} };
+  let t = 0;
+  const transport = transportModule.createDaemonTransport({
+    request: oldDaemonRequest(state),
+    workspace: '/ws',
+    slug: 'book',
+    now: () => t,
+    sleep: async (ms) => {
+      t += ms;
+    },
+  });
+
+  await transport.prompt({ sessionId: 'ses_old', text: '[[nini:chapter:1]]' });
+
+  assert.equal(t, 0, 'a finished turn costs no polling interval');
+  assert.equal(state.reads, 2, 'one baseline read before sending + one poll that sees the reply');
+  assert.equal(state.aborts, 0, 'a finished turn is never aborted');
+});
+
+test('a daemon that sends no message_id and never runs the turn fails inside 120 s', async () => {
+  const state = { reads: 0, aborts: 0, replies: false, promptAnswer: {} };
+  let t = 0;
+  const transport = transportModule.createDaemonTransport({
+    request: oldDaemonRequest(state),
+    workspace: '/ws',
+    slug: 'book',
+    now: () => t,
+    sleep: async (ms) => {
+      t += ms;
+    },
+  });
+
+  await assert.rejects(
+    transport.prompt({ sessionId: 'ses_old', text: '[[nini:chapter:1]]' }),
+    (error) => {
+      assert.match(error.message, /no_message_id/);
+      assert.match(error.message, /120000 ms/);
+      return true;
+    },
+  );
+  assert.equal(state.aborts, 1, 'the stuck turn is aborted');
+  assert.ok(t <= 120_500, `gave up at ${t} ms, not at the 15 minute ceiling`);
 });
 
 test('missing capability bits degrade instead of pretending', async () => {
@@ -745,7 +824,11 @@ test('missing capability bits degrade instead of pretending', async () => {
 test('export degrades to copy + paths, and never claims it was published', async () => {
   // T821 added the zip path (see `export.test.mjs`); this test keeps pinning the
   // degradation copy that an old binary / old daemon still shows.
-  assert.equal(exportModule.SHARING_AVAILABLE, undefined, 'the constant is gone — the gate decides');
+  assert.equal(
+    exportModule.SHARING_AVAILABLE,
+    undefined,
+    'the constant is gone — the gate decides',
+  );
   assert.equal(exportModule.exportAction({ sharing: false }).mode, 'copy');
   assert.equal(exportModule.exportAction({ sharing: true }).mode, 'share');
 
