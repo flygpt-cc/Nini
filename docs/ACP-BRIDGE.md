@@ -895,14 +895,14 @@ session/load 期间的通知        → 168 条 session/update 在 result 之前
 
 结论：历史**只**通过 `session/update` 重放，result 里没有 history；重放在 result 之前
 基本完成（尾部可能跟一条 `available_commands_update`，与历史无关）。所以桥接器以
-**`session/load` 的 result 作为「重放结束」标记**，重放期间收到的帧直接落库，
+**`session/load` 的 result 作为「重放结束」标记**，重放期间收到的帧直接进内存缓存，
 对 result 之后迟到的历史帧不补偿（opencode 实测只迟到一条可忽略的 commands 通知）。
 
 同一台机器上通过桥接器实测「首次打开 → 翻页 → 重启再打开」（旧版把 transcript 落进
 `transcripts.db`；现在只进内存，同样的「首次打开」耗时就是下面的 session/load 列）：
 
 ```
- 会话（本机 opencode 历史）        消息数   首次打开（session/load + 落库）   库大小
+ 会话（本机 opencode 历史）        消息数   首次打开（旧版：session/load + 落库）   库大小
  隔离 ACP 自有会话                   74           461 ms                  ~0.5 MB/8 会话合计
  Nini 远程控制三端架构             3382          1214 ms
  更新最新代码                      1207           487 ms

@@ -1,15 +1,18 @@
 """The first prompt after a restart must load the ACP session first.
 
-ACP sessions live in the **agent process's** memory. ``transcripts.db`` is ours,
-so the read path answers ``local`` after a restart and nothing ever told the new
-agent process about the id — ``session/prompt`` then answered
+ACP sessions live in the **agent process's** memory while the transcript lives in
+this bridge process's **in-memory** cache (``history.py``): the two can disagree.
+An id the bridge still holds messages for is unknown to a restarted agent, and
+the read path answered ``loaded`` / ``local`` from the cache without ever telling
+the new agent process about the id — ``session/prompt`` then answered
 ``-32602 Invalid params: session not found`` and the user saw
 ``acp_error: Invalid params: session not found: ses_…`` on their first message.
 
 ``prompt`` therefore calls ``_ensure_acp_loaded`` first: one ``session/load`` per
-agent process, with a **null recorder** (the rows are already in sqlite, so a
-replay must not duplicate them or re-emit ``message.created``), and a typed
-``session_missing`` when the agent really does not know the id.
+agent process, with a **null recorder** (the cache is filled by the read path, so
+a replay must not add a second copy of the messages or re-emit
+``message.created``), and a typed ``session_missing`` when the agent really does
+not know the id.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ def _since_last_initialize(methods: list[str]) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# The reported bug: bridge restarted, transcript on disk, session only in sqlite
+# The reported bug: bridge restarted, transcript cached, session only in the agent
 # ---------------------------------------------------------------------------
 
 
@@ -154,7 +157,7 @@ async def test_the_prompt_path_load_records_nothing(tmp_path: Path, fake) -> Non
         assert bridge.history.count_messages(session_id) == before
         assert "message.created" not in harness.event_types(start)
         # ... and it did not claim the transcript was replayed for the read path:
-        # a later `messages.list` still pages straight out of sqlite.
+        # a later `messages.list` still pages straight out of the cache.
         assert bridge.history.is_loaded(session_id) is False
         replayed = [
             row
