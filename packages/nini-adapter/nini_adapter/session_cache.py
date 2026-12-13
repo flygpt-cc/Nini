@@ -38,7 +38,12 @@ it does **not** keep the session alive. A corrupt or unreadable file is ignored
 with a warning: a cache must never keep the daemon from booting.
 
 Storage is one JSON file, written atomically (``tmp`` + ``os.replace``) with
-mode ``0600`` (a user title is user content)::
+mode ``0600`` (a user title is user content). **That file may have two live
+writers inside one daemon** (T1038): the router's cache in multi-adapter mode and
+a bare ``RemoteRuntime``'s ``owners_path`` store in single-adapter mode both point
+at ``agent_sessions.json``. Every write is therefore a *merge* over a fresh read
+of the file, never a snapshot of one instance's map — see
+:meth:`SessionMetaCache.flush`::
 
     {"version": 2,
      "sessions": {
@@ -59,6 +64,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -123,6 +129,23 @@ class _Unset:
 
 _UNSET = _Unset()
 
+_WRITER_LOCK = threading.Lock()
+_PATH_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _path_lock(path: Path) -> threading.Lock:
+    """One lock per metadata file, so a read-merge-write cannot interleave.
+
+    Two instances over one file are the *supported* arrangement since T1038, and
+    a merge only holds if no other writer slips between the read and the write.
+    In-process only: the daemon is one process per ``$NINI_HOME``, and the write
+    itself is still atomic (``tmp`` + ``os.replace``), so a second *process*
+    sharing a home degrades to last-writer-wins rather than a torn file.
+    """
+    key = os.path.abspath(str(path))
+    with _WRITER_LOCK:
+        return _PATH_LOCKS.setdefault(key, threading.Lock())
+
 
 @dataclass(frozen=True)
 class SessionMeta:
@@ -179,14 +202,28 @@ class SessionMeta:
 
 
 class SessionMetaCache:
-    """``session id → UI metadata``, optionally persisted as one JSON file."""
+    """``session id → UI metadata``, optionally persisted as one JSON file.
+
+    The file can have **two live writers in one daemon** (T1038): the router's
+    cache in multi-adapter mode and a ``RemoteRuntime`` wired with ``owners_path``
+    in single-adapter mode point at the same ``agent_sessions.json``. Nothing here
+    requires an instance to be the file's only owner: each write replays this
+    instance's own changes over a fresh read instead of publishing its whole
+    map (:meth:`flush`), so the arrangement is safe instead of silently lossy.
+    """
 
     def __init__(self, path: str | Path | None = None, *, limit: int = LIMIT) -> None:
         self.path = Path(path).expanduser() if path is not None else None
         self.limit = max(int(limit), 1)
         self._rows: dict[str, SessionMeta] = {}
-        #: Last payload written, so a repeated no-op write costs no disk I/O.
-        self._written: str | None = None
+        #: Rows this instance changed since its last flush: ``id → row`` to write,
+        #: or ``None`` to delete. The journal is what makes a write a *merge* —
+        #: replaying it over a fresh read cannot publish a stale snapshot, and a
+        #: recorded delete still deletes (so a merge never resurrects a row).
+        self._dirty: dict[str, SessionMeta | None] = {}
+        #: The file was read in an old shape: the next flush rewrites it even
+        #: when no row changed.
+        self._needs_rewrite = False
         if self.path is not None:
             self._load()
 
@@ -247,6 +284,7 @@ class SessionMetaCache:
         if meta is None:
             self._rows.pop(session_id, None)  # re-insert to mark it most recent
             self._rows[session_id] = SessionMeta(id=session_id, agent=agent)
+            self._dirty[session_id] = self._rows[session_id]
             changed = True
         elif agent and meta.agent != agent:
             self._replace(meta, agent=agent)
@@ -341,16 +379,61 @@ class SessionMetaCache:
         self.flush()
 
     def drop(self, session_id: str) -> None:
-        if self._rows.pop(session_id, None) is not None:
+        """Forget one row — **on disk too**, even if this instance never saw it.
+
+        A delete is journaled (``id → None``) rather than inferred from what is in
+        memory, so deleting a row another writer added after our ``_load()`` still
+        lands, and a later merge cannot resurrect it (T1038).
+        """
+        had = self._rows.pop(session_id, None) is not None
+        if had or self.path is not None:
+            self._dirty[session_id] = None
             self.flush()
 
     def flush(self) -> None:
-        """Write the file if it changed (atomic tmp + replace, mode ``0600``)."""
+        """Publish this instance's changes as a **merge** over the file (T1038).
+
+        ``agent_sessions.json`` has more than one legitimate writer in a single
+        daemon: the router keeps pin/title/model/owner there (multi-adapter
+        mode), and a bare ``RemoteRuntime`` wired with ``owners_path`` keeps guest
+        owners there (single-adapter mode, T1007). Publishing ``self._rows`` would
+        rewrite the whole file from the snapshot taken at ``_load()``, so the
+        instance that flushed last erased the other's rows — with no error, and a
+        lost ``owner_code_id`` is a guest silently losing their own session
+        (fail-closed: they stop seeing it, and nothing says why).
+
+        So a write is a merge, not a snapshot: take the journal (:attr:`_dirty`),
+        read the file as it is **now**, replay only this instance's changes over
+        it, and write the union atomically. Rows this instance never touched
+        survive byte for byte (``owner_since`` included, T1040), and a row it
+        deleted stays deleted because the delete is in the journal too.
+        """
         if self.path is None:
             return
-        payload = self._payload()
-        if payload == self._written:
-            return
+        if not self._dirty and not self._needs_rewrite:
+            return  # nothing changed here: no read, no write
+        with _path_lock(self.path):
+            fresh, _version, on_disk = self._read_file()
+            pending = dict(self._dirty)
+            merged = self._merge(fresh, pending)
+            payload = _render(merged)
+            if payload != on_disk:  # a hand-edited/absent file is normalised too
+                self._write(payload)
+            self._rows = merged
+            self._needs_rewrite = False
+            # Entries another thread added while we were writing stay pending.
+            for session_id, meta in pending.items():
+                if self._dirty.get(session_id, _UNSET) is meta:
+                    self._dirty.pop(session_id, None)
+            for session_id, meta in self._dirty.items():
+                self._rows.pop(session_id, None)
+                if meta is not None:
+                    self._rows[session_id] = meta
+
+    # ------------------------------------------------------------ internals
+    def _write(self, payload: str) -> None:
+        """Atomic write (``tmp`` + ``os.replace``), mode ``0600``."""
+        assert self.path is not None
         tmp = self.path.with_name(self.path.name + ".tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -359,11 +442,43 @@ class SessionMetaCache:
                 handle.write(payload)
             os.chmod(tmp, 0o600)  # a pre-existing tmp must not keep looser bits
             os.replace(tmp, self.path)  # atomic: a crash never leaves half a file
-            self._written = payload
         except Exception as exc:  # pragma: no cover - disk full / read-only home
             log.warning("could not persist session metadata to %s: %s", self.path, exc)
 
-    # ------------------------------------------------------------ internals
+    def _merge(
+        self,
+        fresh: Mapping[str, SessionMeta],
+        pending: Mapping[str, SessionMeta | None],
+    ) -> dict[str, SessionMeta]:
+        """The file's rows ∪ this instance's journal, with the budget applied.
+
+        This is the whole T1038 fix: the base is what is on disk *now*, not what
+        this cache loaded, so two writers no longer overwrite each other. The
+        budget (and therefore the "owner rows are never evicted" rule, T845) is
+        applied to the union, so a row another writer added cannot push an owner
+        row out either.
+        """
+        merged = dict(fresh)
+        deleted: set[str] = set()
+        for session_id, meta in pending.items():
+            merged.pop(session_id, None)
+            if meta is None:
+                deleted.add(session_id)
+            else:
+                merged[session_id] = meta  # an update is "most recently written"
+        evicted = _drop_evictable(merged, self.limit)
+        # The one thing a write may never do: drop a row it did not delete. A
+        # whole-file write from a stale snapshot lands here (T1038) and is
+        # refused instead of silently taking a guest's owner (or a pin) away.
+        lost = set(fresh) - set(merged) - deleted - evicted
+        if lost:  # pragma: no cover - defensive: merge cannot lose a row
+            raise RuntimeError(
+                f"refusing to write {self.path}: row(s) {sorted(lost)} are on disk and "
+                "this cache did not delete them; publishing a snapshot from a stale "
+                "in-memory map is the T1038 lost-update bug"
+            )
+        return merged
+
     def _replace(self, meta: SessionMeta, **changes: Any) -> SessionMeta:
         """Update one row and move it to the end (most recently written)."""
         values = {
@@ -379,59 +494,60 @@ class SessionMetaCache:
         updated = SessionMeta(**values)
         self._rows.pop(updated.id, None)
         self._rows[updated.id] = updated
+        self._dirty[updated.id] = updated
         return updated
 
-    def _payload(self) -> str:
-        return json.dumps(
-            {
-                "version": FORMAT_VERSION,
-                "sessions": {session_id: meta.to_row() for session_id, meta in self._rows.items()},
-            },
-            ensure_ascii=False,
-            indent=2,
-            sort_keys=False,
-        )
-
     def _trim(self) -> int:
-        """Drop the oldest evictable rows beyond :attr:`limit`.
+        """Drop the oldest evictable rows beyond :attr:`limit`, journal included.
 
-        Pinned rows always stay, and so do **owner rows** (T845): an evicted
-        ``owner_code_id`` would take a guest's session away from them with no
-        way to recover it (the agent never knew who asked), so an access-control
-        fact is not subject to the recent-history budget.
+        See :func:`_drop_evictable` for why pinned and owner rows are exempt.
         """
-        evictable = [
-            sid
-            for sid, meta in self._rows.items()
-            if meta.pinned_at is None and meta.owner_code_id is None
-        ]
-        excess = len(evictable) - self.limit
-        if excess <= 0:
-            return 0
-        for session_id in evictable[:excess]:
-            self._rows.pop(session_id, None)
-        return excess
+        dropped = _drop_evictable(self._rows, self.limit)
+        for session_id in dropped:
+            self._dirty[session_id] = None
+        return len(dropped)
 
     def _load(self) -> None:
         assert self.path is not None
+        rows, version, _text = self._read_file()
+        self._rows = rows
+        # A legacy file has extra keys and no guarantee about recency; the next
+        # write rewrites it in the current shape (the merge keeps every row).
+        self._needs_rewrite = version is not None and version != FORMAT_VERSION
+        self._trim()
+
+    def _read_file(self) -> tuple[dict[str, SessionMeta], Any, str | None]:
+        """*The file as it is right now*: rows, format version, raw text.
+
+        A missing, corrupt or unknown-shaped file reads as "no rows" with a
+        warning — a cache must never keep the daemon from booting, and a later
+        write still publishes the fact this instance holds.
+        """
+        assert self.path is not None
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            text = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return
+            return {}, None, None
         except Exception as exc:  # a corrupt cache must not stop the daemon booting
             log.warning("ignoring unreadable session cache %s: %s", self.path, exc)
-            return
+            return {}, None, None
+        try:
+            raw = json.loads(text)
+        except Exception as exc:
+            log.warning("ignoring unreadable session cache %s: %s", self.path, exc)
+            return {}, None, None
         if not isinstance(raw, Mapping):
             log.warning("ignoring session cache %s with an unknown shape", self.path)
-            return
+            return {}, None, text
         version = raw.get("version")
         if version not in (FORMAT_VERSION, LEGACY_FORMAT_VERSION):
             log.warning("ignoring session cache %s with an unknown version %r", self.path, version)
-            return
+            return {}, version, text
         sessions = raw.get("sessions")
         if not isinstance(sessions, Mapping):
             log.warning("ignoring session cache %s with no `sessions` map", self.path)
-            return
+            return {}, version, text
+        rows: dict[str, SessionMeta] = {}
         skipped = 0
         for key, value in sessions.items():
             if not isinstance(key, str) or not isinstance(value, Mapping):
@@ -444,14 +560,45 @@ class SessionMetaCache:
             if meta is None or meta.id != key:
                 skipped += 1
                 continue
-            self._rows[meta.id] = meta
+            rows[meta.id] = meta
         if skipped:
             log.warning("ignored %d malformed session metadata row(s) in %s", skipped, self.path)
-        # A legacy file has extra keys and no guarantee about recency; mark the
-        # file stale so the next flush rewrites it in the current shape.
-        self._written = None if version == LEGACY_FORMAT_VERSION else self._payload()
-        if self._trim():
-            self._written = None
+        return rows, version, text
+
+
+def _drop_evictable(rows: dict[str, SessionMeta], limit: int) -> set[str]:
+    """Drop the oldest evictable rows beyond *limit*; return the ids dropped.
+
+    Pinned rows always stay, and so do **owner rows** (T845): an evicted
+    ``owner_code_id`` would take a guest's session away from them with no way to
+    recover it (the agent never knew who asked), so an access-control fact is not
+    subject to the recent-history budget.
+    """
+    evictable = [
+        session_id
+        for session_id, meta in rows.items()
+        if meta.pinned_at is None and meta.owner_code_id is None
+    ]
+    excess = len(evictable) - limit
+    if excess <= 0:
+        return set()
+    dropped = set(evictable[:excess])
+    for session_id in dropped:
+        rows.pop(session_id, None)
+    return dropped
+
+
+def _render(rows: Mapping[str, SessionMeta]) -> str:
+    """The one serializer: a map of rows into the on-disk payload."""
+    return json.dumps(
+        {
+            "version": FORMAT_VERSION,
+            "sessions": {session_id: meta.to_row() for session_id, meta in rows.items()},
+        },
+        ensure_ascii=False,
+        indent=2,
+        sort_keys=False,
+    )
 
 
 #: Backwards-compatible name: the class no longer stores list *rows*, only UI
