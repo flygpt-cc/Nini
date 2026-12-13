@@ -280,6 +280,37 @@ export const MESSAGES: Record<string, Entry> = {
   },
   'settings.pairing.unknown': { zh: '操作失败，请重试', en: 'Failed; try again' },
   'settings.pairing.failed': { zh: '服务没有返回配对码', en: 'The service returned no pairing code' },
+  // T826 — 「让别人连这台」：二维码 + 明文码 + 倒计时，10 分钟、一码一用。
+  // 文案必须说清三件事，否则用户会把一次性当作永久：①只有这一次能看见；
+  // ②10 分钟后这张码失效；③它等于这台机器的完全访问权（§49.1）。
+  'settings.pairing.showQr': { zh: '让别人连这台', en: 'Let someone connect' },
+  'settings.pairing.showQrHint': {
+    zh: '生成一张 10 分钟、只能用一次的新码，并在另一台手机上扫码直连。',
+    en: 'Create a code for 10 minutes, single use, and connect the other phone by scanning it.',
+  },
+  'settings.pairing.qrTitle': { zh: '用另一台手机扫这个码', en: 'Scan this with the other phone' },
+  'settings.pairing.qrCountdown': { zh: '还有 {time} 失效', en: 'Expires in {time}' },
+  'settings.pairing.qrExpired': {
+    zh: '这张码已过期，不能再用于连接。',
+    en: 'This code has expired and can no longer connect.',
+  },
+  'settings.pairing.qrAgain': { zh: '再生成一张', en: 'Create another' },
+  'settings.pairing.qrSingleUse': {
+    zh: '一码一用：连上之后这张码立刻作废，扫第二台会失败。',
+    en: 'Single use: the code dies the moment it is used, so a second phone cannot reuse it.',
+  },
+  'settings.pairing.qrNoRelay': {
+    zh: '这台机器没有可用的中继地址，无法生成二维码；请在上面直接生成配对码手输。',
+    en: 'This machine has no relay address to put in a QR code; create a code above and type it instead.',
+  },
+  'settings.pairing.qrNoMachine': {
+    zh: '服务没有返回机器标识，二维码会缺少目标信息；请改用上面的明文码。',
+    en: 'The service returned no machine id, so a QR would not name its target; use the plaintext code above instead.',
+  },
+  'settings.pairing.qrNoCode': {
+    zh: '服务没有返回明文码，无法生成二维码。',
+    en: 'The service returned no plaintext code, so there is nothing to encode.',
+  },
   // T757 — 关于：这一行回答「装的是哪一次的包」。它和 daemon 版本（hello.version，
   // 另一端软件的版本）必须分行显示，不能合成一个数字。
   'settings.about.title': { zh: '关于', en: 'About' },
@@ -2089,6 +2120,76 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.confirm.codeBurned': {
     zh: '这台机器已经确认过了，但配对码在连接时失效了——它可能是一码一用（刚才的确认已经用掉），也可能刚好过期。在电脑上重新生成一个再试。',
     en: 'This machine was confirmed, but the code stopped working when connecting — it may be a single-use code (the confirmation step spent it) or it expired. Generate a new one on the computer and try again.',
+  },
+  // T826 — 一键配对：B 端扫码。三个承诺写在文案里：
+  //   ①扫到的是「这台机器」而不是一段任意链接（v=1 校验）；
+  //   ②扫完直接连，不做确认探测（码是一码一用，探测会把它用掉）；
+  //   ③相机被拒绝也还能手输。
+  'mobile.scan.entry': { zh: '扫码配对', en: 'Scan a code' },
+  'mobile.scan.hint': {
+    zh: '把另一台手机上的配对二维码对准取景框',
+    en: 'Point the pairing QR code on the other phone at the frame',
+  },
+  'mobile.scan.starting': { zh: '正在启动相机…', en: 'Starting the camera…' },
+  'mobile.scan.deniedTitle': { zh: '无法使用相机', en: 'Camera unavailable' },
+  'mobile.scan.deniedBody': {
+    zh: '相机权限被拒绝，无法扫码。你可以在系统设置里打开相机权限，或者直接输入配对码。',
+    en: 'Camera access is denied, so scanning is unavailable. You can allow the camera in system settings, or type the pairing code instead.',
+  },
+  'mobile.scan.grant': { zh: '允许使用相机', en: 'Allow camera' },
+  'mobile.scan.typeInstead': { zh: '改为手动输入配对码', en: 'Type the code instead' },
+  // 扫码路径的码是「一码一用」，手输会先用掉它（确认探测会消耗一次）。这句话
+  // 放在手输框下面，避免用户把「扫码码抄下来手输」当成等价路径。
+  'mobile.scan.manualNote': {
+    zh: '扫码得到的那张码是一次性的：手输会先用掉它，请直接扫。要手输，请让主机在「配对」里生成通用配对码。',
+    en: 'The code behind a QR is single-use: typing it spends it in the confirmation probe, so scan it instead. To type one, have the host create a regular pairing code.',
+  },
+  'mobile.scan.connecting': {
+    zh: '正在连接 {machine}…',
+    en: 'Connecting to {machine}…',
+  },
+  'mobile.scan.notUsable': { zh: '这张码不能用', en: 'This code cannot be used' },
+  'mobile.scan.notPair': {
+    zh: '这不是 Nini 的配对二维码。',
+    en: 'That is not a Nini pairing code.',
+  },
+  'mobile.scan.unsupportedVersion': {
+    zh: '这张二维码来自更新的版本（v{version}），当前 App 不支持。请先升级 App。',
+    en: 'This code comes from a newer version (v{version}), which this app does not support. Update the app first.',
+  },
+  'mobile.scan.missingRelay': {
+    zh: '二维码里没有中继地址。在电脑上重新生成一张。',
+    en: 'The code carries no relay address. Create a new one on the computer.',
+  },
+  'mobile.scan.badRelay': {
+    zh: '二维码里的中继地址不合法。在电脑上重新生成一张。',
+    en: 'The relay address in the code is not valid. Create a new one on the computer.',
+  },
+  'mobile.scan.missingCode': {
+    zh: '二维码里没有配对码。在电脑上重新生成一张。',
+    en: 'The code carries no pairing code. Create a new one on the computer.',
+  },
+  'mobile.scan.badCode': {
+    zh: '二维码里的配对码格式不对（可能是旧的 6 位码或已损坏）。改为手动输入试试。',
+    en: 'The pairing code inside is malformed (it may be an old 6-digit code or damaged). Try typing it instead.',
+  },
+  'mobile.scan.missingMachine': {
+    zh: '二维码里没有机器标识。在电脑上重新生成一张。',
+    en: 'The code carries no machine id. Create a new one on the computer.',
+  },
+  // T826 — 访客区空态：主机还没给这个访客开会话区，App 不能替他建一个。
+  'mobile.visitor.empty.title': { zh: '主机还没给你开会话区', en: 'The host has not opened a conversation yet' },
+  'mobile.visitor.empty.body': {
+    zh: '这台机器的「访客区」还没有会话。请让主机在电脑上打开访客区（或在里面新建一个会话），然后下拉刷新。',
+    en: 'This machine’s visitor area has no conversation yet. Ask the host to open it (or create one there) on the computer, then pull to refresh.',
+  },
+  'mobile.visitor.echoHint': {
+    zh: '这条会话使用回声引擎：消息会保存下来，但不会有模型回复。需要主机在这台机器上开启模型回复。',
+    en: 'This conversation uses the echo engine: messages are stored, but no model replies. The host needs to enable model replies on this machine.',
+  },
+  'mobile.visitor.echoSent': {
+    zh: '消息已送出，主机需要开启模型回复。',
+    en: 'Message sent. The host needs to enable model replies.',
   },
   'mobile.addressbook.title': {
     zh: '已配对的机器',

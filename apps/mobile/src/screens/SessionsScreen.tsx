@@ -31,6 +31,12 @@ export interface SessionsScreenProps {
   /** iPad `⌘K` chip; the phone toolbar only carries the new-session action. */
   onOpenPalette?(): void;
   paletteLabel?: string;
+  /**
+   * T826 — the guest's visitor area is empty. The empty state then says *why*
+   * (「主机还没给你开会话区」) instead of the generic "no conversations yet":
+   * a guest cannot create one, so the generic copy would offer a dead end.
+   */
+  guestEmpty?: boolean;
 }
 
 /**
@@ -50,6 +56,7 @@ export function SessionsScreen({
   onNewSession,
   onOpenPalette,
   paletteLabel,
+  guestEmpty = false,
 }: SessionsScreenProps) {
   const styles = useThemedStyles(makeStyles);
   const {
@@ -153,7 +160,10 @@ export function SessionsScreen({
     [onOpenSession, state.sessions],
   );
 
-  const empty = sessionEmptyCopy(writable);
+  // T826: a visitor's empty area is the host's answer, not a first-run state.
+  const empty = guestEmpty
+    ? { title: t('mobile.visitor.empty.title'), body: t('mobile.visitor.empty.body') }
+    : sessionEmptyCopy(writable);
   // ADR-0006: the chip (and the sheet) exist only on a multi-agent daemon.
   const multi = isMultiAgent(capabilities) && (agents?.items.length ?? 0) > 0;
   // The chip mirrors the **session-list scope** (`?agent=`), not a separate

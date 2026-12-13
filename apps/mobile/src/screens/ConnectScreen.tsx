@@ -20,6 +20,8 @@ import { serviceUrlProblem } from '../api/network-policy';
 import { PairingList } from '../components/PairingList';
 import { PairingSheet } from '../components/PairingSheet';
 import { t } from '../i18n';
+import type { PairPayload } from '../pairings/link';
+import { PairScanner } from '../pairings/PairScanner';
 import {
   hydratePairings,
   removePairing,
@@ -117,6 +119,25 @@ export function ConnectScreen({
   const [pairingTargetId, setPairingTargetId] = useState<string | null>(null);
   const [managePairing, setManagePairing] = useState<Pairing | null>(null);
   const pairingTarget = pairingById(pairingState.pairings, pairingTargetId);
+
+  /**
+   * T826 — the QR path.
+   *
+   * `scanOpen` is the viewfinder, `scanning` marks the dial that follows it, and
+   * `scanMachine` is the machine id the payload named (shown while dialling).
+   * The scanned link is connected **directly**, without the S2b probe:
+   *
+   *   - the code A mints for a QR is `single_use` (`present.ts`), so a probe
+   *     would spend it and the real dial would fail as a "burned" code — the
+   *     exact failure `mobile.confirm.codeBurned` exists to explain;
+   *   - the confirm card exists to say *which machine* a code opens, and a QR
+   *     already carries that: A painted it, B pointed the camera at it. The
+   *     machine id is shown in the busy line while the dial runs.
+   */
+  const [scanOpen, setScanOpen] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  /** Machine id from the scanned payload — shown while the dial runs. */
+  const [scanMachine, setScanMachine] = useState('');
 
   useEffect(() => {
     void hydratePairings();
@@ -307,6 +328,30 @@ export function ConnectScreen({
     }
   };
 
+  /**
+   * T826 — dial what the camera read.
+   *
+   * No probe (`probePeer`) and no confirm card: see `scanOpen` above. The
+   * payload is already validated (`scan.ts` → `link.ts`); a failure here is a
+   * transport failure or a dead code, and the copy says which.
+   */
+  const connectScanned = async (payload: PairPayload) => {
+    setScanOpen(false);
+    setError(null);
+    setScanMachine(payload.machineId);
+    setBusy(true);
+    setScanning(true);
+    try {
+      await connect({ mode: 'relay', relayUrl: payload.relayUrl, code: payload.code });
+      onConnected();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setScanning(false);
+      setBusy(false);
+    }
+  };
+
   const startDemo = async () => {
     setError(null);
     setBusy(true);
@@ -482,6 +527,26 @@ export function ConnectScreen({
             </>
           ) : (
             <>
+              {/* T826 — 一键配对：扫码。放在地址簿与手输之前，因为它是主路径；
+                  相机不可用时下面这段手输仍然有效（兜底，不是降级）。 */}
+              <Pressable
+                onPress={() => {
+                  setError(null);
+                  setScanOpen(true);
+                }}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityHint={t('mobile.scan.hint')}
+                style={({ pressed }) => [
+                  styles.scanButton,
+                  busy ? styles.buttonBusy : null,
+                  pressed ? styles.buttonPressed : null,
+                ]}
+                testID="connect-scan"
+              >
+                <Text style={styles.buttonText}>{t('mobile.scan.entry')}</Text>
+              </Pressable>
+
               <PairingList
                 pairings={pairingState.pairings}
                 activeId={pairingState.activeId}
@@ -552,6 +617,10 @@ export function ConnectScreen({
                 ]}
               />
               <Text style={styles.hint}>{t('mobile.field.codeHint')}</Text>
+              {/* T826 — 扫码用的是一码一用的码；手输会让确认探测把它用掉。 */}
+              <Text style={styles.notice} testID="connect-scan-note">
+                {t('mobile.scan.manualNote')}
+              </Text>
               <Text style={styles.notice}>{t('mobile.notice.relay')}</Text>
             </>
           )}
@@ -577,7 +646,11 @@ export function ConnectScreen({
           {/* Relay mode dials before it asks: naming the wait keeps the spinner
               from reading as "stuck". Direct/demo connect in one step. */}
           {busy && mode === 'relay' ? (
-            <Text style={styles.hint}>{t('mobile.confirm.probing')}</Text>
+            <Text style={styles.hint}>
+              {scanning
+                ? t('mobile.scan.connecting', { machine: scanMachine })
+                : t('mobile.confirm.probing')}
+            </Text>
           ) : null}
 
           {reconnectTarget ? (
@@ -629,6 +702,22 @@ export function ConnectScreen({
         onUpdateCode={beginUpdate}
         onDelete={() => {
           if (managePairing) removePairing(managePairing.id);
+        }}
+      />
+
+      {/* T826 — 取景框。分类、去重、只连一次都在 `pairings/scan.ts`（纯函数，
+          有测试）；这里只做「相机 → 回调 → 连接」的接线。 */}
+      <PairScanner
+        visible={scanOpen}
+        onClose={() => setScanOpen(false)}
+        onPaired={(payload) => void connectScanned(payload)}
+        onError={(message) => {
+          setScanOpen(false);
+          setError(message);
+        }}
+        onManual={() => {
+          setScanOpen(false);
+          setTimeout(() => codeRef.current?.focus(), 150);
         }}
       />
     </View>
@@ -897,6 +986,14 @@ const makeStyles = (colors: Palette) =>
     fontSize: 14,
     fontWeight: '700',
     color: colors.text,
+  },
+  /* T826 — 扫码入口：和「连接」同高同形，但排在地址簿上面，因为它是主路径。 */
+  scanButton: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 13,
+    borderRadius: radius.md,
+    backgroundColor: colors.primary,
   },
   footer: {
     textAlign: 'center',

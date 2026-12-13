@@ -140,6 +140,7 @@ import { subagentSummaryOf } from '../sessions/subagents';
 import type { SubagentChild } from '../sessions/subagents';
 import { capsForAgent, hasCap, sessionAgent as agentOfSession } from '../sessions/agentCaps';
 import { sessionModelControl, sessionShowsProject } from '../sessions/engine';
+import { echoNoticeKey, hasUserMessage } from '../sessions/echo-notice';
 import { countsForSummary } from '../sessions/running';
 import { sessionProjectId } from '../sessions/projects';
 import { runSessionMove } from '../sessions/context-bar';
@@ -268,6 +269,15 @@ export function ChatScreen({
   const agentSupportsSubagents = hasCap(agentCaps, 'sessions.subagents');
   const agentSupportsModel = hasCap(agentCaps, 'sessions.model');
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
+  /**
+   * T826 — 回声引擎（访客区默认）没有模型回复。这句话不是错误提示：
+   * 主机没开模型时，消息仍会被保存下来，而空白的回复区会被误读成「断了」。
+   * `sessions/echo-notice.ts` 决定说哪一句（发之前 / 发之后）。
+   */
+  const echoNotice = useMemo(() => {
+    const key = echoNoticeKey(session?.engine, hasUserMessage(messages));
+    return key ? t(key) : null;
+  }, [session?.engine, messages]);
   /**
    * Design §6.3 (third pass): reasoning lives inside its own message again
    * (`PartRow`'s two-state block). The step map stays as data for the chips,
@@ -2123,6 +2133,15 @@ export function ChatScreen({
             disabled={!ready || running || sending}
           />
 
+          {/* T826 — 回声会话：一句常驻说明（发之前是「不会有回复」，发之后是
+              「消息已送出，主机需要开启模型回复」）。不是错误样式，也不可关闭：
+              它是这条会话的规则，不是一个偶发通知。 */}
+          {echoNotice && !readOnly ? (
+            <View style={styles.echoNotice} testID="chat-echo-notice">
+              <Text style={styles.echoNoticeText}>{echoNotice}</Text>
+            </View>
+          ) : null}
+
           {/* §28: one compact line per waiting prompt, above the composer. */}
           <QueueBar
             items={queued}
@@ -2752,6 +2771,19 @@ const makeStyles = (colors: Palette) =>
       fontSize: 10,
       lineHeight: 15,
       color: colors.faint,
+    },
+    echoNotice: {
+      marginHorizontal: spacing.md,
+      marginBottom: spacing.xs,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.md,
+      backgroundColor: colors.selected,
+    },
+    echoNoticeText: {
+      fontSize: 12,
+      lineHeight: 17,
+      color: colors.muted,
     },
     composerNotice: {
       flexDirection: 'row',
