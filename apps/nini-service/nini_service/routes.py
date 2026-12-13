@@ -1301,6 +1301,13 @@ async def info(request: Request) -> dict[str, Any]:
     # or nothing — so a client never advertises a search box against a 500 or
     # guesses the mode/threshold. T670.
     capabilities.extend(search_capabilities(runtime))
+    # T794: media generation (contract §50). The daemon advertises the bit only
+    # while at least one generator is actually usable on this host — the probe
+    # (binary + arkcli credential/resource) is cached in `state.media`, never
+    # run here, so `/api/info` stays a cheap read.
+    media = getattr(request.app.state, "media", None)
+    if media is not None and media.any_available():
+        capabilities.append("media.generate")
     # A capability must be advertised once. Several rules above append a bit the
     # base list already carries (background shell jobs are the historical case:
     # `shell.background` sits in the base list *and* the `shelljobs` guard used
