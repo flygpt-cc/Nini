@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildPackage, loadPackage } from './_build.mjs';
+import { buildPackage, loadPackage, loadPacks } from './_build.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtureDir = path.resolve(here, '..', 'fixtures');
@@ -20,6 +20,8 @@ export function loadEngine() {
   pkg.__outDir = outDir;
   return pkg;
 }
+
+export { loadPacks };
 
 export function fixture(name) {
   return JSON.parse(readFileSync(path.join(fixtureDir, name), 'utf8'));

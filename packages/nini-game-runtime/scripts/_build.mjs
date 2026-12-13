@@ -21,8 +21,13 @@ export function buildPackage() {
     tsc,
     [
       path.join(packageDir, 'src/index.ts'),
+      // The built-in packs are a second entry point (they are data, not part of
+      // the engine's public surface), so behaviour tests can load them too.
+      path.join(packageDir, 'src/packs/index.ts'),
       '--outDir',
       outDir,
+      '--rootDir',
+      path.join(packageDir, 'src'),
       '--module',
       'commonjs',
       '--moduleResolution',
@@ -45,4 +50,9 @@ export function buildPackage() {
 export function loadPackage(outDir) {
   const require = createRequire(path.join(packageDir, 'package.json'));
   return require(path.join(outDir, 'index.js'));
+}
+
+export function loadPacks(outDir) {
+  const require = createRequire(path.join(packageDir, 'package.json'));
+  return require(path.join(outDir, 'packs/index.js'));
 }
