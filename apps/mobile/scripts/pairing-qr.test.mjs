@@ -21,7 +21,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,7 +37,14 @@ const tscBin = path.join(repoRoot, 'node_modules', '.bin', 'tsc');
 // by walking up to the workspace's hoisted `node_modules` (a `/tmp` outDir
 // cannot), and the directory is git-ignored — a crashed run must not leave an
 // untracked build tree in the repo.
-const outDir = mkdtempSync(path.join(repoRoot, 'node_modules', '.cache', 'pairing-qr-'));
+//
+// The parent has to be created first: `node_modules/.cache` is not tracked and
+// `pnpm install` does not create it — only a previous `expo start`/`export`
+// does. On a clean install (CI runs `pnpm install` + `pnpm -r test` and never
+// exports) `mkdtempSync` would fail with ENOENT.
+const cacheDir = path.join(repoRoot, 'node_modules', '.cache');
+mkdirSync(cacheDir, { recursive: true });
+const outDir = mkdtempSync(path.join(cacheDir, 'pairing-qr-'));
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
 execFileSync(
