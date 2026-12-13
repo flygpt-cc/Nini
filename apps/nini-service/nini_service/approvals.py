@@ -1,0 +1,444 @@
+"""T804 — who may approve a guest's `ask` capability (contract §43.5).
+
+A paired visitor is not the machine owner, so a capability the host set to
+`ask` cannot be settled by the guest that tripped it. Before T804 an `ask` bit
+was simply a refusal with `reason:"ask"`; this module turns it into a
+**host-only approval queue**:
+
+* ``policy.approval.mode = "deny"`` — an `ask` bit is a plain refusal: no
+  ``permission.requested`` is published, nothing is queued (the pre-T804
+  behaviour, kept as an operator opt-out).
+* ``policy.approval.mode = "ask-host"`` (the shipped default) — the gate opens
+  one request, publishes ``permission.requested`` **with `host_only: true`**,
+  and refuses the guest with `reason:"ask"` plus the request id. Only the
+  machine owner may resolve it; a guest that calls ``POST /api/permissions/{id}``
+  gets ``403 host_only_approval`` and **the request stays pending**.
+* a request nobody answers within ``policy.approval.timeout_s`` settles exactly
+  like §21: ``{decision:"deny", by:"system", reason:"timeout"}``.
+
+Two invariants the rest of the daemon relies on:
+
+* **The queue never carries a credential.** A request is named by its own id;
+  the guest that opened it is identified by the pairing entry's *stable id*
+  (the same id message authors use, §44.2), never by `actor.code_id` (a
+  digest) and never by a request body.
+* **Time is injected.** ``bind_clock`` replaces the time source (the same seam
+  `MediaTokenStore` uses), so timeout tests never sleep — CI cannot flake on a
+  slow runner.
+
+The store is in memory only: an approval that does not survive the daemon is
+useless (the refused call is long gone), and §21's restart sweep owns the
+runtime's own rows.
+"""
+
+from __future__ import annotations
+
+import secrets
+import time
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from nini_service.guest_policy import is_guest
+from nini_service.models import iso
+
+MODE_DENY = "deny"
+MODE_ASK_HOST = "ask-host"
+MODES: tuple[str, ...] = (MODE_DENY, MODE_ASK_HOST)
+#: The contract's reading of `ask` is "wait for the host" (§43.2), so that is
+#: the shipped default; `deny` is the operator's opt-out.
+DEFAULT_MODE = MODE_ASK_HOST
+DEFAULT_TIMEOUT_S = 120.0
+#: How many requests the ring keeps (pending ones are never evicted).
+CAPACITY = 200
+
+
+@dataclass
+class ApprovalPolicy:
+    """`policy.approval` — the host-owned knobs behind the queue."""
+
+    mode: str = DEFAULT_MODE
+    timeout_s: float = DEFAULT_TIMEOUT_S
+
+    def __post_init__(self) -> None:
+        self.mode = str(self.mode or "").strip().lower()
+        if self.mode not in MODES:
+            self.mode = DEFAULT_MODE
+        try:
+            timeout = float(self.timeout_s)
+        except (TypeError, ValueError):
+            timeout = DEFAULT_TIMEOUT_S
+        self.timeout_s = timeout if timeout > 0 else DEFAULT_TIMEOUT_S
+
+    @property
+    def ask_host(self) -> bool:
+        return self.mode == MODE_ASK_HOST
+
+    def as_json(self) -> dict[str, Any]:
+        return {"mode": self.mode, "timeout_s": self.timeout_s}
+
+
+def requester_identity(state: Any, actor: Mapping[str, Any] | None) -> dict[str, Any]:
+    """`{id, label, channel}` for a guest, resolved from the pairing store.
+
+    The `id` is the pairing entry's stable id (never the digest). A guest whose
+    code is unknown to the store keeps `id: None` — an id nobody can join back
+    to a person is worse than none, and the event filter then fails closed.
+    """
+    code_id = (actor or {}).get("code_id") if is_guest(actor) else None
+    pairing = getattr(getattr(state, "relay", None), "pairing", None)
+    entry = pairing.entry_for(code_id) if pairing is not None and code_id else None
+    return {
+        "id": getattr(entry, "id", None) if entry is not None else None,
+        "label": getattr(entry, "label", None) if entry is not None else None,
+        "channel": (actor or {}).get("channel"),
+    }
+
+
+def session_from_path(path: str) -> str | None:
+    """The session a refused route names, if it names one.
+
+    `POST /api/sessions/{id}/prompt` → `{id}`; a route with no session (a file
+    write, a PTY) answers `None`, and its request is listed without a session
+    filter instead of being filed under a made-up id.
+    """
+    prefix = "/api/sessions/"
+    if not path.startswith(prefix):
+        return None
+    rest = path[len(prefix) :]
+    if not rest or rest.startswith(":"):
+        return None
+    candidate = rest.split("/", 1)[0]
+    return candidate or None
+
+
+@dataclass
+class HostOnlyRequest:
+    """One queued approval. `code_id` stays internal (see the module docstring)."""
+
+    id: str
+    code_id: str | None
+    session: str | None
+    capability: str
+    title: str
+    method: str | None
+    path: str | None
+    payload: dict[str, Any]
+    requested_by_id: str | None
+    requested_by_label: str | None
+    channel: str | None
+    created_at: float
+    expires_at: float
+    status: str = "pending"
+    decision: str | None = None
+    by: str | None = None
+    reason: str | None = None
+    resolved_at: float | None = None
+
+    def view(self) -> dict[str, Any]:
+        """The wire/queue shape: no digest, no request body beyond the payload."""
+        return {
+            "id": self.id,
+            "session": self.session,
+            "capability": self.capability,
+            "tool": self.capability,
+            "title": self.title,
+            "payload": dict(self.payload),
+            "host_only": True,
+            "status": self.status,
+            "decision": self.decision,
+            "by": self.by,
+            "reason": self.reason,
+            "requested_by": {
+                "id": self.requested_by_id,
+                "label": self.requested_by_label,
+                "channel": self.channel,
+            },
+            "created_at": _iso(self.created_at),
+            "expires_at": _iso(self.expires_at),
+            "resolved_at": _iso(self.resolved_at) if self.resolved_at is not None else None,
+        }
+
+    def event_data(self) -> dict[str, Any]:
+        """`permission.requested` / `.resolved` data shared by both ends."""
+        return {
+            "host_only": True,
+            "capability": self.capability,
+            "requested_by": {
+                "id": self.requested_by_id,
+                "label": self.requested_by_label,
+                "channel": self.channel,
+            },
+        }
+
+
+Publisher = Callable[[str, str | None, dict[str, Any]], Awaitable[Any]]
+AuditFn = Callable[[HostOnlyRequest, str, str], None]
+
+
+def _iso(seconds: float) -> str:
+    return iso(datetime.fromtimestamp(float(seconds), UTC))
+
+
+class HostOnlyApprovals:
+    """The in-memory host-only queue (see the module docstring)."""
+
+    def __init__(self, policy: ApprovalPolicy | None = None, *, capacity: int = CAPACITY) -> None:
+        self.policy = policy or ApprovalPolicy()
+        self.capacity = capacity
+        self._clock: Callable[[], float] = time.time
+        self._publish: Publisher | None = None
+        self._audit: AuditFn | None = None
+        self._requests: dict[str, HostOnlyRequest] = {}
+        #: One-shot allowances a host approval hands back to the gate.
+        self._grants: list[tuple[str | None, str, str | None]] = []
+
+    # -- wiring --------------------------------------------------------
+    def bind_clock(self, clock: Callable[[], float]) -> None:
+        """Replace the time source (a test's fake clock, never per request)."""
+        self._clock = clock
+
+    def bind_publisher(self, publish: Publisher) -> None:
+        self._publish = publish
+
+    def bind_audit(self, audit: AuditFn) -> None:
+        self._audit = audit
+
+    def now(self) -> float:
+        return self._clock()
+
+    # -- queue ---------------------------------------------------------
+    def lookup(self, request_id: str | None) -> HostOnlyRequest | None:
+        return self._requests.get(request_id or "")
+
+    def pending(self, session: str | None = None) -> list[HostOnlyRequest]:
+        return [
+            request
+            for request in self._requests.values()
+            if request.status == "pending" and (session is None or request.session == session)
+        ]
+
+    def visible(
+        self,
+        state: Any,
+        actor: Mapping[str, Any] | None,
+        *,
+        session: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """The rows this caller may see (T804 rule ③).
+
+        The host sees the whole queue; a guest sees **only the requests it
+        opened** — another guest's queue is not a thing a visitor may read.
+        """
+        rows = [
+            request
+            for request in self._requests.values()
+            if session is None or request.session == session
+        ]
+        if is_guest(actor):
+            code_id = (actor or {}).get("code_id")
+            rows = [request for request in rows if code_id and request.code_id == code_id]
+        return [request.view() for request in rows]
+
+    async def create(
+        self,
+        state: Any,
+        actor: Mapping[str, Any] | None,
+        capability: str,
+        *,
+        session: str | None = None,
+        method: str | None = None,
+        path: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> HostOnlyRequest | None:
+        """Open (or return the still-pending twin of) one host-only request.
+
+        Returns `None` when the policy mode is `deny`: the gate then answers a
+        plain refusal and **no** ``permission.requested`` is published.
+        """
+        if not self.policy.ask_host:
+            return None
+        # Lazy sweep first: a queue nobody reads must not grow for ever, and a
+        # pending row past its window must not swallow this new ask by dedupe.
+        await self.expire_due()
+        code_id = (actor or {}).get("code_id") if is_guest(actor) else None
+        for existing in self.pending(session=session):
+            if existing.code_id == code_id and existing.capability == capability:
+                return existing
+        identity = requester_identity(state, actor)
+        created = self.now()
+        label = identity["label"] or "访客"
+        request = HostOnlyRequest(
+            id=f"apv_{secrets.token_hex(8)}",
+            code_id=code_id,
+            session=session,
+            capability=capability,
+            title=f"{label} 请求：{capability}",
+            method=method,
+            path=path,
+            payload=dict(payload or {}),
+            requested_by_id=identity["id"],
+            requested_by_label=identity["label"],
+            channel=identity["channel"],
+            created_at=created,
+            expires_at=created + self.policy.timeout_s,
+        )
+        self._requests[request.id] = request
+        self._prune()
+        await self._emit(
+            "permission.requested",
+            session,
+            {**request.event_data(), "request": request.view(), "action": capability},
+        )
+        return request
+
+    async def resolve(
+        self,
+        request_id: str,
+        decision: str,
+        by: str,
+        *,
+        channel: str | None = None,
+    ) -> HostOnlyRequest | None:
+        """Settle one request (idempotent); a timed-out row settles as deny.
+
+        `channel` is the **resolving** channel when the client names one; the
+        triggering channel is kept on the request and echoed either way (§T804
+        rule ④ names the trigger, so that is what the audit/event carries).
+        """
+        request = self.lookup(request_id)
+        if request is None:
+            return None
+        await self.expire_due()
+        if request.status == "resolved":
+            return request
+        self._settle(request, decision, by=by, reason=None)
+        if decision == "allow" and request.code_id:
+            self._grants.append((request.code_id, request.capability, request.session))
+        await self._announce_resolved(request)
+        return request
+
+    async def expire_due(self) -> list[HostOnlyRequest]:
+        """Settle every request past `timeout_s` as §21's system deny."""
+        now = self.now()
+        expired = [
+            request
+            for request in self._requests.values()
+            if request.status == "pending" and request.expires_at <= now
+        ]
+        for request in expired:
+            self._settle(request, "deny", by="system", reason="timeout")
+            await self._announce_resolved(request)
+        return expired
+
+    def consume_grant(self, code_id: str | None, capability: str, session: str | None) -> bool:
+        """Burn one host approval for exactly this actor + bit (+ session).
+
+        A grant is consumed by the gate **instead of** opening a second request:
+        the host said yes once, and the next identical call is what that yes was
+        for. A request without a session grants the bit wherever the guest
+        triggers it next.
+        """
+        for index, (grant_code, grant_cap, grant_session) in enumerate(self._grants):
+            if grant_code != code_id or grant_cap != capability:
+                continue
+            if grant_session is not None and grant_session != session:
+                continue
+            self._grants.pop(index)
+            return True
+        return False
+
+    # -- internals -----------------------------------------------------
+    def _settle(
+        self, request: HostOnlyRequest, decision: str, *, by: str, reason: str | None
+    ) -> None:
+        request.status = "resolved"
+        request.decision = decision
+        request.by = by
+        request.reason = reason
+        request.resolved_at = self.now()
+
+    async def _announce_resolved(self, request: HostOnlyRequest) -> None:
+        data = {
+            **request.event_data(),
+            "request_id": request.id,
+            "decision": request.decision,
+            "by": request.by,
+            # §T804 rule ④: the audit trail names the channel that *triggered*
+            # the request, so "who asked, through which pipe" stays joinable.
+            "channel": request.channel,
+        }
+        if request.reason is not None:
+            data["reason"] = request.reason
+        await self._emit("permission.resolved", request.session, data)
+        if self._audit is not None:
+            self._audit(request, request.decision or "deny", request.by or "system")
+
+    async def _emit(self, type_: str, session: str | None, data: dict[str, Any]) -> None:
+        if self._publish is None:
+            return
+        result = self._publish(type_, session, data)
+        if hasattr(result, "__await__"):
+            await result  # type: ignore[misc]
+
+    def _prune(self) -> None:
+        """Drop the oldest **settled** rows; a pending request is never evicted."""
+        if len(self._requests) <= self.capacity:
+            return
+        for request_id in list(self._requests):
+            if len(self._requests) <= self.capacity:
+                break
+            if self._requests[request_id].status == "resolved":
+                self._requests.pop(request_id, None)
+
+
+async def gate_decision(
+    state: Any,
+    actor: Mapping[str, Any] | None,
+    capability: str,
+    *,
+    session: str | None = None,
+    method: str | None = None,
+    path: str | None = None,
+) -> tuple[str, str | None]:
+    """What a guest's `ask` bit means for one call: allow / refuse-reason / id.
+
+    Shared by the REST gate (`rpc._guest_gate`) and the socket paths (prompt,
+    PTY) so "the host said yes once" and "the host is being asked" answer the
+    same way on every door. Returns `(reason, approval_id)`; `allow` is only
+    ever produced by consuming a one-shot grant.
+    """
+    approvals = getattr(state, "approvals", None)
+    if approvals is None:
+        return MODE_DENY, None
+    code_id = (actor or {}).get("code_id")
+    if approvals.consume_grant(code_id, capability, session):
+        return "allow", None
+    request = await approvals.create(
+        state,
+        actor,
+        capability,
+        session=session,
+        method=method,
+        path=path,
+    )
+    if request is not None:
+        return "ask", request.id
+    return MODE_DENY, None
+
+
+__all__ = [
+    "CAPACITY",
+    "DEFAULT_MODE",
+    "DEFAULT_TIMEOUT_S",
+    "MODE_ASK_HOST",
+    "MODE_DENY",
+    "MODES",
+    "ApprovalPolicy",
+    "HostOnlyApprovals",
+    "HostOnlyRequest",
+    "gate_decision",
+    "requester_identity",
+    "session_from_path",
+]

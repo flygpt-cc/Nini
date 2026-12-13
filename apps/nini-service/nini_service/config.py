@@ -149,6 +149,12 @@ class Settings:
     skill_remotes: str = ""
     skill_remote_ttl: float = 300.0
     skill_remote_timeout: float = 5.0
+    # T804: who approves a guest's `ask` capability. `ask-host` (default) queues
+    # a host-only request; `deny` keeps the pre-T804 plain refusal. Normalised
+    # by `approvals.ApprovalPolicy`, so a typo falls back instead of gating on
+    # an unknown string.
+    guest_approval_mode: str = "ask-host"
+    guest_approval_timeout_s: float = 120.0
 
     def __post_init__(self) -> None:
         self.home = Path(self.home).expanduser()
@@ -283,6 +289,10 @@ class Settings:
             # would re-fetch on every list) falls back to the documented 300 s.
             skill_remote_ttl=_env_float("NINI_SKILL_REMOTE_TTL", 300.0),
             skill_remote_timeout=_env_float("NINI_SKILL_REMOTE_TIMEOUT", 5.0),
+            # T804: `NINI_GUEST_APPROVAL_MODE=deny|ask-host`. The mode string is
+            # validated by `ApprovalPolicy`, which falls back to `ask-host`.
+            guest_approval_mode=os.environ.get("NINI_GUEST_APPROVAL_MODE", "ask-host"),
+            guest_approval_timeout_s=_env_float("NINI_GUEST_APPROVAL_TIMEOUT_S", 120.0),
         )
 
 

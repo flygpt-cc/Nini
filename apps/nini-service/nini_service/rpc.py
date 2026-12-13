@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from nini_service import guest_policy as gp
+from nini_service.approvals import session_from_path
 
 # Contract §15 says 8 MiB of body; the relay caps one bridged payload at 8 MiB of
 # *decoded* payload, and that payload is the whole RPC envelope
@@ -142,7 +143,7 @@ async def handle_rpc(
     # reconnect. `resolve_actor` also normalises a host actor (`role: host`).
     actor = gp.resolve_actor(app.state, actor)
     if gp.is_guest(actor):
-        denied = _guest_gate(app, actor, frame_id, method, path, body)
+        denied = await _guest_gate(app, actor, frame_id, method, path, body)
         if denied is not None:
             return denied
 
@@ -163,7 +164,7 @@ async def handle_rpc(
     return _result(frame_id, status, _decode_body(payload, content_type))
 
 
-def _guest_gate(
+async def _guest_gate(
     app: Any,
     actor: dict[str, Any],
     frame_id: str | None,
@@ -201,6 +202,16 @@ def _guest_gate(
             return None
         gp.record_denial(state, actor, None, gp.DENY, method=method, path=path)
         return _forbidden(frame_id, None, "admin_required", code="admin_required")
+    # T804 rule ①-2: a host-only request is the machine owner's decision and
+    # nobody else's. A guest that tries to settle one gets `403
+    # host_only_approval` **before** the capability map is consulted — and the
+    # route leaves the row pending, so a curious click cannot close the queue.
+    if method.upper() == "POST" and path.startswith("/api/permissions/"):
+        appro = getattr(state, "approvals", None)
+        target = appro.lookup(path[len("/api/permissions/") :].split("/", 1)[0])
+        if target is not None:
+            gp.record_denial(state, actor, target.capability, gp.DENY, method=method, path=path)
+            return _forbidden(frame_id, target.capability, "host_only", code="host_only_approval")
     required = gp.required_capabilities(method, path, _json_object(body))
     if required is None:
         # Allow-list semantics: an unlisted /api/** path is a deny, never a
@@ -209,10 +220,48 @@ def _guest_gate(
         return _forbidden(frame_id, None, "deny")
     for capability in required:
         decision = policy.state(capability, code_id) if policy is not None else gp.DENY
-        if decision != gp.ALLOW:
-            gp.record_denial(state, actor, capability, decision, method=method, path=path)
-            return _forbidden(frame_id, capability, decision)
+        if decision == gp.ALLOW:
+            continue
+        # T804: `ask` is a host-only approval, not a flat refusal. The mode is
+        # `policy.approval.mode`; `deny` keeps the pre-T804 answer (no event).
+        if decision == gp.ASK:
+            session = session_from_path(path)
+            appro = getattr(state, "approvals", None)
+            if appro is not None and appro.consume_grant(code_id, capability, session):
+                continue
+            created = await _open_host_only(state, appro, actor, capability, session, method, path)
+            if created is not None:
+                gp.record_denial(state, actor, capability, decision, method=method, path=path)
+                return _forbidden(frame_id, capability, "ask", approval_id=created.id)
+            # `policy.approval.mode="deny"`: the operator asked for the pre-T804
+            # plain refusal, so the answer is a deny — not a dangling "ask".
+            gp.record_denial(state, actor, capability, gp.DENY, method=method, path=path)
+            return _forbidden(frame_id, capability, "deny")
+        gp.record_denial(state, actor, capability, decision, method=method, path=path)
+        return _forbidden(frame_id, capability, decision)
     return None
+
+
+async def _open_host_only(
+    state: Any,
+    approvals: Any,
+    actor: dict[str, Any],
+    capability: str,
+    session: str | None,
+    method: str,
+    path: str,
+) -> Any:
+    """Create (or dedupe) the host-only request behind one refused `ask`."""
+    if approvals is None:
+        return None
+    return await approvals.create(
+        state,
+        actor,
+        capability,
+        session=session,
+        method=method,
+        path=path,
+    )
 
 
 def _json_object(body: bytes) -> dict[str, Any] | None:
@@ -232,12 +281,17 @@ def _forbidden(
     reason: str,
     *,
     code: str = "guest_forbidden",
+    approval_id: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "code": code,
         "capability": capability,
         "reason": reason,
     }
+    # T804: the guest that was refused may look its own request up
+    # (`GET /api/permissions?session=`); the id is the only handle it gets.
+    if approval_id is not None:
+        body["approval_id"] = approval_id
     # T803: one readable sentence for the common refusals (a phone shows it
     # verbatim). Only for a real deny — `ask` keeps its own `reason` semantics.
     message = GUEST_REFUSAL_MESSAGES.get(capability or "")

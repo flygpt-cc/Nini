@@ -2522,7 +2522,8 @@ T812 改为：
     "body":{"code":"guest_forbidden","capability":"<bit|null>","reason":"deny|ask"}}
    ```
 
-   `ask` 目前回 `reason:"ask"`（host-only 审批队列是 T804，本卡只标出原因并发审计）。
+   `ask` 回 `reason:"ask"` 并附 `approval_id`（T804 的 host-only 审批队列；模式为
+   `deny` 时回 `reason:"deny"` 且不入队，见 43.5.2）；两种拒绝都发审计。
 4. **策略 API 自身**：`/api/policy/**` 对 guest 无条件 403（`capability:"guest.policy"`,
    `reason:"host_only"`）——访客能改自己的权限就是提权。
 
@@ -2541,8 +2542,31 @@ T812 改为：
   绑定把会话送进模型；`abort`/`queue` 不构成额外路径（都经由 `prompt()` 或空队列）。
 - `PATCH {agent:"nini"}` 把 echo 会话绑回主引擎后，下一次 prompt 立即走模型（策略按请求现查）。
 
-### 43.6 策略 API（host-only）
+#### 43.5.2 host-only 审批（T804）
 
+访客触发的操作命中 `ask` 时，**批准权在主机**。模式由 `policy.approval.mode` 决定：
+
+| 值 | 行为 |
+| --- | --- |
+| `deny` | 直接拒绝（`reason:"deny"`），**不发** `permission.requested`，不入队（T804 之前的语义） |
+| `ask-host`（默认） | 入队一条 host-only 请求，发 `permission.requested{host_only:true}`，访客被拒时回 `403 reason:"ask"` + `approval_id` |
+
+- `policy.approval.timeout_s`（默认 120s）：无人处理时按 §21 收口为
+  `{decision:"deny", by:"system", reason:"timeout"}`；收口发生在下一次读/决议时
+  （惰性 sweep），不依赖后台定时器。
+- **只有主机能决议**：访客 `POST /api/permissions/{id}` 对 host-only 请求回
+  `403 {"code":"host_only_approval","reason":"host_only"}`，且**请求保持 pending**
+  （不能被顺手结掉）。主机批准后，该访客下一次同一个动作放行一次（一次性 grant），
+  之后重新询问。
+- **广播不泄漏**：`permission.requested` / `permission.resolved` 的 `data` 形如
+  `{host_only:true, capability, requested_by:{id,label,channel}, request:{id,session,title,...}}`；
+  事件只投递给触发它的访客与主机（`requested_by.id` 是配对行的稳定 id，不是码摘要）。
+- **读取队列**：`GET /api/permissions?session=` —— 主机看全量，访客**只看自己触发的**；
+  行的 `host_only` 恒为 `true`，`status ∈ pending|resolved`。
+- **审计**：批准/拒绝都记 `permission.resolved.by` 与触发请求的 `channel`
+  （`GET /api/policy/guest/denied` 可读，host-only）。
+
+### 43.6 策略 API（host-only）
 - `GET /api/policy/guest` → `{default, codes, effective, capabilities}`
 - `PUT /api/policy/guest` → 接受 `{"default": {...}, "codes": {...}}` 或扁平的 default map；
   校验能力位名与取值（非法 → `422 invalid_policy`），原子写 + 0600。

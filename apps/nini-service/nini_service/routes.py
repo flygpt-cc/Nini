@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from nini_core.roots import real_path
 from nini_protocol import PROTOCOL_VERSION
@@ -3197,10 +3197,59 @@ async def force_idle(request: Request, session_id: str) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------- permissions
+@router.get("/permissions")
+async def list_permissions(
+    request: Request, session: str | None = Query(default=None)
+) -> dict[str, Any]:
+    """The host-only approval queue (T804 rule ③).
+
+    The host reads the whole queue (optionally narrowed by `?session=`); a guest
+    reads **only the requests it opened**. The filter is the caller's identity,
+    not the query: passing another session id cannot surface somebody else's
+    request (the answer is just shorter).
+    """
+    approvals = getattr(request.app.state, "approvals", None)
+    if approvals is None:
+        return {"items": [], "total": 0}
+    # A row past `timeout_s` is settled here, before anybody reads it — the same
+    # lazy sweep a resolve does, so a queued ask cannot outlive its window just
+    # because no host clicked.
+    await approvals.expire_due()
+    items = approvals.visible(request.app.state, _actor_of(request), session=session)
+    return {"items": items, "total": len(items)}
+
+
 @router.post("/permissions/{request_id}")
 async def resolve_permission(
     request: Request, request_id: str, body: PermissionIn
 ) -> dict[str, Any]:
+    approvals = getattr(request.app.state, "approvals", None)
+    host_only = approvals.lookup(request_id) if approvals is not None else None
+    if host_only is not None:
+        # T804 rule ①-2: only the machine owner settles a host-only request. The
+        # rpc gate refuses a guest before the route runs; this is the second
+        # lock (a direct HTTP caller with a guest actor, or a future transport).
+        if gp.is_guest(_actor_of(request)):
+            raise ApiError(
+                403,
+                "host_only_approval",
+                "only the host may resolve a host-only approval",
+                extra={"request_id": request_id, "capability": host_only.capability},
+            )
+        row = await approvals.resolve(request_id, body.decision, body.by)
+        effective = row.view() if row is not None else host_only.view()
+        return {
+            "ok": True,
+            "request_id": request_id,
+            "decision": effective.get("decision") or body.decision,
+            "status": effective.get("status") or "resolved",
+            "by": effective.get("by") or body.by,
+            "scope": "once",
+            "tool": None,
+            "host_only": True,
+            "requested_by": effective.get("requested_by"),
+            "channel": (effective.get("requested_by") or {}).get("channel"),
+        }
     try:
         row = await _resolve_permission(
             runtime_of(request),
