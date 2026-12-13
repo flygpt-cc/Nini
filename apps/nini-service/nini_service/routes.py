@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import inspect
 import logging
 from collections.abc import Mapping
@@ -12,6 +11,8 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import StreamingResponse
+from nini_adapter.signature import declares, note_drop, takes
+from nini_adapter.signature import params as signature_params
 from nini_core.roots import real_path
 from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
@@ -483,20 +484,14 @@ def _as_messages(items: Any) -> list[Message]:
 def _accepts_before(func: Any) -> bool:
     """True when `list_messages` names a `before` cursor of its own.
 
-    A bare ``**kwargs`` is deliberately *not* enough. A proxy that swallows the
-    cursor and answers with the newest window still looks successful, and the
-    route would then serve a page the runtime never sliced — the very "silently
-    truncated" failure this paging exists to stop. An undeclared cursor is
-    treated as absent, so the answer says `truncated` instead of guessing.
-
-    Not cached: an adapter proxy hands out a fresh bound method per request, so
-    caching by callable would grow without bound (same reason as `_hook_accepts`).
+    A bare ``**kwargs`` is deliberately *not* enough (:func:`declares`, not
+    :func:`takes`). A proxy that swallows the cursor and answers with the newest
+    window still looks successful, and the route would then serve a page the
+    runtime never sliced — the very "silently truncated" failure this paging
+    exists to stop. An undeclared cursor is treated as absent, so the answer says
+    `truncated` instead of guessing.
     """
-    try:
-        params = inspect.signature(func).parameters
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return False
-    return "before" in params
+    return declares(func, "before")
 
 
 async def _forwarded_page(
@@ -586,70 +581,18 @@ async def _resolve_permission(
     runtime answers with the stored permission row (so the route can report the
     *effective* decision), a v1 runtime answers with nothing.
     """
-    params = _runtime_params(runtime.resolve_permission)
+    accepted = signature_params(runtime.resolve_permission)
     kwargs: dict[str, Any] = {}
-    if "by" in params:
+    if "by" in accepted:
         kwargs["by"] = by
-    if "scope" in params:
+    if "scope" in accepted:
         kwargs["scope"] = scope
-    if "tool" in params:
+    if "tool" in accepted:
         kwargs["tool"] = tool
     try:
         return await runtime.resolve_permission(request_id, decision, **kwargs)  # type: ignore[call-arg]
     except TypeError:
         return await runtime.resolve_permission(request_id, decision)
-
-
-@functools.cache
-def _runtime_params(func: Any) -> frozenset[str]:
-    """Accepted keyword names of a runtime method (empty when unknown)."""
-    try:
-        return frozenset(inspect.signature(func).parameters)
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return frozenset()
-
-
-@functools.cache
-def _accepts_client_request_id(func: Any) -> bool:
-    """Feature-detect the additive `client_request_id` kwarg (contract stays v1)."""
-    try:
-        return "client_request_id" in inspect.signature(func).parameters
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return False
-
-
-@functools.cache
-def _accepts_queue(func: Any) -> bool:
-    """Feature-detect the additive `queue` kwarg (contract §28)."""
-    try:
-        return "queue" in inspect.signature(func).parameters
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return False
-
-
-@functools.cache
-def _accepts_priority(func: Any) -> bool:
-    """Feature-detect the additive `priority` kwarg (contract §28)."""
-    try:
-        return "priority" in inspect.signature(func).parameters
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return False
-
-
-def _hook_accepts(func: Any, name: str) -> bool:
-    """True when *func* takes *name* (``**kwargs`` counts), never cached.
-
-    ``func`` is the hook itself, not a class method: an adapter proxy hands out a
-    fresh bound method per request (a capability descriptor), so caching by
-    callable would grow without bound — this check is one ``signature`` call.
-    """
-    try:
-        params = inspect.signature(func).parameters
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return False
-    if name in params:
-        return True
-    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
 
 
 def _accepts_delivery(runtime: Any) -> bool:
@@ -681,8 +624,7 @@ def _accepts_delivery(runtime: Any) -> bool:
     fn = getattr(runtime, "prompt", None)
     if fn is None:  # pragma: no cover - every runtime has `prompt`
         return False
-    inner = getattr(fn, "__func__", fn)
-    if "delivery" not in _runtime_params(inner):
+    if not declares(fn, "delivery"):
         return False
     enabled = getattr(runtime, "steer_enabled", None)
     return True if enabled is None else bool(enabled)
@@ -940,10 +882,9 @@ def _supports_loop_audit(runtime: Any) -> bool:
     return callable(getattr(runtime, "loop_audit", None))
 
 
-@functools.cache
 def _accepts_agent(func: Any) -> bool:
     """Feature-detect the ADR-0006 `agent` kwarg on `create_session`."""
-    return _accepts_kwarg(func, "agent")
+    return takes(func, "agent")
 
 
 def _validate_agent(runtime: Any, agent: str) -> None:
@@ -979,32 +920,16 @@ async def create_session_on(
     fn = runtime.create_session
     inner = getattr(fn, "__func__", fn)
     kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
-    if agent is not None and _accepts_kwarg(inner, "agent"):
+    if agent is not None and takes(inner, "agent"):
         kwargs["agent"] = agent
-    if project_marker is not None and _accepts_kwarg(inner, "project_marker"):
+    if project_marker is not None and takes(inner, "project_marker"):
         kwargs["project_marker"] = project_marker
     # T803: only a guest-created session carries an owner; the host's stays
     # `NULL` exactly as before (a `None` here changes nothing, and a runtime
     # that predates the column simply ignores it).
-    if owner_code_id is not None and _accepts_kwarg(inner, "owner_code_id"):
+    if owner_code_id is not None and takes(inner, "owner_code_id"):
         kwargs["owner_code_id"] = owner_code_id
     return await fn(**kwargs)
-
-
-def _accepts_kwarg(func: Any, name: str) -> bool:
-    try:
-        return name in inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return False
-
-
-def _accepts_var_kwargs(func: Any) -> bool:
-    """True when *func* swallows unknown keywords (``**kwargs``)."""
-    try:
-        params = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return False
-    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
 
 
 def _runtime_label(runtime: Any) -> str:
@@ -1053,35 +978,43 @@ async def call_prompt(
     idempotency. This hop must be as loud as the router's and core's.
     """
     fn = runtime.prompt
-    inner = getattr(fn, "__func__", fn)
-    params = _runtime_params(inner)
     kwargs: dict[str, Any] = {}
-    if client_request_id and _accepts_client_request_id(inner):
+    if client_request_id and takes(fn, "client_request_id"):
         kwargs["client_request_id"] = client_request_id
     elif client_request_id:
-        log.warning(
+        note_drop(
+            log,
+            runtime,
+            "routes.prompt",
+            "client_request_id",
             "%s does not declare 'client_request_id' on prompt: dropping it (a retry of this "
             "prompt is no longer idempotent there)",
             _runtime_label(runtime),
         )
     if author is not None:
-        if "author" in params or _accepts_var_kwargs(inner):
+        if takes(fn, "author"):
             kwargs["author"] = author
         else:
-            log.warning(
+            note_drop(
+                log,
+                runtime,
+                "routes.prompt",
+                "author",
                 "%s does not declare 'author' on prompt: dropping the speaker identity for "
                 "session %s (its messages will read back {'kind': 'unknown'})",
                 _runtime_label(runtime),
                 session_id,
             )
-    if delivery is not None and "delivery" in params:
+    if delivery is not None and declares(fn, "delivery"):
+        # Steer is a promise, not a safe pass: only a runtime that *names* the
+        # kwarg is told to cut in. A `**kwargs` sink could swallow it and queue.
         kwargs["delivery"] = delivery
-    elif delivery is not None and _accepts_queue(inner):
+    elif delivery is not None and takes(fn, "queue"):
         # §36 degrade: no `delivery` on this runtime → run it as a queued prompt.
         kwargs["queue"] = True
-    elif queue and _accepts_queue(inner):
+    elif queue and takes(fn, "queue"):
         kwargs["queue"] = True
-        if priority and _accepts_priority(inner):
+        if priority and takes(fn, "priority"):
             kwargs["priority"] = True
     return await fn(session_id, text, attachments=attachments, **kwargs)
 
@@ -1623,10 +1556,10 @@ async def agent_remote_sessions(
     # opt-out), so `scope` travels with it: the agent is the one that may drop
     # the filter, and it only does so when it is told to.
     kwargs: dict[str, Any] = {"before": before, "cwd": cwd}
-    if _hook_accepts(hook, "scope"):
+    if takes(hook, "scope"):
         kwargs["scope"] = chosen
     if include_subagents:
-        if _hook_accepts(hook, "include_subagents"):
+        if takes(hook, "include_subagents"):
             kwargs["include_subagents"] = True
         else:
             # An agent whose `sessions.remote` predates the switch keeps its own
@@ -3276,19 +3209,7 @@ def _accepts_reason(resolver: Any) -> bool:
     itself once it has the keyword, and an engine that does not is served by
     :func:`_close_without_channel` below.
     """
-    try:
-        parameters = inspect.signature(resolver).parameters.values()
-    except (TypeError, ValueError):  # pragma: no cover - C callables only
-        return False
-    return any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        or (
-            parameter.name == "reason"
-            and parameter.kind
-            in {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
-        )
-        for parameter in parameters
-    )
+    return takes(resolver, "reason")
 
 
 async def _close_without_channel(runtime: Any, request_id: str, by: str) -> dict[str, Any]:

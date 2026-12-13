@@ -34,16 +34,9 @@ from nini_adapter.errors import (
     LoopUnsupported,
     ModelSwitchUnsupported,
 )
+from nini_adapter.signature import declares, note_drop, takes
 
 log = logging.getLogger("nini_service.core_agent")
-
-
-def _params(func: Any) -> frozenset[str]:
-    """Keyword names *func* accepts (empty when it cannot be inspected)."""
-    try:
-        return frozenset(inspect.signature(func).parameters)
-    except (TypeError, ValueError):  # pragma: no cover - exotic callables
-        return frozenset()
 
 
 def _wire(event: Any) -> dict[str, Any]:
@@ -248,13 +241,13 @@ class CoreAgentRuntime:
         ``owner_code_id`` the pairing digest of the guest that asked (T803).
         """
         kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
-        accepted = _params(self.runtime.create_session)
+        create = self.runtime.create_session
         for name, value in (
             ("agent", agent),
             ("project_marker", project_marker),
             ("owner_code_id", owner_code_id),
         ):
-            if value is not None and name in accepted:
+            if value is not None and takes(create, name):
                 kwargs[name] = value
         return await self.runtime.create_session(**kwargs)
 
@@ -299,7 +292,7 @@ class CoreAgentRuntime:
         older core keeps serving the machine-wide block it always did.
         """
         hook = self.runtime.list_pinned_sessions
-        if project_id is not None and "project_id" in _params(hook):
+        if project_id is not None and takes(hook, "project_id"):
             return await hook(limit, project_id=project_id)
         return await hook(limit)
 
@@ -321,13 +314,12 @@ class CoreAgentRuntime:
         degrades to the page it already served instead of raising `TypeError`.
         """
         hook = self.runtime.page_sessions
-        accepted = _params(hook)
         kwargs: dict[str, Any] = {}
-        if "include_all" in accepted:
+        if takes(hook, "include_all"):
             kwargs["include_all"] = include_all
-        if "parent_id" in accepted:
+        if takes(hook, "parent_id"):
             kwargs["parent_id"] = parent_id
-        if project_id is not None and "project_id" in accepted:
+        if project_id is not None and takes(hook, "project_id"):
             kwargs["project_id"] = project_id
         return await hook(limit, before, **kwargs)
 
@@ -562,30 +554,34 @@ class CoreAgentRuntime:
         drop here is the same "every bubble says 未知" bug as a drop anywhere
         else, so it is logged rather than swallowed.
         """
-        accepted = _params(self.runtime.prompt)
+        accepted = self.runtime.prompt
         kwargs: dict[str, Any] = {}
         if author is not None:
-            if "author" in accepted:
+            if takes(accepted, "author"):
                 kwargs["author"] = author
             else:
-                log.warning(
+                note_drop(
+                    log,
+                    self,
+                    "core.prompt",
+                    "author",
                     "core runtime does not declare 'author' on prompt: dropping the speaker "
                     "identity for session %s (its messages will read back {'kind': 'unknown'})",
                     session_id,
                 )
         if delivery is not None:
-            if "delivery" in accepted:
+            if declares(accepted, "delivery"):
                 kwargs["delivery"] = delivery
-            elif delivery == "queue" and "queue" in accepted:
+            elif delivery == "queue" and takes(accepted, "queue"):
                 kwargs["queue"] = True
             else:
                 raise DeliveryUnsupported(
                     f"core runtime cannot take delivery={delivery!r} (contract §36)"
                 )
         else:
-            if queue and "queue" in accepted:
+            if queue and takes(accepted, "queue"):
                 kwargs["queue"] = True
-            if priority and "priority" in accepted:
+            if priority and takes(accepted, "priority"):
                 kwargs["priority"] = True
         return await self.runtime.prompt(
             session_id,
