@@ -887,23 +887,140 @@ def _accepts_agent(func: Any) -> bool:
     return takes(func, "agent")
 
 
-def _validate_agent(runtime: Any, agent: str) -> None:
-    """Reject an agent this daemon does not know with the documented 422.
+def _servable_agent_ids(runtime: Any) -> set[str]:
+    """Ids this daemon can *really* bind a session to (no directory, no I/O).
 
-    Router mode has a registry to ask; single-adapter mode knows exactly one id
-    (`RemoteRuntime.agent_id`); any other runtime (stub/core) has no agents at
-    all, so a caller that names one is wrong. Never silently binds a typo.
+    Three shapes answer here, and this is the one place that knows them:
+
+    * a router has a registry whose own catalogue lists every profile it can
+      serve (``describe()`` — a real registry lists all configured profiles, a
+      test double lists what it serves);
+    * a single external adapter serves exactly its own id (`agent_id`, which is
+      ``"default"`` for a pre-multi-agent config) — there is no built-in store
+      behind the daemon, so ``nini`` is *not* servable there;
+    * every other runtime (core, stub) **is** the built-in engine, so only
+      ``nini`` can serve.
+    """
+    ids: set[str] = set()
+    registry = getattr(runtime, "registry", None)
+    describe = getattr(registry, "describe", None)
+    if callable(describe):
+        for row in (describe() or {}).get("items") or []:
+            if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]:
+                ids.add(row["id"])
+    own = getattr(runtime, "agent_id", None)
+    if isinstance(own, str) and own:
+        ids.add(own)
+    ids |= _builtin_engine_ids(runtime)
+    return ids
+
+
+def _builtin_engine_ids(runtime: Any) -> set[str]:
+    """The id(s) that name the daemon's *own* store — the built-in engine.
+
+    T1034: a session row with no `agent` lives in that store, so naming its id
+    must return those rows (`?agent=nini` on a core daemon is the whole list),
+    and a create naming it must bind to the store instead of an adapter. A
+    proxied external agent owns no such store: there `nini` is recognised (the
+    directory lists it) but can serve nothing.
     """
     registry = getattr(runtime, "registry", None)
     if registry is not None:
-        try:
-            registry.spec(agent)
-        except Exception:  # UnknownAgent (AdapterConfigError) - a 422, not a 500
-            raise ApiError(422, "unknown_agent", f"unknown agent {agent!r}") from None
+        core_spec = getattr(registry, "core_spec", None)
+        spec = core_spec() if callable(core_spec) else None
+        # Same reading of "core profile" as `_can_serve_nini`, on purpose.
+        if spec is None or str(getattr(spec, "transport", "") or "") not in {"core", ""}:
+            return set()
+        return {spec.id}
+    if getattr(runtime, "spec", None) is not None:
+        # `RemoteRuntime`: the one engine behind this daemon is the adapter.
+        return set()
+    return {NINI_ENGINE}
+
+
+async def _agent_catalogue(runtime: Any) -> dict[str, Any]:
+    """The exact payload ``GET /api/agents`` answers — **the** agent directory.
+
+    T1034: every check that has to know "is this an agent id at all" reads this
+    same function (`?agent=` filter, create binding, agent history), so the
+    directory and those checks cannot drift apart (docs/protocol §51). Router
+    mode answers ``registry.describe()``; a multi-agent adapter proxied by
+    ``RemoteRuntime`` answers ``agents.list``; a single-agent daemon answers one
+    built-in row instead of 404 (T812).
+    """
+    registry = getattr(runtime, "registry", None)
+    if registry is not None:
+        result = dict(registry.describe())
+        _ensure_builtin_agent(result, runtime)
+        return result
+    getter = getattr(runtime, "agents", None)
+    if callable(getter):
+        result = getter()
+        if inspect.isawaitable(result):
+            result = await result
+        if isinstance(result, dict):
+            result = dict(result)
+            _ensure_builtin_agent(result, runtime)
+            return result
+    return {"default": NINI_ENGINE, "items": [_builtin_agent_row(runtime, default=True)]}
+
+
+async def _directory_agent_ids(runtime: Any) -> set[str]:
+    """Every id the directory lists — the ids a client may name.
+
+    A catalogue read that fails (an adapter that cannot answer ``agents.list``
+    right now) degrades to "no extra ids" instead of 500ing a read: the ids this
+    daemon can serve are checked *before* this call, so a degraded directory can
+    only make an unknown id stay unknown — never bind something it should not.
+    """
+    try:
+        payload = await _agent_catalogue(runtime)
+    except Exception:  # noqa: BLE001 - a degraded catalogue must not 500 a filter
+        log.warning("agent catalogue unavailable while checking an agent id", exc_info=True)
+        return set()
+    return {
+        row["id"]
+        for row in payload.get("items") or []
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]
+    }
+
+
+def _validate_agent(runtime: Any, agent: str) -> None:
+    """Reject an agent this daemon cannot bind with the documented 422.
+
+    "Cannot bind" is :func:`_servable_agent_ids`; a typo therefore never binds a
+    session to the default agent (T1034, docs/protocol §51).
+    """
+    if agent in _servable_agent_ids(runtime):
         return
-    known = getattr(runtime, "agent_id", None)
-    if not known or agent != known:
-        raise ApiError(422, "unknown_agent", f"unknown agent {agent!r}")
+    raise ApiError(422, "unknown_agent", f"unknown agent {agent!r}")
+
+
+async def _require_bindable_agent(runtime: Any, requested: str | None) -> None:
+    """An **explicit** `agent` must be one this daemon can really bind, or nothing.
+
+    T1034: the directory and the create path agree. ``nini`` on a daemon that
+    only proxies an external adapter is *listed* by ``/api/agents`` but has no
+    store behind it, so the request is refused with ``422 agent_not_available``
+    — it used to answer 201 and quietly bind the session to the adapter instead
+    (the client asked for Nini and got another engine). An id that is neither
+    servable nor listed stays ``422 unknown_agent``.
+    """
+    explicit = (requested or "").strip()
+    if not explicit or explicit == ECHO_ENGINE:
+        # No explicit engine, or the server-only echo bucket: the existing
+        # binding rules decide and this check has nothing to add.
+        return
+    if explicit in _servable_agent_ids(runtime):
+        return
+    if explicit in await _directory_agent_ids(runtime):
+        raise ApiError(
+            422,
+            "agent_not_available",
+            f"agent {explicit!r} is listed by this daemon but cannot serve sessions "
+            "here (it has no store behind it); pick an agent this daemon really runs",
+        )
+    raise ApiError(422, "unknown_agent", f"unknown agent {explicit!r}")
 
 
 async def create_session_on(
@@ -1417,27 +1534,11 @@ async def info(request: Request) -> dict[str, Any]:
 async def agents(request: Request) -> dict[str, Any]:
     """ADR-0006 + T812: the selectable agents, always including built-in Nini.
 
-    Router mode answers ``registry.describe()``; a multi-agent adapter proxied by
-    ``RemoteRuntime`` answers ``agents.list``; a single-agent daemon now answers
-    one built-in row instead of 404 (T812), so the client can offer "Nini 主引擎"
-    in the agent picker. The virtual echo fallback is never listed here.
+    One implementation, :func:`_agent_catalogue`, shared with every id check
+    (T1034) so the directory and `?agent=` / create can never disagree: an id
+    listed here is recognised, and an id recognised here is listed.
     """
-    runtime = runtime_of(request)
-    registry = getattr(runtime, "registry", None)
-    if registry is not None:
-        result = dict(registry.describe())
-        _ensure_builtin_agent(result, runtime)
-        return result
-    getter = getattr(runtime, "agents", None)
-    if callable(getter):
-        result = getter()
-        if inspect.isawaitable(result):
-            result = await result
-        if isinstance(result, dict):
-            result = dict(result)
-            _ensure_builtin_agent(result, runtime)
-            return result
-    return {"default": NINI_ENGINE, "items": [_builtin_agent_row(runtime, default=True)]}
+    return await _agent_catalogue(runtime_of(request))
 
 
 def _builtin_agent_row(runtime: Any, *, default: bool = False) -> dict[str, Any]:
@@ -1493,23 +1594,21 @@ def _agent_history_unsupported(agent_id: str) -> ApiError:
     )
 
 
-def _require_known_agent(runtime: Any, agent_id: str) -> None:
-    """404 for an id this daemon does not configure — never a silent default.
+async def _require_known_agent(runtime: Any, agent_id: str) -> None:
+    """404 only for an id that is neither servable nor listed — never a silent default.
 
-    Router mode asks the registry; a single-adapter daemon knows exactly one id
-    (``RemoteRuntime.agent_id``, ``"default"`` for a pre-multi-agent config);
-    any other runtime (stub/core) has no agents at all, so naming one is wrong.
+    T1034: the directory wins. An id `GET /api/agents` lists is *known* even
+    when this daemon cannot bind to it (a ``nini`` row on a daemon that only
+    proxies an external adapter), because the client's own picker offers it —
+    404ing it would contradict the directory the same client just read. Such an
+    id simply owns no sessions here, so the filtered read answers its true
+    (empty) set; the *create* path refuses it loudly (`422 agent_not_available`).
     """
-    registry = getattr(runtime, "registry", None)
-    if registry is not None:
-        try:
-            registry.spec(agent_id)
-        except Exception:  # UnknownAgent (AdapterConfigError) - a 404, not a 500
-            raise ApiError(404, "unknown_agent", f"unknown agent {agent_id!r}") from None
+    if agent_id in _servable_agent_ids(runtime):
         return
-    known = getattr(runtime, "agent_id", None)
-    if not known or agent_id != known:
-        raise ApiError(404, "unknown_agent", f"unknown agent {agent_id!r}")
+    if agent_id in await _directory_agent_ids(runtime):
+        return
+    raise ApiError(404, "unknown_agent", f"unknown agent {agent_id!r}")
 
 
 @router.get("/agents/{agent_id}/sessions")
@@ -1543,7 +1642,7 @@ async def agent_remote_sessions(
     accepts them (an older bridge ignores them and answers its default page).
     """
     runtime = runtime_of(request)
-    _require_known_agent(runtime, agent_id)
+    await _require_known_agent(runtime, agent_id)
     hook = getattr(runtime, "remote_sessions", None)
     if not callable(hook):
         raise _agent_history_unsupported(agent_id)
@@ -1600,7 +1699,7 @@ async def _adopt_agent_session(
     migrates rows under new ``oc_*`` ids and is unrelated to this endpoint.)
     """
     runtime = runtime_of(request)
-    _require_known_agent(runtime, agent_id)
+    await _require_known_agent(runtime, agent_id)
     adopt_session = getattr(runtime, "adopt_session", None)
     if not callable(adopt_session):
         raise _agent_history_unsupported(agent_id)
@@ -1777,17 +1876,50 @@ def _agent_of(session: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _engine_of(session: Any) -> str:
+    """The engine a row reports, computed exactly like ``session_wire`` does.
+
+    An explicit `engine` wins; otherwise `agent == "echo"` is the echo bucket and
+    anything else falls back to the built-in engine. Kept in lockstep with
+    :func:`nini_service.models.session_wire` so the filter and the payload never
+    disagree about what a row *is* (T1034).
+    """
+    raw = (
+        session.get("engine") if isinstance(session, Mapping) else getattr(session, "engine", None)
+    )
+    if isinstance(raw, str) and raw:
+        return raw
+    agent = _agent_of(session)
+    if agent == ECHO_ENGINE:
+        return ECHO_ENGINE
+    return agent or NINI_ENGINE
+
+
 def _belongs_to_agent(runtime: Any, session: Any, agent_id: str) -> bool:
     """Whether *session* is one of *agent_id*'s sessions (`?agent=` filter).
 
-    A row that carries no `agent` cannot be *proven* to belong to the filter, so
-    it is not returned — with one exception: on a single-runtime daemon that
-    **is** one agent (`RemoteRuntime.agent_id`), every row is that agent's own,
-    so the runtime's own id matches.
+    A row that carries no `agent` cannot be *proven* to belong to an external
+    filter, so it is not returned — with two exceptions, both T1034:
+
+    * the id names this daemon's **built-in store** (`nini` on a core daemon,
+      where every row is stored with an empty `agent`): naming it must return
+      the store's rows, not an empty list — the directory lists it and the list
+      must honour it;
+    * a single-runtime daemon that **is** one agent (`RemoteRuntime.agent_id`),
+      whose rows are that agent's own.
+
+    The echo bucket is *not* one of these: its visitor-area row lives in the core
+    store and the router stamps the core profile's id onto it, but it belongs to
+    **no** engine (it is a guest question nobody answered) — so the engine wins
+    over the stamped agent and no `?agent=` view may claim it.
     """
+    if _engine_of(session) == ECHO_ENGINE:
+        return False
     own = _agent_of(session)
     if own is not None:
         return own == agent_id
+    if agent_id in _builtin_engine_ids(runtime):
+        return True
     return getattr(runtime, "agent_id", None) == agent_id
 
 
@@ -2009,8 +2141,12 @@ async def list_sessions(
       in `pinned`, symmetric with `project`. Given together they intersect
       (`project`'s rows, then `agent`'s). An id this daemon does not configure
       is `404 unknown_agent` — the same rule `POST /api/sessions {agent}`
-      follows, never a silently empty (or unfiltered) list. Omit it and the
-      response is byte-for-byte the pre-`agent` payload.
+      follows, never a silently empty (or unfiltered) list. **Every id
+      `GET /api/agents` lists is accepted** (T1034): a listed id that owns no
+      store here (``nini`` on a daemon that only proxies an external adapter)
+      answers its true — empty — set instead of a 404, because the client's own
+      picker offers it. Omit it and the response is byte-for-byte the
+      pre-`agent` payload.
 
     `has_more` says whether older sessions exist; `next_before` is the cursor to
     pass as `before` for the next page and `null` on the last page. The order is
@@ -2042,15 +2178,18 @@ async def list_sessions(
     runtime = runtime_of(request)
     project_filter = (project or "").strip() or None
     agent_filter = (agent or "").strip() or None
-    # Validate before reading: an id this daemon does not configure is a 404,
-    # never a silently empty list (or, worse, an unfiltered one).
+    # Validate before reading: an id neither servable nor listed is a 404, never
+    # a silently empty list (or, worse, an unfiltered one). A listed id that
+    # cannot serve here is *known* and answers its true (empty) set — T1034.
     if agent_filter is not None:
-        _require_known_agent(runtime, agent_filter)
+        await _require_known_agent(runtime, agent_filter)
         # An explicit `?agent=` read means "show me *that* agent's sessions":
         # wake it first, or a sleeping agent would answer an empty page and the
-        # sidebar would look like its history disappeared.
+        # sidebar would look like its history disappeared. Only an id this
+        # daemon can actually serve has an agent to wake (a listed-but-absent
+        # row, T1034, owns no process).
         ensurer = getattr(runtime, "ensure_agent", None)
-        if callable(ensurer):
+        if callable(ensurer) and agent_filter in _servable_agent_ids(runtime):
             await ensurer(agent_filter)
     # `parent_id` wins over `include` (a subagent list is already scoped); the
     # project filter is orthogonal and applies to both — a subagent never
@@ -2162,9 +2301,22 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
 
     An id/path that names no project is ``404 project_not_found``; a runtime that
     does not advertise ``projects.list`` is ``501 projects_unsupported``.
+
+    An explicit `agent` is bound to exactly that engine or refused (T1034):
+
+    * an id this daemon can serve → the row carries that agent;
+    * an id its directory lists but which cannot serve here (``nini`` on a
+      daemon that only proxies an external adapter) → ``422 agent_not_available``,
+      **never** a silent re-bind to the default engine;
+    * an id neither → ``422 unknown_agent``.
     """
     payload = body or CreateSessionIn()
     runtime = runtime_of(request)
+    # T1034: an explicit engine must be one this daemon can really bind, checked
+    # *before* the binding is resolved — otherwise `agent:"nini"` on a daemon
+    # that only proxies an external adapter answers 201 and binds the session to
+    # that adapter (the client asked for Nini and got something else).
+    await _require_bindable_agent(runtime, payload.agent)
     # T812: decide the binding first. nini (no agent, `agents.use` allow) keeps
     # the model picker; any other engine owns its model; echo has none.
     stored_agent, engine = _create_binding(request, payload.agent, runtime)
@@ -2266,6 +2418,11 @@ def _create_binding(
     its core profile; on the single core runtime it maps to stored agent `NULL`
     (nini *is* the runtime). Echo is the universal fallback: a guest that may not
     use nini still gets a session that stores its questions.
+
+    T1034: this function only maps an id that was already validated as
+    **bindable** (:func:`_require_bindable_agent`) — a single external adapter
+    has no built-in store, so ``nini`` never reaches the `(None, NINI)` mapping
+    there (that mapping is what used to absorb it into the adapter).
     """
     explicit = (requested or "").strip() or None
     if explicit == ECHO_ENGINE:
