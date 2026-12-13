@@ -86,6 +86,7 @@ const READ = `(() => {
   const attachSlot = { left: ab.left + ATTACH_INSET, right: ab.right - ATTACH_INSET };
   const sendSlot = { left: sb.left + SEND_INSET, right: sb.right - SEND_INSET };
   const sendRing = getComputedStyle(send, '::after');
+  const attachRing = getComputedStyle(attach, '::after');
   const cx = (sb.left + sb.right) / 2;
   const cy = (sb.top + sb.bottom) / 2;
   const probe = (x, y) => {
@@ -111,6 +112,7 @@ const READ = `(() => {
     gapAttachField: round(r(field).left - attachSlot.right),
     gapFieldSend: round(sendSlot.left - r(field).right),
     attachHit: { width: round(ab.width), height: round(ab.height) },
+    attachRing: { width: attachRing.width, height: attachRing.height, content: attachRing.content },
     sendHit: { width: round(sb.width), height: round(sb.height) },
     sendRing: { width: sendRing.width, height: sendRing.height, content: sendRing.content },
     radius: cs.borderTopLeftRadius,
@@ -287,19 +289,21 @@ function checkNarrow(theme, m) {
   );
 }
 
-/** 1280：反证宽屏没被误伤 —— `＋` 仍在输入右侧、圆形没有热区伪元素。 */
+/** 1280：反证宽屏没被误伤 —— `＋` 仍在输入右侧，视觉仍是 32 的圆 / 32 高的胶囊
+ *  （T835：可点区域与窄屏同口径 44，靠 44 盒 + ::after 画视觉，视觉一格没动）。 */
 function checkWide(m) {
   runner.check(
-    '1280：`＋` 仍在输入右侧（宽屏不动）',
+    '1280：`＋` 仍在输入右侧（宽屏不换位）',
     m.attach.left > m.input.right,
     JSON.stringify({ attachLeft: m.attach.left, inputRight: m.input.right }),
   );
   runner.check(
-    '1280：发送圆 32×32 且没有 ::after 圆环（窄屏规则不外泄）',
-    near(m.send.width, 32) &&
-      near(m.send.height, 32) &&
-      (m.sendRing.content === 'none' || m.sendRing.content === 'normal'),
-    JSON.stringify({ send: { w: m.send.width, h: m.send.height }, ring: m.sendRing }),
+    '1280：发送圆 44 命中区 / 32 视觉（圆心 32 由 ::after 画，窄屏与宽屏同一套）',
+    near(m.sendHit.width, 44) &&
+      near(m.sendHit.height, 44) &&
+      m.sendRing.width === '32px' &&
+      m.sendRing.height === '32px',
+    JSON.stringify({ hit: m.sendHit, ring: m.sendRing }),
   );
   runner.check(
     '1280：胶囊仍是 `+ ▧ 图片`（窄屏的下线不出现在宽屏）',
@@ -310,6 +314,11 @@ function checkWide(m) {
     '1280：`›` 提示符还在（窄屏隐藏不外泄）',
     m.promptVisible === true,
     JSON.stringify({ promptVisible: m.promptVisible }),
+  );
+  runner.check(
+    '1280：`＋` 胶囊 44 命中区 / 32 高视觉（::after 画，文字仍是 `+ ▧ 图片`）',
+    near(m.attachHit.height, 44) && m.attachRing.height === '32px' && m.attachRing.content !== 'none',
+    JSON.stringify({ hit: m.attachHit, ring: m.attachRing }),
   );
 }
 

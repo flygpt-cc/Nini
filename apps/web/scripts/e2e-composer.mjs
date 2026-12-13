@@ -114,6 +114,12 @@ async function focusComposer(page) {
 const styleOf = (selector, prop) =>
   `getComputedStyle(document.querySelector(${JSON.stringify(selector)})).getPropertyValue(${JSON.stringify(prop)})`;
 
+/** Same, but read off the `::after` box — that is where Send / Stop paint their fill
+ *  since T832 (the 44px element box itself is transparent so the hit area can grow
+ *  without the 32px circle growing with it). */
+const styleOfAfter = (selector, prop) =>
+  `getComputedStyle(document.querySelector(${JSON.stringify(selector)}), '::after').getPropertyValue(${JSON.stringify(prop)})`;
+
 async function bootDark(page, base) {
   await loadThemed(page, base, '?mock=1&lang=zh', 'dark');
 }
@@ -160,13 +166,22 @@ async function runStates({ runner, page }) {
     })()`)) === true,
   );
   runner.check(
-    '空态：Send 是 32px 圆形',
+    '空态：Send 是 32px 圆形 / 44 命中区（盒是热区，圆由 ::after 画）',
     (await evaluate(`(() => {
       const el = document.querySelector(${JSON.stringify(SEND)});
       const r = el.getBoundingClientRect();
-      return Math.round(r.width) === 32 && Math.round(r.height) === 32 &&
-        getComputedStyle(el).borderRadius === '50%';
+      const ring = getComputedStyle(el, '::after');
+      return Math.round(r.width) === 44 && Math.round(r.height) === 44 &&
+        getComputedStyle(el).borderRadius === '8px' &&
+        ring.width === '32px' && ring.height === '32px' &&
+        ring.borderRadius === '50%';
     })()`)) === true,
+    await evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(SEND)});
+      const r = el.getBoundingClientRect();
+      const ring = getComputedStyle(el, '::after');
+      return JSON.stringify({ box: [r.width, r.height], radius: getComputedStyle(el).borderRadius, ring: [ring.width, ring.height, ring.borderRadius] });
+    })()`),
   );
   runner.check(
     '空态：Send aria-label = 发送',
@@ -255,11 +270,11 @@ async function runStates({ runner, page }) {
     '有文字：Send 背景是 brand',
     Boolean(
       await page.waitFor(
-        `${styleOf(`.composer-actions ${SEND}`, 'background-color')} === 'rgb(91, 91, 245)'`,
+        `${styleOfAfter(`.composer-actions ${SEND}`, 'background-color')} === 'rgb(91, 91, 245)'`,
         4000,
       ),
     ),
-    await evaluate(styleOf(`.composer-actions ${SEND}`, 'background-color')),
+    await evaluate(styleOfAfter(`.composer-actions ${SEND}`, 'background-color')),
   );
   runner.check(
     '有文字：边框保持 brand，且聚焦期间外环仍在（打字不等于失焦）',
@@ -291,11 +306,11 @@ async function runStates({ runner, page }) {
     '运行中：■ 背景是 err',
     Boolean(
       await page.waitFor(
-        `${styleOf(`.composer-actions ${STOP}`, 'background-color')} === 'rgb(194, 91, 91)'`,
+        `${styleOfAfter(`.composer-actions ${STOP}`, 'background-color')} === 'rgb(194, 91, 91)'`,
         4000,
       ),
     ),
-    await evaluate(styleOf(`.composer-actions ${STOP}`, 'background-color')),
+    await evaluate(styleOfAfter(`.composer-actions ${STOP}`, 'background-color')),
   );
   runner.check(
     '运行中：Send 退回 dim（不再占实心位）',
@@ -369,11 +384,11 @@ async function runLight({ runner, cdp, base }) {
     '浅色：有文字仍是 brand 实心（indigo 换色不换结构）',
     Boolean(
       await page.waitFor(
-        `${styleOf(`.composer-actions ${SEND}`, 'background-color')} === 'rgb(75, 75, 224)'`,
+        `${styleOfAfter(`.composer-actions ${SEND}`, 'background-color')} === 'rgb(75, 75, 224)'`,
         4000,
       ),
     ),
-    await page.evaluate(styleOf(`.composer-actions ${SEND}`, 'background-color')),
+    await page.evaluate(styleOfAfter(`.composer-actions ${SEND}`, 'background-color')),
   );
   await shootComposer(page, 'composer-light-text.png');
 }

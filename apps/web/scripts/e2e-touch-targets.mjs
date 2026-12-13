@@ -22,8 +22,9 @@
  *   6. 底部安全区（模拟 34px 刘海条）：卡片让开之后三者仍 ≥44、仍不相交。
  *
  * 视口：390×844 / 430×932（手机，横屏档也在这里跑一遍），768×1024（平板，同一份
- * ≤900px 输入行规则）。宽屏（≥901px）单独一条反向断言：桌面仍是 32 的发送圆，
- * 窄屏的规则不外泄。
+ * ≤900px 输入行规则），1024×768 / 1280×900（宽屏：触屏笔记本与小平板横屏就落在
+ * 这一段 —— T835 把 ≥901px 的 `＋` 胶囊与 `↵` 圆也做成 44 盒 / 32 视觉）。
+ * 宽屏另有一条反向断言：`＋` 仍在**输入右侧**（窄屏的 `order` 换位不得外泄）。
  *
  * 截图：`screenshots/touch-targets-390.png`（整屏）、
  * `-composer.png`（输入卡放大）、`-head.png`（消息头：复制按钮）。退出码 0 才算通过。
@@ -67,7 +68,11 @@ const PHONES = [
   { width: 430, height: 932 },
 ];
 const TABLET = { width: 768, height: 1024 };
-const DESKTOP = { width: 1280, height: 900 };
+/** 触屏笔记本 / 小平板横屏：≥901px，窄屏那条 `order` 规则不生效，但触控口径相同。 */
+const WIDES = [
+  { width: 1024, height: 768 },
+  { width: 1280, height: 900 },
+];
 
 /**
  * One round trip: the three targets with their hit box, their **visual** box, the
@@ -111,6 +116,7 @@ const MEASURE = `(() => {
   const composer = q('.composer');
   const input = q('.composer textarea');
   const sendRing = send ? getComputedStyle(send, '::after') : null;
+  const attachRing = attach ? getComputedStyle(attach, '::after') : null;
 
   return {
     viewport: { w: innerWidth, h: innerHeight },
@@ -122,6 +128,10 @@ const MEASURE = `(() => {
       head: box(copy && copy.closest('.msg-head')),
       punch: punch(copy) },
     attach: { hit: box(attach), visual: box(attach && attach.querySelector('.composer-attach-plus')),
+      // 宽屏胶囊是 ::after 画的（44 盒里的 32 高胶囊）；窄屏 content: none。
+      ring: attachRing
+        ? { w: attachRing.width, h: attachRing.height, content: attachRing.content }
+        : null,
       punch: punch(attach) },
     send: { hit: box(send), visual: box(send && send.querySelector('.composer-send-glyph')),
       ring: sendRing ? { w: sendRing.width, h: sendRing.height } : null,
@@ -159,8 +169,13 @@ function inside(inner, outer) {
 
 const size = (b) => (b ? `${b.w}×${b.h}` : 'missing');
 
-/** 三个目标的公共断言：≥44、视觉不变、互不相交、可穿透、不越界。 */
-function checkTargets(runner, label, m) {
+/** 三个目标的公共断言：≥44、视觉不变、互不相交、可穿透、不越界。
+ *
+ * `layout.plus` 区分两种 `＋`：
+ *   · `glyph`  窄屏（≤900px）：视觉是一个 15/700 的 `+` 字形（10×15），胶囊文案下线；
+ *   · `capsule` 宽屏（≥901px）：视觉是 `＋ ▧ 图片` 胶囊，44 盒里 32 高，由 `::after` 画
+ *     （T835）—— 断言胶囊高度仍是 32，以及两段文案都还在。 */
+function checkTargets(runner, label, m, layout = { plus: 'glyph' }) {
   const targets = [
     ['复制', m.copy],
     ['＋', m.attach],
@@ -189,13 +204,24 @@ function checkTargets(runner, label, m) {
       near(m.copy.visual.h, COPY_PILL.h),
     size(m.copy.visual),
   );
-  runner.check(
-    `${label}「＋」字形视觉仍是 10×15（没把图标画大）`,
-    Boolean(m.attach.visual) &&
-      near(m.attach.visual.w, PLUS_GLYPH.w) &&
-      near(m.attach.visual.h, PLUS_GLYPH.h),
-    size(m.attach.visual),
-  );
+  if (layout.plus === 'capsule') {
+    runner.check(
+      `${label}「＋」胶囊视觉仍是 32 高（由 ::after 画，没把胶囊拉高到 44）`,
+      Boolean(m.attach.ring) &&
+        m.attach.ring.content !== 'none' &&
+        m.attach.ring.content !== 'normal' &&
+        m.attach.ring.h === `${SEND_VISUAL}px`,
+      JSON.stringify(m.attach.ring),
+    );
+  } else {
+    runner.check(
+      `${label}「＋」字形视觉仍是 10×15（没把图标画大）`,
+      Boolean(m.attach.visual) &&
+        near(m.attach.visual.w, PLUS_GLYPH.w) &&
+        near(m.attach.visual.h, PLUS_GLYPH.h),
+      size(m.attach.visual),
+    );
+  }
   runner.check(
     `${label}「↵」圆视觉仍是 32×32（由 ::after 画出的圆是 32，不是 44）`,
     Boolean(m.send.ring) && m.send.ring.w === `${SEND_VISUAL}px` && m.send.ring.h === `${SEND_VISUAL}px`,
@@ -419,51 +445,84 @@ const main = async () => {
       await page.send('Page.close');
     }
 
-    // 宽屏反证：≥901px 一格没动（32 圆 / 胶囊按钮 / 没有 order 与 ::after 热区）。
-    const desk = await openPage(cdp, 'about:blank');
-    sessionId = desk.sessionId;
-    await setViewport(desk, DESKTOP, false);
-    await desk.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
-    const deskMust = makeMust(runner, desk.waitFor);
-    await deskMust('桌面输入卡渲染', `!!document.querySelector('.composer')`, 25000);
-    await sleep(300);
-    const wide = await desk.evaluate(`(() => {
-      const send = document.querySelector('[data-composer-send]');
-      const attach = document.querySelector('[data-composer-attach]');
-      const copy = document.querySelector('.msg-copy');
-      const r = (el) => { const b = el.getBoundingClientRect(); return { w: b.width, h: b.height }; };
-      return {
-        send: r(send),
-        sendRing: getComputedStyle(send, '::after').content,
-        attach: r(attach),
-        copy: r(copy),
-        copyPill: r(copy.querySelector('.copy-btn-visual')),
-      };
-    })()`);
-    runner.check(
-      '1280 桌面：发送圆仍是 32×32（窄屏规则不外泄）',
-      near(wide.send.w, 32) && near(wide.send.h, 32),
-      JSON.stringify(wide.send),
-    );
-    runner.check(
-      '1280 桌面：发送圆没有 ::after 圆环（窄屏才画）',
-      wide.sendRing === 'none' || wide.sendRing === 'normal',
-      String(wide.sendRing),
-    );
-    runner.check(
-      '1280 桌面：`＋ ▧ 图片` 胶囊仍是 32 高（视觉不动）',
-      near(wide.attach.h, 32),
-      JSON.stringify(wide.attach),
-    );
-    runner.check(
-      '1280 桌面：复制按钮同样是 44 热区 / 38×19 胶囊',
-      wide.copy.w >= HIT - TOLERANCE &&
-        wide.copy.h >= HIT - TOLERANCE &&
-        near(wide.copyPill.w, COPY_PILL.w) &&
-        near(wide.copyPill.h, COPY_PILL.h),
-      JSON.stringify({ hit: wide.copy, pill: wide.copyPill }),
-    );
-    await desk.send('Page.close');
+    // 宽屏（1024 / 1280）：触屏笔记本、小平板横屏落在这段。同一套触控口径，
+    // 但 `＋` 是 `＋ ▧ 图片` 胶囊（视觉 32 高、由 ::after 画），不是窄屏那个字形。
+    for (const viewport of WIDES) {
+      const label = `${viewport.width}×${viewport.height}（宽屏）`;
+      const page = await openPage(cdp, 'about:blank');
+      sessionId = page.sessionId;
+      await setViewport(page, viewport, false);
+      await page.send('Page.navigate', { url: `${base}/?mock=1&lang=zh` });
+      const must = makeMust(runner, page.waitFor);
+      await openSession(page, must, label);
+
+      // 宽屏「复制」是悬停才出现的：把指针挪到胶囊上再量（否则截图里没有它）。
+      const before = await page.evaluate(MEASURE);
+      if (before?.copy.hit) {
+        await page.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: Math.round(before.copy.hit.x + before.copy.hit.w / 2),
+          y: Math.round(before.copy.hit.y + before.copy.hit.h / 2),
+        });
+        await sleep(220);
+      }
+      const m = await page.evaluate(MEASURE);
+      if (!m) throw new Error(`${label}：读不到触控目标`);
+      log(
+        `· ${label}：复制 ${size(m.copy.hit)} · ＋ ${size(m.attach.hit)}（胶囊 ${JSON.stringify(
+          m.attach.ring?.h,
+        )}） · ↵ ${size(m.send.hit)}（圆 ${m.send.ring?.w}） · 输入 ${size(m.input)}` +
+          ` · 复制 opacity=${m.copy.opacity}`,
+      );
+      checkTargets(runner, label, m, { plus: 'capsule' });
+
+      // 反向断言：宽屏的 `＋` 仍在**输入右侧** —— 窄屏那条 `order: -1` 换位不许外泄，
+      // 胶囊的两段文案（`▧` / 「图片」）也还在（窄屏才下线）。
+      runner.check(
+        `${label}「＋」仍在输入右侧（窄屏的 order 换位不外泄）`,
+        Boolean(m.attach.hit) && m.attach.hit.x > m.input.right,
+        JSON.stringify({ attachLeft: m.attach.hit?.x, inputRight: m.input?.right }),
+      );
+
+      if (viewport.width === WIDES[WIDES.length - 1].width) {
+        await shoot(page, 'touch-targets-1280.png');
+        await shoot(page, 'touch-targets-1280-composer.png', {
+          x: Math.max(0, m.composer.x - 8),
+          y: Math.max(0, m.composer.y - 8),
+          width: Math.min(viewport.width, m.composer.w + 16),
+          height: Math.min(
+            viewport.height - Math.max(0, m.composer.y - 8),
+            m.composer.h + 16,
+          ),
+        });
+
+        // 运行态（`■`）在宽屏也是同一套：44 盒 / 32 圆，且不与 `＋` 相交。
+        await page.evaluate(setterExpression('.composer textarea', '触控目标：运行态'));
+        await page.evaluate(clickExpression('[data-composer-send]'));
+        const running = await page.waitFor(`!!document.querySelector('[data-composer-stop]')`, 15000);
+        if (running) {
+          await sleep(250);
+          const run = await page.evaluate(MEASURE);
+          const stop = await page.evaluate(`(() => {
+            const el = document.querySelector('[data-composer-stop]');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom };
+          })()`);
+          runner.check(
+            `${label} 运行态「■」也是 ≥44×44`,
+            Boolean(stop) && stop.w >= HIT - TOLERANCE && stop.h >= HIT - TOLERANCE,
+            size(stop),
+          );
+          runner.check(
+            `${label} 运行态：＋ ↔ ■ 热区不相交`,
+            overlap(run.attach.hit, stop) === 0,
+            `overlap=${overlap(run.attach.hit, stop)}`,
+          );
+        }
+      }
+      await page.send('Page.close');
+    }
   } catch (error) {
     runner.check('scenario', false, error instanceof Error ? error.message : String(error));
     if (sessionId) await captureFailure(cdp, sessionId);

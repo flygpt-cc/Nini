@@ -3329,6 +3329,13 @@ textarea {
 
 .msg-copy {
   margin-left: auto;
+  /* 44 的热区盒比 19 高的胶囊上下各多出 12.5px，而消息头下面 5px 就是正文的首行
+   * <p>（窄屏是 8px，刚好错开）。正文在 DOM 里排在后面，会盖住盒子的下沿两个角：
+   * 静息时看不出来，是因为 `opacity: 0` 让按钮成了层叠上下文（自己浮在上面）——
+   * 一 hover 到 `opacity: 1`，那两个角就点不到了（T835 在 1024/1280 量到的）。
+   * 显式抬到正文之上：整个 44×44 都点得到，胶囊本身不压文字（19 在中段）。 */
+  position: relative;
+  z-index: 1;
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -4486,18 +4493,31 @@ textarea {
 
 /* Send / stop: one 32px circle. Empty draft = ghost (1px border, faint glyph),
  * draft = indigo fill with a white `↵`, running = filled `■` that keeps the old
- * abort path. The row's flex-end alignment plus the circle's own margin-bottom
- * keeps it optically centred on a one-line input. */
+ * abort path. The row's flex-end alignment plus the circle's own margin keeps it
+ * optically centred on a one-line input.
+ *
+ * 2026-12-13 T835：宽屏与窄屏**同一套机制** —— 盒 = 命中区（44×44），视觉圆 32
+ * 由 `::after` 画。之前 ≥901px 的盒就是 32：换成触屏笔记本 / 小平板横屏
+ * （1024 / 1280 落在这段）量到的就是 32×32。现在盒放到 44，四边各 -6 的负外边距
+ * 把多出的 12 收回去，布局占位仍是 32×32（行高、与 `＋` 的 8px 间距、输入框宽度
+ * 一格不动）。`border-radius` 写 8 而不是 50%：命中形状按 App 的 `hitSlop`（方形），
+ * 50% 会让 44 盒的四角落在圆外成为死区。 */
 .composer .composer-send {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  min-width: 32px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   flex: none;
+  /* 44 盒 / 32 占位：四边各 -6，flex 间距按外边距盒算，所以 `＋ ↔ ↵` 仍是 8。 */
+  margin: -6px;
   padding: 0;
-  border-radius: 50%;
+  border: 0;
+  background: none;
+  border-radius: 8px;
   font-family: var(--mono);
   font-size: 15px;
   font-weight: 500;
@@ -4508,39 +4528,77 @@ textarea {
     color 120ms ease;
 }
 
-.composer .composer-send[data-tone='dim'] {
+/* 32 的圆（App `COMPOSER_SEND_SIZE`）：绝对 32×32 居中画在盒里 —— 伪元素的包含块
+ * 是内边距盒，用 `inset` 算不准；绝对尺寸 + translate 才是准的。 */
+.composer .composer-send::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 32px;
+  height: 32px;
+  transform: translate(-50%, -50%);
+  border: 1px solid transparent;
+  border-radius: 50%;
   background: transparent;
-  border-color: var(--border);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+/* 三态只落在圆上（44 的盒子保持透明无边），`color` 仍挂在盒上给 `↵` / `■` 用。 */
+.composer .composer-send[data-tone='dim'] {
   color: var(--text-faint);
 }
 
+.composer .composer-send[data-tone='dim']::after {
+  border-color: var(--border);
+}
+
 .composer .composer-send[data-tone='dim']:disabled {
-  background: transparent;
   cursor: not-allowed;
 }
 
 .composer .composer-send[data-tone='filled'] {
-  background: var(--indigo);
-  border-color: var(--indigo);
   color: #ffffff;
 }
 
-.composer .composer-send[data-tone='filled']:hover:not(:disabled) {
+.composer .composer-send[data-tone='filled']::after {
+  background: var(--indigo);
+  border-color: var(--indigo);
+}
+
+.composer .composer-send[data-tone='filled']:hover:not(:disabled)::after {
   filter: brightness(1.08);
 }
 
 .composer .composer-send[data-tone='stop'] {
-  background: var(--err);
-  border-color: var(--err);
   color: #ffffff;
 }
 
-.composer .composer-send[data-tone='stop']:hover:not(:disabled) {
+.composer .composer-send[data-tone='stop']::after {
+  background: var(--err);
+  border-color: var(--err);
+}
+
+.composer .composer-send[data-tone='stop']:hover:not(:disabled)::after {
   filter: brightness(1.08);
+}
+
+/* 键盘焦点环套在 32 的圆上（不是 44 的盒子），形状与改造前一致。 */
+.composer .composer-send:focus-visible {
+  outline: none;
+}
+
+.composer .composer-send:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .composer-send-glyph {
   display: inline-block;
+  position: relative;
+  z-index: 1;
   line-height: 1;
 }
 
@@ -4672,7 +4730,13 @@ textarea {
   border-color: var(--text);
 }
 
+/* 「＋ ▧ 图片」胶囊。2026-12-13 T835：宽屏（≥901px）也把可点区域做到 44×44 ——
+ * 触屏笔记本 / 小平板横屏落在这段，之前量到的是 32 高。
+ * 做法与窄屏、发送圆同一套：**盒 = 命中区（44 高），胶囊视觉 32 高由 `::after` 画**；
+ * 上下各 -6 的负外边距把多出的 12 收回去（`.composer-actions` 高度不变，输入框宽度
+ * 不变）。左右内边距 9 = 原来的 8 + 1px 边框，胶囊的视觉宽度逐像素不变。 */
 .composer-attach {
+  position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -4680,15 +4744,38 @@ textarea {
   gap: 4px;
   width: auto;
   min-width: 32px;
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--dock-radius-inner);
+  height: 44px;
+  margin: -6px 0;
+  padding: 0 9px;
+  border: 0;
+  /* 命中形状按 App `hitSlop`（方形）：14 的圆角会让 44 盒的四角成为死区
+   * （点 (3,3) 落在 14 弧外，实际点到的是父元素）。胶囊的 14 圆角在 ::after 上。 */
+  border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
+  /* 让 `z-index: -1` 的胶囊留在按钮自己的层叠上下文里（不会掉到卡片底色后面）。 */
+  isolation: isolate;
+}
+
+/* 32 高的胶囊（`--dock-radius-inner` = 14）：盒里垂直居中、铺满盒宽。
+ * `height` 用显式的 32 + `border-box` 而不是 `inset: 6px 0` —— 绝对定位盒的
+ * 自动高度在 content-box 下量出来是 30（1px 描边在外），断言会误判。 */
+.composer-attach::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  height: 32px;
+  transform: translateY(-50%);
+  z-index: -1;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--dock-radius-inner);
+  transition: border-color 120ms ease;
 }
 
 /* 「+ 图片」: explicit affordance for the upload path, monochrome like the rail. */
@@ -4715,8 +4802,21 @@ textarea {
 }
 
 .composer-attach:hover:not(:disabled) {
-  border-color: var(--indigo);
   color: var(--text);
+}
+
+.composer-attach:hover:not(:disabled)::after {
+  border-color: var(--indigo);
+}
+
+/* 焦点环套在胶囊上（不是 44 的盒子），形状与改造前一致。 */
+.composer-attach:focus-visible {
+  outline: none;
+}
+
+.composer-attach:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .composer-attach:disabled {
@@ -4747,8 +4847,10 @@ textarea {
  *     视觉尺寸 = 文档口径，命中区 = 平台触控口径。
  *     多出来的部分只落在 8px 行距与卡片 14px 内边距里（那里没有别的控件），
  *     所以 `＋` 与 `↵` 的热区互不相交，也不偷输入框的点击。
- *   · **宽屏（≥901px）一条规则都不受影响**：`display` / `order` / 尺寸 / 热区全部
- *     只写在这个断点里。 */
+ *   · **`＋` 的换位（`display: contents` + `order: -1`）只写在这个断点里**：
+ *     宽屏（≥901px）的 `＋` 仍在输入右侧，Tab 顺序与视觉顺序一致。
+ *     2026-12-13 T835 起，宽屏的**触控口径与窄屏相同**（44 盒 / 32 视觉），
+ *     差的是没有换位、`＋` 是一个带「图片」文案的胶囊 —— 见基础规则。 */
 @media (max-width: 900px) {
   .composer-body {
     /* App `COMPOSER_ROW_GAP = 8`。 */
@@ -4774,10 +4876,15 @@ textarea {
     border-radius: 8px;
   }
 
-  /* 窄屏只留一个 `＋`：胶囊里的 `▧` 与「图片」下线（App 没有这两个字）。 */
+  /* 窄屏只留一个 `＋`：胶囊里的 `▧` 与「图片」下线（App 没有这两个字），
+   * 宽屏那条画胶囊的 `::after` 也随之**下线** —— 窄屏没有胶囊，只有一个字形。 */
   .composer-attach-glyph,
   .composer-attach-text {
     display: none;
+  }
+
+  .composer-attach::after {
+    content: none;
   }
 
   /* 字号 / 字重对齐 App 的 `＋`（15 / 700）；颜色仍走弱化色 —— 静息不上品牌色
@@ -4789,8 +4896,8 @@ textarea {
   }
 
   /* 发送圆：44×44 命中区 / 32 占位（左右各 -6 负边距把多出的 12 收回去）。
-   * 圆本身由下面的 `::after` 画，所以按钮盒必须**透明无边**：先把宽屏那三个
-   * `[data-tone]` 规则（specificity 更高）的底色/描边压掉。
+   * 圆本身由 `::after` 画（基础规则里已经有了，宽窄共用一套），所以这里只留
+   * 窄屏特有的数字：盒铺满 44 高的输入行（上下 0），字形 16。
    * `border-radius` 从 50% 降到 8：命中形状要按 App 的 `hitSlop`（方形 44×44），
    * 写成 50% 的话 44 盒的四角会落在圆形之外 —— 盒子 44、实际点不到角。 */
   .composer .composer-send {
@@ -4804,69 +4911,6 @@ textarea {
     border-radius: 8px;
     /* 字形仍用手机档已上线的 16（App 是 17：字体族不同，逐像素追 1px 没有收益）。 */
     font-size: 16px;
-  }
-
-  /* 键盘焦点环仍旧套 32 的圆（不是 44 的盒子），观感与改造前一致。 */
-  .composer .composer-send:focus-visible {
-    outline: none;
-  }
-
-  .composer .composer-send:focus-visible::after {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-
-  .composer .composer-send[data-tone='dim'],
-  .composer .composer-send[data-tone='filled'],
-  .composer .composer-send[data-tone='stop'] {
-    background: transparent;
-    border-color: transparent;
-  }
-
-  /* 32 的圆视觉（App `COMPOSER_SEND_SIZE`）：绝对 32×32 居中，不是 `inset: -6px`
-   * —— 伪元素的包含块是**内边距盒**，44 盒减去 1px 边框后只剩 42，写 -5 会得到 32
-   * 但四角不留余量；绝对尺寸居中才是准的。 */
-  .composer .composer-send::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 32px;
-    height: 32px;
-    transform: translate(-50%, -50%);
-    border: 1px solid transparent;
-    border-radius: 50%;
-    background: transparent;
-    transition:
-      background-color 120ms ease,
-      border-color 120ms ease;
-  }
-
-  /* 三态落在圆上（不是 44 的盒子）：dim = 透明底 + 1px 描边，filled = 品牌实底，
-   * stop = err 实底。 */
-  .composer .composer-send[data-tone='dim']::after {
-    border-color: var(--border);
-  }
-
-  .composer .composer-send[data-tone='filled']::after {
-    background: var(--indigo);
-    border-color: var(--indigo);
-  }
-
-  .composer .composer-send[data-tone='stop']::after {
-    background: var(--err);
-    border-color: var(--err);
-  }
-
-  .composer .composer-send[data-tone='filled']:hover:not(:disabled)::after,
-  .composer .composer-send[data-tone='stop']:hover:not(:disabled)::after {
-    filter: brightness(1.08);
-  }
-
-  /* `↵` / `■` 压在圆上面。 */
-  .composer-send-glyph {
-    position: relative;
-    z-index: 1;
   }
 
   /* 运行中的 `esc 中断` 与 32 圆同一条中线。 */

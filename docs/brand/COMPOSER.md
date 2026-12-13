@@ -31,8 +31,8 @@ transcript. The breathing room is part of the design, not leftover space.
 | Card radius / border | **round border**, 1 cell, all four sides | **22px** / 1px `--border` on **all four sides** | 22pt / 1px on all four sides |
 | Card padding | **1 column** inside the border (`0 1`) | **14px 14px 10px** (top / inline / bottom: `--dock-pad` / `--dock-pad-bottom`) | 14pt / 14pt / 10pt |
 | Label / hint row | **none** — no in-card label; the hint line (`tokens … · enter 发送 …`) sits **below** the card, and `esc 中断` rides the turn row while a run is live | **none resident** (removed 2026-12-07); only `esc 中断` next to Stop while running | **none** — no label row at all; the only hint is the context-row tail while a turn runs with a draft |
-| Send button | `↵` 2-cell badge | **32×32 circle** (`border-radius: 50%`, drawn by `::after`), one slot for send/stop; the **visual stays 32 on phones (≤900px)** — the 44px touch target is the *button box* (44×44, `margin: 0 -6px` keeps the 32 slot, so the row does not move), not a bigger circle | **32×32 drawn + 44 hit area** (`hitSlop` 6) |
-| Image button | none (`@` in the draft) | **32px** high ghost (`--dock-radius-inner` = 14px) **right of the send** at ≥901px; at ≤900px it is **left of the input**, 44×44 box with the 28px `+` glyph inside (`margin: 0 -8px` keeps the 28 slot) | **28 drawn** (`COMPOSER_ATTACH_HEIGHT`) **left of the input** + **44 hit area** (`hitSlop` 8) |
+| Send button | `↵` 2-cell badge | **32×32 circle** (`border-radius: 50%`, drawn by `::after`), one slot for send/stop; the **visual is 32 at every width** — on phones (≤900px) the 44px touch target is the *button box* (44×44, `margin: 0 -6px` keeps the 32 slot, so neither the row nor anything above it moves), and **since T835 the same is true at ≥901px** (44×44 box, `margin: -6px`, desktop keeps the 32 circle) — never a bigger circle | **32×32 drawn + 44 hit area** (`hitSlop` 6) |
+| Image button | none (`@` in the draft) | **32px high** ghost (`--dock-radius-inner` = 14px) capsule **right of the send** at ≥901px inside a **44×44 box** (`margin: -6px 0` keeps the 32 slot; the capsule is drawn by `::after`, T835); at ≤900px it is **left of the input**, 44×44 box with the 28px `+` glyph inside (`margin: 0 -8px` keeps the 28 slot) | **28 drawn** (`COMPOSER_ATTACH_HEIGHT`) **left of the input** + **44 hit area** (`hitSlop` 8) |
 | Attachment chip | — | height **56px**, radius **8px**, gap **8px** | 56pt, radius 8, gap 8 |
 | Queue strip | 1 line above the card | same width + same inline gutter as the card, **8px** above it | same |
 | Context row (项目 · agent · 模型) | **top status bar** (`project · workspace`, model on the right); no row above the card | **inside the card**: 10px under the input, above a 1px `--dock-divider`, no pill / no fill at rest | inside the card |
@@ -83,15 +83,20 @@ and in the accessibility gate):
 
 - Send is a **32×32 circle** on Web desktop, not the draft's 36×36 square: the
   circle reads as one target with the 44px input floor it sits on and still
-  clears the 28px pointer minimum. The phone breakpoint does **not** enlarge the
-  drawing: the visual stays **32** and the *touch target* is the **button box**
-  (44×44) — the 32 circle is drawn by `::after`, and `margin: 0 -6px` gives the
-  extra 12px back so the row's spacing does not move. That is the CSS equivalent
-  of the App's `hitSlop` 6, and it is the box a touch-target audit measures.
+  clears the 28px pointer minimum. **No breakpoint enlarges the drawing**: the
+  visual stays **32** and the *touch target* is the **button box** (44×44) — the
+  32 circle is drawn by `::after`, and negative margins (`0 -6px` at narrow,
+  `-6px` on desktop) give the extra 12px back so nothing around it moves. That
+  is the CSS equivalent of the App's `hitSlop` 6, and it is the box a
+  touch-target audit measures. Since **T835** the desktop (≥901px) box is 44×44
+  as well: a touch laptop or a tablet in landscape used to land on a 32×32
+  target.
 - Image button is **32px** high on a **wide** window (draft said 28px) so it
-  shares the send button's baseline; at narrow (≤900px) its box is **44×44**
-  (`margin: 0 -8px` keeps the 28px slot) with only the `+` glyph inside, matching
-  the App. It is still a ghost button, not a filled one.
+  shares the send button's baseline; its box there is **44×44** too (T835 —
+  `margin: -6px 0` keeps the 32px slot, the 14px-radius capsule is drawn by
+  `::after`). At narrow (≤900px) it is **44×44** (`margin: 0 -8px` keeps the
+  28px slot) with only the `+` glyph inside, matching the App. It is still a
+  ghost button, not a filled one.
 - The card is **four-sided 1px** with a 22px radius (draft: 10px radius + a
   top/bottom hairline only). The context row moved *inside* the card, so the
   separator between input and context is a 1px `--dock-divider`, not a card
@@ -160,7 +165,9 @@ different input row and must not be copied from the drawing above: no `›`
 prompt on the left, the `＋` sits **left of the input** (28px visual + 44px hit
 area), and send stays a **32px circle with a 44px hit area** — see
 `apps/web/src/index.css` `@media (max-width: 900px)` and
-`apps/mobile/src/screens/ChatScreen.tsx`.
+`apps/mobile/src/screens/ChatScreen.tsx`. The **touch numbers are the same on
+both sides of the breakpoint** since T835 (44×44 box, 32 draw); what the
+breakpoint changes is *where* `＋` sits, not how big it is.
 
 No client paints an in-card label row: Web/App dropped it on 2026-12-07, and the
 TUI never had one (its `输入` is only the status-bar focus name, not card
@@ -180,8 +187,8 @@ into the two trigger menus (`/` and `@`), so the empty state is one short line.
 | **Border** (all four sides) | 1 cell `edge` → `brand` → `faint` | 1px `--border` → indigo → dimmed | 1px `border` → `palette.indigo` → dimmed (`palette.faint`) |
 | Label | **—** (none in the card; `输入` is only the status-bar focus name `▸ 输入`) | **—** (row removed; `esc 中断` only while running) | **—** (none; `输入消息` is the input's `accessibilityLabel`, never painted) |
 | Hint | **below** the card: one dim line `tokens … · enter 发送 · 插队 · 换行 · 命令`; `esc 中断` on the turn row while running | **—** resident; `esc 中断` next to Stop while running | **none** resident, on phone **and** tablet; `⏎ 插话 · 长按 排队` only at the context-row tail while a turn runs with a draft |
-| Send | `↵` 2-cell badge | **32×32 circle**; the visual stays **32** at narrow (≤900px) too — the 44px phone touch target is the button box (44×44; the circle itself is drawn by `::after`) | **32×32 drawn** (`COMPOSER_SEND_SIZE`) + **44 hit area** (`hitSlop` 6) |
-| Attach | `@` in the text (no button) | **32px** ghost (14px radius) **right of the send** at ≥901px; at ≤900px it is **left of the input**: 44×44 box, 28px `+` glyph inside | `+` **left of the input**: 28 drawn (`COMPOSER_ATTACH_HEIGHT`) + 44 hit (`hitSlop` 8) |
+| Send | `↵` 2-cell badge | **32×32 circle**; the visual is **32 at every width** — the touch target is the button box (44×44; the circle itself is drawn by `::after`), on phones **and** on ≥901px (T835) | **32×32 drawn** (`COMPOSER_SEND_SIZE`) + **44 hit area** (`hitSlop` 6) |
+| Attach | `@` in the text (no button) | **32px** ghost (14px radius) **right of the send** at ≥901px, inside a 44×44 box (`::after` draws the capsule); at ≤900px it is **left of the input**: 44×44 box, 28px `+` glyph inside | `+` **left of the input**: 28 drawn (`COMPOSER_ATTACH_HEIGHT`) + 44 hit (`hitSlop` 8) |
 | Context row | **top status bar** (`project · workspace`, model on the right) | inside the card, 10px under the input | inside the card |
 
 **Transcript roles are three, and only the user one is a surface:** a *user
@@ -244,11 +251,12 @@ more than one accent.
 - Contrast: placeholder ≥ 4.5:1 on the surface; any remaining hint text (TUI's
   dim hint line, the context-row tail) ≥ 4.5:1; brand on ink
   ≥ 4.5:1 (use `indigoText` for text).
-- Touch targets: **send and attach are ≥ 44 pt on phones** (the drawn box may be
-  smaller — the 44 is the *element box*, which is what a hit test and a touch
+- Touch targets: **send and attach are ≥ 44 px on every width** (the drawn box may
+  be smaller — the 44 is the *element box*, which is what a hit test and a touch
   audit both see). On web the send slot is a **32px circle** and the attach
-  button is **32px** high on a wide window, **28px** on a narrow one — on phones
-  both keep a **44×44 box** (see § Layout).
+  button is a **32px** high capsule on a wide window, **28px** on a narrow one —
+  the box is **44×44** in all of those cases (T835 closed the desktop gap: a
+  touch laptop no longer lands on a 32px target).
 - The copy button on messages / code blocks is a **38×19** pill inside a
   **44×44** box: the visible chip never grows to hit the minimum.
 - The send button has `aria-label` (`发送` / `停止`), and the composer is a
