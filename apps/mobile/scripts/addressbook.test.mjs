@@ -163,6 +163,58 @@ test('an expired row never dials: it is blocked and asks for a new code', () => 
   assert.equal(plan.config, undefined);
 });
 
+test('T961: a revoked row is painted "needs code", not "expired", and not current', () => {
+  // The relay refused this row's token: the two reasons are different, so the
+  // row must not borrow the expired chip (its copy names a date it has not).
+  const revoked = pairing({
+    id: 'pair_eeeeeeee',
+    machineId: 'machine-echo',
+    tokenRevokedAt: iso(NOW - 5000),
+  });
+  const rows = addressBookRows([revoked, BETA], revoked.id, NOW);
+  const row = rows.find((entry) => entry.id === revoked.id);
+  assert.equal(row.revoked, true);
+  assert.equal(row.expired, false);
+  assert.equal(row.current, true, 'it is still the active id — the route just died');
+  assert.equal(rows.find((entry) => entry.id === BETA.id).revoked, false);
+
+  // Expired *and* revoked: revoked wins, so the copy never says "expired".
+  const both = pairing({
+    id: 'pair_ffffffff',
+    machineId: 'machine-foxtrot',
+    expiresAt: iso(NOW - 1000),
+    tokenRevokedAt: iso(NOW - 2000),
+  });
+  const bothRow = addressBookRows([both], '', NOW)[0];
+  assert.equal(bothRow.revoked, true);
+  assert.equal(bothRow.expired, false);
+});
+
+test('T961: tapping a revoked row asks for a new code instead of dialling', () => {
+  const revoked = pairing({ id: 'pair_eeeeeeee', machineId: 'machine-echo', tokenRevokedAt: iso(NOW) });
+  const plan = planPairingSwitch({ pairing: revoked, currentId: ALPHA.id, running: false, now: NOW });
+  assert.equal(plan.blocked, 'revoked');
+  assert.equal(plan.needsConfirm, false);
+  assert.deepEqual(plan.steps, []);
+  assert.equal(plan.config, undefined, 'the dead token must not reach connect()');
+});
+
+test('T961: a revoked *current* row is still tappable — that was the dead end', () => {
+  // `current` used to win, and tapping the current row is a silent no-op. For a
+  // revoked row that no-op is the whole bug: the live connection is already
+  // dead, and the only way out is the new-code form behind this tap.
+  const revoked = pairing({ id: 'pair_eeeeeeee', machineId: 'machine-echo', tokenRevokedAt: iso(NOW) });
+  const plan = planPairingSwitch({
+    pairing: revoked,
+    currentId: revoked.id,
+    running: true,
+    now: NOW,
+  });
+  assert.equal(plan.blocked, 'revoked');
+  assert.notEqual(plan.blocked, 'current');
+  assert.deepEqual(plan.steps, []);
+});
+
 test('a record without a code is blocked (the E2E key cannot be derived)', () => {
   const noCode = pairing({ id: 'pair_cccccccc', machineId: 'machine-gamma', code: '' });
   const plan = planPairingSwitch({ pairing: noCode, currentId: ALPHA.id, running: false, now: NOW });
@@ -181,6 +233,11 @@ test('every address-book / top-bar copy key exists in Chinese and English', () =
     'mobile.addressbook.switchConfirm',
     'mobile.addressbook.switchFailed',
     'mobile.addressbook.expiredHint',
+    // T961 — the revoked-token row's chip / one-line reason / alert.
+    'mobile.pairings.revokedChip',
+    'mobile.pairings.revokedHint',
+    'mobile.pairings.revokedTitle',
+    'mobile.pairings.revokedMessage',
     'mobile.pairings.emptyHintAddressbook',
     'mobile.topbar.machine.relay',
     'mobile.topbar.machine.relayPrefix',

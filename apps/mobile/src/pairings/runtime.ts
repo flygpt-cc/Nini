@@ -22,6 +22,9 @@ export type {
   Pairing,
   PairingState,
   RememberPairingInput,
+  RevokePairingInput,
+  RevokePairingResult,
+  RevokePairingStoreInput,
   TouchPairingStoreInput,
   UpsertPairingInput,
   UpsertPairingResult,
@@ -60,6 +63,15 @@ export function rememberPairing(input: Parameters<PairingStore['remember']>[0]) 
 /** Route frames refresh `lastUsedAt`; no token is minted on reconnects. */
 export function touchPairing(input: Parameters<PairingStore['touch']>[0]) {
   return store.touch(input);
+}
+
+/**
+ * T961 — the relay refused this row's `clientToken` (`invalid token` / close
+ * 4405). Stamp the row so both row surfaces offer a new code instead of
+ * dialling a credential that can never work again.
+ */
+export function revokePairing(input: Parameters<PairingStore['revoke']>[0]) {
+  return store.revoke(input);
 }
 
 export function renamePairing(id: string, name: string) {

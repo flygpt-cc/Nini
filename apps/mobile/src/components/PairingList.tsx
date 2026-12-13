@@ -5,6 +5,9 @@
  * machines behind one relay = two rows). Tapping a row reconnects with the
  * stored code + `clientToken` — no typing. Expired rows stay visible, carry an
  * "Expired" chip and, when tapped, ask for a new code instead of connecting.
+ * T961 adds the same treatment for a **revoked** row (the relay refused its
+ * token): a "Needs code" chip and a one-line reason, so the row cannot look
+ * usable while its credential is dead.
  *
  * Tokens are never rendered in full: the row and the manage sheet show
  * `••••` + the last four characters only.
@@ -14,7 +17,12 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { formatRelative, formatStamp } from '../format/time';
 import { t } from '../i18n';
-import { isPairingExpired, maskClientToken, type Pairing } from '../pairings/store';
+import {
+  isPairingExpired,
+  isPairingRevoked,
+  maskClientToken,
+  type Pairing,
+} from '../pairings/store';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface PairingListProps {
@@ -58,8 +66,12 @@ export function PairingList({
       ) : null}
 
       {pairings.map((pairing) => {
-        const expired = isPairingExpired(pairing, now);
-        const active = pairing.id === activeId;
+        // T961: revoked wins over expired — different cause, different copy.
+        // A revoked row can still be the active id (the route just died), but
+        // it is not the machine we are on: no tick, no "Current" chip.
+        const revoked = isPairingRevoked(pairing);
+        const expired = !revoked && isPairingExpired(pairing, now);
+        const active = pairing.id === activeId && !revoked;
         return (
           <Pressable
             key={pairing.id}
@@ -69,11 +81,13 @@ export function PairingList({
             accessibilityState={{ selected: active, disabled }}
             accessibilityLabel={pairing.machine}
             accessibilityHint={
-              expired
-                ? t('mobile.pairings.expiredMessage', { name: pairing.machine })
-                : t('mobile.pairings.lastUsed', {
-                    time: formatRelative(pairing.lastUsedAt, now),
-                  })
+              revoked
+                ? t('mobile.pairings.revokedMessage', { name: pairing.machine })
+                : expired
+                  ? t('mobile.pairings.expiredMessage', { name: pairing.machine })
+                  : t('mobile.pairings.lastUsed', {
+                      time: formatRelative(pairing.lastUsedAt, now),
+                    })
             }
             onPress={() => onSelect(pairing)}
             style={({ pressed }) => [
@@ -85,7 +99,7 @@ export function PairingList({
           >
             <View style={styles.rowText}>
               <View style={styles.titleLine}>
-                {active && !expired ? (
+                {active && !expired && !revoked ? (
                   <Text
                     testID={`pairing-current-${pairing.id}`}
                     accessibilityElementsHidden
@@ -98,7 +112,11 @@ export function PairingList({
                 <Text style={styles.machine} numberOfLines={1}>
                   {pairing.machine}
                 </Text>
-                {expired ? (
+                {revoked ? (
+                  <Text testID={`pairing-revoked-${pairing.id}`} style={styles.revokedChip}>
+                    {t('mobile.pairings.revokedChip')}
+                  </Text>
+                ) : expired ? (
                   <Text style={styles.expiredChip}>{t('mobile.pairings.expired')}</Text>
                 ) : active ? (
                   <Text style={styles.currentChip}>{t('mobile.pairings.current')}</Text>
@@ -107,11 +125,13 @@ export function PairingList({
               <Text style={styles.meta} numberOfLines={1}>
                 {maskClientToken(pairing.clientToken)}
                 {' · '}
-                {expired
-                  ? t('mobile.pairings.validUntil', { time: formatStamp(pairing.expiresAt) })
-                  : t('mobile.pairings.lastUsed', {
-                      time: formatRelative(pairing.lastUsedAt, now),
-                    })}
+                {revoked
+                  ? t('mobile.pairings.revokedHint')
+                  : expired
+                    ? t('mobile.pairings.validUntil', { time: formatStamp(pairing.expiresAt) })
+                    : t('mobile.pairings.lastUsed', {
+                        time: formatRelative(pairing.lastUsedAt, now),
+                      })}
               </Text>
               <Text style={styles.relay} numberOfLines={1} ellipsizeMode="middle">
                 {pairing.relayUrl}
@@ -221,6 +241,17 @@ const makeStyles = (colors: Palette) =>
       fontWeight: '700',
       letterSpacing: 0.4,
       color: colors.muted,
+    },
+    revokedChip: {
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: radius.sm,
+      overflow: 'hidden',
+      backgroundColor: colors.inlineCodeBg,
+      fontSize: 9,
+      fontWeight: '700',
+      letterSpacing: 0.4,
+      color: colors.error,
     },
     expiredChip: {
       paddingHorizontal: 6,

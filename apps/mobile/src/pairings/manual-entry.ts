@@ -212,7 +212,13 @@ export function planAddressBookWrite(input: {
 export type SavedReconnect =
   | { kind: 'dial'; dial: RelayDial }
   /** No code: the token routes, but §17 cannot seal. Ask for a fresh code. */
-  | { kind: 'blocked'; reason: 'missing-code' };
+  | { kind: 'blocked'; reason: 'missing-code' }
+  /**
+   * T961 — the relay already refused this row's token. Dialling it again is a
+   * guaranteed `invalid token`, so the row is a "get a new code" affordance
+   * instead of a reconnect.
+   */
+  | { kind: 'blocked'; reason: 'revoked' };
 
 /**
  * T953 — the reconnect dial for an address-book row.
@@ -239,7 +245,19 @@ export function planSavedReconnect(input: {
   relayUrl: string;
   code: string;
   clientToken?: string | null;
+  /**
+   * `Pairing.tokenRevokedAt`, passed as the raw stamp rather than a boolean so
+   * a caller cannot forget a second flag. Mirror of `store.isPairingRevoked`
+   * (this module deliberately imports nothing).
+   */
+  tokenRevokedAt?: string;
 }): SavedReconnect {
+  // T961 — the refusal is final for this token: check it before the code, so a
+  // revoked row is never dialled (the code alone would spend a dead code and
+  // fail as `invalid_code` instead of explaining what happened).
+  if (typeof input.tokenRevokedAt === 'string' && input.tokenRevokedAt.trim()) {
+    return { kind: 'blocked', reason: 'revoked' };
+  }
   const code = (input.code ?? '').trim();
   if (!code) return { kind: 'blocked', reason: 'missing-code' };
   const relayUrl = relayKey(input.relayUrl);

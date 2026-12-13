@@ -63,8 +63,8 @@ import { sessionModelControl } from './src/sessions/engine';
 import { newSessionView } from './src/sessions/new-session';
 import { PairingSheet } from './src/components/PairingSheet';
 import { planPairingSwitch } from './src/layout/addressbook';
-import { removePairing, renamePairing } from './src/pairings/runtime';
-import { pairingById, type Pairing } from './src/pairings/store';
+import { getPairingState, removePairing, renamePairing } from './src/pairings/runtime';
+import { isPairingRevoked, pairingById, type Pairing } from './src/pairings/store';
 import { usePairings } from './src/pairings/usePairings';
 import { servicePortFrom } from './src/service/restart';
 import { runLocalSelfCheck, selfCheckMode } from './src/local/selfCheck';
@@ -331,8 +331,29 @@ function Shell() {
   }, []);
 
   /**
-   * A row tap: current → no-op, expired → prompt for a new code, otherwise
-   * confirm (warning about an interrupted turn) and run the fixed
+   * The one way out of a row that cannot reconnect (expired / revoked / no
+   * code): prefill the form with this machine's relay and focus the code field.
+   * Two copies, one action — the *reason* differs, the next step does not.
+   */
+  const askForNewCode = useCallback(
+    (pairing: Pairing, revoked: boolean) => {
+      Alert.alert(
+        revoked ? t('mobile.pairings.revokedTitle') : t('mobile.pairings.expiredTitle'),
+        revoked
+          ? t('mobile.pairings.revokedMessage', { name: pairing.machine })
+          : t('mobile.addressbook.expiredHint'),
+        [
+          { text: t('action.cancel'), style: 'cancel' },
+          { text: t('mobile.pairings.enterCode'), onPress: () => openUpdateCode(pairing) },
+        ],
+      );
+    },
+    [openUpdateCode],
+  );
+
+  /**
+   * A row tap: revoked / expired → prompt for a new code, current → no-op,
+   * otherwise confirm (warning about an interrupted turn) and run the fixed
    * disconnect → connect sequence.
    */
   const requestPairingSwitch = useCallback(
@@ -343,11 +364,16 @@ function Shell() {
         running: anyRunning,
       });
       if (plan.blocked === 'current') return;
+      // T961 — a refused token is not a reconnect, it is a "fetch a new code".
+      // Same way out as expired rows (a code form aimed at this record), but
+      // the copy names the real reason: the credential was revoked / the
+      // machine was paired again elsewhere.
+      if (plan.blocked === 'revoked') {
+        askForNewCode(pairing, true);
+        return;
+      }
       if (plan.blocked === 'expired' || plan.blocked === 'missing-code') {
-        Alert.alert(t('mobile.pairings.expiredTitle'), t('mobile.addressbook.expiredHint'), [
-          { text: t('action.cancel'), style: 'cancel' },
-          { text: t('mobile.pairings.enterCode'), onPress: () => openUpdateCode(pairing) },
-        ]);
+        askForNewCode(pairing, false);
         return;
       }
       const message = [t('mobile.addressbook.switchMessage', { name: pairing.machine })];
@@ -368,11 +394,20 @@ function Shell() {
                 // Still on the chat: the phase effect only redirects a connect
                 // screen, and the switch guard suppressed the connect bounce.
               } catch (cause) {
-                Alert.alert(
-                  t('mobile.addressbook.switchFailed'),
-                  cause instanceof Error ? cause.message : String(cause),
-                  [{ text: t('action.close') }],
-                );
+                // T961 — the relay may have just refused this row's token (the
+                // store is stamped synchronously by `onInvalidToken`), and the
+                // raw "relay 4405" message is a dead end. Offer the new-code
+                // form now instead of asking for a second tap.
+                const row = pairingById(getPairingState().pairings, pairing.id);
+                if (row && isPairingRevoked(row)) {
+                  askForNewCode(row, true);
+                } else {
+                  Alert.alert(
+                    t('mobile.addressbook.switchFailed'),
+                    cause instanceof Error ? cause.message : String(cause),
+                    [{ text: t('action.close') }],
+                  );
+                }
               } finally {
                 switchingRef.current = false;
                 setPairingBusy(false);
@@ -382,7 +417,7 @@ function Shell() {
         },
       ]);
     },
-    [anyRunning, connect, currentPairingId, disconnect, openUpdateCode],
+    [anyRunning, askForNewCode, connect, currentPairingId, disconnect],
   );
 
   /**

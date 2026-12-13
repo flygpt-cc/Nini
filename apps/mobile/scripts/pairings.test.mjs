@@ -60,17 +60,21 @@ execFileSync(
 const {
   createPairingStore,
   isPairingExpired,
+  isPairingRevoked,
   maskClientToken,
   pairingKey,
   pairingIdFor,
   parsePairings,
+  revokePairing,
   serializePairings,
   sortPairings,
   upsertPairing,
   NEVER_EXPIRES,
 } = await import(pathToFileURL(path.join(outDir, 'pairings', 'store.js')).href);
 const manual = await import(pathToFileURL(path.join(outDir, 'pairings', 'manual-entry.js')).href);
-const { MESSAGES } = await import(pathToFileURL(path.join(appRoot, 'src/i18n.ts')).href);
+const { MESSAGES, setLang, t } = await import(
+  pathToFileURL(path.join(appRoot, 'src/i18n.ts')).href
+);
 
 const BASE = Date.UTC(2026, 11, 3, 12, 0, 0);
 const iso = (ms) => new Date(ms).toISOString();
@@ -584,6 +588,11 @@ const PAIRING_KEYS = [
   // T953 — the "connected, but not saved" alert.
   'mobile.pairings.notRememberedTitle',
   'mobile.pairings.notRememberedBody',
+  // T961 — the revoked-token row ("needs a new code").
+  'mobile.pairings.revokedChip',
+  'mobile.pairings.revokedHint',
+  'mobile.pairings.revokedTitle',
+  'mobile.pairings.revokedMessage',
 ];
 
 test('every new copy key is present in zh and en, and en has no CJK', () => {
@@ -839,4 +848,281 @@ test('T953: the address-book write follows the dial, not a second flag', () => {
     manual.planAddressBookWrite({ dial: code.dial, machineId: MT_MACHINE }).kind,
     'store',
   );
+});
+
+/* ------------------------------------------------------------------------- *
+ * T961 — a refused token must not leave a row that fails forever.
+ *
+ * Field report (T953 §5 risk 2): the relay revoked the token → close 4405 →
+ * `onInvalidToken` cleared the *persisted* connection config only. The
+ * address-book row kept the same dead `clientToken`, so tapping it replayed
+ * the refusal forever with nothing but "invalid token" on screen, and the only
+ * way out ("pair again with a new code") was not offered by the row.
+ *
+ * What is pinned here: the store stamps the exact row the relay refused (and
+ * keeps everything the user owns: name, machineId, relay, masked token), a
+ * stamped row is never dialled again (`planSavedReconnect`), and a new code
+ * clears the stamp. The StoreProvider wiring itself is React; `tsc` + the
+ * report cover it, the decisions below are what a node test can prove.
+ * ------------------------------------------------------------------------- */
+
+const RELAY = 'wss://relay.flygpt.cc';
+
+/** Two rows on one relay — the shape that made "which row?" the hard part. */
+function twoRows(h) {
+  pairA(h);
+  h.setClock(BASE + MINUTE);
+  h.remember({
+    machineId: B,
+    relayUrl: RELAY,
+    clientToken: 'token-bbbb-2222',
+    code: 'CDEFG-23456',
+  });
+  const rowA = h.store.getState().pairings.find((pairing) => pairing.machineId === A);
+  h.store.rename(rowA.id, 'MacBook Pro');
+  return h.store.getState().pairings.find((pairing) => pairing.machineId === A);
+}
+
+test('T961: the refused token stamps that row and keeps the user record', () => {
+  const h = harness();
+  const userRow = twoRows(h);
+  h.setClock(BASE + 2 * MINUTE);
+
+  const result = h.store.revoke({
+    // The relay the dial pointed at, and the token it refused. `relayUrl` is
+    // normalised, so a trailing slash from the persisted config still matches.
+    relayUrl: `${RELAY}/`,
+    clientToken: 'token-aaaa-1111',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.changed, true);
+
+  const row = h.store.getState().pairings.find((pairing) => pairing.machineId === A);
+  assert.equal(isPairingRevoked(row), true);
+  assert.equal(row.tokenRevokedAt, iso(BASE + 2 * MINUTE));
+  // Everything the user owns survives — that is why this is not a delete.
+  assert.equal(row.id, userRow.id);
+  assert.equal(row.machine, 'MacBook Pro', 'the renamed display name survives');
+  assert.equal(row.machineId, A);
+  assert.equal(row.relayUrl, RELAY);
+  assert.equal(row.code, 'H0B4H3B17Z');
+  assert.equal(row.clientToken, 'token-aaaa-1111');
+  // The other machine on the same relay is untouched.
+  const other = h.store.getState().pairings.find((pairing) => pairing.machineId === B);
+  assert.equal(isPairingRevoked(other), false);
+
+  // It reached storage, not just memory: a restart keeps the "needs a code".
+  const persisted = JSON.parse(h.raw).find((pairing) => pairing.machineId === A);
+  assert.equal(persisted.tokenRevokedAt, iso(BASE + 2 * MINUTE));
+});
+
+test('T961: an unknown token falls back to the machine id on that relay', () => {
+  // A reconnect that minted a fresh token before the refusal: the row's stored
+  // token and the refused one differ, but `/api/info` answered, so the machine
+  // identity still resolves the row.
+  const h = harness();
+  twoRows(h);
+  const result = h.store.revoke({ relayUrl: RELAY, machineId: B, clientToken: 'ct_minted_9999' });
+  assert.equal(result.ok, true);
+  const row = h.store.getState().pairings.find((pairing) => pairing.machineId === B);
+  assert.equal(isPairingRevoked(row), true);
+  assert.equal(
+    isPairingRevoked(h.store.getState().pairings.find((pairing) => pairing.machineId === A)),
+    false,
+  );
+});
+
+test('T961: the row the tap came from wins when both keys are present', () => {
+  // "Pair again with a new code" aims `ConnectOptions.pairingId` at the row the
+  // user tapped; a stale token from another row must not steal the stamp.
+  const h = harness();
+  const userRow = twoRows(h);
+  const result = h.store.revoke({
+    pairingId: userRow.id,
+    relayUrl: RELAY,
+    clientToken: 'token-bbbb-2222',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(
+    isPairingRevoked(h.store.getState().pairings.find((pairing) => pairing.machineId === B)),
+    false,
+    'the explicit row id is authoritative',
+  );
+  assert.equal(
+    isPairingRevoked(h.store.getState().pairings.find((pairing) => pairing.machineId === A)),
+    true,
+  );
+});
+
+test('T961: a refusal with no matching row writes nothing (first pairing)', () => {
+  // A code dial that was refused before any row existed has nothing to stamp,
+  // and must not invent one or clear the book.
+  const h = harness();
+  pairA(h);
+  const before = h.raw;
+  const result = h.store.revoke({ relayUrl: RELAY, clientToken: 'ct_never_seen' });
+  assert.deepEqual(result, { ok: false, error: 'not-found' });
+  assert.equal(h.raw, before, 'storage is untouched');
+  assert.equal(h.store.getState().pairings.length, 1);
+});
+
+test('T961: a second refusal keeps the first stamp and writes nothing', () => {
+  const h = harness();
+  twoRows(h);
+  h.setClock(BASE + 2 * MINUTE);
+  h.store.revoke({ relayUrl: RELAY, clientToken: 'token-aaaa-1111' });
+  const first = JSON.parse(h.raw).find((pairing) => pairing.machineId === A).tokenRevokedAt;
+
+  h.setClock(BASE + 3 * MINUTE);
+  const again = h.store.revoke({ relayUrl: RELAY, clientToken: 'token-aaaa-1111' });
+  assert.equal(again.ok, true);
+  assert.equal(again.changed, false, 'no write, no re-render');
+  assert.equal(
+    h.store.getState().pairings.find((pairing) => pairing.machineId === A).tokenRevokedAt,
+    first,
+  );
+});
+
+test('T961: a new code clears the stamp — the row works again', () => {
+  const h = harness();
+  twoRows(h);
+  h.store.revoke({ relayUrl: RELAY, clientToken: 'token-aaaa-1111' });
+  assert.equal(
+    isPairingRevoked(h.store.getState().pairings.find((pairing) => pairing.machineId === A)),
+    true,
+  );
+
+  h.setClock(BASE + 5 * MINUTE);
+  const again = h.store.remember({
+    machineId: A,
+    relayUrl: RELAY,
+    code: 'JKLMN-34567',
+    clientToken: 'token-aaaa-3333',
+  });
+  assert.equal(again.ok, true);
+  assert.equal(isPairingRevoked(again.pairing), false);
+  assert.equal('tokenRevokedAt' in again.pairing, false, 'the stamp key is gone, not undefined');
+  assert.equal(again.pairing.machine, 'MacBook Pro', 'a re-pair keeps the renamed row');
+  const persisted = JSON.parse(h.raw).find((pairing) => pairing.machineId === A);
+  assert.equal('tokenRevokedAt' in persisted, false);
+});
+
+test('T961: isPairingRevoked reads the raw stamp (absent / empty = usable)', () => {
+  assert.equal(isPairingRevoked({}), false);
+  assert.equal(isPairingRevoked({ tokenRevokedAt: undefined }), false);
+  assert.equal(isPairingRevoked({ tokenRevokedAt: '' }), false);
+  assert.equal(isPairingRevoked({ tokenRevokedAt: '   ' }), false);
+  assert.equal(isPairingRevoked({ tokenRevokedAt: iso(BASE) }), true);
+  assert.equal(revokePairing([], { relayUrl: RELAY, now: iso(BASE) }).ok, false);
+});
+
+test('T961: a row written before this field existed still hydrates', () => {
+  // Upgrade path: every installed phone has rows without `tokenRevokedAt`.
+  // They must not be dropped (that would delete the address book).
+  const legacyRow = {
+    id: 'pair_legacy01',
+    machineId: A,
+    machine: 'MacBook Pro',
+    relayUrl: RELAY,
+    code: 'H0B4H3B17Z',
+    clientToken: 'token-aaaa-1111',
+    pairedAt: iso(BASE),
+    expiresAt: NEVER_EXPIRES,
+    lastUsedAt: iso(BASE),
+  };
+  const parsed = parsePairings(JSON.stringify([legacyRow]));
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].machine, 'MacBook Pro');
+  assert.equal(isPairingRevoked(parsed[0]), false);
+  // …and an un-revoked row keeps the exact persisted key set it always had.
+  assert.deepEqual(Object.keys(JSON.parse(serializePairings(parsed))[0]).sort(), [
+    'clientToken',
+    'code',
+    'expiresAt',
+    'id',
+    'lastUsedAt',
+    'machine',
+    'machineId',
+    'pairedAt',
+    'relayUrl',
+  ]);
+  // A revoked row carries the extra key — the stamped state survives a restart.
+  const revoked = revokePairing(parsed, {
+    relayUrl: RELAY,
+    clientToken: 'token-aaaa-1111',
+    now: iso(BASE + MINUTE),
+  });
+  assert.equal(revoked.ok, true);
+  const roundTrip = parsePairings(serializePairings(revoked.pairings));
+  assert.equal(roundTrip[0].tokenRevokedAt, iso(BASE + MINUTE));
+  assert.equal(isPairingRevoked(roundTrip[0]), true);
+});
+
+test('T961: a revoked row is never dialled — the tap becomes "enter a code"', () => {
+  const h = harness();
+  const userRow = twoRows(h);
+  const dial = manual.planSavedReconnect(userRow);
+  assert.equal(dial.kind, 'dial', 'before the refusal the row reconnects');
+
+  h.store.revoke({ relayUrl: RELAY, clientToken: 'token-aaaa-1111' });
+  const revoked = h.store.getState().pairings.find((pairing) => pairing.machineId === A);
+
+  // The exact object the row surfaces hand to the plan (the row itself).
+  assert.deepEqual(manual.planSavedReconnect(revoked), {
+    kind: 'blocked',
+    reason: 'revoked',
+  });
+  // …and the row keeps its code: the way out is a *new* code, not this one.
+  assert.equal(revoked.code, 'H0B4H3B17Z');
+
+  // The relay would have refused the replay (this is what the user used to
+  // see, over and over): the blocked path is why the token never leaves the
+  // phone again.
+  const relay = {
+    dial(payload) {
+      if ((payload.clientToken ?? '').trim() === 'token-aaaa-1111') {
+        return { ok: false, code: 'invalid_token' };
+      }
+      return { ok: true, machine: A, clientToken: 'ct_fresh' };
+    },
+  };
+  assert.deepEqual(
+    relay.dial({
+      mode: 'relay',
+      relayUrl: RELAY,
+      code: revoked.code,
+      clientToken: revoked.clientToken,
+    }),
+    {
+      ok: false,
+      code: 'invalid_token',
+    },
+  );
+});
+
+test('T961: the revoked row copy is pinned word for word', () => {
+  // The user has to learn three things from one failed tap: which machine,
+  // what happened, and that a new code is the way out. Verbatim so a reworded
+  // string cannot quietly drop the way out again.
+  setLang('zh');
+  assert.equal(t('mobile.pairings.revokedChip'), '需要新码');
+  assert.equal(t('mobile.pairings.revokedHint'), '重连凭据已失效，需要新的配对码');
+  assert.equal(t('mobile.pairings.revokedTitle'), '这台机器需要新的配对码');
+  assert.equal(
+    t('mobile.pairings.revokedMessage', { name: 'MacBook Pro' }),
+    'MacBook Pro 的重连凭据已失效（令牌过期或被吊销，或这台机器重新配对过）。请在这台机器上运行 `nini pair` 取一个新码，再用下面的配对码连回来。',
+  );
+
+  setLang('en');
+  assert.equal(t('mobile.pairings.revokedChip'), 'Needs code');
+  assert.equal(
+    t('mobile.pairings.revokedHint'),
+    'Reconnect credential refused — a new code is needed',
+  );
+  assert.equal(t('mobile.pairings.revokedTitle'), 'This machine needs a new pairing code');
+  assert.equal(
+    t('mobile.pairings.revokedMessage', { name: 'MacBook Pro' }),
+    'The reconnect credential for MacBook Pro no longer works (the token expired or was revoked, or the machine was paired again). Run `nini pair` on that machine for a new code, then connect with it below.',
+  );
+  setLang('zh');
 });
