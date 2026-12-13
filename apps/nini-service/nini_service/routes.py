@@ -6,7 +6,7 @@ import functools
 import inspect
 import logging
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,6 +28,7 @@ from nini_service.files import (
     parse_byte_range,
 )
 from nini_service.insights_api import INSIGHTS_CONTEXT, INSIGHTS_MODEL, insights_available
+from nini_service.media_token import MediaGrant, normalize_prefix
 from nini_service.models import (
     ECHO_ENGINE,
     ECHO_PROJECT_ID,
@@ -3599,12 +3600,178 @@ def _etag_matches(header: str | None, etag: str) -> bool:
     return False
 
 
+# ------------------------------------------------------- media tokens (§41.8)
+class MediaTokenIn(BaseModel):
+    """`POST /api/files/raw/token` body.
+
+    `path` is the scope: the file the player is about to open, or a directory
+    whose subtree it may read. `root`/`session` resolve exactly like the byte
+    route's query parameters, so a token can never be minted for a root the
+    caller could not read in the first place.
+    """
+
+    path: str
+    root: str | None = None
+    session: str | None = None
+    ttl: float | None = None
+
+
+MEDIA_TOKEN_REASONS = {
+    "unknown": "media token is not recognised",
+    "expired": "media token has expired; mint a new one",
+    "scope": "media token does not cover this path",
+    "root": "media token was issued for a different root",
+}
+
+
+def _media_subject(request: Request) -> str:
+    """Who the grant was issued to (audit only; never used for authorization)."""
+    actor = _actor_of(request)
+    if gp.is_guest(actor):
+        code_id = (actor or {}).get("code_id")
+        return f"guest:{code_id or 'unknown'}"
+    return "host"
+
+
+def _media_token_error(reason: str) -> ApiError:
+    return ApiError(
+        401,
+        "media_token_invalid",
+        MEDIA_TOKEN_REASONS.get(reason, "media token is invalid"),
+        details={"reason": reason},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def _publish_media_event(request: Request, event: str, payload: dict[str, Any]) -> None:
+    """Best-effort audit event; a broken stream must never change the answer."""
+    stream = getattr(request.app.state, "stream", None)
+    if stream is None:
+        return
+    try:
+        await stream.publish(event, None, payload)
+    except Exception:  # noqa: BLE001 - observability is not the request
+        log.debug("media token event dropped: %s", event, exc_info=True)
+
+
+async def _reject_media_token(
+    request: Request,
+    reason: str,
+    *,
+    claimed_prefix: str | None = None,
+) -> Any:
+    """Record the refusal (ring + stream, no token) and raise the 401."""
+    audit = getattr(request.app.state, "media_token_audit", None)
+    recorded = True
+    if audit is not None:
+        recorded = (
+            audit.record_rejection(
+                reason,
+                method=request.method,
+                path=str(request.url.path),
+                claimed_prefix=(claimed_prefix or "")[:200] or None,
+            )
+            is not None
+        )
+    if recorded:
+        await _publish_media_event(
+            request,
+            "media.token.rejected",
+            {
+                "reason": reason,
+                "method": request.method,
+                "route": str(request.url.path),
+                "claimed_prefix": claimed_prefix,
+            },
+        )
+    raise _media_token_error(reason)
+
+
+def _check_media_grant(
+    request: Request,
+    mt: str,
+    service: FileService,
+) -> tuple[MediaGrant | None, str | None]:
+    """`(grant, None)` when `mt` may read under `service`, else `(None, reason)`.
+
+    Order matters: *unknown → expired → wrong root → wrong path*, because each
+    answer tells the client something different (re-mint vs. re-mint with the
+    right root vs. you asked for a file you were never granted). The path check
+    lives in `file_raw` after `service.raw()` has canonicalised the target — a
+    prefix compared against the raw string would be fooled by `a/b/../c`.
+    """
+    store = request.app.state.media_tokens
+    grant = store.lookup(mt)
+    if grant is None:
+        return None, "unknown"
+    if grant.expires_at <= store.now():
+        store.drop(mt)
+        return None, "expired"
+    if grant.root != str(service.root):
+        return None, "root"
+    return grant, None
+
+
+@router.post("/files/raw/token")
+async def issue_media_token(request: Request, body: MediaTokenIn) -> dict[str, Any]:
+    """Mint a short-lived, path-scoped token for the byte pipe (contract §41.8).
+
+    The scope is resolved through *the same* `_files_of()` the byte route uses
+    (`workspace ∪ projects.path ∪ session cwd`, or the guest's echo bucket), so
+    "what this token is good for" and "what this caller may read" cannot drift.
+    `FileService.resolve()` then canonicalises the prefix (symlinks, `..`) and
+    `is_private()` keeps the daemon's own home out of every grant — the same two
+    calls `raw()` makes, not a second copy of the rule.
+    """
+    try:
+        wanted = normalize_prefix(body.path)
+    except ValueError as exc:
+        raise bad_request(str(exc), code="invalid_scope") from None
+    service = await _files_of(request, body.root, body.session)
+    # `resolve` canonicalises (a symlink is replaced by its target) and refuses
+    # anything that leaves the root; `is_private` keeps `$NINI_HOME` shut.
+    target = service.resolve(wanted, code="path_escape")
+    if service.is_private(target):
+        raise forbidden(
+            f"{body.path!r} is inside the daemon's private home and is never servable",
+            code="path_escape",
+        )
+    prefix = service.relative(target)
+    if prefix in ("", "."):
+        # A whole-root grant is not a preview: `path` names the file being
+        # opened, so refusing here keeps every token as small as it looks.
+        raise bad_request("scope path must name a file or a directory", code="invalid_scope")
+    grant = request.app.state.media_tokens.issue(
+        prefix=prefix,
+        root=str(service.root),
+        subject=_media_subject(request),
+        ttl=body.ttl,
+    )
+    expires_at = iso(datetime.fromtimestamp(grant.expires_at, UTC))
+    payload = {
+        "prefix": grant.prefix,
+        "root": grant.root,
+        "expires_at": expires_at,
+        "subject": grant.subject,
+    }
+    audit = getattr(request.app.state, "media_token_audit", None)
+    if audit is not None:
+        audit.record("media.token.issued", **payload)
+    await _publish_media_event(request, "media.token.issued", payload)
+    return {
+        "token": grant.token,
+        "expires_at": expires_at,
+        "scope": {"prefix": grant.prefix, "root": grant.root},
+    }
+
+
 @router.api_route("/files/raw", methods=["GET", "HEAD"])
 async def file_raw(
     request: Request,
     path: str,
     root: str | None = None,
     session: str | None = None,
+    mt: str | None = None,
 ) -> Response:
     """Read-only byte pipe for image/audio/video preview (contract §41).
 
@@ -3623,8 +3790,26 @@ async def file_raw(
     both clients probe `Accept-Ranges` with `HEAD` to decide whether the seek
     bar is draggable, so a 405 here would look like "this server cannot seek"
     even though every Range request succeeds.
+
+    §41.8: `?mt=` (a short-lived media token) is accepted **instead of** the
+    bearer. It is validated here — an unknown/expired token, a token minted for
+    another root, or one whose prefix does not cover the *canonical* target is
+    `401 media_token_invalid`, never a 403 (the client's reaction is "re-mint",
+    and a 403 would read as "never allowed"). Without `mt` the bearer path is
+    byte-for-byte the pre-T811 behaviour.
     """
-    item = (await _files_of(request, root, session)).raw(path)
+    service = await _files_of(request, root, session)
+    grant: MediaGrant | None = None
+    if mt is not None:
+        grant, reason = _check_media_grant(request, mt, service)
+        if grant is None:
+            await _reject_media_token(request, reason or "unknown", claimed_prefix=path)
+    item = service.raw(path)
+    if grant is not None and not grant.covers(service.relative(item.path)):
+        # The check runs on the resolved path, so `a/b/../c.txt` and a symlink
+        # that points out of the granted subtree are caught by the same line
+        # that catches a plain out-of-scope name.
+        await _reject_media_token(request, "scope", claimed_prefix=path)
     validators = {
         "ETag": item.etag,
         "Cache-Control": RAW_CACHE_CONTROL,

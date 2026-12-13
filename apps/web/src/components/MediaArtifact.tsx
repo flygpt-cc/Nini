@@ -22,8 +22,10 @@ import {
   type MediaArtifact as MediaArtifactValue,
   type MediaCapabilities,
 } from '../lib/media';
-import { mediaSrcFor, type MediaOrigin } from '../lib/mediaRuntime';
+import type { MediaOrigin } from '../lib/mediaRuntime';
+import { useMediaSrc } from '../lib/useMediaSrc';
 import { MediaAudio } from './MediaAudio';
+import { MediaAuthHint } from './MediaAuthHint';
 import { MediaImage } from './MediaImage';
 import { MediaStoryboard } from './MediaStoryboard';
 import { MediaVideo } from './MediaVideo';
@@ -43,8 +45,9 @@ function MediaSingleImage({
   origin: MediaOrigin;
 }) {
   const [state, dispatch] = useReducer(panelsReducer, 1, initialPanels);
-  const src = mediaSrcFor(origin, artifact.path);
-  if (!src) return <p className="media-hint">{t('media.preview.unsupported')}</p>;
+  const { srcs, phase, refresh } = useMediaSrc(origin, artifact.path);
+  const src = srcs[artifact.path] ?? null;
+  if (!src) return <MediaAuthHint phase={phase} onRetry={refresh} />;
   return (
     <figure className="media-artifact" data-media-kind={artifact.kind}>
       <MediaImage

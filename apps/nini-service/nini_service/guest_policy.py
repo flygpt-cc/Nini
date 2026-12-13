@@ -221,6 +221,10 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     # dedicated capability) rather than becoming a files.write.
     _rule("GET", r"/api/files/diff", "git.read"),
     _rule("GET|HEAD", r"/api/files/(?:tree|content|raw|search)", "files.read"),
+    # T811 §41.8: minting a media token for `files.raw` is a *read* grant, not a
+    # write — it must be listed before the catch-all POST rule below. Its scope
+    # still comes from `_files_of()`, so a guest mints inside its own file set.
+    _rule("POST", r"/api/files/raw/token", "files.read"),
     _rule("PUT|POST", r"/api/files/.*", "files.write"),
     _rule("POST", r"/api/uploads", "files.upload"),
     # --- terminal -------------------------------------------------------

@@ -17,7 +17,8 @@
 import type { MetaDoc, WorkDoc } from '../lib/creation/works';
 import { doneCountOf, formLabelKey, type WorkCard } from '../lib/creation/works';
 import { formatFileSize, type MediaCapabilities } from '../lib/media';
-import { mediaSrcFor, type MediaOrigin } from '../lib/mediaRuntime';
+import type { MediaOrigin } from '../lib/mediaRuntime';
+import { useMediaSrcs } from '../lib/useMediaSrc';
 import { t } from '../lib/i18n';
 import { formatTokenCount } from '../lib/creation/works';
 import { USAGE_MISSING_KEY, type CreationUsage } from '../lib/creation/usage';
@@ -85,6 +86,9 @@ export function CreationWork({
   onCopyAll,
 }: CreationWorkProps) {
   const done = doneCountOf(work.chapters);
+  // §41.8：素材的字节 URL 在打开「素材」这一段时先签（同一目录只签一次）。
+  const assetPaths = assets.map((asset) => asset.path);
+  const { srcs, phase, refresh } = useMediaSrcs(origin, assetPaths);
   return (
     <div className="cr-page" data-testid="creation-work">
       <header className="cr-head">
@@ -190,8 +194,10 @@ export function CreationWork({
                           title: asset.title ?? (asset.path.split('/').pop() ?? asset.path),
                         }}
                         caps={caps}
-                        src={mediaSrcFor(origin, asset.path)}
+                        src={srcs[asset.path] ?? null}
                         hasRoute={origin !== null}
+                        onReauthorize={refresh}
+                        authPhase={phase}
                       />
                     ) : (
                       <div className="cr-media-fallback" data-testid="creation-media-fallback">

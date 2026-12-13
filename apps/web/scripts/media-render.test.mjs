@@ -78,6 +78,7 @@ const { MediaVideoView } = await load('MediaVideo.js');
 const { MediaStoryboardView } = await load('MediaStoryboard.js');
 const { MediaGenerateRow } = await load('MediaGenerateRow.js');
 const { setLang } = await load('../lib/i18n.js');
+const { mediaTokenSession } = await load('../lib/useMediaSrc.js');
 
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -85,6 +86,16 @@ setLang('zh');
 
 const ORIGIN = { mode: 'direct', baseUrl: 'http://box.local', token: 't0k' };
 const CAPS = { canPreview: true, canGenerate: true };
+
+/**
+ * §41.8：媒体字节的 URL 要先有一个短期令牌。SSR 里 `useEffect` 不会跑，所以在
+ * 渲染前把「已经签好了」这一状态直接放进共享授权表 —— 这正是用户看到第二帧的
+ * 样子（第一帧由 `pending` 的两条测试覆盖）。
+ */
+function seedToken(prefix = 'assets', token = 't0k') {
+  mediaTokenSession.absorb({ token, prefix, expiresAt: Date.now() + 300_000 }, Date.now());
+}
+seedToken();
 
 const image = {
   id: 'assets/cover.png',
@@ -148,8 +159,9 @@ test('an image is lazy, async-decoded, and its alt is the artifact title', () =>
   assert.match(html, /<img[^>]*alt="雨夜书店 · 封面"/);
   assert.match(
     html,
-    /src="http:\/\/box\.local\/api\/files\/raw\?path=assets%2Fcover\.png&amp;token=t0k"/,
+    /src="http:\/\/box\.local\/api\/files\/raw\?path=assets%2Fcover\.png&amp;mt=t0k"/,
   );
+  assert.doesNotMatch(html, /amp;token=/, 'the daemon bearer never enters the media URL');
 });
 
 test('a failed image is one retry card — never a broken <img>', () => {
@@ -253,11 +265,20 @@ test('no poster means no poster attribute (not an empty img)', () => {
 
 /* ---------------------------------------------------------- 4. storyboard */
 
+const panelSrcs = Object.fromEntries(
+  storyboard.panels.map((panel) => [
+    panel.path,
+    mediaTokenSession.srcFor('http://box.local', panel.path, Date.now()),
+  ]),
+);
+
 test('a storyboard is a vertical list of named cells, nothing fetched yet', () => {
   const html = render(
     h(MediaStoryboardView, {
       artifact: storyboard,
       origin: ORIGIN,
+      srcs: panelSrcs,
+      authPhase: 'ready',
       state: idle(4),
       onRetry: () => {},
     }),
@@ -278,6 +299,8 @@ test('visible cells render with a panel alt that names the line', () => {
     h(MediaStoryboardView, {
       artifact: storyboard,
       origin: ORIGIN,
+      srcs: panelSrcs,
+      authPhase: 'ready',
       state,
       onRetry: () => {},
     }),
@@ -295,6 +318,8 @@ test('one broken cell shows its own retry; the others keep their pixels', () => 
     h(MediaStoryboardView, {
       artifact: storyboard,
       origin: ORIGIN,
+      srcs: panelSrcs,
+      authPhase: 'ready',
       state,
       onRetry: () => {},
     }),
@@ -327,6 +352,31 @@ test('files.raw without a byte route (relay) degrades the same way', () => {
   );
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /data-media-blocked="no_route"/);
+});
+
+/* ------------------------------------------------- 5b. media authorization */
+
+test('before the token is signed the card says 「正在准备媒体」, never a broken img', () => {
+  // 清空授权表 = 用户看到的第一帧（`useEffect` 还没跑）。
+  mediaTokenSession.prune(Date.now() + 10_000_000);
+  const html = artifact(image);
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /data-media-auth="pending"/);
+  assert.match(html, /正在准备媒体/);
+  seedToken();
+});
+
+test('a refused token degrades to 「此文件需要重新授权」 with one retry', () => {
+  mediaTokenSession.prune(Date.now() + 10_000_000);
+  mediaTokenSession.refuse('assets');
+  const html = artifact(image);
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /data-media-auth="reauthorize"/);
+  assert.match(html, /此文件需要重新授权/);
+  assert.match(html, /重试|重新授权/);
+  // 恢复：后面的用例还要一个可用令牌。
+  mediaTokenSession.clearRefusal('assets');
+  seedToken();
 });
 
 /* ------------------------------------------------------------ 6. generate */

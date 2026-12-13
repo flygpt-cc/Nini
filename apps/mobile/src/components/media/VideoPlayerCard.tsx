@@ -22,7 +22,7 @@ import type { MediaArtifact } from '../../media/capabilities';
 import { formatFileSize } from '../../media/capabilities';
 import { mediaFocus } from '../../media/focus';
 import { MEDIA_TOUCH_TARGET, classifyMediaError, errorKey } from '../../media/player';
-import { ifNoneMatch, mediaSourceFor, rawMediaUrl } from '../../media/url';
+import { useMediaSource } from './useMediaSource';
 import { useStore } from '../../store/StoreProvider';
 import { radius, spacing, useThemedStyles, type Palette } from '../../theme';
 
@@ -40,7 +40,8 @@ export function VideoPlayerCard({ artifact }: VideoPlayerCardProps) {
   const probed = useRef(false);
   const viewRef = useRef<ComponentRef<typeof VideoView>>(null);
 
-  const source = mediaSourceFor(connection, artifact, etag);
+  // §41.8: bytes need a short-lived media token, signed before the player mounts.
+  const { source, phase, retry } = useMediaSource(connection, artifact.path, etag);
   const videoSource = source ? { uri: source.uri, headers: source.headers } : null;
   const player = useVideoPlayer(videoSource, (instance) => {
     instance.loop = false;
@@ -48,17 +49,13 @@ export function VideoPlayerCard({ artifact }: VideoPlayerCardProps) {
 
   // Probe once for the ETag (same conditional request as images / audio).
   useEffect(() => {
-    if (!connection || probed.current) return;
+    if (!connection || !source || probed.current) return;
     probed.current = true;
     let live = true;
     void (async () => {
       const stored = await etagForPath(artifact.path);
       if (!live) return;
-      const probe = await probeMedia(
-        fetch,
-        rawMediaUrl(connection.baseUrl, artifact.path, connection.token),
-        ifNoneMatch(stored),
-      );
+      const probe = await probeMedia(fetch, source.uri, source.headers);
       if (!live) return;
       if (probe.etag) {
         setEtag(probe.etag);
@@ -70,7 +67,7 @@ export function VideoPlayerCard({ artifact }: VideoPlayerCardProps) {
     return () => {
       live = false;
     };
-  }, [artifact.path, connection]);
+  }, [artifact.path, connection, source]);
 
   // Two soundtracks must never overlap: a playing video takes the focus, which
   // tells the audio card to pause itself.
@@ -91,12 +88,29 @@ export function VideoPlayerCard({ artifact }: VideoPlayerCardProps) {
   }, [player]);
 
   if (!source) {
+    // §41.8: a missing URL is「正在准备媒体」/「此文件需要重新授权」— not a dead player.
     return (
-      <View style={styles.blocked}>
-        <Text style={styles.blockedTitle}>{t('mobile.media.serviceUnsupported')}</Text>
+      <View style={styles.blocked} testID={`video-player-auth-${artifact.id}`}>
+        <Text style={styles.blockedTitle}>
+          {phase === 'reauthorize'
+            ? t('mobile.media.reauthorize')
+            : phase === 'pending'
+              ? t('mobile.media.pending')
+              : t('mobile.media.serviceUnsupported')}
+        </Text>
         <Text style={styles.blockedBody}>
           {artifact.title} · {formatFileSize(artifact.size)}
         </Text>
+        {phase === 'reauthorize' ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.media.retry')}
+            onPress={retry}
+            style={({ pressed }) => [styles.authRetry, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.authRetryText}>{t('mobile.media.retry')}</Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   }
@@ -198,6 +212,22 @@ const makeStyles = (colors: Palette) =>
       fontSize: 13,
       fontWeight: '600',
       color: colors.muted,
+    },
+    authRetry: {
+      alignSelf: 'flex-start',
+      minHeight: MEDIA_TOUCH_TARGET,
+      minWidth: MEDIA_TOUCH_TARGET,
+      justifyContent: 'center',
+      paddingHorizontal: spacing.md,
+      marginTop: spacing.xs,
+      borderRadius: radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+    },
+    authRetryText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.text,
     },
     blockedBody: {
       fontSize: 12,

@@ -41,6 +41,7 @@ execFileSync(
   [
     path.join(appRoot, 'src/media/capabilities.ts'),
     path.join(appRoot, 'src/media/url.ts'),
+    path.join(appRoot, 'src/media/tokens.ts'),
     path.join(appRoot, 'src/media/player.ts'),
     path.join(appRoot, 'src/media/panels.ts'),
     path.join(appRoot, 'src/media/focus.ts'),
@@ -73,6 +74,7 @@ const player = await importMedia('player');
 const panels = await importMedia('panels');
 const focus = await importMedia('focus');
 const mediaApi = await importMedia('api');
+const tokens = await importMedia('tokens');
 
 const { MESSAGES, setLang, t } = await import(
   pathToFileURL(path.join(appRoot, 'src/i18n.ts')).href
@@ -204,14 +206,15 @@ test('media artifacts are read out of message `file` parts, deduped by id', () =
 /* ------------------------------------------------------------------ raw URLs */
 
 test('media URLs always go through /api/files/raw — never a bare path or data:', () => {
-  const uri = url.rawMediaUrl('http://127.0.0.1:4096', 'media/cover.png', 'tok');
-  assert.equal(uri, 'http://127.0.0.1:4096/api/files/raw?path=media%2Fcover.png&token=tok');
+  const uri = url.rawMediaUrl('http://127.0.0.1:4096', 'media/cover.png', 'mt-1');
+  assert.equal(uri, 'http://127.0.0.1:4096/api/files/raw?path=media%2Fcover.png&mt=mt-1');
+  assert.equal(uri.includes('token='), false, 'the daemon bearer never enters a media URL');
   assert.ok(uri.includes('/api/files/raw?'));
   assert.equal(uri.startsWith('data:'), false);
   assert.equal(uri.startsWith('file:'), false);
   assert.equal(uri.includes('/media/cover.png'), false, 'the path is a query, not a segment');
   // Trailing slash on the base is tolerated.
-  assert.equal(url.rawMediaUrl('http://127.0.0.1:4096/', 'media/cover.png', 'tok'), uri);
+  assert.equal(url.rawMediaUrl('http://127.0.0.1:4096/', 'media/cover.png', 'mt-1'), uri);
 });
 
 test('unsafe paths are refused, not silently encoded into a request', () => {
@@ -227,13 +230,19 @@ test('unsafe paths are refused, not silently encoded into a request', () => {
   }
 });
 
-test('relay / demo have no byte route: the source helper returns null', () => {
-  assert.equal(url.mediaSourceFor({ mode: 'relay' }, artifact, null), null);
-  assert.equal(url.mediaSourceFor({ mode: 'demo' }, artifact, null), null);
+test('relay / demo / no-token have no byte route: the source helper returns null', () => {
+  assert.equal(url.mediaSourceFor({ mode: 'relay' }, artifact, null, 'mt-1'), null);
+  assert.equal(url.mediaSourceFor({ mode: 'demo' }, artifact, null, 'mt-1'), null);
+  // §41.8: without a short-lived media token there is no URL at all — the
+  // long-term bearer is never a fallback.
+  assert.equal(
+    url.mediaSourceFor({ mode: 'direct', baseUrl: 'http://h', token: 'bearer' }, artifact, null, null),
+    null,
+  );
   assert.deepEqual(
-    url.mediaSourceFor({ mode: 'direct', baseUrl: 'http://h', token: 't' }, artifact, null),
+    url.mediaSourceFor({ mode: 'direct', baseUrl: 'http://h', token: 'bearer' }, artifact, null, 'mt-1'),
     {
-      uri: 'http://h/api/files/raw?path=media%2Fcover.png&token=t',
+      uri: 'http://h/api/files/raw?path=media%2Fcover.png&mt=mt-1',
       headers: {},
     },
   );
@@ -241,7 +250,7 @@ test('relay / demo have no byte route: the source helper returns null', () => {
 
 test('ETag is a conditional request header, never base64 bytes', () => {
   const base = { mode: 'direct', baseUrl: 'http://h', token: 't' };
-  const source = url.mediaSourceFor(base, artifact, 'W/"abc"');
+  const source = url.mediaSourceFor(base, artifact, 'W/"abc"', 'mt-1');
   assert.deepEqual(source.headers, { 'If-None-Match': 'W/"abc"' });
   assert.equal('data' in source, false);
   assert.deepEqual(url.ifNoneMatch(null), {});
@@ -521,15 +530,19 @@ test('every player is behind the capability gate, and the generate entry too', (
 
 test('media bytes use files.raw (headers for ETag), never base64 in memory', () => {
   const image = source('src/components/media/MediaImage.tsx');
-  assert.match(image, /mediaSourceFor|rawMediaUrl/);
+  assert.match(image, /useMediaSource/);
   assert.match(image, /onError/);
   assert.match(image, /mobile\.media\.image\.retry/);
   const audio = source('src/components/media/AudioPlayerCard.tsx');
-  assert.match(audio, /mediaSourceFor/);
+  assert.match(audio, /useMediaSource/);
   assert.match(audio, /headers/);
   const video = source('src/components/media/VideoPlayerCard.tsx');
-  assert.match(video, /mediaSourceFor/);
+  assert.match(video, /useMediaSource/);
   assert.match(video, /headers/);
+  // The hook itself is the only place a media URL is built.
+  const hook = source('src/components/media/useMediaSource.ts');
+  assert.match(hook, /mediaSourceFor/);
+  assert.match(hook, /mintMediaToken/);
   for (const file of [
     'src/components/media/MediaImage.tsx',
     'src/components/media/AudioPlayerCard.tsx',
@@ -583,4 +596,177 @@ test('storyboard renders panels vertically and isolates failures', () => {
   assert.match(story, /panelsReducer/);
   assert.match(story, /panelLoadPlan|panelRetryable/);
   assert.match(story, /mobile\.media\.panel/);
+});
+
+/* ------------------------------------------------- media tokens (contract §41.8) */
+
+const T0 = Date.parse('2026-12-13T08:00:00.000Z');
+const BASE = 'http://127.0.0.1:4096';
+
+function fakeClock(start) {
+  let value = start;
+  return {
+    now: () => value,
+    advance(ms) {
+      value += ms;
+    },
+  };
+}
+
+let mintCounter = 0;
+function grantFor(prefix, clock, ttlMs = 300_000) {
+  mintCounter += 1;
+  return { token: `mt-${mintCounter}`, prefix, expiresAt: clock.now() + ttlMs };
+}
+
+/** A daemon stand-in: grants expire, and the prefix is enforced. */
+function fakeServer(clock) {
+  const grants = new Map();
+  const requests = [];
+  return {
+    issue(prefix, token, ttlMs) {
+      grants.set(token, { prefix, expiresAt: clock.now() + ttlMs });
+      return token;
+    },
+    get(url) {
+      const parsed = new URL(url);
+      const mt = parsed.searchParams.get('mt');
+      const file = parsed.searchParams.get('path');
+      const grant = grants.get(mt);
+      requests.push({ file, mt });
+      if (!grant || grant.expiresAt <= clock.now()) return 401;
+      const covered = file === grant.prefix || file.startsWith(`${grant.prefix}/`);
+      return covered ? 200 : 401;
+    },
+    requests,
+  };
+}
+
+test('minting sends the bearer in a header and asks for the directory prefix', async () => {
+  const clock = fakeClock(T0);
+  const calls = [];
+  const fetchImpl = async (input, init) => {
+    calls.push({ input, init });
+    return {
+      status: 200,
+      json: async () => ({
+        token: 'mt-1',
+        expires_at: new Date(T0 + 300_000).toISOString(),
+        scope: { prefix: 'media', root: '/w' },
+      }),
+    };
+  };
+  const result = await tokens.mintMediaToken(fetchImpl, `${BASE}/`, 'bearer', 'media/cover.png', clock.now());
+  assert.equal(result.grant.prefix, 'media');
+  assert.equal(calls[0].input, `${BASE}/api/files/raw/token`);
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer bearer');
+  assert.equal(calls[0].input.includes('token='), false, 'no credential in the URL');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { path: 'media' });
+});
+
+test('a refused / unreachable mint is a readable failure, not a dead player', async () => {
+  assert.deepEqual(
+    await tokens.mintMediaToken(async () => ({ status: 401 }), BASE, 'b', 'media/cover.png', T0),
+    { failure: 'reauthorize' },
+  );
+  assert.deepEqual(
+    await tokens.mintMediaToken(
+      async () => {
+        throw new Error('offline');
+      },
+      BASE,
+      'b',
+      'media/cover.png',
+      T0,
+    ),
+    { failure: 'network' },
+  );
+});
+
+test('a refused token degrades to 「此文件需要重新授权」 and a retry clears it', () => {
+  const clock = fakeClock(T0);
+  const session = new tokens.MediaTokenSession();
+  assert.equal(tokens.authPhaseFor(session, 'media/cover.png', clock.now()), 'pending');
+  session.refuse('media');
+  assert.equal(tokens.authPhaseFor(session, 'media/cover.png', clock.now()), 'reauthorize');
+  assert.equal(session.srcFor(BASE, 'media/cover.png', clock.now()), null);
+  session.clearRefusal('media');
+  session.absorb(grantFor('media', clock), clock.now());
+  assert.equal(tokens.authPhaseFor(session, 'media/cover.png', clock.now()), 'ready');
+});
+
+test('the scope is the directory; unsafe paths have no scope and no URL', () => {
+  assert.equal(tokens.tokenScopeFor('media/cover.png'), 'media');
+  assert.equal(tokens.tokenScopeFor('media/a/b.mp4'), 'media/a');
+  assert.equal(tokens.tokenScopeFor('cover.png'), 'cover.png');
+  for (const bad of ['', '/etc/passwd', '../secret', 'data:image/png;base64,AA']) {
+    assert.equal(tokens.tokenScopeFor(bad), null);
+  }
+  const session = new tokens.MediaTokenSession();
+  assert.equal(session.srcFor(BASE, '/etc/passwd', T0), null);
+});
+
+test('renewal happens before expiry and the old URL keeps working until it dies', () => {
+  const clock = fakeClock(T0);
+  const session = new tokens.MediaTokenSession();
+  const first = grantFor('media', clock, 300_000);
+  session.absorb(first, clock.now());
+  const firstUrl = session.srcFor(BASE, 'media/cover.png', clock.now());
+  assert.match(firstUrl, /mt=mt-\d+/);
+
+  clock.advance(239_000);
+  assert.equal(session.needsMint('media', clock.now()), false);
+  clock.advance(1_000);
+  assert.equal(session.needsMint('media', clock.now()), true);
+  const second = grantFor('media', clock, 300_000);
+  session.absorb(second, clock.now());
+  // Renewal replaced what the *next* request uses; it did not revoke the old one.
+  assert.notEqual(session.srcFor(BASE, 'media/cover.png', clock.now()), firstUrl);
+
+  clock.advance(60_000); // 300 s after the first mint
+  assert.equal(session.tokenFor('media', clock.now()), second.token);
+  assert.equal(session.needsMint('media', clock.now()), false);
+});
+
+/**
+ * 「过期不中断」：假时钟 + 假元素 + 假服务端把长播走一遍。
+ *
+ *   - 元素只加载一次 URL，之后从自己的缓冲继续；
+ *   - 续签在过期前发生，元素手里的 URL 不换（换 = 从头加载 = 断）；
+ *   - 旧令牌过期后元素一次都没被打断，而需要新字节时用续签后的 URL 仍 200。
+ */
+test('the clip keeps playing after the old token expires (fake clock + fake element)', () => {
+  const clock = fakeClock(T0);
+  const server = fakeServer(clock);
+  const session = new tokens.MediaTokenSession();
+  session.absorb(
+    { token: server.issue('media', 'mt-1', 300_000), prefix: 'media', expiresAt: clock.now() + 300_000 },
+    clock.now(),
+  );
+
+  const element = {
+    src: session.srcFor(BASE, 'media/long.mp3', clock.now()),
+    buffered: true,
+    reloads: 0,
+  };
+  assert.equal(server.get(element.src), 200, 'the first request is authorized');
+
+  // 260 s in: renewal fires; the element keeps its URL.
+  clock.advance(260_000);
+  assert.equal(session.needsMint('media', clock.now()), true);
+  session.absorb(
+    { token: server.issue('media', 'mt-2', 300_000), prefix: 'media', expiresAt: clock.now() + 300_000 },
+    clock.now(),
+  );
+  assert.match(element.src, /mt=mt-1$/, 'playing element is not reloaded by a renewal');
+
+  // 320 s in: the first token is dead, playback is not.
+  clock.advance(60_000);
+  assert.equal(server.get(element.src), 401, 'the old URL really is expired');
+  assert.equal(element.reloads, 0, 'nothing reloaded the element');
+  assert.equal(element.buffered, true);
+  const fresh = session.srcFor(BASE, 'media/long.mp3', clock.now());
+  assert.equal(server.get(fresh), 200, 'the renewed URL serves the bytes');
+  assert.equal(session.tokenFor('media', clock.now()), 'mt-2');
 });

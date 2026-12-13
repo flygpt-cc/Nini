@@ -3425,6 +3425,19 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '此服务不支持预览',
     en: 'This service does not support previews',
   },
+  /* T811 §41.8：媒体令牌还没签好 / 签不出来时的两句话（不是白屏、不是坏播放器）。 */
+  'mobile.media.pending': {
+    zh: '正在准备媒体…',
+    en: 'Preparing media…',
+  },
+  'mobile.media.reauthorize': {
+    zh: '此文件需要重新授权',
+    en: 'This file needs to be re-authorized',
+  },
+  'mobile.media.retry': {
+    zh: '重新授权',
+    en: 'Re-authorize',
+  },
   'mobile.media.reason.service': {
     zh: '老版本服务没有 files.raw：只列出产物，不渲染播放器。',
     en: 'This older service has no files.raw: artifacts are listed, no player is mounted.',

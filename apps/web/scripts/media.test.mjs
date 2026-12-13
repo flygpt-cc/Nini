@@ -29,12 +29,14 @@ import { compileForNode, webDir } from './lib/compile-ts.mjs';
 const build = await compileForNode(
   [
     path.join(webDir, 'src/lib/media.ts'),
+    path.join(webDir, 'src/lib/mediaToken.ts'),
     path.join(webDir, 'src/lib/mockMedia.ts'),
     path.join(webDir, 'src/lib/i18n.ts'),
   ],
   'nini-media-',
 );
 const media = await build.load('media.js');
+const tokens = await build.load('mediaToken.js');
 const mockMedia = await build.load('mockMedia.js');
 const i18n = await build.load('i18n.js');
 
@@ -144,13 +146,14 @@ test('unsafe paths never reach a query string', () => {
   }
 });
 
-test('the url is one route with both values encoded', () => {
-  const url = media.rawMediaUrl('http://box.local/', 'assets/雨夜 1.png', 'tok+en/=');
+test('the media URL is one route with a short-lived `mt=`, never the bearer', () => {
+  const url = tokens.mediaUrl('http://box.local/', 'assets/雨夜 1.png', 'tok+en/=');
   assert.equal(
     url,
-    'http://box.local/api/files/raw?path=assets%2F%E9%9B%A8%E5%A4%9C%201.png&token=tok%2Ben%2F%3D',
+    'http://box.local/api/files/raw?path=assets%2F%E9%9B%A8%E5%A4%9C%201.png&mt=tok%2Ben%2F%3D',
   );
-  assert.throws(() => media.rawMediaUrl('http://box.local', '/etc/passwd', 't'), /unsafe/);
+  assert.doesNotMatch(url, /[?&]token=/);
+  assert.throws(() => tokens.mediaUrl('http://box.local', '/etc/passwd', 't'), /unsafe/);
 });
 
 /* --------------------------------------------------------- 4. range detection */

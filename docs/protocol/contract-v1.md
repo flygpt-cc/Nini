@@ -1989,6 +1989,7 @@ meta   = { "answers": string[][], "reason": null | "timeout" | "no_channel" | "l
 ```
 GET /api/files/raw?path=<相对路径>&root=<绝对根>&session=<会话 id>
 Authorization: Bearer <token>
+# 或（媒体元素带不了头）：&mt=<媒体令牌>，见 §41.8
 Range: bytes=0-1023            # 可选
 If-None-Match: "<etag>"        # 可选
 ```
@@ -2078,6 +2079,86 @@ If-None-Match: "<etag>"        # 可选
 | 新客户端 + 新 daemon | 内联预览，Range 拖动、ETag 复用 |
 | 老客户端 + 新 daemon | 不认 `files.raw` → 继续只显示文件名/大小；接口不回退、不报错 |
 | 新客户端 + 老 daemon | `/api/info` 没有 `files.raw` → 同「老客户端」降级，不发请求 |
+
+### 41.8 媒体令牌（`mt=`，增量，向后兼容）
+
+`<img>` / `<audio>` / `<video>` 带不了 `Authorization`，所以「把它指向 `files.raw`」的
+唯一办法曾经是 `?token=<daemon bearer>`。那等于把**整台 daemon 的长期凭证**写进 DOM 属性、
+浏览器缓存键、新标签页地址栏和服务端访问日志：一次泄漏 = 整机权限。§41.8 用一个
+**短命、限定路径、单一用途**的媒体令牌替换它。
+
+#### 签发
+
+```
+POST /api/files/raw/token
+Authorization: Bearer <token>            # 现有会话鉴权；媒体令牌本身不能再签一个
+{"path": "assets/cover.png",             # 作用域：一个文件，或一个目录子树
+ "root": "/abs/project",                 # 可选：与 `files.raw` 的 `?root=` 同一套解析
+ "session": "<id>",                      # 可选：与会话 cwd 同一套解析
+ "ttl": 300}                             # 可选：默认 300 s
+→ 200 {"token": "<43 字符 urlsafe>",
+       "expires_at": "2026-12-13T08:00:00.000Z",
+       "scope": {"prefix": "assets/cover.png", "root": "/abs/workspace"}}
+```
+
+- **作用域就是请求的路径**：`prefix` 是**解析后**的根相对路径（符号链接换成目标、
+  `.` 段折叠），授权规则是「目标 == prefix 或目标在 prefix/ 之下」。签 `bucket/` 的令牌
+  读不到 `other/x.txt`，也读不到 `bucket/../other/x.txt`（见下）。
+- **根绑定**：`scope.root` 是签发时的 `realpath`。同一个相对前缀换一个 `?root=` 不成立
+  （`401 reason="root"`）。作用域经**与 `files.raw` 相同的** `_files_of()` 解析
+  （`workspace ∪ projects.path ∪ 会话 cwd`，访客是 echo 桶 ∪ 自己的会话 cwd），所以
+  「这个令牌能读什么」不会比「这个调用方能读什么」更宽。
+- **默认 TTL 300 s**，`ttl` 被夹到 `[30, 900]`。令牌只存在内存里：daemon 重启后
+  所有旧 URL 立即失效（客户端重签即可，播放位置不变）。
+- `path` 为空 / `"."` / 绝对路径 / 含 `..` / 含控制字符 → `400 invalid_scope`。
+  `path` 指向 daemon 私有目录 → `403 path_escape`（与 §41.6 同一条判定）。
+
+#### 使用
+
+```
+GET /api/files/raw?path=assets/cover.png&mt=<media token>
+```
+
+- `mt` 与 `Authorization` 二选一；**带了 `mt` 就以 `mt` 为准**（即使同时带了 bearer），
+  这样一次 stale URL 的失败不会因为旁边恰好有个正确 bearer 而变得原因不明。
+- 不带 `mt` 的请求与 T811 之前**逐字节相同**：`Authorization` / `?token=` 仍照旧。
+- Range / 304 / HEAD 语义与 §41.1–§41.3 **完全相同**，媒体令牌只改变「谁证明身份」。
+
+#### 拒绝（逐条）
+
+| 状态 | `code` | `details.reason` | 场景 |
+| --- | --- | --- | --- |
+| 401 | `media_token_invalid` | `unknown` | 令牌不存在（伪造 / 上一个 daemon 进程签的） |
+| 401 | `media_token_invalid` | `expired` | 过期；服务端同时丢弃该 grant |
+| 401 | `media_token_invalid` | `root` | 令牌为另一个 `root` 签发 |
+| 401 | `media_token_invalid` | `scope` | 目标不在 `prefix` 之下（含 `a/b/../c` 与指向 prefix 外的符号链接） |
+| 401 | `media_token_invalid` | `wrong_route` | 在**任何其它路由**上出现 `mt`（中间件拒绝，路由代码不执行） |
+
+- **一律 401，不是 403**：客户端的正确反应是「重新签一个」，403 会被读成「永远不许」。
+  唯一的 403 是路径本身越出根（`path_escape`，§41.4）——那时重签也没有意义。
+- **不能当 bearer 用**：`Authorization: Bearer <media token>` → `401 unauthorized`；
+  用 `mt` 调 `/api/sessions`、`/api/files/content`、`POST /api/files/raw/token`
+  （再签一次）或 `/ws` 全部被拒。
+- 越界检查发生在**解析之后**：先 `resolve()` 得到规范路径再比对 prefix，所以
+  `bucket/../other/x` 与指向子树外的符号链接不会被字符串前缀骗过。
+
+#### 续期（客户端义务）
+
+- 播放器打开前先签一个；在 `expires_at - 60 s`（或 token 寿命的 1/5，取较大者，最少 15 s）
+  定时续签，**旧令牌在真正过期前一直可用**：续签只是拿到一个新 URL，不会让正在播放的元素
+  因为旧 URL 被撤而失败。
+- 整个文件已在缓冲区（上限 10 MiB，见 §41.6）时，续签不改变 `src`；需要新字节时才切换到
+  新 URL，并把当前 `currentTime` 带过去，播放不从头开始。
+- 续签失败 / 401 的降级文案是「此文件需要重新授权」，**不是白屏、不是坏图**；`401
+  media_token_invalid` 是唯一会触发重签的状态码（`404`/`413`/`416` 照旧各自归类）。
+
+#### 审计
+
+- 每次签发记 `media.token.issued`，每次拒绝记 `media.token.rejected`；两者都只带
+  `prefix` / `root` / `expires_at` / `subject` / `reason` / `method` / `route`，
+  **永远不含令牌本身**（字段是白名单，调用方想塞也塞不进去）。
+- 拒绝事件覆盖四类：`unknown` / `expired` / `root` / `scope`，以及中间件产生的
+  `wrong_route` —— 「有人拿媒体令牌敲别的路由」正是最该被看见的那一条。
 
 
 ## 42. 自动压缩（`context.autocompact`，增量，向后兼容）

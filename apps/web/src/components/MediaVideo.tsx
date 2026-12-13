@@ -14,11 +14,13 @@
  * 两个都没有时按钮不拦路 —— 原生控件仍可全屏。
  */
 
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { t } from '../lib/i18n';
 import { mediaErrorKey, type MediaArtifact } from '../lib/media';
-import { mediaSrcFor, type MediaOrigin } from '../lib/mediaRuntime';
+import type { MediaOrigin } from '../lib/mediaRuntime';
+import { useMediaSrc, usePinnedSrc } from '../lib/useMediaSrc';
+import { MediaAuthHint } from './MediaAuthHint';
 
 export interface MediaVideoViewProps {
   artifact: MediaArtifact;
@@ -84,11 +86,35 @@ export interface MediaVideoProps {
 export function MediaVideo({ artifact, origin }: MediaVideoProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const src = mediaSrcFor(origin, artifact.path);
-  const poster = artifact.poster ? mediaSrcFor(origin, artifact.poster) : null;
+  const { srcs, phase, refresh } = useMediaSrc(origin, artifact.path);
+  const posterAnchor = artifact.poster ?? '';
+  const { srcs: posterSrcs } = useMediaSrc(origin, posterAnchor);
+  // 视频同理：URL 钉住，续签不打断正在播的那一段（§41.8）。
+  const { src, release } = usePinnedSrc(srcs[artifact.path] ?? null);
+  const poster = posterAnchor ? (posterSrcs[posterAnchor] ?? null) : null;
+  const recoveries = useRef(0);
+  const resume = useRef<{ at: number; play: boolean } | null>(null);
+
+  useEffect(() => {
+    const element = videoRef.current;
+    const target = resume.current;
+    if (!element || !src || !target) return;
+    resume.current = null;
+    element.currentTime = target.at;
+    if (target.play) void element.play().catch(() => undefined);
+  }, [src]);
+
+  const recover = useCallback(() => {
+    const element = videoRef.current;
+    const at = element?.currentTime ?? 0;
+    const play = element ? !element.paused : false;
+    resume.current = { at, play };
+    release();
+    refresh();
+  }, [release, refresh]);
 
   if (!src) {
-    return <p className="media-hint">{t('media.preview.unsupported')}</p>;
+    return <MediaAuthHint phase={phase} onRetry={refresh} />;
   }
 
   return (
@@ -99,6 +125,12 @@ export function MediaVideo({ artifact, origin }: MediaVideoProps) {
       videoRef={videoRef}
       error={error}
       onError={() => {
+        // 同 `<audio>`：第一次 error 当作 URL 可能过期，换一条新 URL 从当前秒数继续。
+        if (recoveries.current === 0) {
+          recoveries.current += 1;
+          recover();
+          return;
+        }
         // `MediaError.code`: 3 = DECODE, 4 = SRC_NOT_SUPPORTED → 都读作「不能解码」；
         // 其余（网络 / 中止）只给一句「播放失败」，不编造原因。
         const code = videoRef.current?.error?.code ?? 0;

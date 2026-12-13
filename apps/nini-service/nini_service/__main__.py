@@ -11,6 +11,7 @@ import uvicorn
 from nini_service import __version__
 from nini_service.app import create_app
 from nini_service.config import Settings
+from nini_service.media_token import install_log_redaction
 
 
 def lan_ip() -> str:
@@ -78,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     if relay is not None:
         print(f"relay: {relay.config.describe()}", file=sys.stderr)
 
+    # Contract §41.8: a short-lived media token is still a credential, so the
+    # access log keeps `path` and drops `mt`.
+    install_log_redaction()
     uvicorn.run(
         app,
         host=settings.host,
