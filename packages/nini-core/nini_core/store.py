@@ -783,6 +783,21 @@ SEARCH_BIGRAM_BATCH_CHARS_MIN = 500
 #: it is deliberately not on a per-batch cadence).
 BIGRAM_IDLE_SLEEP_S = 0.25
 BIGRAM_REPAIR_INTERVAL_S = 300.0
+
+#: How long one write waits *inside* SQLite for another connection's lock
+#: before it gives up (``PRAGMA busy_timeout``). It is a stall budget, not a
+#: correctness budget: a write that exceeds it is retried (see
+#: :data:`BUSY_WRITE_ATTEMPTS`), because "the other writer was slow" must never
+#: be turned into "this turn failed".
+BUSY_TIMEOUT_MS = 5000
+#: Attempts for a write SQLite already refused with ``SQLITE_BUSY``. Each
+#: attempt may itself wait :data:`BUSY_TIMEOUT_MS`, so this is generous on
+#: purpose: the alternative (one try) means a 2-vCPU CI box running the suite
+#: turns a stalled neighbour into a killed turn — measured on run 49136061326,
+#: where ``update_session`` raised ``database is locked`` and `_turn` logged
+#: "turn failed", leaving the session with an ``error`` event and no
+#: ``part.delta`` at all.
+BUSY_WRITE_ATTEMPTS = 12
 #: The **title tier**, as SQL. `?2` is the query's `%literal%` LIKE pattern
 #: (built by :func:`_search_like_pattern`), and a session whose **title**
 #: contains the query sorts ahead of the rest: `0` for a title hit, `1` else.
@@ -2121,6 +2136,11 @@ class SqliteStore:
         self._bigram_char_budget = SEARCH_BIGRAM_BATCH_CHARS
         self._bigram_next_repair = 0.0
         self._bigram_age_warned_at = 0.0
+        #: How many bookkeeping writes came back `SQLITE_BUSY` and were retried
+        #: instead of failing (see `_write`). Observability for the same reason
+        #: `bigram_batch_phases_ms` exists: "the box was slow" is only a
+        #: diagnosis if the number is visible.
+        self.busy_write_retries = 0
 
     @property
     def search_flavor(self) -> str:
@@ -2137,7 +2157,7 @@ class SqliteStore:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.execute("PRAGMA foreign_keys=ON")
-        await self._db.execute("PRAGMA busy_timeout=5000")
+        await self._db.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         await self._migrate()
         await self._ensure_search_index()
 
@@ -2157,6 +2177,39 @@ class SqliteStore:
         if self._db is None:
             raise RuntimeError("SqliteStore.open() has not been called")
         return self._db
+
+    async def _write(self, statement: str, parameters: Sequence[Any] = ()) -> aiosqlite.Cursor:
+        """``execute`` for a write whose failure must not end a turn.
+
+        The store has more than one connection per file (`_tx_conn` for the
+        multi-statement writers, `_bigram_conn` for the indexer), so a busy file
+        is a normal state, not an error: ``PRAGMA busy_timeout``
+        (:data:`BUSY_TIMEOUT_MS`) already waits, and a write that *still* comes
+        back ``SQLITE_BUSY`` is retried here instead of being turned into a
+        failed turn. Only bookkeeping writes use this path — a caller that
+        wanted an error (a duplicate ``seq``, a constraint) still gets it,
+        because nothing but busy/locked is retried.
+
+        Retrying is safe only for a single statement in autocommit mode
+        (``isolation_level=None``): the statement either committed or it did
+        not, so a retry cannot double-apply it. Explicit transactions
+        (`_write_transaction`, the bigram batches) run their own
+        ``BEGIN IMMEDIATE`` and are not routed through here.
+        """
+
+        attempt = 0
+        while True:
+            try:
+                return await self.db.execute(statement, parameters)
+            except sqlite3.OperationalError as exc:
+                message = str(exc).lower()
+                if "locked" not in message and "busy" not in message:
+                    raise
+                attempt += 1
+                self.busy_write_retries += 1
+                if attempt >= BUSY_WRITE_ATTEMPTS:
+                    raise
+                await asyncio.sleep(min(0.05 * attempt, 0.5))
 
     async def _migrate(self) -> None:
         cursor = await self.db.execute("PRAGMA user_version")
@@ -2409,7 +2462,7 @@ class SqliteStore:
         if self._bigram_conn is None:
             connection = await aiosqlite.connect(str(self.path), isolation_level=None)
             connection.row_factory = aiosqlite.Row
-            await connection.execute("PRAGMA busy_timeout=5000")
+            await connection.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
             # NOTE: `synchronous=NORMAL` was tried here and **reverted**: on a
             # real copy it did not move the tail at all (still 21 ms), because
             # the tail is the WAL write / checkpoint I/O, not the commit fsync.
@@ -3538,7 +3591,11 @@ class SqliteStore:
         if "metadata" in updates:
             updates["metadata"] = _metadata_text(updates["metadata"])
         assignments = ", ".join(f"{key}=?" for key in updates)
-        await self.db.execute(
+        # `_write`, not `db.execute`: a status change is turn bookkeeping
+        # (contract §29 — `running` before the first model call, `idle` at the
+        # end), and losing one to a neighbour's lock killed the whole turn on
+        # CI run 49136061326 (`database is locked` out of `_set_status`).
+        await self._write(
             f"UPDATE sessions SET {assignments} WHERE id=?",
             (*updates.values(), session_id),
         )
@@ -3904,7 +3961,7 @@ class SqliteStore:
 
     # -- messages ----------------------------------------------------------
     async def insert_message(self, row: dict[str, Any]) -> None:
-        await self.db.execute(
+        await self._write(
             "INSERT INTO messages(id, session, role, content, data, created_at)"
             " VALUES(?,?,?,?,?,?)",
             (
@@ -3982,7 +4039,7 @@ class SqliteStore:
         if "data" in updates:
             updates["data"] = _dumps(updates["data"])
         assignments = ", ".join(f"{key}=?" for key in updates)
-        await self.db.execute(
+        await self._write(
             f"UPDATE messages SET {assignments} WHERE id=?", (*updates.values(), message_id)
         )
 
@@ -4010,7 +4067,7 @@ class SqliteStore:
         both leave the stored label alone, so the transcript keeps the name the
         visitor had when they sent *that* message.
         """
-        await self.db.execute(
+        await self._write(
             "INSERT INTO message_authors(message_id, session, actor_kind, pairing_id, label, at)"
             " VALUES(?,?,?,?,?,?) ON CONFLICT(message_id) DO NOTHING",
             (message_id, session, kind, pairing_id, label, at or iso_now()),
@@ -4087,7 +4144,7 @@ class SqliteStore:
     # -- parts -------------------------------------------------------------
     async def upsert_part(self, row: dict[str, Any]) -> None:
         payload = _dumps({"tool": row.get("tool"), "state": row.get("state")})
-        await self.db.execute(
+        await self._write(
             "INSERT INTO parts(id, message_id, session, idx, type, text, data, created_at)"
             " VALUES(?,?,?,?,?,?,?,?)"
             " ON CONFLICT(id) DO UPDATE SET text=excluded.text, data=excluded.data,"
@@ -4169,7 +4226,11 @@ class SqliteStore:
     ) -> None:
         """Persist one event; a repeated ``seq`` is refused, never overwritten."""
         try:
-            await self.db.execute(
+            # `_write`: `seq` is claimed in memory before the row lands, so a
+            # lost append is a hole in the stream the client can never fill
+            # (the same reason `part.delta` went missing on CI run
+            # 49136061326). A busy file is retried, a duplicate is not.
+            await self._write(
                 "INSERT INTO events(seq, v, type, session, data, ts) VALUES(?,?,?,?,?,?)",
                 (seq, v, type, session, _dumps(data), ts),
             )
@@ -4287,7 +4348,7 @@ class SqliteStore:
         if self._tx_conn is None:
             connection = await aiosqlite.connect(str(self.path), isolation_level=None)
             connection.row_factory = aiosqlite.Row
-            await connection.execute("PRAGMA busy_timeout=5000")
+            await connection.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
             self._tx_conn = connection
         return self._tx_conn
 
