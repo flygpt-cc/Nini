@@ -42,7 +42,10 @@ Differences from permission (contract §40 — do not copy the approval defaults
 Who publishes what: a live waiter publishes ``question.resolved`` for every
 outcome it observes; the runtime publishes for rows whose waiter is already
 gone (abort / restart). Persistence is conditional (``status='pending'``), so
-the two can never overwrite each other.
+the two can never overwrite each other — and a conditional write that *raises*
+publishes nothing: the row is read back, and only a row nobody closed is
+reported (as silence plus a woken waiter, never as a resolution). See
+:meth:`QuestionManager._settle_unwritten` (T914).
 """
 
 from __future__ import annotations
@@ -96,6 +99,8 @@ PublishFn = Callable[[str, str | None, dict[str, Any]], Awaitable[int]]
 PersistCreatedFn = Callable[[dict[str, Any]], Awaitable[None]]
 PersistResolvedFn = Callable[[str, list[list[str]], str, str | None, str], Awaitable[Any]]
 """``(request_id, answers, by, reason, status) -> bool|None`` (conditional write)."""
+GetQuestionFn = Callable[[str], Awaitable[dict[str, Any] | None]]
+"""Read one card row back. Used only after a *failed* write, to decide who owns it."""
 AttendedFn = Callable[[str], bool]
 
 
@@ -302,6 +307,7 @@ class QuestionManager:
         publish: PublishFn | None = None,
         persist_created: PersistCreatedFn | None = None,
         persist_resolved: PersistResolvedFn | None = None,
+        get_question: GetQuestionFn | None = None,
         timeout: float = DEFAULT_QUESTION_TIMEOUT,
         unattended: AttendedFn | None = None,
         bypassed: AttendedFn | None = None,
@@ -309,6 +315,7 @@ class QuestionManager:
         self.publish = publish
         self.persist_created = persist_created
         self.persist_resolved = persist_resolved
+        self.get_question = get_question
         self.timeout = float(timeout)
         self._unattended = unattended
         self._bypassed = bypassed
@@ -526,6 +533,8 @@ class QuestionManager:
         The conditional write is what keeps this single-shot: if the runtime
         already closed the row (abort sweep), ``changed`` is false and this
         manager stays silent instead of publishing a second resolution.
+
+        A write that *raises* is not a win (T914): see :meth:`_settle_unwritten`.
         """
         changed: Any = True
         if self.persist_resolved is not None:
@@ -533,7 +542,8 @@ class QuestionManager:
                 changed = await self.persist_resolved(request_id, answers, by, reason, "expired")
             except Exception:  # noqa: BLE001 - persistence must not wedge the turn
                 log.warning("could not persist question %s", request_id, exc_info=True)
-                changed = True
+                await self._settle_unwritten(request_id, reason=reason, by=by)
+                return
         if changed is False:
             return
         if self.publish is not None:
@@ -548,6 +558,46 @@ class QuestionManager:
                     "reason": reason,
                 },
             )
+
+    async def _settle_unwritten(self, request_id: str, *, reason: str, by: str) -> None:
+        """Decide what a card whose conditional write *failed* may announce (T914).
+
+        ``changed`` used to be forced to ``True`` here, so a write that never
+        landed looked exactly like a won row and the manager published
+        ``question.resolved`` anyway. When another writer (abort / restart sweep,
+        a real submission) already owned the row that is a *second* event for one
+        card: the model is woken twice, every client pops the dialog twice — and
+        it happens precisely when storage is unhealthy (``SQLITE_BUSY``, a full
+        disk), the moment a duplicate wake is least affordable.
+
+        So read the row back instead of assuming:
+
+        * closed by somebody else → stay silent; the winner owns the event;
+        * still ``pending`` → this manager announced nothing and must not pretend
+          it did. Log it, wake the waiter so the tool call cannot hang, and leave
+          the row to the next sweep (which announces it once, honestly);
+        * unreadable / unknown → also silent: publishing on a guess is the bug,
+          and a missed event is repaired by the sweep while a duplicate is not.
+        """
+        if not await self._row_is_pending(request_id):
+            return
+        log.warning(
+            "question %s is still pending after a failed write; waking the waiter without "
+            "announcing a resolution (the next sweep owns the row and the event)",
+            request_id,
+        )
+        self.expire(request_id, reason=reason, by=by)
+
+    async def _row_is_pending(self, request_id: str) -> bool:
+        """Is the *stored* row still ``pending``? Unknown answers ``False`` (T914)."""
+        if self.get_question is None:
+            return False
+        try:
+            row = await self.get_question(request_id)
+        except Exception:  # noqa: BLE001 - an unreadable store is no licence to guess
+            log.warning("could not read question %s back", request_id, exc_info=True)
+            return False
+        return bool(row) and row.get("status") == "pending"
 
 
 def _question_row(request_id: str, pending: PendingQuestion) -> dict[str, Any]:

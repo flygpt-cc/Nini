@@ -517,6 +517,7 @@ class RuntimeBase:
             publish=self.bus.publish,
             persist_created=self._persist_question,
             persist_resolved=self._persist_question_decision,
+            get_question=self._read_question_row,
             timeout=question_timeout,
             unattended=self.permissions.is_unattended,
             bypassed=self.permissions.in_bypass,
@@ -872,6 +873,15 @@ class RuntimeBase:
             status=status,
             resolved_at=iso_now(),
         )
+
+    async def _read_question_row(self, request_id: str) -> dict[str, Any] | None:
+        """Read one card back after a failed write (T914).
+
+        Deliberately a *method* rather than ``self.store.get_question`` handed to
+        the manager: the lookup happens per call, so a store whose read seam is
+        patched (tests park it, adapters wrap it) is the one that answers.
+        """
+        return await self.store.get_question(request_id)
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
