@@ -1144,6 +1144,32 @@ class MemoryRuntime:
         await self._set_status(session, "idle")
 
     # ------------------------------------------------------------------ permissions
+    async def permission_row(self, request_id: str) -> dict[str, Any] | None:
+        """The attribution read the approval gate asks (T1028/T1109).
+
+        The stub **is** the daemon's ledger — in memory, but this process — so its
+        answer carries the same authority core's row does: ``attributed`` stays
+        true and ``author`` is ``None`` because this runtime has no agent loop to
+        attribute a turn to (the same statement core makes for a direct
+        ``start()``). ``None`` (no such row) is what the gate fails closed on.
+
+        Nothing here executes a tool, so a visitor's ``permissions.approve`` over a
+        stub dialog settles a canned echo — and keeps the documented
+        "settleable by anyone the host granted" behaviour on an install without
+        nini-core. An **adapter**, whose rows live in another process, answers
+        with ``attributed: False`` until its agent echoes the initiator.
+        """
+        request = self._permissions.get(request_id)
+        if request is None:
+            return None
+        return {
+            "id": request.id,
+            "session": request.session,
+            "tool": request.tool,
+            "author": None,
+            "attributed": True,
+        }
+
     async def create_permission(
         self,
         session_id: str,

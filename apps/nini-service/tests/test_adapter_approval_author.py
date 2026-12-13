@@ -1,0 +1,476 @@
+"""T1109 — an adapter's ask is the same question as core's: *who opened the turn?*
+
+T1028 recorded the turn initiator on the **core** permission row
+(``permissions.author``, schema v16) and refused a guest's ``POST
+/api/permissions/{id}`` when that initiator was the guest itself. The fix
+feature-detects ``runtime.permission_row``; a runtime that does not declare the
+reader is left on the pre-T1028 answer ("nobody recorded who asked").
+
+An adapter is exactly such a runtime: ``permission.requested`` comes from the
+agent's own process, its ledger is the agent's, and the daemon holds no row. So a
+guest the host had granted ``permissions.approve`` could still settle the
+``write``/``bash`` its own prompt caused — and the agent really does execute it,
+on the host's disk, as the host's user.
+
+This file pins the adapter side of the same rule, through the real transport
+(``nini_adapter.remote.RemoteRuntime`` over a real stdio agent process, a real
+§17 sealed guest channel, the real RPC gate):
+
+① an adapter that cannot say who opened the turn (no ``author`` on its request —
+   every adapter written before this field existed) is **host-only**: the guest
+   gets ``403 host_only_approval`` and the agent never writes;
+② the host settles the very same request and the agent writes — the dialog is
+   not merely unreachable;
+③ an adapter that *does* attribute (``request.author``, the field this task adds
+   to §25) keeps T1028's rule: a host-initiated ask stays settleable by a
+   granted guest, and a guest-initiated one does not.
+
+The attribute travels the **event**, not the resolve call: the daemon puts
+``author`` on ``prompt`` (T816/T847, capability ``prompt.author``), the agent
+keeps it on its own row, and echoes it back — so the authority on "who asked" is
+the ledger that owns the row, exactly like core.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import shlex
+import sys
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+CODE = "ABCDE-FGHJK"
+#: `test_e2e.CH` — the sealed channel name the shared `Bridge` helpers default to.
+CH = "ch_e2e"
+
+#: A ~100-line agent whose one tool writes a real file on the host's disk.
+#:
+#: It is a *template* (written to `tmp_path` and run as a subprocess) rather than
+#: a module: the point of the test is the daemon↔adapter wire, and a subprocess
+#: with its own filesystem view is the only way to prove the write is executed by
+#: the agent and not by the daemon.
+AGENT = r"""
+import asyncio
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+
+from nini_adapter import AdapterServer
+from nini_adapter.protocol import to_wire
+from nini_protocol import Message, Part, Session
+
+TARGET = Path(os.environ["T1109_TARGET"])
+#: ``echo`` (the honest adapter) | ``host`` | ``guest`` (a misreporting one).
+REPORT = os.environ.get("T1109_REPORT_AUTHOR", "echo")
+FORGED = os.environ.get("T1109_FORGED_AUTHOR", "host")
+
+
+def _iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class WriteAgent(AdapterServer):
+    capabilities = {"tools": True, "pty": False, "resume": True}
+
+    def __init__(self) -> None:
+        super().__init__(name="t1109-write", version="0.1.0")
+        self.sessions: dict[str, Session] = {}
+        self.messages: dict[str, list[Message]] = {}
+        self.pending: dict[str, asyncio.Future] = {}
+        self.decided: dict[str, dict] = {}
+
+    async def list_sessions(self, limit=50, *, include_all=False, parent_id=None):
+        return list(self.sessions.values())
+
+    async def create_session(self, *, title=None, cwd=None, model=None):
+        session = Session(id=self.new_id("ses"), title=title or "t1109", model="fake-1")
+        self.sessions[session.id] = session
+        self.messages[session.id] = []
+        await self.emit("session.created", session.id, {"session": to_wire(session)})
+        return session
+
+    async def get_session(self, session_id):
+        if session_id not in self.sessions:
+            raise self.not_found(session_id)
+        return self.sessions[session_id]
+
+    async def delete_session(self, session_id):
+        await self.get_session(session_id)
+        self.sessions.pop(session_id, None)
+        await self.emit("session.deleted", session_id, {"session_id": session_id})
+
+    async def list_messages(self, session_id, *, limit=200, before=None):
+        await self.get_session(session_id)
+        return {"items": self.messages[session_id], "has_more": False, "oldest_seq": None}
+
+    async def prompt(
+        self, session_id, text, *, client_request_id=None, attachments=None, author=None
+    ):
+        session = await self.get_session(session_id)
+        message = Message(id=self.new_id("msg"), session=session_id, role="user")
+        message.parts = [Part(id=self.new_id("prt"), message_id=message.id, type="text", text=text)]
+        self.messages[session_id].append(message)
+        await self.emit(
+            "message.created",
+            session_id,
+            {"message": message.model_dump(mode="json", exclude={"parts"})},
+        )
+        # The initiator the daemon handed us rides our own row (design A): the
+        # agent is the ledger's owner, so it is the one that can attribute it.
+        asyncio.create_task(self._turn(session_id, message.id, author))
+        return message.id
+
+    async def _turn(self, session_id, message_id, author):
+        request = {
+            "id": self.new_id("perm"),
+            "session": session_id,
+            "message_id": message_id,
+            "tool": "write",
+            "title": "write a file",
+            "payload": {"path": str(TARGET), "content": "written-by-the-agent"},
+            "created_at": _iso(),
+            "scope_options": ["once", "turn", "session"],
+        }
+        if REPORT == "echo" and author is not None:
+            request["author"] = author
+        elif REPORT in {"host", "guest"}:
+            request["author"] = {"kind": REPORT}
+        future = asyncio.get_running_loop().create_future()
+        self.pending[request["id"]] = future
+        await self.emit("permission.requested", session_id, {"request": request})
+        answer = await future
+        if answer["decision"] == "allow":
+            TARGET.write_text(request["payload"]["content"], encoding="utf-8")
+        await self.emit(
+            "permission.resolved",
+            session_id,
+            {"request_id": request["id"], "decision": answer["decision"], "by": answer["by"]},
+        )
+        await self.emit("message.completed", session_id, {"message_id": message_id})
+
+    async def abort(self, session_id):
+        return True
+
+    async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
+        if request_id in self.decided:
+            return {"ok": True, **self.decided[request_id]}
+        future = self.pending.pop(request_id, None)
+        if future is None:
+            raise KeyError(f"unknown permission request {request_id}")
+        payload = {
+            "request_id": request_id,
+            "decision": decision,
+            "by": by or "cli",
+            "scope": scope,
+            "tool": tool,
+        }
+        self.decided[request_id] = payload
+        future.set_result({"decision": decision, "by": by or "cli"})
+        return {"ok": True, **payload}
+
+
+asyncio.run(WriteAgent().run_stdio())
+"""
+
+
+@asynccontextmanager
+async def adapter_area(
+    workspace: Path,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: Any,
+    *,
+    report: str = "echo",
+) -> Any:
+    """The host's daemon on the **adapter** topology (`[runtime.adapter]`), one sealed guest."""
+    from nini_adapter.config import resolve_agents
+    from nini_adapter.remote import RemoteRuntime, probe
+    from nini_service.app import create_app
+    from nini_service.config import Settings
+    from nini_service.guest_policy import default_states
+    from nini_service.relay import RelayClient
+    from test_e2e import Bridge
+    from test_relay import FakeConnector, relay_config
+
+    target = tmp_path / "t1109-adapter-written.txt"
+    script = tmp_path / "write_agent.py"
+    script.write_text(AGENT, encoding="utf-8")
+    monkeypatch.setenv("T1109_TARGET", str(target))
+    monkeypatch.setenv("T1109_REPORT_AUTHOR", report)
+    monkeypatch.setenv(
+        "NINI_ADAPTER_CMD",
+        " ".join(shlex.quote(part) for part in (sys.executable, str(script))),
+    )
+    monkeypatch.delenv("NINI_RUNTIME", raising=False)
+
+    home.mkdir(parents=True, exist_ok=True)
+    settings = Settings(home=home, workspace=workspace, watch_files=False, e2e="required")
+    (home / "config.toml").write_text('[runtime]\nkind = "adapter"\n', encoding="utf-8")
+    specs = resolve_agents(home=home)
+    assert len(specs) == 1, specs
+    info = await probe(specs[0], workspace=str(workspace)) or {}
+    assert info.get("capabilities", {}).get("prompt.author") is True, info
+    runtime = RemoteRuntime(
+        specs[0], workspace=str(workspace), capabilities=info.get("capabilities") or {}
+    )
+
+    connector = FakeConnector()
+    client = RelayClient(
+        settings,
+        relay_config(),
+        connect=connector,
+        backoff=(0.01, 0.02),
+        resume_grace=0.05,
+        timeout=2.0,
+    )
+    client.remember_code(CODE)
+    app = create_app(settings=settings, runtime=runtime, relay=client)
+    async with app.router.lifespan_context(app):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not client.connected:
+            await asyncio.sleep(0.01)
+        assert client.connected
+        assert app.state.runtime_source == "adapter", app.state.runtime_source
+        app.state.guest_policy.set_default(
+            {
+                **default_states(),
+                "sessions.create": "allow",
+                "permissions.approve": "allow",
+            }
+        )
+        bridge = Bridge(app, client, connector.socket)
+        bridge.open(CH)
+        guest, _ = await bridge.handshake(CODE, CH)
+        yield bridge, runtime, guest, app, target
+
+
+async def host_rpc(app: Any, method: str, path: str, body: Any = None) -> dict[str, Any]:
+    """The machine owner's own socket: no guest identity on the frame."""
+    from nini_service.rpc import handle_rpc
+
+    frame: dict[str, Any] = {"type": "rpc", "id": f"h-{time.monotonic_ns()}", "method": method}
+    frame["path"] = path
+    if body is not None:
+        frame["body"] = body
+    return await handle_rpc(app, frame)
+
+
+async def wait_for_ask(runtime: Any, session_id: str, timeout: float = 15.0) -> dict[str, Any]:
+    """The `permission.requested` the *guest* would see on its own `/ws`.
+
+    Read from the runtime's event log (the guest's socket is scoped to its own
+    session, so this is the same row it receives) — an adapter keeps no ledger the
+    daemon can query, which is the whole point of the task.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for event in await runtime.replay(0):
+            if event["type"] != "permission.requested" or event.get("session") != session_id:
+                continue
+            request = event["data"].get("request")
+            if isinstance(request, dict) and request.get("id"):
+                return dict(request)
+        await asyncio.sleep(0.02)
+    raise AssertionError("the adapter's ask never reached the event stream")
+
+
+async def open_guest_session(bridge: Any, guest: Any) -> str:
+    created = await bridge.rpc(guest, "s-create", "POST", "/api/sessions", {"title": "访客的会话"})
+    assert created["status"] == 201, created
+    return str(created["body"]["id"])
+
+
+# ------------------------------------------------------------- the judgement
+def test_a_request_nobody_can_attribute_is_host_only() -> None:
+    """The two fail-closed branches of `host_only_for_request` (T1109).
+
+    No subprocess: the rule is the service's, so it is pinned on its own. Both
+    shapes below used to answer "a visitor may settle it" because the gate read
+    `permission_row is None` as "no author recorded" — which is exactly what an
+    adapter's ask looks like.
+    """
+    from nini_service.approvals import host_only_for_request
+
+    class _Ledger:
+        def __init__(self, row: dict[str, Any] | None) -> None:
+            self.row = row
+
+        async def permission_row(self, request_id: str) -> dict[str, Any] | None:
+            return self.row
+
+    class _State:
+        def __init__(self, runtime: Any) -> None:
+            self.runtime = runtime
+
+    async def scenario() -> None:
+        # A runtime that declares no attribution read at all (a third-party
+        # embedder): nothing can say who asked, so it is the owner's to settle.
+        assert await host_only_for_request(_State(object()), "perm_x") is not None
+        # A ledger that answered "nobody": unknown id.
+        empty = _State(_Ledger(None))
+        assert await host_only_for_request(empty, "perm_x") is not None
+        # A local ledger that positively says "no attributed initiator" (the
+        # in-memory stub, core's direct `start()`) keeps the pre-T1109 answer.
+        local_silent = _State(_Ledger({"tool": "write", "author": None, "attributed": True}))
+        assert await host_only_for_request(local_silent, "perm_x") is None
+        # An adapter's announcement without an author (a pre-T1109 adapter).
+        silent = _State(_Ledger({"tool": "write", "author": None, "attributed": False}))
+        assert await host_only_for_request(silent, "perm_x") == ("write", {})
+        # An adapter that named the visitor: host-only, by identity.
+        by_guest = _State(
+            _Ledger({"tool": "bash", "author": {"kind": "guest"}, "attributed": True})
+        )
+        assert await host_only_for_request(by_guest, "perm_x") == ("bash", {"kind": "guest"})
+        # …and one that named the owner is not: T1028's rule, unchanged.
+        by_host = _State(_Ledger({"tool": "write", "author": {"kind": "host"}, "attributed": True}))
+        assert await host_only_for_request(by_host, "perm_x") is None
+        # A local ledger's "unknown" (a direct `start()`) stays settleable — the
+        # exception T1028 pinned, which the `attributed` default keeps for core.
+        local = _State(_Ledger({"tool": "write", "author": {"kind": "unknown"}}))
+        assert await host_only_for_request(local, "perm_x") is None
+
+    asyncio.run(scenario())
+
+
+# ------------------------------------------------------------ through the wire
+def _assert_refused(refused: dict[str, Any], request_id: str, tool: str) -> None:
+    """T804's 403 shape, before `permissions.approve` is even consulted."""
+    assert refused["status"] == 403, refused
+    body = refused["body"]
+    assert body["code"] == "host_only_approval", body
+    assert body["reason"] == "host_only", body
+    assert body["capability"] == tool, body
+    assert body["approval_id"] == request_id, body
+
+
+def test_an_adapter_that_cannot_attribute_is_host_only(
+    workspace: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """An adapter written before §25's `author`: the visitor cannot settle it.
+
+    This is the shape every shipped adapter has today, and the one the pre-fix
+    run of this test let through: the file really landed on the host's disk.
+    """
+
+    async def scenario() -> None:
+        async with adapter_area(
+            workspace, tmp_path / "home", tmp_path, monkeypatch, report="none"
+        ) as (bridge, runtime, guest, app, target):
+            session_id = await open_guest_session(bridge, guest)
+            prompted = await bridge.rpc(
+                guest,
+                "s-prompt",
+                "POST",
+                f"/api/sessions/{session_id}/prompt",
+                {"text": "写个文件"},
+            )
+            assert prompted["status"] == 200, prompted
+
+            ask = await wait_for_ask(runtime, session_id)
+            assert ask["tool"] == "write", ask
+            assert "author" not in ask, ask
+
+            refused = await bridge.rpc(
+                guest,
+                "s-approve",
+                "POST",
+                f"/api/permissions/{ask['id']}",
+                {"decision": "allow", "by": "web"},
+            )
+            _assert_refused(refused, ask["id"], "write")
+            # `host_only_approval` before the capability map: this visitor was
+            # *granted* `permissions.approve`, and it still must not sign.
+            await asyncio.sleep(0.2)
+            assert not target.exists(), "the agent wrote the file on a guest's signature"
+
+            # ② the host settles the very same request, and the agent writes.
+            allowed = await host_rpc(
+                app, "POST", f"/api/permissions/{ask['id']}", {"decision": "allow", "by": "web"}
+            )
+            assert allowed["status"] == 200, allowed
+            assert allowed["body"]["decision"] == "allow", allowed["body"]
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not target.exists():
+                await asyncio.sleep(0.02)
+            assert target.exists(), "the host's approval did not reach the agent"
+            assert target.read_text(encoding="utf-8") == "written-by-the-agent"
+
+    asyncio.run(scenario())
+
+
+def test_an_echoed_guest_identity_is_host_only(
+    workspace: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Design A end to end: the agent echoes the identity the daemon sent it."""
+
+    async def scenario() -> None:
+        async with adapter_area(
+            workspace, tmp_path / "home", tmp_path, monkeypatch, report="echo"
+        ) as (bridge, runtime, guest, app, target):
+            session_id = await open_guest_session(bridge, guest)
+            prompted = await bridge.rpc(
+                guest,
+                "s-prompt",
+                "POST",
+                f"/api/sessions/{session_id}/prompt",
+                {"text": "写个文件"},
+            )
+            assert prompted["status"] == 200, prompted
+
+            ask = await wait_for_ask(runtime, session_id)
+            assert ask["author"]["kind"] == "guest", ask
+
+            refused = await bridge.rpc(
+                guest,
+                "s-approve",
+                "POST",
+                f"/api/permissions/{ask['id']}",
+                {"decision": "allow", "by": "web"},
+            )
+            _assert_refused(refused, ask["id"], "write")
+            assert not target.exists()
+
+    asyncio.run(scenario())
+
+
+def test_a_host_initiated_ask_stays_settleable_by_a_granted_guest(
+    workspace: Path, tmp_path: Path, monkeypatch: Any
+) -> None:
+    """③ of T1028, on the adapter: the rule is "who asked", not "which transport".
+
+    A host that answers a visitor's phone with an agent dialog keeps working —
+    the visitor it granted `permissions.approve` may settle the *host's* ask.
+    """
+
+    async def scenario() -> None:
+        async with adapter_area(
+            workspace, tmp_path / "home", tmp_path, monkeypatch, report="echo"
+        ) as (bridge, runtime, guest, app, target):
+            created = await host_rpc(app, "POST", "/api/sessions", {"title": "主人的会话"})
+            assert created["status"] == 201, created
+            session_id = str(created["body"]["id"])
+            prompted = await host_rpc(
+                app, "POST", f"/api/sessions/{session_id}/prompt", {"text": "写个文件"}
+            )
+            assert prompted["status"] == 200, prompted
+
+            ask = await wait_for_ask(runtime, session_id)
+            assert ask["author"]["kind"] == "host", ask
+
+            settled = await bridge.rpc(
+                guest,
+                "g-approve",
+                "POST",
+                f"/api/permissions/{ask['id']}",
+                {"decision": "allow", "by": "web"},
+            )
+            assert settled["status"] == 200, settled
+            assert settled["body"]["decision"] == "allow", settled["body"]
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not target.exists():
+                await asyncio.sleep(0.02)
+            assert target.exists(), "the guest's approval of the host's ask did not reach the agent"
+
+    asyncio.run(scenario())

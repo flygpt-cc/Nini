@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -74,6 +75,11 @@ _PINNED_LIMIT = 50
 
 #: Contract §35 title bound (same value as ``nini_adapter.server.SESSION_TITLE_MAX``).
 _TITLE_MAX = 200
+
+#: T1109: how many *pending* ask announcements the router remembers. Bounded like
+#: the approval queue (`nini_service.approvals.CAPACITY`); a settled ask is dropped
+#: by name, so this is only ever "dialogs nobody has answered".
+_PERM_ROW_CAPACITY = 200
 
 
 def _iso() -> str:
@@ -253,6 +259,10 @@ class AgentRouter:
         self._sessions: dict[str, WireSession] = {}
         #: ``request_id → agent id``, learned from `permission.requested`.
         self._perm_agent: dict[str, str] = {}
+        #: T1109: ``request_id → announcement`` (``tool``/``author``/``attributed``)
+        #: for asks no local ledger owns. Bounded like the approval queue: only
+        #: *pending* rows live here, and a settled one is dropped by name.
+        self._perm_rows: dict[str, dict[str, Any]] = {}
         #: ``agent id → pending login``. Set by an `adapter.auth_required` event
         #: and cleared by `adapter.auth_ok` (or any successful RPC). It survives
         #: a runtime restart: only the *agent's* process generation changes, and
@@ -503,10 +513,36 @@ class AgentRouter:
                 request_id = request.get("id")
                 if isinstance(request_id, str) and event.get("agent"):
                     self._perm_agent[request_id] = str(event["agent"])
+                    # T1109: keep the announcement too. The owning runtime is the
+                    # authority (a `transport = "core"` profile answers from its
+                    # own ledger), but an adapter agent's row lives in *its*
+                    # process — this copy is all the daemon can see, and the
+                    # `author` the agent echoed is the whole answer.
+                    self._perm_rows[request_id] = self._ask_row(request, session)
+                    while len(self._perm_rows) > _PERM_ROW_CAPACITY:
+                        self._perm_rows.pop(next(iter(self._perm_rows)))
         elif type_ == "permission.resolved":
             request_id = data.get("request_id")
             if isinstance(request_id, str):
                 self._perm_agent.pop(request_id, None)
+                self._perm_rows.pop(request_id, None)
+
+    @staticmethod
+    def _ask_row(request: Mapping[str, Any], session: Any) -> dict[str, Any]:
+        """The announcement as the T1028/T1109 gate reads it (see `permission_row`)."""
+        author = request.get("author")
+        parsed = dict(author) if isinstance(author, Mapping) else None
+        kind = parsed.get("kind") if parsed is not None else None
+        request_id = request.get("id")
+        tool = request.get("tool")
+        row_session = request.get("session")
+        return {
+            "id": request_id if isinstance(request_id, str) else None,
+            "session": row_session if isinstance(row_session, str) else session,
+            "tool": tool if isinstance(tool, str) else None,
+            "author": parsed,
+            "attributed": bool(kind) and kind != "unknown",
+        }
 
     async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]:
         since = max(int(since or 0), 0)
@@ -2004,3 +2040,30 @@ class AgentRouter:
             except KeyError:
                 continue
         raise KeyError(request_id)
+
+    async def permission_row(self, request_id: str) -> dict[str, Any] | None:
+        """Who opened the turn behind one ask (T1028/T1109), across N agents.
+
+        Asked of the **owning runtime** first, because that runtime is the only
+        one that can answer with authority: a ``transport = "core"`` profile
+        keeps a real ledger (`CoreAgentRuntime.permission_row`), and a bare
+        adapter keeps the announcement it saw. The router's own copy is the
+        fallback for an ask whose agent is no longer running — the row is gone
+        from the agent's process either way, but "the visitor asked for this"
+        must not become "nobody knows" just because the agent restarted.
+
+        A pid-less registry entry (agent stopped) is skipped rather than raising:
+        this read happens on an approval path and must answer, not explode.
+        """
+        owner = self._perm_agent.get(request_id)
+        if owner is not None:
+            with contextlib.suppress(Exception):
+                runtime = self.registry.runtime(owner)
+                reader = getattr(runtime, "permission_row", None)
+                if callable(reader):
+                    row = reader(request_id)
+                    if inspect.isawaitable(row):
+                        row = await row
+                    if isinstance(row, Mapping):
+                        return dict(row)
+        return self._perm_rows.get(request_id)
