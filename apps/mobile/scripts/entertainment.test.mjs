@@ -351,6 +351,45 @@ test('the home catalogue carries all eight cards with class, one-liner and calls
   }
 });
 
+test('a card never claims a model the pack does not need (copy ⇔ requires_model)', () => {
+  // T880: the anti-drift test. `requires_model` is the one flag the runtime and
+  // the cost model trust, so a card’s call count and the home footnote must
+  // agree with it **in both directions**. A pack that says it needs no model
+  // must estimate zero calls; one that needs a model must estimate > 0 — and
+  // the footnote that lists "fully local" packs must name exactly the offline
+  // ones. T810 made idiom-chain offline; this test would have caught the
+  // footnote that still said only 谜题集 / 雨夜列车 were fully local.
+  const offlineTitles = [];
+  const modelTitles = [];
+  for (const pack of PACKS) {
+    const card = catalog.packCard(pack);
+    const claimsModel = card.calls > 0;
+    assert.equal(
+      claimsModel,
+      pack.requires_model === true,
+      `${pack.id}: card ${claimsModel ? 'claims' : 'denies'} a model but requires_model=${String(pack.requires_model)}`,
+    );
+    assert.equal(
+      card.offline,
+      pack.requires_model === false,
+      `${pack.id}: the offline chip must track requires_model === false`,
+    );
+    (pack.requires_model === false ? offlineTitles : modelTitles).push(pack.title);
+  }
+  // Both directions of the footnote: every offline pack is named, no model pack is.
+  const note = i18n.t('entertainment.home.offlineNote');
+  for (const title of offlineTitles) {
+    assert.ok(note.includes(title), `offline footnote must name 「${title}」, got: ${note}`);
+  }
+  for (const title of modelTitles) {
+    assert.ok(!note.includes(title), `offline footnote must not call 「${title}」 fully local`);
+  }
+  assert.ok(
+    i18n.MESSAGES['entertainment.home.offlineNote'].en.includes('Idiom Chain'),
+    'the English footnote must name Idiom Chain too',
+  );
+});
+
 /* ------------------------------------------------------------------- cost */
 
 test('cost estimate is calls × chars, and no money is invented', () => {

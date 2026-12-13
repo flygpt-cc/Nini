@@ -103,7 +103,10 @@ export const idiomChain: GamePack = {
   version: 1,
   class: 'D',
   title: '成语接龙',
-  tagline: '接住上一个成语的尾巴，六步接完算你赢。',
+  // T880: the card must not sell an "AI judge" it no longer has. The whole
+  // ladder is offline (requires_model: false), and the first/last character is
+  // judged locally by `starts_with` / `ends_with`.
+  tagline: '离线成语接龙：接住上一个成语的尾巴，首尾字自动判定。',
   objective: '连续接上六个成语，接不上三次就输。',
   mood: '一壶茶，两张纸，对面的人写字很慢。',
   tags: ['文字', '接龙'],

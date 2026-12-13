@@ -162,8 +162,9 @@ export function createGameSession(deps: GameSessionDeps): GameSession {
       usage: port.usage(),
       awaiting,
       error,
-      // "No AI" only means something for a pack that has an AI role: the two
-      // zero-call packs are fully local by design, not degraded.
+      // "No AI" only means something for a pack that has an AI role: the three
+      // zero-call packs (谜题集 / 雨夜列车 / 成语接龙) are fully local by
+      // design, not degraded.
       degraded: (port.kind === 'local' || failures > 0) && pack.requires_model !== false,
       capReached,
     };
