@@ -5715,6 +5715,218 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '服务',
     en: 'Service',
   },
+  // T800 — 服务段里两个**不同方向**的配对入口，文案不许混用：
+  //   远程机器 = 我连别人（本窗口地址簿）；配对管理 = 别人连我（本机发的码）。
+  'settings.service.remoteMachines': {
+    zh: '远程机器',
+    en: 'Remote machines',
+  },
+  'settings.service.remoteMachinesHint': {
+    zh: '我连别人：地址簿与配对码输入',
+    en: 'Me → others: address book and code entry',
+  },
+  // T800 — 配对管理（contract §49）。文案与 App 同口径（apps/mobile/src/i18n.ts），
+  // 撤销的语义按 T875：已开通道不踢 / 断线后 ?ct= 重连被拒、需要重新配对。
+  'settings.pairing.title': {
+    zh: '配对管理',
+    en: 'Pairing management',
+  },
+  'settings.pairing.subtitle': {
+    zh: '别人连这台：中继状态、本机发出的配对码与撤销',
+    en: 'Others → this machine: relay status, codes this machine minted, and revocation',
+  },
+  'settings.pairing.refresh': {
+    zh: '刷新',
+    en: 'Refresh',
+  },
+  'settings.pairing.loading': {
+    zh: '正在读取配对码…',
+    en: 'Loading pairings…',
+  },
+  'settings.pairing.relay': {
+    zh: '中继',
+    en: 'Relay',
+  },
+  'settings.pairing.connected': {
+    zh: '已连接',
+    en: 'Connected',
+  },
+  'settings.pairing.disconnected': {
+    zh: '未连接',
+    en: 'Not connected',
+  },
+  'settings.pairing.disabled': {
+    zh: '未启用',
+    en: 'Off',
+  },
+  'settings.pairing.disabledHint': {
+    zh: '这台机器没有启用中继，无法生成配对码。启用中继后这里会出现配对码与在线客户端。',
+    en: 'The relay is off on this machine, so no pairing code can be minted. Once it is enabled, the code list and online clients appear here.',
+  },
+  'settings.pairing.relayUrl': {
+    zh: '中继地址',
+    en: 'Relay address',
+  },
+  'settings.pairing.machineId': {
+    zh: '本机 machine id',
+    en: 'Machine id',
+  },
+  'settings.pairing.clients': {
+    zh: '当前在线客户端',
+    en: 'Online clients',
+  },
+  'settings.pairing.listTitle': {
+    zh: '配对码',
+    en: 'Pairing codes',
+  },
+  'settings.pairing.empty': {
+    zh: '没有待使用的码',
+    en: 'No codes waiting to be used',
+  },
+  'settings.pairing.defaultLabel': {
+    zh: '未命名',
+    en: 'Unnamed',
+  },
+  'settings.pairing.expires': {
+    zh: '{when} 到期',
+    en: 'expires {when}',
+  },
+  'settings.pairing.forever': {
+    zh: '长期有效',
+    en: 'No expiry',
+  },
+  'settings.pairing.revoked': {
+    zh: '已撤销',
+    en: 'Revoked',
+  },
+  'settings.pairing.revoke': {
+    zh: '撤销',
+    en: 'Revoke',
+  },
+  'settings.pairing.revokeMessage': {
+    zh: '撤销后这个码不能再用于新连接；已经连上的设备不会被断开，但断线后重连会被拒绝，需要重新配对。',
+    en: 'Once revoked, this code cannot open any new connection. Devices already connected are not dropped, but a reconnect after a drop is refused and they must pair again.',
+  },
+  'settings.pairing.revokeConfirm': {
+    zh: '确认撤销',
+    en: 'Revoke code',
+  },
+  'settings.pairing.generate': {
+    zh: '生成配对码',
+    en: 'Create code',
+  },
+  'settings.pairing.ttl': {
+    zh: '有效期',
+    en: 'Valid for',
+  },
+  'settings.pairing.ttl.10m': {
+    zh: '10 分钟',
+    en: '10 minutes',
+  },
+  'settings.pairing.ttl.1h': {
+    zh: '1 小时',
+    en: '1 hour',
+  },
+  'settings.pairing.ttl.forever': {
+    zh: '长期',
+    en: 'Long-lived',
+  },
+  'settings.pairing.ttlHint': {
+    zh: '「长期」= 不指定 TTL，由中继按其上限决定；列表里的到期时间以本机记录为准。',
+    en: '“Long-lived” omits the TTL; the relay applies its own ceiling. Expiry shown in the list is what this machine recorded.',
+  },
+  'settings.pairing.singleUse': {
+    zh: '一码一用',
+    en: 'Single use',
+  },
+  'settings.pairing.singleUseHint': {
+    zh: '连上后这张码立刻作废',
+    en: 'the code dies the moment it is used',
+  },
+  'settings.pairing.generated': {
+    zh: '新配对码',
+    en: 'New pairing code',
+  },
+  'settings.pairing.generatedHint': {
+    zh: '在另一台设备的 Nini 里输入这个码',
+    en: 'Enter this code in Nini on the other device',
+  },
+  'settings.pairing.generatedOnce': {
+    zh: '只显示这一次，离开后无法再次查看',
+    en: 'shown once; it cannot be shown again after you leave',
+  },
+  'settings.pairing.copy': {
+    zh: '复制',
+    en: 'Copy',
+  },
+  'settings.pairing.copied': {
+    zh: '已复制',
+    en: 'Copied',
+  },
+  'settings.pairing.copyFailed': {
+    zh: '复制失败',
+    en: 'Copy failed',
+  },
+  'settings.pairing.rotate': {
+    zh: '轮换机器密钥',
+    en: 'Rotate machine key',
+  },
+  'settings.pairing.rotateHint': {
+    zh: '所有已连接设备都会断开，需要重新配对',
+    en: 'Every connected device is dropped and must pair again',
+  },
+  'settings.pairing.rotateQuestion': {
+    zh: '确认轮换机器密钥？',
+    en: 'Rotate the machine key?',
+  },
+  'settings.pairing.rotateConfirm': {
+    zh: '轮换',
+    en: 'Rotate',
+  },
+  'settings.pairing.note': {
+    zh: '本机不知道每个配对码是哪台设备用的：中继持有客户端身份，所以列表里没有设备名。',
+    en: 'This machine cannot tell which device used each code — the relay holds the client identity — so the list carries no device names.',
+  },
+  'settings.pairing.generatedNotice': {
+    zh: '已生成新的配对码',
+    en: 'New pairing code created',
+  },
+  'settings.pairing.revokedNotice': {
+    zh: '已撤销这张码',
+    en: 'Code revoked',
+  },
+  'settings.pairing.rotatedNotice': {
+    zh: '密钥已轮换，中继正在重连',
+    en: 'Key rotated; the relay is reconnecting',
+  },
+  'settings.pairing.failed': {
+    zh: '服务没有返回配对码',
+    en: 'The service returned no pairing code',
+  },
+  'settings.pairing.needAdmin': {
+    zh: '需要管理员权限：当前账号不能管理配对',
+    en: 'Admin required: this account cannot manage pairings',
+  },
+  'settings.pairing.relayOffline': {
+    zh: '中继不可达：请检查这台机器的中继配置或网络',
+    en: 'Relay unreachable: check this machine’s relay config or network',
+  },
+  'settings.pairing.relayError': {
+    zh: '中继拒绝了这次操作，请稍后重试',
+    en: 'The relay refused this action; try again later',
+  },
+  'settings.pairing.conflict': {
+    zh: '状态冲突，请刷新后重试',
+    en: 'State conflict; refresh and try again',
+  },
+  'settings.pairing.network': {
+    zh: '网络中断：没能连上这台机器',
+    en: 'Network interrupted: could not reach this machine',
+  },
+  'settings.pairing.unknown': {
+    zh: '操作失败，请重试',
+    en: 'Failed; try again',
+  },
   'settings.tab.danger': {
     zh: '危险操作',
     en: 'Danger zone',

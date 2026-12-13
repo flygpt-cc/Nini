@@ -472,6 +472,15 @@ export class MockTransport implements Transport {
    */
   private readonly withFilesRaw: boolean;
   private readonly withMediaGenerate: boolean;
+  /**
+   * T800 — `?mock=1&relay=on|empty|off`: demo the pairing console's three
+   * states without a daemon (`on` = rows + generate, `empty` = no codes,
+   * `off` = relay disabled). Absent ⇒ no `relay.pairings` bit at all, which is
+   * also how an old daemon looks — and the block must not appear.
+   */
+  private readonly relayMode?: 'on' | 'empty' | 'off';
+  /** Mutable demo roster for `relay=on` (revoke / mint write here). */
+  private pairingRows: Record<string, unknown>[] = [];
   /** Demo project rows (`last_used DESC`), grown by `POST /api/workspaces`. */
   private projectRows: Record<string, unknown>[] = [];
   /** agentId → its own session log (60 rows, served in two pages). */
@@ -488,6 +497,8 @@ export class MockTransport implements Transport {
       filesRaw?: boolean;
       /** `?media.generate=off` — advertise no `media.generate` (no 「生成」 entry). */
       mediaGenerate?: boolean;
+      /** `?relay=on|empty|off` — the T800 pairing console demo states. */
+      relay?: 'on' | 'empty' | 'off';
     } = {},
   ) {
     this.multiAgents = options.agents !== false;
@@ -495,6 +506,31 @@ export class MockTransport implements Transport {
     this.withProjects = options.projects === true;
     this.withFilesRaw = options.filesRaw !== false;
     this.withMediaGenerate = options.mediaGenerate !== false;
+    this.relayMode = options.relay;
+    if (this.relayMode === 'on') {
+      // Fixed rows on purpose: screenshots and assertions are stable. The
+      // labels are host-typed names (§49.3.4 — no device names exist).
+      this.pairingRows = [
+        {
+          pairing_id: '0123456789abcdef0123456789abcdef',
+          label: 'Jerry 的 iPhone',
+          created_at: '2026-12-13T06:00:00Z',
+          expires_at: null,
+          revoked_at: null,
+          user_id: 'u_demo_1',
+          user_name: 'Jerry',
+        },
+        {
+          pairing_id: 'fedcba9876543210fedcba9876543210',
+          label: '',
+          created_at: '2026-12-13T06:30:00Z',
+          expires_at: '2026-12-13T07:30:00Z',
+          revoked_at: null,
+          user_id: 'u_demo_2',
+          user_name: '访客',
+        },
+      ];
+    }
     if (this.withProjects) {
       const stamp = new Date().toISOString();
       this.projectRows = [
@@ -1479,12 +1515,67 @@ export class MockTransport implements Transport {
           ...(this.multiAgents ? ['agents.multi'] : []),
           ...(this.multiAgents && this.withAgentHistory ? ['agents.history'] : []),
           ...(this.multiAgents ? ['agents.manage'] : []),
+          // T800 — `?mock=1&relay=…` advertises §49's capability bit.
+          ...(this.relayMode ? ['relay.pairings'] : []),
         ],
+        // §49.5 — the pairing console needs the caller's role as well.
+        ...(this.relayMode ? { actor_role: 'host' } : {}),
         model: 'echo',
         model_source: 'echo',
         provider_id: null,
         ...(this.multiAgents ? { agents: this.agentsPayload() } : {}),
       });
+    }
+    /* T800 — 配对管理（别人连我；contract §49）：三个演示态 + 生成/撤销/轮换。 */
+    if (this.relayMode && method === 'GET' && pathname === '/api/relay/pairings') {
+      const enabled = this.relayMode !== 'off';
+      return ok({
+        enabled,
+        connected: enabled,
+        relay_url: 'wss://relay.example/v1/agent',
+        machine_id: 'mac-mock-1',
+        paired_clients: enabled ? 2 : 0,
+        pairings: enabled ? this.pairingRows : [],
+        capability: { device_names: false },
+      });
+    }
+    if (this.relayMode && method === 'POST' && pathname === '/api/relay/pair') {
+      const ttl = typeof payload.ttl === 'number' ? payload.ttl : null;
+      const expiresAt = ttl === null ? null : new Date(Date.now() + ttl * 1000).toISOString();
+      const rowId = String(this.pairingRows.length + 1).padStart(32, '0');
+      this.pairingRows = [
+        ...this.pairingRows,
+        {
+          pairing_id: rowId,
+          label: '',
+          created_at: new Date().toISOString(),
+          expires_at: expiresAt,
+          revoked_at: null,
+          user_id: 'u_demo_new',
+          user_name: null,
+        },
+      ];
+      return ok({
+        code: 'AB12C-DE34F',
+        // §49.1 ships the digest next to the plaintext; the demo keeps one so a
+        // screenshot/review can prove the UI drops it.
+        id: 'demo-digest-not-for-display',
+        created_at: new Date().toISOString(),
+        expires_at: expiresAt,
+        relay_url: 'wss://relay.example/v1/agent',
+        machine_id: 'mac-mock-1',
+        single_use: payload.single_use === true,
+      });
+    }
+    if (this.relayMode && method === 'DELETE' && pathname.startsWith('/api/relay/pairings/')) {
+      const id = pathname.slice('/api/relay/pairings/'.length);
+      this.pairingRows = this.pairingRows.map((row) =>
+        row.pairing_id === id ? { ...row, revoked_at: new Date().toISOString() } : row,
+      );
+      return ok({ revoked: true });
+    }
+    if (this.relayMode && method === 'POST' && pathname === '/api/relay/rotate-key') {
+      return ok({ machine_key: 'demo-key-rotated', rotated_at: new Date().toISOString() });
     }
     if (method === 'GET' && pathname === '/api/agents') {
       if (!this.multiAgents) {

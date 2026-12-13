@@ -4009,8 +4009,14 @@ export const useStore = create<WebStore>()((set, get) => {
         typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
       const filesRaw = search?.get('files.raw') !== 'off';
       const mediaGenerate = search?.get('media.generate') !== 'off';
+      // T800 — `?mock=1&relay=on|empty|off` demos the pairing console's states.
+      const relayParam = search?.get('relay');
+      const relay =
+        relayParam === 'on' || relayParam === 'empty' || relayParam === 'off'
+          ? relayParam
+          : undefined;
       const client = NiniClient.fromTransport(
-        new MockTransport({ agents: !single, agentHistory, projects, filesRaw, mediaGenerate }),
+        new MockTransport({ agents: !single, agentHistory, projects, filesRaw, mediaGenerate, relay }),
         'web',
       );
       await bootstrap(client, 'mock', null, {}, 'mock');
