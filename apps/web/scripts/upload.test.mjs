@@ -12,7 +12,9 @@
  *   3. the prompt attachment for direct mode carries `id`, relay carries
  *      `data` (base64) and never both;
  *   4. an empty text is still sendable when an attachment is present;
- *   5. `attachmentImageSrc` builds the right URL / data-URI and nothing else.
+ *   5. `attachmentImageSrc` builds a URL with **no credential** / a data-URI,
+ *      and `loadAttachmentImage` fetches the bytes with a bearer header, one
+ *      request per image (T1056).
  */
 
 import assert from 'node:assert/strict';
@@ -35,11 +37,14 @@ const {
   buildDirectAttachment,
   buildRelayAttachment,
   canSendPrompt,
+  clearAttachmentImageCache,
   fileFromDesktopImage,
   formatBytes,
   imageNameFromPath,
   isImageMime,
   isImagePath,
+  isInlineAttachmentSrc,
+  loadAttachmentImage,
   normalizeImageMime,
   splitImagePaths,
   validateImageFile,
@@ -173,30 +178,117 @@ test('an image-only prompt is sendable', () => {
 });
 
 test('transcript src: direct route vs relay data URI', () => {
+  // T1056: this used to pin `?token=t0k` into the URL. The daemon bearer now
+  // travels in the request header (`loadAttachmentImage`), so the URL the DOM
+  // sees carries no credential at all.
+  const direct = attachmentImageSrc(
+    { id: 'up_abc', mime: 'image/png' },
+    { baseUrl: 'http://127.0.0.1:4096' },
+  );
+  assert.equal(direct, 'http://127.0.0.1:4096/api/uploads/up_abc');
+  assert.doesNotMatch(direct, /[?&]token=/, 'the daemon bearer never enters the URL');
   assert.equal(
-    attachmentImageSrc(
-      { id: 'up_abc', mime: 'image/png' },
-      { baseUrl: 'http://127.0.0.1:4096', token: 't0k' },
-    ),
-    'http://127.0.0.1:4096/api/uploads/up_abc?token=t0k',
+    attachmentImageSrc({ id: 'up_abc', mime: 'image/png' }, { baseUrl: '' }),
+    '/api/uploads/up_abc',
+  );
+  // An id is content-addressed, not a path: it is URL-encoded, never traversed.
+  assert.equal(
+    attachmentImageSrc({ id: 'up_..%2Fsecret', mime: 'image/png' }, { baseUrl: '' }),
+    '/api/uploads/up_..%252Fsecret',
   );
   assert.equal(
-    attachmentImageSrc({ id: 'up_abc', mime: 'image/png' }, { baseUrl: '', token: 't0k' }),
-    '/api/uploads/up_abc?token=t0k',
-  );
-  assert.equal(
-    attachmentImageSrc(
-      { data: 'aGVsbG8=', mime: 'image/gif' },
-      { baseUrl: 'http://x', token: 't' },
-    ),
+    attachmentImageSrc({ data: 'aGVsbG8=', mime: 'image/gif' }, { baseUrl: 'http://x' }),
     'data:image/gif;base64,aGVsbG8=',
   );
-  assert.equal(
-    attachmentImageSrc({ id: 'f1', mime: 'text/plain' }, { baseUrl: '', token: '' }),
-    null,
+  assert.equal(isInlineAttachmentSrc('data:image/gif;base64,aGVsbG8='), true);
+  assert.equal(isInlineAttachmentSrc('/api/uploads/up_abc'), false);
+  assert.equal(attachmentImageSrc({ id: 'f1', mime: 'text/plain' }, { baseUrl: '' }), null);
+  assert.equal(attachmentImageSrc({ mime: 'image/png' }, { baseUrl: '' }), null);
+  assert.equal(attachmentImageSrc(null, { baseUrl: '' }), null);
+});
+
+/**
+ * The bytes half: `<img>` cannot send a header, so `loadAttachmentImage` fetches
+ * with `Authorization` and hands back a `blob:` URL. These tests count requests,
+ * because "one object URL per image" is the whole point — a chat that re-fetches
+ * on every re-render is a performance regression even though it is not a
+ * functional one.
+ */
+test('attachment bytes: header in, blob URL out, one request per image', async () => {
+  clearAttachmentImageCache();
+  const calls = [];
+  const env = {
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return { ok: true, status: 200, blob: async () => new Blob(['bytes']) };
+    },
+    createObjectURL: (blob) => `blob:fake/${calls.length}-${blob.size}`,
+  };
+  // The URL the component actually hands to the loader (no token, ever).
+  const url = attachmentImageSrc(
+    { id: 'up_abc', mime: 'image/png' },
+    { baseUrl: 'http://127.0.0.1:4096' },
   );
-  assert.equal(attachmentImageSrc({ mime: 'image/png' }, { baseUrl: '', token: '' }), null);
-  assert.equal(attachmentImageSrc(null, { baseUrl: '', token: '' }), null);
+
+  // Eight renders of the same image (thumbnail up, lightbox open, scroll back…).
+  const urls = [];
+  for (let i = 0; i < 8; i += 1) urls.push(await loadAttachmentImage(url, 'tok', env));
+
+  assert.equal(calls.length, 1, 'one image, one request');
+  assert.equal(new Set(urls).size, 1, 'every caller paints the same object URL');
+  assert.equal(calls[0].url, url);
+  assert.doesNotMatch(calls[0].url, /[?&]token=/, 'the credential is not in the URL');
+  assert.deepEqual(calls[0].init?.headers, { Authorization: 'Bearer tok' });
+  assert.equal(calls[0].init?.credentials, 'omit');
+
+  // Two concurrent callers (thumbnail + lightbox mounting together) share one
+  // in-flight request, not two.
+  clearAttachmentImageCache();
+  const concurrent = await Promise.all([
+    loadAttachmentImage(url, 'tok', env),
+    loadAttachmentImage(url, 'tok', env),
+    loadAttachmentImage(url, 'tok', env),
+  ]);
+  assert.equal(calls.length, 2, 'eight renders + three concurrent callers = two requests');
+  assert.equal(new Set(concurrent).size, 1);
+
+  // A different attachment is a different URL, hence its own request.
+  await loadAttachmentImage(
+    attachmentImageSrc({ id: 'up_def', mime: 'image/png' }, { baseUrl: 'http://127.0.0.1:4096' }),
+    'tok',
+    env,
+  );
+  assert.equal(calls.length, 3);
+  clearAttachmentImageCache();
+});
+
+test('attachment bytes: 401 is unauthorized and is not cached as "broken"', async () => {
+  clearAttachmentImageCache();
+  let calls = 0;
+  const env = {
+    fetchImpl: async () => {
+      calls += 1;
+      return { ok: false, status: 401, blob: async () => new Blob([]) };
+    },
+    createObjectURL: () => 'blob:never',
+  };
+  const url = '/api/uploads/up_stale';
+  await assert.rejects(loadAttachmentImage(url, 'old', env), (error) => {
+    assert.equal(error.code, 'unauthorized');
+    return true;
+  });
+  // The entry was dropped, so a retry with a fresh token really retries.
+  await assert.rejects(loadAttachmentImage(url, 'fresh', env));
+  assert.equal(calls, 2, 'a failed fetch is not a permanent verdict');
+
+  const offline = {
+    fetchImpl: async () => {
+      throw new Error('offline');
+    },
+    createObjectURL: () => 'blob:never',
+  };
+  await assert.rejects(loadAttachmentImage('/api/uploads/up_off', 'tok', offline), /offline/);
+  clearAttachmentImageCache();
 });
 
 test('every upload error has a copy key', () => {

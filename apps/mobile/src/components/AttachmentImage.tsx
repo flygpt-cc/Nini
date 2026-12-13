@@ -2,13 +2,14 @@
  * Thumbnail for a stored image attachment (the `file` part) + full-screen view.
  *
  * The bytes come from `imageSourceFor`: a direct attachment resolves to
- * `GET /api/uploads/{id}?token=…`, a relay attachment carries inline base64.
+ * `GET /api/uploads/{id}` with the bearer in `source.headers` (an `<Image>` URL
+ * never carries a credential), a relay attachment carries inline base64.
  * When neither is resolvable (e.g. a relay-sent message opened on a direct
  * connection) the component degrades to the filename chip instead of a broken
  * image.
  */
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../i18n';
@@ -25,7 +26,11 @@ export function AttachmentImage({ state }: { state: Record<string, unknown> | nu
   const { config } = useStore();
   const [open, setOpen] = useState(false);
   const stored = storedImageFromState(state);
-  const source = imageSourceFor(state, imageConnectionFrom(config));
+  // One source object per (attachment, connection): the URL is now token-free, so
+  // re-renders hand `<Image>` the same `uri` and RN reuses one cache entry
+  // instead of kicking off a reload (T1056).
+  const connection = useMemo(() => imageConnectionFrom(config), [config]);
+  const source = useMemo(() => imageSourceFor(state, connection), [state, connection]);
 
   if (!stored) return null;
 
@@ -53,7 +58,7 @@ export function AttachmentImage({ state }: { state: Record<string, unknown> | nu
         style={({ pressed }) => [styles.thumb, pressed ? styles.pressed : null]}
       >
         <Image
-          source={{ uri: source.uri }}
+          source={{ uri: source.uri, headers: source.headers }}
           style={[styles.image, { width, height }]}
           resizeMode="cover"
           accessibilityIgnoresInvertColors
@@ -79,7 +84,11 @@ export function AttachmentImage({ state }: { state: Record<string, unknown> | nu
           accessibilityLabel={t('mobile.upload.closeImage')}
           testID="attachment-viewer"
         >
-          <Image source={{ uri: source.uri }} style={styles.full} resizeMode="contain" />
+          <Image
+            source={{ uri: source.uri, headers: source.headers }}
+            style={styles.full}
+            resizeMode="contain"
+          />
           <Text style={styles.fullCaption} numberOfLines={1}>
             {stored.name}
           </Text>

@@ -252,10 +252,18 @@ test('compression ladder shrinks and ends with a quality-only rung', () => {
 
 /* ---------------------------------------------------------------- render ---- */
 
-test('direct render URL carries the token, relay renders inline base64', () => {
+test('direct render URL carries no credential, relay renders inline base64', () => {
+  // T1056: this used to pin `?token=tok%2Fen%2B1` into the URL — the daemon
+  // bearer written into a string the device does not own (cache key, proxy log,
+  // player log). The route authenticates the header now.
   assert.equal(
-    render.directImageUrl('http://127.0.0.1:4096/', 'up_abc', 'tok/en+1'),
-    'http://127.0.0.1:4096/api/uploads/up_abc?token=tok%2Fen%2B1',
+    render.directImageUrl('http://127.0.0.1:4096/', 'up_abc'),
+    'http://127.0.0.1:4096/api/uploads/up_abc',
+  );
+  assert.doesNotMatch(
+    render.directImageUrl('http://127.0.0.1:4096', 'up_abc'),
+    /[?&]token=/,
+    'the daemon bearer must never enter an uploads URL',
   );
   assert.equal(
     render.uploadsUrl('http://h:1/', 'my shot.png'),
@@ -278,10 +286,12 @@ test('direct render URL carries the token, relay renders inline base64', () => {
     token: 't',
   });
   assert.deepEqual(directSource, {
-    uri: 'http://h:1/api/uploads/up_abc?token=t',
+    uri: 'http://h:1/api/uploads/up_abc',
+    headers: { Authorization: 'Bearer t' },
     width: 40,
     height: 20,
   });
+  assert.doesNotMatch(directSource.uri, /[?&]token=/);
   // A relay connection cannot resolve an id-only attachment.
   assert.equal(render.imageSourceFor(directState, { mode: 'relay' }), null);
 
@@ -293,6 +303,39 @@ test('direct render URL carries the token, relay renders inline base64', () => {
   });
   // Not an image, nothing to paint.
   assert.equal(render.imageSourceFor({ type: 'file', name: 'a.txt' }, null), null);
+});
+
+/**
+ * The cache question T1056 asks: does moving the credential into the header make
+ * the image URL churn? RN keys its image cache off the URL (plus size/scale), so
+ * a URL that changes when the token rotates re-downloads. The URL here is
+ * token-free, i.e. **stable**, and 8 re-renders of the same attachment (with the
+ * bearer rotating underneath) resolve to one identical URL: one cache entry,
+ * not eight downloads.
+ */
+test('render: one attachment re-rendered 8× keeps one URL (no cache churn)', () => {
+  const state = {
+    type: 'image',
+    id: 'up_abc',
+    name: 'a.png',
+    mime: 'image/png',
+    size: 10,
+    sha256: 'd'.repeat(64),
+    width: 40,
+    height: 20,
+  };
+  const seen = new Set();
+  for (let i = 0; i < 8; i += 1) {
+    const source = render.imageSourceFor(state, {
+      mode: 'direct',
+      baseUrl: 'http://h:1',
+      token: `rotating-${i}`,
+    });
+    assert.doesNotMatch(source.uri, /[?&]token=/);
+    seen.add(source.uri);
+  }
+  // Eight renders, one URL — so the native cache key never changes.
+  assert.deepEqual([...seen], ['http://h:1/api/uploads/up_abc']);
 });
 
 /* ---------------------------------------------------------------- camera ---- */
