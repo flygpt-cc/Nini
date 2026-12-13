@@ -1,0 +1,132 @@
+{
+  "_readme": "fixtures/agents/README.md — T840: what a single-agent daemon answers. Both consoles assert the same numbers from this file.",
+  "cases": {
+    "single_external": {
+      "info": {
+        "server_id": "srv_ext",
+        "name": "nini-ext",
+        "version": "0.6.1",
+        "protocol": 1,
+        "runtime": "adapter",
+        "capabilities": ["sessions", "messages", "agents.use", "agents.builtin"],
+        "model": null,
+        "model_source": "adapter"
+      },
+      "agents": {
+        "default": "opencode",
+        "items": [
+          {
+            "id": "nini",
+            "name": "Nini",
+            "transport": "core",
+            "builtin": true,
+            "default": false,
+            "model": null,
+            "running": true
+          },
+          {
+            "id": "opencode",
+            "name": "OpenCode",
+            "transport": "stdio",
+            "builtin": false,
+            "default": true,
+            "model": null,
+            "running": true
+          }
+        ]
+      },
+      "sessions": [
+        {
+          "id": "ses_ext_0",
+          "title": "on the external agent",
+          "cwd": "/workspace",
+          "status": "idle",
+          "agent": "opencode",
+          "engine": "opencode",
+          "queue_len": 0,
+          "created_at": "2026-12-13T00:00:00.000Z",
+          "updated_at": "2026-12-13T00:00:02.000Z"
+        },
+        {
+          "id": "ses_ext_1",
+          "title": "older one",
+          "cwd": "/workspace",
+          "status": "idle",
+          "agent": "opencode",
+          "engine": "opencode",
+          "queue_len": 0,
+          "created_at": "2026-12-12T00:00:00.000Z",
+          "updated_at": "2026-12-12T00:00:01.000Z"
+        }
+      ],
+      "expected": {
+        "needs_catalogue": true,
+        "catalogue_requests": 1,
+        "picker_rows": ["nini", "opencode"],
+        "picker_first_synthesized": false,
+        "new_session_engine": "opencode",
+        "list_filter": null,
+        "total_requests": 4
+      }
+    },
+    "builtin_only": {
+      "info": {
+        "server_id": "srv_core",
+        "name": "nini-core",
+        "version": "0.6.1",
+        "protocol": 1,
+        "runtime": "nini_core",
+        "capabilities": ["sessions", "messages", "agents.use", "agents.builtin"],
+        "model": "deepseek-flash",
+        "model_source": "file"
+      },
+      "agents": {
+        "default": "nini",
+        "items": [
+          {
+            "id": "nini",
+            "name": "Nini",
+            "transport": "core",
+            "builtin": true,
+            "default": true,
+            "model": "deepseek-flash",
+            "running": true
+          }
+        ]
+      },
+      "sessions": [
+        {
+          "id": "ses_core_0",
+          "title": "on the built-in engine",
+          "cwd": "/workspace",
+          "status": "idle",
+          "agent": "nini",
+          "engine": "nini",
+          "queue_len": 0,
+          "created_at": "2026-12-13T00:00:00.000Z",
+          "updated_at": "2026-12-13T00:00:02.000Z"
+        },
+        {
+          "id": "ses_core_1",
+          "title": "older one",
+          "cwd": "/workspace",
+          "status": "idle",
+          "agent": "nini",
+          "engine": "nini",
+          "queue_len": 0,
+          "created_at": "2026-12-12T00:00:00.000Z",
+          "updated_at": "2026-12-12T00:00:01.000Z"
+        }
+      ],
+      "expected": {
+        "needs_catalogue": false,
+        "catalogue_requests": 0,
+        "picker_rows": ["nini"],
+        "picker_first_synthesized": true,
+        "new_session_engine": "nini",
+        "list_filter": null,
+        "total_requests": 3
+      }
+    }
+  }
+}

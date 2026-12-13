@@ -2,9 +2,10 @@
  * ADR-0006 multi-agent catalogue (mobile) — pure parsing + display helpers.
  *
  * Mirrors `apps/web/src/lib/agents.ts` so both consoles decide "single agent vs
- * several" from the same wire rules. `GET /api/agents` only exists on a daemon
- * that advertises `agents.multi`; everything else must look like the old,
- * single-agent app (no chip, no badge, no empty row).
+ * several" from the same wire rules. `GET /api/agents` answers on **every** daemon
+ * since T812 (a single-agent daemon lists the built-in `nini` row); `agents.multi`
+ * only says a *router* is behind it — see {@link needsAgentCatalogue}, the one
+ * rule that decides whether reading the catalogue can add a row.
  */
 
 export interface AgentInfo {
@@ -62,6 +63,37 @@ export function capabilityMap(value: unknown): Record<string, boolean> {
 /** Literal `agents.multi` only: a missing/odd capability list means one agent. */
 export function isMultiAgent(capabilities: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes(AGENTS_MULTI);
+}
+
+/** `/api/info.runtime` of a daemon that proxies at least one external agent. */
+export const ADAPTER_RUNTIME = 'adapter';
+
+/**
+ * T840 — does reading `GET /api/agents` stand a chance of adding a row?
+ *
+ * `agents.multi` is derived from `/api/info.agents`, which **only a router**
+ * publishes; a single-profile daemon that proxies one adapter never carries the
+ * bit, not even when that adapter's handshake declares `agents.multi` and
+ * answers `agents.list`. Gated on the bit alone, the App kept painting the
+ * synthesised 「Nini 主引擎」 row and the external agent stayed unreachable.
+ *
+ * `/api/info.runtime === "adapter"` is the daemon's own word that an external
+ * agent is configured, so:
+ *
+ *   - a router or a single-profile adapter → read the catalogue (once, cached);
+ *   - a built-in-only daemon (`nini_core` / `stub`) → **never ask**; it can only
+ *     answer the row the sheet already synthesises. That is the "not one request
+ *     more" half of the rule.
+ *
+ * Same decision as the console's `lib/agents.ts#needsAgentCatalogue`; both read
+ * `fixtures/agents/single-agent-directory.json`.
+ */
+export function needsAgentCatalogue(
+  info: { capabilities?: unknown; runtime?: unknown } | null | undefined,
+): boolean {
+  if (!info) return false;
+  if (isMultiAgent(info.capabilities)) return true;
+  return info.runtime === ADAPTER_RUNTIME;
 }
 
 export function parseAgent(raw: unknown): AgentInfo | null {

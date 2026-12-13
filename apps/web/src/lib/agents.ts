@@ -1,8 +1,13 @@
 /**
  * Multi-agent catalogue (ADR-0006) — pure parsing + display helpers.
  *
- * `GET /api/agents` answers `{"items": [...], "default": "<id>"}` only on a
- * daemon that advertises `agents.multi`; a single-agent service answers 404.
+ * `GET /api/agents` answers `{"items": [...], "default": "<id>"}`. Since T812
+ * **every** daemon answers it: a single-agent daemon no longer 404s, it lists the
+ * built-in `nini` row (and, when the adapter behind it exposes `agents.list`, the
+ * external rows as well). `agents.multi` only tells a client that a *router* is
+ * behind the daemon — see {@link needsAgentCatalogue}, which is the one rule that
+ * decides whether reading the catalogue can add anything.
+ *
  * Everything here is tolerant the same way `parse.ts` is: a missing field, a
  * duplicate id or an older service must never throw, and "no catalogue" has to
  * look exactly like the single-agent console (nothing rendered).
@@ -121,6 +126,35 @@ export function capabilityMap(value: unknown): Record<string, boolean> {
  */
 export function isMultiAgent(capabilities: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes(AGENTS_MULTI);
+}
+
+/** `/api/info.runtime` of a daemon that proxies at least one external agent. */
+export const ADAPTER_RUNTIME = 'adapter';
+
+/**
+ * T840 — does reading `GET /api/agents` stand a chance of adding a row?
+ *
+ * `agents.multi` is derived from `/api/info.agents`, which **only a router**
+ * (`len(specs) > 1`) publishes; a single-profile daemon that proxies one adapter
+ * never contributes the bit, not even when that adapter's handshake declares
+ * `agents.multi` and answers `agents.list`. Gating the catalogue on the bit alone
+ * therefore left such a daemon with the synthesised 「Nini 主引擎」 and no way to
+ * reach its external agent.
+ *
+ * `/api/info.runtime === "adapter"` is the daemon's own word that an external
+ * agent is configured (`docs/API.md` §16.1 shows it next to `agents.multi`), so:
+ *
+ *   - a router or a single-profile adapter → read the catalogue (once, cached);
+ *   - a built-in-only daemon (`nini_core` / `stub`) → **never ask**, it can only
+ *     answer the row the client already synthesises. That is the "not one request
+ *     more" half of the rule.
+ */
+export function needsAgentCatalogue(
+  info: { capabilities?: unknown; runtime?: unknown } | null | undefined,
+): boolean {
+  if (!info) return false;
+  if (isMultiAgent(info.capabilities)) return true;
+  return info.runtime === ADAPTER_RUNTIME;
 }
 
 /**

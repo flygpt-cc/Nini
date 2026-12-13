@@ -29,6 +29,7 @@ import clsx from 'clsx';
 import { useEffect, useRef, useState } from 'react';
 
 import { t } from '../lib/i18n';
+import { isMultiAgent } from '../lib/agents';
 import { canAddProject } from '../lib/projectAdd';
 import { canSelectProject, projectSwitcherModel } from '../lib/projects';
 import { agentFilterModel } from '../lib/sessionAgentFilter';
@@ -128,7 +129,13 @@ export function SessionFilters() {
         selected: selectedProject,
       })
     : null;
-  const agentModel = agentFilterModel(agents, agentFilter);
+  // T840: the agent dropdown is a **router** control. A single-profile daemon
+  // can now answer a catalogue too (so the picker names its external agent), but
+  // its list has one agent per row and `?agent=<core>` is a 404 there — a
+  // dropdown over it would only offer a way to empty the sidebar.
+  const agentModel = isMultiAgent(server?.capabilities)
+    ? agentFilterModel(agents, agentFilter)
+    : null;
   if (!projectModel && !agentModel) return null;
 
   // The trigger names the scope (the count lives in the menu rows): the sidebar

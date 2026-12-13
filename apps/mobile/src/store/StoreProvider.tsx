@@ -58,6 +58,7 @@ import {
   coreAgentId,
   defaultAgentId,
   isMultiAgent,
+  needsAgentCatalogue,
   parseAgents,
   projectScopeApplies,
   restoredAgentFilter,
@@ -1708,8 +1709,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
   }, [setSessionAgentFilterValue, closeLocal]);
 
   /**
-   * ADR-0006: fetch the agent catalogue. Only called after `/api/info` has
-   * advertised `agents.multi`, so a single-agent daemon never sees the 404.
+   * ADR-0006 + T840: fetch the agent catalogue.
+   *
+   * Called when `/api/info` says this daemon can have a catalogue: a router
+   * (`agents.multi`), or any `runtime === "adapter"` daemon — the single-profile
+   * one whose external agent exists only in this answer (`needsAgentCatalogue`).
+   * A pre-T812 404 is still the benign "no catalogue" path.
    */
   const loadAgents = useCallback(async () => {
     const http = apiRef.current;
@@ -1717,6 +1722,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
     try {
       const raw = await http.transport.request<unknown>('GET', '/api/agents');
       const catalogue = parseAgents(raw);
+      // T840: a catalogue no longer implies a router (T812 lists the built-in
+      // row on every daemon). Only `agents.multi` makes the built-in engine the
+      // right default list filter: elsewhere `?agent=<core>` is a 404
+      // (`unknown_agent`) and the list would open empty.
+      const multi = isMultiAgent(capabilitiesRef.current);
       setAgents(catalogue);
       setAgentsError(undefined);
       // Keep the user's pick when it still exists; otherwise start on default.
@@ -1739,14 +1749,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // filter) keeps today's rule — core, not the older saved value.
       const saved = await readAgentPick(projectScopeStorage, serverIdRef.current);
       const restored = restoredAgentFilter(catalogue, saved);
-      const next = keepFilter
+      const validated = keepFilter
         ? current
         : current
           ? coreAgentId(catalogue)
           : restored
             ? restored.agent // a saved 所有 agent (`null`) is a real choice too
             : coreAgentId(catalogue);
-      if (restored?.fallenBack) {
+      // T840: 所有 agent on a single-profile daemon — the pre-catalogue wire. Only
+      // a router may default the list to its built-in engine.
+      const next = multi ? validated : null;
+      if (multi && restored?.fallenBack) {
         // Self-heal: the dead id is replaced on disk, so the next launch does
         // not retry a pick this machine can never honour.
         void writeAgentPick(projectScopeStorage, serverIdRef.current, next);
@@ -1817,11 +1830,20 @@ export function StoreProvider({ children }: PropsWithChildren) {
         }
         // A new daemon has a fresh root set — drop the previous connection's cache.
         workspaceRootsRef.current = null;
-        // ADR-0006: only a daemon with the bit has a catalogue to render. Read
-        // it *before* the first scoped page: the list filter defaults to the
-        // built-in engine, and that page should already carry `?agent=<core>`
-        // instead of being fetched unfiltered and immediately replaced.
+        // ADR-0006: read the catalogue *before* the first scoped page on a
+        // router: the list filter defaults to the built-in engine, and that page
+        // should already carry `?agent=<core>` instead of being fetched
+        // unfiltered and immediately replaced.
+        //
+        // T840: a **single-profile** daemon has an external agent too, and it can
+        // never advertise `agents.multi` (that bit comes from `/api/info.agents`,
+        // which only a router publishes). `/api/info.runtime === "adapter"` is the
+        // daemon's own word that such an agent exists, so its catalogue is read as
+        // well — once, cached, beside the first page (not awaited: on that path no
+        // `?agent=` depends on the answer, see `loadAgents`). A built-in-only
+        // daemon (`nini_core` / `stub`) still sends nothing.
         if (isMultiAgent(capabilities)) await loadAgents();
+        else if (needsAgentCatalogue(info)) void loadAgents();
         // `projects.list`: restore the persisted pick and pull the projects,
         // then the first page (the list screens join that in-flight page).
         void projectScopeRef.current?.start();

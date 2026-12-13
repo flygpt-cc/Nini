@@ -122,6 +122,13 @@ export interface ServerInfo {
    * Older daemons omit it; the pairing block then stays hidden.
    */
   actor_role?: string;
+  /**
+   * Which runtime answers `/api/*` (`nini_core` / `adapter` / `stub`).
+   * T840: `adapter` means at least one **external** agent is configured, which is
+   * what decides whether `GET /api/agents` can add a row (see
+   * `lib/agents.ts#needsAgentCatalogue`). Missing on an old daemon ⇒ no read.
+   */
+  runtime?: string;
   /** Model a *new* session will use; `model_source=echo` ⇒ 演示模型. */
   model?: string | null;
   model_source?: string;

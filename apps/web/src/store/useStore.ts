@@ -43,6 +43,7 @@ import {
   authUrlFromError,
   defaultAgentId,
   isMultiAgent,
+  needsAgentCatalogue,
   type AgentCatalogue,
   type AgentInfo,
 } from '../lib/agents';
@@ -619,9 +620,11 @@ export interface WebStore extends DataState {
   probeProvider(input: ProviderCreatePayload): Promise<ProviderTestResult>;
 
   /**
-   * ADR-0006: the agent catalogue. `null` means "not loaded / single agent";
-   * only filled when `/api/info` advertises `agents.multi`. A single-agent
-   * daemon therefore renders exactly the pre-selector UI.
+   * ADR-0006 + T840: the agent catalogue. `null` means "not read / nothing to
+   * read". Filled when the daemon is a router (`agents.multi`), a
+   * history-only daemon, or any `runtime === "adapter"` daemon — the last one is
+   * the single-profile daemon whose external agent only exists in this answer.
+   * A built-in-only daemon never asks and paints the synthesised row instead.
    */
   agents: AgentCatalogue | null;
   /** Why `/api/agents` failed (shown as tooltip text); cleared on success. */
@@ -633,10 +636,12 @@ export interface WebStore extends DataState {
    * 所有 agent. Distinct from {@link agentSelection}, which decides what a new
    * session binds to — filtering the list must never re-bind new sessions.
    *
-   * Defaults to the built-in engine (`transport === "core"`), persisted in
-   * `localStorage['nini.web.agentFilter']`, and ignored on the wire whenever the
-   * catalogue cannot vouch for it (no `/api/agents`, or a stale id) — an older
-   * daemon then simply stays unfiltered instead of showing an empty list.
+   * Defaults to the built-in engine (`transport === "core"`) on a **router**,
+   * persisted in `localStorage['nini.web.agentFilter']`, and ignored on the wire
+   * whenever the catalogue cannot vouch for it (no `/api/agents`, or a stale id)
+   * — an older daemon then simply stays unfiltered instead of showing an empty
+   * list. T840: a single-profile daemon also stays 所有 agent, because
+   * `?agent=<core>` is a `404 unknown_agent` there and the sidebar must not empty.
    */
   agentFilter: string | null;
   /** Switch the list filter (persists it) and pull that filter's first page. */
@@ -683,7 +688,15 @@ export interface WebStore extends DataState {
   revealMessage(sessionId: string, messageId: string): Promise<void>;
   /** Why the preset probe failed (tooltip only; the entry stays hidden). */
   agentPresetsError?: string;
-  loadAgents(): Promise<void>;
+  /**
+   * Read `/api/agents` once for this connection.
+   *
+   * `options.capabilities` is for the bootstrap call, which runs **before**
+   * `server` is committed (the first page is fetched with those bits): the
+   * `agents.multi` answer there decides whether the built-in engine may become
+   * the default list filter (T840).
+   */
+  loadAgents(options?: { capabilities?: unknown }): Promise<void>;
   /** Read `/api/agents/presets` (capability-gated; 404 ⇒ `null`). */
   loadAgentPresets(): Promise<void>;
   /**
@@ -3646,11 +3659,25 @@ export const useStore = create<WebStore>()((set, get) => {
       // ADR-0006: the catalogue decides the *default* session filter (the
       // built-in engine), so a multi-agent daemon reads it before the first
       // page — that page then already carries `?agent=<core>` instead of being
-      // fetched unfiltered and immediately replaced. A single-agent daemon
-      // never asks (the endpoint would 404) and stays unfiltered.
+      // fetched unfiltered and immediately replaced.
+      //
+      // T840: a **single-profile** daemon owns an external agent too, and it can
+      // never advertise `agents.multi` (that bit comes from `/api/info.agents`,
+      // which only a router publishes). `/api/info.runtime === "adapter"` is the
+      // daemon's own word that such an agent exists, so that daemon reads the
+      // catalogue as well — once, cached, in the same batch as the first page.
+      // A built-in-only daemon (`nini_core` / `stub`) still sends nothing, and
+      // the history-only daemon keeps its own reason to ask (`agents.history`).
       if (isMultiAgent(info.capabilities)) {
-        await get().loadAgents();
+        await get().loadAgents({ capabilities: info.capabilities });
         if (get().transport !== transport) return;
+      } else if (
+        needsAgentCatalogue(info) ||
+        hasAgentHistoryCapability(info.capabilities)
+      ) {
+        // Not awaited: on this path no `?agent=` depends on the answer (see
+        // `loadAgents`), so the first page must not wait for it.
+        void get().loadAgents({ capabilities: info.capabilities });
       }
       // The capabilities just read decide the scope for this very first page
       // (`server` is only committed below), so an older daemon asks exactly the
@@ -3725,14 +3752,8 @@ export const useStore = create<WebStore>()((set, get) => {
       }
       // §5.1: same for the background row of the session a cold start opened.
       if (activeSessionId) void get().loadJobs(activeSessionId);
-      // ADR-0006: only a daemon that advertises `agents.multi` has a catalogue;
-      // asking a single-agent service would only earn a 404 (and a toast-less
-      // error), so the request stays behind the capability bit. The multi-agent
-      // catalogue was already read above (the default list filter needs it);
-      // this covers the history-only daemon.
-      if (!isMultiAgent(info.capabilities) && hasAgentHistoryCapability(info.capabilities)) {
-        void get().loadAgents();
-      }
+      // ADR-0006 + T840: the catalogue was read above when this daemon can have
+      // one (a router, a single-profile adapter, or a history-only daemon).
       // 「添加 Agent」: the bit gates the *attempt*; a 404 from the probe keeps
       // the entry hidden (`agentPresets` stays `null`), so an old daemon that
       // advertises nothing never gets a dead button.
@@ -4175,12 +4196,20 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
-    loadAgents: async () => {
+    loadAgents: async (options) => {
       const transport = get().transport;
       if (!transport) return;
       try {
         const catalogue = await requests.run((signal) => listAgents(transport, { signal }));
         if (get().transport !== transport) return;
+        // T840: a single-profile daemon answers a catalogue too (T812 lists the
+        // built-in row), so "a catalogue exists" no longer means "a router is
+        // behind us". The `agents.multi` bit is the one thing that makes the
+        // built-in engine the right **default list filter**: on every other
+        // daemon `?agent=<core>` can 404 (`unknown_agent`) and empty the sidebar,
+        // which is why the filter stays 所有 agent there — the pre-T840 wire.
+        const capabilities = options?.capabilities ?? get().server?.capabilities;
+        const multi = isMultiAgent(capabilities);
         // Keep the user's pick if it still exists; otherwise start on the
         // daemon's default (never an empty selection while a catalogue exists).
         const current = get().agentSelection;
@@ -4189,9 +4218,11 @@ export const useStore = create<WebStore>()((set, get) => {
         // is still in the catalogue (see `lib/sessionAgentFilter.ts`) — and
         // T758 ⑤: not when the user **picked** 所有 agent themselves, or a
         // reconnect (every `loadAgents`) would put the core engine back.
-        const filter = defaultAgentFilter(catalogue, get().agentFilter, {
-          explicitAll: agentFilterChosenAll(),
-        });
+        const filter = multi
+          ? defaultAgentFilter(catalogue, get().agentFilter, {
+              explicitAll: agentFilterChosenAll(),
+            })
+          : null;
         const filterChanged = filter !== get().agentFilter;
         set({
           agents: catalogue,
@@ -4199,7 +4230,10 @@ export const useStore = create<WebStore>()((set, get) => {
           agentSelection: keep ? current : defaultAgentId(catalogue),
           agentFilter: filter,
         });
-        if (filterChanged) writeAgentFilter(filter);
+        // Only a `?agent=` this path can actually send is persisted: writing the
+        // 「所有 agent」 sentinel for a single-agent daemon would record a user
+        // decision nobody made.
+        if (multi && filterChanged) writeAgentFilter(filter);
       } catch (error) {
         if (isAbortError(error)) return;
         // A 404/old bridge is not fatal: no selector, same UI as single-agent.
