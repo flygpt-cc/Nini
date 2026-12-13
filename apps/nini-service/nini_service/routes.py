@@ -985,17 +985,6 @@ async def _directory_agent_ids(runtime: Any) -> set[str]:
     }
 
 
-def _validate_agent(runtime: Any, agent: str) -> None:
-    """Reject an agent this daemon cannot bind with the documented 422.
-
-    "Cannot bind" is :func:`_servable_agent_ids`; a typo therefore never binds a
-    session to the default agent (T1034, docs/protocol §51).
-    """
-    if agent in _servable_agent_ids(runtime):
-        return
-    raise ApiError(422, "unknown_agent", f"unknown agent {agent!r}")
-
-
 async def _require_bindable_agent(runtime: Any, requested: str | None) -> None:
     """An **explicit** `agent` must be one this daemon can really bind, or nothing.
 
@@ -1010,6 +999,16 @@ async def _require_bindable_agent(runtime: Any, requested: str | None) -> None:
     just create — `PATCH /api/sessions/{id} {"agent": …}` calls the same
     function, so the rebind entry point cannot keep a variant of the hole the
     create path closed.
+
+    T1089: and it is the **only** implementation of it. The pre-§51 copy
+    (``_validate_agent``) judged the same ids with the *same* pass set but the
+    *wrong* refusal — ``422 unknown_agent`` for an id ``/api/agents`` lists
+    (``nini`` with no core store behind the daemon), which is the one answer
+    T1034 exists to prevent. Two copies that only agree because the strict one
+    happens to run first is a trap, not a design: the next edit to either would
+    split create and PATCH silently. So the write paths call this one function —
+    create also feeds it the *resolved* binding, so "what we are about to write"
+    is judged by exactly the rule that judged the request.
     """
     explicit = (requested or "").strip()
     if not explicit or explicit == ECHO_ENGINE:
@@ -2327,10 +2326,13 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
     stored_agent, engine = _create_binding(request, payload.agent, runtime)
     if payload.model is not None and engine != NINI_ENGINE:
         raise _model_not_applicable(engine)
-    if stored_agent is not None and stored_agent != ECHO_ENGINE:
-        # Validate before creating, so a typo can never leave a session on the
-        # default agent while the client thinks it asked for another one.
-        _validate_agent(runtime, stored_agent)
+    # T1089: the binding we are about to write is judged by the very same
+    # function that judged the request (never a second copy of "bindable"), so a
+    # typo can never leave a session on the default agent while the client thinks
+    # it asked for another one (T1034), and a runtime whose own default cannot
+    # serve here cannot create a row either. `None`/`echo` read as "no explicit
+    # engine" inside the judgement, exactly as they did at the top.
+    await _require_bindable_agent(runtime, stored_agent)
     if payload.project is not None and payload.project.strip() == ECHO_PROJECT_ID:
         raise ApiError(400, "invalid_project", "echo 是服务端兜底项目，不能显式指定")
     project_marker: str | None = None
@@ -2681,6 +2683,15 @@ async def patch_session(
         # *does* have a binder silently wrote the row onto the built-in engine
         # (the same absorption T1034 removed from `POST /api/sessions`).
         await _require_bindable_agent(runtime, target_agent)
+        # T1089: `echo` is a *judgement* refusal (400 `invalid_agent`), not a
+        # capability one, so it is decided here with the judgement — before the
+        # binder probe, which is what `POST /api/sessions` already does
+        # (`_create_binding`). Otherwise a daemon that has no `bind_session_agent`
+        # answers `501 agent_switch_unsupported` to a body the create path calls
+        # `400`: "this daemon cannot rebind" is not what is wrong with naming the
+        # reserved bucket.
+        if target_agent == ECHO_ENGINE:
+            raise _invalid_agent("echo 是服务端兜底，不能显式指定")
     binder = getattr(runtime, "bind_session_agent", None)
     if target_agent is not None and not callable(binder):
         raise ApiError(
@@ -2714,18 +2725,20 @@ async def patch_session(
         )
     session: Any = None
     if target_agent is not None:
-        # T812: host-only rebinding. `echo` is server-only; `nini` keeps the
-        # model picker (validated by the runtime), every other agent owns its
-        # model so naming one beside `model` is explicitly refused.
-        if target_agent == ECHO_ENGINE:
-            raise _invalid_agent("echo 是服务端兜底，不能显式指定")
+        # T812: host-only rebinding. `nini` keeps the model picker (validated by
+        # the runtime), every other agent owns its model so naming one beside
+        # `model` is explicitly refused. `echo` was already refused above, by the
+        # judgement (T1089), exactly like `_create_binding` refuses it on create.
         if target_agent == NINI_ENGINE:
             engine = NINI_ENGINE
             stored: str | None = None
         else:
+            # T1089: no second judgement here. `target_agent` is byte-for-byte
+            # what `_require_bindable_agent` above just accepted (both read the
+            # same stripped value), so re-deciding it — let alone with a copy of
+            # the rule — could only ever disagree with the create path.
             engine = target_agent
             stored = target_agent
-            _validate_agent(runtime, target_agent)
         if model_ref is not None and engine != NINI_ENGINE:
             raise _model_not_applicable(engine)
         try:
