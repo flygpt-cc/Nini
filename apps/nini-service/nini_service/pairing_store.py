@@ -42,7 +42,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -65,7 +65,6 @@ DEFAULT_LABEL = "访客"
 LABEL_MAX = 64
 PLACEHOLDER_NAME = "未命名"
 """A migrated user's name. Never invented: the old file carried no names."""
-DEFAULT_NAME = PLACEHOLDER_NAME
 ROLE_MEMBER = "member"
 ROLE_ADMIN = "admin"
 ROLES = (ROLE_MEMBER, ROLE_ADMIN)
@@ -296,6 +295,12 @@ class GuestUser:
         return [entry for entry in self.codes if _is_live(entry, now)]
 
     def as_json(self) -> dict[str, Any]:
+        """The **host-only** projection (the roster API). Never a guest payload.
+
+        It names each code by its digest (`code_id`) because the host addresses
+        one code with it; `PairingEntry.as_json()` — what a client sees about a
+        pairing — deliberately does not.
+        """
         return {
             "id": self.id,
             "name": self.name,
@@ -1048,17 +1053,9 @@ def _parse_legacy_entry(key: Any, value: Any) -> PairingEntry | None:
     )
 
 
-def iter_codes(users: Iterable[GuestUser]) -> Iterator[tuple[GuestUser, PairingEntry]]:
-    """`(user, entry)` for every code of every user (host API / tests)."""
-    for user in users:
-        for entry in user.codes:
-            yield user, entry
-
-
 __all__ = [
     "CodeConflict",
     "DEFAULT_LABEL",
-    "DEFAULT_NAME",
     "DEFAULT_TTL_S",
     "FILE_NAME",
     "GuestStoreError",
@@ -1082,7 +1079,6 @@ __all__ = [
     "code_sha256",
     "digest_bytes",
     "iso_utc",
-    "iter_codes",
     "new_entry_id",
     "new_user_id",
     "pairing_path",

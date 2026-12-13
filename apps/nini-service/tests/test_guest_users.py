@@ -805,28 +805,60 @@ def test_a_code_of_a_replaced_machine_identity_is_not_live(tmp_path: Path) -> No
     store = _store(tmp_path)
     user = store.create_user(name="甲")
     store.add_code(user.id, CODE_A)
-    store._conn.execute(
-        "UPDATE guest_users SET codes = ? WHERE id = ?",
-        (
-            json.dumps(
-                [
-                    {
-                        "code_id": code_sha256(CODE_A),
-                        "id": "entry-a",
-                        "label": "手机",
-                        "machine_id": "some-older-machine",
-                        "client_token_hash": None,
-                        "created_at": None,
-                        "expires_at": None,
-                        "revoked_at": None,
-                    }
-                ]
+    # Simulate the file/row a replaced `machine.json` would leave behind, on a
+    # connection of its own (the store's methods are the thing under test).
+    with sqlite3.connect(tmp_path / "nini.db") as raw:
+        raw.execute(
+            "UPDATE guest_users SET codes = ? WHERE id = ?",
+            (
+                json.dumps(
+                    [
+                        {
+                            "code_id": code_sha256(CODE_A),
+                            "id": "entry-a",
+                            "label": "手机",
+                            "machine_id": "some-older-machine",
+                            "client_token_hash": None,
+                            "created_at": None,
+                            "expires_at": None,
+                            "revoked_at": None,
+                        }
+                    ]
+                ),
+                user.id,
             ),
-            user.id,
-        ),
-    )
+        )
     try:
         assert store.digests() == []
         assert store.user(user.id) is not None
     finally:
         store.close()
+
+
+def test_the_profile_patch_does_not_silently_swallow_a_role(guest_client: TestClient) -> None:
+    """An unknown key is a 422: a dropped `role` would look like a promotion."""
+    user = guest_client.post("/api/guest/users", json={"name": "甲"}).json()["user"]
+    response = guest_client.patch(f"/api/guest/users/{user['id']}", json={"role": "admin"})
+    assert response.status_code == 422, response.text
+    # The dedicated endpoint is the one that knows about the last-admin rule.
+    promoted = guest_client.patch(f"/api/guest/users/{user['id']}/role", json={"role": "admin"})
+    assert promoted.status_code == 200, promoted.text
+
+
+def test_deleting_a_user_forgets_their_template_and_their_codes_policy(
+    guest_client: TestClient, guest_app: Any
+) -> None:
+    user = guest_client.post("/api/guest/users", json={"name": "甲"}).json()["user"]
+    code_id = guest_client.post(
+        f"/api/guest/users/{user['id']}/codes", json={"code": CODE_A}
+    ).json()["code"]["code_id"]
+    guest_client.put(f"/api/guest/users/{user['id']}/template", json={"pty.open": "allow"})
+    guest_client.put(f"/api/policy/guest/{code_id}", json={"files.write": "allow"})
+    policy = guest_app.state.guest_policy
+    assert policy.user_template(user["id"]) == {"pty.open": "allow"}
+    assert policy.codes() == {code_id: {"files.write": "allow"}}
+
+    guest_client.delete(f"/api/guest/users/{user['id']}/codes/{code_id}")
+    assert guest_client.delete(f"/api/guest/users/{user['id']}").status_code == 200
+    assert policy.user_template(user["id"]) == {}
+    assert policy.codes() == {}

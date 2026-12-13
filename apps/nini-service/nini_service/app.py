@@ -273,6 +273,14 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await watcher
         with contextlib.suppress(Exception):
             await state.relay.stop()
+        # T824: the guest tables live in `nini.db`; closing the two connections
+        # checkpoints the WAL instead of leaving it for the next boot to recover.
+        with contextlib.suppress(Exception):
+            pairing = getattr(state.relay, "pairing", None)
+            if pairing is not None:
+                pairing.close()
+        with contextlib.suppress(Exception):
+            state.guest_policy.close()
         if pump is not None:
             pump.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

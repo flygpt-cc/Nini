@@ -32,7 +32,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from nini_service import guest_policy as gp
 from nini_service.errors import ApiError, not_found
@@ -106,7 +106,16 @@ def _translate(exc: Exception) -> ApiError:
 
 
 # --------------------------------------------------------------------- models
+#: `extra="forbid"` on the *request* models: these are our own API, not a wire
+#: object that must stay forward compatible. A silently ignored `role` in a
+#: profile PATCH would look exactly like a successful promotion, so an unknown
+#: key is a 422 instead.
+_FORBID = ConfigDict(extra="forbid")
+
+
 class GuestUserIn(BaseModel):
+    model_config = _FORBID
+
     name: str | None = Field(default=None, max_length=64)
     note: str | None = Field(default=None, max_length=2000)
     avatar: str | None = Field(default=None, max_length=512)
@@ -118,11 +127,15 @@ class GuestUserIn(BaseModel):
 
 
 class CodeIn(BaseModel):
+    model_config = _FORBID
+
     code: str = Field(min_length=1, max_length=128)
     label: str | None = Field(default=None, max_length=64)
 
 
 class RoleIn(BaseModel):
+    model_config = _FORBID
+
     role: str = Field(min_length=1, max_length=16)
 
 
@@ -177,9 +190,13 @@ async def delete_user(request: Request, user_id: str) -> dict[str, Any]:
         user = _store(request).delete_user(user_id)
     except GuestStoreError as exc:
         raise _translate(exc) from None
-    # The template is about a person who no longer exists; the codes' overrides
-    # are left alone because a revoked code is history (§43.9.4).
-    _policy(request).drop_user(user.id)
+    # This person's template and their codes' overrides describe somebody who no
+    # longer exists: forgetting them is what "delete" means (the codes' *rows*
+    # went with the user; only the policy rows would otherwise linger unreadable).
+    policy = _policy(request)
+    policy.drop_user(user.id)
+    for entry in user.codes:
+        policy.drop_code(entry.code_sha256)
     return {"deleted": user.id}
 
 
