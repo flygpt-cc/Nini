@@ -121,6 +121,8 @@ export function planBeforeProbe(input: {
  * a row only for a token its own dial received). Without that write the machine
  * would vanish from the address book after a typed connect — and for a
  * `single_use` code, which cannot be typed twice, that row is the only way back.
+ * T953: the *shape* of that write is decided by `planAddressBookWrite` below —
+ * read it there, not here.
  */
 export function planConnect(input: {
   relayUrl: string;
@@ -133,6 +135,118 @@ export function planConnect(input: {
   const dial: RelayDial = { mode: 'relay', relayUrl, code };
   if (token) dial.clientToken = token;
   return { dial, afterConfirm: true, recordsPairing: token !== '' };
+}
+
+/**
+ * T953 — what a successful connect owes the address book.
+ *
+ * The screen used to decide this with `plan.recordsPairing && memoToken`, i.e.
+ * a second copy of "did this dial carry a token?". That rule lived only inside
+ * a React component, so no node test could reach it, and `planConnect` changing
+ * its mind later would leave the machine out of the book with nothing failing.
+ * The dial is the only source of truth, so the decision reads the dial:
+ *
+ *   - **token dial** (`ct=`): the relay mints nothing on this route (it only
+ *     mints on a *code* route), so `StoreProvider.syncPairing` — which records
+ *     a row only for a token its own dial received — sees `issuedToken = null`
+ *     and merely `touch`es. The caller must therefore write the row itself,
+ *     with the token the *probe* was given. Missing that write used to be
+ *     unrecoverable for a `single_use` code: the code is spent, so re-pairing
+ *     is the only other way in.
+ *   - **code dial** (`h=`): this dial gets a fresh `client_token` from the
+ *     route, so `syncPairing` records the row on its own — the caller must not
+ *     write a second, possibly different, token.
+ *
+ * `machineId` is the only key worth writing (`pairings/store.ts` rejects a row
+ * without one), so an empty identity is reported instead of silently skipped:
+ * the caller owes the user a line they can act on, because "connected now" and
+ * "gone tomorrow" is the worst outcome this module knows about.
+ */
+export type AddressBookWrite =
+  | {
+      kind: 'remember';
+      /** The row to write; shaped like `PairingStore.remember` input. */
+      pairingId: string | null;
+      machineId: string;
+      machine: string;
+      relayUrl: string;
+      code: string;
+      clientToken: string;
+      reason: 'token-dial';
+    }
+  /** The dial presented the code, so the store's own token mint records it. */
+  | { kind: 'store'; reason: 'code-dial' }
+  /** Connected, but no row can be written: the user must be told. */
+  | { kind: 'unavailable'; reason: 'missing-machine-id' };
+
+export function planAddressBookWrite(input: {
+  dial: RelayDial;
+  /** `relay.machine_id` from the confirm card (`peerFromInfo`). */
+  machineId: string;
+  /** Rename-safe target when the user tapped "pair again with a new code". */
+  pairingId?: string | null;
+}): AddressBookWrite {
+  const token = (input.dial.clientToken ?? '').trim();
+  // No token: the dial carries the code, and the route that accepts it mints a
+  // `client_token` of its own — `StoreProvider.syncPairing` owns that write.
+  if (!token) return { kind: 'store', reason: 'code-dial' };
+  const machineId = (input.machineId ?? '').trim();
+  if (!machineId) return { kind: 'unavailable', reason: 'missing-machine-id' };
+  return {
+    kind: 'remember',
+    pairingId: input.pairingId ?? null,
+    machineId,
+    machine: machineId,
+    relayUrl: input.dial.relayUrl,
+    // The **typed** code, spent or not: §17 derives the E2E key from it on
+    // every handshake, so a row without it cannot decrypt even though its
+    // token still authenticates (`connectSaved` refuses such a row for exactly
+    // that reason). It is never *presented* again — see `planSavedReconnect`.
+    code: input.dial.code,
+    clientToken: token,
+    reason: 'token-dial',
+  };
+}
+
+/** What tapping a saved row dials — or why it cannot. */
+export type SavedReconnect =
+  | { kind: 'dial'; dial: RelayDial }
+  /** No code: the token routes, but §17 cannot seal. Ask for a fresh code. */
+  | { kind: 'blocked'; reason: 'missing-code' };
+
+/**
+ * T953 — the reconnect dial for an address-book row.
+ *
+ * A single-use code is stored *after* the relay spent it. That is safe because
+ * the two credentials answer different questions and `relayClientUrl`
+ * (`packages/nini-sdk-ts/src/relay-transport.ts` — "A token always wins over a
+ * code", covered by the SDK test `§16/§22: codes are canonicalised`) builds
+ * `?ct=<token>` and **drops the code** from the URL whenever a token exists.
+ * The relay never sees the spent code, so it cannot refuse it:
+ * `nini_relay/app.py` resolves `?ct=` against the token table and does not
+ * touch the code registry at all.
+ *
+ * The code still has to be on the dial object: §17's KDF uses it on every
+ * handshake (`relay-transport.ts` `new E2ESession(this.code)`), and the daemon
+ * keeps the digest of every code it ever minted for this machine
+ * (`nini-service/nini_service/relay.py::remember_code`), so a `?ct=` reconnect
+ * derives the same key after a restart.
+ *
+ * That is why the token path writes `code: <typed>` rather than `code: null`:
+ * nulling it would turn a working row into `blocked: missing-code` below.
+ */
+export function planSavedReconnect(input: {
+  relayUrl: string;
+  code: string;
+  clientToken?: string | null;
+}): SavedReconnect {
+  const code = (input.code ?? '').trim();
+  if (!code) return { kind: 'blocked', reason: 'missing-code' };
+  const relayUrl = relayKey(input.relayUrl);
+  const token = (input.clientToken ?? '').trim();
+  const dial: RelayDial = { mode: 'relay', relayUrl, code };
+  if (token) dial.clientToken = token;
+  return { kind: 'dial', dial };
 }
 
 /**

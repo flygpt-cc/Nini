@@ -2046,6 +2046,17 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '输入配对码',
     en: 'Enter pairing code',
   },
+  // T953 — a connect that succeeds but cannot be remembered is not an error,
+  // but it is not nothing either: a one-use code cannot be typed again, so the
+  // address-book row is the only way back to this machine.
+  'mobile.pairings.notRememberedTitle': {
+    zh: '已连接，但没能记住这台机器',
+    en: 'Connected, but this machine was not saved',
+  },
+  'mobile.pairings.notRememberedBody': {
+    zh: '{name} 已连接，但没能写入地址簿。这张配对码只能用一次，下次连接请在这台机器上重新生成配对码。',
+    en: '{name} is connected, but it could not be added to your address book. That code can only be used once, so generate a new one on this machine next time.',
+  },
   'mobile.pairings.updating': {
     zh: '正在更新：{name}',
     en: 'Updating: {name}',
