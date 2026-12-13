@@ -322,10 +322,10 @@ daemon 的 home 是 `~/.nini/workspaces/<name>`。常见文件：
 | 路径 | 作用 | 备注 |
 | --- | --- | --- |
 | `token` | 直连 Bearer token | 0600；`nini token rotate` 轮换；工作区模式下在 `<workspace>/token` |
-| `nini.db` | sessions / messages / parts / events，以及（v15 起）`guest_users` / `guest_policy` | 事件 `seq` 的来源；备份的核心 |
+| `nini.db` | sessions / messages / parts / events | 事件 `seq` 的来源；备份的核心 |
 | `service-events.db` | stub runtime 的事件日志 | 仅 `NINI_RUNTIME=stub` 测试时用 |
 | `machine.json` | relay URL（仅显式配置时）、`machine_id`、`machine_key`、`enabled` | 0600；首次启动生成；默认官方中继不写入 |
-| `pairing.json` | **仅历史**：配对码的 sha256 摘要 | 0600；启动时迁入 `nini.db` 的 `guest_users` 并改名为 `pairing.json.migrated.<ts>`（契约 §43.9） |
+| `pairing.json` | 配对码的 sha256 摘要 | 0600；service 重启后 `?ct=` 重连用 |
 | `providers.json` | 模型 provider 目录与默认模型 | 0600；机器级，workspace home 没有时会回退到根 `~/.nini/providers.json` |
 | `mcp.json` | MCP 连接器配置 | 0600；由 service 拥有，CLI/桌面只经 API 读写 |
 | `server_id` | `server.hello.server_id` | 变了客户端会认为换了机器 |
