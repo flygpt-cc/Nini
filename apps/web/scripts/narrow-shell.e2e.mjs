@@ -510,7 +510,7 @@ async function narrowScenario({ runner, cdp, base }) {
 
   // ⚙ → 设置页（整页详情：没有顶栏、没有底部 tab，返回在设置页自己的头部）
   await page.evaluate(clickExpression('[data-testid="settings-open"]'));
-  await must('窄屏 ⚙ 打开设置页', `!!document.querySelector('[data-testid="settings-rail"]')`, 8000);
+  await must('窄屏 ⚙ 打开设置页', `!!document.querySelector('[data-testid="settings-page"]')`, 8000);
   runner.check(
     '窄屏设置页：顶栏与底部 tab 都不渲染（详情页）',
     JSON.stringify(await page.evaluate(chrome)) ===

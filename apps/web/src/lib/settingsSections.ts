@@ -1,32 +1,33 @@
 /**
- * T822 ② — the settings page's **information architecture**, as data.
+ * The settings page's **information architecture**, as data.
  *
- * Seven sections, in the order the page renders them. Two rules this list
- * encodes (and the node test pins):
+ * T762（2026-12-13）— 用户拍板「Web 设置页对齐 App」。分区清单现在与
+ * `apps/mobile/src/screens/SettingsScreen.tsx` 的 `TABS` 同序：
  *
- *   1. **外观 is only 主题 / 语言.** 存储类（本地保留期 / 本地容量）live in their
- *      own `storage` section: they have nothing to do with how the console
- *      looks, and mixing them made 「外观」 a junk drawer.
- *   2. **危险 / 低频 has one home.** `danger` holds 清空界面缓存 / 永久保留 /
- *      清空主机清单 / 删除身份 / 重启服务入口. Every other section that used to
- *      own one of those controls now *jumps* there (or, for 重启服务, to the
- *      `/insights` card that owns the confirmed action) — a second control for
- *      the same setting on the same screen is what this task removes.
+ *   外观 / 存储 / 连接器 / 导入 / 身份 / 服务
  *
- * `?tab=<section>` deep links keep working: an unknown value falls back to the
- * **first** section (`appearance`), which is also the cold start.
+ * 与 T822 ② 的差异（以及为什么改）：
  *
- * Pure and dependency-free on purpose: the node test compiles this one file.
+ *   1. **左栏整列已删除**（T761 已在 App 上删掉）。左栏上的 语言 / 主题 只是
+ *      **跳转**，控件本来就在「外观」里——删掉 rail 不丢任何入口。
+ *   2. **没有独立的「危险操作」分区**。App 把危险 / 低频项按语义放回各自的段：
+ *      清缓存 / 重启 → 服务；永久保留 → 存储；删除身份 → 身份。因此 T822 的
+ *      「危险只有一个家」规则被用户的对齐决定**取代**。保留的安全性质不变：
+ *      每条仍是**两步确认**，且同一设置项在整页只渲染**一个**控件。
+ *   3. **配对入口在「服务」段**（App 的 `settings-pairing-row`），不再是左栏卡片。
+ *      配对管理（码列表 / 生成码 / 轮换密钥）属于 T800，另起一卡。
+ *
+ * `?tab=<section>` deep links keep working: an unknown value (including the
+ * retired `danger`) falls back to the **first** section (`appearance`).
+ *
+ * 与 App 同序这条规则由 `scripts/settings-sections-parity.test.mjs` 守着：
+ * 它直接读 App 的 `TABS` 常量来比对，两端再分叉就会在该测试里变红。
+ *
+ * Pure and dependency-free on purpose: the node tests compile this one file.
  */
 
 export type SettingsSection =
-  | 'appearance'
-  | 'storage'
-  | 'connectors'
-  | 'import'
-  | 'identity'
-  | 'service'
-  | 'danger';
+  'appearance' | 'storage' | 'connectors' | 'import' | 'identity' | 'service';
 
 export interface SettingsSectionLink {
   key: SettingsSection;
@@ -42,7 +43,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionLink[] = [
   { key: 'import', labelKey: 'settings.tab.import' },
   { key: 'identity', labelKey: 'settings.tab.identity' },
   { key: 'service', labelKey: 'settings.tab.service' },
-  { key: 'danger', labelKey: 'settings.tab.danger' },
 ];
 
 /** The section `?tab=` names, or the first section for anything unknown. */
@@ -54,9 +54,4 @@ export function sectionFrom(value: string | null | undefined): SettingsSection {
 /** Does this tab render the 存储类 settings? (`appearance` must answer false.) */
 export function sectionHoldsStorage(key: SettingsSection): boolean {
   return key === 'storage';
-}
-
-/** Does this tab render the danger actions? (Only one section may.) */
-export function sectionHoldsDanger(key: SettingsSection): boolean {
-  return key === 'danger';
 }

@@ -452,10 +452,17 @@ test('D1. 设置面板有「本地保留期」入口，UI 把 <3 的拒绝文案
   assert.match(dialog, /data-testid="settings-retention-row"/, '设置里有这一项');
   assert.match(dialog, /data-testid="retention-months"/, '月份输入');
   assert.match(dialog, /min=\{RETENTION_MIN_MONTHS\}/, '输入框下限 = 3');
-  // T822 ② — 永久保留的**开关**搬进了「危险操作」（同一项只渲染一个控件），
-  // 存储页只留状态与跳转；两步确认由 `DangerAction` 提供。
-  assert.match(dialog, /testId="settings-retention-permanent"/, '永久保留开关在危险操作里');
-  assert.match(dialog, /data-testid="retention-permanent-jump"/, '存储页只给跳转');
+  // T762 — 永久保留的**开关**在存储段（App 的落点），仍是两步确认（DangerAction）。
+  assert.match(dialog, /testId="settings-retention-permanent"/, '永久保留开关在存储段');
+  assert.doesNotMatch(dialog, /retention-permanent-jump/, '存储段不再跳去 danger（段已删）');
+  const storageAt = dialog.indexOf("section === 'storage'");
+  const connectorsAt = dialog.indexOf("section === 'connectors'", storageAt);
+  assert.ok(storageAt > 0 && connectorsAt > storageAt, 'storage block not found');
+  assert.match(
+    dialog.slice(storageAt, connectorsAt),
+    /testId="settings-retention-permanent"/,
+    '永久保留控件在 storage 段里',
+  );
   assert.match(
     dialog,
     /settings\.localRetention\.belowMin/,

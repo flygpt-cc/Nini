@@ -117,32 +117,28 @@ test('the page has no modal chrome', () => {
   assert.match(page, /data-testid="settings-back"/);
 });
 
-/* ------------------------------------------------- IA: one list, 7 tabs */
+/* ------------------------------------------------- IA: one list, 6 tabs */
 
-test('7 sections in one ordered list; ?tab= falls back to the first', () => {
+test('6 sections in one ordered list (same order as the App); ?tab= falls back to the first', () => {
   assert.deepEqual(
     sections.SETTINGS_SECTIONS.map((item) => item.key),
-    ['appearance', 'storage', 'connectors', 'import', 'identity', 'service', 'danger'],
+    ['appearance', 'storage', 'connectors', 'import', 'identity', 'service'],
   );
   // 深链：认识的落自己，不认识 / 空 / 老词一律回落第一段（外观）。
-  for (const key of ['appearance', 'storage', 'connectors', 'import', 'identity', 'service', 'danger']) {
+  for (const key of ['appearance', 'storage', 'connectors', 'import', 'identity', 'service']) {
     assert.equal(sections.sectionFrom(key), key, key);
   }
   assert.equal(sections.sectionFrom(null), 'appearance');
   assert.equal(sections.sectionFrom(''), 'appearance');
   assert.equal(sections.sectionFrom('nope'), 'appearance');
-  // 存储与危险各只有一屏。
+  // T762 — 退役的 `danger` 段落回落到第一段（外观）。
+  assert.equal(sections.sectionFrom('danger'), 'appearance');
+  // 存储只有一屏。
   assert.deepEqual(
-    ['appearance', 'storage', 'connectors', 'import', 'identity', 'service', 'danger'].filter(
-      (key) => sections.sectionHoldsStorage(key),
+    ['appearance', 'storage', 'connectors', 'import', 'identity', 'service'].filter((key) =>
+      sections.sectionHoldsStorage(key),
     ),
     ['storage'],
-  );
-  assert.deepEqual(
-    ['appearance', 'storage', 'connectors', 'import', 'identity', 'service', 'danger'].filter(
-      (key) => sections.sectionHoldsDanger(key),
-    ),
-    ['danger'],
   );
   // 页面读的是 `lib/settingsSections.ts` 那一份清单（`?tab=` 的解析也在这里）。
   assert.match(page, /import \{[^}]*sectionFrom[^}]*SETTINGS_SECTIONS[^}]*\} from '\.\.\/lib\/settingsSections'/);
@@ -150,23 +146,19 @@ test('7 sections in one ordered list; ?tab= falls back to the first', () => {
   assert.doesNotMatch(page, /type Section = 'appearance'/, 'no second section type');
 });
 
-test('the left rail holds three entries and none of them is a control', () => {
-  const start = page.indexOf('data-testid="settings-rail"');
-  const end = page.indexOf('</nav>', start);
-  assert.ok(start > 0 && end > start, 'left rail not found');
-  const rail = page.slice(start, end);
-  const quick = rail.match(/data-testid="settings-quick-/g) ?? [];
-  assert.equal(quick.length, 3, `expected 配对/语言/主题, found ${quick.length}`);
-  for (const id of ['pairing', 'language', 'theme']) {
-    assert.match(rail, new RegExp(`data-testid="settings-quick-${id}"`));
-  }
-  // T822 ②：语言 / 主题在左栏只是**跳转**；控件本身只在「外观」里渲染一次。
-  assert.doesNotMatch(rail, /<LangToggle/, 'the rail must not carry a second language control');
-  assert.doesNotMatch(rail, /<ThemeToggle/, 'the rail must not carry a second theme control');
-  assert.match(rail, /onClick=\{\(\) => setSection\('appearance'\)\}/);
-  // The seven sections are content-column navigation, never rail entries.
-  assert.doesNotMatch(rail, /settings-tab-/);
-  assert.doesNotMatch(rail, /settings\.tab\./);
+test('the left rail is gone (T762): theme / language live only in 外观', () => {
+  // T762 — 用户拍板「Web 对齐 App」；App 在 T761 已删掉整条左栏，这里跟着删。
+  assert.doesNotMatch(page, /data-testid="settings-rail"/, 'the left rail must be removed');
+  assert.doesNotMatch(page, /settings-quick-pairing/);
+  assert.doesNotMatch(page, /settings-quick-language/);
+  assert.doesNotMatch(page, /settings-quick-theme/);
+  // 删 rail 不丢入口：语言 / 主题的唯一控件仍在「外观」里。
+  const start = page.indexOf("section === 'appearance'");
+  const end = page.indexOf("section === 'storage'", start);
+  assert.ok(start > 0 && end > start, 'appearance section not found');
+  const appearance = page.slice(start, end);
+  assert.match(appearance, /<ThemeToggle \/>/);
+  assert.match(appearance, /<LangToggle \/>/);
 });
 
 test('one control per setting on the page: theme / language render exactly once', () => {
@@ -174,9 +166,14 @@ test('one control per setting on the page: theme / language render exactly once'
   assert.equal((page.match(/<LangToggle \/>/g) ?? []).length, 1);
   assert.match(page, /<ThemeToggle \/>/);
   assert.match(page, /<LangToggle \/>/);
-  // 配对仍由 AppLayout 拥有，设置页只触发（不实现第二套）。
+  // 配对入口现在在「服务」段（App 的 settings-pairing-row），点它触发现有流程；
+  // 设置页不实现第二套配对。
   assert.match(page, /SettingsPage\(\{ onOpenPairing \}/);
-  assert.match(page, /data-testid="settings-quick-pairing"[\s\S]{0,300}onClick=\{\(\) => onOpenPairing\?\.\(\)\}/);
+  const serviceStart = page.indexOf("section === 'service'");
+  const pairingAt = page.indexOf('data-testid="settings-pairing-row"');
+  assert.ok(serviceStart > 0 && pairingAt > serviceStart, 'pairing entry must live in 服务');
+  assert.equal((page.match(/data-testid="settings-pairing-row"/g) ?? []).length, 1, 'one pairing entry');
+  assert.match(page, /data-testid="settings-pairing-row"[\s\S]{0,300}onClick=\{\(\) => onOpenPairing\?\.\(\)\}/);
   assert.match(layout, /onOpenPairing=\{\(\) => openPairingForm\(\)\}/);
 });
 
@@ -214,33 +211,45 @@ test('appearance holds only theme + language; storage holds the storage settings
 
 /* ------------------------------------------------------ IA: danger zone */
 
-test('danger actions live once, in the danger section, each two-step', () => {
-  const start = page.indexOf("section === 'danger'");
-  assert.ok(start > 0, 'danger section missing');
-  const end = page.indexOf('</div>\n          )}', start);
-  const danger = page.slice(start, end > start ? end : page.length);
-  for (const testId of [
-    'settings-cache-clear',
-    'settings-retention-permanent',
-    'settings-hosts-clear',
-    'settings-identity-delete',
-  ]) {
-    assert.match(danger, new RegExp(`testId="${testId}"|testId=\\{'${testId}'\\}`), testId);
-  }
-  // 重启服务：唯一控件是 /insights 的确认卡，设置页这里只**跳转**。
-  // 重启服务：唯一控件是 /insights 的确认卡，设置页只跳转（mock 带 `?mock=1`）。
-  assert.match(danger, /navigate\(insightsPath\)/);
+/* ------------------------------------------------------ IA: danger items */
+
+test('danger / low-frequency items live in the section the App puts them in, each two-step', () => {
+  // T762 — there is no dedicated `danger` section any more.
+  assert.doesNotMatch(page, /section === 'danger'/);
+  assert.doesNotMatch(page, /data-testid="settings-danger"/);
+
+  // 清空界面缓存 + 重启入口 → 服务（App 的服务段 danger block）。
+  const serviceStart = page.indexOf("section === 'service'");
+  assert.ok(serviceStart > 0, 'service section missing');
+  const service = page.slice(serviceStart);
+  assert.match(service, /testId="settings-cache-clear"/);
+  assert.match(service, /data-testid="settings-restart-jump"/);
+  assert.match(service, /navigate\(insightsPath\)/);
   assert.match(page, /const insightsPath = mode === 'mock' \? '\/insights\?mock=1' : '\/insights'/);
-  // 两步确认由同一个组件实现（没有 window.confirm）。
+
+  // 永久保留 → 存储（App 的存储段）。
+  const storageStart = page.indexOf("section === 'storage'");
+  const storage = page.slice(storageStart, page.indexOf("section === 'connectors'", storageStart));
+  assert.match(storage, /testId="settings-retention-permanent"/);
+
+  // 删除身份 → 身份段（App 的身份段）。
+  const identityStart = page.indexOf("section === 'identity'");
+  const identity = page.slice(identityStart, serviceStart);
+  assert.match(identity, /testId="settings-identity-delete"/);
+
+  // 清空主机清单（App 无此项）→ 连接器段，紧挨主机列表。
+  const connectorsStart = page.indexOf("section === 'connectors'");
+  const connectors = page.slice(connectorsStart, page.indexOf("section === 'import'", connectorsStart));
+  assert.match(connectors, /testId="settings-hosts-clear"/);
+  assert.match(connectors, /data-testid="settings-hosts"/, 'the clear sits by the host list');
+
+  // 每一项仍是两步确认（同一个 DangerAction），没有 window.confirm。
   assert.doesNotMatch(page.replace(/\/\*[\s\S]*?\*\//g, ''), /window\.confirm/);
   assert.match(page, /<DangerAction/);
-  // 别处没有第二个控件：连接器的清空按钮改成跳转，服务页不再有重启按钮。
-  assert.match(page, /data-testid="hosts-clear-jump"/);
-  assert.ok(!page.includes('data-testid="hosts-clear"'), 'hosts-clear is the danger id now');
-  assert.ok(
-    !/connectors\.service\.restartConfirm/.test(page),
-    'the settings restart (window.confirm) is replaced by a jump',
-  );
+  // 旧的「跳去 danger」按钮全部消失（同一项只有一个控件）。
+  assert.ok(!page.includes('data-testid="retention-permanent-jump"'));
+  assert.ok(!page.includes('data-testid="hosts-clear-jump"'));
+  assert.ok(!page.includes('data-testid="service-restart-jump"'));
   // 危险按钮的视觉标记（靠 CSS 的 `.btn.danger`，不是内联颜色）。
   assert.match(css, /\.btn\.danger\b/);
 });
