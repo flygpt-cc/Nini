@@ -21,9 +21,12 @@ import { PairingList } from '../components/PairingList';
 import { PairingSheet } from '../components/PairingSheet';
 import { t } from '../i18n';
 import type { PairPayload } from '../pairings/link';
+import { planBeforeProbe, planConnect, usableMemo } from '../pairings/manual-entry';
+import type { ProbeMemo } from '../pairings/manual-entry';
 import { PairScanner } from '../pairings/PairScanner';
 import {
   hydratePairings,
+  rememberPairing,
   removePairing,
   renamePairing,
 } from '../pairings/runtime';
@@ -111,6 +114,18 @@ export function ConnectScreen({
    * granted.
    */
   const [pendingPeer, setPendingPeer] = useState<Peer | null>(null);
+  /**
+   * T940 — what the probe that produced `pendingPeer` left behind.
+   *
+   * The probe dial presents the pairing code, and the relay spends a
+   * `single_use` code on that first successful route (`nini_relay/registry.py`
+   * `consume_code`). The very same route mints the §22 `client_token`, so this
+   * memo is both (a) the credential the confirm dial must present instead of the
+   * spent code, and (b) the reason "Back → retype the same code" shows the card
+   * again without dialling: that code is already gone. Keyed by relay+code in
+   * `pairings/manual-entry.ts`; kept in a ref because it dies with the screen.
+   */
+  const probeMemoRef = useRef<{ peer: Peer; memo: ProbeMemo } | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const codeRef = useRef<ComponentRef<typeof TextInput>>(null);
 
@@ -217,21 +232,35 @@ export function ConnectScreen({
    * this code open" endpoint — that would be a probing oracle. So attaching is
    * the only way to answer it.
    *
-   * This costs one use of the code. `POST /api/relay/pair` mints multi-use codes
-   * by default (`apps/nini-service/nini_service/routes.py`, `PairIn.single_use
-   * = False`: "one code onboards CLI + web + mobile"), so the probe and the real
-   * dial share one code. The legacy v1.2 `/v1/pairing` path mints `single_use=
-   * True`, though, and there the probe consumes the code — `confirmAndConnect`
-   * names that case instead of failing cryptically.
+   * T940 — this probe **spends** the code when it is `single_use` (`POST
+   * /api/relay/pair {single_use:true}`, A's QR card; the legacy v1.2
+   * `/v1/pairing` path), so whoever calls it must not dial the code again. The
+   * same route mints the §22 `client_token`, returned here (empty when the relay
+   * is too old to mint one): `confirmAndConnect` dials with that token instead,
+   * which is what makes a typed one-use code connect at all. A multi-use code
+   * (`POST /api/relay/pair` default, "one code onboards CLI + web + mobile") is
+   * unaffected — the probe leaves it alive and the token dial works the same.
    *
    * Returns `null` after setting `error` when the probe cannot produce a
    * confirmable peer; the caller must not connect in that case.
    */
-  const probePeer = async (relay: string, pairingCode: string): Promise<Peer | null> => {
-    const probe = NiniClient.relay({ relayUrl: relay, code: pairingCode, clientKind: 'mobile' });
+  const probePeer = async (
+    relay: string,
+    pairingCode: string,
+  ): Promise<{ peer: Peer; clientToken: string } | null> => {
+    /** `route.client_token` — delivered before `info()` resolves (route < handshake). */
+    let issued = '';
+    const probe = NiniClient.relay({
+      relayUrl: relay,
+      code: pairingCode,
+      clientKind: 'mobile',
+      onClientToken: (token) => {
+        issued = token;
+      },
+    });
     try {
       const peer = peerFromInfo(await probe.info());
-      if (peer) return peer;
+      if (peer) return { peer, clientToken: issued };
       // A daemon too old to report `relay.machine_id`: there is nothing honest
       // to show on a confirm screen, so say so instead of a blank card.
       setError(t('mobile.confirm.unknown'));
@@ -240,7 +269,8 @@ export function ConnectScreen({
       setError(confirmProblemCopy(peerProblemFromError(cause), cause));
       return null;
     } finally {
-      // The probe is not the connection: drop its socket and timers.
+      // The probe is not the connection: drop its socket and timers. The token
+      // survives it — it is a relay-side credential, not a property of this socket.
       probe.close();
     }
   };
@@ -284,10 +314,30 @@ export function ConnectScreen({
     }
 
     // Relay: probe first, then let the user confirm the machine (S2b).
+    const relay = relayUrl.trim();
+    const typed = normalizeRelayCode(code);
+    const cached = probeMemoRef.current;
+    const step = planBeforeProbe({ relayUrl: relay, code: typed, memo: cached?.memo });
+    if (step.kind === 'reuse' && cached) {
+      // T940 — this exact relay+code was already probed, and a `single_use` code
+      // is spent by that probe: dialling again to rebuild the card would answer
+      // "invalid code" for a code the user just watched work. Show the card the
+      // probe already earned, and dial nothing.
+      setError(null);
+      setPendingPeer(cached.peer);
+      return;
+    }
+    probeMemoRef.current = null;
     setBusy(true);
     try {
-      const peer = await probePeer(relayUrl.trim(), normalizeRelayCode(code));
-      if (peer) setPendingPeer(peer);
+      const probed = await probePeer(relay, typed);
+      if (probed) {
+        probeMemoRef.current = {
+          peer: probed.peer,
+          memo: { relayUrl: relay, code: typed, clientToken: probed.clientToken },
+        };
+        setPendingPeer(probed.peer);
+      }
     } finally {
       setBusy(false);
     }
@@ -298,23 +348,42 @@ export function ConnectScreen({
     if (!pendingPeer) return;
     setError(null);
     setBusy(true);
+    const relay = relayUrl.trim();
+    const typed = normalizeRelayCode(code);
+    // T940 — the probe already presented the code (and spent it if it was
+    // one-use); dial with the token it minted. `usableMemo` re-checks the key:
+    // a code edited behind the card must not ride somebody else's token.
+    const memoToken = usableMemo(probeMemoRef.current?.memo, relay, typed)?.clientToken ?? '';
+    const plan = planConnect({ relayUrl: relay, code: typed, clientToken: memoToken });
     try {
-      await connect(
-        {
-          mode: 'relay',
-          relayUrl: relayUrl.trim(),
-          code: normalizeRelayCode(code),
-        },
-        pairingTarget ? { pairingId: pairingTarget.id } : undefined,
-      );
+      await connect(plan.dial, pairingTarget ? { pairingId: pairingTarget.id } : undefined);
+      // T940 — with a token dial the relay mints nothing new, and the store only
+      // writes the address book for a token *its own* dial received
+      // (`syncPairing`). Without this the machine would never reach the book —
+      // and for a `single_use` code that is the only way back in, since the code
+      // is already spent. Keyed exactly like the store does it (machine id, not
+      // the relay host).
+      if (plan.recordsPairing && memoToken) {
+        rememberPairing({
+          pairingId: pairingTarget ? pairingTarget.id : null,
+          machineId: pendingPeer.machineId,
+          machine: pendingPeer.machineId,
+          relayUrl: relay,
+          code: typed,
+          clientToken: memoToken,
+        });
+      }
+      probeMemoRef.current = null;
       setPendingPeer(null);
       onConnected();
     } catch (cause) {
-      // The code can be gone between the probe and the dial (300 s TTL, or a
-      // one-use code the probe itself spent): drop the stale card so the user is
-      // looking at the form, not a dead confirm. A bad-code failure here is not
-      // a typo — the probe just proved the code opened this machine — so say what
-      // actually happened instead of echoing the relay's error.
+      // The code can be gone between the probe and the dial (300 s TTL, a
+      // revoked code, or a token the relay no longer honours): drop the stale
+      // card *and* its memo so the user is looking at the form, not a dead
+      // confirm, and the next attempt starts from a fresh probe. A bad-code
+      // failure here is not a typo — the probe just proved the code opened this
+      // machine — so say what actually happened instead of echoing the relay.
+      probeMemoRef.current = null;
       setPendingPeer(null);
       setError(
         peerProblemFromError(cause) === 'bad-code'
@@ -429,6 +498,9 @@ export function ConnectScreen({
             onPress={() => {
               // Nothing was connected; keep the typed code so Back is cheap and
               // the user can fix a mistyped relay without retyping the code.
+              // The probe memo stays too: a `single_use` code is already spent,
+              // so resubmitting the same relay+code re-shows this card instead
+              // of probing a dead code (`pairings/manual-entry.ts`).
               setPendingPeer(null);
               setError(null);
             }}
@@ -617,7 +689,9 @@ export function ConnectScreen({
                 ]}
               />
               <Text style={styles.hint}>{t('mobile.field.codeHint')}</Text>
-              {/* T826 — 扫码用的是一码一用的码；手输会让确认探测把它用掉。 */}
+              {/* T940 — 这张码是一次性的：手输也能连上（先确认机器，再用探测拿到的
+                  重连令牌拨号），连一次之后它才失效。旧文案说「手输会先用掉它，请直接扫」，
+                  修复后已经不成立。 */}
               <Text style={styles.notice} testID="connect-scan-note">
                 {t('mobile.scan.manualNote')}
               </Text>

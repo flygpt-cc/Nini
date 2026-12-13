@@ -2138,11 +2138,12 @@ export const MESSAGES: Record<string, Entry> = {
   },
   'mobile.scan.grant': { zh: '允许使用相机', en: 'Allow camera' },
   'mobile.scan.typeInstead': { zh: '改为手动输入配对码', en: 'Type the code instead' },
-  // 扫码路径的码是「一码一用」，手输会先用掉它（确认探测会消耗一次）。这句话
-  // 放在手输框下面，避免用户把「扫码码抄下来手输」当成等价路径。
+  // T940 — 一码一用的码手输也能连上：确认探测消耗它 *之后* 用同一次路由拿到的重连
+  // 令牌拨号（`pairings/manual-entry.ts`），所以文案不再劝用户「别手输」，只说明
+  // 这张码连一次就失效，免得用户把它抄给别人。
   'mobile.scan.manualNote': {
-    zh: '扫码得到的那张码是一次性的：手输会先用掉它，请直接扫。要手输，请让主机在「配对」里生成通用配对码。',
-    en: 'The code behind a QR is single-use: typing it spends it in the confirmation probe, so scan it instead. To type one, have the host create a regular pairing code.',
+    zh: '这张码来自扫码配对，是一次性的：手输同样能连上，连上之后它就失效了。',
+    en: 'The code from a QR pairing is single-use: typing it connects too, and it stops working once you have connected.',
   },
   'mobile.scan.connecting': {
     zh: '正在连接 {machine}…',
