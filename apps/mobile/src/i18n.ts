@@ -2046,6 +2046,25 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '输入配对码',
     en: 'Enter pairing code',
   },
+  // T961 — the relay refused this row's token (revoked / machine re-paired).
+  // The row stays in the address book: its (possibly renamed) name is the only
+  // reminder of *which* machine now needs a code from the user.
+  'mobile.pairings.revokedChip': {
+    zh: '需要新码',
+    en: 'Needs code',
+  },
+  'mobile.pairings.revokedHint': {
+    zh: '重连凭据已失效，需要新的配对码',
+    en: 'Reconnect credential refused — a new code is needed',
+  },
+  'mobile.pairings.revokedTitle': {
+    zh: '这台机器需要新的配对码',
+    en: 'This machine needs a new pairing code',
+  },
+  'mobile.pairings.revokedMessage': {
+    zh: '{name} 的重连凭据已失效（令牌过期或被吊销，或这台机器重新配对过）。请在这台机器上运行 `nini pair` 取一个新码，再用下面的配对码连回来。',
+    en: 'The reconnect credential for {name} no longer works (the token expired or was revoked, or the machine was paired again). Run `nini pair` on that machine for a new code, then connect with it below.',
+  },
   // T953 — a connect that succeeds but cannot be remembered is not an error,
   // but it is not nothing either: a one-use code cannot be typed again, so the
   // address-book row is the only way back to this machine.

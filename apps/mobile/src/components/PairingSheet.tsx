@@ -28,7 +28,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatStamp } from '../format/time';
 import { t } from '../i18n';
-import { isPairingExpired, maskClientToken, type Pairing } from '../pairings/store';
+import {
+  isPairingExpired,
+  isPairingRevoked,
+  maskClientToken,
+  type Pairing,
+} from '../pairings/store';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface PairingSheetProps {
@@ -64,7 +69,8 @@ export function PairingSheet({
     setFocused(false);
   }, [visible, pairing?.id, pairing?.machine]);
 
-  const expired = pairing ? isPairingExpired(pairing) : false;
+  const revoked = pairing ? isPairingRevoked(pairing) : false;
+  const expired = pairing ? !revoked && isPairingExpired(pairing) : false;
 
   const confirmDelete = () => {
     if (!pairing) return;
@@ -124,17 +130,26 @@ export function PairingSheet({
               <Text style={styles.fact} numberOfLines={1} ellipsizeMode="middle">
                 {t('mobile.pairings.machineId', { id: pairing.machineId })}
               </Text>
-              <Text style={[styles.fact, expired ? styles.warnText : null]}>
+              <Text style={[styles.fact, expired || revoked ? styles.warnText : null]}>
                 {t('mobile.pairings.token', {
                   token: maskClientToken(pairing.clientToken),
                 })}
                 {' · '}
-                {expired
-                  ? t('mobile.pairings.expired')
-                  : pairing.expiresAt
-                    ? t('mobile.pairings.validUntil', { time: formatStamp(pairing.expiresAt) })
-                    : t('mobile.pairings.neverExpires')}
+                {revoked
+                  ? t('mobile.pairings.revokedChip')
+                  : expired
+                    ? t('mobile.pairings.expired')
+                    : pairing.expiresAt
+                      ? t('mobile.pairings.validUntil', { time: formatStamp(pairing.expiresAt) })
+                      : t('mobile.pairings.neverExpires')}
               </Text>
+              {/* T961 — say *why* this row cannot reconnect, right next to the
+                  "pair again with a new code" button that fixes it. */}
+              {revoked ? (
+                <Text testID="pairing-revoked-note" style={styles.warnText}>
+                  {t('mobile.pairings.revokedHint')}
+                </Text>
+              ) : null}
               <Text style={styles.relay} numberOfLines={1} ellipsizeMode="middle">
                 {pairing.relayUrl}
               </Text>

@@ -55,6 +55,19 @@ export interface Pairing {
   /** `''` = never expires. A legacy 7-day date is still honoured if present. */
   expiresAt: string;
   lastUsedAt: string;
+  /**
+   * T961 — when the relay refused this row's `clientToken` (revoked / machine
+   * key rotated), or `undefined` when the credential was never refused.
+   *
+   * The row keeps its history (name, machineId, relay, masked token) but is no
+   * longer *presented*: the token is dead, so dialling it again can only fail
+   * with `invalid token`. Both row surfaces route a tap to the "enter a new
+   * code" form instead. Cleared by the next successful pairing (`upsertPairing`).
+   *
+   * Not to be confused with the relay roster's `revoked_at` (`pairings/admin.ts`):
+   * that governs pairing *codes* on the machine, this is one phone's record.
+   */
+  tokenRevokedAt?: string;
 }
 
 export interface PairingState {
@@ -84,6 +97,37 @@ export interface TouchPairingInput {
   now: string;
   pairingId?: string | null;
 }
+
+/**
+ * T961 — which row the relay just refused.
+ *
+ * The refused token is the sharpest key (one row per minted token); the
+ * explicit `pairingId` covers "tapped this row, its token was dead"; the
+ * machine identity is the fallback for a session that had already answered
+ * `/api/info` before the refusal. A dial that matched none of them is a first
+ * pairing (no row exists yet), which is not an error.
+ */
+export interface RevokePairingInput {
+  /** Relay the refused dial pointed at — half of the row identity. */
+  relayUrl: string;
+  /** The token the relay refused, as last presented. */
+  clientToken?: string;
+  /** Row the dial was launched from (`ConnectOptions.pairingId`). */
+  pairingId?: string | null;
+  /** `relay.machine_id`, when `/api/info` answered before the refusal. */
+  machineId?: string;
+  now: string;
+}
+
+export type RevokePairingResult =
+  | {
+      ok: true;
+      pairing: Pairing;
+      pairings: Pairing[];
+      /** `false` when the row was already marked — no write, no re-render. */
+      changed: boolean;
+    }
+  | { ok: false; error: 'not-found' };
 
 export type UpsertPairingResult =
   | { ok: true; pairing: Pairing; pairings: Pairing[] }
@@ -162,6 +206,22 @@ export function isPairingExpired(pairing: Pick<Pairing, 'expiresAt'>, nowMs = Da
   return deadline <= nowMs;
 }
 
+/**
+ * T961 — the row's stored token was refused by the relay (revoked, or the
+ * machine key rotated). Dialling it again can only fail, so the row is shown
+ * as "needs a new code" and its tap goes to the code form instead.
+ *
+ * Distinct from `isPairingExpired`: that one is a local date the row carried,
+ * this one is a fact the relay told us. A revoked row is never "current" in
+ * the UI sense either — it may still be the active id, but its route is dead.
+ */
+export function isPairingRevoked(pairing: Pick<Pairing, 'tokenRevokedAt'>): boolean {
+  const raw = pairing.tokenRevokedAt;
+  // An unreadable stamp is treated as revoked: the row is already broken and
+  // "enter a new code" is the way out either way.
+  return typeof raw === 'string' && raw.trim().length > 0;
+}
+
 export function sortPairings(pairings: readonly Pairing[]): Pairing[] {
   return [...pairings].sort((a, b) => {
     const byUse = dateOf(b.lastUsedAt) - dateOf(a.lastUsedAt);
@@ -221,8 +281,12 @@ export function upsertPairing(
 
   if (index >= 0) {
     const current = pairings[index];
+    // T961: a fresh code + token is a working credential again, so the
+    // revocation stamp must not survive the re-pair. Destructured out instead
+    // of spreading `...current` so the key disappears (not `undefined`).
+    const { tokenRevokedAt: _revokedAt, ...base } = current;
     const updated: Pairing = {
-      ...current,
+      ...base,
       machineId,
       relayUrl,
       // A fresh code replaces the old one; an empty one keeps what worked.
@@ -286,6 +350,56 @@ export function removePairing(pairings: readonly Pairing[], id: string): Pairing
   return pairings.filter((pairing) => pairing.id !== id);
 }
 
+/**
+ * T961 — the relay refused this row's token: stamp it, keep everything else.
+ *
+ * Why a stamp and not a delete: the row is the user's own record (a renamed
+ * machine, its relay, its machine id). The credential is dead, but the only
+ * way back is a **new code from that machine**, which the user has to fetch —
+ * deleting the row first would leave them with no reminder of which machine
+ * they are missing. Why not leave it dialable: the token is refused
+ * permanently, so every tap would fail with `invalid token` and no way out.
+ *
+ * Match order (first hit wins): explicit `pairingId` → refused `clientToken`
+ * on that relay → `machineId` + relay. Nothing matched means the dial was a
+ * first pairing that never made a row, which is not an error.
+ */
+export function revokePairing(
+  pairings: readonly Pairing[],
+  input: RevokePairingInput,
+): RevokePairingResult {
+  const relay = relayKey(input.relayUrl ?? '');
+  const token = (input.clientToken ?? '').trim();
+  const machineId = (input.machineId ?? '').trim();
+
+  let index = -1;
+  if (input.pairingId) index = pairings.findIndex((pairing) => pairing.id === input.pairingId);
+  if (index < 0 && token) {
+    index = pairings.findIndex(
+      (pairing) => relayKey(pairing.relayUrl) === relay && pairing.clientToken.trim() === token,
+    );
+  }
+  if (index < 0 && machineId) {
+    const key = `${machineId}\u0000${relay}`;
+    index = pairings.findIndex((pairing) => pairingKey(pairing) === key);
+  }
+  if (index < 0) return { ok: false, error: 'not-found' };
+
+  const current = pairings[index];
+  // Already stamped: no write, no re-render (a retry storm must not churn the
+  // list, and the first refusal is the interesting timestamp).
+  if (isPairingRevoked(current))
+    return { ok: true, pairing: current, pairings: [...pairings], changed: false };
+
+  const revoked: Pairing = { ...current, tokenRevokedAt: input.now };
+  return {
+    ok: true,
+    pairing: revoked,
+    pairings: pairings.map((pairing, at) => (at === index ? revoked : pairing)),
+    changed: true,
+  };
+}
+
 export function pairingById(
   pairings: readonly Pairing[],
   id: string | null | undefined,
@@ -312,7 +426,10 @@ function isPairing(value: unknown): value is Pairing {
     typeof record.clientToken === 'string' &&
     typeof record.pairedAt === 'string' &&
     typeof record.expiresAt === 'string' &&
-    typeof record.lastUsedAt === 'string'
+    typeof record.lastUsedAt === 'string' &&
+    // T961: optional. A row written before this field existed is still valid —
+    // dropping it would delete the user's address book on upgrade.
+    (record.tokenRevokedAt === undefined || typeof record.tokenRevokedAt === 'string')
   );
 }
 
@@ -345,6 +462,11 @@ export function parsePairings(raw: unknown): Pairing[] | null {
       pairedAt: item.pairedAt,
       expiresAt: item.expiresAt,
       lastUsedAt: item.lastUsedAt,
+      // T961: absent when never revoked — the key stays out of the object so a
+      // re-hydrated row deep-equals the row that was written.
+      ...(typeof item.tokenRevokedAt === 'string' && item.tokenRevokedAt.trim()
+        ? { tokenRevokedAt: item.tokenRevokedAt }
+        : {}),
     };
     const key = pairingKey(pairing);
     const previous = byKey.get(key);
@@ -368,6 +490,7 @@ export function serializePairings(pairings: readonly Pairing[]): string {
         pairedAt,
         expiresAt,
         lastUsedAt,
+        tokenRevokedAt,
       }) => ({
         id,
         machineId,
@@ -378,6 +501,9 @@ export function serializePairings(pairings: readonly Pairing[]): string {
         pairedAt,
         expiresAt,
         lastUsedAt,
+        // `JSON.stringify` drops `undefined`, so an un-revoked row keeps the
+        // exact key set it always had (the schema test pins that).
+        tokenRevokedAt,
       }),
     ),
   );
@@ -396,6 +522,8 @@ export interface PairingStoreDeps {
 
 export type RememberPairingInput = Omit<UpsertPairingInput, 'now'>;
 export type TouchPairingStoreInput = Omit<TouchPairingInput, 'now'>;
+/** T961 — the same stamping decision, with the clock supplied by the store. */
+export type RevokePairingStoreInput = Omit<RevokePairingInput, 'now'>;
 
 export interface PairingStore {
   getState(): PairingState;
@@ -403,6 +531,8 @@ export interface PairingStore {
   hydrate(): Promise<PairingState>;
   remember(input: RememberPairingInput): UpsertPairingResult;
   touch(input: TouchPairingStoreInput): PairingState;
+  /** T961 — mark the row the relay just refused as "needs a new code". */
+  revoke(input: RevokePairingStoreInput): RevokePairingResult;
   rename(id: string, name: string): PairingState;
   remove(id: string): PairingState;
   setActive(id: string): PairingState;
@@ -500,6 +630,18 @@ export function createPairingStore(deps: PairingStoreDeps): PairingStore {
       }
       const next = touchPairing(state.pairings, { ...input, now: deps.now() });
       return commit(next, target.id);
+    },
+
+    revoke(input) {
+      const result = revokePairing(state.pairings, { ...input, now: deps.now() });
+      if (!result.ok) return result;
+      // A second refusal of the same row writes nothing: the first stamp is
+      // the one that matters, and a retry loop must not re-render the list.
+      if (!result.changed) return result;
+      // The active row keeps the active id: the user is still looking at this
+      // machine (its route just died) and the way out starts from this row.
+      commit(result.pairings, state.activeId);
+      return result;
     },
 
     rename(id, name) {

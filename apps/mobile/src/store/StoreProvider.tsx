@@ -90,7 +90,7 @@ import { t } from '../i18n';
 import { errorDetail, errorMessageOf } from '../lib/error-banner';
 import { sessionGoneCopy } from '../lib/localStateUi';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from './pendingTurn';
-import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runtime';
+import { hydratePairings, rememberPairing, revokePairing, touchPairing } from '../pairings/runtime';
 import { QUEUE_MAX_ITEMS, queueNeedsReconcile, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import {
@@ -1972,6 +1972,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
         const relayConfig = nextConfig;
         let relayClient: NiniClient | null = null;
         let issuedToken: string | null = null;
+        // T961 — what the relay would refuse, if it refuses: the token this
+        // dial currently presents, and the machine identity once `/api/info`
+        // answered. `onInvalidToken` runs *after* the socket is gone, so it
+        // cannot ask the transport what it sent; it has to be tracked here.
+        let dialledToken = (relayConfig.clientToken ?? '').trim();
+        let dialledMachineId = '';
 
         /**
          * Address-book write, and only with a real machine identity.
@@ -1993,6 +1999,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
             // No identity → no record. Better to remember nothing than to key
             // the address book by the relay domain again.
             if (!machineId) return;
+            dialledMachineId = machineId;
             if (issuedToken) {
               const token = issuedToken;
               issuedToken = null;
@@ -2024,9 +2031,25 @@ export function StoreProvider({ children }: PropsWithChildren) {
           clientKind: 'mobile',
           onClientToken: (token) => {
             issuedToken = token;
+            dialledToken = token.trim();
             void saveConnection({ ...relayConfig, clientToken: token });
           },
           onInvalidToken: () => {
+            // T961 — the token is dead on the relay, and dropping the persisted
+            // copy (`clearClientToken`) was all this did: the address-book row
+            // kept the same dead token, so tapping it failed forever with
+            // `invalid token` and the user had no way out but "pair again with
+            // a new code" — which the row did not offer.
+            //
+            // Stamp the row instead. It keeps the user's name for the machine
+            // (the only reminder of *which* machine now needs a code) and both
+            // row surfaces turn a tap into the "enter a new code" form.
+            revokePairing({
+              pairingId: options?.pairingId ?? null,
+              relayUrl: relayConfig.relayUrl,
+              clientToken: dialledToken,
+              machineId: dialledMachineId,
+            });
             void clearClientToken();
             handlePhase('error', t('error.invalidToken.body'));
           },

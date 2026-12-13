@@ -188,6 +188,22 @@ export function ConnectScreen({
     );
   };
 
+  /**
+   * T961 — the relay refused this row's token. Same way out as an expired row
+   * (a prefilled code form aimed at this record), different copy: "expired"
+   * would be a lie, the credential was revoked or the machine re-paired.
+   */
+  const promptRevoked = (pairing: Pairing) => {
+    Alert.alert(
+      t('mobile.pairings.revokedTitle'),
+      t('mobile.pairings.revokedMessage', { name: pairing.machine }),
+      [
+        { text: t('action.cancel'), style: 'cancel' },
+        { text: t('mobile.pairings.enterCode'), onPress: () => beginUpdate(pairing) },
+      ],
+    );
+  };
+
   // Launched from the chat's address book ("pair again with a new code"): aim
   // the form at that row once, then let the user type the new code.
   const appliedUpdateRef = useRef<string | null>(null);
@@ -207,7 +223,13 @@ export function ConnectScreen({
     // code kept for the KDF), so a `single_use` code that is already spent is
     // never handed to the relay a second time.
     const plan = planSavedReconnect(pairing);
-    if (isPairingExpired(pairing) || plan.kind === 'blocked') {
+    if (plan.kind === 'blocked') {
+      // T961: a refused token is not a slow reconnect — ask for a new code.
+      if (plan.reason === 'revoked') promptRevoked(pairing);
+      else promptExpired(pairing);
+      return;
+    }
+    if (isPairingExpired(pairing)) {
       promptExpired(pairing);
       return;
     }
