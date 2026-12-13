@@ -12,6 +12,18 @@ Rule, per sentence: naming the old file is only allowed while saying it is not
 used (``not read`` / ``never read`` / ``left as-is`` / …), or in the assertion
 that proves it does not exist (``assert not``). Anything else is a claim that
 history is stored there, which is false.
+
+**Scope, in T1067's own words: 守卫挡措辞，不挡行为** — this guards *wording*,
+not *behaviour*. Somebody who actually started writing history back to the old
+sqlite file would very likely leave this test green; catching that is
+``test_no_transcripts_db_is_written``'s job, not this one's. The flip side is
+deliberate: a benign note ("the old file is a leftover") must still *say* the
+file is not read, because "leftover, ignore it" and "history lives there" read
+the same to a newcomer who finds the file on disk. That makes some honest
+sentences red, so the failure message below spells out the rewrite, with one
+red sentence and one green sentence. A red here is therefore never answerable by
+loosening :data:`NOT_USED` or by deleting this file: the rule is the only thing
+standing between the six ``FORMER_CLAIMS`` sentences and a comeback.
 """
 
 from __future__ import annotations
@@ -32,6 +44,80 @@ NOT_USED = re.compile(
     re.IGNORECASE,
 )
 
+SENTENCE_GAP = re.compile(r'(?<=[.:;])\s+|(?<=""")[ \t]+')
+"""Where one sentence stops.
+
+A docstring's closing quotes end a sentence too; otherwise the last line of a
+docstring is glued onto the comment that follows it, and the failure prints a
+sentence nobody wrote. Splitting *more* than ``re.split`` did is safe here: a
+sentence that loses its "not used" clause becomes red, never green by accident.
+"""
+
+EXAMPLE_RED = f"# {NEEDLE} is a legacy file from 0.5; ignore it."
+"""A sentence a well-meaning newcomer writes: names the file, says nothing about use."""
+
+EXAMPLE_GREEN = f"# {NEEDLE} is a legacy file from 0.5 that is left as-is, never read."
+"""The same fact, worded so the rule accepts it — pinned by the last test below."""
+
+FIX_RECIPE = f"""\
+how to fix — keep the sentence, change its wording; any ONE of these is enough:
+  * say the file is *not read* / *not created* / *not written* / *not used*
+  * say it *no longer* exists, or that it is *left as-is* / *in place* / *untouched*
+  * put it inside the assertion that proves it: `assert not (state / "{NEEDLE}").exists()`
+
+The "not used" words must sit in the SAME sentence as the file name: ``.`` ``:``
+and ``;`` all end a sentence, so "left over from 0.5; it is left as-is" is still
+red — the second half is a different sentence. "legacy" / "deprecated" /
+"ignore it" never count either: they do not say the file is not read, so a
+reader still cannot tell a leftover from the source of truth.
+
+  - red:   {EXAMPLE_RED}
+  + green: {EXAMPLE_GREEN}
+
+do NOT answer this failure by loosening NOT_USED or by deleting this test: it is
+what keeps the six former bridge.py claims (FORMER_CLAIMS below) from returning.
+"""
+"""Printed by a failure: the rewording, an example, and the reason not to relax it."""
+
+
+def _sentences(text: str) -> list[tuple[int, str]]:
+    """Every sentence in *text*, paired with the 1-based line it starts on."""
+    flat = ""
+    line_of: list[int] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        chunk = line.strip()
+        if not chunk:
+            continue
+        if flat:
+            flat += " "
+            line_of.append(number)
+        flat += chunk
+        line_of.extend([number] * len(chunk))
+    bounds: list[tuple[int, int]] = []
+    start = 0
+    for gap in SENTENCE_GAP.finditer(flat):
+        bounds.append((start, gap.start()))
+        start = gap.end()
+    if start < len(flat):
+        bounds.append((start, len(flat)))
+    return [
+        (
+            line_of[start] if start < len(line_of) else len(line_of),
+            " ".join(flat[start:end].split()),
+        )
+        for start, end in bounds
+        if flat[start:end].strip()
+    ]
+
+
+def _complaints(text: str) -> list[str]:
+    """Sentences that name the old file without saying it is unused."""
+    return [
+        sentence
+        for _, sentence in _sentences(text)
+        if NEEDLE in sentence and not NOT_USED.search(sentence)
+    ]
+
 
 def _sources() -> list[Path]:
     me = Path(__file__).resolve()
@@ -42,25 +128,17 @@ def _sources() -> list[Path]:
     )
 
 
-def _complaints(text: str) -> list[str]:
-    """Sentences that name the old file without saying it is unused."""
-    flat = " ".join(line.strip() for line in text.splitlines())
-    return [
-        " ".join(sentence.split())
-        for sentence in re.split(r"(?<=[.:;])\s+", flat)
-        if NEEDLE in sentence and not NOT_USED.search(sentence)
-    ]
-
-
 def test_only_named_to_say_the_old_file_is_unused() -> None:
     offenders = [
-        f"{path.relative_to(PACKAGE)}: {complaint}"
+        f"{path.relative_to(PACKAGE)}:{line}: {sentence}"
         for path in _sources()
-        for complaint in _complaints(path.read_text(encoding="utf-8"))
+        for line, sentence in _sentences(path.read_text(encoding="utf-8"))
+        if NEEDLE in sentence and not NOT_USED.search(sentence)
     ]
     assert not offenders, (
-        "transcripts live in memory (history.py), so a sentence may only name the old "
-        "sqlite file to say it is not used:\n" + "\n".join(offenders)
+        "history lives in memory (history.py), so a sentence may only name the old "
+        "sqlite file to say it is not used.\n\n"
+        "offending sentences (file:line):\n" + "\n".join(offenders) + "\n\n" + FIX_RECIPE
     )
 
 
@@ -84,3 +162,11 @@ FORMER_CLAIMS = [
 def test_each_former_claim_is_still_flagged() -> None:
     missed = [claim for claim in FORMER_CLAIMS if not _complaints(claim)]
     assert not missed, "the guard would let this claim through again:\n" + "\n".join(missed)
+
+
+# The failure message is the only documentation a newcomer reads. T1082 found it
+# printing a "green" rewrite that was still red (the ``;`` split it in two), which
+# is worse than printing nothing: it teaches a fix that does not work.
+def test_the_recipe_it_prints_is_true() -> None:
+    assert _complaints(EXAMPLE_RED), "FIX_RECIPE's red example no longer goes red"
+    assert not _complaints(EXAMPLE_GREEN), "FIX_RECIPE's green example does not go green"
