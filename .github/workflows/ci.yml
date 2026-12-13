@@ -7,6 +7,51 @@
 #            (prettier --check: TODO, see the note at the end of the web job)
 #   desktop  cargo check for the Tauri shell + cargo test for nini-client-db (macOS only)
 #   e2e      real relay + real service + 3 relay clients (main / PR / tag)
+#   web-e2e  the console's browser E2E scripts, tier `pr` (main / PR / tag/dispatch)
+#   web-e2e-service  the same scripts that need `.venv`/relay/vite-dev, tier `main`
+#
+# The browser E2E tiers (why CI runs THESE e2e-*.mjs and not the other ones)
+# -------------------------------------------------------------------------
+# `apps/web/scripts/` holds 43 browser E2E scripts (`e2e-*.mjs`,
+# `narrow-*.e2e.mjs`). Before T1092 not one of them ran in CI: this file only
+# ran `scripts/e2e_three_ends.py`, and `@nini/web`'s `test` script is a chain of
+# `*.test.mjs` with no browser script in it. Every "e2e 30/30 / 178/0 / 28/28"
+# conclusion on the 2026-12 cards was therefore a human running the script once,
+# by hand; nothing re-ran it after the merge, and on 03c13fed 15 of the 43 are
+# red (e2e-upload had been red since T1056 and nobody noticed — the same
+# "green because it never ran" shape as T976).
+#
+# The rule, so that nobody has to ask "why doesn't CI run X?" again:
+#
+#   * `pr` tier  — green on main, no `uv`/`.venv`, no real daemon or relay, no
+#     vite dev server, and ≤ 35 s. Runs on **every pull request** (`web-e2e`).
+#     Measured on an M-series Mac (worst of 3 runs): 24 scripts, 2.3 min of
+#     script time, +~2 min of install/build ⇒ a 20-minute job timeout keeps ~2-3×
+#     headroom for a slower runner. This is the job that keeps the 2026-12
+#     conclusions (T762/T1045 settings page, T1053 responsive allowlist, T1078
+#     blob lifecycle, T1056 upload) from decaying into comments.
+#   * `main` tier — green, but it pays a bill a PR should not: a real
+#     `nini-service` / `nini-relay` (needs `uv sync` + `.venv`), a vite *dev*
+#     server (`window.__nini` only exists in DEV), or simply > 35 s. Runs on main
+#     pushes and `workflow_dispatch` (`web-e2e-service`).
+#   * `manual` — needs a desktop shell / a real device. **Empty today**: all 43
+#     drive headless Chrome against a fake or a loopback service, so it would be
+#     a lie to say any of them "cannot run in CI". A new entry there must name
+#     its替代监控 in the same comment.
+#   * `flaky` — green most of the time, red often enough to poison the gate
+#     (measured rate + flipping assertion in the note). Excluded for the same
+#     reason as `red`: a job that goes red 1 run in 9 stops being a gate and
+#     becomes "just re-run it".
+#   * `red` — red on main at 03c13fed. **Deliberately not run**: a permanently
+#     red job is noise, and noise is how this suite got ignored in the first
+#     place. Each entry carries its failing assertion; fixing the script moves
+#     the line into `pr`/`main` in the same commit.
+#
+# The lists themselves live in `apps/web/scripts/lib/e2e-suite.mjs` — one table
+# next to the scripts, not a copy in YAML that drifts. `--check-coverage` runs
+# before the tests on every PR and **fails while any e2e script on disk is in no
+# list**, so "new script, never executed anywhere" cannot happen silently again.
+# Do not add a script directly to a job's command line; classify it there.
 #
 # Ordering rule (why `style` is a separate job)
 # ---------------------------------------------
@@ -212,6 +257,177 @@ jobs:
       # in CI yet: 177 files on HEAD fail it today and this change must not land red.
       # When the formatting PR merges, restore the step here (last, after the builds).
 
+  web-e2e:
+    name: web e2e (browser, tier pr)
+    # The browser E2E scripts that need no real service. Tiering rule and the
+    # full list live in the header of this file and in
+    # `apps/web/scripts/lib/e2e-suite.mjs`; this job does not name scripts.
+    #
+    # Scope: pull requests, main, tags and a manual run. It is not `push: *` —
+    # a feature branch push would double the cost of every PR.
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-latest
+    # Measured (M-series Mac, worst of 3 runs): 24 scripts 2.3 min +
+    # install/build ≈ 2 min. A GitHub runner is slower; the timeout keeps ~2-3×
+    # headroom so that a hang is reported as a hang instead of eating the workflow.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: CJK fonts
+        # The assertions are Chinese copy and several of them *measure layout*
+        # (390px overflow, 44px hit areas). Without a CJK font every glyph is a
+        # tofu box of a different width, so those checks would be measuring the
+        # font server, not the CSS. `fonts-noto-cjk` is ~60 MB and one apt call.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: Chrome sanity check
+        # `scripts/lib/e2e-harness.mjs` drives headless Chrome over CDP and will
+        # say `找不到 Chrome：请设置 CHROME_BIN` — before spawning 22 scripts.
+        # ubuntu-latest ships Google Chrome stable; assert it instead of trusting it.
+        run: |
+          set -euo pipefail
+          BIN="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -z "$BIN" ]; then
+            echo "::error::no Chrome on the runner — pin one with browser-actions/setup-chrome"
+            exit 1
+          fi
+          echo "CHROME_BIN=$BIN" >> "$GITHUB_ENV"
+          "$BIN" --version
+
+      - name: Coverage (every e2e script is classified)
+        # This is the T976 lesson applied here: a green run that silently skips a
+        # script is not green. Fails the moment a new `e2e-*.mjs` lands in no tier.
+        working-directory: apps/web
+        run: node scripts/lib/e2e-suite.mjs --check-coverage
+
+      - name: Build web console
+        # The scripts serve `apps/web/dist`; the suite runs them with
+        # `E2E_SKIP_BUILD=1` so this is the only build (43 × 10 s otherwise).
+        run: pnpm -C apps/web build
+
+      - name: Browser E2E (tier pr)
+        working-directory: apps/web
+        env:
+          SCREENSHOT_DIR: ${{ runner.temp }}/e2e-shots
+        run: node scripts/lib/e2e-suite.mjs --tier pr --log-dir "$RUNNER_TEMP/e2e-logs"
+
+      - name: Upload logs + screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-pr
+          path: |
+            ${{ runner.temp }}/e2e-logs
+            ${{ runner.temp }}/e2e-shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  web-e2e-service:
+    name: 'web e2e (browser, tier main: real service / relay / vite dev)'
+    # Tier `main` of the same suite: the scripts that need `.venv` (real
+    # `nini-service`, real `nini-relay`) or a vite **dev** server. Main pushes
+    # and manual runs only — a PR does not pay for them.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-latest
+    # Measured: 3 scripts ≈ 12 s + `uv sync`/pnpm/build ≈ 5 min.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.9.x'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Sync workspace (frozen lockfile)
+        # `e2e-permission-scope-real.mjs`, `e2e-*service*`, `e2e-*-web` spawn
+        # `python -m nini_service` / `uv run nini-relay` out of `.venv`.
+        run: uv sync --frozen
+
+      - name: CJK fonts
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: Chrome sanity check
+        run: |
+          set -euo pipefail
+          BIN="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -z "$BIN" ]; then
+            echo "::error::no Chrome on the runner — pin one with browser-actions/setup-chrome"
+            exit 1
+          fi
+          echo "CHROME_BIN=$BIN" >> "$GITHUB_ENV"
+          "$BIN" --version
+
+      - name: Coverage (every e2e script is classified)
+        working-directory: apps/web
+        run: node scripts/lib/e2e-suite.mjs --check-coverage
+
+      - name: Build web console
+        run: pnpm -C apps/web build
+
+      - name: Browser E2E (tier main)
+        working-directory: apps/web
+        env:
+          SCREENSHOT_DIR: ${{ runner.temp }}/e2e-shots
+        run: node scripts/lib/e2e-suite.mjs --tier main --log-dir "$RUNNER_TEMP/e2e-logs"
+
+      - name: Upload logs + screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-main
+          path: |
+            ${{ runner.temp }}/e2e-logs
+            ${{ runner.temp }}/e2e-shots
+          if-no-files-found: ignore
+          retention-days: 7
+
   desktop:
     name: desktop (cargo check, macOS)
     runs-on: macos-latest
@@ -314,6 +530,9 @@ jobs:
 
   e2e:
     name: e2e (relay + service + 3 clients)
+    # Python-side three-end E2E (`scripts/e2e_three_ends.py`). The *browser*
+    # scripts live in the `web-e2e` / `web-e2e-service` jobs above — this job
+    # never ran them, which is how 15 of them sat red on main (see the header).
     # Only on main, pull requests, tags or a manual run: the E2E spawns real
     # subprocesses and is the slowest job.
     if: >-
