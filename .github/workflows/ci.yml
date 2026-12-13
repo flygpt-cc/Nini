@@ -66,6 +66,50 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Conflict markers
+        # main has already shipped a committed merge conflict once (Dec 2026:
+        # `<<<<<<< HEAD` / `>>>>>>> feat/agent-no-local-store` sat in
+        # docs/ACP-BRIDGE.md and packages/nini-acp-bridge/README.md). In a `.py`
+        # or `.ts` file the same accident is a syntax error released to users,
+        # so it is gated. It runs first because it needs nothing but the
+        # checkout (cheap, and independent of the ruff signal below).
+        #
+        # What matches: git's own markers, at column 0 with their trailing
+        # space — `<<<<<<< <ref>`, `>>>>>>> <ref>`, and diff3's `||||||| <base>`.
+        # A bare `=======` is deliberately NOT matched: it is a valid Markdown
+        # setext underline and would fire on ordinary documentation.
+        #
+        # Excluded directories (dependency/build output only — never source or
+        # docs, so a marker in `docs/` or `packages/*/` is always caught):
+        #   .git       git's own objects/refs, not ours to police
+        #   node_modules  pnpm install output (third-party fixtures/READMEs)
+        #   .venv, venv   uv/pip environments (vendored package trees)
+        #   target        cargo build output
+        #   dist, build   JS/py build output
+        #   .next, .turbo, coverage  framework caches
+        #
+        # Deliberate examples (a file that documents conflict markers) opt out
+        # per line by ending that line with the literal sentinel
+        # `conflict-marker-example`.
+        run: |
+          set -euo pipefail
+          hits=$(grep -rnE '^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>) ' \
+            --exclude-dir=.git --exclude-dir=node_modules \
+            --exclude-dir=.venv --exclude-dir=venv \
+            --exclude-dir=target --exclude-dir=dist --exclude-dir=build \
+            --exclude-dir=.next --exclude-dir=.turbo --exclude-dir=coverage \
+            . | grep -v 'conflict-marker-example' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::unresolved merge conflict markers found:"
+            echo "$hits"
+            echo
+            echo "A marker in main means a merge was committed unread. Resolve it"
+            echo "by merging both sides (not by picking one), never by deleting"
+            echo "the line silently."
+            exit 1
+          fi
+          echo "no conflict markers"
+
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
