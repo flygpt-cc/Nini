@@ -50,12 +50,14 @@ and mirrored by
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from core_helpers import event_data, event_type, wait_until
 from nini_core import EchoProvider, SqliteRuntime
+from nini_core.question import QuestionManager, normalize_questions, unanswered_answers
 
 pytestmark = pytest.mark.asyncio
 
@@ -153,6 +155,15 @@ class _BumpableClock:
         self.loop.time = self._real
 
 
+class _Busy(Exception):
+    """What SQLite raises when another writer holds the lock (``SQLITE_BUSY``).
+
+    Not a generic ``Exception`` on purpose: a failed conditional write is the one
+    error class whose *recovery* is under test here, and it must be spelled out at
+    the call site rather than inferred from ``except Exception``.
+    """
+
+
 class _Seams:
     """Park every actor on the ``SELECT`` and on the conditional ``UPDATE``.
 
@@ -161,15 +172,27 @@ class _Seams:
     therefore half the test — it guarantees the loser really did decide "still
     pending" before the winner wrote, instead of arriving late and being stopped
     by the ``if row["status"] != "pending"`` early return.
+
+    ``fail_on`` turns a chosen writer into a *failed* write: it is released like
+    the others, then raises :class:`_Busy` instead of touching the store. That is
+    the T914 seam — the card is written by one actor and the other actor's write
+    dies, which is what makes "what does the loser announce?" observable.
     """
 
     def __init__(
-        self, store: Any, monkeypatch: pytest.MonkeyPatch, *, readers: int, writers: int
+        self,
+        store: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        readers: int,
+        writers: int,
+        fail_on: set[Key] | None = None,
     ) -> None:
         self._real_read = store.get_question
         self._real_write = store.resolve_question
         self._readers = readers
         self._writers = writers
+        self._fail_on = fail_on or set()
         self.read_count = 0
         self.write_count = 0
         self.reads_done = asyncio.Event()
@@ -206,6 +229,8 @@ class _Seams:
             self.all_writes.set()
         await self._go[key].wait()
         try:
+            if key in self._fail_on:
+                raise _Busy(f"database is locked (simulated for {key})")
             return await self._real_write(
                 question_id,
                 answers=answers,
@@ -243,7 +268,14 @@ async def _resolved(runtime: SqliteRuntime) -> list[dict[str, Any]]:
     ]
 
 
-async def _open_race(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, writers: int) -> _Race:
+async def _open_race(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    writers: int,
+    readers: int = 2,
+    fail_on: set[Key] | None = None,
+) -> _Race:
     """A runtime with a fake clock, one live waiter and gated seams."""
     runtime = SqliteRuntime(
         tmp_path / "nini.db", workspace=tmp_path / "ws", provider=EchoProvider([])
@@ -254,7 +286,7 @@ async def _open_race(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, writers:
     real_create_future = loop.create_future
     monkeypatch.setattr(loop, "time", clock.time)
     monkeypatch.setattr(loop, "create_future", lambda: _WakeCountingFuture(loop=loop))
-    seams = _Seams(runtime.store, monkeypatch, readers=2, writers=writers)
+    seams = _Seams(runtime.store, monkeypatch, readers=readers, writers=writers, fail_on=fail_on)
 
     session = await runtime.create_session("race")
     waiter = asyncio.create_task(
@@ -400,3 +432,115 @@ async def test_answer_landing_before_the_timer_wakes_the_waiter_with_the_answer(
     finally:
         race.clock.restore()
         await race.runtime.stop()
+
+
+# ------------------------------------------------- a write that fails (T914)
+async def test_a_failed_conditional_write_never_publishes_a_second_resolution(
+    tmp_path, monkeypatch, caplog
+):
+    """The loser's *write* raises; it must still lose the *event* (T914).
+
+    T889 pinned the write race and found the hole next to it: the loser in this
+    test does not get ``rowcount == 0``, it gets ``SQLITE_BUSY``. ``_settle``
+    turned that exception into ``changed = True`` — "I could not write, so I must
+    have won" — and published a second ``question.resolved``: the model is woken
+    twice, the client pops two "this card is closed" dialogs, and it happens
+    exactly when storage is unhealthy (a locked database, a full disk).
+
+    The interleaving: the sweep wins the row and announces ``aborted``; the 1800 s
+    timer then reaches the conditional ``UPDATE`` and its write raises. The event
+    ledger must still carry **one** resolution for the card, the row must still be
+    the sweep's, and no waiter may be left hanging by the failure.
+    """
+    race = await _open_race(tmp_path, monkeypatch, writers=2, readers=1, fail_on={TIMER})
+    sweep = asyncio.create_task(race.runtime.expire_question(race.card, reason="aborted"))
+    try:
+        # The sweep has read ``pending`` and is parked on its write.
+        await wait_until(lambda: race.seams.write_count == 1)
+        # Same tick: the 1800 s deadline is now in the past, so the timer's
+        # ``_settle`` reaches the conditional write too.
+        race.clock.bump(1801.0)
+        await wait_until(lambda: race.seams.all_writes.is_set())
+        with caplog.at_level(logging.WARNING, logger="nini_core.question"):
+            await race.seams.release(SWEEP)  # the winner commits and announces
+            await race.seams.release(TIMER)  # the loser's write dies instead
+            results = await asyncio.gather(race.waiter, sweep, return_exceptions=True)
+        assert not [item for item in results if isinstance(item, BaseException)], results
+
+        resolved = [
+            item for item in await _resolved(race.runtime) if item["request_id"] == race.card
+        ]
+        assert len(resolved) == 1, f"{len(resolved)} question.resolved events for one card"
+        assert resolved[0] == {
+            "request_id": race.card,
+            "answers": UNANSWERED,
+            "by": "system",
+            "tool_call_id": "call_race",
+            "reason": "aborted",
+        }
+
+        # The row is untouched by the failed write (the conditional write held),
+        # and the failure is on the record instead of being announced as a win.
+        row = await race.runtime.store.get_question(race.card)
+        assert (row["status"], row["reason"], row["by"]) == ("expired", "aborted", "system")
+        assert "could not persist question" in caplog.text
+
+        # No hang: the waiter returns (with the documented deadline asymmetry —
+        # the timer already cancelled it), exactly one wake, nothing pending.
+        assert results[0].reason == "timeout"
+        assert results[0].answers == UNANSWERED
+        assert race.future.wakes == 1
+        assert race.runtime.questions.pending_count == 0
+    finally:
+        race.clock.restore()
+        await race.runtime.stop()
+
+
+async def test_a_failed_write_on_a_still_pending_card_wakes_the_waiter_silently():
+    """Nobody won the row either: stay silent, but never leave the caller waiting.
+
+    The other half of T914. Here the failing write is the *only* writer, so the
+    row is genuinely still ``pending``: the manager announced nothing and must not
+    claim otherwise ("resolved" for a card the ledger still calls pending is a lie
+    the next sweep will contradict with a second event). It must still release the
+    waiter — a tool call parked on an answer that will never come is the one
+    outcome worse than a missing event — and leave the row to the next sweep.
+    """
+    published: list[tuple[str, dict[str, Any]]] = []
+    writes: list[str] = []
+
+    async def publish(kind, session, data):
+        published.append((kind, data))
+        return 0
+
+    async def persist_resolved(request_id, answers, by, reason, status):
+        writes.append(reason)
+        raise _Busy("database is locked")
+
+    async def get_question(question_id):
+        return {"id": question_id, "status": "pending"}
+
+    manager = QuestionManager(
+        publish=publish, persist_resolved=persist_resolved, get_question=get_question
+    )
+    task = asyncio.create_task(
+        manager.request(session="ses_busy", questions=QUESTIONS, tool_call_id="call_busy")
+    )
+    await wait_until(lambda: manager.pending_count == 1)
+    card = manager.pending_ids[0]
+    # What a timer living outside ``wait_for`` would do: settle the card, then
+    # discover its own write failed.
+    await manager._settle(
+        card,
+        session="ses_busy",
+        answers=unanswered_answers(normalize_questions(QUESTIONS)),
+        by="system",
+        reason="timeout",
+        tool_call_id="call_busy",
+    )
+    outcome = await asyncio.wait_for(task, timeout=5)  # the waiter is released
+
+    assert (outcome.reason, outcome.answers) == ("timeout", UNANSWERED)
+    assert writes, "the failing write was never attempted"
+    assert [kind for kind, _ in published] == ["question.requested"]
+    assert manager.pending_count == 0
