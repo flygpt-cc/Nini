@@ -14,7 +14,9 @@ the column layout safe:
   becomes silently unusable.
 * **no invented identity**: a code is stable (`PairingEntry.id`), a user created
   by the migration is named `未命名`, and `code_id` (a digest) never appears in
-  a public pairing projection.
+  a public pairing projection **or in any roster answer** (T871: a digest is the
+  credential, so it is addressed by `id` and never sent — see the last two
+  tests of this file).
 """
 
 from __future__ import annotations
@@ -289,10 +291,10 @@ def test_disabling_a_user_removes_every_digest_and_keeps_the_rows(tmp_path: Path
 def test_revoking_a_code_stamps_it_and_keeps_the_row(tmp_path: Path) -> None:
     store = _store(tmp_path)
     user = store.create_user(name="甲")
-    store.add_code(user.id, CODE_A, label="手机")
+    phone = store.add_code(user.id, CODE_A, label="手机")
     store.add_code(user.id, CODE_B, label="电脑")
 
-    revoked = store.revoke_code(user.id, code_sha256(CODE_A))
+    revoked = store.revoke_code(user.id, phone.id)
     assert revoked.revoked_at is not None
     assert store.digests() == [digest_bytes(code_sha256(CODE_B))]
     # The row (and therefore the author of every message it wrote) survives.
@@ -301,21 +303,21 @@ def test_revoking_a_code_stamps_it_and_keeps_the_row(tmp_path: Path) -> None:
     assert [entry.revoked_at is not None for entry in stored.codes] == [True, False]
     assert store.entry_for(code_sha256(CODE_A)) is not None
     # Revoking twice is idempotent, not an error.
-    assert store.revoke_code(user.id, code_sha256(CODE_A)).revoked_at == revoked.revoked_at
+    assert store.revoke_code(user.id, phone.id).revoked_at == revoked.revoked_at
 
 
 # 8 -------------------------------------------------------------------------
 def test_deleting_a_user_with_a_working_code_is_refused(tmp_path: Path) -> None:
     store = _store(tmp_path)
     active = store.create_user(name="甲")
-    store.add_code(active.id, CODE_A)
+    entry = store.add_code(active.id, CODE_A)
     with pytest.raises(UserHasActiveCodes):
         store.delete_user(active.id)
     assert store.user(active.id) is not None, "a refused delete must change nothing"
 
     # Revoke first: then the person can be removed (the code row goes with them,
     # which is why the refusal exists — no code may vanish un-revoked).
-    store.revoke_code(active.id, code_sha256(CODE_A))
+    store.revoke_code(active.id, entry.id)
     store.delete_user(active.id)
     assert store.user(active.id) is None
     assert store.codes() == []
@@ -331,13 +333,13 @@ def test_the_api_answers_409_then_succeeds_after_a_revoke(guest_client: TestClie
     user = guest_client.post("/api/guest/users", json={"name": "甲"}).json()["user"]
     added = guest_client.post(f"/api/guest/users/{user['id']}/codes", json={"code": CODE_A})
     assert added.status_code == 200, added.text
-    code_id = added.json()["code"]["code_id"]
+    entry_id = added.json()["code"]["id"]
 
     blocked = guest_client.delete(f"/api/guest/users/{user['id']}")
     assert blocked.status_code == 409, blocked.text
     assert blocked.json()["code"] == "codes_active"
 
-    revoked = guest_client.delete(f"/api/guest/users/{user['id']}/codes/{code_id}")
+    revoked = guest_client.delete(f"/api/guest/users/{user['id']}/codes/{entry_id}")
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()["code"]["revoked_at"] is not None
     assert guest_client.delete(f"/api/guest/users/{user['id']}").status_code == 200
@@ -674,7 +676,9 @@ def test_the_roster_round_trips_through_the_api(guest_client: TestClient) -> Non
 
     added = guest_client.post(f"/api/guest/users/{user['id']}/codes", json={"code": CODE_A})
     assert added.status_code == 200, added.text
-    assert added.json()["code"]["code_id"] == code_sha256(CODE_A)
+    # T871: the row is named by its stable id, and no digest is on the wire.
+    assert "code_id" not in added.json()["code"]
+    assert added.json()["code"]["id"]
 
     listed = guest_client.get("/api/guest/users")
     assert listed.status_code == 200
@@ -726,7 +730,8 @@ def test_the_roster_survives_a_restart(tmp_path: Path, workspace: Path) -> None:
     with TestClient(app) as client:
         client.headers["Authorization"] = f"Bearer {app.state.token}"
         user = client.post("/api/guest/users", json={"name": "甲"}).json()["user"]
-        client.post(f"/api/guest/users/{user['id']}/codes", json={"code": CODE_A})
+        added = client.post(f"/api/guest/users/{user['id']}/codes", json={"code": CODE_A})
+        entry_id = added.json()["code"]["id"]
         client.patch(f"/api/guest/users/{user['id']}/role", json={"role": "admin"})
 
     reopened = _app(tmp_path, workspace)
@@ -735,7 +740,9 @@ def test_the_roster_survives_a_restart(tmp_path: Path, workspace: Path) -> None:
         items = client.get("/api/guest/users").json()["items"]
         assert [item["name"] for item in items] == ["甲"]
         assert items[0]["role"] == "admin"
-        assert items[0]["codes"][0]["code_id"] == code_sha256(CODE_A)
+        # T871: the stable id survives the restart (a digest is not on the wire).
+        assert items[0]["codes"][0]["id"] == entry_id
+        assert "code_id" not in items[0]["codes"][0]
 
 
 def test_the_quota_columns_are_stored_but_not_enforced_yet(guest_client: TestClient) -> None:
@@ -775,7 +782,7 @@ def test_a_revoked_code_cannot_handshake_but_still_names_its_author(tmp_path: Pa
     store = _store(tmp_path)
     user = store.create_user(name="甲")
     entry = store.add_code(user.id, CODE_A)
-    store.revoke_code(user.id, code_sha256(CODE_A))
+    store.revoke_code(user.id, entry.id)
     assert store.digests() == []
     found = store.entry_for(code_sha256(CODE_A))
     assert found is not None and found.id == entry.id
@@ -849,16 +856,18 @@ def test_deleting_a_user_forgets_their_template_and_their_codes_policy(
     guest_client: TestClient, guest_app: Any
 ) -> None:
     user = guest_client.post("/api/guest/users", json={"name": "甲"}).json()["user"]
-    code_id = guest_client.post(
-        f"/api/guest/users/{user['id']}/codes", json={"code": CODE_A}
-    ).json()["code"]["code_id"]
+    added = guest_client.post(f"/api/guest/users/{user['id']}/codes", json={"code": CODE_A})
+    entry_id = added.json()["code"]["id"]
+    # The policy API still keys by digest (§43.6 shape, tracked separately from
+    # T871): the test supplies the code, so it can compute the key itself.
+    code_id = code_sha256(CODE_A)
     guest_client.put(f"/api/guest/users/{user['id']}/template", json={"pty.open": "allow"})
     guest_client.put(f"/api/policy/guest/{code_id}", json={"files.write": "allow"})
     policy = guest_app.state.guest_policy
     assert policy.user_template(user["id"]) == {"pty.open": "allow"}
     assert policy.codes() == {code_id: {"files.write": "allow"}}
 
-    guest_client.delete(f"/api/guest/users/{user['id']}/codes/{code_id}")
+    guest_client.delete(f"/api/guest/users/{user['id']}/codes/{entry_id}")
     assert guest_client.delete(f"/api/guest/users/{user['id']}").status_code == 200
     assert policy.user_template(user["id"]) == {}
     assert policy.codes() == {}
@@ -872,7 +881,7 @@ def test_a_disabled_or_revoked_code_loses_its_admin_role(tmp_path: Path) -> None
     """
     store = _store(tmp_path)
     user = store.create_user(name="甲")
-    store.add_code(user.id, CODE_A)
+    entry = store.add_code(user.id, CODE_A)
     store.set_role(user.id, "admin")
     assert store.role_for_code(code_sha256(CODE_A)) == "admin"
 
@@ -881,5 +890,101 @@ def test_a_disabled_or_revoked_code_loses_its_admin_role(tmp_path: Path) -> None
     store.update_user(user.id, enabled=True)
     assert store.role_for_code(code_sha256(CODE_A)) == "admin"
 
-    store.revoke_code(user.id, code_sha256(CODE_A))
+    store.revoke_code(user.id, entry.id)
     assert store.role_for_code(code_sha256(CODE_A)) == "member"
+
+
+# ----------------------------------------------- T871: a digest never leaves
+#
+# A pairing code is 10 Crockford chars = 32^10 ≈ 2^50; `sha256(code)` is the
+# credential, so a digest on the wire is that code after ~15 hours on one 4090.
+# §44.3 says no response body carries one, and this file's roster is the last
+# place it still did (T871). The two tests below are the proof: one pins the
+# *addressing* (a code is named by its stable `id`, never by its digest), the
+# other walks **every** endpoint that answers with a code row and asserts the
+# digest of every live code is absent from the serialized body.
+
+
+def test_revoke_addresses_a_code_by_its_stable_id_not_its_digest(tmp_path: Path) -> None:
+    """`revoke_code` takes `PairingEntry.id`; the digest is not an address.
+
+    The stable id is what a UI row already carries (it is also the message
+    author identity, §44.2), so revoking by it needs no extra concept. A
+    positional index would not do: re-adding a known code moves it to the end
+    of the array, and a stale index would then revoke somebody's other device.
+    """
+    store = _store(tmp_path)
+    user = store.create_user(name="甲")
+    phone = store.add_code(user.id, CODE_A, label="手机")
+    laptop = store.add_code(user.id, CODE_B, label="电脑")
+
+    with pytest.raises(KeyError):
+        store.revoke_code(user.id, code_sha256(CODE_A))  # a digest is not an id
+
+    revoked = store.revoke_code(user.id, phone.id)
+    assert revoked.revoked_at is not None
+    assert store.digests() == [digest_bytes(code_sha256(CODE_B))], "only the named code died"
+    assert store.entry_for(code_sha256(CODE_B)) is not None, "the other device still works"
+
+    # Re-adding a known code keeps its id, so the address a UI holds stays valid
+    # (and the revocation is not undone by the re-add).
+    again = store.add_code(user.id, CODE_A)
+    assert again.id == phone.id
+    assert store.revoke_code(user.id, phone.id).revoked_at == revoked.revoked_at  # idempotent
+    # ... and this is exactly why an index would be unsafe: the re-add re-appended
+    # the row, so position 0 now names the *other* device while the ids are stable.
+    assert [entry.id for entry in store.user(user.id).codes] == [laptop.id, phone.id]
+    store.close()
+
+
+def test_no_guest_endpoint_body_carries_a_code_digest(
+    guest_client: TestClient, guest_app: Any
+) -> None:
+    """Walk every endpoint that returns a code row: no body holds a live digest.
+
+    This is the reverse assertion §44.3 asks for — not "the field is absent from
+    `as_json()`" but "the digest of every code the callers can see does not
+    appear anywhere in the answer", computed from the plaintext codes the test
+    itself supplied. `GET /api/relay/pairings` is in the list because it is the
+    same store behind the same host-only gate.
+    """
+    store = guest_app.state.relay.pairing
+    user = guest_client.post("/api/guest/users", json={"name": "甲"}).json()["user"]
+    added = guest_client.post(f"/api/guest/users/{user['id']}/codes", json={"code": CODE_A})
+    assert added.status_code == 200, added.text
+    second = guest_client.post(f"/api/guest/users/{user['id']}/codes", json={"code": CODE_B})
+    assert second.status_code == 200, second.text
+    entry_id = added.json()["code"]["id"]
+    assert entry_id and "code_id" not in added.json()["code"]
+
+    answers = {
+        "add": added,
+        "add2": second,
+        "roster": guest_client.get("/api/guest/users"),
+        "one_user": guest_client.get(f"/api/guest/users/{user['id']}"),
+        "create": guest_client.post("/api/guest/users", json={"name": "乙"}),
+        "patch": guest_client.patch(f"/api/guest/users/{user['id']}", json={"note": "n"}),
+        "role": guest_client.patch(f"/api/guest/users/{user['id']}/role", json={"role": "member"}),
+        "flat": guest_client.get("/api/guest/codes"),
+        "template": guest_client.get(f"/api/guest/users/{user['id']}/template"),
+        "revoke": guest_client.delete(f"/api/guest/users/{user['id']}/codes/{entry_id}"),
+        "pairings": guest_client.get("/api/relay/pairings"),
+        "rename": guest_client.patch(f"/api/relay/pairings/{entry_id}", json={"label": "手机"}),
+    }
+
+    live = {entry.code_sha256 for entry in store.codes()}
+    assert live, "sanity: there really is a digest a leak could carry"
+
+    for name, answer in answers.items():
+        assert answer.status_code < 400, (name, answer.status_code, answer.text)
+        body = json.dumps(answer.json(), ensure_ascii=False)
+        for digest in live:
+            assert digest not in body, f"{name} answers with a live code digest"
+        lowered = body.lower()
+        for banned in ("code_sha256", "code_id", "sha256", "digest"):
+            assert banned not in lowered, f"{name} names digest material ({banned})"
+
+    # The digest is not an address any more either: a UI that kept one from an
+    # older daemon gets a 404, not a successful revoke of somebody's device.
+    stale = guest_client.delete(f"/api/guest/users/{user['id']}/codes/{code_sha256(CODE_B)}")
+    assert stale.status_code == 404, stale.text

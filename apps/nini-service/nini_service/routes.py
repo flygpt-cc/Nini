@@ -3910,7 +3910,7 @@ async def revoke_pairing(request: Request, pairing_id: str) -> dict[str, Any]:
     if entry is None:
         # Idempotent, and not a 404: "this code is not working" is already true.
         return {"revoked": False, "pairing_id": pairing_id}
-    stored = store.revoke_code(entry.user_id, entry.code_sha256)
+    stored = store.revoke_code(entry.user_id, entry.id)
     users = {user.id: user.name for user in store.users()}
     return {"revoked": True, "pairing": _pairing_row(stored, users)}
 
