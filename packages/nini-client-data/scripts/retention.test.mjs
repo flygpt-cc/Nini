@@ -24,8 +24,10 @@
  *
  * The acceptance lines of the card, in order:
  *
- *   1. 1,000 tombstoned parts → zero after the purge, `loadSession` p95 does not
- *      get slower (numbers printed);
+ *   1. 1,000 tombstoned parts → zero after the purge, and `loadSession` is still
+ *      answered by `(host_id, session_id)` in the index — asserted as a query
+ *      plan, not a stopwatch (T984): a sub-millisecond p95 measures the
+ *      scheduler, a plan measures the read;
  *   2. out of order: a child written before its parent is never deleted by the
  *      purge; the watermark alone cannot delete it; the parent arriving makes it
  *      an ordinary live child;
@@ -78,30 +80,52 @@ test.after(async () => {
   live.clear();
 });
 
-/** Count every statement the storage sends (transactions separately). */
+/**
+ * Count every statement the storage sends (transactions separately), and keep
+ * the statements themselves.
+ *
+ * The replay is what lets a test assert **what the database was asked to do**
+ * instead of how long it took (T984). A query plan and a statement list are the
+ * same on an idle laptop and on a saturated CI runner; the p95 of a 0.9 ms call
+ * is a coin flip between "the work" and "the OS scheduled us away". Recording in
+ * the executor the storage really uses keeps the assertion about the SQL that
+ * ships, not a copy of it kept in the test.
+ */
 function counting(inner) {
   const calls = { sql: 0, txn: 0 };
+  const statements = [];
+  const record = (sql, params) => {
+    statements.push({ sql, params: [...(params ?? [])] });
+  };
   return {
     calls,
+    statements,
     reset: () => {
       calls.sql = 0;
       calls.txn = 0;
     },
+    clearStatements: () => {
+      statements.length = 0;
+    },
     executor: {
       exec: (sql) => {
         calls.sql += 1;
+        record(sql);
         return inner.exec(sql);
       },
       get: (sql, params) => {
         calls.sql += 1;
+        record(sql, params);
         return inner.get(sql, params);
       },
       all: (sql, params) => {
         calls.sql += 1;
+        record(sql, params);
         return inner.all(sql, params);
       },
       run: (sql, params) => {
         calls.sql += 1;
+        record(sql, params);
         return inner.run(sql, params);
       },
       begin: () => {
@@ -176,7 +200,14 @@ async function openStorage({
     onClose: () => driver.close(),
   });
   await storage.open(scope);
-  return { storage: track(storage), calls: counted.calls, reset: counted.reset, driver };
+  return {
+    storage: track(storage),
+    calls: counted.calls,
+    reset: counted.reset,
+    driver,
+    statements: counted.statements,
+    clearStatements: counted.clearStatements,
+  };
 }
 
 /** A `parts` document. `deleted: 1` makes it a tombstone. */
@@ -310,15 +341,49 @@ function scrollAnchor({ session, anchorKey, updated = NOW }) {
   };
 }
 
-const p95 = (samples) => {
-  const sorted = [...samples].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
-};
+/**
+ * The statements behind one `loadSession` call must be answered **by key**.
+ *
+ * Two things a stopwatch cannot tell apart but a plan can (T984):
+ *
+ *   * no statement may `SCAN` a business table (a lost index is a scan on every
+ *     machine, at every clock speed);
+ *   * the transcript read (`parts` / `messages`) must narrow by `session_id`
+ *     **inside the index**. `parts_host_session` is `(host_id, session_id)`, so
+ *     a query that only pinned `host_id` would still show `SEARCH` while reading
+ *     the whole host partition — the exact wrong plan T628 measured at 402 ms
+ *     against 0.5 ms on 120k rows.
+ *
+ * Returns the `parts` plan so the caller can print it as evidence.
+ */
+async function assertReadByKey(driver, statements, label) {
+  let transcriptPlan;
+  for (const { sql, params } of statements) {
+    const plan = await driver.all(`EXPLAIN QUERY PLAN ${sql}`, params);
+    const details = plan.map((row) => String(row.detail));
+    assert.ok(details.length > 0, `${label}: no query plan for ${sql}`);
+    const scans = details.filter((detail) => /\bSCAN\b/.test(detail));
+    assert.equal(
+      scans.length,
+      0,
+      `${label}: a table scan appeared (${scans.join('; ')}) for ${sql}`,
+    );
+    if (/\bFROM (parts|messages)\b/.test(sql)) {
+      assert.ok(
+        details.some((detail) => /session_id=/.test(detail)),
+        `${label}: the transcript read must narrow by session_id inside the index, got: ${details.join(' | ')}`,
+      );
+    }
+    if (/\bFROM parts\b/.test(sql)) transcriptPlan = details.join(' | ');
+  }
+  assert.ok(transcriptPlan !== undefined, `${label}: loadSession never read parts`);
+  return transcriptPlan;
+}
 
 /* ======================================== 1. 1,000 tombstones → zero rows */
 
-test('deleted: 1,000 tombstoned parts are physically gone, and loadSession does not get slower', async () => {
-  const { storage } = await openStorage();
+test('deleted: 1,000 tombstoned parts are physically gone, and loadSession still reads by key', async () => {
+  const { storage, driver, statements, clearStatements } = await openStorage();
   const view = storage.for(HOST);
   const exec = storage.executor;
 
@@ -345,17 +410,31 @@ test('deleted: 1,000 tombstoned parts are physically gone, and loadSession does 
     'the tombstones were indexed (the indexer does not know about tombstones) — the purge must clean that too',
   );
 
-  const measure = async (sessionId) => {
-    const samples = [];
-    for (let i = 0; i < 40; i += 1) {
-      const started = process.hrtime.bigint();
-      await view.loadSession(sessionId);
-      samples.push(Number(process.hrtime.bigint() - started) / 1e6);
-    }
-    return p95(samples);
-  };
-  const liveBefore = await measure('ses_live');
-  const goneBefore = await measure('ses_gone');
+  // What "loadSession does not get slower" can mean without a stopwatch (T984):
+  // the read is `parts` / `messages` by `(host_id, session_id)`, so its cost is
+  // this session's 200 rows, not the 1,000 tombstones sharing the host. Assert
+  // the plan while both are in the table — that is the state a scan would show
+  // up in — and print it, because a plan is the same on an idle laptop and on a
+  // saturated CI runner.
+  clearStatements();
+  const liveBefore = await view.loadSession('ses_live');
+  const beforeStatements = [...statements];
+  assert.equal(liveBefore.parts.length, 200, 'the live session reads its own 200 parts');
+  const beforePlan = await assertReadByKey(driver, beforeStatements, 'with 1,200 rows');
+  console.log(
+    `  [deleted] loadSession('ses_live') with 1,200 rows: ${beforeStatements.length} statements — ${beforePlan}`,
+  );
+
+  // A tombstoned transcript reads as absent **before** the purge as well: the
+  // rows arrive from SQL and are dropped in JS (`matchesQuery` filters
+  // tombstones). Which is why the old `goneAfter <= goneBefore + 1` stopwatch
+  // never compared "the session is gone" — both sides returned `undefined`; it
+  // compared "the table shrank", which the row counts below state exactly.
+  assert.equal(
+    await view.loadSession('ses_gone'),
+    undefined,
+    'a tombstoned transcript reads as absent (deleted rows are filtered in JS, not in SQL)',
+  );
 
   // The second watermark: the local stream has long passed these rows.
   await view.setCursor({ applied_seq: 20_000 });
@@ -382,19 +461,31 @@ test('deleted: 1,000 tombstoned parts are physically gone, and loadSession does 
   assert.equal(stats.purge_lag, 0, 'drained: nothing left for the next run');
 
   // The purge marked both sessions dirty (their ledger rows changed); let the
-  // indexer finish before measuring, or the comparison measures the indexer.
+  // indexer finish before reading, or the read would be racing the indexer.
   await waitIdle(storage);
-  const liveAfter = await measure('ses_live');
-  const goneAfter = await measure('ses_gone');
+  clearStatements();
+  const liveAfter = await view.loadSession('ses_live');
+  const afterStatements = [...statements];
+  assert.equal(liveAfter.parts.length, 200, 'the same 200 parts are still there after the purge');
+  assert.deepEqual(
+    afterStatements.map((statement) => statement.sql),
+    beforeStatements.map((statement) => statement.sql),
+    'one loadSession is the same statements before and after the purge — the purge left no extra hop ' +
+      '(a per-part lookup or an N+1 would change this list)',
+  );
+  const afterPlan = await assertReadByKey(driver, afterStatements, 'with 200 rows');
   console.log(
-    `  [deleted] loadSession p95 live ${liveBefore.toFixed(3)} → ${liveAfter.toFixed(3)} ms, ` +
-      `deleted-session ${goneBefore.toFixed(3)} → ${goneAfter.toFixed(3)} ms`,
+    `  [deleted] loadSession('ses_live') with 200 rows:   ${afterStatements.length} statements — ${afterPlan}`,
   );
-  assert.ok(
-    liveAfter <= liveBefore * 1.5 + 1,
-    `a live session must not get slower (${liveBefore.toFixed(3)} → ${liveAfter.toFixed(3)} ms)`,
+
+  // "The purged session got cheaper, never dearer" is a physical fact, not a
+  // duration: there is nothing left for a read to find.
+  assert.equal(await view.loadSession('ses_gone'), undefined, 'a purged session reads as absent');
+  assert.equal(
+    await countRows(exec, "SELECT count(*) AS n FROM parts WHERE session_id = 'ses_gone'"),
+    0,
+    'not one row of the deleted session survives for a read to touch',
   );
-  assert.ok(goneAfter <= goneBefore + 1, 'the purged session got cheaper, never dearer');
   await storage.close();
 });
 
