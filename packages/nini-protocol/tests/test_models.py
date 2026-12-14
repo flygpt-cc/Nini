@@ -394,6 +394,42 @@ def test_message_parts_round_trip_and_omitted_when_unset() -> None:
     assert restored.parts is not None and restored.parts[1].tool == "bash"
 
 
+def test_message_client_request_id_round_trips_and_is_omitted_when_unset() -> None:
+    """T1229: the retry key that produced a message rides on the read paths only."""
+    bare = Message(id="msg_1", session="ses_1", role="user")
+    assert bare.client_request_id is None
+    assert "client_request_id" not in json.loads(bare.model_dump_json()), (
+        "unset key must not grow a null field on old-shaped messages"
+    )
+
+    keyed = Message(
+        id="msg_2",
+        session="ses_1",
+        role="user",
+        client_request_id="01J9T1229CLIENTREQUESTID",
+        parts=[Part(id="prt_1", message_id="msg_2", type="text", text="hi")],
+    )
+    wire = json.loads(keyed.model_dump_json())
+    assert wire["client_request_id"] == "01J9T1229CLIENTREQUESTID"
+    assert Message.model_validate_json(keyed.model_dump_json()).client_request_id == (
+        "01J9T1229CLIENTREQUESTID"
+    )
+
+    created = Event.make("message.created", {"message": keyed.model_dump(mode="json")}, "ses_1")
+    payload = created.payload()
+    assert isinstance(payload, MessageCreatedData)
+    assert payload.message.client_request_id == "01J9T1229CLIENTREQUESTID"
+
+    snapshot = SessionSnapshot(
+        session=Session(id="ses_1"),
+        messages=[keyed, Message(id="msg_3", session="ses_1", role="assistant")],
+        last_seq=2,
+    )
+    snapshot_wire = json.loads(snapshot.model_dump_json())
+    assert snapshot_wire["messages"][0]["client_request_id"] == "01J9T1229CLIENTREQUESTID"
+    assert "client_request_id" not in snapshot_wire["messages"][1]
+
+
 def test_message_parts_inside_event_payload() -> None:
     """`session.created` / `message.created` can carry parts without breaking typing."""
     message = Message(

@@ -762,7 +762,7 @@ class MemoryRuntime:
                         f"client_request_id {key!r} was already used for a different prompt",
                     )
                 return claim["message_id"]  # type: ignore[no-any-return]
-        message = await self._persist_user_message(session_id, text, attachments)
+        message = await self._persist_user_message(session_id, text, attachments, key)
         if key:
             self._prompt_keys[(session_id, key)] = {
                 "message_id": message.id,
@@ -791,7 +791,7 @@ class MemoryRuntime:
                         f"client_request_id {key!r} was already used for a different prompt",
                     )
                 return claim["message_id"]  # type: ignore[no-any-return]
-        message = await self._persist_user_message(session_id, text, attachments)
+        message = await self._persist_user_message(session_id, text, attachments, key)
         if key:
             self._prompt_keys[(session_id, key)] = {
                 "message_id": message.id,
@@ -819,9 +819,18 @@ class MemoryRuntime:
         return message.id
 
     async def _persist_user_message(
-        self, session_id: str, text: str, attachments: list[dict[str, Any]] | None
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None,
+        client_request_id: str | None = None,
     ) -> Message:
-        message = Message(id=_new_id("msg"), session=session_id, role="user")
+        message = Message(
+            id=_new_id("msg"),
+            session=session_id,
+            role="user",
+            client_request_id=client_request_id or None,
+        )
         message.parts.append(Part(id=_new_id("prt"), message_id=message.id, type="text", text=text))
         for item in attachments or []:
             message.parts.append(
@@ -1027,7 +1036,10 @@ class MemoryRuntime:
                 except LookupError:
                     return
                 message = await self._persist_user_message(
-                    session_id, item["text"], item["attachments"]
+                    session_id,
+                    item["text"],
+                    item["attachments"],
+                    item.get("client_request_id"),
                 )
                 if item.get("client_request_id"):
                     self._prompt_keys[(session_id, item["client_request_id"])] = {

@@ -2251,6 +2251,21 @@ class RuntimeBase:
         rows = await self.store.list_messages(session_id, limit)
         return await self._rows_with_parts(session_id, rows)
 
+    async def _client_request_ids(
+        self, session_id: str, message_ids: Sequence[str]
+    ) -> dict[str, str]:
+        """Read the existing prompt-key ledger backwards (T1229, read-only).
+
+        The claim table stays the single source of truth for idempotency; this
+        only answers ``message_id -> key`` so the read paths can expose the key
+        the prompt was sent with. A runtime/store that predates the lookup
+        simply answers ``{}`` (old messages read as no key).
+        """
+        reader = getattr(self.store, "prompt_keys_for_messages", None)
+        if not callable(reader) or not message_ids:
+            return {}
+        return await reader(session_id, message_ids)
+
     async def _rows_with_parts(self, session_id: str, rows: list[dict[str, Any]]) -> list[Any]:
         grouped: dict[str, list[dict[str, Any]]] = {}
         # Only the parts of the messages on this page are needed; reading every
@@ -2268,9 +2283,16 @@ class RuntimeBase:
         authors = await self.store.message_authors(
             session_id, message_ids=[row["id"] for row in rows]
         )
+        # T1229: same read-side join for the prompt key (no new column; the
+        # existing `prompt_keys` ledger is read backwards).
+        client_ids = await self._client_request_ids(session_id, [row["id"] for row in rows])
         return [
             build_message(
-                {**row, "author": authors.get(row["id"]) or {"kind": "unknown"}},
+                {
+                    **row,
+                    "author": authors.get(row["id"]) or {"kind": "unknown"},
+                    "client_request_id": client_ids.get(row["id"]),
+                },
                 parts=[_json(build_part(part)) for part in grouped.get(row["id"], [])],
             )
             for row in rows
@@ -2757,6 +2779,11 @@ class RuntimeBase:
                 message_id, session_id, at=message["created_at"], **fields
             )
             message["author"] = author_view(fields)
+        # T1229: the prompt key was claimed before this insert, so the event can
+        # carry it immediately (read back from the same ledger the reads join).
+        client_ids = await self._client_request_ids(session_id, [message_id])
+        if client_ids.get(message_id):
+            message["client_request_id"] = client_ids[message_id]
         await self.bus.publish(
             "message.created",
             session_id,

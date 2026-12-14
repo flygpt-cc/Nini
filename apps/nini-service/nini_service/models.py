@@ -88,6 +88,11 @@ class Message(BaseModel):
     # runtime's rows, and a field missing here is silently dropped on the way out
     # (the same trap `data` documents above).
     author: MessageAuthor = Field(default_factory=MessageAuthor)
+    # Additive (T1229): the prompt's client-generated retry key. Read-side only
+    # (resolved from the runtime's idempotency ledger); omitted when unknown so
+    # old messages keep their pre-T1229 wire shape. The field must be declared
+    # here or `Message.model_validate` in the snapshot route drops it.
+    client_request_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_serializer("created_at")
     def _ts(self, value: datetime) -> str:
