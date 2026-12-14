@@ -183,9 +183,45 @@ async def test_timeout_returns_unanswered_and_never_denies(tmp_path):
     assert result.meta["reason"] == "timeout"
     assert result.meta["answers"] == [[]]
     assert '"Which file should I edit?"="Unanswered"' in result.output
+    assert "(timeout)" not in result.output
+    assert "Unanswered (no channel)" not in result.output
     assert persisted and persisted[-1][2:] == ("system", "timeout", "expired")
     assert published[-1][1]["reason"] == "timeout"
     assert manager.pending_count == 0
+
+
+async def test_only_no_channel_reason_reaches_the_model_text(tmp_path):
+    """T888 option A: only ``no_channel`` is whitelisted; declined/timeout stay plain.
+
+    A declined submission (empty answers, no reason) and a non-whitelisted
+    reason passed to the manager must not gain a suffix or a meta.reason; only
+    ``no_channel`` renders ``Unanswered (no channel)`` + ``meta.reason``.
+    """
+    manager = QuestionManager()
+    tool = QuestionTool()
+
+    async def ask_then_resolve(*, answers, reason: str | None = None, by: str = "cli"):
+        task = asyncio.create_task(tool.run({"questions": QUESTIONS}, _ctx(tmp_path, manager)))
+        await wait_until(lambda: manager.pending_count == 1)
+        request_id = manager.pending_ids[0]
+        assert manager.resolve(request_id, answers, by=by, reason=reason) is True
+        return await asyncio.wait_for(task, timeout=5)
+
+    declined = await ask_then_resolve(answers=[[]], by="web")
+    assert declined.meta["reason"] is None
+    assert '"Which file should I edit?"="Unanswered"' in declined.output
+    assert "(no channel)" not in declined.output
+
+    forged = await ask_then_resolve(answers=[[]], reason="timeout", by="web")
+    assert forged.meta["reason"] is None
+    assert "Unanswered (no channel)" not in forged.output
+    assert "(timeout)" not in forged.output
+
+    no_channel = await ask_then_resolve(answers=[[]], reason="no_channel", by="cli")
+    assert no_channel.meta["reason"] == "no_channel"
+    assert '"Which file should I edit?"="Unanswered (no channel)"' in no_channel.output
+    assert "declined" not in no_channel.output
+    assert "(timeout)" not in no_channel.output
 
 
 async def test_runtime_timeout_closes_the_row_and_the_turn_continues(tmp_path):

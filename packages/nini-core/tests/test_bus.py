@@ -789,6 +789,88 @@ async def test_replay_of_5000_events_does_not_block_a_publish(tmp_path):
         await store.close()
 
 
+async def test_publish_inside_a_write_transaction_raises_and_announces_nothing(tmp_path):
+    """T1020: publish inside ``_write_transaction()`` must not run (or wait) silently.
+
+    On a ``:memory:`` store ``append_event`` shares the transaction's connection,
+    so a rollback would delete an event already offered to subscribers. On a
+    file-backed store the two connections are separate — SQLite's write lock
+    blocks the event INSERT until the transaction ends (measured: the old code
+    waited ~67 s and raised ``StoreBusy``), and the event would still outlive a
+    rollback. The guard turns both shapes into a loud ``RuntimeError`` with no
+    row, no seq advance and no frame.
+    """
+    store, bus = await open_bus(tmp_path)
+    subscription = bus.subscribe()
+    try:
+        with pytest.raises(RuntimeError, match="transaction"):
+            async with store._write_transaction():
+                await bus.publish("in.tx", None, {"n": 1})
+        assert store.in_transaction is False
+        assert bus.latest_seq == 0
+        assert await store.max_seq() == 0
+
+        # The bus keeps working once the transaction is closed, and nothing
+        # stale is sitting in the subscriber's queue.
+        assert await bus.publish("after", None, {"n": 2}) == 1
+        first = await asyncio.wait_for(subscription.__anext__(), timeout=10.0)
+        assert (event_seq(first), event_type(first)) == (1, "after")
+        assert await store.max_seq() == 1
+    finally:
+        await subscription.aclose()
+        await store.close()
+
+
+async def test_publish_inside_a_shared_connection_transaction_raises(tmp_path):
+    """T1020: a ``BEGIN`` on the shared connection (where events are written) is refused."""
+    store, bus = await open_bus(tmp_path)
+    try:
+        await store.db.execute("BEGIN IMMEDIATE")
+        try:
+            with pytest.raises(RuntimeError, match="transaction"):
+                await bus.publish("in.tx", None, {})
+        finally:
+            await store.db.execute("ROLLBACK")
+        assert store.in_transaction is False
+        assert bus.latest_seq == 0
+        assert await store.max_seq() == 0
+        assert await bus.publish("after", None, {}) == 1
+    finally:
+        await store.close()
+
+
+async def test_in_transaction_is_task_local(tmp_path):
+    """The guard is task-local: another coroutine's ``_write_transaction`` is not "ours".
+
+    SQLite still serialises the actual write (a concurrent publish waits on the
+    busy window instead of failing the guard), but only the task inside the
+    transaction reports ``in_transaction`` — so a future publish from an
+    unrelated coroutine is not refused as a false positive.
+    """
+    store, bus = await open_bus(tmp_path)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    seen: dict[str, bool] = {}
+
+    async def writer() -> None:
+        async with store._write_transaction():
+            seen["writer"] = store.in_transaction
+            entered.set()
+            await release.wait()
+        seen["after"] = store.in_transaction
+
+    task = asyncio.create_task(writer())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=10.0)
+        seen["main"] = store.in_transaction
+    finally:
+        release.set()
+        await task
+        await store.close()
+    assert seen == {"writer": True, "after": False, "main": False}
+    assert bus.latest_seq == 0
+
+
 async def test_open_stream_still_resyncs_when_the_backlog_exceeds_the_limit(tmp_path):
     """Over-limit backlog ⇒ one ``resync.required`` (watermark as ``latest``).
 

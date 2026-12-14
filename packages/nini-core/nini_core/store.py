@@ -930,6 +930,17 @@ _write_budget: contextvars.ContextVar[BusyWriteBudget] = contextvars.ContextVar(
     "nini_write_budget", default=TURN_WRITE_BUDGET
 )
 
+#: True while the current task (or a child task it spawned) is inside
+#: ``SqliteStore._write_transaction()``. ``EventBus.publish`` consults this via
+#: :attr:`SqliteStore.in_transaction` so a publish inside a transaction cannot
+#: silently broadcast first and roll back afterwards (T1020). It is task-local
+#: on purpose: a *concurrent* publish from another coroutine while a console /
+#: import transaction is open on the dedicated connection is normal and safe
+#: (that writer writes on `_tx_conn`, the event on the shared `_db`).
+_in_write_transaction: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "nini_in_write_transaction", default=False
+)
+
 
 def current_write_budget() -> BusyWriteBudget:
     """The budget a write in this context gets (see :func:`write_budget_scope`)."""
@@ -2379,6 +2390,26 @@ class SqliteStore:
         if self._db is None:
             raise RuntimeError("SqliteStore.open() has not been called")
         return self._db
+
+    @property
+    def in_transaction(self) -> bool:
+        """Whether this task is inside a write transaction on this store.
+
+        True in two cases, both of which make ``EventBus.publish`` unsafe
+        (T1020): the shared connection (the one ``append_event`` writes on) has
+        a transaction open — e.g. a direct ``BEGIN`` or the ``:memory:``
+        ``_write_transaction`` path, which reuses it — or the current task is
+        inside ``_write_transaction()``. Publishing there would announce an
+        event before the surrounding transaction commits, so a rollback leaves
+        subscribers holding a state that never landed.
+
+        The dedicated ``_tx_conn`` / ``_bigram_conn`` opened by *another*
+        coroutine are deliberately not consulted: those are separate
+        connections and concurrent publishing on ``_db`` is normal.
+        """
+        if _in_write_transaction.get():
+            return True
+        return bool(self._db is not None and self._db.in_transaction)
 
     async def _write(
         self,
@@ -4701,6 +4732,7 @@ class SqliteStore:
         """One `BEGIN IMMEDIATE … COMMIT` that no other coroutine can join."""
         connection = await self._transaction_connection()
         async with self._tx_lock:
+            token = _in_write_transaction.set(True)
             try:
                 await self._begin_transaction(connection)
                 yield connection
@@ -4708,6 +4740,8 @@ class SqliteStore:
             except BaseException:
                 await self._rollback(connection)
                 raise
+            finally:
+                _in_write_transaction.reset(token)
 
     async def _begin_transaction(self, connection: aiosqlite.Connection) -> None:
         try:

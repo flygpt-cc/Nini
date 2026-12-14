@@ -1993,6 +1993,11 @@ Request = {
 
 #### 两种未知 id：回答是「点名」，收口是「扫尾」
 
+**唯一权威（T902）**：本小节是「未知 id 语义」的单一真源。§40.5、
+`runtime.py` 的 `resolve_question` docstring 与 `test_question_per_card.py`
+的对应测试 docstring 只保留指针 + 一句话结论；改动本小节必须同步检查这些引用
+（防漂移测试：`packages/nini-core/tests/test_question_contract_refs.py`）。
+
 `resolve`（本节 `POST /api/questions/{id}`）与 `expire`（§40.5
 `expire_question(request_id, reason=…)`）对未知 id 的语义**故意不同**，不是历史遗留：
 
@@ -2030,9 +2035,11 @@ Request = {
 - **客户端自己就没有通道**（非 tty 的 `nini run`、`--yes`、CI、管道输入）：这种会话
   有客户端、**照常落 pending 行**（不属于上面两种「引擎判定无人可答」），由提交方在
   `POST /api/questions/{id}` 时声明 `reason="no_channel"`（§40.4）。服务端据此记
-  `expired` + `reason="no_channel"`，事件同口径；工具侧拿到的仍是 `Unanswered`
-  （`meta.reason=null`，引擎没把自己判定为无人可答），要不要把客户端的声明透给模型是
-  后续增量，不影响行与事件这两处口径。
+  `expired` + `reason="no_channel"`，事件同口径。**T888**：客户端声明的 `no_channel`
+  是**环境事实**（没人可问，不是谁选了啥），所以它是唯一白名单进工具返回的 reason：
+  `meta.reason="no_channel"`，未答题渲染为 `Unanswered (no channel)`（§40.6）；
+  其它客户端声明值在 §40.4 就 400 `bad_reason`，`declined`（正常 resolved 空答案）/
+  `timeout` 等不因这条路径进入文本白名单。
 - **收口粒度是「一张卡」，不是「一个会话」**（T814）：一张卡超时或被关掉，**只关它
   自己**。引擎的 `expire_question(request_id, reason=…)` 只把这一行写成 `expired`、
   只发一条带该 `reason` 的 `question.resolved`、只唤醒这一个等待中的工具调用；同一会话
@@ -2042,8 +2049,9 @@ Request = {
   /api/questions/{id}` 的未知 id 仍按 §40.4 回 `404 code=unknown_question`：那是回答
   一张不存在的卡，与「已经关掉的卡再关一次」不是一回事（机制理由见 §40.4「两种未知
   id：回答是「点名」，收口是「扫尾」」）。
-  `reason` 只落在行与事件里，**不进模型上下文**（工具返回仍是 `Unanswered`；客户端
-  声明的 `no_channel` 仍按上一条给模型 `meta.reason=null`）。
+  `reason` 只落在行与事件里，**只在 T888 白名单下进模型上下文**：唯一例外是
+  `no_channel`（§40.6，环境事实不是决策内容，客户端声明的也按上一条给模型
+  `meta.reason="no_channel"` + `Unanswered (no channel)`）；其它 reason 仍不进。
 
 ### 40.6 工具返回（给模型看）
 
@@ -2054,8 +2062,11 @@ output = User has answered your questions: "<q1>"="<a1, a2>", "<q2>"="Unanswered
 meta   = { "answers": string[][], "reason": null | "timeout" | "no_channel" | "loop" | "aborted" }
 ```
 
-未回答的那题写 `"Unanswered"`，`meta.reason` 写明原因（`restart` 只出现在事件里，
-不会出现在工具返回，因为重启后没有在等的工具调用）。
+未回答的那题写 `"Unanswered"`；当 `meta.reason="no_channel"` 时改写为
+`"Unanswered (no channel)"`（T888 的唯一白名单：环境事实，不是决策内容；引擎自己
+判定无人可答与客户端声明 `no_channel` 走同一形状）。其它 reason（`timeout` / `loop` /
+`aborted` / `null`）仍只写 `"Unanswered"`，`declined` 也不出现。`meta.reason` 写明
+原因（`restart` 只出现在事件里，不会出现在工具返回，因为重启后没有在等的工具调用）。
 
 ### 40.7 能力位
 

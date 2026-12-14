@@ -9,9 +9,12 @@ necessarily meant closing its neighbours. These tests pin the opposite:
   pending, with its waiter still alive and its row untouched;
 * a per-card close is idempotent and reports what the stored row actually says
   (``resolved`` vs ``expired`` vs "no such card"), instead of raising;
-* ``reason`` is an event/ledger fact only: it must never appear in a provider
-  request body, a stored message, a tool output or the system prompt (§40.5:
-  a client-declared ``no_channel`` reaches the model as ``meta.reason=None``).
+* ``reason`` is an event/ledger fact only, **except T888's single whitelist**:
+  a client-declared ``no_channel`` is an environment fact ("nobody was
+  asked"), so it reaches the model as ``meta.reason="no_channel"`` and
+  ``Unanswered (no channel)``. Every other reason (declined / timeout /
+  aborted / loop) still never appears in a provider request body, a stored
+  message, a tool output or the system prompt (contract §40.5/§40.6).
 """
 
 from __future__ import annotations
@@ -208,19 +211,10 @@ async def test_expire_question_is_idempotent_and_reports_the_stored_state(tmp_pa
 
 
 async def test_unknown_id_is_404_for_resolve_and_an_outcome_for_expire(tmp_path):
-    """The two unknown-id answers are **deliberately** different (contract §40.4).
+    """Unknown id: resolve raises ``404 unknown_question``; expire reports ``known=False``.
 
-    ``resolve_question`` *names* one card — the id is picked from the list or
-    typed by the caller — so a mistyped id must fail loudly as the documented
-    ``404 unknown_question`` instead of reading back as a ``200 resolved`` row
-    whose wake never comes. Its idempotent sibling :meth:`expire_question` is a
-    *sweep* (timeout / abort / restart) that runs when the card may already be
-    closed by another path, so it never raises: the same unknown id comes back as
-    ``applied=False`` / ``known=False``.
-
-    This test is the executable half of §40.4 「两种未知 id」. Do not "unify" it
-    into a 200 for resolve (that hides a typo) or into a raise for expire (that
-    breaks a teardown); both changes would contradict that paragraph.
+    Single source of truth: ``docs/protocol/contract-v1.md`` §40.4「两种未知 id」
+    — change that section whenever this test's citation or expectation changes.
     """
     runtime = SqliteRuntime(
         tmp_path / "nini.db", workspace=tmp_path / "ws", provider=EchoProvider([])
@@ -293,17 +287,22 @@ async def test_client_reason_must_be_no_channel(tmp_path):
         assert closed["answers"] == [[]]
         outcome = await asyncio.wait_for(task_a, timeout=5)
         assert outcome.answers == [[]]
-        # §40.5: a client-declared `no_channel` is a client fact; the model is
-        # told `Unanswered` with no reason of its own.
-        assert outcome.reason is None
+        # T888/§40.5: a client-declared `no_channel` is an environment fact,
+        # the single whitelisted reason the model may read.
+        assert outcome.reason == "no_channel"
         # The sibling card is untouched by A's closure.
         assert [item["id"] for item in await runtime.list_questions(session)] == [card_b]
     finally:
         await runtime.stop()
 
 
-async def test_reason_never_reaches_the_model_context(tmp_path):
-    """``reason`` lives in the event + the row; the model never reads it."""
+async def test_client_no_channel_reaches_the_model_only_as_the_whitelisted_fact(tmp_path):
+    """T888 option A: ``no_channel`` is the only reason the model may read.
+
+    Row + event keep the ledger fact; the model-facing tool result renders it as
+    ``Unanswered (no channel)``; the provider request body carries that phrase.
+    Declined (empty answer, no reason) and timeout never get a suffix.
+    """
     provider = EchoProvider(
         [
             tool_turn(call("question", {"questions": QUESTIONS}, id="call_q1"), text="asking"),
@@ -326,27 +325,39 @@ async def test_reason_never_reaches_the_model_context(tmp_path):
         assert [item["reason"] for item in resolved] == ["no_channel"]
         assert (await runtime.store.get_question(card))["reason"] == "no_channel"
 
-        # 2. the tool result the model saw says Unanswered, never `no_channel`.
+        # 2. the tool result the model saw renders the environment fact, and
+        #    nothing else (no declined/timeout suffix).
         results = [
             event_data(event)
             for event in await runtime.replay(0)
             if event_type(event) == "tool.result"
         ]
-        assert results and "Unanswered" in results[-1]["output"]
-        assert "no_channel" not in results[-1]["output"]
+        assert results and "Unanswered (no channel)" in results[-1]["output"]
+        assert "(timeout)" not in results[-1]["output"]
+        assert "declined" not in results[-1]["output"]
 
-        # 3. not in any provider request body (this covers the system prompt,
-        #    the conversation, and the tool result the model is fed).
+        # 3. the provider request body (system prompt, conversation, tool
+        #    result) carries the whitelisted phrase; the enum spelling never
+        #    leaks onto the wire.
         assert provider.calls, "the provider was never called"
         for messages in provider.calls:
-            assert "no_channel" not in json.dumps(messages, ensure_ascii=False)
+            body = json.dumps(messages, ensure_ascii=False)
+            assert "no_channel" not in body
             system = next((m for m in messages if m.get("role") == "system"), {})
             assert "no_channel" not in str(system.get("content") or "")
+            assert "Unanswered (no channel)" not in str(system.get("content") or "")
+        body = json.dumps(provider.calls, ensure_ascii=False)
+        assert "Unanswered (no channel)" in body
+        assert "Unanswered (timeout)" not in body
+        assert "(declined)" not in body
 
-        # 4. not in any stored message or part either (a replay must not leak it).
+        # 4. stored messages/parts carry the same model-facing text (a replay
+        #    renders it identically), never the enum spelling.
         for message in await runtime.store.list_messages(session.id, limit=1000):
             assert "no_channel" not in json.dumps(message, ensure_ascii=False, default=str)
         for part in await runtime.store.list_parts_for_session(session.id):
             assert "no_channel" not in json.dumps(part, ensure_ascii=False, default=str)
+        parts = await runtime.store.list_parts_for_session(session.id)
+        assert "Unanswered (no channel)" in json.dumps(parts, ensure_ascii=False, default=str)
     finally:
         await runtime.stop()

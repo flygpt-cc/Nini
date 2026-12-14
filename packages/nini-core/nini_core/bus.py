@@ -10,12 +10,21 @@ Guarantees
   its ``INSERT`` in aiosqlite's worker thread and a cancel can land with the row
   already committed. "Row exists" and "counter advanced" hold together or the
   failure path repairs them explicitly; neither is inferred from the cancel.
-* **A durable event is always announced**: cancellation is honoured only *up to*
-  the write. Once the row exists, the counter advances and every subscriber is
-  offered the frame **before** the `CancelledError` is re-raised, so
-  "row landed" ⇒ "delivered at least once" (mirrors the `_settle.py` rule: the
-  row decides, not the caller's intent). Aborting a turn can therefore cancel
-  the turn without silently dropping the event it was publishing.
+* **A durable event is always offered to every subscriber queue**: cancellation
+  is honoured only *up to* the write. Once the row exists, the counter advances
+  and every subscriber is offered the frame **before** the `CancelledError` is
+  re-raised (mirrors the `_settle.py` rule: the row decides, not the caller's
+  intent).
+  "At least once" ends at the subscriber's **bounded queue**, not at the
+  socket: a full queue drops the backlog and replaces it with one
+  ``resync.required`` frame, which the client repairs by replay (T1020 — this
+  is the design, not a bug in `_announce`). Aborting a turn can therefore
+  cancel the turn without silently dropping the event it was publishing.
+* **`publish()` refuses to run inside a store transaction**: if the store
+  reports ``in_transaction`` (shared connection open transaction, or this task
+  inside ``_write_transaction()``), `publish` raises :class:`RuntimeError`
+  before writing or announcing (T1020). Otherwise a broadcast could outlive a
+  rollback — subscribers would see an event whose state never committed.
 * **Restart continues the sequence**: `start()` seeds the counter from
   `store.max_seq()`.
 * **Slow subscribers never block publishing**: each subscriber gets a bounded
@@ -52,6 +61,19 @@ _CLOSED = object()
 _REPLAY_PAGE = 512
 
 
+def _store_in_transaction(store: Store | None) -> bool:
+    """Does *store* report an open write transaction? (T1020)
+
+    ``SqliteStore.in_transaction`` covers both the shared connection (where
+    ``append_event`` writes) and the task-local ``_write_transaction()`` scope.
+    Fake stores in tests may not expose the property at all — that is "no".
+    """
+    if store is None:
+        return False
+    probe = getattr(store, "in_transaction", False)
+    return bool(probe() if callable(probe) else probe)
+
+
 class _Subscriber:
     __slots__ = ("queue", "last_seq", "dropped", "overflow")
 
@@ -62,6 +84,13 @@ class _Subscriber:
         self.overflow = False
 
     def offer(self, event: WireEvent) -> None:
+        """Queue *event*; overflow drops the backlog for one ``resync.required``.
+
+        T1020: "delivered at least once" ends at this bounded queue, not at the
+        socket. A full queue means the consumer is too slow, so the backlog is
+        dropped and a resync marker is queued instead — the client re-fetches
+        the world. That is the design; do not "fix" it by blocking `publish`.
+        """
         try:
             self.queue.put_nowait(event)
         except asyncio.QueueFull:
@@ -198,9 +227,20 @@ class EventBus:
         *,
         v: int | None = None,
     ) -> int:
-        """Persist + broadcast one event. Returns the assigned ``seq``."""
+        """Persist + broadcast one event. Returns the assigned ``seq``.
+
+        Raises :class:`RuntimeError` if the store is currently inside a write
+        transaction (T1020): a frame announced before the transaction commits
+        can outlive its rollback, so publishing there is refused before
+        anything is written or offered to subscribers.
+        """
         if self._closed:
             raise RuntimeError("EventBus has been stopped")
+        if _store_in_transaction(self._store):
+            raise RuntimeError(
+                "EventBus.publish must not be called inside a store transaction "
+                "(a broadcast would outlive a rollback)"
+            )
         async with self._lock:
             seq = self._seq + 1
             event = make_event(
