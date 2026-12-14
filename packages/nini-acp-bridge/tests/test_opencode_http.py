@@ -428,3 +428,175 @@ def test_resolving_an_unknown_ask_does_not_publish_a_resolution() -> None:
     adapter.emit = fake_emit  # type: ignore[method-assign]
     assert asyncio.run(adapter.resolve_permission("perm_missing", "allow")) == {"ok": False}
     assert events == []
+
+
+# ------------------------------------------------- turn attribution (T1224)
+#: The identity shapes the daemon puts on `prompt` (T816/T847 wire shape).
+GUEST_A = {"kind": "guest", "id": "pair-a", "label": "甲"}
+GUEST_B = {"kind": "guest", "id": "pair-b", "label": "乙"}
+HOST = {"kind": "host"}
+
+
+class _Stub:
+    """An adapter whose HTTP and emit hooks are recorded in memory."""
+
+    def __init__(self) -> None:
+        self.adapter = OpenCodeHttpAdapter(Service("http://x", "p"))
+        self.calls: list[tuple[str, str, Any]] = []
+        self.events: list[tuple[str, str | None, Any]] = []
+        self._seq = 0
+
+    async def request(self, method: str, path: str, body: Any = None) -> Any:
+        self.calls.append((method, path, body))
+        if path.endswith("/prompt"):
+            self._seq += 1
+            return {"data": {"id": f"msg_{self._seq}"}}
+        return {"ok": True}
+
+    async def emit(self, type_: str, session: str | None = None, data: Any = None) -> int:
+        self.events.append((type_, session, data))
+        return len(self.events)
+
+
+def _stub(monkeypatch: Any) -> _Stub:
+    """A `_Stub` wired in, with the sqlite reverse-follower read off."""
+    import nini_acp_bridge.opencode_http as module
+
+    monkeypatch.setattr(module, "latest_user_message", lambda *_a, **_k: None)
+    stub = _Stub()
+    stub.adapter._request = stub.request  # type: ignore[method-assign]
+    stub.adapter.emit = stub.emit  # type: ignore[method-assign]
+    return stub
+
+
+def _asks(stub: _Stub) -> list[dict[str, Any]]:
+    return [data["request"] for kind, _, data in stub.events if kind == "permission.requested"]
+
+
+def _event(kind: str, session: str = "ses_1") -> dict[str, Any]:
+    return {"type": kind, "data": {"sessionID": session}}
+
+
+def _ask(request_id: str) -> dict[str, Any]:
+    return {**ASK, "id": request_id}
+
+
+def test_the_handshake_declares_prompt_author() -> None:
+    """T1224: the kwarg *is* the declaration the daemon gates on.
+
+    `AdapterServer.capabilities_for_wire` derives `prompt.author` from
+    `declares(prompt, "author")`; without it `RemoteRuntime.prompt` drops the
+    identity and no ask can ever be attributed.
+    """
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"))
+    assert adapter.capabilities_for_wire().get("prompt.author") is True
+
+
+def test_an_ask_echoes_the_author_of_the_turn_that_caused_it(monkeypatch: Any) -> None:
+    """T1224: `prompt.author` → the turn → the ask (contract §25).
+
+    The adapter is a courier, not a judge: it adds no `host_only` / `decision`
+    of its own — `nini_service.approvals` reads the identity.
+    """
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.prompt("ses_1", "写个文件", author=GUEST_A))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    request = _asks(stub)[0]
+    assert request["author"] == GUEST_A, request
+    assert "host_only" not in request and "decision" not in request
+
+
+def test_a_host_initiated_turn_is_echoed_verbatim(monkeypatch: Any) -> None:
+    """T1028's other half: the host's own ask names the host, not "nobody".
+
+    `host_only_for_request` returns `None` for an attributed non-guest initiator
+    (`approvals.py`, T1028/T1109), so a visitor granted `permissions.approve` may
+    settle it — the distinction T1210's fail-closed default had lost.
+    """
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.prompt("ses_1", "写个文件", author=HOST))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    request = _asks(stub)[0]
+    assert request["author"] == {"kind": "host"}, request
+    assert "host_only" not in request
+
+
+def test_a_prompt_without_an_author_leaves_the_ask_unattributed(monkeypatch: Any) -> None:
+    """T1109's fallback, kept: a prompt nobody attributed says nothing."""
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.prompt("ses_1", "写个文件"))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    assert "author" not in _asks(stub)[0]
+
+
+def test_a_finished_guest_turn_does_not_lend_its_author_to_the_next_ask(
+    monkeypatch: Any,
+) -> None:
+    """T1224: the author dies with the turn it opened.
+
+    Two shapes of the next ask: one arriving after the turn ended (nothing owed)
+    and one from the TUI's next turn (never attributed at all). Neither may carry
+    the finished visitor's identity — that would make a TUI ask host-only or,
+    worse, make it look like the visitor's own ask.
+    """
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.prompt("ses_1", "写个文件", author=GUEST_A))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    assert _asks(stub)[0]["author"] == GUEST_A
+
+    asyncio.run(stub.adapter.on_event(_event("session.execution.succeeded")))
+
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_2")))
+    assert "author" not in _asks(stub)[1]
+
+    asyncio.run(stub.adapter.on_event(_event("session.execution.started")))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_3")))
+    assert "author" not in _asks(stub)[2]
+
+
+def test_a_new_unattributed_prompt_does_not_inherit_the_previous_author(
+    monkeypatch: Any,
+) -> None:
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.prompt("ses_1", "写个文件", author=GUEST_A))
+    asyncio.run(stub.adapter.on_event(_event("session.idle")))
+    asyncio.run(stub.adapter.prompt("ses_1", "再来一个"))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    assert "author" not in _asks(stub)[0]
+
+
+def test_queued_prompts_keep_their_own_authors_in_order(monkeypatch: Any) -> None:
+    """A second prompt queued behind a running turn opens its own turn later."""
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.prompt("ses_1", "访客的问题", author=GUEST_A))
+    asyncio.run(stub.adapter.prompt("ses_1", "主人的问题", author=HOST))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    assert _asks(stub)[0]["author"] == GUEST_A
+
+    asyncio.run(stub.adapter.on_event(_event("session.idle")))
+    asyncio.run(stub.adapter.on_event(_event("session.execution.started")))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_2")))
+    assert _asks(stub)[1]["author"] == HOST
+
+    # …and a repeated terminal frame never pops a second time
+    asyncio.run(stub.adapter.on_event(_event("session.execution.succeeded")))
+    asyncio.run(stub.adapter.on_event(_event("session.idle")))
+    asyncio.run(stub.adapter.on_event(_event("session.execution.started")))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_3")))
+    assert "author" not in _asks(stub)[2]
+
+
+def test_a_tui_turn_keeps_its_ask_unattributed_while_a_prompt_is_queued(
+    monkeypatch: Any,
+) -> None:
+    """The TUI's running turn owns its asks; a queued prompt's author is not it."""
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter.on_event(_event("session.execution.started")))
+    asyncio.run(stub.adapter.prompt("ses_1", "排队的问题", author=HOST))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_tui")))
+    assert "author" not in _asks(stub)[0]
+
+    asyncio.run(stub.adapter.on_event(_event("session.execution.succeeded")))
+    asyncio.run(stub.adapter.on_event(_event("session.execution.started")))
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_nini")))
+    assert _asks(stub)[1]["author"] == HOST
