@@ -13,7 +13,7 @@
 # for completion" (test 6) is rewritten to assert the opposite.
 #
 # Usage: ./selftest.sh      (builds ocr + fixture first)
-set -uo pipefail
+set -euo pipefail
 cd "$(dirname "$0")"
 
 PASS=0; FAIL=0; TMP="$(mktemp -d)"
@@ -53,10 +53,13 @@ if [ "$R1" = "$R2" ]; then ok "identical output across runs"; else bad "OCR jitt
 run() { # run <name> <timeout> <steps> [extra drive.py args...] ; echoes exit code
   local name=$1 tmo=$2 steps=$3; shift 3
   rm -f "$TMP/c-$name.txt"
+  local rc=0
+  # drive.py is expected to exit non-zero for the failure-path cases (18/2);
+  # capture it explicitly instead of letting -e abort the test runner.
   python3 drive.py --prompt "只回复 ok" --timeout "$tmo" --interval 0.4 "$@" \
     --screenshot-source "python3 $PWD/fake_screen.py --counter $TMP/c-$name.txt --steps $steps --out {out}" \
-    --json-out "$TMP/$name.json" >/dev/null 2>&1
-  echo $?
+    --json-out "$TMP/$name.json" >/dev/null 2>&1 || rc=$?
+  echo "$rc"
 }
 
 echo "== 4. a static screen with no reply must NOT be reported as success =="
@@ -106,9 +109,10 @@ check "expect derived from prompt" "$(jq_ "$TMP/change.json" "d['expect']")" "ok
 check "expect_source" "$(jq_ "$TMP/change.json" "d['expect_source']")" "prompt"
 
 echo "== 10. no expected answer and no --expect is a usage error, not a green =="
+rc=0
 python3 drive.py --prompt "你好" --timeout 1 --screenshot-source "cp $TMP/fx-a.png {out}" \
-  --json-out "$TMP/noexpect.json" >/dev/null 2>&1
-check "exit code" "$?" "2"
+  --json-out "$TMP/noexpect.json" >/dev/null 2>&1 || rc=$?
+check "exit code" "$rc" "2"
 
 echo
 echo "== summary: $PASS passed, $FAIL failed =="

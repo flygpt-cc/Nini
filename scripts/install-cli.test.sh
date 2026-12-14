@@ -7,7 +7,7 @@
 # $HOME): the stub creates a venv-shaped directory whose bin/nini prints a
 # version. What is under test is prefix linking, the ownership guard, and the
 # channel hint printed after a successful install.
-set -uo pipefail
+set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALLER="$ROOT/scripts/install-cli.sh"
@@ -64,8 +64,8 @@ h1="$tmp/h1"; p1="$tmp/p1"; v1="$tmp/v1"
 mkdir -p "$h1" "$p1"
 printf '#!/bin/sh\necho OTHER\n' >"$p1/nini"
 chmod +x "$p1/nini"
-out="$(run_installer "$h1" "$p1" "$v1" 2>&1)"
-rc=$?
+rc=0
+out="$(run_installer "$h1" "$p1" "$v1" 2>&1)" || rc=$?
 if [[ $rc -ne 0 ]] && grep -q 'OTHER' "$p1/nini"; then
   ok "foreign regular file refused (rc=$rc)"
 else
@@ -87,8 +87,8 @@ h2="$tmp/h2"; p2="$tmp/p2"; v2="$tmp/v2"
 mkdir -p "$h2" "$p2" "$tmp/elsewhere"
 printf '#!/bin/sh\necho OTHER\n' >"$tmp/elsewhere/nini"
 ln -s "$tmp/elsewhere/nini" "$p2/nini"
-out="$(run_installer "$h2" "$p2" "$v2" 2>&1)"
-rc=$?
+rc=0
+out="$(run_installer "$h2" "$p2" "$v2" 2>&1)" || rc=$?
 if [[ $rc -ne 0 && -L "$p2/nini" && "$(readlink "$p2/nini")" = "$tmp/elsewhere/nini" ]]; then
   ok "foreign symlink refused and left intact (rc=$rc)"
 else
@@ -98,8 +98,8 @@ fi
 # --- 3. a fresh prefix installs, links, and explains the channel conflict ---
 h3="$tmp/h3"; p3="$tmp/p3"; v3="$tmp/v3"
 mkdir -p "$h3" "$p3"
-out="$(run_installer "$h3" "$p3" "$v3" 2>&1)"
-rc=$?
+rc=0
+out="$(run_installer "$h3" "$p3" "$v3" 2>&1)" || rc=$?
 if [[ $rc -eq 0 && -L "$p3/nini" && "$(readlink "$p3/nini")" = "$v3/bin/nini" ]]; then
   ok "fresh install links $p3/nini"
 else
@@ -122,8 +122,8 @@ else
 fi
 
 # --- 4. re-running (upgrade) over our own symlink succeeds ------------------
-out="$(run_installer "$h3" "$p3" "$v3" 2>&1)"
-rc=$?
+rc=0
+out="$(run_installer "$h3" "$p3" "$v3" 2>&1)" || rc=$?
 if [[ $rc -eq 0 && -L "$p3/nini" && "$(readlink "$p3/nini")" = "$v3/bin/nini" ]]; then
   ok "upgrade over own symlink succeeds"
 else
@@ -131,8 +131,8 @@ else
 fi
 
 # --- 5. --help documents both channels and the switch command ---------------
-out="$(bash "$INSTALLER" --help 2>&1)"
-rc=$?
+rc=0
+out="$(bash "$INSTALLER" --help 2>&1)" || rc=$?
 if [[ $rc -eq 0 ]] && printf '%s' "$out" | grep -q 'uv tool install'; then
   ok "--help documents the uv tool channel"
 else
