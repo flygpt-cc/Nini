@@ -18,7 +18,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -58,7 +58,11 @@ execFileSync(
 
 const { addressBookModel, addressBookRows, planPairingSwitch, PAIRING_SWITCH_STEPS } =
   await import(pathToFileURL(path.join(outDir, 'layout', 'addressbook.js')).href);
+const { removeRevokedPairings } = await import(
+  pathToFileURL(path.join(outDir, 'pairings', 'store.js')).href
+);
 const { MESSAGES } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
+const source = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
 
 const NOW = Date.UTC(2026, 11, 3, 12, 0, 0);
 const iso = (ms) => new Date(ms).toISOString();
@@ -233,6 +237,12 @@ test('every address-book / top-bar copy key exists in Chinese and English', () =
     'mobile.addressbook.switchConfirm',
     'mobile.addressbook.switchFailed',
     'mobile.addressbook.expiredHint',
+    // T972 — one-tap cleanup of revoked rows.
+    'mobile.addressbook.clearRevoked',
+    'mobile.addressbook.clearRevokedTitle',
+    'mobile.addressbook.clearRevokedMessage',
+    'mobile.addressbook.clearRevokedConfirm',
+    'mobile.addressbook.clearRevokedDone',
     // T961 — the revoked-token row's chip / one-line reason / alert.
     'mobile.pairings.revokedChip',
     'mobile.pairings.revokedHint',
@@ -252,4 +262,52 @@ test('every address-book / top-bar copy key exists in Chinese and English', () =
     assert.ok(entry.en.trim().length > 0, `${key} missing en`);
     assert.doesNotMatch(entry.en, /[\u4e00-\u9fff]/, `${key} en must not contain CJK`);
   }
+});
+
+
+/* ------------------------------------------------------------------ T972 */
+
+test('T972: one-tap cleanup removes revoked rows only, expired rows are kept', () => {
+  const revoked = pairing({
+    id: 'pair_rrrrrrrr',
+    machineId: 'machine-revoked',
+    tokenRevokedAt: iso(NOW - 1000),
+  });
+  const expired = pairing({
+    id: 'pair_xxxxxxxx',
+    machineId: 'machine-expired',
+    expiresAt: iso(NOW - 1000),
+  });
+  const out = removeRevokedPairings([ALPHA, revoked, expired, BETA]);
+  assert.equal(out.removed, 1);
+  assert.deepEqual(
+    out.pairings.map((row) => row.id),
+    [ALPHA.id, expired.id, BETA.id],
+  );
+  assert.equal(removeRevokedPairings([ALPHA, BETA]).removed, 0);
+});
+
+test('T972: address book exposes cleanup only with revoked rows, behind a confirm', () => {
+  const list = source('src/components/PairingList.tsx');
+  const sheet = source('src/components/DetailsSheet.tsx');
+  const app = source('App.tsx');
+
+  // Entry appears only when at least one revoked row exists.
+  assert.match(list, /testID="pairings-clear-revoked"/);
+  assert.match(list, /revokedCount > 0/);
+  assert.match(list, /onClearRevoked/);
+  assert.match(list, /mobile\.addressbook\.clearRevoked/);
+
+  // Second confirmation, then the real removed count (never a hardcoded 0).
+  assert.match(sheet, /Alert\.alert\(/);
+  assert.match(sheet, /mobile\.addressbook\.clearRevokedTitle/);
+  assert.match(sheet, /mobile\.addressbook\.clearRevokedMessage/);
+  assert.match(sheet, /style: 'destructive'/);
+  assert.match(sheet, /const removed = onClearRevoked\(\)/);
+  assert.match(sheet, /setClearedRevoked\(removed\)/);
+  assert.match(sheet, /clearRevokedDone/);
+  assert.match(sheet, /\{ n: clearedRevoked \}/);
+
+  // The shell wires the runtime call that returns the real number.
+  assert.match(app, /clearRevokedPairings/);
 });

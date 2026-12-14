@@ -320,3 +320,27 @@ test('T1226 an unknown code still shows the server message verbatim (not blind)'
   assert.equal(en.family, 'unknown');
   setLang('zh');
 });
+
+/* --------------------------------------------------------- T972 e2e copy */
+
+test('T972: e2e_failed names the stale pairing info and the new-code way out', () => {
+  setLang('zh');
+  const zh = errorBannerCopy({ code: 'e2e_failed', status: 503 });
+  assert.equal(zh.family, 'server');
+  assert.equal(zh.title, '这台机器的配对信息已失效');
+  assert.match(zh.hint ?? '', /nini pair/);
+  assert.match(zh.hint ?? '', /新的配对码/);
+  assert.match(zh.hint ?? '', /用新码更新/);
+  assert.match(zh.detail, /e2e_failed/);
+  const zhService = serviceErrorCopy({ code: 'e2e_failed' });
+  assert.ok(zhService);
+  assert.equal(zhService.title, '这台机器的配对信息已失效');
+
+  setLang('en');
+  const en = errorBannerCopy({ code: 'e2e_failed', status: 503 });
+  assert.equal(en.title, "This machine's pairing info is no longer valid");
+  assert.match(en.hint ?? '', /nini pair/);
+  assert.match(en.hint ?? '', /new code/i);
+  assert.doesNotMatch(`${en.title} ${en.hint ?? ''}`, /[\u4e00-\u9fff]/);
+  setLang('zh');
+});

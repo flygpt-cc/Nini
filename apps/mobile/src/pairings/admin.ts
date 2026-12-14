@@ -265,6 +265,21 @@ export const PAIRING_FAILURE_COPY: Record<PairingFailureKind, string> = {
  * - `conflict` — any 409 (e.g. the roster moved under us).
  * - `network` — status `0` / rpc drop: the app never reached the machine.
  */
+/**
+ * T909 — a pairing call answered `403 admin_required` while the page still
+ * shows the role it read at connect time (`actor_role` is a snapshot).
+ * The server is authoritative: ask the caller to re-read `/api/info` right now
+ * and return `true`; any other failure returns `false` (no extra request).
+ * Used by SettingsScreen's request wrapper so *every* pairing call (GET list,
+ * POST pair, DELETE/PATCH/rotate) triggers the same refresh. Deliberately no
+ * timer/polling.
+ */
+export function refreshActorRoleOnForbidden(error: unknown, refresh: () => void): boolean {
+  if (pairingFailure(error) !== 'admin_required') return false;
+  refresh();
+  return true;
+}
+
 export function pairingFailure(error: unknown): PairingFailureKind {
   const recordError = record(error);
   // `null`, not `0`: a plain `Error` has no status, and `0` is the transport's

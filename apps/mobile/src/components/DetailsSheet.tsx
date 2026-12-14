@@ -49,7 +49,7 @@ import {
   type RestartState,
 } from '../service/restart';
 import { PairingList } from './PairingList';
-import type { Pairing } from '../pairings/store';
+import { countRevokedPairings, type Pairing } from '../pairings/store';
 import { systemLang, t } from '../i18n';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
 import { useLangChoice } from '../lang/useLang';
@@ -82,6 +82,11 @@ export interface DetailsSheetProps {
   pairingBusy?: boolean;
   onSelectPairing?(pairing: Pairing): void;
   onManagePairing?(pairing: Pairing): void;
+  /**
+   * T972 — one-tap cleanup of revoked address-book rows. Returns the real
+   * number removed so the sheet can show it (never a hardcoded 0).
+   */
+  onClearRevoked?(): number;
   /** Open on a specific group (the top-bar machine tap lands on the address book). */
   focus?: 'addressbook' | null;
   /**
@@ -118,6 +123,7 @@ export function DetailsSheet({
   pairingBusy = false,
   onSelectPairing,
   onManagePairing,
+  onClearRevoked,
   focus = null,
   steersEvicted = 0,
   onDisconnect,
@@ -133,6 +139,8 @@ export function DetailsSheet({
   const { width } = useWindowDimensions();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const [addressBookY, setAddressBookY] = useState<number | null>(null);
+  // T972 — the real count last cleaned by the address-book entry.
+  const [clearedRevoked, setClearedRevoked] = useState<number | null>(null);
   const model = detailsModel({
     pref,
     resolved,
@@ -186,6 +194,35 @@ export function DetailsSheet({
     }, 120);
     return () => clearTimeout(timer);
   }, [visible, focus, addressBookY]);
+
+  // A cleanup notice belongs to the session that produced it.
+  useEffect(() => {
+    if (!visible) setClearedRevoked(null);
+  }, [visible]);
+
+  /**
+   * T972 — 「一键清理失效行」: confirm first, then delete only rows stamped
+   * `tokenRevokedAt` and paint the real number the store returned.
+   */
+  const confirmClearRevoked = () => {
+    if (!onClearRevoked) return;
+    const n = pairings ? countRevokedPairings(pairings) : 0;
+    Alert.alert(
+      t('mobile.addressbook.clearRevokedTitle'),
+      t('mobile.addressbook.clearRevokedMessage', { n }),
+      [
+        { text: t('action.cancel'), style: 'cancel' },
+        {
+          text: t('mobile.addressbook.clearRevokedConfirm'),
+          style: 'destructive',
+          onPress: () => {
+            const removed = onClearRevoked();
+            setClearedRevoked(removed);
+          },
+        },
+      ],
+    );
+  };
 
   const confirmDisconnect = () => {
     const copy = disconnectCopy();
@@ -387,7 +424,13 @@ export function DetailsSheet({
                   emptyHint={t('mobile.pairings.emptyHintAddressbook')}
                   onSelect={(pairing) => onSelectPairing?.(pairing)}
                   onManage={(pairing) => onManagePairing?.(pairing)}
+                  onClearRevoked={onClearRevoked ? confirmClearRevoked : undefined}
                 />
+                {clearedRevoked !== null ? (
+                  <Text testID="addressbook-cleared" style={styles.copyHint}>
+                    {t('mobile.addressbook.clearRevokedDone', { n: clearedRevoked })}
+                  </Text>
+                ) : null}
               </View>
             ) : null}
           </ScrollView>

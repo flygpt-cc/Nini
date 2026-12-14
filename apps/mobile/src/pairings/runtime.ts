@@ -82,6 +82,11 @@ export function removePairing(id: string) {
   return store.remove(id);
 }
 
+/** T972 — remove every revoked row; returns the real number removed. */
+export function clearRevokedPairings(): number {
+  return store.clearRevoked();
+}
+
 export function setActivePairing(id: string) {
   return store.setActive(id);
 }

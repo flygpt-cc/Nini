@@ -69,11 +69,13 @@ const {
   parseRevokedCount,
   parseRoster,
   parseRotateResult,
+  refreshActorRoleOnForbidden,
   visibleSettingsTabs,
 } = admin;
 
 const settings = readFileSync(path.join(appRoot, 'src/screens/SettingsScreen.tsx'), 'utf8');
 const adminSource = readFileSync(path.join(appRoot, 'src/pairings/admin.ts'), 'utf8');
+const storeSource = readFileSync(path.join(appRoot, 'src/store/StoreProvider.tsx'), 'utf8');
 
 const CAPS = ['sessions', RELAY_PAIRINGS_CAPABILITY];
 const PAIRING_ID = '0123456789abcdef0123456789abcdef';
@@ -418,4 +420,63 @@ test('T1226: store_busy is not relay_offline; name/code conflicts name the objec
   setLang('en');
   assert.equal(t(PAIRING_FAILURE_COPY.host_only_approval), 'Only the host can approve this action');
   setLang('zh');
+});
+
+
+/* ---------------------------------------------------------------- T909 */
+
+test('T909: a 403 admin_required re-reads /api/info and the pairing tab disappears', async () => {
+  const tabs = [{ key: 'appearance' }, { key: 'pairing' }, { key: 'service' }];
+  let role = 'admin';
+  let infoReads = 0;
+  const visible = () => visibleSettingsTabs(tabs, canManagePairings(CAPS, role));
+  assert.equal(
+    visible().some((tab) => tab.key === 'pairing'),
+    true,
+    'admin starts with the pairing tab',
+  );
+
+  // The mock `/api/info` read the store's refresh callback performs.
+  const reloadInfo = async () => {
+    infoReads += 1;
+    role = 'member';
+  };
+  const triggered = refreshActorRoleOnForbidden({ status: 403, code: 'admin_required' }, () => {
+    void reloadInfo();
+  });
+  assert.equal(triggered, true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(infoReads, 1, 'the role was re-read exactly once');
+  assert.equal(role, 'member');
+  assert.equal(
+    visible().some((tab) => tab.key === 'pairing'),
+    false,
+    'the pairing tab is gone after the refresh',
+  );
+
+  // Any other failure must not hit /api/info at all.
+  let otherReads = 0;
+  const notForbidden = refreshActorRoleOnForbidden({ status: 503, code: 'relay_offline' }, () => {
+    otherReads += 1;
+  });
+  assert.equal(notForbidden, false);
+  assert.equal(otherReads, 0);
+});
+
+test('T909: SettingsScreen wires the 403 refresh and the store re-reads /api/info', () => {
+  assert.match(settings, /refreshActorRoleOnForbidden\(error/);
+  assert.match(settings, /refreshActorRoleOnForbidden\(error, \(\) => void refreshActorRole\(\)\)/);
+  assert.match(settings, /refreshActorRole[^}]*\}\s*=\s*useStore\(\)/);
+
+  assert.match(storeSource, /refreshActorRole\s*[:=]/);
+  const start = storeSource.indexOf('const refreshActorRole = useCallback');
+  assert.ok(start >= 0, 'the store must define refreshActorRole');
+  const end = storeSource.indexOf('}, []);', start);
+  assert.ok(end > start, 'refreshActorRole must be a useCallback');
+  const refreshFn = storeSource.slice(start, end);
+  assert.match(refreshFn, /\.info\(\{ cache: false \}\)/);
+  assert.match(refreshFn, /setActorRole\(/);
+  // T909: no polling timer was added for this refresh.
+  assert.doesNotMatch(storeSource, /setInterval\([^)]*refreshActorRole/);
+  assert.doesNotMatch(settings, /setInterval\([^)]*refreshActorRole/);
 });

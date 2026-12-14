@@ -98,7 +98,14 @@ import {
 } from '../lib/error-banner';
 import { sessionGoneCopy } from '../lib/localStateUi';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from './pendingTurn';
-import { hydratePairings, rememberPairing, revokePairing, touchPairing } from '../pairings/runtime';
+import { planAfterInvalidToken, planBootConnection } from '../pairings/credentials';
+import {
+  getPairingState,
+  hydratePairings,
+  rememberPairing,
+  revokePairing,
+  touchPairing,
+} from '../pairings/runtime';
 import { QUEUE_MAX_ITEMS, queueNeedsReconcile, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import {
@@ -494,6 +501,13 @@ export interface StoreValue {
    * The settings page gates the pairing tab on it — a `member` gets no tab.
    */
   actorRole: string | null;
+  /**
+   * T909 — re-read `/api/info.actor_role` now (called after a `403
+   * admin_required` on the pairing console). No polling: the server is the
+   * authority and the demotion takes effect on the next call. Returns the
+   * fresh role, or `null` when the read failed / the daemon omits it.
+   */
+  refreshActorRole(): Promise<string | null>;
   /** `sessions.pin` is advertised: the action sheet offers 置顶 / 取消置顶. */
   canPin: boolean;
   /** `sessions.rename` is advertised: the action sheet offers 重命名. */
@@ -2008,6 +2022,26 @@ export function StoreProvider({ children }: PropsWithChildren) {
   }, []);
 
   /**
+   * T909 — refresh the caller's role from `/api/info` after a 403
+   * `admin_required`. `actor_role` is a connect-time snapshot, so a demotion
+   * left the pairing tab visible while every action inside it failed. The
+   * server is authoritative: one re-read, no timer/polling.
+   */
+  const refreshActorRole = useCallback(async (): Promise<string | null> => {
+    const http = apiRef.current;
+    if (!http) return null;
+    try {
+      const info = (await http.info({ cache: false })) as Record<string, unknown>;
+      const next = typeof info.actor_role === 'string' ? info.actor_role : null;
+      setActorRole(next);
+      return next;
+    } catch {
+      // Keep the last known role; the next call still answers 403.
+      return null;
+    }
+  }, []);
+
+  /**
    * Contract §35.5: one pick in the model sheet.
    *
    * `planModelSwitch` owns the decision (open session + capability ⇒ PATCH that
@@ -2160,6 +2194,18 @@ export function StoreProvider({ children }: PropsWithChildren) {
               clientToken: dialledToken,
               machineId: dialledMachineId,
             });
+            // T971 — clear the dead token from BOTH copies. Memory is synced
+            // to the same shape (never `setConfig(null)`: App's `config ===
+            // null` effect would bounce to the connect screen mid-cleanup).
+            // Persistence drops the whole record (clearClientToken) because
+            // the stored code may be a spent single-use code; see
+            // `pairings/credentials.ts` for the contract note.
+            setConfig((current) =>
+              current ? (planAfterInvalidToken(current).memory as ConnectionConfig) : current,
+            );
+            setLastConfig((current) =>
+              current ? (planAfterInvalidToken(current).memory as ConnectionConfig) : current,
+            );
             void clearClientToken();
             handlePhase('error', t('error.invalidToken.body'));
           },
@@ -4038,9 +4084,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
       if (cancelled) return;
       const stored = await loadConnection();
       if (cancelled) return;
-      if (stored) {
+      // T971 + T972 — the address book is authoritative for the reconnect
+      // credential: boot dials the row's token (not a stale persisted copy),
+      // skips a revoked row (a code-only record may be a spent single-use
+      // code), and keeps the persisted record when no row matches.
+      const pairingState = getPairingState();
+      const bootPlan = planBootConnection(stored, pairingState.pairings, pairingState.activeId);
+      if (bootPlan.kind === 'dial') {
         try {
-          await connect(stored);
+          await connect(bootPlan.config as ConnectionConfig);
         } catch (error) {
           setPhase('error');
           setPhaseDetail(errorMessage(error));
@@ -4125,6 +4177,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       capabilities,
       effective,
       actorRole,
+      refreshActorRole,
       canPin: hasPinCapability(capabilities),
       canRename: hasRenameCapability(capabilities),
       canSwitchModel: hasModelCapability(capabilities),
@@ -4225,6 +4278,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       capabilities,
       effective,
       actorRole,
+      refreshActorRole,
       restart,
       startRestart,
       favorites,
