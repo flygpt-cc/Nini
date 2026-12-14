@@ -2590,18 +2590,32 @@ export const useStore = create<WebStore>()((set, get) => {
     messageId: string,
     text: string,
     data?: Message['data'],
+    localId?: string,
   ): void => {
     const state = get();
-    if (state.messageById[messageId]) return;
-    const pending = Object.values(state.outbound)
-      .filter((entry) => entry.session === sessionId && entry.status === 'sending')
-      .sort((left, right) => right.updatedAt - left.updatedAt)
-      .find((entry) => entry.text === text);
+    // T1223: the local echo wins the lookup even when `messageById[messageId]`
+    // is already here — a `message.created` frame commonly beats the HTTP ack.
+    // `renameOutboundRow`'s collision branch then drops the local row and
+    // settles the server row (`synced`, merged `data`): one message, one row.
+    // An explicit `localId` is authoritative; without it we fall back to the
+    // oldest-compatible text match only for callers that predate the seam —
+    // guessing by text cross-renames two identical prompts in flight.
+    const explicit = localId ? state.outbound[localId] : undefined;
+    const pending =
+      explicit && explicit.session === sessionId
+        ? explicit
+        : localId
+          ? undefined
+          : Object.values(state.outbound)
+              .filter((entry) => entry.session === sessionId && entry.status === 'sending')
+              .sort((left, right) => right.updatedAt - left.updatedAt)
+              .find((entry) => entry.text === text);
     if (pending) {
       const { patch } = renameOutboundRow(state, pending.id, messageId, Date.now(), data);
       set(patch);
       return;
     }
+    if (state.messageById[messageId]) return;
     const partId = optimisticPartId(messageId);
     const order = state.messages[sessionId] ?? [];
     const now = Date.now();
@@ -3013,7 +3027,7 @@ export const useStore = create<WebStore>()((set, get) => {
         settle();
         restoreStatus();
         if (result.message_id) {
-          insertOptimisticUser(sessionId, result.message_id, text);
+          insertOptimisticUser(sessionId, result.message_id, text, undefined, localId);
           ackPromptLocal(entry, result.message_id);
           set((state) => ({
             breakLines: {
@@ -3037,10 +3051,16 @@ export const useStore = create<WebStore>()((set, get) => {
         // §4.3: the service accepted it; the chip starts at `pending`. The
         // 90 s timeout is the service's, never inferred here.
         settle();
-        insertOptimisticUser(sessionId, result.message_id, text, {
-          ...(result.turn_id ? { steer_of: result.turn_id } : {}),
-          steer_state: 'pending',
-        });
+        insertOptimisticUser(
+          sessionId,
+          result.message_id,
+          text,
+          {
+            ...(result.turn_id ? { steer_of: result.turn_id } : {}),
+            steer_state: 'pending',
+          },
+          localId,
+        );
         ackPromptLocal(entry, result.message_id);
         // 「点了没反应」: the chip alone is easy to miss, so say out loud that
         // the steer is accepted and takes effect at the next step. A later
@@ -3055,7 +3075,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // them. The response already names the user message, and an agent that
       // does not report `delivered` (opencode's HTTP adapter) otherwise needed
       // the turn's mirror before the row appeared: 用户反馈「插队投递消息不上屏」.
-      if (result.message_id) insertOptimisticUser(sessionId, result.message_id, text);
+      if (result.message_id) insertOptimisticUser(sessionId, result.message_id, text, undefined, localId);
       else removeLocalOutbound(localId);
       if (result.message_id) ackPromptLocal(entry, result.message_id);
       else settlePromptLocal(entry);

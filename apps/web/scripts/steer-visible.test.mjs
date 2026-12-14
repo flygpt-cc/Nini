@@ -29,7 +29,7 @@ test('every accepted prompt names a row and inserts it right away', () => {
   const body = store.slice(start, store.indexOf('const refreshActiveTail', start));
   assert.match(
     body,
-    /if \(result\.message_id\) insertOptimisticUser\(sessionId, result\.message_id, text\);/,
+    /if \(result\.message_id\) insertOptimisticUser\(sessionId, result\.message_id, text, undefined, localId\);/,
     'the normal path must not wait for message.created',
   );
 });
@@ -39,13 +39,15 @@ test('the steer branch still tags the chip and inserts by id', () => {
   const body = store.slice(start, store.indexOf('const refreshActiveTail', start));
   assert.match(body, /if \(result\.delivered === 'steer' && result\.message_id\) \{/);
   assert.match(body, /steer_state: 'pending'/);
-  assert.match(body, /insertOptimisticUser\(sessionId, result\.message_id, text, \{/);
+  assert.match(body, /insertOptimisticUser\(\s*sessionId,\s*result\.message_id,\s*text,\s*\{/);
 });
 
 test('the insert is idempotent by message id', () => {
   const start = store.indexOf('const insertOptimisticUser = (');
   assert.ok(start > 0);
-  const body = store.slice(start, start + 700);
+  // T1223: the pending-local lookup now precedes the early return, and the
+  // function grew a `localId` parameter; bound the body by the next statement.
+  const body = store.slice(start, store.indexOf('const partId = optimisticPartId', start));
   assert.match(body, /if \(state\.messageById\[messageId\]\) return;/);
 });
 
