@@ -97,11 +97,21 @@ symlinks `nini` into `~/.local/bin`. Upgrade by re-running it.
 
 `~/.local/bin/nini` can be owned by only one installer. This script links it to
 `~/.nini/cli/bin/nini`; `uv tool install nini` / `pipx install nini` create their own
-shim. Mixing them fails with:
+shim. Mixing them fails in two different ways:
 
 ```text
+# uv tool install nini — refuses, exit 2, symlink untouched:
 error: Executable already exists: nini (use `--force` to overwrite)
+
+# pipx install nini — exits 0, warns, and leaves the existing link in place:
+⚠️  File exists at ~/.local/bin/nini and points to ~/.nini/cli/bin/nini. pipx leaves it
+    in place instead of linking it to ~/.local/pipx/venvs/nini/bin/nini.
 ```
+
+With `pipx install nini` the package is installed into pipx's own venv, but `nini` on
+your PATH still runs the previous channel (`pipx list` reports
+`nini (symlink missing or pointing to unexpected location)`). The installers only look
+at the executable in `~/.local/bin`; they do not delete what another channel put there.
 
 - **Upgrading an `install-cli.sh` install**: re-run the same script. There is no
   `uv tool upgrade nini` for this channel — do not run `uv tool install nini` on that
@@ -109,6 +119,11 @@ error: Executable already exists: nini (use `--force` to overwrite)
 - **Switching to the uv / PyPI channel**: `uv tool install --force nini`, or remove the
   symlink first (`rm ~/.local/bin/nini && uv tool install nini`). To switch back, run
   `uv tool uninstall nini` (it removes `~/.local/bin/nini`) and re-run `install-cli.sh`.
+- **Switching to pipx**: `pipx install --force nini` (it replaces `~/.local/bin/nini`
+  with pipx's link), or remove the symlink then `pipx reinstall nini`. Plain
+  `pipx install nini` is not enough when another channel already owns the symlink.
+  To switch back, run `pipx uninstall nini` (it removes only the link pipx owns) and
+  re-run `install-cli.sh`.
 - The script itself also refuses to overwrite a `nini` it does not own (for example a
   `uv tool` or `pipx` shim) and exits 1 with the same choice; remove that channel first
   or pass `--prefix <other-dir>`.

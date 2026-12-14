@@ -264,7 +264,8 @@ PyPI yank：
 | `包名被占` | `nini` 等 10 个名字被别人抢注 | 只能改名字（会破坏依赖链），或发到私有 index |
 | twine `Too many top-level members in sdist archive` | 把 GitHub bundle `.tar.gz` 当 sdist 检查了 | 只 check wheel + 各包 sdist（脚本已按构建清单精确传入） |
 | CI `version-check` 红 | tag 与 `pyproject.toml` 不一致 | `bump-version.py <tag 版本>` 后重新打 tag |
-| `uv tool install nini` 报 `Executable already exists: nini (use \`--force\` to overwrite)` | 本机已有 `install-cli.sh` 装的 `~/.local/bin/nini` 软链，uv 不覆盖非自己管理的可执行文件（不是包坏了） | 两条渠道互斥：`uv tool install --force nini`（或先 `rm ~/.local/bin/nini`）；要留在安装器渠道则继续重跑 `install-cli.sh`，不要混用。`uv tool uninstall nini` 会删掉 `~/.local/bin/nini`，切回安装器需重跑 `scripts/install-cli.sh` |
+| `uv tool install nini` 报 `error: Executable already exists: nini (use \`--force\` to overwrite)`（exit 2，软链不动） | 本机已有 `install-cli.sh` 装的 `~/.local/bin/nini` 软链，uv 不覆盖非自己管理的可执行文件（不是包坏了） | 两条渠道互斥：`uv tool install --force nini`（或先 `rm ~/.local/bin/nini`）；要留在安装器渠道则继续重跑 `install-cli.sh`，不要混用。`uv tool uninstall nini` 会删掉它自己的 `~/.local/bin/nini`，切回安装器需重跑 `scripts/install-cli.sh` |
+| `pipx install nini` 退出码 0，但 `nini` 还是旧渠道；警告 `File exists at ~/.local/bin/nini and points to ... pipx leaves it in place instead of linking it to ...`，`pipx list` 显示 `nini (symlink missing or pointing to unexpected location)` | 本机 `~/.local/bin/nini` 已被 `install-cli.sh` 或 `uv tool` 占用；pipx 装进自己的 venv 但不覆盖外来的软链/文件（也不回滚，退出码仍是 0） | 切到 pipx 渠道：`pipx install --force nini`（实测会替换 `$PIPX_BIN_DIR/nini`），或 `rm ~/.local/bin/nini && pipx reinstall nini`。切回安装器：`pipx uninstall nini` 后重跑 `scripts/install-cli.sh`（pipx 只删自己拥有的软链，外来的不动） |
 
 ## 8. 发版后自检（贴到 release notes 或群里）
 
@@ -273,6 +274,8 @@ PyPI yank：
 # 本机若已有 install-cli.sh 装的 ~/.local/bin/nini，uv 会报
 # `Executable already exists: nini (use --force to overwrite)`——那是渠道冲突，不是包坏了。
 # 确认要覆盖本机安装时用 `uv tool install --force nini`，或先删 `~/.local/bin/nini`。
+# pipx 则不同：它会警告 `File exists at ~/.local/bin/nini ... pipx leaves it in place`、
+# 仍以 0 退出，但 PATH 上的 nini 还是旧渠道；要真正切换用 `pipx install --force nini`。
 uv tool install nini && nini --version
 pipx install nini && nini --version
 pip download --no-deps -d /tmp/x nini==0.1.1 && ls /tmp/x

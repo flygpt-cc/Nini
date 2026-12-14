@@ -375,6 +375,14 @@ repo_checks_for_path() { # repo_checks_for_path <path> <tier> -> 0 gated | 1 unk
     *.md|docs/*)              echo "exempt:prose — no build or test surface"; return 0 ;;
 
     # --- real, cheap checks that need nothing but this file -----------------
+    scripts/install-cli.sh|scripts/install-cli.test.sh)
+      # install-cli.sh has a behavioural test (T1238).  bash -n only checks
+      # syntax and let the ownership guard / channel hints regress silently;
+      # the test runs the real installer against a stub uv in an isolated temp
+      # HOME/PREFIX (no network, no build, ~4 s), so it is fast-tier safe.
+      echo "bash -n $p"
+      echo "bash scripts/install-cli.test.sh"
+      return 0 ;;
     *.py)                     echo "-"; return 0 ;;   # step 2: ruff, repo-wide
     *.mjs|*.js|*.cjs)         echo "node --check $p"; return 0 ;;
     *.sh|*.bash|.githooks/*)  echo "bash -n $p"; return 0 ;;
