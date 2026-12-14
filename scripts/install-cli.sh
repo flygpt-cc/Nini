@@ -9,6 +9,16 @@
 #
 #   curl -fsSL https://nini.flygpt.cc/install.sh | bash -s -- --from-url https://nini.flygpt.cc
 #
+# This installer owns `$PREFIX/nini` (a symlink into `$VENV_DIR`): upgrade by
+# re-running this script. It refuses to overwrite a `nini` it does not own.
+# Do not mix channels: on a machine installed by this script, `uv tool install
+# nini` fails with `Executable already exists: nini` (uv will not replace a
+# binary it does not manage). To switch to the uv channel:
+#
+#   uv tool install --force nini      # or: rm "$PREFIX/nini" && uv tool install nini
+#
+# To switch back: uv tool uninstall nini, then re-run this script.
+#
 # --from-url downloads `<base>/latest.json` (or `<base>/dl/<version>/latest.json`),
 # fetches `bundles.universal.url`, verifies its sha256 and installs the wheels
 # with `uv`. A checksum mismatch is fatal: the installer never falls back to an
@@ -33,7 +43,7 @@ BASE_URL="${NINI_BASE_URL:-}"
 REQUESTED_VERSION=""
 
 usage() {
-  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^set -euo/ { exit } { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
 }
 
 say() { printf '%s\n' "$*"; }
@@ -81,6 +91,48 @@ fi
 
 command -v uv >/dev/null 2>&1 || die "uv not found. Install it first:  curl -LsSf https://astral.sh/uv/install.sh | sh"
 command -v python3 >/dev/null 2>&1 || die "python3 is required (3.9+)"
+
+# True when `$PREFIX/nini` is this installer's own link into `$VENV_DIR`.
+prefix_link_is_ours() {
+  [[ -L "$PREFIX/nini" ]] || return 1
+  local target
+  target="$(readlink "$PREFIX/nini" 2>/dev/null)" || return 1
+  [[ -n "$target" ]] || return 1
+  if [[ "$target" = "$VENV_DIR/bin/nini" ]]; then
+    return 0
+  fi
+  python3 - "$target" "$VENV_DIR/bin/nini" <<'PY'
+import os
+import sys
+
+sys.exit(0 if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) else 1)
+PY
+}
+
+# Never replace a `nini` another channel owns: `ln -sf` silently overwrites a
+# regular file or a symlink (uv tool / pipx / hand-drop), and the other channel
+# then fails back with "Executable already exists: nini". Fail early, before
+# building, and leave whatever is there untouched.
+ensure_prefix_linkable() {
+  if [[ ! -e "$PREFIX/nini" && ! -L "$PREFIX/nini" ]]; then
+    return 0
+  fi
+  if prefix_link_is_ours; then
+    return 0
+  fi
+  local what="regular file"
+  if [[ -L "$PREFIX/nini" ]]; then
+    what="symlink -> $(readlink "$PREFIX/nini" 2>/dev/null)"
+  fi
+  die "$PREFIX/nini already exists and is not managed by this installer ($what)
+       refusing to overwrite another install. Pick one channel and stay on it:
+         this installer:      rm $PREFIX/nini   then re-run install-cli.sh
+         uv tool channel:     uv tool uninstall nini; uv tool install nini
+         pipx channel:        pipx uninstall nini (or rm the file)
+         install elsewhere:   re-run with --prefix <other-dir>"
+}
+
+ensure_prefix_linkable
 
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -306,9 +358,12 @@ install_from_wheels() {
 }
 
 link_prefix() {
+  ensure_prefix_linkable
   mkdir -p "$PREFIX"
   ln -sf "$VENV_DIR/bin/nini" "$PREFIX/nini"
   say "linked: $PREFIX/nini -> $VENV_DIR/bin/nini"
+  say "note: $PREFIX/nini is owned by this installer. Upgrade by re-running install-cli.sh."
+  say "note: to switch channels run 'uv tool install --force nini' — plain 'uv tool install nini' fails with 'Executable already exists: nini'."
 }
 
 write_metadata() { # $1=version $2=source json fragment path

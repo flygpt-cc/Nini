@@ -93,6 +93,26 @@ git clone https://github.com/flygpt-cc/Nini.git && cd Nini
 The script builds the wheels, installs them into an isolated venv at `~/.nini/cli`, and
 symlinks `nini` into `~/.local/bin`. Upgrade by re-running it.
 
+### Install channels are mutually exclusive
+
+`~/.local/bin/nini` can be owned by only one installer. This script links it to
+`~/.nini/cli/bin/nini`; `uv tool install nini` / `pipx install nini` create their own
+shim. Mixing them fails with:
+
+```text
+error: Executable already exists: nini (use `--force` to overwrite)
+```
+
+- **Upgrading an `install-cli.sh` install**: re-run the same script. There is no
+  `uv tool upgrade nini` for this channel — do not run `uv tool install nini` on that
+  machine.
+- **Switching to the uv / PyPI channel**: `uv tool install --force nini`, or remove the
+  symlink first (`rm ~/.local/bin/nini && uv tool install nini`). To switch back, run
+  `uv tool uninstall nini` (it removes `~/.local/bin/nini`) and re-run `install-cli.sh`.
+- The script itself also refuses to overwrite a `nini` it does not own (for example a
+  `uv tool` or `pipx` shim) and exits 1 with the same choice; remove that channel first
+  or pass `--prefix <other-dir>`.
+
 > A self-hosted relay is a separate component (`nini-relay`); ordinary users do not need
 > it. PyPI, Homebrew and standalone binaries are not published yet.
 
