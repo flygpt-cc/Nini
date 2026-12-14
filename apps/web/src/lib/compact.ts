@@ -52,6 +52,8 @@ export interface SessionCompaction {
    * live `POST …/compact` answer (the session row does not carry it).
    */
   dropped_messages?: number;
+  /** Forward-compatible with the SDK/protocol block (T1135): same open shape. */
+  [key: string]: unknown;
 }
 
 function int(value: unknown): number {

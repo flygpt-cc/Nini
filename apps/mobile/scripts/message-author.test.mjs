@@ -61,6 +61,45 @@ test('parseMessageAuthor accepts host/guest/unknown and drops malformed values',
   assert.equal(parseMessageAuthor(undefined), undefined);
 });
 
+test('null id/label from the wire are tolerated without crashing or false badges', () => {
+  assert.deepEqual(parseMessageAuthor({ kind: 'guest', id: null, label: null }), {
+    kind: 'guest',
+  });
+  assert.deepEqual(parseMessageAuthor({ kind: 'guest', id: null, label: '访客 A' }), {
+    kind: 'guest',
+    label: '访客 A',
+  });
+  assert.deepEqual(parseMessageAuthor({ kind: 'host', id: null, label: null }), { kind: 'host' });
+  assert.deepEqual(parseMessageAuthor({ kind: 'unknown', id: null, label: null }), {
+    kind: 'unknown',
+  });
+
+  const base = {
+    role: 'user',
+    sessionHasGuest: true,
+    fallbackGuest: '访客',
+    fallbackUnknown: '未知',
+  };
+  const guest = authorBadgeOf({ ...base, author: { kind: 'guest', id: null, label: null } });
+  assert.equal(guest.kind, 'guest');
+  assert.equal(guest.fullLabel, '访客');
+  assert.equal(guest.hue, authorHue(''), 'a null key hashes the empty string, never throws');
+  assert.equal(
+    authorBadgeOf({ ...base, author: { kind: 'host', id: null, label: null } }),
+    null,
+    'host with null id/label never renders a badge',
+  );
+  assert.equal(
+    authorBadgeOf({
+      ...base,
+      sessionHasGuest: false,
+      author: { kind: 'unknown', id: null, label: null },
+    }),
+    null,
+    'unknown with null id/label stays bare when the session has no guests',
+  );
+});
+
 test('guest shows; host, assistant and legacy daemon stay bare', () => {
   const base = {
     role: 'user',
