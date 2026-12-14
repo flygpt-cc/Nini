@@ -11,8 +11,9 @@
  *      `selectSession` 不再发 `/snapshot`、`/messages`，首帧直接是内容。
  *   2. **DB 热开 p95 ≤ 30ms** —— 已 open 过的 MemoryStorage 上新开一层
  *      `open()` + `readSessions()`。口径说明：MemoryStorage 是**包层内存口径**
- *      （无真实磁盘 I/O）；真实文件/SQLite 的首屏 p95 由 `first-paint.test.mjs`
- *      的 50ms 判据覆盖，两个数不可互相替代。
+ *      （无真实磁盘 I/O）；真实文件/SQLite 的首屏由 `first-paint.test.mjs` 覆盖
+ *      （T1203 起是**中位数**判据：p50 < 基线 × 4 = 18ms，尾部 p95 < 300ms），
+ *      两个数不可互相替代。
  *   3. **列表首帧 p95 ≤ 50ms** —— 本地读 `readSessions()` + `localSessionRowsToList`
  *      （解析 + 排序）+ 三态判定。这一段是 React 挂载前必须完成的 I/O 与计算；
  *      渲染本身不在本测试内（CI 没有浏览器）。

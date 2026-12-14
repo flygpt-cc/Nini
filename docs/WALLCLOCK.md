@@ -101,7 +101,7 @@ grep -rnE 'assert\.(ok|strictEqual)\([^)]*\b(elapsed|ms|took|duration|latency|p9
 | `apps/web/scripts/local-search.test.mjs:446` | `assert.ok(elapsed < 1_000)` | 会假红(低) | 判据是"不等构建"，1s 宽松 |
 | `apps/web/scripts/loading-budget.test.mjs:360` | `assert.ok(stats.p95 < WARM_OPEN_BUDGET_MS)` (30) | **性能门** | 30ms p95 很紧，假红源 |
 | `apps/web/scripts/loading-budget.test.mjs:391` | `assert.ok(stats.p95 < FIRST_FRAME_BUDGET_MS)` (50) | **性能门** | 同上 |
-| `apps/web/scripts/first-paint.test.mjs:199` | `assert.ok(stats.p95 < BUDGET_MS)` (50) | **性能门** | 可用 `NINI_FIRST_PAINT_BUDGET_MS` 覆盖来证明能红 |
+| `apps/web/scripts/first-paint.test.mjs:349` | `assert.ok(stats.p50 < P50_BUDGET_MS)` (18) + `:359 p95 < 300` | **性能门** | T1203：主判据改成**中位数**（= CI 实测基线 4.5ms × 4，受产品上限 50ms 约束），尾部 300ms 只抓"肉眼可见的慢"；抢占只动尾数不动中位数。红证明：`NINI_FIRST_PAINT_BUDGET_MS=1` / `NINI_FIRST_PAINT_INJECT_MS=60` / `NINI_FIRST_PAINT_STALL_MS=70` |
 
 > **A 类没有一处会假绿**：阈值断言在"产品变坏"时只会让耗时变大（→ 红），不会让它变小（→ 绿）。
 > 唯一例外是 `test_write_budget_by_path.py:231` 的**比值**形态 —— 但方向仍然是"坏产品 → 比值变化 → 红"，
@@ -544,3 +544,4 @@ grep -rnE '(_wait_until|wait_until|poll_until|eventually|_until)\(' --include='*
   `e2e-drawer.mjs` → T1150/T1152。
 - **不覆盖性能门的设计**（`test_tui_performance.py`、`loading-budget`、`first-paint`、`test_search_api.py:421`）：
   它们是有意为之的预算，需要的是"固定机器 / 相对基线"，不是删掉。
+  （`first-paint` 已由 **T1203** 按这个方向改完：主判据 = 中位数 / 基线 × 系数，尾部只留一条 300ms 的绝对上限。）
