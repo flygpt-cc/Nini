@@ -2,8 +2,10 @@
 
 T807 put ``facts`` / ``dead_ends`` in one session's ledger. This layer archives
 exactly those two sections under
-``$NINI_HOME/projects/<sha256(root)[:16]>/workstate.json`` and renders them into
-the **first** system prompt of a new session in the same project, under
+``$NINI_HOME/project-state/<sha256(root)[:16]>/workstate.json`` (legacy
+``$NINI_HOME/projects/<key>/workstate.json`` is still read once, never
+written) and renders them into the **first** system prompt of a new session in
+the same project, under
 ``## 项目已有结论`` (before ``## 工作台状态``), each line dated, with a mandatory
 "may be stale" disclaimer.
 
@@ -97,7 +99,7 @@ async def test_note_writes_archive_under_nini_home(tmp_path):
         path = archive_path(root)
         assert path.exists(), "the archive must be written after the ledger changes"
         assert path.parent.name == project_key(root)
-        assert str(path).startswith(str(tmp_path / "nini-home" / "projects"))
+        assert str(path).startswith(str(tmp_path / "nini-home" / "project-state"))
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -423,7 +425,7 @@ async def test_write_back_survives_restart(tmp_path):
 
 
 def test_archive_file_lives_under_nini_home_only(tmp_path, monkeypatch):
-    """Nothing is written outside ``$NINI_HOME/projects/<key>/``."""
+    """Nothing is written outside ``$NINI_HOME/project-state/<key>/`` (T877)."""
     home = nini_home().resolve()
     root = (tmp_path / "tree").resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -431,4 +433,57 @@ def test_archive_file_lives_under_nini_home_only(tmp_path, monkeypatch):
     path = archive_path(root)
     assert path.exists()
     assert str(path).startswith(str(home))
+    assert "project-state" in path.parts and "projects" not in path.parts
     assert not list(root.rglob("workstate.json")), "the project tree stays clean"
+
+
+def test_archive_path_does_not_reuse_the_retired_projects_directory(tmp_path):
+    """T877: the archive namespace is ``project-state``, not N96's old ``projects``."""
+    env = {"NINI_HOME": str(tmp_path / "home")}
+    root = tmp_path / "proj"
+    root.mkdir()
+    path = archive_path(root, environ=env)
+    assert path == (tmp_path / "home" / "project-state" / project_key(root) / "workstate.json"), (
+        path
+    )
+    assert "projects" not in path.relative_to(tmp_path / "home").parts
+
+
+def test_legacy_projects_archive_is_read_but_never_rewritten(tmp_path):
+    """An existing ``projects/<key>/workstate.json`` stays readable (and intact).
+
+    The new write goes to ``project-state``; the legacy file is preserved for
+    rollback/inspection rather than moved or deleted.
+    """
+    env = {"NINI_HOME": str(tmp_path / "home")}
+    root = tmp_path / "proj"
+    root.mkdir()
+    key = project_key(root)
+    legacy = tmp_path / "home" / "projects" / key / "workstate.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy_payload = {
+        "version": 1,
+        "project_root": str(root.resolve()),
+        "updated_at": "2026-12-10T00:00:00+00:00",
+        "facts": [{"text": "old fact", "at": "2026-12-10T00:00:00+00:00"}],
+        "dead_ends": [],
+    }
+    legacy_text = json.dumps(legacy_payload, ensure_ascii=False, indent=2)
+    legacy.write_text(legacy_text, encoding="utf-8")
+
+    loaded = read_archive(root, environ=env)
+    assert loaded is not None and loaded["facts"][0]["text"] == "old fact"
+
+    wrote = write_archive(
+        root,
+        state_with(facts=[{"text": "new fact", "at": "2026-12-11T00:00:00+00:00"}]),
+        environ=env,
+    )
+    assert wrote is True
+    new_path = archive_path(root, environ=env)
+    assert new_path.exists()
+    assert "project-state" in new_path.parts
+    merged = json.loads(new_path.read_text(encoding="utf-8"))
+    assert [item["text"] for item in merged["facts"]] == ["old fact", "new fact"]
+    # preserved, byte for byte, and still on the old path only
+    assert legacy.read_text(encoding="utf-8") == legacy_text

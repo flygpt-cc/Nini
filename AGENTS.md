@@ -62,6 +62,27 @@ scripts/gate.sh --status      # what has actually been gated, and what has not
   landed exactly that red on `main` (`docs/WALLCLOCK.md`, T1187) and only the
   push gate / CI `style` caught it.
 
+## main is merge-only (T1194)
+
+A direct `git commit` on `main` **in the main worktree** is refused by
+`.githooks/pre-commit` (installed by `scripts/gate.sh --install` alongside
+`pre-push`). Merge commits are allowed, and every linked worktree / `fix/*`
+branch commits normally — executors commit there, never in the main worktree.
+The 2026-12-14 incident was a test commit (`first`, `a.txt`, author
+`t@example.com`) that looked like a normal commit and would have been pushed:
+nothing checked it, because `a.txt` belongs to no member and `--covers` only
+looks at ancestors. Test git hooks/commits in `mktemp -d`, never this repo.
+
+Executable commands — nothing may sit on a branch that is not merged, and no
+stranger author may sit on `main`:
+
+```bash
+git branch -vv && git worktree list
+git rev-list --count main..<branch>              # 0 = merged, >0 = still outside main
+git log --format='%an <%ae> %s' origin/main..main  # every commit about to be pushed
+scripts/gate.sh --precheck                       # same list, non-whitelisted authors highlighted (exit 1)
+```
+
 ## Schema changes
 
 Changing a model in `packages/nini-protocol` usually changes **more than one**

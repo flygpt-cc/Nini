@@ -4,6 +4,18 @@
 
 ### Upgrade notes
 
+- **Existing guests may need `agents.tools` after this upgrade (T1218).** Since
+  T1141 a prompt on a session that can run host tools (built-in Nini, any
+  configured agent; `echo` is exempt) needs the `agents.tools` capability, which
+  is denied by default. A pairing code that already held `agents.select` or
+  `sessions.create` before this release is migrated **once at startup**: it
+  receives `agents.tools` automatically, and the grant is recorded (visible in
+  `GET /api/policy/guest` under `migrations` and in the host-only audit ring
+  with `type: "guest.policy.migrated"`). Unrelated codes are untouched, and a
+  grant you revoke afterwards stays revoked on the next start. If a visitor's
+  session still answers `403 agent_tools_denied`, the host can grant the bit
+  explicitly with `PUT /api/policy/guest/<code_id>` (`{"agents.tools":"allow"}`)
+  or turn it off the same way.
 - **OpenCode over HTTP/SSE: unattended runs now stop at the first permission
   ask unless `--auto-approve` is explicit.** Answering opencode's `ask` on the
   user's behalf used to be implicit; it is now an opt-in. The adapter forwards

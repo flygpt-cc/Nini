@@ -11,7 +11,7 @@
 | 层 | 作用域 | 存哪 | 谁写 |
 | --- | --- | --- | --- |
 | 会话账本 | 一个会话 | `session_workstate` 表（`nini.db`），一 session 一行 | 运行时观察工具结果 + 模型调 `note` |
-| 项目归档 | 一个项目根（会话 cwd / workspace） | `$NINI_HOME/projects/<key>/workstate.json` | 会话账本的 `facts` / `dead_ends` 变更时回写 |
+| 项目归档 | 一个项目根（会话 cwd / workspace） | `$NINI_HOME/project-state/<key>/workstate.json` | 会话账本的 `facts` / `dead_ends` 变更时回写 |
 
 ## 1. 会话账本（T807）
 
@@ -34,15 +34,18 @@ provider 前缀缓存、满足 ADR-0010 的「一轮内 system prompt 逐字节�
 ### 2.1 位置与权限
 
 ```
-$NINI_HOME/projects/<sha256(realpath(项目根))[:16]>/workstate.json
+$NINI_HOME/project-state/<sha256(realpath(项目根))[:16]>/workstate.json
 ```
 
 - `$NINI_HOME` 未设置时是 `~/.nini`；目录 `0700`，文件 `0600`；
 - 目录名是**哈希**而不是路径：项目目录名不是合法文件名也能归档，两个项目根永远不会
   共用一份文件；`realpath` 先做，所以 `a/../a`、软链、结尾斜杠都落到同一份归档；
 - 写入是原子的：同目录临时文件 + `os.replace`，崩溃不会留下半截归档；
-- 这个命名空间只放这一份小 JSON，**不是** N96 退休的 per-project 状态目录（那里放 db /
-  uploads / token，已不再使用）。
+- **T877**：新目录叫 `project-state`，与退休的 N96 per-project 状态目录
+  （`~/.nini/projects/<id>/`，那里放 db / uploads / token）**从名字上分开**。
+  旧路径 `~/.nini/projects/<hash>/workstate.json` 若存在仍会被只读回退读取
+  （合并进下一次写入），但**永不改写、不删除、不再写入**——保留作回滚/人工检查；
+  实际内容在新的 `project-state` 下。旧目录里那份文件是否删除由用户决定。
 
 ### 2.2 项目根
 
