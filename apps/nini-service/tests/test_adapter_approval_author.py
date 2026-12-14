@@ -19,7 +19,7 @@ This file pins the adapter side of the same rule, through the real transport
 ① an adapter that cannot say who opened the turn (no ``author`` on its request —
    every adapter written before this field existed) is **host-only**: the guest
    gets ``403 host_only_approval`` and the agent never writes;
-② the host settles the very same request and the agent writes — the dialog is
+② the host settles an ask of the same shape and the agent writes — the dialog is
    not merely unreachable;
 ③ an adapter that *does* attribute (``request.author``, the field this task adds
    to §25) keeps T1028's rule: a host-initiated ask stays settleable by a
@@ -276,8 +276,37 @@ async def wait_for_ask(runtime: Any, session_id: str, timeout: float = 15.0) -> 
     raise AssertionError("the adapter's ask never reached the event stream")
 
 
-async def open_guest_session(bridge: Any, guest: Any) -> str:
-    created = await bridge.rpc(guest, "s-create", "POST", "/api/sessions", {"title": "访客的会话"})
+async def wait_for_turn_end(
+    runtime: Any, session_id: str, message_id: str, timeout: float = 15.0
+) -> None:
+    """Wait for the agent's own end of one turn: `message.completed` (T1174).
+
+    The terminal point a judgement about something that must **not** happen has
+    to be read at. `wait_for_ask` polls the same stream for the opposite
+    direction ("this did happen"); a negative answer has no moment of its own, so
+    it can only be taken once the product itself says the turn is over. Asking
+    "is the file there yet?" after a fixed sleep answers a different question —
+    "is it there *yet*" — and a disk slower than the sleep turns that into a
+    pass that is never re-checked.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for event in await runtime.replay(0):
+            if (
+                event["type"] == "message.completed"
+                and event.get("session") == session_id
+                and event["data"].get("message_id") == message_id
+            ):
+                return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the agent's turn never finished")
+
+
+async def open_guest_session(bridge: Any, guest: Any, rid: str = "s-create") -> str:
+    """A visitor's session. `rid` must be unique per bridge: `Bridge.rpc` matches
+    a `rpc.result` by frame id against the **whole** sent buffer, so a reused id
+    answers with the older frame (and a session id that already has a turn)."""
+    created = await bridge.rpc(guest, rid, "POST", "/api/sessions", {"title": "访客的会话"})
     assert created["status"] == 201, created
     return str(created["body"]["id"])
 
@@ -404,12 +433,42 @@ def test_an_adapter_that_cannot_attribute_is_host_only(
             _assert_refused(refused, ask["id"], "write")
             # `host_only_approval` before the capability map: this visitor was
             # *granted* `permissions.approve`, and it still must not sign.
-            await asyncio.sleep(0.2)
+            #
+            # T1174: that is a statement about something that must **not**
+            # happen, so it is read at the turn's own terminal instead of after a
+            # sleep. The owner declines the ask — the one settlement that ends
+            # this turn *without* a write — and the file is checked then: the
+            # agent writes before it emits `message.completed`, so "absent when
+            # the turn ended" means "never written", not "not there yet". The
+            # old fixed 0.2 s look, followed by `exists()`, went green on any
+            # disk slower than that and was never asked again (T1132's `_written`
+            # shows the same gap from the other side: a bare `exists()` is not
+            # even evidence of bytes, and here the inode alone is already a
+            # failure).
+            ended = await host_rpc(
+                app, "POST", f"/api/permissions/{ask['id']}", {"decision": "deny", "by": "web"}
+            )
+            assert ended["status"] == 200, ended
+            await wait_for_turn_end(runtime, session_id, ask["message_id"])
             assert not target.exists(), "the agent wrote the file on a guest's signature"
+            # …and the ask was still the owner's to settle when it was settled.
+            assert ended["body"]["decision"] == "deny", ended["body"]
 
-            # ② the host settles the very same request, and the agent writes.
+            # ② the dialog is not merely unreachable: the same shape on a second
+            # ask — a visitor's prompt on an adapter that cannot attribute — is
+            # settled by the host, and the agent writes to the host's disk.
+            second_session = await open_guest_session(bridge, guest, "s-create-2")
+            prompted_again = await bridge.rpc(
+                guest,
+                "s-prompt-2",
+                "POST",
+                f"/api/sessions/{second_session}/prompt",
+                {"text": "再写个文件"},
+            )
+            assert prompted_again["status"] == 200, prompted_again
+            second = await wait_for_ask(runtime, second_session)
             allowed = await host_rpc(
-                app, "POST", f"/api/permissions/{ask['id']}", {"decision": "allow", "by": "web"}
+                app, "POST", f"/api/permissions/{second['id']}", {"decision": "allow", "by": "web"}
             )
             assert allowed["status"] == 200, allowed
             assert allowed["body"]["decision"] == "allow", allowed["body"]
