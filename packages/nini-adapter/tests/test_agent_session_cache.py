@@ -500,6 +500,59 @@ def test_an_owner_row_is_never_trimmed_away(tmp_path: Any) -> None:
     assert again.owner_of("ses_guest") == "code-A"
 
 
+def _ceiling_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == session_cache.ROW_CEILING_EVENT
+    ]
+
+
+def test_owner_row_growth_is_warned_once_and_never_evicted(
+    tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """T1008: owner rows are unbounded by design — growth warns, nothing is evicted.
+
+    T845 made owner rows exempt from `LIMIT`, so the file has no hard row bound.
+    Its expected ceiling is documented (`ROW_CEILING`): crossing it logs one
+    WARNING per process and still keeps every owner row, because an
+    access-control fact must not be a budget function (T845's starting point).
+    """
+    path = tmp_path / "agent_sessions.json"
+    ceiling = session_cache.ROW_CEILING
+    rows = {
+        f"ses_{index:06d}": {
+            "id": f"ses_{index:06d}",
+            "agent": "opencode",
+            "owner_code_id": f"code-{index}",
+            "owner_since": "2026-12-14T00:00:05.000Z",
+        }
+        for index in range(ceiling)
+    }
+    path.write_text(json.dumps({"version": 2, "sessions": rows}, indent=2), encoding="utf-8")
+    caplog.set_level(logging.DEBUG, logger="nini_adapter.session_cache")
+
+    at_ceiling = SessionMetaCache(path)
+    assert len(at_ceiling) == ceiling
+    assert _ceiling_records(caplog) == [], "the documented ceiling itself is not a warning"
+
+    at_ceiling.set_owner("ses_over", "code-over", since="2026-12-14T00:00:09.000Z")
+
+    assert len(at_ceiling) == ceiling + 1, "T845: no owner row is budgeted away"
+    assert at_ceiling.owner_of("ses_000000") == "code-0"
+    assert at_ceiling.owner_of("ses_over") == "code-over"
+    warned = _ceiling_records(caplog)
+    assert len(warned) == 1, "crossing the ceiling warns once, not on every write"
+    assert warned[0].levelno == logging.WARNING
+    assert warned[0].rows == ceiling + 1
+    assert warned[0].ceiling == ceiling
+    assert str(path) in warned[0].getMessage()
+
+    at_ceiling.set_owner("ses_over_2", "code-over-2", since="2026-12-14T00:00:10.000Z")
+    assert len(_ceiling_records(caplog)) == 1, "one warning per process, not per write"
+    assert len(SessionMetaCache(path)) == ceiling + 2, "owner rows stay over the ceiling"
+
+
 # ---------------------------------------------------------------------------
 # 12. T1038: one file, two live writers — a write is a merge, never a snapshot
 #

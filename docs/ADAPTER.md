@@ -393,10 +393,12 @@ command = ["nini-agent-doubao"]
   悄悄回落到 default。
 - **睡着的 agent 仍会被列出**：`GET /api/sessions` 只问「正在运行」的 agent（列个表
   不冷启动进程），其余会话用 last-known 行兜底——行来自内存，daemon 重启后来自
-  `<home>/agent_sessions.json`（与 `agents.json` 同目录，原子写、`0600`、上限 500 行
-  按 `updated_at` 淘汰）。该文件**只存列表需要的字段**（`id/title/status/updated_at/
-  agent/cwd/project_id/path/pinned_at`），不存任何消息内容；删会话时同步删行，文件
-  损坏则忽略并记 warning。首次真正访问缓存行（`sessions.get` / `prompt` /
+  `<home>/agent_sessions.json`（与 `agents.json` 同目录，原子写、`0600`；非置顶宿主行
+  上限 500，置顶与访客归属行永不淘汰，因此文件预期 ≤ 5000 行，超过记 `WARNING`
+  `session_cache.row_ceiling`，不淘汰任何 owner 行）。该文件**只存 UI 元数据**
+  （`id/agent/pinned_at/title_override/model/owner_code_id/owner_since`），不存任何消息
+  内容；删会话时同步删行，文件损坏则忽略并记 warning。首次真正访问缓存行
+  （`sessions.get` / `prompt` /
   `messages.list` …）时才按绑定 warm 对应 agent 并转发。缓存与 `agents.json` 不一致
   时：**绑定优先**；只有「缓存有行、绑定缺失」才用行里记录的 `agent`（当初由该 agent
   认领时盖上的路由事实）恢复绑定，配置里已不存在的 agent 不会被凭空恢复（行照样列出，

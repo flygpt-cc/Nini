@@ -56,7 +56,11 @@ Capacity: every pinned row and every row that carries an ``owner_code_id`` is
 always kept, plus the most recently written other rows up to :data:`LIMIT`.
 Recency is the insertion order of the file's ``sessions`` map (an update moves
 an id to the end), so no extra ``updated_at`` field is needed — that field no
-longer means anything here.
+longer means anything here. Because owner rows are never evicted (T845), the file
+has no hard row bound: **the file is expected to stay at or below
+:data:`ROW_CEILING` rows**, and crossing that ceiling logs
+:data:`ROW_CEILING_EVENT` once per process (T1008) rather than evicting an
+access-control fact.
 
 **The merge holds inside one process only** (T1086). ``_path_lock`` is a
 :class:`threading.Lock`, so two *processes* over one home — a ``NINI_HOME``
@@ -124,7 +128,32 @@ the agent's own facts; only the local pin/rename/model override for an old,
 unpinned session is dropped. **Owner rows are never evicted** (T845): dropping
 ``owner_code_id`` would silently take a guest's session away from them, and an
 access-control fact must not be a function of how many newer sessions exist.
+
+So the file has **no hard row bound** (T1008): it holds ``LIMIT`` non-owner rows
+plus every pinned row plus one row per guest-created agent session. Measured on
+this serializer (``indent=2``): a plain row is ~119 B, an owner row 238 B
+(~284 B with ``model``), so 1 000 owner rows ≈ 284 KB and 10 000 ≈ 2.84 MB
+(render ≈ 33 ms, parse ≈ 32 ms, end-to-end write ≈ 75 ms); 50 000 ≈ 14.2 MB
+(render ≈ 177 ms, parse ≈ 156 ms). Every write re-reads and re-renders the whole
+file. Normal use is far below that, and the file is expected to stay at or below
+:data:`ROW_CEILING` rows; crossing it warns instead of evicting (T1008).
 """
+
+ROW_CEILING = 5_000
+"""Rows the metadata file is expected to stay at or below (T1008).
+
+:data:`LIMIT` bounds only the non-pinned, non-owner rows; owner rows are never
+evicted (T845), so an unbounded run grows by ~284 B per guest-created session
+(~1.4 MB at this ceiling, ≈ 30 ms to parse + re-render). This is a documented
+expectation and a warning trigger, **not** an eviction budget: no row is ever
+dropped for being over it (an access-control fact must not be a function of the
+budget). Above :data:`ROW_CEILING`, :data:`ROW_CEILING_EVENT` is logged at
+``WARNING`` once per process so the growth is visible before it costs startup or
+write latency.
+"""
+
+ROW_CEILING_EVENT = "session_cache.row_ceiling"
+"""``extra["event"]`` on the ceiling warning; a stable string for logs and greps."""
 
 CLAIM_SUFFIX = ".lock"
 """Appended to the file name: ``agent_sessions.json.lock`` is the writer claim.
@@ -218,6 +247,48 @@ _CLAIMS: dict[str, _Claim] = {}
 #: an hour does not turn one fact into a thousand identical warnings. A *different*
 #: foreign process is a different key and speaks again.
 _CLAIM_WARNED: set[tuple[str, Any, Any]] = set()
+
+#: ``abs path`` already reported as over :data:`ROW_CEILING` in this process, so
+#: a long-running daemon does not repeat the growth warning on every write.
+_CEILING_WARNED: set[str] = set()
+
+
+def _warn_row_ceiling(path: Path, count: int) -> None:
+    """Warn once per process when the metadata file exceeds :data:`ROW_CEILING`.
+
+    Owner rows are never evicted (T845), so the file has no hard row bound. This
+    warning (T1008) makes the growth visible before it costs startup or write
+    latency; it never refuses a write and never drops a row.
+    """
+    if count <= ROW_CEILING:
+        return
+    key = os.path.abspath(str(path))
+    with _WRITER_LOCK:
+        if key in _CEILING_WARNED:
+            return
+        _CEILING_WARNED.add(key)
+    try:
+        size = f"{path.stat().st_size / 1024:.0f} KB"
+    except OSError:  # pragma: no cover - the file vanished between write and stat
+        size = "unknown size"
+    log.warning(
+        "session metadata file %s holds %d rows (expected <= %d, now %s). LIMIT=%d "
+        "only bounds non-pinned host rows — pinned rows and owner rows (T845) are "
+        "never evicted, so the file has no hard row bound (T1008). An owner row is "
+        "~284 B and every write re-reads and re-renders the whole file; delete old "
+        "guest sessions if this keeps growing.",
+        path,
+        count,
+        ROW_CEILING,
+        size,
+        LIMIT,
+        extra={
+            "event": ROW_CEILING_EVENT,
+            "path": str(path),
+            "rows": count,
+            "ceiling": ROW_CEILING,
+        },
+    )
 
 
 def _path_lock(path: Path) -> threading.Lock:
@@ -737,6 +808,7 @@ class SessionMetaCache:
                 self._write(payload)
             self._rows = merged
             self._needs_rewrite = False
+            _warn_row_ceiling(self.path, len(merged))
             # Entries another thread added while we were writing stay pending.
             for session_id, meta in pending.items():
                 if self._dirty.get(session_id, _UNSET) is meta:
@@ -872,6 +944,7 @@ class SessionMetaCache:
         # write rewrites it in the current shape (the merge keeps every row).
         self._needs_rewrite = version is not None and version != FORMAT_VERSION
         self._trim()
+        _warn_row_ceiling(self.path, len(self._rows))
 
     def _read_file(self) -> tuple[dict[str, SessionMeta], Any, str | None]:
         """*The file as it is right now*: rows, format version, raw text.
@@ -1019,6 +1092,8 @@ __all__ = [
     "FORMAT_VERSION",
     "LEGACY_FORMAT_VERSION",
     "LIMIT",
+    "ROW_CEILING",
+    "ROW_CEILING_EVENT",
     "SessionMeta",
     "SessionMetaCache",
     "SessionRowCache",
