@@ -397,7 +397,11 @@ function checkTargets(runner, label, m, layout = { plus: 'glyph' }) {
   );
 }
 
-/** T838 ①：单行代码块的热区必须收在块里。 */
+/**
+ * T838 ①：单行代码块的热区必须收在块里。
+ * 依赖 CSS：`apps/web/src/index.css:3431` 的 `max-height: 100%`（注释在 :3430）
+ * ——百分比相对 `.code-block` 的 padding box；那些断言会在这里变红，不是静默。
+ */
 function checkCodeCopy(runner, label, m) {
   if (!m) {
     runner.check(`${label} 单行代码块：找得到 .code-copy`, false, 'missing');
@@ -415,7 +419,11 @@ function checkCodeCopy(runner, label, m) {
   );
 }
 
-/** T838 ②：文件预览弹窗里那枚 44 热区不许被 `overflow: hidden` 裁掉一条边。 */
+/**
+ * T838 ②：文件预览弹窗里那枚 44 热区不许被 `overflow: hidden` 裁掉一条边。
+ * 依赖 CSS：`apps/web/src/index.css:11854` 的 `z-index: 1`（注释在 :11853），
+ * 头部整层压在 `.file-preview-body` 之上；在这之上加浮层要复核层叠。
+ */
 function checkModalCopy(runner, label, m) {
   if (!m) {
     runner.check(`${label} 文件预览弹窗：找得到「复制」热区`, false, 'missing');

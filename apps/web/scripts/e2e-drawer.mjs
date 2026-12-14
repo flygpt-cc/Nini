@@ -28,6 +28,19 @@
  * frozen to a fixed instant (`addScriptToEvaluateOnNewDocument`) so `今天` /
  * `昨天` never depend on when the suite runs.
  *
+ * Reading “which screen is in front” (T987 — one live reader, one snapshot):
+ *
+ *   | read             | answers                                                        | where |
+ *   |------------------|----------------------------------------------------------------|-------|
+ *   | `data-narrow`    | 窄屏两屏栈的当前屏（`list` / `chat`）；宽屏不渲染 → `null`      | `AppLayout.tsx` `data-narrow={isNarrow ? activeScreen : undefined}`；只经 `screenOf` 读 |
+ *   | `screenOf`       | **唯一 live 读法**：`data-narrow ?? null`，供 evaluate/waitFor 插值 | 下方 `const screenOf`（`showList`、等待、断言） |
+ *   | `landing.screen` | **落地那一刻**的屏：与 `landing.rect…` 同一 evaluate 快照，不是 live 读法 | `phoneScenario` 的 landing 快照 |
+ *
+ * 所以断言里：`landing.screen === 'list'` 说的是「落地在列表屏」，不是「现在还在列表屏」
+ * （现在在不在要看 `screenOf`）。三种写法不是三个语义：live 判断统一走 `screenOf`
+ * （`showList` 里重复的 raw `getAttribute` 已收敛），`landing.screen` 保留是因为
+ * 落地断言必须读同一快照，事后重新 live 读会和 `rect` / `visibility` 竞态。
+ *
  * Exit code 0 only when every check passes.
  */
 
@@ -419,15 +432,16 @@ async function showList(page) {
   const back = await page.waitFor(`!!document.querySelector('[data-testid="chat-back"]')`, 5000);
   if (!back) throw new Error('窄屏对话屏没有「‹ 会话」');
   await page.evaluate(clickExpression('[data-testid="chat-back"]'));
-  const opened = await page.waitFor(
-    `document.querySelector('.shell')?.getAttribute('data-narrow') === 'list'`,
-    3000,
-  );
+  const opened = await page.waitFor(`(${screenOf}) === 'list'`, 3000);
   if (!opened) throw new Error('列表屏没有打开');
   await sleep(200);
 }
 
-/** The one screen in front, as the shell records it (`data-narrow`). */
+/**
+ * T987 — the one live reading of the screen in front: the shell's `data-narrow`
+ * (`list` / `chat`; absent on wide → null). Answers “当前哪一屏在前 / 外壳模式”;
+ * the landing snapshot below records this same expression at boot time.
+ */
 const screenOf = `document.querySelector('.shell')?.getAttribute('data-narrow') ?? null`;
 
 // ---------------------------------------------------------------------------

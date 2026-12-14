@@ -1780,8 +1780,11 @@ export class MockTransport implements Transport {
       });
     }
     if (this.relayMode && method === 'POST' && pathname === '/api/relay/pair') {
-      const ttl = typeof payload.ttl === 'number' ? payload.ttl : null;
-      const expiresAt = ttl === null ? null : new Date(Date.now() + ttl * 1000).toISOString();
+      // T1014: mirror the relay — omitted TTL ⇒ default 300 s, capped at 3600 s
+      // (`nini-relay/app.py` `min(payload.ttl or pairing_ttl, max_pairing_ttl)`).
+      const requested = typeof payload.ttl === 'number' ? payload.ttl : 300;
+      const ttl = Math.min(requested, 3600);
+      const expiresAt = new Date(Date.now() + ttl * 1000).toISOString();
       const rowId = String(this.pairingRows.length + 1).padStart(32, '0');
       this.pairingRows = [
         ...this.pairingRows,

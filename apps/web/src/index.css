@@ -3427,6 +3427,7 @@ textarea {
    * 不用「盒子直接溢出父级」的办法：溢出的部分会被后面的兄弟节点盖住。 */
   min-height: 0;
   height: 44px;
+  /* 百分比依赖 .code-block 为自然高 relative 块；改 flex/contents 会退回 none（见 e2e-touch-targets）。 */
   max-height: 100%;
   padding-top: 8px;
   align-items: flex-start;
@@ -11849,6 +11850,7 @@ button.context-chip[aria-expanded='true'] {
    * 头部与 body 都没有背景色/内容落在重叠的那 0.3px 里，画面一格不动。
    * 不用 `overflow: visible` 放开弹窗：内容会溢出圆角。 */
   position: relative;
+  /* 层叠依赖 body 之上：头部加下拉/浮层时须复核与 .file-preview-body 的层叠（见 e2e-touch-targets）。 */
   z-index: 1;
 }
 .file-preview-path {

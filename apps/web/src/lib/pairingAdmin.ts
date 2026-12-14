@@ -172,8 +172,10 @@ export function parseGeneratedCode(value: unknown): GeneratedPairingCode | null 
 
 /**
  * The TTL choices the card asks for. `null` means "no `ttl` in the request":
- * the daemon/relay applies its own ceiling, and the roster stays the source of
- * truth for when a code actually dies (the copy says so — no invented promise).
+ * the relay applies its own **default** (300 s) capped by its ceiling (3600 s)
+ * — not “forever” (T1014). The local roster does not record the relay's expiry
+ * (`PairingStore` ttl=None), so the copy qualifies every local stamp as
+ * “本机记录，实际由中继决定” instead of promising a lifetime.
  */
 export type PairingTtl = '10m' | '1h' | 'forever';
 
