@@ -505,6 +505,290 @@ test('11. a message.created frame that beats the ack still merges to one row', a
 });
 
 /* -------------------------------------------------------------------------
+ * 13. T1228 — network failure but the server did store it: the server frame
+ *     must absorb the failed local echo (no second bubble).
+ * ---------------------------------------------------------------------- */
+
+test('13. T1228 — a message.created frame after a network failure absorbs the failed echo', async () => {
+  const { transport } = scriptedTransport([{ error: new Error('socket hang up') }]);
+  reset(transport);
+  const text = '网络失败但服务端已落库';
+  assert.equal(await get().sendPrompt(text), 'failed');
+  const localId = get().messages[SESSION][0];
+  assert.match(localId, /^local:/);
+  assert.equal(get().outbound[localId]?.status, 'failed', 'the echo is failed before the frame');
+  const created = new Date().toISOString();
+  get().handleEvent({
+    v: 1,
+    seq: 1,
+    ts: created,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: {
+        id: 'msg_srv_13',
+        session: SESSION,
+        role: 'user',
+        created_at: created,
+        content: text,
+      },
+    },
+  });
+  await flushEvents();
+  let state = get();
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_13'], 'one bubble, not two');
+  assert.equal(state.messageById[localId], undefined, 'local id gone from messageById');
+  assert.equal(state.outbound[localId], undefined, 'local id gone from outbound');
+  assert.equal(state.outbound['msg_srv_13']?.status, 'synced', 'the server row is settled');
+  assert.equal(state.outbound['msg_srv_13']?.foldedFrom, localId, 'the fold is marked');
+  assert.equal(state.outbound['msg_srv_13']?.error, undefined, 'the old failure line is cleared');
+  assert.equal(state.outbound['msg_srv_13']?.stale, false);
+  // The body arrives on `part.updated`: it supersedes the carried placeholder.
+  get().handleEvent({
+    v: 1,
+    seq: 2,
+    ts: created,
+    type: 'part.updated',
+    session: SESSION,
+    data: {
+      message_id: 'msg_srv_13',
+      part: { id: 'prt_13', message_id: 'msg_srv_13', type: 'text', text },
+    },
+  });
+  await flushEvents();
+  state = get();
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_13'], 'still one bubble after the part');
+  assert.deepEqual(state.parts['msg_srv_13'], ['prt_13'], 'placeholder yields to the real part');
+  assert.equal(state.partById['msg_srv_13:p0'], undefined);
+  assert.equal(state.partById[`${localId}:p0`], undefined);
+  const userTexts = state.messages[SESSION]
+    .map((id) => state.messageById[id])
+    .filter((message) => message?.role === 'user')
+    .map((message) =>
+      (state.parts[message.id] ?? [])
+        .map((partId) => state.partById[partId])
+        .filter((part) => part?.type === 'text')
+        .map((part) => (part?.type === 'text' ? part.text : ''))
+        .join(''),
+    );
+  assert.deepEqual(userTexts, [text], 'the prompt appears exactly once');
+});
+
+test('13b. T1228 — message.created without content folds once part.updated brings the text', async () => {
+  const { transport } = scriptedTransport([{ error: new Error('socket hang up') }]);
+  reset(transport);
+  const text = '没有 content 的帧';
+  assert.equal(await get().sendPrompt(text), 'failed');
+  const localId = get().messages[SESSION][0];
+  const created = new Date().toISOString();
+  get().handleEvent({
+    v: 1,
+    seq: 1,
+    ts: created,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: { id: 'msg_srv_13b', session: SESSION, role: 'user', created_at: created },
+    },
+  });
+  await flushEvents();
+  get().handleEvent({
+    v: 1,
+    seq: 2,
+    ts: created,
+    type: 'part.updated',
+    session: SESSION,
+    data: {
+      message_id: 'msg_srv_13b',
+      part: { id: 'prt_13b', message_id: 'msg_srv_13b', type: 'text', text },
+    },
+  });
+  await flushEvents();
+  const state = get();
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_13b'], 'two bubbles collapsed to one');
+  assert.equal(state.outbound[localId], undefined);
+  assert.equal(state.outbound['msg_srv_13b']?.status, 'synced');
+  assert.equal(state.outbound['msg_srv_13b']?.foldedFrom, localId);
+  assert.deepEqual(state.parts['msg_srv_13b'], ['prt_13b']);
+});
+
+/* -------------------------------------------------------------------------
+ * 13c. T1228 — the frame lands first, the HTTP failure lands after
+ * ---------------------------------------------------------------------- */
+
+test('13c. T1228 — a frame that folds the echo makes a later transport failure stale', async () => {
+  let rejectPrompt;
+  const text = '帧先到、请求后失败';
+  const { transport } = resyncTransport({
+    prompt: () =>
+      new Promise((_resolve, reject) => {
+        rejectPrompt = reject;
+      }),
+    snapshot: () => snapshotWith('unused', text, new Date().toISOString()),
+  });
+  reset(transport);
+  const pending = get().sendPrompt(text);
+  const localId = get().messages[SESSION][0];
+  const created = new Date().toISOString();
+  get().handleEvent({
+    v: 1,
+    seq: 1,
+    ts: created,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: {
+        id: 'msg_srv_13c',
+        session: SESSION,
+        role: 'user',
+        created_at: created,
+        content: text,
+      },
+    },
+  });
+  await flushEvents();
+  assert.deepEqual(get().messages[SESSION], ['msg_srv_13c'], 'one bubble before the HTTP settles');
+  assert.equal(get().outbound[localId], undefined);
+  rejectPrompt(new Error('socket hang up'));
+  assert.equal(await pending, 'sent', 'the stale network failure is not a failed send');
+  const state = get();
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_13c'], 'still one bubble');
+  assert.equal(state.outbound['msg_srv_13c']?.status, 'synced');
+  assert.deepEqual(state.toasts, [], 'no failure toast over the delivered row');
+});
+
+/** A transport that can answer the list/snapshot reads `resync()` makes. */
+function resyncTransport({ prompt, snapshot }) {
+  const bodies = [];
+  const transport = {
+    transport: {
+      request(method, url, body) {
+        if (method === 'POST' && url.endsWith('/prompt')) {
+          bodies.push(body);
+          return prompt(body);
+        }
+        if (method === 'GET' && url.includes(`/api/sessions/${SESSION}/snapshot`)) {
+          return Promise.resolve(snapshot());
+        }
+        return Promise.resolve({});
+      },
+    },
+    async listSessions() {
+      const page = [
+        {
+          id: SESSION,
+          title: 'echo',
+          status: 'idle',
+          updated_at: '2026-12-10T00:00:00.000Z',
+        },
+      ];
+      Object.defineProperties(page, {
+        items: { value: page, enumerable: false, configurable: true },
+        hasMore: { value: false, enumerable: false, configurable: true },
+        nextBefore: { value: null, enumerable: false, configurable: true },
+      });
+      return page;
+    },
+    async *events() {
+      // The rebuild only needs an iterable stream; no replayed frames here.
+    },
+  };
+  return { transport, bodies };
+}
+
+function snapshotWith(id, text, createdAt) {
+  return {
+    session: {
+      id: SESSION,
+      title: 'echo',
+      status: 'idle',
+      updated_at: createdAt,
+    },
+    last_seq: 5,
+    messages: [{ id, session: SESSION, role: 'user', created_at: createdAt }],
+    parts: [{ id: `prt_${id}`, message_id: id, type: 'text', text }],
+  };
+}
+
+/* -------------------------------------------------------------------------
+ * 14. T1228 — snapshot rebuild (`resync`) with a failed echo the snapshot has
+ * ---------------------------------------------------------------------- */
+
+test('14. T1228 — resync folds a failed local echo the snapshot already contains', async () => {
+  const text = '重建前的失败行';
+  const { transport } = resyncTransport({
+    prompt: () => Promise.reject(new Error('socket hang up')),
+    snapshot: () => snapshotWith('msg_srv_14', text, new Date().toISOString()),
+  });
+  reset(transport);
+  assert.equal(await get().sendPrompt(text), 'failed');
+  const localId = get().messages[SESSION][0];
+  assert.match(localId, /^local:/);
+  assert.equal(get().outbound[localId]?.status, 'failed');
+  await get().resync();
+  const state = get();
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_14'], 'no side-by-side local + server row');
+  assert.equal(state.messageById[localId], undefined);
+  assert.equal(state.outbound[localId], undefined, 'no local: entry survives the rebuild');
+  assert.equal(state.outbound['msg_srv_14']?.status, 'synced');
+  assert.equal(state.outbound['msg_srv_14']?.foldedFrom, localId);
+  assert.deepEqual(state.parts['msg_srv_14'], ['prt_msg_srv_14']);
+});
+
+/* -------------------------------------------------------------------------
+ * 15. T1228 — snapshot rebuild (`resync`) with an in-flight echo in the snapshot
+ * ---------------------------------------------------------------------- */
+
+test('15. T1228 — resync folds a sending local echo the snapshot already contains', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const text = '在飞但已落库';
+    const { transport } = resyncTransport({
+      prompt: () => new Promise(() => {}),
+      snapshot: () => snapshotWith('msg_srv_15', text, new Date().toISOString()),
+    });
+    reset(transport);
+    const pending = get().sendPrompt(text);
+    const localId = get().messages[SESSION][0];
+    assert.match(localId, /^local:/);
+    assert.equal(get().outbound[localId]?.status, 'sending');
+    await get().resync();
+    const state = get();
+    assert.deepEqual(state.messages[SESSION], ['msg_srv_15'], 'sending echo folded into snapshot row');
+    assert.equal(state.messageById[localId], undefined);
+    assert.equal(state.outbound[localId], undefined);
+    assert.equal(state.outbound['msg_srv_15']?.status, 'synced');
+    assert.equal(state.outbound['msg_srv_15']?.foldedFrom, localId);
+    // Keep the unused promise referenced so a later rejection is visible.
+    void pending;
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+/* -------------------------------------------------------------------------
+ * 16. T1228 — identical text outside the time window is a *different* message
+ * ---------------------------------------------------------------------- */
+
+test('16. T1228 — an old identical snapshot row is not claimed by a new failed echo', async () => {
+  const text = '同一句话';
+  const old = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { transport } = resyncTransport({
+    prompt: () => Promise.reject(new Error('socket hang up')),
+    snapshot: () => snapshotWith('msg_srv_old', text, old),
+  });
+  reset(transport);
+  assert.equal(await get().sendPrompt(text), 'failed');
+  const localId = get().messages[SESSION][0];
+  assert.match(localId, /^local:/);
+  await get().resync();
+  const state = get();
+  assert.equal(state.messageById[localId]?.role, 'user', 'yesterday’s row does not absorb the echo');
+  assert.equal(state.outbound[localId]?.status, 'failed', 'the failed echo is restored as before');
+  assert.ok(state.messageById['msg_srv_old'], 'the old server row stays');
+});
+
+/* -------------------------------------------------------------------------
  * 12. T1223 — two identical texts in flight must not cross-rename
  * ---------------------------------------------------------------------- */
 

@@ -31,6 +31,17 @@ export const OUTBOUND_STALE_AFTER_MS = 5_000;
 /** Server ids never look like this; the ack renames the row away. */
 export const LOCAL_MESSAGE_PREFIX = 'local:';
 
+/**
+ * T1228: an echo (`local:<uuid>`) that the service persisted without ever
+ * returning its ack (lost HTTP response, or a snapshot rebuild) has no id link
+ * to its server row — the wire carries no `client_request_id` on `Message` /
+ * `message.created` / snapshots. The only safe client-side link is the prompt
+ * itself: same session, exact same text, and both `created_at` stamps inside
+ * this window. Wide enough for a slow request plus client/server clock skew,
+ * narrow enough that yesterday's identical prompt is never claimed.
+ */
+export const OUTBOUND_FOLD_WINDOW_MS = 5 * 60_000;
+
 export function newLocalMessageId(uuid: string): string {
   return `${LOCAL_MESSAGE_PREFIX}${uuid}`;
 }
@@ -58,6 +69,8 @@ export interface OutboundMessage {
   stale?: boolean;
   /** Set by the ack; equal to `id` afterwards. */
   serverId?: string;
+  /** T1228: the local echo (`local:<uuid>`) this server row absorbed without an ack. */
+  foldedFrom?: string;
   /** Readable failure line, kept on the row so a retry can explain itself. */
   error?: string;
 }
@@ -90,6 +103,8 @@ export interface IncomingFrame {
   /** `message.created` / `message.updated` id. */
   messageId?: string;
   session?: string;
+  /** `Message.content` carried by the frame (the core runtime puts the prompt text here). */
+  content?: string;
   /** A complete part snapshot (`part.updated`). */
   part?: Part;
 }
@@ -420,15 +435,176 @@ export function renameOutboundRow(
   };
 }
 
+/** The text of a server user message from its text parts (or embedded snapshot parts). */
+function messageText(state: OutboundSlice, messageId: string): string {
+  const fromParts = (state.parts[messageId] ?? [])
+    .map((partId) => state.partById[partId])
+    .filter((part): part is Part => Boolean(part) && part.type === 'text')
+    .map((part) => (part.type === 'text' ? part.text : ''))
+    .join('');
+  if (fromParts.length > 0) return fromParts;
+  return (state.messageById[messageId]?.parts ?? [])
+    .filter((part) => part.type === 'text')
+    .map((part) => (part.type === 'text' ? part.text : ''))
+    .join('');
+}
+
+function parseStampMs(value: string | undefined): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * T1228: move the local echo's visible row onto the server row that already
+ * owns it (same message, now one id). Mirrors the ack collision branch of
+ * {@link renameOutboundRow}: the local key leaves every map, the server row
+ * stays, and when the server row has no parts yet (`message.created` landed
+ * ahead of `part.updated`) the optimistic parts are carried under the server
+ * id so the bubble never blanks.
+ */
+function foldEchoOntoServer(
+  working: OutboundSlice,
+  entry: OutboundMessage,
+  serverId: string,
+  now: number,
+): OutboundSlice {
+  const localPartIds = working.parts[entry.id] ?? [];
+  const cleared = removeOutboundRow(working, entry.id);
+  const next: OutboundSlice = { ...working, ...cleared };
+  if ((next.parts[serverId] ?? []).length === 0 && localPartIds.length > 0) {
+    const renamed: string[] = [];
+    const partById = { ...next.partById };
+    for (const partId of localPartIds) {
+      const nextId = partId.startsWith(`${entry.id}:`)
+        ? `${serverId}${partId.slice(entry.id.length)}`
+        : partId;
+      const part = working.partById[partId];
+      if (part) partById[nextId] = { ...part, id: nextId, message_id: serverId };
+      renamed.push(nextId);
+    }
+    next.parts = { ...next.parts, [serverId]: renamed };
+    next.partById = partById;
+  }
+  const folded: OutboundMessage = {
+    ...entry,
+    id: serverId,
+    serverId,
+    status: 'synced',
+    stale: false,
+    updatedAt: now,
+    foldedFrom: entry.id,
+  };
+  delete folded.error;
+  next.outbound = { ...next.outbound, [serverId]: folded };
+  return next;
+}
+
+/**
+ * Fold every local echo (`local:<uuid>`, `sending` / `failed`) that matches one
+ * of `candidates` — server rows that are new enough to claim it. A match is:
+ * same session, same role (`user`), exact same prompt text, and both
+ * `created_at` stamps inside {@link OUTBOUND_FOLD_WINDOW_MS}. One server row
+ * claims at most one echo, and the closest timestamp wins.
+ *
+ * `text` comes from the live frame's `content` (when the runtime sent it) or
+ * from the message's text part (snapshot / `part.updated`). Returns `null` when
+ * nothing folded.
+ */
+function foldLocalEchoes(
+  state: OutboundSlice,
+  candidates: Array<{ id: string; content?: string }>,
+  now: number,
+): { patch: Partial<OutboundSlice>; count: number } | null {
+  const locals = Object.values(state.outbound)
+    .filter(
+      (entry) =>
+        entry.id.startsWith(LOCAL_MESSAGE_PREFIX) &&
+        (entry.status === 'sending' || entry.status === 'failed') &&
+        entry.text.length > 0,
+    )
+    .map((entry) => ({ entry, at: parseStampMs(entry.created_at) }))
+    .filter((item): item is { entry: OutboundMessage; at: number } => item.at !== null)
+    .sort((left, right) => left.at - right.at);
+  if (locals.length === 0) return null;
+
+  const servers: Array<{ id: string; session: string; text: string; at: number }> = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    if (candidate.id.startsWith(LOCAL_MESSAGE_PREFIX)) continue;
+    if (state.outbound[candidate.id]) continue;
+    const message = state.messageById[candidate.id];
+    if (!message || message.role !== 'user') continue;
+    const text = candidate.content && candidate.content.length > 0
+      ? candidate.content
+      : messageText(state, candidate.id);
+    const at = parseStampMs(message.created_at);
+    if (!text || at === null) continue;
+    servers.push({ id: candidate.id, session: message.session, text, at });
+  }
+  if (servers.length === 0) return null;
+
+  const claimed = new Set<string>();
+  let working = state;
+  let count = 0;
+  for (const { entry, at } of locals) {
+    let best: (typeof servers)[number] | null = null;
+    let bestDelta = Number.POSITIVE_INFINITY;
+    for (const server of servers) {
+      if (claimed.has(server.id)) continue;
+      if (server.session !== entry.session) continue;
+      if (server.text !== entry.text) continue;
+      const delta = Math.abs(server.at - at);
+      if (delta > OUTBOUND_FOLD_WINDOW_MS) continue;
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = server;
+      }
+    }
+    if (!best) continue;
+    claimed.add(best.id);
+    working = foldEchoOntoServer(working, entry, best.id, now);
+    count += 1;
+  }
+  if (count === 0) return null;
+  return {
+    patch: {
+      messages: working.messages,
+      messageById: working.messageById,
+      parts: working.parts,
+      partById: working.partById,
+      outbound: working.outbound,
+    },
+    count,
+  };
+}
+
 /**
  * A snapshot rebuild wipes every map; rows the server does not know yet
  * (`failed`, in-flight `sending`) are still this tab's promises to the user and
  * must not vanish. Called right after `mergeHistory` on a rebuild.
+ *
+ * T1228: a row the snapshot *does* know must not come back as a second bubble.
+ * Before reinserting, fold echoes that match a snapshot row (same session,
+ * text and time window) onto the server row; a `sending` echo therefore stays
+ * `sending` only when the snapshot does not carry it (still in flight / not
+ * persisted) and settles to `synced` when it does. `failed` echoes follow the
+ * same rule. `OUTBOUND_FOLD_WINDOW_MS` documents the link.
  */
-export function restoreOutboundRows(state: OutboundSlice): Partial<OutboundSlice> {
-  let next: OutboundSlice = state;
-  let changed = false;
-  for (const entry of Object.values(state.outbound)) {
+export function restoreOutboundRows(
+  state: OutboundSlice,
+  now = Date.now(),
+): Partial<OutboundSlice> {
+  const folded = foldLocalEchoes(
+    state,
+    Object.keys(state.messageById).map((id) => ({ id })),
+    now,
+  );
+  let next: OutboundSlice = folded ? { ...state, ...folded.patch } : state;
+  let changed = folded !== null;
+  for (const entry of Object.values(next.outbound)) {
     if (entry.status === 'rejected' || entry.status === 'synced') continue;
     if (next.messageById[entry.id]) continue;
     // `insertOutboundRow` keeps the entry's real status (`failed` stays failed).
@@ -441,6 +617,7 @@ export function restoreOutboundRows(state: OutboundSlice): Partial<OutboundSlice
     messageById: next.messageById,
     parts: next.parts,
     partById: next.partById,
+    outbound: next.outbound,
   };
 }
 
@@ -457,7 +634,17 @@ export function incomingFrames(events: NiniEvent[]): IncomingFrame[] {
     const data = rec(event.data);
     if (event.type === 'message.created' || event.type === 'message.updated') {
       const message = parseMessage(data.message, str(event.session) ?? '');
-      if (message) frames.push({ messageId: message.id, session: message.session });
+      if (message) {
+        // The core runtime puts the user prompt text on `content`; the stub
+        // only sends it on the following `part.updated`. Carry it when present
+        // so a failed echo can fold on `message.created` itself (T1228).
+        const content = str(rec(data.message).content);
+        frames.push({
+          messageId: message.id,
+          session: message.session,
+          ...(content ? { content } : {}),
+        });
+      }
       continue;
     }
     if (event.type === 'part.updated') {
@@ -538,6 +725,34 @@ export function reconcileIncoming(
         changed = true;
       }
     }
+  }
+  // T1228: the frame can name a server row this tab never got an ack for — a
+  // `failed` echo (network failure but the service stored it) or a still
+  // `sending` echo whose ack died. Fold it onto the server row (same session,
+  // text, time window) so both never render side by side.
+  const candidates: Array<{ id: string; content?: string }> = [];
+  for (const frame of frames) {
+    if (frame.messageId) {
+      candidates.push({
+        id: frame.messageId,
+        ...(frame.content ? { content: frame.content } : {}),
+      });
+    }
+    if (frame.part?.message_id) candidates.push({ id: frame.part.message_id });
+  }
+  const working: OutboundSlice = { ...state, outbound, parts, partById };
+  const folded = foldLocalEchoes(working, candidates, now);
+  if (folded) {
+    const patch = folded.patch;
+    return {
+      outbound: patch.outbound ?? outbound,
+      mismatches,
+      mismatchCount,
+      parts: patch.parts ?? parts,
+      partById: patch.partById ?? partById,
+      messages: patch.messages ?? state.messages,
+      messageById: patch.messageById ?? state.messageById,
+    };
   }
   if (!changed) return null;
   return { outbound, mismatches, mismatchCount, parts, partById };
