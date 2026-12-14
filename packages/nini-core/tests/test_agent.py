@@ -218,27 +218,31 @@ async def test_permission_denied_tool_is_not_executed(tmp_path):
             text_turn("stopped"),
         ],
     )  # write requires approval by default
-    session = await runtime.create_session()
-    await runtime.prompt(session.id, "write it")
-    runtime.agent.PATH_WRITERS = frozenset()  # pin the dialog path
+    try:
+        session = await runtime.create_session()
+        await runtime.prompt(session.id, "write it")
+        runtime.agent.PATH_WRITERS = frozenset()  # pin the dialog path
 
-    await wait_for_event(runtime, "permission.requested")
-    pending = await runtime.pending_permissions(session.id)
-    assert len(pending) == 1
-    assert pending[0]["tool"] == "write"
+        await wait_for_event(runtime, "permission.requested")
+        pending = await runtime.pending_permissions(session.id)
+        assert len(pending) == 1
+        assert pending[0]["tool"] == "write"
 
-    await runtime.resolve_permission(pending[0]["id"], "deny")
-    await wait_idle(runtime, session.id)
+        await runtime.resolve_permission(pending[0]["id"], "deny")
+        await wait_idle(runtime, session.id)
 
-    assert not (workspace / "secret.txt").exists()
-    events = await runtime.replay(0)
-    results = [event_data(item) for item in events if event_type(item) == "tool.result"]
-    assert results[-1]["status"] == "denied"
-    resolved = [event_data(item) for item in events if event_type(item) == "permission.resolved"]
-    assert resolved[-1]["decision"] == "deny"
-    # idempotent second resolution must not break anything
-    await runtime.resolve_permission(pending[0]["id"], "allow")
-    await runtime.stop()
+        assert not (workspace / "secret.txt").exists()
+        events = await runtime.replay(0)
+        results = [event_data(item) for item in events if event_type(item) == "tool.result"]
+        assert results[-1]["status"] == "denied"
+        resolved = [
+            event_data(item) for item in events if event_type(item) == "permission.resolved"
+        ]
+        assert resolved[-1]["decision"] == "deny"
+        # idempotent second resolution must not break anything
+        await runtime.resolve_permission(pending[0]["id"], "allow")
+    finally:
+        await runtime.stop()
 
 
 async def test_abort_stops_streaming_turn(tmp_path):
@@ -331,14 +335,16 @@ async def test_abort_while_waiting_for_permission(tmp_path):
         tmp_path, [tool_turn(call("write", {"path": "late.txt", "content": "x"}))]
     )
     runtime.agent.PATH_WRITERS = frozenset()  # pin the dialog path
-    session = await runtime.create_session()
-    await runtime.prompt(session.id, "write")
-    await wait_for_event(runtime, "permission.requested")
-    await runtime.abort(session.id)
-    assert runtime.agent.is_running(session.id) is False
-    assert not (workspace / "late.txt").exists()
-    assert runtime.permissions.pending_count == 0
-    await runtime.stop()
+    try:
+        session = await runtime.create_session()
+        await runtime.prompt(session.id, "write")
+        await wait_for_event(runtime, "permission.requested")
+        await runtime.abort(session.id)
+        assert runtime.agent.is_running(session.id) is False
+        assert not (workspace / "late.txt").exists()
+        assert runtime.permissions.pending_count == 0
+    finally:
+        await runtime.stop()
 
 
 async def test_memory_runtime_roundtrip_without_sqlite(tmp_path):

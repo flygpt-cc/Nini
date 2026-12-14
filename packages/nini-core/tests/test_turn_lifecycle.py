@@ -358,21 +358,23 @@ async def test_error_turn_finishes_with_a_readable_summary(tmp_path):
         provider=ExplodingProvider(),
     )
     await runtime.start()
-    session = await runtime.create_session("boom")
-    message_id = await runtime.prompt(session.id, "explode")
-    await wait_idle(runtime, session.id)
+    try:
+        session = await runtime.create_session("boom")
+        message_id = await runtime.prompt(session.id, "explode")
+        await wait_idle(runtime, session.id)
 
-    events = await assert_turn_finished_last(runtime, session.id)
-    assert any(event_type(item) == "error" for item in events)
-    finished = event_data(turn_events(events, reason="error")[0])
-    assert finished["message_id"] == message_id
-    summary = finished["error"]
-    assert summary.startswith("provider_error:")
-    assert "\n" not in summary, "a one-line summary, not a traceback"
-    assert len(summary) <= 320
-    assert str((await runtime.get_session(session.id)).status) == "idle"
-    assert runtime.agent.is_running(session.id) is False
-    await runtime.stop()
+        events = await assert_turn_finished_last(runtime, session.id)
+        assert any(event_type(item) == "error" for item in events)
+        finished = event_data(turn_events(events, reason="error")[0])
+        assert finished["message_id"] == message_id
+        summary = finished["error"]
+        assert summary.startswith("provider_error:")
+        assert "\n" not in summary, "a one-line summary, not a traceback"
+        assert len(summary) <= 320
+        assert str((await runtime.get_session(session.id)).status) == "idle"
+        assert runtime.agent.is_running(session.id) is False
+    finally:
+        await runtime.stop()
 
 
 async def test_abort_before_the_first_step_still_brackets_the_turn(tmp_path):

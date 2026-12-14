@@ -311,24 +311,26 @@ async def test_provider_error_after_a_checkpoint_keeps_the_count(tmp_path):
         max_auto_continues=4,
     )
     await runtime.start()
-    session = await runtime.create_session("broken")
-    await runtime.prompt(session.id, "many files")
-    await wait_idle(runtime, session.id)
+    try:
+        session = await runtime.create_session("broken")
+        await runtime.prompt(session.id, "many files")
+        await wait_idle(runtime, session.id)
 
-    events = await runtime.replay(0)
-    checkpoints = of_type(events, "turn.checkpoint")
-    finished = of_type(events, "turn.finished")
-    assert len(finished) == 1
-    assert finished[0]["reason"] == "error"
-    assert len(checkpoints) == 2, "two windows completed before the provider died"
-    assert finished[0]["checkpoints"] == 2
-    # No message.completed with the engine's exhaustion error: this was a crash.
-    assert not [
-        item
-        for item in of_type(events, "message.completed")
-        if item.get("error") == "checkpoint_exhausted"
-    ]
-    await runtime.stop()
+        events = await runtime.replay(0)
+        checkpoints = of_type(events, "turn.checkpoint")
+        finished = of_type(events, "turn.finished")
+        assert len(finished) == 1
+        assert finished[0]["reason"] == "error"
+        assert len(checkpoints) == 2, "two windows completed before the provider died"
+        assert finished[0]["checkpoints"] == 2
+        # No message.completed with the engine's exhaustion error: this was a crash.
+        assert not [
+            item
+            for item in of_type(events, "message.completed")
+            if item.get("error") == "checkpoint_exhausted"
+        ]
+    finally:
+        await runtime.stop()
 
 
 # ---------------------------------------------------------------------------

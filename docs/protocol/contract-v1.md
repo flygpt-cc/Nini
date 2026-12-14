@@ -4055,3 +4055,52 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 | 永久锁下的上述三个请求 | 由「卡 ≈63s 后可能 500」变为「≈5s 后 503 `store_busy` + 两个数字」 |
 | 不认识 `store_busy` 的旧客户端 | 仍是 `5xx`，按既有失败路径提示；body 是合法 JSON，多出的键被忽略 |
 | WS / RPC prompt | 无：本章不覆盖，仍走回合预算 |
+
+### 52.6 写锁可观测与 CI 验收口径（T1103，增量）
+
+T1098 的重试修复**本地复现不到**（含 load 160），所以「CI 没红」不能当作「修好了」：
+必须同时看到「锁真的发生过、重试真的被走过、而回合没死」。`SqliteStore._write` 在
+每次 busy/locked 时发出可 grep 的 WARNING（不改重试策略、不改预算数字）：
+
+```text
+store.busy_write{phase=locked, attempt=1, busy_write_retries=1, budget=turn, session=ses_…, waited_ms=26}
+store.busy_write{phase=retry, attempt=1, busy_write_retries=1, budget=turn, session=ses_…, backoff_ms=50}
+store.busy_write{phase=recovered, retries=1, busy_write_retries=1, budget=turn, session=ses_…, waited_ms=77}
+store.busy_write{phase=exhausted, attempt=1, busy_write_retries=1, budget=request, session=ses_…, waited_ms=5013} write gave up
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `phase=locked` | 一次 SQLite busy/locked 拒绝（「锁发生」） |
+| `phase=retry` | 该次拒绝之后进入下一次尝试（「重试发生」，只有 `attempt < budget.attempts` 才有） |
+| `phase=recovered` | 重试后写成功；`retries` = 这次写吸收的重试次数 |
+| `phase=exhausted` | 预算用尽（回合预算的失败语义 / 请求预算的 `503 store_busy`） |
+| `attempt` / `busy_write_retries` | 本次写的第几次拒绝 / 该 store 实例累计的 `busy_write_retries` 计数 |
+| `budget` / `session` | 哪份预算（`turn` / `request`）/ 调用方给的 session id（无则 `-`） |
+
+pytest 默认只在**失败**用例里显示捕获的日志，绿灯时会吞掉上面这些行；所以
+`packages/nini-core/tests/conftest.py` 的 `pytest_terminal_summary` 无论红绿都会在
+全仓 `uv run pytest -q` 结尾打印一行汇总：
+
+```text
+store.busy_write_summary{locked=4, retry=4, recovered=2, exhausted=0}
+```
+
+**一条 grep 命令**（CI 日志）能分别定位「锁发生」与「重试发生」：
+
+```bash
+grep -oE 'database is locked|store\.busy_write\{phase=(locked|retry|recovered|exhausted)|store\.busy_write_summary\{[^}]*\}' ci.log | sort | uniq -c
+```
+
+- **锁发生**：`database is locked`（未被吸收的原始错误，必须是 0）、`phase=locked`（被拒绝的写）。
+- **重试发生**：`phase=retry`（重试真的跑过）、`phase=recovered`、以及 summary 里的 `retry=` / `recovered=` 非零。
+
+**验收口径（必须逐条同时成立）**：
+
+1. 连续 **N ≥ 5 次**全仓 CI（`uv run pytest -q`）中，`database is locked` 出现次数 **= 0**；
+2. 同一批 CI 日志里 `phase=retry`（或 summary `retry=`）出现次数 **> 0** ——
+   **证明重试路径真的被走到过而问题没有发生**；光看「没红」不够；
+3. 若连续 N 次 `retry` 一直为 **0**：说明重试路径从未被执行，**T1098 的修复没有被验证**，
+   不得写成「已修好」，必须继续等到（或构造）一次重试发生；
+4. 若出现 `phase=exhausted` 且伴随回合 `error` / `503 store_busy`，按 §29/§52 的既有语义处理；
+   它是预算用尽，不是锁重试失效。

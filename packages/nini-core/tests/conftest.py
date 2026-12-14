@@ -38,3 +38,22 @@ def _project_archive_home(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 
     if "NINI_HOME" not in os.environ:
         monkeypatch.setenv("NINI_HOME", str(tmp_path / "nini-home"))
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
+    """Print the T1103 busy-write counters even when every test passes.
+
+    Pytest captures ``logging`` records per test and only shows them for a
+    failing test, so a green CI run would hide ``store.busy_write{phase=retry}``
+    lines — exactly the "retries were never exercised, so the fix is unverified"
+    signal T1103 requires. One unconditional summary line stays grep-able in
+    every full-repo CI log.
+    """
+    from nini_core import store as store_module  # noqa: PLC0415 - hook-time import
+
+    totals = store_module.BUSY_WRITE_TOTALS
+    terminalreporter.write_line(
+        f"store.busy_write_summary{{locked={totals['locked']}, "
+        f"retry={totals['retry']}, recovered={totals['recovered']}, "
+        f"exhausted={totals['exhausted']}}}"
+    )

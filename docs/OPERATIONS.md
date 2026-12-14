@@ -173,6 +173,12 @@ runtime），不需要额外处理。
 relay 的 JSON 日志可以直接喂给 Loki/ELK；关键字段：`event`、`machine`、`ch`、
 `client`、`reason`、`frames_c2m`、`frames_m2c`、`lifetime_s`。
 
+写锁（SQLite `busy`/`locked`）的可观测行来自 `nini_core.store`：
+`store.busy_write{phase=locked|retry|recovered|exhausted, attempt=…, busy_write_retries=…, budget=…, session=…}`，
+pytest 全仓运行结尾另有一行 `store.busy_write_summary{locked=…, retry=…, recovered=…, exhausted=…}`。
+CI 验收口径见 `docs/protocol/contract-v1.md` §52.6（连续 ≥5 次 CI 中 `database is locked` = 0
+且 `retry` > 0 才算验证过）。
+
 ---
 
 ## 4. 排障
