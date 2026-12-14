@@ -309,6 +309,20 @@ pinned by `scripts/gate.sh --selftest`, which runs `--fast` twice in a throwaway
 clone and requires the WARNING in both runs (and checks that an `exit 0`
 `pre-push` is reported stale rather than installed).
 
+Since T1232 "we could not hash" is reported separately from "the hash
+differs". With neither `shasum` (macOS) nor `sha256sum` (Linux) on `PATH`, the
+hook is reported as:
+
+```
+hooks unverifiable — no sha256 tool (shasum or sha256sum) on PATH; cannot compare <hooks dir>/pre-push with .githooks/pre-push
+```
+
+It is still a notice (`--status` exits 0; `--fast` keeps its 0/1/2 meanings)
+and `--fast` / `--full` print "the push gate hook could not be verified"
+instead of "NOT INSTALLED". `--selftest` covers this with a restricted `PATH`
+that hides both hash tools and asserts `unverifiable` (not `stale`) plus exit
+0 for `--status` and `--fast`.
+
 Scope: one `--install` per clone. `core.hooksPath` lives in `<common-dir>/config`,
 and `git worktree` shares the repo config (and a relative `core.hooksPath`
 resolves against the worktree root), so **every worktree of that clone is gated
@@ -327,10 +341,21 @@ worktree, a fresh `git worktree add`, and a feature worktree: all report
   `hooks NOT INSTALLED` in `--status` are the only signals, and only if someone
   runs them (T1160/T1188).
 * **`--status` always exits 0.** It is a report, not a gate: installed / not
-  installed / stale / unknown upstream all return 0 (T1188), so nothing in CI
-  or a script can use its exit code as a hard constraint. `hooks stale` is
-  likewise a printed notice, not a failure. The only hard constraints remain the
-  pre-push hook (once installed) and human reading of `CONTRIBUTING.md`.
+  installed / stale / unverifiable / unknown upstream all return 0
+  (T1188/T1232), so nothing in CI or a script can use its exit code as a hard
+  constraint. `hooks stale` and `hooks unverifiable` are likewise printed
+  notices, not failures. The only hard constraints remain the pre-push hook
+  (once installed) and human reading of `CONTRIBUTING.md`.
+* **`hooks stale` only says the resolved hook differs from `.githooks/pre-push`.**
+  With `core.hooksPath=.githooks` the hook *is* the tracked file, so its sha256
+  always equals the repo reference: editing `.githooks/pre-push` in a worktree
+  or committing a change to it still reports `installed`, not `stale`. `stale`
+  fires only when `<hooks dir>/pre-push` is a different file — a foreign
+  executable dropped into `.git/hooks` (e.g. `exit 0`), an outdated or foreign
+  copy behind an absolute `core.hooksPath`, or any copy whose sha256 differs
+  from the repo's `.githooks/pre-push`. A non-executable `pre-push` is reported
+  `NOT INSTALLED`, and a missing hash tool is `hooks unverifiable` (T1232);
+  neither is `stale`.
 * **Nothing installs the hook for you.** CI does not run `--install` (it does not
   need to: the `python` job runs the whole pytest suite and the `style` job runs
   ruff, so a pushed branch is checked *after* it left). What CI cannot do is stop

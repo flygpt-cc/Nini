@@ -33,10 +33,11 @@
 #
 #   --install / --uninstall   set core.hooksPath=.githooks (local config only)
 #
-#   --selftest  harness self-test for the two hook-state lies T1160/T1188 fixed:
-#               "NOT INSTALLED" warning on EVERY --fast run (run twice in a
-#               throwaway clone), and a foreign executable pre-push (e.g.
-#               `exit 0`) reported stale instead of installed.
+#   --selftest  harness self-test for the three hook-state lies T1160/T1188/T1232
+#               fixed: "NOT INSTALLED" warning on EVERY --fast run (run twice in
+#               a throwaway clone), a foreign executable pre-push (e.g.
+#               `exit 0`) reported stale instead of installed, and no sha256
+#               tool reported `unverifiable` instead of stale (still exit 0).
 #
 # State (all outside the repo, so a dirty worktree cannot fake it):
 #   ${NINI_GATE_STATE_DIR:-~/.local/share/nini}/push-gate.log    every run, pass or fail
@@ -831,15 +832,30 @@ run_full() {
 # equals the tracked `.githooks/pre-push`; an executable pre-push that does not
 # match is reported `hooks stale — .githooks/pre-push changed since install`.
 # That is a notice, not a red: exit codes stay 0/1/2 as before (T1188).
+#
+# T1232: "could not compute the hash" is not "the hash changed".  With neither
+# `shasum` (macOS) nor `sha256sum` (Linux) on PATH, both hashes used to be empty
+# and the check fell through to the stale line (`unreadable != unreadable`).
+# That case is now `hooks unverifiable — no sha256 tool ...`, also a notice
+# (exit 0 for --status; --fast/--full keep their 0/1/2 meanings).  Only a real
+# mismatch prints `hooks stale`.
 gate_hooks_dir() { git rev-parse --git-path hooks 2>/dev/null; }
-sha256_file() { # sha256_file <path> -> hex digest, or non-zero when unhashable
+sha256_tool() { # sha256_tool -> tool name, or non-zero when neither is on PATH
   if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+    echo shasum
   elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+    echo sha256sum
   else
     return 1
   fi
+}
+sha256_file() { # sha256_file <path> -> hex digest, or non-zero when unhashable
+  local tool
+  tool=$(sha256_tool 2>/dev/null) || return 1
+  case "$tool" in
+    shasum)    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}' ;;
+    sha256sum) sha256sum "$1" 2>/dev/null | awk '{print $1}' ;;
+  esac
 }
 GATE_HOOK_REF="$REPO_ROOT/.githooks/pre-push"
 gate_hook_installed() { gate_hooks_state >/dev/null 2>&1; }
@@ -847,15 +863,24 @@ gate_hook_installed() { gate_hooks_state >/dev/null 2>&1; }
 # two can never disagree.  Returns 1 when not installed, so callers branch
 # without re-deriving anything.
 gate_hooks_state() {
-  local hp dir hook want got
+  local hp dir hook want got tool
   hp=$(git config --get core.hooksPath 2>/dev/null || true)
   dir=$(gate_hooks_dir 2>/dev/null || true)
   hook=""
   [ -n "$dir" ] && hook="$dir/pre-push"
   if [ -n "$hook" ] && [ -x "$hook" ]; then
+    if ! tool=$(sha256_tool 2>/dev/null); then
+      printf 'hooks unverifiable — no sha256 tool (shasum or sha256sum) on PATH; cannot compare %s with .githooks/pre-push\n' "$hook"
+      return 1
+    fi
     want=$(sha256_file "$GATE_HOOK_REF" 2>/dev/null || true)
     got=$(sha256_file "$hook" 2>/dev/null || true)
-    if [ -n "$want" ] && [ "$want" = "$got" ]; then
+    if [ -z "$want" ] || [ -z "$got" ]; then
+      printf 'hooks unverifiable — %s could not hash %s (hook %s, repo %s)\n' \
+        "$tool" "$hook" "${got:-unreadable}" "${want:-unreadable}"
+      return 1
+    fi
+    if [ "$want" = "$got" ]; then
       if [ -n "$hp" ]; then
         printf 'installed (core.hooksPath=%s)\n' "$hp"
       else
@@ -864,7 +889,7 @@ gate_hooks_state() {
       return 0
     fi
     printf 'hooks stale — .githooks/pre-push changed since install (%s sha256 %s != repo %s)\n' \
-      "$hook" "${got:-unreadable}" "${want:-unreadable}"
+      "$hook" "$got" "$want"
     return 1
   fi
   if [ -n "$hp" ]; then
@@ -882,6 +907,15 @@ gate_hooks_state() {
 warn_if_gate_not_installed() {
   local state
   state=$(gate_hooks_state) && return 0
+  if [[ "$state" == hooks\ unverifiable* ]]; then
+    {
+      echo "gate: WARNING — the push gate hook could not be verified in this clone: $state"
+      echo "gate: WARNING — \`git push\` cannot be confirmed to run .githooks/pre-push here;"
+      echo "gate: WARNING — this result cannot confirm the hook is this gate's pre-push."
+      echo "gate: WARNING — fix: put shasum (macOS) or sha256sum (Linux) on PATH, then re-run scripts/gate.sh --status"
+    } >&2
+    return 0
+  fi
   {
     echo "gate: WARNING — the push gate is NOT INSTALLED in this clone: $state"
     echo "gate: WARNING — \`git push\` runs no pre-push hook here and says nothing about it,"
@@ -910,8 +944,13 @@ run_status() {
   echo "branch       $(current_branch)  (HEAD $head $dirty)"
   echo "hooks        $hooks_state"
   if [ $hooks_ok -eq 0 ]; then
-    echo "             ↑ this clone has no active gate hook: nothing below was gated."
-    echo "             fix: scripts/gate.sh --install   (local config; worktrees share it)"
+    if [[ "$hooks_state" == hooks\ unverifiable* ]]; then
+      echo "             ↑ the hook exists but could not be verified: nothing below is guaranteed gated."
+      echo "             fix: put shasum (macOS) or sha256sum (Linux) on PATH, then re-run --status"
+    else
+      echo "             ↑ this clone has no active gate hook: nothing below was gated."
+      echo "             fix: scripts/gate.sh --install   (local config; worktrees share it)"
+    fi
   fi
   echo "ledger       $LEDGER"
   if [ -f "$LEDGER" ]; then
@@ -1029,19 +1068,22 @@ run_uninstall() {
 }
 
 # ---------------------------------------------------------------------------
-# --selftest  (T1188 anti-regression)
+# --selftest  (T1188 anti-regression, extended by T1232)
 # ---------------------------------------------------------------------------
-# Two things must stay true after every edit to the hook-state code:
+# Three things must stay true after every edit to the hook-state code:
 #   1. the NOT-INSTALLED warning is printed on EVERY --fast run — not once per
 #      shell, not once per clone (T1160; a "show it once" fix would hide the
 #      gate again);
 #   2. an executable pre-push that is not this repo's hook — e.g. a literal
 #      `exit 0` placed in .git/hooks — is reported `hooks stale`, never
-#      `installed`.
-# Both run in a throwaway git repo under mktemp -d, with a stub `uv` and its own
+#      `installed`;
+#   3. when neither shasum nor sha256sum is on PATH, an installed hook is
+#      reported `hooks unverifiable — no sha256 tool`, not `hooks stale`, and
+#      both --status and --fast stay exit 0 (T1232).
+# All run in a throwaway git repo under mktemp -d, with a stub `uv` and its own
 # NINI_GATE_STATE_DIR, so the real clone's hooks and ledger are never touched.
 run_selftest() {
-  local tmp repo bin state rc=0 i out run_rc st
+  local tmp repo bin state nobin rc=0 i out run_rc st pdir entry name oldifs
   tmp=$(mktemp -d) || { echo "selftest: mktemp failed" >&2; return 1; }
   repo="$tmp/repo"; bin="$tmp/bin"; state="$tmp/state"
   mkdir -p "$repo/scripts" "$repo/.githooks" "$bin" "$state" || { rm -rf "$tmp"; return 1; }
@@ -1102,6 +1144,60 @@ STUB
     echo "selftest ok: installed hook matches .githooks/pre-push by sha256, --status exit 0"
   else
     echo "selftest FAIL: installed hook was not reported installed (status $st)" >&2
+    printf '%s\n' "$out" | head -20 >&2
+    rc=1
+  fi
+
+  # 4. installed hook, but no shasum/sha256sum on PATH -> `unverifiable`, not
+  #    `stale` (T1232): an absent hash tool cannot tell whether the hook differs
+  #    from .githooks/pre-push.  Neither --status nor --fast may turn red.
+  nobin="$tmp/nobin"
+  mkdir -p "$nobin"
+  oldifs=$IFS; IFS=:
+  for pdir in $PATH; do
+    [ -d "$pdir" ] || continue
+    for entry in "$pdir"/*; do
+      [ -e "$entry" ] || continue
+      [ -d "$entry" ] && continue
+      name=${entry##*/}
+      [ "$name" = shasum ] && continue
+      [ "$name" = sha256sum ] && continue
+      [ -e "$nobin/$name" ] && continue
+      ln -s "$entry" "$nobin/$name" 2>/dev/null || true
+    done
+  done
+  IFS=$oldifs
+  if PATH="$bin:$nobin" command -v shasum >/dev/null 2>&1 ||
+     PATH="$bin:$nobin" command -v sha256sum >/dev/null 2>&1; then
+    echo "selftest FAIL: could not hide shasum/sha256sum from the restricted PATH" >&2
+    rc=1
+  fi
+  out=$(cd "$repo" && PATH="$bin:$nobin" NINI_GATE_STATE_DIR="$state" \
+    bash scripts/gate.sh --status 2>&1); st=$?
+  if [ $st -ne 0 ]; then
+    echo "selftest FAIL: --status exited $st without a sha256 tool (must stay 0)" >&2
+    rc=1
+  elif printf '%s\n' "$out" | grep -q 'hooks unverifiable — no sha256 tool' &&
+       ! printf '%s\n' "$out" | grep -q 'hooks stale' &&
+       ! printf '%s\n' "$out" | grep -q 'no active gate hook'; then
+    echo "selftest ok: no sha256 tool reported unverifiable (not stale), --status exit 0"
+  else
+    echo "selftest FAIL: no sha256 tool was not reported unverifiable" >&2
+    printf '%s\n' "$out" | head -20 >&2
+    rc=1
+  fi
+  out=$(cd "$repo" && PATH="$bin:$nobin" NINI_GATE_STATE_DIR="$state" \
+    bash scripts/gate.sh --fast 2>&1); run_rc=$?
+  if [ $run_rc -ne 0 ]; then
+    echo "selftest FAIL: --fast exited $run_rc without a sha256 tool (must stay 0)" >&2
+    rc=1
+  elif printf '%s\n' "$out" | grep -q 'gate: WARNING — the push gate hook could not be verified' &&
+       printf '%s\n' "$out" | grep -q 'hooks unverifiable — no sha256 tool' &&
+       ! printf '%s\n' "$out" | grep -q 'hooks stale' &&
+       ! printf '%s\n' "$out" | grep -q 'NOT INSTALLED'; then
+    echo "selftest ok: --fast without a sha256 tool stayed exit 0 and said unverifiable"
+  else
+    echo "selftest FAIL: --fast without a sha256 tool did not say unverifiable" >&2
     printf '%s\n' "$out" | head -20 >&2
     rc=1
   fi
