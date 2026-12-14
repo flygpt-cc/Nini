@@ -26,6 +26,7 @@ import {
   canCreateSession,
   canSelectProject,
   createBlockedReason,
+  effectiveSourceNote,
   type TransportKind,
 } from './policy';
 import type { ProjectInfo } from './projects';
@@ -65,6 +66,12 @@ export interface NewSessionView {
     /** Localised sentence shown under a disabled create button. */
     note: string | null;
   };
+  /**
+   * T842 — readable `/api/info.effective.source` line, present **only** when the
+   * daemon sent `effective`. Omitted from the object on an old daemon so the
+   * view shape stays byte-identical to T818.
+   */
+  policySource?: string;
 }
 
 export interface NewSessionViewInput {
@@ -73,6 +80,8 @@ export interface NewSessionViewInput {
   selectedAgent: string | null;
   capabilities: unknown;
   transport: TransportKind;
+  /** `/api/info.effective` (T834); `undefined` on an old daemon. */
+  effective?: unknown;
   /** `canUseRest && phase === 'online'`. */
   connected: boolean;
   projects: readonly ProjectInfo[];
@@ -117,7 +126,11 @@ export function newSessionView(input: NewSessionViewInput): NewSessionView {
   const modelRef = (input.model ?? '').trim();
   const note = control.reasonKey ? t(control.reasonKey) : null;
 
-  const projectVisible = canSelectProject(input.capabilities, input.transport);
+  const projectVisible = canSelectProject(
+    input.capabilities,
+    input.transport,
+    input.effective,
+  );
   const picked = input.selectedProjectId ?? null;
   const rows: NewSessionProjectChoice[] = projectVisible
     ? [
@@ -131,8 +144,9 @@ export function newSessionView(input: NewSessionViewInput): NewSessionView {
     : [];
 
   const blockedKey = input.connected
-    ? createBlockedReason(input.capabilities, input.transport)
+    ? createBlockedReason(input.capabilities, input.transport, input.effective)
     : 'mobile.newSession.offline';
+  const policySource = effectiveSourceNote(input.effective);
 
   return {
     agents,
@@ -145,8 +159,10 @@ export function newSessionView(input: NewSessionViewInput): NewSessionView {
     },
     projects: { visible: projectVisible, rows },
     create: {
-      enabled: input.connected && canCreateSession(input.capabilities, input.transport),
+      enabled:
+        input.connected && canCreateSession(input.capabilities, input.transport, input.effective),
       note: blockedKey ? t(blockedKey) : null,
     },
+    ...(policySource ? { policySource } : {}),
   };
 }

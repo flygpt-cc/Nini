@@ -1,68 +1,62 @@
 /**
- * Effective guest capabilities on the phone (contract §43, T818).
+ * Effective guest capabilities on the phone (contract §43 + §48, T818 / T834 / T842).
  *
  * `/api/info.capabilities` is the daemon's **feature** list: it says what the
- * runtime can serve, not what *this caller* may do. A relayed phone is a guest;
- * the daemon keeps the per-code decision in `guest-policy.json` and — as of
- * T803 — does not publish it to the guest (the policy API is host-only). The
- * phone therefore mirrors the documented **default** guest matrix here, and
- * treats an explicitly advertised bit as an override so a later daemon that
- * publishes per-actor grants starts working without another client release.
+ * runtime can serve, not what *this caller* may do. Since T834 the daemon also
+ * publishes `/api/info.effective` — `{capabilities: [...allow-only], source:
+ * host|code|user|default}` — the caller's own answer. T842 wires that in:
  *
- * The consequences this module exists to make explicit:
+ *   1. `effective` present ⇒ its `capabilities` list is the only truth (for
+ *      direct and relayed peers alike; `direct` is no longer assumed host);
+ *   2. no `effective` (an older daemon) ⇒ the pre-T842 inference chain stays
+ *      byte-for-byte: advertised bit wins, a relayed §43 guest falls back to
+ *      the shipped default matrix (create/select = deny), otherwise allow;
+ *   3. the tier word (`source`) is diagnostic copy only (`mobile.policy.source.*`).
  *
- *   - host (direct HTTP) and an **older** daemon (no `guest.policy` bit) keep
- *     today's behaviour — no gate at all;
- *   - a relayed guest on a T803+ daemon gets the shipped defaults: may list and
- *     read, **may not** create a session (`sessions.create`) and **may not**
- *     pick a project (`projects.select`);
- *   - a bit that *is* advertised wins, e.g. a future `/api/info` that names
- *     `sessions.create` for a granted code.
+ * The decision itself lives in `./effective-policy` — the **same** module the
+ * web console compiles (`apps/web/src/lib/sessionCreate.ts` / `projects.ts`),
+ * so the two clients cannot drift.
  *
- * Dependency-free on purpose (only a type import from the projects module is
- * avoided: callers pass the raw capability list) so `scripts/new-session.test.mjs`
+ * Dependency-light (`t()` + the pure shared module) so `scripts/new-session.test.mjs`
  * can compile it with the workspace `tsc` and import the result.
  */
 
-/** `/api/info.capabilities` bit that marks a daemon with the §43 policy gates. */
-export const GUEST_POLICY_CAPABILITY = 'guest.policy';
+import { t } from '../i18n';
+import {
+  CREATE_CAPABILITY,
+  EFFECTIVE_POLICY_SOURCES,
+  GUEST_DEFAULT_ALLOW,
+  GUEST_POLICY_CAPABILITY,
+  POLICY_SNAPSHOT_CAPABILITY,
+  PROJECT_SELECT_CAPABILITY,
+  PROJECTS_LIST_CAPABILITY,
+  capabilityAllowed as capabilityAllowedIn,
+  effectiveCapabilitiesOf,
+  effectiveSourceOf,
+  type EffectivePolicy,
+  type EffectivePolicySource,
+  type PolicyInput,
+  type PolicyTransport,
+} from './effective-policy';
 
-/** `sessions.create` — the only gate on the new-session entry. */
-export const CREATE_CAPABILITY = 'sessions.create';
-
-/** `projects.select` — the gate on the project picker **and** every project mark. */
-export const PROJECT_SELECT_CAPABILITY = 'projects.select';
-
-/** `projects.list` — the daemon can answer `/api/projects` at all. */
-export const PROJECTS_LIST_CAPABILITY = 'projects.list';
+export {
+  CREATE_CAPABILITY,
+  EFFECTIVE_POLICY_SOURCES,
+  GUEST_DEFAULT_ALLOW,
+  GUEST_POLICY_CAPABILITY,
+  POLICY_SNAPSHOT_CAPABILITY,
+  PROJECT_SELECT_CAPABILITY,
+  PROJECTS_LIST_CAPABILITY,
+};
+export type { EffectivePolicy, EffectivePolicySource };
 
 /** How REST calls travel (`NiniClient['kind']`); `null` before a connection. */
-export type TransportKind = 'direct' | 'relay' | 'mock' | null | undefined;
+export type TransportKind = PolicyTransport;
 
 /**
- * The shipped default guest matrix (contract §43.3, T803).
- *
- * Everything not listed is `deny` — that is the allow-list rule the daemon
- * itself applies, so a new bit is denied by default instead of leaking a right
- * a future client release did not know about.
- */
-const GUEST_DEFAULT_ALLOW: ReadonlySet<string> = new Set([
-  'sessions.list',
-  'sessions.read',
-  'sessions.prompt',
-  'agents.list',
-  'agents.use',
-  PROJECTS_LIST_CAPABILITY,
-  'files.read',
-  'git.read',
-  'questions.answer',
-  'info.read',
-]);
-
-/**
- * True when the §43 policy is in force for this connection: a **relayed** peer
- * talking to a daemon that advertises the policy API. A direct peer is the
- * host, and an older daemon has no policy at all — both keep the pre-T802 UI.
+ * True when the legacy §43 policy applies: a **relayed** peer talking to a
+ * daemon that advertises the policy API, with no `effective` snapshot to read.
+ * Kept for compatibility; the decision below reads `effective` first.
  */
 export function guestPolicyApplies(capabilities: unknown, transport: TransportKind): boolean {
   if (transport !== 'relay') return false;
@@ -70,31 +64,52 @@ export function guestPolicyApplies(capabilities: unknown, transport: TransportKi
 }
 
 /**
- * May this caller use `capability`? `true` unless the §43 guest policy applies
- * **and** the daemon did not explicitly advertise the bit.
+ * May this caller use `capability`? `effective` is checked first; without it
+ * the pre-T842 chain runs (see `./effective-policy`).
  */
 export function capabilityAllowed(
   capabilities: unknown,
   transport: TransportKind,
   capability: string,
+  effective?: unknown,
 ): boolean {
   if (!capability) return true;
-  if (Array.isArray(capabilities) && capabilities.includes(capability)) return true;
-  if (!guestPolicyApplies(capabilities, transport)) return true;
-  return GUEST_DEFAULT_ALLOW.has(capability);
+  return capabilityAllowedIn(
+    { capabilities, transport, effective } satisfies PolicyInput,
+    capability,
+  );
 }
 
 /** The new-session entry: `sessions.create`, never `sessions.list`. */
-export function canCreateSession(capabilities: unknown, transport: TransportKind): boolean {
-  return capabilityAllowed(capabilities, transport, CREATE_CAPABILITY);
+export function canCreateSession(
+  capabilities: unknown,
+  transport: TransportKind,
+  effective?: unknown,
+): boolean {
+  return capabilityAllowed(capabilities, transport, CREATE_CAPABILITY, effective);
 }
 
-/** The project picker / any project mark is meaningful only with both bits. */
-export function canSelectProject(capabilities: unknown, transport: TransportKind): boolean {
+/**
+ * The project picker / any project mark is meaningful only with both bits:
+ * `projects.list` (the daemon answers the list) and `projects.select` (this
+ * caller may choose one). With `effective` present both are read from it.
+ */
+export function canSelectProject(
+  capabilities: unknown,
+  transport: TransportKind,
+  effective?: unknown,
+): boolean {
+  const effectiveCapabilities = effectiveCapabilitiesOf(effective);
+  if (effectiveCapabilities !== null) {
+    return (
+      effectiveCapabilities.includes(PROJECTS_LIST_CAPABILITY) &&
+      effectiveCapabilities.includes(PROJECT_SELECT_CAPABILITY)
+    );
+  }
   if (!Array.isArray(capabilities) || !capabilities.includes(PROJECTS_LIST_CAPABILITY)) {
     return false;
   }
-  return capabilityAllowed(capabilities, transport, PROJECT_SELECT_CAPABILITY);
+  return capabilityAllowed(capabilities, transport, PROJECT_SELECT_CAPABILITY, effective);
 }
 
 /**
@@ -107,6 +122,20 @@ export function canSelectProject(capabilities: unknown, transport: TransportKind
 export function createBlockedReason(
   capabilities: unknown,
   transport: TransportKind,
+  effective?: unknown,
 ): string | null {
-  return canCreateSession(capabilities, transport) ? null : 'mobile.newSession.createBlocked';
+  return canCreateSession(capabilities, transport, effective)
+    ? null
+    : 'mobile.newSession.createBlocked';
+}
+
+/**
+ * Readable copy for `/api/info.effective.source` (`host` / `code` / `user` /
+ * `default`), or `null` when the daemon sent no valid snapshot. Diagnostic
+ * only: the decision never depends on it.
+ */
+export function effectiveSourceNote(effective: unknown): string | null {
+  const source = effectiveSourceOf(effective);
+  if (!source) return null;
+  return t(`mobile.policy.source.${source}`);
 }

@@ -192,6 +192,12 @@ export function NewSessionSheet({
               <Text style={styles.blockedText}>{view.create.note}</Text>
             </View>
           ) : null}
+
+          {view.policySource ? (
+            <Text style={styles.policySource} testID="new-session-policy-source">
+              {view.policySource}
+            </Text>
+          ) : null}
         </ScrollView>
 
         <View style={styles.foot}>
@@ -325,6 +331,13 @@ const makeStyles = (colors: Palette) =>
       backgroundColor: colors.surface,
     },
     blockedText: { fontSize: 11, color: colors.muted, lineHeight: 16 },
+    policySource: {
+      marginTop: spacing.xs,
+      marginHorizontal: spacing.sm,
+      fontSize: 10,
+      color: colors.faint,
+      lineHeight: 15,
+    },
     foot: { paddingHorizontal: spacing.lg, paddingTop: spacing.sm },
     createButton: {
       height: 44,

@@ -2478,6 +2478,23 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '连接后才能新建会话',
     en: 'Connect before starting a session',
   },
+  // T842 — `/api/info.effective.source`（host / code / user / default）诊断文案。
+  'mobile.policy.source.host': {
+    zh: '权限来源：主机（不受访客策略限制）',
+    en: 'Permissions: host (not restricted by guest policy)',
+  },
+  'mobile.policy.source.code': {
+    zh: '权限来源：此配对码的单独授权',
+    en: 'Permissions: set for this pairing code',
+  },
+  'mobile.policy.source.user': {
+    zh: '权限来源：用户模板',
+    en: 'Permissions: set by the user template',
+  },
+  'mobile.policy.source.default': {
+    zh: '权限来源：访客默认权限',
+    en: 'Permissions: default guest permissions',
+  },
   /* 收藏（契约 §38）：回合快照，跨同一台 daemon 的客户端共享。 */
   'mobile.favorites.title': {
     zh: '收藏的回合',

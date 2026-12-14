@@ -109,6 +109,7 @@ function Dropdown({
 
 export function SessionFilters() {
   const server = useStore((state) => state.server);
+  const connectionMode = useStore((state) => state.connectionMode);
   const projects = useStore((state) => state.projects);
   const selectedProject = useStore((state) => state.selectedProject);
   const selectProject = useStore((state) => state.selectProject);
@@ -122,7 +123,11 @@ export function SessionFilters() {
   // `projects.list`. A guest may be allowed to list projects and still not pick
   // one (the data layer then files sessions in the echo bucket); rendering the
   // selector there would only produce a 403 after the click.
-  const projectModel = canSelectProject(server?.capabilities)
+  const projectModel = canSelectProject(
+    server?.capabilities,
+    server?.effective,
+    connectionMode,
+  )
     ? projectSwitcherModel({
         capabilities: server?.capabilities,
         projects,

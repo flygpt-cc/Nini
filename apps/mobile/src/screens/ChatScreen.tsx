@@ -240,6 +240,7 @@ export function ChatScreen({
     config,
     canSteer: canSteerDaemon,
     capabilities,
+    effective,
     agents: agentCatalogue,
     projects,
     selectedProjectId,
@@ -2393,6 +2394,7 @@ export function ChatScreen({
                 }
                 capabilities={capabilities}
                 transport={transport}
+                effective={effective}
                 session={session}
                 projects={projects}
                 selectedProjectId={selectedProjectId}
@@ -2493,7 +2495,7 @@ export function ChatScreen({
           project confirms, then PATCHes this session's `cwd`; 全部项目 and the
           current project are no-ops here. T818: never mounted without
           `projects.select` / on an echo session. */}
-      {session && sessionShowsProject(session, capabilities, transport) ? (
+      {session && sessionShowsProject(session, capabilities, transport, effective) ? (
         <ProjectFilterSheet
           visible={projectSheetOpen}
           onClose={() => setProjectSheetOpen(false)}
