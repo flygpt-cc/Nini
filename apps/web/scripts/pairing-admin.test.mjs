@@ -293,7 +293,7 @@ test('ready roster: status row, expiry wording, revoke + rotate + honest note', 
   const markup = render({
     roster: makeRoster({
       rows: [
-        makeRow(), // expiresAt: null ⇒ 长期有效
+        makeRow(), // expiresAt: null ⇒ 本机未记录（T1014: 不是「长期有效」）
         makeRow({ pairingId: ID_B, label: '', expiresAt: '2026-12-13T08:00:00Z' }),
         makeRow({ pairingId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', revokedAt: '2026-12-13T07:00:00Z' }),
       ],
@@ -305,8 +305,11 @@ test('ready roster: status row, expiry wording, revoke + rotate + honest note', 
   assert.match(markup, /wss:\/\/relay\.example\/v1\/agent/);
   assert.match(markup, /mac-1/);
   assert.match(markup, /data-testid="settings-pairing-admin-clients"[^>]*>2</);
-  // b) list: 长期有效 is spelled out, not a blank
-  assert.match(markup, /长期有效/);
+  // b) list (T1014): a null local expiry is NOT 「长期有效」— the relay decides
+  //    (default 300 s, ceiling 3600 s); a recorded stamp says it is local only.
+  assert.match(markup, /本机未记录到期 · 实际由中继决定/);
+  assert.match(markup, /到期（本机记录，实际由中继决定）/);
+  assert.equal(markup.includes('长期有效'), false, 'T1014: no false “never expires” promise');
   assert.match(markup, /到期/);
   assert.match(markup, /已撤销/);
   assert.match(markup, new RegExp(`data-testid="settings-pairing-admin-revoke-${ID_A}"`));
@@ -352,7 +355,8 @@ test('generated: big 10-char code + copy + the "type it over there" hint', () =>
   assert.equal(rendered.replace('-', '').length, 10);
   assert.match(markup, /data-testid="settings-pairing-admin-copy"/);
   assert.match(markup, /在另一台设备的 Nini 里输入这个码/);
-  assert.match(markup, /长期有效/);
+  assert.match(markup, /本机未记录到期 · 实际由中继决定/);
+  assert.equal(markup.includes('长期有效'), false, 'T1014: generated null is not “长期有效”');
   // Copy button copies the display form a person would paste.
   assert.equal(rendered, admin.formatPairingCode('AB12CDE34F'));
 
@@ -374,8 +378,25 @@ test('F. copy exists in both languages for every pairing key', () => {
     assert.equal(typeof entry?.zh, 'string', `${key} needs zh`);
     assert.equal(typeof entry?.en, 'string', `${key} needs en`);
   }
-  assert.equal(MESSAGES['settings.pairing.forever'].zh, '长期有效');
+  assert.equal(MESSAGES['settings.pairing.forever'].zh, '本机未记录到期 · 实际由中继决定');
+  assert.equal(MESSAGES['settings.pairing.expiresRelay'].zh, '{when} 到期（本机记录，实际由中继决定）');
   assert.equal(MESSAGES['settings.pairing.empty'].zh, '没有待使用的码');
+  // T1014: no pairing copy may promise 长期 / No expiry / Long-lived.
+  for (const [key, entry] of Object.entries(MESSAGES)) {
+    if (!key.startsWith('settings.pairing.')) continue;
+    assert.equal(
+      /长期|永不过期|No expiry|Long-lived/.test(`${entry.zh} ${entry.en}`),
+      false,
+      `${key} must not promise “forever”`,
+    );
+  }
+  // The hint names the relay's real default and ceiling, and says the list is
+  // only this machine's record.
+  assert.match(MESSAGES['settings.pairing.ttlHint'].zh, /默认.*5 分钟/);
+  assert.match(MESSAGES['settings.pairing.ttlHint'].zh, /1 小时/);
+  assert.match(MESSAGES['settings.pairing.ttlHint'].zh, /以中继为准/);
+  assert.match(MESSAGES['settings.pairing.ttl.forever'].zh, /由中继决定/);
+  assert.equal(MESSAGES['settings.pairing.ttl.forever'].zh.includes('长期'), false);
 });
 
 test('F2. SettingsPage: block in 服务, old exit renamed 「远程机器」, one marker', () => {

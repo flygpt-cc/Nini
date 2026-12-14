@@ -5936,9 +5936,16 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{when} 到期',
     en: 'expires {when}',
   },
+  'settings.pairing.expiresRelay': {
+    zh: '{when} 到期（本机记录，实际由中继决定）',
+    en: 'expires {when} (local record; relay decides)',
+  },
+  // T1014: the key name is historical. A null `expires_at` in the roster is
+  // what this machine recorded (PairingStore ttl=None), NOT “never expires”:
+  // the relay always applies a finite TTL (default 300 s, ceiling 3600 s).
   'settings.pairing.forever': {
-    zh: '长期有效',
-    en: 'No expiry',
+    zh: '本机未记录到期 · 实际由中继决定',
+    en: 'No local expiry recorded · relay decides',
   },
   'settings.pairing.revoked': {
     zh: '已撤销',
@@ -5973,12 +5980,12 @@ export const MESSAGES: Record<string, Entry> = {
     en: '1 hour',
   },
   'settings.pairing.ttl.forever': {
-    zh: '长期',
-    en: 'Long-lived',
+    zh: '由中继决定（默认 5 分钟）',
+    en: 'Relay decides (default 5 min)',
   },
   'settings.pairing.ttlHint': {
-    zh: '「长期」= 不指定 TTL，由中继按其上限决定；列表里的到期时间以本机记录为准。',
-    en: '“Long-lived” omits the TTL; the relay applies its own ceiling. Expiry shown in the list is what this machine recorded.',
+    zh: '「由中继决定」= 不指定 TTL，由中继按自己的默认值（5 分钟）与上限（1 小时）裁定；列表里的时间只是本机记录，实际有效期以中继为准。',
+    en: '“Relay decides” omits the TTL: the relay applies its own default (5 minutes) and ceiling (1 hour). The time in the list is only this machine’s record; the relay decides the real expiry.',
   },
   'settings.pairing.singleUse': {
     zh: '一码一用',

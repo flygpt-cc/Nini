@@ -131,10 +131,19 @@ function CopyCodeButton({ code }: { code: string }) {
   );
 }
 
+/** Roster row: the local record is qualified — the relay decides the real TTL (T1014). */
 function expiryLine(row: PairingCodeRow): string {
-  return expiryText(row.expiresAt);
+  const when = formatStamp(row.expiresAt);
+  return when
+    ? t('settings.pairing.expiresRelay', { when })
+    : t('settings.pairing.forever');
 }
 
+/**
+ * Mint response: `expires_at` here comes straight from the relay's pair reply,
+ * so it is the real expiry. `null` means the daemon/relay reported none — say
+ * the relay decides instead of inventing “never” (T1014).
+ */
 function expiryText(value: string | null): string {
   const when = formatStamp(value);
   return when ? t('settings.pairing.expires', { when }) : t('settings.pairing.forever');

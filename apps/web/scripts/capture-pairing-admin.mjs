@@ -11,7 +11,7 @@
  *                while the renamed 「远程机器」 row stays;
  *   off        — `enabled=false`: only the status 「未启用」 + explanation;
  *   empty      — relay on, no codes: 「没有待使用的码」;
- *   ready      — two rows: 长期有效 / 到期, revoke, rotate, honest note;
+ *   ready      — two rows: 本机未记录到期（实际由中继决定）/ 到期（本机记录）, revoke, rotate, honest note;
  *   generated  — after 「生成配对码」: the 10-char code is read from the DOM and
  *                its canonical length is asserted (not eyeballed).
  *
@@ -164,18 +164,20 @@ try {
       status: !!document.querySelector('[data-testid="settings-pairing-admin-status"]'),
       clients: document.querySelector('[data-testid="settings-pairing-admin-clients"]')?.textContent,
       rows: body ? body.querySelectorAll('[data-testid^="settings-pairing-admin-row-"]').length : 0,
-      forever: body ? body.textContent.includes('长期有效') : false,
+      relayDecides: body ? body.textContent.includes('本机未记录到期 · 实际由中继决定') : false,
+      noForever: body ? !body.textContent.includes('长期有效') : false,
       note: !!document.querySelector('[data-testid="settings-pairing-admin-note"]'),
       rotate: !!document.querySelector('[data-testid="settings-pairing-admin-rotate"]'),
       deviceNames: body ? /device_name|设备名：/.test(body.textContent) : true,
     };
   })()`);
   runner.check(
-    '就绪：状态行（在线 2）+ 两行码（含长期有效）+ 轮换 + 诚实说明；没有编造设备名',
+    '就绪：状态行（在线 2）+ 两行码（含「实际由中继决定」、不含「长期有效」）+ 轮换 + 诚实说明；没有编造设备名',
     ready.status === true &&
       ready.clients === '2' &&
       ready.rows === 2 &&
-      ready.forever === true &&
+      ready.relayDecides === true &&
+      ready.noForever === true &&
       ready.note === true &&
       ready.rotate === true &&
       ready.deviceNames === false,
