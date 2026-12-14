@@ -67,6 +67,25 @@
  * job was green. The per-script `SKIP` count printed below is the tripwire: a
  * platform that loses the pin shows `SKIP 5  e2e-drawer.mjs`, not a green PASS.
  *
+ * A skip is a failure now (T1150)
+ * -------------------------------
+ * Printing `SKIP 5` fixed the *visibility*, not the *gate*: a lost pin still
+ * exited 0, and T1118 said so — `--blink-settings` is a Blink-internal switch
+ * with no compatibility promise, so a Chromium bump could silently stop granting
+ * `(hover: hover)` while every job stayed green. So since T1150 a `runner.skip()`
+ * fails the run unless it is *named* in `SKIP_ALLOW`: with a reason, a proof, and
+ * a review date after which the entry is stale and fails until re-justified
+ * (T1053's proof-per-entry rule). The allowlist is empty today on purpose — on
+ * both macOS and Linux CI the launch pin works, so every skip in the tree is a
+ * harness regression, not a platform gap, and it should be red.
+ *
+ * Boundary (important): this catches a check that *called* `runner.skip()`. It
+ * does **not** catch a check that silently narrowed its own coverage without
+ * calling `skip()` — e.g. `e2e-touch-targets.mjs`'s `hoverNone` only logs and
+ * never asserts (T1176). A suite cannot see an assertion that never prints
+ * anything; that class needs a per-assertion capability probe in the script
+ * itself. Named here so the gap is not mistaken for coverage.
+ *
  * Usage
  *   node apps/web/scripts/lib/e2e-suite.mjs --tier pr
  *   node apps/web/scripts/lib/e2e-suite.mjs --tier main --only e2e-upload.mjs
@@ -74,7 +93,8 @@
  *   node apps/web/scripts/lib/e2e-suite.mjs --list
  *   node apps/web/scripts/lib/e2e-suite.mjs --tier pr --build --log-dir /tmp/e2e
  *
- * Exit code 0 only when every script in the tier passed (and, for
+ * Exit code 0 only when every script in the tier passed **or** its skips are all
+ * named in `SKIP_ALLOW` and none is stale (T1150), and, for
  * `--check-coverage`, when the lists and the disk agree).
  *
  * The gate for a change under `apps/web/scripts/**` is three steps, not one
@@ -209,8 +229,64 @@ const RED = {
     '390 px 外观 menu hangs 124 px off the left edge; ThemeToggle menu has no UI entry; card …-f56591',
 };
 
+/**
+ * skip — the only skipped assertions allowed to stay green (T1150).
+ *
+ * A `runner.skip()` is a check that did not run (lib/e2e-harness.mjs). T1118
+ * made the count *visible*; this map makes it a *failure*. A skip not matched
+ * here — or matched by an entry whose `review` date has passed — exits non-zero.
+ *
+ * Each entry MUST carry:
+ *   match   substring of the SKIP name the script prints (the name before `  —`)
+ *   reason  why this assertion genuinely cannot run on the CI platform
+ *   proof   the measurement that shows it (a report path, a probe, a Chromium
+ *           bug id) — not "it's flaky"
+ *   review  YYYY-MM-DD; once passed the entry is stale and fails the run until
+ *           someone re-justifies it (T1053: every allowlist item carries proof)
+ *
+ * Empty today, on purpose. On macOS and on the Linux CI runner the launch pin
+ * (`MOUSE_CAPABLE_FLAGS`) makes `(hover: hover)` true, so `e2e-drawer` skips
+ * **0**. A `SKIP 5` there is the pin breaking, not the platform, and must be red
+ * (that is this card's whole point). Add an entry only when a skip is a real,
+ * unavoidable platform gap — and give it a review date you will actually honour.
+ *
+ * Shape:
+ *   'e2e-example.mjs': [
+ *     { match: 'some assertion name', reason: '…', proof: '…', review: '2027-03-01' },
+ *   ],
+ */
+const SKIP_ALLOW = {};
+
 const TIERS = { pr: PR, main: MAIN, manual: MANUAL };
 const ALL = [...new Set([...PR, ...MAIN, ...MANUAL, ...Object.keys(FLAKY), ...Object.keys(RED)])];
+
+/** The assertion name inside a `SKIP  <name>  — <reason>` line. */
+function skipName(line) {
+  // `{2}`, not two literal spaces: `no-regex-spaces` fails the ESLint step of
+  // the `web` CI job on a literal double space (T1164), and that step is not in
+  // `npm test` — a two-space regex here is green locally, red in CI.
+  const body = line.replace(/^SKIP {2}/, '');
+  const sep = body.indexOf('  — ');
+  return sep === -1 ? body : body.slice(0, sep);
+}
+
+/** Local YYYY-MM-DD, so `review` dates compare as plain strings. */
+function todayISO() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+/**
+ * Resolve a skipped assertion to an allowlist entry.
+ * Returns `{ entry, stale }` or `null` when nothing in the allowlist matches.
+ */
+function skipAllowance(script, name, today) {
+  const entries = SKIP_ALLOW[script] || [];
+  const entry = entries.find((candidate) => candidate.match && name.includes(candidate.match));
+  if (!entry) return null;
+  return { entry, stale: entry.review < today };
+}
 
 function usage(code = 0) {
   const text = [
@@ -290,11 +366,44 @@ function checkCoverage() {
     bad += 1;
     process.stdout.write(`✖ listed twice: ${dupes.join(', ')}\n`);
   }
+  // T1150 — every skip exception must be a known script, and must carry a
+  // reason, a proof and an unexpired review date. An exception you can add
+  // without justification is not an exception, it is a way to turn the gate off.
+  const today = todayISO();
+  const allowProblems = [];
+  for (const [script, entries] of Object.entries(SKIP_ALLOW)) {
+    if (!ALL.includes(script)) {
+      allowProblems.push(`${script}: SKIP_ALLOW names a script in no tier`);
+      continue;
+    }
+    for (const entry of entries) {
+      const where = `${script} / ${JSON.stringify(entry.match ?? '')}`;
+      if (!entry.match) allowProblems.push(`${where}: missing \`match\``);
+      if (!entry.reason) allowProblems.push(`${where}: missing \`reason\``);
+      if (!entry.proof) allowProblems.push(`${where}: missing \`proof\``);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.review || '')) {
+        allowProblems.push(`${where}: \`review\` must be YYYY-MM-DD`);
+      } else if (entry.review < today) {
+        allowProblems.push(`${where}: stale — review date ${entry.review} has passed`);
+      }
+    }
+  }
+  if (allowProblems.length) {
+    bad += 1;
+    process.stdout.write(
+      `✖ ${allowProblems.length} SKIP_ALLOW problem(s) — every exception needs a\n` +
+        `  reason, a proof, and an unexpired review date (T1150):\n` +
+        allowProblems.map((line) => `    ${line}`).join('\n') +
+        '\n',
+    );
+  }
   if (bad === 0) {
+    const allowCount = Object.values(SKIP_ALLOW).reduce((sum, list) => sum + list.length, 0);
     process.stdout.write(
       `✓ coverage: ${disk.length} scripts on disk, all classified ` +
         `(${PR.length} pr / ${MAIN.length} main / ${MANUAL.length} manual / ` +
-        `${Object.keys(FLAKY).length} flaky / ${Object.keys(RED).length} red)\n`,
+        `${Object.keys(FLAKY).length} flaky / ${Object.keys(RED).length} red), ` +
+        `${allowCount} skip exception(s), all justified\n`,
     );
   }
   return bad === 0 ? 0 : 1;
@@ -389,17 +498,30 @@ for (const name of selected) {
   // cost of that — 5 mouse-hover assertions ran zero times on Linux CI while
   // every job was green. So surface the count here, on the one command CI runs.
   const skipped = output.split('\n').filter((line) => line.startsWith('SKIP  '));
-  results.push({ name, ok, ms, code, skipped: skipped.length });
+  // T1150 — a skip is a failure unless `SKIP_ALLOW` names it. Resolve every
+  // skipped assertion to its allowance so the per-line and the summary both can
+  // say *which* skips are legit and which are the coverage we just lost.
+  const today = todayISO();
+  const skipLines = skipped.map((line) => {
+    const label = skipName(line);
+    const allowance = skipAllowance(name, label, today);
+    // blocked = nothing allows it, or the allowance is stale. Either way it is a
+    // real coverage loss, and either way it must turn the run red.
+    const blocked = !allowance || allowance.stale;
+    return { label, allowance, blocked };
+  });
+  const blockedSkips = skipLines.filter((item) => item.blocked).length;
+  const allowedSkips = skipLines.length - blockedSkips;
+  results.push({ name, ok, ms, code, skipped: skipped.length, blockedSkips, allowedSkips });
   process.stdout.write(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${(ms / 1000).toFixed(1)}s\n`);
   if (skipped.length) {
     process.stdout.write(`SKIP  ${skipped.length}  ${name} — these assertions did NOT run:\n`);
-    for (const line of skipped) {
-      // `{2}`, not two literal spaces: `no-regex-spaces` fails the ESLint step
-      // of the `web` CI job on a literal double space (T1164), and that step is
-      // not in `npm test` — a two-space regex here is green locally, red in CI.
-      // The behaviour is identical: `runner.skip` prints `SKIP  <why>` with two
-      // spaces, and `{2}` matches exactly the two that were stripped before.
-      process.stdout.write(`      ${line.replace(/^SKIP {2}/, '')}\n`);
+    for (const { label, allowance, blocked } of skipLines) {
+      let tag;
+      if (!allowance) tag = 'NOT in SKIP_ALLOW → FAIL (T1150)';
+      else if (allowance.stale) tag = `allowlist entry STALE (review passed ${allowance.entry.review}) → FAIL`;
+      else tag = `allowlisted until ${allowance.entry.review}`;
+      process.stdout.write(`      ${blocked ? '✖' : '✓'} ${label}   [${tag}]\n`);
     }
   }
   if (!ok) {
@@ -420,15 +542,32 @@ const failed = results.filter((item) => !item.ok);
 const totalS = (results.reduce((sum, item) => sum + item.ms, 0) / 1000).toFixed(1);
 const totalSkipped = results.reduce((sum, item) => sum + (item.skipped || 0), 0);
 const skippedScripts = results.filter((item) => item.skipped);
+const totalBlockedSkips = results.reduce((sum, item) => sum + (item.blockedSkips || 0), 0);
+const totalAllowedSkips = results.reduce((sum, item) => sum + (item.allowedSkips || 0), 0);
 process.stdout.write(
   `\ne2e ${opt.tier}: ${results.length - failed.length} passed, ` +
     `${failed.length} failed, ${results.length} total — ${totalS}s` +
     // 0 is the honest number to print when the suite covered everything; a
     // non-zero one means the run is greener than the coverage (T1118).
-    `${totalSkipped ? `, ${totalSkipped} assertions skipped in ${skippedScripts.length} script(s)` : ', 0 assertions skipped'}\n`,
+    `${totalSkipped ? `, ${totalSkipped} assertions skipped in ${skippedScripts.length} script(s)` : ', 0 assertions skipped'}` +
+    // T1150 — the skip count alone was still green; this is the gate.
+    `${totalBlockedSkips ? ` — ${totalBlockedSkips} NOT allowlisted (T1150: a skip must fail)` : ''}` +
+    `${totalAllowedSkips ? ` (${totalAllowedSkips} allowlisted)` : ''}\n`,
 );
 if (failed.length) {
   process.stdout.write(`  FAILED: ${failed.map((item) => item.name).join(', ')}\n`);
+}
+if (totalBlockedSkips) {
+  const bad = results.filter((item) => item.blockedSkips);
+  process.stdout.write(
+    `  SKIP NOT ALLOWLISTED: ${bad
+      .map((item) => `${item.name} (${item.blockedSkips})`)
+      .join(', ')}\n` +
+      `  a skipped assertion did not run — add {match,reason,proof,review} to SKIP_ALLOW\n` +
+      `  in apps/web/scripts/lib/e2e-suite.mjs, or fix the capability (T1150)\n`,
+  );
+}
+if (failed.length || totalBlockedSkips) {
   process.exit(1);
 }
 process.exit(0);
