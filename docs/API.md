@@ -802,6 +802,8 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?agent=nope" | jq -
   前进，前进是合法的，不拒），`create` 拿到一个已有归属的 id 也会直接换归属并记 warning；
   **连续两次**完整列表（`has_more:false`）里都不出现的 id 会清掉归属。
   失败方向一律是 fail-closed：宁可少一个 owner，不给错的 owner。
+  归属行永不按预算淘汰（T845），所以 `agent_sessions.json` 没有硬行数上界：预期 ≤ 5000 行，
+  超过只记一次 `WARNING`（`session_cache.row_ceiling`），不删表（T1008）。
 
 ---
 
