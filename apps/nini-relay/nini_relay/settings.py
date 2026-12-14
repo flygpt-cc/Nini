@@ -43,11 +43,11 @@ class Settings:
     # the thing a human types, so a leaked code must die quickly.
     pairing_ttl: float = 300.0
     max_pairing_ttl: float = 3600.0
-    # Reconnect tokens minted on the first successful code route. `<= 0` means
-    # the token never expires: once a phone/laptop has paired it should not have
-    # to walk back to the machine for a new code. It is still revoked when the
-    # machine key rotates or the machine is dropped.
-    client_token_ttl: float = 0.0
+    # Reconnect tokens minted on the first successful code route. Default is a
+    # finite 7 days (contract §22): a stolen token must not stay usable forever.
+    # `<= 0` opts out to "never expires", revoked only when the machine key
+    # rotates or the machine is dropped.
+    client_token_ttl: float = 604800.0
     # Registry backend (contract §20): memory (single process) or redis (shared
     # machine keys + code hashes). `env` is the redis key namespace: nini:{env}:
     backend: str = "memory"
