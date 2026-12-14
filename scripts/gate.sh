@@ -261,7 +261,8 @@ full_gate_note() {
   fsha=$(kv sha "$LAST_FULL"); fts=$(kv ts "$LAST_FULL"); fuser=$(kv user "$LAST_FULL")
   behind=$(git rev-list --count "$fsha..HEAD" 2>/dev/null || echo '?')
   echo "gate:fast  ── full gate: last green $(short "$fsha") at $fts by $fuser (${behind} commit(s) behind HEAD)"
-  echo "gate:fast  ── the ~13 min whole-repo suite has NOT run for this push."
+  echo "gate:fast  ── the ~13 min whole-repo suite has not run on this commit;"
+  echo "gate:fast  ── --covers decides whether an ancestor's run counts (pushes to main only)."
   echo "gate:fast  ── whole repo:  scripts/gate.sh --full     status:  scripts/gate.sh --status"
   echo "gate:fast  ─────────────────────────────────────────────────────────"
 }
