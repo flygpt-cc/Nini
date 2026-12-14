@@ -138,6 +138,13 @@ PermissionRequest { id, session, message_id, tool, title, payload, created_at, e
 - HTTP: `Authorization: Bearer <token>`；WS: `?token=` 或同 header。
 - `nini token rotate` 生成新 token 并吊销旧的。
 - 服务默认只绑 `127.0.0.1`；`--host 0.0.0.0` 时启动必须打印警告与带 token 的访问 URL。
+- **「生产 URL 带凭证 = 0」的判据（增量，T1075）**：唯一判据是 `scripts/scan_token_url.py`
+  （`make audit`）输出的**「生产」组命中数 = 0** 且 `--strict` 退出码为 0；**不是**
+  `grep -rn "token="` 无输出——`grep` 抓不到 `urlencode({"token": …})`、
+  `URLSearchParams` / `searchParams.set('token', …)`、`qs.stringify({token})` 与
+  模板串 `` `${base}?token=${t}` ``（T1056 的 `grep` 因此漏了 2 处 `/ws` 生产点）。
+  「测试 / 注释 / 非 URL」三组不计入；清零完成前 `--strict` 只放行
+  `KNOWN_PRODUCTION_HITS` 里带原因登记的存量项，任何新增生产命中都失败。
 
 ## 6. relay 协议
 
