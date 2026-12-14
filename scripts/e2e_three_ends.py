@@ -28,7 +28,9 @@ Steps (each prints its own PASS line + elapsed time):
      host grants it over the real `PUT /api/policy/guest`, and the *same* call
      then answers 201; an ask nobody can attribute is refused (403
      `host_only_approval`, T1109's fail-closed branch) and `sessions.abort` is
-     proven denied then granted the same way; all three `seq` streams agree
+     proven denied then granted the same way; `agents.tools` (T1141) is denied
+     then granted the same way, because every turn below prompts through a
+     guest on the tool-capable `nini` engine; all three `seq` streams agree
   5. A prompts (RPC) -> B and C receive the *same* `part.delta` stream
   6. a *guest* prompts a `write` tool -> the host hands that guest
      `permissions.approve` (the grant T1028 was about) -> the guest still cannot
@@ -1148,6 +1150,29 @@ async def run(harness: Harness, steps_total: int) -> None:
         body = created.get("body") or {}
         session_id = str(body.get("id") or "") if isinstance(body, dict) else ""
         step.check("session id came back from the service", bool(session_id), created)
+
+        # T1141: a guest prompt on a tool-capable session (the built-in `nini`
+        # engine every turn below runs on) needs `agents.tools`, which ships as
+        # deny. Prove the refusal here, then widen *this temp daemon's* guest
+        # policy over the real host endpoint; the shipped default stays deny
+        # (pinned by `apps/nini-service/tests/test_guest_agent_tools.py`).
+        denied_prompt = await ends["cli"].rpc(
+            "POST", f"/api/sessions/{session_id}/prompt", {"text": "should be denied"}
+        )
+        step.check(
+            "guest is denied agents.tools by default (403 agent_tools_denied)",
+            denied_prompt.get("status") == 403
+            and (denied_prompt.get("body") or {}).get("code") == "agent_tools_denied"
+            and (denied_prompt.get("body") or {}).get("capability") == "agents.tools"
+            and (denied_prompt.get("body") or {}).get("reason") == "deny",
+            denied_prompt,
+        )
+        status, granted = await host_grant(api, token, {"agents.tools": "allow"})
+        step.check(
+            "host grants agents.tools over PUT /api/policy/guest",
+            status == 200 and ((granted or {}).get("default") or {}).get("agents.tools") == "allow",
+            granted,
+        )
 
         # T803 also left `sessions.abort` and `permissions.approve` at `deny`, and
         # steps 6/7 exercise both: the next two stale assumptions. `abort` is
