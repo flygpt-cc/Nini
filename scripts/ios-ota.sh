@@ -25,13 +25,18 @@
 # Signing uses the team Xcode already has. Free personal teams expire in 7 days:
 # re-run this script to renew, the stable page never changes.
 # Never overwrites an existing /dl/ios/<slug>/ — a new one gets -r2, -r3, ...
-# Build number (T757): every build that actually compiles gets a fresh, monotonic
-# CFBundleVersion — a UTC YYYYMMDDHHMM stamp, never <= the previous one. It is
-# written into the product Info.plist (through CURRENT_PROJECT_VERSION),
+# Build identity (T757; shared with the device channel since T1199/T1200): every
+# build that actually compiles gets a fresh, monotonic CFBundleVersion — a UTC
+# YYYYMMDDHHMM stamp, never <= the previous one. scripts/ios-build-stamp.sh
+# writes it into the product Info.plist (through CURRENT_PROJECT_VERSION),
 # apps/mobile/app.json (ios.buildNumber only, never expo.version, which stays
 # pinned to the 软著 V1.0 filing) and apps/mobile/src/build-info.ts (what the
-# in-app About row shows). --skip-build reuses the number already baked into the
-# product and says so.
+# in-app About row shows), plus the short commit of this tree. ./scripts/
+# ios-device.sh stamps through the same script, so the two channels cannot ship
+# different numbers for the same build. The stamp is restored on exit: nothing
+# about a build is ever committed (a committed number is what the next build
+# used to inherit — that was the 202612121512 / 68173d89 bug). --skip-build
+# reuses the number already baked into the product and says so.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -82,12 +87,22 @@ iso() { local ep=$1 z; z=$(date -r "$ep" +%z); printf '%s%s:%s' "$(date -r "$ep"
 command -v xcodebuild >/dev/null || die "xcodebuild not found (install Xcode)"
 command -v python3 >/dev/null || die "python3 is required"
 
-read -r BUNDLE_ID VERSION CURRENT_BUILD_NUMBER <<<"$(python3 -c "import json;e=json.load(open('$APP_DIR/app.json'))['expo'];print(e.get('ios',{}).get('bundleIdentifier',''),e['version'],e.get('ios',{}).get('buildNumber','0'))")"
+read -r BUNDLE_ID VERSION <<<"$(python3 -c "import json;e=json.load(open('$APP_DIR/app.json'))['expo'];print(e.get('ios',{}).get('bundleIdentifier',''),e['version'])")"
 [ -n "$BUNDLE_ID" ] || die "ios.bundleIdentifier missing in app.json"
 APP_TITLE=$(python3 -c "import json;print(json.load(open('$APP_DIR/app.json'))['expo']['name'])")
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/nini-ota.XXXXXX")
-trap 'rm -rf "$TMP"' EXIT
+STAMP="$ROOT/scripts/ios-build-stamp.sh"
+STAMP_BACKUP=""
+# The stamp rewrites app.json and src/build-info.ts before the build; put them
+# back on every exit path, so the tree is never left claiming to be a build.
+cleanup() {
+  if [ -n "$STAMP_BACKUP" ]; then
+    "$STAMP" --restore --app-dir "$APP_DIR" --backup-dir "$STAMP_BACKUP" >/dev/null || true
+  fi
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
 
 # --- target device / destination ---------------------------------------------
 # Shape only — no device is touched:
@@ -170,108 +185,22 @@ if [ "$PRINT_DEST" = "1" ]; then
 fi
 
 # --- build number ------------------------------------------------------------
-# CFBundleVersion for the next build: a UTC YYYYMMDDHHMM stamp, which Apple
-# accepts as an integer string. It must be strictly greater than the previous
-# one, otherwise iOS may treat a fresh upload as "already installed" and keep
-# the old binary — the exact symptom T757 fixes. A second build in the same
-# minute therefore bumps the minute instead of repeating the number.
-next_build_number() {
-  local prev candidate
-  prev=$(printf '%s' "${1:-0}" | tr -cd '0-9')
-  [ -n "$prev" ] || prev=0
-  candidate=$(date -u +%Y%m%d%H%M)
-  if [ "$candidate" -le "$prev" ]; then
-    candidate=$(python3 - "$prev" <<'PY'
-import datetime
-import sys
-
-prev = sys.argv[1]
-try:
-    base = datetime.datetime.strptime(prev, "%Y%m%d%H%M")
-except ValueError:
-    base = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-print((base + datetime.timedelta(minutes=1)).strftime("%Y%m%d%H%M"))
-PY
-    )
-  fi
-  printf '%s' "$candidate"
-}
-
+# The number itself, and where it is written, belong to the shared stamp
+# (scripts/ios-build-stamp.sh): the same script ./scripts/ios-device.sh calls,
+# so the two install channels cannot ship different numbers for one build. It
+# picks a UTC YYYYMMDDHHMM CFBundleVersion (what Apple accepts as an integer
+# string) that is strictly greater than the previous one — otherwise iOS may
+# treat a fresh upload as "already installed" and keep the old binary, the exact
+# symptom T757 fixes.
 if [ "$PRINT_BUILD" = "1" ]; then
-  # Test seam: the same function the real build uses, with no xcodebuild and no
-  # upload — enough to prove "same commit, two builds, different numbers".
-  printf '%s\n' "$(next_build_number "${PREV_BUILD:-$CURRENT_BUILD_NUMBER}")"
-  exit 0
+  # Test seam: the same script the real build calls, with no write and no build
+  # — enough to prove "same commit, two builds, different numbers".
+  print_build_args=(--print --app-dir "$APP_DIR" --build-dir "$BUILD_DIR")
+  if [ -n "$PREV_BUILD" ]; then
+    print_build_args+=(--prev-build "$PREV_BUILD")
+  fi
+  exec "$STAMP" "${print_build_args[@]}"
 fi
-
-# Only ios.buildNumber is rewritten; expo.version is pinned to the 软著 V1.0
-# filing and the script refuses to continue if that would ever change.
-write_build_number() {
-  python3 - "$APP_DIR/app.json" "$BUILD_NUMBER" <<'PY'
-import json
-import re
-import sys
-
-path, build = sys.argv[1], sys.argv[2]
-text = open(path, encoding="utf-8").read()
-new, count = re.subn(
-    r'("buildNumber"[ \t]*:[ \t]*)"[^"]*"',
-    lambda m: f'{m.group(1)}"{build}"',
-    text,
-    count=1,
-)
-if count != 1:
-    raise SystemExit(f"app.json: expected one ios.buildNumber, found {count}")
-if json.loads(new)["expo"]["version"] != json.loads(text)["expo"]["version"]:
-    raise SystemExit("app.json: refusing to change expo.version (pinned to 1.0.0)")
-with open(path, "w", encoding="utf-8") as handle:
-    handle.write(new)
-PY
-}
-
-# The product's Info.plist must carry the build number even when the generated
-# iOS project was prebuilt from an older app.json (expo prebuild writes a literal
-# CFBundleVersion there). The script therefore writes the literal itself; a
-# plain Xcode build without this script keeps whatever prebuild produced.
-write_plist_build_number() {
-  local plist="$APP_DIR/ios/Nini/Info.plist"
-  [ -f "$plist" ] || return 0
-  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$plist" \
-    || die "cannot set CFBundleVersion in $plist"
-}
-
-# The About row reads this module; it has to exist before Metro bundles the JS.
-write_build_info() {
-  cat > "$APP_DIR/src/build-info.ts" <<EOF
-/**
- * Which build this binary is — written by scripts/ios-ota.sh, never hand-edited.
- *
- * The OTA script rewrites the BUILD_INFO object below before every Release
- * build, with the same build number it stamps into the product Info.plist
- * (CFBundleVersion) and apps/mobile/app.json (ios.buildNumber), plus the short
- * git commit. The committed values are the dev defaults: a bundle made by
- * scripts/ios-ota.sh always carries its real number here (T757).
- *
- * No React Native imports on purpose: scripts/build-info.test.mjs imports this
- * module directly with node's type stripping.
- */
-
-export interface BuildInfo {
-  /** app.json expo.version — the 软著 V1.0 display version (1.0.0). */
-  version: string;
-  /** Product CFBundleVersion: 12-digit UTC stamp, monotonic. */
-  build: string;
-  /** Short git commit this bundle was built from. */
-  commit: string;
-}
-
-export const BUILD_INFO: BuildInfo = {
-  version: '$VERSION',
-  build: '$BUILD_NUMBER',
-  commit: '$SHORT_SHA',
-};
-EOF
-}
 
 # --- team -------------------------------------------------------------------
 if [ -z "$TEAM" ]; then
@@ -380,49 +309,48 @@ fi
 
 if [ "$SKIP_BUILD" = "1" ]; then
   [ -f "$APP_PATH/main.jsbundle" ] || die "--skip-build: no Release build at $APP_PATH (run once without it)"
-  # Reuse the product as built: its CFBundleVersion and baked build-info.ts stay
-  # whatever they were, so the number a user sees keeps pointing at that artifact.
+  # Reuse the product as built: its CFBundleVersion stays whatever it was, so
+  # the number a user sees keeps pointing at that artifact.
   BUILD_NUMBER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist" 2>/dev/null) \
     || die "--skip-build: cannot read CFBundleVersion from $APP_PATH"
-  # A skip re-uploads the older artifact: prefer the commit baked into its
-  # build-info.ts over HEAD, which may already be a newer commit.
-  BAKED_COMMIT=$(python3 - "$APP_DIR/src/build-info.ts" <<'PY'
-import re
+  # A skip re-uploads the older artifact: prefer the commit recorded when that
+  # artifact was stamped over HEAD, which may already be a newer commit. The
+  # record travels with the product (it is written next to the derived data, not
+  # into src/build-info.ts, which is restored after every build).
+  if [ -f "$APP_DIR/$BUILD_DIR/nini-build.json" ]; then
+    read -r BAKED_SHORT BAKED_FULL <<<"$(python3 - "$APP_DIR/$BUILD_DIR/nini-build.json" <<'PY'
+import json
 import sys
 
 try:
-    text = open(sys.argv[1], encoding="utf-8").read()
-except OSError:
+    record = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
     raise SystemExit(0)
-match = re.search(r"commit: '([0-9a-f]{7,40})'", text)
-if match:
-    print(match.group(1))
+print(record.get("commit_short", ""), record.get("commit_full", ""))
 PY
-  )
-  if [ -n "$BAKED_COMMIT" ]; then
-    SHORT_SHA=$BAKED_COMMIT
-    COMMIT=$(git -C "$ROOT" rev-parse "$SHORT_SHA" 2>/dev/null || echo "$COMMIT")
+    )" || true
+    if [ -n "${BAKED_SHORT:-}" ]; then
+      SHORT_SHA=$BAKED_SHORT
+      COMMIT=${BAKED_FULL:-$COMMIT}
+    fi
   fi
   step "build (skipped: reusing $BUILD_DIR, build $BUILD_NUMBER)"
   report_target
   say "   reusing build $BUILD_NUMBER — the bundle keeps the number it was built with; run without --skip-build to stamp a new one"
 else
-  # Never go backwards: take the max of app.json's buildNumber and the last
-  # product's CFBundleVersion, then ask for a stamp above it.
-  PREV=$(printf '%s' "${CURRENT_BUILD_NUMBER:-0}" | tr -cd '0-9')
-  [ -n "$PREV" ] || PREV=0
-  if [ -f "$APP_PATH/Info.plist" ]; then
-    LAST=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist" 2>/dev/null | tr -cd '0-9' || true)
-    if [ -n "$LAST" ] && [ "$LAST" -gt "$PREV" ]; then PREV=$LAST; fi
-  fi
-  BUILD_NUMBER=$(next_build_number "$PREV")
+  # One shared stamp picks the number — never going backwards: it takes the max
+  # of app.json, the last stamp on this machine and every product in the build
+  # dir — and writes it into app.json, the product Info.plist and
+  # src/build-info.ts before the build, because (a) CURRENT_PROJECT_VERSION
+  # stamps the product Info.plist and (b) Metro bundles src/build-info.ts into
+  # main.jsbundle.
+  eval "$("$STAMP" --app-dir "$APP_DIR" --build-dir "$BUILD_DIR" --config Release)"
+  STAMP_BACKUP="$BUILD_BACKUP"
+  SHORT_SHA="$BUILD_COMMIT_SHORT"
+  COMMIT="$BUILD_COMMIT_FULL"
   step "build (Release, device, team $TEAM, build $BUILD_NUMBER)"
   report_target
-  # Written before the build because (a) CURRENT_PROJECT_VERSION stamps the
-  # product Info.plist and (b) Metro bundles src/build-info.ts into main.jsbundle.
-  write_build_number
-  write_plist_build_number
-  write_build_info
+  say "   commit       : $SHORT_SHA ($COMMIT)"
   ( cd "$APP_DIR" && xcodebuild \
       -workspace ios/Nini.xcworkspace \
       -scheme "$APP_NAME" \

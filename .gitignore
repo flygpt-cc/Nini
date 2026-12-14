@@ -57,6 +57,11 @@ data/
 apps/mobile/ios/
 apps/mobile/android/
 
+# Last iOS build stamp (scripts/ios-build-stamp.sh). Machine-local, never
+# committed: the number it holds is what the *next* build must beat, and a
+# committed number would be inherited as if it belonged to the new build (T1199).
+apps/mobile/.nini-build-state.json
+
 # Local scratch work (never committed, never linted)
 .scratch/
 
