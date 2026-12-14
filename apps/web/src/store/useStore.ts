@@ -47,7 +47,11 @@ import {
   type AgentCatalogue,
   type AgentInfo,
 } from '../lib/agents';
-import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
+import {
+  imageUnsupportedCopy,
+  permissionDeniedFromError,
+  promptBusyCopy,
+} from '../lib/errorCopy';
 import { engineChoices, selectedEngineChoice } from '../lib/engine';
 import { historyFailureText, sessionGoneCopy } from '../lib/localStateUi';
 import { failureToast } from '../lib/feedback';
@@ -3096,6 +3100,15 @@ export const useStore = create<WebStore>()((set, get) => {
         set({ imageNotice: { ...image, sessionId } });
         return 'failed';
       }
+      // T1217: contract §43 guest refusal — name the capability the host has
+      // to enable instead of `403 Forbidden（HTTP 403）` or the raw message.
+      const denied = permissionDeniedFromError(error);
+      if (denied) {
+        rejectLocalOutbound(localId, text, sessionId);
+        rejectPromptLocal(entry, error);
+        get().notify(`${denied.title} · ${denied.body}`, 'error');
+        return 'failed';
+      }
       // Transport errors are `NiniApiError` on every real adapter; reading the
       // status structurally keeps a shape-only error (relay RPC) classified too.
       const raw =
@@ -5777,6 +5790,13 @@ export const useStore = create<WebStore>()((set, get) => {
           const authUrl = authUrlFromError(error);
           if (authUrl) {
             get().notify(t('agents.auth.createFailed'), 'error', authUrl);
+            return;
+          }
+          // T1217: a §43 capability refusal (e.g. `sessions.create`) names the
+          // capability the host has to enable — say that, not the HTTP status.
+          const denied = permissionDeniedFromError(error);
+          if (denied) {
+            get().notify(`${denied.title} · ${denied.body}`, 'error');
             return;
           }
           // `422 cwd_outside_project` / `404 project_not_found` were refused

@@ -23,6 +23,8 @@ export interface ErrorBannerProps {
   code?: string;
   /** Raw technical line (`code` / `status` / `path` / message), expanded only. */
   detail?: string;
+  /** T1217: the §43 `capability` a refusal named (shows 「缺少权限：…」). */
+  capability?: string;
   /** v1.2 §15: timeouts / dropped links are safe-ish to retry — say so. */
   retryable?: boolean;
   /** Optional action (`409 session_busy` → 中止): label + handler. */
@@ -35,6 +37,7 @@ export function ErrorBanner({
   message,
   code,
   detail,
+  capability,
   retryable,
   actionLabel,
   onAction,
@@ -43,7 +46,7 @@ export function ErrorBanner({
   const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
-  const copy = errorBannerCopy({ message, code, detail });
+  const copy = errorBannerCopy({ message, code, detail, capability });
 
   // A *new* failure folds the previous one away: the user expanded the last
   // error to read its detail, not this one. Repeats of the same failure keep
@@ -83,6 +86,11 @@ export function ErrorBanner({
             </Text>
           </Pressable>
         </View>
+        {copy.hint ? (
+          <Text style={styles.hint} accessibilityRole="text">
+            {copy.hint}
+          </Text>
+        ) : null}
         {expanded ? (
           <View style={styles.detailBox}>
             <Text style={styles.detail} selectable>
@@ -151,6 +159,11 @@ const makeStyles = (colors: Palette) =>
     lineHeight: 17,
     fontWeight: '600',
     color: colors.text,
+  },
+  hint: {
+    fontSize: 11,
+    lineHeight: 16,
+    color: colors.muted,
   },
   toggle: {
     fontSize: 11,

@@ -295,6 +295,7 @@ export function SessionsScreen({
           message={state.lastError.message}
           code={state.lastError.code}
           detail={state.lastError.detail}
+          capability={state.lastError.capability}
           retryable={state.lastError.retryable}
           onDismiss={clearError}
         />

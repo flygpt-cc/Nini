@@ -251,4 +251,6 @@ export interface ResyncPayload {
 export interface ErrorPayload {
   code?: string;
   message?: string;
+  /** T1217: contract §43 refusals name the capability that was denied. */
+  capability?: string;
 }

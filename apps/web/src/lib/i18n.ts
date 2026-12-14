@@ -596,6 +596,28 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'computer-use 需要「辅助功能」或「屏幕录制」权限。在系统设置里授权后重启宿主 App。',
     en: 'computer-use needs Accessibility or Screen Recording. Grant it in System Settings, then restart the host app.',
   },
+  // T1217 — contract §43 capability refusals (`agent_tools_denied` and any
+  // future 403 that names a `capability`): say *which* permission is missing
+  // instead of folding it into a generic error.
+  'error.agentToolsDenied.title': {
+    zh: '这台机器没有允许你驱动会执行工具的会话',
+    en: 'This machine does not let you drive a session that runs host tools',
+  },
+  'error.agentToolsDenied.body': {
+    zh: '请主机在访客权限里开启 {capability}',
+    en: 'Ask the host to enable {capability} in guest permissions',
+  },
+  'error.capabilityDenied.title': {
+    zh: '缺少权限：{capability}',
+    en: 'Missing permission: {capability}',
+  },
+  // B covers every capability bit (including `host_only` / `ask` reasons), so
+  // the follow-up must not tell the guest to flip a guest switch that may not
+  // exist — name the permission, ask for the host's authorization.
+  'error.capabilityDenied.body': {
+    zh: '这个操作需要主机的授权',
+    en: "This action needs the host's permission",
+  },
   'error.unsupportedService.title': {
     zh: 'service 版本过旧',
     en: 'Daemon too old',

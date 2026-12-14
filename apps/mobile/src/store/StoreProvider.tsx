@@ -89,7 +89,7 @@ import {
   type FavoritesCacheStorage,
 } from '../favorites/api';
 import { t } from '../i18n';
-import { errorDetail, errorMessageOf } from '../lib/error-banner';
+import { errorCapability, errorDetail, errorMessageOf } from '../lib/error-banner';
 import { sessionGoneCopy } from '../lib/localStateUi';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from './pendingTurn';
 import { hydratePairings, rememberPairing, revokePairing, touchPairing } from '../pairings/runtime';
@@ -1345,11 +1345,24 @@ export function StoreProvider({ children }: PropsWithChildren) {
     // it"; the transport's own backoff reconnects, and the restart row says
     // what is happening. Only link errors are dropped — a real 4xx still shows.
     if (restartSuppressesError(restartRef.current.phase, { code: nextCode, message })) return;
+    // T1217: contract §43 refusal — keep the named `capability` so the banner
+    // can say 「缺少权限：<capability>」 instead of a generic server error.
+    // Only a 403 / §43 code carries it: never let a stray body field turn a
+    // 500 into 「缺少权限」.
+    const rawStatus =
+      error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+    const status = typeof rawStatus === 'number' ? rawStatus : undefined;
+    const denied =
+      status === 403 ||
+      nextCode === 'guest_forbidden' ||
+      nextCode === 'agent_tools_denied';
+    const capability = denied ? errorCapability(error) : '';
     dispatch({
       type: 'error',
       code: nextCode,
       message,
       detail,
+      ...(capability ? { capability } : {}),
       retryable: errorRetryable(error),
     });
   }, []);

@@ -30,7 +30,7 @@
 import { t as translate } from '../i18n';
 
 /** The sentence families the banner knows how to name. */
-export type ErrorFamily = 'connection' | 'sessionGone' | 'server' | 'unknown';
+export type ErrorFamily = 'connection' | 'sessionGone' | 'server' | 'unknown' | 'permission';
 
 /** `t(key, params)` — narrow so a test can pin copy without the i18n runtime. */
 export type Translate = (key: string, params?: Record<string, string | number>) => string;
@@ -43,14 +43,88 @@ export interface ErrorLike {
   path?: unknown;
   detail?: unknown;
   body?: unknown;
+  capability?: unknown;
 }
 
 export interface ErrorBannerCopy {
   family: ErrorFamily;
   /** The folded sentence — never raw code / path / `[object Object]`. */
   title: string;
+  /**
+   * T1217: the one-line follow-up a capability refusal needs (which permission
+   * the host has to enable). Rendered under the title, never hidden behind
+   * 「详情」 — the guest needs it to know what to ask the host for.
+   */
+  hint?: string;
   /** The folded-away technical line (`code` / `status` / `path` / message). */
   detail: string;
+}
+
+/**
+ * T1217 — contract §43 capability refusal, the phone copy.
+ *
+ * Same two shapes as the web console (`apps/web/src/lib/errorCopy.ts`):
+ *
+ *   - `code === 'agent_tools_denied'` (T1141): a session that executes host
+ *     tools, said in the guest's words (A);
+ *   - any other `403` carrying `capability`: 「缺少权限：<capability>」 (B), so a
+ *     new capability bit does not need a client release.
+ */
+export interface CapabilityDeniedCopy {
+  capability: string;
+  title: string;
+  hint: string;
+}
+
+export interface CapabilityDeniedInput {
+  code?: string;
+  status?: number | null;
+  capability?: string;
+  body?: unknown;
+}
+
+export function capabilityDeniedCopy(
+  input: CapabilityDeniedInput,
+  t: Translate = translate,
+): CapabilityDeniedCopy | null {
+  const body =
+    input.body && typeof input.body === 'object'
+      ? (input.body as Record<string, unknown>)
+      : ({} as Record<string, unknown>);
+  const capability = textOf(input.capability) || textOf(body.capability);
+  const code = textOf(input.code) || textOf(body.code);
+  if (code === 'agent_tools_denied') {
+    const named = capability || 'agents.tools';
+    return {
+      capability: named,
+      title: t('error.agentToolsDenied.title'),
+      hint: t('error.agentToolsDenied.body', { capability: named }),
+    };
+  }
+  // `capability` only appears on a §43 refusal; when a caller passed a status it
+  // must be the 403 (a 200/500 body never becomes 「缺少权限」).
+  const denied =
+    input.status === null ||
+    input.status === undefined ||
+    input.status === 403 ||
+    code === 'guest_forbidden';
+  if (!denied || !capability) return null;
+  return {
+    capability,
+    title: t('error.capabilityDenied.title', { capability }),
+    hint: t('error.capabilityDenied.body', { capability }),
+  };
+}
+
+/** The capability a refusal names, whether on the error or inside its body. */
+export function errorCapability(error: unknown): string {
+  if (!error || typeof error !== 'object') return '';
+  const record = error as ErrorLike;
+  const direct = textOf(record.capability);
+  if (direct) return direct;
+  const body = record.body;
+  if (!body || typeof body !== 'object') return '';
+  return textOf((body as ErrorLike).capability);
 }
 
 const FAMILY_KEYS: Record<ErrorFamily, string> = {
@@ -58,6 +132,9 @@ const FAMILY_KEYS: Record<ErrorFamily, string> = {
   sessionGone: 'mobile.errorBanner.family.sessionGone',
   server: 'mobile.errorBanner.family.server',
   unknown: 'mobile.errorBanner.family.unknown',
+  // Never read: a permission refusal returns its own copy before the family
+  // lookup (the title carries the capability, so it cannot be a static key).
+  permission: 'mobile.errorBanner.family.unknown',
 };
 
 /** Codes the SDK / transports use for "the link, not the request, failed". */
@@ -277,6 +354,8 @@ function readInput(input: unknown): {
   status: number | null;
   path: string;
   detail: string;
+  capability: string;
+  body: unknown;
 } {
   if (input instanceof Error) {
     const record = input as Error & ErrorLike;
@@ -286,10 +365,20 @@ function readInput(input: unknown): {
       status: statusOf(record.status),
       path: textOf(record.path),
       detail: '',
+      capability: textOf(record.capability),
+      body: record.body,
     };
   }
   if (typeof input === 'string') {
-    return { code: '', message: input.trim(), status: null, path: '', detail: '' };
+    return {
+      code: '',
+      message: input.trim(),
+      status: null,
+      path: '',
+      detail: '',
+      capability: '',
+      body: undefined,
+    };
   }
   if (input && typeof input === 'object') {
     const record = input as ErrorLike;
@@ -299,9 +388,19 @@ function readInput(input: unknown): {
       status: statusOf(record.status),
       path: textOf(record.path),
       detail: textOf(record.detail),
+      capability: textOf(record.capability),
+      body: record.body,
     };
   }
-  return { code: '', message: '', status: null, path: '', detail: '' };
+  return {
+    code: '',
+    message: '',
+    status: null,
+    path: '',
+    detail: '',
+    capability: '',
+    body: undefined,
+  };
 }
 
 function withoutTechnicalSuffix(message: string): string {
@@ -322,6 +421,17 @@ export function errorBannerCopy(
   t: Translate = translate,
 ): ErrorBannerCopy {
   const read = readInput(input);
+  const detail = read.detail || errorDetail(input);
+  // T1217: a §43 capability refusal names the permission it was denied, in
+  // the guest's own language — never fold it into 「未知错误」 / 「服务端错误」
+  // or let the server's Chinese sentence win on an English phone.
+  const denied = capabilityDeniedCopy(
+    { code: read.code, status: read.status, capability: read.capability, body: read.body },
+    t,
+  );
+  if (denied) {
+    return { family: 'permission', title: denied.title, hint: denied.hint, detail };
+  }
   const family = familyOf(read);
   const familyTitle = t(FAMILY_KEYS[family]);
   const readable = withoutTechnicalSuffix(read.message);
@@ -335,6 +445,5 @@ export function errorBannerCopy(
       : readable && !looksTechnical(readable)
         ? readable
         : familyTitle;
-  const detail = read.detail || errorDetail(input);
   return { family, title, detail };
 }

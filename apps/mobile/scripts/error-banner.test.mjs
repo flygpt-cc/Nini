@@ -231,8 +231,12 @@ test('every family has zh and en copy', () => {
 
 test('the banner renders title folded and detail expanded (source contract)', () => {
   const banner = source('src/components/ErrorBanner.tsx');
-  assert.match(banner, /errorBannerCopy\(\{ message, code, detail \}\)/);
+  assert.match(
+    banner,
+    /errorBannerCopy\(\{ message, code, detail, capability \}\)/,
+  );
   assert.match(banner, /copy\.title/, 'the folded text is the family title');
+  assert.match(banner, /copy\.hint/, 'T1217: the capability guidance is visible without expanding');
   assert.match(banner, /expanded \?/, 'detail is gated on the expanded state');
   assert.match(banner, /copy\.detail/, 'the expanded block prints the raw detail');
   assert.match(banner, /selectable/, 'the detail can be selected/copied');
