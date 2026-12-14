@@ -63,10 +63,22 @@ export type PartType = 'text' | 'tool' | 'reasoning' | 'file';
 export type FileChangeKind = 'created' | 'modified' | 'deleted';
 export type FileNodeType = 'file' | 'dir';
 export type PermissionDecision = 'allow' | 'deny';
+/** Contract §23: how long an approval lasts. */
+export type PermissionScope = 'once' | 'turn' | 'session';
 export type ClientKind = 'cli' | 'web' | 'mobile';
+/** `permission.resolved.by` (contract §21 + §23): clients plus server-side deciders. */
+export type DecidedBy = ClientKind | 'system' | 'policy';
+/** Optional `permission.resolved.reason` (contract §21). */
+export type PermissionReason = 'timeout' | 'client_lost' | 'policy';
 
 /** How a turn ended (contract §29). `steps` is the number of model rounds. */
-export type TurnReason = 'completed' | 'aborted' | 'error' | 'max_iterations' | 'empty';
+export type TurnReason =
+  | 'completed'
+  | 'aborted'
+  | 'error'
+  | 'max_iterations'
+  | 'empty'
+  | 'checkpoint_exhausted';
 
 export interface TurnStartedData {
   message_id: string;
@@ -82,7 +94,8 @@ export interface TurnFinishedData {
   iterations?: number;
   /** One-line provider/agent summary, present only when reason is `error`. */
   error?: string;
-  finished_at?: string;
+  /** Contract §34: automatic continuations performed; omitted when zero/never. */
+  checkpoints?: number | null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -107,10 +120,53 @@ export interface Session {
   label?: string | null;
   /** Contract §33.1: aggregate of the direct children (parents only). */
   subagent_summary?: SubagentSummary | null;
+  /** ADR-0006: the configured agent that owns this session, or absent. */
+  agent?: string | null;
+  /** T812: `nini` / `echo` / configured agent id, or absent on an older daemon. */
+  engine?: string | null;
+  /** T812: project the session is filed under, or absent for echo/legacy. */
+  project_id?: string | null;
+  /** T812: path relative to the project root, or absent. */
+  path?: string | null;
+  /** T803: pairing-code digest that created the session; absent = host. */
+  owner_code_id?: string | null;
+  /** T816: guests who spoke here (omitted when empty). */
+  participants?: Participant[];
+  /** `/compact` state (omitted until the session was compacted). */
+  compaction?: SessionCompaction | null;
   [key: string]: unknown;
 }
 
 export type SessionKind = 'root' | 'subagent';
+export type MessageAuthorKind = 'host' | 'guest' | 'unknown';
+
+/**
+ * Who sent one message (T816, contract §44) — mirrors `MessageAuthor`.
+ * `id` / `label` are omitted (not `null`) when unknown; `kind` is always set.
+ */
+export interface MessageAuthor {
+  kind: MessageAuthorKind;
+  id?: string | null;
+  label?: string | null;
+  [key: string]: unknown;
+}
+
+/** One guest who spoke in a session (T816). */
+export interface Participant {
+  id: string;
+  label?: string | null;
+  at?: Timestamp | null;
+  [key: string]: unknown;
+}
+
+/** `/compact` state on a session (contract §42); absent until compacted. */
+export interface SessionCompaction {
+  count?: number;
+  at?: Timestamp | null;
+  floor?: string | null;
+  summary_chars?: number;
+  [key: string]: unknown;
+}
 
 /** One row of `subagent_summary.children` (contract §33.1). */
 export interface SubagentChild {
@@ -121,6 +177,8 @@ export interface SubagentChild {
   finished_at: Timestamp | null;
   tool_calls: number;
   tokens: number;
+  /** Aggregate cost of the child, or `null` when unknown (always serialised). */
+  cost?: number | null;
 }
 
 /**
@@ -147,6 +205,16 @@ export interface Message {
   created_at: Timestamp;
   /** Present on REST history, omitted on WS events (never `null` on the wire). */
   parts?: Part[] | null;
+  /** T816: who sent the message; always present from T816 daemons. */
+  author?: MessageAuthor;
+  /** Legacy/compact text body when a producer fills it; often omitted. */
+  content?: string;
+  /** Free-form row metadata (`turn`, `usage`, error details); omitted when empty. */
+  data?: Record<string, unknown>;
+  /** Turn id that produced this message; omitted on rows that predate it. */
+  turn?: string | null;
+  /** T1229: client idempotency key that produced the message; omitted when unknown. */
+  client_request_id?: string | null;
   [key: string]: unknown;
 }
 
@@ -193,6 +261,17 @@ export interface PermissionRequest {
   payload: Record<string, unknown>;
   created_at: Timestamp;
   expires_at?: Timestamp | null;
+  /**
+   * Contract §23: the scopes the requester supports so a UI renders only the
+   * choices the service understands (defaults to all three; never anything else).
+   */
+  scope_options?: PermissionScope[];
+  /**
+   * T1109 / contract §25: who opened the turn that caused this ask. Optional
+   * and omitted (not `null`) when the adapter cannot say — a pre-T1109 wire
+   * shape stays byte-identical.
+   */
+  author?: MessageAuthor | null;
   [key: string]: unknown;
 }
 
@@ -380,6 +459,10 @@ export interface PromptResult {
 
 export interface ResolvePermissionInput {
   decision: PermissionDecision;
+  /** Contract §23: defaults to `once` on the service. */
+  scope?: PermissionScope;
+  /** Contract §23: `"*"` with `scope:"turn"` allows every tool for the turn. */
+  tool?: string | null;
 }
 
 export interface FileNode {
@@ -498,6 +581,10 @@ export interface MessageUpdatedData {
 export interface MessageCompletedData {
   message_id: string;
   usage: Usage;
+  /** Contract §24: `"max_iterations"` when the tool-round budget ran out. */
+  error?: string | null;
+  /** Contract §24: the budget that was hit, paired with `error`. */
+  iterations?: number | null;
 }
 
 export interface PartUpdatedData {
@@ -535,7 +622,14 @@ export interface PermissionRequestedData {
 export interface PermissionResolvedData {
   request_id: string;
   decision: PermissionDecision;
-  by: ClientKind;
+  /** Contract §21 + §23: a client or a server-side decider (`system` / `policy`). */
+  by: DecidedBy;
+  /** Contract §21: why a server-side decision was made; absent for user decisions. */
+  reason?: PermissionReason | null;
+  /** Contract §23: scope actually granted; absent means `once`. */
+  scope?: PermissionScope | null;
+  /** Contract §23: tool the granted scope applies to (`"*"` = every tool). */
+  tool?: string | null;
 }
 
 export interface PtyDataData {
