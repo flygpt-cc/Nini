@@ -1904,6 +1904,26 @@ class AgentRouter:
         async with self._use(session_id) as runtime:
             return await runtime.list_messages(session_id, limit)
 
+    async def history_page(
+        self,
+        session_id: str,
+        *,
+        limit: int,
+        before: str | None = None,
+        window: int = 1000,
+    ) -> dict[str, Any] | None:
+        """Page-bounded window read when the owning agent offers one (T1220).
+
+        ACP agents answer through their own `before` cursor; only the built-in
+        core runtime implements `history_page`. `None` lets the service fall
+        back to its pre-T1220 window read.
+        """
+        async with self._use(session_id) as runtime:
+            hook = getattr(runtime, "history_page", None)
+            if not callable(hook):
+                return None
+            return await hook(session_id, limit=limit, before=before, window=window)
+
     async def snapshot(self, session_id: str) -> dict[str, Any]:
         async with self._use(session_id) as runtime:
             snap = await runtime.snapshot(session_id)

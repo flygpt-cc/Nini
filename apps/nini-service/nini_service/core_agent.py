@@ -523,6 +523,20 @@ class CoreAgentRuntime:
     async def list_messages(self, session_id: str, limit: int = 200) -> list[Any]:
         return await self.runtime.list_messages(session_id, limit)
 
+    async def history_page(
+        self,
+        session_id: str,
+        *,
+        limit: int,
+        before: str | None = None,
+        window: int = 1000,
+    ) -> dict[str, Any] | None:
+        """Forward the page-bounded window read when the inner core offers it (T1220)."""
+        hook = getattr(self.runtime, "history_page", None)
+        if not callable(hook):
+            return None
+        return await hook(session_id, limit=limit, before=before, window=window)
+
     async def snapshot(self, session_id: str) -> dict[str, Any]:
         return await self.runtime.snapshot(session_id)
 

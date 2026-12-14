@@ -2077,6 +2077,14 @@ class Store(Protocol):
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[dict[str, Any]]: ...
 
+    async def count_messages(self, session_id: str) -> int: ...
+
+    async def list_messages_slice(
+        self, session_id: str, offset: int, limit: int
+    ) -> list[dict[str, Any]]: ...
+
+    async def message_newer_count(self, session_id: str, message_id: str) -> int | None: ...
+
     async def list_all_messages(self, session_id: str) -> list[dict[str, Any]]: ...
 
     async def update_message(self, message_id: str, **fields: Any) -> None: ...
@@ -4200,8 +4208,53 @@ class SqliteStore:
             (session_id, max(int(limit), 0)),
         )
         rows = [self._message_row(r) for r in await cursor.fetchall()]
+        await cursor.close()
         rows.reverse()
         return rows
+
+    async def count_messages(self, session_id: str) -> int:
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM messages WHERE session=?", (session_id,)
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        return int(row[0]) if row else 0
+
+    async def list_messages_slice(
+        self, session_id: str, offset: int, limit: int
+    ) -> list[dict[str, Any]]:
+        """`limit` messages starting ``offset`` rows back from the newest.
+
+        Oldest first, same order as :meth:`list_messages`. ``offset=0`` is the
+        newest page, so a paged read (T1220) never materializes the rows it
+        skips.
+        """
+        if limit <= 0:
+            return []
+        cursor = await self.db.execute(
+            "SELECT * FROM messages WHERE session=? ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            (session_id, int(limit), max(int(offset), 0)),
+        )
+        rows = [self._message_row(r) for r in await cursor.fetchall()]
+        await cursor.close()
+        rows.reverse()
+        return rows
+
+    async def message_newer_count(self, session_id: str, message_id: str) -> int | None:
+        """Messages of ``session_id`` newer (higher rowid) than ``message_id``.
+
+        ``None`` when the id is not a message of that session. Lets a message-id
+        cursor become a window offset without reading the window (T1220).
+        """
+        cursor = await self.db.execute(
+            "SELECT"
+            " (SELECT COUNT(*) FROM messages WHERE session=? AND rowid > anchor.rowid)"
+            " FROM messages AS anchor WHERE anchor.id=? AND anchor.session=?",
+            (session_id, message_id, session_id),
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        return int(row[0]) if row is not None else None
 
     async def list_all_messages(self, session_id: str) -> list[dict[str, Any]]:
         """Every message of one session, oldest first (no page limit).
@@ -5591,6 +5644,38 @@ class MemoryStore:
         ]
         ids = ids[-max(int(limit), 0) :] if limit else []
         return [dict(self.messages[mid]) for mid in ids]
+
+    async def count_messages(self, session_id: str) -> int:
+        return sum(
+            1 for mid in self._message_order if self.messages[mid].get("session") == session_id
+        )
+
+    async def list_messages_slice(
+        self, session_id: str, offset: int, limit: int
+    ) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        ids = [
+            mid for mid in self._message_order if self.messages[mid].get("session") == session_id
+        ]
+        end = len(ids) - max(int(offset), 0)
+        if end <= 0:
+            return []
+        start = max(0, end - int(limit))
+        return [dict(self.messages[mid]) for mid in ids[start:end]]
+
+    async def message_newer_count(self, session_id: str, message_id: str) -> int | None:
+        row = self.messages.get(message_id)
+        if row is None or row.get("session") != session_id:
+            return None
+        ids = [
+            mid for mid in self._message_order if self.messages[mid].get("session") == session_id
+        ]
+        try:
+            index = ids.index(message_id)
+        except ValueError:
+            return None
+        return len(ids) - 1 - index
 
     async def list_all_messages(self, session_id: str) -> list[dict[str, Any]]:
         ids = [
