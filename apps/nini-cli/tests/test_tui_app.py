@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -989,10 +988,14 @@ async def test_thousand_message_session_loads_only_its_newest_page() -> None:
         for index in range(1000)
     ]
     fake = FakeClient(messages=messages, last_seq=5)
-    started = time.monotonic()
     async with tui(fake) as (app, pilot):
-        elapsed = time.monotonic() - started
-        assert elapsed < 2.0, f"startup+open took {elapsed:.2f}s"
+        # No wall clock here.  The property under test is *how much* the open
+        # loaded, not how loaded this box happened to be, and the two assertions
+        # below are what reject a whole-archive load: inject
+        # ``LOAD_EARLIER_PAGE = 10_000`` and ``snapshot_calls`` /
+        # ``loaded_count`` go red on their own (T1214).  A startup *budget*
+        # already lives in
+        # ``test_tui_performance.test_startup_and_echo_stay_within_budget``.
         # Startup sent no snapshot; opening fetched exactly one page of 50, which
         # is the whole transcript in memory (the other 950 stay on the service).
         assert fake.snapshot_calls == [("ses_1", 50)]

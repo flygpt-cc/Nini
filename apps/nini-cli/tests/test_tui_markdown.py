@@ -318,10 +318,9 @@ async def test_tool_card_keeps_args_and_fold_hint_visible() -> None:
 
 @pytest.mark.asyncio
 async def test_thousand_messages_stay_virtualised_with_markdown(tmp_path: Any) -> None:
-    # Same budget as the plain-text test, but every message now goes through
-    # the markdown splitter (the cache must keep startup linear and cheap).
-    import time
-
+    # Same shape as the plain-text test, but every message now goes through the
+    # markdown splitter: only the newest page is parsed, so the cache still has
+    # one page to keep warm rather than an archive.
     messages = [
         {
             "id": f"m{index}",
@@ -340,10 +339,12 @@ async def test_thousand_messages_stay_virtualised_with_markdown(tmp_path: Any) -
         for index in range(1000)
     ]
     fake = FakeClient(messages=messages, last_seq=5)
-    started = time.monotonic()
     async with tui(fake) as (app, pilot):
-        elapsed = time.monotonic() - started
-        assert elapsed < 2.0, f"startup took {elapsed:.2f}s"
+        # No wall clock here: this test pins *what* the markdown path parsed, not
+        # how fast the machine was.  ``loaded_count`` / ``snapshot_calls`` below
+        # reject a whole-archive load on their own (inject ``LOAD_EARLIER_PAGE =
+        # 10_000`` and they go red, T1214), and the startup budget lives in
+        # ``test_tui_performance.test_startup_and_echo_stay_within_budget``.
         # A thousand-message session opens on its newest page: markdown is
         # parsed for what is on screen, not for the whole archive.
         assert app.store.loaded_count("ses_1") == 50
