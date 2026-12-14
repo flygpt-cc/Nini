@@ -320,9 +320,35 @@ export function renameOutboundRow(
   const existing = state.messageById[serverId];
   if (existing) {
     const cleared = removeOutboundRow(state, localId);
+    let parts = cleared.parts ?? state.parts;
+    let partById = cleared.partById ?? state.partById;
+    // T1223: the ack can land between `message.created` and `part.updated`, so
+    // the server row has no parts yet. Carry the optimistic parts under the
+    // server id so the bubble never blanks; the real part later supersedes the
+    // placeholder (`withoutSupersededPlaceholder`). If the server row already
+    // has parts, they are truth and the local ones are dropped.
+    if ((state.parts[serverId] ?? []).length === 0) {
+      const carriedPartIds = state.parts[localId] ?? [];
+      if (carriedPartIds.length > 0) {
+        const renamed: string[] = [];
+        const nextById = { ...partById };
+        for (const partId of carriedPartIds) {
+          const nextId = partId.startsWith(`${localId}:`)
+            ? `${serverId}${partId.slice(localId.length)}`
+            : partId;
+          const part = state.partById[partId];
+          if (part) nextById[nextId] = { ...part, id: nextId, message_id: serverId };
+          renamed.push(nextId);
+        }
+        parts = { ...parts, [serverId]: renamed };
+        partById = nextById;
+      }
+    }
     return {
       patch: {
         ...cleared,
+        parts,
+        partById,
         messageById: {
           ...(cleared.messageById ?? state.messageById),
           [serverId]: data ? { ...existing, data: { ...existing.data, ...data } } : existing,

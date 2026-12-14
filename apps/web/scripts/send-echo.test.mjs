@@ -415,3 +415,158 @@ test('10b. any other 403 carrying capability renders 「缺少权限：<capabili
   assert.match(toast?.text ?? '', /缺少权限：sessions\.prompt/);
   assert.doesNotMatch(toast?.text ?? '', /HTTP 403/);
 });
+
+/** Like `deferredTransport`, but every prompt call gets its own resolver. */
+function queuedTransport() {
+  const resolvers = [];
+  const bodies = [];
+  const transport = {
+    transport: {
+      request(method, url, body) {
+        if (!(method === 'POST' && url.endsWith('/prompt'))) return Promise.resolve({});
+        bodies.push(body);
+        return new Promise((resolve) => resolvers.push(resolve));
+      },
+    },
+  };
+  return { transport, bodies, release: (index, result) => resolvers[index](result) };
+}
+
+/* -------------------------------------------------------------------------
+ * 11. T1223 — the `message.created` frame beats the HTTP ack: still one row
+ * ---------------------------------------------------------------------- */
+
+test('11. a message.created frame that beats the ack still merges to one row', async () => {
+  const { transport, release } = deferredTransport();
+  reset(transport);
+  const text = '本地E2e 验证';
+  const pending = get().sendPrompt(text);
+  const localId = get().messages[SESSION][0];
+  assert.match(localId, /^local:/, 'the optimistic row is painted first');
+  // 1) the server frame lands before the ack (the normal race).
+  const created = new Date().toISOString();
+  get().handleEvent({
+    v: 1,
+    seq: 1,
+    ts: created,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: { id: 'msg_srv_11', session: SESSION, role: 'user', created_at: created },
+    },
+  });
+  await flushEvents();
+  assert.ok(get().messageById['msg_srv_11'], 'the server row is in before the ack');
+  // 2) the ack lands afterwards and must fold the local row into it.
+  release({ message_id: 'msg_srv_11', session: SESSION });
+  assert.equal(await pending, 'sent');
+  const state = get();
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_11'], 'one row — the local echo is gone');
+  assert.equal(state.messageById[localId], undefined, 'local id removed from messageById');
+  assert.equal(state.outbound[localId], undefined, 'local id removed from outbound');
+  assert.deepEqual(
+    Object.keys(state.outbound).filter((id) => id.startsWith('local:')),
+    [],
+    'no local: row survives anywhere in outbound',
+  );
+  assert.equal(
+    state.outbound['msg_srv_11']?.status,
+    'synced',
+    'server row is settled, not sending',
+  );
+  assert.equal(state.outbound['msg_srv_11']?.stale, false);
+  const userTexts = state.messages[SESSION].map((id) => {
+    const message = state.messageById[id];
+    if (message?.role !== 'user') return null;
+    return (state.parts[id] ?? [])
+      .map((partId) => state.partById[partId])
+      .filter((part) => part?.type === 'text')
+      .map((part) => part.text)
+      .join('');
+  }).filter((value) => value !== null);
+  assert.deepEqual(userTexts, [text], 'the text appears exactly once, on one bubble');
+  // The real server part then supersedes the carried placeholder — still one text.
+  get().handleEvent({
+    v: 1,
+    seq: 2,
+    ts: created,
+    type: 'part.updated',
+    session: SESSION,
+    data: {
+      message_id: 'msg_srv_11',
+      part: { id: 'prt_11', message_id: 'msg_srv_11', type: 'text', text },
+    },
+  });
+  await flushEvents();
+  const after = get();
+  assert.deepEqual(after.parts['msg_srv_11'], ['prt_11'], 'placeholder yielded to the real part');
+  assert.equal(after.partById['msg_srv_11:p0'], undefined);
+  assert.equal(after.outbound['msg_srv_11']?.status, 'synced');
+});
+
+/* -------------------------------------------------------------------------
+ * 12. T1223 — two identical texts in flight must not cross-rename
+ * ---------------------------------------------------------------------- */
+
+test('12. two identical texts in flight — each ack renames its own local row', async () => {
+  const { transport, bodies, release } = queuedTransport();
+  reset(transport);
+  const text = '本地E2e 验证';
+  const pendingA = get().sendPrompt(text);
+  // Make the second local row strictly newer so a text-only lookup prefers it.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const pendingB = get().sendPrompt(text);
+  const [localA, localB] = get().messages[SESSION];
+  assert.notEqual(localA, localB);
+  assert.equal(bodies.length, 2);
+  const created = new Date().toISOString();
+  get().handleEvent({
+    v: 1,
+    seq: 1,
+    ts: created,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: { id: 'msg_srv_12a', session: SESSION, role: 'user', created_at: created },
+    },
+  });
+  get().handleEvent({
+    v: 1,
+    seq: 2,
+    ts: created,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: { id: 'msg_srv_12b', session: SESSION, role: 'user', created_at: created },
+    },
+  });
+  await flushEvents();
+  // The first request's ack lands while the newer identical row is still sending.
+  release(0, { message_id: 'msg_srv_12a', session: SESSION });
+  assert.equal(await pendingA, 'sent');
+  release(1, { message_id: 'msg_srv_12b', session: SESSION });
+  assert.equal(await pendingB, 'sent');
+  const state = get();
+  assert.deepEqual(
+    Object.keys(state.outbound).sort(),
+    ['msg_srv_12a', 'msg_srv_12b'],
+    'only the two server ids remain in outbound',
+  );
+  assert.equal(state.outbound['msg_srv_12a']?.localId, localA, 'ack A renamed local row A');
+  assert.equal(state.outbound['msg_srv_12b']?.localId, localB, 'ack B renamed local row B');
+  assert.equal(
+    state.outbound['msg_srv_12a']?.clientRequestId,
+    bodies[0].client_request_id,
+    'server row A keeps request A idempotency key',
+  );
+  assert.equal(
+    state.outbound['msg_srv_12b']?.clientRequestId,
+    bodies[1].client_request_id,
+    'server row B keeps request B idempotency key',
+  );
+  assert.equal(state.messageById[localA], undefined);
+  assert.equal(state.messageById[localB], undefined);
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_12a', 'msg_srv_12b']);
+  assert.equal(state.outbound['msg_srv_12a']?.status, 'synced');
+  assert.equal(state.outbound['msg_srv_12b']?.status, 'synced');
+});
