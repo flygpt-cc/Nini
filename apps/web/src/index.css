@@ -10647,6 +10647,264 @@ button.context-chip[aria-expanded='true'] {
   flex-wrap: wrap;
 }
 
+/* T805 — 访客权限小节（contract §43）：紧跟配对管理下方；四组三态开关 +
+   审批抽屉 + 待批准卡片 + 被拦记录。窄屏下每行改为纵向排列，不出现横向滚动。 */
+.guest-policy {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.guest-policy-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.guest-policy-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.guest-policy-subtitle {
+  margin: 2px 0 0;
+}
+
+.guest-policy-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.guest-policy-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+.guest-policy-group-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.guest-policy-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.guest-policy-row:last-child {
+  border-bottom: 0;
+}
+
+.guest-policy-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.guest-policy-bit-label {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.guest-policy-bit-code {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.guest-policy-desc {
+  margin: 2px 0 0;
+  line-height: 1.4;
+}
+
+.guest-policy-select,
+.guest-policy-timeout {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.guest-policy-select {
+  min-width: 112px;
+}
+
+.guest-policy-timeout {
+  width: 84px;
+  text-align: right;
+}
+
+.guest-policy-approval-policy {
+  display: flex;
+  flex-direction: column;
+}
+
+.guest-policy-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.guest-policy-gap {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.guest-policy-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+.guest-policy-block-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.guest-policy-subhead {
+  margin: 4px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.guest-policy-approval-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.guest-policy-approval-card:last-child {
+  border-bottom: 0;
+}
+
+.guest-policy-approval-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.guest-policy-approval-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.guest-policy-approval-line code {
+  overflow-wrap: anywhere;
+}
+
+.guest-policy-approval-title {
+  margin: 0;
+}
+
+.guest-policy-approval-actions {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.guest-policy-timeouts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.guest-policy-timeout-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.guest-policy-denied-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.guest-policy-denied-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.guest-policy-denied-row:last-child {
+  border-bottom: 0;
+}
+
+.guest-policy-denied-group {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.guest-policy-denied-cap,
+.guest-policy-denied-path {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .guest-policy-row,
+  .guest-policy-approval-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .guest-policy-select,
+  .guest-policy-timeout {
+    width: 100%;
+  }
+
+  .guest-policy-approval-actions {
+    justify-content: flex-end;
+  }
+
+  .guest-policy-actions {
+    justify-content: flex-start;
+  }
+}
+
 /* T655 — local retention: a number input (months) plus a "permanent" switch. */
 .settings-retention {
   display: flex;

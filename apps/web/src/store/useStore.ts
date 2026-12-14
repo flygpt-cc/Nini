@@ -4092,6 +4092,10 @@ export const useStore = create<WebStore>()((set, get) => {
           : undefined;
       // T817 — `?mock=1&authors=1` adds the sender-badge demo sessions.
       const authors = search?.get('authors') === '1';
+      // T805 — `?mock=1&guestPolicy=on|empty` demos the 访客权限 section.
+      const guestPolicyParam = search?.get('guestPolicy');
+      const guestPolicy =
+        guestPolicyParam === 'on' || guestPolicyParam === 'empty' ? guestPolicyParam : undefined;
       const client = NiniClient.fromTransport(
         new MockTransport({
           agents: !single,
@@ -4100,6 +4104,7 @@ export const useStore = create<WebStore>()((set, get) => {
           filesRaw,
           mediaGenerate,
           relay,
+          guestPolicy,
           authors,
         }),
         'web',

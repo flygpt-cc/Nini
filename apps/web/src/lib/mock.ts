@@ -31,8 +31,30 @@ import type {
   ToolPart,
 } from './types';
 import { bytesToBase64, MOCK_MEDIA_PATHS, mockMediaMeta, mockRawRead } from './mockMedia';
+import { GROUP_BITS, GUEST_POLICY_CAPABILITY } from './guestPolicy';
 
 const WORKSPACE = '/Users/example/demo/nini-app';
+
+/** T805 `?mock=1&guestPolicy=on|empty` demo matrix — contract §43.3 defaults. */
+const MOCK_GUEST_CAPABILITIES: string[] = [
+  ...GROUP_BITS.data,
+  ...GROUP_BITS.function,
+  ...GROUP_BITS.host,
+  ...GROUP_BITS.approval,
+  GUEST_POLICY_CAPABILITY,
+];
+const MOCK_GUEST_ALLOW = new Set([
+  'sessions.list',
+  'sessions.read',
+  'sessions.prompt',
+  'agents.list',
+  'agents.use',
+  'projects.list',
+  'files.read',
+  'git.read',
+  'questions.answer',
+  'info.read',
+]);
 const MOCK_SERVER_ID = 'srv_mock_01';
 /**
  * R-2：mock 的机器身份（hostId `h_5527eb65`，冻结向量见
@@ -488,6 +510,19 @@ export class MockTransport implements Transport {
   private readonly relayMode?: 'on' | 'empty' | 'off';
   /** Mutable demo roster for `relay=on` (revoke / mint write here). */
   private pairingRows: Record<string, unknown>[] = [];
+  /**
+   * T805 — `?mock=1&guestPolicy=on|empty`: the 访客权限 section demo
+   * (`on` = pending approval + timeout mark + denied audit; `empty` = empty
+   * states). Absent ⇒ no `guest.policy` bit at all (old daemon).
+   */
+  private readonly guestPolicyMode?: 'on' | 'empty';
+  private guestPolicyDefault: Record<string, string> = {};
+  private guestPolicyApproval: { mode: 'ask-host' | 'deny'; timeout_s: number } = {
+    mode: 'ask-host',
+    timeout_s: 120,
+  };
+  private guestApprovals: Record<string, unknown>[] = [];
+  private guestDenied: Record<string, unknown>[] = [];
   /** Demo project rows (`last_used DESC`), grown by `POST /api/workspaces`. */
   private projectRows: Record<string, unknown>[] = [];
   /** agentId → its own session log (60 rows, served in two pages). */
@@ -508,6 +543,8 @@ export class MockTransport implements Transport {
       authors?: boolean;
       /** `?relay=on|empty|off` — the T800 pairing console demo states. */
       relay?: 'on' | 'empty' | 'off';
+      /** `?guestPolicy=on|empty` — the T805 访客权限 demo states. */
+      guestPolicy?: 'on' | 'empty';
     } = {},
   ) {
     this.multiAgents = options.agents !== false;
@@ -517,6 +554,98 @@ export class MockTransport implements Transport {
     this.withMediaGenerate = options.mediaGenerate !== false;
     this.withAuthors = options.authors === true;
     this.relayMode = options.relay;
+    this.guestPolicyMode = options.guestPolicy;
+    if (this.guestPolicyMode) {
+      for (const capability of MOCK_GUEST_CAPABILITIES) {
+        this.guestPolicyDefault[capability] = MOCK_GUEST_ALLOW.has(capability) ? 'allow' : 'deny';
+      }
+      if (this.guestPolicyMode === 'on') {
+        const nowMs = Date.now();
+        const stamp = (offsetMs: number) => new Date(nowMs + offsetMs).toISOString();
+        this.guestApprovals = [
+          {
+            id: 'apv_demo_pending_pty',
+            session: 'ses_demo_echo',
+            capability: 'pty.open',
+            tool: 'pty.open',
+            title: 'Jerry 的 iPhone 请求：pty.open',
+            payload: {},
+            host_only: true,
+            status: 'pending',
+            decision: null,
+            by: null,
+            reason: null,
+            requested_by: { id: 'pair_demo_1', label: 'Jerry 的 iPhone', channel: 'ch_000123' },
+            created_at: stamp(-30_000),
+            expires_at: stamp(90_000),
+            resolved_at: null,
+          },
+          {
+            id: 'apv_demo_pending_write',
+            session: 'ses_demo_echo',
+            capability: 'files.write',
+            tool: 'files.write',
+            title: '访客-Pad 请求：files.write',
+            payload: {},
+            host_only: true,
+            status: 'pending',
+            decision: null,
+            by: null,
+            reason: null,
+            requested_by: { id: 'pair_demo_2', label: '访客-Pad', channel: 'ch_000456' },
+            created_at: stamp(-15_000),
+            expires_at: stamp(45_000),
+            resolved_at: null,
+          },
+          {
+            id: 'apv_demo_timeout',
+            session: 'ses_demo_echo',
+            capability: 'shell.jobs',
+            tool: 'shell.jobs',
+            title: '访客-Pad 请求：shell.jobs',
+            payload: {},
+            host_only: true,
+            status: 'resolved',
+            decision: 'deny',
+            by: 'system',
+            reason: 'timeout',
+            requested_by: { id: 'pair_demo_2', label: '访客-Pad', channel: 'ch_000456' },
+            created_at: stamp(-180_000),
+            expires_at: stamp(-120_000),
+            resolved_at: stamp(-120_000),
+          },
+        ];
+        this.guestDenied = [
+          {
+            type: 'guest.denied',
+            code_id: 'demo-digest-not-for-display',
+            channel: 'ch_000123',
+            capability: 'pty.open',
+            method: 'WS',
+            path: 'pty.open',
+            at: stamp(-70_000),
+          },
+          {
+            type: 'guest.denied',
+            code_id: 'demo-digest-not-for-display',
+            channel: 'ch_000456',
+            capability: 'files.write',
+            method: 'POST',
+            path: '/api/files/content',
+            at: stamp(-130_000),
+          },
+          {
+            type: 'guest.denied',
+            code_id: 'demo-digest-not-for-display',
+            channel: 'ch_000456',
+            capability: 'shell.jobs',
+            method: 'POST',
+            path: '/api/shell/jobs',
+            at: stamp(-190_000),
+          },
+        ];
+      }
+    }
     if (this.relayMode === 'on') {
       // Fixed rows on purpose: screenshots and assertions are stable. The
       // labels are host-typed names (§49.3.4 — no device names exist).
@@ -1626,9 +1755,11 @@ export class MockTransport implements Transport {
           ...(this.multiAgents ? ['agents.manage'] : []),
           // T800 — `?mock=1&relay=…` advertises §49's capability bit.
           ...(this.relayMode ? ['relay.pairings'] : []),
+          // T805 — `?mock=1&guestPolicy=on|empty` advertises the §43 policy bit.
+          ...(this.guestPolicyMode ? [GUEST_POLICY_CAPABILITY] : []),
         ],
         // §49.5 — the pairing console needs the caller's role as well.
-        ...(this.relayMode ? { actor_role: 'host' } : {}),
+        ...(this.relayMode || this.guestPolicyMode ? { actor_role: 'host' } : {}),
         model: 'echo',
         model_source: 'echo',
         provider_id: null,
@@ -1685,6 +1816,79 @@ export class MockTransport implements Transport {
     }
     if (this.relayMode && method === 'POST' && pathname === '/api/relay/rotate-key') {
       return ok({ machine_key: 'demo-key-rotated', rotated_at: new Date().toISOString() });
+    }
+    /* T805 — 访客权限（§43.6 / §43.5.2 / §43.7）演示路由。 */
+    if (this.guestPolicyMode && method === 'GET' && pathname === '/api/policy/guest') {
+      return ok(this.guestPolicyPayload());
+    }
+    if (this.guestPolicyMode && method === 'PUT' && pathname === '/api/policy/guest') {
+      const nextDefault =
+        payload.default && typeof payload.default === 'object'
+          ? (payload.default as Record<string, unknown>)
+          : {};
+      for (const [capability, value] of Object.entries(nextDefault)) {
+        if (
+          capability in this.guestPolicyDefault &&
+          (value === 'allow' || value === 'ask' || value === 'deny')
+        ) {
+          this.guestPolicyDefault[capability] = value;
+        }
+      }
+      const approval =
+        payload.approval && typeof payload.approval === 'object'
+          ? (payload.approval as Record<string, unknown>)
+          : null;
+      if (approval) {
+        if (approval.mode === 'deny' || approval.mode === 'ask-host') {
+          this.guestPolicyApproval.mode = approval.mode;
+        }
+        if (
+          typeof approval.timeout_s === 'number' &&
+          Number.isFinite(approval.timeout_s) &&
+          approval.timeout_s > 0
+        ) {
+          this.guestPolicyApproval.timeout_s = approval.timeout_s;
+        }
+      }
+      return ok(this.guestPolicyPayload());
+    }
+    if (this.guestPolicyMode && method === 'GET' && pathname === '/api/policy/guest/denied') {
+      const rawLimit = Number(query.get('limit') ?? '50');
+      const limit = Number.isFinite(rawLimit) && rawLimit >= 0 ? rawLimit : 50;
+      const items = limit === 0 ? [] : this.guestDenied.slice(-limit);
+      return ok({ items, total: this.guestDenied.length });
+    }
+    if (this.guestPolicyMode && method === 'GET' && pathname === '/api/permissions') {
+      return ok({ items: this.guestApprovals, total: this.guestApprovals.length });
+    }
+    const guestPermissionMatch = /^\/api\/permissions\/([^/]+)$/.exec(pathname);
+    if (this.guestPolicyMode && guestPermissionMatch && method === 'POST') {
+      const requestId = decodeURIComponent(guestPermissionMatch[1] ?? '');
+      const row = this.guestApprovals.find((item) => item.id === requestId);
+      if (row) {
+        if (row.status === 'pending') {
+          row.status = 'resolved';
+          row.decision = payload.decision === 'deny' ? 'deny' : 'allow';
+          row.by = typeof payload.by === 'string' ? payload.by : 'web';
+          row.resolved_at = new Date().toISOString();
+        }
+        const requester =
+          row.requested_by && typeof row.requested_by === 'object'
+            ? (row.requested_by as Record<string, unknown>)
+            : null;
+        return ok({
+          ok: true,
+          request_id: requestId,
+          decision: row.decision,
+          status: 'resolved',
+          by: row.by,
+          scope: 'once',
+          tool: null,
+          host_only: true,
+          requested_by: requester,
+          channel: requester?.channel ?? null,
+        });
+      }
     }
     if (method === 'GET' && pathname === '/api/agents') {
       if (!this.multiAgents) {
@@ -2062,6 +2266,19 @@ export class MockTransport implements Transport {
   }
 
   /* -------------------------------------------------------------- sessions */
+
+  /* ---------------------------------------------------------- T805 policy */
+
+  /** `GET/PUT /api/policy/guest` response shape (§43.6). */
+  private guestPolicyPayload(): Record<string, unknown> {
+    return {
+      default: { ...this.guestPolicyDefault },
+      codes: {},
+      effective: {},
+      capabilities: [...MOCK_GUEST_CAPABILITIES],
+      approval: { ...this.guestPolicyApproval },
+    };
+  }
 
   /**
    * ADR-0006 demo catalogue. `beta` is deliberately stopped with an error so
