@@ -456,7 +456,7 @@ noted; every command is in the repository.
 | Evidence | Result | Source |
 | --- | --- | --- |
 | Python tests | **1359 passed**, 142.05 s | `uv run pytest -q` (2026-12-03) |
-| Three-end relay E2E | **8/8 steps, 75 checks**, 4.8 s; reconnect 0 missing / 0 duplicate | `scripts/e2e_three_ends.py` (2026-12-03) |
+| Three-end relay E2E | **8/8 steps**, 4.8 s; reconnect 0 missing / 0 duplicate | `scripts/e2e_three_ends.py` (2026-12-03) |
 | Relay E2E crypto | **13/13 checks**; 22 relay-side payloads, 0 leak; handshake 7.2 ms; seal 0.002 ms / open 0.001 ms | `scripts/e2e_e2e_crypto.py` (2026-12-03) |
 | PTY over relay | **11 checks**; 5th PTY rejected, socket stays usable | `scripts/e2e_pty_relay.py` (2026-12-03) |
 | Idempotent writes | 5 concurrent prompts → 1 message; 20 reconnects, 231 frames, `seq` 1..231 | `scripts/e2e_dedupe.py` (2026-12-03) |

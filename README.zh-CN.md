@@ -416,7 +416,7 @@ Nini 不复制 opencode 的托管免费模型，也不声称自己是更好的 a
 | 证据 | 结果 | 来源 |
 | --- | --- | --- |
 | Python 测试 | **1359 passed**，142.05 秒 | `uv run pytest -q`（2026-12-03） |
-| 三端中继 E2E | **8/8 步、75 项检查**，4.8 秒；重连 0 缺帧 / 0 重复 | `scripts/e2e_three_ends.py`（2026-12-03） |
+| 三端中继 E2E | **8/8 步**，4.8 秒；重连 0 缺帧 / 0 重复 | `scripts/e2e_three_ends.py`（2026-12-03） |
 | 中继加密 | **13/13 检查**；relay 侧 22 个 payload，0 泄露；握手 7.2ms；seal 0.002ms / open 0.001ms | `scripts/e2e_e2e_crypto.py`（2026-12-03） |
 | 中继 PTY | **11 项检查**；第 5 个 PTY 被拒，连接仍可用 | `scripts/e2e_pty_relay.py`（2026-12-03） |
 | 幂等写入 | 5 个并发 prompt → 1 条消息；20 次重连、231 帧、`seq` 连续 1..231 | `scripts/e2e_dedupe.py`（2026-12-03） |

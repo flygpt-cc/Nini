@@ -122,7 +122,7 @@
 | 指标 | 数值 | 证据 |
 | --- | --- | --- |
 | Python 测试 | 1115 passed，97.19s | `uv run pytest -q` |
-| 三端互通 | 8/8 步、75 项检查、4.8s | `uv run python scripts/e2e_three_ends.py` |
+| 三端互通 | 8/8 步、4.8s | `uv run python scripts/e2e_three_ends.py` |
 | 中继加密 | 13/13；22 个 payload 0 泄露；握手 7.2ms | `uv run python scripts/e2e_e2e_crypto.py` |
 | 中继 PTY | 11 项检查 | `uv run python scripts/e2e_pty_relay.py` |
 | 幂等 / 重连 | 20 次重连、231 帧、1..231 | `uv run python scripts/e2e_dedupe.py` |
