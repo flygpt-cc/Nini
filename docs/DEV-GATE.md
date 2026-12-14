@@ -222,6 +222,47 @@ the suite if that number is ever non-zero — a red produced by the environment 
 not a result. The tests were never skipped for this: the environment was wrong,
 not the tests.
 
+## Was the box busy, or is the code broken? (T1202)
+
+On 2026-12-14 the push of `4bb4ed21` was blocked by the identical gate on the
+identical commit three times: PASS at load ~40 (741 s), **FAILED** at load
+111.76 on 8 cores (998 s, `node scripts/test-all.mjs --filter apps/web`), PASS
+after the orphaned headless-Chrome processes were killed (386 s, load 14.35).
+Nothing in the output or the ledger mentioned load, the failed step's output
+was discarded, and the natural next step was `NINI_GATE_SKIP=1` — a machine
+problem dressed up as a red commit.
+
+So `--fast` now:
+
+* writes **machine state** (`load=`, `ncpu=`, `mem=` swap %) into every
+  `fast-pass` / `fast-flaky` / `fast-fail` ledger line;
+* saves a failed step's **full** output to
+  `~/.local/share/nini/gate-logs/fast-<ts>-<sha>/step-*.log` before anything
+  else (the terminal still shows the last 30 lines);
+* retries a failed step **at most once**, and **only** when the 1-minute load
+  average is above `2 x ncpu` (16 on this 8-core machine; the incident was 111,
+  a normal box is 7–14). A normal-load failure is never retried;
+* never turns a retry pass into a green. First attempt red + retry green prints
+
+  ```
+  gate:fast  FLAKY (load 111.8): step 'node scripts/test-all.mjs --filter apps/web'
+  gate:fast  failed in 998s, passed on retry in 163s — logged as flaky, not green
+  ```
+
+  ledgers `fast-flaky` (never `fast-pass`, so `--status` does not read it as
+  gated) and **exits 1**. Two failures are `FAILED` / `fast-fail` as before, so
+  a real red is never washed green by the retry. `scripts/gate.sh --selftest`
+  pins all three paths with a stub `node` and `NINI_GATE_LOAD1` as the test
+  seam.
+
+**30-second triage when the gate goes red:** read `uptime` (or the `load=` field
+on the latest ledger line for that sha) — if `load > 2 x ncpu`, the box is
+busy: check `gate-logs/fast-<ts>-<sha>/`, kill the hogs, re-run for a clean
+`fast-pass`; if `load <= 2 x ncpu`, it is a code red: read the saved log. A
+`fast-flaky` line means exactly that: it failed once under load and passed on
+retry, so it is not green — re-run on a quiet machine and do not force-push it
+through.
+
 ## How do we know when it was skipped?
 
 The hook cannot log its own skipping: `--no-verify` means git never runs it, and
@@ -231,10 +272,11 @@ worktree must not be able to fake it):
 
 | file | written by | content |
 | --- | --- | --- |
-| `~/.local/share/nini/push-gate.log` | every `--fast` / `--full` | ts, event (`fast-pass`/`fast-fail`/`fast-ungated`/`full-pass`/`full-fail`/`gate-block`/`skip`), sha, branch, user |
+| `~/.local/share/nini/push-gate.log` | every `--fast` / `--full` | ts, event (`fast-pass`/`fast-flaky`/`fast-fail`/`fast-ungated`/`full-pass`/`full-fail`/`gate-block`/`skip`), sha, branch, user, plus for `--fast`: `load=` (1-min load average), `ncpu=`, `mem=` (swap used %) |
 | `~/.local/share/nini/last-full-green` | `--full` on success | sha, ts, user, duration, pytest summary line, log path |
 | `~/.local/share/nini/hook-skips.log` | `NINI_GATE_SKIP=1` (voluntary), `--status` (detected) | ts, branch, sha, user, reason |
 | `~/.local/share/nini/gate-logs/*.log` | `--full` | full pytest output of every full run |
+| `~/.local/share/nini/gate-logs/fast-<ts>-<sha>/step-*.log` | `--fast` on a failed step (T1202) | FULL output of the failed step, its single retry, and the retry pass/fail — not just the last 30 lines |
 
 One command:
 
