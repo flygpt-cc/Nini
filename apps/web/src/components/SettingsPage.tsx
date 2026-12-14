@@ -59,11 +59,31 @@ import {
   type PairingRoster,
   type PairingTtl,
 } from '../lib/pairingAdmin';
+import {
+  DENIED_AUDIT_LIMIT,
+  canManageGuestPolicy,
+  parseDeniedAudit,
+  parseGuestPolicy,
+  parseHostOnlyApprovals,
+  parseTimeoutSeconds,
+  persistGuestPolicy,
+  policyErrorText,
+  submitHostOnlyDecision,
+  withApprovalMode,
+  withApprovalTimeout,
+  withPolicyBit,
+  type ApprovalMode,
+  type DeniedAuditRow,
+  type GuestPolicyState,
+  type HostOnlyApproval,
+  type PolicyState,
+} from '../lib/guestPolicy';
 import { sectionFrom, SETTINGS_SECTIONS, type SettingsSection } from '../lib/settingsSections';
 import { useLang } from '../lib/useLang';
 import { browserCaches, clearWebCaches } from '../lib/webCache';
 import { useStore } from '../store/useStore';
 import { LangToggle } from './LangToggle';
+import { GuestPolicyAdmin } from './GuestPolicyAdmin';
 import { PairingAdmin } from './PairingAdmin';
 import { DangerAction, InfoHint } from './SettingsInfo';
 import { ThemeToggle } from './ThemeToggle';
@@ -170,6 +190,23 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
   // Plaintext lives in this state only until you leave 服务; it is never
   // written to storage, the store, or a log (§49.1).
   const [pairingGenerated, setPairingGenerated] = useState<GeneratedPairingCode | null>(null);
+
+  /* ---- T805 访客权限（contract §43）：策略 / host-only 待批 / 被拦记录 ---- */
+  const guestPolicyVisible = canManageGuestPolicy(server?.capabilities, server?.actor_role);
+  const [guestSaved, setGuestSaved] = useState<GuestPolicyState | null>(null);
+  const [guestDraft, setGuestDraft] = useState<GuestPolicyState | null>(null);
+  const [guestLoading, setGuestLoading] = useState(false);
+  const [guestBusy, setGuestBusy] = useState(false);
+  const [guestError, setGuestError] = useState<string | null>(null);
+  const [guestNotice, setGuestNotice] = useState<string | null>(null);
+  const [guestTimeoutText, setGuestTimeoutText] = useState('');
+  const [guestApprovals, setGuestApprovals] = useState<HostOnlyApproval[]>([]);
+  const [guestApprovalsError, setGuestApprovalsError] = useState<string | null>(null);
+  const [guestDenied, setGuestDenied] = useState<DeniedAuditRow[]>([]);
+  const [guestDeniedError, setGuestDeniedError] = useState<string | null>(null);
+  const [guestNow, setGuestNow] = useState(() => Date.now());
+  const guestTimeoutInvalid =
+    Boolean(guestDraft?.approval) && parseTimeoutSeconds(guestTimeoutText) === null;
   /**
    * §38 — does the daemon own the favourites list? Only then is the local
    * `nini.web.favorites` list a *copy* (a cache). On a daemon without the
@@ -303,6 +340,145 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
       setPairingBusy(false);
     }
   }, [request, loadPairings, pairingText]);
+
+  /* ---------------------------- T805 访客权限（§43） ---------------------------- */
+
+  const applyGuestPolicy = useCallback((state: GuestPolicyState) => {
+    setGuestSaved(state);
+    setGuestDraft(state);
+    setGuestTimeoutText(state.approval ? String(state.approval.timeout_s) : '');
+  }, []);
+
+  const loadGuestPolicy = useCallback(async () => {
+    setGuestLoading(true);
+    try {
+      const parsed = parseGuestPolicy(await request('GET', '/api/policy/guest'));
+      if (!parsed) throw new Error(t('settings.guestPolicy.loadFailed'));
+      applyGuestPolicy(parsed);
+      setGuestError(null);
+    } catch (error) {
+      setGuestError(policyErrorText(error));
+    } finally {
+      setGuestLoading(false);
+    }
+  }, [request, applyGuestPolicy]);
+
+  const loadGuestApprovals = useCallback(async () => {
+    try {
+      setGuestApprovals(parseHostOnlyApprovals(await request('GET', '/api/permissions')));
+      setGuestApprovalsError(null);
+    } catch (error) {
+      setGuestApprovalsError(
+        t('settings.guestPolicy.pending.loadFailed', { message: policyErrorText(error) }),
+      );
+    }
+  }, [request]);
+
+  const loadGuestDenied = useCallback(async () => {
+    try {
+      const raw = await request(
+        'GET',
+        `/api/policy/guest/denied?limit=${DENIED_AUDIT_LIMIT}`,
+      );
+      setGuestDenied(parseDeniedAudit(raw, DENIED_AUDIT_LIMIT));
+      setGuestDeniedError(null);
+    } catch (error) {
+      setGuestDeniedError(policyErrorText(error));
+    }
+  }, [request]);
+
+  useEffect(() => {
+    if (section !== 'service' || !guestPolicyVisible) return;
+    void loadGuestPolicy();
+    void loadGuestApprovals();
+    void loadGuestDenied();
+  }, [section, guestPolicyVisible, loadGuestPolicy, loadGuestApprovals, loadGuestDenied]);
+
+  // 待批准队列与倒计时：本地每秒刷新 now，服务器每 2 秒补一次队列与审计。
+  // 超时的行在 `splitApprovalQueue` 里立刻离开 pending（不依赖下一次 poll）。
+  useEffect(() => {
+    if (section !== 'service' || !guestPolicyVisible) return;
+    const tick = window.setInterval(() => setGuestNow(Date.now()), 1000);
+    const poll = window.setInterval(() => {
+      void loadGuestApprovals();
+      void loadGuestDenied();
+    }, 2000);
+    return () => {
+      window.clearInterval(tick);
+      window.clearInterval(poll);
+    };
+  }, [section, guestPolicyVisible, loadGuestApprovals, loadGuestDenied]);
+
+  const changeGuestBit = useCallback((capability: string, value: PolicyState) => {
+    setGuestNotice(null);
+    setGuestDraft((current) =>
+      current ? withPolicyBit(current, capability, value) : current,
+    );
+  }, []);
+
+  const changeGuestApprovalMode = useCallback((mode: ApprovalMode) => {
+    setGuestNotice(null);
+    setGuestDraft((current) => (current ? withApprovalMode(current, mode) : current));
+  }, []);
+
+  const changeGuestTimeoutText = useCallback((text: string) => {
+    setGuestNotice(null);
+    setGuestTimeoutText(text);
+    const seconds = parseTimeoutSeconds(text);
+    if (seconds !== null) {
+      setGuestDraft((current) => (current ? withApprovalTimeout(current, seconds) : current));
+    }
+  }, []);
+
+  const discardGuestPolicy = useCallback(() => {
+    setGuestNotice(null);
+    setGuestError(null);
+    if (guestSaved) applyGuestPolicy(guestSaved);
+  }, [guestSaved, applyGuestPolicy]);
+
+  const saveGuestPolicy = useCallback(async () => {
+    if (!guestSaved || !guestDraft) return;
+    if (guestDraft.approval && parseTimeoutSeconds(guestTimeoutText) === null) return;
+    setGuestBusy(true);
+    setGuestNotice(null);
+    setGuestError(null);
+    // Optimistic: apply the draft now; on failure both saved + draft roll back.
+    const result = await persistGuestPolicy(guestSaved, guestDraft, {
+      put: (body) => request('PUT', '/api/policy/guest', body),
+      apply: (state) => applyGuestPolicy(state),
+    });
+    setGuestBusy(false);
+    if (result.ok) {
+      setGuestNotice(t('settings.guestPolicy.saved'));
+      void loadGuestDenied();
+    } else {
+      setGuestError(policyErrorText(result.error));
+      void loadGuestDenied();
+    }
+  }, [guestSaved, guestDraft, guestTimeoutText, request, applyGuestPolicy, loadGuestDenied]);
+
+  const decideGuestApproval = useCallback(
+    async (id: string, decision: 'allow' | 'deny') => {
+      setGuestApprovalsError(null);
+      // The card disappears optimistically; a failed POST puts it back.
+      const result = await submitHostOnlyDecision(guestApprovals, id, decision, {
+        post: (requestId, body) =>
+          request('POST', `/api/permissions/${encodeURIComponent(requestId)}`, body),
+        apply: (items) => setGuestApprovals(items),
+      });
+      if (!result.ok) {
+        setGuestApprovalsError(
+          t('settings.guestPolicy.pending.decisionFailed', {
+            message: policyErrorText(result.error),
+          }),
+        );
+        return;
+      }
+      void loadGuestApprovals();
+      void loadGuestDenied();
+    },
+    [guestApprovals, request, loadGuestApprovals, loadGuestDenied],
+  );
 
   const loadServers = useCallback(async () => {
     const raw = (await request('GET', '/api/mcp/servers')) as { items?: McpServer[] };
@@ -1383,6 +1559,37 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                   onGenerate={(ttlChoice, singleUse) => void mintPairing(ttlChoice, singleUse)}
                   onRevoke={(row) => void revokePairing(row)}
                   onRotate={() => void rotatePairingKey()}
+                />
+
+                {/* T805 — 访客权限（contract §43），紧接「配对管理」下方。
+                    能力位 `guest.policy` 缺失（老 daemon）⇒ 整个小节不出现。
+                    策略开关 + 保存 / host-only 待批准队列 / 最近 guest.denied。 */}
+                <GuestPolicyAdmin
+                  visible={guestPolicyVisible}
+                  loading={guestLoading}
+                  error={guestError}
+                  notice={guestNotice}
+                  saved={guestSaved}
+                  draft={guestDraft}
+                  busy={guestBusy}
+                  timeoutText={guestTimeoutText}
+                  timeoutInvalid={guestTimeoutInvalid}
+                  approvals={guestApprovals}
+                  approvalsError={guestApprovalsError}
+                  denied={guestDenied}
+                  deniedError={guestDeniedError}
+                  now={guestNow}
+                  onRefresh={() => {
+                    void loadGuestPolicy();
+                    void loadGuestApprovals();
+                    void loadGuestDenied();
+                  }}
+                  onChangeBit={changeGuestBit}
+                  onChangeApprovalMode={changeGuestApprovalMode}
+                  onTimeoutTextChange={changeGuestTimeoutText}
+                  onDiscard={discardGuestPolicy}
+                  onSave={() => void saveGuestPolicy()}
+                  onDecideApproval={(id, decision) => void decideGuestApproval(id, decision)}
                 />
 
                 {/* T762 / T800 — 「远程机器」= **我连别人**（本窗口地址簿，

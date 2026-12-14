@@ -7063,6 +7063,394 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '这个作品读不出来：work.json 可能还没写。',
     en: 'This work cannot be read — work.json may not exist yet.',
   },
+  // T805 — 访客权限（contract §43 + §43.5.2 / §43.6 / §43.7）。真实策略形状是
+  // 35 个可授予能力位（allow/ask/deny）+ approval {mode, timeout_s}。
+  'settings.guestPolicy.title': {
+    zh: '访客权限',
+    en: 'Guest permissions',
+  },
+  'settings.guestPolicy.subtitle': {
+    zh: '控制通过配对码连进来的访客能做什么；改动保存后对已连接访客立即生效。',
+    en: 'Control what paired visitors may do. Saved changes apply immediately to already-connected guests.',
+  },
+  'settings.guestPolicy.refresh': {
+    zh: '刷新',
+    en: 'Refresh',
+  },
+  'settings.guestPolicy.loading': {
+    zh: '正在读取访客权限…',
+    en: 'Loading guest permissions…',
+  },
+  'settings.guestPolicy.loadFailed': {
+    zh: '读取访客权限失败。',
+    en: 'Could not load guest permissions.',
+  },
+  'settings.guestPolicy.save': {
+    zh: '保存更改',
+    en: 'Save changes',
+  },
+  'settings.guestPolicy.saving': {
+    zh: '保存中…',
+    en: 'Saving…',
+  },
+  'settings.guestPolicy.saved': {
+    zh: '已保存，改动即时生效',
+    en: 'Saved — applied immediately',
+  },
+  'settings.guestPolicy.dirty': {
+    zh: '有未保存的改动',
+    en: 'Unsaved changes',
+  },
+  'settings.guestPolicy.discard': {
+    zh: '撤销修改',
+    en: 'Discard changes',
+  },
+  'settings.guestPolicy.auditGap': {
+    zh: '策略改动保存后立即生效；当前服务端没有策略变更审计接口，不会记录谁改的与改前改后。',
+    en: 'Policy changes apply immediately; the daemon exposes no policy-change audit, so who changed what (before/after) is not recorded.',
+  },
+  'settings.guestPolicy.group.data': {
+    zh: '数据（访客能看什么）',
+    en: 'Data (what guests can see)',
+  },
+  'settings.guestPolicy.group.function': {
+    zh: '功能（访客能做什么）',
+    en: 'Functions (what guests can do)',
+  },
+  'settings.guestPolicy.group.host': {
+    zh: '主机读写（会动这台机器）',
+    en: 'Host access (touches this machine)',
+  },
+  'settings.guestPolicy.group.approval': {
+    zh: '审批（ask 与权限批准）',
+    en: 'Approvals (ask + permission approval)',
+  },
+  'settings.guestPolicy.group.other': {
+    zh: '其他能力',
+    en: 'Other capabilities',
+  },
+  'settings.guestPolicy.state.allow': {
+    zh: '允许',
+    en: 'Allow',
+  },
+  'settings.guestPolicy.state.ask': {
+    zh: '询问主机',
+    en: 'Ask host',
+  },
+  'settings.guestPolicy.state.deny': {
+    zh: '拒绝',
+    en: 'Deny',
+  },
+  'settings.guestPolicy.approval.mode': {
+    zh: 'ask 的处理方式',
+    en: 'How "ask" is handled',
+  },
+  'settings.guestPolicy.approval.mode.deny': {
+    zh: '直接拒绝',
+    en: 'Deny outright',
+  },
+  'settings.guestPolicy.approval.mode.ask-host': {
+    zh: '询问主机（等待批准）',
+    en: 'Ask the host (wait for approval)',
+  },
+  'settings.guestPolicy.approval.mode.denyDesc': {
+    zh: '访客触发 ask 时直接拒绝，不入队也不通知主机。',
+    en: 'An "ask" capability is refused immediately — nothing is queued or shown to the host.',
+  },
+  'settings.guestPolicy.approval.mode.ask-hostDesc': {
+    zh: '访客触发 ask 时进入下方待批准队列；主机批准后放行一次。',
+    en: 'An "ask" capability opens a request in the queue below; one host approval grants one use.',
+  },
+  'settings.guestPolicy.approval.timeout': {
+    zh: '超时秒数',
+    en: 'Timeout (seconds)',
+  },
+  'settings.guestPolicy.approval.timeoutDesc': {
+    zh: '主机超过该秒数未处理，请求会自动按超时拒绝并标注。',
+    en: 'If the host does not decide within this many seconds, the request is auto-denied and marked as timed out.',
+  },
+  'settings.guestPolicy.approval.timeoutInvalid': {
+    zh: '超时必须是大于 0 的秒数。',
+    en: 'Timeout must be a positive number of seconds.',
+  },
+  'settings.guestPolicy.approval.unavailable': {
+    zh: '当前服务没有提供审批策略（approval）。',
+    en: 'This service does not expose the approval policy.',
+  },
+  'settings.guestPolicy.pending.title': {
+    zh: '待批准（访客的 host-only 请求）',
+    en: 'Pending approvals (host-only guest requests)',
+  },
+  'settings.guestPolicy.pending.empty': {
+    zh: '当前没有待批准的请求',
+    en: 'No pending approvals',
+  },
+  'settings.guestPolicy.pending.unknownRequester': {
+    zh: '未知访客',
+    en: 'Unknown visitor',
+  },
+  'settings.guestPolicy.pending.channel': {
+    zh: '通道 {channel}',
+    en: 'Channel {channel}',
+  },
+  'settings.guestPolicy.pending.remaining': {
+    zh: '剩余 {seconds} 秒',
+    en: '{seconds}s remaining',
+  },
+  'settings.guestPolicy.pending.noExpiry': {
+    zh: '未提供过期时间',
+    en: 'No expiry reported',
+  },
+  'settings.guestPolicy.pending.allow': {
+    zh: '批准一次',
+    en: 'Approve once',
+  },
+  'settings.guestPolicy.pending.deny': {
+    zh: '拒绝',
+    en: 'Deny',
+  },
+  'settings.guestPolicy.pending.timedOutTitle': {
+    zh: '已超时自动拒绝',
+    en: 'Timed out and auto-denied',
+  },
+  'settings.guestPolicy.pending.timedOutTag': {
+    zh: '已超时自动拒绝',
+    en: 'Timed out',
+  },
+  'settings.guestPolicy.pending.timedOutLine': {
+    zh: '{who} 对 {capability} 的请求超时了',
+    en: "{who}'s request for {capability} timed out",
+  },
+  'settings.guestPolicy.pending.decisionFailed': {
+    zh: '提交审批失败：{message}',
+    en: 'Could not submit the decision: {message}',
+  },
+  'settings.guestPolicy.pending.loadFailed': {
+    zh: '读取待批准队列失败：{message}',
+    en: 'Could not load pending approvals: {message}',
+  },
+  'settings.guestPolicy.denied.title': {
+    zh: '最近被拦记录（guest.denied）',
+    en: 'Recent denied attempts (guest.denied)',
+  },
+  'settings.guestPolicy.denied.empty': {
+    zh: '暂无被拦记录',
+    en: 'No denied attempts yet',
+  },
+  'settings.guestPolicy.denied.unknownCapability': {
+    zh: '未知能力',
+    en: 'Unknown capability',
+  },
+  'settings.guestPolicy.online.title': {
+    zh: '在线访客',
+    en: 'Online visitors',
+  },
+  'settings.guestPolicy.online.gap': {
+    zh: '当前服务端未提供中继通道列表与单条断开接口（契约 §19）：无法列出在线访客，也不能只断开某一条连接；需要立刻断开全部设备时请到「配对管理 → 轮换机器密钥」。',
+    en: 'The daemon does not expose a relay channel list or a per-channel disconnect (contract §19): online visitors cannot be listed here and one channel cannot be dropped. To drop every device now, use “Pairing management → Rotate machine key”.',
+  },
+  'settings.guestPolicy.error.forbidden': {
+    zh: '只有主机可以读取或修改访客权限。',
+    en: 'Only the host may read or change guest permissions.',
+  },
+  'settings.guestPolicy.error.invalid': {
+    zh: '策略无效：{message}',
+    en: 'Invalid policy: {message}',
+  },
+  'settings.guestPolicy.error.invalidGeneric': {
+    zh: '策略无效（服务端拒绝了这次修改）。',
+    en: 'Invalid policy (the service rejected this change).',
+  },
+  'settings.guestPolicy.error.failed': {
+    zh: '操作失败：{message}',
+    en: 'Request failed: {message}',
+  },
+  'settings.guestPolicy.error.failedGeneric': {
+    zh: '操作失败，请稍后重试。',
+    en: 'Request failed; try again.',
+  },
+  'settings.guestPolicy.bit.unknownDesc': {
+    zh: '此版本客户端还不认识这个能力位，关闭后服务端会按自己的规则拒绝或询问。',
+    en: 'This client does not know this capability yet; leaving it off lets the daemon deny or ask on its own terms.',
+  },
+  'settings.guestPolicy.bit.sessions.list.label': { zh: '会话列表', en: 'Session list' },
+  'settings.guestPolicy.bit.sessions.list.desc': {
+    zh: '关闭后访客看不到会话列表。',
+    en: 'When off, guests cannot see the session list.',
+  },
+  'settings.guestPolicy.bit.sessions.read.label': { zh: '会话内容与搜索', en: 'Session contents & search' },
+  'settings.guestPolicy.bit.sessions.read.desc': {
+    zh: '关闭后访客打不开会话正文，也不能用搜索和收藏。',
+    en: 'When off, guests cannot open transcripts, search, or favourites.',
+  },
+  'settings.guestPolicy.bit.agents.list.label': { zh: 'Agent 目录', en: 'Agent directory' },
+  'settings.guestPolicy.bit.agents.list.desc': {
+    zh: '关闭后访客看不到可选 agent 列表。',
+    en: 'When off, guests cannot see the agent directory.',
+  },
+  'settings.guestPolicy.bit.projects.list.label': { zh: '项目与工作区列表', en: 'Project & workspace list' },
+  'settings.guestPolicy.bit.projects.list.desc': {
+    zh: '关闭后访客看不到主机上的项目与工作区列表。',
+    en: 'When off, guests cannot list projects or workspaces on this machine.',
+  },
+  'settings.guestPolicy.bit.projects.select.label': { zh: '切换项目', en: 'Select a project' },
+  'settings.guestPolicy.bit.projects.select.desc': {
+    zh: '关闭后访客不能指定项目或工作目录，只能落在共享访客区。',
+    en: 'When off, guests cannot pick a project or cwd; sessions stay in the shared echo area.',
+  },
+  'settings.guestPolicy.bit.files.read.label': { zh: '读取文件', en: 'Read files' },
+  'settings.guestPolicy.bit.files.read.desc': {
+    zh: '关闭后访客不能看目录树、读文件正文、搜索或预览。',
+    en: 'When off, guests cannot browse trees, read files, search, or preview.',
+  },
+  'settings.guestPolicy.bit.git.read.label': { zh: 'Git 只读', en: 'Git read-only' },
+  'settings.guestPolicy.bit.git.read.desc': {
+    zh: '关闭后访客看不到仓库状态与 git diff。',
+    en: 'When off, guests cannot see repository status or diffs.',
+  },
+  'settings.guestPolicy.bit.questions.answer.label': { zh: '决策卡', en: 'Decision cards' },
+  'settings.guestPolicy.bit.questions.answer.desc': {
+    zh: '关闭后访客不能读取或回答决策卡。',
+    en: 'When off, guests cannot read or answer decision cards.',
+  },
+  'settings.guestPolicy.bit.insights.read.label': { zh: '洞察看板', en: 'Insights' },
+  'settings.guestPolicy.bit.insights.read.desc': {
+    zh: '关闭后访客打不开洞察数据与用量看板。',
+    en: 'When off, guests cannot open insights or usage dashboards.',
+  },
+  'settings.guestPolicy.bit.info.read.label': { zh: '连接信息', en: 'Connection info' },
+  'settings.guestPolicy.bit.info.read.desc': {
+    zh: '关闭后访客连能力位与版本都读不到（连接第一步会失败，请谨慎关闭）。',
+    en: 'When off, guests cannot read capabilities or version (their very first request fails — turn off with care).',
+  },
+  'settings.guestPolicy.bit.sessions.create.label': { zh: '新建会话', en: 'Create sessions' },
+  'settings.guestPolicy.bit.sessions.create.desc': {
+    zh: '关闭后访客不能在主机上新建会话。',
+    en: 'When off, guests cannot create sessions on this machine.',
+  },
+  'settings.guestPolicy.bit.sessions.prompt.label': { zh: '发送消息', en: 'Send messages' },
+  'settings.guestPolicy.bit.sessions.prompt.desc': {
+    zh: '关闭后访客不能向会话发送消息或排队。',
+    en: 'When off, guests cannot send, queue, or steer messages.',
+  },
+  'settings.guestPolicy.bit.sessions.manage.label': { zh: '管理会话', en: 'Manage sessions' },
+  'settings.guestPolicy.bit.sessions.manage.desc': {
+    zh: '关闭后访客不能改名、置顶、删除会话或清空队列。',
+    en: 'When off, guests cannot rename, pin, delete sessions, or clear queues.',
+  },
+  'settings.guestPolicy.bit.sessions.abort.label': { zh: '中止回合', en: 'Abort turns' },
+  'settings.guestPolicy.bit.sessions.abort.desc': {
+    zh: '关闭后访客不能中止正在进行的回复。',
+    en: 'When off, guests cannot abort a running turn.',
+  },
+  'settings.guestPolicy.bit.agents.use.label': { zh: '使用内置 Nini', en: 'Use built-in Nini' },
+  'settings.guestPolicy.bit.agents.use.desc': {
+    zh: '关闭后访客新建的会话只能落 echo，不会进入模型。',
+    en: 'When off, new guest sessions fall back to echo and never reach a model.',
+  },
+  'settings.guestPolicy.bit.agents.select.label': { zh: '选择其它 Agent', en: 'Select other agents' },
+  'settings.guestPolicy.bit.agents.select.desc': {
+    zh: '关闭后访客不能把会话绑到已配置的其它 agent。',
+    en: 'When off, guests cannot bind sessions to other configured agents.',
+  },
+  'settings.guestPolicy.bit.agents.tools.label': { zh: '驱动执行工具的会话', en: 'Tool-capable sessions' },
+  'settings.guestPolicy.bit.agents.tools.desc': {
+    zh: '关闭后访客不能向会执行主机工具（bash/write/edit）的会话发消息。',
+    en: 'When off, guests cannot prompt a session whose engine runs host tools (bash/write/edit).',
+  },
+  'settings.guestPolicy.bit.agents.manage.label': { zh: '管理 Agent', en: 'Manage agents' },
+  'settings.guestPolicy.bit.agents.manage.desc': {
+    zh: '关闭后访客不能新增、修改或删除 agent。',
+    en: 'When off, guests cannot add, edit, or delete agents.',
+  },
+  'settings.guestPolicy.bit.projects.add.label': { zh: '添加项目', en: 'Add projects' },
+  'settings.guestPolicy.bit.projects.add.desc': {
+    zh: '关闭后访客不能注册新的项目根目录。',
+    en: 'When off, guests cannot register new project roots.',
+  },
+  'settings.guestPolicy.bit.projects.remove.label': { zh: '移除项目', en: 'Remove projects' },
+  'settings.guestPolicy.bit.projects.remove.desc': {
+    zh: '关闭后访客不能移除项目或工作区根目录。',
+    en: 'When off, guests cannot remove project or workspace roots.',
+  },
+  'settings.guestPolicy.bit.files.write.label': { zh: '写文件', en: 'Write files' },
+  'settings.guestPolicy.bit.files.write.desc': {
+    zh: '关闭后访客不能在主机上写入或修改文件。',
+    en: 'When off, guests cannot write or modify files on this machine.',
+  },
+  'settings.guestPolicy.bit.git.write.label': { zh: 'Git 写入', en: 'Git write' },
+  'settings.guestPolicy.bit.git.write.desc': {
+    zh: '关闭后访客不能 stage、unstage 或丢弃改动。',
+    en: 'When off, guests cannot stage, unstage, or discard changes.',
+  },
+  'settings.guestPolicy.bit.media.generate.label': { zh: '生成媒体', en: 'Generate media' },
+  'settings.guestPolicy.bit.media.generate.desc': {
+    zh: '关闭后访客不能调用图片、视频或音频生成。',
+    en: 'When off, guests cannot generate images, video, or audio.',
+  },
+  'settings.guestPolicy.bit.settings.read.label': { zh: '读设置', en: 'Read settings' },
+  'settings.guestPolicy.bit.settings.read.desc': {
+    zh: '关闭后访客不能读取模型目录与 MCP 配置。',
+    en: 'When off, guests cannot read the model catalogue or MCP config.',
+  },
+  'settings.guestPolicy.bit.settings.write.label': { zh: '写设置', en: 'Write settings' },
+  'settings.guestPolicy.bit.settings.write.desc': {
+    zh: '关闭后访客不能修改服务配置与 MCP 配置。',
+    en: 'When off, guests cannot change service or MCP configuration.',
+  },
+  'settings.guestPolicy.bit.providers.manage.label': { zh: '管理 Provider', en: 'Manage providers' },
+  'settings.guestPolicy.bit.providers.manage.desc': {
+    zh: '关闭后访客不能增删改或测试模型服务商。',
+    en: 'When off, guests cannot add, edit, delete, or test model providers.',
+  },
+  'settings.guestPolicy.bit.mcp.manage.label': { zh: '管理 MCP', en: 'Manage MCP' },
+  'settings.guestPolicy.bit.mcp.manage.desc': {
+    zh: '关闭后访客不能增删改 MCP server。',
+    en: 'When off, guests cannot add, edit, or remove MCP servers.',
+  },
+  'settings.guestPolicy.bit.imports.run.label': { zh: '导入数据', en: 'Run imports' },
+  'settings.guestPolicy.bit.imports.run.desc': {
+    zh: '关闭后访客不能触发导入任务。',
+    en: 'When off, guests cannot start import jobs.',
+  },
+  'settings.guestPolicy.bit.pairing.manage.label': { zh: '管理配对与中继', en: 'Manage pairing & relay' },
+  'settings.guestPolicy.bit.pairing.manage.desc': {
+    zh: '关闭后访客不能读取或操作配对码与中继设置。',
+    en: 'When off, guests cannot read or change pairing codes or relay settings.',
+  },
+  'settings.guestPolicy.bit.restart.label': { zh: '重启服务', en: 'Restart service' },
+  'settings.guestPolicy.bit.restart.desc': {
+    zh: '关闭后访客不能请求重启主机上的服务。',
+    en: 'When off, guests cannot request a service restart on this machine.',
+  },
+  'settings.guestPolicy.bit.workspaces.manage.label': { zh: '管理工作区', en: 'Manage workspaces' },
+  'settings.guestPolicy.bit.workspaces.manage.desc': {
+    zh: '关闭后访客不能新增或移除主机工作区。',
+    en: 'When off, guests cannot add or remove host workspaces.',
+  },
+  'settings.guestPolicy.bit.pty.open.label': { zh: '终端', en: 'Terminal' },
+  'settings.guestPolicy.bit.pty.open.desc': {
+    zh: '关闭后访客无法在主机上开交互式 shell。',
+    en: 'When off, guests cannot open an interactive shell on this machine.',
+  },
+  'settings.guestPolicy.bit.shell.jobs.label': { zh: 'Shell 任务', en: 'Shell jobs' },
+  'settings.guestPolicy.bit.shell.jobs.desc': {
+    zh: '关闭后访客不能启动或结束后台 !cmd 任务。',
+    en: 'When off, guests cannot start or stop background !cmd jobs.',
+  },
+  'settings.guestPolicy.bit.files.upload.label': { zh: '上传', en: 'Upload' },
+  'settings.guestPolicy.bit.files.upload.desc': {
+    zh: '关闭后访客不能向主机上传文件。',
+    en: 'When off, guests cannot upload files to this machine.',
+  },
+  'settings.guestPolicy.bit.permissions.approve.label': {
+    zh: '批准权限请求',
+    en: 'Approve permission requests',
+  },
+  'settings.guestPolicy.bit.permissions.approve.desc': {
+    zh: '关闭后访客不能批准任何权限请求（访客也不能批自己的 host-only 请求）。',
+    en: 'When off, guests cannot approve permission requests (and never their own host-only ones).',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */
