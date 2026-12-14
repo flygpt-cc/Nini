@@ -37,6 +37,29 @@ on a quieter machine).
 | fast gate, `packages/nini-core` touched | `scripts/gate.sh --fast` | **1:36** (pytest 93.7 s, 1039 tests) | pass |
 | one package alone | `uv run pytest -q apps/nini-service` | **4:29** (1380 tests) | pass |
 
+Non-Python members, measured 2026-12-14 on `/Users/jerry/nini-t1166`
+(`main = 1622b713`, same machine, `pnpm install` warm) — these are the numbers
+the T1166 fix is built on:
+
+| run | command | wall clock | notes |
+| --- | --- | --- | --- |
+| web tests | `node scripts/test-all.mjs --filter apps/web` | **232 s** (1306 cases / 131 files) | the same command CI's `web` job runs as `pnpm test` |
+| mobile typecheck | `pnpm -C apps/mobile exec tsc --noEmit` | **4 s** | the first half of `apps/mobile`'s `test` script |
+| mobile tests | `node scripts/test-all.mjs --filter apps/mobile` | **68 s** (1163 cases / 107 files) | main tier |
+| client-data typecheck | `pnpm -C packages/nini-client-data exec tsc --noEmit` | **1 s** | first half of its `test` script |
+| client-data tests | `node scripts/test-all.mjs --filter packages/nini-client-data` | **74 s** (521 cases / 45 files) | main tier |
+| sdk tests | `node scripts/test-all.mjs --filter packages/nini-sdk-ts` | **15 s** (96 cases / 2 files) | fast tier: cheap enough for every push |
+| creative tests | `node scripts/test-all.mjs --filter packages/nini-creative` | **4 s** (60 cases / 7 files) | fast tier |
+| game-runtime tests | `node scripts/test-all.mjs --filter packages/nini-game-runtime` | **4 s** (123 cases / 6 files) | fast tier |
+| client-db tests | `cargo test --locked --manifest-path packages/nini-client-db-rs/Cargo.toml` | **1:41** cold / seconds warm | the only check that crate has |
+| web lint | `pnpm exec eslint apps/web packages/nini-sdk-ts` | **24 s** cold / **10 s** warm | the exact ci.yml ESLint step; `apps/web`'s own `npm test` has no ESLint in it |
+| web build | `pnpm -C apps/web build` (`tsc --noEmit` + vite) | **12 s** | ci.yml "Build web console" |
+| sdk build | `pnpm -C packages/nini-sdk-ts build` | **2 s** | ci.yml "Build SDK" |
+| e2e coverage | `cd apps/web && node scripts/lib/e2e-suite.mjs --check-coverage` | **0.05 s** | fails when an `e2e-*.mjs` on disk is in no tier |
+| desktop check | `cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml` | **2:24** cold / seconds warm | ci.yml `desktop` job |
+| gate, web path touched (branch tier) | `scripts/gate.sh --fast` | **19 s** | coverage + build + ESLint |
+| gate, web path touched (main tier) | `scripts/gate.sh --fast --escalate` | **4:16** (256 s) / **4:48** (288 s, second run under load) | the above **+** the 232 s suite |
+
 Two things fall out of the numbers:
 
 * **Warm caching buys nothing.** 13:45 hot vs 13:25 cold — the second run is
@@ -77,7 +100,7 @@ not about minutes:
 
 So the split is:
 
-* `pre-push` → `scripts/gate.sh --fast` — **affected packages only** (from
+* `pre-push` → `scripts/gate.sh --fast` — **affected members only** (from
   `git diff --name-only origin/main...HEAD`), plus `export_schema.py --check`,
   plus ruff check/format. Tens of seconds.
 * push to `refs/heads/main` → additionally `scripts/gate.sh --covers <sha>`:
@@ -88,9 +111,80 @@ So the split is:
 * feature-branch pushes get the fast gate only. Forcing a full run on every WIP
   branch is how the hook dies.
 
+## Members, two tiers, and paths nothing covers (T1166)
+
+Until 2026-12-14 the fast gate's idea of a "package" was **`pyproject.toml`**:
+
+```bash
+for d in apps/* packages/*; do [ -f "$d/pyproject.toml" ] && echo "$d"; done
+```
+
+`apps/web` has no `pyproject.toml`, so it was not a member. A push that changed
+`apps/web/scripts/lib/e2e-suite.mjs` — the tier classifier all 43 browser E2E
+scripts share — printed:
+
+```
+gate:fast  changed files: 5
+gate:fast  affected packages: none (no Python package file touched)
+gate:fast  PASS in 1s
+```
+
+Eight members were invisible: `apps/web`, `apps/mobile`, `apps/desktop`,
+`packages/nini-sdk-ts`, `packages/nini-client-data`, `packages/nini-creative`,
+`packages/nini-game-runtime`, `packages/nini-client-db-rs`. Two of them had
+already been the whole story of a red `main`: **T1118** and **T1164** changed
+only `apps/web/scripts/**` and each turned CI's `web` job red (`no-regex-spaces`
+— and `apps/web`'s `npm test` is `tsc` + node assertions, with no ESLint in it,
+so the test signal was green while the lint signal was red). This gate said
+`affected packages: none`, twice. "PASS in 1s" was not fast, it was nothing —
+the same shape as `SKIP 5` reading like `PASS`.
+
+What replaced it, in `scripts/gate.sh`:
+
+1. **Discovery by three kinds, from disk.** `py` (`pyproject.toml`), `js`
+   (`package.json`), `cargo` (`Cargo.toml`) — inside `apps/*` and `packages/*`.
+   A new member is gated the day it appears.
+2. **A step table per member and tier** (`member_checks_table`), each command
+   copied from the `ci.yml` job that covers that member — never from memory.
+   Two tiers, because the expensive half belongs at the same boundary
+   `--covers` already uses:
+   * `fast` — every push. For `apps/web`: browser-e2e `--check-coverage`
+     (when `apps/web/scripts/**` changed), `pnpm -C apps/web build`, and the
+     `pnpm exec eslint apps/web packages/nini-sdk-ts` scope. For `apps/mobile`
+     and `packages/nini-client-data`: `tsc --noEmit`. For `packages/nini-sdk-ts`:
+     build + its own suite (15 s). For `packages/nini-creative` and
+     `packages/nini-game-runtime`: their suites (4 s each) — a suite under ~15 s
+     is cheap enough to run on every push. For `apps/desktop` /
+     `packages/nini-client-db-rs`: `cargo check` / `cargo test`.
+   * `main` — `--escalate`, passed by the hook only for `refs/heads/main`. That
+     adds the suites over ~60 s: `apps/web` 232 s, `nini-client-data` 74 s,
+     `apps/mobile` 68 s, i.e. exactly ci.yml's `pnpm test` per member.
+     `apps/desktop` declares `-` here on purpose: it has no `test` script, so
+     `test-all --filter apps/desktop` would fail red for no reason.
+   The `fast` tier is 17–22 s for an `apps/web` change; the `main` tier was
+   **256–288 s (4:16–4:48)** measured end to end on this machine, of which
+   232–263 s is the suite itself.
+   A branch push prints the main-tier step it did **not** run, every time:
+   `gate:fast  main-tier (NOT run for a branch push): apps/web: node scripts/test-all.mjs --filter apps/web`.
+3. **Paths outside every member are classified, and "no rule" is exit 2.**
+   Each changed path is `gated` (a real command: `node --check`, `bash -n`,
+   a YAML/TOML parse, `uv lock --check`, or the JS/TS tooling consumers),
+   `exempt` (declared with a printed reason — prose, `examples/`, `fixtures/`,
+   `deploy/`, `packaging/`), or **ungated**, which prints the paths and exits 2:
+
+   ```
+   gate:fast  UNGATED: 1 changed path(s) have no check at all:
+   gate:fast    weird-dir/blob.bin
+   gate:fast  'nothing checked it' is not 'it passed' (T1166).
+   ```
+
+   That is the whole point: the old `affected: none → PASS` branch is gone, so
+   a new top-level directory cannot arrive ungated and silent. It is escapable
+   in the usual logged way (`NINI_GATE_SKIP=1`) — never by printing green.
+
 ### What the fast gate deliberately does not cover
 
-Affected = the packages whose files changed. It does **not** expand to reverse
+Affected = the members whose files changed. It does **not** expand to reverse
 dependencies, and that is not an oversight: `packages/nini-protocol` is a
 dependency of every other package, so reverse-dep expansion *is* the whole repo
 (10+ min), and reverse-dep testing is then a re-implementation of `--full` with
@@ -110,7 +204,7 @@ worktree must not be able to fake it):
 
 | file | written by | content |
 | --- | --- | --- |
-| `~/.local/share/nini/push-gate.log` | every `--fast` / `--full` | ts, event (`fast-pass`/`fast-fail`/`full-pass`/`full-fail`/`gate-block`/`skip`), sha, branch, user |
+| `~/.local/share/nini/push-gate.log` | every `--fast` / `--full` | ts, event (`fast-pass`/`fast-fail`/`fast-ungated`/`full-pass`/`full-fail`/`gate-block`/`skip`), sha, branch, user |
 | `~/.local/share/nini/last-full-green` | `--full` on success | sha, ts, user, duration, pytest summary line, log path |
 | `~/.local/share/nini/hook-skips.log` | `NINI_GATE_SKIP=1` (voluntary), `--status` (detected) | ts, branch, sha, user, reason |
 | `~/.local/share/nini/gate-logs/*.log` | `--full` | full pytest output of every full run |
@@ -135,9 +229,10 @@ this machine yet` rather than calling 1200 historical commits "ungated".
 
 ### Refusing to lie
 
-* `--fast` exits **2** when it could not run (no `uv`, no `scripts/gate.sh`) —
-  distinct from **1** ("ran, failed"). "I could not check" never prints as
-  "checked, fine".
+* `--fast` exits **2** when it could not run (no `uv` / `node` / `pnpm` /
+  `cargo` while a step needs it), when a changed path has **no rule at all**
+  (T1166), and when the tree is not a repo — distinct from **1** ("ran,
+  failed"). "I could not check" never prints as "checked, fine".
 * The hook fails closed: any non-zero gate status blocks the push.
 * It never exits 0 to move the push along, and the full run is never backgrounded
   behind the push (that would be a gate that reports on code that already left).
@@ -176,6 +271,22 @@ against the worktree root, so every worktree uses its own `.githooks/`.
   under you, `--covers` says NO and the run has to happen again on the merge
   result. That is the intended behaviour, and it is the one place where the gate
   costs real time.
+* **`--covers` still only speaks for Python.** `--full` is `uv run pytest -q`;
+  the JS/Rust members have no whole-repo equivalent, so "covers YES" says the
+  pytest suite passed, not that the web suite did. The main tier of `--fast`
+  (above) is what covers the JS side on a push to `main`; a `--covers` that
+  claimed more than pytest would be a lie of exactly the kind this file is about.
+* **A red browser E2E script is not in the push path at all.** `--check-coverage`
+  (0.05 s) proves every `e2e-*.mjs` is *classified*; running tier `pr` is 2.3 min
+  of headless Chrome and stays in CI. Root `eslint .` is also not run: it has 4
+  pre-existing errors on HEAD (T1167), and the gate mirrors ci.yml's scope
+  (`apps/web packages/nini-sdk-ts`) instead.
+* **Root python/JS dependency files are only half-covered.** `uv.lock` /
+  `pyproject.toml` get `uv lock --check` (fast tier); a dependency change can
+  still break any package's suite, and the fast gate will not re-run them. On a
+  push to `main` the `--covers` precondition still requires the whole pytest run
+  on an ancestor — but nothing equivalent exists for the JS members outside the
+  `main` tier of `--fast`.
 
 ## Escape hatches
 
