@@ -349,6 +349,9 @@ ln -sf ~/.nini/cli/bin/nini ~/.local/bin/nini
 ```
 
 行为和改造前一致：`uv build --all-packages` → 装进 `~/.nini/cli` → 软链 `~/.local/bin/nini`。
+升级 = 重跑 `scripts/install-cli.sh`；`$PREFIX/nini` 若已存在且不归本安装器管（例如
+`uv tool install nini` / `pipx install nini` 的 shim），脚本会拒绝覆盖并以退出码 1 报错，
+给出两条渠道的切换命令（见 9. 排障）。
 
 ### 5.4 安装器到底做了什么（`--from-url`）
 
@@ -447,3 +450,4 @@ NINI_CLI_VENV=/tmp/nini-cli-venv ./scripts/install-cli.sh \
 | 装完 `nini` 找不到 | `$PREFIX` 不在 PATH，按安装末尾提示加一行 `export PATH` |
 | 升级后 `nini` 起不来 | 自检失败会自动回滚；看 `<venv>.old.*` 是否残留、重跑安装 |
 | 依赖装不上 | 第三方依赖要走网络或 `UV_DEFAULT_INDEX` 镜像；离线场景按 5.2 准备 wheelhouse |
+| `uv tool install nini` 报 `Executable already exists: nini (use --force to overwrite)` | 本机已有 `install-cli.sh` 装的 `~/.local/bin/nini` 软链；uv 不覆盖非自己管理的可执行文件。两条渠道互斥：改走 uv 渠道用 `uv tool install --force nini`（或 `rm ~/.local/bin/nini` 再装）；留在安装器渠道则重跑 `scripts/install-cli.sh`（切回前先 `uv tool uninstall nini`） |
