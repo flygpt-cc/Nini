@@ -904,3 +904,12 @@ session/load 期间的通知        → 168 条 session/update 在 result 之前
 旧版（写 sqlite）的具体数字已不再适用，故移除。现在不落盘，首次打开就是
 `session/load` 重放进内存缓存（耗时随历史长度线性增长），重启后缓存为空会重新 load，
 同一进程内再读才是直接命中（见 §3.2）。
+
+## 11. 会话 id 复用与 `createdAt` 的已知残余（T1063）
+
+ACP 对 `sessionId` 字符串没有任何唯一性要求；`mapping.py` 里
+`created_at = createdAt or updatedAt or fallback`，而 ACP `session/list` 行实测只给
+`updatedAt`（§10），所以 `created_at` 实际随回合更新前进——T1040 的 birth-stamp 判据
+只能挡「新行早于旧记录」的反常。三个契约级选项（A 能力位 / B 稳定 `createdAt` / C
+incarnation）与推荐 B、以及上游不配合时的上限见契约 §25「会话 id 复用：已知残余与上游
+提议」。在选型落地前，Nini 侧保留现状三道防线，不猜无法判定的 id。

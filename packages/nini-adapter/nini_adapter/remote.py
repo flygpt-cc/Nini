@@ -460,6 +460,8 @@ class RemoteRuntime:
         #: construction**, so a second reader would answer from a stale snapshot
         #: while the router owns the live view. Sharing the *file* is safe now;
         #: sharing the *memory map* is what a second reader would get wrong.
+        #: T1087: that is a contract precondition, not a bug — one topology at a
+        #: time, switching topology requires a restart (contract §25).
         self._owner_store: SessionMetaCache | None = (
             SessionMetaCache(owners_path) if owners_path is not None else None
         )

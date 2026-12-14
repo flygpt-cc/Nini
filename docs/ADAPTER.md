@@ -148,6 +148,12 @@ agent 可以忽略；`client_request_id` 用于「重试不重复建消息」。
 | `-32011` | `session_busy` | 同一会话已有一轮在跑（host 映射成 409） |
 | `-32012` | `adapter_failed` | agent 内部异常（host 映射成 502） |
 
+host 侧对应（契约 §25「错误到 HTTP 状态码」）：适配器未启动 / 重启窗口 / 管道断开 /
+无法启动 → `503 adapter_unavailable`（客户端**保留**会话并重试）；`-32010` →
+`KeyError` → `404 not_found`（会话不存在，客户端可移除）；`session_missing` 是独立的
+`409 session_missing`，不是 404。多 agent 路由的列表对不可用 agent 跳过该 agent（200 +
+其余行），单 adapter 的列表才直接 503。
+
 ## 4. 事件与映射
 
 agent 主动推送，`seq` **由 agent 持久化**：
@@ -337,6 +343,16 @@ echo-agent 刻意保留了真实 agent 的特征：`MEMORY.md` 记忆文件、�
   "pty=false 返回 501"。实现按**契约**：`pty=false` 用 Nini 自带 PTY；
   `pty=true`（agent 自有终端，无法代理）才返回 `501 pty_unsupported`。
   若产品确认要反过来，只改 `apps/nini-service/nini_service/runtime.py::pty_manager_for`。
+- **会话 id 复用残余（T1063）**：在 Nini **之外**创建的会话复用一个列表里已有的 id 时，
+  运行期无法识别（唯一真判别是历史内容，旧空会话与新空会话不可区分）。opencode 的 id
+  格式实际不复用；通用 ACP agent 没有这个保证。当前上限 = T1040 三道防线（birth stamp
+  受限应用 / 完整列表对账 / create 路径检测）。推荐的契约级修复是要求 ACP 行给出**稳定
+  `createdAt`（不派生自 `updatedAt`）**，备选是能力位自述与 incarnation 标记；详见契约
+  §25「会话 id 复用」。
+- **同一时刻只允许一条拓扑在线（T1087）**：`RemoteRuntime` 构造时一次性 seed `_owners`、
+  `SessionMetaCache.get()` 不回盘——写合并不丢（T1038），但两读者各持内存 map 会答错
+  （文件里有 owner 行，另一个拓扑实例却 404）。同一 `NINI_HOME` 只允许一个 daemon 进程，
+  切换拓扑（单 adapter ↔ router）必须重启；诊断与验收命令见契约 §25「会话元数据」。
 
 ## 9. 测试
 
@@ -407,6 +423,11 @@ command = ["nini-agent-doubao"]
   `422 unknown_agent`。不传 `agent` → router 用 `default`。
 - 读路径：`GET /api/sessions*`、`GET /api/sessions/{id}`、`snapshot` 回 `session.agent`
   （只有数据库有值才带，老数据不带）；事件在总线信封上多一个 `agent`，客户端不用二次查表。
+- **拓扑前提（T1087）**：同一 `NINI_HOME` 同一时刻只允许一条拓扑在线（一个 daemon /
+  一套 runtime wiring）。`_owners` 只在构造时 seed 一次、`SessionMetaCache.get()` 不回盘，
+  所以切换拓扑（单 adapter ↔ 多 profile router）**必须重启进程**；两个读者同时在线时
+  A 写的 owner 行在 B 的内存 map 里看不到，访客会得到 404 而文件里有行。可判定检查与
+  诊断步骤见契约 §25「会话元数据：写合并不等于读最新」。
 - `GET /api/agents` 返回 `registry.describe()`；单 agent daemon 没有目录，回
   `404 agents_unsupported`。
 
