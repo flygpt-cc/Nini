@@ -290,6 +290,25 @@ hand before installing must still return a result. What it must not do is look
 like a gate, which is the same failure as `SKIP` printing like `PASS`
 (T1118/T1150).
 
+Since T1188 "installed" also means **the hook is this gate**, not just "some
+executable file named `pre-push` exists": `--status` / `--fast` / `--full`
+compare the sha256 of `<hooks dir>/pre-push` with the tracked
+`.githooks/pre-push`. A foreign or outdated executable hook (for example a
+literal `exit 0` dropped into `.git/hooks/pre-push` by another tool) is now
+reported as:
+
+```
+hooks stale — .githooks/pre-push changed since install
+```
+
+That is a notice, not a red: `--status` still exits 0 and `--fast` keeps its
+0/1/2 meanings; a stale hook also keeps printing the NOT-INSTALLED WARNING on
+every run, the same as no hook. `scripts/gate.sh --install` re-points
+`core.hooksPath` at `.githooks` and repairs it. The every-run warning is itself
+pinned by `scripts/gate.sh --selftest`, which runs `--fast` twice in a throwaway
+clone and requires the WARNING in both runs (and checks that an `exit 0`
+`pre-push` is reported stale rather than installed).
+
 Scope: one `--install` per clone. `core.hooksPath` lives in `<common-dir>/config`,
 and `git worktree` shares the repo config (and a relative `core.hooksPath`
 resolves against the worktree root), so **every worktree of that clone is gated
@@ -299,13 +318,28 @@ worktree, a fresh `git worktree add`, and a feature worktree: all report
 
 ## What this does not fix
 
+* **A fresh clone has no gate by default.** `core.hooksPath` is local config:
+  it is neither committed nor cloned, so a `git clone` starts with
+  `.githooks/pre-push` on disk (tracked, executable) and **no hook installed** —
+  `git push` runs nothing and prints nothing. Only an explicit
+  `scripts/gate.sh --install` (or `CONTRIBUTING.md`'s one-time setup) turns the
+  gate on. Until then, the warning on `--fast` / `--full` and
+  `hooks NOT INSTALLED` in `--status` are the only signals, and only if someone
+  runs them (T1160/T1188).
+* **`--status` always exits 0.** It is a report, not a gate: installed / not
+  installed / stale / unknown upstream all return 0 (T1188), so nothing in CI
+  or a script can use its exit code as a hard constraint. `hooks stale` is
+  likewise a printed notice, not a failure. The only hard constraints remain the
+  pre-push hook (once installed) and human reading of `CONTRIBUTING.md`.
 * **Nothing installs the hook for you.** CI does not run `--install` (it does not
   need to: the `python` job runs the whole pytest suite and the `style` job runs
   ruff, so a pushed branch is checked *after* it left). What CI cannot do is stop
   a **direct push to `main`** — no `required` status check applies to one — so on
   a clone where nobody ran `--install`, `main` has no gate in front of it at all.
-  That is why `--install` is in `CONTRIBUTING.md`'s one-time setup and why
-  `--status` / `--fast` / `--full` name the state out loud (T1160).
+  A `pre-commit` hook would have the same per-clone install requirement, so it
+  would not close this gap either. That is why `--install` is in
+  `CONTRIBUTING.md`'s one-time setup and why `--status` / `--fast` / `--full`
+  name the state out loud (T1160).
 * **`export_schema.py --check` is still not a CI step.** `CONTRIBUTING.md` calls it
   "CI 模式", but `.github/workflows/ci.yml` never runs it (`grep export_schema
   .github/workflows/ci.yml` → nothing). The *equivalent assertion* does run there:
