@@ -200,6 +200,28 @@ gate:fast  ── full gate: last green 3f9a1c2 at 2026-12-14T02:41:07Z by jerry
 gate:fast  ── the ~10 min whole-repo suite has NOT run for this push.
 ```
 
+### The suite runs with git's own environment removed (T1193)
+
+`git push` runs `pre-push` with the *pushing* repository exported in the
+environment — measured 2026-12-14: `GIT_DIR=/Users/jerry/nini/.git/worktrees/nini-t761`,
+`GIT_PREFIX=` (empty), plus `GIT_CONFIG_PARAMETERS` carrying the hook path.
+Inherited by pytest, a test that builds its own repository under `tmp_path` (`git
+init`, `git clone`, `git diff`) resolves against the pushing repository instead
+of its own: five git tests in `apps/nini-service` failed ("this is not a git
+repository" for a directory just created, `git clone … exit status 128`) and six
+more errored — while the same `scripts/gate.sh --fast` from a terminal was
+green. Every push touching that member was blocked for ~8 minutes.
+
+So `scripts/gate.sh` unsets `GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_PREFIX GIT_CONFIG_PARAMETERS` **once, at
+the top**, before any step runs; every subprocess inherits the clean environment
+and the gate's own `git rev-parse` / `git diff` / `git merge-base` still find the
+repository by discovery from the worktree root (verified for linked worktrees and
+plain clones). The pytest step prints `inherited git env: 0`, and refuses to run
+the suite if that number is ever non-zero — a red produced by the environment is
+not a result. The tests were never skipped for this: the environment was wrong,
+not the tests.
+
 ## How do we know when it was skipped?
 
 The hook cannot log its own skipping: `--no-verify` means git never runs it, and
