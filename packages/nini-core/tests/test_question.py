@@ -343,20 +343,22 @@ async def test_restart_marks_pending_expired(tmp_path):
     db = tmp_path / "nini.db"
     first = SqliteRuntime(db, workspace=tmp_path / "ws", provider=EchoProvider([]))
     await first.start()
-    session = await first.create_session("restart")
-    await first.store.insert_question(
-        {
-            "id": "qst_dead",
-            "session": session.id,
-            "message_id": "msg_1",
-            "tool_call_id": "call_q1",
-            "questions": normalize_questions(QUESTIONS),
-            "status": "pending",
-            "created_at": "2026-12-13T00:00:00+00:00",
-            "expires_at": "2026-12-13T00:30:00+00:00",
-        }
-    )
-    await first.stop()
+    try:
+        session = await first.create_session("restart")
+        await first.store.insert_question(
+            {
+                "id": "qst_dead",
+                "session": session.id,
+                "message_id": "msg_1",
+                "tool_call_id": "call_q1",
+                "questions": normalize_questions(QUESTIONS),
+                "status": "pending",
+                "created_at": "2026-12-13T00:00:00+00:00",
+                "expires_at": "2026-12-13T00:30:00+00:00",
+            }
+        )
+    finally:
+        await first.stop()
 
     second = SqliteRuntime(db, workspace=tmp_path / "ws", provider=EchoProvider([]))
     await second.start()

@@ -43,6 +43,17 @@ from .errors import DuplicateEvent, PromptKeyConflict, StoreBusy
 
 log = logging.getLogger("nini_core.store")
 
+#: Session-wide counters for the T1103 CI acceptance check. Every
+#: ``store.busy_write{...}`` log line also bumps one of these so the pytest
+#: terminal summary can print a single grep-able total even when every test
+#: passes (pytest hides captured logs for passing tests).
+BUSY_WRITE_TOTALS: dict[str, int] = {
+    "locked": 0,
+    "retry": 0,
+    "exhausted": 0,
+    "recovered": 0,
+}
+
 # v2 adds `prompt_keys` (idempotency for POST .../prompt). v3 adds the import
 # provenance columns (`source`/`source_id` on sessions/messages/parts) and the
 # `import_state` cursor. v4 adds `sessions.pinned_at` (contract §32 — pinned
@@ -2369,7 +2380,13 @@ class SqliteStore:
             raise RuntimeError("SqliteStore.open() has not been called")
         return self._db
 
-    async def _write(self, statement: str, parameters: Sequence[Any] = ()) -> aiosqlite.Cursor:
+    async def _write(
+        self,
+        statement: str,
+        parameters: Sequence[Any] = (),
+        *,
+        session: str | None = None,
+    ) -> aiosqlite.Cursor:
         """``execute`` for a write whose failure must not end a turn.
 
         The store has more than one connection per file (`_tx_conn` for the
@@ -2393,14 +2410,23 @@ class SqliteStore:
         from the caller's scope, :func:`write_budget_scope` — one seam, one set
         of numbers (T1104). The error carries the **measured** wait, never the
         budget.
+
+        T1103 observability: every locked/busy refusal and retry emits a
+        grep-able ``store.busy_write{phase=...}`` warning with ``attempt``,
+        ``busy_write_retries`` (the cumulative store counter), ``budget``,
+        ``session`` and wait timing. ``phase=locked`` is "the lock was hit",
+        ``phase=retry`` is "the retry loop ran", ``phase=recovered`` is "the
+        retry absorbed it" and ``phase=exhausted`` is the StoreBusy path. The
+        retry policy itself is unchanged.
         """
 
         limit = _write_budget.get()
         attempt = 0
         started = time.monotonic()
+        session_label = session or "-"
         while True:
             try:
-                return await self.db.execute(statement, parameters)
+                cursor = await self.db.execute(statement, parameters)
             except sqlite3.OperationalError as exc:
                 message = str(exc).lower()
                 if "locked" not in message and "busy" not in message:
@@ -2408,12 +2434,27 @@ class SqliteStore:
                 attempt += 1
                 self.busy_write_retries += 1
                 waited_ms = int((time.monotonic() - started) * 1000)
+                BUSY_WRITE_TOTALS["locked"] += 1
+                log.warning(
+                    "store.busy_write{phase=locked, attempt=%d, busy_write_retries=%d, "
+                    "budget=%s, session=%s, waited_ms=%d}",
+                    attempt,
+                    self.busy_write_retries,
+                    limit.name,
+                    session_label,
+                    waited_ms,
+                )
                 if attempt >= limit.attempts:
+                    BUSY_WRITE_TOTALS["exhausted"] += 1
                     log.warning(
-                        "write gave up after %d attempt(s), %d ms (%s budget)",
+                        "store.busy_write{phase=exhausted, attempt=%d, "
+                        "busy_write_retries=%d, budget=%s, session=%s, waited_ms=%d} "
+                        "write gave up",
                         attempt,
-                        waited_ms,
+                        self.busy_write_retries,
                         limit.name,
+                        session_label,
+                        waited_ms,
                     )
                     raise StoreBusy(
                         f"the store stayed busy for {waited_ms} ms"
@@ -2423,7 +2464,32 @@ class SqliteStore:
                         waited_ms=waited_ms,
                         retry_after_ms=limit.retry_after_ms,
                     ) from exc
-                await asyncio.sleep(_busy_backoff_s(attempt))
+                backoff_s = _busy_backoff_s(attempt)
+                BUSY_WRITE_TOTALS["retry"] += 1
+                log.warning(
+                    "store.busy_write{phase=retry, attempt=%d, busy_write_retries=%d, "
+                    "budget=%s, session=%s, backoff_ms=%d}",
+                    attempt,
+                    self.busy_write_retries,
+                    limit.name,
+                    session_label,
+                    int(backoff_s * 1000),
+                )
+                await asyncio.sleep(backoff_s)
+            else:
+                if attempt:
+                    waited_ms = int((time.monotonic() - started) * 1000)
+                    BUSY_WRITE_TOTALS["recovered"] += 1
+                    log.warning(
+                        "store.busy_write{phase=recovered, retries=%d, "
+                        "busy_write_retries=%d, budget=%s, session=%s, waited_ms=%d}",
+                        attempt,
+                        self.busy_write_retries,
+                        limit.name,
+                        session_label,
+                        waited_ms,
+                    )
+                return cursor
 
     async def _migrate(self) -> None:
         cursor = await self.db.execute("PRAGMA user_version")
@@ -3654,6 +3720,7 @@ class SqliteStore:
                 # pairing digest for a guest-created one.
                 row.get("owner_code_id"),
             ),
+            session=row["id"],
         )
 
     async def get_session(self, session_id: str) -> dict[str, Any] | None:
@@ -3821,6 +3888,7 @@ class SqliteStore:
         await self._write(
             f"UPDATE sessions SET {assignments} WHERE id=?",
             (*updates.values(), session_id),
+            session=session_id,
         )
 
     async def delete_session(self, session_id: str) -> None:
@@ -4199,6 +4267,7 @@ class SqliteStore:
                 _dumps(row.get("data")),
                 row["created_at"],
             ),
+            session=row.get("session") or row.get("session_id"),
         )
 
     async def get_message(self, message_id: str) -> dict[str, Any] | None:
@@ -4343,6 +4412,7 @@ class SqliteStore:
             "INSERT INTO message_authors(message_id, session, actor_kind, pairing_id, label, at)"
             " VALUES(?,?,?,?,?,?) ON CONFLICT(message_id) DO NOTHING",
             (message_id, session, kind, pairing_id, label, at or iso_now()),
+            session=session,
         )
 
     async def message_authors(
@@ -4431,6 +4501,7 @@ class SqliteStore:
                 payload,
                 row["created_at"],
             ),
+            session=row.get("session"),
         )
 
     @staticmethod
@@ -4505,6 +4576,7 @@ class SqliteStore:
             await self._write(
                 "INSERT INTO events(seq, v, type, session, data, ts) VALUES(?,?,?,?,?,?)",
                 (seq, v, type, session, _dumps(data), ts),
+                session=session,
             )
         except sqlite3.IntegrityError as exc:
             if "UNIQUE" not in str(exc).upper():
@@ -4973,6 +5045,7 @@ class SqliteStore:
             "   expires_at=excluded.expires_at"
             " WHERE prompt_keys.expires_at <= excluded.created_at",
             (session, key, message_id, body_hash, created_at, expires_at),
+            session=session,
         )
         created = cursor.rowcount > 0
         if created:
@@ -4982,6 +5055,7 @@ class SqliteStore:
             await self._write(
                 "DELETE FROM prompt_keys WHERE expires_at <= ? AND NOT (session=? AND key=?)",
                 (created_at, session, key),
+                session=session,
             )
         cursor = await self.db.execute(
             "SELECT message_id, body_hash FROM prompt_keys WHERE session=? AND key=?",

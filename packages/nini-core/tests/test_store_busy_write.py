@@ -24,6 +24,7 @@ fatal — and they do it without measuring the clock:
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import aiosqlite
 import nini_core.store as store_module
@@ -79,11 +80,18 @@ async def event_types(store, session_id: str) -> list[str]:
 
 
 async def test_a_status_write_is_retried_when_a_neighbour_holds_the_lock(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """`running` must be written even if the file was busy at the first attempt."""
+    """`running` must be written even if the file was busy at the first attempt.
+
+    Also pins the T1103 observability contract: each refusal/retry emits a
+    grep-able ``store.busy_write{phase=...}`` line carrying the store counter,
+    the budget and the session id, and the session-wide totals advance.
+    """
 
     monkeypatch.setattr(store_module, "BUSY_TIMEOUT_MS", NARROW_BUSY_TIMEOUT_MS)
+    caplog.set_level(logging.WARNING, logger="nini_core.store")
+    totals_before = dict(store_module.BUSY_WRITE_TOTALS)
     runtime = make_runtime(tmp_path, EchoProvider([text_turn("unused")]))
     await runtime.start()
     try:
@@ -111,6 +119,17 @@ async def test_a_status_write_is_retried_when_a_neighbour_holds_the_lock(
         row = await runtime.store.get_session(session.id)
         assert row["status"] == "running"
         assert runtime.store.busy_write_retries >= 2
+
+        lines = [r.getMessage() for r in caplog.records if r.name == "nini_core.store"]
+        assert any("store.busy_write{phase=locked" in line for line in lines), lines
+        retry_lines = [line for line in lines if "store.busy_write{phase=retry" in line]
+        assert retry_lines, lines
+        assert f"session={session.id}" in retry_lines[0], retry_lines[0]
+        assert "budget=turn" in retry_lines[0], retry_lines[0]
+        assert any("store.busy_write{phase=recovered" in line for line in lines), lines
+        assert store_module.BUSY_WRITE_TOTALS["locked"] > totals_before["locked"]
+        assert store_module.BUSY_WRITE_TOTALS["retry"] > totals_before["retry"]
+        assert store_module.BUSY_WRITE_TOTALS["recovered"] > totals_before["recovered"]
     finally:
         await runtime.stop()
 
