@@ -217,6 +217,15 @@ class OpenCodeHttpAdapter(AdapterServer):
         self._prompted: set[str] = set()
         self._parts: dict[tuple[str, str, str, int], Part] = {}
         self._permission_sessions: dict[str, str] = {}
+        #: T1225: ``request_id`` this adapter itself answered over HTTP, so the
+        #: `permission.replied` echo opencode broadcasts for that same reply is
+        #: not mistaken for a TUI decision (and published a second time).
+        self._locally_replied: set[str] = set()
+        #: T1225: ``request_id → {decision, by, scope, tool?}`` for asks that
+        #: opencode settled outside Nini (its TUI/desktop answered them, seen as
+        #: `permission.replied`). Kept so a late click in Nini is answered
+        #: idempotently without POSTing an already-expired reply.
+        self._externally_resolved: dict[str, dict[str, Any]] = {}
         #: T1224: ``session → [author, ...]`` — one FIFO entry per ``prompt()``
         #: this adapter sent whose turn has not ended yet. opencode can queue a
         #: prompt behind a running turn (§36 ``prompt.queue``), so one session
@@ -436,14 +445,53 @@ class OpenCodeHttpAdapter(AdapterServer):
     ) -> dict[str, Any]:
         session_id = self._permission_sessions.get(request_id)
         if not session_id:
+            known = self._externally_resolved.get(request_id)
+            if known is not None:
+                # T1225: opencode already settled this ask outside Nini (its TUI
+                # answered it and `permission.replied` closed the card). A late
+                # click must neither POST an expired reply nor claim its own
+                # verdict; report what opencode actually decided.
+                return {
+                    "ok": True,
+                    "request_id": request_id,
+                    "decision": known["decision"],
+                    "by": known["by"],
+                    "scope": known["scope"],
+                    **({"tool": known["tool"]} if known.get("tool") else {}),
+                    "resolved": True,
+                    "noop": True,
+                }
             return {"ok": False}
         allowed = decision == "allow"
         tool = self._permission_tools.get(request_id) or tool
-        await self._request(
-            "POST",
-            f"/api/session/{session_id}/permission/{request_id}/reply",
-            {"decision": "allow" if allowed else "deny"},
-        )
+        self._remember_local_reply(request_id)
+        try:
+            await self._request(
+                "POST",
+                f"/api/session/{session_id}/permission/{request_id}/reply",
+                {"decision": "allow" if allowed else "deny"},
+            )
+        except RuntimeError as exc:
+            if not _permission_not_found(exc):
+                self._locally_replied.discard(request_id)
+                raise
+            # T1225: the SSE frame was missed (or the TUI answered just before
+            # this click): opencode answers `404 PermissionNotFoundError` for a
+            # request that no longer exists. That is settled, not a server
+            # error — drop the local mapping and return the idempotent answer.
+            self._permission_sessions.pop(request_id, None)
+            self._permission_tools.pop(request_id, None)
+            log.info(
+                "opencode-http: permission %s on session %s was already settled by opencode",
+                request_id,
+                session_id,
+            )
+            return {
+                "ok": True,
+                "request_id": request_id,
+                "resolved": True,
+                "noop": True,
+            }
         self._permission_sessions.pop(request_id, None)
         self._permission_tools.pop(request_id, None)
         # T1210: the card in Nini only closes on `permission.resolved`; the
@@ -458,6 +506,18 @@ class OpenCodeHttpAdapter(AdapterServer):
             resolved["tool"] = tool
         await self.emit("permission.resolved", session_id, resolved)
         return {"ok": True}
+
+    def _remember_local_reply(self, request_id: str) -> None:
+        """Bound the set of self-answered ids whose SSE echo must be ignored."""
+        if len(self._locally_replied) >= 256:
+            self._locally_replied.pop()
+        self._locally_replied.add(request_id)
+
+    def _remember_external_resolution(self, request_id: str, known: dict[str, Any]) -> None:
+        """Bound the late-click memory so a long-lived adapter cannot grow forever."""
+        if len(self._externally_resolved) >= 256:
+            self._externally_resolved.pop(next(iter(self._externally_resolved)))
+        self._externally_resolved[request_id] = known
 
     # ------------------------------------------------------------ turn author
     def _queue_author(self, session_id: str, author: Any) -> None:
@@ -621,6 +681,8 @@ class OpenCodeHttpAdapter(AdapterServer):
             await self.emit("turn.finished", session_id, {"reason": "completed"})
         elif kind == "permission.asked":
             await self._permission(session_id, data)
+        elif kind == "permission.replied":
+            await self._external_permission_reply(session_id, data)
 
     async def _delta(self, session_id: str, data: Mapping[str, Any], part_type: str) -> None:
         text = data.get("delta")
@@ -670,6 +732,7 @@ class OpenCodeHttpAdapter(AdapterServer):
         tool, title, message_id, payload = _permission_details(data)
         self._permission_tools[request_id] = tool
         if self.auto_approve:
+            self._remember_local_reply(request_id)
             try:
                 await self._request(
                     "POST",
@@ -677,6 +740,7 @@ class OpenCodeHttpAdapter(AdapterServer):
                     {"decision": "allow"},
                 )
             except Exception:  # noqa: BLE001 - never kill the feed over a reply
+                self._locally_replied.discard(request_id)
                 log.warning(
                     "opencode-http: permission auto-approve failed for %s on session %s",
                     request_id,
@@ -730,6 +794,79 @@ class OpenCodeHttpAdapter(AdapterServer):
         if author is not None:
             request["author"] = author
         await self.emit("permission.requested", session_id, {"request": request})
+
+    async def _external_permission_reply(self, session_id: str, data: Mapping[str, Any]) -> None:
+        """T1225: opencode's `permission.replied` → close the Nini card.
+
+        The shared `/api/event` feed carries a reply made by opencode's own TUI /
+        desktop as `permission.replied{sessionID, requestID, reply}` with
+        ``reply ∈ once|always|reject`` (opencode 2.4.5 schema). Without this the
+        Nini card stayed open forever and a later click posted a reply for an id
+        opencode had already dropped. The adapter's own HTTP reply produces the
+        same frame, so a locally-sent reply is filtered out by `_locally_replied`.
+        """
+        request_id = data.get("requestID") or data.get("request_id")
+        if not isinstance(request_id, str) or not request_id:
+            return
+        if request_id in self._locally_replied:
+            return
+        known_session = self._permission_sessions.get(request_id)
+        if not known_session:
+            # Unknown to this adapter (or already announced once): never invent a
+            # resolution for a card Nini does not hold.
+            return
+        raw_reply = data.get("reply")
+        decision = _OPENCODE_REPLY_DECISIONS.get(raw_reply) if isinstance(raw_reply, str) else None
+        if decision is None:
+            # A reply vocabulary this adapter does not know: leave the ask
+            # pending for the normal resolve path rather than guessing.
+            return
+        scope = "session" if raw_reply == "always" else "once"
+        self._permission_sessions.pop(request_id, None)
+        tool = self._permission_tools.pop(request_id, None)
+        stored: dict[str, Any] = {"decision": decision, "by": "system", "scope": scope}
+        if tool:
+            stored["tool"] = tool
+        self._remember_external_resolution(request_id, stored)
+        log.info(
+            "opencode-http: permission %s on session %s was replied to outside Nini "
+            "(reply=%s) -> %s/%s",
+            request_id,
+            known_session,
+            raw_reply,
+            decision,
+            scope,
+        )
+        resolved: dict[str, Any] = {
+            "request_id": request_id,
+            "decision": decision,
+            "by": "system",
+            "scope": scope,
+        }
+        if tool:
+            resolved["tool"] = tool
+        await self.emit("permission.resolved", known_session, resolved)
+
+
+def _permission_not_found(exc: BaseException) -> bool:
+    """True when opencode answered `404 PermissionNotFoundError` for a reply.
+
+    Live probe 2026-12-14 on opencode 2.4.5: replying to a settled/missing
+    request returns ``HTTP 404`` with
+    ``{"_tag":"PermissionNotFoundError","requestID":...,"message":"..."}``.
+    """
+    text = str(exc)
+    return "HTTP 404" in text and "PermissionNotFoundError" in text
+
+
+#: T1225: opencode's ``permission.replied.reply`` → Nini's
+#: ``permission.resolved.decision``. opencode 2.4.5 schema
+#: ``components.schemas["Permission.Reply"]`` is ``once|always|reject``.
+_OPENCODE_REPLY_DECISIONS: dict[str, str] = {
+    "once": "allow",
+    "always": "allow",
+    "reject": "deny",
+}
 
 
 def _permission_details(

@@ -11,6 +11,7 @@ that publishes a **complete** live feed at `GET /api/event` (SSE):
     session.reasoning.delta   reasoning chunks
     session.tool.*            tool calls and results
     permission.asked          approvals
+    permission.replied        approvals settled outside Nini (TUI/desktop)
 
 Discovery: opencode writes `$XDG_STATE_HOME/opencode/service.json`
 (`{url, pid, password, ...}` by default `~/.local/state/opencode/service.json`).
