@@ -89,8 +89,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # PR pushes supersede earlier commits on the same PR (save runner minutes).
+  # Main pushes must never cancel a previous commit's verdict (T968): each
+  # non-PR run gets its own group because GitHub also replaces a *pending* run
+  # in the same group even when cancel-in-progress is false.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || format('{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   UV_HTTP_TIMEOUT: '120'

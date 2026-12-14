@@ -254,6 +254,21 @@ survives even if nobody reads the terminal.
 A fresh clone has no baseline: `--status` says `UNKNOWN — no --full baseline on
 this machine yet` rather than calling 1200 historical commits "ungated".
 
+### CI runs on `main` are not cancelled (T968)
+
+A `cancelled` run is not a pass: in Dec 2026 six consecutive merges to `main`
+each cancelled the previous commit's `ci.yml`, so no verdict existed for any of
+them. `ci.yml` now sets `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`
+and gives non-PR runs their own concurrency group (GitHub replaces a *pending*
+run in the same group even when `cancel-in-progress` is false), so main pushes
+queue and run to completion while PR pushes still supersede each other.
+
+Assert the latest completed `main` run is not `cancelled`:
+
+```bash
+scripts/check-ci-last-run.sh   # exit 1 if cancelled, 0 otherwise, 2 if unknown
+```
+
 ### Refusing to lie
 
 * `--fast` exits **2** when it could not run (no `uv` / `node` / `pnpm` /
