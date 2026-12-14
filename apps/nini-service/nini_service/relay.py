@@ -71,10 +71,13 @@ PAIRING_REGISTER_PATH = "/v1/pairing/register"
 MACHINE_ROTATE_PATH = "/v1/machine/rotate"
 # Relays older than v1.3 do not have these routes; fall back to `POST /v1/pairing`.
 MISSING_ROUTES = {404, 405, 501}
-# The relay caps a bridged payload at 1 MiB (base64 + envelope ≈ 1.34 MiB).
-#: Frames are JSON text carrying one bridged payload; contract §15 sizes the
-#: budget at 8 MiB so RPC bodies and two base64 images (1.5 MiB each) fit.
-RELAY_MAX_MESSAGE = 8 * 1024 * 1024
+#: Frames are JSON text carrying one bridged payload. The relay's default cap
+#: is 16 MiB of decoded payload (T1003: sized for a 10 MiB `files.raw` result
+#: base64'd inside `rpc.result`, while an 8 MiB rpc `body` still fits). The
+#: websockets client's `max_size` is the *text* frame (base64 of the payload +
+#: the control envelope), so derive it the same way the relay does.
+RELAY_MAX_PAYLOAD = 16 * 1024 * 1024
+RELAY_MAX_MESSAGE = (RELAY_MAX_PAYLOAD * 4) // 3 + 4096
 # A client may open with {"type":"resume","since":n}; give it a moment to arrive
 # before replaying from 0, and never longer than this.
 DEFAULT_RESUME_GRACE = 0.1

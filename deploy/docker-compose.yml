@@ -28,9 +28,9 @@ services:
       NINI_RELAY_ACCESS_LOG: '0'
       # Raise this if a single NATed machine exceeds the default 60/min.
       NINI_RELAY_RATE_LIMIT_PER_MIN: '120'
-      # Frame cap (decoded payload). Keep the default unless an RPC body of 8 MiB
-      # is not enough; clients refuse anything above their own cap anyway.
-      NINI_RELAY_MAX_PAYLOAD: '8388608'
+      # Frame cap (decoded payload). Sized for a 10 MiB `files.raw` rpc result
+      # (~13.98 MiB base64-in-JSON); do not lower below that.
+      NINI_RELAY_MAX_PAYLOAD: '16777216'
       # Only enable when a *trusted* reverse proxy sets X-Forwarded-For.
       NINI_RELAY_TRUST_PROXY: '0'
     healthcheck:

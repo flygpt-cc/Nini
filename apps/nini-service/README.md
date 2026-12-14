@@ -136,9 +136,12 @@ socket:
 - `path` must start with `/api/`; `/api/pty` (and below) is 403 — PTY keeps its
   own duplex websocket. `method` ∈ GET/POST/PUT/PATCH/DELETE/HEAD.
 - `body` is capped at **8 MiB − 8 KiB** (8,380,416 bytes); over that the answer is
-  `status: 413`. The 8 KiB slack covers the RPC envelope, because the relay caps a
-  bridged frame at 8 MiB of decoded payload — a body at exactly the limit must still
-  fit through the relay instead of being killed with close `1009`.
+  `status: 413`. The 8 KiB slack covers the RPC envelope, so a body at exactly
+  the limit still fits inside the relay's 16 MiB bridged-payload cap instead of
+  being killed with close `1009`. The relay cap is also sized for the other
+  direction: a 10 MiB `files.raw` result arrives as `rpc.result` with its base64
+  payload (~13.98 MiB), which must fit or one media preview would drop every
+  channel on the machine (T1003).
 - The status is the REST status: `201` create, `404` unknown, `409` stale
   `expected_hash`, `422` validation, `502/503` relay problems.
 - Events do **not** travel as RPC results: `part.delta`, `message.completed` etc.
@@ -199,9 +202,10 @@ The daemon dials **out** to `nini-relay`, so users behind NAT are reachable.
   so hello, `since` replay, heartbeat, ping/pong, the prompt shortcut and RPC are
   the same code paths. A client may open with `{"type":"resume","since":n}` to
   skip history instead of replaying from 0.
-- Known gap: the relay caps a bridged payload at 8 MiB, so the effective RPC body
-  limit in relay mode is 8 MiB − 8 KiB even though the socket alone would allow
-  8 MiB of body.
+- The relay caps a bridged payload at 16 MiB (T1003), so the contract §15 RPC
+  body limit of 8 MiB − 8 KiB and the contract §41 `files.raw` ceiling of
+  10 MiB both fit over the bridge; the client derives its websockets
+  `max_size` from the same cap (`RELAY_MAX_MESSAGE`).
 
 ## Runtime seam
 

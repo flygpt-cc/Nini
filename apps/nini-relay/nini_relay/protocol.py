@@ -26,9 +26,12 @@ from typing import Any
 # --- limits -----------------------------------------------------------------
 
 # Contract §15 lets a WS RPC carry a `body` of up to 8 MiB, so one bridged
-# payload must fit that (plus its JSON envelope): the relay's default frame cap
-# is 8 MiB of decoded payload. Override with `NINI_RELAY_MAX_PAYLOAD`.
-MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
+# payload must fit that (plus its JSON envelope). T1003: the binary preview
+# route (`files.raw`, contract §41) caps a file at 10 MiB and rides an RPC as
+# one base64-in-JSON `rpc.result` (~13.98 MiB), so the default is 16 MiB —
+# enough for that result while the 8 MiB RPC body still fits with room to spare.
+# Override with `NINI_RELAY_MAX_PAYLOAD`.
+MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
 
 
 def message_guard(payload_bytes: int) -> int:

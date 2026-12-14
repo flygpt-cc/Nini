@@ -6,8 +6,8 @@ real websockets, then:
   1. runs 20 request/response round trips and reports latency,
   2. runs 3 concurrent clients (10 frames each) to prove channel isolation,
   3. drops the machine and checks the client is notified,
-  4. pushes an 8 MiB payload (the contract §15 RPC body cap) both ways, then
-     checks 8 MiB + 1 is refused with close code 1009,
+  4. pushes a full-cap payload (default 16 MiB, also ≥ the contract §15 RPC
+     body cap) both ways, then checks cap + 1 is refused with close code 1009,
   5. checks an unknown pairing code is refused.
 
 Everything is local (127.0.0.1) and ephemeral: no external services, no writes
@@ -38,7 +38,7 @@ sys.path.insert(0, str(ROOT / "apps" / "nini-relay"))
 
 from nini_relay.protocol import MAX_PAYLOAD_BYTES, dumps, encode_payload  # noqa: E402
 
-EIGHT_MIB = MAX_PAYLOAD_BYTES  # contract §15 RPC body cap == default frame cap
+DEFAULT_PAYLOAD = MAX_PAYLOAD_BYTES  # 16 MiB default cap (fits §15 body + §41 media)
 
 try:  # websockets is part of the workspace dev/runtime deps
     from websockets.asyncio.client import connect as ws_connect
@@ -241,7 +241,7 @@ async def phase_large_frames(port: int, limit: int) -> None:
             elapsed_ms = (time.perf_counter() - start) * 1000
             print(f"  {limit} B payload accepted both ways in {elapsed_ms:.0f}ms (cap {limit} B)")
 
-            # 8 MiB + 1 must be refused: the machine is dropped with 1009 and the
+            # cap + 1 must be refused: the machine is dropped with 1009 and the
             # client is told the machine is gone.
             await agent_ws.send(
                 dumps({"t": "frame", "ch": ch, "payload": encode_payload(blob + b"!")})
@@ -303,7 +303,7 @@ def main() -> int:
         "--max-payload",
         type=int,
         default=MAX_PAYLOAD_BYTES,
-        help="frame cap handed to the relay via NINI_RELAY_MAX_PAYLOAD (default 8 MiB)",
+        help="frame cap handed to the relay via NINI_RELAY_MAX_PAYLOAD (default 16 MiB)",
     )
     args = parser.parse_args()
 

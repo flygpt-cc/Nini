@@ -847,3 +847,64 @@ def test_pair_maps_a_relay_refusal_to_502(workspace, tmp_path) -> None:
 def _frame(ch: str, message: dict[str, Any]) -> dict[str, Any]:
     payload = base64.b64encode(json.dumps(message).encode()).decode()
     return {"t": "frame", "ch": ch, "payload": payload}
+
+
+def test_a_channel_close_mid_stream_stops_the_rpc_body(workspace, tmp_path, monkeypatch) -> None:
+    """T1003: a client that vanishes mid-`files.raw` stops the stream, not ghost-runs it.
+
+    The relay tells the service `{"t":"close",...,"reason":"disconnect"}` when the
+    client socket goes away; that cancels the virtual `/ws` session, which must
+    propagate through `handle_rpc` -> `call_asgi` into the streaming iterator.
+    Before T836's `receive()` fix the stream never sent anyway; the risk is that a
+    long-lived in-process body keeps running after the client is gone.
+    """
+    from nini_service import files as files_mod
+
+    state = {"yielded": 0}
+
+    def slow_stream(self, start: int = 0, length: int | None = None):
+        try:
+            for index in range(120):
+                state["yielded"] = index + 1
+                time.sleep(0.02)
+                yield b"x" * 8192
+        finally:
+            state["closed"] = True
+
+    async def scenario() -> None:
+        home = tmp_path / "home"
+        bucket = home / "echo"
+        bucket.mkdir(parents=True)
+        (bucket / "slow.bin").write_bytes(b"y" * 4096)
+        monkeypatch.setattr(files_mod.RawFile, "stream", slow_stream)
+        async with relay_harness(workspace, home) as h:
+            await wait_until(lambda: h.relay.connected, label="relay ready")
+            await h.runtime.create_session(title="echo", project_marker="echo")
+            socket = h.relay._ws
+            socket.push({"t": "open", "ch": "ch_000031"})
+            await wait_until(lambda: socket.frames(), label="hello")
+            channel = h.relay.channels["ch_000031"]
+            socket.push(
+                _frame(
+                    "ch_000031",
+                    {
+                        "type": "rpc",
+                        "id": "raw",
+                        "method": "GET",
+                        "path": "/api/files/raw?path=slow.bin",
+                    },
+                )
+            )
+            await wait_until(lambda: state["yielded"] >= 3, label="stream started", timeout=5)
+            socket.push({"t": "close", "ch": "ch_000031", "reason": "disconnect"})
+            await wait_until(
+                lambda: channel.task is not None and channel.task.done(),
+                label="channel task cancelled",
+            )
+            assert channel.task is not None and channel.task.cancelled()
+            stopped_at = state["yielded"]
+            await asyncio.sleep(0.25)
+            assert state["yielded"] == stopped_at, "backend kept streaming after disconnect"
+            assert not any(f.get("id") == "raw" for f in socket.frames())
+
+    asyncio.run(scenario())

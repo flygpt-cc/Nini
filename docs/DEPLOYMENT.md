@@ -40,7 +40,7 @@
 | `NINI_RELAY_PAIRING_TTL` | `300` | `300` | 配对码默认有效期 |
 | `NINI_RELAY_MAX_PAIRING_TTL` | `3600` | `3600` | 配对码有效期上限 |
 | `NINI_RELAY_CLIENT_TOKEN_TTL` | `0` | `0` | 重连令牌有效期；`0` = 永不过期 |
-| `NINI_RELAY_MAX_PAYLOAD` | `8388608` | 默认 | 单个桥接帧解码后上限（8 MiB） |
+| `NINI_RELAY_MAX_PAYLOAD` | `16777216` | 默认 | 单个桥接帧解码后上限（16 MiB；装下 10 MiB `files.raw` 的 rpc 结果） |
 | `NINI_RELAY_RATE_LIMIT_PER_MIN` | `60` | `120` | 每 IP 每分钟连接/配对次数 |
 | `NINI_RELAY_TRUST_PROXY` | `0` | `1`（仅当 Caddy/nginx 是唯一入口） | 信任 `X-Forwarded-For`；直接暴露时**必须为 0** |
 | `NINI_RELAY_BACKEND` | `memory` | `file`（单容器；重启不掉配对） | `memory` 重启即丢；`file`（0.4.24+）落一个 SQLite 文件；`redis` 仅在多实例共享注册表时需要 |

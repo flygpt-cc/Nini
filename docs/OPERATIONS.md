@@ -244,7 +244,7 @@ curl -s -H "Authorization: Bearer $(cat ~/.nini/token)" \
 
 | 现象                                              | 含义                                     | 处理                                                               |
 | ------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------ |
-| relay 关闭码 `1009`，客户端收到 `machine_offline` | 单帧超过 relay 上限（默认 8 MiB 解码后） | 别在 RPC body 里塞大文件；用 `PUT /api/files/content` 分块或走直连 |
+| relay 关闭码 `1009`，客户端收到 `machine_offline` | 单帧超过 relay 上限（默认 16 MiB 解码后） | 别在 RPC body 里塞大文件；用 `PUT /api/files/content` 分块或走直连 |
 | `rpc.result` 413 `payload_too_large`              | body 超过 8 MiB − 8 KiB（给信封留余量）  | 同上                                                               |
 | web 提示「文件过大，请用 CLI 查看」               | 文件 > 2 MiB，控制台主动拒绝渲染         | 用 `nini`/编辑器直接看                                             |
 

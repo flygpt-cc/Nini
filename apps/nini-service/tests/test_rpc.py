@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 
 import websockets
@@ -103,9 +104,9 @@ def test_rpc_stale_hash_is_409(live) -> None:
 
 
 def test_rpc_body_limit_leaves_room_for_the_relay_envelope(live) -> None:
-    # The relay allows 8 MiB of *decoded* payload per frame, and the RPC payload is
-    # the envelope ({"type","id","method","path","body"}) plus the body, so the body
-    # budget is 8 MiB - 8 KiB of envelope slack:  8_388_608 - 8_192 = 8_380_416.
+    # The RPC envelope is the contract §15 body (capped at 8 MiB - 8 KiB of
+    # slack for the envelope: 8_388_608 - 8_192 = 8_380_416). The relay's
+    # bridged-payload cap is 16 MiB (T1003), so both directions fit.
     assert rpc_module.MAX_BODY_BYTES == 8 * 1024 * 1024 - 8 * 1024
     assert rpc_module.MAX_BODY_BYTES == 8_380_416
 
@@ -233,3 +234,70 @@ def test_rpc_dispatch_runs_through_the_auth_middleware(app, client) -> None:
         )
     )
     assert status == 200
+
+
+def test_relay_frame_limit_carries_the_largest_files_raw_rpc_result() -> None:
+    """T1003: a 10 MiB `files.raw` file fits the relay's default frame caps.
+
+    `files.raw` returns its bytes base64'd inside one JSON `rpc.result`; at the
+    contract §41 ceiling (10 MiB) that is ~13.98 MiB of decoded payload. The
+    websockets client's `max_size` is the raw text frame (base64 of that payload
+    plus the control envelope). Both must stay under the relay's default cap or
+    the relay answers 1009 and drops every channel of the machine.
+    """
+    from nini_service.relay import RELAY_MAX_MESSAGE, RELAY_MAX_PAYLOAD
+
+    raw = 10 * 1024 * 1024
+    base64_len = ((raw + 2) // 3) * 4
+    result = json.dumps(
+        {
+            "type": "rpc.result",
+            "id": "rpc_abcdef",
+            "status": 200,
+            "body": {"content_type": "application/octet-stream", "base64": "x" * base64_len},
+        }
+    ).encode()
+    outer = json.dumps(
+        {
+            "t": "frame",
+            "ch": "ch_000001",
+            "payload": base64.b64encode(result).decode("ascii"),
+        },
+        separators=(",", ":"),
+    ).encode()
+    assert len(result) <= RELAY_MAX_PAYLOAD
+    assert len(outer) <= RELAY_MAX_MESSAGE
+
+
+def test_call_asgi_cancellation_stops_a_streaming_response() -> None:
+    """A cancelled in-process request must stop sending, not linger as a ghost."""
+
+    async def scenario() -> None:
+        sent = 0
+        stopped = asyncio.Event()
+
+        async def streaming_app(scope, receive, send) -> None:
+            nonlocal sent
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            try:
+                while sent < 100:
+                    sent += 1
+                    await send({"type": "http.response.body", "body": b"x", "more_body": True})
+                    await asyncio.sleep(0.01)
+            finally:
+                stopped.set()
+
+        task = asyncio.create_task(rpc_module.call_asgi(streaming_app, method="GET", path="/x"))
+        while sent < 2:
+            await asyncio.sleep(0.001)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        else:  # pragma: no cover - cancellation must propagate through call_asgi
+            raise AssertionError("call_asgi swallowed cancellation")
+        await asyncio.wait_for(stopped.wait(), 1.0)
+        assert sent < 100
+
+    asyncio.run(scenario())
