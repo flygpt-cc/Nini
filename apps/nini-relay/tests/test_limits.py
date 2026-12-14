@@ -16,26 +16,49 @@ from relay_helpers import (
     send_frame,
 )
 
-# Contract §15 lets one WS RPC carry an 8 MiB body, so 8 MiB is the default cap.
-EIGHT_MIB = 8 * 1024 * 1024
+# T1003: the default cap is 16 MiB — enough for a contract §15 8 MiB RPC body
+# and for a contract §41 files.raw 10 MiB file, whose rpc.result carries the
+# bytes base64'd inside JSON (~13.98 MiB).
+SIXTEEN_MIB = 16 * 1024 * 1024
+FILES_RAW_MAX = 10 * 1024 * 1024
 
 # Small caps keep the boundary assertions cheap while covering the same code path.
 SMALL_LIMITS = [1024, 64 * 1024]
 
 
-def test_default_payload_limit_is_eight_mib() -> None:
+def test_default_payload_limit_is_sixteen_mib() -> None:
     settings = Settings()
-    assert MAX_PAYLOAD_BYTES == EIGHT_MIB
-    assert settings.max_payload_bytes == EIGHT_MIB
+    assert MAX_PAYLOAD_BYTES == SIXTEEN_MIB
+    assert settings.max_payload_bytes == SIXTEEN_MIB
     # the raw JSON text cap must leave room for base64 + envelope
-    assert settings.frame_limit() > EIGHT_MIB
+    assert settings.frame_limit() > SIXTEEN_MIB
+
+
+def test_default_cap_carries_the_largest_files_raw_rpc_result() -> None:
+    """T1003: 10 MiB of `files.raw` bytes survive the bridge as one rpc.result.
+
+    Without a cap at least this size, the service's frame is refused by the
+    relay's websocket limit and the *whole* machine connection is closed with
+    1009 (every paired client loses its channel).
+    """
+    base64_len = ((FILES_RAW_MAX + 2) // 3) * 4
+    result = json.dumps(
+        {
+            "type": "rpc.result",
+            "id": "rpc_abcdef",
+            "status": 200,
+            "body": {"content_type": "application/octet-stream", "base64": "x" * base64_len},
+        }
+    )
+    assert len(result) <= MAX_PAYLOAD_BYTES
+    assert message_guard(len(result)) <= Settings().frame_limit()
 
 
 def test_env_override_changes_the_payload_cap(monkeypatch) -> None:
     monkeypatch.setenv("NINI_RELAY_MAX_PAYLOAD", str(1024 * 1024))
     settings = Settings.from_env()
     assert settings.max_payload_bytes == 1024 * 1024
-    # the raw text guard follows the payload cap, not the 8 MiB default
+    # the raw text guard follows the payload cap, not the 16 MiB default
     assert settings.frame_limit() == message_guard(1024 * 1024)
 
 
@@ -80,30 +103,30 @@ def test_payload_one_byte_over_limit_from_client_disconnects(make_client, limit:
         assert recv_type(agent_ws, "close")["ch"] == ch
 
 
-def test_eight_mib_payload_passes_on_default_settings(client) -> None:
-    blob = b"\x00" * EIGHT_MIB
+def test_sixteen_mib_payload_passes_on_default_settings(client) -> None:
+    blob = b"\x00" * SIXTEEN_MIB
     with bridged(client) as (agent_ws, client_ws, ch):
         send_frame(client_ws, ch, blob)
         got_ch, got_payload = recv_frame(agent_ws)
         assert got_ch == ch
-        assert len(got_payload) == EIGHT_MIB
+        assert len(got_payload) == SIXTEEN_MIB
         assert got_payload == blob
 
         send_frame(agent_ws, ch, blob[::-1])
         assert recv_frame(client_ws)[1] == blob[::-1]
 
 
-def test_eight_mib_plus_one_from_machine_disconnects(client) -> None:
+def test_sixteen_mib_plus_one_from_machine_disconnects(client) -> None:
     with bridged(client) as (agent_ws, client_ws, ch):
-        send_frame(agent_ws, ch, b"x" * (EIGHT_MIB + 1))
+        send_frame(agent_ws, ch, b"x" * (SIXTEEN_MIB + 1))
         assert recv_type(client_ws, "error")["code"] == "machine_offline"
         expect_close(client_ws, 4411)
         expect_close(agent_ws, 1009)
 
 
-def test_eight_mib_plus_one_from_client_disconnects(client) -> None:
+def test_sixteen_mib_plus_one_from_client_disconnects(client) -> None:
     with bridged(client) as (agent_ws, client_ws, ch):
-        send_frame(client_ws, ch, b"x" * (EIGHT_MIB + 1))
+        send_frame(client_ws, ch, b"x" * (SIXTEEN_MIB + 1))
         assert recv_type(client_ws, "error")["code"] == "frame_too_big"
         expect_close(client_ws, 1009)
         assert recv_type(agent_ws, "close")["ch"] == ch

@@ -76,8 +76,8 @@ def main(argv: list[str] | None = None) -> int:
         ws_ping_interval=settings.ping_interval or None,
         ws_ping_timeout=settings.pong_timeout,
         # Keep the protocol-level limit aligned with our own frame guard so a
-        # 8 MiB payload (~11 MiB of base64) is accepted and oversize is refused
-        # with the same 1009 close code.
+        # payload at the cap is accepted and oversize is refused with the same
+        # 1009 close code.
         ws_max_size=settings.frame_limit(),
     )
     server = uvicorn.Server(config)

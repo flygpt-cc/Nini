@@ -59,7 +59,7 @@ Frame cap knobs:
 
 | env                            | default                    | meaning                                                                                      |
 | ------------------------------ | -------------------------- | -------------------------------------------------------------------------------------------- |
-| `NINI_RELAY_MAX_PAYLOAD`       | `8388608` (8 MiB)          | cap on one **decoded** bridged payload — sized so a contract §15 WS RPC `body` of 8 MiB fits |
+| `NINI_RELAY_MAX_PAYLOAD`       | `16777216` (16 MiB)        | cap on one **decoded** bridged payload — fits an 8 MiB contract §15 RPC `body` **and** the 10 MiB `files.raw` base64 result (~13.98 MiB) |
 | `NINI_RELAY_MAX_MESSAGE_BYTES` | `4/3 * max_payload + 4096` | cap on the raw JSON text frame (base64 + envelope); derived from the payload cap when unset  |
 
 `NINI_RELAY_MAX_PAYLOAD_BYTES` is still read as a fallback for old deployments.
@@ -187,9 +187,11 @@ service                  relay                        client(web/mobile)
 
 ## Limits and safety rails
 
-- **Frame size**: **8 MiB** of _decoded_ payload per frame by default
-  (`NINI_RELAY_MAX_PAYLOAD`, contract §15 allows an 8 MiB RPC `body`). Exactly
-  8 MiB passes; 8 MiB + 1 is refused. The raw JSON text frame is capped at
+- **Frame size**: **16 MiB** of _decoded_ payload per frame by default
+  (`NINI_RELAY_MAX_PAYLOAD`). It is sized for the two largest legal payloads:
+  a contract §15 RPC `body` of 8 MiB and a contract §41 `files.raw` file of
+  10 MiB, whose base64-in-JSON `rpc.result` is ~13.98 MiB. Exactly 16 MiB
+  passes; 16 MiB + 1 is refused. The raw JSON text frame is capped at
   `4/3 * max_payload + 4 KiB` (`NINI_RELAY_MAX_MESSAGE_BYTES`), and uvicorn's
   protocol-level `ws_max_size` is set to the same value so both layers agree.
   Oversize → log `frame.oversize` and close with `1009` (the other side also
@@ -284,7 +286,7 @@ collected".
 
 ```bash
 uv run pytest apps/nini-relay -q          # TestClient + real uvicorn/websockets, <20s
-uv run python scripts/e2e_relay.py        # subprocess relay: 20 frames, concurrency, 8 MiB boundary
+uv run python scripts/e2e_relay.py        # subprocess relay: 20 frames, concurrency, 16 MiB boundary
 ```
 
 `tests/test_privacy.py` pins the address policy: no `peer` on `open` (default),

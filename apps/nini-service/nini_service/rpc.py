@@ -28,11 +28,11 @@ from nini_service import guest_policy as gp
 from nini_service.approvals import host_only_for_request, session_engine, session_from_path
 from nini_service.scope import SessionScope
 
-# Contract §15 says 8 MiB of body; the relay caps one bridged payload at 8 MiB of
-# *decoded* payload, and that payload is the whole RPC envelope
-# ({"type","id","method","path","body"}, plus "v"/"seq" once it is a frame), not
-# just the body. Keep 8 KiB of slack for the envelope so a body at the limit still
-# fits through the relay instead of being killed with close 1009 before the 413.
+# Contract §15 caps the RPC `body` at 8 MiB. The relay's bridged-payload cap is
+# 16 MiB (T1003: sized for the 10 MiB `files.raw` base64 result), and that
+# payload is the whole RPC envelope ({"type","id","method","path","body"}, plus
+# "v"/"seq" once it is a frame), not just the body. Keep 8 KiB of slack for the
+# envelope so a body at the contract limit is never 413'd for the wrapper.
 MAX_BODY_BYTES = 8 * 1024 * 1024 - 8 * 1024  # 8_380_416
 API_PREFIX = "/api/"
 # Exact path and everything below it. `/api/pty` keeps its own duplex websocket,

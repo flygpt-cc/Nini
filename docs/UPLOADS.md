@@ -127,7 +127,7 @@ prompt as base64:
 ```
 
 Limits: **1.5 MiB per image, at most 2 images** (base64 adds 33 %, the relay
-frame budget is 8 MiB, and the prompt must stay well below it). Direct mode
+payload cap is 16 MiB, and the prompt must stay well below it). Direct mode
 allows **4 images, 10 MiB each**.
 
 A `data` value and an `id` are mutually exclusive; when both appear the service

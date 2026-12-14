@@ -199,8 +199,9 @@ relay -> both    {"t":"ping"} / {"t":"pong"}
 `send_json`/`send_text`/`receive_text`/`close`），所以「中继会话就是 `/ws` 会话」，没有第二套
 代码路径。
 
-默认单帧上限 8 MiB（解码后的 payload；`NINI_RELAY_MAX_PAYLOAD` 可调），RPC body 上限 8 MiB，
-service 额外留 8 KiB 信封余量。relay 默认每 IP 每分钟 60 次连接/配对限流，心跳
+默认单帧上限 16 MiB（解码后的 payload；`NINI_RELAY_MAX_PAYLOAD` 可调），同时装得下
+RPC body 上限 8 MiB 与 `files.raw` 的 10 MiB 媒体结果（base64 后约 13.98 MiB）；service
+额外留 8 KiB 信封余量。relay 默认每 IP 每分钟 60 次连接/配对限流，心跳
 25s ping / 60s pong 超时。
 
 ### 4.3 中继模式下的 REST → RPC

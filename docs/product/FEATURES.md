@@ -364,6 +364,6 @@ relay 侧 payload 0 泄露、握手 7.2ms、seal 0.002ms / open 0.001ms，2026-1
 | 325 passed | CLI / TUI 测试 | `uv run pytest apps/nini-cli -q`（2026-12-03，37.16s） |
 | 49/49 | Web 真链路 E2E | `apps/web/scripts/e2e-real-service.mjs`（2026-12-02，记录于 git 历史） |
 
-数字只在上表有出处时使用。能力常量（300s 配对码、8 MiB 中继帧、4 个 PTY、32 KiB PTY 帧、
+数字只在上表有出处时使用。能力常量（300s 配对码、16 MiB 中继帧、4 个 PTY、32 KiB PTY 帧、
 32 轮工具、2 MiB Web 文件）分别来自 `docs/protocol/contract-v1.md`、`docs/ARCHITECTURE.md`
 与 `README.md`；改常量时必须同步本文与文案。

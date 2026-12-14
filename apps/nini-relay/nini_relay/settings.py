@@ -56,8 +56,9 @@ class Settings:
     registry_path: str = "~/.nini/relay/registry.db"
     env: str = "dev"
     # Frame limits. `max_payload_bytes` is the cap on one decoded bridged payload
-    # (8 MiB by default so contract §15 RPC bodies fit). `max_message_bytes` caps
-    # the raw JSON text frame; leave it None to derive it from the payload cap.
+    # (16 MiB by default: fits an 8 MiB contract §15 RPC body and a 10 MiB
+    # contract §41 `files.raw` base64 result). `max_message_bytes` caps the raw
+    # JSON text frame; leave it None to derive it from the payload cap.
     max_payload_bytes: int = MAX_PAYLOAD_BYTES
     max_message_bytes: int | None = None
     # Connection rate limit per IP.
