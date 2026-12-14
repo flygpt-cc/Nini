@@ -5,12 +5,20 @@
 # a gate (T1134 wrote "run the whole-repo pytest before you push" into the global
 # agent config; the next incident arrived before the sentence was a week old):
 #
-#   --fast    what `.githooks/pre-push` runs.  Package-level: only the packages
+#   --fast    what `.githooks/pre-push` runs.  Member-level: only the members
 #             touched by this push, plus the protocol schema --check (the exact
 #             check whose absence let T1109's stale schema reach main), plus ruff.
-#             Measured here: 3 s when no package is touched, 1:36 for nini-core,
+#             Measured here: 3 s when no member is touched, 1:36 for nini-core,
 #             4:29 for nini-service — slow enough to be noticed, cheap enough to
 #             sit in the push path (the whole repo is 13:45).
+#             Two tiers (T1166): `fast` steps run on every push, `main` steps
+#             additionally when the push targets refs/heads/main (the hook passes
+#             --escalate), because that is where red becomes history — the same
+#             boundary --covers already uses.
+#             A changed path that no member and no repo rule covers does NOT pass:
+#             `--fast` prints it and exits 2 (T1166).  "Nothing checked it" used to
+#             print as `PASS in 1s`, which is how T1118/T1164's eslint reds reached
+#             main twice — see the members section below.
 #   --full    the whole-repo `uv run pytest -q`.  Measured at 13:25 cold / 13:45
 #             hot on this machine, so it is NOT in the push path; a passing run
 #             records the commit it validated in ~/.local/share/nini/last-full-green.
@@ -32,8 +40,9 @@
 #   ${NINI_GATE_STATE_DIR:-~/.local/share/nini}/gate-logs/       full output of each --full
 #
 # Exit codes: 0 = gate passed, 1 = gate failed, 2 = could not run the gate
-# (missing tool / unknown base / no hooks).  Exit 2 is deliberately distinct:
-# "I could not check" must never look like "I checked and it is fine".
+# (missing tool / unknown base / no hooks / a changed path no rule covers).
+# Exit 2 is deliberately distinct: "I could not check" must never look like
+# "I checked and it is fine".
 set -uo pipefail
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
@@ -70,15 +79,43 @@ last_line_for() { # last_line_for <event> -> last matching ledger line
 }
 
 # ---------------------------------------------------------------------------
-# package discovery: a workspace member is any apps/* or packages/* directory
-# that carries its own pyproject.toml.  Read from disk, not from a hand-kept
-# list, so a new package is gated the day it appears.
+# members: what the gate knows how to check
 # ---------------------------------------------------------------------------
+# Discovered from disk, never from a hand-kept list, in three kinds:
+#
+#   py     apps/*, packages/* that carry pyproject.toml   (12 today)
+#   js     apps/*, packages/* that carry package.json     (7 today)
+#   cargo  apps/*, packages/* that carry Cargo.toml       (1 today)
+#
+# T1166 (2026-12-14): until this change `all_members` only knew `py`, so eight
+# members were invisible — apps/web, apps/mobile, apps/desktop,
+# packages/nini-sdk-ts, packages/nini-client-data, packages/nini-creative,
+# packages/nini-game-runtime, packages/nini-client-db-rs.  `member_for_path
+# apps/web/scripts/lib/e2e-suite.mjs` returned "", `run_fast` took the
+# `if [ ${#affected[@]} -eq 0 ]` branch, printed
+#
+#     affected packages: none (no Python package file touched)
+#     gate:fast  PASS in 1s
+#
+# and passed a push that changed the tier classifier all 43 browser E2E scripts
+# share.  T1118 and T1164 each changed only `apps/web/scripts/**` and each turned
+# the CI `web` job red (eslint `no-regex-spaces`); this gate said "none" both
+# times.  "PASS in 1s" was not fast — it was nothing.
 all_members() {
   local d
   for d in apps/* packages/*; do
-    [ -f "$d/pyproject.toml" ] && echo "$d"
+    [ -d "$d" ] || continue
+    if [ -f "$d/pyproject.toml" ] || [ -f "$d/package.json" ] || [ -f "$d/Cargo.toml" ]; then
+      echo "$d"
+    fi
   done
+}
+
+member_kind() { # member_kind <member> -> py | js | cargo
+  if [ -f "$1/pyproject.toml" ]; then echo py
+  elif [ -f "$1/package.json" ]; then echo js
+  elif [ -f "$1/Cargo.toml" ]; then echo cargo
+  fi
 }
 
 # Path -> member, longest prefix wins (apps/nini-cli/tests/x.py -> apps/nini-cli).
@@ -90,6 +127,111 @@ member_for_path() {
     esac
   done
   echo "$best"
+}
+
+# ---------------------------------------------------------------------------
+# the per-member step table  (T1160 / T1163: append a line, do not restructure)
+# ---------------------------------------------------------------------------
+# One line per (member, tier, condition), and each command is copied from the
+# job that covers that member in `.github/workflows/ci.yml` — never from memory
+# (repo AGENTS.md: "package right is not step right").  Fields, `|` separated:
+#
+#     <member>|<tier>|<when glob>|<command>
+#
+#   tier  fast = every push;  main = additionally on pushes to refs/heads/main.
+#   when  glob matched against the changed path, so a step can be conditional
+#         (the browser-E2E coverage check only fires when apps/web/scripts/**
+#         changed — that is the file T1164 touched).
+#   cmd   `-` = "declared: no further step in this tier".  Written down on
+#         purpose, so a deliberate no-op is distinguishable from "nobody thought
+#         about this member" (which is what the ungated rule below blocks).
+#
+# Members with no line fall back to member_default_checks().  Every line below
+# names its ci.yml step; keep it that way when you add one.
+#
+# Which tier a step belongs in is a measured decision, not taste (T1166 report):
+#   static half (typecheck / build / lint / coverage / cargo check) -> fast tier,
+#     it is 1-24 s per member;
+#   a suite under ~15 s -> fast tier too (creative 4 s, game-runtime 4 s,
+#     nini-sdk-ts 15 s are cheap enough to run on every push);
+#   a suite over ~60 s -> main tier (apps/web 232 s, nini-client-data 74 s,
+#     apps/mobile 68 s).  On a branch push those are *named* as not run.
+member_checks_table() {
+  cat <<'TABLE'
+apps/web|fast|apps/web/scripts/*|cd apps/web && node scripts/lib/e2e-suite.mjs --check-coverage
+apps/web|fast|*|pnpm -C apps/web build
+apps/mobile|fast|*|pnpm -C apps/mobile exec tsc --noEmit
+apps/desktop|fast|*|cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+apps/desktop|main|*|-
+packages/nini-sdk-ts|fast|*|pnpm -C packages/nini-sdk-ts build
+packages/nini-client-data|fast|*|pnpm -C packages/nini-client-data exec tsc --noEmit
+packages/nini-creative|fast|*|node scripts/test-all.mjs --filter packages/nini-creative
+packages/nini-game-runtime|fast|*|node scripts/test-all.mjs --filter packages/nini-game-runtime
+packages/nini-sdk-ts|fast|*|node scripts/test-all.mjs --filter packages/nini-sdk-ts
+TABLE
+}
+
+# Defaults for the members that need no special line.
+#   py    -> its own pytest suite, fast tier (the pre-T1166 behaviour).
+#         (ci.yml `python` job: `uv run pytest -q`; package-level here.)
+#   js    -> its own `test` script via scripts/test-all.mjs, main tier.  That is
+#            exactly ci.yml's `web` job "Test (web + mobile + TS SDK)" step,
+#            which is `pnpm test` -> `node scripts/test-all.mjs`.  It is the main
+#            tier because it is the expensive half: measured 232 s for apps/web
+#            alone, and the fast tier already runs the type check + build + lint
+#            of the same tree (T1166 report).
+#   cargo -> `cargo test`, fast tier (ci.yml `desktop` job, nini-client-db step).
+member_default_checks() { # member_default_checks <member> <tier>
+  case "$(member_kind "$1")" in
+    py)    [ "$2" = fast ] && echo "uv run pytest -q $1" ;;
+    js)    [ "$2" = main ] && echo "node scripts/test-all.mjs --filter $1" ;;
+    cargo) [ "$2" = fast ] && echo "cargo test --locked --manifest-path $1/Cargo.toml" ;;
+  esac
+  return 0
+}
+
+# What to run for one member at one tier: the table lines for that (member,
+# tier), or the default when the table says nothing about that pair.
+member_checks() { # member_checks <member> <tier> <changed files, newline separated>
+  local m=$1 tier=$2 files=$3 lm lt lw lc f hit declared=0
+  local out=""
+  while IFS='|' read -r lm lt lw lc; do
+    [ -n "$lm" ] || continue
+    [ "$lm" = "$m" ] || continue
+    [ "$lt" = "$tier" ] || continue
+    declared=1
+    [ "$lc" = "-" ] && continue
+    hit=0
+    while IFS= read -r f; do
+      case "$f" in "$m"/*) ;; *) continue ;; esac
+      case "$f" in $lw) hit=1; break ;; esac
+    done <<EOF
+$files
+EOF
+    [ $hit -eq 1 ] && out="$out$lc
+"
+  done <<TABLE
+$(member_checks_table)
+TABLE
+  if [ $declared -eq 0 ]; then
+    out=$(member_default_checks "$m" "$tier")
+  fi
+  [ -n "$out" ] && printf '%s' "$out"
+  return 0
+}
+
+# ci.yml's ESLint step lints exactly these two trees, in one command
+# (`pnpm exec eslint apps/web packages/nini-sdk-ts`).  It is a *scope*, not a
+# member, so it is declared once and run at most once per push.  This is the
+# check whose absence let T1118/T1164's `no-regex-spaces` reach main: apps/web's
+# `npm test` is `tsc --noEmit` + node assertions and contains no ESLint at all.
+ESLINT_SCOPES="apps/web packages/nini-sdk-ts"
+eslint_scope_for_path() { # path -> matching eslint scope, or ""
+  local p=$1 s
+  for s in $ESLINT_SCOPES; do
+    case "$p" in "$s"/*|"$s") echo "$s"; return 0 ;; esac
+  done
+  return 1
 }
 
 base_ref() {
@@ -142,6 +284,82 @@ affected_members() {
 }
 
 # ---------------------------------------------------------------------------
+# paths outside every member  (T1166, option C)
+# ---------------------------------------------------------------------------
+# Before this, "no workspace member owns this path" was the *PASS* path: the
+# `if [ ${#affected[@]} -eq 0 ]` branch printed `skipped (no affected package)`
+# and the run ended green.  Every changed path now gets one of three verdicts
+# and all three are printed by the run:
+#
+#   gated    something real runs for it (the commands below)
+#   exempt   declared here with a reason; nothing to run, and the run says so
+#   ungated  neither -> the gate prints them and exits 2
+#
+# Exit 2 for an ungated path is the same rule the script already applies to
+# `uv` missing: "I could not check this" must never print as "checked, fine".
+# The escape hatch is the normal one (`NINI_GATE_SKIP=1`, logged) — deliberately
+# not a silent pass.
+#
+# Commands are per changed file (`$1` is the path), shell-quoted by the caller.
+# A command of `-` means "already covered by a repo-wide step" and costs nothing.
+repo_checks_for_path() { # repo_checks_for_path <path> <tier> -> 0 gated | 1 unknown
+  local p=$1 tier=$2
+  case "$p" in
+    # --- prose: no build or test surface, and no linter reads them ----------
+    *.md|docs/*)              echo "exempt:prose — no build or test surface"; return 0 ;;
+
+    # --- real, cheap checks that need nothing but this file -----------------
+    *.py)                     echo "-"; return 0 ;;   # step 2: ruff, repo-wide
+    *.mjs|*.js|*.cjs)         echo "node --check $p"; return 0 ;;
+    *.sh|*.bash|.githooks/*)  echo "bash -n $p"; return 0 ;;
+    *.yml|*.yaml)             echo "uv run python -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' $p"; return 0 ;;
+    *.toml)                   echo "uv run python -c 'import sys,tomllib; tomllib.load(open(sys.argv[1],\"rb\"))' $p"; return 0 ;;
+    uv.lock)                  echo "uv lock --check"; return 0 ;;
+
+    # --- root JS dependency files: they can break every JS member -----------
+    package.json|pnpm-lock.yaml|pnpm-workspace.yaml)
+      if [ "$tier" = main ]; then
+        echo "node scripts/test-all.mjs"          # ci.yml web job: `pnpm test`
+      else
+        echo "pnpm exec eslint $ESLINT_SCOPES"
+        echo "pnpm -C apps/web build"
+        echo "pnpm -C packages/nini-sdk-ts build"
+      fi
+      return 0 ;;
+
+    # --- JS/TS tooling config: only a real consumer can validate it ---------
+    eslint.config.mjs|*.eslintrc.*) echo "pnpm exec eslint $ESLINT_SCOPES"; return 0 ;;
+    tsconfig.base.json)             echo "pnpm -C apps/web build"; return 0 ;;
+
+    # --- declared exemptions (reason printed on every run that hits one) ----
+    # Not "we are sure this is fine": it is "this tree has no check anywhere,
+    # locally or in ci.yml, and pretending otherwise would be the lie".
+    LICENSE|Makefile|.env.example|.editorconfig|.prettierignore|.prettierrc.json|.python-version|.gitignore|.dockerignore|.npmrc)
+      echo "exempt:no local check exists and ci.yml has no step for it"; return 0 ;;
+    examples/*|fixtures/*)
+      echo "exempt:demo/fixture trees — ci.yml builds and tests none of them"; return 0 ;;
+    deploy/*|packaging/*)
+      echo "exempt:deploy/packaging — hadolint/nginx absent locally, no ci.yml step"; return 0 ;;
+  esac
+  return 1
+}
+
+# Split the verdict for one path: prints "gated:<cmds>", "exempt:<reason>" or
+# "ungated".  Kept separate from repo_checks_for_path so the caller can count
+# and print the three groups without re-parsing commands.
+classify_path() { # classify_path <path> <tier>
+  local p=$1 tier=$2 r
+  if r=$(repo_checks_for_path "$p" "$tier"); then
+    case "$r" in
+      exempt:*) echo "exempt:${r#exempt:}" ;;
+      *)        printf 'gated:%s\n' "$r" ;;
+    esac
+    return 0
+  fi
+  echo "ungated"
+}
+
+# ---------------------------------------------------------------------------
 # --covers <sha>
 # ---------------------------------------------------------------------------
 # "Has the whole-repo suite passed on this commit, or on an ancestor of it?"
@@ -172,7 +390,7 @@ run_covers() {
 # ---------------------------------------------------------------------------
 # --fast
 # ---------------------------------------------------------------------------
-FAST_SHA=""; FAST_REMOTE=""; FAST_SOURCE=${NINI_GATE_SOURCE:-cli}
+FAST_SHA=""; FAST_REMOTE=""; FAST_SOURCE=${NINI_GATE_SOURCE:-cli}; FAST_ESCALATE=0
 run_fast() {
   local sha=${FAST_SHA:-HEAD}
   sha=$(git rev-parse --verify "$sha" 2>/dev/null) || {
@@ -180,69 +398,250 @@ run_fast() {
     exit 2
   }
   local start=$SECONDS rc=0 failed=()
+  local tier=branch
+  [ "$FAST_ESCALATE" = 1 ] && tier=main
+  local changed; changed=$(changed_files "$sha")
   local -a affected=()
   affected=($(affected_members "$sha"))
-  local changed; changed=$(changed_files "$sha")
 
   command -v uv >/dev/null || { echo "gate:fast  uv not on PATH — cannot check" >&2; exit 2; }
 
-  echo "gate:fast  sha=$sha  branch=$(current_branch)"
+  # ---- classify every changed path -----------------------------------------
+  # Member paths are gated by their member.  Everything else needs a repo-level
+  # verdict, and an unclassifiable path is a *failure to check*, not a pass.
+  local -a repo_cmds=() exempt_paths=() ungated_paths=() notes=() deleted_paths=()
+  local f r line
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ -n "$(member_for_path "$f")" ] && continue
+    # A deletion leaves no file to check; say so instead of blocking forever.
+    # (The member that *used* the file still gets its own steps above.)
+    if [ ! -e "$f" ]; then deleted_paths+=("$f"); continue; fi
+    if r=$(repo_checks_for_path "$f" "$tier"); then
+      case "$r" in
+        exempt:*) exempt_paths+=("$f  (${r#exempt:})") ;;
+        -)        notes+=("$f  (covered by a repo-wide step)") ;;
+        *)
+          while IFS= read -r line; do
+            case "$line" in ''|-|exempt:*) continue ;; esac
+            repo_cmds+=("$line")
+          done <<EOF
+$r
+EOF
+          ;;
+      esac
+    else
+      ungated_paths+=("$f")
+    fi
+  done <<EOF
+$changed
+EOF
+
+  # ---- what each affected member has to run --------------------------------
+  local -a member_cmds=() escalated=()
+  local m mc kind
+  for m in ${affected[@]+"${affected[@]}"}; do
+    kind=$(member_kind "$m")
+    mc=$(member_checks "$m" fast "$changed")
+    if [ "$kind" = py ]; then
+      # step 3 runs every affected py member in one pytest invocation; drop the
+      # per-member duplicate so the suite is not collected twice.
+      mc=$(printf '%s\n' "$mc" | grep -Fxv "uv run pytest -q $m" || true)
+    fi
+    while IFS= read -r line; do
+      [ -n "$line" ] && [ "$line" != "-" ] && member_cmds+=("$line")
+    done <<EOF
+$mc
+EOF
+    mc=$(member_checks "$m" main "$changed")
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      [ "$line" = "-" ] && continue
+      if [ "$tier" = main ]; then member_cmds+=("$line"); else escalated+=("$m: $line"); fi
+    done <<EOF
+$mc
+EOF
+  done
+
+  # ci.yml lints exactly two trees in one command; run it once when either moved.
+  local eslint_hit=0 scope
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if scope=$(eslint_scope_for_path "$f"); then eslint_hit=1; fi
+  done <<EOF
+$changed
+EOF
+  [ $eslint_hit -eq 1 ] && member_cmds+=("pnpm exec eslint $ESLINT_SCOPES")
+
+  # Two paths can ask for the same command (apps/web + eslint.config.mjs both
+  # want the ESLint step); run each command once, keeping the first order.
+  local -a d=()
+  if [ ${#member_cmds[@]} -gt 0 ]; then
+    while IFS= read -r line; do d+=("$line"); done <<EOF
+$(printf '%s\n' "${member_cmds[@]}" | awk '!seen[$0]++')
+EOF
+    member_cmds=("${d[@]}")
+  fi
+  d=()
+  if [ ${#repo_cmds[@]} -gt 0 ]; then
+    while IFS= read -r line; do d+=("$line"); done <<EOF
+$(printf '%s\n' "${repo_cmds[@]}" | awk '!seen[$0]++')
+EOF
+    repo_cmds=("${d[@]}")
+  fi
+
+  # The "main-tier, NOT run" list must not name a step that just ran in the fast
+  # tier (nini-sdk-ts runs its suite in both tiers; saying "not run" would be the
+  # exact kind of lie this gate exists to prevent).
+  if [ ${#escalated[@]} -gt 0 ]; then
+    local -a esc=() x skip
+    for line in "${escalated[@]}"; do
+      skip=0
+      for x in ${member_cmds[@]+"${member_cmds[@]}"}; do
+        [ "$x" = "${line#*: }" ] && skip=1 && break
+      done
+      [ $skip -eq 0 ] && esc+=("$line")
+    done
+    escalated=(${esc[@]+"${esc[@]}"})
+  fi
+
+  # ---- tool guards: a missing toolchain is exit 2, never a silent pass -----
+  local c
+  for c in ${member_cmds[@]+"${member_cmds[@]}"} ${repo_cmds[@]+"${repo_cmds[@]}"}; do
+    case "$c" in
+      pnpm*|node*|*scripts/test-all.mjs*)
+        command -v node >/dev/null || { echo "gate:fast  node not on PATH but a JS step is due — cannot check" >&2; exit 2; }
+        case "$c" in pnpm*) command -v pnpm >/dev/null || { echo "gate:fast  pnpm not on PATH but a JS step is due — cannot check" >&2; exit 2; } ;; esac
+        # No node_modules -> pnpm cannot run anything.  That is "could not
+        # check" (2), not "checked and it is red" (1): the tree is not installed.
+        [ -d "$REPO_ROOT/node_modules" ] || {
+          echo "gate:fast  node_modules missing but a JS step is due — run: pnpm install" >&2
+          echo "gate:fast  refusing to report a build/lint result for an uninstalled tree." >&2
+          exit 2
+        } ;;
+      cargo*) command -v cargo >/dev/null || { echo "gate:fast  cargo not on PATH but a Rust step is due — cannot check" >&2; exit 2; } ;;
+    esac
+  done
+
+  # ---- say what this run is going to do ------------------------------------
+  echo "gate:fast  sha=$sha  branch=$(current_branch)  tier=$tier$([ "$tier" = main ] && echo ' (push to main: fast + main steps)' || echo ' (fast steps; main steps wait for a push to main)')"
   echo "gate:fast  changed files: $(echo "$changed" | grep -c . || true)"
   if [ ${#affected[@]} -eq 0 ]; then
-    echo "gate:fast  affected packages: none (no Python package file touched)"
+    echo "gate:fast  affected members: none"
   else
-    echo "gate:fast  affected packages: ${affected[*]}"
+    echo "gate:fast  affected members: ${affected[*]}"
+  fi
+  local ncmds=$(( ${#member_cmds[@]} + ${#repo_cmds[@]} ))
+  echo "gate:fast  plan: ${ncmds} check(s) — ${#member_cmds[@]} from members, ${#repo_cmds[@]} repo-level"
+  [ ${#exempt_paths[@]} -gt 0 ] && printf 'gate:fast  exempt: %s\n' "${exempt_paths[@]}"
+  [ ${#deleted_paths[@]} -gt 0 ] && printf 'gate:fast  deleted (no file left to check): %s\n' "${deleted_paths[@]}"
+  [ ${#notes[@]} -gt 0 ] && printf 'gate:fast  covered by a repo-wide step: %s\n' "${notes[@]}"
+  [ ${#escalated[@]} -gt 0 ] && printf 'gate:fast  main-tier (NOT run for a branch push): %s\n' "${escalated[@]}"
+
+  # ---- ungated paths block, before any slow work ---------------------------
+  if [ ${#ungated_paths[@]} -gt 0 ]; then
+    echo "gate:fast  ─────────────────────────────────────────────────────────" >&2
+    echo "gate:fast  UNGATED: ${#ungated_paths[@]} changed path(s) have no check at all:" >&2
+    printf 'gate:fast    %s\n' "${ungated_paths[@]}" >&2
+    echo "gate:fast  No member owns them and repo_checks_for_path() has no rule." >&2
+    echo "gate:fast  Give the path a real check (a member, or a rule in" >&2
+    echo "gate:fast  scripts/gate.sh) — or record an exemption there with a reason." >&2
+    echo "gate:fast  'nothing checked it' is not 'it passed' (T1166)." >&2
+    echo "gate:fast  ─────────────────────────────────────────────────────────" >&2
+    ledger fast-ungated "$sha" "dur=$((SECONDS - start))s" "ungated=${ungated_paths[*]}" \
+      "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}"
+    return 2
   fi
 
   # 1. schema freshness.  Always, not only for protocol changes: a stale
   #    *_data.json is produced by editing a model, but the file that goes stale
   #    can sit in a package the author never opened (T1109).
-  echo "gate:fast  [1/3] export_schema --check"
+  echo "gate:fast  [1/5] export_schema --check"
   if ! out=$(uv run python packages/nini-protocol/scripts/export_schema.py --check 2>&1); then
     echo "$out" | tail -20
     failed+=("schema")
     rc=1
   else
-    echo "gate:fast  [1/3] schema ok"
+    echo "gate:fast  [1/5] schema ok"
   fi
 
   # 2. ruff.  Both halves: `check` for lint, `format --check` for the
   #    formatting nit that kept main red four times in a row (ci.yml header).
-  echo "gate:fast  [2/3] ruff check + ruff format --check"
+  echo "gate:fast  [2/5] ruff check + ruff format --check"
   if ! out=$(uv run ruff check . 2>&1); then
     echo "$out" | tail -20; failed+=("ruff-check"); rc=1
   fi
   if ! out=$(uv run ruff format --check . 2>&1); then
     echo "$out" | tail -20; failed+=("ruff-format"); rc=1
   fi
-  [ $rc -eq 0 ] && echo "gate:fast  [2/3] ruff ok"
+  [ $rc -eq 0 ] && echo "gate:fast  [2/5] ruff ok"
 
-  # 3. the touched packages' own suites.  Package level, NOT whole repo: the
-  #    full suite is ~10 min and does not belong between a developer and
-  #    `git push` (docs/DEV-GATE.md, "why not the full suite here").
-  echo "gate:fast  [3/3] pytest on affected packages"
-  if [ ${#affected[@]} -eq 0 ]; then
-    echo "gate:fast  [3/3] skipped (no affected package)"
+  # 3. the touched Python members' own suites, in one invocation.  Member level,
+  #    NOT whole repo: the full suite is ~10 min and does not belong between a
+  #    developer and `git push` (docs/DEV-GATE.md, "why not the full suite here").
+  local -a py_affected=()
+  for m in ${affected[@]+"${affected[@]}"}; do
+    [ "$(member_kind "$m")" = py ] && py_affected+=("$m")
+  done
+  echo "gate:fast  [3/5] pytest on affected Python members"
+  if [ ${#py_affected[@]} -eq 0 ]; then
+    echo "gate:fast  [3/5] skipped (no Python member touched)"
   else
-    if ! out=$(uv run pytest -q "${affected[@]}" 2>&1); then
-      echo "$out" | tail -30; failed+=("pytest:${affected[*]}"); rc=1
+    if ! out=$(uv run pytest -q "${py_affected[@]}" 2>&1); then
+      echo "$out" | tail -30; failed+=("pytest:${py_affected[*]}"); rc=1
     else
       echo "$out" | tail -3
     fi
   fi
 
+  # 4. the non-Python members' steps, copied from the ci.yml job that covers
+  #    them (see member_checks_table).  This is the half T1166 was missing: for
+  #    apps/web it is the build + the browser-e2e coverage check + ESLint.
+  echo "gate:fast  [4/5] member steps (non-Python)"
+  if [ ${#member_cmds[@]} -eq 0 ]; then
+    echo "gate:fast  [4/5] nothing due"
+  else
+    for c in "${member_cmds[@]}"; do
+      echo "gate:fast    \$ $c"
+      if ! out=$(bash -c "$c" 2>&1); then
+        echo "$out" | tail -30; failed+=("$c"); rc=1
+      else
+        [ -n "$out" ] && echo "$out" | tail -3
+      fi
+    done
+    echo "gate:fast  [4/5] member steps done"
+  fi
+
+  # 5. repo-level paths outside every member (T1166 option C).  Before this,
+  #    `scripts/*.mjs`, `.githooks/*`, root lockfiles and `eslint.config.mjs`
+  #    were "no affected package" → PASS.
+  echo "gate:fast  [5/5] repo-level paths"
+  if [ ${#repo_cmds[@]} -eq 0 ]; then
+    echo "gate:fast  [5/5] nothing due"
+  else
+    for c in "${repo_cmds[@]}"; do
+      echo "gate:fast    \$ $c"
+      if ! out=$(bash -c "$c" 2>&1); then
+        echo "$out" | tail -30; failed+=("$c"); rc=1
+      else
+        [ -n "$out" ] && echo "$out" | tail -2
+      fi
+    done
+    echo "gate:fast  [5/5] repo-level steps done"
+  fi
+
   local dur=$((SECONDS - start))
   if [ $rc -eq 0 ]; then
-    ledger fast-pass "$sha" "dur=${dur}s" "affected=${affected[*]:-none}" \
-      "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}"
+    ledger fast-pass "$sha" "dur=${dur}s" "tier=$tier" "affected=${affected[*]:-none}" \
+      "checks=$ncmds" "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}"
   else
-    ledger fast-fail "$sha" "dur=${dur}s" "failed=${failed[*]}" \
+    ledger fast-fail "$sha" "dur=${dur}s" "tier=$tier" "failed=${failed[*]}" \
       "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}"
     echo "gate:fast  FAILED in ${dur}s: ${failed[*]:-unknown}" >&2
     echo "gate:fast  nothing was pushed.  Fix, or (deliberately) run scripts/gate.sh --full." >&2
     return 1
   fi
-  echo "gate:fast  PASS in ${dur}s"
+  echo "gate:fast  PASS in ${dur}s  (${ncmds} check(s), tier=$tier)"
   full_gate_note
   return 0
 }
@@ -470,6 +869,13 @@ while [ $# -gt 0 ]; do
     --remote=*) FAST_REMOTE=${1#*=} ;;
     --source) FAST_SOURCE=${2:-}; shift ;;
     --source=*) FAST_SOURCE=${1#*=} ;;
+    # --escalate: "this push targets refs/heads/main", so the slow per-member
+    # suites (tier `main` in member_checks_table) are due as well.  The hook
+    # passes it for refs/heads/main, next to the --covers call that already
+    # keys on the same boundary.  Without it a branch push only runs the fast
+    # tier, and says so, every time.
+    --escalate|--tier=main) FAST_ESCALATE=1 ;;
+    --tier) [ "${2:-}" = main ] && FAST_ESCALATE=1; shift ;;
     -h|--help) cmd=--help ;;
     *) positional+=("$1") ;;
   esac
@@ -488,8 +894,9 @@ case "$cmd" in
     sha=${positional[0]:-HEAD}
     echo "changed files (vs $(base_ref || echo '<no base>')):
 $(changed_files "$sha")"
-    echo "affected: $(affected_members "$sha" | tr '\n' ' ')" ;;
+    echo "affected members: $(affected_members "$sha" | tr '\n' ' ')" ;;
   --help|*)
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    # Every line of the header block, however long it grows.
+    awk 'NR>1 { if (/^#/) { sub(/^# ?/, ""); print; next } else exit }' "$0"
     ;;
 esac

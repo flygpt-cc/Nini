@@ -12,7 +12,7 @@ apply to a direct push, so CI cannot be the gate).
 
 ```bash
 scripts/gate.sh --install     # once per clone: core.hooksPath=.githooks
-git push                      # pre-push runs scripts/gate.sh --fast (3 s - 4:30, package-dependent)
+git push                      # pre-push runs scripts/gate.sh --fast (3 s - 4:30, member-dependent)
 scripts/gate.sh --full        # the ~13:45 whole-repo suite — run before pushing to main
 scripts/gate.sh --status      # what has actually been gated, and what has not
 ```
@@ -20,7 +20,17 @@ scripts/gate.sh --status      # what has actually been gated, and what has not
 * **Never** `git push --no-verify` to skip the fast gate as a convenience. If you
   must skip, use `NINI_GATE_SKIP=1 git push` — it is recorded in
   `~/.local/share/nini/hook-skips.log` like `--no-verify` will be by `--status`.
-* The fast gate is package-level. `packages/nini-protocol` changes are depended
+* The fast gate is member-level, and a member is any `apps/*` / `packages/*` with
+  a `pyproject.toml`, `package.json` or `Cargo.toml` — Python, TS and Rust alike
+  (T1166: it used to be Python-only, so every `apps/web/**` push printed
+  `affected packages: none` and passed in 1 s). A push to `refs/heads/main` also
+  runs each affected member's own suite (`--escalate`); a branch push prints the
+  suite it did not run.
+* **A changed path the gate has no rule for is exit 2, not PASS.** If you add a
+  top-level directory or file that no member owns, either give it a real check or
+  record an exemption with a reason in `scripts/gate.sh`. "Nothing checked it"
+  must not look like "it passed".
+* The fast gate is member-level. `packages/nini-protocol` changes are depended
   on by nearly every other package, so the fast gate runs the protocol suite and
   `export_schema.py --check`, **not** the dependents' suites. The whole-repo run
   is what covers those; that is why `--full` exists and why it is not optional
@@ -36,7 +46,9 @@ scripts/gate.sh --status      # what has actually been gated, and what has not
   `e2e-suite.mjs --tier pr` when `apps/web/scripts/**` changes. `apps/web`'s
   `npm test` contains no ESLint at all, so "npm test is green" is not a lint
   result: T1118 landed a `no-regex-spaces` error on `main` that way, `npm test`
-  was 1298 pass / 0 fail, and the `web` job went red (T1164).
+  was 1298 pass / 0 fail, and the `web` job went red (T1164). Those per-member
+  steps now live in `member_checks_table` in `scripts/gate.sh` — add a line
+  there rather than running them by hand.
 
 ## Schema changes
 

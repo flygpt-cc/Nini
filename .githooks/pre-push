@@ -4,9 +4,15 @@
 # Installed by `scripts/gate.sh --install` (sets core.hooksPath=.githooks).
 # Deliberately NOT the whole-repo pytest: that run is ~10 min on a developer
 # machine (measured — docs/DEV-GATE.md) and a hook nobody waits for is a hook
-# everybody skips.  This one runs `scripts/gate.sh --fast` (affected packages +
+# everybody skips.  This one runs `scripts/gate.sh --fast` (affected members +
 # protocol schema --check + ruff, ~10-40 s) and then prints, every single time,
 # how stale the last whole-repo green is and the command to refresh it.
+#
+# Two tiers (T1166): every push gets the fast tier; a push to refs/heads/main
+# also gets `--escalate`, which adds each affected member's own suite (for
+# apps/web: `node scripts/test-all.mjs --filter apps/web`, 232 s).  That is the
+# boundary where red becomes history, and it is the same ref check that already
+# gates `--covers` below.
 #
 # It fails closed (exit 1) when the fast gate says no, and exit 2 when the gate
 # itself could not run — "I could not check" is never reported as "checked, fine".
@@ -76,7 +82,17 @@ for rec in ${refs[@]+"${refs[@]}"}; do
     continue
   fi
   echo "pre-push: gating $(git rev-parse --short "$local_sha") → $remote_name ($remote_ref)" >&2
-  NINI_GATE_SOURCE=hook "$repo_root/scripts/gate.sh" --fast --sha "$local_sha" --remote "$remote_name" </dev/null
+  # A push to refs/heads/main is the boundary where red becomes history, so it
+  # takes the escalated tier as well: the slow per-member suites (for apps/web
+  # that is `node scripts/test-all.mjs --filter apps/web`, 232 s) are due on
+  # this push and only on this push.  Feature branches stay at the fast tier,
+  # and `--fast` prints every main-tier step it did not run (T1166).
+  escalate=""
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master) escalate="--escalate" ;;
+  esac
+  # shellcheck disable=SC2086 # $escalate is empty or one word on purpose
+  NINI_GATE_SOURCE=hook "$repo_root/scripts/gate.sh" --fast $escalate --sha "$local_sha" --remote "$remote_name" </dev/null
   status=$?
   reason=""
   if [ $status -eq 2 ]; then
