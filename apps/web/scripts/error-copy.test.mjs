@@ -17,8 +17,13 @@ const build = await compileForNode(
   [path.join(webDir, 'src/lib/errorCopy.ts'), path.join(webDir, 'src/lib/i18n.ts')],
   'nini-errcopy-',
 );
-const { connectErrorCopy, promptBusyCopy, imageUnsupportedCopy } =
-  await build.load('lib/errorCopy.js');
+const {
+  connectErrorCopy,
+  promptBusyCopy,
+  imageUnsupportedCopy,
+  capabilityDeniedCopy,
+  permissionDeniedFromError,
+} = await build.load('lib/errorCopy.js');
 const { setLang, t } = await build.load('lib/i18n.js');
 
 test.after(() => build.cleanup());
@@ -193,4 +198,104 @@ test('the image copy switches language with the console', () => {
     imageUnsupportedCopy({ message: DEEPSEEK_400 }).body,
     '当前模型不支持图片输入。请切换到视觉模型（如 GLM-4.6V、Qwen-VL、GPT-4o、Claude、Gemini），或移除图片后重发。',
   );
+});
+
+// ---------------------------------------------------------------------------
+// T1217 — contract §43 capability refusals (`agent_tools_denied` + any 403
+// that names a `capability`) must name the permission, not a generic error.
+// ---------------------------------------------------------------------------
+test('agent_tools_denied → the specific sentence plus the agents.tools guidance', () => {
+  setLang('zh');
+  const copy = capabilityDeniedCopy({
+    code: 'agent_tools_denied',
+    status: 403,
+    body: {
+      code: 'agent_tools_denied',
+      capability: 'agents.tools',
+      reason: 'deny',
+      message: '访客默认不能驱动会执行主机工具的 agent，请主机在访客权限里开启',
+    },
+  });
+  assert.ok(copy);
+  assert.equal(copy.capability, 'agents.tools');
+  assert.equal(copy.title, t('error.agentToolsDenied.title'));
+  assert.match(copy.title, /没有允许你驱动会执行工具的会话/);
+  assert.match(copy.body, /agents\.tools/, 'the guidance names the capability bit');
+});
+
+test('any 403 with a capability renders 「缺少权限：<capability>」 (B is generic)', () => {
+  setLang('zh');
+  for (const capability of ['sessions.prompt', 'sessions.create', 'files.write', 'a.brand_new_bit']) {
+    const copy = capabilityDeniedCopy({
+      code: 'guest_forbidden',
+      status: 403,
+      body: { code: 'guest_forbidden', capability, reason: 'deny' },
+    });
+    assert.ok(copy, capability);
+    assert.equal(copy.capability, capability);
+    assert.equal(copy.title, `缺少权限：${capability}`);
+    assert.equal(copy.body, t('error.capabilityDenied.body'));
+  }
+  // Even an unknown `code` on a 403 is covered by the capability field alone.
+  const future = capabilityDeniedCopy({
+    code: 'future_gate_denied',
+    status: 403,
+    capability: 'files.write',
+  });
+  assert.ok(future);
+  assert.equal(future.title, '缺少权限：files.write');
+});
+
+test('a 403 without a capability, and a non-403 capability, are not misclassified', () => {
+  assert.equal(capabilityDeniedCopy({ code: 'guest_forbidden', status: 403 }), null);
+  assert.equal(
+    capabilityDeniedCopy({ code: 'guest_forbidden', status: 403, body: { reason: 'deny' } }),
+    null,
+  );
+  assert.equal(
+    capabilityDeniedCopy({ code: 'ok', status: 200, capability: 'agents.tools' }),
+    null,
+  );
+  assert.equal(capabilityDeniedCopy({ code: 'session_busy', status: 409 }), null);
+});
+
+test('the classifier reads a thrown NiniApiError shape end to end', () => {
+  setLang('zh');
+  const thrown = Object.assign(new Error('403 Forbidden'), {
+    status: 403,
+    code: 'guest_forbidden',
+    body: { code: 'guest_forbidden', capability: 'sessions.prompt', reason: 'deny' },
+  });
+  const copy = permissionDeniedFromError(thrown);
+  assert.ok(copy);
+  assert.equal(copy.title, '缺少权限：sessions.prompt');
+  assert.equal(permissionDeniedFromError(new Error('boom')), null);
+  assert.equal(permissionDeniedFromError(null), null);
+
+  const agent = permissionDeniedFromError({
+    status: 403,
+    code: 'agent_tools_denied',
+    body: { capability: 'agents.tools' },
+  });
+  assert.ok(agent);
+  assert.equal(agent.title, t('error.agentToolsDenied.title'));
+});
+
+test('the capability copy switches language too (no hardcoded Chinese)', () => {
+  setLang('en');
+  const agent = capabilityDeniedCopy({
+    code: 'agent_tools_denied',
+    status: 403,
+    body: { capability: 'agents.tools' },
+  });
+  assert.equal(agent.title, 'This machine does not let you drive a session that runs host tools');
+  assert.equal(agent.body, 'Ask the host to enable agents.tools in guest permissions');
+  const generic = capabilityDeniedCopy({
+    code: 'guest_forbidden',
+    status: 403,
+    body: { capability: 'sessions.prompt' },
+  });
+  assert.equal(generic.title, 'Missing permission: sessions.prompt');
+  assert.equal(generic.body, "This action needs the host's permission");
+  setLang('zh');
 });

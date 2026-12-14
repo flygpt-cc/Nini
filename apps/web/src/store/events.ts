@@ -27,7 +27,7 @@ import {
 } from '../lib/consoleLog';
 import { appendCheckpoint, type CheckpointEntry, type CheckpointPause } from '../lib/checkpoint';
 import { parseCompaction, preserveCompaction } from '../lib/compact';
-import { imageUnsupportedCopy } from '../lib/errorCopy';
+import { capabilityDeniedCopy, imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
 import {
@@ -1681,6 +1681,7 @@ export function applyEvent(
     case 'error': {
       const code = str(data.code);
       const message = str(data.message, '未知错误');
+      const capability = str(data.capability);
       // A failed turn used to read `http_503: 503: {...}` with no clue which
       // provider/model produced it. The engine now sends both; show them.
       const provider = str(data.provider_id);
@@ -1704,6 +1705,23 @@ export function applyEvent(
               pendingTurn: { ...(state.pendingTurn ?? {}), [sessionId]: false },
             };
       if (code !== 'aborted') {
+        // T1217: a §43 capability refusal frame (`{"type":"error","code":
+        // "agent_tools_denied","capability":"agents.tools"}` or any future
+        // `guest_forbidden` with a `capability`) names the missing permission;
+        // it has no `message` on the wire, so the default 「未知错误」 would
+        // swallow the refusal.
+        const denied = capabilityDeniedCopy({
+          code,
+          capability,
+          status: 403,
+          body: data,
+        });
+        if (denied) {
+          return {
+            ...ended,
+            ...withToast(state, 'error', `${denied.title} · ${denied.body}`),
+          };
+        }
         const detail = str(data.detail);
         const image = imageUnsupportedCopy({
           code,

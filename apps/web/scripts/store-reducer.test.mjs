@@ -594,3 +594,28 @@ test('a failed turn keeps its error so the row is not silently empty', () => {
   assert.equal(data.model, 'deepseek-flash');
   assert.equal(state.messageById[MESSAGE]?.status, 'completed');
 });
+
+/* -------------------------------------------------------------------------
+ * T1217 — a WS error frame carrying `capability` names the permission
+ * ---------------------------------------------------------------------- */
+
+test('a §43 WS error frame names the capability instead of 「未知错误」', () => {
+  const { state } = apply(emptyState(), [
+    envelope(1, 'error', { code: 'agent_tools_denied', capability: 'agents.tools' }),
+  ]);
+  const toast = state.toasts.at(-1);
+  assert.equal(toast?.kind, 'error');
+  assert.match(toast?.text ?? '', /没有允许你驱动会执行工具的会话/);
+  assert.match(toast?.text ?? '', /agents\.tools/);
+  assert.doesNotMatch(toast?.text ?? '', /未知错误/);
+});
+
+test('a WS guest_forbidden frame for any other capability names it too (B)', () => {
+  const { state } = apply(emptyState(), [
+    envelope(2, 'error', { code: 'guest_forbidden', capability: 'sessions.prompt' }),
+  ]);
+  const toast = state.toasts.at(-1);
+  assert.equal(toast?.kind, 'error');
+  assert.match(toast?.text ?? '', /缺少权限：sessions\.prompt/);
+  assert.doesNotMatch(toast?.text ?? '', /未知错误/);
+});

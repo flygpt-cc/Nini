@@ -7,6 +7,84 @@ export interface ErrorCopy {
   body: string;
 }
 
+/**
+ * Contract §43 capability refusal: a guest asked for something the host's
+ * policy does not allow, and the service named the missing `capability`.
+ *
+ * T1217 — before this the console only showed the raw server sentence (or a
+ * generic `403 Forbidden` when the refusal carried no `message`), and never
+ * read `capability` at all. Two shapes:
+ *
+ *   - `code === 'agent_tools_denied'` (T1141): a session that executes host
+ *     tools, said in the user's words (A);
+ *   - any other `403` carrying `capability`: 「缺少权限：<capability>」 (B), so
+ *     every future capability bit is covered without a client release.
+ */
+export interface PermissionDeniedCopy extends ErrorCopy {
+  /** The capability bit the host needs to enable (`agents.tools`, …). */
+  capability: string;
+}
+
+export interface PermissionDeniedInput {
+  code?: string;
+  status?: number;
+  capability?: string;
+  body?: unknown;
+}
+
+/**
+ * Classify a §43 capability refusal into copy that names the capability, or
+ * `null` for any other failure so callers keep their existing path.
+ */
+export function capabilityDeniedCopy(input: PermissionDeniedInput): PermissionDeniedCopy | null {
+  const record =
+    input.body && typeof input.body === 'object'
+      ? (input.body as Record<string, unknown>)
+      : ({} as Record<string, unknown>);
+  const capability =
+    typeof input.capability === 'string' && input.capability
+      ? input.capability
+      : typeof record.capability === 'string' && record.capability
+        ? record.capability
+        : '';
+  const code =
+    typeof input.code === 'string' && input.code
+      ? input.code
+      : typeof record.code === 'string' && record.code
+        ? record.code
+        : '';
+  if (code === 'agent_tools_denied') {
+    const named = capability || 'agents.tools';
+    return {
+      capability: named,
+      title: t('error.agentToolsDenied.title'),
+      body: t('error.agentToolsDenied.body', { capability: named }),
+    };
+  }
+  // `capability` only appears on a §43 refusal; when the caller passed a status
+  // it must be the 403 (a 200/500 body never becomes 「缺少权限」).
+  const denied =
+    input.status === undefined || input.status === 403 || code === 'guest_forbidden';
+  if (!denied || !capability) return null;
+  return {
+    capability,
+    title: t('error.capabilityDenied.title', { capability }),
+    body: t('error.capabilityDenied.body', { capability }),
+  };
+}
+
+/** The same classifier for a thrown transport error (`NiniApiError` or shape-only). */
+export function permissionDeniedFromError(error: unknown): PermissionDeniedCopy | null {
+  if (!error || typeof error !== 'object') return null;
+  const record = error as Record<string, unknown>;
+  return capabilityDeniedCopy({
+    code: typeof record.code === 'string' ? record.code : undefined,
+    status: typeof record.status === 'number' ? record.status : undefined,
+    capability: typeof record.capability === 'string' ? record.capability : undefined,
+    body: record.body,
+  });
+}
+
 /** A prompt refused because the previous turn is still running (`409`). */
 export interface BusyPromptCopy extends ErrorCopy {
   /** Whole seconds the previous turn has been running. */

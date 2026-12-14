@@ -127,6 +127,8 @@ export interface ChatState {
     message: string;
     /** T703: raw code / status / path / message, shown only when expanded. */
     detail?: string;
+    /** T1217: contract §43 capability the host would have to enable. */
+    capability?: string;
     ts: string;
     retryable?: boolean;
   } | null;
@@ -252,7 +254,14 @@ export type ChatAction =
   /** §40: `GET /api/questions?session=` merged pending rows (server owns the set). */
   | { type: 'questions-merged'; requests: QuestionRequest[] }
   | { type: 'resync-done' }
-  | { type: 'error'; code: string; message: string; detail?: string; retryable?: boolean }
+  | {
+      type: 'error';
+      code: string;
+      message: string;
+      detail?: string;
+      capability?: string;
+      retryable?: boolean;
+    }
   /** One-line notice (contract §21 system decisions, §28 queue results). */
   | { type: 'notice'; text: string; reason?: string }
   | { type: 'clear-error' }
@@ -841,13 +850,21 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       const failedSession = typeof event.session === 'string' ? event.session : '';
       const pendingTurn = { ...(base.pendingTurn ?? {}) };
       if (failedSession) delete pendingTurn[failedSession];
+      const code = typeof data.code === 'string' ? data.code : 'error';
+      // T1217: a §43 refusal frame carries `capability` and no `message`; keep
+      // both so the banner can name the missing permission instead of 「未知错误」.
+      const capability =
+        typeof data.capability === 'string' && data.capability ? data.capability : undefined;
+      const detailLines = [`code: ${code}`];
+      if (capability) detailLines.push(`capability: ${capability}`);
       return {
         ...base,
         pendingTurn,
         lastError: {
-          code: typeof data.code === 'string' ? data.code : 'error',
+          code,
           message: typeof data.message === 'string' ? data.message : t('mobile.error.unknown'),
-          detail: typeof data.code === 'string' && data.code ? `code: ${data.code}` : undefined,
+          detail: detailLines.join('\n'),
+          ...(capability ? { capability } : {}),
           ts: event.ts,
         },
       };
@@ -1080,6 +1097,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           code: action.code,
           message: action.message,
           ...(action.detail ? { detail: action.detail } : {}),
+          ...(action.capability ? { capability: action.capability } : {}),
           ts: new Date().toISOString(),
           retryable: action.retryable === true,
         },

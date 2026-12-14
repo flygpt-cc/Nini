@@ -369,3 +369,49 @@ test('8. a 202 queued prompt leaves no ghost message row', async () => {
   assert.deepEqual(get().messages[SESSION] ?? [], [], 'the FIFO owns it now, not the transcript');
   assert.equal(get().queues[SESSION]?.length, 1);
 });
+
+/* -------------------------------------------------------------------------
+ * 10. T1217 — a §43 capability 403 names the permission, not `HTTP 403`
+ * ---------------------------------------------------------------------- */
+
+test('10. a 403 capability refusal names the capability (agent_tools_denied)', async () => {
+  const { transport } = scriptedTransport([
+    {
+      error: Object.assign(new Error('visitor denied'), {
+        status: 403,
+        code: 'agent_tools_denied',
+        body: {
+          code: 'agent_tools_denied',
+          capability: 'agents.tools',
+          reason: 'deny',
+          message: '访客默认不能驱动会执行主机工具的 agent，请主机在访客权限里开启',
+        },
+      }),
+    },
+  ]);
+  reset(transport);
+  assert.equal(await get().sendPrompt('drive the session'), 'failed');
+  const toast = get().toasts.at(-1);
+  assert.equal(toast?.kind, 'error');
+  assert.match(toast?.text ?? '', /没有允许你驱动会执行工具的会话/);
+  assert.match(toast?.text ?? '', /agents\.tools/);
+  assert.doesNotMatch(toast?.text ?? '', /HTTP 403/, 'no raw HTTP status in the toast');
+  assert.deepEqual(get().messages[SESSION] ?? [], [], 'the row the server refused is withdrawn');
+});
+
+test('10b. any other 403 carrying capability renders 「缺少权限：<capability>」', async () => {
+  const { transport } = scriptedTransport([
+    {
+      error: Object.assign(new Error('403 Forbidden'), {
+        status: 403,
+        code: 'guest_forbidden',
+        body: { code: 'guest_forbidden', capability: 'sessions.prompt', reason: 'deny' },
+      }),
+    },
+  ]);
+  reset(transport);
+  assert.equal(await get().sendPrompt('hi'), 'failed');
+  const toast = get().toasts.at(-1);
+  assert.match(toast?.text ?? '', /缺少权限：sessions\.prompt/);
+  assert.doesNotMatch(toast?.text ?? '', /HTTP 403/);
+});

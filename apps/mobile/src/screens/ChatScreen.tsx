@@ -1808,6 +1808,7 @@ export function ChatScreen({
             message={state.lastError.message}
             code={state.lastError.code}
             detail={state.lastError.detail}
+            capability={state.lastError.capability}
             retryable={state.lastError.retryable}
             actionLabel={
               state.lastError.code === 'session_busy' ? t('action.abortTurn') : undefined
