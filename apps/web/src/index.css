@@ -7202,6 +7202,23 @@ html.nini-bg *::after {
   flex-shrink: 0;
 }
 
+/* T1284 — Web visitor echo notice (App T826 parity): one quiet rule line above
+ * the composer; same inline gutter as the queue strip / composer card. */
+.chat-echo-notice {
+  flex: none;
+  width: calc(100% - 32px);
+  max-width: 940px;
+  margin: 0 auto 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-soft);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: center;
+}
+
 /* ---------------------------------------------------------------------------
  * Prompt queue strip (contract §28), directly above the composer
  *

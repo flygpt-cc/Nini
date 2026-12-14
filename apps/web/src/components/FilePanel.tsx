@@ -387,6 +387,14 @@ export function FilePanel() {
   const sessionCwd = useStore((state) =>
     state.activeSessionId ? (state.sessions[state.activeSessionId]?.cwd ?? null) : null,
   );
+  // T1284: the panel also needs the row's hidden echo-bucket identity
+  // (`project_id: null` / engine) so it never prints `$NINI_HOME/echo`.
+  const sessionEngine = useStore((state) =>
+    state.activeSessionId ? state.sessions[state.activeSessionId]?.engine : undefined,
+  );
+  const sessionProjectId = useStore((state) =>
+    state.activeSessionId ? state.sessions[state.activeSessionId]?.project_id : undefined,
+  );
   // The server treats this session's cwd as a valid `?root=` even when it sits
   // outside the workspace (an ACP agent can run anywhere), and applies no
   // in-session approval there.
@@ -395,7 +403,10 @@ export function FilePanel() {
   const projects = useStore((state) => state.projects);
   const capabilities = useStore((state) => state.server?.capabilities);
 
-  const location = fileRootFor({ cwd: sessionCwd }, { workspace, projects, capabilities });
+  const location = fileRootFor(
+    { cwd: sessionCwd, engine: sessionEngine, project_id: sessionProjectId },
+    { workspace, projects, capabilities },
+  );
 
   const [nodes, setNodes] = useState<FileNode[] | null>(null);
   const [error, setError] = useState<string | null>(null);

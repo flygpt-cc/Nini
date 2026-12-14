@@ -41,7 +41,7 @@ import {
   capabilityAllowed,
   type PolicyTransport,
 } from '../../../mobile/src/sessions/effective-policy';
-import { isEchoEngine, sessionEngine } from './engine';
+import { isEchoBucketSession } from './echoHide';
 import { t } from './i18n';
 import { projectNameOf } from './sessionGroups';
 
@@ -93,13 +93,21 @@ export function canSelectProject(
  * Otherwise the same `projectNameOf(cwd)` the row always showed.
  */
 export function sessionProjectLabel(
-  session: { cwd?: string | null; engine?: unknown; agent?: unknown; model?: unknown } | undefined,
+  session:
+    | {
+        cwd?: string | null;
+        engine?: unknown;
+        agent?: unknown;
+        model?: unknown;
+        project_id?: unknown;
+      }
+    | undefined,
   capabilities: unknown,
   effective?: unknown,
   transport?: PolicyTransport,
 ): string {
   if (!session || !canSelectProject(capabilities, effective, transport)) return '';
-  if (isEchoEngine(sessionEngine(session))) return '';
+  if (isEchoBucketSession(session)) return '';
   return projectNameOf(session.cwd) ?? '';
 }
 
@@ -589,11 +597,23 @@ export function projectOfSession(
 export function sessionHeaderLocation(input: {
   capabilities: unknown;
   projects: readonly ProjectEntry[] | null | undefined;
-  session: { project_id?: unknown; path?: unknown; cwd?: string | null } | undefined;
+  session:
+    | {
+        project_id?: unknown;
+        path?: unknown;
+        cwd?: string | null;
+        engine?: unknown;
+        agent?: unknown;
+        model?: unknown;
+      }
+    | undefined;
 }): string | null {
   if (!hasProjectsCapability(input.capabilities)) return null;
   const session = input.session;
   if (!session) return null;
+  // T1284: an echo-bucket session (including one rebound to nini) has no
+  // project; never derive a marker from its internal cwd.
+  if (isEchoBucketSession(session)) return null;
   const project = projectOfSession(input.projects, session);
   const name = project?.name || projectNameOf(session.cwd) || '';
   const line = sessionLocationLine({

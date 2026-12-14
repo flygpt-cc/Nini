@@ -30,6 +30,7 @@ import type {
 } from '@nini/sdk-ts';
 
 import { parseTree } from './parse';
+import { isEchoBucketSession } from './echoHide';
 
 /** `GET /api/info.capabilities` 里宣告「`/api/files/*` 接受 ?root=」的位。 */
 export const FILES_ROOTS_CAPABILITY = 'files.roots';
@@ -165,9 +166,24 @@ export interface FileRoot {
  * 与改动前完全一致。
  */
 export function fileRootFor(
-  session: { cwd?: unknown } | undefined | null,
+  session:
+    | {
+        cwd?: unknown;
+        engine?: unknown;
+        agent?: unknown;
+        model?: unknown;
+        project_id?: unknown;
+      }
+    | undefined
+    | null,
   context: RootContext = {},
 ): FileRoot {
+  // T1284: the echo bucket is a private data-layer project (`$NINI_HOME/echo`).
+  // Its cwd must not reach the panel as a banner / root / breadcrumb; fall back
+  // to the daemon workspace (root omitted) with no 「outside workspace」 line.
+  if (isEchoBucketSession(session)) {
+    return { root: null, ceiling: null, cwd: null, outside: false };
+  }
   const cwd = normalizePath(session?.cwd);
   const workspace = normalizePath(context.workspace);
   if (!cwd) return { root: null, ceiling: null, cwd: null, outside: false };
@@ -334,7 +350,19 @@ export async function writeFileContent(
  * 新建 PTY 的 `cwd` 默认 = 会话 cwd；`null` 时**不带**这个字段，让 daemon 用
  * 它自己的 workspace（空态语义，与改动前一致）。
  */
-export function ptyCwdOf(session: { cwd?: unknown } | undefined | null): string | null {
+export function ptyCwdOf(
+  session:
+    | {
+        cwd?: unknown;
+        engine?: unknown;
+        agent?: unknown;
+        model?: unknown;
+        project_id?: unknown;
+      }
+    | undefined
+    | null,
+): string | null {
+  if (isEchoBucketSession(session)) return null;
   return normalizePath(session?.cwd);
 }
 

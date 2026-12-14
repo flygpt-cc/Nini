@@ -98,7 +98,16 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
     // project root. Kept verbatim (never defaulted) so a PATCH acknowledgement
     // that only changes `cwd` still carries the row's project context and the
     // header can re-render `项目名 · 相对路径` from the replaced row.
-    project_id: typeof r.project_id === 'string' && r.project_id ? r.project_id : undefined,
+    // T1284: an explicit wire `null` is preserved — the daemon sends
+    // `project_id: null` for the hidden echo bucket (contract §43.4 「无项目」),
+    // and `undefined` stays reserved for an old daemon / optimistic row that
+    // omitted the field so the legacy cwd-basename fallback still works.
+    project_id:
+      r.project_id === null
+        ? null
+        : typeof r.project_id === 'string' && r.project_id
+          ? r.project_id
+          : undefined,
     path: typeof r.path === 'string' && r.path ? r.path : undefined,
     subagent_summary:
       r.subagent_summary && typeof r.subagent_summary === 'object'
