@@ -28,6 +28,15 @@ scripts/gate.sh --status      # what has actually been gated, and what has not
 * If `scripts/gate.sh --status` prints commits with no gate record, someone
   pushed past the gate. Say so; do not quietly re-run the gate to make the line
   disappear.
+* **Package right is not step right.** A package's gate is a *set* of steps
+  (test / lint / typecheck / schema), and the set is defined by the job in
+  `.github/workflows/ci.yml` — copy it from there, never from memory. For
+  `apps/web` that is `pnpm test` **+** `pnpm exec eslint apps/web
+  packages/nini-sdk-ts` **+** `pnpm -C apps/web build`, plus
+  `e2e-suite.mjs --tier pr` when `apps/web/scripts/**` changes. `apps/web`'s
+  `npm test` contains no ESLint at all, so "npm test is green" is not a lint
+  result: T1118 landed a `no-regex-spaces` error on `main` that way, `npm test`
+  was 1298 pass / 0 fail, and the `web` job went red (T1164).
 
 ## Schema changes
 

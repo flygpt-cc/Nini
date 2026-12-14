@@ -76,6 +76,20 @@
  *
  * Exit code 0 only when every script in the tier passed (and, for
  * `--check-coverage`, when the lists and the disk agree).
+ *
+ * The gate for a change under `apps/web/scripts/**` is three steps, not one
+ * --------------------------------------------------------------------------
+ *   cd apps/web && npm test                    (tsc --noEmit + scripts/*.test.mjs)
+ *   cd apps/web && npx eslint scripts          (CI spells it from the repo root:
+ *                                               pnpm exec eslint apps/web packages/nini-sdk-ts)
+ *   node scripts/lib/e2e-suite.mjs --tier pr   (when the run path itself changed)
+ *
+ * `npm test` does **not** run ESLint. That is not pedantry: T1118 wrote a
+ * literal double space into a regex in this file, `npm test` was 1298 pass /
+ * 0 fail, and the `web` CI job went red anyway on `no-regex-spaces` (T1164) —
+ * the step the local gate never ran. A gate's steps are not implied by its
+ * name: copy them from the `web` job in `.github/workflows/ci.yml`, and treat
+ * `npx eslint scripts` = 0 as part of "the tests pass", not as an extra.
  */
 
 import { spawn } from 'node:child_process';
@@ -379,7 +393,14 @@ for (const name of selected) {
   process.stdout.write(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${(ms / 1000).toFixed(1)}s\n`);
   if (skipped.length) {
     process.stdout.write(`SKIP  ${skipped.length}  ${name} — these assertions did NOT run:\n`);
-    for (const line of skipped) process.stdout.write(`      ${line.replace(/^SKIP  /, '')}\n`);
+    for (const line of skipped) {
+      // `{2}`, not two literal spaces: `no-regex-spaces` fails the ESLint step
+      // of the `web` CI job on a literal double space (T1164), and that step is
+      // not in `npm test` — a two-space regex here is green locally, red in CI.
+      // The behaviour is identical: `runner.skip` prints `SKIP  <why>` with two
+      // spaces, and `{2}` matches exactly the two that were stripped before.
+      process.stdout.write(`      ${line.replace(/^SKIP {2}/, '')}\n`);
+    }
   }
   if (!ok) {
     // The last summary line is what a human reads first; keep it in the job log
