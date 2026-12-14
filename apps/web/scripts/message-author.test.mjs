@@ -93,6 +93,57 @@ test('parseMessage keeps guest/host/unknown and treats an absent author as legac
   assert.equal(parseMessageAuthor(null), undefined);
 });
 
+test('null id/label on author are tolerated: parse drops nulls, no crash, no false badge', () => {
+  const base = {
+    id: 'msg_1',
+    session: 'ses_1',
+    role: 'user',
+    created_at: '2026-12-14T00:00:00.000Z',
+  };
+  const guestNulls = parseMessage({ ...base, author: { kind: 'guest', id: null, label: null } });
+  assert.deepEqual(guestNulls.author, { kind: 'guest' });
+  const guestIdOnly = parseMessage({
+    ...base,
+    author: { kind: 'guest', id: null, label: '访客 A' },
+  });
+  assert.deepEqual(guestIdOnly.author, { kind: 'guest', label: '访客 A' });
+  const hostNulls = parseMessage({ ...base, author: { kind: 'host', id: null, label: null } });
+  assert.deepEqual(hostNulls.author, { kind: 'host' });
+
+  const badgeNulls = authorBadgeOf({
+    role: 'user',
+    author: { kind: 'guest', id: null, label: null },
+    sessionHasGuest: true,
+    fallbackGuest: '访客',
+    fallbackUnknown: '未知',
+  });
+  assert.equal(badgeNulls.kind, 'guest');
+  assert.equal(badgeNulls.fullLabel, '访客');
+  assert.equal(badgeNulls.hue, authorHue(''), 'a null key hashes the empty string, never throws');
+  assert.equal(
+    authorBadgeOf({
+      role: 'user',
+      author: { kind: 'host', id: null, label: null },
+      sessionHasGuest: true,
+      fallbackGuest: '访客',
+      fallbackUnknown: '未知',
+    }),
+    null,
+    'host with null id/label never renders a badge',
+  );
+  assert.equal(
+    authorBadgeOf({
+      role: 'user',
+      author: { kind: 'unknown', id: null, label: null },
+      sessionHasGuest: false,
+      fallbackGuest: '访客',
+      fallbackUnknown: '未知',
+    }),
+    null,
+    'unknown with null id/label stays bare when the session has no guests',
+  );
+});
+
 /* --------------------------------------------------- 2. badge visibility */
 
 test('only guest rows show a badge; host, assistant and legacy stay bare', () => {

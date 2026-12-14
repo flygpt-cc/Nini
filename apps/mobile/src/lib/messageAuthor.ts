@@ -17,10 +17,14 @@ export type MessageAuthorKind = 'host' | 'guest' | 'unknown';
 
 export interface MessageAuthor {
   kind: MessageAuthorKind;
-  /** Guest only: the stable pairing id (a uuid). */
-  id?: string;
+  /**
+   * Guest only: the stable pairing id (a uuid). Mirrors the SDK/protocol
+   * `MessageAuthor` (T1135): the wire schema allows `null` as well as absent,
+   * so a payload that carries `id: null` stays assignable (T817/T1135).
+   */
+  id?: string | null;
   /** Guest only: display name recorded with that message (a snapshot). */
-  label?: string;
+  label?: string | null;
 }
 
 /** Longest label rendered inline before the ellipsis. */

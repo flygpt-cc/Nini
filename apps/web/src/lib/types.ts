@@ -37,14 +37,18 @@ export type { SessionStatus, PermissionRequest };
  */
 type NamedKeys<T> = { [K in keyof T as string extends K ? never : K]: T[K] };
 
-export type Session = Omit<NamedKeys<WireSession>, 'kind' | 'subagent_summary'> & {
+export type Session = Omit<NamedKeys<WireSession>, 'kind' | 'subagent_summary' | 'engine'> & {
   kind?: string;
   /**
    * T818 / contract §43.3 — the resolved engine: `"nini"` (built-in), an agent
    * id, or `"echo"` (the server-only fallback). Absent on an old daemon; the UI
    * then infers it (`lib/engine.ts#sessionEngine`). Never rendered as a word.
+   *
+   * Mirrors the SDK/protocol `Session.engine` (T1135): the wire schema allows
+   * `null`, so the web view model keeps that nullability instead of narrowing
+   * it back to `string` (which made SDK rows non-assignable).
    */
-  engine?: string;
+  engine?: string | null;
   /**
    * Contract §33 aggregate. Deliberately opaque: every read goes through
    * `sessions.ts#subagentSummaryOf` (total, never throws), so a service that
@@ -325,10 +329,13 @@ export type MessageAuthorKind = 'host' | 'guest' | 'unknown';
 
 export interface MessageAuthor {
   kind: MessageAuthorKind;
-  /** Guest only: the stable pairing id (a uuid). */
-  id?: string;
+  /**
+   * Guest only: the stable pairing id (a uuid). Mirrors the SDK/protocol
+   * `MessageAuthor` (T1135): the wire schema allows `null` as well as absent.
+   */
+  id?: string | null;
   /** Guest only: display name recorded with that message (a snapshot). */
-  label?: string;
+  label?: string | null;
 }
 
 /** Message + console-only status/usage extracted from events or history. */
