@@ -138,6 +138,97 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.connectors.save': { zh: '保存', en: 'Save' },
   'settings.connectors.saved': { zh: '已保存', en: 'Saved' },
   'settings.connectors.tools': { zh: '个工具', en: 'tools' },
+  // T778 — MCP config form / validated JSON editor.
+  'settings.connectors.mode.form': { zh: '表单', en: 'Form' },
+  'settings.connectors.mode.edit': { zh: '编辑 JSON', en: 'Edit JSON' },
+  'settings.connectors.viewJson': { zh: '查看 JSON', en: 'View JSON' },
+  'settings.connectors.hideJson': { zh: '收起 JSON', en: 'Hide JSON' },
+  'settings.connectors.addServer': { zh: '添加服务器', en: 'Add server' },
+  'settings.connectors.removeServer': { zh: '移除', en: 'Remove' },
+  'settings.connectors.formHint': {
+    zh: '逐项填写；保存前会校验，出错时指出具体字段。',
+    en: 'Fill in the fields; saving validates first and points at the exact field on error.',
+  },
+  'settings.connectors.editHint': {
+    zh: '高级：直接编辑 mcp.json，保存前会校验并指出具体字段。',
+    en: 'Advanced: edit mcp.json directly; saving validates and points at the exact field.',
+  },
+  'settings.connectors.field.name': { zh: '服务器名', en: 'Server name' },
+  'settings.connectors.field.command': { zh: '命令', en: 'Command' },
+  'settings.connectors.field.args': { zh: '参数（每行一个）', en: 'Arguments (one per line)' },
+  'settings.connectors.field.env': {
+    zh: '环境变量（KEY=VALUE，每行一个）',
+    en: 'Environment (KEY=VALUE, one per line)',
+  },
+  'settings.connectors.error.title': { zh: '配置有误：', en: 'Config has errors:' },
+  'settings.connectors.error.withField': {
+    zh: '字段 {field}：{message}',
+    en: 'Field {field}: {message}',
+  },
+  'settings.connectors.error.json': {
+    zh: 'JSON 语法错误（第 {line} 行，第 {column} 列）：{detail}',
+    en: 'JSON syntax error at line {line}, column {column}: {detail}',
+  },
+  'settings.connectors.error.root': {
+    zh: '配置必须是一个 JSON 对象',
+    en: 'The config must be a JSON object',
+  },
+  'settings.connectors.error.mcpServers': {
+    zh: '{key} 必须是对象',
+    en: '{key} must be an object',
+  },
+  'settings.connectors.error.serverObject': {
+    zh: '服务器「{server}」的配置必须是对象',
+    en: 'Server “{server}” must be an object',
+  },
+  'settings.connectors.error.nameRequired': {
+    zh: '第 {index} 个服务器缺少服务器名',
+    en: 'Server #{index} is missing a name',
+  },
+  'settings.connectors.error.nameInvalid': {
+    zh: '服务器名「{name}」无效：只能用字母、数字、点、下划线和连字符，且以字母或数字开头',
+    en: 'Server name “{name}” is invalid: use letters, digits, dot, underscore or hyphen, starting with a letter or digit',
+  },
+  'settings.connectors.error.nameDuplicate': {
+    zh: '服务器名「{name}」重复',
+    en: 'Server name “{name}” is duplicated',
+  },
+  'settings.connectors.error.commandRequired': {
+    zh: '服务器「{server}」缺少命令',
+    en: 'Server “{server}” is missing a command',
+  },
+  'settings.connectors.error.commandString': {
+    zh: '服务器「{server}」的 command 必须是非空字符串',
+    en: 'Server “{server}” command must be a non-empty string',
+  },
+  'settings.connectors.error.commandUrlExclusive': {
+    zh: '服务器「{server}」不能同时设置 command 和 url',
+    en: 'Server “{server}” cannot set both command and url',
+  },
+  'settings.connectors.error.argsArray': {
+    zh: '服务器「{server}」的 args 必须是字符串数组',
+    en: 'Server “{server}” args must be an array of strings',
+  },
+  'settings.connectors.error.envObject': {
+    zh: '服务器「{server}」的 env 必须是字符串键值对象',
+    en: 'Server “{server}” env must be an object of string values',
+  },
+  'settings.connectors.error.envFormat': {
+    zh: '服务器「{server}」的环境变量第 {line} 行格式应为 KEY=VALUE',
+    en: 'Server “{server}” environment line {line} must be KEY=VALUE',
+  },
+  'settings.connectors.error.envDuplicate': {
+    zh: '服务器「{server}」的环境变量「{key}」重复',
+    en: 'Server “{server}” environment key “{key}” is duplicated',
+  },
+  'settings.connectors.error.autoApprove': {
+    zh: '服务器「{server}」的 autoApprove 必须是布尔值或工具名数组',
+    en: 'Server “{server}” autoApprove must be a boolean or a list of tool names',
+  },
+  'settings.connectors.error.urlScheme': {
+    zh: '服务器「{server}」的 url 必须以 http:// 或 https:// 开头',
+    en: 'Server “{server}” url must start with http:// or https://',
+  },
   'settings.import.status': { zh: '状态', en: 'Status' },
   'settings.import.scan': { zh: '扫描', en: 'Scan' },
   'settings.import.start': { zh: '开始导入', en: 'Import' },
@@ -2278,8 +2369,15 @@ export const MESSAGES: Record<string, Entry> = {
   // "generate a new one"; an expired code lands here too, so the wording covers
   // both instead of guessing.
   'mobile.confirm.codeBurned': {
-    zh: '这台机器已经确认过了，但配对码在连接时失效了——它可能是一码一用（刚才的确认已经用掉），也可能刚好过期。在电脑上重新生成一个再试。',
-    en: 'This machine was confirmed, but the code stopped working when connecting — it may be a single-use code (the confirmation step spent it) or it expired. Generate a new one on the computer and try again.',
+    zh: '这台机器已经确认过了，但配对码在连接时失效了——它可能是一码一用（刚才的确认已经用掉），也可能刚好过期。在电脑上重新生成一个码，填到下方表单再连即可。',
+    en: 'This machine was confirmed, but the code stopped working when connecting — it may be a single-use code (the confirmation step spent it) or it expired. Generate a new code on the computer, enter it in the form below and connect again.',
+  },
+  // T962 — a transient failure on the confirm dial (network / relay drop). The
+  // probe's client token is still valid and the code is already spent, so the
+  // right action is "tap connect again", not "ask for a new code".
+  'mobile.confirm.retryable': {
+    zh: '这台机器已确认，配对码也已用过，不会再次消耗：刚才只是连接失败（{message}）。直接再点一次「连接」重试即可。',
+    en: 'This machine is confirmed and the code is already spent — retrying will not use it again: the connection just failed ({message}). Tap Connect once more to retry.',
   },
   // T826 — 一键配对：B 端扫码。三个承诺写在文案里：
   //   ①扫到的是「这台机器」而不是一段任意链接（v=1 校验）；
@@ -2728,6 +2826,13 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.projects.gone': {
     zh: '项目「{name}」已不存在，已回到全部项目',
     en: '“{name}” no longer exists — showing all projects',
+  },
+  // T999 — the saved pick was gone and the current catalogue did not have its
+  // name (it only knows the id). Say it was a stale saved pick, not the one the
+  // user just tapped, and show the id so it can be matched on the computer.
+  'mobile.projects.goneUnknown': {
+    zh: '已移除一个不在当前项目目录里的项目（id: {id}），已回到全部项目。它可能已被删除，或属于另一台机器。',
+    en: 'Removed a saved project that is no longer in this machine’s project list (id: {id}) — showing all projects. It may have been deleted or belongs to another machine.',
   },
   /* New session filed under the picked project (contract §3.1). */
   'mobile.projects.create.outsideProject': {

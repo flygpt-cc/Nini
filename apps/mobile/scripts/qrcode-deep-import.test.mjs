@@ -23,9 +23,48 @@
  *   3. the core folder has not grown a `require` of `pngjs` / `zlib` / `canvas`,
  *      i.e. it is still the dependency-free half we picked it for.
  *
- * Resolution goes through `apps/mobile/package.json`, the same upward walk Metro
- * performs from `src/pairings/qr.ts`, so a hoisting or layout change is covered
- * too.
+ * Resolution goes through `apps/mobile/package.json`, the same upward walk
+ * Node/Metro perform from `src/pairings/qr.ts`, so a hoisting or layout change
+ * is covered too.
+ *
+ * T946 — the blind spot T941 itself flagged: Node and Metro evaluate different
+ * `exports` **conditions**. Verified against the installed toolchain
+ * (`metro@0.87.3`, `@expo/metro-config@58.0.24`):
+ *
+ *   - Metro builds the condition set as
+ *     `{"default", isESMImport ? "import" : "require", ...unstable_conditionNames,
+ *     ...unstable_conditionsByPlatform[platform]}` —
+ *     `node_modules/metro-resolver/src/utils/matchSubpathFromExportsLike.js`.
+ *   - Expo's native client (ios/android) sets `unstable_conditionsByPlatform`
+ *     to `["react-native"]` and leaves `unstable_conditionNames` empty —
+ *     `node_modules/@expo/metro-config/build/ExpoMetroConfig.js` (the `node`
+ *     condition is only added for `environment === 'node' | 'react-server'`
+ *     in `@expo/cli/.../withMetroPlatform.js`).
+ *   - Node's resolver includes `node`, `require`/`import`, `default` — but not
+ *     `react-native`.
+ *
+ * So an upstream `exports` that lists `./lib/core/*` only under `{node: …}` is
+ * resolved by Node and **not matched** by Metro's condition reducer
+ * (`reduceExportsLikeMap` → `reduceConditionalExport` yields no target →
+ * `PackagePathNotExportedError`). Metro 0.87 currently catches that error and
+ * falls back to hierarchical file resolution with a warning
+ * (`metro-resolver/src/resolve.js` `resolve` / `resolvePackage`), so today's
+ * bundle survives *with warnings* as long as the file still sits at the old
+ * path — but that fallback is a backwards-compatibility escape hatch, not a
+ * guarantee, and a future Metro/Expo can drop it. The guard below therefore
+ * checks the target under **Metro's native conditions**, not merely that some
+ * condition key exists: `exportsAllows` alone would wrongly accept the
+ * `{node: …}`-only map (pinned in the synthetic test below).
+ *
+ * Measured 2026-12-15 with the card's exact map applied to a local copy of
+ * `qrcode@1.5.4` (`{".":"./lib/index.js","./lib/core/*":{"node":"./lib/core/*.js"}}`):
+ *   - Node: `require.resolve('qrcode/lib/core/qrcode')` → the file, `create()`
+ *     produced version 1 / size 21;
+ *   - Metro (`expo export --platform ios`): exit 0, 1104 modules, **with**
+ *     `WARN Attempted to import … no match was resolved for this request
+ *     (platform = ios). Falling back to file-based resolution…` — i.e. the
+ *     condition gap is real (Metro did not match `node`), today's bundle only
+ *     survives because of the fallback warning path, not because it resolved.
  */
 
 import assert from 'node:assert/strict';
@@ -91,6 +130,140 @@ function exportsAllows(exportsField, subpath) {
   });
 }
 
+/**
+ * T946 — the conditions Metro evaluates when bundling the native client
+ * (iOS/Android): `require` (the app is CJS-transformed), `react-native` from
+ * `unstable_conditionsByPlatform`, and `default`. `node` is **not** one of
+ * them (see the file header for the exact source lines).
+ */
+const METRO_NATIVE_CONDITIONS = new Set(['default', 'require', 'react-native']);
+
+/** Mirror `metro-resolver/src/utils/reduceExportsLikeMap.js` for one value. */
+function reduceConditionalExport(value, conditions) {
+  let current = value;
+  while (current != null && typeof current !== 'string') {
+    if (Array.isArray(current)) {
+      // Metro's normalizer rejects nested arrays; keep the first string as a
+      // conservative approximation so malformed maps never "pass".
+      current = current.find((item) => typeof item === 'string') ?? null;
+      continue;
+    }
+    if (typeof current !== 'object') return null;
+    let next = null;
+    for (const key of Object.keys(current)) {
+      if (conditions.has(key)) {
+        next = current[key];
+        break;
+      }
+    }
+    current = next;
+  }
+  return typeof current === 'string' ? current : null;
+}
+
+/** The resolved target for a subpath under given conditions, or `null`. */
+function resolveSubpathTarget(exportsField, subpath, conditions) {
+  const wanted = subpath.startsWith('./') ? subpath : `./${subpath}`;
+  if (typeof exportsField === 'string') {
+    return wanted === '.' ? exportsField : null;
+  }
+  if (Array.isArray(exportsField)) {
+    for (const item of exportsField) {
+      const target = resolveSubpathTarget(item, subpath, conditions);
+      if (target) return target;
+    }
+    return null;
+  }
+  if (!exportsField || typeof exportsField !== 'object') return null;
+  const keys = Object.keys(exportsField);
+  if (!keys.some((key) => key.startsWith('.'))) {
+    // A condition-only object is the root export.
+    return wanted === '.' ? reduceConditionalExport(exportsField, conditions) : null;
+  }
+  if (Object.hasOwn(exportsField, wanted)) {
+    return reduceConditionalExport(exportsField[wanted], conditions);
+  }
+  // Metro matches the longest wildcard key by base length (then key length).
+  const patterns = keys
+    .filter((key) => key.startsWith('.') && key.includes('*'))
+    .map((key) => ({ key, base: key.indexOf('*') }))
+    .sort((a, b) => b.base - a.base || b.key.length - a.key.length);
+  for (const { key } of patterns) {
+    const [base, trailer] = key.split('*');
+    if (!wanted.startsWith(base)) continue;
+    if (trailer && !wanted.endsWith(trailer)) continue;
+    if (wanted.length < key.length) continue;
+    const target = reduceConditionalExport(exportsField[key], conditions);
+    if (target == null) return null;
+    const matched = wanted.slice(base.length, wanted.length - trailer.length);
+    return target.replaceAll('*', matched);
+  }
+  return null;
+}
+
+/** Metro-native resolution: the deep path must resolve under Metro's conditions. */
+function metroExportsAllows(exportsField, subpath) {
+  const target = resolveSubpathTarget(exportsField, subpath, METRO_NATIVE_CONDITIONS);
+  return typeof target === 'string' && target.startsWith('./');
+}
+
+test('T946: the condition blind spot is real — the guard evaluates Metro conditions', () => {
+  // The exact map the card asks about: Node resolves `./lib/core/*` through the
+  // `node` condition, Metro's native conditions have no `node`.
+  const nodeOnly = {
+    '.': './lib/index.js',
+    './lib/core/*': { node: './lib/core/*.js' },
+  };
+  // T941's key-level check (still used as the first gate) accepted this map.
+  assert.equal(exportsAllows(nodeOnly, './lib/core/qrcode'), true);
+  // Node itself resolves it (the subpath target exists under `node`).
+  assert.equal(
+    resolveSubpathTarget(nodeOnly, './lib/core/qrcode', new Set(['node', 'require', 'default'])),
+    './lib/core/qrcode.js',
+  );
+  // Metro (native client) does NOT: no target for the subpath.
+  assert.equal(metroExportsAllows(nodeOnly, './lib/core/qrcode'), false);
+  assert.equal(
+    resolveSubpathTarget(nodeOnly, './lib/core/qrcode', METRO_NATIVE_CONDITIONS),
+    null,
+  );
+  // Supported shapes Metro does evaluate:
+  assert.equal(
+    metroExportsAllows({ '.': './lib/index.js', './lib/core/*': { default: './lib/core/*.js' } }, './lib/core/qrcode'),
+    true,
+  );
+  assert.equal(
+    metroExportsAllows(
+      { '.': './lib/index.js', './lib/core/*': { node: './x.js', default: './lib/core/*.js' } },
+      './lib/core/qrcode',
+    ),
+    true,
+  );
+  assert.equal(
+    metroExportsAllows({ '.': './lib/index.js', './lib/core/*': { 'react-native': './lib/core/*.js' } }, './lib/core/qrcode'),
+    true,
+  );
+  // An `import`-only map is not what Metro's CJS require path evaluates.
+  assert.equal(
+    metroExportsAllows({ '.': './lib/index.js', './lib/core/*': { import: './lib/core/*.js' } }, './lib/core/qrcode'),
+    false,
+  );
+  // A `"."`-only map still closes the deep path.
+  assert.equal(metroExportsAllows({ '.': './lib/index.js' }, './lib/core/qrcode'), false);
+  // Metro's longest-prefix wildcard selection.
+  assert.equal(
+    metroExportsAllows(
+      {
+        '.': './lib/index.js',
+        './lib/*': { default: './wrong/*.js' },
+        './lib/core/*': { default: './lib/core/*.js' },
+      },
+      './lib/core/qrcode',
+    ),
+    true,
+  );
+});
+
 test('`qrcode` does not hide the deep path behind an `exports` field', () => {
   const pkg = qrcodePackageJson();
   if (pkg.exports === undefined) {
@@ -104,6 +277,17 @@ test('`qrcode` does not hide the deep path behind an `exports` field', () => {
     `qrcode@${pkg.version} added an \`exports\` field that does not list ` +
       `\`./lib/core/qrcode\`; the Metro bundle will fail with ` +
       `ERR_PACKAGE_PATH_NOT_EXPORTED. exports = ${JSON.stringify(pkg.exports)}`,
+  );
+  // T946 — the key-level check above is not enough: the subpath must resolve
+  // under the conditions Metro's native client actually evaluates
+  // (`default` / `require` / `react-native`). A `{node: …}`-only target passes
+  // Node and fails Metro's condition reducer (Metro 0.87 then falls back
+  // hierarchically with a warning, but we must not depend on that fallback).
+  assert.ok(
+    metroExportsAllows(pkg.exports, './lib/core/qrcode'),
+    `qrcode@${pkg.version} exposes \`./lib/core/qrcode\` only behind a condition ` +
+      `Metro does not evaluate (Node resolves it, Metro's native conditions ` +
+      `are default/require/react-native). exports = ${JSON.stringify(pkg.exports)}`,
   );
 });
 
