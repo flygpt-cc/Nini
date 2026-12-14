@@ -333,6 +333,13 @@ export interface Message {
    * (`steer_of`/`step`/`steer_state`); absent when neither applies.
    */
   data?: MessageData;
+  /**
+   * T1229/T1230: the prompt's client-generated retry key, echoed on a user
+   * message by the service (resolved from its 24h idempotency ledger). Absent
+   * on assistant rows, old messages and expired keys — the local echo then
+   * falls back to the text / attachment heuristic.
+   */
+  client_request_id?: string;
   parts?: Part[] | null;
 }
 

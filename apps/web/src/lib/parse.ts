@@ -138,11 +138,15 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
   const usage = rec(r.usage);
   const rawParts = Array.isArray(r.parts) ? r.parts : null;
   const data = parseMessageData(r.data);
+  // T1229/T1230: additive prompt retry key on user messages; old messages and
+  // expired ledger entries omit it (or send null).
+  const clientRequestId = str(r.client_request_id);
   return {
     id,
     session,
     role: ROLES.includes(role) ? role : 'assistant',
     created_at: str(r.created_at, new Date().toISOString()),
+    ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
     status:
       status === 'completed' || status === 'streaming' || status === 'error' ? status : undefined,
     usage:
