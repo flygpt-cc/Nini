@@ -2,10 +2,57 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
-from nini_core.store import SCHEMA_VERSION, MemoryStore, SqliteStore
+from nini_core.store import MIGRATIONS, SCHEMA_VERSION, MemoryStore, SqliteStore
 
 pytestmark = pytest.mark.asyncio
+
+
+def _shape(conn: sqlite3.Connection) -> tuple[dict[str, list[tuple]], set[tuple[str, str]]]:
+    """Every table's columns and every index a database actually carries."""
+    tables: dict[str, list[tuple]] = {}
+    for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+    ):
+        tables[name] = [
+            (column[1], column[2], column[3], column[4], column[5])
+            for column in conn.execute(f"PRAGMA table_info({name})")
+        ]
+    indexes = {
+        (name, sql)
+        for name, sql in conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    return tables, indexes
+
+
+def _build_real_v7(path) -> None:
+    """Create a v7 store from the shipped migrations — never a hand-written DDL."""
+    conn = sqlite3.connect(path)
+    try:
+        for version in range(1, 8):
+            for statement in MIGRATIONS[version]:
+                conn.execute(statement)
+        conn.execute("PRAGMA user_version=7")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _real_v7_shape() -> tuple[dict[str, list[tuple]], set[tuple[str, str]]]:
+    """The shape a real v7 file has, built in memory from the same migrations."""
+    conn = sqlite3.connect(":memory:")
+    try:
+        for version in range(1, 8):
+            for statement in MIGRATIONS[version]:
+                conn.execute(statement)
+        return _shape(conn)
+    finally:
+        conn.close()
+
 
 SESSION = {
     "id": "ses_1",
@@ -22,6 +69,26 @@ async def make_store(cls, tmp_path):
     store = cls(tmp_path / "store.db") if cls is SqliteStore else cls()
     await store.open()
     return store
+
+
+async def test_schema_version_matches_the_migration_chain():
+    """T1112: the version stamp and `MIGRATIONS` cannot drift apart.
+
+    Every `== SCHEMA_VERSION` assertion below stays green if the constant grows
+    without a matching migration (or the chain has a gap): `open()` just stops
+    one step short. Pin the constant to the chain itself — keys are exactly
+    ``1..SCHEMA_VERSION``, each version has at least one statement, and the
+    whole chain runs on a fresh database without raising.
+    """
+    assert sorted(MIGRATIONS) == list(range(1, SCHEMA_VERSION + 1))
+    assert all(MIGRATIONS[version] for version in range(1, SCHEMA_VERSION + 1))
+    conn = sqlite3.connect(":memory:")
+    try:
+        for version in range(1, SCHEMA_VERSION + 1):
+            for statement in MIGRATIONS[version]:
+                conn.execute(statement)
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize("cls", [SqliteStore, MemoryStore])
@@ -199,33 +266,25 @@ async def test_session_agent_roundtrips_and_defaults_to_null(cls, tmp_path):
 
 async def test_a_pre_v8_database_gains_the_agent_column_in_place(tmp_path):
     """A v7 store (no `agent` column) opens, migrates to v8 and keeps its rows."""
-    import aiosqlite
-
     path = tmp_path / "legacy-v7.db"
-    legacy = await aiosqlite.connect(str(path))
-    await legacy.execute(
-        "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '',"
-        " cwd TEXT, model TEXT, status TEXT NOT NULL DEFAULT 'idle',"
-        " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
-    )
-    # T1028: a real v7 file carries every table `_DDL_V1` created — `permissions`
-    # included (only *later* versions add columns to it). The fixture used to
-    # omit it, which no daemon can produce; v16's `ALTER TABLE permissions ADD
-    # COLUMN author` is the first migration that noticed.
-    await legacy.execute(
-        "CREATE TABLE permissions (id TEXT PRIMARY KEY, session TEXT NOT NULL,"
-        " message_id TEXT, tool TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',"
-        " payload TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'pending',"
-        " decision TEXT, by TEXT, created_at TEXT NOT NULL, expires_at TEXT,"
-        " resolved_at TEXT)"
-    )
-    await legacy.execute(
-        "INSERT INTO sessions(id, title, created_at, updated_at) VALUES(?,?,?,?)",
-        ("ses_old", "kept", "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00"),
-    )
-    await legacy.execute("PRAGMA user_version=7")
-    await legacy.commit()
-    await legacy.close()
+    # T1112: build the fixture from the shipped migrations instead of
+    # hand-writing v7. The hand-written fixture carried only `sessions` and
+    # `permissions`; a real v7 file has 8 tables, 16 session columns and 18
+    # indexes. v16's `ALTER TABLE permissions` was the first migration that
+    # noticed (T1028) — luck, not coverage. The shape assertion below makes a
+    # partial fixture fail loudly for *any* table, not just the ones a later
+    # migration happens to touch.
+    _build_real_v7(path)
+    conn = sqlite3.connect(path)
+    try:
+        assert _shape(conn) == _real_v7_shape()
+        conn.execute(
+            "INSERT INTO sessions(id, title, created_at, updated_at) VALUES(?,?,?,?)",
+            ("ses_old", "kept", "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
     store = SqliteStore(path)
     await store.open()
