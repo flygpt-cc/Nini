@@ -34,11 +34,17 @@ export const LOCAL_MESSAGE_PREFIX = 'local:';
 /**
  * T1228: an echo (`local:<uuid>`) that the service persisted without ever
  * returning its ack (lost HTTP response, or a snapshot rebuild) has no id link
- * to its server row — the wire carries no `client_request_id` on `Message` /
- * `message.created` / snapshots. The only safe client-side link is the prompt
- * itself: same session, exact same text, and both `created_at` stamps inside
- * this window. Wide enough for a slow request plus client/server clock skew,
- * narrow enough that yesterday's identical prompt is never claimed.
+ * to its server row. T1229 added the exact link: `Message.client_request_id`
+ * (and its copy on `message.created` / snapshots / `GET /messages`) is the
+ * prompt's own `clientRequestId`, so an exact match folds regardless of text,
+ * timestamps or attachments.
+ *
+ * `client_request_id` is resolved from the service's 24h idempotency ledger and
+ * is absent on old rows / expired keys; the fallback heuristic keeps its own
+ * bound: same session, exact same text (or the same attachment fingerprint for
+ * a pure-attachment prompt), and both `created_at` stamps inside this window.
+ * Wide enough for a slow request, narrow enough that yesterday's identical
+ * prompt is never claimed.
  */
 export const OUTBOUND_FOLD_WINDOW_MS = 5 * 60_000;
 
@@ -105,6 +111,8 @@ export interface IncomingFrame {
   session?: string;
   /** `Message.content` carried by the frame (the core runtime puts the prompt text here). */
   content?: string;
+  /** T1229/T1230: exact prompt retry key on the frame's message, when present. */
+  clientRequestId?: string;
   /** A complete part snapshot (`part.updated`). */
   part?: Part;
 }
@@ -435,18 +443,55 @@ export function renameOutboundRow(
   };
 }
 
-/** The text of a server user message from its text parts (or embedded snapshot parts). */
-function messageText(state: OutboundSlice, messageId: string): string {
+/** Every part of a server message from the parts map, else its embedded snapshot. */
+function messageParts(state: OutboundSlice, messageId: string): Part[] {
   const fromParts = (state.parts[messageId] ?? [])
     .map((partId) => state.partById[partId])
-    .filter((part): part is Part => Boolean(part) && part.type === 'text')
-    .map((part) => (part.type === 'text' ? part.text : ''))
-    .join('');
+    .filter((part): part is Part => Boolean(part));
   if (fromParts.length > 0) return fromParts;
-  return (state.messageById[messageId]?.parts ?? [])
+  return state.messageById[messageId]?.parts ?? [];
+}
+
+/** The text of a server user message from its text parts (or embedded snapshot parts). */
+function messageText(state: OutboundSlice, messageId: string): string {
+  return messageParts(state, messageId)
     .filter((part) => part.type === 'text')
     .map((part) => (part.type === 'text' ? part.text : ''))
     .join('');
+}
+
+/**
+ * T1230: one attachment's identity for the fallback fold (only used when the
+ * server row carries no `client_request_id`). `sha256` is the content key; a
+ * staged attachment without one keeps `id`, then `name+size`.
+ */
+function attachmentKey(state: Partial<AttachmentState> | undefined): string {
+  if (!state) return '';
+  if (typeof state.sha256 === 'string' && state.sha256) return `sha256:${state.sha256}`;
+  if (typeof state.id === 'string' && state.id) return `id:${state.id}`;
+  const name = typeof state.name === 'string' ? state.name : '';
+  const size = typeof state.size === 'number' ? state.size : '';
+  if (name || size !== '') return `name:${name}|size:${size}`;
+  return '';
+}
+
+function attachmentKeys(states: Array<Partial<AttachmentState> | undefined>): string[] {
+  return states
+    .map(attachmentKey)
+    .filter((key) => key.length > 0)
+    .sort();
+}
+
+function messageAttachmentKeys(state: OutboundSlice, messageId: string): string[] {
+  return attachmentKeys(
+    messageParts(state, messageId).map((part) => (part.type === 'file' ? part.state : undefined)),
+  );
+}
+
+function localAttachmentKeys(state: OutboundSlice, entry: OutboundMessage): string[] {
+  const fromEntry = attachmentKeys((entry.attachments ?? []).map(attachmentState));
+  if (fromEntry.length > 0) return fromEntry;
+  return messageAttachmentKeys(state, entry.id);
 }
 
 function parseStampMs(value: string | undefined): number | null {
@@ -503,9 +548,20 @@ function foldEchoOntoServer(
 /**
  * Fold every local echo (`local:<uuid>`, `sending` / `failed`) that matches one
  * of `candidates` — server rows that are new enough to claim it. A match is:
- * same session, same role (`user`), exact same prompt text, and both
- * `created_at` stamps inside {@link OUTBOUND_FOLD_WINDOW_MS}. One server row
- * claims at most one echo, and the closest timestamp wins.
+ *
+ * 1. **exact key** (T1230): same session, user role, and the local entry's
+ *    `clientRequestId` equals the server row's `client_request_id` (from the
+ *    frame or the parsed message). Wins first, regardless of text, attachments
+ *    or timestamp skew — this covers pure-attachment prompts and clocks more
+ *    than {@link OUTBOUND_FOLD_WINDOW_MS} apart;
+ * 2. **heuristic fallback** for old rows / expired keys without the field:
+ *    same session, user role, and both `created_at` stamps inside
+ *    {@link OUTBOUND_FOLD_WINDOW_MS} — exact same text for a text prompt, or
+ *    the same attachment fingerprint for a pure-attachment prompt (empty text
+ *    never matches an empty-text row without an attachment fingerprint).
+ *
+ * One server row claims at most one echo, and the closest timestamp wins within
+ * each tier.
  *
  * `text` comes from the live frame's `content` (when the runtime sent it) or
  * from the message's text part (snapshot / `part.updated`). Returns `null` when
@@ -513,7 +569,7 @@ function foldEchoOntoServer(
  */
 function foldLocalEchoes(
   state: OutboundSlice,
-  candidates: Array<{ id: string; content?: string }>,
+  candidates: Array<{ id: string; content?: string; clientRequestId?: string }>,
   now: number,
 ): { patch: Partial<OutboundSlice>; count: number } | null {
   const locals = Object.values(state.outbound)
@@ -521,14 +577,25 @@ function foldLocalEchoes(
       (entry) =>
         entry.id.startsWith(LOCAL_MESSAGE_PREFIX) &&
         (entry.status === 'sending' || entry.status === 'failed') &&
-        entry.text.length > 0,
+        (entry.text.length > 0 || (entry.attachments?.length ?? 0) > 0),
     )
-    .map((entry) => ({ entry, at: parseStampMs(entry.created_at) }))
-    .filter((item): item is { entry: OutboundMessage; at: number } => item.at !== null)
+    .map((entry) => ({
+      entry,
+      at: parseStampMs(entry.created_at),
+      keys: localAttachmentKeys(state, entry),
+    }))
+    .filter((item): item is { entry: OutboundMessage; at: number; keys: string[] } => item.at !== null)
     .sort((left, right) => left.at - right.at);
   if (locals.length === 0) return null;
 
-  const servers: Array<{ id: string; session: string; text: string; at: number }> = [];
+  const servers: Array<{
+    id: string;
+    session: string;
+    text: string;
+    at: number | null;
+    clientRequestId: string;
+    keys: string[];
+  }> = [];
   const seen = new Set<string>();
   for (const candidate of candidates) {
     if (seen.has(candidate.id)) continue;
@@ -540,22 +607,69 @@ function foldLocalEchoes(
     const text = candidate.content && candidate.content.length > 0
       ? candidate.content
       : messageText(state, candidate.id);
-    const at = parseStampMs(message.created_at);
-    if (!text || at === null) continue;
-    servers.push({ id: candidate.id, session: message.session, text, at });
+    const clientRequestId = candidate.clientRequestId ?? message.client_request_id ?? '';
+    const keys = messageAttachmentKeys(state, candidate.id);
+    if (!text && !clientRequestId && keys.length === 0) continue;
+    servers.push({
+      id: candidate.id,
+      session: message.session,
+      text,
+      at: parseStampMs(message.created_at),
+      clientRequestId,
+      keys,
+    });
   }
   if (servers.length === 0) return null;
 
   const claimed = new Set<string>();
+  const foldedLocalIds = new Set<string>();
   let working = state;
   let count = 0;
+  const fold = (entry: OutboundMessage, serverId: string): void => {
+    claimed.add(serverId);
+    foldedLocalIds.add(entry.id);
+    working = foldEchoOntoServer(working, entry, serverId, now);
+    count += 1;
+  };
+
+  // Tier 1 — exact `client_request_id` (T1230). No time window: a clock skew of
+  // hours still names the same logical prompt.
   for (const { entry, at } of locals) {
+    if (!entry.clientRequestId) continue;
     let best: (typeof servers)[number] | null = null;
     let bestDelta = Number.POSITIVE_INFINITY;
     for (const server of servers) {
       if (claimed.has(server.id)) continue;
       if (server.session !== entry.session) continue;
-      if (server.text !== entry.text) continue;
+      if (server.clientRequestId !== entry.clientRequestId) continue;
+      const delta =
+        server.at !== null ? Math.abs(server.at - at) : Number.POSITIVE_INFINITY;
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = server;
+      }
+    }
+    if (best) fold(entry, best.id);
+  }
+
+  // Tier 2 — heuristic for rows without the key (old messages / expired TTL).
+  for (const { entry, at, keys } of locals) {
+    if (foldedLocalIds.has(entry.id)) continue;
+    let best: (typeof servers)[number] | null = null;
+    let bestDelta = Number.POSITIVE_INFINITY;
+    for (const server of servers) {
+      if (claimed.has(server.id)) continue;
+      if (server.session !== entry.session) continue;
+      if (entry.text.length > 0) {
+        if (server.text !== entry.text) continue;
+      } else {
+        // Pure-attachment fallback: the server row must carry no text and the
+        // exact same attachment fingerprint (never match empty to empty).
+        if (server.text.length > 0) continue;
+        if (keys.length === 0 || server.keys.length !== keys.length) continue;
+        if (keys.some((key, index) => key !== server.keys[index])) continue;
+      }
+      if (server.at === null) continue;
       const delta = Math.abs(server.at - at);
       if (delta > OUTBOUND_FOLD_WINDOW_MS) continue;
       if (delta < bestDelta) {
@@ -563,10 +677,7 @@ function foldLocalEchoes(
         best = server;
       }
     }
-    if (!best) continue;
-    claimed.add(best.id);
-    working = foldEchoOntoServer(working, entry, best.id, now);
-    count += 1;
+    if (best) fold(entry, best.id);
   }
   if (count === 0) return null;
   return {
@@ -643,6 +754,9 @@ export function incomingFrames(events: NiniEvent[]): IncomingFrame[] {
           messageId: message.id,
           session: message.session,
           ...(content ? { content } : {}),
+          ...(message.client_request_id
+            ? { clientRequestId: message.client_request_id }
+            : {}),
         });
       }
       continue;
@@ -730,12 +844,13 @@ export function reconcileIncoming(
   // `failed` echo (network failure but the service stored it) or a still
   // `sending` echo whose ack died. Fold it onto the server row (same session,
   // text, time window) so both never render side by side.
-  const candidates: Array<{ id: string; content?: string }> = [];
+  const candidates: Array<{ id: string; content?: string; clientRequestId?: string }> = [];
   for (const frame of frames) {
     if (frame.messageId) {
       candidates.push({
         id: frame.messageId,
         ...(frame.content ? { content: frame.content } : {}),
+        ...(frame.clientRequestId ? { clientRequestId: frame.clientRequestId } : {}),
       });
     }
     if (frame.part?.message_id) candidates.push({ id: frame.part.message_id });

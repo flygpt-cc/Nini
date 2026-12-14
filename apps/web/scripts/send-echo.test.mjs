@@ -939,3 +939,270 @@ test('10f. an unknown code still shows the server message verbatim (not blind)',
   assert.match(toast?.text ?? '', /服务端的新提示/);
   assert.doesNotMatch(toast?.text ?? '', /未知错误/);
 });
+
+/* -------------------------------------------------------------------------
+ * 17–20c. T1230 — fold by the exact `client_request_id` field (pure-attachment
+ * prompts and clock skew), with an attachment-fingerprint fallback when the
+ * field is absent / expired, and the old time-window rule kept for no-key rows.
+ * ---------------------------------------------------------------------- */
+
+const ATTACHMENT = {
+  type: 'image',
+  name: 'shot.png',
+  mime: 'image/png',
+  size: 1234,
+  id: 'att_t1230',
+  sha256: 'a'.repeat(64),
+};
+
+test('17. T1230 — pure-attachment prompt folds by client_request_id into one bubble', async () => {
+  const { transport, bodies } = scriptedTransport([{ error: new Error('socket hang up') }]);
+  reset(transport);
+  assert.equal(await get().sendPrompt('', [ATTACHMENT]), 'failed');
+  const localId = get().messages[SESSION][0];
+  assert.match(localId, /^local:/);
+  const key = bodies[0].client_request_id;
+  assert.ok(key, 'the prompt carried an idempotency key');
+  assert.equal(get().outbound[localId]?.text, '', 'the local row has no text');
+  assert.deepEqual(get().parts[localId], [`${localId}:a0`], 'only the attachment part');
+  const created = new Date().toISOString();
+  get().handleEvent({
+    v: 1,
+    seq: 1,
+    ts: created,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: {
+        id: 'msg_srv_17',
+        session: SESSION,
+        role: 'user',
+        created_at: created,
+        client_request_id: key,
+      },
+    },
+  });
+  await flushEvents();
+  const state = get();
+  assert.equal(
+    state.messageById['msg_srv_17']?.client_request_id,
+    key,
+    'the wire field is parsed into Message',
+  );
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_17'], 'one bubble, not two');
+  assert.equal(state.messageById[localId], undefined, 'local id gone from messageById');
+  assert.equal(state.outbound[localId], undefined, 'local id gone from outbound');
+  assert.equal(state.outbound['msg_srv_17']?.status, 'synced');
+  assert.equal(state.outbound['msg_srv_17']?.foldedFrom, localId);
+  // The real file part supersedes the carried optimistic placeholder.
+  get().handleEvent({
+    v: 1,
+    seq: 2,
+    ts: created,
+    type: 'part.updated',
+    session: SESSION,
+    data: {
+      message_id: 'msg_srv_17',
+      part: {
+        id: 'prt_17',
+        message_id: 'msg_srv_17',
+        type: 'file',
+        state: {
+          id: ATTACHMENT.id,
+          name: ATTACHMENT.name,
+          mime: ATTACHMENT.mime,
+          size: ATTACHMENT.size,
+          sha256: ATTACHMENT.sha256,
+        },
+      },
+    },
+  });
+  await flushEvents();
+  const after = get();
+  assert.deepEqual(after.messages[SESSION], ['msg_srv_17'], 'still one bubble');
+  assert.deepEqual(after.parts['msg_srv_17'], ['prt_17'], 'placeholder yielded to the real part');
+  assert.equal(after.partById['msg_srv_17:a0'], undefined, 'no leftover placeholder');
+});
+
+test('18. T1230 — clock skew beyond 5 min still folds by client_request_id', async () => {
+  const { transport, bodies } = scriptedTransport([{ error: new Error('socket hang up') }]);
+  reset(transport);
+  const text = '时钟偏差也折成一行';
+  assert.equal(await get().sendPrompt(text), 'failed');
+  const localId = get().messages[SESSION][0];
+  const key = bodies[0].client_request_id;
+  const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString();
+  get().handleEvent({
+    v: 1,
+    seq: 1,
+    ts: tenMinutesAgo,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: {
+        id: 'msg_srv_18',
+        session: SESSION,
+        role: 'user',
+        created_at: tenMinutesAgo,
+        content: text,
+        client_request_id: key,
+      },
+    },
+  });
+  await flushEvents();
+  const state = get();
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_18'], 'one bubble despite 10 min skew');
+  assert.equal(state.outbound[localId], undefined);
+  assert.equal(state.outbound['msg_srv_18']?.status, 'synced');
+  assert.equal(state.outbound['msg_srv_18']?.foldedFrom, localId);
+});
+
+test('19. T1230 — a 10-minute-old identical row with no key is NOT claimed (window kept)', async () => {
+  const { transport } = scriptedTransport([{ error: new Error('socket hang up') }]);
+  reset(transport);
+  const text = '没有 key 的旧同文';
+  assert.equal(await get().sendPrompt(text), 'failed');
+  const localId = get().messages[SESSION][0];
+  const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString();
+  get().handleEvent({
+    v: 1,
+    seq: 1,
+    ts: tenMinutesAgo,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: {
+        id: 'msg_srv_19',
+        session: SESSION,
+        role: 'user',
+        created_at: tenMinutesAgo,
+        content: text,
+      },
+    },
+  });
+  await flushEvents();
+  const state = get();
+  assert.equal(state.outbound[localId]?.status, 'failed', 'the echo is not claimed by the old row');
+  assert.ok(state.messageById['msg_srv_19'], 'the old server row stays');
+  assert.equal(state.messages[SESSION].length, 2, 'the heuristic did not over-match');
+});
+
+test('20. T1230 — pure-attachment fallback with null key matches by attachment fingerprint', async () => {
+  const { transport } = scriptedTransport([{ error: new Error('socket hang up') }]);
+  reset(transport);
+  assert.equal(await get().sendPrompt('', [ATTACHMENT]), 'failed');
+  const localId = get().messages[SESSION][0];
+  const created = new Date().toISOString();
+  get().handleEvent({
+    v: 1,
+    seq: 1,
+    ts: created,
+    type: 'message.created',
+    session: SESSION,
+    data: {
+      message: {
+        id: 'msg_srv_20',
+        session: SESSION,
+        role: 'user',
+        created_at: created,
+        client_request_id: null,
+      },
+    },
+  });
+  await flushEvents();
+  assert.equal(
+    get().outbound[localId]?.status,
+    'failed',
+    'an attachment-less frame does not blindly claim the echo',
+  );
+  assert.equal(get().messages[SESSION].length, 2, 'still two rows before the file part');
+  get().handleEvent({
+    v: 1,
+    seq: 2,
+    ts: created,
+    type: 'part.updated',
+    session: SESSION,
+    data: {
+      message_id: 'msg_srv_20',
+      part: {
+        id: 'prt_20',
+        message_id: 'msg_srv_20',
+        type: 'file',
+        state: {
+          id: ATTACHMENT.id,
+          name: ATTACHMENT.name,
+          mime: ATTACHMENT.mime,
+          size: ATTACHMENT.size,
+          sha256: ATTACHMENT.sha256,
+        },
+      },
+    },
+  });
+  await flushEvents();
+  const state = get();
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_20'], 'one bubble after the file part');
+  assert.equal(state.outbound[localId], undefined);
+  assert.equal(state.outbound['msg_srv_20']?.status, 'synced');
+  assert.equal(state.outbound['msg_srv_20']?.foldedFrom, localId);
+  assert.deepEqual(state.parts['msg_srv_20'], ['prt_20']);
+});
+
+function snapshotWithAttachment(id, createdAt, state) {
+  return {
+    session: {
+      id: SESSION,
+      title: 'echo',
+      status: 'idle',
+      updated_at: createdAt,
+    },
+    last_seq: 5,
+    messages: [{ id, session: SESSION, role: 'user', created_at: createdAt }],
+    parts: [{ id: `prt_${id}`, message_id: id, type: 'file', state }],
+  };
+}
+
+test('20b. T1230 — resync folds a pure-attachment failed echo by attachment fingerprint', async () => {
+  const { transport } = resyncTransport({
+    prompt: () => Promise.reject(new Error('socket hang up')),
+    snapshot: () =>
+      snapshotWithAttachment('msg_srv_20b', new Date().toISOString(), {
+        id: ATTACHMENT.id,
+        name: ATTACHMENT.name,
+        mime: ATTACHMENT.mime,
+        size: ATTACHMENT.size,
+        sha256: ATTACHMENT.sha256,
+      }),
+  });
+  reset(transport);
+  assert.equal(await get().sendPrompt('', [ATTACHMENT]), 'failed');
+  const localId = get().messages[SESSION][0];
+  await get().resync();
+  const state = get();
+  assert.deepEqual(state.messages[SESSION], ['msg_srv_20b'], 'one bubble after the rebuild');
+  assert.equal(state.messageById[localId], undefined);
+  assert.equal(state.outbound[localId], undefined);
+  assert.equal(state.outbound['msg_srv_20b']?.status, 'synced');
+  assert.equal(state.outbound['msg_srv_20b']?.foldedFrom, localId);
+});
+
+test('20c. T1230 — a different attachment never absorbs the pure-attachment echo', async () => {
+  const { transport } = resyncTransport({
+    prompt: () => Promise.reject(new Error('socket hang up')),
+    snapshot: () =>
+      snapshotWithAttachment('msg_srv_20c', new Date().toISOString(), {
+        id: 'att_other',
+        name: 'other.png',
+        mime: 'image/png',
+        size: 999,
+        sha256: 'b'.repeat(64),
+      }),
+  });
+  reset(transport);
+  assert.equal(await get().sendPrompt('', [ATTACHMENT]), 'failed');
+  const localId = get().messages[SESSION][0];
+  await get().resync();
+  const state = get();
+  assert.equal(state.outbound[localId]?.status, 'failed', 'the echo keeps its own row');
+  assert.ok(state.messageById['msg_srv_20c'], 'the different attachment row stays');
+  assert.notEqual(state.messages[SESSION].length, 1, 'not folded together');
+});
