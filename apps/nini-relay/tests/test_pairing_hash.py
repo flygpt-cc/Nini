@@ -452,6 +452,35 @@ def test_one_client_token_can_open_several_channels(backend) -> None:
         assert len(channels) == 3, channels
 
 
+async def _redis_pttl_ms(registry: RedisRegistry, token_hash: str) -> int:
+    return int(await registry.client.pttl(registry._k(f"ct:{token_hash}")))
+
+
+def test_default_client_token_ttl_is_a_finite_seven_days(make_backend_client, monkeypatch) -> None:
+    """T917: the default must cap the token at 7 days (contract §22), not "never"."""
+    monkeypatch.delenv("NINI_RELAY_CLIENT_TOKEN_TTL", raising=False)
+    expected = 7 * 24 * 3600.0
+    assert Settings().client_token_ttl == expected
+    assert Settings.from_env().client_token_ttl == expected
+    # The explicit opt-out (`<= 0`) still exists for operators who want it.
+    assert Settings(client_token_ttl=0).client_token_ttl == 0
+
+    _app, client, registry = make_backend_client()  # no client_token_ttl override
+    _digest, token = _pair_once(client)
+
+    from nini_relay.pairing import client_token_hash
+
+    token_hash = client_token_hash(token)
+    if isinstance(registry, RedisRegistry):
+        ttl_ms = client.portal.call(_redis_pttl_ms, registry, token_hash)
+        assert 0.99 * expected * 1000 < ttl_ms <= expected * 1000 + 5000, ttl_ms
+    else:
+        stored = registry._tokens[token_hash]
+        remaining = stored.deadline - time.monotonic()
+        assert 0.99 * expected < remaining <= expected, remaining
+        assert stored.expires_at is not None
+
+
 def test_expired_client_token_is_rejected(make_backend_client) -> None:
     _app, client, _registry = make_backend_client(client_token_ttl=0.2)
     _digest, token = _pair_once(client)
