@@ -44,6 +44,7 @@
 #   ${NINI_GATE_STATE_DIR:-~/.local/share/nini}/hook-skips.log   attempted/suspected skips
 #   ${NINI_GATE_STATE_DIR:-~/.local/share/nini}/last-full-green  the last --full pass
 #   ${NINI_GATE_STATE_DIR:-~/.local/share/nini}/gate-logs/       full output of each --full
+#                                                      and of every failing --fast step (T1202)
 #
 # Exit codes: 0 = gate passed, 1 = gate failed, 2 = could not run the gate
 # (missing tool / unknown base / no hooks / a changed path no rule covers).
@@ -143,6 +144,143 @@ current_branch() { git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown; 
 last_line_for() { # last_line_for <event> -> last matching ledger line
   [ -f "$LEDGER" ] || return 1
   awk -F'\t' -v e="$1" '$2==e' "$LEDGER" | tail -1
+}
+
+# ---------------------------------------------------------------------------
+# machine witness + load-aware single retry  (T1202)
+# ---------------------------------------------------------------------------
+# 2026-12-14: the push of 4bb4ed21 ran behind seven orphaned headless-Chrome
+# processes, load average 111.76 on 8 cores, and `--fast` came back
+# `FAILED in 998s: node scripts/test-all.mjs --filter apps/web` — byte for byte
+# what a red commit looks like.  The same sha passed at load ~40 (741s) and
+# again after the Chrome processes were killed (386s, load 14.35).  Nothing in
+# the output or the ledger said the box was busy, and the failed step's output
+# was thrown away, so the only way to tell was a six-minute re-run by hand.
+#
+# What this adds (and what it deliberately does not):
+#   * every fast ledger line carries the machine state — load= (1-min load
+#     average), ncpu=, mem= (swap used %) — so a red can be read as "busy box"
+#     without re-running the suite;
+#   * a failed step's FULL output is saved under gate-logs/fast-<ts>-<sha>/
+#     before anything else (the minimal half of T1198);
+#   * a failed step is retried AT MOST ONCE, and only when the 1-min load is
+#     above LOAD_RETRY_FACTOR x ncpu (2 x 8 = 16 here; the incident was 111,
+#     a normal quiet box is 7-14).  A normal-load failure is never retried.
+#   * a retry pass is NOT green: it prints FLAKY, ledgers fast-flaky (never
+#     fast-pass) and exits 1 — silently passing on retry would be the next
+#     false green.  Two failures are FAILED, ledgered fast-fail like any red.
+LOAD_RETRY_FACTOR=2
+env_load1() { # 1-min load average; NINI_GATE_LOAD1 is a selftest seam only
+  local v=""
+  if [ -n "${NINI_GATE_LOAD1:-}" ]; then echo "$NINI_GATE_LOAD1"; return 0; fi
+  if command -v sysctl >/dev/null 2>&1; then
+    v=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}')
+  fi
+  if [ -z "$v" ] && [ -r /proc/loadavg ]; then
+    v=$(awk '{print $1}' /proc/loadavg 2>/dev/null)
+  fi
+  if [ -z "$v" ]; then
+    v=$(uptime 2>/dev/null | sed -E 's/.*load averages?: *([0-9.]+).*/\1/')
+  fi
+  echo "${v:-?}"
+}
+env_ncpu() {
+  local n=""
+  if command -v sysctl >/dev/null 2>&1; then
+    n=$(sysctl -n hw.ncpu 2>/dev/null)
+  fi
+  if [ -z "$n" ] && command -v nproc >/dev/null 2>&1; then
+    n=$(nproc 2>/dev/null)
+  fi
+  echo "${n:-1}"
+}
+env_swap_pct() { # used share of swap, or ? when the box does not report it
+  local v total used
+  if command -v sysctl >/dev/null 2>&1; then
+    v=$(sysctl -n vm.swapusage 2>/dev/null || true)
+    if [ -n "$v" ]; then
+      total=$(printf '%s' "$v" | sed -E 's/.*total = ([0-9.]+)M.*/\1/')
+      used=$(printf '%s' "$v" | sed -E 's/.*used = ([0-9.]+)M.*/\1/')
+      awk -v t="$total" -v u="$used" 'BEGIN { if (t + 0 > 0) printf "%.0f%%", 100 * u / t; else printf "0%%" }'
+      return 0
+    fi
+  fi
+  if [ -r /proc/meminfo ]; then
+    total=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)
+    used=$(awk '/^SwapFree:/{print $2}' /proc/meminfo)
+    awk -v t="$total" -v f="$used" 'BEGIN { if (t + 0 > 0) printf "%.0f%%", 100 * (t - f) / t; else printf "0%%" }'
+    return 0
+  fi
+  echo "?"
+}
+# 0 when load > LOAD_RETRY_FACTOR * ncpu.  Non-numeric "load" (no uptime/sysctl)
+# is never treated as overloaded: "could not measure" must not trigger retries.
+load_over_retry_threshold() { # <load> <ncpu>
+  awk -v l="$1" -v n="$2" -v f="$LOAD_RETRY_FACTOR" \
+    'BEGIN { if (l ~ /^[0-9]+([.][0-9]+)?$/ && n ~ /^[0-9]+$/) exit !(l + 0 > f * (n + 0)); exit 1 }'
+}
+fast_log_dir_for() { # <sha> -> gate-logs/fast-<ts>-<sha>
+  echo "$LOG_DIR/fast-$(date -u +%Y%m%dT%H%M%SZ)-$(short "$1")"
+}
+fast_save_log() { # fast_save_log <name> <content> -> path on stdout
+  local name=$1 content=$2 slug path
+  mkdir -p "$FAST_LOG_DIR" 2>/dev/null || { echo "(log dir $FAST_LOG_DIR unavailable)"; return 0; }
+  FAST_LOG_SEQ=$(( ${FAST_LOG_SEQ:-0} + 1 ))
+  slug=$(printf '%s' "$name" | sed 's/[^A-Za-z0-9._-]/_/g' | cut -c1-60)
+  path=$(printf '%s/step-%02d-%s.log' "$FAST_LOG_DIR" "$FAST_LOG_SEQ" "$slug")
+  printf '%s\n' "$content" >"$path" 2>/dev/null || true
+  echo "$path"
+}
+# Run one fast-gate step.  On success returns 0.  On failure:
+#   1. writes the COMPLETE output to gate-logs/fast-<ts>-<sha>/ (not the last
+#      30 lines the terminal shows) and prints the path;
+#   2. if the 1-min load is > LOAD_RETRY_FACTOR x ncpu, runs it once more;
+#   3. a retry pass prints FLAKY and returns 0 with FAST_LAST_FLAKY=1 (the
+#      caller's final ledger becomes fast-flaky, never fast-pass); two
+#      failures return 1 (FAILED).
+# Reads globals: FAST_START, FAST_LOG_DIR, FAST_LOG_SEQ; appends FLAKY_STEPS.
+fast_check() { # fast_check <label> <cmd> <fail_tail> [ok_tail]
+  local label=$1 cmd=$2 fail_tail=${3:-30} ok_tail=${4:-0}
+  local out rc start dur log fail_load ncpu retry_start retry_dur rlog elapsed
+  FAST_LAST_RC=0
+  FAST_LAST_FLAKY=0
+  start=$SECONDS
+  out=$(bash -c "$cmd" 2>&1); rc=$?
+  if [ $rc -eq 0 ]; then
+    [ "$ok_tail" -gt 0 ] && [ -n "$out" ] && printf '%s\n' "$out" | tail -n "$ok_tail"
+    return 0
+  fi
+  dur=$((SECONDS - start))
+  log=$(fast_save_log "fail-$label" "$out")
+  fail_load=$(env_load1)
+  ncpu=$(env_ncpu)
+  FAIL_LOAD_LAST=$fail_load
+  echo "gate:fast    FAILED in ${dur}s: '$label'" >&2
+  [ -n "$out" ] && printf '%s\n' "$out" | tail -n "$fail_tail" >&2
+  echo "gate:fast    full output: $log" >&2
+  if load_over_retry_threshold "$fail_load" "$ncpu"; then
+    echo "gate:fast    load $fail_load > ${LOAD_RETRY_FACTOR} x $ncpu cpu — retrying once" >&2
+    retry_start=$SECONDS
+    out=$(bash -c "$cmd" 2>&1); rc=$?
+    retry_dur=$((SECONDS - retry_start))
+    if [ $rc -eq 0 ]; then
+      rlog=$(fast_save_log "retry-pass-$label" "$out")
+      elapsed=$((SECONDS - FAST_START))
+      FLAKY_STEPS+=("$label")
+      printf 'gate:fast  FLAKY (load %s): step '\''%s'\''\n' "$fail_load" "$label"
+      printf 'gate:fast  failed in %ss, passed on retry in %ss — logged as flaky, not green\n' "$elapsed" "$retry_dur"
+      echo "gate:fast  first-attempt output: $log"
+      echo "gate:fast  retry output:         $rlog"
+      FAST_LAST_FLAKY=1
+      return 0
+    fi
+    rlog=$(fast_save_log "retry-fail-$label" "$out")
+    echo "gate:fast    retry FAILED in ${retry_dur}s: '$label'" >&2
+    [ -n "$out" ] && printf '%s\n' "$out" | tail -n "$fail_tail" >&2
+    echo "gate:fast    full retry output: $rlog" >&2
+  fi
+  FAST_LAST_RC=$rc
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -476,6 +614,15 @@ run_fast() {
     exit 2
   }
   local start=$SECONDS rc=0 failed=()
+  FAST_START=$start
+  FAST_LOG_DIR=$(fast_log_dir_for "$sha")
+  FAST_LOG_SEQ=0
+  FLAKY_STEPS=()
+  local run_load run_ncpu run_mem
+  run_load=$(env_load1)
+  run_ncpu=$(env_ncpu)
+  run_mem=$(env_swap_pct)
+  FAIL_LOAD_LAST=$run_load
   local tier=branch
   [ "$FAST_ESCALATE" = 1 ] && tier=main
   local changed; changed=$(changed_files "$sha")
@@ -627,6 +774,7 @@ EOF
     echo "gate:fast  'nothing checked it' is not 'it passed' (T1166)." >&2
     echo "gate:fast  ─────────────────────────────────────────────────────────" >&2
     ledger fast-ungated "$sha" "dur=$((SECONDS - start))s" "ungated=${ungated_paths[*]}" \
+      "load=$run_load" "ncpu=$run_ncpu" "mem=$run_mem" \
       "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}"
     return 2
   fi
@@ -635,24 +783,19 @@ EOF
   #    *_data.json is produced by editing a model, but the file that goes stale
   #    can sit in a package the author never opened (T1109).
   echo "gate:fast  [1/5] export_schema --check"
-  if ! out=$(uv run python packages/nini-protocol/scripts/export_schema.py --check 2>&1); then
-    echo "$out" | tail -20
+  if ! fast_check "schema" "uv run python packages/nini-protocol/scripts/export_schema.py --check" 20 0; then
     failed+=("schema")
     rc=1
-  else
+  elif [ "$FAST_LAST_FLAKY" -eq 0 ]; then
     echo "gate:fast  [1/5] schema ok"
   fi
 
   # 2. ruff.  Both halves: `check` for lint, `format --check` for the
   #    formatting nit that kept main red four times in a row (ci.yml header).
   echo "gate:fast  [2/5] ruff check + ruff format --check"
-  if ! out=$(uv run ruff check . 2>&1); then
-    echo "$out" | tail -20; failed+=("ruff-check"); rc=1
-  fi
-  if ! out=$(uv run ruff format --check . 2>&1); then
-    echo "$out" | tail -20; failed+=("ruff-format"); rc=1
-  fi
-  [ $rc -eq 0 ] && echo "gate:fast  [2/5] ruff ok"
+  fast_check "ruff-check" "uv run ruff check ." 20 0 || { failed+=("ruff-check"); rc=1; }
+  fast_check "ruff-format" "uv run ruff format --check ." 20 0 || { failed+=("ruff-format"); rc=1; }
+  [ $rc -eq 0 ] && [ ${#FLAKY_STEPS[@]} -eq 0 ] && echo "gate:fast  [2/5] ruff ok"
 
   # 3. the touched Python members' own suites, in one invocation.  Member level,
   #    NOT whole repo: the full suite is ~10 min and does not belong between a
@@ -673,11 +816,8 @@ EOF
   elif [ ${#py_affected[@]} -eq 0 ]; then
     echo "gate:fast  [3/5] skipped (no Python member touched)"
   else
-    if ! out=$(uv run pytest -q "${py_affected[@]}" 2>&1); then
-      echo "$out" | tail -30; failed+=("pytest:${py_affected[*]}"); rc=1
-    else
-      echo "$out" | tail -3
-    fi
+    fast_check "pytest ${py_affected[*]}" "uv run pytest -q ${py_affected[*]}" 30 3 ||
+      { failed+=("pytest:${py_affected[*]}"); rc=1; }
   fi
 
   # 4. the non-Python members' steps, copied from the ci.yml job that covers
@@ -689,11 +829,7 @@ EOF
   else
     for c in "${member_cmds[@]}"; do
       echo "gate:fast    \$ $c"
-      if ! out=$(bash -c "$c" 2>&1); then
-        echo "$out" | tail -30; failed+=("$c"); rc=1
-      else
-        [ -n "$out" ] && echo "$out" | tail -3
-      fi
+      fast_check "$c" "$c" 30 3 || { failed+=("$c"); rc=1; }
     done
     echo "gate:fast  [4/5] member steps done"
   fi
@@ -707,29 +843,45 @@ EOF
   else
     for c in "${repo_cmds[@]}"; do
       echo "gate:fast    \$ $c"
-      if ! out=$(bash -c "$c" 2>&1); then
-        echo "$out" | tail -30; failed+=("$c"); rc=1
-      else
-        [ -n "$out" ] && echo "$out" | tail -2
-      fi
+      fast_check "$c" "$c" 30 2 || { failed+=("$c"); rc=1; }
     done
     echo "gate:fast  [5/5] repo-level steps done"
   fi
 
   local dur=$((SECONDS - start))
-  if [ $rc -eq 0 ]; then
+  local -a ledger_args=()
+  if [ $rc -eq 0 ] && [ ${#FLAKY_STEPS[@]} -eq 0 ]; then
     ledger fast-pass "$sha" "dur=${dur}s" "tier=$tier" "affected=${affected[*]:-none}" \
-      "checks=$ncmds" "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}"
-  else
-    ledger fast-fail "$sha" "dur=${dur}s" "tier=$tier" "failed=${failed[*]}" \
+      "checks=$ncmds" "load=$run_load" "ncpu=$run_ncpu" "mem=$run_mem" \
       "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}"
-    echo "gate:fast  FAILED in ${dur}s: ${failed[*]:-unknown}" >&2
-    echo "gate:fast  nothing was pushed.  Fix, or (deliberately) run scripts/gate.sh --full." >&2
+    echo "gate:fast  PASS in ${dur}s  (${ncmds} check(s), tier=$tier, load=$run_load, ncpu=$run_ncpu)"
+    full_gate_note
+    return 0
+  fi
+  if [ $rc -eq 0 ]; then
+    # First attempt failed under load, the single retry passed: NOT a green.
+    # fast-flaky is a distinct ledger event so `--status` cannot read it as a
+    # gated commit and nobody can mistake it for fast-pass.
+    ledger_args=("dur=${dur}s" "tier=$tier" "flaky=${FLAKY_STEPS[*]}" \
+      "load=${FAIL_LOAD_LAST:-$run_load}" "ncpu=$run_ncpu" "mem=$run_mem" \
+      "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}")
+    [ -d "${FAST_LOG_DIR:-}" ] && ledger_args+=("log=$FAST_LOG_DIR")
+    ledger fast-flaky "$sha" "${ledger_args[@]}"
+    echo "gate:fast  FLAKY in ${dur}s: ${FLAKY_STEPS[*]} — NOT green (ledger: fast-flaky)" >&2
+    echo "gate:fast  nothing was pushed; a step failed once under load and passed on retry." >&2
+    echo "gate:fast  for a clean fast-pass re-run when load is under ${LOAD_RETRY_FACTOR} x ${run_ncpu} (now $(env_load1)):  scripts/gate.sh --fast" >&2
+    echo "gate:fast  logs: ${FAST_LOG_DIR:-$LOG_DIR}" >&2
     return 1
   fi
-  echo "gate:fast  PASS in ${dur}s  (${ncmds} check(s), tier=$tier)"
-  full_gate_note
-  return 0
+  ledger_args=("dur=${dur}s" "tier=$tier" "failed=${failed[*]}" \
+    "load=$run_load" "fail_load=${FAIL_LOAD_LAST:-$run_load}" \
+    "ncpu=$run_ncpu" "mem=$run_mem" \
+    "source=$FAST_SOURCE" "remote=${FAST_REMOTE:--}")
+  [ -d "${FAST_LOG_DIR:-}" ] && ledger_args+=("log=$FAST_LOG_DIR")
+  ledger fast-fail "$sha" "${ledger_args[@]}"
+  echo "gate:fast  FAILED in ${dur}s: ${failed[*]:-unknown}  (load=$run_load fail_load=${FAIL_LOAD_LAST:-$run_load} ncpu=$run_ncpu mem=$run_mem)" >&2
+  echo "gate:fast  nothing was pushed.  Fix, or (deliberately) run scripts/gate.sh --full." >&2
+  return 1
 }
 
 # The half of the gate that is too slow to sit in the push path.  Say so out
@@ -1201,6 +1353,99 @@ STUB
     printf '%s\n' "$out" | head -20 >&2
     rc=1
   fi
+
+  # 5. T1202: every fast ledger line carries the machine state, and a failed
+  #    step's full output is saved under gate-logs/fast-<ts>-<sha>/.
+  if awk -F'\t' '$2=="fast-pass"' "$state/push-gate.log" 2>/dev/null | tail -1 |
+       grep -q 'load=' &&
+     awk -F'\t' '$2=="fast-pass"' "$state/push-gate.log" 2>/dev/null | tail -1 |
+       grep -q 'ncpu=' &&
+     awk -F'\t' '$2=="fast-pass"' "$state/push-gate.log" 2>/dev/null | tail -1 |
+       grep -q 'mem='; then
+    echo "selftest ok: fast ledger line carries load=/ncpu=/mem="
+  else
+    echo "selftest FAIL: fast-pass ledger line has no load=/ncpu=/mem=" >&2
+    tail -3 "$state/push-gate.log" >&2
+    rc=1
+  fi
+
+  # 6. T1202 retry semantics against a throwaway untracked .mjs (repo-level
+  #    `node --check`) and a stub node.  NINI_GATE_LOAD1 is the test seam so
+  #    the overloaded cases do not need to load the machine:
+  #      overloaded + fail-then-pass -> FLAKY, fast-flaky (never fast-pass),
+  #                                     full output saved, exit 1;
+  #      overloaded + always fail    -> retried once, still FAILED + fast-fail;
+  #      normal load + always fail   -> NOT retried (1 call), FAILED.
+  mkdir -p "$tmp/nodebin" "$repo/node_modules"
+  printf 'export const x = 1;\n' >"$repo/scripts/t1202-probe.mjs"
+  cat >"$tmp/nodebin/node" <<'STUB'
+#!/usr/bin/env bash
+count_file=${NODE_STUB_COUNT:?}
+n=0
+[ -f "$count_file" ] && n=$(cat "$count_file")
+n=$((n + 1))
+printf '%s\n' "$n" >"$count_file"
+if [ "${NODE_STUB_MODE:-once}" = once ]; then
+  [ "$n" -eq 1 ] && exit 1
+  exit 0
+fi
+exit 1
+STUB
+  chmod +x "$tmp/nodebin/node"
+
+  flaky_state="$tmp/state-flaky"
+  flaky_out=$(cd "$repo" && NODE_STUB_COUNT="$tmp/node.count.1" NODE_STUB_MODE=once \
+    PATH="$bin:$tmp/nodebin:$PATH" NINI_GATE_STATE_DIR="$flaky_state" NINI_GATE_LOAD1=999 \
+    bash scripts/gate.sh --fast 2>&1); flaky_rc=$?
+  calls=$(cat "$tmp/node.count.1" 2>/dev/null || echo 0)
+  if [ "$flaky_rc" -eq 1 ] &&
+     printf '%s\n' "$flaky_out" | grep -q "FLAKY (load 999): step 'node --check scripts/t1202-probe.mjs'" &&
+     printf '%s\n' "$flaky_out" | grep -q 'logged as flaky, not green' &&
+     awk -F'\t' '$2=="fast-flaky"' "$flaky_state/push-gate.log" 2>/dev/null | grep -q 'load=999' &&
+     ! awk -F'\t' '$2=="fast-pass"' "$flaky_state/push-gate.log" 2>/dev/null | grep -q . &&
+     [ "$calls" = 2 ] &&
+     [ -n "$(find "$flaky_state/gate-logs" -name 'step-*.log' 2>/dev/null | head -1)" ]; then
+    echo "selftest ok: overloaded fail-then-pass -> FLAKY + fast-flaky + full log, exit 1"
+  else
+    echo "selftest FAIL: overloaded fail-then-pass was not recorded FLAKY (rc=$flaky_rc calls=$calls)" >&2
+    printf '%s\n' "$flaky_out" | tail -20 >&2
+    [ -f "$flaky_state/push-gate.log" ] && tail -3 "$flaky_state/push-gate.log" >&2
+    rc=1
+  fi
+
+  red_state="$tmp/state-red"
+  red_out=$(cd "$repo" && NODE_STUB_COUNT="$tmp/node.count.2" NODE_STUB_MODE=always \
+    PATH="$bin:$tmp/nodebin:$PATH" NINI_GATE_STATE_DIR="$red_state" NINI_GATE_LOAD1=999 \
+    bash scripts/gate.sh --fast 2>&1); red_rc=$?
+  calls=$(cat "$tmp/node.count.2" 2>/dev/null || echo 0)
+  if [ "$red_rc" -eq 1 ] &&
+     printf '%s\n' "$red_out" | grep -q 'gate:fast  FAILED in' &&
+     ! printf '%s\n' "$red_out" | grep -q 'FLAKY' &&
+     awk -F'\t' '$2=="fast-fail"' "$red_state/push-gate.log" 2>/dev/null | grep -q 'load=999' &&
+     ! awk -F'\t' '$2=="fast-flaky"' "$red_state/push-gate.log" 2>/dev/null | grep -q . &&
+     [ "$calls" = 2 ]; then
+    echo "selftest ok: real red under load retried once -> still FAILED + fast-fail"
+  else
+    echo "selftest FAIL: real red under load was not FAILED after one retry (rc=$red_rc calls=$calls)" >&2
+    printf '%s\n' "$red_out" | tail -20 >&2
+    [ -f "$red_state/push-gate.log" ] && tail -3 "$red_state/push-gate.log" >&2
+    rc=1
+  fi
+
+  calm_state="$tmp/state-calm"
+  calm_out=$(cd "$repo" && NODE_STUB_COUNT="$tmp/node.count.3" NODE_STUB_MODE=always \
+    PATH="$bin:$tmp/nodebin:$PATH" NINI_GATE_STATE_DIR="$calm_state" NINI_GATE_LOAD1=1 \
+    bash scripts/gate.sh --fast 2>&1); calm_rc=$?
+  calls=$(cat "$tmp/node.count.3" 2>/dev/null || echo 0)
+  if [ "$calm_rc" -eq 1 ] && [ "$calls" = 1 ] &&
+     ! printf '%s\n' "$calm_out" | grep -q 'retrying once'; then
+    echo "selftest ok: normal load -> no retry (1 attempt), FAILED"
+  else
+    echo "selftest FAIL: normal load retried or did not fail (rc=$calm_rc calls=$calls)" >&2
+    printf '%s\n' "$calm_out" | tail -20 >&2
+    rc=1
+  fi
+  rm -f "$repo/scripts/t1202-probe.mjs"
 
   rm -rf "$tmp"
   if [ $rc -eq 0 ]; then
