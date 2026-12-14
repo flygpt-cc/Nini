@@ -244,7 +244,9 @@ test('T761: the same fact is printed once', () => {
   // App build and the daemon's version are two different facts, so they keep
   // one row each — and each row exists once, in 服务.
   assert.equal((settings.match(/state\.hello\?\.version/g) ?? []).length, 1);
-  assert.equal((settings.match(/BUILD_INFO\.version/g) ?? []).length, 1);
+  // T1199: the About row reads the build identity through aboutFacts() (which
+  // turns the committed sentinel into 未标注 / 未知) — one call, one place.
+  assert.equal((settings.match(/aboutFacts\(BUILD_INFO/g) ?? []).length, 1);
   assert.equal(countTestId(settings, 'settings-daemon-version'), 1);
   assert.equal(countTestId(settings, 'settings-about-build'), 1);
   const svc = service();

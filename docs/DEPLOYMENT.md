@@ -433,6 +433,22 @@ TestFlight 流程：上传 → App Store Connect 处理（几分钟到半小时�
 版本号：`app.json` 的 `expo.version` 由 `release.sh` 同步；`ios.buildNumber` 需要
 单调递增（EAS 可 `autoIncrement`），否则上传被拒。
 
+**本地 Xcode / TestFlight 也必须先打号**（T1199/T1200）。`app.json` 里提交的
+`ios.buildNumber` 只是上一次构建的水位，不是新包的号：两条装机通道
+（`scripts/ios-ota.sh`、`scripts/ios-device.sh`）都会在编译前调用
+`scripts/ios-build-stamp.sh`，把同一个单调递增的号与当前 commit 同时写进
+`app.json`、产物 `Info.plist:CFBundleVersion` 和 `apps/mobile/src/build-info.ts`
+（「关于」页读它），构建结束后再还原源码——所以仓库里永远不会留下一个包声称
+「我就是某次构建」。手工走方式 B 时，请先跑：
+
+```bash
+./scripts/ios-build-stamp.sh            # 打印 BUILD_NUMBER / BUILD_COMMIT_SHORT
+# 再给 xcodebuild 加 CURRENT_PROJECT_VERSION=<BUILD_NUMBER>
+```
+
+没有经过这个脚本的包，「关于」页显示 `1.0.0 (未标注) · 未知`，而不是继承上一个
+包的号。
+
 **回滚**：TestFlight 不能删除已上传构建，只能「停止测试」并让测试者装回上一个
 构建；正式版回滚只能提交新版本（Apple 不允许降级上架）。
 

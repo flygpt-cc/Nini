@@ -1,11 +1,18 @@
 /**
- * Which build this binary is — written by scripts/ios-ota.sh, never hand-edited.
+ * Which build this binary is — stamped by scripts/ios-build-stamp.sh, never
+ * hand-edited.
  *
- * The OTA script rewrites the BUILD_INFO object below before every Release
- * build, with the same build number it stamps into the product Info.plist
- * (CFBundleVersion) and apps/mobile/app.json (ios.buildNumber), plus the short
- * git commit. The committed values are the dev defaults: a bundle made by
- * scripts/ios-ota.sh always carries its real number here (T757).
+ * Both install channels (scripts/ios-ota.sh, scripts/ios-device.sh) call that
+ * script before they compile, and it rewrites the BUILD_INFO object below with
+ * the same number it stamps into the product Info.plist (CFBundleVersion) and
+ * apps/mobile/app.json (ios.buildNumber), plus the short git commit it read at
+ * that moment (T1199/T1200).
+ *
+ * The committed values are the *sentinel* — 'dev' / 'unknown' — because a
+ * committed number is stale by definition: it is what the next build must not
+ * inherit (the 202612121512 / 68173d89 pair, commit 85256932). A bundle built
+ * without the stamp script therefore says "unstamped / unknown" in About rather
+ * than showing a real-looking number that belongs to an older build.
  *
  * No React Native imports on purpose: scripts/build-info.test.mjs imports this
  * module directly with node's type stripping.
@@ -16,12 +23,40 @@ export interface BuildInfo {
   version: string;
   /** Product CFBundleVersion: 12-digit UTC stamp, monotonic. */
   build: string;
-  /** Short git commit this bundle was built from. */
+  /** Short git commit this bundle was built from ('<sha>' or '<sha>-dirty'). */
   commit: string;
 }
 
+/** Sentinel written by the repository, replaced by the stamp at build time. */
+export const UNSTAMPED_BUILD = 'dev';
+export const UNKNOWN_COMMIT = 'unknown';
+
 export const BUILD_INFO: BuildInfo = {
   version: '1.0.0',
-  build: '202612121512',
-  commit: '68173d89',
+  build: 'dev',
+  commit: 'unknown',
 };
+
+/** About-row copy, with the sentinel rendered as words instead of a number. */
+export interface AboutCopy {
+  unstamped: string;
+  unknown: string;
+}
+
+/**
+ * The three strings the About row prints. A type alias (not an interface) so it
+ * is assignable to i18n's `Record<string, string | number>` parameter bag.
+ */
+export type AboutFacts = {
+  version: string;
+  build: string;
+  commit: string;
+};
+
+export function aboutFacts(info: BuildInfo, copy: AboutCopy): AboutFacts {
+  return {
+    version: info.version,
+    build: info.build === UNSTAMPED_BUILD ? copy.unstamped : info.build,
+    commit: info.commit === UNKNOWN_COMMIT ? copy.unknown : info.commit,
+  };
+}

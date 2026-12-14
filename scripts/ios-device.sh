@@ -6,6 +6,13 @@
 #   ./scripts/ios-device.sh --prebuild      # regenerate ios/ (after changing native deps)
 #   ./scripts/ios-device.sh --release
 #
+# Build identity: every run stamps a fresh monotonic CFBundleVersion through
+# scripts/ios-build-stamp.sh — the same step scripts/ios-ota.sh uses — so this
+# channel and the OTA channel cannot install two different numbers for one
+# build. Both --debug and --release stamp (a Debug package that inherits an old
+# number is the same lie); app.json / Info.plist / src/build-info.ts are
+# restored when the run ends, so nothing about the build is committed.
+#
 # Signing: uses the team Xcode already has (or DEVELOPMENT_TEAM / --team).
 # Free personal teams produce 7-day builds: re-run this script when it expires.
 set -euo pipefail
@@ -23,7 +30,7 @@ while [ $# -gt 0 ]; do
     --team) TEAM="${2:-}"; shift 2 ;;
     --release) CONFIG="Release"; shift ;;
     --prebuild) PREBUILD=1; shift ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -100,7 +107,25 @@ else
   (cd ios && pod install >/dev/null)
 fi
 
-echo "→ xcodebuild ($CONFIG, team $TEAM, device $DEVICE)"
+# --- build identity (T1199 + T1200) ------------------------------------------
+# One shared stamp, the same one scripts/ios-ota.sh uses: a fresh monotonic
+# CFBundleVersion written into app.json, the product Info.plist and
+# src/build-info.ts, plus the short commit of this tree. It runs after prebuild
+# (which writes a literal CFBundleVersion from app.json) and before xcodebuild,
+# for --debug and --release alike.
+STAMP="$ROOT/scripts/ios-build-stamp.sh"
+STAMP_BACKUP=""
+cleanup() {
+  if [ -n "$STAMP_BACKUP" ]; then
+    "$STAMP" --restore --app-dir "$APP_DIR" --backup-dir "$STAMP_BACKUP" >/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+eval "$("$STAMP" --app-dir "$APP_DIR" --config "$CONFIG" --build-dir ios/build)"
+STAMP_BACKUP="$BUILD_BACKUP"
+
+echo "→ xcodebuild ($CONFIG, team $TEAM, device $DEVICE, build $BUILD_NUMBER · $BUILD_COMMIT_SHORT)"
 xcodebuild \
   -workspace ios/Nini.xcworkspace \
   -scheme Nini \
@@ -108,6 +133,7 @@ xcodebuild \
   -destination "id=$DEVICE" \
   -allowProvisioningUpdates \
   DEVELOPMENT_TEAM="$TEAM" \
+  CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
   -derivedDataPath ios/build \
   build > /tmp/nini-ios-build.log 2>&1 || {
     echo "build failed — tail of /tmp/nini-ios-build.log:" >&2
@@ -118,12 +144,28 @@ xcodebuild \
 APP_PATH=$(find ios/build/Build/Products -maxdepth 3 -name "Nini.app" | head -1)
 [ -n "$APP_PATH" ] || { echo "Nini.app not found after build" >&2; exit 1; }
 
+# The number has to reach the *built* bundle, not just the source tree.
+BUILT_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist" 2>/dev/null || true)
+[ "$BUILT_BUILD" = "$BUILD_NUMBER" ] || {
+  echo "built CFBundleVersion is '$BUILT_BUILD', expected '$BUILD_NUMBER' — CURRENT_PROJECT_VERSION did not reach $APP_PATH/Info.plist" >&2
+  exit 1
+}
+
 echo "→ install $APP_PATH"
 xcrun devicectl device install app --device "$DEVICE" "$APP_PATH" >/dev/null
 
 echo "→ launch $BUNDLE_ID"
 xcrun devicectl device process launch --device "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
 
+# What the phone says it is now — the exact check that exposed T1199 (the phone
+# reported 202612121512, a build from two days earlier).
+REPORTED=$(xcrun devicectl device info apps --device "$DEVICE" 2>/dev/null \
+  | awk -v id="$BUNDLE_ID" 'index($0, id) { print $NF; exit }')
+if [ -n "$REPORTED" ] && [ "$REPORTED" != "$BUILD_NUMBER" ]; then
+  printf 'WARNING: the phone reports build %s, this run stamped %s — check `xcrun devicectl device info apps --device %s`\n' \
+    "$REPORTED" "$BUILD_NUMBER" "$DEVICE" >&2
+fi
+
 echo
-echo "installed $BUNDLE_ID on $DEVICE"
+echo "installed $BUNDLE_ID build $BUILD_NUMBER (${REPORTED:+phone says $REPORTED; }commit $BUILD_COMMIT_SHORT, $CONFIG) on $DEVICE"
 echo "note: free personal teams expire after 7 days — re-run this script to renew."

@@ -319,6 +319,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{version} ({build}) · {commit}',
     en: '{version} ({build}) · {commit}',
   },
+  // A package built without the stamp script has no build number of its own.
+  // Say so — a real-looking number inherited from an older build is exactly what
+  // T1199 removed (the About row used to print 202612121512 / 68173d89).
+  'settings.about.unstamped': { zh: '未标注', en: 'unstamped' },
+  'settings.about.unknown': { zh: '未知', en: 'unknown' },
   'settings.service.info': { zh: '服务信息', en: 'Service' },
   'settings.service.name': { zh: '名称', en: 'Name' },
   'settings.service.version': { zh: '版本', en: 'Version' },
