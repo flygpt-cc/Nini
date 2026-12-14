@@ -17,7 +17,7 @@ The fix is additive and keeps one meaning per field:
 
 These tests pin the five things the task card named: a granted bit appears for
 the granted code only, the snapshot follows a user-template change without a
-reconnect, the host is unchanged (all 35 bits), a guest never learns anything
+reconnect, the host is unchanged (all 36 bits), a guest never learns anything
 about another pairing, and the host-only endpoints keep refusing a member.
 """
 

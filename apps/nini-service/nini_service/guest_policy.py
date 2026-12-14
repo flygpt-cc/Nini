@@ -649,7 +649,7 @@ class GuestPolicy:
         return self._default.get(capability, DENY)
 
     def effective(self, code_id: str | None = None) -> dict[str, str]:
-        """All 35 bits for one code, in three queries instead of 35."""
+        """All 36 bits for one code, in three queries instead of 36."""
         return self.effective_and_source(code_id)[0]
 
     def effective_and_source(self, code_id: str | None = None) -> tuple[dict[str, str], str]:

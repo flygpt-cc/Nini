@@ -3237,7 +3237,7 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 }
 ```
 
-- `effective.capabilities`：**能力位名**（§43.3 的 35 位之一），按矩阵顺序，**只含
+- `effective.capabilities`：**能力位名**（§43.3 的 36 位之一），按矩阵顺序，**只含
   `allow`**。
 - `effective.source`：本次快照**由哪一档决定**：`host` / `code` / `user` / `default`。
 - 两个键都是必须的；`effective` 本身在老 daemon 上**不存在**（见 48.4）。
@@ -3245,7 +3245,7 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 ### 48.2 口径（唯一实现：`guest_policy.GuestPolicy.effective_and_source` / `.snapshot`）
 
 1. **host = 全量**：机器主人不受策略门禁（`is_super_admin` 对非 guest 恒真），
-   `effective.capabilities` 就是 §43.3 的 35 位全给，`source = "host"`。
+   `effective.capabilities` 就是 §43.3 的 36 位全给（含 `agents.tools`），`source = "host"`。
    **授权默认值不影响 host**：`default` 档只描述访客。
 2. **guest = 三档解析**（§43.9.2）：`code 覆盖 > 用户模板 > default`。
 3. **`ask` 不算可用**：`rpc._guest_gate` 对 `decision != allow` 一律 403，所以
@@ -3298,7 +3298,7 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 ```bash
 # host：全量 + source=host
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/info | jq '.effective'
-# → {"capabilities": [35 位], "source": "host"}
+# → {"capabilities": [36 位], "source": "host"}
 
 # 访客（经中继 /ws）：只回自己的位
 # → {"capabilities": ["sessions.list", ...], "source": "user"}
