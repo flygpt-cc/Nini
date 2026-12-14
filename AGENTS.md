@@ -1,0 +1,49 @@
+# AGENTS.md
+
+Instructions for coding agents working in this repository. Human contributors:
+the same rules are in `CONTRIBUTING.md`; the push gate is explained in
+`docs/DEV-GATE.md`.
+
+## Before you push
+
+The push gate is one command, and it is the only thing standing between a red
+tree and `main` (we push directly to `main`; a `required` status check does not
+apply to a direct push, so CI cannot be the gate).
+
+```bash
+scripts/gate.sh --install     # once per clone: core.hooksPath=.githooks
+git push                      # pre-push runs scripts/gate.sh --fast (3 s - 4:30, package-dependent)
+scripts/gate.sh --full        # the ~13:45 whole-repo suite — run before pushing to main
+scripts/gate.sh --status      # what has actually been gated, and what has not
+```
+
+* **Never** `git push --no-verify` to skip the fast gate as a convenience. If you
+  must skip, use `NINI_GATE_SKIP=1 git push` — it is recorded in
+  `~/.local/share/nini/hook-skips.log` like `--no-verify` will be by `--status`.
+* The fast gate is package-level. `packages/nini-protocol` changes are depended
+  on by nearly every other package, so the fast gate runs the protocol suite and
+  `export_schema.py --check`, **not** the dependents' suites. The whole-repo run
+  is what covers those; that is why `--full` exists and why it is not optional
+  before merging to main.
+* If `scripts/gate.sh --status` prints commits with no gate record, someone
+  pushed past the gate. Say so; do not quietly re-run the gate to make the line
+  disappear.
+
+## Schema changes
+
+Changing a model in `packages/nini-protocol` usually changes **more than one**
+generated file (`*_data.json` files are downstream envelopes) and the sync test
+reports only the first stale one. Always run:
+
+```bash
+uv run python packages/nini-protocol/scripts/export_schema.py
+git diff --name-only   # look at every generated file, not just the reported one
+```
+
+## Tests
+
+```bash
+uv run pytest -q                                  # whole repo, ~10 min (measured)
+uv run pytest packages/nini-core                  # one package
+pnpm -r --if-present run test                     # web / mobile / TS SDK
+```
