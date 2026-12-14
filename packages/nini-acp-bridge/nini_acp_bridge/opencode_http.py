@@ -217,6 +217,21 @@ class OpenCodeHttpAdapter(AdapterServer):
         self._prompted: set[str] = set()
         self._parts: dict[tuple[str, str, str, int], Part] = {}
         self._permission_sessions: dict[str, str] = {}
+        #: T1224: ``session → [author, ...]`` — one FIFO entry per ``prompt()``
+        #: this adapter sent whose turn has not ended yet. opencode can queue a
+        #: prompt behind a running turn (§36 ``prompt.queue``), so one session
+        #: may owe several turns at once; the **head** belongs to the turn whose
+        #: asks we are seeing. An entry is ``None`` when the daemon named no
+        #: initiator (a TUI turn, an old client) — still a real entry, so a
+        #: later turn's identity never slides onto it. The queue is the only
+        #: place an ask's ``author`` comes from, and every turn end pops one
+        #: head, so a finished guest turn cannot leak onto the next ask.
+        self._turn_authors: dict[str, list[dict[str, Any] | None]] = {}
+        #: T1224: sessions whose running turn was opened by the opencode TUI/CLI
+        #: (an `execution.started` nobody sent an author for). Its asks are
+        #: unattributed — a queued Nini prompt's author belongs to the *next*
+        #: turn, not this one — and its turn end must not pop that queued entry.
+        self._external_turns: set[str] = set()
         self._seq = 0
         #: Override for tests; production reads `live.db_path()`.
         self.opencode_db: Path | None = None
@@ -363,11 +378,20 @@ class OpenCodeHttpAdapter(AdapterServer):
         delivery: str | None = None,
         queue: bool = False,
         priority: bool = False,
+        author: dict[str, Any] | None = None,
     ) -> str:
         # `delivery`/`queue`/`priority` are the same §36 values core takes. The
         # opencode HTTP API has one way to accept a mid-turn prompt (the service
         # queues it), so the values are accepted and the service decides; no
         # steer receipt is invented for the client.
+        #
+        # T1224: `author` is who opened this turn (T816/T847, `capability:
+        # prompt.author`). opencode's own `permission.asked` never says who asked
+        # — it is a per-process dialog with no turn identity in it — so the
+        # adapter keeps the identity the daemon handed it and echoes it on the
+        # ask (contract §25 `PermissionRequest.author`). Naming the kwarg is the
+        # capability declaration (`AdapterServer.capabilities_for_wire` →
+        # `declares(prompt, "author")`), which is what makes the daemon send it.
         raw = await self._request("POST", f"/api/session/{session_id}/prompt", {"text": text})
         payload = (
             raw.get("data")
@@ -378,6 +402,7 @@ class OpenCodeHttpAdapter(AdapterServer):
         if not isinstance(message_id, str) or not message_id:
             raise RuntimeError("opencode prompt returned no message id")
         self._prompted.add(session_id)
+        self._queue_author(session_id, author)
         # opencode's `/api/event` stream never carries the user's prompt, and the
         # assistant's reasoning can arrive before any history refresh. Emit the
         # user message from the prompt result so it is on screen *before* the
@@ -433,6 +458,43 @@ class OpenCodeHttpAdapter(AdapterServer):
             resolved["tool"] = tool
         await self.emit("permission.resolved", session_id, resolved)
         return {"ok": True}
+
+    # ------------------------------------------------------------ turn author
+    def _queue_author(self, session_id: str, author: Any) -> None:
+        """Remember who opened the turn this ``prompt`` is about to start.
+
+        ``None`` is queued as a real entry: a prompt nobody attributed still
+        owes a turn, and the FIFO has to stay aligned with the turns whose
+        ends pop it.
+        """
+        entry = dict(author) if isinstance(author, Mapping) else None
+        self._turn_authors.setdefault(session_id, []).append(entry)
+
+    def _turn_author(self, session_id: str) -> dict[str, Any] | None:
+        """The initiator of the turn running now, or ``None`` when unknown.
+
+        An external (TUI) turn is never attributed: nobody handed the adapter an
+        identity for it, so its asks stay unprefixed by any queued prompt's
+        author — T1109's fail-closed answer.
+        """
+        if session_id in self._external_turns:
+            return None
+        queue = self._turn_authors.get(session_id)
+        return queue[0] if queue else None
+
+    def _end_turn_author(self, session_id: str) -> bool:
+        """Drop the author of the turn that just ended (``False`` if none owed)."""
+        queue = self._turn_authors.get(session_id)
+        if not queue:
+            return False
+        queue.pop(0)
+        if not queue:
+            self._turn_authors.pop(session_id, None)
+        return True
+
+    def _clear_turn_authors(self, session_id: str) -> None:
+        """Forget every owed author: an external turn's asks carry none of them."""
+        self._turn_authors.pop(session_id, None)
 
     # -------------------------------------------------------------------- SSE
     #: How often the reverse direction is polled (opencode TUI → Nini).
@@ -528,7 +590,18 @@ class OpenCodeHttpAdapter(AdapterServer):
         elif kind == "session.reasoning.delta":
             await self._delta(session_id, data, "reasoning")
         elif kind == "session.execution.started":
-            if session_id not in self._prompted:
+            if session_id in self._prompted or self._turn_authors.get(session_id):
+                # T1224: this turn is one of ours — a prompt just sent, or one
+                # opencode queued behind the previous turn (§36 `prompt.queue`)
+                # and only now opened. The head of the FIFO is its initiator.
+                self._prompted.add(session_id)
+                self._external_turns.discard(session_id)
+            else:
+                # An external TUI turn: nobody handed us an initiator for it. Its
+                # asks must carry none, and any author still owed from an earlier
+                # turn is stale (T1109's fail-closed answer).
+                self._external_turns.add(session_id)
+                self._clear_turn_authors(session_id)
                 await self._external_user(session_id)
                 await self.emit("turn.started", session_id, {"message_id": None})
         elif kind in (
@@ -537,8 +610,14 @@ class OpenCodeHttpAdapter(AdapterServer):
             "session.execution.interrupted",
             "session.idle",
         ):
-            if session_id in self._prompted:
+            if session_id in self._external_turns:
+                # The TUI turn is over; a Nini prompt queued behind it still
+                # owns its author entry for the turn it is about to open.
+                self._external_turns.discard(session_id)
+            elif session_id in self._prompted:
+                # A Nini prompt's turn ended: its author must not outlive it.
                 self._prompted.discard(session_id)
+                self._end_turn_author(session_id)
             await self.emit("turn.finished", session_id, {"reason": "completed"})
         elif kind == "permission.asked":
             await self._permission(session_id, data)
@@ -628,28 +707,29 @@ class OpenCodeHttpAdapter(AdapterServer):
             self._permission_sessions.pop(request_id, None)
             self._permission_tools.pop(request_id, None)
             return
-        # A (T1210): forward opencode's ask as a Nini approval card. `author` is
-        # deliberately omitted: opencode does not track the turn's initiator, so
-        # T1109's fail-closed rule makes every such ask host-only (a visitor's
-        # attempt is refused with 403 host_only_approval).
-        await self.emit(
-            "permission.requested",
-            session_id,
-            {
-                "request": {
-                    "id": request_id,
-                    "session": session_id,
-                    "message_id": message_id,
-                    "tool": tool,
-                    "title": title,
-                    "payload": payload,
-                    "created_at": utcnow()
-                    .isoformat(timespec="milliseconds")
-                    .replace("+00:00", "Z"),
-                    "scope_options": ["once"],
-                }
-            },
-        )
+        # A (T1210): forward opencode's ask as a Nini approval card.
+        # T1224: echo the initiator of the turn that caused this ask (contract §25
+        # `PermissionRequest.author`), exactly as the ACP bridge does (T1145). The
+        # value is the daemon's `prompt.author` for the owning turn, queued FIFO
+        # per session and dropped at the turn's end; an ask whose turn nobody
+        # attributed (a TUI turn, an old client, a stale author already cleared)
+        # **omits** the key so T1109's fail-closed rule keeps it host-only. The
+        # adapter is a courier: "guest-initiated ⇒ host-only" and "host-initiated
+        # ⇒ a granted visitor may settle" are `nini_service.approvals`'s answers.
+        request: dict[str, Any] = {
+            "id": request_id,
+            "session": session_id,
+            "message_id": message_id,
+            "tool": tool,
+            "title": title,
+            "payload": payload,
+            "created_at": utcnow().isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "scope_options": ["once"],
+        }
+        author = self._turn_author(session_id)
+        if author is not None:
+            request["author"] = author
+        await self.emit("permission.requested", session_id, {"request": request})
 
 
 def _permission_details(
