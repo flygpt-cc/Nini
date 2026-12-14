@@ -45,6 +45,67 @@
 # "I checked and it is fine".
 set -uo pipefail
 
+# ---------------------------------------------------------------------------
+# git's own environment must not reach the checks  (T1193)
+# ---------------------------------------------------------------------------
+# `git push` runs pre-push with the *pushing* repository exported in the
+# environment.  Measured 2026-12-14 through a pass-through hook (the hook only
+# printed `env`):
+#
+#     GIT_DIR=/Users/jerry/nini/.git/worktrees/nini-t761
+#     GIT_CONFIG_PARAMETERS='core.hooksPath'='.githooks'
+#     GIT_PREFIX=   (empty)          GIT_EXEC_PATH=…/usr/libexec/git-core
+#
+# With GIT_DIR set, a child `git init` / `git clone` / `git diff` — exactly what
+# the git tests in apps/nini-service run inside their own `tmp_path` — resolves
+# against *this* repository instead of the test's directory.  The suite then
+# fails five times (a plain directory "is not a git repository", `git clone …
+# exit status 128`) and errors six more, while the identical
+# `scripts/gate.sh --fast` from a terminal is green: the environment was wrong,
+# not the code.  Result before this: every push touching that member was blocked
+# for ~8 minutes, and the only way through was `--no-verify` / NINI_GATE_SKIP —
+# the two things this gate exists to make unnecessary (T1193).
+#
+# Cleared ONCE, here, before anything else, so pytest / ruff / export_schema /
+# node / pnpm / `bash -c` all inherit a clean environment and none of them needs
+# its own wrapper (a wrapper at each call site is what a variable here replaces;
+# a new step needs no change at all).
+#
+# The gate's own `git rev-parse` / `git diff` / `git merge-base` keep working:
+# git runs hooks with the worktree root as cwd, so repository *discovery* (the
+# `.git` file of a linked worktree, or `.git/` of a plain clone) — not the
+# inherited GIT_DIR — is what identifies it.  Verified after the unset, from
+# inside the hook, in three shapes:
+#
+#   linked worktree  /Users/jerry/nini-t1193  toplevel same, git-common-dir
+#                     /Users/jerry/nini/.git, HEAD ff88ae45, merge-base + diff ok
+#   linked worktree  /Users/jerry/nini-t761   toplevel same, git-common-dir
+#                     /Users/jerry/nini/.git — the worktree the incident pushed from
+#   plain clone      throwaway temp repo      toplevel same, git-dir .git
+#
+# If a future step ever needs the *outer* repository's identity it must ask git
+# from its own cwd; it must not read GIT_DIR back out of the environment.
+EXT_GIT_ENV_VARS="GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_PREFIX GIT_CONFIG_PARAMETERS"
+unset_ext_git_env() { unset $EXT_GIT_ENV_VARS; }  # shellcheck disable=SC2086 # intentional word splitting
+unset_ext_git_env
+
+# Witness for the check that hands work to pytest (T1193 anti-regression): the
+# count must be 0, and every run that runs pytest prints it.  One list, two
+# uses, so the unset above and the pattern below cannot drift apart.
+EXT_GIT_ENV_RE="^($(echo $EXT_GIT_ENV_VARS | sed 's/ /|/g'))="
+ext_git_env_count() { # ext_git_env_count -> "0" when the environment is clean
+  local n
+  n=$(env | grep -cE "$EXT_GIT_ENV_RE" 2>/dev/null || true)
+  echo "${n:-0}"
+}
+ext_git_env_line() { # ext_git_env_line <prefix> -> one line, plus the vars when not clean
+  local n; n=$(ext_git_env_count)
+  echo "$1 inherited git env: $n (${EXT_GIT_ENV_VARS// /, }; expect 0 — T1193)"
+  [ "$n" = 0 ] && return 0
+  env | grep -E "$EXT_GIT_ENV_RE" | sed "s|^|$1   |" >&2
+  return 1
+}
+
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
   echo "gate: not inside a git work tree" >&2
   exit 2
@@ -587,7 +648,15 @@ EOF
     [ "$(member_kind "$m")" = py ] && py_affected+=("$m")
   done
   echo "gate:fast  [3/5] pytest on affected Python members"
-  if [ ${#py_affected[@]} -eq 0 ]; then
+  # T1193: say out loud that the suite is about to run without git's own
+  # environment.  If it is ever polluted again (someone reads GIT_DIR back in,
+  # or exports it after the top-of-file unset), refuse instead of producing a
+  # red that belongs to the environment: "I will not check under GIT_DIR" is the
+  # same class of answer as exit 2 elsewhere in this file.
+  if ! ext_git_env_line "gate:fast  [3/5]"; then
+    echo "gate:fast  [3/5] refusing to run pytest under an inherited GIT_DIR — those reds are the environment, not the code (T1193)" >&2
+    failed+=("pytest-env:inherited-git"); rc=1
+  elif [ ${#py_affected[@]} -eq 0 ]; then
     echo "gate:fast  [3/5] skipped (no Python member touched)"
   else
     if ! out=$(uv run pytest -q "${py_affected[@]}" 2>&1); then
@@ -694,6 +763,10 @@ run_full() {
     echo "gate:full  WARNING contain those changes; commit first for a clean record." >&2
   fi
   echo "gate:full  uv run pytest -q   (full output: $log; expect ~13 min)"
+  # Same witness as --fast [3/5]: the unset at the top of this file covers the
+  # whole repo run too, and printing it here proves that rather than assuming it
+  # (T1193 — --full under a hook has the same GIT_DIR in scope).
+  ext_git_env_line "gate:full  " || echo "gate:full  WARNING the run inherits the variables above (T1193)" >&2
   # tee-able but exit-code preserving: pytest writes to the file, we tail it.
   if uv run pytest -q >"$log" 2>&1; then
     rc=0
