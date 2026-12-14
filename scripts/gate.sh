@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
 # The push gate.  See docs/DEV-GATE.md for why it is shaped this way.
 #
-# Three jobs, one command, because a rule that lives in someone's memory is not
+# One command with five jobs, because a rule that lives in someone's memory is not
 # a gate (T1134 wrote "run the whole-repo pytest before you push" into the global
 # agent config; the next incident arrived before the sentence was a week old):
 #
 #   --fast    what `.githooks/pre-push` runs.  Package-level: only the packages
 #             touched by this push, plus the protocol schema --check (the exact
 #             check whose absence let T1109's stale schema reach main), plus ruff.
-#             Measured in the 10-40 s range, so it can live in the push path.
-#   --full    the whole-repo `uv run pytest -q`.  Measured at ~10 min on this
-#             machine, so it is NOT in the push path; a passing run records the
-#             commit it validated in ~/.local/share/nini/last-full-green.
+#             Measured here: 3 s when no package is touched, 1:36 for nini-core,
+#             4:29 for nini-service — slow enough to be noticed, cheap enough to
+#             sit in the push path (the whole repo is 13:45).
+#   --full    the whole-repo `uv run pytest -q`.  Measured at 13:25 cold / 13:45
+#             hot on this machine, so it is NOT in the push path; a passing run
+#             records the commit it validated in ~/.local/share/nini/last-full-green.
 #   --status  answers "how would we know if the hook was skipped?".  Compares
 #             what actually reached the upstream ref with the gate ledger and,
 #             where they disagree, writes the trace itself.
 #
-#   --covers  "has the ~10 min suite passed on this commit or an ancestor?"
+#   --covers  "has the ~13 min suite passed on this commit or an ancestor?"
 #             The hook calls it for pushes to refs/heads/main, so T1134's rule
 #             ("whole-repo pytest before you push") is a precondition instead of
 #             a sentence in a config file.
@@ -99,20 +101,36 @@ base_ref() {
   return 1
 }
 
-# changed_files <sha> -> files this push introduces relative to the merge-base
+# changed_files <sha> -> files this gate cares about.
+#   hook mode (INCLUDE_WORKTREE=0): the files the pushed commit introduces
+#     relative to the merge-base — a dirty worktree must not leak into a gate
+#     that is reporting on a commit that is already made.
+#   cli mode (INCLUDE_WORKTREE=1): the same, plus staged, unstaged and untracked
+#     files, because "run the gate before you commit" is how people actually use
+#     it and "affected: none" on a tree with ten edited package files is a lie.
+INCLUDE_WORKTREE=1
 changed_files() {
-  local sha=${1:-HEAD} base merge changed=""
-  if base=$(base_ref); then
-    merge=$(git merge-base "$base" "$sha" 2>/dev/null) || merge=""
-    if [ -n "$merge" ]; then
-      git diff --name-only "$merge" "$sha"
-      return 0
+  local sha=${1:-HEAD} base merge
+  {
+    if base=$(base_ref); then
+      merge=$(git merge-base "$base" "$sha" 2>/dev/null) || merge=""
+      if [ -n "$merge" ]; then
+        git diff --name-only "$merge" "$sha"
+      else
+        # No usable merge-base: compare against the empty tree so *everything*
+        # counts as changed.  Costs a full run, but this only happens on a clone
+        # with no main and no origin/main, and silence here would be a false green.
+        git diff --name-only "$(git hash-object -t tree /dev/null)" "$sha"
+      fi
+    else
+      git diff --name-only "$(git hash-object -t tree /dev/null)" "$sha"
     fi
-  fi
-  # No usable base: compare against the empty tree so *everything* counts as
-  # changed.  Costs a full run, but this branch only happens on a clone with no
-  # main and no origin/main, and silence here would be a false green.
-  git diff --name-only "$(git hash-object -t tree /dev/null)" "$sha"
+    if [ "$INCLUDE_WORKTREE" = 1 ]; then
+      git diff --name-only "$sha" --
+      git diff --name-only --cached
+      git ls-files --others --exclude-standard
+    fi
+  } | grep . | sort -u
 }
 
 affected_members() {
@@ -143,10 +161,11 @@ run_covers() {
   fsha=$(kv sha "$LAST_FULL")
   if git merge-base --is-ancestor "$fsha" "$sha" 2>/dev/null; then
     echo "covers  YES — full gate green on $(short "$fsha") ($(kv ts "$LAST_FULL")), which is in $(short "$sha")"
+    [ "$(kv dirty "$LAST_FULL")" = yes ] && echo "covers  NOTE that run had a dirty worktree (uncommitted files were not in $fsha)"
     return 0
   fi
   echo "covers  NO — last full green is $(short "$fsha") ($(kv ts "$LAST_FULL")), not an ancestor of $(short "$sha")"
-  echo "covers  run:  scripts/gate.sh --full   (≈$(kv dur "$LAST_FULL" 2>/dev/null || echo '10m') on this machine)"
+  echo "covers  run:  scripts/gate.sh --full   (last one took $(kv dur "$LAST_FULL" 2>/dev/null || echo '13m'))"
   return 1
 }
 
@@ -242,7 +261,7 @@ full_gate_note() {
   fsha=$(kv sha "$LAST_FULL"); fts=$(kv ts "$LAST_FULL"); fuser=$(kv user "$LAST_FULL")
   behind=$(git rev-list --count "$fsha..HEAD" 2>/dev/null || echo '?')
   echo "gate:fast  ── full gate: last green $(short "$fsha") at $fts by $fuser (${behind} commit(s) behind HEAD)"
-  echo "gate:fast  ── the ~10 min whole-repo suite has NOT run for this push."
+  echo "gate:fast  ── the ~13 min whole-repo suite has NOT run for this push."
   echo "gate:fast  ── whole repo:  scripts/gate.sh --full     status:  scripts/gate.sh --status"
   echo "gate:fast  ─────────────────────────────────────────────────────────"
 }
@@ -258,8 +277,17 @@ run_full() {
   local sha; sha=$(git rev-parse HEAD)
   local log="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ)-$(short "$sha").log"
   local start=$SECONDS
+  local dirty=no
+  [ -n "$(git status --porcelain 2>/dev/null)" ] && dirty=yes
   echo "gate:full  sha=$sha  branch=$(current_branch)"
-  echo "gate:full  uv run pytest -q   (full output: $log; expect ~10 min)"
+  if [ "$dirty" = yes ]; then
+    # The run is still worth doing, but the sha about to be recorded does not
+    # contain the uncommitted work: `--covers` must not read it as "this commit
+    # was tested" without saying so.
+    echo "gate:full  WARNING worktree is dirty — recording sha=$sha, which does NOT" >&2
+    echo "gate:full  WARNING contain those changes; commit first for a clean record." >&2
+  fi
+  echo "gate:full  uv run pytest -q   (full output: $log; expect ~13 min)"
   # tee-able but exit-code preserving: pytest writes to the file, we tail it.
   if uv run pytest -q >"$log" 2>&1; then
     rc=0
@@ -280,10 +308,11 @@ run_full() {
     echo "user=$USER_NAME"
     echo "branch=$(current_branch)"
     echo "dur=${dur}s"
+    echo "dirty=$dirty"
     echo "summary=$summary"
     echo "log=$log"
   } >"$LAST_FULL"
-  ledger full-pass "$sha" "dur=${dur}s" "log=$log" "summary=$summary"
+  ledger full-pass "$sha" "dur=${dur}s" "dirty=$dirty" "log=$log" "summary=$summary"
   echo "gate:full  PASS in ${dur}s  → recorded $sha in $LAST_FULL"
   return 0
 }
@@ -434,8 +463,8 @@ while [ $# -gt 0 ]; do
     --fast|--full|--status|--install|--uninstall|--affected|--covers)
       [ -n "$cmd" ] && { echo "gate: pick one action" >&2; exit 2; }
       cmd=$1 ;;
-    --sha) FAST_SHA=${2:-}; shift ;;
-    --sha=*) FAST_SHA=${1#*=} ;;
+    --sha) FAST_SHA=${2:-}; INCLUDE_WORKTREE=0; shift ;;
+    --sha=*) FAST_SHA=${1#*=}; INCLUDE_WORKTREE=0 ;;
     --remote) FAST_REMOTE=${2:-}; shift ;;
     --remote=*) FAST_REMOTE=${1#*=} ;;
     --source) FAST_SOURCE=${2:-}; shift ;;
