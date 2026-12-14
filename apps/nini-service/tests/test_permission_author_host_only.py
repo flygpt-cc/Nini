@@ -97,13 +97,17 @@ async def visitor_area(workspace: Path, home: Path, script: list[Any]) -> Any:
         while time.monotonic() < deadline and not client.connected:
             await asyncio.sleep(0.01)
         assert client.connected
-        # The shipped matrix plus the two grants this scenario needs: a visitor
-        # may open its own conversation (`sessions.create`) and — the grant the
-        # card is about — settle approvals (`permissions.approve`).
+        # The shipped matrix plus the grants this scenario needs: a visitor may
+        # open its own conversation (`sessions.create`), drive an agent that
+        # executes tools (`agents.tools`, T1141 — the prompt itself is refused
+        # without it, so the approval this file is about would never be asked),
+        # and — the grant the card is about — settle approvals
+        # (`permissions.approve`).
         app.state.guest_policy.set_default(
             {
                 **default_states(),
                 "sessions.create": "allow",
+                "agents.tools": "allow",
                 "permissions.approve": "allow",
             }
         )

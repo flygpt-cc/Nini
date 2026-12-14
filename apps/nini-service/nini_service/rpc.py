@@ -25,7 +25,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from nini_service import guest_policy as gp
-from nini_service.approvals import host_only_for_request, session_from_path
+from nini_service.approvals import host_only_for_request, session_engine, session_from_path
+from nini_service.scope import SessionScope
 
 # Contract §15 says 8 MiB of body; the relay caps one bridged payload at 8 MiB of
 # *decoded* payload, and that payload is the whole RPC envelope
@@ -57,6 +58,7 @@ GUEST_REFUSAL_MESSAGES: dict[str, str] = {
     "files.write": "访客只读：不能写入主机文件",
     "files.upload": "访客只读：不能上传文件到主机",
     "sessions.create": "访客默认不能新建会话，请主机在访客权限里开启",
+    "agents.tools": "访客默认不能驱动会执行主机工具的 agent，请主机在访客权限里开启",
 }
 
 
@@ -235,27 +237,104 @@ async def _guest_gate(
         gp.record_denial(state, actor, None, gp.DENY, method=method, path=path)
         return _forbidden(frame_id, None, "deny")
     for capability in required:
-        decision = policy.state(capability, code_id) if policy is not None else gp.DENY
-        if decision == gp.ALLOW:
-            continue
-        # T804: `ask` is a host-only approval, not a flat refusal. The mode is
-        # `policy.approval.mode`; `deny` keeps the pre-T804 answer (no event).
-        if decision == gp.ASK:
-            session = session_from_path(path)
-            appro = getattr(state, "approvals", None)
-            if appro is not None and appro.consume_grant(code_id, capability, session):
-                continue
-            created = await _open_host_only(state, appro, actor, capability, session, method, path)
-            if created is not None:
-                gp.record_denial(state, actor, capability, decision, method=method, path=path)
-                return _forbidden(frame_id, capability, "ask", approval_id=created.id)
-            # `policy.approval.mode="deny"`: the operator asked for the pre-T804
-            # plain refusal, so the answer is a deny — not a dangling "ask".
-            gp.record_denial(state, actor, capability, gp.DENY, method=method, path=path)
-            return _forbidden(frame_id, capability, "deny")
-        gp.record_denial(state, actor, capability, decision, method=method, path=path)
-        return _forbidden(frame_id, capability, decision)
+        refusal = await _settle_capability(
+            state, actor, code_id, policy, frame_id, capability, method, path
+        )
+        if refusal is not None:
+            return refusal
+    if "sessions.prompt" in required:
+        refusal = await _session_tools_gate(state, actor, code_id, policy, frame_id, method, path)
+        if refusal is not None:
+            return refusal
     return None
+
+
+async def _settle_capability(
+    state: Any,
+    actor: dict[str, Any],
+    code_id: str | None,
+    policy: Any,
+    frame_id: str | None,
+    capability: str,
+    method: str,
+    path: str,
+    *,
+    deny_code: str = "guest_forbidden",
+) -> dict[str, Any] | None:
+    """One capability bit for this call: `None` = may continue, else the 403 frame.
+
+    The single implementation behind both the static bit list and the
+    engine-derived one (`agents.tools`, T1141): a new gate must not grow a
+    second copy of "allow / ask-the-host / deny", because the copies drift
+    exactly where the semantics are subtle (a one-shot grant, a queue entry
+    that must stay pending).
+    """
+    decision = policy.state(capability, code_id) if policy is not None else gp.DENY
+    if decision == gp.ALLOW:
+        return None
+    # T804: `ask` is a host-only approval, not a flat refusal. The mode is
+    # `policy.approval.mode`; `deny` keeps the pre-T804 answer (no event).
+    if decision == gp.ASK:
+        session = session_from_path(path)
+        appro = getattr(state, "approvals", None)
+        if appro is not None and appro.consume_grant(code_id, capability, session):
+            return None
+        created = await _open_host_only(state, appro, actor, capability, session, method, path)
+        if created is not None:
+            gp.record_denial(state, actor, capability, decision, method=method, path=path)
+            return _forbidden(frame_id, capability, "ask", approval_id=created.id)
+        # `policy.approval.mode="deny"`: the operator asked for the pre-T804
+        # plain refusal, so the answer is a deny — not a dangling "ask".
+        gp.record_denial(state, actor, capability, gp.DENY, method=method, path=path)
+        return _forbidden(frame_id, capability, "deny", code=deny_code)
+    gp.record_denial(state, actor, capability, decision, method=method, path=path)
+    return _forbidden(frame_id, capability, decision, code=deny_code)
+
+
+async def _session_tools_gate(
+    state: Any,
+    actor: dict[str, Any],
+    code_id: str | None,
+    policy: Any,
+    frame_id: str | None,
+    method: str,
+    path: str,
+) -> dict[str, Any] | None:
+    """T1141: may this guest prompt a session that executes tools on the host?
+
+    Asked only for routes the one route table already says need
+    `sessions.prompt` — so a new prompt door inherits it — and judged by the
+    **session's engine**, so it does not matter which create path produced the
+    row (an `agent=None` create binds `nini`, the registry default, or `echo`
+    depending on the topology).
+
+    Visibility is settled first and **here**, not by returning 403 for a row the
+    actor cannot see: `403` on an invisible id would confirm it exists, and
+    `404` is the answer §43.3 promises.
+    """
+    session_id = session_from_path(path)
+    if session_id is None:
+        return None
+    scope = SessionScope(state, actor)
+    if not await scope.may_see(session_id):
+        return None
+    engine = await session_engine(state, session_id)
+    refusal: dict[str, Any] | None = None
+    for capability in gp.session_tool_capabilities(engine):
+        refusal = await _settle_capability(
+            state,
+            actor,
+            code_id,
+            policy,
+            frame_id,
+            capability,
+            method,
+            path,
+            deny_code="agent_tools_denied",
+        )
+        if refusal is not None:
+            return refusal
+    return refusal
 
 
 async def _open_host_only(

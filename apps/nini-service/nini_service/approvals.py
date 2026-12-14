@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from nini_service import guest_policy as gp
 from nini_service.guest_policy import is_guest
 from nini_service.models import iso
 
@@ -618,6 +619,66 @@ async def gate_decision(
     return MODE_DENY, None
 
 
+async def tools_decision(
+    state: Any,
+    actor: Mapping[str, Any] | None,
+    session_id: str,
+    *,
+    method: str | None = None,
+    path: str | None = None,
+) -> tuple[str, str | None]:
+    """What `agents.tools` says about one guest prompt (T1141), like `gate_decision`.
+
+    Shared by the REST gate (`rpc._guest_gate`) and the socket prompt frame
+    (`ws._prompt`), because the socket is a prompt door too: a bit enforced on
+    only one of them is not enforced.
+
+    The verdict is the **session's engine**, never the route or the body that
+    created the session, and an engine that cannot be read is treated as
+    tool-capable (fail closed). Returns `(allow | deny | ask, approval_id)` —
+    the caller renders its own 403 shape, exactly as it does for
+    `sessions.prompt`.
+    """
+    engine = await session_engine(state, session_id)
+    for capability in gp.session_tool_capabilities(engine):
+        policy = getattr(state, "guest_policy", None)
+        code_id = (actor or {}).get("code_id")
+        decision = policy.state(capability, code_id) if policy is not None else gp.DENY
+        if decision == gp.ALLOW:
+            continue
+        if decision == gp.ASK:
+            return await gate_decision(
+                state,
+                actor,
+                capability,
+                session=session_id,
+                method=method,
+                path=path,
+            )
+        return decision, None
+    return gp.ALLOW, None
+
+
+async def session_engine(state: Any, session_id: str) -> str | None:
+    """`engine` of one session row, or `None` when no source can say (T1141).
+
+    `None` is not "no engine": it is "this row did not say", which
+    `guest_policy.session_tool_capabilities` treats as tool-capable.
+    """
+    runtime = getattr(state, "runtime", None)
+    getter = getattr(runtime, "get_session", None)
+    if not callable(getter):
+        return None
+    try:
+        row = await getter(session_id)
+    except (LookupError, KeyError):
+        return None
+    except Exception:  # noqa: BLE001 - an unreadable engine must not open the gate
+        log.warning("session engine probe failed", exc_info=True)
+        return None
+    return gp.engine_of(row)
+
+
 __all__ = [
     "CAPACITY",
     "DEFAULT_MODE",
@@ -635,5 +696,7 @@ __all__ = [
     "permission_row",
     "question_row",
     "requester_identity",
+    "session_engine",
     "session_from_path",
+    "tools_decision",
 ]
