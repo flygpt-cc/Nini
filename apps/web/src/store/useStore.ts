@@ -4083,8 +4083,18 @@ export const useStore = create<WebStore>()((set, get) => {
         relayParam === 'on' || relayParam === 'empty' || relayParam === 'off'
           ? relayParam
           : undefined;
+      // T817 — `?mock=1&authors=1` adds the sender-badge demo sessions.
+      const authors = search?.get('authors') === '1';
       const client = NiniClient.fromTransport(
-        new MockTransport({ agents: !single, agentHistory, projects, filesRaw, mediaGenerate, relay }),
+        new MockTransport({
+          agents: !single,
+          agentHistory,
+          projects,
+          filesRaw,
+          mediaGenerate,
+          relay,
+          authors,
+        }),
         'web',
       );
       await bootstrap(client, 'mock', null, {}, 'mock');

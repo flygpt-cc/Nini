@@ -473,6 +473,13 @@ export class MockTransport implements Transport {
   private readonly withFilesRaw: boolean;
   private readonly withMediaGenerate: boolean;
   /**
+   * T817 — `?mock=1&authors=1`: two extra demo sessions carrying message
+   * authors (multi-pairing + host + long label + unknown + legacy, and a
+   * single-guest session) for the sender-badge screenshots. Off by default so
+   * every existing demo stays byte-for-byte the same.
+   */
+  private readonly withAuthors: boolean;
+  /**
    * T800 — `?mock=1&relay=on|empty|off`: demo the pairing console's three
    * states without a daemon (`on` = rows + generate, `empty` = no codes,
    * `off` = relay disabled). Absent ⇒ no `relay.pairings` bit at all, which is
@@ -497,6 +504,8 @@ export class MockTransport implements Transport {
       filesRaw?: boolean;
       /** `?media.generate=off` — advertise no `media.generate` (no 「生成」 entry). */
       mediaGenerate?: boolean;
+      /** `?authors=1` — T817 sender-badge demo sessions. */
+      authors?: boolean;
       /** `?relay=on|empty|off` — the T800 pairing console demo states. */
       relay?: 'on' | 'empty' | 'off';
     } = {},
@@ -506,6 +515,7 @@ export class MockTransport implements Transport {
     this.withProjects = options.projects === true;
     this.withFilesRaw = options.filesRaw !== false;
     this.withMediaGenerate = options.mediaGenerate !== false;
+    this.withAuthors = options.authors === true;
     this.relayMode = options.relay;
     if (this.relayMode === 'on') {
       // Fixed rows on purpose: screenshots and assertions are stable. The
@@ -602,6 +612,105 @@ export class MockTransport implements Transport {
     this.seedSubagents();
     this.seedShellJobs();
     this.seedMedia();
+    if (this.withAuthors) this.seedAuthorDemo();
+  }
+
+  /**
+   * T817 — `?mock=1&authors=1`: a multi-pairing session (host + two guests +
+   * a long label + unknown + legacy row) and a single-guest session. These are
+   * only here for the sender-badge screenshots and don't exist in the default
+   * `?mock=1` demo.
+   */
+  private seedAuthorDemo(): void {
+    const stamp = Date.now();
+    const at = (base: number, ms: number) => new Date(base + ms).toISOString();
+
+    const multi = 'ses_demo_authors';
+    const multiBase = stamp - 120_000;
+    this.sessions.set(multi, {
+      id: multi,
+      title: '多人会话：消息发送人',
+      cwd: WORKSPACE,
+      model: 'claude-sonnet-4-6',
+      status: 'idle',
+      created_at: at(multiBase, 0),
+      updated_at: at(multiBase, 12_000),
+      ...(this.multiAgents ? { agent: 'alpha' } : {}),
+    });
+
+    const multiUser = (
+      ms: number,
+      text: string,
+      author?: Message['author'],
+    ): void => {
+      const message = this.newMessage(multi, 'user', at(multiBase, ms));
+      if (author) this.messages.set(message.id, { ...message, author });
+      this.addTextPart(message.id, text);
+    };
+    const multiReply = (ms: number, text: string): void => {
+      const message = this.newMessage(multi, 'assistant', at(multiBase, ms), 'completed');
+      this.messages.set(message.id, {
+        ...message,
+        usage: { input_tokens: 184, output_tokens: 52 },
+      });
+      this.addTextPart(message.id, text);
+    };
+
+    multiUser(0, '（主机）这条由主机发出，不该显示发送人徽标。', { kind: 'host' });
+    multiReply(800, '收到；下面两位访客的消息会各自带上徽标。');
+    multiUser(1_600, '（访客 A）我把手机上的草稿同步到同一个会话。', {
+      kind: 'guest',
+      id: 'pair_demo_a',
+      label: 'Jerry 的 iPhone',
+    });
+    multiReply(2_400, '访客 A 的消息已收到。');
+    multiUser(3_200, '（访客 B）我这边的测试环境也复现了这个报错。', {
+      kind: 'guest',
+      id: 'pair_demo_b',
+      label: '海外合作方东京办公室访客甲',
+    });
+    multiReply(4_000, '访客 B 的消息已收到；两位访客的徽标色相不同。');
+    multiUser(4_800, '（访客 A）同一个 pairing 再发一条，色相保持一致。', {
+      kind: 'guest',
+      id: 'pair_demo_a',
+      label: 'Jerry 的 iPhone',
+    });
+    multiReply(5_600, '同一位访客的色相一致。');
+    multiUser(6_400, '（未知）这条消息的发送人没有归属记录。', { kind: 'unknown' });
+    multiReply(7_200, '未知发送人用中性徽标，不冒充主机。');
+    multiUser(8_000, '（老 daemon）这条消息没有 author 字段，不渲染任何徽标。');
+    multiReply(8_800, '老 daemon 的整段会话都不出现徽标。');
+
+    const single = 'ses_demo_author_single';
+    const singleBase = stamp - 200_000;
+    this.sessions.set(single, {
+      id: single,
+      title: '单访客会话：消息发送人',
+      cwd: WORKSPACE,
+      model: 'claude-sonnet-4-6',
+      status: 'idle',
+      created_at: at(singleBase, 0),
+      updated_at: at(singleBase, 6_000),
+      ...(this.multiAgents ? { agent: 'alpha' } : {}),
+    });
+    const singleUser = (ms: number, text: string, author?: Message['author']): void => {
+      const message = this.newMessage(single, 'user', at(singleBase, ms));
+      if (author) this.messages.set(message.id, { ...message, author });
+      this.addTextPart(message.id, text);
+    };
+    const singleReply = (ms: number, text: string): void => {
+      const message = this.newMessage(single, 'assistant', at(singleBase, ms), 'completed');
+      this.messages.set(message.id, { ...message, usage: { input_tokens: 96, output_tokens: 30 } });
+      this.addTextPart(message.id, text);
+    };
+    singleUser(0, '（主机）单个访客的会话里，主机消息同样不显示徽标。', { kind: 'host' });
+    singleReply(800, '收到。');
+    singleUser(1_600, '（访客）只有一个访客时只显示一位发送人。', {
+      kind: 'guest',
+      id: 'pair_demo_c',
+      label: '访客小林',
+    });
+    singleReply(2_400, '访客小林的消息已收到。');
   }
 
   /**

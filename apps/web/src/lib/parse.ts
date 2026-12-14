@@ -26,6 +26,7 @@ import type {
 import type { AttachmentState } from './upload';
 import type { SteerState } from './steer';
 import { parseCompaction } from './compact';
+import { parseMessageAuthor } from './messageAuthor';
 
 export function rec(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -141,12 +142,17 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
   // T1229/T1230: additive prompt retry key on user messages; old messages and
   // expired ledger entries omit it (or send null).
   const clientRequestId = str(r.client_request_id);
+  // T817 / contract §44: who sent the message, for the UI only. An old daemon
+  // omits `author` entirely — keep it absent (not `unknown`) so the client
+  // renders no badge instead of inventing a speaker.
+  const author = parseMessageAuthor(r.author);
   return {
     id,
     session,
     role: ROLES.includes(role) ? role : 'assistant',
     created_at: str(r.created_at, new Date().toISOString()),
     ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
+    ...(author ? { author } : {}),
     status:
       status === 'completed' || status === 'streaming' || status === 'error' ? status : undefined,
     usage:

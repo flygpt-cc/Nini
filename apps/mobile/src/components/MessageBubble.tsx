@@ -45,6 +45,7 @@ import type { SteerChip } from '../store/steers';
 import { messageErrorOf } from '../transcript/entries';
 import type { TurnNotice } from '../transcript/blocks';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { AuthorBadge } from './AuthorBadge';
 import { PartRow } from './PartRow';
 import { SteerChipRow } from './SteerChip';
 import { ToolRunRow } from './ToolRunRow';
@@ -78,6 +79,12 @@ export interface MessageBubbleProps {
   favorited?: boolean;
   /** Save / unsave this turn. Absent = no star (read-only sub-sessions). */
   onToggleFavorite?(): void;
+  /**
+   * T817 / contract §44: this session has at least one guest-authored user
+   * message. Only an explicit `unknown` user row uses it (to show 「未知」);
+   * legacy rows without `author` render nothing either way.
+   */
+  sessionHasGuest?: boolean;
 }
 
 export function MessageBubble({
@@ -89,6 +96,7 @@ export function MessageBubble({
   reasoningSteps,
   favorited = false,
   onToggleFavorite,
+  sessionHasGuest = false,
 }: MessageBubbleProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -128,6 +136,14 @@ export function MessageBubble({
       }}
     >
       <View style={[styles.bubble, isUser ? styles.userBubble : null, { maxWidth }]}>
+        {isUser ? (
+          <AuthorBadge
+            id={message.id}
+            role={message.role}
+            author={message.author}
+            sessionHasGuest={sessionHasGuest}
+          />
+        ) : null}
         <View style={styles.metaRow}>
           {isUser ? null : <Text style={styles.role}>{t('mobile.chat.assistant')}</Text>}
           <Text style={styles.time}>{formatStamp(message.created_at)}</Text>

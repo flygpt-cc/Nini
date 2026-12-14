@@ -3270,9 +3270,51 @@ textarea {
 
 .msg-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 10px;
   margin-bottom: 5px;
+}
+
+/* Timestamps stay one line; the header may wrap when a sender badge + the
+   44px action buttons meet a narrow bubble. */
+.msg-head > time {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* T817 / contract §44: sender badge ("label · 发送人") above the bubble. It is
+   a plain inline span — never a button — so the 44px copy / turn actions keep
+   their hit boxes and taps near the header do not trigger anything by mistake.
+   The hue comes from `--author-hue` (fixed palette, hashed from the pairing id);
+   the unknown fallback is neutral and never pretends to be a pairing colour. */
+.msg-author {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid hsl(var(--author-hue, 210), 45%, 74%);
+  border-radius: 999px;
+  background: hsl(var(--author-hue, 210), 65%, 93%);
+  color: hsl(var(--author-hue, 210), 55%, 30%);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+:root[data-theme='dark'] .msg-author {
+  border-color: hsl(var(--author-hue, 210), 40%, 36%);
+  background: hsl(var(--author-hue, 210), 45%, 20%);
+  color: hsl(var(--author-hue, 210), 65%, 76%);
+}
+
+.msg-author[data-author-kind='unknown'] {
+  border-color: var(--line);
+  background: var(--bg-raised);
+  color: var(--muted);
 }
 
 /* Copy affordances (one per message block, one per code block). A message's

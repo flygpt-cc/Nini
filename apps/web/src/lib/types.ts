@@ -320,6 +320,17 @@ export interface MessageData {
 /** `message.data.notice` closed set (contract §29.2). */
 export type TurnNotice = 'empty' | 'tools_only' | 'max_iterations';
 
+/** Who sent one message — for humans only, never for the model (T816 / §44). */
+export type MessageAuthorKind = 'host' | 'guest' | 'unknown';
+
+export interface MessageAuthor {
+  kind: MessageAuthorKind;
+  /** Guest only: the stable pairing id (a uuid). */
+  id?: string;
+  /** Guest only: display name recorded with that message (a snapshot). */
+  label?: string;
+}
+
 /** Message + console-only status/usage extracted from events or history. */
 export interface Message {
   id: string;
@@ -328,6 +339,12 @@ export interface Message {
   created_at: string;
   status?: MessageStatus;
   usage?: Usage;
+  /**
+   * T817 / contract §44: who sent this message, for the UI only. Omitted on an
+   * old daemon (legacy) — the client then renders no author badge at all, rather
+   * than pretending the host or an unknown person spoke.
+   */
+  author?: MessageAuthor;
   /**
    * The only carrier of both a failed turn (`error`) and a steer row
    * (`steer_of`/`step`/`steer_state`); absent when neither applies.

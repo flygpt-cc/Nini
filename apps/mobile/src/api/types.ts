@@ -8,7 +8,7 @@
 
 import type {
   FileNode,
-  Message,
+  Message as WireMessage,
   Part,
   PermissionDecision,
   PermissionRequest,
@@ -16,13 +16,13 @@ import type {
   Session as WireSession,
   SessionSubagentsData,
 } from '@nini/sdk-ts';
+import type { MessageAuthor } from '../lib/messageAuthor';
 
 export type {
   Attachment,
   EventEnvelope,
   FileContent,
   FileNode,
-  Message,
   MessageRole,
   Part,
   PartType,
@@ -35,7 +35,14 @@ export type {
   SessionStatus,
   Usage,
 } from '@nini/sdk-ts';
+export type { MessageAuthor, MessageAuthorKind } from '../lib/messageAuthor';
 export { PROTOCOL_VERSION, SEQ_SHARED_FRAMES } from '@nini/sdk-ts';
+
+/**
+ * T817 / contract §44: the SDK type plus the additive `author` the service now
+ * attaches to messages (omitted by an old daemon → `undefined`, never a badge).
+ */
+export type Message = WireMessage & { author?: MessageAuthor };
 // `SEQ_SHARED_FRAMES` is re-exported so the reducer can name the pointer frames
 // without a second import path: the list is the SDK's, not a local copy.
 

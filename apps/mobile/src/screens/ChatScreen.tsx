@@ -101,6 +101,7 @@ import {
   runCompactCommand,
 } from '../composer/slashCompact';
 import { t } from '../i18n';
+import { sessionHasGuestAuthor } from '../lib/messageAuthor';
 import { agentById, agentLabel, sessionAgentId } from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useLang } from '../lang/useLang';
@@ -269,6 +270,12 @@ export function ChatScreen({
   const agentSupportsSubagents = hasCap(agentCaps, 'sessions.subagents');
   const agentSupportsModel = hasCap(agentCaps, 'sessions.model');
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
+  /**
+   * T817 / contract §44: does this session contain a guest-authored user row?
+   * Used only for the neutral 「未知」 badge on explicit `unknown` rows; a legacy
+   * daemon (no `author`) has no guests and therefore shows no badges at all.
+   */
+  const sessionHasGuest = useMemo(() => sessionHasGuestAuthor(messages), [messages]);
   /**
    * T826 — 回声引擎（访客区默认）没有模型回复。这句话不是错误提示：
    * 主机没开模型时，消息仍会被保存下来，而空白的回复区会被误读成「断了」。
@@ -1877,6 +1884,7 @@ export function ChatScreen({
                     reasoningSteps={reasoningSteps}
                     favorited={isFavorited(message.id)}
                     onToggleFavorite={readOnly ? undefined : () => toggleFavorite(message)}
+                    sessionHasGuest={sessionHasGuest}
                   />
                   <CheckpointMarker count={checkpointCounts.get(item.id) ?? 0} />
                 </View>
