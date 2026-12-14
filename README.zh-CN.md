@@ -88,6 +88,37 @@ git clone https://github.com/flygpt-cc/Nini.git && cd Nini
 脚本会构建 wheel、装进独立 venv（`~/.nini/cli`），再把 `nini` 链到 `~/.local/bin`。升级时
 重跑一次即可。
 
+### 两条安装渠道互斥
+
+`~/.local/bin/nini` 只能归一个安装器所有。本脚本把它链到 `~/.nini/cli/bin/nini`；
+`uv tool install nini` / `pipx install nini` 会创建各自的 shim。混用有两种不同的失败方式：
+
+```text
+# uv tool install nini —— 拒绝并退出 2，软链不动：
+error: Executable already exists: nini (use `--force` to overwrite)
+
+# pipx install nini —— 退出码 0，打印警告，并保留现有软链：
+⚠️  File exists at ~/.local/bin/nini and points to ~/.nini/cli/bin/nini. pipx leaves it
+    in place instead of linking it to ~/.local/pipx/venvs/nini/bin/nini.
+```
+
+用 `pipx install nini` 时包会装进 pipx 自己的 venv，但 PATH 上的 `nini` 仍然运行之前渠道的
+版本（`pipx list` 会报 `nini (symlink missing or pointing to unexpected location)`）。
+安装器只看 `~/.local/bin` 里的那个可执行文件，不会删掉别的渠道放下的东西。
+
+- **升级 `install-cli.sh` 安装的版本**：重跑同一个脚本。这条渠道没有
+  `uv tool upgrade nini` —— 不要在该机器上运行 `uv tool install nini`。
+- **切换到 uv / PyPI 渠道**：`uv tool install --force nini`，或先删软链
+  （`rm ~/.local/bin/nini && uv tool install nini`）。切回时先运行
+  `uv tool uninstall nini`（它会删掉 `~/.local/bin/nini`），再重跑 `install-cli.sh`。
+- **切换到 pipx**：`pipx install --force nini`（会替换 `~/.local/bin/nini` 为 pipx 的软链），
+  或先删软链再 `pipx reinstall nini`。已有别的渠道占用软链时，光跑 `pipx install nini`
+  不够。切回时先运行 `pipx uninstall nini`（它只删 pipx 自己拥有的软链），再重跑
+  `install-cli.sh`。
+- 脚本本身也拒绝覆盖不归它管的 `nini`（例如 `uv tool` 或 `pipx` 的 shim），
+  并按同样的选项以退出码 1 报错；先卸掉另一条渠道，或用 `--prefix <other-dir>`
+  装到别的目录。
+
 > 自建中继是独立组件（`nini-relay`），普通用户不需要安装。PyPI、Homebrew 与单文件二进制
 > 尚未发布。
 
