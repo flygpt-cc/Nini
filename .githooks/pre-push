@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# pre-push: the half of the gate that is allowed to be slow-ish.
+#
+# Installed by `scripts/gate.sh --install` (sets core.hooksPath=.githooks).
+# Deliberately NOT the whole-repo pytest: that run is ~10 min on a developer
+# machine (measured — docs/DEV-GATE.md) and a hook nobody waits for is a hook
+# everybody skips.  This one runs `scripts/gate.sh --fast` (affected packages +
+# protocol schema --check + ruff, ~10-40 s) and then prints, every single time,
+# how stale the last whole-repo green is and the command to refresh it.
+#
+# It fails closed (exit 1) when the fast gate says no, and exit 2 when the gate
+# itself could not run — "I could not check" is never reported as "checked, fine".
+#
+# Skipping is possible (`git push --no-verify`, or NINI_GATE_SKIP=1) and leaves
+# no hook-side trace when `--no-verify` is used: that is the whole point of the
+# flag.  So detection lives elsewhere — `scripts/gate.sh --status` compares what
+# actually reached the remote with the ledger in ~/.local/share/nini.
+# NINI_GATE_SKIP=1 (the honest escape hatch) does log itself, to hook-skips.log.
+set -uo pipefail
+
+remote_name=${1:-origin}
+remote_url=${2:-}
+
+repo_root=$(git rev-parse --show-toplevel) || exit 0
+state_dir=${NINI_GATE_STATE_DIR:-$HOME/.local/share/nini}
+skips="$state_dir/hook-skips.log"
+ledger="$state_dir/push-gate.log"
+user_email=$(git config user.email 2>/dev/null || echo "${USER:-unknown}")
+branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
+ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+log_skip() { # log_skip <head> <reason>
+  mkdir -p "$state_dir"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(ts)" "$branch" "$1" "$user_email" "$2" >>"$skips"
+}
+
+log_ledger() { # log_ledger <event> <sha> <detail>
+  mkdir -p "$state_dir"
+  printf '%s\t%s\tsha=%s\tbranch=%s\tuser=%s\t%s\n' \
+    "$(ts)" "$1" "$2" "$branch" "$user_email" "$3" >>"$ledger"
+}
+
+if [ "${NINI_GATE_SKIP:-}" = "1" ]; then
+  head=$(git rev-parse HEAD)
+  log_skip "$head" "NINI_GATE_SKIP=1 (explicit skip) → $remote_name"
+  log_ledger skip "$head" "source=hook remote=$remote_name reason=NINI_GATE_SKIP"
+  echo "pre-push: SKIPPED by NINI_GATE_SKIP=1 — recorded in $skips" >&2
+  exit 0
+fi
+
+if [ ! -x "$repo_root/scripts/gate.sh" ]; then
+  head=$(git rev-parse HEAD)
+  log_ledger gate-error "$head" "reason=scripts/gate.sh missing or not executable remote=$remote_name"
+  echo "pre-push: scripts/gate.sh missing/not executable — refusing to push unchecked" >&2
+  exit 2
+fi
+
+# Drain stdin *before* running anything: `uv`/pytest inherit the fd, and a child
+# that reads it would eat the remaining ref lines.  macOS bash 3.2 has no
+# mapfile; an array of "$ref $sha $ref $sha" records is enough.
+refs=()
+while read -r a b c d; do
+  [ -n "${b:-}" ] && refs+=("$a $b $c $d")
+done
+
+rc=0
+for rec in ${refs[@]+"${refs[@]}"}; do
+  set -- $rec
+  local_ref=$1 local_sha=$2 remote_ref=$3
+  case "$local_ref" in
+    refs/tags/*) echo "pre-push: tag push ($remote_ref) — code gate does not apply" >&2; continue ;;
+  esac
+  # `git push --delete` sends an all-zero sha: nothing to gate.
+  if [ "$local_sha" = "0000000000000000000000000000000000000000" ]; then
+    echo "pre-push: branch deletion ($remote_ref) — nothing to gate" >&2
+    continue
+  fi
+  echo "pre-push: gating $(git rev-parse --short "$local_sha") → $remote_name ($remote_ref)" >&2
+  NINI_GATE_SOURCE=hook "$repo_root/scripts/gate.sh" --fast --sha "$local_sha" --remote "$remote_name" </dev/null
+  status=$?
+  reason=""
+  if [ $status -eq 2 ]; then
+    reason="gate-could-not-run"
+  elif [ $status -ne 0 ]; then
+    reason="fast-gate-failed"
+  fi
+  if [ -z "$reason" ]; then
+    # Pushing to main is where the whole-repo suite is a precondition, not a
+    # note: main is what every clone builds from, and there is no required
+    # status check on a direct push to protect it.  Feature branches stay cheap.
+    case "$remote_ref" in
+      refs/heads/main|refs/heads/master)
+        if ! NINI_GATE_SOURCE=hook "$repo_root/scripts/gate.sh" --covers "$local_sha" </dev/null; then
+          reason="no-full-gate"; status=1
+        fi
+        ;;
+    esac
+  fi
+  if [ -n "$reason" ]; then
+    log_ledger gate-block "$local_sha" "source=hook remote=$remote_name status=$status reason=$reason"
+    echo "" >&2
+    case "$reason" in
+      no-full-gate)
+        echo "pre-push: BLOCKED — pushing to $remote_ref requires the whole-repo suite" >&2
+        echo "pre-push: to have passed on this commit or an ancestor." >&2
+        echo "pre-push:   scripts/gate.sh --full      # ~10 min, then push again" >&2 ;;
+      gate-could-not-run)
+        echo "pre-push: BLOCKED — the gate could not run (status $status)." >&2
+        echo "pre-push: 'could not check' is not 'checked, fine'. Fix the toolchain." >&2 ;;
+      *)
+        echo "pre-push: BLOCKED — fast gate failed (status $status). Nothing was pushed." >&2 ;;
+    esac
+    echo "pre-push: to skip anyway (and be logged): NINI_GATE_SKIP=1 git push …" >&2
+    echo "pre-push: --no-verify also skips, but then scripts/gate.sh --status will report" >&2
+    echo "pre-push: the commit as ungated the next time anyone looks at $remote_name." >&2
+    # keep "could not check" (2) distinguishable from "checked, failed" (1)
+    if [ $status -eq 2 ] && [ $rc -eq 0 ]; then rc=2; else rc=1; fi
+  fi
+done
+
+exit $rc
