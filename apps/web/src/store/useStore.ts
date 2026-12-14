@@ -3101,6 +3101,14 @@ export const useStore = create<WebStore>()((set, get) => {
       restoreStatus();
       // 请求失败了，不会有回合来接 `pendingTurn`：立刻撤掉，按钮回到「发送」。
       releasePendingTurn(sessionId);
+      // T1228: a `message.created` frame that already folded this echo into its
+      // server row means the service *did* take it. The failed response is
+      // stale — do not paint a failure toast over a message that is on screen.
+      const folded = Object.values(get().outbound).find((item) => item.foldedFrom === localId);
+      if (folded) {
+        ackPromptLocal(entry, folded.id);
+        return 'sent';
+      }
       const busy = busyOf(error);
       if (busy) {
         // Readable banner + abort action; never `发送失败：<session>（HTTP 409）`.
