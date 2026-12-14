@@ -329,6 +329,12 @@ PY
 done
 note "total: ${#BUILT[@]} distributions"
 
+step "metadata conflict-marker check (dist artifacts)"
+# T1070: README.md is copied verbatim into METADATA's Description and PKG-INFO,
+# so a committed merge conflict becomes the package's public description. Check
+# the built distributions, not just the source tree, before twine check/upload.
+"$PY" packages/nini-acp-bridge/scripts/check_dist_metadata.py "$OUT_DIR"
+
 step "twine check"
 uv run --no-project --with twine twine check "${BUILT[@]}"
 

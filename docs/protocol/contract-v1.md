@@ -517,6 +517,84 @@ adapter 主动向 host 推送（stdio 时同样是 JSON-RPC notification）：
 
 `-32601` 方法不存在、`-32602` 参数非法、`-32010` `session_not_found`、`-32011` `session_busy`、`-32012` `adapter_failed`。
 
+### 错误到 HTTP 状态码（T1041）
+
+host 侧把「会话不存在」和「后端暂不可用」分得很开，客户端必须按状态码 / `code` 区分：
+
+| 场景 | 异常 / 来源 | HTTP | `code` | 客户端动作 |
+|---|---|---|---|---|
+| 适配器未启动 / 重启窗口 / 管道断开 / 无法启动 | `AdapterUnavailable`（`http_status = 503`） | **503** | `adapter_unavailable` | 暂时不可用：**保留**本地会话并重试，不得当成会话不存在删除 |
+| 会话不存在（含越权不可见，§43） | adapter `-32010 session_not_found` → `RemoteRuntime` 转 `KeyError` → 路由 `not_found` | **404** | `not_found` | 会话不存在：可从列表移除 |
+| 同一会话已有一轮在跑 | `-32011 session_busy` → `AdapterSessionBusy` | 409 | `session_busy` | 等待 / 中断 |
+| agent 侧丢了会话而 Nini 行还在 | `session_missing` → `AdapterSessionMissing` | 409 | `session_missing` | 提示新建 / 重新导入，**不是** 404 |
+| 适配器请求超时 | `AdapterTimeout` | 504 | `adapter_timeout` | 可重试 |
+| 适配器故障 / 非法帧 | `AdapterFailed` / `AdapterProtocolError` | 502 | `adapter_failed` / `adapter_protocol_error` | 报错 |
+| 需要登录 | `AdapterAuthRequired` | 502 | `auth_required`（带 `auth_url`） | 打开登录链接 |
+
+- 判据固定在适配器接缝：`AdapterUnavailable.http_status == 503`；`-32010` 经
+  `RemoteRuntime._translate` 变成 `KeyError`，`SessionScope.get_or_404` 只把
+  `LookupError` / `KeyError` 转成 `404 not_found`。`SessionScope._live_row` **只**吞
+  `LookupError` / `KeyError`，所以适配器不可用会原样冒到 `NiniError` 处理器 → 503。
+- 列表路径是刻意的例外：多 agent 路由的 `sessions.list` 对不可用 / 坏掉的 agent
+  **跳过该 agent**（记 warning，返回其余 agent 的行，200）；单 adapter 的列表才直接
+  503。`sessions.get` / 详情路由按上表给 503 / 404。
+- 测试：`packages/nini-adapter/tests/test_error_status_mapping.py` 钉住「不可用 → 503、
+  不存在 → KeyError/404」；service 侧 HTTP 断言（`/api/sessions/{id}` 503 vs 404）
+  待 `apps/nini-service/tests/` 补（见 T1041 报告缺口，模块互斥期间未改 service）。
+
+### 会话 id 复用：已知残余与上游提议（T1040 / T1063）
+
+- **现状**：id 由 agent 在 `sessions.create` / ACP `session/new` 给出，ACP 对字符串没有
+  任何唯一性约束。T1040 的三道防线只覆盖 host 看得到的信号：(1) **受限 A**——owner
+  记录带 `owner_since`（创建时的 `created_at`），live 行的 `created_at` 早于它才判为
+  另一世代并 fail closed、丢掉记录；(2) **对账 C**——只在 agent 返回完整列表
+  （`has_more:false`）时，连续 `OWNER_MISSES_BEFORE_DROP`（2）次看不到 id 才丢 owner；
+  (3) **create 路径**——`sessions.create` 返回一个已在 `_owners` 里的 id，判为复用：
+  丢旧记录、记 warning、不给新行打旧 owner。
+- **残余（不可判定）**：在 Nini **之外**新建的会话复用 id、且该 id 仍在列表里时，运行期
+  无法识别——唯一真判别是历史内容，而「旧会话从未有消息」与「新空会话」不可区分。
+  opencode 实测不复用（`ses_` + 48bit 时间 + 14 位 base62 随机，复用概率 ≈ 62⁻¹⁴），
+  真实风险低；通用 ACP agent 没有这个前提。
+- **三个契约级选项**：
+
+| 选项 | 要求 | 谁必须改 | 能力 / 代价 |
+|---|---|---|---|
+| **A** 能力位 | 握手 `capabilities` 增加「id 永不复用」声明 | adapter / agent 自述 + host 读取 | 成本最低；**是自述、无强制力**，只能作提示 / 降级开关 |
+| **B** 稳定 `createdAt`（推荐） | ACP 行给出真出生时刻，**不派生自 `updatedAt`** | ACP 上游 / agent + `nini-acp-bridge` 映射 | 让 T1040 的 birth-stamp 判据真正可用；字段级改动，成本中 |
+| **C** incarnation 标记 | 同一 id 的不同世代带不同标记 | ACP 上游 + agent 存储 + 所有 consumer | 最强、可直接判别；改动与迁移最大 |
+
+- **推荐 B**：现有 `birth_stamp_allows` 判据已在，但当前 ACP 路径的 `created_at` 由
+  `updatedAt` 派生、每个回合都向前走，只能挡住「新行比旧记录更早」的反常；B 用一个
+  有强制力的语义字段补齐这个判据，比 C 小、比 A 可信。A 可作为过渡声明位（不替代 B）；
+  C 仅在 agent 必须复用 id 时再启用。
+- **上游不配合时的上限**：就是现状三道防线（受限 A / 对账 C / create 路径检测）；host
+  无法在运行期识别「外部新建且复用了列表内 id」的会话，也不猜。可做的只有：fail closed
+  （判据不符不打 owner）、完整列表对账、create 路径清旧 owner，以及文档化残余与建议
+  agent 使用全局唯一 id。**不**把无法判定的 id 归给任何访客。
+
+### 会话元数据：写合并不等于读最新（T1038 / T1087）
+
+- **现状核实**：`RemoteRuntime.__init__` 只在构造时用 `SessionMetaCache.all()` 把
+  `agent_sessions.json` 的 owner 一次性 seed 进 `_owners`（`remote.py`）；随后读路径
+  的 `SessionMetaCache.get()` 就是 `self._rows.get(session_id)`（`session_cache.py`），
+  **不回盘**；只有 `flush()`（写）才重新读文件做合并。T1038 保证的是**写不丢**
+  （merge over fresh read），不是**读到最新**。
+- **决策 A（契约前提）**：**同一时刻只允许一条拓扑在线**，并且同一 `NINI_HOME` 只允许
+  一个 daemon 进程；切换拓扑（单 adapter 的 bare `RemoteRuntime` ↔ 多 profile 的
+  `AgentRouter`；增删 `[[runtime.agents]]` / 改 transport）**必须重启进程**。两个读者
+  各持内存 map 时，A 写入的 owner 行在 B 看不到——访客在 B 上访问自己刚在 A 建的会话
+  会得到 404，而文件里明明有这条；要支持两拓扑同时在线需要「读也重载」（方案 B，
+  暂不做）。
+- **可判定运维说明**：
+  1. 切换拓扑后重启：`nini service restart`（或 stop 后 start），确认出现新 pid——
+     `pgrep -af 'nini serve'`。
+  2. 诊断「文件里有 owner 但访客 404」：先查文件
+     `grep -F '"<session_id>"' "$NINI_HOME/agent_sessions.json"`；有行但 GET 仍 404 →
+     当前进程是在该行写入之前启动的旧读者，重启进程即可；若是两个 daemon 共享一个
+     home，`agent_sessions.json.lock` 的 `pid` 与 `pgrep -f 'nini serve'` 不止一个
+     pid，日志有 `session_cache.foreign_writer` WARNING → 停掉多余进程。
+  3. 验收：重启后同一访客请求 `GET /api/sessions/<id>` 返回 200（不再 404）。
+
 ### 参考实现
 
 `packages/nini-adapter` 提供 `AdapterServer`（供 agent 侧继承）与 `RemoteRuntime`（host 侧代理）；`examples/echo-agent` 是最小可用示例。
