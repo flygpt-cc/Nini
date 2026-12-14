@@ -411,3 +411,17 @@ worktree, a fresh `git worktree add`, and a feature worktree: all report
 | --- | --- | --- |
 | `NINI_GATE_SKIP=1 git push` | `hook-skips.log` + `push-gate.log` (`skip`) | anyone running `--status` / reading the file |
 | `git push --no-verify` | nowhere at push time; `--status` writes the `detected:` line | the next `--status`, or the coverage section of any full run on that ref |
+
+## Token-in-URL audit (T1075)
+
+`make audit` runs `scripts/scan_token_url.py`: `--selftest` (literal / urlencode /
+template fixtures must all be caught) then `--strict` (contract §5: "zero" means
+0 hits in the **生产** group, not `grep -rn "token="` being empty). Every hit is
+classified 生产 / 测试 / 注释 / 非 URL; only production hits count, and known
+deliberate/tracked ones are pinned in `KNOWN_PRODUCTION_HITS` with a reason so
+any *new* production URL carrying the bearer fails the run.
+
+It is **not wired into `scripts/gate.sh` or `.github/workflows/ci.yml`** yet:
+T1075's boundary forbade touching `gate.sh` (T1202 was editing it in another
+worktree). `make audit` is a manual command; wiring it into the `style` job is a
+follow-up.
