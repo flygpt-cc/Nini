@@ -26,7 +26,16 @@
 git clone https://github.com/flygpt-cc/Nini.git && cd Nini
 uv sync          # Python workspace：service / cli / relay / core / protocol / client / computer-use
 pnpm install     # web / mobile / desktop / TS SDK
+scripts/gate.sh --install   # pre-push 门禁：git config core.hooksPath=.githooks
 ```
+
+**`--install` 不是可选项。** `core.hooksPath` 是**本地配置**，`git clone` 不会把它带下来：
+新克隆里 `.githooks/pre-push` 这个文件在（它是被跟踪的），但 **git 不会执行它**，
+`git push` 因此没有任何门禁，也不会有任何提示。装了之后 `git push` 才会跑
+`scripts/gate.sh --fast`（3 s – 4:30，看动了哪个成员）。一个 clone 装一次即可，
+该 clone 的所有 `git worktree` 共用这个设置（`core.hooksPath` 存在 `.git/config` 里）。
+没装时 `scripts/gate.sh --status` / `--fast` / `--full` 都会明确打印
+`NOT INSTALLED`（T1160）。细节见 [`docs/DEV-GATE.md`](docs/DEV-GATE.md#install)。
 
 日常校验：
 

@@ -392,6 +392,9 @@ run_covers() {
 # ---------------------------------------------------------------------------
 FAST_SHA=""; FAST_REMOTE=""; FAST_SOURCE=${NINI_GATE_SOURCE:-cli}; FAST_ESCALATE=0
 run_fast() {
+  # Say it before any work, every run (T1160).  A run that is not installed
+  # cannot stop the push it is checking for; the exit code stays 0/1/2 as usual.
+  warn_if_gate_not_installed
   local sha=${FAST_SHA:-HEAD}
   sha=$(git rev-parse --verify "$sha" 2>/dev/null) || {
     echo "gate: no such commit: ${FAST_SHA}" >&2
@@ -673,6 +676,9 @@ short() { git rev-parse --short "$1" 2>/dev/null || echo "$1"; }
 # --full
 # ---------------------------------------------------------------------------
 run_full() {
+  # Same warning as --fast: a green --full on an uninstalled clone is exactly
+  # the "we checked" that nobody turns into "the push was stopped" (T1160).
+  warn_if_gate_not_installed
   mkdir -p "$LOG_DIR"
   local sha; sha=$(git rev-parse HEAD)
   local log="$LOG_DIR/$(date -u +%Y%m%dT%H%M%SZ)-$(short "$sha").log"
@@ -718,6 +724,63 @@ run_full() {
 }
 
 # ---------------------------------------------------------------------------
+# hook installation state — the one place that answers "is the gate installed?"
+# ---------------------------------------------------------------------------
+# T1160: `core.hooksPath` is local config.  It lives in <common-dir>/config, so
+# it is neither committed nor cloned, but every worktree of one clone shares it
+# (measured 2026-12-14: main worktree, a fresh `git worktree add`, and this
+# branch all report .githooks from /Users/jerry/nini/.git/config).  A fresh
+# `git clone` has `.githooks/pre-push` — it is a tracked file — and NO
+# hookspath, so git runs nothing on push and nothing in the output says so.
+# "No gate" must not look like "gate passed" (T1118 / T1150 / this).
+#
+# `git rev-parse --git-path hooks` resolves both cases for us: `.githooks` when
+# installed, `.git/hooks` otherwise, with a relative value resolved against the
+# worktree root.  Everything that needs the state goes through these three.
+gate_hooks_dir() { git rev-parse --git-path hooks 2>/dev/null; }
+gate_hook_installed() {
+  local dir; dir=$(gate_hooks_dir) || return 1
+  [ -n "$dir" ] && [ -x "$dir/pre-push" ]
+}
+# One sentence, shared verbatim by --status and the --fast/--full warning so the
+# two can never disagree.  Returns 1 when not installed, so callers branch
+# without re-deriving anything.
+gate_hooks_state() {
+  local hp dir
+  hp=$(git config --get core.hooksPath 2>/dev/null || true)
+  dir=$(gate_hooks_dir 2>/dev/null || true)
+  if [ -n "$dir" ] && [ -x "$dir/pre-push" ]; then
+    if [ -n "$hp" ]; then
+      printf 'installed (core.hooksPath=%s)\n' "$hp"
+    else
+      printf 'installed (default hooks dir %s, core.hooksPath unset)\n' "$dir"
+    fi
+    return 0
+  fi
+  if [ -n "$hp" ]; then
+    printf 'NOT INSTALLED — core.hooksPath=%s but no executable pre-push there\n' "$hp"
+  else
+    printf 'NOT INSTALLED — core.hooksPath is unset and %s has no pre-push\n' "${dir:-.git/hooks}"
+  fi
+  return 1
+}
+# Print on every ungated run.  Deliberately does not change the exit code: a
+# developer running --fast by hand before installing must still get a result.
+# But the warning has to appear every single time — a gate that is silently
+# absent is the whole bug, and a once-per-shell notice would be skippable by
+# opening a new terminal.
+warn_if_gate_not_installed() {
+  gate_hook_installed && return 0
+  local state; state=$(gate_hooks_state)
+  {
+    echo "gate: WARNING — the push gate is NOT INSTALLED in this clone: $state"
+    echo "gate: WARNING — \`git push\` runs no pre-push hook here and says nothing about it,"
+    echo "gate: WARNING — so this result cannot stop anything from reaching $([ -n "${FAST_REMOTE:-}" ] && echo "$FAST_REMOTE" || echo upstream)."
+    echo "gate: WARNING — fix once per clone:  scripts/gate.sh --install"
+  } >&2
+}
+
+# ---------------------------------------------------------------------------
 # --status
 # ---------------------------------------------------------------------------
 # The question this answers: "if the hook did not run, how would we know?"
@@ -730,19 +793,16 @@ run_status() {
   local head; head=$(git rev-parse HEAD 2>/dev/null || echo '?')
   local dirty="clean"
   [ -n "$(git status --porcelain 2>/dev/null)" ] && dirty="DIRTY"
-  local hooks_path; hooks_path=$(git config --get core.hooksPath 2>/dev/null || true)
-  local hooks_state="NOT INSTALLED — .githooks/pre-push will never run"
-  if [ -n "$hooks_path" ]; then
-    if [ -x "$REPO_ROOT/$hooks_path/pre-push" ] || [ -x "$hooks_path/pre-push" ]; then
-      hooks_state="installed (core.hooksPath=$hooks_path)"
-    else
-      hooks_state="core.hooksPath=$hooks_path but no executable pre-push there"
-    fi
-  fi
+  local hooks_state hooks_ok=1
+  hooks_state=$(gate_hooks_state) || hooks_ok=0
 
   echo "repo         $REPO_ROOT"
   echo "branch       $(current_branch)  (HEAD $head $dirty)"
   echo "hooks        $hooks_state"
+  if [ $hooks_ok -eq 0 ]; then
+    echo "             ↑ no pre-push hook runs in this clone: nothing below was gated."
+    echo "             fix: scripts/gate.sh --install   (local config; worktrees share it)"
+  fi
   echo "ledger       $LEDGER"
   if [ -f "$LEDGER" ]; then
     echo "             $(grep -c . "$LEDGER") event(s)"
@@ -847,6 +907,10 @@ run_install() {
   chmod +x "$REPO_ROOT/.githooks/pre-push" 2>/dev/null || true
   echo "hooks installed: core.hooksPath=$(git config --get core.hooksPath)"
   echo "pre-push: $(ls -l "$REPO_ROOT/.githooks/pre-push" 2>/dev/null || echo MISSING)"
+  # core.hooksPath lives in <common-dir>/config, so this one command covers every
+  # worktree of this clone (measured 2026-12-14).  Only a fresh `git clone` needs
+  # to run it again — that is the case T1160 exists for.
+  echo "scope:   this clone, all its worktrees (the setting is in $(git rev-parse --git-common-dir)/config)"
   echo "try it:  scripts/gate.sh --status"
 }
 run_uninstall() {
