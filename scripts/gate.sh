@@ -33,6 +33,11 @@
 #
 #   --install / --uninstall   set core.hooksPath=.githooks (local config only)
 #
+#   --selftest  harness self-test for the two hook-state lies T1160/T1188 fixed:
+#               "NOT INSTALLED" warning on EVERY --fast run (run twice in a
+#               throwaway clone), and a foreign executable pre-push (e.g.
+#               `exit 0`) reported stale instead of installed.
+#
 # State (all outside the repo, so a dirty worktree cannot fake it):
 #   ${NINI_GATE_STATE_DIR:-~/.local/share/nini}/push-gate.log    every run, pass or fail
 #   ${NINI_GATE_STATE_DIR:-~/.local/share/nini}/hook-skips.log   attempted/suspected skips
@@ -810,25 +815,49 @@ run_full() {
 # `git rev-parse --git-path hooks` resolves both cases for us: `.githooks` when
 # installed, `.git/hooks` otherwise, with a relative value resolved against the
 # worktree root.  Everything that needs the state goes through these three.
+#
+# T1188: `-x` was not enough to call a hook "installed".  Any executable file
+# named `pre-push` in the resolved hooks dir (another tool's stub, a stale copy,
+# a literal `exit 0`) satisfied `[ -x "$dir/pre-push" ]` and `--status` printed
+# `installed`.  The only pre-push that is THIS gate is the one whose sha256
+# equals the tracked `.githooks/pre-push`; an executable pre-push that does not
+# match is reported `hooks stale — .githooks/pre-push changed since install`.
+# That is a notice, not a red: exit codes stay 0/1/2 as before (T1188).
 gate_hooks_dir() { git rev-parse --git-path hooks 2>/dev/null; }
-gate_hook_installed() {
-  local dir; dir=$(gate_hooks_dir) || return 1
-  [ -n "$dir" ] && [ -x "$dir/pre-push" ]
+sha256_file() { # sha256_file <path> -> hex digest, or non-zero when unhashable
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+  else
+    return 1
+  fi
 }
+GATE_HOOK_REF="$REPO_ROOT/.githooks/pre-push"
+gate_hook_installed() { gate_hooks_state >/dev/null 2>&1; }
 # One sentence, shared verbatim by --status and the --fast/--full warning so the
 # two can never disagree.  Returns 1 when not installed, so callers branch
 # without re-deriving anything.
 gate_hooks_state() {
-  local hp dir
+  local hp dir hook want got
   hp=$(git config --get core.hooksPath 2>/dev/null || true)
   dir=$(gate_hooks_dir 2>/dev/null || true)
-  if [ -n "$dir" ] && [ -x "$dir/pre-push" ]; then
-    if [ -n "$hp" ]; then
-      printf 'installed (core.hooksPath=%s)\n' "$hp"
-    else
-      printf 'installed (default hooks dir %s, core.hooksPath unset)\n' "$dir"
+  hook=""
+  [ -n "$dir" ] && hook="$dir/pre-push"
+  if [ -n "$hook" ] && [ -x "$hook" ]; then
+    want=$(sha256_file "$GATE_HOOK_REF" 2>/dev/null || true)
+    got=$(sha256_file "$hook" 2>/dev/null || true)
+    if [ -n "$want" ] && [ "$want" = "$got" ]; then
+      if [ -n "$hp" ]; then
+        printf 'installed (core.hooksPath=%s)\n' "$hp"
+      else
+        printf 'installed (default hooks dir %s, core.hooksPath unset)\n' "$dir"
+      fi
+      return 0
     fi
-    return 0
+    printf 'hooks stale — .githooks/pre-push changed since install (%s sha256 %s != repo %s)\n' \
+      "$hook" "${got:-unreadable}" "${want:-unreadable}"
+    return 1
   fi
   if [ -n "$hp" ]; then
     printf 'NOT INSTALLED — core.hooksPath=%s but no executable pre-push there\n' "$hp"
@@ -841,10 +870,10 @@ gate_hooks_state() {
 # developer running --fast by hand before installing must still get a result.
 # But the warning has to appear every single time — a gate that is silently
 # absent is the whole bug, and a once-per-shell notice would be skippable by
-# opening a new terminal.
+# opening a new terminal.  `--selftest` proves "every time" with two runs.
 warn_if_gate_not_installed() {
-  gate_hook_installed && return 0
-  local state; state=$(gate_hooks_state)
+  local state
+  state=$(gate_hooks_state) && return 0
   {
     echo "gate: WARNING — the push gate is NOT INSTALLED in this clone: $state"
     echo "gate: WARNING — \`git push\` runs no pre-push hook here and says nothing about it,"
@@ -873,7 +902,7 @@ run_status() {
   echo "branch       $(current_branch)  (HEAD $head $dirty)"
   echo "hooks        $hooks_state"
   if [ $hooks_ok -eq 0 ]; then
-    echo "             ↑ no pre-push hook runs in this clone: nothing below was gated."
+    echo "             ↑ this clone has no active gate hook: nothing below was gated."
     echo "             fix: scripts/gate.sh --install   (local config; worktrees share it)"
   fi
   echo "ledger       $LEDGER"
@@ -992,12 +1021,99 @@ run_uninstall() {
 }
 
 # ---------------------------------------------------------------------------
+# --selftest  (T1188 anti-regression)
+# ---------------------------------------------------------------------------
+# Two things must stay true after every edit to the hook-state code:
+#   1. the NOT-INSTALLED warning is printed on EVERY --fast run — not once per
+#      shell, not once per clone (T1160; a "show it once" fix would hide the
+#      gate again);
+#   2. an executable pre-push that is not this repo's hook — e.g. a literal
+#      `exit 0` placed in .git/hooks — is reported `hooks stale`, never
+#      `installed`.
+# Both run in a throwaway git repo under mktemp -d, with a stub `uv` and its own
+# NINI_GATE_STATE_DIR, so the real clone's hooks and ledger are never touched.
+run_selftest() {
+  local tmp repo bin state rc=0 i out run_rc st
+  tmp=$(mktemp -d) || { echo "selftest: mktemp failed" >&2; return 1; }
+  repo="$tmp/repo"; bin="$tmp/bin"; state="$tmp/state"
+  mkdir -p "$repo/scripts" "$repo/.githooks" "$bin" "$state" || { rm -rf "$tmp"; return 1; }
+  if ! cp "$REPO_ROOT/scripts/gate.sh" "$repo/scripts/gate.sh" ||
+     ! cp "$REPO_ROOT/.githooks/pre-push" "$repo/.githooks/pre-push"; then
+    echo "selftest: cannot copy gate files" >&2; rm -rf "$tmp"; return 1
+  fi
+  chmod +x "$repo/scripts/gate.sh" "$repo/.githooks/pre-push"
+  cat >"$bin/uv" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+  chmod +x "$bin/uv"
+  if ! (cd "$repo" &&
+    git init -q -b main &&
+    git config user.email selftest@example.com &&
+    git config user.name selftest &&
+    git add -A &&
+    git commit -qm init); then
+    echo "selftest: cannot create temp repo" >&2; rm -rf "$tmp"; return 1
+  fi
+
+  # 1. fresh repo, no core.hooksPath: --fast twice, WARNING both times.
+  for i in 1 2; do
+    out=$(cd "$repo" && PATH="$bin:$PATH" NINI_GATE_STATE_DIR="$state" \
+      bash scripts/gate.sh --fast 2>&1); run_rc=$?
+    if [ $run_rc -ne 0 ] ||
+       ! printf '%s\n' "$out" | grep -q 'gate: WARNING — the push gate is NOT INSTALLED'; then
+      echo "selftest FAIL: --fast run $i (rc=$run_rc) did not print the NOT-INSTALLED WARNING" >&2
+      printf '%s\n' "$out" | tail -20 >&2
+      rc=1
+    else
+      echo "selftest ok: --fast run $i printed the NOT-INSTALLED WARNING"
+    fi
+  done
+
+  # 2. foreign executable pre-push (`exit 0`) -> stale, and --status stays exit 0.
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/.git/hooks/pre-push"
+  chmod +x "$repo/.git/hooks/pre-push"
+  out=$(cd "$repo" && PATH="$bin:$PATH" NINI_GATE_STATE_DIR="$state" \
+    bash scripts/gate.sh --status 2>&1); st=$?
+  if [ $st -ne 0 ]; then
+    echo "selftest FAIL: --status exited $st on a stale hook (must stay 0 — it is a report)" >&2
+    rc=1
+  elif printf '%s\n' "$out" | grep -q 'hooks stale — .githooks/pre-push changed since install'; then
+    echo "selftest ok: exit-0 pre-push reported stale, --status exit 0"
+  else
+    echo "selftest FAIL: exit-0 pre-push was not reported stale" >&2
+    printf '%s\n' "$out" | head -20 >&2
+    rc=1
+  fi
+
+  # 3. correct hook (core.hooksPath=.githooks) -> installed, sha matches, exit 0.
+  (cd "$repo" && git config core.hooksPath .githooks)
+  out=$(cd "$repo" && PATH="$bin:$PATH" NINI_GATE_STATE_DIR="$state" \
+    bash scripts/gate.sh --status 2>&1); st=$?
+  if [ $st -eq 0 ] && printf '%s\n' "$out" | grep -q 'installed (core.hooksPath=.githooks)'; then
+    echo "selftest ok: installed hook matches .githooks/pre-push by sha256, --status exit 0"
+  else
+    echo "selftest FAIL: installed hook was not reported installed (status $st)" >&2
+    printf '%s\n' "$out" | head -20 >&2
+    rc=1
+  fi
+
+  rm -rf "$tmp"
+  if [ $rc -eq 0 ]; then
+    echo "selftest: all passed"
+  else
+    echo "selftest: FAILED" >&2
+  fi
+  return $rc
+}
+
+# ---------------------------------------------------------------------------
 # arg parsing
 # ---------------------------------------------------------------------------
 cmd=""; positional=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --fast|--full|--status|--install|--uninstall|--affected|--covers)
+    --fast|--full|--status|--install|--uninstall|--affected|--covers|--selftest)
       [ -n "$cmd" ] && { echo "gate: pick one action" >&2; exit 2; }
       cmd=$1 ;;
     --sha) FAST_SHA=${2:-}; INCLUDE_WORKTREE=0; shift ;;
@@ -1027,6 +1143,7 @@ case "$cmd" in
   --covers) run_covers "${positional[0]:-HEAD}" ;;
   --install) run_install ;;
   --uninstall) run_uninstall ;;
+  --selftest) run_selftest ;;
   --affected)
     sha=${positional[0]:-HEAD}
     echo "changed files (vs $(base_ref || echo '<no base>')):
