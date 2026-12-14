@@ -205,6 +205,36 @@ def test_guest_prompt_frame_is_gated(workspace: Path, tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_guest_prompt_frame_needs_agents_tools(workspace: Path, tmp_path: Path) -> None:
+    """T1141: the socket is a prompt door, so the tool bit has to be on it too.
+
+    A gate enforced on `POST /api/sessions/{id}/prompt` alone would leave the
+    WS frame — the same prompt, one door down — wide open.
+    """
+
+    async def scenario() -> None:
+        policy = {cap: DENY for cap in CAPABILITIES}
+        policy["sessions.prompt"] = ALLOW
+        policy["sessions.create"] = ALLOW
+        policy["sessions.read"] = ALLOW
+        policy["agents.use"] = ALLOW
+        async with guest_harness(workspace, tmp_path / "home", default=policy) as b:
+            created = await b.rpc("POST", "/api/sessions", {"title": "socket"})
+            assert created["status"] == 201, created
+            session_id = created["body"]["id"]
+
+            b.push({"type": "prompt", "session": session_id, "text": "hi"})
+            error = await b.wait_frame(lambda f: f.get("type") == "error")
+            assert error["code"] == "agent_tools_denied", error
+            assert error["capability"] == "agents.tools", error
+            # ...and nothing was written: the turn never started.
+            snapshot = await b.rpc("GET", f"/api/sessions/{session_id}/messages")
+            assert snapshot["status"] == 200, snapshot
+            assert snapshot["body"]["items"] == [], snapshot
+
+    asyncio.run(scenario())
+
+
 # ------------------------------------------------------- rpc allow-list
 def test_guest_unlisted_path_is_denied(workspace: Path, tmp_path: Path) -> None:
     async def scenario() -> None:

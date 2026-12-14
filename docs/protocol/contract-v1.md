@@ -2345,9 +2345,11 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 `codes` 只存与该码 `default` 不同的项（T824 起：与该码**本该继承到的值**不同）。三态：
 `allow` / `ask`（待 host-only 审批，T804）/ `deny`。
 
-### 43.3 能力位（35 位 = 34 功能位 + `guest.policy`）
+### 43.3 能力位（36 位 = 35 功能位 + `guest.policy`）
 
-> 任务卡曾写「28 位」，是计数笔误；以下枚举为准（6+4+4+3+2+14+1+1 = 35）。
+> 任务卡曾写「28 位」，是计数笔误；以下枚举为准（6+5+4+3+2+14+1+1 = 36）。
+> `agents.tools` 是本文件最近一次增位（T1141），它不改任何枚举顺序，只把一条一直存在
+> 但从未被命名的权力单独命名。
 
 | 能力位 | 默认 | 说明 |
 | --- | --- | --- |
@@ -2360,6 +2362,7 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `agents.list` | allow | agent 目录 |
 | `agents.use` | **allow** | 可以把会话绑到**内置 Nini**（T812）；没有它 → 落 echo |
 | `agents.select` | deny | 指定**其它** agent（不是 Nini，也不是 echo） |
+| `agents.tools` | **deny** | **让访客的发消息驱动一个会执行主机工具的会话**（T1141）。判据是**会话的 `engine`**，不是路由、也不是建会话时点的名：`engine="echo"` 免检（虚拟兜底，不碰 provider 也不碰工具）；其余一切（`nini` 内置 + 任何已配置 agent + `engine` 缺失的旧 daemon）都要这一位。与 `agents.select` 是**两条轴**：select 决定"绑哪个 agent"，tools 决定"能不能让它替你动手" |
 | `agents.manage` | deny | 增删改 agent |
 | `projects.list` | allow | 项目/工作区列表 |
 | `projects.select` | deny | 切换项目（决定 cwd） |
@@ -2528,7 +2531,8 @@ T812 改为：
    `{"type":"error","code":"guest_forbidden","capability":"pty.open"}`（`ask` 额外带
    `"reason":"ask"`），**不分配 PTY / 不拉子进程**。
 2. **prompt**（WS `prompt` 帧与 REST `POST .../prompt` 同一能力位 `sessions.prompt`）：不允许
-   即拒。
+   即拒。**T1141：`sessions.prompt` 之外还要过 §43.5.4 的工具闸**——两个门都要过，且两个门
+   用同一份判定（`approvals.tools_decision`）。
 3. **rpc**（`handle_rpc(app, frame, actor)`）：`parse_request` 之后、`call_asgi` 之前按
    `(method, path)` 查表；`POST /api/sessions` 额外解析请求体判断 `project` / `agent` 是否
    **显式**给出（43.4.1），其余路由不看请求体。`deny`/`ask`/未列出统一回：
@@ -2595,6 +2599,50 @@ T812 改为：
   `permissions.approve` 的访客仍可决议（与 T804 之前一致）；`unknown` 同理，不臆测访客。
 - **拒绝形状**与 43.5.2 相同：`403 {"code":"host_only_approval","capability":"<tool>",
   "reason":"host_only","approval_id":"<id>"}`，且请求保持 `pending`。
+
+#### 43.5.4 发消息 → 工具执行（T1141）
+
+`sessions.prompt` 是 allow，而一条 prompt 落到会话上时，agent 会用**主机用户的身份**
+执行 `bash` / `write` / `edit`。两个引擎，两种形状的同一缺失：
+
+- 内置 `nini` 引擎会为这三个工具弹审批（`read`/`grep`/`glob` 之外一律问），但审批是
+  host-only（§43.5.3），**能触发它的人批不了它**；
+- 已配置的 agent（opencode 等）**默认一声不问**——它的 V2 base policy 是
+  `{action:"*", resource:"*", effect:"allow"}`，桥只转发 agent 自愿发出的 ask。
+
+所以"让它替你动手"必须是一条**自己的**能力位，不能借用 `agents.select`：后者只决定
+"绑哪个 agent"，而绑定一次就等于把主机的 shell 交出去，是**授权位的名字说小了**。
+
+**判据 = 会话的 `engine`**（不是路由、不是建会话时点的名）：
+
+| `engine` | 含义 | 一次 prompt 需要 |
+| --- | --- | --- |
+| `echo` | 虚拟兜底（不碰 provider、不碰工具） | 只要 `sessions.prompt` |
+| `nini` | 内置 core 引擎 | `sessions.prompt` **+ `agents.tools`** |
+| `<agent id>` | 已配置 agent | 同上 |
+| 缺失 | 旧 daemon / 读不到 | 同上（**fail closed**，缺失一律按有工具处理） |
+
+- 判据看 **engine** 而不是创建请求，是因为同一个 `agent=None` 建出来的会话在不同拓扑上
+  分别是 `nini`（daemon 能服务内置）/ 注册表默认 agent（纯 adapter 拓扑）/ `echo`（访客没有
+  `agents.use`）——挂在上游任一条路上，都只覆盖"恰好想到了的那条"。
+- **两个 prompt 门都要过**：REST `POST /api/sessions/{id}/prompt`（`rpc._guest_gate`）与
+  WS `prompt` 帧（`ws._prompt`）共用 `approvals.tools_decision`，不各写一份。
+- **可见性先判**：不在 scope 内的会话仍回 `404`，**不许**用 `403` 确认它存在。
+- **拒绝形状**（`effect=deny`）：
+
+  ```json
+  {"type":"rpc.result","id":...,"status":403,
+   "body":{"code":"agent_tools_denied","capability":"agents.tools","reason":"deny",
+           "message":"访客默认不能驱动会执行主机工具的 agent，请主机在访客权限里开启"}}
+  ```
+
+  WS 帧同形：`{"type":"error","code":"agent_tools_denied","capability":"agents.tools"}`。
+  `agents.tools` 被设成 `ask` 时走 §43.5.2 的 host-only 审批（`reason:"ask"` +
+  `approval_id`，`code` 仍为 `guest_forbidden`）——`ask` 不是"被拒"，别把两种形状混成一种。
+- **不受影响**：host 的 prompt（本闸只对 `kind=guest`）；`echo` 会话；`GET`/只读路由。
+- **审计**：拒绝照 §43.7 发 `guest.denied`，`capability="agents.tools"`。
+- **与 §43.5.3 的关系**：43.5.3 管"这次 ask 谁来结"，43.5.4 管"这一轮该不该被交给一个会动手
+  的 agent"。二者正交：补上前者不会让后者成立，反之亦然。
 
 ### 43.6 策略 API（host-only）
 - `GET /api/policy/guest` → `{default, codes, effective, capabilities}`

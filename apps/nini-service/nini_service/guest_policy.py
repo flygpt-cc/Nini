@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from nini_service import guest_db
-from nini_service.models import iso, now
+from nini_service.models import ECHO_ENGINE, iso, now
 
 log = logging.getLogger("nini_service.guest_policy")
 
@@ -66,10 +66,10 @@ ASK = "ask"
 DENY = "deny"
 DECISIONS = (ALLOW, ASK, DENY)
 
-# The capability matrix: 35 bits total = 34 functional bits + `guest.policy`
+# The capability matrix: 36 bits total = 35 functional bits + `guest.policy`
 # (the policy API itself). The task card's "28" was a miscount; the enumerated
-# list is authoritative (6 sessions / 4 agents / 4 projects / 3 files /
-# 2 terminal / 14 other / 1 info / 1 policy = 35).
+# list is authoritative (6 sessions / 5 agents / 4 projects / 3 files /
+# 2 terminal / 14 other / 1 info / 1 policy = 36).
 CAPABILITIES: tuple[str, ...] = (
     # sessions (6)
     "sessions.list",
@@ -78,10 +78,11 @@ CAPABILITIES: tuple[str, ...] = (
     "sessions.prompt",
     "sessions.manage",
     "sessions.abort",
-    # agents (4)
+    # agents (5)
     "agents.list",
     "agents.use",
     "agents.select",
+    "agents.tools",
     "agents.manage",
     # projects (4)
     "projects.list",
@@ -127,6 +128,14 @@ CAPABILITY_SET = frozenset(CAPABILITIES)
 #: pairing implies. Everything else T812 froze stays: `agents.use` allow (so a
 #: granted create can bind built-in Nini), `projects.select` / `agents.select` /
 #: `projects.add` / `pty.open` / `files.write` / `permissions.approve` all deny.
+#:
+#: **T1141: `agents.tools` is deny too, and it is not the same axis as
+#: `agents.select`.** `sessions.prompt` is allow above, and a prompt on a session
+#: whose engine can run `bash`/`write`/`edit` makes the *host* execute them: the
+#: built-in core asks (host-only, so the guest cannot settle it), and a
+#: configured agent need not ask at all. Binding a session to an agent
+#: (`agents.select`) therefore used to mean "may run shell on this machine" in
+#: everything but name. Driving one now needs both.
 DEFAULT_ALLOW: frozenset[str] = frozenset(
     {
         "sessions.list",
@@ -320,6 +329,43 @@ CREATE_SELECT_FIELDS: tuple[tuple[str, str], ...] = (
     ("agent", "agents.select"),
 )
 BUILTIN_AGENT_ALIAS = "nini"
+
+#: The engines whose sessions execute no tool at all. `echo` is the virtual
+#: fallback (nothing ever reaches a provider); every other engine — the built-in
+#: `nini` core and any configured agent — runs `bash` / `write` / `edit` as the
+#: host user, so driving one is a different right from "may send a message".
+TOOLLESS_ENGINES: frozenset[str] = frozenset({ECHO_ENGINE})
+
+
+def engine_of(row: Any) -> str | None:
+    """The `engine` of a session row (a `Session` model or a stored mapping).
+
+    `None` means "this row did not say" — an older daemon, or a source that
+    cannot answer. Callers treat that as **tool-capable**, because the absent
+    case is the built-in core engine that has always executed tools.
+    """
+    if isinstance(row, Mapping):
+        value = row.get("engine")
+    else:
+        value = getattr(row, "engine", None)
+    return value if isinstance(value, str) and value else None
+
+
+def session_tool_capabilities(engine: str | None) -> tuple[str, ...]:
+    """The capabilities a **prompt** on a session of this engine needs (T1141).
+
+    Judged by the engine, never by the route or the body that created the
+    session: an `agent=None` create binds `nini` on a daemon that can serve it,
+    the registry default on a pure-adapter one, and `echo` for a guest without
+    `agents.use` — so a check on the create path would cover only the
+    topologies someone happened to think of.
+
+    Fail-closed on an unknown engine: `None` is the built-in core (which has
+    always had tools) as far as this function is concerned.
+    """
+    if engine is not None and str(engine) in TOOLLESS_ENGINES:
+        return ()
+    return ("agents.tools",)
 
 
 def required_capabilities(
@@ -923,15 +969,18 @@ __all__ = [
     "ROLE_HOST",
     "ROLE_MEMBER",
     "ROUTE_RULES",
+    "TOOLLESS_ENGINES",
     "actor_from_socket",
     "actor_role",
     "code_id_of",
     "default_states",
+    "engine_of",
     "is_guest",
     "is_super_admin",
     "policy_path",
     "record_denial",
     "required_capabilities",
     "resolve_actor",
+    "session_tool_capabilities",
     "validate_states",
 ]

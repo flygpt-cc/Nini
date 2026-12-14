@@ -32,7 +32,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from nini_protocol import PROTOCOL_VERSION
 
 from nini_service import __version__
-from nini_service.approvals import gate_decision
+from nini_service.approvals import gate_decision, tools_decision
 from nini_service.bus import SlowSubscriber
 from nini_service.errors import ApiError
 from nini_service.guest_policy import (
@@ -374,6 +374,27 @@ async def _prompt(
     if scope is not None and not await scope.may_see(str(session)):
         await _error(sender, state, "not_found", f"unknown session {session}")
         return
+    # T1141: the socket is a prompt door, so the tool gate has to be here too —
+    # a bit enforced on only one door is not enforced. Same visibility order as
+    # REST (404 first, then the 403), shared `tools_decision`, no second rule.
+    if is_guest(actor):
+        decision, approval_id = await tools_decision(
+            state,
+            actor,
+            str(session),
+            method="prompt",
+            path=f"/api/sessions/{session}/prompt",
+        )
+        if decision != "allow":
+            record_denial(state, actor, "agents.tools", decision, method="prompt")
+            await _guest_forbidden(
+                sender,
+                "agents.tools",
+                decision,
+                approval_id=approval_id,
+                code="agent_tools_denied",
+            )
+            return
     try:
         # Same retry semantics as REST: the WS shortcut is a convenience for the
         # REST prompt, so it honours `client_request_id` identically.
@@ -418,17 +439,24 @@ async def _error(sender: _Sender, state: Any, code: str, message: str) -> None:
 
 
 async def _guest_forbidden(
-    sender: _Sender, capability: str, decision: str, *, approval_id: str | None = None
+    sender: _Sender,
+    capability: str,
+    decision: str,
+    *,
+    approval_id: str | None = None,
+    code: str = "guest_forbidden",
 ) -> None:
     """Contract §43: a guest tried something the host's policy does not allow.
 
     Shape is the card's `{"type":"error","code":"guest_forbidden",
     "capability":...}`; `reason` only appears for the `ask` case, which T804
-    routes into a host-only approval and names by `approval_id`.
+    routes into a host-only approval and names by `approval_id`. `code` is what
+    a refusal names a *specific* gate by (T1141: `agent_tools_denied`), so a
+    client never has to infer the reason from the capability name alone.
     """
     frame: dict[str, Any] = {
         "type": "error",
-        "code": "guest_forbidden",
+        "code": code,
         "capability": capability,
     }
     if decision == "ask":

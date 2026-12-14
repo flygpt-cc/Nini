@@ -92,8 +92,14 @@ async def _call(
 def _pair(app: Any, code: str, *, label: str | None = None) -> dict[str, Any]:
     """Remember `code` (as the relay handshake would) and build its guest actor."""
     entry = app.state.relay.pairing.add(code, label=label)
+    code_id = code_sha256(code)
+    # T1141: a prompt on a session that can execute tools is refused without
+    # `agents.tools`. These tests are about *who* is recorded, not about that
+    # gate, so they run the granted case (the gate itself is pinned in
+    # `test_guest_agent_tools.py`, and the shipped default is deny).
+    app.state.guest_policy.set_code(code_id, {"agents.tools": "allow"})
     return {
-        "actor": {"kind": "guest", "code_id": code_sha256(code), "channel": "ch"},
+        "actor": {"kind": "guest", "code_id": code_id, "channel": "ch"},
         "entry": entry,
     }
 
@@ -460,6 +466,10 @@ async def test_a_guest_prompt_with_an_unremembered_code_is_still_guest(
     """No id is invented for a digest the store does not know — but not `host`."""
     session_id = await _create(core_app)
     stranger = {"kind": "guest", "code_id": code_sha256(CODE_A), "channel": "ch"}
+    # T1141: `agents.tools` is deny for a code nobody granted anything to, which
+    # is the point of the bit — but *this* test is about the author of a message
+    # the prompt does write, so the stranger is granted it explicitly.
+    core_app.state.guest_policy.set_code(stranger["code_id"], {"agents.tools": "allow"})
     prompted = await _call(
         core_app,
         "POST",

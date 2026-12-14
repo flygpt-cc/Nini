@@ -237,6 +237,10 @@ async def adapter_area(
             {
                 **default_states(),
                 "sessions.create": "allow",
+                # T1141: the guest drives a **tool-capable** agent here — the
+                # prompt is refused without this bit, so the host-only ask this
+                # file is about would never be made.
+                "agents.tools": "allow",
                 "permissions.approve": "allow",
             }
         )
