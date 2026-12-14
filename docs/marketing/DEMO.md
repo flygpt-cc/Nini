@@ -275,7 +275,7 @@ nini status | grep -E "last seq|relay"
 | 从 Web/REST 批准 `by=web` | 通过 | `POST /api/permissions/<id>` 返回 ok，文件真的被改写 |
 | CLI 终端内交互审批 | **分路径** | 非 TUI 的 `run`/`attach` 在 assistant 消息完成时返回，审批留在 pending；TUI 内有 `y/n/a` 审批。演示可改用 Web/手机/桌面 |
 | 中继端到端加密 | 通过 | `scripts/e2e_e2e_crypto.py` 13/13 |
-| 三端互通 | 通过 | `scripts/e2e_three_ends.py` 8/8 步、75 检查 |
+| 三端互通 | 通过 | `scripts/e2e_three_ends.py` 8/8 步 |
 | Web 真链路 | 通过 | `E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-real-service.mjs` 49/49 |
 
 **未能直接验证的项及原因**

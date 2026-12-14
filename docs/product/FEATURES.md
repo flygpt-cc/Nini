@@ -101,7 +101,7 @@
 
 **证据**：`packages/nini-core/nini_core/bus.py`；`apps/nini-service/nini_service/ws.py`；
 `docs/protocol/contract-v1.md` §1 / §11；
-`scripts/e2e_three_ends.py` 第 8 步（0 缺帧 0 重复，2026-12-03 实测 8/8 步、75 项检查）；
+`scripts/e2e_three_ends.py` 第 8 步（0 缺帧 0 重复，2026-12-03 实测 8/8 步）；
 `scripts/e2e_dedupe.py` 第 2 步（20 次重连、231 帧、`seq` 连续 1..231，2026-12-03 实测）。
 
 **状态**：可用。
@@ -356,7 +356,7 @@ relay 侧 payload 0 泄露、握手 7.2ms、seal 0.002ms / open 0.001ms，2026-1
 | 数字 | 含义 | 来源 |
 | --- | --- | --- |
 | 1115 passed / 97.19s | 全量 Python 测试 | `uv run pytest -q`（2026-12-03） |
-| 8/8 步、75 项检查、4.8s | 三端中继 E2E | `scripts/e2e_three_ends.py`（2026-12-03） |
+| 8/8 步、4.8s | 三端中继 E2E | `scripts/e2e_three_ends.py`（2026-12-03） |
 | 13/13、22 个 payload、7.2ms、0.002ms / 0.001ms | 中继加密 E2E | `scripts/e2e_e2e_crypto.py`（2026-12-03） |
 | 11 项检查 | 中继 PTY | `scripts/e2e_pty_relay.py`（2026-12-03） |
 | 20 次重连、231 帧、1..231 | 幂等与重连 | `scripts/e2e_dedupe.py`（2026-12-03） |

@@ -42,7 +42,7 @@ Nini 的架构里只有一个地方存状态：跑在你机器上的 `nini-servi
 
 - 5 个平台：CLI、Web、iOS、Android、macOS 桌面（手机端同一份 Expo 代码）。
 - Python 测试 1115 项，单次全量 1115 通过（2026-12-03，97.19s）；其中协议、核心、服务、relay、CLI 都有独立测试。
-- 三端互通 E2E：真 service + 真 relay + 三个中继客户端，8/8 步、75 项检查，覆盖同一 `seq` 流、同一段 delta、跨端审批、跨端中止、断线重连。
+- 三端互通 E2E：真 service + 真 relay + 三个中继客户端，8/8 步，覆盖同一 `seq` 流、同一段 delta、跨端审批、跨端中止、断线重连。
 - Web 真链路 49/49：真 service 直连 + 真 relay 中继，建会话、流式回复、权限弹窗、工具真实写文件、文件读取/编辑/保存、PTY 回显。
 - 中继端到端加密 13/13：包括「篡改密文必须失败，不允许退回明文」。
 - 中继 PTY 11 项检查：`pty.open/input/resize/close` 走同一条桥接 WS（契约 §18）。
@@ -222,7 +222,7 @@ opencode 是一个跑在终端里的编码 agent，也自带 web 控制台；Nin
 | 数字 | 来源 |
 | --- | --- |
 | 1115 项 Python 测试 | `uv run pytest -q`（2026-12-03 实测，97.19s） |
-| 8/8 步、75 项检查 | `uv run python scripts/e2e_three_ends.py` |
+| 8/8 步 | `uv run python scripts/e2e_three_ends.py` |
 | 49/49 | `E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-real-service.mjs` |
 | 13/13、22 个 payload | `uv run python scripts/e2e_e2e_crypto.py` |
 | 5 个平台（4 个代码目录） | `apps/nini-cli`、`apps/web`、`apps/mobile`（iOS + Android）、`apps/desktop` |

@@ -128,7 +128,7 @@ agent 能力为卖点；不是云端 IDE，不是专家市场。
   - `apps/nini-service/nini_service/ws.py`：`server.hello` → 重放 → live；
   - `apps/nini-service/nini_service/routes.py`：`/messages?limit=&before=` 的尾页与翻页；
   - `scripts/e2e_three_ends.py` 第 8 步：断线重连后 0 缺帧、0 重复（2026-12-03 实测 8/8 步、
-    75 项检查、4.8s）；
+    4.8s）；
   - `scripts/e2e_dedupe.py`：20 次重连、231 帧、`seq` 连续 1..231（2026-12-03 实测）。
 
 #### 支柱二：审批可授权（Scoped approval）
@@ -244,7 +244,7 @@ agent 能力为卖点；不是云端 IDE，不是专家市场。
 
 - **只写有出处的数字**，并在同一段或表格里给来源与日期。示例：
   - `1115 passed`（2026-12-03，`uv run pytest -q`，97.19s）；
-  - 三端 E2E `8/8` 步、`75` 项检查、`4.8s`（2026-12-03，`scripts/e2e_three_ends.py`）；
+  - 三端 E2E `8/8` 步、`4.8s`（2026-12-03，`scripts/e2e_three_ends.py`）；
   - 中继加密 `13/13`、`22` 个 payload、0 泄露（2026-12-03，`scripts/e2e_e2e_crypto.py`）；
   - opencode 导入 `685` 会话 / `108,994` 消息 / 映射 `100,797` 条 / `14.9s`（2026-12-03，
     `scripts/e2e_import_opencode.py`）。
