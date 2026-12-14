@@ -125,7 +125,7 @@ async def test_render_line_honours_the_scroll_offset() -> None:
     async with tui(FakeClient(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
-        await pilot.pause()
+        await app.wait_scroll()
         before = viewport_text(transcript)
         transcript.scroll_to(y=max(1, transcript.max_scroll_y // 2), animate=False)
         await pilot.pause()
@@ -138,7 +138,7 @@ async def test_wheel_scrolls_up_and_stays_where_the_user_left_it() -> None:
     async with tui(FakeClient(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
-        await pilot.pause()
+        await app.wait_scroll()
         start = transcript.scroll_offset.y
         assert start > 0
 
@@ -173,6 +173,7 @@ async def test_page_keys_scroll_while_the_prompt_has_focus() -> None:
     async with tui(FakeClient(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
+        await app.wait_scroll()
         app.prompt.focus()
         await pilot.pause()
         assert app.focused is app.prompt
@@ -549,12 +550,12 @@ async def test_transcript_bindings_stay_available() -> None:
     """Keys are claimed by the app now, so they work from any focus owner."""
 
     async with tui(FakeClient(messages=long_history())) as (app, pilot):
-        await app.wait_layout()
+        await app.wait_scroll()
         app.transcript.go_top()
         await pilot.pause()
         assert app.transcript.scroll_offset.y == 0
         app.transcript.go_bottom()
-        await pilot.pause()
+        await app.wait_scroll()
         assert app.transcript.scroll_offset.y == app.transcript.max_scroll_y
 
 
@@ -575,7 +576,7 @@ async def test_transcript_survives_a_resize_mid_scroll() -> None:
     async with tui(FakeClient(messages=long_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
-        await pilot.pause()  # let the deferred "scroll to bottom" land first
+        await app.wait_scroll()  # wait for the open's deferred pin, not one pause
         assert transcript.max_scroll_y > 40
         middle = transcript.max_scroll_y // 2
         transcript.scroll_to(y=middle, animate=False)
@@ -585,6 +586,7 @@ async def test_transcript_survives_a_resize_mid_scroll() -> None:
         await pilot.resize_terminal(96, 30)
         await pilot.pause()
         await app.wait_layout()
+        await app.wait_scroll()
         # The width change re-wraps, so the exact line may move; the transcript
         # must stay measured, keep its content and not jump back to the bottom.
         assert transcript.layout_complete is True

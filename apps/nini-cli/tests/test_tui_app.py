@@ -1001,7 +1001,16 @@ async def test_thousand_message_session_loads_only_its_newest_page() -> None:
         assert fake.snapshot_calls == [("ses_1", 50)]
         assert app.store.loaded_count("ses_1") == 50
         assert app.store.has_more_older("ses_1") is True
+        # ``open_session`` pins to the bottom by calling ``go_bottom`` while the
+        # cold layout is still measuring the tail; the pin lands after the
+        # background measure and a screen refresh — not inside one
+        # ``pilot.pause()`` (T1221: on a loaded box the viewport was still on
+        # message 950 here).  Wait for the product's own settled state, then
+        # assert the *viewport* (not just store order), so a broken
+        # ``go_bottom`` still shows up as a missing newest message.
+        await app.wait_scroll()
         assert "message 999" in transcript_text(app, 40)
+        assert app.transcript.scroll_offset.y == app.transcript.max_scroll_y
         assert "message 0 " not in transcript_text(app, 40)
         # Only the viewport blocks materialise Strips; the rest are heights.
         assert app.transcript.rendered_lines < app.transcript.total_lines
