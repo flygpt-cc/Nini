@@ -5,8 +5,8 @@ pairing code, which is only an authentication fact — it must not imply the
 right to drive a shell or rewrite settings. This module is the single source of
 truth for **what a guest may do**:
 
-* `CAPABILITIES` — every capability bit the policy can name (the 28-bit matrix
-  from the task card, plus `guest.policy` for the policy API itself).
+* `CAPABILITIES` — every capability bit the policy can name (the 36-bit matrix:
+  35 functional bits plus `guest.policy` for the policy API itself).
 * `ROUTE_RULES` — the only truth for `(method, path) → capabilities`. A path
   that matches no rule is a **deny**; this is an allow-list, never a deny-list.
 * `GuestPolicy` — reads/writes the `guest_policy` table (schema v15) and

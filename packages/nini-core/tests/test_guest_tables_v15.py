@@ -9,7 +9,8 @@ What the migration has to guarantee, in one place:
   is what makes `PATCH name` answer 409) while the migration placeholder
   `未命名` may appear on as many rows as there were codes to import;
 * `guest_policy` is keyed by `(scope, ref, capability)`, so one `(scope, ref)`
-  pair can hold any subset of the 35 bits and nothing else.
+  pair can hold any subset of the 36 capability bits (35 functional bits plus
+  `guest.policy`) and nothing else.
 """
 
 from __future__ import annotations
