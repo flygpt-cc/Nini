@@ -600,3 +600,162 @@ def test_a_tui_turn_keeps_its_ask_unattributed_while_a_prompt_is_queued(
     asyncio.run(stub.adapter.on_event(_event("session.execution.started")))
     asyncio.run(stub.adapter._permission("ses_1", _ask("perm_nini")))
     assert _asks(stub)[1]["author"] == HOST
+
+
+# ----------------------------------------- the TUI answers first (T1225)
+def _permission_replied(
+    request_id: str, reply: str = "once", session: str = "ses_1"
+) -> dict[str, Any]:
+    """One real `permission.replied` from opencode's `/openapi.json` (T1225).
+
+    Shape (opencode 2.4.5, `components.schemas["permission.replied"]`):
+    ``{sessionID, requestID, reply}`` with ``reply ∈ once|always|reject``.
+    """
+    return {
+        "type": "permission.replied",
+        "data": {"sessionID": session, "requestID": request_id, "reply": reply},
+    }
+
+
+def test_a_tui_reply_closes_the_nini_card_and_clears_the_pending_ask(monkeypatch: Any) -> None:
+    """T1225: the TUI answered an ask the adapter had already forwarded to Nini.
+
+    A TUI/desktop reply reaches the shared `/api/event` feed as
+    `permission.replied`; without handling it Nini's card stayed open forever and
+    a later click posted a reply for a request opencode had already dropped.
+    """
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    stub.calls.clear()
+
+    asyncio.run(stub.adapter.on_event(_permission_replied("perm_1", "once")))
+
+    assert stub.calls == []  # the adapter reports it; it does not reply again
+    assert [kind for kind, _, _ in stub.events] == [
+        "permission.requested",
+        "permission.resolved",
+    ]
+    _, session, data = stub.events[-1]
+    assert session == "ses_1"
+    assert data["request_id"] == "perm_1"
+    assert data["decision"] == "allow"
+    # `DecidedBy` (contract §21) is cli|web|mobile|system|policy — there is no
+    # `tui`/`external` member; `system` is the protocol-legal "not a Nini
+    # client" value and renders as 系统允许/系统拒绝, never as a client click.
+    assert data["by"] == "system"
+    assert data["scope"] == "once"
+    assert data["tool"] == "bash"
+    assert "perm_1" not in stub.adapter._permission_sessions
+    assert "perm_1" not in stub.adapter._permission_tools
+
+
+def test_a_tui_reject_closes_the_card_as_deny(monkeypatch: Any) -> None:
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    asyncio.run(stub.adapter.on_event(_permission_replied("perm_1", "reject")))
+    resolved = stub.events[-1][2]
+    assert resolved["request_id"] == "perm_1"
+    assert resolved["decision"] == "deny"
+    assert resolved["by"] == "system"
+    assert stub.calls == []
+
+
+def test_a_tui_always_reply_echoes_the_session_scope(monkeypatch: Any) -> None:
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    asyncio.run(stub.adapter.on_event(_permission_replied("perm_1", "always")))
+    resolved = stub.events[-1][2]
+    assert resolved["decision"] == "allow"
+    assert resolved["scope"] == "session"
+
+
+def test_nini_resolving_after_a_tui_reply_does_not_post_a_stale_reply(monkeypatch: Any) -> None:
+    """T1225: the card is gone; a late click is an idempotent "already resolved"."""
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    asyncio.run(stub.adapter.on_event(_permission_replied("perm_1", "reject")))
+    stub.calls.clear()
+    events_before = len(stub.events)
+
+    result = asyncio.run(stub.adapter.resolve_permission("perm_1", "allow", by="web"))
+
+    assert stub.calls == []  # no POST to /api/session/.../permission/.../reply
+    assert result["ok"] is True
+    assert result["resolved"] is True and result["noop"] is True
+    assert result["request_id"] == "perm_1"
+    assert result["decision"] == "deny"  # the TUI's verdict wins, not the late click
+    assert result["by"] == "system"
+    assert len(stub.events) == events_before  # and no second permission.resolved
+
+
+def test_nini_resolving_a_request_opencode_already_dropped_is_idempotent(monkeypatch: Any) -> None:
+    """T1225: the SSE frame was missed; opencode answers 404 PermissionNotFoundError.
+
+    Live probe against the running opencode 2.4.5 service (2026-12-14):
+    `POST /api/session/<sid>/permission/<missing>/reply` →
+    `404 {"_tag":"PermissionNotFoundError","requestID":...,
+    "message":"Permission request not found: ..."}`.
+    That is not an error the user should see as a 500; the request is settled.
+    """
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    stub.events.clear()
+
+    async def gone(method: str, path: str, body: Any = None) -> Any:
+        stub.calls.append((method, path, body))
+        if path.endswith("/reply"):
+            raise RuntimeError(
+                "opencode POST /api/session/ses_1/permission/perm_1/reply -> HTTP 404: "
+                '{"_tag":"PermissionNotFoundError","requestID":"perm_1",'
+                '"message":"Permission request not found: perm_1"}'
+            )
+        return {"ok": True}
+
+    stub.adapter._request = gone  # type: ignore[method-assign]
+
+    result = asyncio.run(stub.adapter.resolve_permission("perm_1", "allow", by="web"))
+
+    assert result["ok"] is True
+    assert result["resolved"] is True and result["noop"] is True
+    assert stub.calls == [
+        ("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "allow"})
+    ]
+    assert stub.events == []  # we do not invent a decision the TUI may not have made
+    assert "perm_1" not in stub.adapter._permission_sessions
+    assert "perm_1" not in stub.adapter._permission_tools
+
+
+def test_our_own_reply_echo_is_not_rebroadcast_as_an_external_resolution(
+    monkeypatch: Any,
+) -> None:
+    """The adapter's own POST also makes opencode emit `permission.replied`."""
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    assert asyncio.run(stub.adapter.resolve_permission("perm_1", "allow", by="web")) == {"ok": True}
+    stub.events.clear()
+
+    asyncio.run(stub.adapter.on_event(_permission_replied("perm_1", "once")))
+
+    assert stub.events == []
+
+
+def test_an_unknown_sse_event_does_not_disturb_a_pending_ask(monkeypatch: Any) -> None:
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    asyncio.run(
+        stub.adapter.on_event({"type": "some.future.event", "data": {"sessionID": "ses_1", "x": 1}})
+    )
+    assert asyncio.run(stub.adapter.resolve_permission("perm_1", "allow", by="web")) == {"ok": True}
+    assert stub.calls == [
+        ("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "allow"})
+    ]
+
+
+def test_a_duplicate_permission_replied_event_emits_only_once(monkeypatch: Any) -> None:
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", _ask("perm_1")))
+    asyncio.run(stub.adapter.on_event(_permission_replied("perm_1", "once")))
+    count = len([e for e in stub.events if e[0] == "permission.resolved"])
+    asyncio.run(stub.adapter.on_event(_permission_replied("perm_1", "once")))
+    assert count == 1
+    assert len([e for e in stub.events if e[0] == "permission.resolved"]) == 1

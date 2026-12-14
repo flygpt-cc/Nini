@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased]
+
+### Upgrade notes
+
+- **OpenCode over HTTP/SSE: unattended runs now stop at the first permission
+  ask unless `--auto-approve` is explicit.** Answering opencode's `ask` on the
+  user's behalf used to be implicit; it is now an opt-in. The adapter forwards
+  every ask to Nini as an approval card by default, so a headless / unattended
+  agent that relied on the old silent allow will wait at the first `ask` after
+  upgrading. Add `--auto-approve` to the agent's command line explicitly (the
+  adapter then publishes `permission.resolved{by:"policy"}` and logs each
+  approval). `nini agent add opencode` does not write that flag yet — edit the
+  `[[runtime.agents]]` `command` list for now.
+
+### Fixed
+
+- **a reply made in opencode's own TUI closes the Nini approval card**: the
+  OpenCode HTTP adapter now consumes `permission.replied` from the shared
+  `/api/event` feed (payload `{sessionID, requestID, reply}`, `reply` one of
+  `once|always|reject`) and publishes `permission.resolved`, clearing the
+  pending ask. The decision is reported as `by:"system"` because contract §21's
+  `DecidedBy` has no `tui`/`external` member, so the transcript does not claim a
+  Nini client clicked it. A late click in Nini on an already-settled ask is
+  answered idempotently instead of posting an expired reply that opencode
+  rejects (`404 PermissionNotFoundError`), and the adapter's own reply echo is
+  not broadcast twice
+
 ## [0.6.1] - 2026-12-12
 
 ### Changed
