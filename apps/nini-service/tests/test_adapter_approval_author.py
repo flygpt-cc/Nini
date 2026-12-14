@@ -282,6 +282,28 @@ async def open_guest_session(bridge: Any, guest: Any) -> str:
     return str(created["body"]["id"])
 
 
+#: What the agent's one tool writes. The wire tests wait for **this content**, not
+#: for the inode: ``Path.write_text`` creates the file in ``open()`` and only
+#: fills it on ``close()``, so "the file exists" answers "the write started" — and
+#: on a loaded runner the two are far enough apart that a read taken in between
+#: sees ``""`` (T1132: a red in the full run that never reproduces on its own).
+EXPECTED_WRITE = "written-by-the-agent"
+
+
+def _written(target: Path) -> bool:
+    """True once the agent's write has *finished*: the content is there.
+
+    The assertion the wire tests make is about the bytes ("the agent really ran
+    the approved tool"), so the wait has to be about the bytes too. ``exists()``
+    only says ``open()`` happened; waiting on it and then reading races the
+    writer and fails for a scheduling reason rather than a service one.
+    """
+    try:
+        return target.read_text(encoding="utf-8") == EXPECTED_WRITE
+    except FileNotFoundError:
+        return False
+
+
 # ------------------------------------------------------------- the judgement
 def test_a_request_nobody_can_attribute_is_host_only() -> None:
     """The two fail-closed branches of `host_only_for_request` (T1109).
@@ -392,10 +414,10 @@ def test_an_adapter_that_cannot_attribute_is_host_only(
             assert allowed["status"] == 200, allowed
             assert allowed["body"]["decision"] == "allow", allowed["body"]
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and not target.exists():
+            while time.monotonic() < deadline and not _written(target):
                 await asyncio.sleep(0.02)
-            assert target.exists(), "the host's approval did not reach the agent"
-            assert target.read_text(encoding="utf-8") == "written-by-the-agent"
+            assert _written(target), "the host's approval did not reach the agent"
+            assert target.read_text(encoding="utf-8") == EXPECTED_WRITE
 
     asyncio.run(scenario())
 
@@ -469,8 +491,10 @@ def test_a_host_initiated_ask_stays_settleable_by_a_granted_guest(
             assert settled["status"] == 200, settled
             assert settled["body"]["decision"] == "allow", settled["body"]
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and not target.exists():
+            while time.monotonic() < deadline and not _written(target):
                 await asyncio.sleep(0.02)
-            assert target.exists(), "the guest's approval of the host's ask did not reach the agent"
+            assert _written(target), (
+                "the guest's approval of the host's ask did not reach the agent"
+            )
 
     asyncio.run(scenario())
