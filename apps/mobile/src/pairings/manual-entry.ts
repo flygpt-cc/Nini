@@ -282,3 +282,68 @@ export function codeDials(dials: ReadonlyArray<RelayDial>): number {
 export function tokenDials(dials: ReadonlyArray<RelayDial>): number {
   return dials.filter((dial) => (dial.clientToken ?? '').trim() !== '').length;
 }
+
+/**
+ * T962 — what to do when the **confirm dial** fails after the probe spent the
+ * code.
+ *
+ * `T953`'s self-report: the probe spent a `single_use` code, then a network
+ * blip on the confirm dial cleared the memo and the card, so the user had to
+ * ask the computer for a new code even though the probe's §22 `client_token`
+ * was still perfectly valid. The token — not the code — is what the confirm
+ * dial presents (`planConnect`), so retrying that same dial costs nothing:
+ *
+ *   - **`bad-code`** (the relay refused the credential: 400/401/403/404) is the
+ *     only final failure. Drop the memo and the card and show the actionable
+ *     `codeBurned` copy — asking the user to mint a fresh code on the machine.
+ *     No retry loop: without a memo the next submit probes again, and the copy
+ *     itself tells them the old code is spent.
+ *   - **anything else** (`relay-offline`, `unknown`, a transport error) is a
+ *     transient failure. Keep both the memo and the confirm card, and let the
+ *     same "连接" button retry the **same token dial** (`retryWith: 'token'`).
+ *     A dial that never had a token (an old relay that minted none) retries
+ *     with the code, because that is the only credential it has.
+ *
+ * The proof that a retry cannot spend a one-use code twice lives in
+ * `scripts/pairing-scan.test.mjs`: `codeDials([probe, retry…]) === 1`.
+ */
+export type ConfirmProblem = 'bad-code' | 'relay-offline' | 'no-identity' | 'unknown';
+
+export type ConfirmFailurePlan =
+  | {
+      kind: 'new-code';
+      dropMemo: true;
+      keepCard: false;
+      copyKey: 'mobile.confirm.codeBurned';
+      retryWith: null;
+    }
+  | {
+      kind: 'retry';
+      dropMemo: false;
+      keepCard: true;
+      copyKey: 'mobile.confirm.retryable';
+      retryWith: 'token' | 'code';
+    };
+
+export function planConfirmFailure(input: {
+  problem: ConfirmProblem;
+  dial: RelayDial;
+}): ConfirmFailurePlan {
+  if (input.problem === 'bad-code') {
+    return {
+      kind: 'new-code',
+      dropMemo: true,
+      keepCard: false,
+      copyKey: 'mobile.confirm.codeBurned',
+      retryWith: null,
+    };
+  }
+  const hasToken = (input.dial.clientToken ?? '').trim() !== '';
+  return {
+    kind: 'retry',
+    dropMemo: false,
+    keepCard: true,
+    copyKey: 'mobile.confirm.retryable',
+    retryWith: hasToken ? 'token' : 'code',
+  };
+}

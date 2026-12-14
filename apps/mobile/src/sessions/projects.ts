@@ -532,6 +532,154 @@ export function writeProjectPick(
   return writeStoredField(storage, projectScopeStorageKey(serverId), 'project', projectId);
 }
 
+/* ------------------------------------ T996: daemon identity across id churn */
+
+/**
+ * The last `/api/info` identity this phone wrote per-machine picks for.
+ *
+ * Why this exists: `$NINI_HOME/server_id` is generated as a fresh `uuid4()` by
+ * the daemon when the file is missing (`apps/nini-service/nini_service/config.py
+ * ::server_id`). Deleting that file — or recreating the home/container — gives
+ * the same daemon a new `server_id`, and every key `nini.projects.v2.<id>` /
+ * `nini.agent.v1.<id>` written before it becomes unreachable. This record is
+ * the proof that the next id belongs to the **same** daemon: `user_id` is the
+ * OS-user identity (`docs/IDENTITY.md`, not tied to `NINI_HOME`) and
+ * `workspace` is the daemon's workspace path — matching both means "same
+ * machine, new `server_id`".
+ *
+ * Which identity is the carrier, and why not `relay.machine_id`: the picks
+ * filter a **daemon-local** catalogue (`/api/projects`, `/api/agents`), so the
+ * identity has to be the daemon's own `server_id` — the value the protocol
+ * calls the machine identity (`docs/ARCHITECTURE.md`, `docs/OPERATIONS.md`:
+ * "server_id — 变了客户端会认为换了机器"). `relay.machine_id` is the relay's
+ * routing/pairing key: it only exists when a relay is configured (direct mode
+ * has none), and it names the relay route rather than the catalogue. It is not
+ * a substitute here.
+ */
+export const MACHINE_SCOPE_META_KEY = 'nini.scope.machine.v1';
+
+export interface MachineScopeIdentity {
+  serverId: string;
+  /** `/api/info.user_id` — OS-user identity, stable across `NINI_HOME`. */
+  userId: string;
+  /** `/api/info.workspace` — the daemon's workspace path. */
+  workspace: string;
+}
+
+export type MachineScopeMeta = MachineScopeIdentity;
+
+/** Read `{serverId, userId, workspace}` from an `/api/info` payload. */
+export function machineScopeIdentity(info: unknown): MachineScopeIdentity | null {
+  if (!info || typeof info !== 'object') return null;
+  const record = info as Record<string, unknown>;
+  const serverId = typeof record.server_id === 'string' ? record.server_id.trim() : '';
+  if (!serverId) return null;
+  return {
+    serverId,
+    userId: typeof record.user_id === 'string' ? record.user_id.trim() : '',
+    workspace: typeof record.workspace === 'string' ? record.workspace.trim() : '',
+  };
+}
+
+function parseMachineScopeMeta(raw: string | null): MachineScopeMeta | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const record = parsed as Record<string, unknown>;
+    const serverId = typeof record.serverId === 'string' ? record.serverId.trim() : '';
+    if (!serverId) return null;
+    return {
+      serverId,
+      userId: typeof record.userId === 'string' ? record.userId.trim() : '',
+      workspace: typeof record.workspace === 'string' ? record.workspace.trim() : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sameMachineSignature(a: MachineScopeIdentity, b: MachineScopeIdentity): boolean {
+  // Both sides need the strong fields; an old daemon that reports neither is
+  // not proof of identity, so it must never trigger a re-key.
+  if (!a.userId || !a.workspace || !b.userId || !b.workspace) return false;
+  return a.userId === b.userId && a.workspace === b.workspace;
+}
+
+/**
+ * Record the connected daemon's identity and, when the same daemon came back
+ * under a new `server_id`, re-key its two per-machine picks **once**.
+ *
+ * Returns:
+ *   - `rekeyed` — old keys were copied to the new id and removed;
+ *   - `meta-written` — only the meta record changed (first connect / new
+ *     machine / signature changed);
+ *   - `none` — nothing to write at all (the common cold-start path);
+ *   - `deferred` — no usable `server_id`; **zero** writes, mirroring T756's
+ *     "no server id ⇒ no key".
+ */
+export async function rekeyMachineScope(
+  storage: ProjectScopeStorage | null | undefined,
+  current: MachineScopeIdentity | null | undefined,
+): Promise<'rekeyed' | 'meta-written' | 'none' | 'deferred'> {
+  if (!storage || !current) return 'deferred';
+  const next: MachineScopeIdentity = {
+    serverId: (current.serverId ?? '').trim(),
+    userId: (current.userId ?? '').trim(),
+    workspace: (current.workspace ?? '').trim(),
+  };
+  if (!next.serverId) return 'deferred';
+
+  let previous: MachineScopeMeta | null;
+  try {
+    previous = parseMachineScopeMeta(await storage.getItem(MACHINE_SCOPE_META_KEY));
+  } catch {
+    previous = null;
+  }
+
+  let rekeyed = false;
+  if (
+    previous &&
+    previous.serverId !== next.serverId &&
+    sameMachineSignature(previous, next)
+  ) {
+    for (const prefix of [PROJECT_SCOPE_STORAGE_PREFIX, AGENT_SCOPE_STORAGE_PREFIX]) {
+      const oldKey = `${prefix}${previous.serverId}`;
+      const newKey = `${prefix}${next.serverId}`;
+      try {
+        const oldRaw = await storage.getItem(oldKey);
+        if (oldRaw === null) continue;
+        const newRaw = await storage.getItem(newKey);
+        // Never overwrite a choice the new id already made; the old key is
+        // still removed so no unreachable copy is left behind.
+        if (newRaw === null) await storage.setItem(newKey, oldRaw);
+        await storage.removeItem(oldKey);
+        rekeyed = true;
+      } catch {
+        // Persistence is best-effort; leave the old key for the next launch.
+      }
+    }
+  }
+
+  const unchanged =
+    previous !== null &&
+    previous.serverId === next.serverId &&
+    previous.userId === next.userId &&
+    previous.workspace === next.workspace;
+  let metaWritten = false;
+  if (!unchanged) {
+    try {
+      await storage.setItem(MACHINE_SCOPE_META_KEY, JSON.stringify(next));
+      metaWritten = true;
+    } catch {
+      // Best-effort like the picks themselves.
+    }
+  }
+  if (rekeyed) return 'rekeyed';
+  if (metaWritten) return 'meta-written';
+  return 'none';
+}
+
 /**
  * One machine's saved agent filter.
  *

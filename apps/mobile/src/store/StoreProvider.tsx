@@ -153,7 +153,9 @@ import {
   createProjectScope,
   fetchSessionsPage,
   hasProjectsCapability,
+  machineScopeIdentity,
   readAgentPick,
+  rekeyMachineScope,
   writeAgentPick,
   type ProjectInfo,
   type ProjectScope,
@@ -1878,6 +1880,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // it has *answered* here — the frame may still be in flight. Stamped
         // before the catalogue/project reads below, which key by it.
         serverIdRef.current = typeof info.server_id === 'string' ? info.server_id.trim() : '';
+        // T996: the daemon can come back under a new `server_id` (the
+        // `$NINI_HOME/server_id` file was regenerated). If `user_id` +
+        // `workspace` prove it is the same daemon, move its per-machine picks
+        // to the new id once, before either of them is read below.
+        const machine = machineScopeIdentity(info);
+        if (machine) await rekeyMachineScope(projectScopeStorage, machine);
         // §38: favorites live on the daemon. A capable one gets the full list
         // pulled now (the panel may already be open on a resumed app); a daemon
         // without the bit hides the entry and keeps whatever the cache holds
@@ -2384,7 +2392,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
       onLoadingMore: (loading) => setSessionLoadingMore(loading),
       onMoreError: (error) => setSessionLoadMoreError(errorMessage(error)),
       onProjectGone: (project) =>
-        setProjectNotice(t('mobile.projects.gone', { name: project.name })),
+        // T999 — option B: no storage schema change. When the name is unknown
+        // (a restored pick that is not in this machine's catalogue) the event
+        // carries `name === id`; render the id-fallback copy instead of
+        // printing a raw id inside the friendly 「项目「…」」 sentence.
+        setProjectNotice(
+          project.name === project.id
+            ? t('mobile.projects.goneUnknown', { id: project.id })
+            : t('mobile.projects.gone', { name: project.name }),
+        ),
       onError: (error) => {
         // A failed first page settles the flag too: the error banner says what
         // went wrong, and the list must not spin forever behind it.

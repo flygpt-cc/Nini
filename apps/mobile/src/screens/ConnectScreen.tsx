@@ -24,6 +24,7 @@ import type { PairPayload } from '../pairings/link';
 import {
   planAddressBookWrite,
   planBeforeProbe,
+  planConfirmFailure,
   planConnect,
   planSavedReconnect,
   usableMemo,
@@ -454,21 +455,28 @@ export function ConnectScreen({
       setPendingPeer(null);
       onConnected();
     } catch (cause) {
-      // The code can be gone between the probe and the dial (300 s TTL, a
-      // revoked code, or a token the relay no longer honours): drop the stale
-      // card *and* its memo so the user is looking at the form, not a dead
-      // confirm, and the next attempt starts from a fresh probe. A bad-code
-      // failure here is not a typo — the probe just proved the code opened this
-      // machine — so say what actually happened instead of echoing the relay.
-      probeMemoRef.current = null;
-      setPendingPeer(null);
-      setError(
-        peerProblemFromError(cause) === 'bad-code'
-          ? t('mobile.confirm.codeBurned')
-          : cause instanceof Error
-            ? cause.message
-            : String(cause),
-      );
+      // T962 — decide before touching the memo/card. The code was spent by the
+      // probe; the token dial is what just failed.
+      //   - `bad-code`: the relay refused the credential (token dead or code
+      //     expired). Drop the memo *and* the card and show the actionable
+      //     codeBurned copy — a retry would fail the same way.
+      //   - anything else (network / relay drop): keep the memo and the card so
+      //     the same "连接" button retries the token dial; `planConfirmFailure`
+      //     proves the retry never presents the code again.
+      const problem = peerProblemFromError(cause);
+      const failure = planConfirmFailure({ problem, dial: plan.dial });
+      if (problem === 'bad-code' && failure.kind === 'new-code') {
+        probeMemoRef.current = null;
+        setPendingPeer(null);
+        setError(t(failure.copyKey));
+      } else if (failure.kind === 'retry') {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError(t(failure.copyKey, { message }));
+      } else {
+        // Defensive: a non-bad-code problem is never `new-code`; keep the form
+        // usable instead of swallowing the error.
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
       setBusy(false);
     }

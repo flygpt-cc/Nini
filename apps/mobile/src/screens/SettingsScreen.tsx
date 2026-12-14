@@ -15,6 +15,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BUILD_INFO, aboutFacts } from '../build-info';
 import { formatElapsed, formatStamp } from '../format/time';
 import { t } from '../i18n';
+import {
+  parseMcpConfig,
+  saveMcpConfig,
+  switchToEdit,
+  switchToForm,
+  type McpConfigError,
+  type McpServerForm,
+} from './mcp-config';
 import { serviceErrorCopy } from '../lib/error-banner';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
 import { useLang, useLangChoice } from '../lang/useLang';
@@ -698,6 +706,32 @@ export function SettingsScreen({
   const [servers, setServers] = useState<McpServer[]>([]);
   const [configPath, setConfigPath] = useState('');
   const [configRaw, setConfigRaw] = useState('');
+  // T778 — form-first MCP config; the JSON editor is the advanced mode.
+  const [mcpMode, setMcpMode] = useState<'form' | 'edit'>('form');
+  const [mcpForm, setMcpForm] = useState<McpServerForm[]>([]);
+  const [mcpDocument, setMcpDocument] = useState<Record<string, unknown>>({ mcpServers: {} });
+  const [mcpServersKey, setMcpServersKey] = useState('mcpServers');
+  const [mcpOriginalRaw, setMcpOriginalRaw] = useState('');
+  const [mcpErrors, setMcpErrors] = useState<McpConfigError[]>([]);
+  const [mcpShowJson, setMcpShowJson] = useState(false);
+
+  const mcpErrorText = (error: McpConfigError): string => {
+    const params = {
+      ...(error.params ?? {}),
+      ...(error.line !== undefined ? { line: error.line } : {}),
+      ...(error.column !== undefined ? { column: error.column } : {}),
+    };
+    return t('settings.connectors.error.withField', {
+      field: error.field,
+      message: t(error.messageKey, params),
+    });
+  };
+
+  const updateMcpServer = (index: number, patch: Partial<McpServerForm>) => {
+    setMcpForm((current) =>
+      current.map((row, at) => (at === index ? { ...row, ...patch } : row)),
+    );
+  };
 
   const loadServers = useCallback(async () => {
     const raw = (await request('GET', '/api/mcp/servers')) as { items?: McpServer[] };
@@ -710,13 +744,56 @@ export function SettingsScreen({
       raw?: string;
     };
     setConfigPath(raw.path ?? '');
-    setConfigRaw(raw.raw ?? '');
+    const text = raw.raw ?? '';
+    setConfigRaw(text);
+    const parsed = parseMcpConfig(text);
+    if (parsed.ok) {
+      setMcpForm(parsed.servers);
+      setMcpDocument(parsed.document);
+      setMcpServersKey(parsed.serversKey);
+      setMcpOriginalRaw(parsed.raw);
+      setMcpMode('form');
+      setMcpErrors([]);
+    } else {
+      // A file the form cannot model (broken JSON) opens in the JSON editor so
+      // it stays fixable in place; nothing the user typed is discarded.
+      setMcpForm([]);
+      setMcpDocument({ mcpServers: {} });
+      setMcpServersKey('mcpServers');
+      setMcpOriginalRaw(text);
+      setMcpMode('edit');
+      setMcpErrors(parsed.errors);
+    }
   }, [request]);
 
   const saveConfig = () =>
     run(async () => {
-      await request('PUT', '/api/mcp/config', { raw: configRaw });
-      await request('POST', '/api/mcp/reload');
+      const input =
+        mcpMode === 'form'
+          ? {
+              mode: 'form' as const,
+              form: mcpForm,
+              baseDocument: mcpDocument,
+              serversKey: mcpServersKey,
+              originalRaw: mcpOriginalRaw,
+            }
+          : { mode: 'edit' as const, raw: configRaw };
+      // T778 — validation happens BEFORE any request; a broken config sends
+      // nothing and the notice names the exact field.
+      const result = await saveMcpConfig(
+        input,
+        (method, path, body) => request(method, path, body),
+        { config: '/api/mcp/config', reload: '/api/mcp/reload' },
+      );
+      if (!result.ok) {
+        setMcpErrors(result.errors);
+        setNotice({
+          ok: false,
+          text: `${t('settings.connectors.error.title')} ${result.errors.map(mcpErrorText).join('；')}`,
+        });
+        return;
+      }
+      setMcpErrors([]);
       await loadConfig();
       await loadServers();
       setNotice({ ok: true, text: t('settings.connectors.saved') });
@@ -894,6 +971,19 @@ export function SettingsScreen({
         disconnect();
       },
     );
+
+  // T778 — the read-only JSON panel previews what 保存 would send: the current
+  // edit text in edit mode, the validated serialisation of the form otherwise.
+  const mcpPreview =
+    mcpMode === 'form'
+      ? switchToEdit({
+          mode: 'form',
+          form: mcpForm,
+          baseDocument: mcpDocument,
+          serversKey: mcpServersKey,
+          originalRaw: mcpOriginalRaw,
+        })
+      : { ok: true as const, raw: configRaw };
 
   return (
     <View style={styles.root} testID="settings-screen">
@@ -1218,15 +1308,214 @@ export function SettingsScreen({
                 {t('settings.connectors.config')}
               </Text>
               {configPath ? <Text style={styles.muted}>{configPath}</Text> : null}
-              <TextInput
-                value={configRaw}
-                onChangeText={setConfigRaw}
-                multiline
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={styles.codeInput}
-                testID="settings-mcp-config"
-              />
+              <View style={styles.chips}>
+                <Pressable
+                  onPress={() => {
+                    if (mcpMode === 'form') return;
+                    const switched = switchToForm(configRaw);
+                    if (!switched.ok) {
+                      setMcpErrors(switched.errors);
+                      return;
+                    }
+                    setMcpForm(switched.servers);
+                    setMcpDocument(switched.document);
+                    setMcpServersKey(switched.serversKey);
+                    setMcpOriginalRaw(switched.raw);
+                    setMcpErrors([]);
+                    setMcpMode('form');
+                  }}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: mcpMode === 'form' }}
+                  style={({ pressed }) => [
+                    styles.chip,
+                    mcpMode === 'form' ? styles.chipActive : null,
+                    pressed ? styles.pressed : null,
+                  ]}
+                  testID="settings-mcp-config-form"
+                >
+                  <Text style={[styles.chipText, mcpMode === 'form' ? styles.chipTextActive : null]}>
+                    {t('settings.connectors.mode.form')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    if (mcpMode === 'edit') return;
+                    const switched = switchToEdit({
+                      mode: 'form',
+                      form: mcpForm,
+                      baseDocument: mcpDocument,
+                      serversKey: mcpServersKey,
+                      originalRaw: mcpOriginalRaw,
+                    });
+                    if (!switched.ok) {
+                      setMcpErrors(switched.errors);
+                      return;
+                    }
+                    setConfigRaw(switched.raw);
+                    setMcpMode('edit');
+                    setMcpErrors([]);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: mcpMode === 'edit' }}
+                  style={({ pressed }) => [
+                    styles.chip,
+                    mcpMode === 'edit' ? styles.chipActive : null,
+                    pressed ? styles.pressed : null,
+                  ]}
+                  testID="settings-mcp-config-edit"
+                >
+                  <Text style={[styles.chipText, mcpMode === 'edit' ? styles.chipTextActive : null]}>
+                    {t('settings.connectors.mode.edit')}
+                  </Text>
+                </Pressable>
+              </View>
+              <Text style={styles.muted}>
+                {mcpMode === 'form'
+                  ? t('settings.connectors.formHint')
+                  : t('settings.connectors.editHint')}
+              </Text>
+
+              {mcpMode === 'form' ? (
+                <>
+                  {mcpForm.length === 0 ? (
+                    <Text style={styles.muted}>{t('settings.connectors.empty')}</Text>
+                  ) : null}
+                  {mcpForm.map((server, index) => (
+                    <View key={index} style={styles.card}>
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.fieldLabel}>{t('settings.connectors.field.name')}</Text>
+                        <Pressable
+                          onPress={() =>
+                            setMcpForm((current) => current.filter((_, at) => at !== index))
+                          }
+                          style={({ pressed }) => [styles.linkButton, pressed ? styles.pressed : null]}
+                          testID={`mcp-server-remove-${index}`}
+                        >
+                          <Text style={[styles.link, styles.dangerText]}>
+                            {t('settings.connectors.removeServer')}
+                          </Text>
+                        </Pressable>
+                      </View>
+                      <TextInput
+                        value={server.name}
+                        onChangeText={(value) => {
+                          updateMcpServer(index, { name: value });
+                          setMcpErrors([]);
+                        }}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={styles.fieldInput}
+                        testID={`mcp-server-name-${index}`}
+                      />
+                      <Text style={styles.fieldLabel}>{t('settings.connectors.field.command')}</Text>
+                      <TextInput
+                        value={server.command}
+                        onChangeText={(value) => {
+                          updateMcpServer(index, { command: value });
+                          setMcpErrors([]);
+                        }}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={styles.fieldInput}
+                        testID={`mcp-server-command-${index}`}
+                      />
+                      <Text style={styles.fieldLabel}>{t('settings.connectors.field.args')}</Text>
+                      <TextInput
+                        value={server.args}
+                        onChangeText={(value) => {
+                          updateMcpServer(index, { args: value });
+                          setMcpErrors([]);
+                        }}
+                        multiline
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={styles.fieldMultiline}
+                        testID={`mcp-server-args-${index}`}
+                      />
+                      <Text style={styles.fieldLabel}>{t('settings.connectors.field.env')}</Text>
+                      <TextInput
+                        value={server.env}
+                        onChangeText={(value) => {
+                          updateMcpServer(index, { env: value });
+                          setMcpErrors([]);
+                        }}
+                        multiline
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={styles.fieldMultiline}
+                        testID={`mcp-server-env-${index}`}
+                      />
+                    </View>
+                  ))}
+                  <View style={styles.chips}>
+                    <Pressable
+                      onPress={() => {
+                        setMcpForm((current) => [
+                          ...current,
+                          { name: '', command: '', args: '', env: '' },
+                        ]);
+                        setMcpErrors([]);
+                      }}
+                      style={({ pressed }) => [styles.smallButton, pressed ? styles.pressed : null]}
+                      testID="settings-mcp-add-server"
+                    >
+                      <Text style={styles.smallButtonText}>
+                        {t('settings.connectors.addServer')}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </>
+              ) : (
+                <TextInput
+                  value={configRaw}
+                  onChangeText={(value) => {
+                    setConfigRaw(value);
+                    setMcpErrors([]);
+                  }}
+                  multiline
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={styles.codeInput}
+                  testID="settings-mcp-config"
+                />
+              )}
+
+              <View style={styles.chips}>
+                <Pressable
+                  onPress={() => setMcpShowJson((open) => !open)}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: mcpShowJson }}
+                  style={({ pressed }) => [styles.smallButton, pressed ? styles.pressed : null]}
+                  testID="settings-mcp-json-view"
+                >
+                  <Text style={styles.smallButtonText}>
+                    {mcpShowJson
+                      ? t('settings.connectors.hideJson')
+                      : t('settings.connectors.viewJson')}
+                  </Text>
+                </Pressable>
+              </View>
+              {mcpShowJson ? (
+                <TextInput
+                  value={mcpPreview.ok ? mcpPreview.raw : ''}
+                  editable={false}
+                  multiline
+                  style={styles.codeInput}
+                  testID="settings-mcp-json-panel"
+                />
+              ) : null}
+
+              {mcpErrors.length > 0 ? (
+                <View style={styles.block} testID="settings-mcp-errors">
+                  <Text style={styles.errorText}>{t('settings.connectors.error.title')}</Text>
+                  {mcpErrors.map((error, index) => (
+                    <Text key={`${error.field}-${index}`} style={styles.errorText}>
+                      {mcpErrorText(error)}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+
               <Pressable
                 onPress={saveConfig}
                 disabled={busy}
@@ -1928,6 +2217,32 @@ const makeStyles = (colors: Palette) =>
       borderRadius: radius.md,
       backgroundColor: colors.codeBg,
       borderWidth: 1,
+      borderColor: colors.line,
+    },
+    /* T778 — MCP form rows: one input per field, same shape as the rename box. */
+    fieldLabel: { color: colors.text, fontSize: 12, fontWeight: '600' },
+    fieldInput: {
+      minHeight: 36,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      color: colors.text,
+      fontSize: 13,
+      borderRadius: radius.md,
+      backgroundColor: colors.codeBg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+    },
+    fieldMultiline: {
+      minHeight: 64,
+      maxHeight: 160,
+      padding: 10,
+      color: colors.text,
+      fontFamily: mono,
+      fontSize: 12,
+      textAlignVertical: 'top',
+      borderRadius: radius.md,
+      backgroundColor: colors.codeBg,
+      borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.line,
     },
     /* T801 — 明文码：等宽、大字号、可长按选择（只显示一次）。 */

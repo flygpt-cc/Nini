@@ -23,7 +23,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -143,12 +143,23 @@ test('the hint copy key is the one the screen renders', () => {
  * with the renderer removed: same two steps, same order, same decision module.
  * ------------------------------------------------------------------------- */
 
-function fakeRelay({ singleUse }) {
-  const state = { codeSpent: false, codeDials: 0, tokenDials: 0, dials: [] };
+function fakeRelay({ singleUse, tokenFailures = 0 }) {
+  const state = {
+    codeSpent: false,
+    codeDials: 0,
+    tokenDials: 0,
+    dials: [],
+    tokenFailuresLeft: tokenFailures,
+  };
   const dial = (payload) => {
     state.dials.push(payload);
     if ((payload.clientToken ?? '').trim()) {
       state.tokenDials += 1;
+      if (state.tokenFailuresLeft > 0) {
+        state.tokenFailuresLeft -= 1;
+        // A transient transport failure: the token is still valid on the relay.
+        return { ok: false, code: 'network_error' };
+      }
       // `?ct=` is resolved against the token table, which outlives the code.
       return { ok: true, machine: MACHINE };
     }
@@ -265,4 +276,115 @@ test('T940: "Back" then retyping the same code does not probe again', () => {
     manual.planBeforeProbe({ ...TYPED, memo: { ...TYPED, clientToken: '' } }).kind,
     'probe',
   );
+});
+
+/* ------------------------------------------------------------------------- *
+ * T962 — a *failed confirm dial* after the code was spent.
+ *
+ * The failure path that used to be the end of the road: the probe spent the
+ * single-use code, the confirm dial failed (network / relay drop), the screen
+ * cleared the memo and the card, and the user had to ask the computer for a
+ * new code even though the token from the probe was still valid.
+ *
+ * Chosen fix (A): keep the memo + the confirm card on a retryable failure and
+ * retry the **same token dial**; the code is never presented again. Only a
+ * `bad-code` refusal (the relay said the credential is dead) drops the memo
+ * and falls back to the `codeBurned` copy.
+ * ------------------------------------------------------------------------- */
+
+function manualEntryWithRetry(relay, { relayUrl, code, problem = 'relay-offline' }) {
+  const first = manual.planBeforeProbe({ relayUrl, code, memo: null });
+  assert.equal(first.kind, 'probe');
+  const probed = relay.dial(first.dial);
+  assert.equal(probed.ok, true, 'the probe itself succeeds');
+  let memo = { relayUrl, code, clientToken: probed.clientToken ?? '' };
+  const failures = [];
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const token = manual.usableMemo(memo, relayUrl, code)?.clientToken ?? '';
+    const { dial } = manual.planConnect({ relayUrl, code, clientToken: token });
+    const connected = relay.dial(dial);
+    if (connected.ok) return { ok: true, failures, memo, connected };
+    const plan = manual.planConfirmFailure({ problem, dial });
+    failures.push(plan);
+    if (plan.kind === 'new-code') {
+      memo = null;
+      return { ok: false, failures, memo, plan };
+    }
+    assert.equal(plan.kind, 'retry');
+    assert.equal(plan.dropMemo, false, 'a retry keeps the token memo');
+    assert.equal(plan.keepCard, true, 'the confirm card stays up for the retry');
+    assert.equal(plan.retryWith, 'token', 'retry presents the token, never the code');
+    assert.ok(manual.usableMemo(memo, relayUrl, code), 'memo still usable after the failure');
+  }
+  return { ok: false, failures, memo, exhausted: true };
+}
+
+test('T962: a failed confirm dial retries the same token and never spends the code twice', () => {
+  const relay = fakeRelay({ singleUse: true, tokenFailures: 1 });
+  const result = manualEntryWithRetry(relay, TYPED);
+
+  assert.equal(result.ok, true, 'the retry after a transient failure connects');
+  assert.equal(result.failures.length, 1);
+  assert.equal(result.failures[0].kind, 'retry');
+  assert.equal(result.failures[0].copyKey, 'mobile.confirm.retryable');
+  // Two token dials (failed + retry), one code dial (the probe only).
+  assert.equal(relay.state.codeDials, 1, 'the code was presented exactly once');
+  assert.equal(manual.codeDials(relay.state.dials), 1);
+  assert.equal(relay.state.tokenDials, 2);
+  assert.equal(manual.tokenDials(relay.state.dials), 2);
+  assert.equal(relay.state.codeSpent, true, 'the one-use code is spent once, not twice');
+  // The second dial carried the same token, not a fresh probe's token.
+  const tokenDials = relay.state.dials.filter((dial) => (dial.clientToken ?? '').trim());
+  assert.equal(tokenDials[0].clientToken, tokenDials[1].clientToken);
+});
+
+test('T962: a bad-code refusal drops the memo/card and points at a new code (no retry loop)', () => {
+  const dial = manual.planConnect({ ...TYPED, clientToken: 'ct_1' }).dial;
+  const plan = manual.planConfirmFailure({ problem: 'bad-code', dial });
+  assert.equal(plan.kind, 'new-code');
+  assert.equal(plan.dropMemo, true);
+  assert.equal(plan.keepCard, false);
+  assert.equal(plan.retryWith, null);
+  assert.equal(plan.copyKey, 'mobile.confirm.codeBurned');
+  // After the drop the screen must not reuse the dead token; a fresh submit
+  // goes back through `planBeforeProbe` instead of looping on the same dial.
+  assert.equal(manual.usableMemo(null, TYPED.relayUrl, TYPED.code), null);
+
+  // The relay-offline / unknown families stay retryable; a token-less dial
+  // (old relay) retries with the code, which is the only credential it has.
+  for (const problem of ['relay-offline', 'unknown']) {
+    const retry = manual.planConfirmFailure({ problem, dial });
+    assert.equal(retry.kind, 'retry');
+    assert.equal(retry.dropMemo, false);
+    assert.equal(retry.retryWith, 'token');
+    assert.equal(retry.copyKey, 'mobile.confirm.retryable');
+  }
+  const codeDial = manual.planConnect({ ...TYPED, clientToken: '' }).dial;
+  const codeRetry = manual.planConfirmFailure({ problem: 'unknown', dial: codeDial });
+  assert.equal(codeRetry.kind, 'retry');
+  assert.equal(codeRetry.retryWith, 'code');
+});
+
+test('T962: the screen keeps the memo/card on retry and only clears them on bad-code', () => {
+  const screen = readFileSync(
+    path.resolve(appRoot, 'src/screens/ConnectScreen.tsx'),
+    'utf8',
+  );
+  const block = screen.slice(
+    screen.indexOf('const confirmAndConnect = async () => {'),
+    screen.indexOf('const connectScanned = async (',
+      screen.indexOf('const confirmAndConnect = async () => {')),
+  );
+  assert.ok(block.length > 0, 'confirmAndConnect must be found');
+  assert.match(block, /planConfirmFailure\(/, 'the failure decision comes from the pure module');
+  assert.match(block, /problem === 'bad-code'/);
+  // Only the bad-code branch clears the memo; the retryable branch leaves the
+  // card and the memo in place so the button dials the token again.
+  const badCodeBranch = block.slice(block.indexOf("problem === 'bad-code'"));
+  assert.match(badCodeBranch, /probeMemoRef\.current = null/);
+  assert.match(badCodeBranch, /setPendingPeer\(null\)/);
+  const beforeBranch = block.slice(0, block.indexOf("problem === 'bad-code'"));
+  const catchSlice = beforeBranch.slice(beforeBranch.lastIndexOf('catch (cause)'));
+  assert.doesNotMatch(catchSlice, /probeMemoRef\.current = null/);
+  assert.doesNotMatch(catchSlice, /setPendingPeer\(null\)/);
 });

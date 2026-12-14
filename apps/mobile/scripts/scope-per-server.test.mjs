@@ -46,19 +46,26 @@ const readStore = () => readFileSync(path.join(srcDir, 'store', 'StoreProvider.t
 const {
   AGENT_SCOPE_STORAGE_PREFIX,
   LEGACY_PROJECT_SCOPE_STORAGE_KEY,
+  MACHINE_SCOPE_META_KEY,
   PROJECT_SCOPE_STORAGE_PREFIX,
   agentScopeStorageKey,
   createProjectScope,
+  machineScopeIdentity,
   migrateLegacyProjectScope,
   projectScopeStorageKey,
   readAgentPick,
   readProjectPick,
+  rekeyMachineScope,
   writeAgentPick,
   writeProjectPick,
 } = await import(pathToFileURL(path.join(srcDir, 'sessions', 'projects.ts')).href);
 
 const { coreAgentId, parseAgents, restoredAgentFilter } = await import(
   pathToFileURL(path.join(srcDir, 'agents', 'agents.ts')).href
+);
+
+const { MESSAGES, setLang, t } = await import(
+  pathToFileURL(path.join(srcDir, 'i18n.ts')).href
 );
 
 const session = (id, extra = {}) => ({
@@ -558,6 +565,214 @@ test('agent 缓存按机器：A 的 opencode 不会被当成 B 的选择读出�
     { saved: true, agent: 'opencode' },
     "B's pick did not overwrite A's",
   );
+});
+
+/* ------------------------------------------------ T996: server_id changes */
+
+test('T996: machine identity comes from /api/info (server_id + user_id + workspace), blank id is null', () => {
+  assert.equal(
+    typeof MACHINE_SCOPE_META_KEY === 'string' && MACHINE_SCOPE_META_KEY.length > 0,
+    true,
+    'the meta key must exist',
+  );
+  const full = machineScopeIdentity({
+    server_id: '  srv-a  ',
+    user_id: ' u_123 ',
+    workspace: ' /Users/jerry/work ',
+  });
+  assert.deepEqual(full, {
+    serverId: 'srv-a',
+    userId: 'u_123',
+    workspace: '/Users/jerry/work',
+  });
+  // No server_id ⇒ no machine identity at all (never a key with an empty suffix).
+  assert.equal(machineScopeIdentity({ server_id: '   ', user_id: 'u_1', workspace: '/w' }), null);
+  assert.equal(machineScopeIdentity({ user_id: 'u_1', workspace: '/w' }), null);
+  assert.equal(machineScopeIdentity(null), null);
+  // A daemon too old to report user_id still has a server_id; the identity is
+  // recorded (the signature is just not strong enough to re-key on).
+  assert.deepEqual(machineScopeIdentity({ server_id: 'srv-a' }), {
+    serverId: 'srv-a',
+    userId: '',
+    workspace: '',
+  });
+});
+
+test('T996: the same daemon with a new server_id re-keys its picks ONCE, the next launch writes nothing', async () => {
+  const OLD = 'srv-old';
+  const NEW = 'srv-new';
+  const signature = { userId: 'u_123', workspace: '/Users/jerry/work' };
+  const storage = memoryStorage({
+    [MACHINE_SCOPE_META_KEY]: JSON.stringify({ serverId: OLD, ...signature }),
+    [`nini.projects.v2.${OLD}`]: JSON.stringify({ project: 'p1' }),
+    [`nini.agent.v1.${OLD}`]: JSON.stringify({ agent: 'opencode' }),
+    // A different machine's key must survive untouched.
+    'nini.projects.v2.srv-other': JSON.stringify({ project: 'p9' }),
+  });
+  const current = { serverId: NEW, ...signature };
+
+  assert.equal(await rekeyMachineScope(storage, current), 'rekeyed');
+  assert.equal(storage.map.get(`nini.projects.v2.${NEW}`), JSON.stringify({ project: 'p1' }));
+  assert.equal(storage.map.get(`nini.agent.v1.${NEW}`), JSON.stringify({ agent: 'opencode' }));
+  assert.equal(storage.map.has(`nini.projects.v2.${OLD}`), false, 'the old key is gone');
+  assert.equal(storage.map.has(`nini.agent.v1.${OLD}`), false, 'the old agent key is gone');
+  assert.equal(
+    storage.map.get('nini.projects.v2.srv-other'),
+    JSON.stringify({ project: 'p9' }),
+    "another machine's pick is not ours to touch",
+  );
+  assert.deepEqual(JSON.parse(storage.map.get(MACHINE_SCOPE_META_KEY)), current);
+
+  // Second launch on the same new id: no writes at all (not merely "no throw").
+  storage.writes.length = 0;
+  assert.equal(await rekeyMachineScope(storage, current), 'none');
+  assert.equal(await rekeyMachineScope(storage, current), 'none');
+  assert.deepEqual(storage.writes, [], 're-key can happen only once');
+  assert.equal(storage.map.has(`nini.projects.v2.${OLD}`), false, 'the old key is not resurrected');
+});
+
+test('T996: a DIFFERENT machine (different user_id or workspace) is never re-keyed onto the current id', async () => {
+  for (const changed of [
+    { userId: 'u_other', workspace: '/Users/jerry/work' },
+    { userId: 'u_123', workspace: '/Users/other/work' },
+  ]) {
+    const storage = memoryStorage({
+      [MACHINE_SCOPE_META_KEY]: JSON.stringify({
+        serverId: 'srv-old',
+        userId: 'u_123',
+        workspace: '/Users/jerry/work',
+      }),
+      'nini.projects.v2.srv-old': JSON.stringify({ project: 'p-old' }),
+      'nini.agent.v1.srv-old': JSON.stringify({ agent: 'opencode' }),
+    });
+    const current = { serverId: 'srv-new', ...changed };
+    assert.equal(await rekeyMachineScope(storage, current), 'meta-written');
+    assert.equal(
+      storage.map.get('nini.projects.v2.srv-new'),
+      undefined,
+      'no project pick was copied from another machine',
+    );
+    assert.equal(storage.map.get('nini.agent.v1.srv-new'), undefined);
+    assert.equal(
+      storage.map.get('nini.projects.v2.srv-old'),
+      JSON.stringify({ project: 'p-old' }),
+      "the other machine's pick is kept for when it reconnects",
+    );
+    assert.deepEqual(JSON.parse(storage.map.get(MACHINE_SCOPE_META_KEY)), current);
+
+    // The next launch is a no-op again.
+    storage.writes.length = 0;
+    assert.equal(await rekeyMachineScope(storage, current), 'none');
+    assert.deepEqual(storage.writes, []);
+  }
+});
+
+test('T996: an old daemon without user_id/workspace never re-keys (no proof it is the same machine)', async () => {
+  const storage = memoryStorage({
+    [MACHINE_SCOPE_META_KEY]: JSON.stringify({ serverId: 'srv-old', userId: '', workspace: '' }),
+    'nini.projects.v2.srv-old': JSON.stringify({ project: 'p1' }),
+  });
+  const current = machineScopeIdentity({ server_id: 'srv-new' });
+  assert.equal(await rekeyMachineScope(storage, current), 'meta-written');
+  assert.equal(storage.map.has('nini.projects.v2.srv-new'), false);
+  assert.equal(storage.map.get('nini.projects.v2.srv-old'), JSON.stringify({ project: 'p1' }));
+});
+
+test('T996: no server id writes nothing; a first connect only records the meta once', async () => {
+  const storage = memoryStorage({ 'nini.projects.v2.srv-other': JSON.stringify({ project: 'p9' }) });
+  assert.equal(await rekeyMachineScope(storage, null), 'deferred');
+  assert.equal(await rekeyMachineScope(storage, { serverId: '   ', userId: 'u', workspace: '/w' }), 'deferred');
+  assert.deepEqual(storage.writes, [], 'blank id: zero writes');
+
+  const current = { serverId: 'srv-a', userId: 'u_1', workspace: '/w' };
+  assert.equal(await rekeyMachineScope(storage, current), 'meta-written');
+  assert.deepEqual(JSON.parse(storage.map.get(MACHINE_SCOPE_META_KEY)), current);
+  assert.equal(
+    storage.map.get('nini.projects.v2.srv-other'),
+    JSON.stringify({ project: 'p9' }),
+    'first connect did not clear another machine',
+  );
+  storage.writes.length = 0;
+  assert.equal(await rekeyMachineScope(storage, current), 'none');
+  assert.deepEqual(storage.writes, []);
+});
+
+test('T996: the store wires the re-key before the catalogue/project reads', () => {
+  const store = readStore();
+  assert.match(store, /rekeyMachineScope\(projectScopeStorage,/);
+  assert.match(store, /machineScopeIdentity\(info\)/);
+  const info = store.slice(store.indexOf('const loadModelInfo = useCallback('));
+  const rekeyAt = info.indexOf('rekeyMachineScope(projectScopeStorage');
+  const agentsRead = info.indexOf('await loadAgents()');
+  const scopeStart = info.indexOf('projectScopeRef.current?.start()');
+  assert.ok(rekeyAt > 0, 'loadModelInfo must call rekeyMachineScope');
+  assert.ok(rekeyAt < agentsRead, 're-key before the agent pick is read');
+  assert.ok(rekeyAt < scopeStart, 're-key before the project scope restores its pick');
+  // `machine_id` (the relay address-book key) is not the carrier for these
+  // per-daemon picks: it is absent in direct mode and names the relay route.
+  const scopeBlock = store.slice(
+    store.indexOf('projectScopeRef.current = createProjectScope({'),
+    store.indexOf('onProjectGone:', store.indexOf('projectScopeRef.current = createProjectScope({')),
+  );
+  assert.doesNotMatch(scopeBlock, /machine_id|machineId/);
+});
+
+test('T999: a restored pick gone by id says it was a removed project, not 「p_xxx 已不存在」', () => {
+  // `dropUnknownPicked` only knows the id (the name lived in a catalogue the
+  // machine no longer lists), so the payload keeps `name === id`. The store
+  // must pick the id-fallback copy for that case instead of printing the raw
+  // id inside the friendly 「项目「{name}」」 sentence — and the name path keeps
+  // its existing copy.
+  const store = readStore();
+  const block = store.slice(
+    store.indexOf('onProjectGone: (project) =>'),
+    store.indexOf('onError: (error) =>', store.indexOf('onProjectGone: (project) =>')),
+  );
+  assert.ok(block.length > 0, 'onProjectGone wiring must be found');
+  assert.match(block, /project\.name === project\.id/);
+  assert.match(block, /mobile\.projects\.goneUnknown/);
+  assert.match(block, /mobile\.projects\.gone'/);
+  // The new copy exists in both languages, interpolates the id, and tells the
+  // user this was a stale saved pick (not something they just tapped).
+  const cjk = /[\u4e00-\u9fff]/;
+  const entry = MESSAGES['mobile.projects.goneUnknown'];
+  assert.ok(entry, 'missing mobile.projects.goneUnknown');
+  assert.ok(entry.zh.trim().length > 0 && entry.en.trim().length > 0);
+  assert.equal(cjk.test(entry.en), false, `en has CJK: ${entry.en}`);
+  setLang('zh');
+  const zh = t('mobile.projects.goneUnknown', { id: 'p_abc123' });
+  assert.match(zh, /p_abc123/);
+  assert.match(zh, /已移除|移除/);
+  assert.match(zh, /全部项目/);
+  setLang('en');
+  const en = t('mobile.projects.goneUnknown', { id: 'p_abc123' });
+  assert.match(en, /p_abc123/);
+  assert.match(en, /removed/i);
+  assert.match(en, /all projects/i);
+  setLang(null);
+
+  // The known-name copy still exists and keeps its meaning.
+  setLang('zh');
+  assert.match(t('mobile.projects.gone', { name: 'Nini' }), /Nini/);
+  setLang(null);
+});
+
+/* ------------------------------------------------------------------ T999 */
+
+test('T999: the scope still hands back only id+name (storage schema unchanged)', async () => {
+  // Option B chosen: no `{project, name}` storage migration. The event shape
+  // and the stored key value are the same as T756.
+  const storage = memoryStorage();
+  await writeProjectPick(storage, 'srv-a', 'p1');
+  assert.equal(storage.map.get('nini.projects.v2.srv-a'), JSON.stringify({ project: 'p1' }));
+  const harnessA = harness({
+    server: { current: 'srv-a' },
+    storage,
+    projects: [{ id: 'p9', path: '/Users/jerry/b', name: 'B', sessions: [] }],
+    pages: [page([])],
+  });
+  await harnessA.scope.start();
+  assert.deepEqual(harnessA.events.gone, [{ id: 'p1', name: 'p1' }]);
 });
 
 /* -------------------------------------- 5. the wiring (source-level facts) */

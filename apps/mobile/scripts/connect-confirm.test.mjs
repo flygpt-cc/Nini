@@ -106,6 +106,8 @@ const CONFIRM_KEYS = [
   'mobile.confirm.badCode',
   'mobile.confirm.relayOffline',
   'mobile.confirm.failed',
+  'mobile.confirm.codeBurned',
+  'mobile.confirm.retryable',
 ];
 
 test('every confirm copy key exists in zh and en, and en has no CJK', () => {
