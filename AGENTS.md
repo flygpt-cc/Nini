@@ -56,6 +56,11 @@ scripts/gate.sh --status      # what has actually been gated, and what has not
   was 1298 pass / 0 fail, and the `web` job went red (T1164). Those per-member
   steps now live in `member_checks_table` in `scripts/gate.sh` — add a line
   there rather than running them by hand.
+* **`docs/*.md` code blocks are in `ruff format`'s scope.** ruff 0.17 formats
+  fenced `python` blocks inside Markdown, so editing one means
+  `uv run ruff format --check .` — not just the `.py` files you touched. T1173
+  landed exactly that red on `main` (`docs/WALLCLOCK.md`, T1187) and only the
+  push gate / CI `style` caught it.
 
 ## Schema changes
 

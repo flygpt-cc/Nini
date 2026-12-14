@@ -103,6 +103,11 @@ So the split is:
 * `pre-push` → `scripts/gate.sh --fast` — **affected members only** (from
   `git diff --name-only origin/main...HEAD`), plus `export_schema.py --check`,
   plus ruff check/format. Tens of seconds.
+  Note that "ruff format" here covers ```python code blocks inside `docs/*.md`
+  too: `docs/WALLCLOCK.md` reached `main` with one over-long line inside such a
+  block (T1173) and turned the fast gate and CI's `style` job red while every
+  `.py` file was formatted (T1187) — so editing a Markdown code block means
+  running `uv run ruff format --check .`, not just the Python files you touched.
 * push to `refs/heads/main` → additionally `scripts/gate.sh --covers <sha>`:
   the ~10 min whole-repo run must have passed on this commit **or an ancestor**,
   recorded in `~/.local/share/nini/last-full-green`. The wait happens *before*

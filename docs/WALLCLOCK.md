@@ -245,7 +245,9 @@ task = asyncio.create_task(_heartbeat(_state(stream, heartbeat_s=interval), Send
 started = loop.time()
 await _wait_until(lambda: len(sent) == 1)
 waited = loop.time() - started
-assert waited >= interval * 0.9, f"the first beat arrived after {waited:.3f}s, before the {interval}s interval"
+assert waited >= interval * 0.9, (
+    f"the first beat arrived after {waited:.3f}s, before the {interval}s interval"
+)
 ```
 
 同一个坏产品（`next_tick = now + interval/100`），只换判据：
