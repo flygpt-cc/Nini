@@ -89,7 +89,13 @@ import {
   type FavoritesCacheStorage,
 } from '../favorites/api';
 import { t } from '../i18n';
-import { errorCapability, errorDetail, errorMessageOf } from '../lib/error-banner';
+import {
+  errorApprovalId,
+  errorCapability,
+  errorDetail,
+  errorMessageOf,
+  errorRefusalReason,
+} from '../lib/error-banner';
 import { sessionGoneCopy } from '../lib/localStateUi';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from './pendingTurn';
 import { hydratePairings, rememberPairing, revokePairing, touchPairing } from '../pairings/runtime';
@@ -1357,12 +1363,22 @@ export function StoreProvider({ children }: PropsWithChildren) {
       nextCode === 'guest_forbidden' ||
       nextCode === 'agent_tools_denied';
     const capability = denied ? errorCapability(error) : '';
+    const approvalId = denied ? errorApprovalId(error) : '';
+    const reason = denied ? errorRefusalReason(error) : '';
+    const detailWithRefusal =
+      approvalId || reason
+        ? [detail, reason ? `reason: ${reason}` : '', approvalId ? `approval_id: ${approvalId}` : '']
+            .filter(Boolean)
+            .join('\n')
+        : detail;
     dispatch({
       type: 'error',
       code: nextCode,
       message,
-      detail,
+      detail: detailWithRefusal,
       ...(capability ? { capability } : {}),
+      ...(reason ? { reason } : {}),
+      ...(approvalId ? { approvalId } : {}),
       retryable: errorRetryable(error),
     });
   }, []);

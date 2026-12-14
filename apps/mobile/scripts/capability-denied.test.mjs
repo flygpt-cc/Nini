@@ -67,7 +67,7 @@ execFileSync(
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { errorBannerCopy, errorCapability } = await import(
+const { errorApprovalId, errorBannerCopy, errorCapability, errorRefusalReason } = await import(
   pathToFileURL(path.join(outDir, 'lib/error-banner.js')).href
 );
 const { applyEvent, initialChatState } = await import(
@@ -93,6 +93,8 @@ const bannerOf = (err) =>
     code: err.code,
     detail: err.detail,
     capability: err.capability,
+    reason: err.reason,
+    approvalId: err.approvalId,
   });
 
 test('A — agent_tools_denied names the host-tools sentence and agents.tools', () => {
@@ -231,9 +233,108 @@ test('the screens thread capability into the banner', () => {
   ]) {
     const text = read(file);
     assert.match(text, /capability=\{state\.lastError\.capability\}/, file);
+    assert.match(text, /reason=\{state\.lastError\.reason\}/, file);
+    assert.match(text, /approvalId=\{state\.lastError\.approvalId\}/, file);
     assert.doesNotMatch(text, /status=\{state\.lastError/, 'status stays out of the banner input');
   }
   const store = read('src/store/StoreProvider.tsx');
   assert.match(store, /errorCapability\(error\)/);
   assert.match(store, /capability: nextCapability|\.\.\.\(capability \? \{ capability \} : \{\}\)/);
+});
+
+
+/* ------------------------------------------------------- T1226 ask / host-only */
+
+test('T1226 — host_only_approval says only the host can approve, with or without capability', () => {
+  setLang('zh');
+  const copy = errorBannerCopy({
+    code: 'host_only_approval',
+    message: 'only the host may resolve a host-only approval',
+    status: 403,
+    capability: 'sessions.prompt',
+  });
+  assert.equal(copy.family, 'permission');
+  assert.equal(copy.title, '只有主机能批准这个操作');
+  assert.match(copy.hint ?? '', /主机专属/);
+  const bare = errorBannerCopy({ code: 'host_only_approval', status: 403 });
+  assert.equal(bare.title, '只有主机能批准这个操作');
+  setLang('en');
+  assert.equal(
+    errorBannerCopy({ code: 'host_only_approval', status: 403 }).title,
+    'Only the host can approve this action',
+  );
+  setLang('zh');
+});
+
+test('T1226 — reason:ask + approval_id says the request is waiting for the host', () => {
+  setLang('zh');
+  const refused = Object.assign(new Error('403 Forbidden'), {
+    status: 403,
+    code: 'guest_forbidden',
+    body: {
+      code: 'guest_forbidden',
+      capability: 'sessions.prompt',
+      reason: 'ask',
+      approval_id: 'perm_ask_m1',
+    },
+  });
+  assert.equal(errorApprovalId(refused), 'perm_ask_m1');
+  assert.equal(errorRefusalReason(refused), 'ask');
+  const copy = errorBannerCopy({
+    message: refused.message,
+    code: refused.code,
+    body: refused.body,
+  });
+  assert.equal(copy.family, 'permission');
+  assert.equal(copy.title, '已发送给主机审批（等待批准）');
+  assert.match(copy.hint ?? '', /sessions\.prompt/);
+  assert.match(copy.hint ?? '', /perm_ask_m1/);
+  assert.doesNotMatch(copy.title, /缺少权限/);
+
+  // The WS frame reducer threads reason + approval_id into lastError.
+  const state = applyEvent(
+    { ...initialChatState },
+    frame(3, {
+      code: 'guest_forbidden',
+      capability: 'sessions.prompt',
+      reason: 'ask',
+      approval_id: 'perm_ask_m1',
+    }),
+  );
+  assert.equal(state.lastError.reason, 'ask');
+  assert.equal(state.lastError.approvalId, 'perm_ask_m1');
+  assert.match(state.lastError.detail ?? '', /approval_id: perm_ask_m1/);
+  const banner = bannerOf(state.lastError);
+  assert.equal(banner.title, '已发送给主机审批（等待批准）');
+  assert.match(banner.hint ?? '', /perm_ask_m1/);
+
+  // No approval id → cannot promise a pending row; keep the capability line.
+  const noId = errorBannerCopy({
+    code: 'guest_forbidden',
+    capability: 'sessions.prompt',
+    reason: 'ask',
+    status: 403,
+  });
+  assert.equal(noId.title, '缺少权限：sessions.prompt');
+
+  setLang('en');
+  const en = errorBannerCopy({
+    code: 'guest_forbidden',
+    capability: 'sessions.prompt',
+    reason: 'ask',
+    approvalId: 'perm_ask_m1',
+    status: 403,
+  });
+  assert.match(en.title, /Sent to the host for approval/);
+  assert.match(en.hint ?? '', /perm_ask_m1/);
+  assert.doesNotMatch(`${en.title} ${en.hint ?? ''}`, /[\u4e00-\u9fff]/);
+  setLang('zh');
+});
+
+test('T1226 — reportError keeps reason and approval_id from a 403 refusal', () => {
+  const store = readFileSync(path.join(appRoot, 'src/store/StoreProvider.tsx'), 'utf8');
+  assert.match(store, /errorApprovalId\(error\)/);
+  assert.match(store, /errorRefusalReason\(error\)/);
+  assert.match(store, /\.\.\.\(reason \? \{ reason \} : \{\}\)/);
+  assert.match(store, /\.\.\.\(approvalId \? \{ approvalId \} : \{\}\)/);
 });

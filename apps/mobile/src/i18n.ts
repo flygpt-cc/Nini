@@ -279,6 +279,24 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Network interrupted: could not reach this machine',
   },
   'settings.pairing.unknown': { zh: '操作失败，请重试', en: 'Failed; try again' },
+  // T1226 — the server error codes both clients name directly (mirrors
+  // `apps/web/src/lib/errorCopy.ts` SERVICE_ERROR_KEYS).
+  'settings.pairing.storeBusy': {
+    zh: '存储正忙：本次操作没有写入，请稍后重试',
+    en: 'Store busy: nothing was written — try again shortly',
+  },
+  'settings.pairing.hostOnlyApproval': {
+    zh: '只有主机能批准这个操作',
+    en: 'Only the host can approve this action',
+  },
+  'settings.pairing.nameTaken': {
+    zh: '名字已被占用：请换一个访客名字',
+    en: 'Name taken: choose a different guest name',
+  },
+  'settings.pairing.codeTaken': {
+    zh: '配对码已被占用：请重新生成',
+    en: 'Pairing code taken: create a new code',
+  },
   'settings.pairing.failed': { zh: '服务没有返回配对码', en: 'The service returned no pairing code' },
   // T826 — 「让别人连这台」：二维码 + 明文码 + 倒计时，10 分钟、一码一用。
   // 文案必须说清三件事，否则用户会把一次性当作永久：①只有这一次能看见；
@@ -765,6 +783,80 @@ export const MESSAGES: Record<string, Entry> = {
   'error.capabilityDenied.body': {
     zh: '这个操作需要主机的授权',
     en: "This action needs the host's permission",
+  },
+  // T1226 — server error codes the console names directly (one table in
+  // `lib/errorCopy.ts`): never 「未知错误」 / a raw `（HTTP 503）` for these.
+  'error.storeBusy.title': {
+    zh: '存储正忙',
+    en: 'The store is busy',
+  },
+  'error.storeBusy.body': {
+    zh: '本次请求没有写入，请稍后重试。',
+    en: 'Nothing was written; try the request again shortly.',
+  },
+  'error.hostOnlyApproval.title': {
+    zh: '只有主机能批准这个操作',
+    en: 'Only the host can approve this action',
+  },
+  'error.hostOnlyApproval.body': {
+    zh: '访客不能处理主机专属的审批。',
+    en: 'A guest cannot decide a host-only approval.',
+  },
+  'error.nameTaken.title': {
+    zh: '名字已被占用',
+    en: 'Name already taken',
+  },
+  'error.nameTaken.body': {
+    zh: '另一个访客已经用了这个名字，请换一个名字。',
+    en: 'Another guest already uses that name; choose a different one.',
+  },
+  'error.codeTaken.title': {
+    zh: '配对码已被占用',
+    en: 'Pairing code already taken',
+  },
+  'error.codeTaken.body': {
+    zh: '这张配对码已经属于另一个访客，请重新生成。',
+    en: 'That pairing code already belongs to another guest; create a new code.',
+  },
+  'error.importBusy.title': {
+    zh: '导入正在进行',
+    en: 'Import already running',
+  },
+  'error.importBusy.body': {
+    zh: '另一个 opencode 导入还没有结束，请等它完成后再试。',
+    en: 'Another opencode import is still running; wait for it to finish.',
+  },
+  'error.importFailed.title': {
+    zh: '导入失败',
+    en: 'Import failed',
+  },
+  'error.importFailed.body': {
+    zh: '导入没有完成，请查看服务日志后重试。',
+    en: 'The import did not finish; check the service log and try again.',
+  },
+  'error.mediaTokenInvalid.title': {
+    zh: '媒体授权已失效',
+    en: 'Media token is invalid',
+  },
+  'error.mediaTokenInvalid.body': {
+    zh: '请重新授权后再查看这个文件。',
+    en: 'Re-authorize to view this file.',
+  },
+  'error.restartHelperFailed.title': {
+    zh: '重启助手启动失败',
+    en: 'Restart helper failed',
+  },
+  'error.restartHelperFailed.body': {
+    zh: '没能在主机上启动重启助手，请手动重启服务。',
+    en: 'The restart helper could not start; restart the service on the host manually.',
+  },
+  'error.approvalPending.title': {
+    zh: '已发送给主机审批（等待批准）',
+    en: 'Sent to the host for approval (waiting)',
+  },
+  'error.approvalPending.body': {
+    zh: '需要主机批准 {capability}（审批号 {approvalId}）',
+    en: 'The host needs to approve {capability} (request {approvalId})',
   },
   'error.unsupportedService.title': {
     zh: 'service 版本过旧',

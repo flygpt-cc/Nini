@@ -261,6 +261,10 @@ export function pairingAdminMode(
 
 export type PairingFailureKind =
   | 'admin_required'
+  | 'host_only_approval'
+  | 'store_busy'
+  | 'name_taken'
+  | 'code_taken'
   | 'relay_offline'
   | 'relay_error'
   | 'conflict'
@@ -270,6 +274,10 @@ export type PairingFailureKind =
 /** One user-facing line per kind; the component renders `t(key)`. */
 export const PAIRING_FAILURE_COPY: Record<PairingFailureKind, string> = {
   admin_required: 'settings.pairing.needAdmin',
+  host_only_approval: 'settings.pairing.hostOnlyApproval',
+  store_busy: 'settings.pairing.storeBusy',
+  name_taken: 'settings.pairing.nameTaken',
+  code_taken: 'settings.pairing.codeTaken',
   relay_offline: 'settings.pairing.relayOffline',
   relay_error: 'settings.pairing.relayError',
   conflict: 'settings.pairing.conflict',
@@ -287,6 +295,13 @@ export function pairingFailureKind(error: unknown): PairingFailureKind {
   const recordError = record(error);
   const status = typeof recordError?.status === 'number' ? recordError.status : null;
   const code = text(recordError?.code) ?? '';
+  // T1226: a known code wins over the bare status. `503 store_busy` is the
+  // local store being busy (nothing was written), not 「中继离线」; the two
+  // 409s name which object is already taken.
+  if (code === 'host_only_approval') return 'host_only_approval';
+  if (code === 'store_busy') return 'store_busy';
+  if (code === 'name_taken') return 'name_taken';
+  if (code === 'code_taken') return 'code_taken';
   if (status === 403 || code === 'admin_required') return 'admin_required';
   if (status === 503 || code === 'relay_offline') return 'relay_offline';
   if (status === 502 || code === 'relay_error') return 'relay_error';

@@ -219,6 +219,8 @@ export function SessionsSidebar({
             code={state.lastError.code}
             detail={state.lastError.detail}
             capability={state.lastError.capability}
+            reason={state.lastError.reason}
+            approvalId={state.lastError.approvalId}
             retryable={state.lastError.retryable}
             onDismiss={clearError}
           />

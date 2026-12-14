@@ -23,6 +23,9 @@ const {
   imageUnsupportedCopy,
   capabilityDeniedCopy,
   permissionDeniedFromError,
+  serviceErrorCopy,
+  serviceErrorCopyFromError,
+  serviceErrorText,
 } = await build.load('lib/errorCopy.js');
 const { setLang, t } = await build.load('lib/i18n.js');
 
@@ -297,5 +300,130 @@ test('the capability copy switches language too (no hardcoded Chinese)', () => {
   });
   assert.equal(generic.title, 'Missing permission: sessions.prompt');
   assert.equal(generic.body, "This action needs the host's permission");
+  setLang('zh');
+});
+
+
+// ---------------------------------------------------------------------------
+// T1226 — server error codes the console names directly (never 未知错误 / HTTP)
+// ---------------------------------------------------------------------------
+test('T1226 knows the named server codes in zh, never a bare HTTP status', () => {
+  setLang('zh');
+  const cases = {
+    store_busy: [/存储正忙/, /没有写入/],
+    host_only_approval: [/只有主机能批准这个操作/, /主机专属/],
+    name_taken: [/名字已被占用/, /另一个访客/],
+    code_taken: [/配对码已被占用/, /另一个访客/],
+    import_busy: [/导入正在进行/, /opencode 导入/],
+    import_failed: [/导入失败/, /服务日志/],
+    media_token_invalid: [/媒体授权已失效/, /重新授权/],
+    restart_helper_failed: [/重启助手启动失败/, /手动重启/],
+  };
+  for (const [code, [titleRe, bodyRe]] of Object.entries(cases)) {
+    const copy = serviceErrorCopy({ code });
+    assert.ok(copy, code);
+    assert.equal(copy.code, code);
+    assert.match(copy.title, titleRe, code);
+    assert.match(copy.body, bodyRe, code);
+    assert.doesNotMatch(`${copy.title} ${copy.body}`, /未知错误|服务端错误/, code);
+  }
+  const busy = serviceErrorCopy({ code: 'store_busy', status: 503 });
+  assert.ok(busy);
+  assert.doesNotMatch(`${busy.title} ${busy.body}`, /中继|relay/i, 'store_busy is not relay_offline');
+  setLang('zh');
+});
+
+test('T1226 copy switches to English with no Chinese left over', () => {
+  setLang('en');
+  for (const code of [
+    'store_busy',
+    'host_only_approval',
+    'name_taken',
+    'code_taken',
+    'import_busy',
+    'import_failed',
+    'media_token_invalid',
+    'restart_helper_failed',
+  ]) {
+    const copy = serviceErrorCopy(code);
+    assert.ok(copy, code);
+    assert.doesNotMatch(`${copy.title} ${copy.body}`, /[\u4e00-\u9fff]/, code);
+    assert.doesNotMatch(`${copy.title} ${copy.body}`, /Unknown error|Service error/, code);
+  }
+  assert.equal(serviceErrorCopy('host_only_approval').title, 'Only the host can approve this action');
+  setLang('zh');
+});
+
+test('T1226 an unknown code stays unknown to the table (callers keep the server message)', () => {
+  assert.equal(serviceErrorCopy({ code: 'future_code', message: 'server says this' }), null);
+  assert.equal(serviceErrorCopy('future_code'), null);
+  const thrown = Object.assign(new Error('server says this'), {
+    status: 418,
+    code: 'future_code',
+  });
+  assert.equal(serviceErrorCopyFromError(thrown), null);
+  assert.equal(serviceErrorText(thrown), null);
+  assert.equal(serviceErrorCopyFromError(new Error('boom')), null);
+});
+
+test('T1226 host_only_approval is explicit even without a capability field', () => {
+  setLang('zh');
+  const copy = capabilityDeniedCopy({
+    code: 'host_only_approval',
+    status: 403,
+    body: { code: 'host_only_approval', reason: 'host_only' },
+  });
+  assert.ok(copy);
+  assert.match(copy.title, /只有主机能批准这个操作/);
+  setLang('en');
+  const en = capabilityDeniedCopy({ code: 'host_only_approval', status: 403 });
+  assert.ok(en);
+  assert.equal(en.title, 'Only the host can approve this action');
+  setLang('zh');
+});
+
+test('T1226 reason ask + approval_id says the request is waiting for the host', () => {
+  setLang('zh');
+  const copy = capabilityDeniedCopy({
+    code: 'guest_forbidden',
+    status: 403,
+    body: {
+      code: 'guest_forbidden',
+      capability: 'sessions.prompt',
+      reason: 'ask',
+      approval_id: 'perm_ask_1',
+    },
+  });
+  assert.ok(copy);
+  assert.equal(copy.pending, true);
+  assert.equal(copy.approvalId, 'perm_ask_1');
+  assert.match(copy.title, /已发送给主机审批（等待批准）/);
+  assert.match(copy.body, /sessions\.prompt/);
+  assert.match(copy.body, /perm_ask_1/, 'the approval id is read and named');
+  // Without an approval_id an `ask` cannot promise a pending row: fall back to B.
+  const noId = capabilityDeniedCopy({
+    code: 'guest_forbidden',
+    status: 403,
+    body: { capability: 'sessions.prompt', reason: 'ask' },
+  });
+  assert.ok(noId);
+  assert.equal(noId.pending, undefined);
+  assert.equal(noId.title, '缺少权限：sessions.prompt');
+
+  setLang('en');
+  const en = capabilityDeniedCopy({
+    code: 'guest_forbidden',
+    status: 403,
+    body: {
+      code: 'guest_forbidden',
+      capability: 'sessions.prompt',
+      reason: 'ask',
+      approval_id: 'perm_ask_1',
+    },
+  });
+  assert.ok(en);
+  assert.match(en.title, /Sent to the host for approval/);
+  assert.match(en.body, /perm_ask_1/);
+  assert.doesNotMatch(`${en.title} ${en.body}`, /[\u4e00-\u9fff]/);
   setLang('zh');
 });

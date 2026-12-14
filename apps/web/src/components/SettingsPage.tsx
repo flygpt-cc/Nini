@@ -31,6 +31,7 @@ import {
   normalizeRelayCode,
 } from '../lib/connection';
 import { t } from '../lib/i18n';
+import { serviceErrorText } from '../lib/errorCopy';
 import {
   CACHE_DEFAULT_MIB,
   CACHE_MIN_MIB,
@@ -376,7 +377,12 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
     try {
       await task();
     } catch (error) {
-      setNotice({ ok: false, text: error instanceof Error ? error.message : String(error) });
+      setNotice({
+        ok: false,
+        text:
+          serviceErrorText(error) ??
+          (error instanceof Error ? error.message : String(error)),
+      });
     } finally {
       setBusy(false);
     }

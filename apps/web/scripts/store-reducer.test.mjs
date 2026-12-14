@@ -619,3 +619,60 @@ test('a WS guest_forbidden frame for any other capability names it too (B)', () 
   assert.match(toast?.text ?? '', /缺少权限：sessions\.prompt/);
   assert.doesNotMatch(toast?.text ?? '', /未知错误/);
 });
+
+
+/* -------------------------------------------------------------------------
+ * T1226 — named server codes and the unknown-code fallback
+ * ---------------------------------------------------------------------- */
+
+test('T1226 a store_busy WS error frame is 存储正忙, not 中继离线 / 未知错误', () => {
+  const { state } = apply(emptyState(), [envelope(1, 'error', { code: 'store_busy' })]);
+  const toast = state.toasts.at(-1);
+  assert.equal(toast?.kind, 'error');
+  assert.match(toast?.text ?? '', /存储正忙/);
+  assert.doesNotMatch(toast?.text ?? '', /中继|未知错误/);
+});
+
+test('T1226 host_only_approval and import_busy frames never fold to 未知错误', () => {
+  for (const code of ['host_only_approval', 'import_busy', 'import_failed', 'media_token_invalid', 'restart_helper_failed']) {
+    const { state } = apply(emptyState(), [envelope(1, 'error', { code })]);
+    const toast = state.toasts.at(-1);
+    assert.equal(toast?.kind, 'error', code);
+    assert.notEqual((toast?.text ?? '').trim(), '未知错误', code);
+    assert.doesNotMatch(toast?.text ?? '', /未知错误/, code);
+  }
+  const { state } = apply(emptyState(), [
+    envelope(1, 'error', {
+      code: 'host_only_approval',
+      capability: 'sessions.prompt',
+      reason: 'host_only',
+    }),
+  ]);
+  assert.match(state.toasts.at(-1)?.text ?? '', /只有主机能批准这个操作/);
+});
+
+test('T1226 a reason:ask WS error frame reads approval_id and says waiting for host', () => {
+  const { state } = apply(emptyState(), [
+    envelope(1, 'error', {
+      code: 'guest_forbidden',
+      capability: 'sessions.prompt',
+      reason: 'ask',
+      approval_id: 'perm_ws_1',
+    }),
+  ]);
+  const toast = state.toasts.at(-1);
+  assert.equal(toast?.kind, 'error');
+  assert.match(toast?.text ?? '', /已发送给主机审批（等待批准）/);
+  assert.match(toast?.text ?? '', /perm_ws_1/);
+  assert.match(toast?.text ?? '', /sessions\.prompt/);
+});
+
+test('T1226 an unknown code still shows the server message verbatim (not blind)', () => {
+  const { state } = apply(emptyState(), [
+    envelope(1, 'error', { code: 'future_code', message: '服务端新增的提示' }),
+  ]);
+  const toast = state.toasts.at(-1);
+  assert.equal(toast?.kind, 'error');
+  assert.match(toast?.text ?? '', /future_code/);
+  assert.match(toast?.text ?? '', /服务端新增的提示/);
+});

@@ -23,36 +23,161 @@ export interface ErrorCopy {
 export interface PermissionDeniedCopy extends ErrorCopy {
   /** The capability bit the host needs to enable (`agents.tools`, …). */
   capability: string;
+  /** T1226: the approval the host was asked to settle (`reason: "ask"`). */
+  approvalId?: string;
+  /** T1226: true when the refusal opened a host-only approval request. */
+  pending?: boolean;
 }
 
 export interface PermissionDeniedInput {
   code?: string;
   status?: number;
   capability?: string;
+  reason?: string;
+  approvalId?: string;
+  approval_id?: string;
   body?: unknown;
+}
+
+/**
+ * T1226 — the server's machine error codes the console names directly.
+ *
+ * One table for every surface: REST failures (`useStore.errorMessage`), the
+ * settings page's notices and WS `error` frames (`store/events.ts`). A code
+ * that is not here keeps the old message-verbatim fallback (an unknown code
+ * is never swallowed or renamed to 「未知错误」).
+ *
+ * Mirrored in `apps/mobile/src/lib/error-banner.ts` (`SERVICE_ERROR_KEYS`);
+ * the i18n keys are identical on both ends.
+ */
+const SERVICE_ERROR_KEYS: Record<string, { title: string; body: string }> = {
+  store_busy: { title: 'error.storeBusy.title', body: 'error.storeBusy.body' },
+  host_only_approval: {
+    title: 'error.hostOnlyApproval.title',
+    body: 'error.hostOnlyApproval.body',
+  },
+  name_taken: { title: 'error.nameTaken.title', body: 'error.nameTaken.body' },
+  code_taken: { title: 'error.codeTaken.title', body: 'error.codeTaken.body' },
+  import_busy: { title: 'error.importBusy.title', body: 'error.importBusy.body' },
+  import_failed: { title: 'error.importFailed.title', body: 'error.importFailed.body' },
+  media_token_invalid: {
+    title: 'error.mediaTokenInvalid.title',
+    body: 'error.mediaTokenInvalid.body',
+  },
+  restart_helper_failed: {
+    title: 'error.restartHelperFailed.title',
+    body: 'error.restartHelperFailed.body',
+  },
+};
+
+export interface ServiceErrorCopy extends ErrorCopy {
+  /** The machine code that matched. */
+  code: string;
+}
+
+export interface ServiceErrorInput {
+  code?: string;
+  status?: number;
+  message?: string;
+  body?: unknown;
+}
+
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+/**
+ * Classify a known server error code into localized copy, or `null`.
+ *
+ * `null` is the contract for every code this build does not know: callers keep
+ * their existing path (the server's message is shown verbatim), so adding a
+ * code to the daemon never makes the client blind to its message.
+ */
+export function serviceErrorCopy(
+  input: ServiceErrorInput | string | null | undefined,
+): ServiceErrorCopy | null {
+  if (typeof input === 'string') {
+    const entry = SERVICE_ERROR_KEYS[input];
+    if (!entry) return null;
+    return { code: input, title: t(entry.title), body: t(entry.body) };
+  }
+  if (!input || typeof input !== 'object') return null;
+  const body = recordOf(input.body);
+  const code = textOf(input.code) || textOf(body.code);
+  const entry = SERVICE_ERROR_KEYS[code];
+  if (!entry) return null;
+  return { code, title: t(entry.title), body: t(entry.body) };
+}
+
+/** The same classifier for a thrown transport error (`NiniApiError` or shape-only). */
+export function serviceErrorCopyFromError(error: unknown): ServiceErrorCopy | null {
+  if (!error || typeof error !== 'object') return null;
+  const record = error as Record<string, unknown>;
+  return serviceErrorCopy({
+    code: typeof record.code === 'string' ? record.code : undefined,
+    status: typeof record.status === 'number' ? record.status : undefined,
+    message: typeof record.message === 'string' ? record.message : undefined,
+    body: record.body,
+  });
+}
+
+/** `title · body` for a known server code, or `null` for callers to keep their message. */
+export function serviceErrorText(error: unknown): string | null {
+  const copy = serviceErrorCopyFromError(error);
+  return copy ? `${copy.title} · ${copy.body}` : null;
 }
 
 /**
  * Classify a §43 capability refusal into copy that names the capability, or
  * `null` for any other failure so callers keep their existing path.
+ *
+ * T1226 adds the two refusals the first pass folded into B:
+ *   - `host_only_approval` (403): only the machine owner may settle it;
+ *   - `reason: "ask"` + `approval_id`: the request is **waiting** for the host,
+ *     not refused (the console reads the id and says so).
  */
 export function capabilityDeniedCopy(input: PermissionDeniedInput): PermissionDeniedCopy | null {
-  const record =
-    input.body && typeof input.body === 'object'
-      ? (input.body as Record<string, unknown>)
-      : ({} as Record<string, unknown>);
-  const capability =
-    typeof input.capability === 'string' && input.capability
-      ? input.capability
-      : typeof record.capability === 'string' && record.capability
-        ? record.capability
-        : '';
-  const code =
-    typeof input.code === 'string' && input.code
-      ? input.code
-      : typeof record.code === 'string' && record.code
-        ? record.code
-        : '';
+  const record = recordOf(input.body);
+  const capability = textOf(input.capability) || textOf(record.capability);
+  const code = textOf(input.code) || textOf(record.code);
+  const reason = textOf(input.reason) || textOf(record.reason);
+  const approvalId =
+    textOf(input.approvalId) ||
+    textOf(input.approval_id) ||
+    textOf(record.approval_id) ||
+    textOf(record.approvalId);
+  // `capability` only appears on a §43 refusal; when the caller passed a status
+  // it must be the 403 (a 200/500 body never becomes a permission sentence).
+  const denied =
+    input.status === undefined ||
+    input.status === 403 ||
+    code === 'guest_forbidden' ||
+    code === 'agent_tools_denied' ||
+    code === 'host_only_approval';
+  if (!denied) return null;
+  if (code === 'host_only_approval') {
+    return {
+      capability,
+      title: t('error.hostOnlyApproval.title'),
+      body: t('error.hostOnlyApproval.body'),
+    };
+  }
+  if (reason === 'ask' && approvalId) {
+    return {
+      capability,
+      approvalId,
+      pending: true,
+      title: t('error.approvalPending.title'),
+      body: t('error.approvalPending.body', {
+        capability: capability || t('error.unknown'),
+        approvalId,
+      }),
+    };
+  }
   if (code === 'agent_tools_denied') {
     const named = capability || 'agents.tools';
     return {
@@ -61,11 +186,7 @@ export function capabilityDeniedCopy(input: PermissionDeniedInput): PermissionDe
       body: t('error.agentToolsDenied.body', { capability: named }),
     };
   }
-  // `capability` only appears on a §43 refusal; when the caller passed a status
-  // it must be the 403 (a 200/500 body never becomes 「缺少权限」).
-  const denied =
-    input.status === undefined || input.status === 403 || code === 'guest_forbidden';
-  if (!denied || !capability) return null;
+  if (!capability) return null;
   return {
     capability,
     title: t('error.capabilityDenied.title', { capability }),
@@ -81,6 +202,13 @@ export function permissionDeniedFromError(error: unknown): PermissionDeniedCopy 
     code: typeof record.code === 'string' ? record.code : undefined,
     status: typeof record.status === 'number' ? record.status : undefined,
     capability: typeof record.capability === 'string' ? record.capability : undefined,
+    reason: typeof record.reason === 'string' ? record.reason : undefined,
+    approvalId:
+      typeof record.approval_id === 'string'
+        ? record.approval_id
+        : typeof record.approvalId === 'string'
+          ? record.approvalId
+          : undefined,
     body: record.body,
   });
 }

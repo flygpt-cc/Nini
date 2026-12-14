@@ -25,6 +25,10 @@ export interface ErrorBannerProps {
   detail?: string;
   /** T1217: the §43 `capability` a refusal named (shows 「缺少权限：…」). */
   capability?: string;
+  /** T1226: `"ask"` when the refusal is waiting for the host's approval. */
+  reason?: string;
+  /** T1226: the host approval request id carried by a `reason: "ask"` refusal. */
+  approvalId?: string;
   /** v1.2 §15: timeouts / dropped links are safe-ish to retry — say so. */
   retryable?: boolean;
   /** Optional action (`409 session_busy` → 中止): label + handler. */
@@ -38,6 +42,8 @@ export function ErrorBanner({
   code,
   detail,
   capability,
+  reason,
+  approvalId,
   retryable,
   actionLabel,
   onAction,
@@ -46,7 +52,7 @@ export function ErrorBanner({
   const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
-  const copy = errorBannerCopy({ message, code, detail, capability });
+  const copy = errorBannerCopy({ message, code, detail, capability, reason, approvalId });
 
   // A *new* failure folds the previous one away: the user expanded the last
   // error to read its detail, not this one. Repeats of the same failure keep
