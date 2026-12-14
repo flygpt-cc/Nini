@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# pre-commit: refuse a direct commit in the main worktree on branch `main`.
+#
+# Why (T1194): on 2026-12-14 a git hook / push test left
+#   a8fb6423 "first" — a.txt, author T <t@example.com>
+# on `main` in the main worktree.  It had the full shape of a real commit, and
+# nothing would have stopped `git push origin main` from publishing it: the fast
+# gate only looks at affected members (a.txt belongs to none) and --covers only
+# looks at ancestors.
+#
+# What this blocks:
+#   branch == main AND this is the main worktree (git-dir == git-common-dir)
+#   AND it is not a merge commit.
+#
+# What this deliberately allows:
+#   * every commit in a linked worktree (executors commit on their own fix/*
+#     branch in their own worktree — `--git-dir` differs from `--git-common-dir`);
+#   * every non-main branch, anywhere;
+#   * merge commits: `git merge` into main is how the main worktree is supposed
+#     to advance.  Both `--no-ff` (MERGE_HEAD is set) and a fast-forward (no
+#     commit is created, so this hook is not even run) pass.
+#
+# Installed by `scripts/gate.sh --install` (sets core.hooksPath=.githooks), so
+# it is local config plus a tracked file — same shape as `.githooks/pre-push`.
+set -uo pipefail
+
+branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')
+[ "$branch" = "main" ] || exit 0
+
+# A linked worktree has its own git-dir (<common>/worktrees/<name>); the main
+# worktree's git-dir IS the common dir.  Compare resolved real paths.
+git_dir=$(git rev-parse --git-dir 2>/dev/null) || exit 0
+common_dir=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+resolve_dir() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
+gd=$(resolve_dir "$git_dir")
+cdir=$(resolve_dir "$common_dir")
+[ "$gd" = "$cdir" ] || exit 0
+
+# `git merge` that creates a merge commit runs this hook: MERGE_HEAD exists.
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+  exit 0
+fi
+# Some merge paths set GIT_REFLOG_ACTION="merge <branch>: ...".
+case "${GIT_REFLOG_ACTION:-}" in
+  merge*|*" merge "*) exit 0 ;;
+esac
+
+cat >&2 <<'MSG'
+pre-commit: refused — direct commits on `main` in the main worktree are disabled (T1194).
+
+`main` is merge-only: land work by merging a `fix/*` branch (or let the
+orchestrator merge it).  If you are testing git hooks or commits, use a
+throwaway repository in `mktemp -d`, never this one:
+
+    tmp=$(mktemp -d) && git -C "$tmp" init ...
+
+If you are an executor, commit on your own worktree / feature branch:
+
+    git rev-parse --abbrev-ref HEAD    # fix/<task>, not main
+    scripts/gate.sh --precheck         # inspect origin/main..main authors
+
+Merge commits (MERGE_HEAD set) are allowed.
+MSG
+exit 1

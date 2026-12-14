@@ -23,13 +23,19 @@ Layout
 ------
 ::
 
-    $NINI_HOME/projects/<sha256(realpath(project_root))[:16]>/workstate.json
+    $NINI_HOME/project-state/<sha256(realpath(project_root))[:16]>/workstate.json
 
 The key is a hash, not the path, so a project directory whose name is not a
 valid filename still archives, and two different roots can never share a file
 (:func:`project_key`). The directory is created ``0700`` and the file ``0600``;
 the write is atomic (temp file in the same directory + :func:`os.replace`), so a
 crash mid-write leaves the previous archive intact.
+
+T877: the directory is ``project-state``, not the retired N96 per-project state
+directory's ``~/.nini/projects/<id>/``.  A pre-T877 archive still sitting at
+``$NINI_HOME/projects/<key>/workstate.json`` is read as a fallback and merged
+into the next write; it is never rewritten or deleted (kept for rollback), and
+all new writes go to ``project-state``.
 
 Project root
 ------------
@@ -83,9 +89,13 @@ log = logging.getLogger("nini_core.project_workstate")
 ARCHIVE_VERSION = 1
 #: File name inside the per-project directory.
 ARCHIVE_FILENAME = "workstate.json"
-#: Directory under ``$NINI_HOME``. Distinct from the retired N96 per-project
-#: state dir: this namespace holds exactly one small JSON file.
-ARCHIVE_DIR = "projects"
+#: Directory under ``$NINI_HOME`` (T877).  Deliberately NOT ``projects``: that
+#: name belongs to the retired N96 per-project state directory (db / uploads /
+#: token) and a cleanup sweep keyed on it must never be able to touch a
+#: user's cross-session conclusions.
+ARCHIVE_DIR = "project-state"
+#: Pre-T877 archive directory, read-only fallback; never written again.
+LEGACY_ARCHIVE_DIR = "projects"
 
 #: Cap per section (facts / dead_ends). Evicted by lowest ``(hits, at)``.
 ARCHIVE_LIMIT = 200
@@ -124,8 +134,13 @@ def project_key(root: str | Path) -> str:
 
 
 def archive_path(root: str | Path, *, environ: Mapping[str, str] | None = None) -> Path:
-    """``$NINI_HOME/projects/<key>/workstate.json`` for ``root``."""
+    """``$NINI_HOME/project-state/<key>/workstate.json`` for ``root``."""
     return Path(nini_home(environ)) / ARCHIVE_DIR / project_key(root) / ARCHIVE_FILENAME
+
+
+def legacy_archive_path(root: str | Path, *, environ: Mapping[str, str] | None = None) -> Path:
+    """Pre-T877 location (``$NINI_HOME/projects/<key>/workstate.json``), read-only."""
+    return Path(nini_home(environ)) / LEGACY_ARCHIVE_DIR / project_key(root) / ARCHIVE_FILENAME
 
 
 def resolve_project_root(
@@ -221,23 +236,29 @@ def read_archive(
 ) -> dict[str, Any] | None:
     """Load the project archive; ``None`` when missing, unreadable or foreign.
 
-    Never raises: a corrupt file is a warning and behaves exactly like "no
-    archive yet" (the next write replaces it).
+    Reads the new ``project-state`` path first; when that file does not exist,
+    falls back to the pre-T877 ``projects`` path (read-only; the legacy file is
+    never moved or rewritten).  Never raises: a corrupt file is a warning and
+    behaves exactly like "no archive yet" (the next write replaces the new path).
     """
-    path = archive_path(root, environ=environ)
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        log.warning("could not read project workstate archive %s: %s", path, exc)
-        return None
-    try:
-        payload = json.loads(raw)
-    except (TypeError, ValueError) as exc:
-        log.warning("ignoring corrupt project workstate archive %s: %s", path, exc)
-        return None
-    return normalize_archive(payload)
+    for path in (
+        archive_path(root, environ=environ),
+        legacy_archive_path(root, environ=environ),
+    ):
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            log.warning("could not read project workstate archive %s: %s", path, exc)
+            return None
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            log.warning("ignoring corrupt project workstate archive %s: %s", path, exc)
+            return None
+        return normalize_archive(payload)
+    return None
 
 
 # ---------------------------------------------------------------------------

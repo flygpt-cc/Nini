@@ -188,6 +188,17 @@ def create_app(
     ).load()
     # Last 200 guest denials/asks, in memory only (audit is host-only).
     app.state.guest_audit = GuestAudit()
+    # T1218: the one-time upgrade migration ran inside GuestPolicy.load(); replay
+    # what it granted into the host-only audit ring so the host can see (and
+    # revoke) it instead of a silent default change.
+    for granted in getattr(app.state.guest_policy, "migrations", []):
+        app.state.guest_audit.record(
+            "guest.policy.migrated",
+            {"code_id": granted.get("code_id"), "channel": None},
+            granted.get("capability"),
+            decision=granted.get("state"),
+            by="upgrade-migration:T1218",
+        )
 
     def _audit_host_only(request: Any, decision: str, by: str) -> None:
         """T804 rule ④: approval/denial names `by` and the triggering channel."""

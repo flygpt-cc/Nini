@@ -31,7 +31,18 @@
 #             ("whole-repo pytest before you push") is a precondition instead of
 #             a sentence in a config file.
 #
-#   --install / --uninstall   set core.hooksPath=.githooks (local config only)
+#   --install / --uninstall   set core.hooksPath=.githooks (local config only),
+#               installing both `.githooks/pre-push` and `.githooks/pre-commit`
+#               (T1194: the pre-commit refuses direct commits on `main` in the
+#               main worktree and lets merges and linked-worktree commits pass)
+#
+#   --precheck  list `git log --format='%h %an <%ae> %s' origin/main..main`
+#               and highlight any commit whose author is not in the local
+#               whitelist (default: xusai@presence.email; override with
+#               NINI_GATE_AUTHOR_WHITELIST="a@b c@d").  Exit 1 when a
+#               non-whitelisted commit is found, 0 when clean.  This is the
+#               cheap half of T1194: it does not block the commit, it makes the
+#               "nobody would notice" gap visible before `git push`.
 #
 #   --selftest  harness self-test for the three hook-state lies T1160/T1188/T1232
 #               fixed: "NOT INSTALLED" warning on EVERY --fast run (run twice in
@@ -1199,6 +1210,56 @@ run_status() {
 }
 
 # ---------------------------------------------------------------------------
+# --precheck  (T1194: the cheap half; .githooks/pre-commit is the hard half)
+# ---------------------------------------------------------------------------
+# Prints every commit `origin/main..main` with author + subject and marks any
+# commit whose author email is not in the whitelist.  The 2026-12-14 garbage
+# commit (`a8fb6423 first`, author t@example.com) would have lit up here in one
+# line — the fast gate and --covers never saw it because a.txt is in no member.
+run_precheck() {
+  local upstream=${1:-${NINI_GATE_UPSTREAM:-origin/main}}
+  local whitelist=${NINI_GATE_AUTHOR_WHITELIST:-xusai@presence.email}
+  if ! git rev-parse --verify --quiet "$upstream" >/dev/null; then
+    echo "precheck: upstream ref $upstream does not exist locally (fetch it first)" >&2
+    return 2
+  fi
+  local commits
+  commits=$(git log --format='%h%x09%an%x09%ae%x09%s' "$upstream..main" 2>/dev/null) || {
+    echo "precheck: could not read $upstream..main" >&2
+    return 2
+  }
+  if [ -z "$commits" ]; then
+    echo "precheck: main has no commits past $upstream — nothing to inspect"
+    return 0
+  fi
+  echo "precheck: commits on main not on $upstream (whitelist: $whitelist)"
+  local bad=0 total=0 sha an ae subject allowed
+  while IFS=$'\t' read -r sha an ae subject; do
+    [ -z "${sha:-}" ] && continue
+    total=$((total + 1))
+    allowed=0
+    for email in $whitelist; do
+      [ "$ae" = "$email" ] && allowed=1 && break
+    done
+    if [ "$allowed" = 1 ]; then
+      printf '  ok   %s %s <%s> %s\n' "$sha" "$an" "$ae" "$subject"
+    else
+      printf '>> SUSPICIOUS (author not whitelisted): %s %s <%s> %s\n' "$sha" "$an" "$ae" "$subject"
+      bad=$((bad + 1))
+    fi
+  done <<EOF
+$commits
+EOF
+  if [ "$bad" -gt 0 ]; then
+    echo "precheck: FAILED — $bad of $total commit(s) on main have a non-whitelisted author" >&2
+    echo "precheck: inspect them before pushing:  git show <sha>" >&2
+    return 1
+  fi
+  echo "precheck: OK — $total commit(s), all authors whitelisted"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # --install / --uninstall
 # ---------------------------------------------------------------------------
 # core.hooksPath is local config: it cannot be committed, so a fresh clone has
@@ -1206,8 +1267,10 @@ run_status() {
 run_install() {
   git config core.hooksPath .githooks
   chmod +x "$REPO_ROOT/.githooks/pre-push" 2>/dev/null || true
+  chmod +x "$REPO_ROOT/.githooks/pre-commit" 2>/dev/null || true
   echo "hooks installed: core.hooksPath=$(git config --get core.hooksPath)"
-  echo "pre-push: $(ls -l "$REPO_ROOT/.githooks/pre-push" 2>/dev/null || echo MISSING)"
+  echo "pre-push:   $(ls -l "$REPO_ROOT/.githooks/pre-push" 2>/dev/null || echo MISSING)"
+  echo "pre-commit: $(ls -l "$REPO_ROOT/.githooks/pre-commit" 2>/dev/null || echo MISSING)"
   # core.hooksPath lives in <common-dir>/config, so this one command covers every
   # worktree of this clone (measured 2026-12-14).  Only a fresh `git clone` needs
   # to run it again — that is the case T1160 exists for.
@@ -1462,7 +1525,7 @@ STUB
 cmd=""; positional=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --fast|--full|--status|--install|--uninstall|--affected|--covers|--selftest)
+    --fast|--full|--status|--install|--uninstall|--affected|--covers|--selftest|--precheck)
       [ -n "$cmd" ] && { echo "gate: pick one action" >&2; exit 2; }
       cmd=$1 ;;
     --sha) FAST_SHA=${2:-}; INCLUDE_WORKTREE=0; shift ;;
@@ -1493,6 +1556,7 @@ case "$cmd" in
   --install) run_install ;;
   --uninstall) run_uninstall ;;
   --selftest) run_selftest ;;
+  --precheck) run_precheck "${positional[0]:-}" ;;
   --affected)
     sha=${positional[0]:-HEAD}
     echo "changed files (vs $(base_ref || echo '<no base>')):

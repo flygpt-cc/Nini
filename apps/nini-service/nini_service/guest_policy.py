@@ -54,6 +54,18 @@ log = logging.getLogger("nini_service.guest_policy")
 FILE_NAME = "guest-policy.json"
 AUDIT_CAPACITY = 200
 
+#: T1218 — one-time upgrade migration: a code that already held
+#: `agents.select` or `sessions.create` *explicitly* (code override or user
+#: template) before T1141 turned `agents.tools` deny must not silently lose
+#: those abilities on the first boot after upgrading.  The migration adds
+#: `agents.tools: allow` to those codes once, marks itself in `guest_policy`
+#: under a scope no tier resolver reads, and exposes what it granted via
+#: `GuestPolicy.migrations` (audit ring + `GET /api/policy/guest`).
+UPGRADE_MIGRATION_SCOPE = "migration"
+UPGRADE_MIGRATION_REF = "T1218_agents_tools"
+UPGRADE_MIGRATION_MARKER_CAPABILITY = "done"
+UPGRADE_MIGRATION_SOURCE_BITS = ("agents.select", "sessions.create")
+
 #: The two guest roles (§43.9.6). `host` is not a stored role — it is what the
 #: machine owner is by definition, and `is_super_admin` answers it without a row.
 ROLE_HOST = "host"
@@ -600,6 +612,9 @@ class GuestPolicy:
         self._default: dict[str, str] = default_states()
         #: Evidence for the caller/log: what the one migration pass imported.
         self.migrated = {"default": 0, "codes": 0}
+        #: T1218: what this boot's one-time upgrade migration granted (empty
+        #: once the marker is present, or when no code needed a grant).
+        self.migrations: list[dict[str, Any]] = []
 
     # -- lifecycle -----------------------------------------------------
     def close(self) -> None:
@@ -622,6 +637,8 @@ class GuestPolicy:
             if self.persist:
                 self._migrate_legacy_file()
             self._reload_default()
+            if self.persist:
+                self._migrate_tool_grants()
         return self
 
     def write(self) -> None:
@@ -844,6 +861,105 @@ class GuestPolicy:
             "INSERT INTO guest_policy(scope, ref, capability, state) VALUES(?,?,?,?)",
             [(scope, ref, capability, state) for capability, state in overrides.items()],
         )
+
+    # -- T1218 upgrade migration ---------------------------------------
+    def _migration_done(self, ref: str) -> bool:
+        """True when the one-time migration `ref` already ran on this database."""
+        row = self._conn.execute(
+            "SELECT 1 FROM guest_policy WHERE scope=? AND ref=? AND capability=? AND state='done'",
+            (UPGRADE_MIGRATION_SCOPE, ref, UPGRADE_MIGRATION_MARKER_CAPABILITY),
+        ).fetchone()
+        return row is not None
+
+    def _known_codes(self) -> list[str]:
+        """Every code id this database knows: override refs + guest_users rows."""
+        codes: set[str] = {
+            str(row[0])
+            for row in self._conn.execute(
+                "SELECT DISTINCT ref FROM guest_policy WHERE scope='code'"
+            )
+            if row[0]
+        }
+        try:
+            rows = self._conn.execute("SELECT codes FROM guest_users").fetchall()
+        except sqlite3.Error:
+            rows = []
+        for (raw,) in rows:
+            parsed: Any = raw
+            if isinstance(raw, str):
+                try:
+                    parsed = json.loads(raw)
+                except ValueError:
+                    continue
+            if not isinstance(parsed, list):
+                continue
+            for item in parsed:
+                if isinstance(item, dict):
+                    code_id = item.get("code_id")
+                    if isinstance(code_id, str) and code_id:
+                        codes.add(code_id)
+        return sorted(codes)
+
+    def _migrate_tool_grants(self) -> None:
+        """One-shot: codes explicitly granted select/create also get agents.tools.
+
+        Only bits stored as an explicit code override or user template count —
+        a built-in default (all three bits are deny in `default_states()`) is
+        never treated as a grant.  The grant is an ordinary code override, so
+        the host can revoke it later; the marker row makes the pass one-shot, so
+        the next boot will not re-add what the host removed.
+        """
+        if self._migration_done(UPGRADE_MIGRATION_REF):
+            return
+        grants: list[dict[str, Any]] = []
+        with self._lock, guest_db.txn(self._conn):
+            if self._migration_done(UPGRADE_MIGRATION_REF):
+                return
+            for code_id in self._known_codes():
+                code_over = self._overrides("code", code_id)
+                user_id = self.users.user_for_code(code_id) if self.users is not None else None
+                user_over = self._overrides("user", user_id) if user_id else {}
+                effective, _source = self.effective_and_source(code_id)
+                if effective.get("agents.tools") == ALLOW:
+                    continue
+                sources = [
+                    cap
+                    for cap in UPGRADE_MIGRATION_SOURCE_BITS
+                    if effective.get(cap) == ALLOW
+                    and (code_over.get(cap) == ALLOW or user_over.get(cap) == ALLOW)
+                ]
+                if not sources:
+                    continue
+                override = {**code_over, "agents.tools": ALLOW}
+                base = self._base_for_code(code_id)
+                stored = {cap: val for cap, val in override.items() if base.get(cap, DENY) != val}
+                self._put_overrides("code", code_id, stored)
+                grants.append(
+                    {
+                        "code_id": code_id,
+                        "capability": "agents.tools",
+                        "state": ALLOW,
+                        "reason": "T1218",
+                        "sources": sources,
+                    }
+                )
+            self._conn.execute(
+                "INSERT OR REPLACE INTO guest_policy(scope, ref, capability, state)"
+                " VALUES(?,?,?,?)",
+                (
+                    UPGRADE_MIGRATION_SCOPE,
+                    UPGRADE_MIGRATION_REF,
+                    UPGRADE_MIGRATION_MARKER_CAPABILITY,
+                    "done",
+                ),
+            )
+        self.migrations = grants
+        if grants:
+            log.warning(
+                "T1218 upgrade migration granted agents.tools to %d code(s) that already held "
+                "agents.select/sessions.create; visible in GET /api/policy/guest migrations",
+                len(grants),
+            )
 
     # -- legacy migration ----------------------------------------------
     def _migrate_legacy_file(self) -> None:

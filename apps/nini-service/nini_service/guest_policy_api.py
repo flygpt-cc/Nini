@@ -51,6 +51,9 @@ def _payload(request: Request) -> dict[str, Any]:
         "codes": codes,
         "effective": {code_id: policy.effective(code_id) for code_id in codes},
         "capabilities": list(gp.CAPABILITIES),
+        # T1218: what the one-time upgrade migration auto-granted this boot so
+        # the host UI can show "升级自动授予，可关闭" instead of a silent change.
+        "migrations": list(getattr(policy, "migrations", [])),
         # T804: `policy.approval` — who answers an `ask` bit. Readable here so a
         # host UI can show "guest asks go to you" vs "guest asks are refused".
         "approval": approvals.policy.as_json() if approvals is not None else None,
