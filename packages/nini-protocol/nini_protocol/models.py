@@ -479,6 +479,15 @@ class Message(NiniModel):
     the row the transcript/provider builder reads.
     """
 
+    # Additive (T1229): the client-generated retry key that produced this
+    # message (`client_request_id` / `Idempotency-Key` on the prompt). A client
+    # can use it to fold its optimistic echo onto the server row even when the
+    # prompt had no text (pure attachment). Resolved read-side from the
+    # idempotency ledger, never stored on the message row; omitted when unknown
+    # (assistant rows, pre-T1229 rows, unkeyed prompts) so old shapes stay
+    # byte-identical.
+    client_request_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
 
 class Attachment(NiniModel):
     """User attachment on ``POST /api/sessions/{id}/prompt``.

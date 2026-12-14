@@ -79,6 +79,7 @@ class _FallbackMessage(BaseModel):
     role: str
     content: str = ""
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    client_request_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _FallbackPart(BaseModel):
@@ -420,6 +421,9 @@ def build_message(row: dict[str, Any], *, parts: list[dict[str, Any]] | None = N
         "turn": (row.get("data") or {}).get("turn"),
         # T816: who said it (read-side only — `unknown` when nothing recorded).
         "author": row.get("author") or {"kind": "unknown"},
+        # T1229: the retry key that produced this row (read-side join from the
+        # prompt-key ledger; absent for assistant/unkeyed rows).
+        "client_request_id": row.get("client_request_id"),
     }
     if parts is not None:
         # REST payloads carry parts (contract v1.1 §11.1); WS messages do not.

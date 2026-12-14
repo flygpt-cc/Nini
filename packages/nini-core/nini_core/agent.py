@@ -1795,6 +1795,13 @@ class Agent:
         except Exception:  # noqa: BLE001 - the DB write is the durable part
             log.exception("could not publish message.updated for %s", message_id)
 
+    async def _client_request_ids(self, session_id: str, message_ids: list[str]) -> dict[str, str]:
+        """Read the existing prompt-key ledger backwards (T1229, read-only)."""
+        reader = getattr(self.store, "prompt_keys_for_messages", None)
+        if not callable(reader) or not message_ids:
+            return {}
+        return await reader(session_id, message_ids)
+
     async def _insert_user_message(
         self,
         session_id: str,
@@ -1830,6 +1837,11 @@ class Agent:
                 message_id, session_id, at=message["created_at"], **fields
             )
             message["author"] = author_view(fields)
+        # T1229: a steer's runtime claims its key before calling here, so the
+        # event carries the key just like a direct prompt's `message.created`.
+        client_ids = await self._client_request_ids(session_id, [message_id])
+        if client_ids.get(message_id):
+            message["client_request_id"] = client_ids[message_id]
         await self.bus.publish(
             "message.created",
             session_id,

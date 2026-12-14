@@ -7,6 +7,18 @@
         "author": {
           "$ref": "#/$defs/MessageAuthor"
         },
+        "client_request_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Request Id"
+        },
         "content": {
           "default": "",
           "title": "Content",

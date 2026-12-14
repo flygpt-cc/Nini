@@ -2249,6 +2249,10 @@ class Store(Protocol):
 
     async def get_prompt_key(self, session: str, key: str) -> dict[str, Any] | None: ...
 
+    async def prompt_keys_for_messages(
+        self, session: str, message_ids: Sequence[str]
+    ) -> dict[str, str]: ...
+
     # import provenance (docs/IMPORT_OPENCODE.md §3)
     async def import_upsert(
         self,
@@ -5006,6 +5010,37 @@ class SqliteStore:
         row = await cursor.fetchone()
         return dict(row) if row else None
 
+    async def prompt_keys_for_messages(
+        self, session: str, message_ids: Sequence[str]
+    ) -> dict[str, str]:
+        """Read-only reverse lookup of the idempotency ledger (T1229).
+
+        ``(session, key) -> message_id`` is the existing claim row; the read
+        paths (snapshot / messages / ``message.created``) need the other
+        direction to tag a ``Message`` with the key that produced it. This
+        writes nothing and leaves the claim/409 logic alone. Chunked like
+        :meth:`message_authors` because a page can exceed SQLite's bound
+        parameter limit. A message with no claim row (unkeyed prompt, assistant
+        row, pruned key) is simply absent from the answer.
+        """
+        wanted = [str(item) for item in message_ids]
+        if not wanted:
+            return {}
+        keys: dict[str, str] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            cursor = await self.db.execute(
+                "SELECT message_id, key FROM prompt_keys"
+                f" WHERE session=? AND message_id IN ({placeholders})"
+                " ORDER BY created_at, key",
+                (session, *chunk),
+            )
+            for row in await cursor.fetchall():
+                keys[str(row["message_id"])] = str(row["key"])
+            await cursor.close()
+        return keys
+
     # -- import provenance -------------------------------------------------
     async def _existing_import_ids(
         self,
@@ -6234,6 +6269,21 @@ class MemoryStore:
     async def get_prompt_key(self, session: str, key: str) -> dict[str, Any] | None:
         claim = self.prompt_keys.get((session, key))
         return dict(claim) if claim else None
+
+    async def prompt_keys_for_messages(
+        self, session: str, message_ids: Sequence[str]
+    ) -> dict[str, str]:
+        wanted = {str(item) for item in message_ids}
+        if not wanted:
+            return {}
+        keys: dict[str, str] = {}
+        for (slot_session, key), row in self.prompt_keys.items():
+            if slot_session != session:
+                continue
+            message_id = str(row.get("message_id") or "")
+            if message_id in wanted:
+                keys[message_id] = key
+        return keys
 
     # -- import provenance -------------------------------------------------
     async def import_upsert(
