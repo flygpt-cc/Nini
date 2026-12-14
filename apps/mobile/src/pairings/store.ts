@@ -350,6 +350,26 @@ export function removePairing(pairings: readonly Pairing[], id: string): Pairing
   return pairings.filter((pairing) => pairing.id !== id);
 }
 
+export function countRevokedPairings(pairings: readonly Pairing[]): number {
+  return pairings.filter((pairing) => isPairingRevoked(pairing)).length;
+}
+
+/**
+ * T972 — 「一键清理失效行」: remove only rows stamped `tokenRevokedAt`.
+ *
+ * Expired rows (`expiresAt` in the past) are deliberately **kept**: their
+ * credential may still work, and the card only authorises removing rows the
+ * relay actually refused. Returns the real number removed so the UI never
+ * prints a hardcoded 0.
+ */
+export function removeRevokedPairings(pairings: readonly Pairing[]): {
+  pairings: Pairing[];
+  removed: number;
+} {
+  const kept = pairings.filter((pairing) => !isPairingRevoked(pairing));
+  return { pairings: kept, removed: pairings.length - kept.length };
+}
+
 /**
  * T961 — the relay refused this row's token: stamp it, keep everything else.
  *
@@ -363,6 +383,14 @@ export function removePairing(pairings: readonly Pairing[], id: string): Pairing
  * Match order (first hit wins): explicit `pairingId` → refused `clientToken`
  * on that relay → `machineId` + relay. Nothing matched means the dial was a
  * first pairing that never made a row, which is not an error.
+ *
+ * Timing residual (T972, accepted): a refusal that arrives *before* `/api/info`
+ * answered `relay.machine_id` and whose refused token differs from the row's
+ * older token (the relay does not revoke old tokens on re-register) matches
+ * nothing on the first attempt and returns `not-found`; the next attempt —
+ * once the machine identity is known — stamps it. Self-healing with one extra
+ * failure; boot now prefers the address-book token (`credentials.ts`) so the
+ * stale persisted credential is not re-dialled in the meantime.
  */
 export function revokePairing(
   pairings: readonly Pairing[],
@@ -535,6 +563,8 @@ export interface PairingStore {
   revoke(input: RevokePairingStoreInput): RevokePairingResult;
   rename(id: string, name: string): PairingState;
   remove(id: string): PairingState;
+  /** T972 — delete every revoked row; returns the real count removed. */
+  clearRevoked(): number;
   setActive(id: string): PairingState;
 }
 
@@ -652,6 +682,18 @@ export function createPairingStore(deps: PairingStoreDeps): PairingStore {
       const pairings = removePairing(state.pairings, id);
       const activeId = state.activeId === id ? (pairings[0]?.id ?? '') : state.activeId;
       return commit(pairings, activeId);
+    },
+
+    clearRevoked() {
+      const result = removeRevokedPairings(state.pairings);
+      if (result.removed === 0) return 0;
+      // Keep the active row when it survived; otherwise move to the first
+      // remaining row (or '' when the list is empty) so no dangling id persists.
+      const activeId = result.pairings.some((pairing) => pairing.id === state.activeId)
+        ? state.activeId
+        : (result.pairings[0]?.id ?? '');
+      commit(result.pairings, activeId);
+      return result.removed;
     },
 
     setActive(id) {

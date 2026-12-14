@@ -38,6 +38,8 @@ execFileSync(
     // T953 — the typed-code + address-book decisions, compiled by the same pass
     // (it imports nothing, so no extra resolution flags are needed).
     path.join(appRoot, 'src/pairings/manual-entry.ts'),
+    // T971/T972 — connection credential cleanup + boot dial planning.
+    path.join(appRoot, 'src/pairings/credentials.ts'),
     '--outDir',
     outDir,
     '--rootDir',
@@ -65,6 +67,7 @@ const {
   pairingKey,
   pairingIdFor,
   parsePairings,
+  removeRevokedPairings,
   revokePairing,
   serializePairings,
   sortPairings,
@@ -72,6 +75,9 @@ const {
   NEVER_EXPIRES,
 } = await import(pathToFileURL(path.join(outDir, 'pairings', 'store.js')).href);
 const manual = await import(pathToFileURL(path.join(outDir, 'pairings', 'manual-entry.js')).href);
+const credentials = await import(
+  pathToFileURL(path.join(outDir, 'pairings', 'credentials.js')).href
+);
 const { MESSAGES, setLang, t } = await import(
   pathToFileURL(path.join(appRoot, 'src/i18n.ts')).href
 );
@@ -1125,4 +1131,171 @@ test('T961: the revoked row copy is pinned word for word', () => {
     'The reconnect credential for MacBook Pro no longer works (the token expired or was revoked, or the machine was paired again). Run `nini pair` on that machine for a new code, then connect with it below.',
   );
   setLang('zh');
+});
+
+
+/* ------------------------------------------------------------------------- *
+ * T971 — onInvalidToken must clean the dead credential from BOTH copies, and
+ * a cold start must never dial a code whose liveness the phone cannot prove.
+ * ------------------------------------------------------------------------- */
+
+test('T971: a refused token is stripped from memory and stays non-null', () => {
+  const refused = {
+    mode: 'relay',
+    relayUrl: RELAY,
+    code: 'H0B4H3B17Z',
+    clientToken: 'dead-token-aaaa',
+  };
+  const plan = credentials.planAfterInvalidToken(refused);
+  assert.ok(plan.memory, 'config stays non-null so App does not bounce to connect');
+  assert.equal(plan.memory.mode, 'relay');
+  assert.equal(plan.memory.relayUrl, RELAY);
+  assert.equal(plan.memory.code, 'H0B4H3B17Z');
+  assert.equal('clientToken' in plan.memory, false, 'the dead token is gone from memory');
+  assert.equal(plan.persisted, null, 'no code-only record survives a refused token');
+  // The input object is untouched (React state may still hold it this tick).
+  assert.equal(refused.clientToken, 'dead-token-aaaa');
+});
+
+test('T971: reconnect after fatal no longer replays the refused ct= token', () => {
+  const refused = {
+    mode: 'relay',
+    relayUrl: RELAY,
+    code: 'H0B4H3B17Z',
+    clientToken: 'dead-token-aaaa',
+  };
+  // `relayClientUrl` (SDK §16/§22) puts `?ct=` whenever a token is present and
+  // only falls back to `?h=` when it is absent. The old memory config kept the
+  // dead token, so a reconnect after fatal presented ct=dead and hit 4405 again.
+  const presented = (config) => ((config.clientToken ?? '').trim() ? 'token' : 'code');
+  assert.equal(presented(refused), 'token', 'red: the old memory config replays ct=');
+  const cleaned = credentials.planAfterInvalidToken(refused).memory;
+  assert.equal(presented(cleaned), 'code', 'the next dial presents no refused token');
+});
+
+test('T971: cold start never falls back to a spent code from a revoked row', () => {
+  const spent = { mode: 'relay', relayUrl: RELAY, code: 'H0B4H3B17Z' };
+  const revokedRow = {
+    id: 'pair_revoked1',
+    machineId: A,
+    machine: A,
+    relayUrl: RELAY,
+    code: 'H0B4H3B17Z',
+    clientToken: 'dead-token-aaaa',
+    pairedAt: iso(BASE),
+    expiresAt: NEVER_EXPIRES,
+    lastUsedAt: iso(BASE),
+    tokenRevokedAt: iso(BASE + MINUTE),
+  };
+  assert.deepEqual(credentials.planBootConnection(spent, [revokedRow], revokedRow.id), {
+    kind: 'skip',
+    reason: 'revoked-row',
+  });
+  assert.deepEqual(credentials.planBootConnection(null, [revokedRow], revokedRow.id), {
+    kind: 'none',
+  });
+});
+
+test('T972: boot dials the address-book token, not a stale persisted token', () => {
+  const stored = {
+    mode: 'relay',
+    relayUrl: RELAY,
+    code: 'H0B4H3B17Z',
+    clientToken: 'stale-persisted-token',
+  };
+  const row = {
+    id: 'pair_fresh001',
+    machineId: A,
+    machine: 'MacBook Pro',
+    relayUrl: RELAY,
+    code: 'NEWCO-DE234',
+    clientToken: 'fresh-addressbook-token',
+    pairedAt: iso(BASE),
+    expiresAt: NEVER_EXPIRES,
+    lastUsedAt: iso(BASE),
+  };
+  const plan = credentials.planBootConnection(stored, [row], row.id);
+  assert.equal(plan.kind, 'dial');
+  assert.equal(plan.config.clientToken, 'fresh-addressbook-token');
+  assert.equal(plan.config.code, 'NEWCO-DE234');
+  assert.equal(plan.config.relayUrl, RELAY);
+
+  // No matching row: keep the persisted record (first-run / legacy path).
+  const noRow = credentials.planBootConnection(stored, [], '');
+  assert.equal(noRow.kind, 'dial');
+  assert.equal(noRow.config.clientToken, 'stale-persisted-token');
+
+  // A direct connection has no address book involved.
+  const direct = { mode: 'direct', baseUrl: 'http://127.0.0.1:4096', token: 't' };
+  assert.deepEqual(credentials.planBootConnection(direct, [row], row.id), {
+    kind: 'dial',
+    config: direct,
+  });
+});
+
+test('T972: removeRevokedPairings removes only tokenRevokedAt rows and counts them', () => {
+  const active = {
+    id: 'pair_active01',
+    machineId: A,
+    machine: 'Active',
+    relayUrl: RELAY,
+    code: 'H0B4H3B17Z',
+    clientToken: 'tok_active',
+    pairedAt: iso(BASE),
+    expiresAt: NEVER_EXPIRES,
+    lastUsedAt: iso(BASE),
+  };
+  const expired = {
+    ...active,
+    id: 'pair_expire01',
+    machineId: 'machine-expired',
+    expiresAt: iso(BASE - 1000),
+  };
+  const revokedA = {
+    ...active,
+    id: 'pair_revoke01',
+    machineId: 'machine-revoked-a',
+    tokenRevokedAt: iso(BASE + 1000),
+  };
+  const revokedB = {
+    ...active,
+    id: 'pair_revoke02',
+    machineId: 'machine-revoked-b',
+    tokenRevokedAt: iso(BASE + 2000),
+  };
+  const out = removeRevokedPairings([active, expired, revokedA, revokedB]);
+  assert.equal(out.removed, 2);
+  assert.deepEqual(
+    out.pairings.map((row) => row.id),
+    [active.id, expired.id],
+  );
+  assert.equal(removeRevokedPairings([active, expired]).removed, 0);
+});
+
+test('T972: store.clearRevoked returns the real count and moves activeId off a removed row', () => {
+  const h = harness();
+  pairA(h);
+  h.setClock(BASE + MINUTE);
+  h.remember({
+    machineId: B,
+    relayUrl: RELAY,
+    clientToken: 'token-bbbb-2222',
+    code: 'CDEFG-23456',
+  });
+  const rowB = h.store.getState().pairings.find((pairing) => pairing.machineId === B);
+  assert.equal(h.store.getState().activeId, rowB.id, 'B was the last used row');
+  h.store.revoke({ relayUrl: RELAY, clientToken: 'token-bbbb-2222' });
+
+  const removed = h.store.clearRevoked();
+  assert.equal(removed, 1, 'the real number removed, not a hardcoded 0');
+  const state = h.store.getState();
+  assert.equal(state.pairings.length, 1);
+  assert.equal(state.pairings[0].machineId, A);
+  assert.equal(state.activeId, state.pairings[0].id, 'active moved to the remaining row');
+  assert.equal(JSON.parse(h.raw).length, 1);
+
+  // Second call: nothing revoked left → real 0 and storage untouched.
+  const afterRaw = h.raw;
+  assert.equal(h.store.clearRevoked(), 0);
+  assert.equal(h.raw, afterRaw);
 });

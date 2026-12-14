@@ -31,12 +31,18 @@ import {
 import type { ProbeMemo } from '../pairings/manual-entry';
 import { PairScanner } from '../pairings/PairScanner';
 import {
+  clearRevokedPairings,
   hydratePairings,
   rememberPairing,
   removePairing,
   renamePairing,
 } from '../pairings/runtime';
-import { isPairingExpired, pairingById, type Pairing } from '../pairings/store';
+import {
+  isPairingExpired,
+  isPairingRevoked,
+  pairingById,
+  type Pairing,
+} from '../pairings/store';
 import { usePairings } from '../pairings/usePairings';
 import { useStore } from '../store/StoreProvider';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
@@ -139,6 +145,8 @@ export function ConnectScreen({
   /** Row the next successful code entry should update (rename-safe target). */
   const [pairingTargetId, setPairingTargetId] = useState<string | null>(null);
   const [managePairing, setManagePairing] = useState<Pairing | null>(null);
+  // T972 — the real count last cleaned by the address book's cleanup entry.
+  const [clearedRevoked, setClearedRevoked] = useState<number | null>(null);
   const pairingTarget = pairingById(pairingState.pairings, pairingTargetId);
 
   /**
@@ -175,6 +183,23 @@ export function ConnectScreen({
     // The native alert / sheet dismisses first; focusing immediately can be
     // swallowed by the modal transition.
     setTimeout(() => codeRef.current?.focus(), 150);
+  };
+
+  /** T972 — confirm, then delete only revoked rows and show the real count. */
+  const confirmClearRevoked = () => {
+    const n = pairingState.pairings.filter((pairing) => isPairingRevoked(pairing)).length;
+    Alert.alert(
+      t('mobile.addressbook.clearRevokedTitle'),
+      t('mobile.addressbook.clearRevokedMessage', { n }),
+      [
+        { text: t('action.cancel'), style: 'cancel' },
+        {
+          text: t('mobile.addressbook.clearRevokedConfirm'),
+          style: 'destructive',
+          onPress: () => setClearedRevoked(clearRevokedPairings()),
+        },
+      ],
+    );
   };
 
   const promptExpired = (pairing: Pairing) => {
@@ -677,7 +702,13 @@ export function ConnectScreen({
                 disabled={busy}
                 onSelect={(pairing) => void connectSaved(pairing)}
                 onManage={setManagePairing}
+                onClearRevoked={confirmClearRevoked}
               />
+              {clearedRevoked !== null ? (
+                <Text style={styles.hint} testID="connect-cleared-revoked">
+                  {t('mobile.addressbook.clearRevokedDone', { n: clearedRevoked })}
+                </Text>
+              ) : null}
 
               <View style={styles.divider} />
 

@@ -754,6 +754,17 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '配对码不匹配或密文被篡改。请重新配对。',
     en: 'The code did not match or the ciphertext was tampered with. Pair again.',
   },
+  // T972 — `e2e_failed`: the service handshake cannot find a live pairing for
+  // this route (e.g. a reconnect after revoke). Name the stale pairing and the
+  // way out instead of folding it into a generic server error.
+  'error.e2eFailedStale.title': {
+    zh: '这台机器的配对信息已失效',
+    en: "This machine's pairing info is no longer valid",
+  },
+  'error.e2eFailedStale.body': {
+    zh: '在这台机器上运行 `nini pair` 获取新的配对码，用新码更新配对记录。',
+    en: 'Run `nini pair` on this machine for a new code, then update the pairing with it.',
+  },
   'error.permissionDenied.title': {
     zh: '缺少系统权限',
     en: 'Missing system permission',
@@ -2368,6 +2379,28 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.addressbook.expiredHint': {
     zh: '配对已过期，无法直接切换；请输入新的配对码更新这台机器。',
     en: 'This pairing has expired. Enter a new code to refresh this machine instead of switching.',
+  },
+  // T972 — one-tap cleanup of revoked rows (only `tokenRevokedAt` rows; an
+  // expired row with a still-usable credential is kept).
+  'mobile.addressbook.clearRevoked': {
+    zh: '清理 {n} 条失效记录',
+    en: 'Clear {n} invalid pairs',
+  },
+  'mobile.addressbook.clearRevokedTitle': {
+    zh: '清理失效的配对记录？',
+    en: 'Clear invalid pairings?',
+  },
+  'mobile.addressbook.clearRevokedMessage': {
+    zh: '会删除 {n} 条重连凭据已失效的记录（仅过期但凭据仍可用的记录不会删除）。删除后需要重新配对才能连接这些机器。',
+    en: 'This removes {n} records whose reconnect credential was refused (expired records with a still-usable credential are kept). You will need to pair again to reach those machines.',
+  },
+  'mobile.addressbook.clearRevokedConfirm': {
+    zh: '清理',
+    en: 'Clear',
+  },
+  'mobile.addressbook.clearRevokedDone': {
+    zh: '已清理 {n} 条失效记录',
+    en: 'Cleared {n} invalid pairs',
   },
   'mobile.topbar.machine.relay': {
     zh: '中继 · {machine}',

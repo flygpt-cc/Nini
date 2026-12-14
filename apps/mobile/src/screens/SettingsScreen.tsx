@@ -38,6 +38,7 @@ import {
   canManagePairings,
   pairingFailure,
   parsePairCode,
+  refreshActorRoleOnForbidden,
   parseRelayStatus,
   parseRevokedCount,
   parseRoster,
@@ -215,6 +216,9 @@ export function SettingsScreen({
   onOpenPairing?: () => void;
 }) {
   const { api, state, disconnect, evictLocalBodies, capabilities, actorRole } = useStore();
+  // T909 — refresh callback for a `403 admin_required` (kept on its own line so
+  // the existing single-line destructuring contract stays untouched).
+  const { refreshActorRole } = useStore();
   const { colors, pref, setPref } = useTheme();
   const langChoice = useLangChoice();
   const styles = useThemedStyles(makeStyles);
@@ -450,9 +454,17 @@ export function SettingsScreen({
   const request = useCallback(
     async (method: string, path: string, body?: unknown): Promise<unknown> => {
       if (!api) throw new Error(t('settings.notConnected'));
-      return api.transport.request<unknown>(method, path, body);
+      try {
+        return await api.transport.request<unknown>(method, path, body);
+      } catch (error) {
+        // T909 — `actor_role` is a connect-time snapshot. Any 403
+        // `admin_required` means the server disagrees (demoted): re-read
+        // `/api/info` once now and let `pairingAllowed` collapse the tab.
+        refreshActorRoleOnForbidden(error, () => void refreshActorRole());
+        throw error;
+      }
     },
-    [api],
+    [api, refreshActorRole],
   );
   const run = useCallback(async (task: () => Promise<void>) => {
     setBusy(true);

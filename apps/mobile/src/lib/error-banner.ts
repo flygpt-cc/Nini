@@ -117,6 +117,11 @@ const SERVICE_ERROR_KEYS: Record<string, { title: string; hint: string }> = {
     title: 'error.restartHelperFailed.title',
     hint: 'error.restartHelperFailed.body',
   },
+  // T972 — E2E handshake refused: the machine's pairing record is stale.
+  e2e_failed: {
+    title: 'error.e2eFailedStale.title',
+    hint: 'error.e2eFailedStale.body',
+  },
 };
 
 export interface ServiceErrorCopy {

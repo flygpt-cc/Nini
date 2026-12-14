@@ -8,6 +8,12 @@
  * legacy 6 digits still accepted). The relay's `client_token` (§22) is stored
  * next to it so a restart reconnects without asking for the code again — but the
  * code is kept too, because §17 derives the E2E key from it.
+ *
+ * T971 contract: the client cannot tell whether a stored code was a single-use
+ * code the relay already consumed when it minted a now-refused `client_token`
+ * (the route frame has no `single_use` bit, `/api/info` has none, and there is
+ * no probing endpoint). So after a 4405 we drop the whole connection record
+ * instead of persisting a code-only record that a cold start would dial.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -79,11 +85,19 @@ export async function saveConnection(config: ConnectionConfig): Promise<void> {
   }
 }
 
-/** Drop only the reconnect credential (machine restarted / token expired). */
+/**
+ * Drop the reconnect credential (machine restarted / token expired).
+ *
+ * T971: drop the **whole record**, including `code`. A code-only record left
+ * behind by a refused token would make the next cold start dial a code the
+ * client cannot prove is live (a single-use code was already spent when the
+ * relay minted that token → 4404). With the record gone, a cold start lands on
+ * the connect screen and the revoked address-book row offers a new code.
+ * In-memory sync happens in StoreProvider's `onInvalidToken` via
+ * `planAfterInvalidToken` (never `setConfig(null)` — the nav effect).
+ */
 export async function clearClientToken(): Promise<void> {
-  const config = await loadConnection();
-  if (!config || config.mode !== 'relay') return;
-  await saveConnection({ mode: 'relay', relayUrl: config.relayUrl, code: config.code });
+  await clearConnection();
 }
 
 export async function clearConnection(): Promise<void> {

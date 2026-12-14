@@ -63,7 +63,12 @@ import { sessionModelControl } from './src/sessions/engine';
 import { newSessionView } from './src/sessions/new-session';
 import { PairingSheet } from './src/components/PairingSheet';
 import { planPairingSwitch } from './src/layout/addressbook';
-import { getPairingState, removePairing, renamePairing } from './src/pairings/runtime';
+import {
+  clearRevokedPairings,
+  getPairingState,
+  removePairing,
+  renamePairing,
+} from './src/pairings/runtime';
 import { isPairingRevoked, pairingById, type Pairing } from './src/pairings/store';
 import { usePairings } from './src/pairings/usePairings';
 import { servicePortFrom } from './src/service/restart';
@@ -323,6 +328,12 @@ function Shell() {
     },
     [],
   );
+
+  /**
+   * T972 — one-tap cleanup of revoked address-book rows. Returns the real
+   * number removed; the details sheet confirms first and shows that number.
+   */
+  const clearRevokedHistory = useCallback(() => clearRevokedPairings(), []);
 
   /** Route to the connect form, prefilled for "pair again with a new code". */
   const openUpdateCode = useCallback((pairing: Pairing) => {
@@ -925,6 +936,7 @@ function Shell() {
           setDetailsFocus(null);
           setManagePairing(pairing);
         }}
+        onClearRevoked={clearRevokedHistory}
         onDisconnect={() => void disconnect()}
         canRestart={canRestart}
         restart={restart}

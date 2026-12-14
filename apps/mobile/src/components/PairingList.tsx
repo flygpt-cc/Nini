@@ -39,6 +39,11 @@ export interface PairingListProps {
   emptyHint?: string;
   onSelect(pairing: Pairing): void;
   onManage(pairing: Pairing): void;
+  /**
+   * T972 — 「一键清理失效行」. Passed only by surfaces that can confirm the
+   * action; the button renders only when at least one revoked row exists.
+   */
+  onClearRevoked?(): void;
 }
 
 export function PairingList({
@@ -49,10 +54,12 @@ export function PairingList({
   emptyHint,
   onSelect,
   onManage,
+  onClearRevoked,
 }: PairingListProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const now = Date.now();
+  const revokedCount = pairings.filter((pairing) => isPairingRevoked(pairing)).length;
 
   return (
     <View style={styles.block}>
@@ -152,6 +159,25 @@ export function PairingList({
           </Pressable>
         );
       })}
+
+      {revokedCount > 0 && onClearRevoked ? (
+        <Pressable
+          testID="pairings-clear-revoked"
+          disabled={disabled}
+          onPress={onClearRevoked}
+          accessibilityRole="button"
+          accessibilityLabel={t('mobile.addressbook.clearRevoked', { n: revokedCount })}
+          style={({ pressed }) => [
+            styles.clearRevoked,
+            disabled ? styles.rowDisabled : null,
+            pressed ? styles.pressed : null,
+          ]}
+        >
+          <Text style={styles.clearRevokedText}>
+            {t('mobile.addressbook.clearRevoked', { n: revokedCount })}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -282,6 +308,21 @@ const makeStyles = (colors: Palette) =>
     manageGlyph: {
       fontSize: 18,
       lineHeight: 20,
+    },
+    clearRevoked: {
+      minHeight: 40,
+      marginTop: 2,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      backgroundColor: colors.surface,
+    },
+    clearRevokedText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.error,
     },
     pressed: {
       opacity: 0.6,
