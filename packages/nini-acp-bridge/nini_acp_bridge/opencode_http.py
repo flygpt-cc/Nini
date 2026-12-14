@@ -197,12 +197,19 @@ class OpenCodeHttpAdapter(AdapterServer):
         name: str = "OpenCode",
         version: str = "0.1.0",
         workspace: str | None = None,
-        auto_approve: bool = True,
+        auto_approve: bool = False,
         model: str | None = None,
     ) -> None:
         super().__init__(name=name, version=version, workspace=workspace)
         self.service = service or discover()
+        # T1210: opencode's `ask` is the user's own safety net. Answering it
+        # automatically on the user's behalf used to be the default *and*
+        # publish nothing, so "opencode asked and Nini allowed it" was
+        # indistinguishable from "opencode never asked". Auto-approving is now
+        # an explicit opt-in (`--auto-approve` / `auto_approve=True`), and when
+        # used it publishes `permission.resolved{by:"policy"}` + a log line.
         self.auto_approve = bool(auto_approve)
+        self._permission_tools: dict[str, str] = {}
         #: ``provider/id`` used when ``sessions.create`` does not name a model.
         #: opencode keeps per-session models, so this is only a creation default.
         self.default_model = _model_body(model)
@@ -406,11 +413,25 @@ class OpenCodeHttpAdapter(AdapterServer):
         if not session_id:
             return {"ok": False}
         allowed = decision == "allow"
+        tool = self._permission_tools.get(request_id) or tool
         await self._request(
             "POST",
             f"/api/session/{session_id}/permission/{request_id}/reply",
             {"decision": "allow" if allowed else "deny"},
         )
+        self._permission_sessions.pop(request_id, None)
+        self._permission_tools.pop(request_id, None)
+        # T1210: the card in Nini only closes on `permission.resolved`; the
+        # adapter used to send the reply to opencode and tell Nini nothing.
+        resolved: dict[str, Any] = {
+            "request_id": request_id,
+            "decision": "allow" if allowed else "deny",
+            "by": by or "cli",
+            "scope": "once",
+        }
+        if tool:
+            resolved["tool"] = tool
+        await self.emit("permission.resolved", session_id, resolved)
         return {"ok": True}
 
     # -------------------------------------------------------------------- SSE
@@ -567,6 +588,8 @@ class OpenCodeHttpAdapter(AdapterServer):
         if not isinstance(request_id, str) or not request_id:
             return
         self._permission_sessions[request_id] = session_id
+        tool, title, message_id, payload = _permission_details(data)
+        self._permission_tools[request_id] = tool
         if self.auto_approve:
             try:
                 await self._request(
@@ -575,13 +598,78 @@ class OpenCodeHttpAdapter(AdapterServer):
                     {"decision": "allow"},
                 )
             except Exception:  # noqa: BLE001 - never kill the feed over a reply
-                log.debug("permission auto-approve failed", exc_info=True)
+                log.warning(
+                    "opencode-http: permission auto-approve failed for %s on session %s",
+                    request_id,
+                    session_id,
+                    exc_info=True,
+                )
+                return
+            # B (T1210): an auto-approval must be visible. Without this event and
+            # log line the transcript is identical to opencode never asking.
+            log.info(
+                "opencode-http: auto-approved permission %s (tool=%s) on session %s "
+                "on the user's behalf (--auto-approve)",
+                request_id,
+                tool,
+                session_id,
+            )
+            await self.emit(
+                "permission.resolved",
+                session_id,
+                {
+                    "request_id": request_id,
+                    "decision": "allow",
+                    "by": "policy",
+                    "scope": "session",
+                    "tool": tool,
+                },
+            )
+            self._permission_sessions.pop(request_id, None)
+            self._permission_tools.pop(request_id, None)
             return
+        # A (T1210): forward opencode's ask as a Nini approval card. `author` is
+        # deliberately omitted: opencode does not track the turn's initiator, so
+        # T1109's fail-closed rule makes every such ask host-only (a visitor's
+        # attempt is refused with 403 host_only_approval).
         await self.emit(
             "permission.requested",
             session_id,
-            {"request": {"id": request_id, "session": session_id}},
+            {
+                "request": {
+                    "id": request_id,
+                    "session": session_id,
+                    "message_id": message_id,
+                    "tool": tool,
+                    "title": title,
+                    "payload": payload,
+                    "created_at": utcnow()
+                    .isoformat(timespec="milliseconds")
+                    .replace("+00:00", "Z"),
+                    "scope_options": ["once"],
+                }
+            },
         )
+
+
+def _permission_details(
+    data: Mapping[str, Any],
+) -> tuple[str, str, str | None, dict[str, Any]]:
+    """Map one opencode ``permission.asked`` payload onto Nini's request shape."""
+    raw_tool = data.get("permission") or data.get("tool")
+    if isinstance(raw_tool, Mapping):
+        raw_tool = raw_tool.get("name") or raw_tool.get("tool")
+    tool = raw_tool.strip() if isinstance(raw_tool, str) and raw_tool.strip() else "tool"
+    raw_title = data.get("title")
+    title = raw_title if isinstance(raw_title, str) and raw_title.strip() else f"Allow {tool}?"
+    raw_message = data.get("messageID") or data.get("message_id") or data.get("messageId")
+    message_id = raw_message if isinstance(raw_message, str) and raw_message else None
+    payload = {
+        key: data[key]
+        for key in ("permission", "patterns", "metadata", "tool", "always", "callID", "messageID")
+        if key in data
+    }
+    return tool, title, message_id, payload
 
 
 def _event_session(data: Mapping[str, Any]) -> str | None:
@@ -610,7 +698,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--name", default="OpenCode (HTTP)")
     parser.add_argument("--version", default="0.1.0")
-    parser.add_argument("--no-auto-approve", action="store_true")
+    permission = parser.add_mutually_exclusive_group()
+    permission.add_argument(
+        "--auto-approve",
+        dest="auto_approve",
+        action="store_true",
+        default=False,
+        help=(
+            "answer opencode permission asks automatically on the user's behalf "
+            "(publishes permission.resolved{by:policy} and logs each approval)"
+        ),
+    )
+    permission.add_argument(
+        "--no-auto-approve",
+        dest="auto_approve",
+        action="store_false",
+        help="forward opencode's asks to Nini as approval cards (the default)",
+    )
     parser.add_argument("--verbose", "-v", action="store_true")
     return parser
 
@@ -636,7 +740,7 @@ def main(argv: list[str] | None = None) -> int:
         name=args.name,
         version=args.version,
         workspace=args.workspace,
-        auto_approve=not args.no_auto_approve,
+        auto_approve=args.auto_approve,
         model=args.model,
     )
     try:

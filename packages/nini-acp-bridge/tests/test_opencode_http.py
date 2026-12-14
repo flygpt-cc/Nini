@@ -8,6 +8,7 @@ depends on.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -290,3 +291,140 @@ def test_an_unusable_default_model_is_not_sent() -> None:
     adapter._request = fake_request  # type: ignore[method-assign]
     asyncio.run(adapter.create_session())
     assert "model" not in bodies[0]
+
+
+# ------------------------------------------------- permission approval (T1210)
+ASK = {
+    "id": "perm_1",
+    "sessionID": "ses_1",
+    "permission": "bash",
+    "patterns": ["rm -rf build"],
+    "messageID": "msg_1",
+    "title": "Run rm -rf build?",
+}
+
+
+def test_permission_asks_do_not_auto_approve_by_default() -> None:
+    """T1210: the shipped default must not answer opencode's `ask` for the user."""
+    from nini_acp_bridge.opencode_http import build_parser
+
+    parser = build_parser()
+    assert parser.parse_args(["--workspace", "/tmp/x"]).auto_approve is False
+    assert parser.parse_args(["--workspace", "/tmp/x", "--auto-approve"]).auto_approve is True
+    assert parser.parse_args(["--workspace", "/tmp/x", "--no-auto-approve"]).auto_approve is False
+    assert OpenCodeHttpAdapter(Service("http://x", "p")).auto_approve is False
+
+
+def test_an_ask_becomes_an_approval_card_and_resolve_forwards_the_reply() -> None:
+    """A: no silent allow; the ask is published, and the host's answer reaches opencode."""
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"))
+    calls: list[tuple[str, str, Any]] = []
+    events: list[tuple[str, str | None, Any]] = []
+
+    async def fake_request(method: str, path: str, body: Any = None) -> Any:
+        calls.append((method, path, body))
+        return {"ok": True}
+
+    async def fake_emit(type_: str, session: str | None = None, data: Any = None) -> int:
+        events.append((type_, session, data))
+        return len(events)
+
+    adapter._request = fake_request  # type: ignore[method-assign]
+    adapter.emit = fake_emit  # type: ignore[method-assign]
+
+    asyncio.run(adapter._permission("ses_1", ASK))
+
+    assert calls == []  # nothing was replied on the user's behalf
+    assert [kind for kind, _, _ in events] == ["permission.requested"]
+    _, session, data = events[0]
+    assert session == "ses_1"
+    request = data["request"]
+    assert request["id"] == "perm_1"
+    assert request["session"] == "ses_1"
+    assert request["tool"] == "bash"
+    assert request["title"] == "Run rm -rf build?"
+    assert request["message_id"] == "msg_1"
+    assert request["scope_options"] == ["once"]
+    # T1109: an adapter that cannot attribute the ask leaves `author` out, so the
+    # daemon treats it as host-only (a visitor gets 403 host_only_approval).
+    assert "author" not in request
+
+    resolved = asyncio.run(adapter.resolve_permission("perm_1", "allow", by="web"))
+    assert resolved == {"ok": True}
+    assert calls == [("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "allow"})]
+    assert [kind for kind, _, _ in events] == ["permission.requested", "permission.resolved"]
+    _, resolved_session, resolved_data = events[-1]
+    assert resolved_session == "ses_1"
+    assert resolved_data["request_id"] == "perm_1"
+    assert resolved_data["decision"] == "allow"
+    assert resolved_data["by"] == "web"
+
+
+def test_a_denied_ask_forwards_deny_and_publishes_the_decision() -> None:
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"))
+    calls: list[tuple[str, str, Any]] = []
+    events: list[tuple[str, str | None, Any]] = []
+
+    async def fake_request(method: str, path: str, body: Any = None) -> Any:
+        calls.append((method, path, body))
+        return {"ok": True}
+
+    async def fake_emit(type_: str, session: str | None = None, data: Any = None) -> int:
+        events.append((type_, session, data))
+        return len(events)
+
+    adapter._request = fake_request  # type: ignore[method-assign]
+    adapter.emit = fake_emit  # type: ignore[method-assign]
+
+    asyncio.run(adapter._permission("ses_1", ASK))
+    asyncio.run(adapter.resolve_permission("perm_1", "deny", by="cli"))
+    assert calls == [("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "deny"})]
+    assert events[-1][2]["request_id"] == "perm_1"
+    assert events[-1][2]["decision"] == "deny"
+    assert events[-1][2]["by"] == "cli"
+
+
+def test_auto_approve_still_works_but_is_visible(caplog: Any) -> None:
+    """B: auto-approve is an explicit opt-in, and it never looks like 'opencode never asked'."""
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"), auto_approve=True)
+    calls: list[tuple[str, str, Any]] = []
+    events: list[tuple[str, str | None, Any]] = []
+
+    async def fake_request(method: str, path: str, body: Any = None) -> Any:
+        calls.append((method, path, body))
+        return {"ok": True}
+
+    async def fake_emit(type_: str, session: str | None = None, data: Any = None) -> int:
+        events.append((type_, session, data))
+        return len(events)
+
+    adapter._request = fake_request  # type: ignore[method-assign]
+    adapter.emit = fake_emit  # type: ignore[method-assign]
+
+    with caplog.at_level(logging.INFO, logger="nini_opencode_http"):
+        asyncio.run(adapter._permission("ses_1", ASK))
+
+    assert calls == [("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "allow"})]
+    assert [kind for kind, _, _ in events] == ["permission.resolved"]
+    _, session, data = events[0]
+    assert session == "ses_1"
+    assert data["request_id"] == "perm_1"
+    assert data["decision"] == "allow"
+    assert data["by"] == "policy"
+    assert data["scope"] == "session"
+    assert data["tool"] == "bash"
+    assert "auto-approved" in caplog.text
+    assert "perm_1" in caplog.text
+
+
+def test_resolving_an_unknown_ask_does_not_publish_a_resolution() -> None:
+    adapter = OpenCodeHttpAdapter(Service("http://x", "p"))
+    events: list[tuple[str, str | None, Any]] = []
+
+    async def fake_emit(type_: str, session: str | None = None, data: Any = None) -> int:
+        events.append((type_, session, data))
+        return len(events)
+
+    adapter.emit = fake_emit  # type: ignore[method-assign]
+    assert asyncio.run(adapter.resolve_permission("perm_missing", "allow")) == {"ok": False}
+    assert events == []
