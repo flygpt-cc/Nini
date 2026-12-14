@@ -1373,6 +1373,15 @@ class TranscriptView(ScrollView):
         one pause measured the *previous* position on a loaded box (T1221).
         This counter is the product's observable completion signal.
         """
+        self._scroll_epoch = 0
+        """Generation of the newest scrolling intent.
+
+        Every explicit scroll (``go_top`` / ``page_up`` / wheel / a newer
+        ``scroll_end``) bumps this.  A deferred ``scroll_end`` remembers the
+        epoch it was scheduled under and skips its scroll when the epoch has
+        moved on, so a follow pin from a cold open or reflow cannot drag a
+        reader who already jumped elsewhere back to the bottom (T1283).
+        """
         # -- the block model (design 2026-12-07 §7) --------------------------
         self._model: dict[str, tblocks.Block] = {}
         """Block key → the pure model's block (rebuild by every ``_layout``)."""
@@ -2720,6 +2729,9 @@ class TranscriptView(ScrollView):
         # The only source of truth for "stick to the bottom": the offset itself.
         # (Textual does not emit a ``Scroll`` message, so a handler could never
         # have noticed a wheel tick — the view snapped back on the next delta.)
+        # A real offset change is a newer scroll intent: any deferred pin still
+        # queued from before must not override it (T1283).
+        self._scroll_epoch += 1
         if new_value >= LOAD_EARLIER_THRESHOLD:
             self._earlier_armed = True
         if self._partial:
@@ -2749,6 +2761,18 @@ class TranscriptView(ScrollView):
         self._from_bottom = int(max(0, self.max_scroll_y - self.scroll_offset.y))
         self._anchor_abs_valid = False
 
+    def scroll_to(self, *args: Any, **kwargs: Any) -> None:
+        """Record an explicit jump as a newer intent before performing it.
+
+        ``go_top`` / ``page_up`` / ``scroll_to`` (and Textual's own scroll
+        helpers, which route through here) must invalidate a deferred
+        ``scroll_end`` scheduled earlier — otherwise the queued pin runs after
+        the jump and pulls the viewport back to the bottom (T1283).
+        """
+
+        self._scroll_epoch += 1
+        super().scroll_to(*args, **kwargs)
+
     def scroll_end(self, *args: Any, on_complete: Any = None, **kwargs: Any) -> None:
         """Textual's deferred scroll, with a completion signal tests can await.
 
@@ -2758,16 +2782,42 @@ class TranscriptView(ScrollView):
         (T1221: ``go_bottom`` after open, and ``go_top`` racing a pending open
         scroll).  ``scroll_settled`` exposes the product's own "no deferred
         scroll in flight" state instead of a guess at how many pauses suffice.
+
+        The request also captures the scroll epoch at call time.  When the
+        deferred callback runs after a newer explicit scroll, the stale pin is
+        skipped — but its completion still runs, so ``scroll_settled`` always
+        converges (T1283).
         """
 
+        self._scroll_epoch += 1
+        epoch = self._scroll_epoch
         self._pending_scrolls += 1
+        immediate = bool(kwargs.pop("immediate", False))
+        settled = False
 
         def _settle() -> None:
+            nonlocal settled
+            if settled:
+                return
+            settled = True
             self._pending_scrolls -= 1
             if on_complete is not None:
                 on_complete()
 
-        super().scroll_end(*args, on_complete=_settle, **kwargs)
+        parent = super()
+
+        def _run() -> None:
+            if epoch != self._scroll_epoch:
+                # A newer explicit scroll owns the viewport now; finish this
+                # request without moving it.
+                _settle()
+                return
+            parent.scroll_end(*args, on_complete=_settle, immediate=True, **kwargs)
+
+        if immediate:
+            _run()
+        else:
+            self.call_after_refresh(_run)
 
     @property
     def scroll_settled(self) -> bool:

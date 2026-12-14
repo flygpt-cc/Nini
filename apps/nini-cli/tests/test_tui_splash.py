@@ -664,6 +664,103 @@ def test_loading_earlier_animates_a_sweep_and_stops_when_done() -> None:
     asyncio.run(run())
 
 
+def test_go_top_wins_over_a_deferred_reflow_pin() -> None:
+    """An explicit jump to the top beats a ``scroll_end`` already in flight.
+
+    Cold-open and reflow pin the view to the newest line via a deferred
+    ``scroll_end`` (``call_after_refresh``).  When the reader calls ``go_top``
+    while that pin is still queued, the jump must land immediately and the
+    stale pin must not drag the viewport back to the bottom; its completion
+    still has to settle ``scroll_settled`` (T1283).
+    """
+
+    async def run() -> None:
+        client = PagedClient(five_sessions(), {"s1": paged_history("s1", 300)})
+        app = _app(client, splash_on=False)  # type: ignore[arg-type]
+        async with app.run_test(size=(110, 34)) as pilot:
+            await app.wait_bootstrap()
+            await app.open_session("s1")
+            await app.wait_layout()
+            await app.wait_scroll()
+            transcript = app.transcript
+            transcript._earlier_armed = False
+            assert transcript.max_scroll_y > 0
+            assert transcript.scroll_offset.y == transcript.max_scroll_y
+
+            # A follow pin is queued but has not run yet.
+            transcript.scroll_end(animate=False)
+            assert transcript.scroll_settled is False
+
+            transcript.go_top()
+            # The explicit jump lands now instead of queueing behind the pin.
+            assert transcript.scroll_offset.y == 0
+
+            # Drain the deferred pin: it is stale, so it must not move the
+            # view, and it must still report completion.
+            await pilot.pause()
+            await app.wait_scroll()
+            assert transcript.scroll_offset.y == 0
+            assert transcript._follow is False
+            assert transcript.scroll_settled is True
+
+            transcript.set_earlier_state("loading")
+            app._sync_motion()
+            assert "加载更早" in transcript.visible_text(40)
+            transcript.set_earlier_state("idle")
+            app._sync_motion()
+            await pilot.pause()
+
+    asyncio.run(run())
+
+
+def test_explicit_scrolls_cancel_a_deferred_pin_and_follow_still_pins() -> None:
+    """Page up / half page up / one-line scroll all cancel a queued pin.
+
+    ``go_bottom`` still pins to the newest line and restores ``_follow`` so
+    later reflows keep sticking to the bottom (T1283).
+    """
+
+    async def run() -> None:
+        client = PagedClient(five_sessions(), {"s1": paged_history("s1", 300)})
+        app = _app(client, splash_on=False)  # type: ignore[arg-type]
+        async with app.run_test(size=(110, 34)) as pilot:
+            await app.wait_bootstrap()
+            await app.open_session("s1")
+            await app.wait_layout()
+            await app.wait_scroll()
+            transcript = app.transcript
+            transcript._earlier_armed = False
+            bottom = transcript.max_scroll_y
+            assert bottom > 10
+
+            for move in (
+                lambda: transcript.page_up(),
+                lambda: transcript.half_page_up(),
+                lambda: transcript.scroll_up(animate=False),
+            ):
+                transcript.go_bottom()
+                await app.wait_scroll()
+                assert transcript.scroll_offset.y == transcript.max_scroll_y
+
+                transcript.scroll_end(animate=False)  # queued follow pin
+                assert transcript.scroll_settled is False
+                move()
+                await pilot.pause()
+                await app.wait_scroll()
+
+                assert transcript.scroll_settled is True
+                assert transcript.scroll_offset.y < bottom
+                assert transcript._follow is False
+
+            transcript.go_bottom()
+            await app.wait_scroll()
+            assert transcript.scroll_offset.y == transcript.max_scroll_y
+            assert transcript._follow is True
+            assert transcript.scroll_settled is True
+
+    asyncio.run(run())
+
+
 def test_waiting_for_the_first_token_explains_itself_after_8s() -> None:
     async def run() -> None:
         client = FakeClient(auto_reply=False)
