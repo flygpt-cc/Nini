@@ -3918,15 +3918,15 @@ class RuntimeBase:
         then closes ``expired`` with empty answers (an answer cannot ride along
         with "no one was asked") and the event carries the same reason. Engine
         reasons (``timeout``/``aborted``/``restart``/``loop``) are refused here —
-        they belong to :meth:`expire_question` and the sweeps below.
+        they belong to :meth:`expire_question` and the sweeps below. Per T888
+        the caller-declared ``no_channel`` is the one value forwarded to the
+        model (an environment fact): §40.6 renders it ``Unanswered (no channel)``.
 
-        An unknown id raises :class:`QuestionNotFound`: ``POST
-        /api/questions/{id}`` must answer ``404 unknown_question`` (§40.4). The
-        *idempotent* per-card close is :meth:`expire_question`. The asymmetry is
-        deliberate (§40.4 「两种未知 id」): answering *names* one card, so a
-        mistyped id must fail loudly instead of reading back as ``200 resolved``
-        — the caller would wait for a wake that never comes. A sweep cannot
-        afford that, so ``expire_question`` reports ``known=False`` instead.
+        An unknown id raises :class:`QuestionNotFound` (``404 unknown_question``);
+        the idempotent per-card close :meth:`expire_question` reports
+        ``known=False`` and never raises instead. Rationale and the single
+        source of truth: ``docs/protocol/contract-v1.md`` §40.4「两种未知 id」
+        — change that section whenever this behaviour or citation changes.
         """
         row = await self.store.get_question(request_id)
         if row is None:
@@ -3970,10 +3970,12 @@ class RuntimeBase:
                     "reason": effective_reason,
                 },
             )
-            # §40.5: a client-declared `no_channel` stays a client fact — the
-            # model is handed `Unanswered` with no reason of its own, so the
-            # wake never carries `effective_reason`.
-            self.questions.resolve(request_id, normalized, by)
+            # §40.5 / T888: a client-declared `no_channel` is an environment
+            # fact, not a decision; QuestionManager.resolve forwards only the
+            # whitelisted `no_channel` (MODEL_VISIBLE_REASONS), so the tool
+            # renders `Unanswered (no channel)` while every other reason stays
+            # out of the model's tool return.
+            self.questions.resolve(request_id, normalized, by, reason=effective_reason)
         return await self.store.get_question(request_id) or row
 
     async def expire_question(

@@ -103,6 +103,16 @@ did, so a client may not claim them; they are produced by this manager or by the
 runtime's per-card sweeps. ``no_channel`` is the caller's own fact: its client
 has no channel to the user (non-tty ``nini run``, ``--yes``, CI)."""
 
+MODEL_VISIBLE_REASONS = frozenset({REASON_NO_CHANNEL})
+"""The one reason whitelisted into the model-facing tool return (T888).
+
+``no_channel`` is an *environment fact* ("nobody was reachable"), not a
+decision, so the model is allowed to see it — otherwise it cannot tell "asked
+and nobody chose" from "no one could be asked" and may keep waiting or re-ask.
+Every other reason (declined, timeout, aborted, loop, ...) stays out of the
+model-facing text: only this set is forwarded by :meth:`QuestionManager.resolve`
+and rendered as ``Unanswered (no channel)`` by :func:`format_answer_output`."""
+
 CLIENT_ANSWERERS = frozenset({"cli", "web", "mobile"})
 """Who may answer over REST/WS; ``system`` is produced internally (contract §40)."""
 
@@ -229,16 +239,27 @@ def unanswered_answers(questions: list[dict[str, Any]]) -> list[list[str]]:
     return [[] for _ in questions]
 
 
-def format_answer_output(questions: list[dict[str, Any]], answers: list[list[str]]) -> str:
+def format_answer_output(
+    questions: list[dict[str, Any]],
+    answers: list[list[str]],
+    *,
+    reason: str | None = None,
+) -> str:
     """The exact string the model reads (contract §40 §6).
 
     ``User has answered your questions: "Q1"="A1, A2", "Q2"="Unanswered".
     You can now continue with the user's answers in mind.``
+
+    ``reason`` only changes the placeholder when it is in
+    :data:`MODEL_VISIBLE_REASONS` (T888): ``no_channel`` becomes
+    ``Unanswered (no channel)``. Declined / timeout / abort / loop keep plain
+    ``Unanswered`` — never add a suffix for them.
     """
+    placeholder = f"{UNANSWERED} (no channel)" if reason in MODEL_VISIBLE_REASONS else UNANSWERED
     pairs: list[str] = []
     for index, question in enumerate(questions):
         picked = answers[index] if index < len(answers) else []
-        rendered = ", ".join(picked) if picked else UNANSWERED
+        rendered = ", ".join(picked) if picked else placeholder
         pairs.append(f'"{question.get("question", "")}"="{rendered}"')
     return (
         f"User has answered your questions: {', '.join(pairs)}. "
@@ -458,12 +479,24 @@ class QuestionManager:
                 self._pending.pop(request_id, None)
 
     # -- resolve -----------------------------------------------------------
-    def resolve(self, request_id: str, answers: Any, by: str = "cli") -> bool:
+    def resolve(
+        self,
+        request_id: str,
+        answers: Any,
+        by: str = "cli",
+        *,
+        reason: str | None = None,
+    ) -> bool:
         """Wake the waiter for *request_id*; first submission wins, idempotent.
 
         Returns whether this call delivered the answer. ``by`` must be a
         connected client (``cli|web|mobile``); ``system`` is reserved for the
         outcomes this module produces itself.
+
+        ``reason`` (T888) is forwarded to the waiter **only** when it is in
+        :data:`MODEL_VISIBLE_REASONS` — today only ``no_channel``, an
+        environment fact. Any other value is dropped to ``None`` here so a
+        decision reason can never reach the model through this path.
         """
         if by not in CLIENT_ANSWERERS:
             log.warning("ignoring question answer with invalid by=%r (%s)", by, request_id)
@@ -476,7 +509,8 @@ class QuestionManager:
         except QuestionValidationError:
             log.warning("ignoring malformed answers for %s", request_id)
             return False
-        pending.future.set_result((normalized, by, None))
+        visible = reason if reason in MODEL_VISIBLE_REASONS else None
+        pending.future.set_result((normalized, by, visible))
         return True
 
     def expire_session(self, session: str, reason: str = REASON_ABORTED) -> list[str]:
@@ -647,6 +681,7 @@ __all__ = [
     "MAX_OPTIONS",
     "MAX_QUESTIONS",
     "MAX_QUESTION_CHARS",
+    "MODEL_VISIBLE_REASONS",
     "CardClose",
     "PendingQuestion",
     "QuestionManager",

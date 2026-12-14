@@ -107,7 +107,7 @@ class QuestionTool(Tool):
         # future reason path must not make the model read `""` as an answer.
         if len(answers) < len(questions):
             answers = answers + [[] for _ in range(len(questions) - len(answers))]
-        output = format_answer_output(questions, answers)
+        output = format_answer_output(questions, answers, reason=outcome.reason)
         return ToolResult(
             ok=True,
             output=output,
