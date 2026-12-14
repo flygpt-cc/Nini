@@ -74,3 +74,8 @@ apps/mobile/screenshots/xcuitest/
 # 浏览器脚本的截图默认落系统临时目录（T864）；要在仓库里落地时用 .screenshots/，
 # 那里只是临时产物，不进库。可视基线仍是 apps/web/screenshots/（需显式刷新）。
 .screenshots/
+
+# harness 临时产物（报告按规则落 ~/aitest/reports/，不落仓库；test-report.ts /
+# eval-case.ts check 只认 <cwd>/docs/...，加 ignore 防止误提交）
+docs/test-reports/
+docs/eval-cases/

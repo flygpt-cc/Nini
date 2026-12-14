@@ -68,7 +68,8 @@ Nini 的一句话：**一台机器上的 daemon 独占全部状态，终端 / �
 - 工具调用与权限请求/决议；
 - 文件树、文件内容、diff（写入带 `expected_hash` 乐观锁）；
 - PTY 句柄（直连 `/api/pty/{id}`，中继走同一 WS 的 `pty.*` 控制帧）；
-- provider 选择、MCP 连接器进程与工具注册表。
+- provider 选择、MCP 连接器进程与工具注册表；
+- 访客名册与三档策略（`guest_users` / `guest_policy`，schema v15，契约 §43.9；存储位置见 §7）。
 
 客户端不存权威状态：CLI 不缓存会话，Web / 移动端把本地事件缓存视为可丢弃，
 桌面壳的所有业务状态仍在 service。任何端被杀掉重启，都从 service 的快照 + `since` 重放恢复。
@@ -254,9 +255,13 @@ daemon 与客户端在配对后协商一份独立的会话密钥；每条业务�
   `XXXXX-XXXXX`，输入时折叠 `I/L→1`、`O→0`。
 - relay 只拿到配对码的单向指纹，只存指纹，日志也不记录明文配对码。
 - 默认 TTL 300s（上限 3600s），默认 `single_use=false`：一个码可同时接入 CLI + Web + 手机，
-  断线客户端在码有效期内可重连；`single_use=true` 首次路由即消费。
-- 首次路由时 relay 签发 `client_token`（只存 sha256，默认 TTL 7 天），客户端用 `?ct=` 重连，
-  避免一次性码消费后把自动重连的客户端锁在外面。
+  码有效期内可再次配对；`single_use=true` 首次路由即消费。
+- 首次路由时 relay 签发 `client_token`（只存 sha256，**默认不过期**：`client_token_ttl = 0`，
+  `<= 0` 即永不过期；`NINI_RELAY_CLIENT_TOKEN_TTL` 可设上限；`machine_key` 轮换或机器被移除时
+  吊销），客户端用 `?ct=` 重连，避免一次性码消费后把自动重连的客户端锁在外面。
+- `?ct=` 的免配对只在**中继层**生效；端到端开启（默认 `NINI_E2E=required`）时每个新 channel
+  仍要过 §17 握手并对照当前活码摘要，所以码被撤销后 `?ct=` 虽被中继路由，却会被 service 以
+  `e2e_failed` 拒绝、必须重新配对（契约 §49.3 层 2；`NINI_E2E=off` 仅测试例外）。
 - `machine_key` 是 service 的长期身份（`~/.nini/machine.json`，0600），支持通过
   `/v1/machine/rotate` 轮换；relay 用 `hmac.compare_digest` 校验。
 - relay 注册表可切 `NINI_RELAY_BACKEND=redis` 共享 machine / code hash / client_token
@@ -322,10 +327,11 @@ daemon 的 home 是 `~/.nini/workspaces/<name>`。常见文件：
 | 路径 | 作用 | 备注 |
 | --- | --- | --- |
 | `token` | 直连 Bearer token | 0600；`nini token rotate` 轮换；工作区模式下在 `<workspace>/token` |
-| `nini.db` | sessions / messages / parts / events | 事件 `seq` 的来源；备份的核心 |
+| `nini.db` | sessions / messages / parts / events；访客名册与三档策略（`guest_users` / `guest_policy`，schema v15） | 事件 `seq` 的来源；备份的核心 |
 | `service-events.db` | stub runtime 的事件日志 | 仅 `NINI_RUNTIME=stub` 测试时用 |
 | `machine.json` | relay URL（仅显式配置时）、`machine_id`、`machine_key`、`enabled` | 0600；首次启动生成；默认官方中继不写入 |
-| `pairing.json` | 配对码的 sha256 摘要 | 0600；service 重启后 `?ct=` 重连用 |
+| `pairing.json` → `pairing.json.migrated.<ts>` | 配对码已进 `nini.db` 的 `guest_users.codes`（一人一行，含码摘要；摘要不出现在任何应答里） | 旧的 `pairing.json` 只在首次启动迁移时被读一次，成功后改名为 `*.migrated.<ts>` 留证（0600；不重写、不删除，可删）；损坏或读不出 JSON 对象时原样保留并告警；`NINI_E2E=off` 不迁移 |
+| `guest-policy.json` → `guest-policy.json.migrated.<ts>` | 三档策略已进 `nini.db` 的 `guest_policy` 表（`code 覆盖 > 用户模板 > default`） | 旧的 `guest-policy.json` 只在首次启动迁移时被读一次，成功后改名为 `*.migrated.<ts>` 留证（不重写、不删除，可删）；损坏或读不出 JSON 对象时按内置默认继续并原样保留；始终持久化（不受 `NINI_E2E=off` 影响） |
 | `providers.json` | 模型 provider 目录与默认模型 | 0600；机器级，workspace home 没有时会回退到根 `~/.nini/providers.json` |
 | `mcp.json` | MCP 连接器配置 | 0600；由 service 拥有，CLI/桌面只经 API 读写 |
 | `server_id` | `server.hello.server_id` | 变了客户端会认为换了机器 |
@@ -379,7 +385,7 @@ HTTP 客户端语义：
 | ADR | 主题 | 关键结论 |
 | --- | --- | --- |
 | [`0001-architecture.md`](adr/0001-architecture.md) | 总体架构 | service 是唯一状态源；协议只在 `nini-protocol`；事件按 `seq` 重放；relay 无业务状态；五端 + relay；客户端可替换 |
-| [`0002-relay-security.md`](adr/0002-relay-security.md) | relay 安全 | 端到端加密与明确威胁模型；配对码只存指纹；`client_token` 7 天；`machine_key` 可轮换 |
+| [`0002-relay-security.md`](adr/0002-relay-security.md) | relay 安全 | 端到端加密与明确威胁模型；配对码只存指纹；`client_token` 默认不过期（可设 TTL）；`machine_key` 可轮换 |
 | [`0003-desktop-cli-parity.md`](adr/0003-desktop-cli-parity.md) | 桌面 / CLI 对等 | 能力必须两端可达；桌面只做体验增强；CLI 做自动化增强；computer-use 以 MCP 工具提供；配置落 `~/.nini/*` 且两端可改 |
 
 尚未收敛的偏差（TS 类型手抄、relay 帧计数器、relay 多实例路由、mobile/web 未接
