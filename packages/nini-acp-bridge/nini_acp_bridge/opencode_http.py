@@ -464,12 +464,16 @@ class OpenCodeHttpAdapter(AdapterServer):
             return {"ok": False}
         allowed = decision == "allow"
         tool = self._permission_tools.get(request_id) or tool
+        reply = _permission_reply_value(decision, scope)
+        # Nini advertises only `once` in `scope_options`, but the contract (§23)
+        # still lets a caller ask for `session`; that maps to opencode's `always`.
+        effective_scope = "session" if allowed and scope == "session" else "once"
         self._remember_local_reply(request_id)
         try:
             await self._request(
                 "POST",
                 f"/api/session/{session_id}/permission/{request_id}/reply",
-                {"decision": "allow" if allowed else "deny"},
+                {"decision": reply},
             )
         except RuntimeError as exc:
             if not _permission_not_found(exc):
@@ -500,7 +504,7 @@ class OpenCodeHttpAdapter(AdapterServer):
             "request_id": request_id,
             "decision": "allow" if allowed else "deny",
             "by": by or "cli",
-            "scope": "once",
+            "scope": effective_scope,
         }
         if tool:
             resolved["tool"] = tool
@@ -737,7 +741,7 @@ class OpenCodeHttpAdapter(AdapterServer):
                 await self._request(
                     "POST",
                     f"/api/session/{session_id}/permission/{request_id}/reply",
-                    {"decision": "allow"},
+                    {"decision": _permission_reply_value("allow", "session")},
                 )
             except Exception:  # noqa: BLE001 - never kill the feed over a reply
                 self._locally_replied.discard(request_id)
@@ -869,21 +873,77 @@ _OPENCODE_REPLY_DECISIONS: dict[str, str] = {
 }
 
 
+#: T1240: Nini's ``decision`` + ``scope`` → opencode's ``Permission.Reply``
+#: (opencode 2.4.5 ``components.schemas["Permission.Reply"]`` is
+#: ``once|always|reject``; ``allow``/``deny`` are rejected with HTTP 400
+#: ``InvalidRequestError: Expected Permission.Reply``). Contract §23's
+#: ``session`` scope maps onto opencode's ``always``; ``once`` and ``turn``
+#: both map onto ``once`` (opencode has no turn-scoped reply). Any deny —
+#: whatever scope Nini sent — is ``reject``.
+def _permission_reply_value(decision: str, scope: str = "once") -> str:
+    if decision != "allow":
+        return "reject"
+    return "always" if scope == "session" else "once"
+
+
 def _permission_details(
     data: Mapping[str, Any],
 ) -> tuple[str, str, str | None, dict[str, Any]]:
-    """Map one opencode ``permission.asked`` payload onto Nini's request shape."""
-    raw_tool = data.get("permission") or data.get("tool")
+    """Map one opencode ``permission.asked`` payload onto Nini's request shape.
+
+    Two shapes are accepted. The live one (opencode 2.4.5
+    ``components.schemas["permission.asked"]``) is
+    ``{id, sessionID, action, resources, save?, metadata?, source?, message?}``;
+    the pre-T1225 fixture shape was
+    ``{permission, patterns, messageID, title}``. The live ``action`` is the
+    tool and its ``resources`` describe what the tool wants to touch; a
+    ``source.messageID`` names the asking assistant message.
+    """
+    raw_tool = data.get("action") or data.get("permission") or data.get("tool")
     if isinstance(raw_tool, Mapping):
         raw_tool = raw_tool.get("name") or raw_tool.get("tool")
     tool = raw_tool.strip() if isinstance(raw_tool, str) and raw_tool.strip() else "tool"
+    raw_resources = data.get("resources")
+    if raw_resources is None:
+        raw_resources = data.get("patterns")
+    resources = (
+        [str(item) for item in raw_resources if isinstance(item, (str, int, float))]
+        if isinstance(raw_resources, list)
+        else []
+    )
     raw_title = data.get("title")
-    title = raw_title if isinstance(raw_title, str) and raw_title.strip() else f"Allow {tool}?"
-    raw_message = data.get("messageID") or data.get("message_id") or data.get("messageId")
+    if isinstance(raw_title, str) and raw_title.strip():
+        title = raw_title
+    elif isinstance(data.get("message"), str) and data["message"].strip():
+        title = data["message"].strip()
+    elif resources:
+        title = f"Allow {tool}: {', '.join(resources)}?"
+    else:
+        title = f"Allow {tool}?"
+    source = data.get("source")
+    raw_message = (
+        data.get("messageID")
+        or data.get("message_id")
+        or data.get("messageId")
+        or (source.get("messageID") if isinstance(source, Mapping) else None)
+    )
     message_id = raw_message if isinstance(raw_message, str) and raw_message else None
     payload = {
         key: data[key]
-        for key in ("permission", "patterns", "metadata", "tool", "always", "callID", "messageID")
+        for key in (
+            "permission",
+            "patterns",
+            "metadata",
+            "tool",
+            "always",
+            "callID",
+            "messageID",
+            "action",
+            "resources",
+            "save",
+            "source",
+            "message",
+        )
         if key in data
     }
     return tool, title, message_id, payload

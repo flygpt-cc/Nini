@@ -8,6 +8,7 @@ depends on.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -351,7 +352,9 @@ def test_an_ask_becomes_an_approval_card_and_resolve_forwards_the_reply() -> Non
 
     resolved = asyncio.run(adapter.resolve_permission("perm_1", "allow", by="web"))
     assert resolved == {"ok": True}
-    assert calls == [("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "allow"})]
+    # T1240: opencode 2.4.5 `Permission.Reply` is `once|always|reject`; `allow`
+    # is rejected with HTTP 400 `InvalidRequestError: Expected Permission.Reply`.
+    assert calls == [("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "once"})]
     assert [kind for kind, _, _ in events] == ["permission.requested", "permission.resolved"]
     _, resolved_session, resolved_data = events[-1]
     assert resolved_session == "ses_1"
@@ -378,7 +381,7 @@ def test_a_denied_ask_forwards_deny_and_publishes_the_decision() -> None:
 
     asyncio.run(adapter._permission("ses_1", ASK))
     asyncio.run(adapter.resolve_permission("perm_1", "deny", by="cli"))
-    assert calls == [("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "deny"})]
+    assert calls == [("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "reject"})]
     assert events[-1][2]["request_id"] == "perm_1"
     assert events[-1][2]["decision"] == "deny"
     assert events[-1][2]["by"] == "cli"
@@ -404,7 +407,7 @@ def test_auto_approve_still_works_but_is_visible(caplog: Any) -> None:
     with caplog.at_level(logging.INFO, logger="nini_opencode_http"):
         asyncio.run(adapter._permission("ses_1", ASK))
 
-    assert calls == [("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "allow"})]
+    assert calls == [("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "always"})]
     assert [kind for kind, _, _ in events] == ["permission.resolved"]
     _, session, data = events[0]
     assert session == "ses_1"
@@ -718,7 +721,7 @@ def test_nini_resolving_a_request_opencode_already_dropped_is_idempotent(monkeyp
     assert result["ok"] is True
     assert result["resolved"] is True and result["noop"] is True
     assert stub.calls == [
-        ("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "allow"})
+        ("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "once"})
     ]
     assert stub.events == []  # we do not invent a decision the TUI may not have made
     assert "perm_1" not in stub.adapter._permission_sessions
@@ -747,7 +750,7 @@ def test_an_unknown_sse_event_does_not_disturb_a_pending_ask(monkeypatch: Any) -
     )
     assert asyncio.run(stub.adapter.resolve_permission("perm_1", "allow", by="web")) == {"ok": True}
     assert stub.calls == [
-        ("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "allow"})
+        ("POST", "/api/session/ses_1/permission/perm_1/reply", {"decision": "once"})
     ]
 
 
@@ -759,3 +762,136 @@ def test_a_duplicate_permission_replied_event_emits_only_once(monkeypatch: Any) 
     asyncio.run(stub.adapter.on_event(_permission_replied("perm_1", "once")))
     assert count == 1
     assert len([e for e in stub.events if e[0] == "permission.resolved"]) == 1
+
+
+# ----------------------------------- reply vocabulary + live ask shape (T1240)
+#: One real `permission.asked` payload from opencode 2.4.5 `/openapi.json`
+#: (`components.schemas["permission.asked"].properties.data`).
+LIVE_ASK = {
+    "id": "per_live_1",
+    "sessionID": "ses_1",
+    "action": "bash",
+    "resources": ["rm -rf build"],
+    "save": ["bash"],
+    "metadata": {"cwd": "/tmp/project"},
+    "source": {"type": "tool", "messageID": "msg_live", "id": "call_live"},
+    "message": "Run rm -rf build?",
+}
+
+
+def test_permission_details_reads_the_live_asked_shape() -> None:
+    from nini_acp_bridge.opencode_http import _permission_details
+
+    tool, title, message_id, payload = _permission_details(LIVE_ASK)
+    assert tool == "bash"
+    assert title == "Run rm -rf build?"
+    assert message_id == "msg_live"
+    assert payload["action"] == "bash"
+    assert payload["resources"] == ["rm -rf build"]
+    assert payload["source"] == LIVE_ASK["source"]
+
+
+def test_permission_details_derives_a_title_when_the_live_ask_has_no_message() -> None:
+    from nini_acp_bridge.opencode_http import _permission_details
+
+    ask = {key: value for key, value in LIVE_ASK.items() if key != "message"}
+    tool, title, message_id, payload = _permission_details(ask)
+    assert tool == "bash"
+    assert title == "Allow bash: rm -rf build?"
+    assert title != "Allow tool?"
+    assert message_id == "msg_live"
+    assert payload["resources"] == ["rm -rf build"]
+
+
+def test_permission_details_still_reads_the_legacy_ask_shape() -> None:
+    from nini_acp_bridge.opencode_http import _permission_details
+
+    tool, title, message_id, payload = _permission_details(ASK)
+    assert (tool, title, message_id) == ("bash", "Run rm -rf build?", "msg_1")
+    assert payload == {
+        "permission": "bash",
+        "patterns": ["rm -rf build"],
+        "messageID": "msg_1",
+    }
+
+
+def test_a_live_shape_ask_is_forwarded_without_the_tool_placeholder(monkeypatch: Any) -> None:
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", LIVE_ASK))
+    request = _asks(stub)[0]
+    assert request["id"] == "per_live_1"
+    assert request["tool"] == "bash"
+    assert request["title"] == "Run rm -rf build?"
+    assert request["message_id"] == "msg_live"
+    assert request["payload"]["action"] == "bash"
+    assert request["payload"]["resources"] == ["rm -rf build"]
+
+
+def test_resolve_posts_a_reply_the_opencode_schema_accepts(monkeypatch: Any) -> None:
+    """T1240: live opencode 2.4.5 rejects `allow`/`deny` with HTTP 400.
+
+    The handler below mirrors the service: only `Permission.Reply`
+    (``once|always|reject``) is accepted; anything else answers
+    `400 InvalidRequestError: Expected Permission.Reply`, exactly as the live
+    probe did. Nini's allow-once now goes through and gets 200.
+    """
+    stub = _stub(monkeypatch)
+    seen: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        seen.append(body)
+        if body.get("decision") not in ("once", "always", "reject"):
+            return httpx.Response(
+                400,
+                json={
+                    "_tag": "InvalidRequestError",
+                    "message": 'Expected Permission.Reply\n  at ["decision"]',
+                    "kind": "Payload",
+                },
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    stub.adapter._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://x",
+        headers={"authorization": "Basic eA=="},
+    )
+    del stub.adapter._request  # the stub shadows it; use the real HTTP path here
+
+    async def scenario() -> None:
+        await stub.adapter._permission("ses_1", LIVE_ASK)
+        result = await stub.adapter.resolve_permission("per_live_1", "allow", by="web")
+        assert result == {"ok": True}
+        if stub.adapter._client is not None:
+            await stub.adapter._client.aclose()
+
+    asyncio.run(scenario())
+    assert seen == [{"decision": "once"}]
+
+
+def test_allow_with_session_scope_maps_to_always_and_keeps_the_scope(monkeypatch: Any) -> None:
+    """Contract §23 `session` is opencode's `always`; the event echoes it."""
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", LIVE_ASK))
+    assert asyncio.run(
+        stub.adapter.resolve_permission("per_live_1", "allow", scope="session", by="web")
+    ) == {"ok": True}
+    assert ("POST", "/api/session/ses_1/permission/per_live_1/reply", {"decision": "always"}) in (
+        stub.calls
+    )
+    resolved = stub.events[-1][2]
+    assert resolved["decision"] == "allow" and resolved["scope"] == "session"
+
+
+def test_a_denied_ask_is_reject_whatever_scope_was_asked(monkeypatch: Any) -> None:
+    stub = _stub(monkeypatch)
+    asyncio.run(stub.adapter._permission("ses_1", LIVE_ASK))
+    assert asyncio.run(
+        stub.adapter.resolve_permission("per_live_1", "deny", scope="session", by="web")
+    ) == {"ok": True}
+    assert ("POST", "/api/session/ses_1/permission/per_live_1/reply", {"decision": "reject"}) in (
+        stub.calls
+    )
+    resolved = stub.events[-1][2]
+    assert resolved["decision"] == "deny" and resolved["scope"] == "once"
