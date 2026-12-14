@@ -1,6 +1,6 @@
 # FAQ
 
-16 个真实问题。每条答案都能在仓库代码或文档里找到依据；括号里给的是路径，不是猜测。
+17 个真实问题。每条答案都能在仓库代码或文档里找到依据；括号里给的是路径，不是猜测。
 
 ---
 
@@ -344,3 +344,45 @@ wheel 列表（48.0.1 含 `macosx_10_9_universal2`，51.0.1 只有 `macosx_11_0_
 安全问题不要开公开 Issue，按 [`SECURITY.md`](../SECURITY.md) 发 `security@flygpt.cc`。
 
 依据：`CONTRIBUTING.md`；`docs/adr/0001-architecture.md` 决策 2；`README.md`「已知限制」。
+
+---
+
+## 17. 用 install-cli.sh 装过之后，再跑 `uv tool install nini` 报 `Executable already exists: nini` 怎么办？
+
+报错原文：
+
+```text
+error: Executable already exists: nini (use `--force` to overwrite)
+```
+
+**原因**：两条安装渠道互斥，`~/.local/bin/nini` 只能归一个安装器所有。本机已有
+`scripts/install-cli.sh` 建的软链（指向 `~/.nini/cli/bin/nini`），而 uv 不会覆盖不是自己
+管理的可执行文件——不是包坏了，也不是安装损坏。
+
+两条渠道混用的表现不同：
+
+- `uv tool install nini` 拒绝并退出 2，报上面的错误，软链不动（`Executable already exists: nini`
+  是 uv 的报错，pipx 不会报这句）；
+- `pipx install nini` 退出码 0，只打印警告 `⚠️ File exists at ~/.local/bin/nini and points to ... pipx leaves it in place instead of linking it to ...` 并保留现有软链，PATH 上的 `nini`
+  仍是旧渠道（`pipx list` 显示 `nini (symlink missing or pointing to unexpected location)`）。
+
+反过来，`install-cli.sh` 也拒绝覆盖 `uv tool` / `pipx` 的 shim 并以退出码 1 报错。
+
+选一条渠道并留在上面：
+
+- **继续用安装器渠道**：升级就是重跑 `scripts/install-cli.sh`（这条渠道没有
+  `uv tool upgrade nini`，不要混用 uv）。
+- **改走 uv / PyPI 渠道**：`uv tool install --force nini`，或先删软链再装：
+  `rm ~/.local/bin/nini && uv tool install nini`。
+- **从 uv 渠道切回安装器**：先 `uv tool uninstall nini`（它会删掉 `~/.local/bin/nini`），
+  再重跑 `scripts/install-cli.sh`。
+- **改走 pipx 渠道**：`pipx install --force nini`（会替换 `~/.local/bin/nini` 为 pipx 的
+  软链），或先删软链再 `pipx reinstall nini`。已有别的渠道占用软链时，光跑
+  `pipx install nini` 不够。
+- **从 pipx 渠道切回安装器**：先 `pipx uninstall nini`（它只删 pipx 自己拥有的软链，外来的
+  不动），再重跑 `scripts/install-cli.sh`。
+- **想两边都留**：用 `--prefix <other-dir>` 把安装器装到别的目录。
+
+依据：`README.md`「Install channels are mutually exclusive」；`README.zh-CN.md`
+「两条安装渠道互斥」；`docs/PUBLISH.md` §7/§8；`docs/RELEASE.md`「排障」；
+`scripts/install-cli.sh`（`ensure_prefix_linkable` / `prefix_link_is_ours`）。
