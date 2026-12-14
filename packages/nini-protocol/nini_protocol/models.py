@@ -224,8 +224,14 @@ server-side deciders.
 * ``policy`` — an approval served from the scope table (§23), i.e. a decision the
   user already made once in this turn/session; never attributed to a client.
 """
-PermissionReason = Literal["timeout", "client_lost", "policy"]
-"""Optional ``permission.resolved.reason`` (contract §21)."""
+PermissionReason = Literal["timeout", "client_lost", "policy", "no_approval_channel", "restart"]
+"""Optional ``permission.resolved.reason`` (contract §21).
+
+Every value is emitted by the daemon: ``timeout`` / ``client_lost`` / ``policy``
+are the three original server-side reasons, ``no_approval_channel`` is the
+immediate deny for a headless (subagent) session with no client to answer
+(``nini_core.permission.UNATTENDED_REASON``), and ``restart`` is the boot sweep
+closing a row left ``pending`` by a killed daemon (T928)."""
 COMPACT_SKIP_REASON = Literal["too_small", "disabled", "already_running", "failed"]
 """``context.compact_skipped.reason`` (T808) — a closed, structured set."""
 
