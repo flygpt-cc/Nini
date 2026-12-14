@@ -31,7 +31,8 @@ on a quieter machine).
 | --- | --- | --- | --- |
 | cold | `uv run pytest -q` (fresh `.venv`, no `__pycache__`, no `.pytest_cache`) | **13:25** (pytest 805.7 s) | `1 failed, 4597 passed, 1 skipped` — the failure is a load-sensitive sleep, see below |
 | hot | `uv run pytest -q` (immediately again) | **13:45** (pytest 825.2 s) | `4598 passed, 1 skipped` — green |
-| via the gate | `scripts/gate.sh --full` | **12:57** (pytest 772.7 s) | `4598 passed, 1 skipped` — recorded in `last-full-green` |
+| via the gate, clean tree | `scripts/gate.sh --full` | **12:00** (pytest 715.7 s) | `4598 passed, 1 skipped` — recorded in `last-full-green` (`dirty=no`) |
+| via the gate, dirty tree | `scripts/gate.sh --full` | 12:57 (pytest 772.7 s) | green, recorded with `dirty=yes` and a warning |
 | fast gate, no package touched | `scripts/gate.sh --fast` | **3 s** | schema + ruff only |
 | fast gate, `packages/nini-core` touched | `scripts/gate.sh --fast` | **1:36** (pytest 93.7 s, 1039 tests) | pass |
 | one package alone | `uv run pytest -q apps/nini-service` | **4:29** (1380 tests) | pass |
@@ -160,7 +161,7 @@ against the worktree root, so every worktree uses its own `.githooks/`.
   .github/workflows/ci.yml` → nothing). Until it lands there, this hook is the only
   automated enforcement of T1109's lesson, and a hook is only installed on a
   machine where someone ran `--install`.
-* **13:45 is the floor until the suite runs in parallel.** `pytest-xdist` is not
+* **12–14 minutes is the floor until the suite runs in parallel.** `pytest-xdist` is not
   in the `dev` dependency group, so the full run is serial; 62 % of it is sleeping,
   so `-n auto` is the one change with a large payoff (see T1134's card for the
   10-minute claim; this run was 13:45 under load).
