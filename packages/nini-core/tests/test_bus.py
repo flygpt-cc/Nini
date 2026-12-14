@@ -634,6 +634,41 @@ class _GatedReplayStore(SqliteStore):
         return await super().max_seq()
 
 
+class _OwnerTrackingLock(asyncio.Lock):
+    """The publish lock, remembering **who** holds it — ``asyncio.Lock`` keeps that private.
+
+    The property under test is a lock *relation* ("the replay must not own the
+    lock a live publish needs"), not a duration, so the test needs the holder.
+    Swapping the bus's lock for this subclass makes the holder observable
+    without touching production code.
+
+    Wall clocks are deliberately **not** the judge here. An earlier version of
+    `test_replay_of_5000_events_does_not_block_a_publish` asserted
+    ``publish_ms < replay_ms / 2``; on the 2-core CI runner the mid-replay
+    *commit* alone took 104.6 ms of a 125.8 ms replay (83%), with the lock
+    discipline perfectly intact — a commit's latency scales with the disk, while
+    the replay's duration is mostly the test's own fixed ``sleep`` (T1165).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.owner: asyncio.Task | None = None
+
+    async def acquire(self) -> bool:
+        granted = await super().acquire()
+        if granted:
+            self.owner = asyncio.current_task()
+        return granted
+
+    def release(self) -> None:
+        self.owner = None
+        super().release()
+
+    @staticmethod
+    def name_of(task: asyncio.Task | None) -> str:
+        return "nobody" if task is None else task.get_name()
+
+
 class _DelayedReplayStore(SqliteStore):
     """``SqliteStore`` that adds one pure-asyncio delay to the first replay read."""
 
@@ -689,11 +724,21 @@ async def test_publishes_during_a_replay_are_neither_gapped_nor_duplicated(tmp_p
 
 
 async def test_replay_of_5000_events_does_not_block_a_publish(tmp_path):
-    """A publish issued mid-replay finishes in well under half the replay time.
+    """The replay never owns the lock a live publish has to take.
 
     Under the old opener both took the same lock, so the publish queued behind
     the whole read (the 26 ms stall the benchmark measures). The delay stands in
     for a slow backlog read, so the test measures lock discipline, not sqlite.
+
+    The judgement is the lock *relation*, sampled from the lock itself: while the
+    replay sits in its artificial read delay (50 ms of pure asyncio sleep — no
+    I/O, no lock held by a correct opener), the **opener must not own the lock**.
+    A fact about who holds what cannot be turned red by a slow disk. This
+    replaces an earlier ``publish_ms < replay_ms / 2`` assertion, which went red
+    in CI with the lock discipline intact: the mid-replay *commit* alone cost
+    104.6 ms of a 125.8 ms replay on the 2-core runner (T1165), because commit
+    latency scales with the disk while the replay's own duration is dominated by
+    the test's fixed delay.
     """
     delay = 0.05
     store = _DelayedReplayStore(tmp_path / "events.db", delay=delay)
@@ -701,6 +746,8 @@ async def test_replay_of_5000_events_does_not_block_a_publish(tmp_path):
     # Same cap as the benchmark: the heartbeat below publishes from the first
     # scheduling tick, so the backlog must stay comfortably under the limit.
     bus = EventBus(store, replay_limit=12_000)
+    lock = _OwnerTrackingLock()
+    bus._lock = lock
     await bus.start()
     for i in range(5000):
         await bus.publish("filler", None, {"i": i})
@@ -714,10 +761,26 @@ async def test_replay_of_5000_events_does_not_block_a_publish(tmp_path):
             ticks.append(await bus.publish("heartbeat", None, {}))
             await asyncio.sleep(0.005)
 
-    beat = asyncio.create_task(heartbeat())
+    beat = asyncio.create_task(heartbeat(), name="heartbeat")
     started = asyncio.get_running_loop().time()
-    opening = asyncio.create_task(bus.open_stream(0))
+    opening = asyncio.create_task(bus.open_stream(0), name="opener")
     await asyncio.wait_for(store.replay_entered.wait(), 10.0)
+
+    # The replay is now inside its 50 ms read delay: reading rows needs no lock,
+    # so nothing but a wrong opener can own the publish lock here. Sample it
+    # repeatedly — a single lucky instant must not decide — and stop at 60% of
+    # the delay so a loaded loop cannot overshoot into the tail (phase 3
+    # legitimately holds the lock, which would look like a failure).
+    owners_during_replay: list[str] = []
+    window_start = asyncio.get_running_loop().time()
+    while True:
+        # Check the window *before* sampling: a descheduled loop may wake up late,
+        # and a sample taken after the delay belongs to phase 3, not to the replay.
+        elapsed_ms = (asyncio.get_running_loop().time() - window_start) * 1000
+        if elapsed_ms >= delay * 600:
+            break
+        owners_during_replay.append(_OwnerTrackingLock.name_of(lock.owner))
+        await asyncio.sleep(0.004)
 
     publish_started = asyncio.get_running_loop().time()
     seq = await bus.publish("live", None, {"during": "replay"})
@@ -728,26 +791,31 @@ async def test_replay_of_5000_events_does_not_block_a_publish(tmp_path):
     stop.set()
     await beat
 
-    assert publish_ms < replay_ms / 2, (
-        f"publish waited {publish_ms:.1f} ms of a {replay_ms:.1f} ms replay"
-    )
-    assert replay_ms >= delay * 1000, "the replay really was slow (test is not vacuous)"
-    assert len(ticks) >= 2, "the heartbeat publisher kept running during the replay"
-    replayed = seqs(events)
-    assert replayed == list(range(1, len(replayed) + 1)), "replay is contiguous from 1"
-    assert len(replayed) >= 5000
-    base = len(replayed)
-    assert seq > base, "the timed publish landed after the replay watermark"
-    # EVERY event published mid-replay (heartbeats included) is the tail: the
-    # stream picks up right after the watermark and delivers each exactly once.
-    expected_tail = list(range(base + 1, bus.latest_seq + 1))
-    tail = [
-        event_seq(await asyncio.wait_for(subscription.__anext__(), 10.0)) for _ in expected_tail
-    ]
-    assert tail == expected_tail
-    assert tail.count(seq) == 1
-    await subscription.aclose()
-    await store.close()
+    try:
+        assert "opener" not in owners_during_replay, (
+            "the replay held the publish lock while it was reading: "
+            f"owners seen = {owners_during_replay} "
+            f"(publish waited {publish_ms:.1f} ms of a {replay_ms:.1f} ms replay)"
+        )
+        assert len(owners_during_replay) >= 2, "the replay was sampled while it read"
+        assert replay_ms >= delay * 1000, "the replay really was slow (test is not vacuous)"
+        assert len(ticks) >= 2, "the heartbeat publisher kept running during the replay"
+        replayed = seqs(events)
+        assert replayed == list(range(1, len(replayed) + 1)), "replay is contiguous from 1"
+        assert len(replayed) >= 5000
+        base = len(replayed)
+        assert seq > base, "the timed publish landed after the replay watermark"
+        # EVERY event published mid-replay (heartbeats included) is the tail: the
+        # stream picks up right after the watermark and delivers each exactly once.
+        expected_tail = list(range(base + 1, bus.latest_seq + 1))
+        tail = [
+            event_seq(await asyncio.wait_for(subscription.__anext__(), 10.0)) for _ in expected_tail
+        ]
+        assert tail == expected_tail
+        assert tail.count(seq) == 1
+    finally:
+        await subscription.aclose()
+        await store.close()
 
 
 async def test_open_stream_still_resyncs_when_the_backlog_exceeds_the_limit(tmp_path):
