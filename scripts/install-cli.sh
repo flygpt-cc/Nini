@@ -19,6 +19,16 @@
 #
 # To switch back: uv tool uninstall nini, then re-run this script.
 #
+# pipx behaves differently: `pipx install nini` exits 0 but warns
+# `File exists at $PREFIX/nini and points to ... pipx leaves it in place` and
+# keeps this installer's symlink, so `nini` on PATH does not change. To
+# actually switch to pipx:
+#
+#   pipx install --force nini         # replaces $PREFIX/nini with pipx's link
+#
+# To switch back: pipx uninstall nini (it removes only its own link), then
+# re-run this script.
+#
 # --from-url downloads `<base>/latest.json` (or `<base>/dl/<version>/latest.json`),
 # fetches `bundles.universal.url`, verifies its sha256 and installs the wheels
 # with `uv`. A checksum mismatch is fatal: the installer never falls back to an
@@ -111,8 +121,9 @@ PY
 
 # Never replace a `nini` another channel owns: `ln -sf` silently overwrites a
 # regular file or a symlink (uv tool / pipx / hand-drop), and the other channel
-# then fails back with "Executable already exists: nini". Fail early, before
-# building, and leave whatever is there untouched.
+# then fails back with "Executable already exists: nini" (uv) or warns and
+# leaves the link in place (pipx, exit 0). Fail early, before building, and
+# leave whatever is there untouched.
 ensure_prefix_linkable() {
   if [[ ! -e "$PREFIX/nini" && ! -L "$PREFIX/nini" ]]; then
     return 0
@@ -128,7 +139,7 @@ ensure_prefix_linkable() {
        refusing to overwrite another install. Pick one channel and stay on it:
          this installer:      rm $PREFIX/nini   then re-run install-cli.sh
          uv tool channel:     uv tool uninstall nini; uv tool install nini
-         pipx channel:        pipx uninstall nini (or rm the file)
+         pipx channel:        pipx uninstall nini; pipx install --force nini
          install elsewhere:   re-run with --prefix <other-dir>"
 }
 
@@ -363,7 +374,7 @@ link_prefix() {
   ln -sf "$VENV_DIR/bin/nini" "$PREFIX/nini"
   say "linked: $PREFIX/nini -> $VENV_DIR/bin/nini"
   say "note: $PREFIX/nini is owned by this installer. Upgrade by re-running install-cli.sh."
-  say "note: to switch channels run 'uv tool install --force nini' — plain 'uv tool install nini' fails with 'Executable already exists: nini'."
+  say "note: to switch channels run 'uv tool install --force nini' or 'pipx install --force nini' — without --force, uv tool install fails with 'Executable already exists: nini' and pipx install exits 0 but leaves this symlink in place."
 }
 
 write_metadata() { # $1=version $2=source json fragment path

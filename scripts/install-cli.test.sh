@@ -76,6 +76,11 @@ if printf '%s' "$out" | grep -q 'uv tool install'; then
 else
   fail "refusal gives no uv tool install guidance"
 fi
+if printf '%s' "$out" | grep -q 'pipx install --force'; then
+  ok "refusal names the pipx channel and its --force switch"
+else
+  fail "refusal gives no pipx install --force guidance"
+fi
 
 # --- 2. a foreign symlink (e.g. uv tool / pipx) is never overwritten --------
 h2="$tmp/h2"; p2="$tmp/p2"; v2="$tmp/v2"
@@ -105,6 +110,11 @@ if printf '%s' "$out" | grep -q 'uv tool install'; then
 else
   fail "success printout has no uv tool install hint"
 fi
+if printf '%s' "$out" | grep -q 'pipx install --force'; then
+  ok "success prints the pipx channel hint"
+else
+  fail "success printout has no pipx install --force hint"
+fi
 if printf '%s' "$out" | grep -q 'Upgrade by re-running'; then
   ok "success states how to upgrade"
 else
@@ -127,6 +137,11 @@ if [[ $rc -eq 0 ]] && printf '%s' "$out" | grep -q 'uv tool install'; then
   ok "--help documents the uv tool channel"
 else
   fail "--help missing uv tool channel guidance (rc=$rc)"
+fi
+if [[ $rc -eq 0 ]] && printf '%s' "$out" | grep -q 'pipx install --force'; then
+  ok "--help documents the pipx channel"
+else
+  fail "--help missing pipx channel guidance (rc=$rc)"
 fi
 
 if [[ $FAILED -eq 0 ]]; then
