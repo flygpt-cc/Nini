@@ -12,6 +12,7 @@ Covers the four things the flat list got wrong (user report: “会话不是时�
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -691,30 +692,59 @@ async def test_opening_a_cold_session_keeps_the_pump_responsive() -> None:
     → ``_flush_next_callbacks`` → ``await invoke(...)``).  If that callback
     awaited the snapshot, every key, click and repaint would stall until the
     page landed — ``docs/TUI.md`` forbids exactly that ("HTTP 在事件循环的
-    worker 里 await，点击处理本身没有同步重活").  So: pick a cold session whose
-    snapshot is slow, then type — the character must be handled **while** the
-    page is still in flight.
+    worker 里 await，点击处理本身没有同步重活").
+
+    This test used to prove it by pausing and asserting the page had *not*
+    landed yet, with ``snapshot_delay = 0.6`` as the only margin (T1204).
+    ``Pilot.pause`` drains the pump (``_wait_for_screen``, no upper wall-clock
+    bound) and then waits one idle slice; on a loaded runner that drains in
+    well over 0.6 s, the page lands, and the assertion fails on **correct**
+    code.  So "not yet" is now a state this test owns: the fake client's
+    ``snapshot_gate`` parks the fetch until we release it, and what we assert
+    about the pump is product state — a ``session`` worker exists and has not
+    finished — not how long a pause happened to take.
     """
 
     client = PagedSessions(total=5)
-    client.snapshot_delay = 0.6
+    # The latch, not a delay: the fetch cannot land before ``gate.set()``.
+    client.snapshot_gate = asyncio.Event()
     async with tui(client, open_first=False) as (app, pilot):
         screen = await open_picker(app, pilot)
+        pump_task: list[asyncio.Task[Any] | None] = []
+        app.call_later(lambda: pump_task.append(asyncio.current_task()))
+        await pilot.pause()
         screen.select("ses_001")
         await pilot.pause()
 
-        # The dialog is already gone (the callback only scheduled a worker) and
-        # the transcript has not landed: the pump is the only thing that runs.
+        # The dialog is already gone and the callback only *dispatched* work:
+        # one session worker is in flight when the pump has drained, and the
+        # pick has already moved the "opening" state in front of the request.
         assert app.screen is not screen
+        in_flight = [
+            worker for worker in app.workers if worker.name == "session" and not worker.is_finished
+        ]
+        assert len(in_flight) == 1, [worker.name for worker in app.workers]
+        assert app.opening_session == "ses_001"
+        # The fetch was entered from a task that is not the message pump — the
+        # product behaviour docs/TUI.md pins, observed by task identity instead
+        # of by timing: an awaited-on-the-pump callback would be the pump task.
+        assert pump_task and pump_task[0] is not None
+        assert client.snapshot_task is not None and client.snapshot_task is not pump_task[0]
+        # The page is parked on the gate → the transcript cannot be there.
         assert not app.store.has_transcript("ses_001")
-        # Closing a modal hands the keyboard back (`finish` → call_after_refresh),
-        # exactly like a real pick.
-        assert app.prompt.has_focus
 
+        # Closing a modal hands the keyboard back (`finish` → call_after_refresh),
+        # exactly like a real pick: the key is handled while the fetch is parked.
+        assert app.prompt.has_focus
         await pilot.press("x")
         assert "x" in app.prompt.text
         assert not app.store.has_transcript("ses_001")
 
-        await settle(pilot, 0.7)
+        # Release the gate and let the very worker we saw finish; no sleep, no
+        # re-declared timeout — completion is the worker's own end.
+        client.snapshot_gate.set()
+        await in_flight[0].wait()
+        await pilot.pause()
+        assert app.opening_session is None
         assert app.store.active_session == "ses_001"
         assert app.store.has_transcript("ses_001")
