@@ -4859,6 +4859,21 @@ class NiniTUIApp(App[None]):
 
         await asyncio.wait_for(_wait(), timeout)
 
+    async def wait_scroll(self, timeout: float = 5.0) -> None:
+        """Wait until the transcript's layout is complete and no scroll is pending.
+
+        ``scroll_end`` (``go_bottom``, ``_reflow``, ``_finish_measure``) runs
+        after the next screen refresh, which ``pilot.pause()`` does not wait
+        for.  This waits on the transcript's own completion counter instead of
+        adding pauses (T1221).
+        """
+
+        async def _wait() -> None:
+            while not (self.transcript.layout_complete and self.transcript.scroll_settled):
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(_wait(), timeout)
+
     async def wait_turn(self, timeout: float = 8.0) -> None:
         """Wait until the optimistic turn flag clears (message.completed / abort)."""
 

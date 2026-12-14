@@ -1364,6 +1364,15 @@ class TranscriptView(ScrollView):
         self._anchor_block: tuple[str, int] | None = None
         """``(block key, local line)`` at the top of the viewport when a page was
         prepended — restored afterwards so the reading position never jumps."""
+        self._pending_scrolls = 0
+        """Deferred ``scroll_end`` requests whose completion has not run yet.
+
+        Textual defers ``scroll_end`` to ``call_after_refresh`` so it can read
+        the post-layout ``max_scroll_y``.  ``Pilot.pause()`` drains messages
+        but not that refresh callback, so a test that asserted the offset after
+        one pause measured the *previous* position on a loaded box (T1221).
+        This counter is the product's observable completion signal.
+        """
         # -- the block model (design 2026-12-07 §7) --------------------------
         self._model: dict[str, tblocks.Block] = {}
         """Block key → the pure model's block (rebuild by every ``_layout``)."""
@@ -2739,6 +2748,32 @@ class TranscriptView(ScrollView):
 
         self._from_bottom = int(max(0, self.max_scroll_y - self.scroll_offset.y))
         self._anchor_abs_valid = False
+
+    def scroll_end(self, *args: Any, on_complete: Any = None, **kwargs: Any) -> None:
+        """Textual's deferred scroll, with a completion signal tests can await.
+
+        ``scroll_end`` posts its scroll through ``call_after_refresh``.  A
+        ``pilot.pause()`` drains messages but does not wait for that refresh
+        callback, so the offset may still be the old one when a test looks
+        (T1221: ``go_bottom`` after open, and ``go_top`` racing a pending open
+        scroll).  ``scroll_settled`` exposes the product's own "no deferred
+        scroll in flight" state instead of a guess at how many pauses suffice.
+        """
+
+        self._pending_scrolls += 1
+
+        def _settle() -> None:
+            self._pending_scrolls -= 1
+            if on_complete is not None:
+                on_complete()
+
+        super().scroll_end(*args, on_complete=_settle, **kwargs)
+
+    @property
+    def scroll_settled(self) -> bool:
+        """True once every deferred ``scroll_end`` has actually run."""
+
+        return self._pending_scrolls == 0
 
     def _line_offset(self, event: Any) -> int:
         """Mouse event → transcript line (widget y includes padding, + scroll)."""
