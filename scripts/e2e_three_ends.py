@@ -835,6 +835,64 @@ class Harness:
             raise AssertionError(f"snapshot failed: {status} {body}")
         return int(body.get("last_seq") or 0)
 
+    async def free(self, api: str, token: str, session_id: str, timeout: float = 10.0) -> bool:
+        """Wait until this session would accept the prompt we are about to send.
+
+        **Why a request and not an event.** A prompt typed after a turn ends is
+        refused with ``409 session_busy`` until the turn's *task* is reaped, and
+        none of the three "looks finished" signals a client can watch is that
+        moment:
+
+        * ``message.completed`` is the **message's** end. §29 makes
+          ``turn.finished`` the turn's last event, so the final
+          ``message.completed`` necessarily arrives first — measured on this box
+          (2026-12-14, the step-6 host turn): ``message.completed`` →
+          ``turn.finished`` ``1.13 ms`` → session free ``1.28 ms``, and wider on
+          a loaded CI runner;
+        * ``session.updated``/``status: idle`` is written by ``_run`` *before*
+          ``turn.finished``, so the row is already idle while ``is_running`` is
+          still true;
+        * ``turn.finished`` is published *by* the turn task, so that task is
+          still alive (and still refuses) for the few instructions after it.
+
+        CI run `49169638543` is exactly that gap: step 6 saw the final
+        ``message.completed``, step 7 prompted, and the service answered
+        ``409 {'code': 'session_busy', 'running_ms': 48}`` — a real turn, not a
+        stale row. Reproduced locally in the same session shape: of 1800 prompts
+        sent the instant a turn's final ``message.completed`` landed, 6 were
+        refused ``409 session_busy`` with ``running_ms`` 19…53; asking first
+        refused 0 of 1800.
+
+        So the wait asks the service the question ``POST /prompt`` asks:
+        ``POST /sessions/{id}/force-idle`` answers ``409 session_busy`` while a
+        live turn runs (it never kills one) and a no-op ``200`` once it is gone.
+        ``False`` means the session never freed — a real hang, which the caller
+        reports instead of turning into a mystery 409 two steps later.
+
+        ``200`` with ``reset: true`` is *also* an error: that means the row said
+        ``running`` while nothing ran, i.e. a turn died without resetting it.
+        Every gate here runs after the turn's own ``turn.finished``, where the
+        row must already be ``idle`` — so a reset here would be the product bug
+        this gate must report, never paper over.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            status, body = await asyncio.to_thread(
+                http_json, f"{api}/api/sessions/{session_id}/force-idle", {}, token
+            )
+            if status == 200:
+                if (body or {}).get("reset"):
+                    raise AssertionError(
+                        "the service had to reset a stale 'running' row: a turn ended "
+                        f"without setting the session idle ({body})"
+                    )
+                return True
+            if status != 409:  # 404/501: not a busy answer — never swallow it
+                raise AssertionError(f"force-idle probe failed: {status} {body}")
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+
     async def settle(self, ends: list[End], api: str, token: str, session_id: str) -> int:
         """Wait until the service log stops growing and every end has seen it."""
         last = -1
@@ -1166,8 +1224,20 @@ async def run(harness: Harness, steps_total: int) -> None:
                 lambda end=end, idx=index[name]: end.assistant_message_after(idx) is not None
             )
             step.check(f"{name} saw the assistant message", ok)
-            ok = await end.wait(lambda end=end: end.find("message.completed") != [], timeout=25)
-            step.check(f"{name} saw message.completed", ok)
+            assistant_id = end.assistant_message_after(index[name]) or ""
+            # T1153: anchor on *this* message, not "some message.completed ever
+            # seen" — the latter passes on the previous turn's frame and hides a
+            # stream that stopped right here.
+            ok = (
+                await end.wait_event(
+                    "message.completed",
+                    where=lambda event, mid=assistant_id: (
+                        (event.get("data") or {}).get("message_id") == mid
+                    ),
+                )
+                is not None
+            )
+            step.check(f"{name} saw message.completed for this turn's message", ok)
             message_id = end.assistant_message_after(index[name]) or message_id
         texts = {name: end.deltas(message_id) for name, end in ends.items()}
         step.check("assistant message id agrees on all ends", message_id != "", message_id)
@@ -1193,6 +1263,13 @@ async def run(harness: Harness, steps_total: int) -> None:
         # the daemon's owner (local token, no relay, no `End`).
         index = {name: len(end.events) for name, end in ends.items()}
         marks = {name: (end.seqs()[-1] if end.seqs() else 0) for name, end in ends.items()}
+        # T1153: the previous step's turn may still be finishing (`message.completed`
+        # is not "the session is free" — see `Harness.free`), and a prompt sent
+        # into that gap is refused `409 session_busy`. Ask before prompting.
+        step.check(
+            "the session is free before the guest prompts (no turn is closing)",
+            await harness.free(api, token, session_id),
+        )
         reply = await ends["cli"].rpc(
             "POST", f"/api/sessions/{session_id}/prompt", {"text": "please write the e2e file"}
         )
@@ -1388,6 +1465,11 @@ async def run(harness: Harness, steps_total: int) -> None:
         # its **own** turn over the host API on the same session; the model asks
         # for the same `write`, which is exactly the shape T1028 ③ pins.
         reverse_marks = {name: (end.seqs()[-1] if end.seqs() else 0) for name, end in ends.items()}
+        # The guest's own turn just ended; its tail is not "free" either.
+        step.check(
+            "the session is free before the host prompts its own turn",
+            await harness.free(api, token, session_id),
+        )
         status, receipt = await asyncio.to_thread(
             http_json,
             f"{api}/api/sessions/{session_id}/prompt",
@@ -1456,6 +1538,13 @@ async def run(harness: Harness, steps_total: int) -> None:
             step.check(f"{name} saw the host's ask resolved", ok)
         # Let this turn finish: step 7 prompts the same session and must start a
         # *new* turn, not steer a running one (that would measure something else).
+        #
+        # T1153: "finished" means the **turn**, and §29 says a turn's last event
+        # is `turn.finished` — the `message.completed` below is its final
+        # *message*, which arrives ~1.1 ms earlier. Both are asserted: the first
+        # pins that the assistant message closed (and that §29's order holds),
+        # the second pins that the *turn* is over for the turn that opened on the
+        # host's own prompt (`turn.finished.message_id` is that user message).
         bound = int(reverse_marks["cli"] or 0)
         ran = await ends["cli"].wait_event(
             "tool.result",
@@ -1463,10 +1552,28 @@ async def run(harness: Harness, steps_total: int) -> None:
             where=lambda event: (event.get("data") or {}).get("status") == "completed",
         )
         step.check("the host's write really ran (tool.result completed)", ran is not None)
-        finished = await ends["cli"].wait_event(
-            "message.completed", after=int((ran or {}).get("seq") or bound)
+        at = int((ran or {}).get("seq") or bound)
+        finished = await ends["cli"].wait_event("message.completed", after=at)
+        step.check("the host's turn's final message.completed arrived", finished is not None)
+        opened_by = str(receipt.get("message_id") or "") if isinstance(receipt, dict) else ""
+        ended = await ends["cli"].wait_event(
+            "turn.finished",
+            after=int((finished or {}).get("seq") or at),
+            where=lambda event, who=opened_by: (
+                not who or (event.get("data") or {}).get("message_id") == who
+            ),
         )
-        step.check("the host's turn finished", finished is not None)
+        step.check(
+            "the host's turn ended (turn.finished for the turn its own prompt opened)",
+            ended is not None and str((ended.get("data") or {}).get("reason") or "") == "completed",
+            (ended or {}).get("data"),
+        )
+        # …and the session is really free: `turn.finished` is published *by* the
+        # turn task, so the task (and `POST /prompt`'s 409) outlives it by a hair.
+        step.check(
+            "the session accepts the next prompt (message.completed is not that signal)",
+            await harness.free(api, token, session_id),
+        )
         step.note(
             f"host-initiated ask: guest(by={GUEST_BY}) -> "
             f"{guest_settled.get('status')} "
@@ -1477,6 +1584,14 @@ async def run(harness: Harness, steps_total: int) -> None:
     with Step(7, steps_total, "C aborts a slow turn; all ends see it end", verbose) as step:
         index = {name: len(end.events) for name, end in ends.items()}
         marks = {name: (end.seqs()[-1] if end.seqs() else 0) for name, end in ends.items()}
+        # The one line CI run 49169638543 died on: step 6 had just seen the final
+        # `message.completed` and this prompt went out 4 ms into the *turn's* tail,
+        # so the service answered `409 session_busy (running_ms: 48)`. A turn that
+        # is closing is a wait, not a refusal — ask, don't assume.
+        step.check(
+            "the session is free before the slow prompt (the previous turn is not closing)",
+            await harness.free(api, token, session_id),
+        )
         reply = await ends["cli"].rpc(
             "POST", f"/api/sessions/{session_id}/prompt", {"text": "slow turn for the abort test"}
         )
@@ -1538,6 +1653,12 @@ async def run(harness: Harness, steps_total: int) -> None:
         await asyncio.sleep(0.6)
         index = len(ends["cli"].events)
         mark = ends["cli"].seqs()[-1]
+        # T1153: same gate as the other prompt-after-a-turn sites — the 0.6 s above
+        # hides the turn's tail on this box, not on a slow runner.
+        step.check(
+            "the session is free before the prompt B is away for",
+            await harness.free(api, token, session_id),
+        )
         reply = await ends["cli"].rpc(
             "POST", f"/api/sessions/{session_id}/prompt", {"text": "events while B is away"}
         )
