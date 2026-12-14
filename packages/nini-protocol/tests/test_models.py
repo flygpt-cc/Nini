@@ -49,6 +49,7 @@ from nini_protocol import (
     Participant,
     PartType,
     PartUpdatedData,
+    PermissionReason,
     PermissionRequest,
     PermissionRequestedData,
     PermissionResolvedData,
@@ -343,7 +344,7 @@ def test_permission_resolved_reason_is_optional_and_typed() -> None:
     assert payload.reason is None
     assert "reason" not in json.loads(payload.model_dump_json())
 
-    for reason in ("timeout", "client_lost", "policy"):
+    for reason in ("timeout", "client_lost", "policy", "no_approval_channel", "restart"):
         assert (
             PermissionResolvedData(
                 request_id="per_1", decision="deny", by="system", reason=reason
@@ -354,6 +355,28 @@ def test_permission_resolved_reason_is_optional_and_typed() -> None:
         PermissionResolvedData(request_id="per_1", decision="deny", by="system", reason="nope")
     with pytest.raises(ValidationError):
         PermissionResolvedData(request_id="per_1", decision="deny", by="robot")
+
+
+def test_permission_reason_enum_matches_contract_s21() -> None:
+    """Contract §21 and ``PermissionReason`` must agree on the closed enum (T1246).
+
+    Two producers in ``nini-core`` emit reasons the earlier three-value model did
+    not list: ``no_approval_channel`` (headless subagent, ``permission.py``) and
+    ``restart`` (boot sweep of leftover ``pending`` rows, ``runtime.py``). Reading
+    the contract text here keeps the documented enum and the typed wire model from
+    drifting apart again.
+    """
+    import re
+    from pathlib import Path
+
+    contract = Path(__file__).resolve().parents[3] / "docs" / "protocol" / "contract-v1.md"
+    match = re.search(
+        r"`reason` 为可选字符串，枚举 `([^`]+)`", contract.read_text(encoding="utf-8")
+    )
+    assert match, "contract-v1.md §21 reason enum sentence not found"
+    documented = set(match.group(1).split("|"))
+    assert set(get_args(PermissionReason)) == documented
+    assert {"no_approval_channel", "restart"} <= documented
 
 
 def test_client_kind_does_not_gain_system() -> None:

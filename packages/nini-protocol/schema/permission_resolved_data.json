@@ -27,7 +27,9 @@
           "enum": [
             "timeout",
             "client_lost",
-            "policy"
+            "policy",
+            "no_approval_channel",
+            "restart"
           ],
           "type": "string"
         },

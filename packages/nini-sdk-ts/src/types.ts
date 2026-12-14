@@ -68,8 +68,18 @@ export type PermissionScope = 'once' | 'turn' | 'session';
 export type ClientKind = 'cli' | 'web' | 'mobile';
 /** `permission.resolved.by` (contract §21 + §23): clients plus server-side deciders. */
 export type DecidedBy = ClientKind | 'system' | 'policy';
-/** Optional `permission.resolved.reason` (contract §21). */
-export type PermissionReason = 'timeout' | 'client_lost' | 'policy';
+/**
+ * Optional `permission.resolved.reason` (contract §21).
+ *
+ * `no_approval_channel` = headless subagent session with nobody to answer;
+ * `restart` = boot sweep closing a row left pending by a killed daemon (T928).
+ */
+export type PermissionReason =
+  | 'timeout'
+  | 'client_lost'
+  | 'policy'
+  | 'no_approval_channel'
+  | 'restart';
 
 /** How a turn ended (contract §29). `steps` is the number of model rounds. */
 export type TurnReason =
