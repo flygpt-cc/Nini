@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
 } from 'react';
 
 import { timeAgo } from '../lib/format';
@@ -24,6 +25,7 @@ import { errorCopyText, messageCopyAction } from '../lib/copySource';
 import { hasSessionAgentCap } from '../lib/agentCaps';
 import { compactionAnchorKey, compactionDivider, parseCompaction } from '../lib/compact';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
+import { authorBadgeOf } from '../lib/messageAuthor';
 import { ChatReplicaNotice } from './CopyMark';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
@@ -604,6 +606,21 @@ const MessageRow = memo(function MessageRow({
   const session = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
+  /**
+   * T817 / contract §44: does this session have any guest-authored user rows?
+   * An explicit `unknown` user row renders 「未知」 only in that case; a host-only
+   * session stays free of badges, and a legacy daemon (no `author` anywhere)
+   * cannot produce a guest, so it renders no badges at all.
+   */
+  const sessionHasGuest = useStore((state) => {
+    const sid = state.activeSessionId;
+    if (!sid) return false;
+    for (const mid of state.messages[sid] ?? EMPTY_IDS) {
+      const row = state.messageById[mid];
+      if (row?.role === 'user' && row.author?.kind === 'guest') return true;
+    }
+    return false;
+  });
   const copyText = useStore((state) => {
     const ids = state.parts[id] ?? EMPTY_IDS;
     return messageCopyAction(ids.map((partId) => state.partById[partId]));
@@ -623,10 +640,34 @@ const MessageRow = memo(function MessageRow({
   // No usage means no label: an engine notice (checkpoint / empty / tool-only)
   // carries zeroes, and "0 → 0 tokens" is noise, not information.
   const usageTotal = (message.usage?.input_tokens ?? 0) + (message.usage?.output_tokens ?? 0);
+  // T817 / contract §44: sender badge (guest only; see lib/messageAuthor.ts).
+  const authorBadge = authorBadgeOf({
+    role: message.role,
+    author: message.author,
+    sessionHasGuest,
+    fallbackGuest: t('chat.author.guest'),
+    fallbackUnknown: t('chat.author.unknown'),
+  });
+  const badgeTitle = authorBadge ? t('chat.author.by', { label: authorBadge.fullLabel }) : '';
+  const badgeStyle =
+    authorBadge && authorBadge.hue !== null
+      ? ({ '--author-hue': authorBadge.hue } as CSSProperties)
+      : undefined;
   return (
     <article className={clsx('msg', `msg-${message.role}`)} data-message-id={message.id}>
       <div className="msg-frame">
         <header className="msg-head">
+          {authorBadge && (
+            <span
+              className="msg-author"
+              data-author-kind={authorBadge.kind}
+              style={badgeStyle}
+              title={badgeTitle}
+              aria-label={badgeTitle}
+            >
+              {t('chat.author.badge', { label: authorBadge.shortLabel })}
+            </span>
+          )}
           {/* Alignment + the filled bubble already say "you" for a user row;
               only the other roles need the label (`Nini` for the assistant). */}
           {message.role !== 'user' && (

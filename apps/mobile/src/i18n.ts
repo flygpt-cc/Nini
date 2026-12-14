@@ -3357,6 +3357,23 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'Nini',
     en: 'Nini',
   },
+  // T817 / contract §44: sender badge on shared transcripts (guest only).
+  'mobile.chat.authorBadge': {
+    zh: '{label} · 发送人',
+    en: '{label} · Sender',
+  },
+  'mobile.chat.authorBy': {
+    zh: '由 {label} 发送',
+    en: 'Sent by {label}',
+  },
+  'mobile.chat.authorGuest': {
+    zh: '访客',
+    en: 'Guest',
+  },
+  'mobile.chat.authorUnknown': {
+    zh: '未知',
+    en: 'Unknown',
+  },
   // ---- turn checkpoints (contract §34) ---------------------------------
   // The marker is one muted line under the message the checkpoint fired in;
   // the bar only appears when the turn ended at the continuation cap.

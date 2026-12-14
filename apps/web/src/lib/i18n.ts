@@ -1601,6 +1601,25 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '你',
     en: 'You',
   },
+  // T817 / contract §44: sender badge on shared transcripts. Guest only —
+  // the host has nothing to distinguish, and an unknown speaker is never shown
+  // as the owner. The full label rides in the `by` tooltip / aria-label.
+  'chat.author.badge': {
+    zh: '{label} · 发送人',
+    en: '{label} · Sender',
+  },
+  'chat.author.by': {
+    zh: '由 {label} 发送',
+    en: 'Sent by {label}',
+  },
+  'chat.author.guest': {
+    zh: '访客',
+    en: 'Guest',
+  },
+  'chat.author.unknown': {
+    zh: '未知',
+    en: 'Unknown',
+  },
   'chat.role.system': {
     zh: '系统',
     en: 'System',
