@@ -103,6 +103,11 @@ So the split is:
 * `pre-push` → `scripts/gate.sh --fast` — **affected members only** (from
   `git diff --name-only origin/main...HEAD`), plus `export_schema.py --check`,
   plus ruff check/format. Tens of seconds.
+  Note that "ruff format" here covers ```python code blocks inside `docs/*.md`
+  too: `docs/WALLCLOCK.md` reached `main` with one over-long line inside such a
+  block (T1173) and turned the fast gate and CI's `style` job red while every
+  `.py` file was formatted (T1187) — so editing a Markdown code block means
+  running `uv run ruff format --check .`, not just the Python files you touched.
 * push to `refs/heads/main` → additionally `scripts/gate.sh --covers <sha>`:
   the ~10 min whole-repo run must have passed on this commit **or an ancestor**,
   recorded in `~/.local/share/nini/last-full-green`. The wait happens *before*
@@ -244,18 +249,49 @@ scripts/gate.sh --install     # git config core.hooksPath .githooks
 scripts/gate.sh --status      # confirms: hooks installed (core.hooksPath=.githooks)
 ```
 
-`core.hooksPath` is local config and cannot be committed, so a fresh clone has
-no hook until this runs; `--status` prints `NOT INSTALLED` loudly for that reason.
-`git worktree` shares the repo config, and a relative `core.hooksPath` resolves
-against the worktree root, so every worktree uses its own `.githooks/`.
+**No install means no gate.** `core.hooksPath` is local config: it is not
+committed and it is not cloned. A fresh `git clone` therefore has
+`.githooks/pre-push` on disk (it is a tracked file) and **no hook**, so
+`git push` runs nothing and nothing in the output says so. That is not a corner
+case — it is what every new contributor and every CI checkout gets by default.
+
+Since T1160 the state is stated out loud instead of inferred:
+
+| where | when it is not installed |
+| --- | --- |
+| `scripts/gate.sh --status` | `hooks  NOT INSTALLED — …` plus a `fix:` line |
+| `scripts/gate.sh --fast` | a four-line `gate: WARNING — the push gate is NOT INSTALLED` block on stderr, **every run** |
+| `scripts/gate.sh --full` | the same block |
+
+The warning deliberately does **not** change the exit code: running `--fast` by
+hand before installing must still return a result. What it must not do is look
+like a gate, which is the same failure as `SKIP` printing like `PASS`
+(T1118/T1150).
+
+Scope: one `--install` per clone. `core.hooksPath` lives in `<common-dir>/config`,
+and `git worktree` shares the repo config (and a relative `core.hooksPath`
+resolves against the worktree root), so **every worktree of that clone is gated
+by the same command** — measured 2026-12-14 in `/Users/jerry/nini` (main
+worktree, a fresh `git worktree add`, and a feature worktree: all report
+`.githooks`). A separate `git clone` needs its own `--install`.
 
 ## What this does not fix
 
+* **Nothing installs the hook for you.** CI does not run `--install` (it does not
+  need to: the `python` job runs the whole pytest suite and the `style` job runs
+  ruff, so a pushed branch is checked *after* it left). What CI cannot do is stop
+  a **direct push to `main`** — no `required` status check applies to one — so on
+  a clone where nobody ran `--install`, `main` has no gate in front of it at all.
+  That is why `--install` is in `CONTRIBUTING.md`'s one-time setup and why
+  `--status` / `--fast` / `--full` name the state out loud (T1160).
 * **`export_schema.py --check` is still not a CI step.** `CONTRIBUTING.md` calls it
   "CI 模式", but `.github/workflows/ci.yml` never runs it (`grep export_schema
-  .github/workflows/ci.yml` → nothing). Until it lands there, this hook is the only
-  automated enforcement of T1109's lesson, and a hook is only installed on a
-  machine where someone ran `--install`.
+  .github/workflows/ci.yml` → nothing). The *equivalent assertion* does run there:
+  `packages/nini-protocol/tests/test_models.py::test_committed_schema_files_are_in_sync`
+  re-renders every schema and diffs it against `schema/` inside the `python`
+  job's `uv run pytest -q` (checked 2026-12-14, T1160), so a stale schema still
+  goes red in CI. What CI cannot do is fail *before* the push; for that the hook
+  has to be installed on the machine doing the pushing.
 * **12–14 minutes is the floor until the suite runs in parallel.** `pytest-xdist` is not
   in the `dev` dependency group, so the full run is serial; 62 % of it is sleeping,
   so `-n auto` is the one change with a large payoff (see T1134's card for the

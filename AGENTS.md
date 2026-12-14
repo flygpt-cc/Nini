@@ -17,6 +17,13 @@ scripts/gate.sh --full        # the ~13:45 whole-repo suite — run before pushi
 scripts/gate.sh --status      # what has actually been gated, and what has not
 ```
 
+* **`--install` is the only thing that installs the gate, and it is per clone.**
+  `core.hooksPath` is local config — a fresh clone has `.githooks/pre-push` on
+  disk and no hook, so `git push` runs nothing and says nothing. `--fast`,
+  `--full` and `--status` now print `NOT INSTALLED` in that case (T1160). If you
+  see that line you are **not** gated, whatever a green run looks like. One
+  `--install` covers every worktree of that clone (shared `.git/config`); a
+  separate clone needs its own.
 * **Never** `git push --no-verify` to skip the fast gate as a convenience. If you
   must skip, use `NINI_GATE_SKIP=1 git push` — it is recorded in
   `~/.local/share/nini/hook-skips.log` like `--no-verify` will be by `--status`.
@@ -49,6 +56,11 @@ scripts/gate.sh --status      # what has actually been gated, and what has not
   was 1298 pass / 0 fail, and the `web` job went red (T1164). Those per-member
   steps now live in `member_checks_table` in `scripts/gate.sh` — add a line
   there rather than running them by hand.
+* **`docs/*.md` code blocks are in `ruff format`'s scope.** ruff 0.17 formats
+  fenced `python` blocks inside Markdown, so editing one means
+  `uv run ruff format --check .` — not just the `.py` files you touched. T1173
+  landed exactly that red on `main` (`docs/WALLCLOCK.md`, T1187) and only the
+  push gate / CI `style` caught it.
 
 ## Schema changes
 
