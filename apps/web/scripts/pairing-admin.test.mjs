@@ -396,3 +396,35 @@ test('F2. SettingsPage: block in 服务, old exit renamed 「远程机器」, on
   // Nothing here routes the *new* roster through the address-book flow.
   assert.equal(page.includes('settings-quick-pairing'), false);
 });
+
+
+/* ------------------------------------------- T1226 named service failures */
+
+test('T1226: store_busy is not relay_offline; name/code conflicts name the object', () => {
+  const { pairingFailureKind, PAIRING_FAILURE_COPY } = admin;
+  assert.equal(pairingFailureKind({ status: 503, code: 'store_busy' }), 'store_busy');
+  assert.equal(pairingFailureKind({ status: 503, code: 'relay_offline' }), 'relay_offline');
+  assert.equal(pairingFailureKind({ status: 503 }), 'relay_offline');
+  assert.equal(pairingFailureKind({ status: 409, code: 'name_taken' }), 'name_taken');
+  assert.equal(pairingFailureKind({ status: 409, code: 'code_taken' }), 'code_taken');
+  assert.equal(pairingFailureKind({ status: 409, code: 'conflict' }), 'conflict');
+  assert.equal(pairingFailureKind({ status: 403, code: 'host_only_approval' }), 'host_only_approval');
+  assert.equal(pairingFailureKind({ status: 403, code: 'http_403' }), 'admin_required');
+
+  for (const [kind, expect] of [
+    ['store_busy', /存储正忙/],
+    ['name_taken', /名字已被占用/],
+    ['code_taken', /配对码已被占用/],
+    ['host_only_approval', /只有主机能批准这个操作/],
+  ]) {
+    const key = PAIRING_FAILURE_COPY[kind];
+    assert.ok(MESSAGES[key], `missing copy ${key}`);
+    assert.match(t(key), expect);
+  }
+  setLang('en');
+  assert.equal(
+    t(PAIRING_FAILURE_COPY.host_only_approval),
+    'Only the host can approve this action',
+  );
+  setLang('zh');
+});

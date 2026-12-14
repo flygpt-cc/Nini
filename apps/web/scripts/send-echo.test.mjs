@@ -854,3 +854,88 @@ test('12. two identical texts in flight — each ack renames its own local row',
   assert.equal(state.outbound['msg_srv_12a']?.status, 'synced');
   assert.equal(state.outbound['msg_srv_12b']?.status, 'synced');
 });
+
+
+/* -------------------------------------------------------------------------
+ * 10c–10f. T1226 — named server refusals on the prompt path
+ * ---------------------------------------------------------------------- */
+
+test('10c. reason:ask + approval_id on the prompt path says waiting for the host', async () => {
+  const { transport } = scriptedTransport([
+    {
+      error: Object.assign(new Error('POST /api/sessions/ses_echo/prompt 失败（RPC 403）'), {
+        status: 403,
+        code: 'guest_forbidden',
+        body: {
+          code: 'guest_forbidden',
+          capability: 'sessions.prompt',
+          reason: 'ask',
+          approval_id: 'perm_req_9',
+        },
+      }),
+    },
+  ]);
+  reset(transport);
+  assert.equal(await get().sendPrompt('please'), 'failed');
+  const toast = get().toasts.at(-1);
+  assert.equal(toast?.kind, 'error');
+  assert.match(toast?.text ?? '', /已发送给主机审批（等待批准）/);
+  assert.match(toast?.text ?? '', /perm_req_9/);
+  assert.match(toast?.text ?? '', /sessions\.prompt/);
+  assert.deepEqual(get().messages[SESSION] ?? [], []);
+});
+
+test('10d. host_only_approval names the host-only rule, not a generic 403', async () => {
+  const { transport } = scriptedTransport([
+    {
+      error: Object.assign(new Error('only the host may resolve a host-only approval'), {
+        status: 403,
+        code: 'host_only_approval',
+        body: {
+          code: 'host_only_approval',
+          capability: 'sessions.prompt',
+          reason: 'host_only',
+          request_id: 'perm_host_1',
+        },
+      }),
+    },
+  ]);
+  reset(transport);
+  assert.equal(await get().sendPrompt('approve'), 'failed');
+  const toast = get().toasts.at(-1);
+  assert.match(toast?.text ?? '', /只有主机能批准这个操作/);
+  assert.doesNotMatch(toast?.text ?? '', /HTTP 403/);
+});
+
+test('10e. store_busy 503 shows the store copy instead of raw HTTP 503', async () => {
+  const { transport } = scriptedTransport([
+    {
+      error: Object.assign(new Error('the session store is busy; nothing was written — retry the request'), {
+        status: 503,
+        code: 'store_busy',
+      }),
+    },
+  ]);
+  reset(transport);
+  assert.equal(await get().sendPrompt('retry later'), 'failed');
+  const toast = get().toasts.at(-1);
+  assert.match(toast?.text ?? '', /存储正忙/);
+  assert.match(toast?.text ?? '', /没有写入/);
+  assert.doesNotMatch(toast?.text ?? '', /中继|relay/i);
+});
+
+test('10f. an unknown code still shows the server message verbatim (not blind)', async () => {
+  const { transport } = scriptedTransport([
+    {
+      error: Object.assign(new Error('服务端的新提示'), {
+        status: 500,
+        code: 'future_code',
+      }),
+    },
+  ]);
+  reset(transport);
+  assert.equal(await get().sendPrompt('hello'), 'failed');
+  const toast = get().toasts.at(-1);
+  assert.match(toast?.text ?? '', /服务端的新提示/);
+  assert.doesNotMatch(toast?.text ?? '', /未知错误/);
+});

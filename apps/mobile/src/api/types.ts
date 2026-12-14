@@ -253,4 +253,8 @@ export interface ErrorPayload {
   message?: string;
   /** T1217: contract §43 refusals name the capability that was denied. */
   capability?: string;
+  /** T1226: `"ask"` means the host was sent an approval request. */
+  reason?: string;
+  /** T1226: the host approval request id carried by a `reason: "ask"` refusal. */
+  approval_id?: string;
 }

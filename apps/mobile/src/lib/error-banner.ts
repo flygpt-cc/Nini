@@ -44,6 +44,9 @@ export interface ErrorLike {
   detail?: unknown;
   body?: unknown;
   capability?: unknown;
+  reason?: unknown;
+  approval_id?: unknown;
+  approvalId?: unknown;
 }
 
 export interface ErrorBannerCopy {
@@ -74,13 +77,74 @@ export interface CapabilityDeniedCopy {
   capability: string;
   title: string;
   hint: string;
+  /** T1226: the host approval id when `reason: "ask"` opened a request. */
+  approvalId?: string;
+  /** T1226: true when the refusal is waiting for the host, not a flat deny. */
+  pending?: boolean;
 }
 
 export interface CapabilityDeniedInput {
   code?: string;
   status?: number | null;
   capability?: string;
+  reason?: string;
+  approvalId?: string;
+  approval_id?: string;
   body?: unknown;
+}
+
+/**
+ * T1226 — the server error codes the phone names directly. Mirrors
+ * `apps/web/src/lib/errorCopy.ts` (`SERVICE_ERROR_KEYS`); the same i18n keys
+ * exist on both ends. Anything not in the table falls through to the old
+ * message-verbatim path (an unknown code stays readable, never blind).
+ */
+const SERVICE_ERROR_KEYS: Record<string, { title: string; hint: string }> = {
+  store_busy: { title: 'error.storeBusy.title', hint: 'error.storeBusy.body' },
+  host_only_approval: {
+    title: 'error.hostOnlyApproval.title',
+    hint: 'error.hostOnlyApproval.body',
+  },
+  name_taken: { title: 'error.nameTaken.title', hint: 'error.nameTaken.body' },
+  code_taken: { title: 'error.codeTaken.title', hint: 'error.codeTaken.body' },
+  import_busy: { title: 'error.importBusy.title', hint: 'error.importBusy.body' },
+  import_failed: { title: 'error.importFailed.title', hint: 'error.importFailed.body' },
+  media_token_invalid: {
+    title: 'error.mediaTokenInvalid.title',
+    hint: 'error.mediaTokenInvalid.body',
+  },
+  restart_helper_failed: {
+    title: 'error.restartHelperFailed.title',
+    hint: 'error.restartHelperFailed.body',
+  },
+};
+
+export interface ServiceErrorCopy {
+  code: string;
+  title: string;
+  hint: string;
+}
+
+/** Classify a known server error code into localized copy, or `null`. */
+export function serviceErrorCopy(
+  input: unknown,
+  t: Translate = translate,
+): ServiceErrorCopy | null {
+  if (typeof input === 'string') {
+    const entry = SERVICE_ERROR_KEYS[input];
+    if (!entry) return null;
+    return { code: input, title: t(entry.title), hint: t(entry.hint) };
+  }
+  if (!input || typeof input !== 'object') return null;
+  const record = input as ErrorLike;
+  const body =
+    record.body && typeof record.body === 'object'
+      ? (record.body as Record<string, unknown>)
+      : ({} as Record<string, unknown>);
+  const code = textOf(record.code) || textOf(body.code);
+  const entry = SERVICE_ERROR_KEYS[code];
+  if (!entry) return null;
+  return { code, title: t(entry.title), hint: t(entry.hint) };
 }
 
 export function capabilityDeniedCopy(
@@ -93,6 +157,44 @@ export function capabilityDeniedCopy(
       : ({} as Record<string, unknown>);
   const capability = textOf(input.capability) || textOf(body.capability);
   const code = textOf(input.code) || textOf(body.code);
+  const reason = textOf(input.reason) || textOf(body.reason);
+  const approvalId =
+    textOf(input.approvalId) ||
+    textOf(input.approval_id) ||
+    textOf(body.approval_id) ||
+    textOf(body.approvalId);
+  // `capability` only appears on a §43 refusal; when a caller passed a status it
+  // must be the 403 (a 200/500 body never becomes 「缺少权限」).
+  const denied =
+    input.status === null ||
+    input.status === undefined ||
+    input.status === 403 ||
+    code === 'guest_forbidden' ||
+    code === 'agent_tools_denied' ||
+    code === 'host_only_approval';
+  if (!denied) return null;
+  // T1226: a host-only approval is nobody's but the machine owner's.
+  if (code === 'host_only_approval') {
+    return {
+      capability,
+      title: t('error.hostOnlyApproval.title'),
+      hint: t('error.hostOnlyApproval.body'),
+    };
+  }
+  // T1226: `reason: "ask"` is not a flat refusal — the service opened an
+  // approval request and sent its id; say it is waiting for the host.
+  if (reason === 'ask' && approvalId) {
+    return {
+      capability,
+      approvalId,
+      pending: true,
+      title: t('error.approvalPending.title'),
+      hint: t('error.approvalPending.body', {
+        capability: capability || t('error.unknown'),
+        approvalId,
+      }),
+    };
+  }
   if (code === 'agent_tools_denied') {
     const named = capability || 'agents.tools';
     return {
@@ -101,14 +203,7 @@ export function capabilityDeniedCopy(
       hint: t('error.agentToolsDenied.body', { capability: named }),
     };
   }
-  // `capability` only appears on a §43 refusal; when a caller passed a status it
-  // must be the 403 (a 200/500 body never becomes 「缺少权限」).
-  const denied =
-    input.status === null ||
-    input.status === undefined ||
-    input.status === 403 ||
-    code === 'guest_forbidden';
-  if (!denied || !capability) return null;
+  if (!capability) return null;
   return {
     capability,
     title: t('error.capabilityDenied.title', { capability }),
@@ -116,15 +211,36 @@ export function capabilityDeniedCopy(
   };
 }
 
-/** The capability a refusal names, whether on the error or inside its body. */
-export function errorCapability(error: unknown): string {
+function refusalField(error: unknown, names: readonly string[]): string {
   if (!error || typeof error !== 'object') return '';
-  const record = error as ErrorLike;
-  const direct = textOf(record.capability);
-  if (direct) return direct;
+  const record = error as Record<string, unknown>;
+  for (const name of names) {
+    const direct = textOf(record[name]);
+    if (direct) return direct;
+  }
   const body = record.body;
   if (!body || typeof body !== 'object') return '';
-  return textOf((body as ErrorLike).capability);
+  const nested = body as Record<string, unknown>;
+  for (const name of names) {
+    const value = textOf(nested[name]);
+    if (value) return value;
+  }
+  return '';
+}
+
+/** The capability a refusal names, whether on the error or inside its body. */
+export function errorCapability(error: unknown): string {
+  return refusalField(error, ['capability']);
+}
+
+/** T1226: the `approval_id` a `reason: "ask"` refusal carries. */
+export function errorApprovalId(error: unknown): string {
+  return refusalField(error, ['approval_id', 'approvalId']);
+}
+
+/** T1226: the refusal's `reason` (`deny` / `ask` / `host_only`). */
+export function errorRefusalReason(error: unknown): string {
+  return refusalField(error, ['reason']);
 }
 
 const FAMILY_KEYS: Record<ErrorFamily, string> = {
@@ -355,6 +471,8 @@ function readInput(input: unknown): {
   path: string;
   detail: string;
   capability: string;
+  reason: string;
+  approvalId: string;
   body: unknown;
 } {
   if (input instanceof Error) {
@@ -365,7 +483,9 @@ function readInput(input: unknown): {
       status: statusOf(record.status),
       path: textOf(record.path),
       detail: '',
-      capability: textOf(record.capability),
+      capability: errorCapability(input),
+      reason: errorRefusalReason(input),
+      approvalId: errorApprovalId(input),
       body: record.body,
     };
   }
@@ -377,6 +497,8 @@ function readInput(input: unknown): {
       path: '',
       detail: '',
       capability: '',
+      reason: '',
+      approvalId: '',
       body: undefined,
     };
   }
@@ -388,7 +510,9 @@ function readInput(input: unknown): {
       status: statusOf(record.status),
       path: textOf(record.path),
       detail: textOf(record.detail),
-      capability: textOf(record.capability),
+      capability: errorCapability(input),
+      reason: errorRefusalReason(input),
+      approvalId: errorApprovalId(input),
       body: record.body,
     };
   }
@@ -399,6 +523,8 @@ function readInput(input: unknown): {
     path: '',
     detail: '',
     capability: '',
+    reason: '',
+    approvalId: '',
     body: undefined,
   };
 }
@@ -426,11 +552,25 @@ export function errorBannerCopy(
   // the guest's own language — never fold it into 「未知错误」 / 「服务端错误」
   // or let the server's Chinese sentence win on an English phone.
   const denied = capabilityDeniedCopy(
-    { code: read.code, status: read.status, capability: read.capability, body: read.body },
+    {
+      code: read.code,
+      status: read.status,
+      capability: read.capability,
+      reason: read.reason,
+      approvalId: read.approvalId,
+      body: read.body,
+    },
     t,
   );
   if (denied) {
     return { family: 'permission', title: denied.title, hint: denied.hint, detail };
+  }
+  // T1226: a nameable server code (`store_busy`, `import_busy`, `import_failed`,
+  // `media_token_invalid`, `restart_helper_failed`, …) never folds to
+  // 「未知错误」 / 「服务端错误」. Unknown codes fall through untouched.
+  const service = serviceErrorCopy(input, t);
+  if (service) {
+    return { family: 'server', title: service.title, hint: service.hint, detail };
   }
   const family = familyOf(read);
   const familyTitle = t(FAMILY_KEYS[family]);

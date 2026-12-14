@@ -64,9 +64,8 @@ execFileSync(
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { errorBannerCopy, errorDetail, errorMessageOf, safeStringify } = await import(
-  pathToFileURL(path.join(outDir, 'lib', 'error-banner.js')).href
-);
+const { errorBannerCopy, errorDetail, errorMessageOf, safeStringify, serviceErrorCopy } =
+  await import(pathToFileURL(path.join(outDir, 'lib', 'error-banner.js')).href);
 const { setLang } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
 
 const source = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
@@ -233,7 +232,7 @@ test('the banner renders title folded and detail expanded (source contract)', ()
   const banner = source('src/components/ErrorBanner.tsx');
   assert.match(
     banner,
-    /errorBannerCopy\(\{ message, code, detail, capability \}\)/,
+    /errorBannerCopy\(\{ message, code, detail, capability, reason, approvalId \}\)/,
   );
   assert.match(banner, /copy\.title/, 'the folded text is the family title');
   assert.match(banner, /copy\.hint/, 'T1217: the capability guidance is visible without expanding');
@@ -252,4 +251,72 @@ test('the store no longer flattens an unknown failure with String(error)', () =>
   assert.match(store, /code: \$\{nextCode\}/, 'the raw code is always in the detail');
   const reducer = source('src/store/reducer.ts');
   assert.match(reducer, /detail\?: string/);
+});
+
+
+/* ------------------------------------------------- T1226 named server codes */
+
+test('T1226 known server codes render localized copy, never 未知错误 / 服务端错误', () => {
+  setLang('zh');
+  const cases = {
+    store_busy: [/存储正忙/, /没有写入/],
+    host_only_approval: [/只有主机能批准这个操作/, /主机专属/],
+    name_taken: [/名字已被占用/, /另一个访客/],
+    code_taken: [/配对码已被占用/, /另一个访客/],
+    import_busy: [/导入正在进行/, /opencode 导入/],
+    import_failed: [/导入失败/, /服务日志/],
+    media_token_invalid: [/媒体授权已失效/, /重新授权/],
+    restart_helper_failed: [/重启助手启动失败/, /手动重启/],
+  };
+  for (const [code, [titleRe, hintRe]] of Object.entries(cases)) {
+    const service = serviceErrorCopy(code);
+    assert.ok(service, code);
+    assert.match(service.title, titleRe, code);
+    assert.match(service.hint, hintRe, code);
+    const copy = errorBannerCopy({ code });
+    // host_only_approval is a permission refusal; the rest are server codes.
+    assert.equal(copy.family, code === 'host_only_approval' ? 'permission' : 'server', code);
+    assert.match(copy.title, titleRe, code);
+    assert.match(copy.hint ?? '', hintRe, code);
+    assert.doesNotMatch(`${copy.title} ${copy.hint ?? ''}`, /未知错误|服务端错误/, code);
+  }
+  const busy = errorBannerCopy({ message: 'the session store is busy', code: 'store_busy', status: 503 });
+  assert.match(busy.title, /存储正忙/);
+  assert.doesNotMatch(busy.title, /连接失败|中继/);
+  setLang('zh');
+});
+
+test('T1226 copy switches to English with no Chinese left over', () => {
+  setLang('en');
+  for (const code of [
+    'store_busy',
+    'host_only_approval',
+    'name_taken',
+    'code_taken',
+    'import_busy',
+    'import_failed',
+    'media_token_invalid',
+    'restart_helper_failed',
+  ]) {
+    const copy = errorBannerCopy({ code });
+    assert.doesNotMatch(`${copy.title} ${copy.hint ?? ''}`, /[\u4e00-\u9fff]/, code);
+    assert.doesNotMatch(`${copy.title} ${copy.hint ?? ''}`, /Unknown error|Service error/, code);
+  }
+  assert.equal(errorBannerCopy({ code: 'store_busy' }).title, 'The store is busy');
+  setLang('zh');
+});
+
+test('T1226 an unknown code still shows the server message verbatim (not blind)', () => {
+  setLang('zh');
+  assert.equal(serviceErrorCopy({ code: 'future_code', message: '服务端新提示' }), null);
+  const copy = errorBannerCopy({ code: 'future_code', message: '服务端新提示' });
+  assert.equal(copy.title, '服务端新提示');
+  assert.equal(copy.family, 'unknown');
+  assert.match(copy.detail, /future_code/);
+  // Same guarantee on an English phone: the sentence is kept, not folded away.
+  setLang('en');
+  const en = errorBannerCopy({ code: 'future_code', message: 'server says this' });
+  assert.equal(en.title, 'server says this');
+  assert.equal(en.family, 'unknown');
+  setLang('zh');
 });

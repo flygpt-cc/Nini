@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BUILD_INFO, aboutFacts } from '../build-info';
 import { formatElapsed, formatStamp } from '../format/time';
 import { t } from '../i18n';
+import { serviceErrorCopy } from '../lib/error-banner';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
 import { useLang, useLangChoice } from '../lang/useLang';
 import {
@@ -459,7 +460,15 @@ export function SettingsScreen({
     try {
       await task();
     } catch (error) {
-      setNotice({ ok: false, text: error instanceof Error ? error.message : String(error) });
+      const service = serviceErrorCopy(error);
+      setNotice({
+        ok: false,
+        text: service
+          ? `${service.title} · ${service.hint}`
+          : error instanceof Error
+            ? error.message
+            : String(error),
+      });
     } finally {
       setBusy(false);
     }

@@ -51,6 +51,7 @@ import {
   imageUnsupportedCopy,
   permissionDeniedFromError,
   promptBusyCopy,
+  serviceErrorText,
 } from '../lib/errorCopy';
 import { engineChoices, selectedEngineChoice } from '../lib/engine';
 import { historyFailureText, sessionGoneCopy } from '../lib/localStateUi';
@@ -980,6 +981,11 @@ function errorCodeOf(error: unknown): string | undefined {
 }
 
 function errorMessage(error: unknown): string {
+  // T1226: a known server code (store_busy, import_busy, host_only_approval, …)
+  // gets its localized sentence instead of `<English message>（HTTP 503）`.
+  // Unknown codes keep the old message-verbatim fallback.
+  const service = serviceErrorText(error);
+  if (service) return service;
   if (error instanceof NiniApiError) {
     return error.status > 0 ? `${error.message}（HTTP ${error.status}）` : error.message;
   }

@@ -129,6 +129,10 @@ export interface ChatState {
     detail?: string;
     /** T1217: contract §43 capability the host would have to enable. */
     capability?: string;
+    /** T1226: `"ask"` when the refusal is waiting for the host's approval. */
+    reason?: string;
+    /** T1226: the host approval request id (`approval_id`) for `ask`. */
+    approvalId?: string;
     ts: string;
     retryable?: boolean;
   } | null;
@@ -260,6 +264,8 @@ export type ChatAction =
       message: string;
       detail?: string;
       capability?: string;
+      reason?: string;
+      approvalId?: string;
       retryable?: boolean;
     }
   /** One-line notice (contract §21 system decisions, §28 queue results). */
@@ -855,8 +861,13 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       // both so the banner can name the missing permission instead of 「未知错误」.
       const capability =
         typeof data.capability === 'string' && data.capability ? data.capability : undefined;
+      const reason = typeof data.reason === 'string' && data.reason ? data.reason : undefined;
+      const approvalId =
+        typeof data.approval_id === 'string' && data.approval_id ? data.approval_id : undefined;
       const detailLines = [`code: ${code}`];
       if (capability) detailLines.push(`capability: ${capability}`);
+      if (reason) detailLines.push(`reason: ${reason}`);
+      if (approvalId) detailLines.push(`approval_id: ${approvalId}`);
       return {
         ...base,
         pendingTurn,
@@ -865,6 +876,8 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
           message: typeof data.message === 'string' ? data.message : t('mobile.error.unknown'),
           detail: detailLines.join('\n'),
           ...(capability ? { capability } : {}),
+          ...(reason ? { reason } : {}),
+          ...(approvalId ? { approvalId } : {}),
           ts: event.ts,
         },
       };
@@ -1098,6 +1111,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           message: action.message,
           ...(action.detail ? { detail: action.detail } : {}),
           ...(action.capability ? { capability: action.capability } : {}),
+          ...(action.reason ? { reason: action.reason } : {}),
+          ...(action.approvalId ? { approvalId: action.approvalId } : {}),
           ts: new Date().toISOString(),
           retryable: action.retryable === true,
         },

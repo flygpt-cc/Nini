@@ -27,7 +27,11 @@ import {
 } from '../lib/consoleLog';
 import { appendCheckpoint, type CheckpointEntry, type CheckpointPause } from '../lib/checkpoint';
 import { parseCompaction, preserveCompaction } from '../lib/compact';
-import { capabilityDeniedCopy, imageUnsupportedCopy } from '../lib/errorCopy';
+import {
+  capabilityDeniedCopy,
+  imageUnsupportedCopy,
+  serviceErrorCopy,
+} from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
 import {
@@ -1742,6 +1746,16 @@ export function applyEvent(
               provider,
               model,
             },
+          };
+        }
+        // T1226: a known server code (store_busy / import_busy / import_failed /
+        // media_token_invalid / restart_helper_failed / …) gets its localized
+        // copy; the `unknown code → code: message` path below stays untouched.
+        const service = serviceErrorCopy({ code, body: data });
+        if (service) {
+          return {
+            ...ended,
+            ...withToast(state, 'error', `${service.title} · ${service.body}`),
           };
         }
       }
