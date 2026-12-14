@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from acp_helpers import read_log, running_bridge
@@ -34,6 +35,10 @@ async def test_initialize_reports_capabilities_and_agent_info(tmp_path: Path, fa
         assert result["capabilities"]["tools"] is True
         assert result["capabilities"]["pty"] is False
         assert result["capabilities"]["resume"] is True
+        # T1145: the bit is *derived* from `AcpBridge.prompt`'s signature
+        # (`capabilities_for_wire` → `declares(prompt, "author")`), so it is the
+        # one thing that makes the daemon hand the identity over at all.
+        assert result["capabilities"]["prompt.author"] is True
         assert result["agent"]["name"] == "Fake ACP"
         assert result["auth_methods"][0]["id"] == "fake-login"
         assert result["health"]["ready"] is True
@@ -421,6 +426,67 @@ async def test_permission_timeout_denies_and_cancels(tmp_path: Path, fake) -> No
             row for row in read_log(log) if row.get("kind") == "response" and row.get("id") == 9001
         ]
         assert recorded[0]["result"] == {"outcome": {"outcome": "cancelled"}}
+
+
+#: T1145: the identity the *service* put on `prompt` (T816/T847 wire shape).
+GUEST = {"kind": "guest", "id": "pair-1", "label": "甲"}
+
+
+async def _ask_with_author(harness, session_id: str, author: Any) -> tuple[dict[str, Any], int]:
+    """Prompt with (or without) an `author` and return the announced ask."""
+    start = len(harness.sent)
+    params: dict[str, Any] = {"session": session_id, "text": "run ls"}
+    if author is not None:
+        params["author"] = author
+    await harness.result("prompt", params)
+    events = await harness.wait_type("permission.requested", start=start)
+    request = [event for event in events if event["type"] == "permission.requested"][-1]
+    return request["data"]["request"], start
+
+
+async def test_the_ask_echoes_the_identity_the_turn_was_started_with(tmp_path: Path, fake) -> None:
+    """T1145 — the bridge is the courier that was missing, not a second judge.
+
+    ACP's `session/request_permission` carries no identity and `_meta` is not a
+    channel a client may rely on, so the fact can only travel *through the
+    bridge*: `prompt.author` → the turn → the ask. Without this the daemon's
+    `attributed` flag stays false and every bridged ask is host-only (T1109),
+    even for the host's own turn.
+    """
+    command, _log = fake("permission")
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        session = await _create(harness, tmp_path)
+        request, start = await _ask_with_author(harness, session["id"], GUEST)
+        assert request["author"] == GUEST, request
+        # The bridge adds no verdict of its own: "guest-initiated ⇒ host-only" is
+        # `nini_service.approvals`'s answer (T1028/T1109), not this process's.
+        assert "host_only" not in request
+        assert "decision" not in request
+        await harness.result(
+            "permissions.resolve", {"request_id": request["id"], "decision": "deny", "by": "cli"}
+        )
+        await harness.wait_type("turn.finished", start=start)
+
+
+async def test_an_unattributed_turn_announces_an_ask_without_an_author(
+    tmp_path: Path, fake
+) -> None:
+    """T1109's fallback, kept: a bridge nobody told who asked says nothing.
+
+    The key is **omitted** rather than `null`, so the daemon records
+    `attributed: False` and the ask stays the machine owner's to settle.
+    """
+    command, _log = fake("permission")
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        session = await _create(harness, tmp_path)
+        request, start = await _ask_with_author(harness, session["id"], None)
+        assert "author" not in request, request
+        # …and the ask is still a normal attended permission dialog.
+        assert request["payload"]["options"]
+        await harness.result(
+            "permissions.resolve", {"request_id": request["id"], "decision": "deny", "by": "cli"}
+        )
+        await harness.wait_type("turn.finished", start=start)
 
 
 # ---------------------------------------------------------------------------

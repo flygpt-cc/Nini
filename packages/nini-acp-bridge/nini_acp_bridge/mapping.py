@@ -394,9 +394,21 @@ def permission_request(
     session_id: str,
     message_id: str | None,
     params: Mapping[str, Any],
+    author: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Build the ``permission.requested`` payload Nini's clients render."""
+    """Build the ``permission.requested`` payload Nini's clients render.
+
+    ``author`` (T1145, contract §25) is **who opened the turn that caused this
+    ask** — the identity the daemon handed the bridge on ``prompt`` (T816/T847,
+    ``capability: prompt.author``), passed through verbatim. The bridge is a
+    courier here, not a judge: whether an ask with a guest behind it is
+    settleable by that guest is decided in the service (``approvals.py``), and
+    the daemon's own ``attributed`` flag is what keeps "no author" (an old
+    bridge) apart from "author says host". So the key is **omitted** — never
+    ``null`` — when the turn was never attributed, which keeps the pre-T1145
+    wire byte-identical and routes such an ask to T1109's host-only branch.
+    """
     tool_call = params.get("toolCall")
     tool_call = dict(tool_call) if isinstance(tool_call, Mapping) else {}
     tool = (
@@ -406,7 +418,7 @@ def permission_request(
         or "tool"
     )
     title = _string(tool_call.get("title")) or f"Allow {tool}?"
-    return {
+    request: dict[str, Any] = {
         "id": request_id,
         "session": session_id,
         "message_id": message_id,
@@ -419,6 +431,9 @@ def permission_request(
         "created_at": (now or utcnow()).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "scope_options": ["once", "turn", "session"],
     }
+    if isinstance(author, Mapping):
+        request["author"] = dict(author)
+    return request
 
 
 def permission_response(option_id: str | None) -> dict[str, Any]:
