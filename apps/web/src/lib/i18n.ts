@@ -2439,6 +2439,23 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '没有新建会话的权限，请联系主机在访客权限里开启。',
     en: 'You cannot create sessions. Ask the host to enable it in guest permissions.',
   },
+  // T842 — `/api/info.effective.source`（host / code / user / default）诊断文案。
+  'policy.source.host': {
+    zh: '权限来源：主机（不受访客策略限制）',
+    en: 'Permissions: host (not restricted by guest policy)',
+  },
+  'policy.source.code': {
+    zh: '权限来源：此配对码的单独授权',
+    en: 'Permissions: set for this pairing code',
+  },
+  'policy.source.user': {
+    zh: '权限来源：用户模板',
+    en: 'Permissions: set by the user template',
+  },
+  'policy.source.default': {
+    zh: '权限来源：访客默认权限',
+    en: 'Permissions: default guest permissions',
+  },
   'context.steerHint': {
     zh: '⏎ 插话 · ⌘/Ctrl+Enter 排队',
     en: '⏎ steer · ⌘/Ctrl+Enter queue',

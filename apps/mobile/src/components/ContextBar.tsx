@@ -54,6 +54,7 @@ export interface ContextBarProps extends Omit<ContextBarInput, 'session'> {
 export function ContextBar({
   capabilities,
   transport,
+  effective,
   session,
   projects,
   selectedProjectId,
@@ -69,6 +70,7 @@ export function ContextBar({
   const chips = contextBarChips({
     capabilities,
     transport,
+    effective,
     session,
     projects,
     selectedProjectId,

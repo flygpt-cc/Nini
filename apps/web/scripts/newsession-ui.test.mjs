@@ -68,7 +68,9 @@ const {
   selectedEngineChoice,
   sessionEngine,
 } = await pure.load('lib/engine.js');
-const { canCreateSession, hasPolicySnapshot } = await pure.load('lib/sessionCreate.js');
+const { canCreateSession, hasPolicySnapshot, effectiveSourceNote } = await pure.load(
+  'lib/sessionCreate.js',
+);
 const { canSelectProject, sessionProjectLabel } = await pure.load('lib/projects.js');
 const { parseAgents } = await pure.load('lib/agents.js');
 const { setLang } = await pure.load('lib/i18n.js');
@@ -138,7 +140,7 @@ const { ContextBar } = await import(
 const { SessionFilters } = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/components/SessionFilters.js')).href
 );
-const { AgentSelect } = await import(
+const { AgentSelect, AgentLaunch } = await import(
   pathToFileURL(path.join(buildDir, 'apps/web/src/components/AgentPicker.js')).href
 );
 
@@ -203,7 +205,14 @@ function sessionRow(overrides = {}) {
   };
 }
 
-function seed({ session, capabilities = CAPS_FULL, selection = 'nini', agents = CATALOGUE } = {}) {
+function seed({
+  session,
+  capabilities = CAPS_FULL,
+  effective,
+  connectionMode,
+  selection = 'nini',
+  agents = CATALOGUE,
+} = {}) {
   useStore.setState({
     server: {
       server_id: 'srv',
@@ -211,10 +220,12 @@ function seed({ session, capabilities = CAPS_FULL, selection = 'nini', agents = 
       protocol: 1,
       workspace: '/w/ProjectAlpha',
       capabilities,
+      ...(effective !== undefined ? { effective } : {}),
       model: 'openai/gpt-4',
       model_source: 'file',
       provider_id: 'openai',
     },
+    connectionMode: connectionMode ?? null,
     agents,
     agentSelection: selection,
     projects: [PROJECT_ALPHA],
@@ -432,16 +443,134 @@ test('6b. deny 时 newSession() 在 store 层也不发 POST', async () => {
 
 test('7. 侧栏入口与项目行标记都接到唯一判定上', () => {
   const list = readFileSync(path.join(SRC, 'components/SessionList.tsx'), 'utf8');
-  assert.match(list, /canCreateSession\(server\?\.capabilities\)/);
+  assert.match(
+    list,
+    /canCreateSession\(server\?\.capabilities, server\?\.effective, connectionMode\)/,
+  );
   assert.match(list, /\{canCreate && \(/, '「+」入口随 sessions.create 渲染');
   assert.match(
     list,
-    /sessionProjectLabel\(session, server\?\.capabilities\)/,
+    /sessionProjectLabel\(\s*session,\s*server\?\.capabilities,\s*server\?\.effective,\s*connectionMode,?\s*\)/,
     '列表行项目名走同一个 projects.select 判定',
   );
   assert.match(list, /<span className="session-project">\{sessionProject\}<\/span>/);
 
   const picker = readFileSync(path.join(SRC, 'components/AgentPicker.tsx'), 'utf8');
-  assert.match(picker, /canCreateSession\(info\?\.capabilities\)/, '空态启动行同样按 create 收口');
+  assert.match(
+    picker,
+    /canCreateSession\(info\?\.capabilities, info\?\.effective, connectionMode\)/,
+    '空态启动行同样按 create 收口',
+  );
   assert.match(picker, /engineChoices\(catalogue, info\)/);
+});
+
+
+/* -------------------------------------------------------------------------- */
+/* 8. T842 — /api/info.effective 优先，旧 daemon 回落链不变                     */
+/* -------------------------------------------------------------------------- */
+
+const EFF_GRANT = {
+  capabilities: ['sessions.list', 'info.read', 'projects.list', 'projects.select', 'sessions.create'],
+  source: 'code',
+};
+const EFF_DENY = {
+  capabilities: ['sessions.list', 'projects.list'],
+  source: 'default',
+};
+
+test('8. effective 优先：有 create/select → 放行（即使 capabilities 不含该位）', () => {
+  // §48.1: capabilities never carries sessions.create; effective is the caller's
+  // own allow-only bit list.
+  assert.equal(canCreateSession(['files'], EFF_GRANT), true);
+  assert.equal(canCreateSession(['files'], EFF_GRANT, 'relay'), true);
+  assert.equal(canCreateSession(['files'], EFF_GRANT, 'direct'), true);
+  assert.equal(canSelectProject(['projects.list'], EFF_GRANT, 'relay'), true);
+  assert.equal(sessionProjectLabel({ ...sessionRow(), cwd: '/w/ProjectAlpha' }, ['projects.list'], EFF_GRANT, 'relay'), 'ProjectAlpha');
+});
+
+test('9. effective 优先：无该位 → deny（即使老逻辑会放行）', () => {
+  assert.equal(canCreateSession(['files', 'pty', 'projects.list'], EFF_DENY), false);
+  assert.equal(canCreateSession(['info.read', 'sessions.list'], EFF_DENY, 'relay'), false);
+  assert.equal(canSelectProject(CAPS_FULL, EFF_DENY, 'direct'), false);
+  assert.equal(sessionProjectLabel({ ...sessionRow(), cwd: '/w/ProjectAlpha' }, CAPS_FULL, EFF_DENY, 'direct'), '');
+});
+
+test('10. 无 effective 的旧 daemon：现有行为保持不变', () => {
+  // Every pre-T842 assertion, plus the direct/relay split that used to be
+  // web-only (web does not assume direct = host).
+  assert.equal(hasPolicySnapshot(['info.read', 'sessions.list']), true);
+  assert.equal(canCreateSession(['info.read', 'sessions.list']), false);
+  assert.equal(canCreateSession(['info.read', 'sessions.create']), true);
+  assert.equal(canCreateSession(['files', 'pty', 'projects.list']), true);
+  assert.equal(canCreateSession(undefined), true);
+  assert.equal(canCreateSession(['sessions.list'], undefined, 'direct'), true);
+  assert.equal(canCreateSession(['sessions.list'], undefined, 'relay'), true);
+  assert.equal(canCreateSession(['files'], null), true, 'null effective = absent');
+  assert.equal(canSelectProject(['projects.list']), false);
+  assert.equal(canSelectProject(CAPS_FULL), true);
+  assert.equal(sessionProjectLabel({ ...sessionRow(), cwd: '/w/ProjectAlpha' }, CAPS_FULL), 'ProjectAlpha');
+  // The one convergence: a pre-T834 relay guest (`guest.policy`, no `effective`)
+  // now gets §43.3 defaults — the same answer the phone has always given.
+  const guestCaps = ['guest.policy', 'sessions.list', 'projects.list'];
+  assert.equal(canCreateSession(guestCaps, undefined, 'relay'), false);
+  assert.equal(canCreateSession(guestCaps, null, 'relay'), false);
+  assert.equal(canCreateSession([...guestCaps, 'sessions.create'], undefined, 'relay'), true);
+  assert.equal(canSelectProject(guestCaps, undefined, 'relay'), false);
+});
+
+test('10b. effective.source（host / code / user / default）文案中英文都可读', () => {
+  const words = {
+    zh: { host: /主机/, code: /配对码/, user: /用户模板/, default: /默认/ },
+    en: { host: /host/i, code: /pairing code/i, user: /user template/i, default: /default/i },
+  };
+  for (const source of ['host', 'code', 'user', 'default']) {
+    const effective = { capabilities: [], source };
+    setLang('zh');
+    const zh = effectiveSourceNote(effective);
+    assert.ok(zh && zh.trim().length > 4, `${source} zh copy`);
+    assert.match(zh, words.zh[source]);
+    setLang('en');
+    const en = effectiveSourceNote(effective);
+    assert.ok(en && en.trim().length > 4, `${source} en copy`);
+    assert.match(en, words.en[source]);
+    assert.notEqual(en, zh);
+    setLang('zh');
+    assert.equal(effectiveSourceNote(effective), zh);
+  }
+  assert.equal(effectiveSourceNote(undefined), null);
+  assert.equal(effectiveSourceNote({ capabilities: [] }), null);
+});
+
+test('11. effective 驱动真实组件：入口出现/消失、项目标记跟随 effective', () => {
+  setLang('zh');
+  // Effective grants create/select although the daemon feature list lacks them.
+  seed({
+    capabilities: ['files', 'projects.list'],
+    effective: {
+      capabilities: ['sessions.list', 'projects.list', 'projects.select', 'sessions.create'],
+      source: 'code',
+    },
+    connectionMode: 'relay',
+  });
+  const launchGranted = render(createElement(AgentLaunch));
+  assert.match(launchGranted, /action\.newSession|新建会话|agent-launch/, '入口按 effective 出现');
+  assert.match(render(createElement(AgentLaunch)), /agent-launch/);
+  assert.match(render(createElement(SessionFilters)), /project-filter-trigger/);
+
+  // Effective denies although capabilities would have allowed (info.read + create).
+  seed({
+    capabilities: CAPS_FULL,
+    effective: { capabilities: ['sessions.list'], source: 'default' },
+    connectionMode: 'relay',
+  });
+  assert.doesNotMatch(render(createElement(AgentLaunch)), /agent-launch/, 'effective 无 create → 入口不渲染');
+  assert.doesNotMatch(render(createElement(SessionFilters)), /project-filter-trigger/);
+  const detail = render(createElement(ContextBar));
+  assert.doesNotMatch(detail, /context-project/);
+
+  // Old daemon (no effective) keeps the exact old DOM.
+  seed({ capabilities: ['files', 'sessions.list'] });
+  assert.match(render(createElement(AgentLaunch)), /agent-launch/);
+  const legacyDetail = render(createElement(ContextBar));
+  assert.doesNotMatch(legacyDetail, /context-project/);
 });

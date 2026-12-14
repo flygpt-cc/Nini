@@ -72,9 +72,10 @@ export function sessionShowsProject(
   session: SessionRowLike,
   capabilities: unknown,
   transport: TransportKind,
+  effective?: unknown,
 ): boolean {
   if (isEchoSession(session)) return false;
-  return canSelectProject(capabilities, transport);
+  return canSelectProject(capabilities, transport, effective);
 }
 
 /**

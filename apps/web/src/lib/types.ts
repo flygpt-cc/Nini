@@ -8,6 +8,7 @@
  */
 
 import type {
+  EffectivePolicy,
   EventEnvelope,
   MessageRole,
   Part as WirePart,
@@ -121,6 +122,11 @@ export interface ServerInfo {
    */
   user_id?: string;
   capabilities?: string[];
+  /**
+   * T842 / contract §48: `/api/info.effective` — **this caller's** allow-only
+   * policy snapshot (`{capabilities, source}`), absent on an older daemon.
+   */
+  effective?: EffectivePolicy;
   /**
    * T800 / §49.5 — this caller's own role (`host` / `admin` / `member`).
    * Older daemons omit it; the pairing block then stays hidden.

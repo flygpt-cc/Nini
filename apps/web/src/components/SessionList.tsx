@@ -8,7 +8,7 @@ import { SessionReplicaBadge } from './CopyMark';
 import { t } from '../lib/i18n';
 import { hasInsightsCapability } from '../lib/insights';
 import { canSelectProject, sessionProjectLabel } from '../lib/projects';
-import { canCreateSession } from '../lib/sessionCreate';
+import { canCreateSession, effectiveSourceNote } from '../lib/sessionCreate';
 import {
   actionsMenuHeight,
   actionsMenuSide,
@@ -156,6 +156,7 @@ export function SessionList({
   const localSync = useStore((state) => state.localSync);
   const localNotice = localSyncNotice({ synced: localSync?.sessions ?? 0, connected: status === 'connected' });
   const server = useStore((state) => state.server);
+  const connectionMode = useStore((state) => state.connectionMode);
   const agents = useStore((state) => state.agents);
   const connected = status === 'connected';
   // T656: offline and nothing cached — a sentence instead of a skeleton that
@@ -393,7 +394,8 @@ export function SessionList({
   // the catalogue can vouch for the id; otherwise nothing was filtered and
   // 「还没有会话」 is right.
   const filtersActive =
-    (Boolean(selectedProject) && canSelectProject(server?.capabilities)) ||
+    (Boolean(selectedProject) &&
+      canSelectProject(server?.capabilities, server?.effective, connectionMode)) ||
     Boolean(effectiveAgentFilter(agents, agentFilter));
   const clearFilters = async () => {
     if (selectedProject) await selectProject(null);
@@ -519,10 +521,11 @@ export function SessionList({
 
   // T818: the footer's project is another project marker — no `projects.select`,
   // no name (the row markers below use the same rule).
-  const canPickProject = canSelectProject(server?.capabilities);
-  const canCreate = canCreateSession(server?.capabilities);
+  const canPickProject = canSelectProject(server?.capabilities, server?.effective, connectionMode);
+  const canCreate = canCreateSession(server?.capabilities, server?.effective, connectionMode);
   const project = canPickProject ? (projectNameOf(server?.workspace) ?? '—') : null;
   const model = server?.model || '—';
+  const sourceNote = effectiveSourceNote(server?.effective);
 
   return (
     <div className="session-list">
@@ -795,7 +798,12 @@ export function SessionList({
               </h2>
               <ul className="session-items">
                 {group.items.map((session) => {
-                  const sessionProject = sessionProjectLabel(session, server?.capabilities);
+                  const sessionProject = sessionProjectLabel(
+                    session,
+                    server?.capabilities,
+                    server?.effective,
+                    connectionMode,
+                  );
                   const pinned = isPinnedSession(session);
                   const active = session.id === activeId || session.id === pendingId;
                   const rowPin = rowCanPin(session);
@@ -1100,6 +1108,16 @@ export function SessionList({
           ·
         </span>
         <span className="session-footer-model">{model}</span>
+        {sourceNote && (
+          <>
+            <span className="session-footer-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="session-footer-policy" data-testid="session-footer-policy">
+              {sourceNote}
+            </span>
+          </>
+        )}
       </footer>
 
       {pending && (

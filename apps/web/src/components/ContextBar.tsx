@@ -81,6 +81,7 @@ export function ContextBar({
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
   const server = useStore((state) => state.server);
+  const connectionMode = useStore((state) => state.connectionMode);
   const capabilities = server?.capabilities;
   const serverModel = server?.model ?? null;
   const projects = useStore((state) => state.projects);
@@ -119,8 +120,17 @@ export function ContextBar({
   // row (`project_id` / `path` / `cwd`) re-renders the chip immediately.
   // `projectChip` itself requires `projects.select`; echo has no project at all.
   const project = useMemo(
-    () => (echo ? null : projectChip({ capabilities, projects, session })),
-    [echo, capabilities, projects, session],
+    () =>
+      echo
+        ? null
+        : projectChip({
+            capabilities,
+            effective: server?.effective,
+            transport: connectionMode,
+            projects,
+            session,
+          }),
+    [echo, capabilities, server?.effective, connectionMode, projects, session],
   );
   const switcher = useMemo(
     () =>

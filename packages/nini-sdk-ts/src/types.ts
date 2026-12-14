@@ -308,6 +308,23 @@ export interface HealthResponse {
   [key: string]: unknown;
 }
 
+/**
+ * `/api/info.effective.source` (contract §48.2, T834): the highest tier that
+ * contributed a bit — the machine owner (`host`), a per-code override (`code`),
+ * a user template (`user`), or the shipped guest default (`default`).
+ */
+export type EffectivePolicySource = 'host' | 'code' | 'user' | 'default';
+
+/**
+ * `GET /api/info.effective` (contract §48.1, T834): **this caller's** own
+ * allow-only capability snapshot. Absent on a daemon that predates T834.
+ */
+export interface EffectivePolicy {
+  capabilities: string[];
+  source: EffectivePolicySource;
+  [key: string]: unknown;
+}
+
 export interface ServerInfo {
   server_id: string;
   version: string;
@@ -319,6 +336,12 @@ export interface ServerInfo {
    * services omit it; the multi-host registry refuses such a host (no fallback).
    */
   user_id?: string;
+  /**
+   * T834 / contract §48: this caller's effective capability bits and the tier
+   * they came from. Absent (not `null`) on older daemons; `capabilities` above
+   * keeps its pre-existing meaning (daemon feature bits, caller-independent).
+   */
+  effective?: EffectivePolicy;
   [key: string]: unknown;
 }
 

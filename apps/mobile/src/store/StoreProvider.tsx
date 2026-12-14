@@ -134,6 +134,7 @@ import {
   createBlockedReason as createBlockedReasonNow,
   canSelectProject as canSelectProjectNow,
 } from '../sessions/policy';
+import { parseEffectivePolicy, type EffectivePolicy } from '../sessions/effective-policy';
 import { createJobsController, hasJobsCapability, type JobsController } from '../sessions/jobs';
 import {
   addProject as addProjectWith,
@@ -482,6 +483,11 @@ export interface StoreValue {
   providerId: string | null;
   /** Capability names advertised by `GET /api/info` (`null` until it answers). */
   capabilities: string[] | null;
+  /**
+   * T842 / contract §48: **this caller's** effective policy snapshot from
+   * `/api/info.effective`, or `null` on a daemon that predates T834.
+   */
+  effective: EffectivePolicy | null;
   /**
    * T801 / contract §49.5: **this caller's** role from `/api/info.actor_role`
    * (`host` / `admin` / `member`), or `null` when an older daemon omits it.
@@ -838,6 +844,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [modelSource, setModelSource] = useState('echo');
   const [providerId, setProviderId] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<string[] | null>(null);
+  const [effective, setEffective] = useState<EffectivePolicy | null>(null);
   // T801 — `/api/info.actor_role`; `null` until it answers (or on an old daemon,
   // which hides the pairing tab: §49.5 says an absent role is not host/admin).
   const [actorRole, setActorRole] = useState<string | null>(null);
@@ -1018,6 +1025,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
    */
   const capabilitiesRef = useRef<string[] | null>(null);
   capabilitiesRef.current = capabilities;
+  /** T842: `/api/info.effective`, mirrored for the same per-request reads. */
+  const effectiveRef = useRef<EffectivePolicy | null>(null);
+  effectiveRef.current = effective;
   /**
    * T756 — the connected daemon's `server_id` (`/api/info`), the machine every
    * persisted filter is keyed by. Written by `loadModelInfo` *before* the agent
@@ -1701,6 +1711,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setModelSource('echo');
     setProviderId(null);
     setCapabilities(null);
+    setEffective(null);
+    effectiveRef.current = null;
     setActorRole(null);
     setProviders(null);
     setProvidersError(undefined);
@@ -1829,6 +1841,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
           ? info.capabilities.filter((item): item is string => typeof item === 'string')
           : [];
         setCapabilities(capabilities);
+        // T842 / contract §48: the caller's own effective bits (T834). Absent
+        // on an old daemon -> `null` -> the legacy inference chain below.
+        const nextEffective = parseEffectivePolicy(info.effective);
+        setEffective(nextEffective);
+        effectiveRef.current = nextEffective;
         // T801 / §49.5: the pairing tab needs this caller's own role, not the
         // daemon's capability list (both halves are required).
         setActorRole(typeof info.actor_role === 'string' ? info.actor_role : null);
@@ -1887,8 +1904,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
       } catch {
         // Keep echo (the connection bar still explains the state).
         capabilitiesRef.current = null;
+        effectiveRef.current = null;
         serverIdRef.current = null;
         setCapabilities(null);
+        setEffective(null);
         setActorRole(null);
       }
     },
@@ -2277,7 +2296,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // put `?project=` on the wire (and the picker is hidden for the same reason).
       isCapable: () =>
         hasProjectsCapability(capabilitiesRef.current) &&
-        canSelectProjectNow(capabilitiesRef.current, transportRef.current),
+        canSelectProjectNow(capabilitiesRef.current, transportRef.current, effectiveRef.current),
       agentId: () => sessionAgentFilterRef.current,
       // T756: which machine this pick belongs to. Read per call (a machine
       // switch reuses the same scope object) and `null` while unconnected —
@@ -2436,7 +2455,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // T818: the §43 gate is `sessions.create`, and it is checked **before**
       // any request — a guest without it gets a readable line now instead of a
       // 403 from a tap. (The old daemon / host path always passes.)
-      if (!canCreateSessionNow(capabilities, transport)) {
+      if (!canCreateSessionNow(capabilities, transport, effective)) {
         reportError('create', new Error(t('mobile.newSession.createBlocked')));
         return null;
       }
@@ -2449,7 +2468,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         : undefined;
       // T818: no `projects.select` ⇒ no project field ever travels (a guest is
       // filed in the service's echo bucket), whatever pick the storage held.
-      const projectId = canSelectProjectNow(capabilities, transport)
+      const projectId = canSelectProjectNow(capabilities, transport, effective)
         ? projectIdOverride !== undefined
           ? projectIdOverride
           : selectedProjectId
@@ -2493,7 +2512,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       });
       return outcome.ok ? outcome.id : null;
     },
-    [agents, capabilities, reportError, selectedAgent, selectedProjectId, transport],
+    [agents, capabilities, effective, reportError, selectedAgent, selectedProjectId, transport],
   );
 
   /**
@@ -4104,6 +4123,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       modelSource,
       providerId,
       capabilities,
+      effective,
       actorRole,
       canPin: hasPinCapability(capabilities),
       canRename: hasRenameCapability(capabilities),
@@ -4122,7 +4142,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       isFavorited,
       projects,
       projectFilterVisible:
-        hasProjectsCapability(capabilities) && canSelectProjectNow(capabilities, transport),
+        hasProjectsCapability(capabilities) &&
+        canSelectProjectNow(capabilities, transport, effective),
       // The `workspaces` bit alone — a relay peer registers like a direct one
       // now that the daemon authorises by channel pairing.
       canAddProject: canAddProjectNow(capabilities),
@@ -4155,8 +4176,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       sessionsHydrated,
       permissionFlash,
       createSession,
-      canCreateSession: canCreateSessionNow(capabilities, transport),
-      createBlockedReason: createBlockedReasonNow(capabilities, transport),
+      canCreateSession: canCreateSessionNow(capabilities, transport, effective),
+      createBlockedReason: createBlockedReasonNow(capabilities, transport, effective),
       deleteSession,
       setPinned,
       renameSession,
@@ -4202,6 +4223,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       modelSource,
       providerId,
       capabilities,
+      effective,
       actorRole,
       restart,
       startRestart,

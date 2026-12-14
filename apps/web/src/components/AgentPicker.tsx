@@ -268,8 +268,9 @@ export function AgentBadge({ session }: { session: Session }) {
 export function AgentLaunch() {
   useLang();
   const info = useStore((state) => state.server);
+  const connectionMode = useStore((state) => state.connectionMode);
   const catalogue = useStore((state) => state.agents);
-  const canCreate = canCreateSession(info?.capabilities);
+  const canCreate = canCreateSession(info?.capabilities, info?.effective, connectionMode);
   const newSession = useStore((state) => state.newSession);
   const connected = useStore((state) => state.status === 'connected');
   const create = useCallback(() => void newSession(), [newSession]);

@@ -36,6 +36,11 @@
 
 import type { SessionsPage } from '@nini/sdk-ts';
 
+import {
+  PROJECT_SELECT_CAPABILITY,
+  capabilityAllowed,
+  type PolicyTransport,
+} from '../../../mobile/src/sessions/effective-policy';
 import { isEchoEngine, sessionEngine } from './engine';
 import { t } from './i18n';
 import { projectNameOf } from './sessionGroups';
@@ -53,7 +58,7 @@ export const PROJECTS_CAPABILITY = 'projects.list';
  * session in the virtual echo bucket and the wire says `project_id: null`.
  * The whole project selector, and every project marker, is gated on this bit.
  */
-export const PROJECTS_SELECT_CAPABILITY = 'projects.select';
+export const PROJECTS_SELECT_CAPABILITY = PROJECT_SELECT_CAPABILITY;
 
 /** Where the pick survives a reload (`null`/absent ⇒ 全部项目). */
 export const PROJECT_STORAGE_KEY = 'nini.web.project';
@@ -63,9 +68,21 @@ export function hasProjectsCapability(capabilities: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes(PROJECTS_CAPABILITY);
 }
 
-/** May this client pick a project? (`projects.select`, contract §43.3.) */
-export function canSelectProject(capabilities: unknown): boolean {
-  return Array.isArray(capabilities) && capabilities.includes(PROJECTS_SELECT_CAPABILITY);
+/**
+ * May this client pick a project? (`projects.select`, contract §43.3.)
+ *
+ * T842: `/api/info.effective` wins when present; without it the pre-T842 chain
+ * runs (shared with the phone in `sessions/effective-policy.ts`).
+ */
+export function canSelectProject(
+  capabilities: unknown,
+  effective?: unknown,
+  transport?: PolicyTransport,
+): boolean {
+  return capabilityAllowed(
+    { capabilities, effective, transport, legacySelectFallback: false },
+    PROJECT_SELECT_CAPABILITY,
+  );
 }
 
 /**
@@ -78,8 +95,10 @@ export function canSelectProject(capabilities: unknown): boolean {
 export function sessionProjectLabel(
   session: { cwd?: string | null; engine?: unknown; agent?: unknown; model?: unknown } | undefined,
   capabilities: unknown,
+  effective?: unknown,
+  transport?: PolicyTransport,
 ): string {
-  if (!session || !canSelectProject(capabilities)) return '';
+  if (!session || !canSelectProject(capabilities, effective, transport)) return '';
   if (isEchoEngine(sessionEngine(session))) return '';
   return projectNameOf(session.cwd) ?? '';
 }
@@ -331,13 +350,17 @@ export function createProjectValue(input: {
   capabilities: unknown;
   selectedProject?: string | null;
   unsupported?: boolean;
+  /** T842: `/api/info.effective`, absent on an old daemon. */
+  effective?: unknown;
+  /** T842: `connectionMode`, only for the pre-T834 fallback chain. */
+  transport?: PolicyTransport;
 }): string | null {
   if (input.unsupported) return null;
   if (!hasProjectsCapability(input.capabilities)) return null;
   // T818: naming a project is a `projects.select` right. A daemon that only
   // lists projects (`allow list`, `deny select`) must never receive the field —
   // it would answer `403 projects.select` after the user already clicked.
-  if (!canSelectProject(input.capabilities)) return null;
+  if (!canSelectProject(input.capabilities, input.effective, input.transport)) return null;
   return projectQueryValue(input.selectedProject);
 }
 

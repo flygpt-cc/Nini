@@ -61,6 +61,8 @@ export interface ContextBarInput {
   capabilities: unknown;
   /** How REST travels: a relayed peer is a guest (contract §43, T818). */
   transport?: TransportKind;
+  /** `/api/info.effective` — this caller's own policy snapshot (T834/T842). */
+  effective?: unknown;
   session: SessionRowLike;
   projects: readonly ProjectInfo[];
   /** The list's scope, used only when the row itself names no project. */
@@ -101,7 +103,9 @@ export function contextBarChips(input: ContextBarInput): ContextChip[] {
   const chips: ContextChip[] = [];
   const engine = sessionEngine(input.session);
 
-  if (sessionShowsProject(input.session, input.capabilities, input.transport)) {
+  if (
+    sessionShowsProject(input.session, input.capabilities, input.transport, input.effective)
+  ) {
     const label = contextProjectLabel(input);
     chips.push({
       kind: 'project',

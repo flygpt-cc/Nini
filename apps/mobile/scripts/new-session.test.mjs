@@ -80,7 +80,7 @@ const {
   sessionRowMeta,
   sessionShowsProject,
 } = await import(pathToFileURL(path.join(outDir, 'sessions', 'engine.js')).href);
-const { canCreateSession, canSelectProject } = await import(
+const { canCreateSession, canSelectProject, effectiveSourceNote } = await import(
   pathToFileURL(path.join(outDir, 'sessions', 'policy.js')).href
 );
 const { contextBarChips } = await import(
@@ -262,7 +262,7 @@ test('4. without projects.select the project block and every project mark vanish
 
   // And the sheet never sends a project: the store strips it.
   const store = source('src/store/StoreProvider.tsx');
-  assert.match(store, /canSelectProjectNow\(capabilities, transport\)/);
+  assert.match(store, /canSelectProjectNow\(capabilities, transport, effective\)/);
   // Both list layouts gate the picker/chip on the effective bit, the list
   // forwards the row flag, and the chat refuses to mount its project sheet.
   for (const screen of ['src/screens/SessionsScreen.tsx', 'src/components/SessionsSidebar.tsx']) {
@@ -271,7 +271,7 @@ test('4. without projects.select the project block and every project mark vanish
   assert.match(source('src/components/SessionList.tsx'), /projectVisible=\{projectVisible\}/);
   assert.match(
     source('src/screens/ChatScreen.tsx'),
-    /sessionShowsProject\(session, capabilities, transport\)/,
+    /sessionShowsProject\(session, capabilities, transport, effective\)/,
   );
 });
 
@@ -328,7 +328,7 @@ test('6. sessions.create gates the entry; deny explains and sends nothing', () =
   assert.match(sheet, /disabled=\{!canCreate\}/);
   assert.match(sheet, /const canCreate = view\.create\.enabled && !creating/);
   const store = source('src/store/StoreProvider.tsx');
-  const guard = store.indexOf('canCreateSessionNow(capabilities, transport)');
+  const guard = store.indexOf('canCreateSessionNow(capabilities, transport, effective)');
   const request = store.indexOf('createSessionForProject({');
   assert.ok(guard > -1 && request > guard, 'the store checks sessions.create before POSTing');
   assert.doesNotMatch(sheet, /transport\.request|createSession\(/);
@@ -367,4 +367,114 @@ test('8. the built-in row is recognised by transport OR builtin', () => {
   assert.equal(parsed.items[0].builtin, false);
   const flagged = parseAgents({ items: [{ id: 'nini', name: 'Nini', builtin: true }] });
   assert.equal(flagged.items[0].builtin, true);
+});
+
+
+/* ---------------- 9. T842: /api/info.effective is the first answer */
+
+const EFF_GRANT = {
+  capabilities: ['sessions.list', 'info.read', 'projects.list', 'sessions.create', 'projects.select'],
+  source: 'code',
+};
+const EFF_DENY = {
+  capabilities: ['sessions.list', 'projects.list'],
+  source: 'default',
+};
+
+test('9. effective with sessions.create / projects.select grants even when capabilities lacks the bit', () => {
+  // T834 §48.1: the effective snapshot is the caller's own allow-only bit list.
+  // `capabilities` is the daemon feature list and never carries sessions.create.
+  assert.equal(canCreateSession(['sessions.list'], 'relay', EFF_GRANT), true);
+  assert.equal(canCreateSession(['sessions.list'], 'direct', EFF_GRANT), true);
+  assert.equal(canSelectProject(['projects.list'], 'relay', EFF_GRANT), true);
+  assert.equal(sessionShowsProject(SESSION, ['projects.list'], 'relay', EFF_GRANT), true);
+
+  const granted = view({
+    capabilities: ['sessions.list', 'projects.list'],
+    transport: 'relay',
+    effective: EFF_GRANT,
+  });
+  assert.equal(granted.create.enabled, true);
+  assert.equal(granted.create.note, null);
+  assert.equal(granted.projects.visible, true);
+});
+
+test('10. effective without the bit denies even where the legacy chain allowed (direct is not host by default)', () => {
+  // direct used to short-circuit to "host" — with effective present it must not.
+  assert.equal(canCreateSession(['files', 'pty', 'projects.list'], 'direct', EFF_DENY), false);
+  assert.equal(canCreateSession(['sessions.list', 'info.read'], 'relay', EFF_DENY), false);
+  assert.equal(canSelectProject(['projects.list', 'projects.select'], 'direct', EFF_DENY), false);
+  assert.equal(sessionShowsProject(SESSION, ['projects.list', 'projects.select'], 'direct', EFF_DENY), false);
+
+  const denied = view({
+    capabilities: ['files', 'pty', 'projects.list', 'projects.select'],
+    transport: 'direct',
+    effective: EFF_DENY,
+  });
+  assert.equal(denied.create.enabled, false);
+  assert.match(denied.create.note, /访客默认不能新建会话/);
+  assert.equal(denied.projects.visible, false);
+});
+
+test('11. old daemon (no effective) keeps today\'s behaviour byte for byte', () => {
+  // The exact legacy table, now pinned so an effective refactor cannot move it.
+  assert.equal(canCreateSession(['sessions.list'], 'direct'), true);
+  assert.equal(canCreateSession(['sessions.list'], 'relay'), true, 'old daemon has no §43');
+  const guestCaps = ['guest.policy', 'sessions.list', 'projects.list'];
+  assert.equal(canCreateSession(guestCaps, 'relay'), false);
+  assert.equal(canCreateSession([...guestCaps, 'sessions.create'], 'relay'), true);
+  assert.equal(canSelectProject(['projects.list'], 'direct'), true);
+  assert.equal(canSelectProject(guestCaps, 'relay'), false);
+  assert.equal(canSelectProject([...guestCaps, 'projects.select'], 'relay'), true);
+
+  // The view model shape is unchanged: no new keys when there is no effective.
+  const legacyRelay = view({ capabilities: guestCaps, transport: 'relay' });
+  assert.deepEqual(legacyRelay.create, {
+    enabled: false,
+    note: '访客默认不能新建会话，请主机在访客权限里开启',
+  });
+  assert.deepEqual(legacyRelay.projects, { visible: false, rows: [] });
+  const legacyDirect = view({ capabilities: ['sessions.list', 'projects.list'], transport: 'direct' });
+  assert.deepEqual(legacyDirect.create, { enabled: true, note: null });
+  assert.equal(legacyDirect.projects.visible, true);
+
+  // effective: undefined / null is the same as absent (an old daemon).
+  assert.deepEqual(
+    view({ capabilities: guestCaps, transport: 'relay', effective: undefined }).create,
+    legacyRelay.create,
+  );
+  assert.deepEqual(
+    view({ capabilities: guestCaps, transport: 'relay', effective: null }).create,
+    legacyRelay.create,
+  );
+});
+
+test('12. effective.source (host / code / user / default) has readable copy in both languages', () => {
+  const words = {
+    zh: { host: /主机/, code: /配对码/, user: /用户模板/, default: /默认/ },
+    en: { host: /host/i, code: /pairing code/i, user: /user template/i, default: /default/i },
+  };
+  for (const source of ['host', 'code', 'user', 'default']) {
+    const effective = { capabilities: [], source };
+    setLang('zh');
+    const zh = effectiveSourceNote(effective);
+    assert.ok(zh && zh.trim().length > 4, `${source} zh copy`);
+    assert.match(zh, words.zh[source]);
+    setLang('en');
+    const en = effectiveSourceNote(effective);
+    assert.ok(en && en.trim().length > 4, `${source} en copy`);
+    assert.match(en, words.en[source]);
+    assert.notEqual(en, zh, `${source} copy is translated`);
+    setLang('zh');
+    assert.equal(effectiveSourceNote({ capabilities: [], source }), zh);
+  }
+  assert.equal(effectiveSourceNote(undefined), null);
+  assert.equal(effectiveSourceNote({ capabilities: [] }), null, 'missing source -> no note');
+
+  // The sheet view carries the note only when the daemon sent effective.
+  const withSource = view({ effective: EFF_GRANT });
+  assert.equal(withSource.policySource, effectiveSourceNote(EFF_GRANT));
+  assert.equal(view({}).policySource, undefined);
+  const sheet = source('src/components/NewSessionSheet.tsx');
+  assert.match(sheet, /view\.policySource/);
 });

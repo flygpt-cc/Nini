@@ -2106,8 +2106,10 @@ export const useStore = create<WebStore>()((set, get) => {
   const scopedProject = (
     state: WebStore,
     capabilities: unknown = state.server?.capabilities,
+    effective: unknown = state.server?.effective,
   ): string | null =>
-    hasProjectsCapability(capabilities) && canSelectProject(capabilities)
+    hasProjectsCapability(capabilities) &&
+    canSelectProject(capabilities, effective, state.connectionMode)
       ? projectQueryValue(state.selectedProject)
       : null;
 
@@ -2130,8 +2132,12 @@ export const useStore = create<WebStore>()((set, get) => {
    * the pair afterwards: project A + agent B is a different scope from project B
    * + agent B, and a page that belongs to either must not land in the other.
    */
-  const listScope = (state: WebStore, capabilities?: unknown): SessionListScope => ({
-    project: scopedProject(state, capabilities),
+  const listScope = (
+    state: WebStore,
+    capabilities?: unknown,
+    effective?: unknown,
+  ): SessionListScope => ({
+    project: scopedProject(state, capabilities, effective),
     agent: scopedAgent(state),
   });
 
@@ -2187,10 +2193,11 @@ export const useStore = create<WebStore>()((set, get) => {
     query: { limit: number; before?: string | null; signal?: AbortSignal; cache?: boolean },
     capabilities: unknown = get().server?.capabilities,
     answered?: SessionListScope,
+    effective: unknown = get().server?.effective,
   ): Promise<SessionsPage> => {
     const transport = get().transport;
     if (!transport) throw new NiniApiError(0, 'offline', '未连接');
-    const project = scopedProject(get(), capabilities);
+    const project = scopedProject(get(), capabilities, effective);
     const agent = scopedAgent(get());
     const note = (scope: SessionListScope): void => {
       if (answered) {
@@ -3730,7 +3737,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // (`server` is only committed below), so an older daemon asks exactly the
       // URL it asked before: `/api/sessions?limit=30`.
       const sessions = await requests.run(() =>
-        listScoped({ limit: SESSION_PAGE }, info.capabilities),
+        listScoped({ limit: SESSION_PAGE }, info.capabilities, undefined, info.effective),
       );
       if (get().transport !== transport) return;
       const { sessionOrder } = indexSessions(sessions);
@@ -3748,7 +3755,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // T758 ② — the scope this first page was read for (the capabilities are
       // the ones the page was requested with; `server` is committed inside the
       // set below).
-      const firstScope = listScope(get(), info.capabilities);
+      const firstScope = listScope(get(), info.capabilities, info.effective);
       set((current) => {
         // T656: the first page is a **merge** over the snapshot painted above,
         // not a reset. It keeps rows the page does not carry (a pinned-off-page
@@ -5764,7 +5771,13 @@ export const useStore = create<WebStore>()((set, get) => {
       // T818: the entry is gated by `sessions.create`. The UI hides the buttons,
       // and this guard keeps a stale command path (`/new`, an auto-run callback)
       // from sending a POST that could only answer 403.
-      if (!canCreateSession(get().server?.capabilities)) {
+      if (
+        !canCreateSession(
+          get().server?.capabilities,
+          get().server?.effective,
+          get().connectionMode,
+        )
+      ) {
         get().notify(t('session.create.denied'), 'error');
         return;
       }
@@ -5792,6 +5805,8 @@ export const useStore = create<WebStore>()((set, get) => {
       // 全部项目 (and any daemon without `projects.list`) keeps today's body.
       const project = createProjectValue({
         capabilities: get().server?.capabilities,
+        effective: get().server?.effective,
+        transport: get().connectionMode,
         selectedProject: get().selectedProject,
         unsupported: createProjectUnsupported,
       });

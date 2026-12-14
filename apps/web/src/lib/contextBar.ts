@@ -40,6 +40,7 @@ import {
 } from './agents';
 import { t } from './i18n';
 import { hasWorkspacesCapability } from './projectAdd';
+import type { PolicyTransport } from '../../../mobile/src/sessions/effective-policy';
 import {
   canSelectProject,
   projectOfSession,
@@ -88,11 +89,15 @@ export interface ProjectChip {
  */
 export function projectChip(input: {
   capabilities: unknown;
+  /** T842: `/api/info.effective`, absent on an old daemon. */
+  effective?: unknown;
+  /** T842: `connectionMode`, only for the pre-T834 fallback chain. */
+  transport?: PolicyTransport;
   projects: readonly ProjectEntry[] | null | undefined;
   session: ContextSessionLike | undefined;
 }): ProjectChip | null {
-  const { capabilities, projects, session } = input;
-  if (!session || !canSelectProject(capabilities)) return null;
+  const { capabilities, effective, transport, projects, session } = input;
+  if (!session || !canSelectProject(capabilities, effective, transport)) return null;
   const label = sessionHeaderLocation({ capabilities, projects, session });
   if (!label) return null;
   const project = projectOfSession(projects, session);
