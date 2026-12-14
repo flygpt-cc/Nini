@@ -28,7 +28,7 @@
 #     are exported to screenshots/xcuitest/<timestamp>/ (each PNG is checked to
 #     be non-empty).
 #
-set -uo pipefail
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -65,14 +65,17 @@ echo "[uitest] config      : $CONFIGURATION"
 echo "[uitest] xcresult    : $XCRESULT"
 echo "[uitest] screenshots : $OUT"
 
+# xcodebuild failing is a normal red test result, not a script crash: keep the
+# exit status explicitly so attachments still get exported and xcresult checks
+# still run, then exit with it below.
+STATUS=0
 xcodebuild test \
   -workspace "$WORKSPACE" \
   -scheme "$SCHEME" \
   -configuration "$CONFIGURATION" \
   -destination "$DEST" \
   -resultBundlePath "$XCRESULT" \
-  "$@"
-STATUS=$?
+  "$@" || STATUS=$?
 
 if [[ -d "$XCRESULT" ]]; then
   ATTACHMENTS="$OUT/attachments"

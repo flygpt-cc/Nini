@@ -7,7 +7,7 @@
 # `reality`. This test drives the `--print-destination` seam (the same function
 # the real build calls) and injects the reality through
 # NINI_OTA_DEVICE_REALITY, so no phone and no Xcode build are involved.
-set -uo pipefail
+set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OTA="$ROOT/scripts/ios-ota.sh"

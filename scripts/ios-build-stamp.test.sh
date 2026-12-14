@@ -7,7 +7,7 @@
 # Everything here runs on a throwaway copy of the three files the stamp owns, so
 # no Xcode, no device and no change to this repository is involved: the real
 # apps/mobile tree is never touched.
-set -uo pipefail
+set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STAMP="$ROOT/scripts/ios-build-stamp.sh"
