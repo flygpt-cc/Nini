@@ -49,6 +49,7 @@ import {
 } from './projects';
 import { projectNameOf } from './sessionGroups';
 import { deepestRoot } from './sessionPath';
+import { isEchoBucketSession } from './echoHide';
 import {
   hasSessionModelCapability,
   sessionFromModelResponse,
@@ -98,6 +99,9 @@ export function projectChip(input: {
 }): ProjectChip | null {
   const { capabilities, effective, transport, projects, session } = input;
   if (!session || !canSelectProject(capabilities, effective, transport)) return null;
+  // T1284: echo-bucket sessions (engine echo, or a rebound nini session whose
+  // data-layer project is the masked echo project) have no project chip.
+  if (isEchoBucketSession(session)) return null;
   const label = sessionHeaderLocation({ capabilities, projects, session });
   if (!label) return null;
   const project = projectOfSession(projects, session);

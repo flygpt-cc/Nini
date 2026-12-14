@@ -1601,6 +1601,18 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '你',
     en: 'You',
   },
+  // T1284 / EVAL-20261214-002 — the Web counterpart of the App's
+  // `chat-echo-notice` (T826). A paired visitor on an echo session reads one
+  // rule line before typing and the 「已送出」 line after; neither copy prints
+  // the hidden engine word (contract: echo never reaches visible UI copy).
+  'chat.echoHint': {
+    zh: '这条会话使用回声引擎：消息会保存下来，但不会有模型回复。需要主机在这台机器上开启模型回复。',
+    en: 'This conversation is not connected to a model yet: messages are saved, but no model replies. Ask the host to enable model replies on this machine.',
+  },
+  'chat.echoSent': {
+    zh: '消息已送出，主机需要开启模型回复。',
+    en: 'Message sent. The host needs to enable model replies.',
+  },
   // T817 / contract §44: sender badge on shared transcripts. Guest only —
   // the host has nothing to distinguish, and an unknown speaker is never shown
   // as the owner. The full label rides in the `by` tooltip / aria-label.
@@ -7364,6 +7376,14 @@ export const MESSAGES: Record<string, Entry> = {
   'settings.guestPolicy.bit.agents.tools.desc': {
     zh: '关闭后访客不能向会执行主机工具（bash/write/edit）的会话发消息。',
     en: 'When off, guests cannot prompt a session whose engine runs host tools (bash/write/edit).',
+  },
+  // T1284 / EVAL-20261214-003 — the T1141 gate made concrete for the host:
+  // rebinding a visitor-area session to the built-in Nini engine is not enough
+  // for a guest to receive replies; `agents.tools` must be granted too (default
+  // deny is deliberate and is not changed here).
+  'settings.guestPolicy.toolsHint': {
+    zh: '访客区会话切到 Nini 主引擎后，访客发消息还需要开启「驱动执行工具的会话」（agents.tools）；该项默认关闭是有意的安全收紧。',
+    en: 'After a visitor-area session is switched to the Nini engine, guests still need “Tool-capable sessions” (agents.tools) to send messages. It is off by default on purpose.',
   },
   'settings.guestPolicy.bit.agents.manage.label': { zh: '管理 Agent', en: 'Manage agents' },
   'settings.guestPolicy.bit.agents.manage.desc': {

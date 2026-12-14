@@ -64,6 +64,7 @@ import {
   retainAttachmentImage,
 } from '../lib/upload';
 import { useLang } from '../lib/useLang';
+import { echoNoticeKey } from '../lib/echoNotice';
 import {
   hasQuestionCapability,
   headQuestion,
@@ -80,6 +81,7 @@ import { useStore } from '../store/useStore';
 import { AgentLaunch } from './AgentPicker';
 import { Composer } from './Composer';
 import { ComposerDock } from './ComposerDock';
+import { EchoNotice } from './EchoNotice';
 import { CopyButton } from './CopyButton';
 import { downloadTurn, messageTurnDocument } from '../lib/messageExport';
 import { ImageLightbox } from './ImageLightbox';
@@ -1062,6 +1064,22 @@ export function ChatView({
    */
   const partById = useStore((state) => state.partById);
 
+  // T1284 / EVAL-20261214-002 — the visitor echo notice (App T826 parity).
+  // Only a paired guest on an echo session sees it; the host never does, and
+  // the line never prints the hidden engine word. Before a prompt it explains
+  // the rule, after one it says the message was stored and the host must turn
+  // on model replies. Hooks live above the empty-state early return.
+  const actorRole = useStore((state) => state.server?.actor_role);
+  const connectionMode = useStore((state) => state.connectionMode);
+  const hasUserMessage = useMemo(
+    () => messageIds.some((id) => messageById[id]?.role === 'user'),
+    [messageIds, messageById],
+  );
+  const echoNotice = useMemo(
+    () => echoNoticeKey({ session, actorRole, connectionMode, hasUserMessage }),
+    [session, actorRole, connectionMode, hasUserMessage],
+  );
+
   // 「文件 / 终端」只属于一个真实会话；空态页（下面提前 return）没有它们。
   const tabs = panelTabs(Boolean(session));
 
@@ -1952,6 +1970,7 @@ export function ChatView({
       )}
       <QuestionDock />
       <QueueBar />
+      <EchoNotice notice={echoNotice} />
       <Composer />
       </ComposerDock>
 

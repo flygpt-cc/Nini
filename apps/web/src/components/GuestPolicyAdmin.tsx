@@ -145,6 +145,14 @@ export function GuestPolicyAdmin({
           {error}
         </p>
       )}
+      {/* T1284 / EVAL-20261214-003: the T1141 gate for a visitor-area session
+          rebound to Nini — the host must grant agents.tools as well. */}
+      <p
+        className="settings-inline-note guest-policy-tools-hint"
+        data-testid="guest-policy-tools-hint"
+      >
+        {t('settings.guestPolicy.toolsHint')}
+      </p>
       {notice && (
         <p className="settings-inline-note" data-testid="guest-policy-notice">
           {notice}
