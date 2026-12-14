@@ -230,8 +230,12 @@ def test_heartbeat_sends_an_extra_beat_when_a_burst_ends() -> None:
 
         task = asyncio.create_task(_heartbeat(_state(stream, heartbeat_s=30.0), Sender()))
         try:
-            await asyncio.sleep(0.2)
-            assert sent == [], "the 30 s cadence must not fire early"
+            # Yield once so `_heartbeat` snapshots `burst_serial` before the burst
+            # ends; this is a scheduling step, not a timing assertion. The
+            # cadence guard (the old `sleep(0.2); assert sent == []`) lives in
+            # `test_the_first_beat_waits_for_one_full_interval` below, because a
+            # fixed window cannot see a beat that fires at 0.3 s or 10 s.
+            await asyncio.sleep(0)
 
             stats.dropped_total = 3
             stats.finish_burst()
@@ -240,6 +244,45 @@ def test_heartbeat_sends_an_extra_beat_when_a_burst_ends() -> None:
             assert sent[0]["type"] == "server.heartbeat"
             assert sent[0]["data"]["file_events_dropped"] == 3
             assert sent[0].get("ephemeral") is True
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())
+
+
+def test_the_first_beat_waits_for_one_full_interval() -> None:
+    """The keepalive cadence is `heartbeat_s`, measured, not "roughly soon".
+
+    A fixed observation window cannot see this: `sleep(0.2); assert sent == []`
+    passes for any cadence longer than the window, so a heartbeat that fires
+    every 0.3 s (or every 10 s) instead of 30 s stays green — a bug that floods
+    the socket or starves the NAT. Measuring the *first* beat against the
+    configured interval closes it without a wall-clock race in the other
+    direction: on a loaded box the beat arrives *later*, which the `>=` still
+    accepts, so the test can only go red when the product is early.
+    """
+
+    async def scenario() -> None:
+        interval = 0.4
+        stats = WatchStats()
+        stream = SimpleNamespace(seq=0, watch_stats=stats)
+        sent: list[dict[str, Any]] = []
+
+        class Sender:
+            async def send(self, item: dict[str, Any]) -> None:
+                sent.append(item)
+
+        loop = asyncio.get_running_loop()
+        task = asyncio.create_task(_heartbeat(_state(stream, heartbeat_s=interval), Sender()))
+        try:
+            started = loop.time()
+            await _wait_until(lambda: len(sent) == 1)
+            waited = loop.time() - started
+            assert waited >= interval * 0.9, (
+                f"the first beat arrived after {waited:.3f}s, before the {interval}s interval"
+            )
         finally:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
