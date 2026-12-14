@@ -112,6 +112,16 @@ class FakeClient:
         self.snapshot_calls: list[tuple[str, int]] = []
         self.page_calls: list[tuple[str, int, Any]] = []
         self.snapshot_delay = 0.0
+        # A cold-start fetch parked on this gate when set.  A test that wants a
+        # deterministic ``still in flight`` state sets it and releases it when
+        # it means to — the fetch cannot land before ``gate.set()``, no matter
+        # how long the message pump takes to drain (T1204: ``pilot.pause()`` is
+        # wall-clock unbounded; a fixed ``snapshot_delay`` is not a gate).
+        self.snapshot_gate: asyncio.Event | None = None
+        #: The asyncio task that *entered* the cold-start fetch.  A test can
+        #: compare it with the message-pump task to prove the request was made
+        #: from a worker, not awaited on the pump (T1204).
+        self.snapshot_task: asyncio.Task[Any] | None = None
         self.snapshot_fails = False
         self.page_delay = 0.0
         self.page_fails = False
@@ -216,6 +226,9 @@ class FakeClient:
         """Paged cold start: the newest ``limit`` messages plus the cursors."""
 
         self.snapshot_calls.append((session_id, limit))
+        self.snapshot_task = asyncio.current_task()
+        if self.snapshot_gate is not None:
+            await self.snapshot_gate.wait()
         if self.snapshot_delay:
             await asyncio.sleep(self.snapshot_delay)
         if self.snapshot_fails:
