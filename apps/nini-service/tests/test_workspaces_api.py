@@ -35,7 +35,7 @@ from nini_service.app import create_app
 from nini_service.config import Settings
 from nini_service.e2e import CLIENT_PROOF, b64e, proof
 from nini_service.runtime_stub import MemoryRuntime
-from test_e2e import CODE, E2EClient, bridge
+from test_e2e import CH, CODE, E2EClient, bridge
 
 AUDIT_LOGGER = "nini_service.workspaces_api"
 
@@ -335,14 +335,37 @@ def test_register_without_a_token_is_401(app: Any, project: Path) -> None:
 def test_a_relay_channel_with_a_wrong_proof_cannot_register(
     workspace: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """T-C16: the handshake is refused *before* any frame, so no rpc.result exists."""
+    """T-C16: the handshake is refused *before* any frame, so no rpc.result exists.
+
+    T1175: this used to be "close, then look again 50 ms later and hope nothing
+    arrived". That is a bet on how fast the machine is, and the window only ever
+    stops *us* from watching — a leak that lands after it is reported as "no
+    leak", which is the one outcome this assertion exists to forbid. Every check
+    below is anchored on something the product produces, never on a clock:
+
+    * the *session task* of the refused channel — the only thing that can still
+      write to it — has finished before anything is inspected. Note that
+      `wait_closed()` alone is not enough: it polls `relay.channels`, and
+      `_close_channel_local` pops a channel *before* it awaits that channel's
+      task, so "gone from the dict" does not mean "cannot emit" in general;
+    * the refusal leaves no background task behind, so there is no later moment
+      at which a frame could still be produced — a check that looked once, later,
+      would miss work the refusal left running;
+    * on the wire, the machine said `{"t":"close"}` for this channel and never
+      put another payload on it afterwards, and no `rpc.result` exists at all.
+    """
     wide = tmp_path / "wide"
     wide.mkdir()
 
     async def scenario() -> None:
         async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            # Tasks that exist before the channel does. Anything new after this
+            # point is the server reacting to this connection, so it must be
+            # finished by the time the refusal has settled.
+            before = set(asyncio.all_tasks())
             b.open()
             hello = json.loads((await b.wait_payloads(1))[0])
+            session = b.relay.channels[CH].task
             client = E2EClient()
             b.push(client.init(hello))
             b.push({"t": "e2e.ready", "proof": b64e(proof(b"\x00" * 32, CLIENT_PROOF))})
@@ -359,8 +382,37 @@ def test_a_relay_channel_with_a_wrong_proof_cannot_register(
                     "body": {"path": str(wide)},
                 }
             )
-            await b.wait_closed()
-            await asyncio.sleep(0.05)
+
+            # Endpoint: the product's teardown, not a duration. Once this task is
+            # done the connection has stopped emitting — by construction, not by
+            # our having waited long enough. The 3 s is a hang guard for this
+            # await, not an observation window.
+            assert session is not None
+            await asyncio.wait({session}, timeout=3.0)
+            assert session.done(), "the refused channel's session never ended"
+            assert CH not in b.relay.channels
+
+            # Nothing may still be running that could write after the refusal.
+            strays = [
+                task
+                for task in asyncio.all_tasks() - before
+                if task is not asyncio.current_task() and not task.done()
+            ]
+            assert not strays, [task.get_name() for task in strays]
+
+            wire = b.socket.sent
+            closes = [
+                index
+                for index, message in enumerate(wire)
+                if message.get("t") == "close" and message.get("ch") == CH
+            ]
+            assert closes, "the machine never told the relay this channel was over"
+            after = [
+                message
+                for message in wire[closes[0] + 1 :]
+                if message.get("t") == "frame" and message.get("ch") == CH
+            ]
+            assert after == [], after
             assert not any(b"rpc.result" in payload for payload in b.payloads())
 
     with caplog.at_level(logging.INFO, logger=AUDIT_LOGGER):
