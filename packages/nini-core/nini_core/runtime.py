@@ -2107,6 +2107,71 @@ class RuntimeBase:
             raise SessionNotFound(session_id)
         return await self._messages_with_parts(session_id, limit)
 
+    async def history_page(
+        self,
+        session_id: str,
+        *,
+        limit: int,
+        before: str | None = None,
+        window: int = SNAPSHOT_MESSAGE_LIMIT,
+    ) -> dict[str, Any]:
+        """One page of the serving window, reading only the rows that page needs (T1220).
+
+        The route contract is unchanged: the window is the newest ``window``
+        messages, seq numbering is the same one-scale numbering (`base = 1`
+        when the session is longer than the window), and ``truncated`` means
+        "older messages exist that this window cannot reach". What changed is
+        the cost: instead of reading ``window + 1`` rows (1001) and slicing in
+        the route, the store answers a count and the page slice only, and parts
+        / authors are fetched for the page rows alone.
+
+        Returns ``{"items", "has_more", "oldest_seq", "truncated"}`` — the same
+        page fields the route serves.
+        """
+        if await self.store.get_session(session_id) is None:
+            raise SessionNotFound(session_id)
+        window = max(1, int(window))
+        limit = max(0, int(limit))
+        total = await self.store.count_messages(session_id)
+        if total <= 0:
+            return {"items": [], "has_more": False, "oldest_seq": None, "truncated": False}
+        width = min(total, window)
+        truncated = total > window
+        # A read of `window + 1` rows leaves exactly one row outside a truncated
+        # window, which is why the shared seq scale starts at 2 there.
+        base = 1 if truncated else 0
+        end = await self._window_cursor(session_id, before, base, width)
+        start = max(0, end - limit)
+        length = end - start
+        rows = (
+            await self.store.list_messages_slice(session_id, width - end, length)
+            if length > 0
+            else []
+        )
+        items = await self._rows_with_parts(session_id, rows)
+        has_more = start > 0 or (truncated and bool(items) and start == 0)
+        oldest_seq = base + start + 1 if items else None
+        return {
+            "items": items,
+            "has_more": has_more,
+            "oldest_seq": oldest_seq,
+            "truncated": truncated,
+        }
+
+    async def _window_cursor(
+        self, session_id: str, before: str | None, base: int, width: int
+    ) -> int:
+        """Index in the serving window where the requested page ends (see `_paged`)."""
+        if before is None or before == "":
+            return width
+        token = str(before).strip()
+        if token.isdigit():
+            return max(0, min(int(token) - 1 - base, width))
+        newer = await self.store.message_newer_count(session_id, token)
+        if newer is None or newer >= width:
+            return 0
+        return width - 1 - newer
+
     async def search_messages(self, query: str, limit: int = 20) -> dict[str, Any]:
         """Transcript search across **every** session this runtime owns.
 
@@ -2184,6 +2249,9 @@ class RuntimeBase:
 
     async def _messages_with_parts(self, session_id: str, limit: int) -> list[Any]:
         rows = await self.store.list_messages(session_id, limit)
+        return await self._rows_with_parts(session_id, rows)
+
+    async def _rows_with_parts(self, session_id: str, rows: list[dict[str, Any]]) -> list[Any]:
         grouped: dict[str, list[dict[str, Any]]] = {}
         # Only the parts of the messages on this page are needed; reading every
         # part of the session was the dominant cost of a 50-message snapshot on

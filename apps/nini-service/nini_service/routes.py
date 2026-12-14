@@ -563,15 +563,53 @@ async def _forwarded_page(
     }
 
 
+async def _window_page(
+    runtime: Runtime, session_id: str, page_limit: int, before: str | None
+) -> dict[str, Any] | None:
+    """One page sliced off the store by a runtime that can do it (T1220).
+
+    Core answers `history_page`: the same window semantics and seq scale as
+    this route's local `_message_window` + `_paged`, but it reads the count and
+    the page slice only — a 50-message cold open no longer materializes the
+    1000-row serving window. `None` means the runtime has no such hook (the
+    in-repo stub, adapter v1) and the caller falls back to reading the window.
+    """
+    hook = getattr(runtime, "history_page", None)
+    if not callable(hook):
+        return None
+    raw = await hook(session_id, limit=page_limit, before=before, window=SNAPSHOT_LIMIT)
+    if not isinstance(raw, Mapping):
+        return None
+    if not {"items", "has_more", "oldest_seq", "truncated"} <= set(raw):
+        return None
+    items = _as_messages(raw.get("items"))
+    oldest = raw.get("oldest_seq")
+    if items and not isinstance(oldest, int):
+        return None  # rows without their seq: no cursor to hand back, don't guess
+    start = (int(oldest) - 1) if isinstance(oldest, int) else 0
+    return {
+        "items": [
+            _dump_page_item(message, start + index + 1) for index, message in enumerate(items)
+        ],
+        "has_more": bool(raw.get("has_more")),
+        "oldest_seq": int(oldest) if isinstance(oldest, int) else None,
+        "truncated": bool(raw.get("truncated")),
+    }
+
+
 async def _history_page(
     runtime: Runtime, session_id: str, page_limit: int, before: str | None
 ) -> dict[str, Any]:
     """One page of history, with the truncation actually disclosed.
 
-    Prefer the runtime's own cursor (`_forwarded_page`); otherwise read one row
-    past the serving window and page locally, saying `truncated` when older
-    messages exist that this route cannot reach.
+    Prefer the runtime's own cursor (`_forwarded_page`); a runtime whose store
+    can slice the window answers `_window_page`; otherwise read one row past
+    the serving window and page locally, saying `truncated` when older messages
+    exist that this route cannot reach.
     """
+    sliced = await _window_page(runtime, session_id, page_limit, before)
+    if sliced is not None:
+        return sliced
     forwarded = await _forwarded_page(runtime, session_id, page_limit, before)
     if forwarded is not None:
         return forwarded
@@ -3161,9 +3199,26 @@ async def session_snapshot(
     session; without a limit the read still stops at `SNAPSHOT_LIMIT`, so a long
     session answers `truncated: true` and `oldest_seq` points at the oldest row it
     actually carries instead of claiming `1`.
+
+    T1220: on a runtime that answers `history_page` the store serves the asked
+    page directly, so `?limit=50` reads 50 message rows instead of materializing
+    the whole 1000-row window (twice on core's snapshot path).
     """
     state = request.app.state
     last_seq = state.stream.seq
+    runtime = runtime_of(request)
+    session = await _session_or_404(request, session_id)
+    page_limit = SNAPSHOT_LIMIT if limit is None else max(1, min(int(limit), MESSAGE_PAGE_MAX))
+    sliced = await _window_page(runtime, session_id, page_limit, None)
+    if sliced is not None:
+        return {
+            "session": _dump_session(state.runtime, session),
+            "messages": sliced["items"],
+            "last_seq": last_seq,
+            "has_more": sliced["has_more"],
+            "oldest_seq": sliced["oldest_seq"],
+            "truncated": sliced["truncated"],
+        }
     session, messages = await _snapshot_state(request, session_id)
     window, dropped = _message_window(_as_messages(messages))
     truncated = dropped > 0
