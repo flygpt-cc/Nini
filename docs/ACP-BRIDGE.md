@@ -407,7 +407,7 @@ ACP 没有「给我整段 transcript」的调用：`session/load` 会把历史**
 
 后果是**重启后第一次打开要回放**：同一个 `--state-dir` 起一个新桥接器，缓存是空的，
 第一次 `snapshot` / `messages.list` 会重新 `session/load`（耗时随历史长度线性增长，
-实测 3382 条约 1.2s）；再往后同一进程内直接命中缓存。这是「agent 是唯一事实来源」的
+缓存命中后才是常数时间）；再往后同一进程内直接命中缓存。这是「agent 是唯一事实来源」的
 直接代价，换来的是没有可能过期、也不会有两份互相打架的 transcript。
 
 重放写入走一个**暂存缓冲**（`TranscriptCache.writer()`）：只有 `session/load` 成功返回
@@ -450,7 +450,8 @@ agent 的历史是整个机器范围的（例如本机全部 `opencode` 会话�
 只有显式 `?scope=all` 才真正放开。
 
 **子代理会话默认隐藏**：`opencode` 的全局 `session/list` 把「用户派出去的子任务」也列成
-普通会话——本机实测 100 行里有 84 行是子代理（只有 16 行是用户自己开的对话），每行带
+普通会话——本机 `opencode` 实测（2026-12-08）100 行里有 84 行是子代理（只有 16 行是用户
+自己开的对话），每行带
 `_meta: {"opencode/child-session": {id, parentID, title}}`。这些不是用户开的会话，混在
 「agent 的历史」里会把真正的会话挤到第 2 页，所以 `sessions.remote` **默认跳过**它们，
 判据（任一命中即视为子代理，故意放宽，防止键名一变就全部漏回来）：
@@ -553,7 +554,7 @@ sessions(id, cwd, title, custom_title, status, created_at, updated_at, deleted_a
 > * cloud 传输的会话（本机 25 行里 24 行）即使在已登录的 CLI 上也没有本地 transcript，
 >   `session/load` 会成功返回但不重放任何 `session/update` —— 列表/导入照常可用，
 >   只是「点开没有消息」。这是 WorkBuddy 的数据位置问题，不是桥接器的能力判定问题。
-> * 重放路径本身用 `opencode` 实测过（同一段 `session/load` 代码）：一次 load 收到
+> * 重放路径本身用 `opencode` 实测过（2026-12-08，同一段 `session/load` 代码）：一次 load 收到
 >   315 条 `session/update`（`user_message_chunk` / `agent_message_chunk` / `tool_call` /
 >   `tool_call_update`）。
 
@@ -629,8 +630,8 @@ agent 不应调用；打开 `--allow-fs` 后才声明并实现，仍可被 ACP a
   `loadSession` 上报，但桥接器不主动 replay 历史）；`session/load` 不用于冷启动取历史。
 - **transcript 只存在内存里**：`messages.list` / `snapshot` 读进程内缓存（200 会话 LRU、
   每会话 2000 条消息 / 4000 个 part，见 §3.2），**不落盘**。同一进程内第二次读直接命中；
-  桥接器重启后第一次打开要重新 `session/load`（冷加载耗时随历史长度线性增长，
-  3 400 条约 1.2 秒），期间该会话的读取会被串行化。
+  桥接器重启后第一次打开要重新 `session/load`（冷加载耗时随历史长度线性增长），
+  期间该会话的读取会被串行化。
 - **`sessions.json` 只记 UI 元数据**：置顶、用户改名（title override）与最近一次生效的
   model；`cwd` / `status` / `updated_at` 不再写入，也不再作为权威（从 agent 行读）。
 - **URL / HTTP transport**：已支持 streamable HTTP（`--acp-http`，JSON/SSE）。限制：每个
@@ -896,18 +897,10 @@ session/load 期间的通知        → 168 条 session/update 在 result 之前
 结论：历史**只**通过 `session/update` 重放，result 里没有 history；重放在 result 之前
 基本完成（尾部可能跟一条 `available_commands_update`，与历史无关）。所以桥接器以
 **`session/load` 的 result 作为「重放结束」标记**，重放期间收到的帧直接进内存缓存，
-对 result 之后迟到的历史帧不补偿（opencode 实测只迟到一条可忽略的 commands 通知）。
+对 result 之后迟到的历史帧不补偿（`opencode v2.2.5` 实测只迟到一条可忽略的 commands 通知）。
 
-同一台机器上通过桥接器实测「首次打开 → 翻页 → 重启再打开」（旧版把 transcript 落进
-`transcripts.db`；现在只进内存，同样的「首次打开」耗时就是下面的 session/load 列）：
-
-```
- 会话（本机 opencode 历史）        消息数   首次打开（旧版：session/load + 落库）   库大小
- 隔离 ACP 自有会话                   74           461 ms                  ~0.5 MB/8 会话合计
- Nini 远程控制三端架构             3382          1214 ms
- 更新最新代码                      1207           487 ms
- 一键发布脚本 / 其它小会话           2–98         11–34 ms
-合计 4897 条消息 → 旧版落盘约 30.5 MB（≈6.5 KB/条，大头是工具输出原文）
-旧版重启后：1 ms 读出同一页，session/load 调用次数 = 0
-新版重启后：缓存已丢，第一次打开重新 session/load；同一进程内再读才是 0 次
-```
+旧版本这里曾列过一组「首次打开 → 翻页 → 重启再打开」的耗时与落盘体积数字。那组数字
+测的是**旧版实现**（`session/load` 之后再整段写进 `<state-dir>/transcripts.db`）：
+旧版（写 sqlite）的具体数字已不再适用，故移除。现在不落盘，首次打开就是
+`session/load` 重放进内存缓存（耗时随历史长度线性增长），重启后缓存为空会重新 load，
+同一进程内再读才是直接命中（见 §3.2）。
