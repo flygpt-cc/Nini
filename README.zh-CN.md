@@ -282,7 +282,9 @@ PTY 是真 shell。直连走 `POST /api/pty` 加独立 PTY WebSocket；中继走
 ### 隔离工作区与身份
 
 一个工作区 profile 是 `~/.nini/workspaces/<name>` 下的目录，带自己的 token、sqlite 与身份
-文件（`IDENTITY.md`、`SOUL.md`、`USER.md`、`MEMORY.md`）。切换工作区就是用新的 `NINI_HOME`
+文件（`IDENTITY.md`、`SOUL.md`、`USER.md`、`MEMORY.md`）。每个项目还可以带 `AGENTS.md`
+指令文件（全局 home、项目根与到会话 cwd 的各级子目录，见 [`docs/AGENTS.md`](./docs/AGENTS.md)）。
+切换工作区就是用新的 `NINI_HOME`
 重启 daemon；CLI 与 macOS 外壳读写同一套布局。这是文件系统隔离，不是账号系统。
 
 ### 带你自己的 MCP 与模型

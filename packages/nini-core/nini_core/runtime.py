@@ -67,6 +67,7 @@ from .errors import (
     SkillSourceUnavailable,
 )
 from .identity_prompt import IDENTITY_FILES, IdentityPrompt, load_identity_prompt
+from .instructions import InstructionsPrompt, load_instructions
 from .loop import LoopController
 from .mcp.config import McpConfigError
 from .mcp.manager import McpManager
@@ -440,6 +441,7 @@ class RuntimeBase:
         model: str | None = None,
         system_prompt: str | None = None,
         identity_home: str | Path | None = None,
+        instructions: bool | None = None,
         server_name: str = "nini",
         server_id: str | None = None,
         version: str = RUNTIME_VERSION,
@@ -546,6 +548,23 @@ class RuntimeBase:
             if self._identity is not None and identity_prompt is not None
             else 0
         )
+        # Runtime AGENTS.md project instructions (docs/AGENTS.md). Same explicit
+        # `system_prompt` rule as identity files: an explicit prompt disables
+        # auto-loading unless the caller opts in with `instructions=True`;
+        # `instructions=False` disables it even for the default prompt.
+        self._instructions_home: Path | None = (
+            Path(identity_home).expanduser()
+            if identity_home and str(identity_home).strip()
+            else None
+        )
+        if instructions is None:
+            self._instructions_enabled = system_prompt is None
+        else:
+            self._instructions_enabled = bool(instructions)
+        self.instructions_files: list[dict[str, object]] = []
+        self.instructions_chars = 0
+        if self._instructions_enabled:
+            self._record_instructions(self._load_instructions(None))
         self.agent = Agent(
             workspace=self.workspace,
             provider=self.provider,
@@ -570,6 +589,7 @@ class RuntimeBase:
             env=env,
             uploads_dir=uploads_dir,
             on_turn_end=self._on_turn_end,
+            resolve_instructions=self._resolve_instructions,
         )
         self.uploads_dir = self.agent.uploads_dir
         # `/loop` phase 1: the round scheduler on top of ordinary turns. It owns
@@ -691,6 +711,34 @@ class RuntimeBase:
         self.agent.system_prompt = rendered
         self._identity_stamps = self._identity_signature()
         return True
+
+    # -- runtime AGENTS.md project instructions (docs/AGENTS.md) ------------
+    def _load_instructions(self, cwd: str | None) -> InstructionsPrompt:
+        """Discover the instruction files for ``cwd`` (never raises on I/O)."""
+
+        return load_instructions(
+            cwd,
+            root_set=self.root_set(),
+            identity_home=self._instructions_home,
+        )
+
+    def _record_instructions(self, prompt: InstructionsPrompt) -> None:
+        self.instructions_files = prompt.as_files()
+        self.instructions_chars = prompt.chars
+
+    async def _resolve_instructions(self, session: dict[str, Any] | None) -> str:
+        """Render one session's AGENTS.md section at turn start.
+
+        Called by the agent once per turn (never mid-turn), which is what keeps
+        the system prompt byte-stable inside a turn and makes cwd edits / file
+        mtime-size changes visible on the *next* turn without a restart.
+        """
+
+        if not self._instructions_enabled:
+            return ""
+        prompt = self._load_instructions(str((session or {}).get("cwd") or "") or None)
+        self._record_instructions(prompt)
+        return prompt.section()
 
     # -- subagent orchestration (ADR-0014/0020/0021) -----------------------
     async def _subagent_depth(self, session_id: str) -> int:
@@ -1059,6 +1107,12 @@ class RuntimeBase:
             "identity": {
                 "files": [dict(item) for item in self.identity_files],
                 "chars": self.identity_chars,
+            },
+            # Runtime AGENTS.md project instructions (docs/AGENTS.md). Same
+            # read-only rule: names/paths/statuses/sizes only, never the body.
+            "instructions": {
+                "files": [dict(item) for item in self.instructions_files],
+                "chars": self.instructions_chars,
             },
             "model": getattr(provider, "model", None) or self.default_model,
             "model_source": getattr(provider, "source", "echo"),

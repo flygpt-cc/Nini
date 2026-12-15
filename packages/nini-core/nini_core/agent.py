@@ -730,6 +730,7 @@ class Agent:
         env: dict[str, str] | None = None,
         uploads_dir: str | Path | None = None,
         on_turn_end: Any = None,
+        resolve_instructions: Any = None,
         steer_boundary_timeout_s: float | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
@@ -758,6 +759,10 @@ class Agent:
         # one turn — a child that auto-continues must still know it owes its
         # parent a conclusion. Keyed by session, cleared by `forget_session`.
         self._session_system: dict[str, str] = {}
+        # T1286: runtime AGENTS.md instructions, rendered once at turn start and
+        # frozen for the whole turn (prefix cache + per-session cwd isolation).
+        self._session_instructions: dict[str, str] = {}
+        self.resolve_instructions = resolve_instructions
         self.bus = bus
         self.store = store
         self.permissions = permissions
@@ -1043,6 +1048,12 @@ class Agent:
 
     def _effective_system(self, session_id: str) -> str:
         parts = [self.system_prompt]
+        # T1286: AGENTS.md instructions follow the workspace identity files and
+        # stay fixed for the whole turn (snapshotted in `_turn`), so the
+        # provider prefix cache keeps hitting inside a turn.
+        instructions = self._session_instructions.get(session_id)
+        if instructions:
+            parts.append(instructions)
         # Stable → specific: the session's role, then the compaction summary,
         # then the turn's skill bodies, then the engine's continuation directive.
         role = self._session_system.get(session_id)
@@ -1425,6 +1436,7 @@ class Agent:
         """
         self._turn_budgets.pop(session_id, None)
         self._session_system.pop(session_id, None)
+        self._session_instructions.pop(session_id, None)
         self._last_turns.pop(session_id, None)
         self._last_window_start.pop(session_id, None)
         self._state.pop(session_id, None)
@@ -2078,6 +2090,21 @@ class Agent:
             session = await self.store.get_session(session_id)
         except Exception:  # noqa: BLE001 - `_run` reports the real failure
             session = None
+        # T1286: snapshot this session's AGENTS.md instructions once per turn.
+        # The session cwd may have moved since the previous turn and a file may
+        # have changed (mtime/size), but every step of *this* turn sees the same
+        # bytes. A loader failure must never stop the turn.
+        if self.resolve_instructions is not None:
+            try:
+                resolved = await self.resolve_instructions(session)
+            except Exception:  # noqa: BLE001 - instructions are advisory, never fatal
+                log.warning(
+                    "could not resolve AGENTS.md instructions for %s",
+                    session_id,
+                    exc_info=True,
+                )
+                resolved = ""
+            self._session_instructions[session_id] = str(resolved or "")
         turn = self._begin_turn(
             session_id, stored_model=session.get("model") if session is not None else None
         )

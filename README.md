@@ -303,6 +303,8 @@ connection can hold four PTYs, and each frame is capped at 32 KiB.
 
 A workspace profile is a directory under `~/.nini/workspaces/<name>` with its own token,
 sqlite database and identity files (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`).
+Each project can also carry `AGENTS.md` instruction files (global home, project root,
+subdirectories up to the session cwd); see [`docs/AGENTS.md`](./docs/AGENTS.md).
 Switching a workspace means restarting the daemon against that `NINI_HOME`; the CLI and the
 macOS shell read the same layout. This is file-system isolation, not an account system.
 
