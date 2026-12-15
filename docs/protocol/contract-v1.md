@@ -3775,9 +3775,22 @@ DELETE /api/media/jobs/{id}         → job（已取消 / 已结束时的幂等�
   "prompt": "…",                    // 必填，非空，≤ 20000 字符
   "out": "assets/cover.png",        // 必填；相对 work 目录，或绝对路径（须在 root 集内）
   "params": {"duration": 5, "size": "1024x1024", "seed": 0},
+  "inputs": ["assets/panel-01.png", "assets/panel-02.png"],  // 可选；见下
   "session": "ses_…"                // 可选；GET /api/media/jobs?session= 用它过滤
 }
 ```
+
+- `params.duration` 接受数字（整数或小数秒，`0 < d ≤ 3600`；T885 起以对上 media-plan 的
+  `6.5` 等值）。
+- `inputs`（T885）：按顺序的输入文件路径（每个都要在 root 集内，否则 `403
+  path_escape`）。`ffmpeg-video`（`compose: "slideshow"`）把它当分镜图：每张图按自己的
+  时长 `-loop 1 -t <d> -i` 进入 `concat` 滤镜，输出一个 mp4（硬切、`params.size` 缩放
+  补边、h264/yuv420p、帧率 30）。每格时长取值顺序：`params.durations`（与 `inputs`
+  等长，否则 `400 invalid_inputs`）→ prompt 里的 media-plan 行
+  `1. assets/panel-01.png —— 2s` → 按 `params.duration` 均分。可选字幕：`params.subtitle`
+  或 prompt 行 `字幕烧入：assets/episode.srt`，作为 `mov_text` 软字幕轨（`-map N:s
+  -c:s mov_text`）封进 mp4（本机 ffmpeg 无 libass `subtitles` 滤镜，不烧入画面）；文件
+  不存在 `400 invalid_inputs`。没有 `inputs` 时仍用 `argv_template` 的测试图案。
 
 `job`：`job_id` / `kind` / `work` / `out`（**原样回显调用者的键**）/ `path`（解析后的
 绝对真实路径）/ `session` / `status` / `exit_code` / `duration_ms` / `bytes` /
@@ -3800,7 +3813,7 @@ DELETE /api/media/jobs/{id}         → job（已取消 / 已结束时的幂等�
 | --- | --- | --- |
 | image | `arkcli-image` | `arkcli` 存在 **且** `arkcli auth status` 有 API Key **且** profile 解析到图像资源（platform 类型） |
 | audio | `say-speech` | `/usr/bin/say` + `ffmpeg` |
-| video | `ffmpeg-video` | `ffmpeg` + `ffprobe`（内置行是**合成测试图案**，不吃 prompt，label 写明） |
+| video | `ffmpeg-video` | `ffmpeg` + `ffprobe`（有 `inputs` 时按分镜图 + 每格时长 + 可选字幕合成；无 `inputs` 时仍是合成测试图案，label 写明） |
 | music | `music-local` | `enabled:false` + reason「需要配置音乐生成器」——**不许假装有** |
 
 - `arkcli --version` 通过**不是**可用性证据：凭证与默认图像资源都要真的读到，否则

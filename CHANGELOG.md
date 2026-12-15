@@ -45,6 +45,17 @@
 
 ### Fixed
 
+- **The built-in `ffmpeg-video` generator now composes storyboard panels (T885).**
+  `POST /api/media/jobs {kind:"video", inputs:[...], params:{duration}}` builds a
+  real slideshow from the panel images: one `-loop 1 -t <d> -i <panel>` input per
+  panel (per-panel seconds from `params.durations` or the media-plan prompt lines
+  `1. assets/panel-01.png —— 2s`, else an equal split of the total duration),
+  `concat` with hard cuts, scaled/padded to `params.size`, h264/yuv420p, one
+  mp4. An optional subtitle file (`params.subtitle` or `字幕烧入：<path>`) is
+  muxed as a `mov_text` soft-subtitle track. Without `inputs` the generator still
+  draws its synthetic test pattern. `params.duration` now accepts fractional
+  seconds (media-plan sends e.g. `6.5`).
+
 - **`client_request_id` now survives the 24 h idempotency ledger (T1233).** The
   key that produced a user message is persisted on the message row itself
   (`messages.client_request_id`, schema v19; existing rows are backfilled from
