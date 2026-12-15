@@ -50,7 +50,7 @@
 | `part.delta` | `message_id, part_id, delta: string` | 流式增量 |
 | `tool.call` | `message_id, part_id, tool, input` | |
 | `tool.result` | `message_id, part_id, status, output, duration_ms` | |
-| `permission.requested` | `request: PermissionRequest` | 任一端可审批 |
+| `permission.requested` | `request: PermissionRequest, host_only?: bool`（T1110；缺省=false） | 任一端可审批；`host_only:true` 只有主机可决议 |
 | `permission.resolved` | `request_id, decision, by` | `by ∈ cli\|web\|mobile` |
 | `pty.data` | `pty_id, data(base64)` | |
 | `pty.exit` | `pty_id, code` | |
@@ -2860,6 +2860,13 @@ T812 改为：
 - **T1143 运行时审批 `host_only`**：运行时（core / 适配器）发出的 `permission.requested` /
   `permission.resolved` 若未带 `host_only`，由服务在投递前调用 `host_only_for_request` 计算并
   写入连接副本；`host_only:true` 时只投递给发起者访客（`author` 集合）与主机，无法归因的只给主机。
+- **T1110 `permission.requested.data.host_only` 协议字段**：`PermissionRequestedData` 声明
+  `host_only: bool = False`（schema `permission_requested_data.json`）。服务端在连接副本上写
+  派生值（主机审批行与运行时账本都覆盖）；只送布尔、不送身份（身份在 `request.author`，
+  T1109/§25）。**兼容矩阵**：旧客户端忽略未知字段 → 行为不变（仍可画出「批准」，点了服务端
+  照旧 `403 host_only_approval`，安全）；旧 daemon 不发该字段 → 新客户端按 `false` 读，
+  主机视图行为不变；访客侧三端在 `host_only:true` 时不产生可点的批准动作（web/mobile 已按
+  「访客连接 + hostOnly」显示等待态，CLI 仅在非 `host` 角色时进入等待态）。
 - **T1144 服务端出口脱敏**：访客连接收到的审批事件副本由服务端统一脱敏：绝对路径转相对/
   basename，剥离 `rawInput/input/arguments/diff/content/command/output/metadata` 等正文；主机侧
   事件保持原文。403 体中的 `capability` 同样不引用主机绝对路径。

@@ -250,6 +250,9 @@ class TuiStore:
     ) -> None:
         self.last_seq: int = 0
         self.server: dict = {}
+        #: T1110: `/api/info.actor_role` (`host` / `admin` / `member`), kept on
+        #: its own field because `server.hello` replaces `self.server`.
+        self.actor_role: str | None = None
         self.workspace: str = ""
         self.default_model: str = ""
         self.sessions: dict[str, SessionData] = {}
@@ -1611,7 +1614,8 @@ class TuiStore:
             rid = _str(request.get("id"))
             if not rid or any(entry.id == rid for entry in self.permissions):
                 return Change()
-            self.permissions.append(PermissionEntry(request=dict(request)))
+            host_only = data.get("host_only") is True or request.get("host_only") is True
+            self.permissions.append(PermissionEntry(request=dict(request), host_only=host_only))
             return Change(permissions_changed=True)
 
         if kind == "permission.resolved":

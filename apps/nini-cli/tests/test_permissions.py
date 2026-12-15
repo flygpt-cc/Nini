@@ -19,9 +19,11 @@ from nini_cli.permissions import (
     PermissionBroker,
     choices,
     parameter_preview,
+    permission_host_only,
     request_label,
     tool_label,
     tool_name,
+    waits_for_host,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -289,3 +291,41 @@ async def test_prompt_offers_every_scope() -> None:
     for letter in ("[y]", "[a]", "[t]", "[A]", "[N]"):
         assert letter in rendered, rendered
     assert t("cli.permission.prompt", tool="write", choices=rendered).count(rendered) == 1
+
+
+async def test_host_only_never_prompts_a_guest_role(notices) -> None:
+    """T1110: a paired visitor must not get an approve prompt that can only 403."""
+    reader = answers()  # any prompt would raise
+    broker = PermissionBroker(
+        interactive=True, reader=reader, notice=notices.append, actor_role="member"
+    )
+
+    decision = await broker.decide(WRITE, host_only=True)
+
+    assert (decision.decision, decision.source) == ("deny", "host_only")
+    assert not reader.calls
+    assert notices == [t("cli.permission.hostOnly.waiting", label=request_label(WRITE))]
+
+
+async def test_host_only_is_still_actionable_for_the_host_role(notices) -> None:
+    reader = answers("y")
+    broker = PermissionBroker(
+        interactive=True, reader=reader, notice=notices.append, actor_role="host"
+    )
+
+    decision = await broker.decide(WRITE, host_only=True)
+
+    assert (decision.decision, decision.source) == ("allow", "you")
+    assert len(reader.calls) == 1
+
+
+async def test_permission_host_only_reads_top_level_or_request() -> None:
+    assert permission_host_only({}, {"host_only": True}) is True
+    assert permission_host_only({"host_only": True}) is True
+    assert permission_host_only({}, {"host_only": False}) is False
+    assert permission_host_only({}, None) is False
+    assert waits_for_host(True, "member") is True
+    assert waits_for_host(True, "admin") is True
+    assert waits_for_host(True, "host") is False
+    assert waits_for_host(True, None) is False
+    assert waits_for_host(False, "member") is False

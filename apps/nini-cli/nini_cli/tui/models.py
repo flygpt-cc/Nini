@@ -288,6 +288,9 @@ class PermissionEntry:
     decision: str | None = None
     by: str | None = None
     reason: str | None = None
+    #: T1110: service-derived `host_only` (top level on runtime asks, echoed in
+    #: the host-only queue view). Only the machine owner may settle it.
+    host_only: bool = False
 
     @property
     def id(self) -> str:

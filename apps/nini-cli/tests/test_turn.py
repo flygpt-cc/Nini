@@ -283,6 +283,69 @@ async def test_scope_answer_travels_to_the_service(respx_mock, ws_server) -> Non
     assert result.status == "done"
 
 
+async def test_host_only_ask_is_not_resolved_by_a_guest_role(respx_mock, ws_server) -> None:
+    events = [
+        {
+            "v": 1,
+            "seq": 6,
+            "type": "permission.requested",
+            "session": "ses_1",
+            "data": {
+                "host_only": True,
+                "request": {
+                    "id": "perm_host",
+                    "session": "ses_1",
+                    "message_id": None,
+                    "tool": "write",
+                    "title": "Write src/main.py",
+                    "payload": {"path": "src/main.py"},
+                },
+            },
+        },
+        {
+            "v": 1,
+            "seq": 7,
+            "type": "message.completed",
+            "session": "ses_1",
+            "data": {"message_id": "msg_b", "usage": {"input_tokens": 1, "output_tokens": 2}},
+        },
+        {
+            "v": 1,
+            "seq": 8,
+            "type": "session.updated",
+            "session": "ses_1",
+            "data": {"session": {"id": "ses_1", "status": "idle"}},
+        },
+    ]
+    server = ws_server(events)
+    base = f"http://127.0.0.1:{server.port}"
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 5})
+    )
+    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": "msg_user"})
+    )
+    notices: list[str] = []
+
+    async with NiniClient(base, token="tok") as client:
+        result = await run_turn(
+            client,
+            "ses_1",
+            "hi",
+            EventPrinter(mode="live"),
+            permissions=PermissionBroker(
+                interactive=True,
+                reader=_answer("y"),
+                notice=notices.append,
+                actor_role="member",
+            ),
+        )
+
+    assert result.status == "done"
+    assert result.decisions[0]["source"] == "host_only"
+    assert any("等待主机批准" in line for line in notices), notices
+
+
 async def test_max_iterations_is_shown_not_silent(respx_mock, ws_server, monkeypatch) -> None:
     """Contract §24/§34: the budget notice must reach the user, not vanish."""
     events = [

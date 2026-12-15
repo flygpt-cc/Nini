@@ -32,10 +32,10 @@ Two things that surprise people (T1109 → T1127 got both wrong):
   an envelope carries its `$defs` into that envelope's schema, so
   `PermissionRequest.author` changed `permission_request.json` *and*
   `permission_requested_data.json`. Run the exporter; do not hand-edit one file.
-* **The sync test reports only the first stale file.**
-  `tests/test_models.py::test_committed_schema_files_are_in_sync` raises inside its
-  loop, so a second stale file stays invisible until the first is fixed. `--check`
-  reports every stale file at once — prefer it when you are unsure.
+* **Both `--check` and the sync test report every stale file (T1133).**
+  `tests/test_models.py::test_committed_schema_files_are_in_sync` and
+  `export_schema.py --check` share `stale_schema_files()`, so a two-file change
+  names both files at once instead of hiding the second until the first is fixed.
 
 [contrib]: ../../CONTRIBUTING.md
 
