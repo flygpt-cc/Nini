@@ -188,12 +188,39 @@ test('菜单样式在独立 css（component 自带，index.css 只放开入口�
   assert.match(actionsCss, /\.session-actions-menu \{/);
   assert.match(actionsCss, /\.session-actions-item \{/);
   assert.match(actionsCss, /var\(--err\)/, '删除是危险色');
-  // 触屏形态需要更大的触控位：媒体查询写在新文件里，不动 index.css。
-  assert.match(actionsCss, /@media \(hover: none\) \{/);
   // index.css 里不再把唯一入口 display:none。
   assert.equal(
     /\.session-dots \{\s*display: none;/.test(indexCss),
     false,
     '`⋯` 是唯一入口，不能被 display:none 藏掉',
   );
+});
+
+/** 取出 `@media (hover: none) { … }` 的完整块（含块体），而不是只匹配块头。 */
+function mediaBlock(css, header) {
+  const start = css.indexOf(header);
+  if (start < 0) return null;
+  const open = css.indexOf('{', start);
+  if (open < 0) return null;
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    if (css[index] === '{') depth += 1;
+    else if (css[index] === '}') {
+      depth -= 1;
+      if (depth === 0) return css.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
+test('T1176 触屏媒体查询块体里必须有真正的声明（清空块体必须变红）', () => {
+  // 旧断言只匹配 `@media (hover: none) {` 块头：把块体删空测试照样绿（T1118 同病）。
+  // 现在取完整块，断言触屏菜单的三条关键声明都在块体里。
+  const block = mediaBlock(actionsCss, '@media (hover: none) {');
+  assert.ok(block, '触屏媒体查询块必须存在且有闭合的块体');
+  const body = block.slice(block.indexOf('{') + 1, -1).trim();
+  assert.ok(body.length > 0, '块体不能为空');
+  assert.match(body, /\.session-actions-menu\s*\{[^}]*min-width:\s*176px;/, '触屏菜单加宽');
+  assert.match(body, /\.session-actions-item\s*\{[^}]*min-height:\s*44px;/, '触屏菜单项 44px');
+  assert.match(body, /\.session-actions-glyph\s*\{[^}]*font-size:\s*15px;/, '触屏字号放大');
 });
