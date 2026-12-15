@@ -50,6 +50,10 @@ export interface PairingAdminProps {
   onRefresh: () => void;
   onGenerate: (ttl: PairingTtl, singleUse: boolean) => void;
   onRevoke: (row: PairingCodeRow) => void;
+  /** T1015 — rename a live row (`PATCH /api/relay/pairings/{pairing_id}`). */
+  onRename: (row: PairingCodeRow, label: string) => void;
+  /** T1015 — revoke every live code (`POST /api/relay/pairings/revoke-all`). */
+  onRevokeAll: () => void;
   onRotate: () => void;
 }
 
@@ -66,7 +70,10 @@ function RevokeCodeButton({
   const [armed, setArmed] = useState(false);
   if (armed) {
     return (
-      <div className="pairing-admin-armed" data-testid={`settings-pairing-admin-revoke-${row.pairingId}`}>
+      <div
+        className="pairing-admin-armed"
+        data-testid={`settings-pairing-admin-revoke-${row.pairingId}`}
+      >
         {/* T875: 已开通道不踢；断线后重连被拒、需要重新配对。 */}
         <span className="muted small">{t('settings.pairing.revokeMessage')}</span>
         <span className="pairing-admin-armed-actions">
@@ -131,12 +138,80 @@ function CopyCodeButton({ code }: { code: string }) {
   );
 }
 
+/** 改名 with an inline input (T1015 — same row action the App has). */
+function RenameCode({
+  row,
+  busy,
+  onRename,
+}: {
+  row: PairingCodeRow;
+  busy: boolean;
+  onRename: (row: PairingCodeRow, label: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(row.label);
+  if (editing) {
+    return (
+      <span
+        className="pairing-admin-rename"
+        data-testid={`settings-pairing-admin-rename-form-${row.pairingId}`}
+      >
+        <input
+          type="text"
+          value={draft}
+          maxLength={64}
+          autoCapitalize="none"
+          aria-label={t('settings.pairing.renameLabel')}
+          placeholder={t('settings.pairing.renameLabel')}
+          data-testid={`settings-pairing-admin-rename-input-${row.pairingId}`}
+          onChange={(event) => setDraft(event.target.value.slice(0, 64))}
+        />
+        <button
+          type="button"
+          className="btn small primary"
+          disabled={busy}
+          data-testid={`settings-pairing-admin-rename-save-${row.pairingId}`}
+          onClick={() => {
+            setEditing(false);
+            onRename(row, draft.trim());
+          }}
+        >
+          {t('settings.pairing.save')}
+        </button>
+        <button
+          type="button"
+          className="btn small ghost"
+          data-testid={`settings-pairing-admin-rename-cancel-${row.pairingId}`}
+          onClick={() => {
+            setDraft(row.label);
+            setEditing(false);
+          }}
+        >
+          {t('settings.pairing.cancel')}
+        </button>
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="btn small ghost"
+      disabled={busy}
+      data-testid={`settings-pairing-admin-rename-${row.pairingId}`}
+      onClick={() => {
+        setDraft(row.label);
+        setEditing(true);
+      }}
+    >
+      {t('settings.pairing.rename')}
+    </button>
+  );
+}
+
 /** Roster row: the local record is qualified — the relay decides the real TTL (T1014). */
 function expiryLine(row: PairingCodeRow): string {
   const when = formatStamp(row.expiresAt);
-  return when
-    ? t('settings.pairing.expiresRelay', { when })
-    : t('settings.pairing.forever');
+  return when ? t('settings.pairing.expiresRelay', { when }) : t('settings.pairing.forever');
 }
 
 /**
@@ -159,6 +234,8 @@ export function PairingAdmin({
   onRefresh,
   onGenerate,
   onRevoke,
+  onRename,
+  onRevokeAll,
   onRotate,
 }: PairingAdminProps) {
   const [ttl, setTtl] = useState<PairingTtl>('10m');
@@ -251,15 +328,16 @@ export function PairingAdmin({
                   key={row.pairingId}
                 >
                   <div className="pairing-admin-code-text">
-                    <span>
-                      {row.label || row.userName || t('settings.pairing.defaultLabel')}
-                    </span>
+                    <span>{row.label || row.userName || t('settings.pairing.defaultLabel')}</span>
                     <span className="muted small">
                       {row.revokedAt ? t('settings.pairing.revoked') : expiryLine(row)}
                     </span>
                   </div>
                   {row.revokedAt ? null : (
-                    <RevokeCodeButton row={row} busy={busy} onRevoke={onRevoke} />
+                    <span className="pairing-admin-row-actions">
+                      <RenameCode row={row} busy={busy} onRename={onRename} />
+                      <RevokeCodeButton row={row} busy={busy} onRevoke={onRevoke} />
+                    </span>
                   )}
                 </div>
               ))
@@ -310,12 +388,12 @@ export function PairingAdmin({
             </button>
 
             {generated && (
-              <div className="pairing-admin-generated" data-testid="settings-pairing-admin-generated">
+              <div
+                className="pairing-admin-generated"
+                data-testid="settings-pairing-admin-generated"
+              >
                 <span className="muted small">{t('settings.pairing.generated')}</span>
-                <code
-                  className="pairing-admin-plaintext"
-                  data-testid="settings-pairing-admin-code"
-                >
+                <code className="pairing-admin-plaintext" data-testid="settings-pairing-admin-code">
                   {formatPairingCode(generated.code)}
                 </code>
                 <span className="muted small">
@@ -331,7 +409,22 @@ export function PairingAdmin({
             )}
           </div>
 
-          {/* ---- d) 危险区：轮换机器密钥（二次确认） ---- */}
+          {/* ---- d) 危险区：全部撤销 / 轮换机器密钥（二次确认） ---- */}
+          <div className="pairing-admin-danger" data-testid="settings-pairing-admin-danger">
+            <h4 className="pairing-admin-list-title">{t('settings.pairing.danger')}</h4>
+            <p className="muted small">{t('settings.pairing.dangerHint')}</p>
+            <DangerAction
+              testId="settings-pairing-admin-revoke-all"
+              label={t('settings.pairing.revokeAll')}
+              hint={t('settings.pairing.revokeAllMessage')}
+              actionLabel={t('settings.pairing.revokeAll')}
+              confirmLabel={t('settings.pairing.revokeAllConfirm')}
+              cancelLabel={t('action.cancel')}
+              confirmQuestion={t('settings.pairing.revokeAllTitle')}
+              busy={busy}
+              onConfirm={onRevokeAll}
+            />
+          </div>
           <DangerAction
             testId="settings-pairing-admin-rotate"
             label={t('settings.pairing.rotate')}

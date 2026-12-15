@@ -6138,7 +6138,6 @@ kbd {
   color: var(--text-faint);
 }
 
-
 /* §23: approvals the service served from a granted scope. They fold into one
    quiet, borderless row per (turn, tool) — never a toast, never one row per
    event. Clicking a row reveals the last few timestamps + scopes. */
@@ -10881,6 +10880,30 @@ button.context-chip[aria-expanded='true'] {
   min-width: 0;
 }
 
+.pairing-admin-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pairing-admin-rename {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.pairing-admin-rename input {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  min-width: 140px;
+}
+
 .pairing-admin-armed {
   display: flex;
   flex-direction: column;
@@ -12418,7 +12441,6 @@ button.context-chip[aria-expanded='true'] {
     outline: none;
     box-shadow: var(--ring);
   }
-
 }
 
 /* ======================================== §T661 窄屏外壳：两屏栈（≤900px） */
@@ -13101,20 +13123,20 @@ button.context-chip[aria-expanded='true'] {
 .federated-status-label {
   color: var(--text-muted);
 }
-.federated-status-item[data-status="ok"] .federated-status-label {
+.federated-status-item[data-status='ok'] .federated-status-label {
   color: var(--text-muted);
 }
-.federated-status-item[data-status="timeout"] .federated-status-label,
-.federated-status-item[data-status="offline"] .federated-status-label,
-.federated-status-item[data-status="error"] .federated-status-label,
-.federated-status-item[data-status="unauthorized"] .federated-status-label {
+.federated-status-item[data-status='timeout'] .federated-status-label,
+.federated-status-item[data-status='offline'] .federated-status-label,
+.federated-status-item[data-status='error'] .federated-status-label,
+.federated-status-item[data-status='unauthorized'] .federated-status-label {
   color: var(--err);
 }
-.federated-status-item[data-status="truncated"] .federated-status-label,
-.federated-status-item[data-status="exhausted"] .federated-status-label,
-.federated-status-item[data-status="unavailable"] .federated-status-label,
-.federated-status-item[data-status="unsupported"] .federated-status-label,
-.federated-status-item[data-status="stuck"] .federated-status-label {
+.federated-status-item[data-status='truncated'] .federated-status-label,
+.federated-status-item[data-status='exhausted'] .federated-status-label,
+.federated-status-item[data-status='unavailable'] .federated-status-label,
+.federated-status-item[data-status='unsupported'] .federated-status-label,
+.federated-status-item[data-status='stuck'] .federated-status-label {
   color: var(--warn);
 }
 .federated-partial,
@@ -13199,11 +13221,11 @@ button.context-chip[aria-expanded='true'] {
   border-radius: 999px;
   padding: 1px 8px;
 }
-.federated-item[data-local="true"] .federated-item-host {
+.federated-item[data-local='true'] .federated-item-host {
   color: var(--text);
   border-color: var(--line-strong);
 }
-.federated-item[data-opening="true"] {
+.federated-item[data-opening='true'] {
   opacity: 0.6;
   cursor: progress;
 }
@@ -13241,7 +13263,7 @@ button.context-chip[aria-expanded='true'] {
   line-height: 1.6;
   color: var(--text-muted);
 }
-.federated-switch-risk[data-risk="running"] {
+.federated-switch-risk[data-risk='running'] {
   color: var(--text);
 }
 .federated-switch-actions {

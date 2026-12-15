@@ -54,6 +54,7 @@ import {
   pairingFailureKind,
   pairingPollDelay,
   pairingRequestBody,
+  parseRevokedCount,
   parseGeneratedCode,
   parseRoster,
   type GeneratedPairingCode,
@@ -381,6 +382,40 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
     },
     [request, loadPairings, pairingText],
   );
+
+  const renamePairing = useCallback(
+    async (row: PairingCodeRow, label: string) => {
+      setPairingBusy(true);
+      try {
+        // T1015 — PATCH is addressed by the row's stable uuid, never a digest.
+        await request('PATCH', `/api/relay/pairings/${row.pairingId}`, { label });
+        await loadPairings();
+        setNotice({ ok: true, text: t('settings.pairing.renamed') });
+      } catch (error) {
+        setPairingError(pairingText(error));
+      } finally {
+        setPairingBusy(false);
+      }
+    },
+    [request, loadPairings, pairingText],
+  );
+
+  const revokeAllPairings = useCallback(async () => {
+    setPairingBusy(true);
+    try {
+      // T1015 — batch revoke keeps T875: open channels stay; reconnect must pair.
+      const raw = await request('POST', '/api/relay/pairings/revoke-all');
+      await loadPairings();
+      setNotice({
+        ok: true,
+        text: t('settings.pairing.revokeAllDone', { n: parseRevokedCount(raw) }),
+      });
+    } catch (error) {
+      setPairingError(pairingText(error));
+    } finally {
+      setPairingBusy(false);
+    }
+  }, [request, loadPairings, pairingText]);
 
   const rotatePairingKey = useCallback(async () => {
     setPairingBusy(true);
@@ -1674,6 +1709,8 @@ export function SettingsPage({ onOpenPairing }: { onOpenPairing?: () => void }) 
                   }}
                   onGenerate={(ttlChoice, singleUse) => void mintPairing(ttlChoice, singleUse)}
                   onRevoke={(row) => void revokePairing(row)}
+                  onRename={(row, label) => void renamePairing(row, label)}
+                  onRevokeAll={() => void revokeAllPairings()}
                   onRotate={() => void rotatePairingKey()}
                 />
 
