@@ -3682,7 +3682,7 @@ T802 / §43 定义了「访客能做什么」，但客户端拿不到**自己**�
 ```bash
 # host：策略全量 ∩ 本 daemon 支持 + source=host
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/api/info | jq '.effective'
-# → {"capabilities": [策略全量减去本 daemon 不支持的功能位], "source": "host"}
+# → {"capabilities": [36 位]（策略全量减去本 daemon 不支持的功能位）, "source": "host"}
 
 # 访客（经中继 /ws）：只回自己的位
 # → {"capabilities": ["sessions.list", ...], "source": "user"}
