@@ -130,15 +130,25 @@ const calls = [];
 /** `scenario` is one fixture case; `agentsReply` overrides `/api/agents`. */
 let scenario = CASES.builtin_only;
 let agentsReply = 'fixture';
+/** T1035 — optional gate so a test can hold `/api/agents` open and observe
+ *  whether the first session page is issued beside it or waits behind it. */
+let agentsGate = null;
 
 async function fakeFetch(url, init) {
   const parsed = new URL(String(url), 'http://local');
   const pathname = parsed.pathname;
   const method = init?.method ?? 'GET';
-  calls.push({ path: pathname, search: parsed.search, method, body: init?.body ?? null });
+  calls.push({
+    path: pathname,
+    search: parsed.search,
+    method,
+    body: init?.body ?? null,
+    at: Date.now(),
+  });
 
   if (pathname === '/api/info') return jsonResponse(scenario.info);
   if (pathname === '/api/agents' && method === 'GET') {
+    if (agentsGate) await agentsGate;
     if (agentsReply === '404') {
       return jsonResponse({ code: 'agents_unsupported', message: 'no catalogue' }, 404);
     }
@@ -212,6 +222,7 @@ function reset(next = CASES.builtin_only, reply = 'fixture') {
   FakeWebSocket.instances = [];
   scenario = next;
   agentsReply = reply;
+  agentsGate = null;
 }
 
 const connect = () =>
@@ -364,4 +375,36 @@ test('the App replays the same fixture numbers (d)', () => {
   assert.deepEqual(CASES.builtin_only.expected.picker_rows, ['nini']);
   assert.equal(CASES.builtin_only.expected.catalogue_requests, 0);
   assert.equal(CASES.builtin_only.expected.total_requests, 3);
+});
+
+test('T1035: an adapter daemon issues /api/agents beside the first page, never before it', async () => {
+  // Measurement shape: hold `/api/agents` open, start a connect, and check the
+  // first `/api/sessions` is already on the wire. `bootstrap` fires `loadAgents`
+  // with `void` on the single-profile adapter path (no `?agent=` depends on the
+  // answer), so the +1 request overlaps the first page instead of delaying it.
+  reset(CASES.single_external);
+  let release;
+  agentsGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  try {
+    const connecting = connect();
+    await flush();
+    const paths = pathsOf();
+    const agentsAt = paths.indexOf('/api/agents');
+    const sessionsAt = paths.indexOf('/api/sessions');
+    assert.ok(agentsAt >= 0, `agents request missing: ${JSON.stringify(paths)}`);
+    assert.ok(
+      sessionsAt >= 0,
+      `first page must be issued while /api/agents is still pending: ${JSON.stringify(paths)}`,
+    );
+    assert.ok(agentsAt < sessionsAt, `agents is fired before the page: ${JSON.stringify(paths)}`);
+    release();
+    await connecting;
+    await flush();
+    assert.equal(countOf('/api/agents'), 1);
+  } finally {
+    if (release) release();
+    agentsGate = null;
+  }
 });
