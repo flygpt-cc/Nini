@@ -9,7 +9,9 @@
  * and it keeps every behaviour of the old strip:
  *
  *   - project chip → the same project picker, confirm, then `PATCH … {cwd}`;
- *   - agent chip   → explain only (the agent is fixed at creation);
+ *   - agent chip   → T1091: opens the agent switch sheet (501/422 separated);
+ *                    falls back to the explain hint only when there is no
+ *                    other agent to pick;
  *   - model chip   → the existing `ModelSheet`, inert without `sessions.model`.
  *
  * The chips no longer paint a pill: text + `·` separators at 12pt faint/muted
@@ -40,8 +42,8 @@ export interface ContextBarProps extends Omit<ContextBarInput, 'session'> {
   onOpenProjects(): void;
   /** Opens the existing `ModelSheet`; absent when `/api/info` lacks the bit. */
   onOpenModel?(): void;
-  /** Where the “agent is fixed” hint goes (the native Alert). */
-  onAgentHint?(): void;
+  /** T1091: opens the agent switch sheet (the screen owns request/outcome). */
+  onAgentPress?(): void;
   /** Leading slot: the `/loop` chip/entry (design §5) sits before the chips. */
   leading?: ReactNode;
   /**
@@ -62,7 +64,7 @@ export function ContextBar({
   agentSupportsModel,
   onOpenProjects,
   onOpenModel,
-  onAgentHint,
+  onAgentPress,
   leading = null,
   hint = null,
 }: ContextBarProps) {
@@ -84,7 +86,7 @@ export function ContextBar({
       return;
     }
     if (chip.kind === 'agent') {
-      if (onAgentHint) onAgentHint();
+      if (onAgentPress) onAgentPress();
       else Alert.alert(t('mobile.context.agent.title'), t('mobile.context.agent.body'));
       return;
     }

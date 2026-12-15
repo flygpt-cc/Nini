@@ -2938,8 +2938,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'No project',
   },
   'mobile.context.agentAria': {
-    zh: 'agent：{name}，创建会话时确定',
-    en: 'Agent: {name}, fixed when the session was created',
+    zh: 'agent：{name}，点击切换 agent',
+    en: 'Agent: {name}. Tap to switch agent',
   },
   'mobile.context.agent.none': {
     zh: 'agent',
@@ -2956,6 +2956,40 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.context.agent.body': {
     zh: 'agent 在创建会话时确定，如需换 agent 请新建会话',
     en: 'The agent is chosen when a session is created. Start a new session to use a different agent.',
+  },
+  // T1091 — agent rebind (`PATCH /api/sessions/{id} {agent}`): 501 and 422 are
+  // two different situations, never one generic “failed” line.
+  'mobile.context.agent.switchTitle': {
+    zh: '切换 agent',
+    en: 'Switch agent',
+  },
+  'mobile.context.agent.switching': {
+    zh: '正在切换…',
+    en: 'Switching…',
+  },
+  'mobile.context.agent.switched': {
+    zh: '已切换到 {agent}',
+    en: 'Switched to {agent}',
+  },
+  'mobile.context.agent.unsupported.title': {
+    zh: '此环境不支持切换 agent',
+    en: 'This environment cannot switch agents',
+  },
+  'mobile.context.agent.unsupported.body': {
+    zh: '当前 daemon 没有改绑会话 agent 的能力，没有可重试的操作；如需其它 agent 请新建会话。',
+    en: 'This daemon has no hook to rebind a session’s agent, so retrying cannot help — start a new session to use a different agent.',
+  },
+  'mobile.context.agent.notAvailable.title': {
+    zh: '该 agent 在此环境不可用',
+    en: 'That agent is not available here',
+  },
+  'mobile.context.agent.notAvailable.body': {
+    zh: '它被目录列出，但没有能服务会话的存储。请换一个可用的 agent：',
+    en: 'It is listed by this daemon but cannot serve sessions here. Pick another available agent:',
+  },
+  'mobile.context.agent.failed': {
+    zh: '切换 agent 失败：{message}',
+    en: 'Could not switch agent: {message}',
   },
   'mobile.context.modelAria': {
     zh: '模型：{model}',
@@ -4440,6 +4474,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '未连接 service，无法移动会话',
     en: 'Not connected to the service; cannot move the session',
   },
+  'mobile.error.notConnected.agent': {
+    zh: '未连接 service，无法切换 agent',
+    en: 'Not connected to the service; cannot switch the agent',
+  },
   'mobile.error.notConnected.model': {
     zh: '未连接 service，无法切换模型',
     en: 'Not connected to the service; cannot switch the model',
@@ -5275,9 +5313,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{title} · 玩过 {plays} 次',
     en: '{title} · played {plays}×',
   },
+  // T899 — the offline pack list is interpolated from the cards' `offline`
+  // flag (`offlinePackList`), never a second hand-written copy of pack titles.
   'entertainment.home.offlineNote': {
-    zh: '没有模型时，「谜题集」「雨夜列车」「成语接龙」全程本地，其余的 AI 角色改用包内固定台词。',
-    en: 'Without a model, Riddles, Night Train and Idiom Chain run fully local; the rest fall back to the pack’s own lines.',
+    zh: '没有模型时，{packs}全程本地，其余的 AI 角色改用包内固定台词。',
+    en: 'Without a model, {packs} run fully local; the rest fall back to the pack’s own lines.',
   },
   'entertainment.home.packs': {
     zh: '全部玩法',

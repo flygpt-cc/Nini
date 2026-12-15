@@ -65,3 +65,21 @@ export function packCard(pack: GamePack): PackCard {
 export function packCards(packs: readonly GamePack[] = BUILT_IN_PACKS): PackCard[] {
   return packs.map(packCard);
 }
+
+/**
+ * T899 — the offline footnote's pack names, derived from the cards themselves.
+ *
+ * The copy (`entertainment.home.offlineNote`) is a `{packs}` template; adding
+ * or flipping a pack's `requires_model` changes the footnote without touching
+ * the copy. Chinese uses the corner-bracket list; English an Oxford-free
+ * "A, B and C" list.
+ */
+export function offlinePackList(
+  cards: readonly PackCard[],
+  lang: 'zh' | 'en' = 'zh',
+): string {
+  const titles = cards.filter((card) => card.offline).map((card) => card.title);
+  if (lang === 'zh') return titles.map((title) => `「${title}」`).join('');
+  if (titles.length <= 1) return titles.join('');
+  return `${titles.slice(0, -1).join(', ')} and ${titles[titles.length - 1]}`;
+}

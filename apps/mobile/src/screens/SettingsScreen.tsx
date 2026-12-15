@@ -51,11 +51,13 @@ import {
 } from '../local/retentionRuntime';
 import {
   PAIRING_FAILURE_COPY,
+  PAIRING_RETRY_DELAY_MS,
   canManagePairings,
+  liveCodeCount,
   pairingFailure,
+  pairingPollDelay,
   parsePairCode,
   refreshActorRoleOnForbidden,
-  parseRelayStatus,
   parseRevokedCount,
   parseRoster,
   parseRotateResult,
@@ -63,7 +65,6 @@ import {
   type PairingCode,
   type PairingCodeRow,
   type PairingRoster,
-  type RelayStatus,
 } from '../pairings/admin';
 import { buildPairLink, formatCode as formatPairCode } from '../pairings/link';
 import {
@@ -541,9 +542,10 @@ export function SettingsScreen({
    *     重新配对）；要**现在**断开只有「轮换密钥」（换机器密钥 + 重连，旧 token 失效）。
    */
   const [roster, setRoster] = useState<PairingRoster | null>(null);
-  const [relayStatus, setRelayStatus] = useState<RelayStatus | null>(null);
   const [pairingLoading, setPairingLoading] = useState(false);
   const [pairingError, setPairingError] = useState<string | null>(null);
+  /** T910 — bounded retry counter while the relay reports `connected: false`. */
+  const [pairingPollRetries, setPairingPollRetries] = useState(0);
   const [generatedCode, setGeneratedCode] = useState<PairingCode | null>(null);
   /**
    * T826 — 「让别人连这台」的那一张：10 分钟、一码一用。
@@ -575,8 +577,11 @@ export function SettingsScreen({
     return () => clearInterval(timer);
   }, [pairQr]);
 
-  /** Minting needs a live relay: `request_pair` refuses while it is off/redialling. */
-  const canCreateCode = relayStatus ? relayStatus.enabled && relayStatus.connected : true;
+  /**
+   * Minting needs a live relay: `request_pair` refuses while it is off/redialling.
+   * T910: reachability comes from the same roster response (no status GET).
+   */
+  const canCreateCode = roster ? roster.enabled && roster.connected : true;
 
   /** Failure → one readable line (403 / 502 / 503 / 409 / 断网). */
   const pairingText = useCallback((error: unknown): string => {
@@ -589,13 +594,9 @@ export function SettingsScreen({
     if (!api) return;
     setPairingLoading(true);
     try {
-      // `pairings` carries the rows; `status` carries the live-code count (§49.2).
-      const [rosterRaw, statusRaw] = await Promise.all([
-        request('GET', '/api/relay/pairings'),
-        request('GET', '/api/relay/status'),
-      ]);
-      setRoster(parseRoster(rosterRaw));
-      setRelayStatus(parseRelayStatus(statusRaw));
+      // T910: one `GET /api/relay/pairings` carries the rows and relay
+      // reachability (§49.2); the live-code count is derived from the same rows.
+      setRoster(parseRoster(await request('GET', '/api/relay/pairings')));
       setPairingError(null);
     } catch (error) {
       setPairingError(pairingText(error));
@@ -603,6 +604,19 @@ export function SettingsScreen({
       setPairingLoading(false);
     }
   }, [api, pairingText, request]);
+
+  // T910 — relay disconnected ⇒ at most 3 re-reads (5 s apart), then stop.
+  // The manual 「刷新」 button is the only way beyond that (it resets the budget).
+  useEffect(() => {
+    if (tab !== 'pairing' || !pairingAllowed) return;
+    const delay = pairingPollDelay(roster, pairingPollRetries);
+    if (delay === null) return;
+    const timer = setTimeout(() => {
+      setPairingPollRetries((current) => current + 1);
+      void loadPairings();
+    }, PAIRING_RETRY_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [tab, pairingAllowed, roster, pairingPollRetries, loadPairings]);
 
   /** Same shape as `run`, but every failure goes through the pairing copy. */
   const pairingRun = useCallback(
@@ -1786,7 +1800,10 @@ export function SettingsScreen({
               <View style={styles.rowBetween}>
                 <Text style={styles.sectionTitle}>{t('settings.pairing.title')}</Text>
                 <Pressable
-                  onPress={() => void loadPairings()}
+                  onPress={() => {
+                    setPairingPollRetries(0);
+                    void loadPairings();
+                  }}
                   disabled={pairingLoading}
                   accessibilityRole="button"
                   style={({ pressed }) => [styles.linkButton, pressed ? styles.pressed : null]}
@@ -1808,14 +1825,14 @@ export function SettingsScreen({
                 </Text>
               ) : null}
 
-              {relayStatus ? (
+              {roster ? (
                 <View style={styles.card} testID="settings-pairing-status">
                   <View style={styles.infoRow}>
                     <Text style={styles.muted}>{t('settings.pairing.relay')}</Text>
                     <Text style={styles.infoValue} testID="settings-pairing-relay">
-                      {!relayStatus.enabled
+                      {!roster.enabled
                         ? t('settings.pairing.disabled')
-                        : relayStatus.connected
+                        : roster.connected
                           ? t('settings.pairing.connected')
                           : t('settings.pairing.disconnected')}
                     </Text>
@@ -1823,7 +1840,7 @@ export function SettingsScreen({
                   <View style={styles.infoRow}>
                     <Text style={styles.muted}>{t('settings.pairing.liveCodes')}</Text>
                     <Text style={styles.infoValue} testID="settings-pairing-count">
-                      {t('settings.pairing.liveCodesValue', { n: relayStatus.liveCodes })}
+                      {t('settings.pairing.liveCodesValue', { n: liveCodeCount(roster) })}
                     </Text>
                   </View>
                 </View>

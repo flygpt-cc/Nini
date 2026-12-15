@@ -256,13 +256,15 @@ test('T658: shared settings keys exist in Chinese and English', () => {
     assert.ok(entry.zh.trim().length > 0, `${key} missing zh`);
     assert.ok(entry.en.trim().length > 0, `${key} missing en`);
   }
-  // Same key names as the web console.
+  // T1010 (T1253) removed the web console's dead quick-card keys; the phone
+  // still uses the pairing quick row, so these are mobile-owned keys now and
+  // the web console must not grow them back as dead parity copies.
   const webI18n = readFileSync(
     path.resolve(repoRoot, 'apps/web/src/lib/i18n.ts'),
     'utf8',
   );
   for (const key of ['settings.quick.pairing', 'settings.quick.language', 'settings.quick.theme']) {
-    assert.ok(webI18n.includes(`'${key}':`), `web is missing ${key}`);
+    assert.equal(webI18n.includes(`'${key}':`), false, `web must not re-add dead key ${key}`);
   }
 });
 

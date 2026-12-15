@@ -134,6 +134,12 @@ import {
   switchModelFailureMessage,
 } from '../sessions/model';
 import type { ModelSwitchOutcome } from '../sessions/model';
+import {
+  switchAgentFailure,
+  switchAgentOptions,
+  switchSessionAgentOnServer,
+  type SwitchAgentOutcome,
+} from '../sessions/session-agent';
 import { applyPinPage, hasPinCapability, pinSessionOnServer } from '../sessions/pin';
 import { createSessionForProject } from '../sessions/create';
 import {
@@ -652,6 +658,15 @@ export interface StoreValue {
    * sheet's current pick (read back from the session row) stays as it was.
    */
   selectModel(ref: string, sessionId?: string | null): Promise<ModelSwitchOutcome>;
+  /**
+   * T1091 — rebind the open session's agent (`PATCH /api/sessions/{id} {agent}`).
+   *
+   * The acknowledgement is the authoritative row and replaces the cached one.
+   * A refusal dispatches nothing: 501 (`agent_switch_unsupported`) and 422
+   * (`agent_not_available`, carrying the one-click options) are classified by
+   * `switchAgentFailure` so the sheet can render them differently.
+   */
+  switchSessionAgent(sessionId: string, agentId: string): Promise<SwitchAgentOutcome>;
   /** ADR-0006 catalogue; only filled when `/api/info` advertises `agents.multi`. */
   agents: AgentCatalogue | null;
   /** Why `/api/agents` failed; `undefined` after a good read. */
@@ -2171,6 +2186,77 @@ export function StoreProvider({ children }: PropsWithChildren) {
       }
     },
     [capabilities, putDefaultModel],
+  );
+
+  /**
+   * T1091 — one pick in the agent switch sheet.
+   *
+   * No optimistic write: the cached row keeps the old agent until the service
+   * answers with the authoritative row. 501 and 422 never touch the row — 501
+   * says the daemon has no hook (no retry), 422 returns the catalogue's other
+   * agents so the sheet can offer one-click picks.
+   */
+  const switchSessionAgent = useCallback(
+    async (sessionId: string, agentId: string): Promise<SwitchAgentOutcome> => {
+      const http = apiRef.current;
+      const catalogue = agentsRef.current;
+      const clean = typeof agentId === 'string' ? agentId.trim() : '';
+      if (!clean) {
+        return {
+          ok: false,
+          kind: 'failed',
+          code: 'invalid_agent',
+          message: t('mobile.context.agent.failed', { message: t('mobile.error.unknown') }),
+        };
+      }
+      if (!http) {
+        return {
+          ok: false,
+          kind: 'failed',
+          code: 'offline',
+          message: t('mobile.context.agent.failed', {
+            message: t('mobile.error.notConnected.agent'),
+          }),
+        };
+      }
+      const current = stateRef.current.sessions[sessionId];
+      if (!current) {
+        return {
+          ok: false,
+          kind: 'failed',
+          code: 'not_found',
+          message: t('mobile.context.agent.failed', {
+            message: t('mobile.context.move.notFound'),
+          }),
+        };
+      }
+      try {
+        const row = await switchSessionAgentOnServer(http, sessionId, clean);
+        if (apiRef.current !== http) {
+          return { ok: false, kind: 'failed', code: 'stale' };
+        }
+        if (!row || row.id !== sessionId) {
+          return {
+            ok: false,
+            kind: 'failed',
+            code: 'apply_failed',
+            message: t('mobile.context.agent.failed', { message: t('mobile.error.unknown') }),
+          };
+        }
+        dispatch({ type: 'session', session: { ...current, ...row } as Session });
+        const label =
+          switchAgentOptions(catalogue, '').find((option) => option.id === clean)?.label ?? clean;
+        return {
+          ok: true,
+          kind: 'switched',
+          message: t('mobile.context.agent.switched', { agent: label }),
+          row,
+        };
+      } catch (error) {
+        return switchAgentFailure(error, { catalogue, targetId: clean });
+      }
+    },
+    [],
   );
 
   const connect = useCallback(
@@ -4364,6 +4450,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setDefaultModel,
       refreshModelInfo,
       selectModel,
+      switchSessionAgent,
       agents,
       agentsError,
       selectedAgent,
@@ -4455,6 +4542,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setDefaultModel,
       refreshModelInfo,
       selectModel,
+      switchSessionAgent,
       agents,
       agentsError,
       selectedAgent,

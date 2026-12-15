@@ -4,7 +4,7 @@ import type { GamePack, GameState } from '@nini/game-runtime';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { classLabelKey, packCards, type PackCard } from '../entertainment/catalog';
+import { classLabelKey, offlinePackList, packCards, type PackCard } from '../entertainment/catalog';
 import {
   createLocalAgentPort,
   createNiniAgentPort,
@@ -16,6 +16,7 @@ import { formatTokens, planCost, PRICE_NOTE_KEY } from '../entertainment/cost';
 import { isResumable, loadSave, type GameSave } from '../entertainment/save';
 import { createGameSession, type GameSession } from '../entertainment/session';
 import { t } from '../i18n';
+import { useLang } from '../lang/useLang';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
@@ -41,6 +42,7 @@ type Flow =
 
 export function EntertainmentScreen() {
   const styles = useThemedStyles(makeStyles);
+  const lang = useLang();
   const store = useStore();
   const archive = useMemo(() => createGameArchive(AsyncStorage), []);
   const cards = useMemo(() => packCards(BUILT_IN_PACKS), []);
@@ -249,7 +251,9 @@ export function EntertainmentScreen() {
         </View>
       )}
 
-      <Text style={styles.footnote}>{t('entertainment.home.offlineNote')}</Text>
+      <Text style={styles.footnote}>
+        {t('entertainment.home.offlineNote', { packs: offlinePackList(cards, lang) })}
+      </Text>
     </ScrollView>
   );
 }

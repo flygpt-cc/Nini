@@ -155,27 +155,49 @@ export function parseRoster(value: unknown): PairingRoster {
   };
 }
 
-export interface RelayStatus {
-  enabled: boolean;
-  connected: boolean;
-  relayUrl: string | null;
-  machineId: string | null;
-  /** `status.pairings` — live codes (enabled user, unrevoked, unexpired) (§49.2). */
-  liveCodes: number;
-  source: string | null;
+/**
+ * T910 — live-code count from the same `GET /api/relay/pairings` response.
+ *
+ * The old page fired a second `GET /api/relay/status` only for this count.
+ * The roster already carries every code with `expires_at` / `revoked_at`, so
+ * "live" (unrevoked, unexpired) is derived here from the one response. A
+ * missing record is 0, never `undefined` or a throw.
+ */
+export function liveCodeCount(
+  roster: PairingRoster | null | undefined,
+  now: number = Date.now(),
+): number {
+  if (!roster) return 0;
+  let count = 0;
+  for (const row of roster.rows) {
+    if (row.revokedAt) continue;
+    if (row.expiresAt) {
+      const at = Date.parse(row.expiresAt);
+      if (!Number.isNaN(at) && at <= now) continue;
+    }
+    count += 1;
+  }
+  return count;
 }
 
-/** `GET /api/relay/status` — never gated, never a code. */
-export function parseRelayStatus(value: unknown): RelayStatus {
-  const body = record(value);
-  return {
-    enabled: bool(body?.enabled),
-    connected: bool(body?.connected),
-    relayUrl: text(body?.relay_url),
-    machineId: text(body?.machine_id),
-    liveCodes: num(body?.pairings),
-    source: text(body?.source),
-  };
+/**
+ * T910 — bounded re-poll while the relay is disconnected.
+ *
+ * When `connected === false` the page silently re-reads the roster at most
+ * `PAIRING_RETRY_LIMIT` times (3 × 5 s), then stops and leaves the manual
+ * 「刷新」 button. Never an unbounded poll; a connected relay or a disabled
+ * relay does not schedule anything. Returns ms until the next read, or `null`.
+ * Same rule as the web console (`pairingPollDelay`).
+ */
+export const PAIRING_RETRY_LIMIT = 3;
+export const PAIRING_RETRY_DELAY_MS = 5000;
+export function pairingPollDelay(
+  roster: PairingRoster | null | undefined,
+  retries: number,
+): number | null {
+  if (!roster || !roster.enabled || roster.connected) return null;
+  if (!Number.isFinite(retries) || retries >= PAIRING_RETRY_LIMIT) return null;
+  return PAIRING_RETRY_DELAY_MS;
 }
 
 /**

@@ -24,6 +24,7 @@ import { BackgroundRow } from '../components/BackgroundRow';
 import { CheckpointBar } from '../components/CheckpointBar';
 import { CheckpointMarker } from '../components/CheckpointMarker';
 import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';import { ContextBar } from '../components/ContextBar';
+import { AgentSwitchSheet } from '../components/AgentSwitchSheet';
 import { LoopChip } from '../components/LoopChip';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { ErrorRow } from '../components/ErrorRow';
@@ -140,7 +141,12 @@ import { turnIsRunning } from '../store/pendingTurn';
 import { subagentSummaryOf } from '../sessions/subagents';
 import type { SubagentChild } from '../sessions/subagents';
 import { capsForAgent, hasCap, sessionAgent as agentOfSession } from '../sessions/agentCaps';
-import { sessionModelControl, sessionShowsProject } from '../sessions/engine';
+import { sessionEngine, sessionModelControl, sessionShowsProject } from '../sessions/engine';
+import {
+  switchAgentLabel,
+  switchAgentOptions,
+  type SwitchAgentOutcome,
+} from '../sessions/session-agent';
 import { echoNoticeKey, hasUserMessage } from '../sessions/echo-notice';
 import { countsForSummary } from '../sessions/running';
 import { sessionProjectId } from '../sessions/projects';
@@ -245,6 +251,7 @@ export function ChatScreen({
     projects,
     selectedProjectId,
     moveSessionToCwd,
+    switchSessionAgent,
     ensureWorkspaceRoots,
     registerProjectRoot,
     setLoop,
@@ -270,6 +277,15 @@ export function ChatScreen({
   const canQueue = hasCap(agentCaps, 'prompt.queue');
   const agentSupportsSubagents = hasCap(agentCaps, 'sessions.subagents');
   const agentSupportsModel = hasCap(agentCaps, 'sessions.model');
+  // T1091: the other selectable agents for this session (built-in first, the
+  // current agent is not offered as a "switch").
+  const agentChoices = useMemo(() => {
+    if (!session) return [];
+    // The current engine is never offered as a "switch" (mirrors web's
+    // `agentChoices`: `session.agent`, or the resolved engine for a primary row).
+    const current = sessionAgentId(session) ?? sessionEngine(session) ?? '';
+    return switchAgentOptions(agentCatalogue, current);
+  }, [agentCatalogue, session]);
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
   /**
    * T817 / contract §44: does this session contain a guest-authored user row?
@@ -644,6 +660,10 @@ export function ChatScreen({
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
   /** The project picker under the composer (moves this session's cwd). */
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
+  /** T1091 — session agent switch sheet + its in-flight / refusal state. */
+  const [agentSwitchOpen, setAgentSwitchOpen] = useState(false);
+  const [agentBusy, setAgentBusy] = useState<string | null>(null);
+  const [agentOutcome, setAgentOutcome] = useState<SwitchAgentOutcome | null>(null);
   // 「进行中」收纳入口（2026-12-07）：头部图标打开面板，面板行再打开只读弹窗。
   const [runningPanelOpen, setRunningPanelOpen] = useState(false);
   // T755: git 面板入口由 `/api/git/probe` 决定；探测失败 = 没有入口（不给空面板）。
@@ -1628,9 +1648,40 @@ export function ChatScreen({
       session,
     ],
   );
-  const showAgentHint = useCallback(() => {
-    Alert.alert(t('mobile.context.agent.title'), t('mobile.context.agent.body'));
-  }, []);
+  const openAgentSwitch = useCallback(() => {
+    if (!session) return;
+    if (agentChoices.length === 0) {
+      Alert.alert(t('mobile.context.agent.title'), t('mobile.context.agent.body'));
+      return;
+    }
+    setAgentOutcome(null);
+    setAgentBusy(null);
+    setAgentSwitchOpen(true);
+  }, [agentChoices.length, session]);
+
+  const pickAgent = useCallback(
+    async (agentId: string) => {
+      if (!session) return;
+      setAgentBusy(agentId);
+      setAgentOutcome(null);
+      try {
+        const outcome = await switchSessionAgent(session.id, agentId);
+        if (outcome.ok) {
+          setAgentSwitchOpen(false);
+          const label = switchAgentLabel(agentCatalogue, agentId);
+          setComposerNotice(
+            outcome.message ?? t('mobile.context.agent.switched', { agent: label }),
+          );
+          return;
+        }
+        // 501 / 422 stay on screen for the sheet to render differently.
+        setAgentOutcome(outcome);
+      } finally {
+        setAgentBusy(null);
+      }
+    },
+    [agentCatalogue, session, switchSessionAgent],
+  );
 
   /** §38: the duplicate of the list screen's entry — open + refresh. */
   const openFavorites = useCallback(() => {
@@ -2411,7 +2462,7 @@ export function ChatScreen({
                 agentSupportsModel={agentSupportsModel}
                 onOpenProjects={() => setProjectSheetOpen(true)}
                 onOpenModel={onOpenModel}
-                onAgentHint={showAgentHint}
+                onAgentPress={openAgentSwitch}
                 hint={steerHint ? t(steerHint) : null}
               />
             </Animated.View>
@@ -2511,6 +2562,22 @@ export function ChatScreen({
           projects={projects}
           selected={currentProjectId}
           onSelect={onPickProject}
+        />
+      ) : null}
+
+      {/* T1091 — session agent switch: 501 says unsupported with no controls;
+          422 lists the catalogue's other agents as one-click picks. */}
+      {session ? (
+        <AgentSwitchSheet
+          visible={agentSwitchOpen}
+          choices={agentChoices}
+          outcome={agentOutcome}
+          busy={agentBusy}
+          onClose={() => {
+            setAgentSwitchOpen(false);
+            setAgentOutcome(null);
+          }}
+          onPick={(id) => void pickAgent(id)}
         />
       ) : null}
       </View>
