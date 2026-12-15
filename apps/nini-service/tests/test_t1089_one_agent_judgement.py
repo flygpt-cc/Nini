@@ -370,3 +370,35 @@ def test_blank_agent_stays_a_create_only_convenience(tmp_path: Path) -> None:
         refused = client.patch(f"/api/sessions/{row['id']}", json={"agent": "   "})
         assert refused.status_code == 400, refused.text
         assert refused.json()["code"] == "invalid_agent", refused.json()
+
+
+# ------------------------------------------ T1108: the write-path invariant
+
+
+class _BadDefaultRegistry(_Registry):
+    """A registry whose declared default id is not in its own catalogue."""
+
+    def default_spec(self) -> Any:
+        return SimpleNamespace(id="ghost", transport="stdio")
+
+
+def test_create_judges_the_resolved_binding_before_writing_anything(tmp_path: Path) -> None:
+    """T1108 check 2: the id `_create_binding` resolves is judged before the write.
+
+    The request names **no** agent, so check 1 (the explicit-request check) has
+    nothing to judge; `_create_binding` falls back to the registry's default id
+    (`ghost`), which this daemon cannot serve. The write-path invariant must
+    refuse it with 422 and leave **no row** behind — deleting check 2 turns this
+    into a 201 whose session is bound to an id nothing can run.
+    """
+    runtime = _router(tmp_path / "ws", ("acp",), core_id=None)
+    runtime.registry = _BadDefaultRegistry(("acp",), core_id=None)  # type: ignore[attr-defined]
+    runtime.echo_supported = lambda: False  # type: ignore[attr-defined]
+    app = _app(tmp_path, runtime)
+
+    with _authed(app) as client:
+        assert client.get("/api/sessions").json()["items"] == []
+        refused = client.post("/api/sessions", json={"title": "ghost default"})
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["code"] == "unknown_agent", refused.json()
+        assert client.get("/api/sessions").json()["items"] == []

@@ -2606,22 +2606,27 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
     """
     payload = body or CreateSessionIn()
     runtime = runtime_of(request)
-    # T1034: an explicit engine must be one this daemon can really bind, checked
-    # *before* the binding is resolved — otherwise `agent:"nini"` on a daemon
-    # that only proxies an external adapter answers 201 and binds the session to
-    # that adapter (the client asked for Nini and got something else).
+    # T1034/T1108 — check 1 of 2: guards the **request** (explicit engine id).
+    # It runs *before* `_create_binding` maps the id, because that mapping turns
+    # `agent:"nini"` on a single external adapter into `(None, NINI)` and the
+    # session would silently land on the adapter (the T1034 absorption bug:
+    # 201 for an engine that has no store behind the daemon). Deleting this
+    # check cannot be compensated by check 2 — check 2 only sees the resolved
+    # binding, which no longer contains the client's string.
     await _require_bindable_agent(runtime, payload.agent)
     # T812: decide the binding first. nini (no agent, `agents.use` allow) keeps
     # the model picker; any other engine owns its model; echo has none.
     stored_agent, engine = _create_binding(request, payload.agent, runtime)
     if payload.model is not None and engine != NINI_ENGINE:
         raise _model_not_applicable(engine)
-    # T1089: the binding we are about to write is judged by the very same
-    # function that judged the request (never a second copy of "bindable"), so a
-    # typo can never leave a session on the default agent while the client thinks
-    # it asked for another one (T1034), and a runtime whose own default cannot
-    # serve here cannot create a row either. `None`/`echo` read as "no explicit
-    # engine" inside the judgement, exactly as they did at the top.
+    # T1089/T1108 — check 2 of 2: the **write-path invariant** on the binding
+    # we are about to write. `_create_binding` may resolve an id the request
+    # never named (a default/fallback id from the registry), so this is the
+    # only judgement that sees it; without it a daemon whose resolved default
+    # cannot serve here would still write a row bound to an unservable agent.
+    # Both checks are required and must stay separate — check 1 defends the
+    # client's explicit choice against absorption, check 2 defends the row
+    # against any unservable resolved binding (never merge them).
     await _require_bindable_agent(runtime, stored_agent)
     if payload.project is not None and payload.project.strip() == ECHO_PROJECT_ID:
         raise ApiError(400, "invalid_project", "echo 是服务端兜底项目，不能显式指定")
