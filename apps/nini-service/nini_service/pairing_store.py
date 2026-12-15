@@ -1041,6 +1041,14 @@ class PairingStore:
         now = self._now()
         try:
             with self._lock, guest_db.txn(self._conn):
+                # T860: a migrated user gets a *distinguishable* name instead of
+                # every row being `未命名`: the code's label when it had one, else
+                # `未命名-1`, `未命名-2`, … in import order (stable, and the
+                # `existing_names` set keeps a re-run from minting a new suffix).
+                existing_names = {user.name for user in self.users()}
+                next_unnamed = 1
+                while f"{PLACEHOLDER_NAME}-{next_unnamed}" in existing_names:
+                    next_unnamed += 1
                 for key, value in raw.items():
                     entry = _parse_legacy_entry(key, value)
                     if entry is None:
@@ -1048,7 +1056,28 @@ class PairingStore:
                     existing = self._find_code(entry.code_sha256)
                     if existing is not None:
                         continue  # already migrated by an earlier pass
-                    user = replace(self._new_user(now), codes=[entry])
+                    raw_label = value.get("label") if isinstance(value, dict) else None
+                    explicit = (
+                        clean_label(raw_label)
+                        if isinstance(raw_label, str) and raw_label.strip()
+                        else None
+                    )
+                    if explicit is not None:
+                        candidate = explicit
+                        suffix = 2
+                        while self._name_taken(candidate, excluding=None):
+                            candidate = f"{explicit[: NAME_MAX - len(str(suffix)) - 1]}-{suffix}"
+                            suffix += 1
+                    else:
+                        candidate = f"{PLACEHOLDER_NAME}-{next_unnamed}"
+                        while candidate in existing_names or self._name_taken(
+                            candidate, excluding=None
+                        ):
+                            next_unnamed += 1
+                            candidate = f"{PLACEHOLDER_NAME}-{next_unnamed}"
+                        next_unnamed += 1
+                    existing_names.add(candidate)
+                    user = replace(self._new_user(now), name=candidate, codes=[entry])
                     entry.user_id = user.id
                     self._insert_user(replace(user, codes=[entry]), now)
                     imported += 1

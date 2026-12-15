@@ -2172,8 +2172,16 @@ If-None-Match: "<etag>"        # 可选
 | 403 | `root_not_allowed` | `root=` 不在 `workspace ∪ projects.path ∪ 会话 cwd` 里（与其它文件接口一致） |
 | 404 | `not_found` | 文件不存在（私有目录里的路径也先被 403 拦下，不泄露存在性） |
 | 405 | — | `GET`/`HEAD` 以外的方法（`POST`/`PUT`/`DELETE`/`PATCH`/…）；响应带 `Allow: GET, HEAD` |
+| 403 | `forbidden_path` | 文件存在但当前进程无权读取（如 `chmod 000`）——**发响应头之前**判定（T827） |
+| 500 | `file_unreadable` | 其它读取失败（I/O 错误，或 `st_size > 0` 但首块读出 0 字节）（T827） |
 | 413 | `file_too_large` | 文件 > 10 MiB（`details: {size, limit}`）；刚好 10 MiB 允许 |
 | 416 | `range_not_satisfiable` | 见 §41.2 |
+
+- **绝不返回 `200` + 空 body**（T827）：`FileService.raw()` 在发响应头之前 `open()` 并读
+  首块；权限失败 `403 forbidden_path`、其它读失败 `500 file_unreadable`。真正 0 字节的
+  可读文件仍是 `200` + `content-length: 0`（不许误拦）。`HEAD` 与 `GET` 状态码一致。
+- 若响应**已经开始**（流式过程中文件被截断/读失败），服务端只能断开连接；客户端以
+  `content-length` 校验完整性，**截断 = 失败**，不得当成成功渲染。
 
 ### 41.5 能力位
 
@@ -2896,9 +2904,11 @@ CREATE TABLE guest_policy (
 
 - 旧 daemon 没有这两张表；`GET /api/info.capabilities` 里 `guest.policy` 位不变，新客户端
   用 `GET /api/guest/users` 是否存在判断名册能力。
-- `pairing.json` / `guest-policy.json` 迁移：一个条目 → 一个 `未命名` 用户（**不编造**
-  name/email/tags），全部成功后才把文件改名为 `*.migrated.<ts>`；失败或损坏 → warning +
-  原文件原样保留 + 按空/默认继续（绝不半迁移）。
+- `pairing.json` / `guest-policy.json` 迁移：一个条目 → 一个用户；**T860 起用户名有区分度**：
+  码带非空 `label` 用该 label（重名加 `-2`/`-3` 后缀）；无 label 按导入顺序命名
+  `未命名-1` / `未命名-2`（稳定，重复导入不产生新序号）。name/email/tags 仍**不编造**
+  （email/tags 保持空）；全部成功后才把文件改名为 `*.migrated.<ts>`；失败或损坏 →
+  warning + 原文件原样保留 + 按空/默认继续（绝不半迁移）。
 - **与 §47 并存**：relay 一台机器同一时刻只有一张**活码**（再签新码会顶掉旧码）。名册允许
   一个人持有多张码，是为了「不同时间接入的设备 / 历史归属 / 配额与人绑定」，**不是**为了
   同时发放多张待用码；多端接入请按 §47.2（同一张多用途码，或 `?ct=` 重连）。
@@ -4132,3 +4142,31 @@ grep -oE 'database is locked|store\.busy_write\{phase=(locked|retry|recovered|ex
    不得写成「已修好」，必须继续等到（或构造）一次重试发生；
 4. 若出现 `phase=exhausted` 且伴随回合 `error` / `503 store_busy`，按 §29/§52 的既有语义处理；
    它是预算用尽，不是锁重试失效。
+
+
+---
+
+## 53. Service 通用补充（T829 / T911，增量，向后兼容）
+
+### 53.1 `DELETE /api/identity`（T829）
+
+`GET/PUT /api/identity` 编辑 `$NINI_HOME` 下的四个工作区身份文件
+`IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md`（`packages/nini-core/nini_core/
+identity_prompt.py` 的 `IDENTITY_FILES`）。「删除身份」是**真删除**，不是把四个文件
+`PUT` 成空：
+
+- `DELETE /api/identity`（host-only；访客 `403 guest_forbidden`）→ **`unlink`** 已存在的
+  文件，响应 `{"ok": true, "removed": <删掉的文件数>, "files": [<name>…]}`。
+- 幂等：没有可删文件 → `200 {"ok": true, "removed": 0, "files": []}`。
+- 删除后立刻刷新进程内身份缓存（`runtime.refresh_identity()`，`/api/info.identity` 变为
+  全部 `skipped_missing` / `chars: 0`，下次回合的 system prompt 不再含旧文本），并发布
+  既有的 `file.changed` 事件（`kind: "deleted"`）让各端重新读取。
+- **`/api/info.user_id` 不变**：那是机器身份（主机 + OS 账户指纹，`docs/IDENTITY.md`），
+  设计上稳定；删除工作区身份文件不改变它。
+
+### 53.2 `GET /api/files/tree` 的不可读条目（T911）
+
+条目新增可选字段 `error: string | null`。文件 `stat()` 失败时 **`size: null` +
+`error: "unreadable"`**，不再写成 `size: 0`；真正 0 字节文件仍是 `size: 0` 且无 `error`。
+消费方据此区分「空文件」与「读不到」（读不到 → 跳过，不判为待写）。`FileNode` model 已
+同步（schema 重新导出）。

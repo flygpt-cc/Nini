@@ -60,3 +60,40 @@ def test_core_runtime_reports_the_files_it_loaded(
     assert "Durable conclusions live here." in runtime.agent.system_prompt
     # Contents are never exposed through the API — names/statuses only.
     assert "I am Nini." not in str(identity)
+
+
+def test_t829_delete_identity_refreshes_the_runtime_and_leaves_user_id_alone(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real core runtime's `/api/info.identity` updates at once.
+
+    Correction to the T829 card's expectation: deleting the four workspace
+    files must NOT change `/api/info.user_id` — that is the machine identity
+    (host + OS account fingerprint, docs/IDENTITY.md), stable by design. What
+    changes immediately is `/api/info.identity` (all files `skipped_missing`,
+    `chars: 0`) and the agent system prompt.
+    """
+    monkeypatch.delenv("NINI_RUNTIME", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "IDENTITY.md").write_text("I am Nini.\n", encoding="utf-8")
+    (home / "SOUL.md").write_text("calm\n", encoding="utf-8")
+    settings = Settings(home=home, workspace=workspace, e2e="off")
+    runtime, source = create_runtime(settings)
+    assert source == "nini_core"
+    app = create_app(settings=settings, runtime=runtime)
+    with TestClient(app) as client:
+        client.headers["Authorization"] = f"Bearer {app.state.token}"
+        before = _info(client, app)
+        assert before["identity"]["chars"] > 0
+        assert "I am Nini." in runtime.agent.system_prompt
+        user_id_before = before["user_id"]
+
+        deleted = client.delete("/api/identity")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["removed"] == 2
+        after = _info(client, app)
+        assert after["identity"]["chars"] == 0
+        assert {item["status"] for item in after["identity"]["files"]} == {"skipped_missing"}
+        assert "I am Nini." not in runtime.agent.system_prompt
+        assert after["user_id"] == user_id_before, "machine identity is stable by design"

@@ -377,7 +377,9 @@ def test_the_legacy_pairing_file_migrates_once_and_is_never_rewritten(tmp_path: 
         assert store.migrated == {"codes": 2, "users": 2}
         users = store.users()
         assert len(users) == 2
-        assert {user.name for user in users} == {PLACEHOLDER_NAME}
+        # T860: names come from each code's label instead of three identical
+        # `未命名` rows (the file had labels 手机 / 访客).
+        assert {user.name for user in users} == {"手机", "访客"}
         assert {user.role for user in users} == {"member"}
         assert {user.email for user in users} == {None}  # nothing is invented
         assert {(user.token_quota_in, user.token_quota_out) for user in users} == {(None, None)}
@@ -988,3 +990,48 @@ def test_no_guest_endpoint_body_carries_a_code_digest(
     # older daemon gets a 404, not a successful revoke of somebody's device.
     stale = guest_client.delete(f"/api/guest/users/{user['id']}/codes/{code_sha256(CODE_B)}")
     assert stale.status_code == 404, stale.text
+
+
+def test_t860_migration_names_unlabeled_codes_in_order(tmp_path: Path) -> None:
+    """3 code-less labels -> 未命名-1/2/3; a labeled one keeps its label (stable)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    file = pairing_path(home)
+    now = 1_700_000_000.0
+
+    def record(label: str | None) -> dict[str, Any]:
+        value: dict[str, Any] = {
+            "machine_id": "mac-test",
+            "client_token_hash": None,
+            "expires_at": iso_utc(now + 3600),
+            "id": f"entry-{label or 'none'}-{now}",
+        }
+        if label is not None:
+            value["label"] = label
+        return value
+
+    document = {
+        code_sha256(CODE_A): record("iPhone 15 Pro"),
+        code_sha256(CODE_B): record(None),
+        code_sha256(CODE_C): record(None),
+    }
+    file.write_text(json.dumps(document), encoding="utf-8")
+    store = PairingStore(home / "nini.db", "mac-test", clock=lambda: now)
+    try:
+        assert store.load() == 3
+        by_code = {
+            entry.code_sha256: user.name for user in store.users() for entry in user.codes
+        }
+        assert by_code[code_sha256(CODE_A)] == "iPhone 15 Pro"
+        assert by_code[code_sha256(CODE_B)] == "未命名-1"
+        assert by_code[code_sha256(CODE_C)] == "未命名-2"
+        names = sorted(by_code.values())
+
+        # The file was renamed aside, so a re-open imports nothing and mints no
+        # `未命名-3` (T860 idempotency).
+        again = PairingStore(home / "nini.db", "mac-test", clock=lambda: now + 10)
+        again.load()
+        assert sorted(user.name for user in again.users()) == sorted(names)
+        assert len(again.users()) == 3
+    finally:
+        store.close()

@@ -8,6 +8,7 @@ this route read/write the same directory, one workspace per daemon.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,10 @@ from typing import Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from nini_service import guest_policy as gp
 from nini_service.errors import ApiError, unprocessable
+
+log = logging.getLogger("nini_service.identity_api")
 
 router = APIRouter(prefix="/api/identity")
 
@@ -25,6 +29,45 @@ MAX_IDENTITY_BYTES = 256 * 1024
 
 def _home(request: Request) -> Path:
     return Path(request.app.state.settings.home).expanduser()
+
+
+def _require_host(request: Request) -> None:
+    """T829: deleting the workspace identity is host-only (like the policy API)."""
+    actor = getattr(request.state, "actor", None)
+    if isinstance(actor, dict) and gp.is_guest(actor):
+        raise ApiError(
+            403,
+            "guest_forbidden",
+            "only the host may delete the workspace identity files",
+            extra={"reason": "host_only"},
+        )
+
+
+def _refresh_runtime_identity(request: Request) -> None:
+    """Drop any in-process identity cache so the next read is the new truth.
+
+    `SqliteRuntime.refresh_identity()` reloads the four files and rewrites the
+    agent's system prompt; the stub has no such cache. A router keeps the core
+    runtime behind `core_runtime`, so try each shape that declares the hook.
+    """
+    runtime = getattr(request.app.state, "runtime", None)
+    candidates = [
+        runtime,
+        getattr(runtime, "core_runtime", None),
+        getattr(runtime, "agent", None),
+    ]
+    seen: set[int] = set()
+    for candidate in candidates:
+        if candidate is None or id(candidate) in seen:
+            continue
+        seen.add(id(candidate))
+        refresh = getattr(candidate, "refresh_identity", None)
+        if not callable(refresh):
+            continue
+        try:
+            refresh()
+        except Exception:  # noqa: BLE001 - a cache refresh never blocks the delete
+            log.warning("could not refresh identity cache", exc_info=True)
 
 
 @router.get("")
@@ -68,6 +111,48 @@ async def write_identity(request: Request, body: IdentityWrite) -> dict[str, Any
     except OSError:  # pragma: no cover - filesystems without POSIX modes
         pass
     return {"ok": True, "file": name, "bytes": len(data)}
+
+
+@router.delete("")
+async def delete_identity(request: Request) -> dict[str, Any]:
+    """T829: **really** delete the four workspace identity files (host-only).
+
+    Before this the web "delete identity" action PUT empty content into each
+    file: the files stayed on disk, their mtime changed and an in-process cache
+    could keep serving the old prompt. DELETE removes the files, refreshes the
+    runtime's identity cache and publishes the existing `file.changed` event so
+    every connected client re-reads. Idempotent: nothing to delete answers
+    `200 {"ok": true, "removed": 0}`.
+
+    The machine identity (`user_id`, docs/IDENTITY.md) is a host+OS-account
+    fingerprint cached in `~/.nini/identity.json`; deleting workspace files does
+    **not** change it — that is by design, and `/api/info.identity` changes
+    immediately to show every file `skipped_missing`.
+    """
+    _require_host(request)
+    home = _home(request)
+    removed: list[str] = []
+    for name in IDENTITY_FILES:
+        path = home / name
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ApiError(500, "identity_unreadable", f"{name}: {exc}") from None
+        removed.append(name)
+    _refresh_runtime_identity(request)
+    stream = getattr(request.app.state, "stream", None)
+    publish = getattr(stream, "publish", None)
+    if callable(publish):
+        for name in removed:
+            try:
+                await publish("file.changed", None, {"path": name, "kind": "deleted"})
+            except Exception:  # noqa: BLE001 - the delete itself already succeeded
+                log.warning("could not publish file.changed for %s", name, exc_info=True)
+    if removed:
+        log.info("deleted workspace identity file(s): %s", ", ".join(removed))
+    return {"ok": True, "removed": len(removed), "files": removed}
 
 
 __all__ = ["IDENTITY_FILES", "router"]
