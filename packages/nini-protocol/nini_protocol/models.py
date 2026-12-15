@@ -1059,10 +1059,20 @@ class ContextCompactSkippedData(NiniModel):
 
 
 class ToolCallData(NiniModel):
+    """``tool.call`` — one tool invocation started.
+
+    T1293: ``call_id`` is the model's tool-call id (``call_…``), the same value
+    the snapshot tool part carries under ``tool.call_id`` and the decision card
+    echoes as ``question.requested.request.tool_call_id``. The part id is a
+    separate namespace (``part_…``); clients need this id to link the two.
+    Optional with ``exclude_if`` so a pre-T1293 producer keeps the v1 shape.
+    """
+
     message_id: str
     part_id: str
     tool: str
     input: dict[str, Any] = Field(default_factory=dict)
+    call_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ToolResultData(NiniModel):

@@ -136,6 +136,7 @@ import { checkpointContinuePrompt } from '../store/checkpoints';
 import {
   hasQuestionCapability,
   headQuestion,
+  partCallId,
   questionRowIndex,
 } from '../store/questions';
 import { turnIsRunning } from '../store/pendingTurn';
@@ -538,21 +539,29 @@ export function ChatScreen({
   }, [checkpointCounts, checkpointStopped]);
   const listRef = useRef<FlatList<TranscriptBlock | LoopDividerBlock>>(null);
   /**
-   * §40 决策卡：`partId → FlatList 行号`（吸底条 / 输入框聚焦时滚过去）。
-   * message 行登记它自己的 parts，run 行登记 `partIds`，两者都是屏幕上的行。
+   * §40 决策卡：`partId → FlatList 行号` 与 `call_id → FlatList 行号`（吸底条 /
+   * 输入框聚焦时滚过去）。message 行登记它自己的 parts，run 行登记 `partIds`，
+   * 两者都是屏幕上的行。T1293：真实 daemon 的 `part_…` 与 `call_…` 分属两个
+   * 命名空间，滚动查找要经 part 上的 call id 映射。
    */
   const questionPartRows = useMemo(() => {
     const rows = new Map<string, number>();
+    const callRows = new Map<string, number>();
+    const remember = (id: string, part: unknown, index: number) => {
+      rows.set(id, index);
+      const callId = partCallId(part);
+      if (callId) callRows.set(callId, index);
+    };
     newestFirst.forEach((block, index) => {
       if (block.kind === 'run') {
-        for (const id of block.partIds) rows.set(id, index);
+        for (const id of block.partIds) remember(id, runParts.get(id)?.part, index);
       } else if (block.kind === 'message') {
         const message = messageById.get(block.id);
-        for (const part of message?.parts ?? []) rows.set(part.id, index);
+        for (const part of message?.parts ?? []) remember(part.id, part, index);
       }
     });
-    return rows;
-  }, [newestFirst, messageById]);
+    return { rows, callRows };
+  }, [newestFirst, messageById, runParts]);
   /** 会话里所有 `question` 工具 part（老 daemon 不带 call id 时的兜底）。 */
   const questionPartIds = useMemo(() => {
     const ids: string[] = [];
@@ -570,6 +579,8 @@ export function ChatScreen({
   const [questionFocus, setQuestionFocus] = useState<{ id: string; tick: number } | null>(null);
   const questionRowsRef = useRef(questionPartRows);
   questionRowsRef.current = questionPartRows;
+  const questionCallRowsRef = useRef(questionPartRows.callRows);
+  questionCallRowsRef.current = questionPartRows.callRows;
   const questionPartIdsRef = useRef(questionPartIds);
   questionPartIdsRef.current = questionPartIds;
   const questionsRef = useRef(state.questions);
@@ -594,8 +605,9 @@ export function ChatScreen({
     if (!entry) return;
     const index = questionRowIndex(
       entry,
-      (partId) => questionRowsRef.current.get(partId),
+      (partId) => questionRowsRef.current.rows.get(partId),
       questionPartIdsRef.current,
+      (callId) => questionCallRowsRef.current.get(callId),
     );
     if (index === null) return;
     const scroll = () =>
@@ -1976,9 +1988,14 @@ export function ChatScreen({
               // §40: a run holding the head decision card opens itself — the
               // card is inline, so a folded run would hide the question.
               const head = canQuestions ? headQuestion(state.questions, sessionId) : undefined;
+              const headCallId = head?.request.tool_call_id;
               const holdsHead = head
-                ? head.request.tool_call_id
-                  ? item.partIds.includes(head.request.tool_call_id)
+                ? headCallId
+                  ? item.partIds.some((partId) => {
+                      if (partId === headCallId) return true;
+                      const part = runParts.get(partId)?.part;
+                      return part ? partCallId(part) === headCallId : false;
+                    })
                   : item.partIds.some(
                       (partId) => runParts.get(partId)?.part.tool === 'question',
                     )

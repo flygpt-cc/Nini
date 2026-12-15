@@ -46,7 +46,7 @@ from typing import Any
 
 from nini_cli import loop_ui
 from nini_cli.i18n import error_title, t
-from nini_cli.questions import QuestionEntry, unanswered_resolution_text
+from nini_cli.questions import QuestionEntry, answered_nobody, unanswered_resolution_text
 from nini_cli.retention import (
     RETENTION_DEFAULT_MONTHS,
     RetentionValue,
@@ -1671,7 +1671,7 @@ class TuiStore:
                 return Change()
             raw_answers = data.get("answers")
             answers = [
-                [str(label) for label in item if isinstance(item, str)]
+                [str(label) for label in item if isinstance(label, str)]
                 for item in (raw_answers if isinstance(raw_answers, list) else [])
                 if isinstance(item, list)
             ]
@@ -1684,6 +1684,13 @@ class TuiStore:
             # sentence is derived from `reason`, never defaulted.
             notice = unanswered_resolution_text({**data, "answers": answers or [[]]})
             if notice is None:
+                # T1293 / EVAL-20261215-032: labels really arrived. When another
+                # client answered first, say so with the 「已在其它设备回答」 copy
+                # instead of rendering nothing (or, before the parse fix, a
+                # bogus 「本题未回答」 line).
+                if not answered_nobody(entry.answers) and entry.by in {"cli", "web", "mobile"}:
+                    notice = t("cli.question.answeredElsewhere", by=entry.by)
+                    return Change(questions_changed=True, structural=True, notices=[notice])
                 return Change(questions_changed=True)
             # `structural` so the appended system line is painted now: the reader
             # must see why the card vanished, not on the next unrelated repaint.

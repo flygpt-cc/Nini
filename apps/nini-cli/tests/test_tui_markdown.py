@@ -390,6 +390,7 @@ def test_system_message_is_flat_grey_and_readable() -> None:
     strips, _ = render_message(message([part], "system"), [part], 70, console(70))
     plain_text = plain(strips)
     assert "· system" in plain_text
+    assert "systemsystem" not in plain_text, "T1293: the system role label is not duplicated"
     assert "当前模型：deepseek-flash" in plain_text
     assert_readable(strips)
     body = style_of(strips, "当前模型")

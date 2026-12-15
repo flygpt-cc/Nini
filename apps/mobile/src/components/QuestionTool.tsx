@@ -13,7 +13,12 @@
  */
 import type { Part } from '../api/types';
 import { useStore } from '../store/StoreProvider';
-import { questionCardMode, questionForPart, questionPosition } from '../store/questions';
+import {
+  partCallId,
+  questionCardMode,
+  questionForPart,
+  questionPosition,
+} from '../store/questions';
 import { QuestionCard } from './QuestionCard';
 import { useQuestionHost } from './QuestionHost';
 import { ToolCard } from './ToolCard';
@@ -22,7 +27,7 @@ export function QuestionTool({ part, time }: { part: Part; time?: string }) {
   const { state, canQuestions, submitQuestion } = useStore();
   const host = useQuestionHost();
   const session = host?.sessionId ?? undefined;
-  const entry = questionForPart(state.questions, part.id, session);
+  const entry = questionForPart(state.questions, part.id, session, partCallId(part));
   const mode = canQuestions ? questionCardMode(entry, state.questions, session) : null;
 
   if (!entry || !mode || mode === 'queued') return <ToolCard part={part} time={time} />;

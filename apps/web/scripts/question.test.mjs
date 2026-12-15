@@ -344,6 +344,17 @@ test('a question tool part claims its request by tool_call_id', () => {
   assert.equal(q.questionForPart(legacy, 'prt_9', 'ses_2'), undefined, 'never cross sessions');
 });
 
+test('real daemon ids: the part id and the model call id are separate namespaces', () => {
+  // T789 / EVAL-20261215-030: snapshot part id `part_…`, question tool_call_id
+  // and part.tool.call_id are `call_…`. The part id alone must never match.
+  const partId = 'part_001a279a37d3d55d6cebe';
+  const callId = 'call_web_single';
+  const list = [{ request: singleRequest({ tool_call_id: callId }) }];
+  assert.equal(q.questionForPart(list, partId, 'ses_1'), undefined);
+  assert.equal(q.questionForPart(list, partId, 'ses_1', callId).request.id, 'qst_a');
+  assert.equal(q.questionForPart(list, partId, 'ses_1', 'call_other'), undefined);
+});
+
 test('card mode: only the queue head is interactive, answered cards are read-only', () => {
   const list = [{ request: singleRequest() }, { request: multiQuestionRequest() }];
   assert.equal(q.questionCardMode(list[0], list, 'ses_1'), 'interactive');

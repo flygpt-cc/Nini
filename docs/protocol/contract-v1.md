@@ -48,7 +48,7 @@
 | `message.completed` | `message_id, usage: {input_tokens, output_tokens}` | |
 | `part.updated` | `message_id, part: Part` | 整块替换（工具块、文本块） |
 | `part.delta` | `message_id, part_id, delta: string` | 流式增量 |
-| `tool.call` | `message_id, part_id, tool, input` | |
+| `tool.call` | `message_id, part_id, tool, input, call_id?` | `call_id`（T1293，模型调用 id `call_…`）与快照 tool part 的 `tool.call_id` 同值；老生产者省略 |
 | `tool.result` | `message_id, part_id, status, output, duration_ms` | |
 | `permission.requested` | `request: PermissionRequest, host_only?: bool`（T1110；缺省=false） | 任一端可审批；`host_only:true` 只有主机可决议 |
 | `permission.resolved` | `request_id, decision, by` | `by ∈ cli\|web\|mobile\|external\|system\|policy` |
@@ -2184,6 +2184,7 @@ Request = {
 - **子代理（unattended）或 `/loop` bypass**：**立即**返回，`reason="no_channel"` /
   `"loop"`，不阻塞、不落 pending 行。
 - **abort**：该会话所有 pending 立刻 resolve，`reason="aborted"`。
+- **abort 对账覆盖 tool part**（T1293）：被取消的工具协程不会再走到正常收尾，abort 完成时把该 assistant 消息里仍 `status:"pending"` 的 tool part 收口为 `status:"error"` + `error:"interrupted"` + `reason:"aborted"`，并补发 `tool.result`（`status:"error"`, `error:"interrupted"`）与 `part.updated`，客户端不得把已中止的工具行继续渲染成运行中（EVAL-20261215-033）。
 - **daemon 重启**：pending 标 `expired`，`reason="restart"`，并补发 `question.resolved`，
   让重连的客户端清掉已经无法回答的卡。**重启对账覆盖 tool part**（T951）：同一启动对账把
   遗留 `status:"pending"` 的 tool part 收口为 `status:"error"` + `error:"interrupted"` +
@@ -2246,6 +2247,22 @@ meta   = { "answers": string[][], "reason": null | "timeout" | "no_channel" | "l
 | 单 agent / adapter / router | 能力位只有在该 runtime 真能服务时才出现；不出现即按老 daemon 处理 |
 
 未知事件类型仍按 §7 容忍（`Event.known == false`），新增事件不改既有事件形状。
+
+### 40.10 工具 part 与决策卡的 id 关联（T1293，增量，向后兼容）
+
+- **两个 id 命名空间**：tool part 的 `id` 是服务端 `part_…`；模型调用 id 是 `call_…`，
+  存在 tool part 的 `tool.call_id`（快照 / `part.updated`）以及 T1293 起
+  `tool.call` 事件的可选 `call_id` 字段上。`question.requested.request.tool_call_id`
+  指向的是模型调用 id，**不是** part id。
+- **关联规则**（三端一致）：客户端渲染 tool part 时，按请求的 `tool_call_id` 匹配
+  part 的 `call_id`（事件 `call_id` 或快照 `tool.call_id`）；`tool_call_id === part.id`
+  仅作为旧 mock / 旧生产者的兼容路径；请求 `tool_call_id: null` 时才允许同会话兜底。
+  折叠的 tool run 展开判据、吸底条滚动定位使用同一映射。
+- **事件字段兼容**：`tool.call.call_id` 可选且缺省时不出现在 wire 上；客户端必须保留
+  已有/快照带来的 `call_id`（`tool.result` 不得把它抹掉），没有该字段时回退旧路径。
+- **CLI TUI 跨设备回答**：收到带真实 label 的 `question.resolved` 且 `by` 是其它客户端时，
+  渲染「已在其它设备回答（{by}）」，不再误报「本题未回答」。系统行角色标签只出现一次
+  （`· system`）。
 
 
 ## 41. 二进制只读通道（`files.raw`，增量，向后兼容）

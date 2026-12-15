@@ -291,7 +291,7 @@ const QuestionAwareTool = memo(function QuestionAwareTool({
   sessionId: string | undefined;
 }) {
   const entry = useStore((state) =>
-    questionForPart(state.questions ?? [], part.id, sessionId),
+    questionForPart(state.questions ?? [], part.id, sessionId, part.call_id),
   );
   const questions = useStore((state) => state.questions ?? EMPTY_QUESTIONS);
   const submitQuestion = useStore((state) => state.submitQuestion);
@@ -423,7 +423,16 @@ const ToolRunRow = memo(function ToolRunRow({
     const head = headQuestion(state.questions ?? []);
     if (!head) return false;
     const callId = head.request.tool_call_id;
-    if (callId) return partIds.includes(callId);
+    if (callId) {
+      // T1293: a run holds parts by `part.id`; the head card names the model
+      // call id, which lives on the part's `call_id` (or, for old producers,
+      // equals the part id).
+      return partIds.some((partId) => {
+        if (partId === callId) return true;
+        const part = state.partById[partId];
+        return part?.type === 'tool' && part.call_id === callId;
+      });
+    }
     return partIds.some((partId) => {
       const part = state.partById[partId];
       return part?.type === 'tool' && part.tool === 'question';

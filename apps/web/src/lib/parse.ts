@@ -249,6 +249,22 @@ export function toolNameFrom(raw: unknown): string {
 }
 
 /**
+ * Model tool-call id from either wire shape (T1293): the live `tool.call`
+ * event's `call_id`, a snapshot part's `tool.call_id` (or nested `call`), or a
+ * top-level `call_id`. Returns `undefined` when the producer predates T1293.
+ */
+export function toolCallIdFrom(raw: unknown): string | undefined {
+  if (typeof raw === 'string') return raw.trim() || undefined;
+  const value = rec(raw);
+  const nested = rec(value.call);
+  const id = str(
+    value.call_id,
+    str(value.tool_call_id, str(nested.call_id, str(nested.id, ''))),
+  ).trim();
+  return id || undefined;
+}
+
+/**
  * Tool arguments from either wire shape: the state blob (`state.input`) or the
  * full tool object (`tool.input` / `tool.arguments`).
  *
@@ -297,12 +313,15 @@ export function parsePart(raw: unknown, fallbackMessage = ''): Part | null {
         const fromTool = toolInputFrom(r.tool) ?? toolInputFrom(r.call);
         if (fromTool !== undefined) state.input = fromTool;
       }
+      const callId = toolCallIdFrom(r.tool) ?? toolCallIdFrom(r.call) ?? toolCallIdFrom(r);
       return {
         id,
         message_id: messageId,
         type: 'tool',
         // `tool` may be a name or a full tool object (both spellings ship).
         tool: toolNameFrom(r.tool) || toolNameFrom(r.call) || 'tool',
+        // T1293: keep the model call id (snapshot tool object / top-level).
+        ...(callId ? { call_id: callId } : {}),
         state,
       };
     }

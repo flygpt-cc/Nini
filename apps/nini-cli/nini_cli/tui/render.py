@@ -472,9 +472,11 @@ def _role_header(message: MessageData, width: int) -> Text:
         # A system line is chrome, not prose: plain weight, never italic, and
         # an explicit grey.  FAINT would be 3.0:1 on ink, under the 4.5:1 gate,
         # so the label uses the same readable grey as the body.
+        # T1293: the role label is appended once (`· system`); the old
+        # `label = "system"` below rendered it twice (`systemsystem`).
         header.append("·", style=pal.DIM)
         header.append(" system", style=pal.DIM)
-        label = "system"
+        label = ""
     elif message.role == "user":
         header.append("❯", style=pal.BRAND)
         label = ""

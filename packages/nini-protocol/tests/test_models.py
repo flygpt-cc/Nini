@@ -974,6 +974,22 @@ def test_export_schema_script_builds_every_model() -> None:
     assert "parts" in schemas["message"]["properties"]
 
 
+def test_tool_call_data_declares_the_optional_call_id() -> None:
+    """T1293: a `tool.call` must name the model call id, not just the part id.
+
+    The snapshot tool part carries ``tool.call_id`` and `question.requested`
+    points back with ``tool_call_id``; without the same id on the live event a
+    client matching by part id can never render the inline card.
+    """
+    assert "call_id" in ToolCallData.model_fields
+    with_id = ToolCallData(
+        message_id="m", part_id="part_1", tool="question", input={}, call_id="call_1"
+    )
+    assert with_id.model_dump(mode="json")["call_id"] == "call_1"
+    legacy = ToolCallData(message_id="m", part_id="p", tool="bash", input={"cmd": "ls"})
+    assert "call_id" not in legacy.model_dump(mode="json")
+
+
 def test_committed_schema_files_are_in_sync() -> None:
     """`schema/` must be regenerated (`python packages/nini-protocol/scripts/export_schema.py`).
 

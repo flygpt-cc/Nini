@@ -65,6 +65,7 @@ const {
   parseQuestionResolved,
   parseQuestionSubmit,
   pendingQuestions,
+  partCallId,
   pickSubmits,
   questionCardMode,
   questionDockView,
@@ -350,12 +351,59 @@ test('tool part ↔ card: exact call id, then null-call-id fallback', () => {
   assert.equal(questionForPart(nullCall, 'part_any', 'ses_other'), undefined);
 });
 
+test('real daemon ids: the part id and the model call id are separate namespaces', () => {
+  // T789 / EVAL-20261215-031: snapshot part id `part_…` carries the model
+  // call id under `tool.call_id`; the request names the same call id.
+  const partId = 'part_001a279adea3a1aedf479';
+  const callId = 'call_app_single';
+  const part = {
+    id: partId,
+    message_id: 'msg_1',
+    type: 'tool',
+    tool: { name: 'question', input: {}, call_id: callId },
+    state: { status: 'pending' },
+  };
+  assert.equal(partCallId(part), callId);
+  assert.equal(partCallId({ id: partId, call_id: callId }), callId);
+  assert.equal(partCallId({ id: partId, tool: 'question' }), null);
+
+  const entries = insertQuestion([], request({ id: 'qst_real', tool_call_id: callId }));
+  assert.equal(questionForPart(entries, partId, 'ses_1'), undefined);
+  assert.equal(questionForPart(entries, partId, 'ses_1', partCallId(part)).request.id, 'qst_real');
+  assert.equal(questionForPart(entries, partId, 'ses_1', 'call_other'), undefined);
+});
+
 test('dock / input focus resolves the FlatList row of that card', () => {
   const entry = insertQuestion([], request())[0];
   const rows = new Map([['part_q1', 7]]);
   assert.equal(
     questionRowIndex(entry, (partId) => rows.get(partId), []),
     7,
+  );
+  // T1293: real shape — request names `call_…`, the FlatList row holds `part_…`.
+  const realEntry = insertQuestion(
+    [],
+    request({ id: 'qst_real', tool_call_id: 'call_app_single' }),
+  )[0];
+  const partRows = new Map([['part_real', 9]]);
+  const callRows = new Map([['call_app_single', 9]]);
+  assert.equal(
+    questionRowIndex(
+      realEntry,
+      (partId) => partRows.get(partId),
+      [],
+      (callId) => callRows.get(callId),
+    ),
+    9,
+  );
+  assert.equal(
+    questionRowIndex(
+      realEntry,
+      (partId) => partRows.get(partId),
+      [],
+      () => undefined,
+    ),
+    null,
   );
   const noCall = insertQuestion([], request({ id: 'qst_null', tool_call_id: null }))[0];
   assert.equal(
@@ -626,6 +674,7 @@ test('one card implementation, wired at the tool part, the dock and the screen',
   assert.match(part, /part\.type === 'tool'\) return <QuestionTool/);
 
   const tool = source('components/QuestionTool.tsx');
+  assert.match(tool, /partCallId/);
   assert.match(tool, /questionForPart/);
   assert.match(tool, /questionCardMode/);
   assert.match(tool, /<QuestionCard/);

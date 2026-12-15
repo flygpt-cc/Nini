@@ -282,15 +282,22 @@ export function questionPosition(
 /**
  * Which card belongs to a rendered tool part.
  *
- * Exact `tool_call_id` match first (that is the contract); the fallback covers a
- * daemon that does not carry call ids — then a `question` tool part in the same
- * session may only claim a request that has no call id either.
+ * T1293: the part id (`part_…`) and the model call id (`call_…`) are separate
+ * namespaces. Match the request's `tool_call_id` against the part's call id
+ * (from `tool.call.call_id` / snapshot `tool.call_id`) first; then against the
+ * part id itself for old mocks/producers that used one id for both; then the
+ * fallback for a daemon that carries no call ids at all.
  */
 export function questionForPart(
   list_: QuestionEntry[],
   partId: string,
   session: string | undefined,
+  callId?: string | null,
 ): QuestionEntry | undefined {
+  if (callId) {
+    const byCallId = list_.find((entry) => entry.request.tool_call_id === callId);
+    if (byCallId) return byCallId;
+  }
   const exact = list_.find((entry) => entry.request.tool_call_id === partId);
   if (exact) return exact;
   return list_.find(

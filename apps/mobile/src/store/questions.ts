@@ -331,17 +331,48 @@ export function questionPosition(
 }
 
 /**
+ * T1293: the model tool-call id of a tool part (`call_…`).
+ *
+ * Two shapes reach the phone: the live `tool.call` event patches `call_id`
+ * onto the row (reducer), while a snapshot / `part.updated` part carries the
+ * tool object with `tool.call_id`. Returns `null` for old producers that only
+ * know the part id.
+ */
+export function partCallId(part: unknown): string | null {
+  const value = rec(part);
+  const direct = str(value.call_id).trim();
+  if (direct) return direct;
+  const tool = rec(value.tool);
+  const nested = rec(tool.call);
+  const id = str(
+    tool.call_id,
+    str(tool.tool_call_id, str(nested.call_id, str(nested.id, ''))),
+  ).trim();
+  if (id) return id;
+  const top = str(value.tool_call_id).trim();
+  return top || null;
+}
+
+/**
  * 某个 tool part 对应哪张卡。
  *
- * 先按契约的 `tool_call_id === part.id` 精确匹配；再兜底老 daemon 不带 call id
- * 的情况 —— 同会话里所有没有 call id 的卡按到达顺序分配。兜底只认待答卡：已答
- * 卡的只读态没有可关联的 part 时退回普通工具行更安全。
+ * T1293：part id（`part_…`）与模型 call id（`call_…`）是两个命名空间。
+ * 先按请求的 `tool_call_id === callId` 精确匹配（来自 `tool.call.call_id` 或
+ * 快照的 `tool.call_id`）；再看 `tool_call_id === partId`（旧 mock / 老生产者
+ * 把两个 id 当一个用）；最后兜底老 daemon 不带 call id 的情况 —— 同会话里所有
+ * 没有 call id 的卡按到达顺序分配。兜底只认待答卡：已答卡的只读态没有可关联的
+ * part 时退回普通工具行更安全。
  */
 export function questionForPart(
   entries: QuestionEntry[],
   partId: string,
   session: string | undefined,
+  callId?: string | null,
 ): QuestionEntry | undefined {
+  if (callId) {
+    const byCallId = entries.find((entry) => entry.request.tool_call_id === callId);
+    if (byCallId) return byCallId;
+  }
   const exact = entries.find((entry) => entry.request.tool_call_id === partId);
   if (exact) return exact;
   return entries.find(
@@ -399,9 +430,15 @@ export function questionRowIndex(
   entry: QuestionEntry,
   indexOfPart: (partId: string) => number | undefined,
   questionPartIds: string[],
+  indexOfCall: (callId: string) => number | undefined = () => undefined,
 ): number | null {
   const callId = entry.request.tool_call_id;
   if (callId) {
+    // T1293: real shape — the card names `call_…`, the FlatList rows are keyed
+    // by `part_…`. The caller supplies the call-id → row map; the old
+    // `partId === callId` lookup stays as the compatibility path.
+    const viaCall = indexOfCall(callId);
+    if (viaCall !== undefined) return viaCall;
     const index = indexOfPart(callId);
     return index === undefined ? null : index;
   }
