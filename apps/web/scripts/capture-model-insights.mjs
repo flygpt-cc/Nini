@@ -116,7 +116,9 @@ async function captureRegion(page, { testId, name, width, scale = 2 }) {
   const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
   const file = path.join(OUT, name);
   await writeFile(file, Buffer.from(data, 'base64'));
-  log(`· ${path.relative(WEB_DIR, file)} (${finalRect.width.toFixed(0)}×${finalRect.height.toFixed(0)} @2x)`);
+  log(
+    `· ${path.relative(WEB_DIR, file)} (${finalRect.width.toFixed(0)}×${finalRect.height.toFixed(0)} @2x)`,
+  );
   return file;
 }
 
@@ -138,15 +140,15 @@ async function elementRect(page, testId) {
 /** sqlite `.backup` of the live store: a consistent copy with the WAL applied. */
 async function snapshotDatabase(target) {
   await new Promise((resolve, reject) => {
-    const proc = spawn(
-      'sqlite3',
-      [`file:${SOURCE_DB}?mode=ro`, `.backup ${target}`],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
+    const proc = spawn('sqlite3', [`file:${SOURCE_DB}?mode=ro`, `.backup ${target}`], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
     const errors = [];
     proc.stderr.on('data', (chunk) => errors.push(String(chunk)));
     proc.on('exit', (code) =>
-      code === 0 ? resolve() : reject(new Error(`sqlite3 backup failed (${code}): ${errors.join('')}`)),
+      code === 0
+        ? resolve()
+        : reject(new Error(`sqlite3 backup failed (${code}): ${errors.join('')}`)),
     );
   });
 }
@@ -256,7 +258,10 @@ async function main() {
     headers: { Authorization: `Bearer ${service.token}` },
   });
   check('GET /api/insights/model?days=20 → 200', report.status === 200, report.status);
-  check('响应带 days[] 与 coverage', Array.isArray(report.body?.days) && Boolean(report.body?.coverage));
+  check(
+    '响应带 days[] 与 coverage',
+    Array.isArray(report.body?.days) && Boolean(report.body?.coverage),
+  );
   await writeFile(
     path.join(OUT, 'api-insights-model-days20.json'),
     `${JSON.stringify(report.body, null, 2)}\n`,
@@ -265,7 +270,11 @@ async function main() {
   const apiDays = (report.body?.days ?? []).map((day) => day.day);
   const thinDays = (report.body?.days ?? []).filter((day) => day.speed?.insufficient).length;
   log(`· days=${JSON.stringify(apiDays)} thin_speed_days=${thinDays}`);
-  check('至少 2 天有足够的 speed 样本', (report.body?.days ?? []).filter((d) => !d.speed?.insufficient).length >= 2, thinDays);
+  check(
+    '至少 2 天有足够的 speed 样本',
+    (report.body?.days ?? []).filter((d) => !d.speed?.insufficient).length >= 2,
+    thinDays,
+  );
   check('至少 1 天样本不足（截图要用真实状态）', thinDays >= 1, thinDays);
   check(
     'coverage 三日期分开给出',
@@ -314,8 +323,16 @@ async function main() {
     throw new Error('model-flow block never became ready');
   }
 
-  const text = await page.evaluate(`document.querySelector('[data-testid="insights-flow"]').textContent`);
-  check('页面出现 daily=20 的窗口按钮', await page.waitFor(`!!document.querySelector('[data-testid="insights-flow-range-20"][aria-pressed="true"]')`, 5000));
+  const text = await page.evaluate(
+    `document.querySelector('[data-testid="insights-flow"]').textContent`,
+  );
+  check(
+    '页面出现 daily=20 的窗口按钮',
+    await page.waitFor(
+      `!!document.querySelector('[data-testid="insights-flow-range-20"][aria-pressed="true"]')`,
+      5000,
+    ),
+  );
   check('速度表出现 样本不足（真实 n<30 的天）', /样本不足/.test(text), text.slice(0, 200));
   check('无记录的天标为 无记录', /无记录/.test(text));
   const instrumentedNull = Boolean(
@@ -336,7 +353,11 @@ async function main() {
   );
 
   // -- dark wide -----------------------------------------------------------
-  await captureRegion(page, { testId: 'insights-flow', name: 'insights-flow-dark-1360.png', width: WIDE.width });
+  await captureRegion(page, {
+    testId: 'insights-flow',
+    name: 'insights-flow-dark-1360.png',
+    width: WIDE.width,
+  });
 
   // -- light wide ----------------------------------------------------------
   await setStorage(page, { 'nini.theme': 'light' });
@@ -348,7 +369,11 @@ async function main() {
   check('浅色主题同样 ready', Boolean(readyLight));
   const theme = await page.evaluate(`document.documentElement.getAttribute('data-theme')`);
   check('浅色主题真的生效', theme === 'light', theme);
-  await captureRegion(page, { testId: 'insights-flow', name: 'insights-flow-light-1360.png', width: WIDE.width });
+  await captureRegion(page, {
+    testId: 'insights-flow',
+    name: 'insights-flow-light-1360.png',
+    width: WIDE.width,
+  });
 
   // -- narrow 420 ----------------------------------------------------------
   await setStorage(page, { 'nini.theme': 'dark' });
@@ -369,7 +394,11 @@ async function main() {
     return { count: wide.length, tags: wide.slice(0, 5).map((el) => el.className || el.tagName) };
   })()`);
   check('窄屏 420 没有横向溢出', overflow.count === 0, JSON.stringify(overflow));
-  await captureRegion(page, { testId: 'insights-flow', name: 'insights-flow-narrow-420.png', width: NARROW.width });
+  await captureRegion(page, {
+    testId: 'insights-flow',
+    name: 'insights-flow-narrow-420.png',
+    width: NARROW.width,
+  });
 
   // -- insufficient state (zoom on the speed panel + its numbers) ----------
   await page.send('Emulation.setDeviceMetricsOverride', {
@@ -384,7 +413,11 @@ async function main() {
   const thinText = await page.evaluate(
     `(document.querySelector('[data-testid="insights-flow-speed"]')?.textContent ?? '')`,
   );
-  check('样本不足态截图里有 n=2 的样本不足行', /样本不足（n=2）/.test(thinText), thinText.slice(0, 120));
+  check(
+    '样本不足态截图里有 n=2 的样本不足行',
+    /样本不足（n=2）/.test(thinText),
+    thinText.slice(0, 120),
+  );
   await captureRegion(page, {
     testId: 'insights-flow-speed',
     name: 'insights-flow-insufficient-1360.png',

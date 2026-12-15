@@ -147,17 +147,61 @@ const main = async () => {
     await openSession(page, '多人会话：消息发送人');
     await must('多人会话里出现发送人徽标', `document.querySelectorAll('.msg-author').length >= 4`);
     const wideMulti = await page.evaluate(PROBE);
-    log(`· wide multi: ${JSON.stringify({ badgeCount: wideMulti.badgeCount, hues: [wideMulti.hueA, wideMulti.hueB], minCopySide: wideMulti.minCopySide })}`);
+    log(
+      `· wide multi: ${JSON.stringify({ badgeCount: wideMulti.badgeCount, hues: [wideMulti.hueA, wideMulti.hueB], minCopySide: wideMulti.minCopySide })}`,
+    );
 
-    runner.check('宽屏多人：3 条 guest 消息 + 1 条 unknown 共 4 个徽标', wideMulti.badgeCount === 4, `badges=${wideMulti.badgeCount}`);
-    runner.check('宽屏多人：3 条 guest 消息都有徽标（A×2 + B 长名）', wideMulti.guestBadges.length === 3, JSON.stringify(wideMulti.guestBadges.map((b) => b.text)));
-    runner.check('宽屏多人：host 与老 daemon 行没有徽标', wideMulti.rows.filter((row) => row.role === 'user' && !row.badge).length === 2, JSON.stringify(wideMulti.rows.filter((row) => row.role === 'user' && !row.badge).map((r) => r.text)));
-    runner.check('宽屏多人：unknown 行显示中性「未知 · 发送人」', wideMulti.unknownBadges.some((b) => b.text === '未知 · 发送人'), JSON.stringify(wideMulti.unknownBadges));
-    runner.check('宽屏多人：两位访客色相不同且来自固定色板', wideMulti.hueA && wideMulti.hueB && wideMulti.hueA !== wideMulti.hueB, `A=${wideMulti.hueA} B=${wideMulti.hueB}`);
-    runner.check('宽屏多人：同一访客两条消息色相一致', wideMulti.guestBadges.filter((b) => b.hue === wideMulti.hueA).length === 2, JSON.stringify(wideMulti.guestBadges.map((b) => [b.text, b.hue])));
-    runner.check('宽屏多人：长名称截断带省略号，title/aria 是完整名', wideMulti.guestBadges.some((b) => b.text.includes('…') && b.title === '由 海外合作方东京办公室访客甲 发送' && b.aria === b.title), JSON.stringify(wideMulti.guestBadges.map((b) => [b.text, b.title])));
-    runner.check('宽屏多人：徽标是 span（不可点）', wideMulti.guestBadges.every((b) => b.tag === 'SPAN'));
-    runner.check('宽屏多人：复制按钮点击区仍 ≥44px', wideMulti.minCopySide >= 44, `min=${wideMulti.minCopySide}`);
+    runner.check(
+      '宽屏多人：3 条 guest 消息 + 1 条 unknown 共 4 个徽标',
+      wideMulti.badgeCount === 4,
+      `badges=${wideMulti.badgeCount}`,
+    );
+    runner.check(
+      '宽屏多人：3 条 guest 消息都有徽标（A×2 + B 长名）',
+      wideMulti.guestBadges.length === 3,
+      JSON.stringify(wideMulti.guestBadges.map((b) => b.text)),
+    );
+    runner.check(
+      '宽屏多人：host 与老 daemon 行没有徽标',
+      wideMulti.rows.filter((row) => row.role === 'user' && !row.badge).length === 2,
+      JSON.stringify(
+        wideMulti.rows.filter((row) => row.role === 'user' && !row.badge).map((r) => r.text),
+      ),
+    );
+    runner.check(
+      '宽屏多人：unknown 行显示中性「未知 · 发送人」',
+      wideMulti.unknownBadges.some((b) => b.text === '未知 · 发送人'),
+      JSON.stringify(wideMulti.unknownBadges),
+    );
+    runner.check(
+      '宽屏多人：两位访客色相不同且来自固定色板',
+      wideMulti.hueA && wideMulti.hueB && wideMulti.hueA !== wideMulti.hueB,
+      `A=${wideMulti.hueA} B=${wideMulti.hueB}`,
+    );
+    runner.check(
+      '宽屏多人：同一访客两条消息色相一致',
+      wideMulti.guestBadges.filter((b) => b.hue === wideMulti.hueA).length === 2,
+      JSON.stringify(wideMulti.guestBadges.map((b) => [b.text, b.hue])),
+    );
+    runner.check(
+      '宽屏多人：长名称截断带省略号，title/aria 是完整名',
+      wideMulti.guestBadges.some(
+        (b) =>
+          b.text.includes('…') &&
+          b.title === '由 海外合作方东京办公室访客甲 发送' &&
+          b.aria === b.title,
+      ),
+      JSON.stringify(wideMulti.guestBadges.map((b) => [b.text, b.title])),
+    );
+    runner.check(
+      '宽屏多人：徽标是 span（不可点）',
+      wideMulti.guestBadges.every((b) => b.tag === 'SPAN'),
+    );
+    runner.check(
+      '宽屏多人：复制按钮点击区仍 ≥44px',
+      wideMulti.minCopySide >= 44,
+      `min=${wideMulti.minCopySide}`,
+    );
     runner.check('宽屏多人：没有横向溢出', !wideMulti.overflowX);
     await shoot(page, 't817-author-wide-multi.png');
 
@@ -177,7 +221,11 @@ const main = async () => {
     await page.waitFor(`!document.querySelector('.sessions.is-open')`, 5000).catch(() => undefined);
     await sleep(400);
     const narrowMulti = await page.evaluate(PROBE);
-    runner.check('窄屏多人：徽标全部渲染且不横向溢出', narrowMulti.badgeCount === wideMulti.badgeCount && !narrowMulti.overflowX, `badges=${narrowMulti.badgeCount} overflow=${narrowMulti.overflowX}`);
+    runner.check(
+      '窄屏多人：徽标全部渲染且不横向溢出',
+      narrowMulti.badgeCount === wideMulti.badgeCount && !narrowMulti.overflowX,
+      `badges=${narrowMulti.badgeCount} overflow=${narrowMulti.overflowX}`,
+    );
     await shoot(page, 't817-author-narrow-multi.png');
 
     await page.send('Emulation.setDeviceMetricsOverride', {
@@ -187,8 +235,18 @@ const main = async () => {
     });
     await openSession(page, '单访客会话：消息发送人');
     const single = await page.evaluate(PROBE);
-    runner.check('单访客会话：只有 1 条 guest 徽标，host 不显示', single.badgeCount === 1 && single.guestBadges.length === 1 && single.guestBadges[0].text === '访客小林 · 发送人', JSON.stringify(single.guestBadges));
-    runner.check('单访客会话：title 是「由 X 发送」', single.guestBadges[0]?.title === '由 访客小林 发送', single.guestBadges[0]?.title);
+    runner.check(
+      '单访客会话：只有 1 条 guest 徽标，host 不显示',
+      single.badgeCount === 1 &&
+        single.guestBadges.length === 1 &&
+        single.guestBadges[0].text === '访客小林 · 发送人',
+      JSON.stringify(single.guestBadges),
+    );
+    runner.check(
+      '单访客会话：title 是「由 X 发送」',
+      single.guestBadges[0]?.title === '由 访客小林 发送',
+      single.guestBadges[0]?.title,
+    );
     await shoot(page, 't817-author-wide-single.png');
 
     await page.send('Emulation.setDeviceMetricsOverride', {
@@ -205,7 +263,10 @@ const main = async () => {
     await page.waitFor(`!document.querySelector('.sessions.is-open')`, 5000).catch(() => undefined);
     await sleep(400);
     const narrowSingle = await page.evaluate(PROBE);
-    runner.check('窄屏单访客：徽标仍在且不横向溢出', narrowSingle.badgeCount === 1 && !narrowSingle.overflowX);
+    runner.check(
+      '窄屏单访客：徽标仍在且不横向溢出',
+      narrowSingle.badgeCount === 1 && !narrowSingle.overflowX,
+    );
     await shoot(page, 't817-author-narrow-single.png');
   } finally {
     await stopChrome(chrome).catch(() => {});

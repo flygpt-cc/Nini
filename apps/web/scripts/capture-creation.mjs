@@ -153,10 +153,16 @@ const main = async () => {
     check('段控三段都有计数', homeInfo.counts.length === 3, homeInfo.counts.join(' / '));
     check(
       '三件作品是 mock 的三件（不是占位行）',
-      ['雨夜书店', '雨声 FM · 第 1 集', '周报模板包'].every((title) => homeInfo.titles.includes(title)),
+      ['雨夜书店', '雨声 FM · 第 1 集', '周报模板包'].every((title) =>
+        homeInfo.titles.includes(title),
+      ),
       homeInfo.titles.join(' / '),
     );
-    check('进度是真实章数（第 4/12 章）', /第 4\/12 章/.test(homeInfo.progress), homeInfo.progress.slice(0, 60));
+    check(
+      '进度是真实章数（第 4/12 章）',
+      /第 4\/12 章/.test(homeInfo.progress),
+      homeInfo.progress.slice(0, 60),
+    );
     check('有作品时不渲染空态', homeInfo.empty === false);
     check('首页没有金额', homeInfo.money === false);
     check('新建入口在（FAB）', homeInfo.newButton === true);
@@ -209,7 +215,8 @@ const main = async () => {
     const detailOverflow = await overflowReport(page);
     check(
       '390 详情·素材无横向滚动',
-      detailOverflow.docScroll <= detailOverflow.docClient + 1 && detailOverflow.overflowing.length === 0,
+      detailOverflow.docScroll <= detailOverflow.docClient + 1 &&
+        detailOverflow.overflowing.length === 0,
       `scroll=${detailOverflow.docScroll} client=${detailOverflow.docClient}`,
     );
     const workFile = await shoot(page, 't775-creation-narrow-work.png');
@@ -230,13 +237,24 @@ const main = async () => {
       })(),
       next: document.querySelector('[data-testid="creation-run-next"]')?.textContent ?? '',
     }))()`);
-    check('进行中页显示作品与回合（大纲）', /雨声 FM/.test(runIdle.heading) && /大纲/.test(runIdle.heading), runIdle.heading);
+    check(
+      '进行中页显示作品与回合（大纲）',
+      /雨声 FM/.test(runIdle.heading) && /大纲/.test(runIdle.heading),
+      runIdle.heading,
+    );
     check('进行中页也收起外壳', runIdle.chrome === false);
-    check('还没有调用时用量写「未获取到用量」', /未获取到用量/.test(runIdle.usage), runIdle.usage.replace(/\s+/g, ' ').slice(0, 80));
+    check(
+      '还没有调用时用量写「未获取到用量」',
+      /未获取到用量/.test(runIdle.usage),
+      runIdle.usage.replace(/\s+/g, ' ').slice(0, 80),
+    );
 
     // 真的发一次 turn（mock 的 sessions/prompt/abort 都是真的），然后停止。
     await page.evaluate(clickExpression('[data-testid="creation-run-next"]'));
-    await page.waitFor(`document.querySelector('[data-testid="creation-run-state"]')?.dataset.phase === 'running'`, 10000);
+    await page.waitFor(
+      `document.querySelector('[data-testid="creation-run-state"]')?.dataset.phase === 'running'`,
+      10000,
+    );
     await sleep(300);
     const runningFile = await shoot(page, 't775-creation-narrow-running.png');
     await page.evaluate(clickExpression('[data-testid="creation-run-stop"]'));
@@ -254,7 +272,11 @@ const main = async () => {
         money: /[¥￥]/.test(body),
       };
     })()`);
-    check('停止后落到 stopped 状态（abort 真的发出去了）', /stopped|failed/.test(runStopped.phase), runStopped.phase);
+    check(
+      '停止后落到 stopped 状态（abort 真的发出去了）',
+      /stopped|failed/.test(runStopped.phase),
+      runStopped.phase,
+    );
     check(
       '停止文案是「已停止 … 已生成的章节保留」，不是「未产生费用」',
       /已停止/.test(runStopped.stopped) &&
@@ -282,7 +304,10 @@ const main = async () => {
     await degraded.evaluate(clickExpression('[data-testid="creation-work-rainy-bookstore"]'));
     await degraded.waitFor(`!!document.querySelector('[data-testid="creation-work"]')`, 8000);
     await degraded.evaluate(clickExpression('[data-testid="creation-tab-assets"]'));
-    await degraded.waitFor(`document.querySelectorAll('[data-testid="creation-media-fallback"]').length > 0`, 8000);
+    await degraded.waitFor(
+      `document.querySelectorAll('[data-testid="creation-media-fallback"]').length > 0`,
+      8000,
+    );
     await sleep(300);
     const degradedInfo = await degraded.evaluate(`(() => {
       const fallback = document.querySelector('[data-testid="creation-media-fallback"]');
@@ -337,7 +362,8 @@ const main = async () => {
     const createdOverflow = await overflowReport(created);
     check(
       '390 新建页 / 进行中页无横向滚动',
-      createdOverflow.docScroll <= createdOverflow.docClient + 1 && createdOverflow.overflowing.length === 0,
+      createdOverflow.docScroll <= createdOverflow.docClient + 1 &&
+        createdOverflow.overflowing.length === 0,
       `scroll=${createdOverflow.docScroll} client=${createdOverflow.docClient}`,
     );
     const newFile = await shoot(created, 't775-creation-narrow-new.png');
@@ -366,13 +392,24 @@ const main = async () => {
         wideInfo.mainHidden === false,
       JSON.stringify(wideInfo),
     );
-    check('宽屏仍是原桌面控制台（顶栏在、三栏在）', wideInfo.topbarVisible === true && wideInfo.width === 1360);
+    check(
+      '宽屏仍是原桌面控制台（顶栏在、三栏在）',
+      wideInfo.topbarVisible === true && wideInfo.width === 1360,
+    );
     const wideFile = await shoot(wide, 't775-creation-wide-deeplink.png');
 
     const failed = checks.filter((item) => !item.pass);
     log('');
     log(`结果：${checks.length - failed.length}/${checks.length} 通过`);
-    for (const file of [homeFile, workFile, runningFile, runFile, degradedFile, newFile, wideFile]) {
+    for (const file of [
+      homeFile,
+      workFile,
+      runningFile,
+      runFile,
+      degradedFile,
+      newFile,
+      wideFile,
+    ]) {
       log(`· 截图：${path.relative(WEB_DIR, file)}`);
     }
     if (failed.length > 0) {

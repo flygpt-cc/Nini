@@ -212,7 +212,9 @@ try {
       !markup.includes('demo-digest'),
     JSON.stringify({ markup }),
   );
-  await page.evaluate(`document.querySelector('[data-testid="settings-pairing-admin-generated"]').scrollIntoView({ block: 'center' }); true`);
+  await page.evaluate(
+    `document.querySelector('[data-testid="settings-pairing-admin-generated"]').scrollIntoView({ block: 'center' }); true`,
+  );
   await sleep(200);
   await shot(page, 'pairing-admin-generated.png');
 } catch (error) {

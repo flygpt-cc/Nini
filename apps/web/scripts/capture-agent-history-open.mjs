@@ -98,7 +98,11 @@ async function main() {
     });
     const must = makeMust(runner, page.waitFor);
     await must('进入 mock 控制台', `!!document.querySelector('.session-item')`, 30000);
-    await must('Agent 历史入口', `!!document.querySelector('[data-testid="agent-history-entry"]')`, 10000);
+    await must(
+      'Agent 历史入口',
+      `!!document.querySelector('[data-testid="agent-history-entry"]')`,
+      10000,
+    );
     await page.evaluate(recordRequests);
     await page.evaluate(click('[data-testid="agent-history-entry"]'));
     await must(
@@ -114,7 +118,11 @@ async function main() {
     /* ---------------------------------------------------------- Chinese */
     const must = await openPanel(`${baseUrl}/?mock=1&lang=zh`);
     const zhActions = await page.evaluate(rowActions);
-    runner.check('中文行内动作全是「打开」', zhActions.length > 0 && zhActions.every((text) => text === '打开'), JSON.stringify(zhActions.slice(0, 3)));
+    runner.check(
+      '中文行内动作全是「打开」',
+      zhActions.length > 0 && zhActions.every((text) => text === '打开'),
+      JSON.stringify(zhActions.slice(0, 3)),
+    );
     runner.check(
       '中文面板里没有「继续对话」',
       !(await page.evaluate(`document.body.textContent.includes('继续对话')`)),
@@ -144,19 +152,31 @@ async function main() {
     );
     await page.evaluate(recordRequests);
     await page.evaluate(click('.agent-history-row'));
-    await must('点一行后回到会话（面板关闭）', `!document.querySelector('[data-testid="agent-history-dialog"]')`, 15000);
+    await must(
+      '点一行后回到会话（面板关闭）',
+      `!document.querySelector('[data-testid="agent-history-dialog"]')`,
+      15000,
+    );
     const urls = await page.evaluate(requests);
     runner.check(
       '点一行不发 adopt 请求',
       urls.every((url) => !/\/sessions\/(adopt|import)/.test(url)),
       JSON.stringify(urls.filter((url) => /adopt|import/.test(url))),
     );
-    runner.check('打开了被点的那条会话（标题）', Boolean(firstId) && Boolean(title), `${firstId} · ${title}`);
+    runner.check(
+      '打开了被点的那条会话（标题）',
+      Boolean(firstId) && Boolean(title),
+      `${firstId} · ${title}`,
+    );
 
     /* ---------------------------------------------------------- English */
     await openPanel(`${baseUrl}/?mock=1&lang=en`);
     const enActions = await page.evaluate(rowActions);
-    runner.check('英文行内动作全是 Open', enActions.length > 0 && enActions.every((text) => text === 'Open'), JSON.stringify(enActions.slice(0, 3)));
+    runner.check(
+      '英文行内动作全是 Open',
+      enActions.length > 0 && enActions.every((text) => text === 'Open'),
+      JSON.stringify(enActions.slice(0, 3)),
+    );
     runner.check(
       '英文面板里没有 Continue',
       !(await page.evaluate(`document.body.textContent.includes('Continue')`)),

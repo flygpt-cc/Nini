@@ -122,7 +122,8 @@ const main = async () => {
       // row starts at the left side. Tolerance = the 2px row padding + rounding.
       check(
         `${theme}: 用户行靠右（右缘贴内容列右缘）`,
-        Math.abs(user.rowRight - column.right) <= 4 && user.rowRight > column.left + column.width * 0.5,
+        Math.abs(user.rowRight - column.right) <= 4 &&
+          user.rowRight > column.left + column.width * 0.5,
         `user.right=${user.rowRight} column.right=${column.right}`,
       );
       check(
@@ -183,9 +184,7 @@ const main = async () => {
       );
       check(
         '390: 无横向溢出（documentElement 宽度 = 视口）',
-        (await page.evaluate(
-          `document.documentElement.scrollWidth <= window.innerWidth`,
-        )) === true,
+        (await page.evaluate(`document.documentElement.scrollWidth <= window.innerWidth`)) === true,
         'scrollWidth > innerWidth',
       );
       await shoot(page, 'role-layout-phone.png');

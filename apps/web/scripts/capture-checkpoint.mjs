@@ -139,7 +139,8 @@ const MESSAGES = [
         state: {
           status: 'done',
           input: { path: 'vite.config.ts' },
-          output: 'export default defineConfig({ build: { rollupOptions: { output: { manualChunks } } } })',
+          output:
+            'export default defineConfig({ build: { rollupOptions: { output: { manualChunks } } } })',
           duration_ms: 11,
         },
       },
@@ -438,11 +439,31 @@ const main = async () => {
       marker.text.startsWith('↳') && marker.text.includes('已自动继续 ×1'),
       marker.text,
     );
-    runner.check('B3 标记紧跟在对应消息之后', marker.previousId === 'msg_a2', JSON.stringify(marker));
-    runner.check('B4 标记不是一条消息（行数不变）', (await evaluate(MSG_ROWS)) === rowsBefore, `before=${rowsBefore}`);
-    runner.check('B5 标记很轻：11.5px 且比正文淡', marker.fontSize === '11.5px' && marker.color !== marker.bodyColor, JSON.stringify({ fontSize: marker.fontSize, color: marker.color, body: marker.bodyColor }));
-    runner.check('B6 标记挂在滚动容器里，不是 msg 内', marker.hostClass === 'chat-scroll', marker.hostClass);
-    runner.check('B7 data 属性能回查次数', marker.attempts === '1' && marker.marks === '1', JSON.stringify(marker));
+    runner.check(
+      'B3 标记紧跟在对应消息之后',
+      marker.previousId === 'msg_a2',
+      JSON.stringify(marker),
+    );
+    runner.check(
+      'B4 标记不是一条消息（行数不变）',
+      (await evaluate(MSG_ROWS)) === rowsBefore,
+      `before=${rowsBefore}`,
+    );
+    runner.check(
+      'B5 标记很轻：11.5px 且比正文淡',
+      marker.fontSize === '11.5px' && marker.color !== marker.bodyColor,
+      JSON.stringify({ fontSize: marker.fontSize, color: marker.color, body: marker.bodyColor }),
+    );
+    runner.check(
+      'B6 标记挂在滚动容器里，不是 msg 内',
+      marker.hostClass === 'chat-scroll',
+      marker.hostClass,
+    );
+    runner.check(
+      'B7 data 属性能回查次数',
+      marker.attempts === '1' && marker.marks === '1',
+      JSON.stringify(marker),
+    );
 
     /* ----------------- C. a checkpoint inside a folded tool run, ^2 total */
     service.emit('turn.checkpoint', {
@@ -468,13 +489,21 @@ const main = async () => {
         runLabel: previous?.querySelector?.('.tool-run-label')?.textContent ?? null,
       };
     })()`);
-    runner.check('C2 段内 checkpoint 的标记跟在工具段之后', runMark.previousIsRun, JSON.stringify(runMark));
+    runner.check(
+      'C2 段内 checkpoint 的标记跟在工具段之后',
+      runMark.previousIsRun,
+      JSON.stringify(runMark),
+    );
     runner.check(
       'C3 文案累计到 ×2',
       Boolean(runMark.text?.startsWith('↳')) && Boolean(runMark.text?.includes('已自动继续 ×2')),
       String(runMark.text),
     );
-    runner.check('C4 工具段里仍然没有消息头（R1/R2 不回归）', runMark.headsInsideRun === 0, JSON.stringify(runMark));
+    runner.check(
+      'C4 工具段里仍然没有消息头（R1/R2 不回归）',
+      runMark.headsInsideRun === 0,
+      JSON.stringify(runMark),
+    );
 
     await shoot(page, 'checkpoint-marker.png');
 
@@ -508,9 +537,17 @@ const main = async () => {
       banner.text,
     );
     runner.check('D3 动作是「继续」', banner.buttonText === '继续', String(banner.buttonText));
-    runner.check('D4 提示条在转录底部（滚动区之后、输入框之前）', banner.afterScroll && banner.beforeComposer, JSON.stringify(banner));
+    runner.check(
+      'D4 提示条在转录底部（滚动区之后、输入框之前）',
+      banner.afterScroll && banner.beforeComposer,
+      JSON.stringify(banner),
+    );
     runner.check('D5 没有自动发送', service.prompts.length === 0, JSON.stringify(service.prompts));
-    runner.check('D6 回合结束时按钮可用（会话已 idle）', banner.disabled === false, String(banner.disabled));
+    runner.check(
+      'D6 回合结束时按钮可用（会话已 idle）',
+      banner.disabled === false,
+      String(banner.disabled),
+    );
 
     await shoot(page, 'checkpoint-exhausted.png');
 
@@ -568,9 +605,17 @@ const main = async () => {
       const deadline = Date.now() + 8000;
       while (service.prompts.length === 0 && Date.now() < deadline) await sleep(100);
     }
-    runner.check('E2 prompt 打到服务端', service.prompts.length === 1, JSON.stringify(service.prompts));
+    runner.check(
+      'E2 prompt 打到服务端',
+      service.prompts.length === 1,
+      JSON.stringify(service.prompts),
+    );
     const body = service.prompts[0];
-    runner.check('E3 只发了一条「继续」', service.prompts.length === 1 && body?.text === '继续', JSON.stringify(service.prompts));
+    runner.check(
+      'E3 只发了一条「继续」',
+      service.prompts.length === 1 && body?.text === '继续',
+      JSON.stringify(service.prompts),
+    );
     runner.check(
       'E4 continuation 只是 UI 标记，不上线路',
       body !== undefined && !('continuation' in body),
@@ -581,8 +626,14 @@ const main = async () => {
       body?.queue === true && typeof body?.client_request_id === 'string',
       JSON.stringify(body),
     );
-    runner.check('E6 标记在续跑后保留（不是消息，不会被重绘掉）', (await evaluate(`${MARK}.length`)) === 2);
-    runner.check('E7 新回合的用户消息进来了', (await evaluate(`document.body.textContent.includes('继续')`)) === true);
+    runner.check(
+      'E6 标记在续跑后保留（不是消息，不会被重绘掉）',
+      (await evaluate(`${MARK}.length`)) === 2,
+    );
+    runner.check(
+      'E7 新回合的用户消息进来了',
+      (await evaluate(`document.body.textContent.includes('继续')`)) === true,
+    );
 
     /* ------------------------------------------------------- report + exit */
     await sleep(200);

@@ -89,7 +89,10 @@ const main = async () => {
     await page.evaluate(
       `document.querySelector('[data-session-id="${SESSION}"] .session-item')?.click() ?? null`,
     );
-    await page.waitFor(`document.querySelector('.chat-title-row h2')?.textContent?.length > 0`, 10000);
+    await page.waitFor(
+      `document.querySelector('.chat-title-row h2')?.textContent?.length > 0`,
+      10000,
+    );
 
     /* --------------------------------------------------------- A. badge */
     const badge = await page.waitFor(
@@ -192,7 +195,11 @@ const main = async () => {
       })()`,
       10000,
     );
-    runner.check('C. 点子代理行打开只读 transcript（快照已拉到）', Boolean(transcript), '模态没内容');
+    runner.check(
+      'C. 点子代理行打开只读 transcript（快照已拉到）',
+      Boolean(transcript),
+      '模态没内容',
+    );
 
     const readOnly = await page.evaluate(`({
       hasComposer: Boolean(document.querySelector('[data-testid="running-transcript"] .composer')),
@@ -215,7 +222,11 @@ const main = async () => {
     runner.check('C3. Esc 关闭模态', Boolean(transcriptClosed), '模态没关掉');
 
     const panelStillOpen = await page.evaluate(`!!document.querySelector('${PANEL}')`);
-    runner.check('C4. 关闭模态后面板还在（Esc 只关最上层）', panelStillOpen === true, '面板被一起关了');
+    runner.check(
+      'C4. 关闭模态后面板还在（Esc 只关最上层）',
+      panelStillOpen === true,
+      '面板被一起关了',
+    );
 
     /* --------------------------------------------------------- D. end job */
     await page.evaluate(clickExpression('[data-testid="running-job-end-job_demo_build"]'));
@@ -226,7 +237,9 @@ const main = async () => {
     );
     runner.check('D. 结束后台任务：一次点击，行消失', Boolean(jobGone), '任务行没消失');
 
-    const noConfirm = await page.evaluate(`!document.querySelector('[data-testid="running-confirm"]')`);
+    const noConfirm = await page.evaluate(
+      `!document.querySelector('[data-testid="running-confirm"]')`,
+    );
     runner.check('D2. 后台任务不需要二次确认（可重跑）', noConfirm === true, '竟然弹了确认');
 
     /* --------------------------------------------------- E. abort confirm */

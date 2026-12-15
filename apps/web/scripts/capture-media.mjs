@@ -80,9 +80,7 @@ async function openMedia(cdp, base, query, size = WIDE) {
   await page.waitFor(`!!document.querySelector('.topbar')`, 20000);
   const listed = await page.waitFor(`!!document.querySelector('.session-item')`, 20000);
   if (!listed) throw new Error('会话列表没渲染');
-  await page.evaluate(
-    clickExpression(`[data-session-id="${MEDIA_SESSION}"] .session-item`),
-  );
+  await page.evaluate(clickExpression(`[data-session-id="${MEDIA_SESSION}"] .session-item`));
   const loaded = await page.waitFor(
     `document.querySelector('.chat-scroll')?.dataset.loaded !== undefined`,
     25000,
@@ -120,11 +118,13 @@ async function openMedia(cdp, base, query, size = WIDE) {
   })()`);
   // 窄屏可能默认开着右侧面板（一整屏 sheet），它会盖住对话。
   await page
-    .evaluate(`(() => {
+    .evaluate(
+      `(() => {
       const close = document.querySelector('.right-panel .sheet-close');
       if (close) close.click();
       return true;
-    })()`)
+    })()`,
+    )
     .catch(() => {});
   await sleep(300);
   await page.evaluate(
@@ -244,7 +244,11 @@ const main = async () => {
       };
     })()`);
 
-    check('四张卡都在（image / storyboard / audio / video）', wide.kinds.join(',') === 'image,storyboard,audio,video', wide.kinds.join(','));
+    check(
+      '四张卡都在（image / storyboard / audio / video）',
+      wide.kinds.join(',') === 'image,storyboard,audio,video',
+      wide.kinds.join(','),
+    );
     check(
       '封面真的解码了（naturalWidth > 0）',
       Boolean(wide.img && wide.img.complete && wide.img.naturalWidth > 0),
@@ -252,29 +256,35 @@ const main = async () => {
     );
     check(
       '封面 lazy + async + 有意义的 alt',
-      wide.img?.loading === 'lazy' && wide.img?.decoding === 'async' && /封面/.test(wide.img?.alt ?? ''),
+      wide.img?.loading === 'lazy' &&
+        wide.img?.decoding === 'async' &&
+        /封面/.test(wide.img?.alt ?? ''),
       `${wide.img?.loading} / ${wide.img?.decoding} / ${wide.img?.alt}`,
     );
     check(
       '音频报出真实时长（> 0）且没在自动播',
       Boolean(wide.audio && wide.audio.duration > 0 && wide.audio.paused && wide.audio.controls),
-      wide.audio ? `${wide.audio.duration.toFixed(1)}s, preload=${wide.audio.preload}` : '没有 <audio>',
+      wide.audio
+        ? `${wide.audio.duration.toFixed(1)}s, preload=${wide.audio.preload}`
+        : '没有 <audio>',
     );
     check(
       'mock 支持 Range：进度条可拖',
-      wide.seek?.disabled === false && wide.seek?.type === 'range' && wide.seek?.range === 'enabled',
+      wide.seek?.disabled === false &&
+        wide.seek?.type === 'range' &&
+        wide.seek?.range === 'enabled',
       `disabled=${wide.seek?.disabled} max=${wide.seek?.max}`,
     );
     check(
       '视频：不自动播放、不静音绕过、metadata-only、有封面与全屏键',
       Boolean(
         wide.video &&
-          wide.video.autoplay === false &&
-          wide.video.paused === true &&
-          wide.video.muted === false &&
-          wide.video.preload === 'metadata' &&
-          Boolean(wide.video.poster) &&
-          wide.fullscreen,
+        wide.video.autoplay === false &&
+        wide.video.paused === true &&
+        wide.video.muted === false &&
+        wide.video.preload === 'metadata' &&
+        Boolean(wide.video.poster) &&
+        wide.fullscreen,
       ),
       wide.video
         ? `autoplay=${wide.video.autoplay} paused=${wide.video.paused} muted=${wide.video.muted} preload=${wide.video.preload} poster=${wide.video.poster ? 'yes' : 'no'} readyState=${wide.video.readyState}`
@@ -292,7 +302,10 @@ const main = async () => {
 
     check(
       '懒加载是真的：初始有格还在 idle 且没有 <img>（没进视口就不请求）',
-      initial.cells === 4 && initial.idle >= 1 && initial.idleWithImage === 0 && initial.decoded < 4,
+      initial.cells === 4 &&
+        initial.idle >= 1 &&
+        initial.idleWithImage === 0 &&
+        initial.decoded < 4,
       `idle=${initial.idle} 带图=${initial.idleWithImage} 已解码=${initial.decoded}/4`,
     );
 
@@ -331,7 +344,9 @@ const main = async () => {
     );
     /* ------------------------------------------------------------ 窄屏 */
     await setViewport(page, NARROW);
-    await page.evaluate(`document.querySelector('.media-artifact')?.scrollIntoView({ block: 'start' })`);
+    await page.evaluate(
+      `document.querySelector('.media-artifact')?.scrollIntoView({ block: 'start' })`,
+    );
     await sleep(700);
     const narrowOverflow = await overflowReport(page);
     check(
@@ -363,7 +378,6 @@ const main = async () => {
       );
     }
     await setViewport(page, WIDE);
-
 
     /* 单格失败重试：把第 3 格换成坏 URL，重试按钮必须只出现在那一格 */
     const retry = await page.evaluate(`(async () => {
@@ -412,7 +426,11 @@ const main = async () => {
         /KB/.test(blockedState.text),
       `${blockedState.cards} 张 · 首个原因 ${blockedState.reasons[0]}`,
     );
-    check('降级时不挂任何播放器（没有坏图）', blockedState.players === 0, `img/audio/video = ${blockedState.players}`);
+    check(
+      '降级时不挂任何播放器（没有坏图）',
+      blockedState.players === 0,
+      `img/audio/video = ${blockedState.players}`,
+    );
     check(
       'media.generate 缺席：只有「未配置生成器」，没有按钮',
       blockedState.generator === '未配置生成器' && blockedState.buttons === 0,
@@ -421,7 +439,9 @@ const main = async () => {
     const blockedFile = await shoot(blocked, 't797-media-wide-blocked.png');
 
     await setViewport(blocked, NARROW);
-    await blocked.evaluate(`document.querySelector('.media-blocked')?.scrollIntoView({ block: 'start' })`);
+    await blocked.evaluate(
+      `document.querySelector('.media-blocked')?.scrollIntoView({ block: 'start' })`,
+    );
     await sleep(600);
     const blockedNarrowOverflow = await overflowReport(blocked);
     check(
