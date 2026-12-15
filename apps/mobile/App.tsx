@@ -500,8 +500,9 @@ function Shell() {
    * (Leaving `settings` out of this switch is exactly what made the edge swipe
    * in settings a no-op — T760.)
    */
-  const goBack = useCallback(() => {
-    setScreen((current) => {
+  const goBack = useCallback((): boolean => {
+    const current = screen;
+    const target: Screen = (() => {
       switch (backKind(current.name)) {
         case 'sessions':
           return { name: 'sessions' };
@@ -514,8 +515,13 @@ function Shell() {
         default:
           return current;
       }
-    });
-  }, [settingsReturn]);
+    })();
+    // T782 a) — report a no-op instead of staying silent; SwipeBack springs
+    // back and logs a diagnostic when this is false.
+    if (target === current) return false;
+    setScreen(target);
+    return true;
+  }, [screen, settingsReturn]);
 
   // Derived from the same table: a screen with no previous page never gets the
   // gesture (and never gets the hardware-key handler) in the first place.
