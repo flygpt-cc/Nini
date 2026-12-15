@@ -42,6 +42,25 @@ async def wait_drained(runtime, session_id, timeout: float = 10.0) -> None:
     )
 
 
+async def _wait_drain_tasks(runtime) -> None:
+    """T1177: await every queued-prompt drain task the runtime scheduled.
+
+    Deterministic replacement for a fixed sleep: the turn-end hook schedules
+    `_drain_queue` as a task in `runtime._queue_tasks`; waiting for those tasks
+    (and any new ones they spawn) waits exactly as long as the product is still
+    deciding, never a guessed duration.
+    """
+    while True:
+        pending = [task for task in list(runtime._queue_tasks) if not task.done()]
+        if not pending:
+            # Let a done-callback turn-end schedule anything queued on the loop.
+            await asyncio.sleep(0)
+            pending = [task for task in list(runtime._queue_tasks) if not task.done()]
+            if not pending:
+                return
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
 def submissions(runtime: EchoProvider) -> list[str]:
     """The last user message of every provider call (one call per turn)."""
     result: list[str] = []
@@ -203,7 +222,20 @@ async def test_abort_stops_the_turn_and_clears_the_queue(tmp_path):
     assert cleared and cleared[-1]["reason"] == "abort"
     assert [item["text"] for item in cleared[-1]["items"]] == ["draft one", "draft two"]
 
-    await asyncio.sleep(0.2)  # no drain after abort
+    # T1177: no bare sleep. Wait for the product's own quiescence — the abort
+    # finished (not running / not aborting), the queue is empty, and every
+    # drain task the turn-end hook scheduled (if any) has run to completion.
+    # A regression that drains a cleared prompt late is caught here even when
+    # the drain is slower than any fixed sleep would have waited.
+    await wait_until(
+        lambda: (
+            not runtime.agent.is_running(session.id)
+            and session.id not in runtime._aborting
+            and runtime.queue_len(session.id) == 0
+        ),
+        timeout=10.0,
+    )
+    await _wait_drain_tasks(runtime)
     roles = [m.role for m in await runtime.list_messages(session.id)]
     assert roles.count("user") == 1  # queued prompts never became messages
     assert runtime.queue_len(session.id) == 0

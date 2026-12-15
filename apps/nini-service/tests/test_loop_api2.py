@@ -104,6 +104,40 @@ class Harness:
             await asyncio.sleep(0.02)
         raise AssertionError("turn never finished")
 
+    async def wait_round_settled(self, session_id: str, timeout: float = 10.0) -> dict[str, Any]:
+        """T903: wait for the product's own round-end bookkeeping, not a sleep.
+
+        The agent being idle only says the turn stopped; the loop controller's
+        turn-end hook (`_finish_scheduled_round`) closes the round record and
+        decides the next round asynchronously. Wait until that record has
+        `finished_at` and the agent is idle — the visible endpoint of the hook.
+        """
+        deadline = time.monotonic() + timeout
+        state: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            state = await self.state(session_id) or {}
+            rounds = state.get("rounds") or []
+            if (
+                rounds
+                and rounds[-1].get("finished_at") is not None
+                and self.runtime.agent.is_running(session_id) is False
+            ):
+                return state
+            await asyncio.sleep(0.02)
+        raise AssertionError(f"round never settled: {state}")
+
+    async def wait_loop_tasks(self) -> None:
+        """Await any turn-end loop decision task that is still scheduled."""
+        loop = self.runtime.loop
+        while True:
+            pending = [task for task in list(loop._tasks) if not task.done()]
+            if not pending:
+                await asyncio.sleep(0)
+                pending = [task for task in list(loop._tasks) if not task.done()]
+                if not pending:
+                    return
+            await asyncio.gather(*pending, return_exceptions=True)
+
 
 @asynccontextmanager
 async def loop_harness(workspace: Path, home: Path):
@@ -140,10 +174,11 @@ def test_patch_pause_stops_the_next_round_and_keeps_the_grant(
             assert paused.json()["loop"]["status"] == "paused"
 
             # The round in flight is allowed to finish; what must not happen is a
-            # *next* round. Wait for the settle, then take the floor.
-            await h.wait_idle(sid)
-            await asyncio.sleep(0.2)  # let the turn-end hook run
-            settled = await h.state(sid)
+            # *next* round. T903: wait for the turn-end hook's own endpoint (the
+            # closed round record) and for any loop decision task it scheduled —
+            # no fixed sleep. A paused run must stay paused after all of them ran.
+            settled = await h.wait_round_settled(sid)
+            await h.wait_loop_tasks()
             floor = settled["round"]
             # The in-flight round is still accounted for: pause opens no round,
             # it does not erase the one that ran.
@@ -151,7 +186,6 @@ def test_patch_pause_stops_the_next_round_and_keeps_the_grant(
             assert settled["last_reason"] == "completed"
             assert h.runtime.permissions.in_bypass(sid) is True
 
-            await asyncio.sleep(0.8)  # several round budgets' worth of time
             after = await h.state(sid)
             assert after["status"] == "paused"
             assert after["round"] == floor, "a paused run opened another round"
