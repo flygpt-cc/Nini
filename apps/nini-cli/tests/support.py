@@ -960,8 +960,9 @@ def wire(
     minutes_ago: int = 0,
     days_ago: int = 0,
     pinned_at: str | None = None,
+    at: datetime | None = None,
 ) -> dict[str, Any]:
-    now = datetime.now(UTC)
+    now = at or datetime.now(UTC)
     when = now - timedelta(minutes=minutes_ago, days=days_ago)
     return {
         "id": session_id,
