@@ -23,6 +23,7 @@ from .history_search import HistorySearchTool
 from .note import NoteTool
 from .question import QuestionTool
 from .read import ReadTool
+from .skill import SkillTool
 from .task import TaskTool
 from .write import WriteTool
 
@@ -35,6 +36,7 @@ __all__ = [
     "NoteTool",
     "QuestionTool",
     "ReadTool",
+    "SkillTool",
     "TaskTool",
     "Tool",
     "ToolContext",
@@ -65,6 +67,7 @@ def default_tools() -> list[Tool]:
         TaskTool(),
         NoteTool(),
         HistorySearchTool(),
+        SkillTool(),
     ]
 
 

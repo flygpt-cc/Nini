@@ -1,0 +1,44 @@
+{
+  "additionalProperties": true,
+  "description": "``skill.index.loaded`` — the ≤300-token index entered a turn's prompt.",
+  "properties": {
+    "count": {
+      "default": 0,
+      "title": "Count",
+      "type": "integer"
+    },
+    "max_tokens": {
+      "default": 300,
+      "title": "Max Tokens",
+      "type": "integer"
+    },
+    "names": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Names",
+      "type": "array"
+    },
+    "sources": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Sources",
+      "type": "array"
+    },
+    "tokens_est": {
+      "default": 0.0,
+      "title": "Tokens Est",
+      "type": "number"
+    },
+    "trimmed": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Trimmed",
+      "type": "array"
+    }
+  },
+  "title": "SkillIndexLoadedData",
+  "type": "object"
+}

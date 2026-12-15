@@ -156,6 +156,11 @@ class EventType(StrEnum):
     # disabled / already_running / failed). Additive and *always* published —
     # "nothing happened" must never be silent.
     CONTEXT_COMPACT_SKIPPED = "context.compact_skipped"
+    # T1287 (ADR-0004): progressive-disclosure skill events. Additive — older
+    # clients ignore unknown types (Event.known covers them for new clients).
+    SKILL_INDEX_LOADED = "skill.index.loaded"
+    SKILL_BODY_LOADED = "skill.body.loaded"
+    SKILL_DENIED = "skill.denied"
     ERROR = "error"
     RESYNC_REQUIRED = "resync.required"
 
@@ -1139,6 +1144,37 @@ class ResyncRequiredData(NiniModel):
     latest: int
 
 
+class SkillIndexLoadedData(NiniModel):
+    """``skill.index.loaded`` — the ≤300-token index entered a turn's prompt."""
+
+    names: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+    count: int = 0
+    tokens_est: float = 0.0
+    max_tokens: int = 300
+    trimmed: list[str] = Field(default_factory=list)
+
+
+class SkillBodyLoadedData(NiniModel):
+    """``skill.body.loaded`` — the `skill` tool loaded one capped body."""
+
+    name: str
+    source: str
+    permission: str = "ask"
+    bytes: int = 0
+    tokens_est: float = 0.0
+    truncated: bool = False
+
+
+class SkillDeniedData(NiniModel):
+    """``skill.denied`` — a skill body was refused (policy/permission/unknown)."""
+
+    name: str
+    reason: str
+    source: str | None = None
+    permission: str | None = None
+
+
 EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
     EventType.SERVER_HELLO: ServerHelloData,
     EventType.SERVER_HEARTBEAT: ServerHeartbeatData,
@@ -1167,6 +1203,9 @@ EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
     EventType.CONSOLE_CALL_FINISHED: ConsoleCallFinishedData,
     EventType.CONTEXT_COMPACTED: ContextCompactedData,
     EventType.CONTEXT_COMPACT_SKIPPED: ContextCompactSkippedData,
+    EventType.SKILL_INDEX_LOADED: SkillIndexLoadedData,
+    EventType.SKILL_BODY_LOADED: SkillBodyLoadedData,
+    EventType.SKILL_DENIED: SkillDeniedData,
     EventType.ERROR: ErrorData,
     EventType.RESYNC_REQUIRED: ResyncRequiredData,
 }
@@ -1306,6 +1345,9 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     CompactionUsageData,
     ContextCompactedData,
     ContextCompactSkippedData,
+    SkillIndexLoadedData,
+    SkillBodyLoadedData,
+    SkillDeniedData,
     ErrorData,
     ResyncRequiredData,
     # REST shapes

@@ -51,7 +51,7 @@ from typing import Any
 import httpx
 
 from .errors import SkillSourceUnavailable
-from .skills import Skill, nini_home
+from .skills import Skill, nini_home, normalize_skill_permission
 
 MANIFEST_NAME = "manifest.json"
 DEFAULT_TTL_SECONDS = 300.0
@@ -213,6 +213,8 @@ class HttpSkillSource:
                         if str(trigger).strip()
                     ],
                     "path": _safe_relpath(str(item.get("path") or "")),
+                    # ADR-0004 §4.4 manifest field; omitted/invalid -> safe ask.
+                    "permission": normalize_skill_permission(item.get("permission"), name=name),
                 }
             )
         return Snapshot(fetched_at=time.time(), entries=tuple(entries))
@@ -310,6 +312,7 @@ def _to_skills(snapshot: Snapshot, source_id: str, *, stale: bool) -> list[Skill
             path=f"remote:{entry['path']}",
             triggers=tuple(str(t) for t in entry.get("triggers") or ()),
             stale=stale,
+            permission=normalize_skill_permission(entry.get("permission"), name=str(entry["name"])),
         )
         for entry in snapshot.entries
     ]

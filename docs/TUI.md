@@ -1218,7 +1218,7 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
   根取当前会话的 cwd（见 §4.1.6），不是 `nini` 启动目录；查询结果里的相对路径因此相对**项目**解析。
 - 「Skills」：`GET /api/skills`（首次 `@` 时**懒加载**，启动预算仍是 `info` + `sessions` 两条请求）。
   查询同时命中两类时按「文件」「Skills」分组；只命中 Skills（如 `@sk`）时只显示 Skills 组。
-  Skills 排序：名字前缀命中 → `.nini` 来源 → opencode 导入来源（所以 `@sk` 一定先出现自己的 `skill-*`）。
+  Skills 排序：名字前缀命中 → 本地来源（`project` / `nini`）→ `remote` 来源（所以 `@sk` 一定先出现自己的 `skill-*`）。
 
 ### 4.1.4 `!cmd` 与 `#note`
 
@@ -1249,26 +1249,41 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
   只改它的尾行等于没有反馈，按键看起来像没生效。
 - `#note`：把 `#` 后的内容追加到 `<NINI_HOME>/MEMORY.md`（一行），并在主区回显「已记入记忆：<path>」。
 
-### 4.1.5 Skills 注册表与 `@skill:` 注入
+### 4.1.5 Skills 注册表与渐进披露（T1287，ADR-0004）
 
-- 扫描（只读）：`<NINI_HOME>/skills/<name>/SKILL.md` 与 `~/.config/opencode/skills/<name>/SKILL.md`
-  （`NINI_OPENCODE_SKILLS` 可覆盖导入源）。同名以 `.nini` 优先；`description` 取 frontmatter，缺失回落到首个非空行。
-- `GET /api/skills` → `{items:[{name,description,source,path,triggers}],count,generated_at}`；`?q=` 过滤。
-- prompt 里的 `@skill:<name>` 由 core 展开（文本中间也识别），作为**本轮 system 追加**：
-  每个 skill 一个 `<skill name=… source=… dir=…>` 块，单条正文上限 **4KB**（超出截断；
+- 来源分层（first-wins，同名不合并正文）：**`project` > `nini` > `remote`**
+  - `project`：`<项目根>/.nini/skills/<name>/SKILL.md`。项目根按 session cwd 解析（`RootSet.root_for`，
+    默认 workspace），**session 间隔离**；`PATCH cwd` 与新增/修改的 SKILL.md 在**下一轮**生效（无 watcher）。
+  - `nini`：`<NINI_HOME>/skills/<name>/SKILL.md`。
+  - `remote`：`NINI_SKILL_REMOTES` 的 http(s) 目录（`manifest.json` + TTL 300s + 离线缓存，`stale` 标记）。
+  - **旧 `~/.config/opencode/skills` 不再扫描**（`NINI_OPENCODE_SKILLS` 也不再读取）。需要迁移的话把目录复制到
+    `~/.nini/skills/<name>/SKILL.md` 或项目 `.nini/skills/<name>/SKILL.md` 即可；不迁移不报错，只是不出现。
+- `SKILL.md` frontmatter：`name` / `description` / `triggers` / 可选 `permission: allow|ask|deny`（缺省 `ask`；
+  非法值按安全缺省 `ask` 并记 WARNING）。损坏文件（非 UTF-8 / 读不了）跳过，不 500。
+- `GET /api/skills` → `{items:[{name,description,source,path,triggers,stale,permission}],count,generated_at}`；
+  `?q=` 过滤；旧字段全部保留，`permission` 是新增字段（旧客户端可忽略）。
+- **常驻索引**（≤300 tokens，按 `tokens_est_hi` 计）：每轮把可见技能的
+  `name [source/permission]: description (triggers: …)` 放进 system prompt；超限按**最近使用（LRU）**
+  裁剪（最近通过 `skill` 工具加载或 `@skill:` 引用过的优先保留，冷启动按名字顺序稳定打底），
+  输出顺序始终按名字排序；被裁掉的条目用 `[已裁剪] N 个：…` 说明。
+- **`skill` 工具**（参数 `name`，schema ≤400 字符）：按需加载正文，单条正文上限 **4KB**（超出截断；
   注记给出原始大小、`SKILL.md` 绝对路径、**截断处的 0-based 行号**（可直接作 `read` 的 `offset` 续读），
-  以及尚未注入的 `##` 章节名 @行号（超过 8 个时末条写作「…另有 N 个」——只写一个 `…` 会被
-  读成「没有更多章节」，正好是这张地图要避免的死胡同）—— 绝大多数 skill 都超 4KB
-  （最长 81KB，只注入 5%），「去读剩下 76KB」没有地图就不是模型能执行的指令），
-  回合结束即丢弃（不落库、不重放）。未知 skill → `400 {"code":"skill_not_found"}`，在写入消息之前失败。
-  `dir` 是 skill 的基础目录：`SKILL.md` 正文大量用 `scripts/…`、`bin/…`、`$SKILL/…` 引用自带文件，
-  而这些目录在 `NINI_HOME` 下、不在 workspace 里，不给绝对目录模型就跑不了这套流程。
-  远端（`remote:`）skill 被物化成 `bodies/<name>.md`，没有同级文件，因此**不带** `dir`。
-- 本回合展开的本地 skill 目录**只读放行**（契约 §21.1）：`read`/`grep`/`glob` 落在
-  `<dir>` 之内不再走 `external_path` 审批。因为那条审批在无人值守会话（子代理）里没有应答者
-  （`no_approval_channel`），「按 skill 说的去读自带脚本」恰好成了唯一读不到的东西。
-  写入侧不变：`write`/`edit`/`bash` 照常审批——能读绝不等于能改；范围按路径分量判断
-  （`skills/deploy` 不覆盖 `skills/deploy-secrets`），回合结束即清除，不留给下一轮。
+  以及尚未注入的 `##` 章节名 @行号（超过 8 个时末条写作「…另有 N 个」）；本地 skill 输出带
+  `<skill name=… source=… dir=…>`，`dir` 是基础目录（正文里的 `scripts/…`、`bin/…`、`$SKILL/…`
+  都相对它解析）；远端 skill 只带 `name`/`source`，不带 `dir`）。
+  权限：`allow` 直通（无审批）、`ask` 走现有 `PermissionManager`（`tool:"skill"`，复用 session/turn scope；
+  无人值守会话立即 `no_approval_channel` 拒绝，不空等）、`deny` 返回结构化错误
+  `ToolResult{ok:false, code:"skill_denied"}`（不弹审批、不读正文）。
+- **`@skill:<name>` 是引导式**：请求进入时只校验名称/权限并注入一条短引导
+  `如需加载其正文，请调用 skill(name="<name>")`，**不注入正文**；未知 → 400 `skill_not_found`，
+  `permission: deny` → 400 `skill_denied`（都在写入消息之前失败）。正文只从 `skill` 工具进入，
+  权限没有第二条绕过路径。
+- **只读放行**（契约 §21.1）：本回合引用/加载的本地 skill 基础目录进 `readable_roots`，
+  `read`/`grep`/`glob` 落在其内不走 `external_path` 审批；`write`/`edit`/`bash` 仍照常请求授权；
+  范围按路径分量判断（`skills/deploy` 不覆盖 `skills/deploy-secrets`），随回合结束清除，不留给下一轮。
+- **事件**：`skill.index.loaded`（`names/sources/count/tokens_est/max_tokens/trimmed`）、
+  `skill.body.loaded`（`name/source/permission/bytes/tokens_est/truncated`）、
+  `skill.denied`（`name/reason/source?/permission?`）。旧客户端按未知事件忽略即可。
 
 截图（仓库内）：`apps/nini-cli/screenshots/inline-slash.png`（`/` 列表）·
 `apps/nini-cli/screenshots/inline-at.png`（文件 + Skills 分组）·

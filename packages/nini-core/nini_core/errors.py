@@ -194,6 +194,27 @@ class SkillNotFound(NiniError):
         self.name = name
 
 
+class SkillDenied(NiniError):
+    """A referenced/loaded skill is denied by its frontmatter ``permission: deny``.
+
+    The service answers ``400 {"code": "skill_denied"}``. Distinct from an
+    approval refusal at the ``skill`` tool (which returns a structured
+    ``ToolResult`` with the same code): this one fails the prompt before a turn
+    starts, exactly like :class:`SkillNotFound`.
+    """
+
+    code = "skill_denied"
+    http_status = 400
+
+    def __init__(self, name: str = "", *, reason: str = "") -> None:
+        message = f"skill denied: {name}" if name else "skill denied"
+        if reason:
+            message = f"{message} ({reason})"
+        super().__init__(message)
+        self.name = name
+        self.reason = reason
+
+
 class SkillSourceUnavailable(NiniError):
     """A remote skill source failed *and* there is no cached snapshot to fall back on.
 

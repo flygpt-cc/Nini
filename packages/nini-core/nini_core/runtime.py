@@ -86,7 +86,16 @@ from .question import (
     unanswered_answers,
 )
 from .roots import RootSet, project_id, project_row, real_path
-from .skills import Skill, expand_skills, load_skills, referenced_skills, skill_base_dirs
+from .skills import (
+    SKILL_INDEX_TOKEN_BUDGET,
+    SessionSkillState,
+    Skill,
+    build_skill_index,
+    expand_skills,
+    load_skills,
+    referenced_skills,
+    skill_base_dirs,
+)
 from .store import SessionBefore, SessionCursor, SqliteStore, Store, spawn_in_turn
 from .subagent import (
     SUBAGENT_MAX_DEPTH,
@@ -590,6 +599,7 @@ class RuntimeBase:
             uploads_dir=uploads_dir,
             on_turn_end=self._on_turn_end,
             resolve_instructions=self._resolve_instructions,
+            resolve_skills=self._resolve_skills,
         )
         self.uploads_dir = self.agent.uploads_dir
         # `/loop` phase 1: the round scheduler on top of ordinary turns. It owns
@@ -630,6 +640,18 @@ class RuntimeBase:
         # Skills are read lazily (first prompt / first /api/skills call): a
         # runtime constructed in a test never pays for scanning the user's home.
         self._skills: list[Skill] | None = list(skills) if skills is not None else None
+        # True only when `_skills` came from our own disk scan. `False` with
+        # `_skills` set means the caller (tests, an embedding) pinned an
+        # explicit list — session turns then use exactly that list instead of
+        # rescanning, while `True` lets each session resolve its own project
+        # skills for its cwd (T1287).
+        self._skills_auto = False
+        # LRU ledger of recently used/referenced skill names (most recent
+        # first), used to trim the ≤300-token index deterministically.
+        self._skill_recent: list[str] = []
+        # Last published index signature per session so `skill.index.loaded`
+        # fires when the index is (re)built or actually changes.
+        self._skill_index_sig: dict[str, tuple[Any, ...]] = {}
         # Where `<home>/skills` lives for the lazy scan. The daemon passes its
         # own settings.home so `@skill:` expansion and `GET /api/skills` always
         # read the same directory (even with `--home`).
@@ -2380,11 +2402,121 @@ class RuntimeBase:
     # -- skills ------------------------------------------------------------
     @property
     def skills(self) -> list[Skill]:
-        """Installed skills (lazy scan of ``<home>/skills`` + opencode source)."""
+        """Installed skills (lazy scan of project + ``<home>/skills`` + remote)."""
 
         if self._skills is None:
-            self._skills = load_skills(home=self.skills_home)
+            self._skills = load_skills(home=self.skills_home, project_root=self.workspace)
+            self._skills_auto = True
         return self._skills
+
+    # -- per-session skill resolution (T1287) --------------------------------
+    def _remote_entries(self) -> list[Skill]:
+        return [skill for skill in (self._skills or ()) if skill.path.startswith("remote:")]
+
+    def _project_root_for_cwd(self, cwd: str | None) -> Path:
+        """The project root a session ``cwd`` belongs to (workspace fallback)."""
+
+        if cwd:
+            root_set = self.root_set()
+            try:
+                resolved = root_set.resolve(cwd)
+            except Exception:  # noqa: BLE001 - RootNotAllowed -> workspace fallback
+                return self.workspace
+            return root_set.root_for(resolved)
+        return self.workspace
+
+    def _session_skill_list(self, cwd: str | None) -> list[Skill]:
+        """Skills visible to one session (project skills isolated by cwd).
+
+        An explicit ``skills=`` list passed to the constructor (or pinned by a
+        test) is returned verbatim. Otherwise the project root comes from the
+        session cwd, so two sessions in different projects never see each
+        other's ``.nini/skills`` and a ``PATCH cwd`` takes effect next turn.
+        """
+
+        if self._skills is not None and not self._skills_auto:
+            return list(self._skills)
+        remote = self._remote_entries() if self._skills_auto else []
+        return load_skills(
+            home=self.skills_home,
+            project_root=self._project_root_for_cwd(cwd),
+            remote=remote,
+        )
+
+    def _record_skill_use(self, name: str) -> None:
+        if not name:
+            return
+        if name in self._skill_recent:
+            self._skill_recent.remove(name)
+        self._skill_recent.insert(0, name)
+        del self._skill_recent[50:]
+
+    async def _localize_skill(self, skill: Skill) -> Skill:
+        """Materialize one remote skill's body into its cache file."""
+
+        if not skill.path.startswith("remote:"):
+            return skill
+        source = self._remote_source(skill.source)
+        if source is None:
+            raise SkillNotFound(f"skill {skill.name!r} has no live source")
+        try:
+            path, stale = await source.ensure_body(skill.name)
+        except SkillSourceUnavailable as exc:
+            # A source bug (not a transport error) must still surface: only
+            # "this skill cannot be fetched" becomes a 400 by name.
+            raise SkillNotFound(
+                f"skill {skill.name!r} is unavailable from {skill.source}: {exc}"
+            ) from None
+        return replace(skill, path=str(path), stale=stale)
+
+    async def _resolve_skills(
+        self, session: dict[str, Any] | None, session_id: str
+    ) -> SessionSkillState:
+        """Resolve one turn's skill catalogue + ≤300-token index.
+
+        Called by the agent once per turn (like AGENTS.md instructions): cwd
+        changes and SKILL.md edits are picked up on the next turn, sessions in
+        different projects are isolated, and the prompt stays byte-stable inside
+        a turn. Publishes ``skill.index.loaded`` when the index is built/changed.
+        """
+
+        raw_cwd = (session or {}).get("cwd") if session is not None else None
+        cwd = raw_cwd if isinstance(raw_cwd, str) else None
+        skills = self._session_skill_list(cwd)
+        index = build_skill_index(skills, recent=self._skill_recent)
+        state = SessionSkillState(
+            skills=tuple(skills),
+            index_text=index.text,
+            index_tokens=index.tokens_est,
+            localize=self._localize_skill,
+            record_use=self._record_skill_use,
+        )
+        if skills:
+            signature = (tuple(skill.name for skill in skills), index.text)
+            if self._skill_index_sig.get(session_id) != signature:
+                self._skill_index_sig[session_id] = signature
+                try:
+                    await self.bus.publish(
+                        "skill.index.loaded",
+                        session_id,
+                        {
+                            "names": list(index.included),
+                            "sources": sorted({skill.source for skill in skills}),
+                            "count": len(skills),
+                            "tokens_est": index.tokens_est,
+                            "max_tokens": SKILL_INDEX_TOKEN_BUDGET,
+                            "trimmed": list(index.trimmed),
+                        },
+                    )
+                except Exception:  # noqa: BLE001 - telemetry must not fail a turn
+                    log.debug(
+                        "could not publish skill.index.loaded for %s",
+                        session_id,
+                        exc_info=True,
+                    )
+        else:
+            self._skill_index_sig.pop(session_id, None)
+        return state
 
     def reload_skills(self) -> list[Skill]:
         """Re-scan the local sources, keeping the remotes last fetched.
@@ -2395,8 +2527,12 @@ class RuntimeBase:
         Use :meth:`refresh_skills` to re-fetch a remote.
         """
 
-        remote = [skill for skill in (self._skills or ()) if skill.path.startswith("remote:")]
-        self._skills = load_skills(home=self.skills_home, remote=remote)
+        remote = self._remote_entries()
+        self._skills = load_skills(
+            home=self.skills_home, project_root=self.workspace, remote=remote
+        )
+        self._skills_auto = True
+        self._skill_index_sig.clear()
         return self._skills
 
     @property
@@ -2427,7 +2563,11 @@ class RuntimeBase:
 
             sources = [s for s in self.skill_sources if isinstance(s, HttpSkillSource)]
             remote, failed = await collect(sources, force=force)
-        self._skills = load_skills(home=self.skills_home, remote=remote)
+        self._skills = load_skills(
+            home=self.skills_home, project_root=self.workspace, remote=remote
+        )
+        self._skills_auto = True
+        self._skill_index_sig.clear()
         self._skills_stale = any(skill.stale for skill in remote)
         self._skills_failed = failed
         return self._skills
@@ -2454,21 +2594,7 @@ class RuntimeBase:
 
         resolved: list[Skill] = []
         for skill in skills:
-            if not skill.path.startswith("remote:"):
-                resolved.append(skill)
-                continue
-            source = self._remote_source(skill.source)
-            if source is None:
-                raise SkillNotFound(f"skill {skill.name!r} has no live source")
-            try:
-                path, stale = await source.ensure_body(skill.name)
-            except SkillSourceUnavailable as exc:
-                # A source bug (not a transport error) must still surface: only
-                # "this skill cannot be fetched" becomes a 400 by name.
-                raise SkillNotFound(
-                    f"skill {skill.name!r} is unavailable from {skill.source}: {exc}"
-                ) from None
-            resolved.append(replace(skill, path=str(path), stale=stale))
+            resolved.append(await self._localize_skill(skill))
         return resolved
 
     # -- loop mode (phase 1) -----------------------------------------------
@@ -2609,24 +2735,25 @@ class RuntimeBase:
         # system append (never stored, never replayed). An unknown name fails
         # the request with 400 skill_not_found *before* anything is persisted.
         skill_append = None
-        # Base dirs of the skills expanded this turn. Collected with the append
-        # because the *same* names drive both: the text names each `dir="…"` and
-        # the tool layer must let `read`/`grep`/`glob` reach those dirs, or the
-        # instructions the append just handed the model are unexecutable.
+        # Base dirs of the skills referenced this turn. Collected with the guide
+        # because the *same* names drive both: the tool layer must let
+        # `read`/`grep`/`glob` reach those dirs, or the instructions the guide
+        # just handed the model are unexecutable.
         skill_roots: tuple[Path, ...] = ()
         if referenced_skills(text):
-            # The scan itself is lazy: a prompt without `@skill:` never reads
-            # the skills directory at all.
-            try:
-                requested = set(referenced_skills(text))
-                # Only the skills this prompt actually mentions pay for a fetch.
-                body_ready = await self.localize_remote_skills(
-                    [skill for skill in self.skills if skill.name in requested]
-                )
-                skill_append = expand_skills(text, body_ready)
-                skill_roots = skill_base_dirs(referenced_skills(text), body_ready)
-            except SkillNotFound:
-                raise
+            # Guided @skill: (ADR-0004 §4.3, T1287): validate the name and
+            # permission now (unknown -> 400 skill_not_found, deny -> 400
+            # skill_denied) and inject only a short instruction to call the
+            # `skill` tool — the body is never injected here.
+            names = referenced_skills(text)
+            session_cwd = session_row.get("cwd")
+            session_skills = self._session_skill_list(
+                session_cwd if isinstance(session_cwd, str) else None
+            )
+            skill_append = expand_skills(text, session_skills)
+            skill_roots = skill_base_dirs(names, session_skills)
+            for name in names:
+                self._record_skill_use(name)
         key = _prompt_key(client_request_id)
         normalized_attachments = [_attachment_dict(item) for item in attachments or []]
         message_id = new_id("msg")

@@ -1,0 +1,44 @@
+{
+  "additionalProperties": true,
+  "description": "``skill.denied`` — a skill body was refused (policy/permission/unknown).",
+  "properties": {
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "permission": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Permission"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    },
+    "source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source"
+    }
+  },
+  "required": [
+    "name",
+    "reason"
+  ],
+  "title": "SkillDeniedData",
+  "type": "object"
+}

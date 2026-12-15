@@ -731,6 +731,7 @@ class Agent:
         uploads_dir: str | Path | None = None,
         on_turn_end: Any = None,
         resolve_instructions: Any = None,
+        resolve_skills: Any = None,
         steer_boundary_timeout_s: float | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
@@ -763,6 +764,11 @@ class Agent:
         # frozen for the whole turn (prefix cache + per-session cwd isolation).
         self._session_instructions: dict[str, str] = {}
         self.resolve_instructions = resolve_instructions
+        # T1287: the turn's resolved skill state (index text + catalogue for the
+        # `skill` tool). Resolved once per turn, keyed per session; a cwd change
+        # or a project SKILL.md edit is picked up on the next turn.
+        self._session_skills: dict[str, Any] = {}
+        self.resolve_skills = resolve_skills
         self.bus = bus
         self.store = store
         self.permissions = permissions
@@ -1054,6 +1060,13 @@ class Agent:
         instructions = self._session_instructions.get(session_id)
         if instructions:
             parts.append(instructions)
+        # T1287: the always-on skill index (≤300 tokens) follows the project
+        # instructions and is frozen for this turn like everything else here.
+        skill_state = self._session_skills.get(session_id)
+        if skill_state is not None:
+            skill_index = str(getattr(skill_state, "index_text", "") or "")
+            if skill_index:
+                parts.append(skill_index)
         # Stable → specific: the session's role, then the compaction summary,
         # then the turn's skill bodies, then the engine's continuation directive.
         role = self._session_system.get(session_id)
@@ -1437,6 +1450,7 @@ class Agent:
         self._turn_budgets.pop(session_id, None)
         self._session_system.pop(session_id, None)
         self._session_instructions.pop(session_id, None)
+        self._session_skills.pop(session_id, None)
         self._last_turns.pop(session_id, None)
         self._last_window_start.pop(session_id, None)
         self._state.pop(session_id, None)
@@ -2043,6 +2057,7 @@ class Agent:
         self._turn_system.clear()
         self._turn_readable.clear()
         self._turn_directive.clear()
+        self._session_skills.clear()
         self._turn_ctx.clear()
         self._pending_user_message.clear()
         self._pending_enqueued_at.clear()
@@ -2105,6 +2120,18 @@ class Agent:
                 )
                 resolved = ""
             self._session_instructions[session_id] = str(resolved or "")
+        # T1287: resolve this turn's skill catalogue + index once (per session /
+        # cwd). A loader failure must never stop the turn.
+        if self.resolve_skills is not None:
+            try:
+                skill_state = await self.resolve_skills(session, session_id)
+            except Exception:  # noqa: BLE001 - skills are optional, never fatal
+                log.warning("could not resolve skills for %s", session_id, exc_info=True)
+                skill_state = None
+            if skill_state is not None:
+                self._session_skills[session_id] = skill_state
+            else:
+                self._session_skills.pop(session_id, None)
         turn = self._begin_turn(
             session_id, stored_model=session.get("model") if session is not None else None
         )
@@ -2205,6 +2232,7 @@ class Agent:
             self._turn_system.pop(session_id, None)
             self._turn_readable.pop(session_id, None)
             self._turn_directive.pop(session_id, None)
+            self._session_skills.pop(session_id, None)
             self._scopes.pop(session_id, None)
             self._state.pop(session_id, None)
             self._turn_ctx.pop(session_id, None)
@@ -2619,6 +2647,35 @@ class Agent:
             return outcome.allowed
 
         workspace = self.session_workspace(session)
+        skill_state = self._session_skills.get(session_id)
+
+        async def _request_skill_permission(name: str, skill: Any) -> Any:
+            """Ask the ordinary permission manager for an `ask` skill body.
+
+            Reuses the same session/turn scopes and unattended denial as every
+            other approval: a headless child gets `no_approval_channel` without
+            waiting, and a guest-steered turn asks with the guest as author.
+            """
+            return await self.permissions.request(
+                session=session_id,
+                tool="skill",
+                title=f"load skill: {name}",
+                payload={
+                    "name": name,
+                    "source": getattr(skill, "source", None),
+                    "permission": getattr(skill, "permission", "ask"),
+                },
+                message_id=turn.get("message_id"),
+                turn=self._turns.get(session_id),
+                author=turn_author(turn),
+            )
+
+        async def _publish_skill_event(kind: str, data: dict[str, Any]) -> None:
+            try:
+                await self.bus.publish(kind, session_id, data)
+            except Exception:  # noqa: BLE001 - skill telemetry must never fail a tool
+                log.debug("could not publish %s for %s", kind, session_id, exc_info=True)
+
         ctx = ToolContext(
             workspace=workspace,
             bash_timeout=self.bash_timeout,
@@ -2649,6 +2706,11 @@ class Agent:
             # capabilities the tools feature-detect (`None` answers honestly).
             store=self.store,
             workstate_note=lambda kind, text: self._note_workstate(session_id, kind, text),
+            # T1287: progressive-disclosure skill loading (index in system
+            # prompt, body via the `skill` tool, permission via PermissionManager).
+            skills=skill_state,
+            request_skill_permission=_request_skill_permission,
+            publish_event=_publish_skill_event,
         )
 
         # Contract §29: one "step" is one model round; tool-only turns are what
@@ -4961,33 +5023,49 @@ class Agent:
             },
         )
 
-        outcome = self._inside_project_outcome(session_id, call, ctx)
-        if outcome is not None:
-            # Announce *why* no dialog appeared, exactly like a standing grant.
-            if self.permissions.publish is not None:
-                await self.permissions.publish(
-                    "permission.resolved",
-                    session_id,
-                    {
-                        "request_id": None,
-                        "decision": "allow",
-                        "by": "policy",
-                        "scope": "workspace",
-                        "tool": call.name,
-                    },
-                )
-        else:
-            outcome = await self.permissions.request(
-                session=session_id,
-                tool=call.name,
-                title=self._approval_title(call),
-                payload=call.arguments,
-                message_id=message_id,
-                turn=self._turns.get(session_id),
-                # T1028: the row records who caused this ask, so the rule is "the
-                # initiator decides who may settle it", not "which tool is this".
-                author=turn_author(self._turn_ctx.get(session_id)),
+        if call.name == "skill":
+            # T1287: the `skill` tool enforces the skill's own allow/ask/deny
+            # permission inside its `_run` (it knows the target name and the
+            # tool's inner ask re-uses PermissionManager with tool="skill").
+            # The generic gate must not ask a second time — or at all for
+            # allow/deny/unknown names, which the tool answers structurally.
+            outcome = PermissionOutcome(
+                request_id=None,
+                decision="allow",
+                by="policy",
+                auto=True,
+                scope="skill",
+                tool="skill",
             )
+        else:
+            outcome = self._inside_project_outcome(session_id, call, ctx)
+        if call.name != "skill":
+            if outcome is not None:
+                # Announce *why* no dialog appeared, exactly like a standing grant.
+                if self.permissions.publish is not None:
+                    await self.permissions.publish(
+                        "permission.resolved",
+                        session_id,
+                        {
+                            "request_id": None,
+                            "decision": "allow",
+                            "by": "policy",
+                            "scope": "workspace",
+                            "tool": call.name,
+                        },
+                    )
+            else:
+                outcome = await self.permissions.request(
+                    session=session_id,
+                    tool=call.name,
+                    title=self._approval_title(call),
+                    payload=call.arguments,
+                    message_id=message_id,
+                    turn=self._turns.get(session_id),
+                    # T1028: the row records who caused this ask, so the rule is
+                    # "the initiator decides who may settle it", not "which tool".
+                    author=turn_author(self._turn_ctx.get(session_id)),
+                )
         if outcome.allowed and outcome.by == "policy" and outcome.scope == LOOP_SCOPE:
             # `/loop` audit (design §3.4): every auto-approved call leaves one
             # digest, never the argv itself. Published before execution so a tool
@@ -5064,6 +5142,12 @@ class Agent:
                 if reason:
                     state["reason"] = reason
             state.setdefault("reason", EXTERNAL_PATH_DENIED)
+        if result.code == "skill_denied":
+            # T1287: a refused skill body is a refusal, not a tool failure; the
+            # structured code stays on the part for replay and for the event log.
+            status = "denied"
+            state["status"] = "denied"
+            state.setdefault("reason", "skill_denied")
         await self._finish_tool_part(
             part,
             state,
@@ -5447,6 +5531,7 @@ class Agent:
         self._state.pop(session_id, None)
         self._turn_system.pop(session_id, None)
         self._turn_readable.pop(session_id, None)
+        self._session_skills.pop(session_id, None)
         self._turn_ctx.pop(session_id, None)
         self._pending_user_message.pop(session_id, None)
         self._pending_enqueued_at.pop(session_id, None)

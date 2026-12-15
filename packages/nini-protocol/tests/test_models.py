@@ -80,6 +80,9 @@ from nini_protocol import (
     SessionStatus,
     SessionSubagentsData,
     SessionUpdatedData,
+    SkillBodyLoadedData,
+    SkillDeniedData,
+    SkillIndexLoadedData,
     SubagentInfo,
     SubagentSummary,
     ToolCallData,
@@ -133,6 +136,9 @@ def test_event_catalogue_covers_every_contract_type() -> None:
         "console.call.finished",
         "context.compacted",
         "context.compact_skipped",
+        "skill.index.loaded",
+        "skill.body.loaded",
+        "skill.denied",
         "error",
         "resync.required",
     }
@@ -813,6 +819,25 @@ def _samples() -> dict[str, BaseModel]:
         ),
         "ContextCompactSkippedData": ContextCompactSkippedData(
             session="ses_1", reason="too_small", detail="2 units", mode="auto"
+        ),
+        "SkillIndexLoadedData": SkillIndexLoadedData(
+            names=["demo"],
+            sources=["nini"],
+            count=1,
+            tokens_est=12.5,
+            max_tokens=300,
+            trimmed=[],
+        ),
+        "SkillBodyLoadedData": SkillBodyLoadedData(
+            name="demo",
+            source="nini",
+            permission="ask",
+            bytes=64,
+            tokens_est=16.0,
+            truncated=False,
+        ),
+        "SkillDeniedData": SkillDeniedData(
+            name="demo", reason="policy", source="nini", permission="deny"
         ),
         "ErrorData": ErrorData(code="e", message="m"),
         "ResyncRequiredData": ResyncRequiredData(since=1, latest=2),

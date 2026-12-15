@@ -1,0 +1,40 @@
+{
+  "additionalProperties": true,
+  "description": "``skill.body.loaded`` — the `skill` tool loaded one capped body.",
+  "properties": {
+    "bytes": {
+      "default": 0,
+      "title": "Bytes",
+      "type": "integer"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "permission": {
+      "default": "ask",
+      "title": "Permission",
+      "type": "string"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "tokens_est": {
+      "default": 0.0,
+      "title": "Tokens Est",
+      "type": "number"
+    },
+    "truncated": {
+      "default": false,
+      "title": "Truncated",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name",
+    "source"
+  ],
+  "title": "SkillBodyLoadedData",
+  "type": "object"
+}
