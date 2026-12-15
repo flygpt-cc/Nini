@@ -37,6 +37,19 @@
  *           "cannot run in CI" would be a lie for all 43. The tier stays
  *           declared so that the next such script has somewhere honest to go —
  *           and it must then also name its替代监控 in the note.
+ *
+ *           **CDP touch is NOT real touch (T1152).** `e2e-touch-targets`,
+ *           `e2e-drawer` and the narrow legs of `e2e-upload` flip touch with
+ *           CDP (`Emulation.setTouchEmulationEnabled` + `mobile:true`); that
+ *           flips `(hover: none)` / `(pointer: coarse)` and the 44px hit-test
+ *           geometry, but it is a headless desktop Chromium. It cannot cover a
+ *           real finger (pointercancel / touch slop / palm rejection), haptics,
+ *           the soft keyboard / visualViewport resize, real safe-area insets,
+ *           iOS/Android WebView quirks, or the actual device's rendering. So
+ *           the honest answer to "how much of touch behaviour is covered?" is:
+ *           **CSS modality + DOM geometry only; real-device touch coverage is
+ *           0** — the `manual` tier is empty, and `docs/DEV-GATE.md`
+ *           (`## Real-device coverage (T1152)`) records the same statement.
  *   flaky   green most of the time, red often enough to poison a gate (measured
  *           rate + the assertion that flips are in the note). NOT in CI: a job
  *           that goes red 1 run in 9 teaches people to re-run it, and after that
@@ -187,9 +200,11 @@ const MAIN = [
 ];
 
 /**
- * manual — nothing today (see the header). Kept declared so the next script
- * that needs a real desktop/device has a home; an entry here MUST name its
- * 替代监控 in the comment.
+ * manual — nothing today (see the header), and that is a coverage statement:
+ * the touch legs run through CDP emulation, so **real-device touch coverage is
+ * 0** (T1152 — CDP 触控 ≠ 真机触控; `docs/DEV-GATE.md` records the full list).
+ * Kept declared so the next script that needs a real desktop/device has a home;
+ * an entry here MUST name its 替代监控 in the comment.
  */
 const MANUAL = [];
 

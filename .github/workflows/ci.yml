@@ -38,6 +38,12 @@
 #     drive headless Chrome against a fake or a loopback service, so it would be
 #     a lie to say any of them "cannot run in CI". A new entry there must name
 #     its替代监控 in the same comment.
+#     **CDP touch is not real touch (T1152):** the touch / 44px / 390px legs use
+#     `Emulation.setTouchEmulationEnabled` on a headless desktop Chromium. That
+#     flips the `(hover: none)` / `(pointer: coarse)` queries and DOM geometry,
+#     but it cannot cover real fingers, haptics, the soft keyboard / viewport
+#     resize, real safe-area insets or iOS/Android WebView behaviour — real
+#     device touch coverage is **0** (see `docs/DEV-GATE.md`).
 #   * `flaky` — green most of the time, red often enough to poison the gate
 #     (measured rate + flipping assertion in the note). Excluded for the same
 #     reason as `red`: a job that goes red 1 run in 9 stops being a gate and
