@@ -346,7 +346,7 @@ def message_author(state: Any, actor: dict[str, Any] | None) -> dict[str, Any]:
     The digest itself (`actor.code_id`) never leaves this function: it is a
     credential and a strategy key, not a name.
     """
-    if not gp.is_guest(actor):
+    if gp.is_host_access(actor):
         return {"kind": "host"}
     code_id = (actor or {}).get("code_id")
     pairing = getattr(getattr(state, "relay", None), "pairing", None)
@@ -365,7 +365,7 @@ def _actor_can(request: Request, capability: str) -> bool:
     itself is denied.
     """
     actor = _actor_of(request)
-    if not gp.is_guest(actor):
+    if gp.is_host_access(actor):
         return True
     policy = getattr(request.app.state, "guest_policy", None)
     if policy is None:
@@ -425,7 +425,7 @@ def _effective_policy(request: Request, daemon_capabilities: list[str]) -> dict[
     """
     served = set(daemon_capabilities)
     actor = _actor_of(request)
-    if not gp.is_guest(actor):
+    if gp.is_host_access(actor):
         capabilities = [
             cap
             for cap in gp.CAPABILITIES
@@ -2698,9 +2698,11 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
             project_marker=project_marker,
             # T803: stamp the pairer that created it (None for the host). This is
             # what makes "my session" a stored fact instead of a guess.
-            owner_code_id=_actor_of(request).get("code_id")
-            if gp.is_guest(_actor_of(request))
-            else None,
+            owner_code_id=(
+                _actor_of(request).get("code_id")
+                if gp.is_guest(_actor_of(request)) and not gp.is_host_access(_actor_of(request))
+                else None
+            ),
         )
     except Exception as exc:  # noqa: BLE001 - map known model codes, re-raise the rest
         code = str(getattr(exc, "code", "") or "")
@@ -3700,7 +3702,7 @@ async def list_permissions(
             rid = row.get("id")
             if not isinstance(rid, str) or not rid:
                 continue
-            if gp.is_guest(actor):
+            if gp.is_guest(actor) and not gp.is_host_access(actor):
                 # Same caller-identity filter as the host-only queue: a visitor
                 # sees the requests its own turn opened, never another's.
                 if not _pending_row_owned_by_guest(row, scope.guest_identity()):
@@ -3721,7 +3723,7 @@ async def get_permission(request: Request, request_id: str) -> dict[str, Any]:
     (core's `permissions` table / adapter / stub). `payload` is deliberately
     omitted: it can carry command text, file contents or diff bodies.
     """
-    if gp.is_guest(_actor_of(request)):
+    if not gp.is_host_access(_actor_of(request)):
         raise ApiError(
             403,
             "guest_forbidden",
@@ -3829,7 +3831,7 @@ async def resolve_permission(
         # T804 rule ①-2: only the machine owner settles a host-only request. The
         # rpc gate refuses a guest before the route runs; this is the second
         # lock (a direct HTTP caller with a guest actor, or a future transport).
-        if gp.is_guest(_actor_of(request)):
+        if not gp.is_host_access(_actor_of(request)):
             raise ApiError(
                 403,
                 "host_only_approval",
@@ -3859,7 +3861,7 @@ async def resolve_permission(
     # future-transport answer, and it asks the same one question — who initiated
     # the turn — instead of "which capability is this". Only a guest pays for the
     # ledger read: the host is never gated by it.
-    if gp.is_guest(_actor_of(request)):
+    if gp.is_guest(_actor_of(request)) and not gp.is_host_access(_actor_of(request)):
         initiated = await host_only_for_request(request.app.state, request_id)
         if initiated is not None:
             tool, author = initiated
@@ -4338,7 +4340,7 @@ MEDIA_TOKEN_REASONS = {
 def _media_subject(request: Request) -> str:
     """Who the grant was issued to (audit only; never used for authorization)."""
     actor = _actor_of(request)
-    if gp.is_guest(actor):
+    if not gp.is_host_access(actor):
         code_id = (actor or {}).get("code_id")
         return f"guest:{code_id or 'unknown'}"
     return "host"
@@ -4711,6 +4713,11 @@ class PairIn(BaseModel):
     # super admin can reach this route (`_pairing_admin_gate`), and the code's
     # new guest user row is created with `role == "admin"`.
     admin: bool = False
+    # T1303: `nini pair --host` asks for a host-level pairing code. Only the
+    # real local host (not a guest actor, not even an admin guest) may request
+    # it; the new user row gets `role == "host"` (host-equivalent except the
+    # local-only `/api/policy/**` and `/api/guest/**` management APIs).
+    host: bool = False
 
 
 @router.post("/relay/pair")
@@ -4722,10 +4729,35 @@ async def relay_pair(request: Request, body: PairIn | None = None) -> dict[str, 
     the same digest, and no log line or event carries the code.
     """
     payload = body or PairIn()
+    if payload.admin and payload.host:
+        raise ApiError(
+            422,
+            "bad_request",
+            "admin and host cannot both be true",
+        )
+    if payload.host and gp.is_guest(_actor_of(request)):
+        resolved = gp.resolve_actor(request.app.state, _actor_of(request))
+        gp.record_denial(
+            request.app.state,
+            resolved,
+            None,
+            gp.DENY,
+            method=request.method,
+            path=request.url.path,
+        )
+        raise ApiError(
+            403,
+            "guest_forbidden",
+            "only the machine host may mint a host-level pairing code",
+            extra={"capability": None, "reason": "host_only"},
+        )
     relay = request.app.state.relay
     try:
         return await relay.request_pair(
-            ttl=payload.ttl, single_use=payload.single_use, admin=payload.admin
+            ttl=payload.ttl,
+            single_use=payload.single_use,
+            admin=payload.admin,
+            host=payload.host,
         )
     except RelayOffline as exc:
         raise ApiError(503, "relay_offline", str(exc)) from None

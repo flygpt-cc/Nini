@@ -1160,6 +1160,29 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "旧版 /api/pair 不支持超管配对码，无法回退——请升级 nini-service",
         "the legacy /api/pair cannot mint a super-admin code — upgrade nini-service",
     ),
+    "cli.pair.hostBadge": (
+        "主机级配对码（host）：{code}",
+        "host-level pairing code (host): {code}",
+    ),
+    "cli.pair.hostHint": (
+        "  此码配对后拥有等同主机的权限（项目/会话/Agent 全部可见可用，"
+        "本机专属的 /api/policy 与 /api/guest 除外）",
+        "  this code pairs a host-level guest (host abilities everywhere; "
+        "local-only /api/policy and /api/guest stay host-only)",
+    ),
+    "cli.pair.hostUnsupported": (
+        "服务端不支持主机级配对码（响应未标明 host 角色）——请升级 nini-service",
+        "this service cannot mint a host-level code (no host role in the response) "
+        "— upgrade nini-service",
+    ),
+    "cli.pair.hostLegacyUnsupported": (
+        "旧版 /api/pair 不支持主机级配对码，无法回退——请升级 nini-service",
+        "the legacy /api/pair cannot mint a host-level code — upgrade nini-service",
+    ),
+    "cli.pair.hostAdminConflict": (
+        "--host 与 --admin 不能同时使用",
+        "--host and --admin cannot be combined",
+    ),
     "cli.pair.expiresIn": ("  {n}s 内有效", "  expires in {n}s"),
     "cli.pair.expiresAt": ("  到期时间 {when}", "  expires at {when}"),
     "cli.pair.enterHint": (

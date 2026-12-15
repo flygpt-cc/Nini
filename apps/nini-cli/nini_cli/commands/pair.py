@@ -42,11 +42,21 @@ def pair(
         bool,
         typer.Option("--admin", help="Mint a super-admin pairing code (requires a super admin)."),
     ] = False,
+    host: Annotated[
+        bool,
+        typer.Option(
+            "--host",
+            help="Mint a host-level pairing code (host-equivalent except local-only APIs).",
+        ),
+    ] = False,
 ) -> None:
     """Generate a pairing code through the service's relay (v1.2)."""
+    if admin and host:
+        ui.error(t("cli.pair.hostAdminConflict"))
+        raise typer.Exit(2)
     cfg = load_cli_config()
     ensure_service_or_exit("nini pair", no_auto_start=no_auto_start, config=cfg)
-    raise typer.Exit(asyncio.run(_pair(cfg, _relay_for(cfg, relay), admin=admin)))
+    raise typer.Exit(asyncio.run(_pair(cfg, _relay_for(cfg, relay), admin=admin, host=host)))
 
 
 def _relay_for(cfg: Config, explicit: str | None) -> str | None:
@@ -56,9 +66,12 @@ def _relay_for(cfg: Config, explicit: str | None) -> str | None:
     return cfg.effective_relay_url
 
 
-async def _pair(cfg: Config, relay_url: str | None, *, admin: bool = False) -> int:
+async def _pair(
+    cfg: Config, relay_url: str | None, *, admin: bool = False, host: bool = False
+) -> int:
+    body: dict[str, Any] = {"host": True} if host else ({"admin": True} if admin else {})
     try:
-        response = await _post(cfg, "/api/relay/pair", json={"admin": True} if admin else {})
+        response = await _post(cfg, "/api/relay/pair", json=body)
     except httpx.HTTPError as exc:
         ui.unreachable(cfg.service_url, exc)
         ui.hint(start_hint())
@@ -67,6 +80,9 @@ async def _pair(cfg: Config, relay_url: str | None, *, admin: bool = False) -> i
     if response.status_code == 200:
         payload = relay_api.json_body(response)
         if payload and payload.get("code"):
+            if host and payload.get("role") != "host":
+                ui.error(t("cli.pair.hostUnsupported"))
+                return 1
             if admin and payload.get("role") != "admin":
                 ui.error(t("cli.pair.adminUnsupported"))
                 return 1
@@ -76,11 +92,12 @@ async def _pair(cfg: Config, relay_url: str | None, *, admin: bool = False) -> i
                 relay_url=payload.get("relay_url"),
                 machine=payload.get("machine_id"),
                 admin=admin,
+                host=host,
             )
-        return await _legacy_pair(cfg, relay_url, admin=admin)
+        return await _legacy_pair(cfg, relay_url, admin=admin, host=host)
 
     if relay_api.is_missing(response):
-        return await _legacy_pair(cfg, relay_url, admin=admin)
+        return await _legacy_pair(cfg, relay_url, admin=admin, host=host)
 
     if response.status_code == 503 and relay_api.error_code(response) == "relay_offline":
         ui.error(f"{t('error.relayOffline.title')} — {t('error.relayOffline.body')}")
@@ -95,8 +112,15 @@ async def _pair(cfg: Config, relay_url: str | None, *, admin: bool = False) -> i
     return 1
 
 
-async def _legacy_pair(cfg: Config, relay_url: str | None, *, admin: bool = False) -> int:
+async def _legacy_pair(
+    cfg: Config, relay_url: str | None, *, admin: bool = False, host: bool = False
+) -> int:
     """v1 ``POST /api/pair`` — needs the relay URL from the client side."""
+    if host:
+        # The legacy route has no `host` field; never hand back a non-host code
+        # as if it were a host-level one.
+        ui.error(t("cli.pair.hostLegacyUnsupported"))
+        return 2
     if admin:
         # The legacy route has no `admin` field; never hand back a member code
         # as if it were a super-admin one.
@@ -145,11 +169,22 @@ async def _post(cfg: Config, path: str, json: dict[str, Any]) -> httpx.Response:
 
 
 def _print_code(
-    *, code: str, expires: Any, relay_url: str | None, machine: str | None, admin: bool = False
+    *,
+    code: str,
+    expires: Any,
+    relay_url: str | None,
+    machine: str | None,
+    admin: bool = False,
+    host: bool = False,
 ) -> int:
-    ui.ok(t("cli.pair.adminBadge", code=code) if admin else t("cli.pair.code", code=code))
-    if admin:
+    if host:
+        ui.ok(t("cli.pair.hostBadge", code=code))
+        ui.line(t("cli.pair.hostHint"), style="dim")
+    elif admin:
+        ui.ok(t("cli.pair.adminBadge", code=code))
         ui.line(t("cli.pair.adminHint"), style="dim")
+    else:
+        ui.ok(t("cli.pair.code", code=code))
     if isinstance(expires, (int, float)):
         ui.line(t("cli.pair.expiresIn", n=int(expires)), style="dim")
     elif isinstance(expires, str) and expires:

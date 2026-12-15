@@ -19,7 +19,9 @@ truth for **what a guest may do**:
   readable by the host only (`GET /api/policy/guest/denied`).
 * `is_super_admin` / `resolve_actor` — the **only** implementation of "is this
   caller a super admin": the machine owner always is, and a paired visitor is
-  one only when the user that holds their code carries `role == "admin"`.
+  one when the user that holds their code carries `role == "admin"` (or the
+  T1303 host-level `role == "host"`, which `is_host_access` treats as host
+  equivalent everywhere except the local-only policy/roster APIs).
 * `ADMIN_ONLY_RULES` / `is_admin_only` — the second, *role*-based gate (T799
   §49): `/api/relay/pair*` and `rotate-key` are admitted by `is_super_admin`
   alone, not by a capability bit. T1301 extends the same gate to restart,
@@ -67,8 +69,9 @@ UPGRADE_MIGRATION_REF = "T1218_agents_tools"
 UPGRADE_MIGRATION_MARKER_CAPABILITY = "done"
 UPGRADE_MIGRATION_SOURCE_BITS = ("agents.select", "sessions.create")
 
-#: The two guest roles (§43.9.6). `host` is not a stored role — it is what the
-#: machine owner is by definition, and `is_super_admin` answers it without a row.
+#: Roster-assignable guest roles (§43.9.6). `host` is what the machine owner is
+#: by definition and is also a stored role since T1303 (`nini pair --host`
+#: mints it; the roster role PATCH cannot assign it).
 ROLE_HOST = "host"
 ROLE_MEMBER = "member"
 ROLE_ADMIN = "admin"
@@ -532,20 +535,36 @@ def is_guest(actor: dict[str, Any] | None) -> bool:
     return bool(actor) and actor.get("kind") == "guest"
 
 
+def is_host_access(actor: dict[str, Any] | None) -> bool:
+    """T1303: may this actor act with **host-level** abilities?
+
+    True for the machine owner (anything that is not a guest) and for a guest
+    whose user row carries `role == "host"` (minted only by `nini pair --host`
+    from a real host). A host-level guest is host-equivalent for every runtime
+    ability, session/event scope, approval and quota rule; the two host-only
+    management APIs (`/api/policy/**`, `/api/guest/**`) keep their own
+    `is_guest` refusal and never widen.
+    """
+    if not is_guest(actor):
+        return True
+    return str((actor or {}).get("role") or "") == ROLE_HOST
+
+
 # ---------------------------------------------------------------------- roles
 def is_super_admin(actor: dict[str, Any] | None) -> bool:
     """The **only** implementation of "may this caller act as a super admin".
 
     The machine owner (anything that is not a guest — a real `/ws` peer, a
     REST call, `actor = None`) is always a super admin: they hold the token and
-    the files. A paired visitor is one only when the user that holds their
-    pairing code carries `role == "admin"`, which `resolve_actor` put on the
-    actor dict from `guest_users.role`.
+    the files. A paired visitor is one when the user that holds their pairing
+    code carries `role == "admin"` **or** `role == "host"` (T1303: a host-level
+    guest is host-equivalent), which `resolve_actor` put on the actor dict from
+    `guest_users.role`.
 
     A raw actor without a resolved role is a **member**: fail closed, never
     "unknown therefore trusted".
     """
-    if not is_guest(actor):
+    if is_host_access(actor):
         return True
     return str((actor or {}).get("role") or "") == ROLE_ADMIN
 
@@ -568,7 +587,9 @@ def resolve_actor(state: Any, actor: dict[str, Any] | None) -> dict[str, Any]:
     if pairing is not None and code_id:
         with contextlib.suppress(Exception):
             role = str(pairing.role_for_code(code_id) or ROLE_MEMBER)
-    resolved["role"] = ROLE_ADMIN if role == ROLE_ADMIN else ROLE_MEMBER
+    # T1303: `host` is a stored role too (minted only by `nini pair --host`).
+    # Preserve it; every other stored value collapses to member (fail closed).
+    resolved["role"] = role if role in (ROLE_ADMIN, ROLE_HOST) else ROLE_MEMBER
     return resolved
 
 
@@ -577,8 +598,17 @@ def actor_role(actor: dict[str, Any] | None) -> str:
 
     Never resolves anybody else's role: the answer is derived from the actor
     this request already carries.
+
+    T1303: a host-**level** guest (`role == "host"`) answers `"admin"`, not
+    `"host"`. Clients use `actor_role == "host"` to mean "the local machine
+    owner", which is the only caller that may open the local-only
+    `/api/policy` and `/api/guest` management APIs; a paired host-level guest
+    must not be shown that UI. `"admin"` is already accepted by the clients'
+    `isSuperAdminRole`, while runtime abilities come from `effective`.
     """
     role = (actor or {}).get("role")
+    if is_guest(actor) and role == ROLE_HOST:
+        return ROLE_ADMIN
     if isinstance(role, str) and role in (*ROLES, ROLE_HOST):
         return role
     return ROLE_MEMBER if is_guest(actor) else ROLE_HOST
@@ -1203,6 +1233,7 @@ __all__ = [
     "default_states",
     "engine_of",
     "is_guest",
+    "is_host_access",
     "is_super_admin",
     "policy_path",
     "record_denial",

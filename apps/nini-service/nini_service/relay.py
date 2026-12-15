@@ -51,6 +51,7 @@ from nini_service.e2e import E2EFailed, server_handshake
 from nini_service.pairing import display_pairing_code, generate_pairing_code, pairing_code_hash
 from nini_service.pairing_store import (
     ROLE_ADMIN,
+    ROLE_HOST,
     ROLE_MEMBER,
     PairingEntry,
     PairingStore,
@@ -896,7 +897,12 @@ class RelayClient:
 
     # -- pairing ------------------------------------------------------
     async def request_pair(
-        self, ttl: float | None = None, *, single_use: bool = False, admin: bool = False
+        self,
+        ttl: float | None = None,
+        *,
+        single_use: bool = False,
+        admin: bool = False,
+        host: bool = False,
     ) -> dict[str, Any]:
         """Mint a pairing code locally, register its hash with the relay (§16).
 
@@ -906,9 +912,19 @@ class RelayClient:
 
         T1299: `admin=True` creates the code's new guest user with
         `role == "admin"` (the caller, `POST /api/relay/pair`, is already
-        gated on `is_super_admin`). The response carries the effective `role`.
+        gated on `is_super_admin`). T1303: `host=True` creates `role == "host"`
+        (host-level guest, minted only by a real host). The response carries
+        the effective `role`; a collision that would not land on the requested
+        role is refused instead of answered with a downgraded code.
         """
-        role = ROLE_ADMIN if admin else ROLE_MEMBER
+        if admin and host:
+            raise RelayError("admin and host cannot both be requested")
+        if host:
+            role = ROLE_HOST
+        elif admin:
+            role = ROLE_ADMIN
+        else:
+            role = ROLE_MEMBER
         base = self.config.http_base
         if not self.enabled or base is None:
             raise RelayOffline("relay is not configured")
@@ -960,13 +976,14 @@ class RelayClient:
         """The role the minted code actually carries; refuse a silent downgrade.
 
         `PairingStore.add` never promotes an existing user when a colliding code
-        is re-added (T1299), so an `admin=True` request that landed on an
-        existing member code must fail instead of answering a member code as if
-        it were a super-admin one.
+        is re-added (T1299), so an `admin=True` / `host=True` request that
+        landed on an existing user of another role must fail instead of
+        answering with a downgraded (or different) code. The requested role
+        must match the actual role **exactly** for both privileged roles.
         """
         actual = self.pairing.role_for_code(entry.code_sha256)
-        if requested == ROLE_ADMIN and actual != ROLE_ADMIN:
-            raise RelayError("pairing code collides with an existing non-admin entry; retry")
+        if requested in (ROLE_ADMIN, ROLE_HOST) and actual != requested:
+            raise RelayError(f"pairing code collides with an existing {actual} entry; retry")
         return actual
 
     async def _legacy_pair(

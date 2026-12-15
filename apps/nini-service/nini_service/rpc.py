@@ -228,6 +228,13 @@ async def _guest_gate(
             return None
         gp.record_denial(state, actor, None, gp.DENY, method=method, path=path)
         return _forbidden(frame_id, None, "admin_required", code="admin_required")
+    # T1303: a host-level guest is host-equivalent after the two hard host-only
+    # prefixes above: skip capability bits, `ask` approvals and host-only
+    # approval interception. It still went through `is_admin_only` just above
+    # (and `is_super_admin` admits it), and `guest_api` / `guest_policy_api`
+    # keep their own `is_guest` refusal for the local-only management APIs.
+    if gp.is_host_access(actor):
+        return None
     # T804 rule ①-2: a host-only request is the machine owner's decision and
     # nobody else's. A guest that tries to settle one gets `403
     # host_only_approval` **before** the capability map is consulted — and the
