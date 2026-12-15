@@ -357,14 +357,14 @@ def test_the_legacy_pairing_file_migrates_once_and_is_never_rewritten(tmp_path: 
             "machine_id": "mac-test",
             "client_token_hash": None,
             "expires_at": None,
-            "id": "entry-a",
+            "id": "a" * 32,
             "label": "手机",
         },
         code_sha256(CODE_B): {
             "machine_id": "mac-test",
             "client_token_hash": "hash-b",
             "expires_at": iso_utc(now + 3600),
-            "id": "entry-b",
+            "id": "b" * 32,
             "label": "访客",
         },
     }
@@ -384,7 +384,7 @@ def test_the_legacy_pairing_file_migrates_once_and_is_never_rewritten(tmp_path: 
         assert {user.email for user in users} == {None}  # nothing is invented
         assert {(user.token_quota_in, user.token_quota_out) for user in users} == {(None, None)}
         # The stable ids in the file survive the import (message authors point at them).
-        assert {entry.id for entry in store.codes()} == {"entry-a", "entry-b"}
+        assert {entry.id for entry in store.codes()} == {"a" * 32, "b" * 32}
         assert len(store.digests()) == 2
 
         archived = sorted(home.glob("pairing.json.migrated.*"))

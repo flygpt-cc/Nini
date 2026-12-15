@@ -51,7 +51,7 @@ from nini_service.models import (
     session_wire,
 )
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
-from nini_service.pairing_store import iso_utc
+from nini_service.pairing_store import is_entry_id, iso_utc
 from nini_service.redaction import sanitize_text
 from nini_service.relay import RelayError, RelayOffline
 from nini_service.restart_api import RESTART_CAPABILITY, restart_info
@@ -3579,6 +3579,74 @@ async def list_permissions(
     return {"items": items, "total": len(items)}
 
 
+@router.get("/permissions/{request_id}")
+async def get_permission(request: Request, request_id: str) -> dict[str, Any]:
+    """T1129: one approval's state over HTTP (host only, no tool payload).
+
+    The e2e check "this ask is still pending" used to open the daemon's sqlite
+    file read-only — a storage-shape assumption whose failure looked like an
+    empty product bug. This read answers the state from the two ledgers the
+    daemon already owns: the host-only queue and the runtime permission row
+    (core's `permissions` table / adapter / stub). `payload` is deliberately
+    omitted: it can carry command text, file contents or diff bodies.
+    """
+    if gp.is_guest(_actor_of(request)):
+        raise ApiError(
+            403,
+            "guest_forbidden",
+            "only the host may read an approval",
+            extra={"capability": "sessions.read", "reason": "host_only"},
+        )
+    approvals = getattr(request.app.state, "approvals", None)
+    if approvals is not None:
+        await approvals.expire_due()
+        host_row = approvals.lookup(request_id)
+        if host_row is not None:
+            return _permission_read_view(host_row.view(), request_id, host_only=True)
+    row = await approvals_mod.permission_row(request.app.state, request_id)
+    if row is None:
+        runtime = getattr(request.app.state, "runtime", None)
+        lister = getattr(runtime, "pending_permissions", None)
+        if callable(lister):
+            for candidate in await lister() or []:
+                if isinstance(candidate, Mapping) and candidate.get("id") == request_id:
+                    row = dict(candidate)
+                    break
+    if row is None:
+        raise not_found(f"unknown permission {request_id}")
+    view = await approvals_mod.pending_permission_view(request.app.state, row)
+    return _permission_read_view(view, request_id, host_only=bool(view.get("host_only")))
+
+
+def _permission_read_view(
+    row: Mapping[str, Any], request_id: str, *, host_only: bool
+) -> dict[str, Any]:
+    """The narrow read shape of one approval — never `payload`."""
+    capability = row.get("capability") or row.get("tool")
+    out: dict[str, Any] = {
+        "id": row.get("id") or request_id,
+        "session": row.get("session"),
+        "message_id": row.get("message_id"),
+        "tool": row.get("tool") or capability,
+        "capability": capability,
+        "title": row.get("title") or "",
+        "status": row.get("status") or "pending",
+        "decision": row.get("decision"),
+        "by": row.get("by"),
+        "reason": row.get("reason"),
+        "resolved_by_source": row.get("resolved_by_source"),
+        "host_only": host_only,
+        "created_at": _wire_ts(row.get("created_at")),
+        "expires_at": _wire_ts(row.get("expires_at")),
+        "resolved_at": _wire_ts(row.get("resolved_at")),
+    }
+    if isinstance(row.get("author"), Mapping):
+        out["author"] = dict(row["author"])
+    if isinstance(row.get("requested_by"), Mapping):
+        out["requested_by"] = dict(row["requested_by"])
+    return out
+
+
 def _wire_ts(value: Any) -> str | None:
     """A ledger timestamp as the wire ISO string (``None`` stays ``None``)."""
     if value is None:
@@ -4604,7 +4672,7 @@ def _is_pairing_id(value: str) -> bool:
     shape check is also what separates "malformed" (`404`) from "well-formed but
     gone" (idempotent `200 {"revoked": false}`, §49.2).
     """
-    return len(value) == 32 and all(ch in "0123456789abcdef" for ch in value)
+    return is_entry_id(value)
 
 
 def _pairing_of(store: Any, pairing_id: str) -> Any:

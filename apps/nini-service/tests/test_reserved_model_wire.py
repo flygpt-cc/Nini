@@ -186,11 +186,23 @@ def test_no_reserved_word_in_any_model_bearing_payload(unconfigured) -> None:
     and asserted separately above) and must be echo-free in every other field.
     """
     session_id = _create_session(unconfigured)
+    favorite = unconfigured.post(
+        "/api/favorites",
+        json={
+            "id": "fav-reserved-sweep",
+            "sessionTitle": "t",
+            "role": "assistant",
+            "text": "hello",
+            "model": "echo",
+        },
+    )
+    assert favorite.status_code == 200, favorite.text
     paths = (
         *MODEL_BEARING_PATHS,
         "/api/sessions",
         f"/api/sessions/{session_id}",
         f"/api/sessions/{session_id}/snapshot",
+        "/api/favorites",
     )
     for path in paths:
         response = unconfigured.get(path)
@@ -202,6 +214,77 @@ def test_no_reserved_word_in_any_model_bearing_payload(unconfigured) -> None:
             body = _without_capability_bits(body)
         blob = json.dumps(_without_engine_names(body))
         assert "echo" not in blob, (path, blob)
+
+
+def test_a_legacy_favorite_with_the_reserved_model_wires_null(unconfigured) -> None:
+    """T856: `/api/favorites` is its own read path — it must mask the same word.
+
+    A favourite is a turn snapshot stored in `favorites.db` on its own; the
+    web list and 「回到那一条」 read `model` from here, so a pre-T854 row that
+    stored the reserved demo engine used to leak it straight back out.
+    """
+    import sqlite3
+
+    posted = unconfigured.post(
+        "/api/favorites",
+        json={
+            "id": "fav-posted",
+            "sessionTitle": "t",
+            "role": "assistant",
+            "text": "posted turn",
+            "model": "echo",
+        },
+    )
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["favorite"]["model"] is None
+    assert "echo" not in json.dumps(posted.json())
+
+    db_path = unconfigured.app.state.favorites.db_path
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO favorites (id, session_id, session_title, role, text, model, at, saved_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "fav-legacy",
+                "ses_legacy",
+                "旧收藏",
+                "assistant",
+                "legacy turn",
+                "echo",
+                "2026-12-01T00:00:00.000Z",
+                "2026-12-01T00:00:00.000Z",
+            ),
+        )
+        conn.commit()
+
+    listed = unconfigured.get("/api/favorites")
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    by_id = {item["id"]: item for item in body["items"]}
+    assert by_id["fav-legacy"]["model"] is None
+    assert "echo" not in json.dumps(body)
+
+    # The storage column keeps the historical value (same rule as T854).
+    with sqlite3.connect(db_path) as conn:
+        stored = conn.execute("SELECT model FROM favorites WHERE id='fav-legacy'").fetchone()[0]
+    assert stored == "echo"
+
+
+def test_a_real_model_name_on_a_favorite_is_untouched(configured) -> None:
+    posted = configured.post(
+        "/api/favorites",
+        json={
+            "id": "fav-real",
+            "sessionTitle": "t",
+            "role": "assistant",
+            "text": "real turn",
+            "model": "deepseek-chat",
+        },
+    )
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["favorite"]["model"] == "deepseek-chat"
+    listed = configured.get("/api/favorites").json()
+    assert listed["items"][0]["model"] == "deepseek-chat"
 
 
 def test_delete_provider_response_never_wires_the_reserved_name(unconfigured) -> None:

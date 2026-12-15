@@ -28,14 +28,15 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from nini_core.store import statements_for
+from nini_core.store import MIGRATIONS, statements_for
 
 log = logging.getLogger("nini_service.guest_db")
 
@@ -137,6 +138,57 @@ def connect(path: str | Path, *, persist: bool = True) -> sqlite3.Connection:
     return connection
 
 
+#: Guests-table names whose migrations the service fallback has to know about.
+_GUEST_TABLES = ("guest_users", "guest_policy")
+_COMMENT_RE = re.compile(r"/\*.*?\*/|--[^\n]*", re.DOTALL)
+_CREATE_RE = re.compile(r"^CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\b", re.IGNORECASE)
+_MUTATION_RE = re.compile(r"\b(?:ALTER|DROP|UPDATE|DELETE)\b", re.IGNORECASE)
+
+
+def _strip_sql_comments(statement: str) -> str:
+    """The executable SQL only: DDL comments may say "UPDATE" in prose."""
+    return _COMMENT_RE.sub(" ", statement).strip()
+
+
+def _validate_guest_migrations(migrations: Mapping[int, list[str]] | None = None) -> None:
+    """T857: the hard gate for the service's guest-schema fallback.
+
+    `ensure_schema` is not a second migration chain: it replays v15's DDL
+    because the stub runtime has no core store. That is complete only when
+
+    * v15 consists solely of `CREATE TABLE` / `CREATE INDEX` (additive — no
+      ALTER/DROP/UPDATE/DELETE), and
+    * no later migration changes `guest_users` / `guest_policy` (which
+      `ensure_schema` would silently skip in the stub topology).
+
+    A future migration that violates either rule must make the service change
+    `ensure_schema` (delegate to core's store) or fail loudly — never diverge
+    silently. ALTERs on *other* tables (v16..v19) are core-store schema and
+    pass this gate.
+    """
+    table = MIGRATIONS if migrations is None else migrations
+    base = table.get(GUEST_SCHEMA_VERSION, [])
+    for statement in base:
+        cleaned = _strip_sql_comments(statement)
+        if not _CREATE_RE.match(cleaned) or _MUTATION_RE.search(cleaned):
+            raise RuntimeError(
+                f"T857: guest schema v{GUEST_SCHEMA_VERSION} must only CREATE TABLE/INDEX; "
+                "ensure_schema cannot replay a mutating statement — update guest_db.ensure_schema"
+            )
+    for version, statements in sorted(table.items()):
+        if version <= GUEST_SCHEMA_VERSION:
+            continue
+        for statement in statements:
+            cleaned = _strip_sql_comments(statement)
+            lowered = cleaned.lower()
+            if _MUTATION_RE.search(cleaned) and any(name in lowered for name in _GUEST_TABLES):
+                raise RuntimeError(
+                    f"T857: migration v{version} changes the guest table(s) "
+                    f"({', '.join(_GUEST_TABLES)}); service ensure_schema only replays "
+                    f"v{GUEST_SCHEMA_VERSION} and must delegate to core's store or raise instead"
+                )
+
+
 def ensure_schema(connection: sqlite3.Connection) -> None:
     """Create the guest tables if this database does not have them yet.
 
@@ -145,7 +197,15 @@ def ensure_schema(connection: sqlite3.Connection) -> None:
     *before* the core store opens them (the stub runtime has no core store at
     all). `user_version` is deliberately **not** stamped here: only the core
     migration may advance it.
+
+    **This is not a second migration** — it is the stub runtime's fallback.
+    T857: v15 is guarded as additive-only and any later migration touching
+    `guest_users` / `guest_policy` fails loudly here (`_validate_guest_migrations`).
+    If a v15+ migration ever needs to ALTER a guest table, this function must
+    be changed to delegate to the core store (or explicitly raise) — never
+    silently skip the change.
     """
+    _validate_guest_migrations()
     for statement in statements_for(GUEST_SCHEMA_VERSION, {}):
         connection.execute(statement)
 

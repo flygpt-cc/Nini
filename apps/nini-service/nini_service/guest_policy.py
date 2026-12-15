@@ -226,16 +226,13 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     _rule(None, r"/api/search(?:/.*)?", "sessions.read"),
     _rule(None, r"/api/favorites(?:/.*)?", "sessions.read"),
     # --- agents ---------------------------------------------------------
-    _rule("POST", r"/api/agents/[^/]+/sessions", "sessions.create"),
     _rule("GET", r"/api/agents", "agents.list"),
     _rule("GET", r"/api/agents/[^/]+", "agents.list"),
     _rule("POST|PATCH|DELETE", r"/api/agents.*", "agents.manage"),
     # --- projects / workspaces -----------------------------------------
     _rule("GET", r"/api/projects", "projects.list"),
     _rule("GET", r"/api/workspaces", "projects.list"),
-    _rule("POST", r"/api/projects", "projects.add"),
     _rule("POST", r"/api/workspaces", "projects.add"),
-    _rule("DELETE", r"/api/projects/[^/]+", "projects.remove"),
     _rule("DELETE", r"/api/workspaces", "projects.remove"),
     # --- files ----------------------------------------------------------
     # `diff` is a git-flavoured read of a file, so it shares `git.read` (no
@@ -277,13 +274,11 @@ ROUTE_RULES: tuple[RouteRule, ...] = (
     # --- MCP servers ----------------------------------------------------
     _rule(None, r"/api/mcp/.*", "mcp.manage"),
     # Card alias (`*/api/servers/*`); the live router names them `/api/mcp/*`.
-    _rule(None, r"/api/servers.*", "mcp.manage"),
     # --- imports --------------------------------------------------------
     _rule(None, r"/api/import/.*", "imports.run"),
     # --- pairing / relay ------------------------------------------------
     _rule(None, r"/api/relay/.*", "pairing.manage"),
     # --- restart --------------------------------------------------------
-    _rule(None, r"/api/restart.*", "restart"),
     _rule(None, r"/api/service.*", "restart"),
     # --- insights -------------------------------------------------------
     _rule(None, r"/api/insights/.*", "insights.read"),
@@ -334,6 +329,53 @@ def is_admin_only(method: str, path: str) -> bool:
 
 #: T897: relay routes explicitly allowed to stay a `pairing.manage` capability read.
 ADMIN_EXEMPT_RELAY_ROUTES: frozenset[tuple[str, str]] = frozenset({("GET", "/api/relay/status")})
+
+
+def check_route_rule_coverage(routes: Any) -> None:
+    """T1211: fail at startup when any `ROUTE_RULES` allow rule matches no route.
+
+    A dead allow rule is invisible today and becomes a hole the day a route
+    lands on that path — the card's "评审已经覆盖过" illusion. Every rule in
+    the allow-list must therefore match at least one route that is actually
+    mounted (method included); an unmatched rule is a hard boot error. Routes
+    without a rule are *not* inspected here: "no rule = deny" is the allow-list
+    design, and host-only APIs are guarded elsewhere.
+    """
+    import re
+
+    def _flatten(items: Any) -> list[Any]:
+        out: list[Any] = []
+        for route in items or ():
+            # FastAPI >=0.165 wraps `include_router` results in `_IncludedRouter`;
+            # its real routes live on `original_router.routes`.
+            inner = getattr(route, "original_router", None)
+            if inner is not None and hasattr(inner, "routes"):
+                out.extend(_flatten(inner.routes))
+            else:
+                out.append(route)
+        return out
+
+    live: list[tuple[str, str]] = []
+    for route in _flatten(routes):
+        path = str(getattr(route, "path", "") or "")
+        if not path.startswith("/api"):
+            continue
+        sample = re.sub(r"\{[^/}]+\}", "x", path)
+        for verb in sorted(str(m).upper() for m in (getattr(route, "methods", None) or ())):
+            if verb in {"HEAD", "OPTIONS"}:
+                continue
+            live.append((verb, sample))
+    dead: list[str] = []
+    for methods, pattern, caps in ROUTE_RULES:
+        matched = any(
+            (methods is None or verb in methods) and pattern.fullmatch(sample)
+            for verb, sample in live
+        )
+        if not matched:
+            verbs = "|".join(sorted(methods)) if methods else "ANY"
+            dead.append(f"{verbs} {pattern.pattern} -> {','.join(caps)}")
+    if dead:
+        raise RuntimeError(f"T1211: guest allow rule(s) match no live route: {'; '.join(dead)}")
 
 
 def check_admin_rule_coverage(routes: Any) -> None:

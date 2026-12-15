@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -110,6 +111,13 @@ GUEST_SESSION_EVENT_PREFIXES: tuple[str, ...] = (
 )
 
 SESSION_KIND_SUBAGENT = "subagent"
+
+#: T837: default bound for the per-connection visibility memo. A long-lived
+#: guest `/ws` connection asks about every session in replay + live traffic;
+#: without a bound the map is a function of how many sessions exist. 2048
+#: covers the active page many times over and keeps the memory ceiling fixed
+#: (`NINI_GUEST_SCOPE_CACHE` / `Settings.guest_scope_cache` overrides it).
+SEEN_CACHE_CAPACITY = 2048
 
 #: How many stored rows the echo-bucket probe looks at. The bucket is one row
 #: per visitor area (plus the visitors' own echo sessions); a page is not a
@@ -165,6 +173,7 @@ class SessionScope:
         actor: dict[str, Any] | None = None,
         *,
         pty_ids: Callable[[], set[str]] | None = None,
+        seen_capacity: int | None = None,
     ) -> None:
         self.state = state
         self.actor = actor
@@ -173,7 +182,15 @@ class SessionScope:
         #: The PTY ids *this connection* opened (`pty.data`/`pty.exit` carry a
         #: `pty_id` instead of a session, so they cannot be scoped by session).
         self._pty_ids = pty_ids
-        self._seen: dict[str, bool] = {}
+        #: T837: a bounded LRU. A miss (first sight or eviction) re-runs the
+        #: visibility rule against the store — it never defaults to "allow", so
+        #: eviction cannot leak a hidden session's event.
+        configured = getattr(getattr(state, "settings", None), "guest_scope_cache", None)
+        capacity = seen_capacity if seen_capacity is not None else configured
+        self._seen_capacity = (
+            int(capacity) if isinstance(capacity, int) and capacity > 0 else SEEN_CACHE_CAPACITY
+        )
+        self._seen: OrderedDict[str, bool] = OrderedDict()
         #: T836: memoised "is the echo bucket servable?" (one store probe per
         #: request, not one per file route).
         self._echo_bucket: bool | None = None
@@ -325,14 +342,18 @@ class SessionScope:
         return live is not None and self.may_see_row(live)
 
     async def may_see(self, session_id: str) -> bool:
-        """Is `session_id` in scope? Memoised for the life of this scope."""
+        """Is `session_id` in scope? Memoised for the life of this scope (bounded LRU)."""
         cached = self._seen.get(session_id)
         if cached is not None:
+            self._seen.move_to_end(session_id)
             return cached
         if not self.is_guest:
             return True
         visible = await self._visible(session_id)
         self._seen[session_id] = visible
+        self._seen.move_to_end(session_id)
+        while len(self._seen) > self._seen_capacity:
+            self._seen.popitem(last=False)
         return visible
 
     # -------------------------------------------------------------- route helpers

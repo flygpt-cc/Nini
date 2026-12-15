@@ -32,6 +32,9 @@ DEFAULT_MAX_AUTO_CONTINUES = 3
 DEFAULT_TURN_BUDGET_SECONDS = 1800
 DEFAULT_TURN_BUDGET_TOKENS = 400_000
 
+#: T837: max session ids memoised by one `SessionScope` (a long-lived guest `/ws`).
+DEFAULT_GUEST_SCOPE_CACHE = 2048
+
 
 def default_home() -> Path:
     return Path(os.environ.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
@@ -155,6 +158,8 @@ class Settings:
     # an unknown string.
     guest_approval_mode: str = "ask-host"
     guest_approval_timeout_s: float = 120.0
+    # T837: bounded visibility memo per connection (`NINI_GUEST_SCOPE_CACHE`).
+    guest_scope_cache: int = DEFAULT_GUEST_SCOPE_CACHE
 
     def __post_init__(self) -> None:
         self.home = Path(self.home).expanduser()
@@ -186,6 +191,9 @@ class Settings:
         )
         self.turn_budget_tokens = _positive_int(
             self.turn_budget_tokens, DEFAULT_TURN_BUDGET_TOKENS, "NINI_TURN_BUDGET_TOKENS"
+        )
+        self.guest_scope_cache = _positive_int(
+            self.guest_scope_cache, DEFAULT_GUEST_SCOPE_CACHE, "NINI_GUEST_SCOPE_CACHE"
         )
 
     @property
@@ -293,6 +301,7 @@ class Settings:
             # validated by `ApprovalPolicy`, which falls back to `ask-host`.
             guest_approval_mode=os.environ.get("NINI_GUEST_APPROVAL_MODE", "ask-host"),
             guest_approval_timeout_s=_env_float("NINI_GUEST_APPROVAL_TIMEOUT_S", 120.0),
+            guest_scope_cache=_env_int("NINI_GUEST_SCOPE_CACHE", DEFAULT_GUEST_SCOPE_CACHE),
         )
 
 
