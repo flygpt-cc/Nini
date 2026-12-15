@@ -17,16 +17,32 @@ store, and an unresolved digest is omitted rather than leaked.
 from __future__ import annotations
 
 import copy
-from typing import Any
+import sqlite3
+import time
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, Query, Request
 
 from nini_service import guest_policy as gp
 from nini_service.approvals import MODES, ApprovalPolicy
-from nini_service.errors import ApiError, not_found
+from nini_service.errors import ApiError, not_found, store_busy
 from nini_service.pairing_store import PairingStore
 
 router = APIRouter(prefix="/api/policy")
+
+
+def _rethrow_busy(exc: sqlite3.OperationalError, started: float) -> NoReturn:
+    """T1128: locked/busy on the service-owned connection is §52 `503 store_busy`.
+
+    The route is a plain `def` (FastAPI runs it on the threadpool), so the
+    SQLite busy wait never blocks the event loop the core bigram indexer needs
+    to finish its batch. If a neighbour still holds the file longer than the
+    busy window, answer the documented 503 + retry hint instead of a bare 500.
+    """
+    message = str(exc).lower()
+    if "locked" not in message and "busy" not in message:
+        raise exc
+    raise store_busy(waited_ms=int((time.monotonic() - started) * 1000))
 
 
 def _actor(request: Request) -> dict[str, Any]:
@@ -216,51 +232,61 @@ def _apply_approval(request: Request, body: Any) -> None:
 
 
 @router.get("/guest")
-async def get_guest_policy(request: Request) -> dict[str, Any]:
+def get_guest_policy(request: Request) -> dict[str, Any]:
     _require_host(request)
     return _payload(request)
 
 
 @router.put("/guest")
-async def put_guest_policy(
+def put_guest_policy(
     request: Request,
     body: dict[str, Any],
 ) -> dict[str, Any]:
-    """Update the default map (and optionally several per-code overrides)."""
+    """Update the default map (and optionally several per-code overrides).
+
+    T1128: sync `def` on purpose — FastAPI runs it in the threadpool, so the
+    `BEGIN IMMEDIATE` busy wait cannot stall the event loop (the core bigram
+    indexer writes on the same file and needs the loop to commit its batch;
+    blocking it turned a 5 ms lock into a 5.3 s mutual stall → 500).
+    """
     _require_host(request)
+    started = time.monotonic()
     policy = _policy(request)
-    before = _snapshot(request)
     try:
-        if "approval" in body:
-            _apply_approval(request, body.get("approval"))
-        if "default" in body or "codes" in body:
-            codes = body.get("codes")
-            if codes is not None and not isinstance(codes, dict):
-                raise gp.PolicyError("codes must be an object of {entry_id: overrides}")
-            translated: dict[str, dict[str, str]] = {}
-            for entry_id, overrides in (codes or {}).items():
-                store = _store(request)
-                entry = store.by_id(entry_id) if store is not None else None
-                if entry is None:
-                    raise gp.PolicyError(f"unknown entry_id {entry_id!r}")
-                translated[entry.code_sha256] = overrides
-            policy.apply(default=body.get("default"), codes=translated)
-        elif "approval" not in body:
-            policy.apply(default=body)
-    except gp.PolicyError as exc:
-        raise ApiError(422, "invalid_policy", str(exc)) from None
-    _audit_change(
-        request,
-        "update_guest_policy",
-        target={"kind": "default"},
-        before=before,
-        after=_snapshot(request),
-    )
-    return _payload(request)
+        before = _snapshot(request)
+        try:
+            if "approval" in body:
+                _apply_approval(request, body.get("approval"))
+            if "default" in body or "codes" in body:
+                codes = body.get("codes")
+                if codes is not None and not isinstance(codes, dict):
+                    raise gp.PolicyError("codes must be an object of {entry_id: overrides}")
+                translated: dict[str, dict[str, str]] = {}
+                for entry_id, overrides in (codes or {}).items():
+                    store = _store(request)
+                    entry = store.by_id(entry_id) if store is not None else None
+                    if entry is None:
+                        raise gp.PolicyError(f"unknown entry_id {entry_id!r}")
+                    translated[entry.code_sha256] = overrides
+                policy.apply(default=body.get("default"), codes=translated)
+            elif "approval" not in body:
+                policy.apply(default=body)
+        except gp.PolicyError as exc:
+            raise ApiError(422, "invalid_policy", str(exc)) from None
+        _audit_change(
+            request,
+            "update_guest_policy",
+            target={"kind": "default"},
+            before=before,
+            after=_snapshot(request),
+        )
+        return _payload(request)
+    except sqlite3.OperationalError as exc:
+        _rethrow_busy(exc, started)
 
 
 @router.get("/guest/denied")
-async def get_guest_denied(
+def get_guest_denied(
     request: Request,
     limit: int = Query(default=50, ge=0, le=gp.AUDIT_CAPACITY),
 ) -> dict[str, Any]:
@@ -272,7 +298,7 @@ async def get_guest_denied(
 
 
 @router.get("/guest/audit")
-async def get_policy_audit(
+def get_policy_audit(
     request: Request,
     limit: int = Query(default=50, ge=0, le=gp.AUDIT_CAPACITY),
 ) -> dict[str, Any]:
@@ -293,7 +319,7 @@ async def get_policy_audit(
 
 
 @router.get("/guest/{entry_id}")
-async def get_code_policy(request: Request, entry_id: str) -> dict[str, Any]:
+def get_code_policy(request: Request, entry_id: str) -> dict[str, Any]:
     _require_host(request)
     policy = _policy(request)
     digest = _digest_for_entry_id(request, entry_id)
@@ -311,31 +337,35 @@ async def get_code_policy(request: Request, entry_id: str) -> dict[str, Any]:
 
 
 @router.put("/guest/{entry_id}")
-async def put_code_policy(
+def put_code_policy(
     request: Request,
     entry_id: str,
     body: dict[str, Any],
 ) -> dict[str, Any]:
     _require_host(request)
+    started = time.monotonic()
     policy = _policy(request)
-    digest = _digest_for_entry_id(request, entry_id)
-    before = copy.deepcopy(policy.codes().get(digest, {}))
     try:
-        override = policy.set_code(digest, gp.validate_states(body))
-    except gp.PolicyError as exc:
-        raise ApiError(422, "invalid_policy", str(exc)) from None
-    _audit_change(
-        request,
-        "update_code_policy",
-        target={"kind": "code", "entry_id": entry_id},
-        before=before,
-        after=copy.deepcopy(override),
-    )
-    applies, reason = _applies(request)
-    return {
-        "entry_id": entry_id,
-        "override": override,
-        "effective": policy.effective(digest),
-        "applies": applies,
-        "reason": reason,
-    }
+        digest = _digest_for_entry_id(request, entry_id)
+        before = copy.deepcopy(policy.codes().get(digest, {}))
+        try:
+            override = policy.set_code(digest, gp.validate_states(body))
+        except gp.PolicyError as exc:
+            raise ApiError(422, "invalid_policy", str(exc)) from None
+        _audit_change(
+            request,
+            "update_code_policy",
+            target={"kind": "code", "entry_id": entry_id},
+            before=before,
+            after=copy.deepcopy(override),
+        )
+        applies, reason = _applies(request)
+        return {
+            "entry_id": entry_id,
+            "override": override,
+            "effective": policy.effective(digest),
+            "applies": applies,
+            "reason": reason,
+        }
+    except sqlite3.OperationalError as exc:
+        _rethrow_busy(exc, started)

@@ -896,11 +896,15 @@ class GuestPolicy:
         self._default = default
 
     def _override(self, scope: str, ref: str, capability: str) -> str | None:
-        cursor = self._conn.execute(
-            "SELECT state FROM guest_policy WHERE scope=? AND ref=? AND capability=?",
-            (scope, ref, capability),
-        )
-        row = cursor.fetchone()
+        # Every read on `self._conn` is serialized with `self._lock`: the
+        # route handlers now run on the threadpool (T1128), and a read must
+        # not observe the DELETE→INSERT window of another thread's txn.
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT state FROM guest_policy WHERE scope=? AND ref=? AND capability=?",
+                (scope, ref, capability),
+            )
+            row = cursor.fetchone()
         if row is None or row[0] not in DECISIONS:
             return None
         return str(row[0])
@@ -908,21 +912,26 @@ class GuestPolicy:
     def _overrides(self, scope: str, ref: str | None) -> dict[str, str]:
         if ref is None:
             return {}
-        cursor = self._conn.execute(
-            "SELECT capability, state FROM guest_policy WHERE scope=? AND ref=?", (scope, ref)
-        )
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT capability, state FROM guest_policy WHERE scope=? AND ref=?",
+                (scope, ref),
+            )
+            rows = cursor.fetchall()
         return {
             str(row[0]): str(row[1])
-            for row in cursor.fetchall()
+            for row in rows
             if row[0] in CAPABILITY_SET and row[1] in DECISIONS
         }
 
     def _all_overrides(self, scope: str) -> dict[str, dict[str, str]]:
-        cursor = self._conn.execute(
-            "SELECT ref, capability, state FROM guest_policy WHERE scope=?", (scope,)
-        )
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT ref, capability, state FROM guest_policy WHERE scope=?", (scope,)
+            )
+            rows = cursor.fetchall()
         out: dict[str, dict[str, str]] = {}
-        for ref, capability, state in cursor.fetchall():
+        for ref, capability, state in rows:
             if capability not in CAPABILITY_SET or state not in DECISIONS:
                 continue
             out.setdefault(str(ref), {})[str(capability)] = str(state)

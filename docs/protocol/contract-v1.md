@@ -4566,3 +4566,13 @@ identity_prompt.py` 的 `IDENTITY_FILES`）。「删除身份」是**真删除**
 `client_request_id` 仍在**（`GET /messages` 与 `snapshot` 都返回该字段）；无 key 的
 prompt、assistant 行仍**不带**该字段。v19 迁移把账本中已有的 key 反向回填到
 `messages`（`SELECT key ... ORDER BY created_at LIMIT 1`），不改动幂等/409 语义。
+
+### 53.4 策略写路径的锁竞争（T1128）
+
+`GET/PUT /api/policy/guest` 与 `GET/PUT /api/policy/guest/{entry_id}` 的 SQLite
+读写改为在 FastAPI 线程池执行（路由为同步 `def`）：`BEGIN IMMEDIATE` 的 busy
+等待不再阻塞事件循环 —— 否则 core 的 bigram 索引批次持锁时无法在事件循环上完成
+提交，会把毫秒级锁放大成整个 busy window（5 s）的互等。若邻居仍把锁持有到超过
+服务的 busy 窗口，写请求返回与 §52.2 同形的
+`503 {"code":"store_busy","message":…,"waited_ms":N,"retry_after_ms":1000,"budget":"request"}`
+（`Retry-After: 1`），且**没有写入**；非 busy 的校验错误（`422 invalid_policy`）不变。

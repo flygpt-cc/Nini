@@ -64,6 +64,14 @@ elif mode == "sleep":
     time.sleep(float(os.environ.get("NINI_TEST_SLEEP", "30")))
     with open(out, "wb") as fh:
         fh.write(b"\x89PNG\r\n\x1a\nslow-but-fine")
+elif mode == "gate":
+    import time
+    gate = os.environ.get("NINI_TEST_GATE", "")
+    deadline = time.time() + 120
+    while gate and not os.path.exists(gate) and time.time() < deadline:
+        time.sleep(0.01)
+    with open(out, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\nreleased-by-gate")
 elif mode == "big":
     with open(out, "wb") as fh:
         fh.write(b"x" * int(os.environ["NINI_TEST_BYTES"]))
@@ -108,6 +116,47 @@ def wait_until_running(client: TestClient, job_id: str, timeout: float = 10.0) -
             return body
         time.sleep(0.02)
     raise AssertionError(f"job never started: {body}")
+
+
+def observe_media_concurrency(
+    client: TestClient, job_ids: list[str], *, release_path: Path, timeout: float = 60.0
+) -> tuple[list[str], int, list[str], bool]:
+    """Hold the jobs on a gate, observe the 2-running/1-queued window, release.
+
+    T1161: replaces `sleep(0.1)` then counting — that wall-clock guess assumes
+    both workers have started within 100 ms, which is false on a loaded box
+    (the count comes back 0/1 and the gate fails for the wrong reason). The
+    generator waits for `release_path`, so the jobs cannot finish before the
+    test has sampled the cap; the loop still checks `running > 2` on every
+    sample until all jobs are terminal, which keeps the upper bound pinned.
+    """
+    deadline = time.monotonic() + timeout
+    peak = 0
+    peak_statuses: list[str] = []
+    saw_two_running_one_queued = False
+    released = False
+    statuses: list[str] = []
+    while time.monotonic() < deadline:
+        # One response snapshots every job on the loop in one tick: three
+        # separate GETs can straddle a finish→start transition and falsely
+        # show 3 "running" even though the manager never ran 3 at once.
+        items = client.get("/api/media/jobs").json()["items"]
+        by_id = {item["job_id"]: item["status"] for item in items}
+        statuses = [by_id[job_id] for job_id in job_ids]
+        running = statuses.count("running")
+        if running > peak:
+            peak, peak_statuses = running, statuses
+        if running > 2:
+            break
+        if running == 2 and statuses.count("queued") == 1:
+            saw_two_running_one_queued = True
+        if saw_two_running_one_queued and not released:
+            release_path.write_text("go", encoding="utf-8")
+            released = True
+        if released and all(status not in ("queued", "running") for status in statuses):
+            break
+        time.sleep(0.005)
+    return statuses, peak, peak_statuses, saw_two_running_one_queued
 
 
 @pytest.fixture
@@ -506,19 +555,20 @@ def test_unknown_job_is_404(daemon, fake_script):
 
 
 # ------------------------------------------------------------ concurrency
-def test_at_most_two_generators_run_at_once(daemon, fake_script, monkeypatch):
-    monkeypatch.setenv("NINI_TEST_MODE", "sleep")
-    monkeypatch.setenv("NINI_TEST_SLEEP", "0.4")
+def test_at_most_two_generators_run_at_once(daemon, fake_script, monkeypatch, tmp_path):
+    monkeypatch.setenv("NINI_TEST_MODE", "gate")
+    gate = tmp_path / "release.gate"
+    monkeypatch.setenv("NINI_TEST_GATE", str(gate))
     client, _app, _manager, _stream = daemon([gen(fake_script)], max_running=2)
     ids = [
         submit(client, kind="image", prompt=str(index), out=f"a/{index}.png").json()["job_id"]
         for index in range(3)
     ]
-    time.sleep(0.1)
-    statuses = [client.get(f"/api/media/jobs/{job_id}").json()["status"] for job_id in ids]
-    assert statuses.count("running") == 2
-    assert statuses.count("queued") == 1
-    finals = [wait_status(client, job_id, timeout=30)["status"] for job_id in ids]
+    finals, peak, peak_statuses, saw_window = observe_media_concurrency(
+        client, ids, release_path=gate
+    )
+    assert peak == 2, f"max_running=2 but {peak} jobs ran at once: {peak_statuses}"
+    assert saw_window, f"never observed 2 running + 1 queued; statuses={finals}"
     assert finals == ["done", "done", "done"]
 
 
