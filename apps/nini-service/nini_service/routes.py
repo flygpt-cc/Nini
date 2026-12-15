@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 import logging
@@ -59,6 +60,7 @@ from nini_service.runtime_stub import Runtime
 from nini_service.scope import scope_of
 from nini_service.search_api import search_capabilities, search_status
 from nini_service.skills_api import skills_observation
+from nini_service.turn_state import turn_closing, turn_state
 
 log = logging.getLogger("nini_service.routes")
 
@@ -488,6 +490,10 @@ def _is_subagent(session: Any) -> bool:
 
 
 SNAPSHOT_LIMIT = 1000
+#: T1157: how long `call_prompt` waits out a turn-closing tail before retrying
+#: once (the measured tail is ~20-40 ms; 1 s is a hard ceiling, not a normal wait).
+TURN_CLOSING_WAIT_S = 1.0
+TURN_CLOSING_POLL_S = 0.005
 # How much history one read may pull. One row *past* the serving window is what
 # makes truncation provable instead of a guess: asking for 1001 tells "this
 # session has exactly 1000 messages" (1000 rows back) apart from "the window is
@@ -1319,7 +1325,23 @@ async def call_prompt(
         # T1026: commitment
         if priority and will_handle(fn, "priority"):
             kwargs["priority"] = True
-    return await fn(session_id, text, attachments=attachments, **kwargs)
+    try:
+        return await fn(session_id, text, attachments=attachments, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - only the closing `session_busy` is retried
+        if getattr(exc, "code", None) != "session_busy":
+            raise
+        # T1157: a turn task stays alive for ~ms after its turn id is popped
+        # (publishing `turn.finished`, cleanup). A prompt landing in that tail
+        # is not a genuinely busy turn — wait the tail out (≤1 s) and retry once,
+        # so a client that just saw `message.completed` gets 200, not 409.
+        if not turn_closing(runtime, session_id):
+            raise
+        deadline = asyncio.get_running_loop().time() + TURN_CLOSING_WAIT_S
+        while asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(TURN_CLOSING_POLL_S)
+            if not turn_closing(runtime, session_id):
+                break
+        return await fn(session_id, text, attachments=attachments, **kwargs)
 
 
 def client_request_id_of(body: Any, request: Request) -> str | None:
@@ -3585,6 +3607,21 @@ async def abort(request: Request, session_id: str) -> dict[str, Any]:
     # `aborted: false`, so a client that retries after a timeout is harmless.
     result = await runtime.abort(session_id)
     return {"ok": True, "session_id": session_id, "aborted": bool(result), "cleared": []}
+
+
+@router.get("/sessions/{session_id}/turn")
+async def session_turn(request: Request, session_id: str) -> dict[str, Any]:
+    """Read-only turn lifecycle probe: ``{running, closing, since_ms}`` (T1157/T1158).
+
+    A client that just saw `message.completed` / row `idle` / `turn.finished`
+    asks this instead of guessing whether the next prompt would collide with a
+    still-closing turn task. It is also the read-only replacement for using
+    `POST /force-idle` as a probe (a write route must not be used to ask a
+    question): `running: false, closing: false, since_ms: 0` is the same gate
+    `POST /prompt` uses, without any side effect.
+    """
+    await _session_or_404(request, session_id)
+    return turn_state(runtime_of(request), session_id)
 
 
 @router.post("/sessions/{session_id}/force-idle")

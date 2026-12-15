@@ -800,7 +800,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 | 条件 | 行为 |
 |---|---|
-| 不带 / `queue=false`，且回合在跑 | **完全保持旧行为**：`409 session_busy`（带 `running_ms`） |
+| 不带 / `queue=false`，且回合在跑 | **完全保持旧行为**：`409 session_busy`（带 `running_ms` / `closing`，见 §28.7） |
 | `queue=true`，且回合**空闲**且队列为空 | 正常立刻执行，`200 {session, message_id}` |
 | `queue=true`，且回合在跑（或已有排队项） | **不创建 message 行**，入内存队列，返回 `202`： |
 
@@ -867,6 +867,48 @@ message，再发 `prompt.dequeued`，然后用**同一个** id 启动回合（§
 
 `GET /api/sessions/{id}` 与 `GET /api/sessions` 的每个 session 增加 `queue_len`（缺省 0，
 不改变任何旧字段）。客户端可用它显示「排队中 N 条」。
+
+### 28.7 `409 session_busy` 的两种语义与收尾窗口（T1157，增量，向后兼容）
+
+`409 session_busy` 有两种完全不同的情况，客户端必须能区分：
+
+| 语义 | 判据 | `closing` | 客户端应做什么 |
+|---|---|---|---|
+| **真在跑** | 回合任务活着且 `turn_id` 存在 | `false` | 等待 / 中断（`abort`），不要 `force-idle` |
+| **正在收尾** | 回合任务仍活着（发布 `turn.finished` / 清理中）但 `turn_id` 已被摘掉，持续 ~ms | `true` | 等一小段重试即可；**不是**残留状态行，不要 `force-idle` |
+
+响应体新增顶层布尔 `closing`（老客户端忽略即可）：
+
+```jsonc
+// 真在跑
+{ "code": "session_busy", "message": "a turn is still running for this session (12.4s)",
+  "running_ms": 12400, "closing": false }
+// 正在收尾（通常只有几毫秒）
+{ "code": "session_busy", "message": "a turn is still running for this session (0.0s)",
+  "running_ms": 28, "closing": true }
+```
+
+- **服务端先兜住（A 方案）**：`POST /api/sessions/{id}/prompt` 撞到收尾窗口（`closing`）时，
+  服务端最多等 `1 s`（实测尾巴 20–40 ms），任务结束后**自动重试一次**同一条 prompt，因此
+  按 `message.completed` / 行 `idle` / `turn.finished` 立刻发下一句的客户端拿到的是 **200**，
+  不是 409。真在跑的回合**不等待、不重试**，仍立即 `409`。
+- `closing: true` 仍可能出现在等待超时 / 直连 adapter 等路径上，供客户端做兜底重试（不必改
+  客户端即可正常工作）。
+- `closing` 与 `running_ms` 是**可区分字段**：只有 `closing:true` 才是「刚收尾」，`running_ms`
+  为正且 `closing:false` 是真在跑。两者都**不是** `force-idle` 的适用情形（残留行是
+  `running_ms: 0` 且无活任务）。
+- **只读探针 `GET /api/sessions/{id}/turn`（T1158 方案 A）**：同一判定源的只读视图，
+  不写任何状态：
+  ```jsonc
+  // 真的空闲
+  { "running": false, "closing": false, "since_ms": 0 }
+  // 收尾窗口
+  { "running": true, "closing": true, "since_ms": 28 }
+  // 真在跑
+  { "running": true, "closing": false, "since_ms": 12400 }
+  ```
+  未知会话 → `404`；权限位 `sessions.read`。客户端 / 脚本用它代替「拿
+  `POST /force-idle` 当读探针」：`running:false && closing:false` 就是发下一条 prompt 的门。
 
 ## 29. 回合生命周期（`turn.started` / `turn.finished`）
 
@@ -2636,7 +2678,7 @@ socket 无条件处理 ⇒ 一个配对进来的访客可在主机上开交互�
 | `GET /api/info` | `info.read` |
 | `GET /api/sessions` | `sessions.list` |
 | `GET /api/sessions/{id}` | `sessions.read` |
-| `GET /api/sessions/{id}/messages`、`/snapshot`、`/children`、`/console-log`、`/loop/audit` | `sessions.read` |
+| `GET /api/sessions/{id}/messages`、`/snapshot`、`/children`、`/console-log`、`/loop/audit`、`/turn` | `sessions.read` |
 | `POST /api/sessions` | `sessions.create`（显式 `cwd`/`project` 另加 `projects.select`；显式 `agent:"nini"` 另加 `agents.use`；显式别的 agent 另加 `agents.select`；见 43.4.1） |
 | `PATCH`/`DELETE /api/sessions/{id}` | `sessions.manage`（PATCH 带 `project`/`cwd` 另加 `projects.select`） |
 | `POST /api/sessions/{id}/messages`、`/prompt` | `sessions.prompt` |

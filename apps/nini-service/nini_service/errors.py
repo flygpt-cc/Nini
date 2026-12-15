@@ -8,6 +8,8 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from nini_service.turn_state import turn_state
+
 
 class ApiError(Exception):
     """Domain error carrying the HTTP status the client should see."""
@@ -179,12 +181,24 @@ def install_error_handlers(app: FastAPI) -> None:
                 # a human sentence plus how long the turn has been running so the
                 # client can say "still running (12 s)" and offer abort/retry.
                 running_ms = _running_ms(request, exc)
+                # T1157: two meanings — a genuinely running turn, or the ms-long
+                # closing tail after `_turns.pop`. `closing: true` lets a client
+                # tell them apart (a closing window is safe to wait/retry; it is
+                # not a stuck row, so `force-idle` is the wrong move).
+                session = getattr(exc, "session", None)
+                runtime = getattr(request.app.state, "runtime", None)
+                closing = bool(
+                    session is not None
+                    and runtime is not None
+                    and turn_state(runtime, str(session))["closing"]
+                )
                 body["message"] = (
                     f"a turn is still running for this session ({running_ms / 1000:.1f}s)"
                     if running_ms
                     else "a turn is still running for this session"
                 )
                 body["running_ms"] = running_ms
+                body["closing"] = closing
             if code == "store_busy":
                 # Contract §52 (T1104): the write budget of *this request* is
                 # spent. The two numbers are what a client needs to retry with
