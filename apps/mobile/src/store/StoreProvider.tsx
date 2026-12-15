@@ -927,6 +927,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [bootAnchor, setBootAnchor] = useState<string | null>(null);
   /** Synchronous mirror of `bootAnchor` so effects never read a stale state. */
   const bootAnchorRef = useRef<string | null>(null);
+  /**
+   * T997 — the persisted anchor **as it was at launch**, frozen once before any
+   * `server.hello` of this run can move `bootAnchorRef`.
+   *
+   * Only the one-shot legacy migration reads it (`deps.lastServerId`): the
+   * pre-T756 global pick belonged to the machine that was connected last, so a
+   * launch that immediately connects to a different machine B must still write
+   * the old pick under A's key. `undefined` = the persisted read has not landed
+   * yet; `null` = there is no anchor (first install).
+   */
+  const launchAnchorRef = useRef<string | null | undefined>(undefined);
   /** True while a boot loop is running; a second trigger only moves the target. */
   const localBootRef = useRef<Promise<void> | null>(null);
   /** The server the running boot loop should converge on (switch-mid-boot). */
@@ -2358,7 +2369,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       serverId: () => serverIdRef.current,
       // T756: the machine this phone authenticated against last, i.e. the one
       // the pre-T756 global pick was made on (the one-shot migration's target).
-      lastServerId: () => bootAnchorRef.current,
+      // T997: read the **launch snapshot** (frozen before a hello can move it).
+      lastServerId: () => launchAnchorRef.current ?? null,
       // T749: an adopted ACP agent's sessions live outside every project view,
       // so this agent's pages must not carry `project=`. `agentsRef` is read per
       // call; no catalogue ⇒ `true` (the request does not change).
@@ -3339,7 +3351,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
     let cancelled = false;
     void (async () => {
       const stored = await readLocalBootAnchor();
-      if (cancelled || bootAnchorRef.current) return;
+      if (cancelled) return;
+      // T997: capture the launch snapshot before the hello-won-race return below
+      // — the migration target must not follow a `hello` that moved the live
+      // anchor during this launch.
+      launchAnchorRef.current = stored;
+      if (bootAnchorRef.current) return;
       bootAnchorRef.current = stored;
       setBootAnchor(stored);
     })();
@@ -4094,6 +4111,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      // T997: freeze the persisted anchor before the connection dials. `/api/info`
+      // can answer (and the legacy migration run) before this render's async
+      // anchor read lands, so the boot path reads it itself here.
+      const storedAnchor = await readLocalBootAnchor();
+      if (cancelled) return;
+      launchAnchorRef.current = storedAnchor;
       // The address book must be readable before a relay route touches it,
       // otherwise the first `touch` would persist an empty list over yesterday's.
       await hydratePairings();
