@@ -25,6 +25,7 @@ import {
   QUESTION_HIT_SIZE,
   hasDraftAnswer,
   initialDraftState,
+  ownSubmitVisible,
   pickSubmits,
   questionFailureText,
   questionResolutionView,
@@ -316,23 +317,25 @@ export function QuestionCard({ entry, position, focusTick = 0, onSubmit }: Quest
                   style={styles.ownInput}
                   testID={`question-own-input-${request.id}-${index}`}
                 />
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('question.own.submit')}
-                  disabled={submitting || typed.trim() === ''}
-                  onPress={() => send({ type: 'confirm' })}
-                  style={({ pressed }) => [
-                    styles.ownSubmit,
-                    submitting || typed.trim() === '' ? styles.disabled : null,
-                    pressed ? styles.pressed : null,
-                  ]}
-                >
-                  {submitting ? (
-                    <ActivityIndicator size="small" color={colors.onPrimary} />
-                  ) : (
-                    <Text style={styles.primaryText}>{t('question.own.submit')}</Text>
-                  )}
-                </Pressable>
+                {ownSubmitVisible(request) ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('question.own.submit')}
+                    disabled={submitting || typed.trim() === ''}
+                    onPress={() => send({ type: 'confirm' })}
+                    style={({ pressed }) => [
+                      styles.ownSubmit,
+                      submitting || typed.trim() === '' ? styles.disabled : null,
+                      pressed ? styles.pressed : null,
+                    ]}
+                  >
+                    {submitting ? (
+                      <ActivityIndicator size="small" color={colors.onPrimary} />
+                    ) : (
+                      <Text style={styles.primaryText}>{t('question.own.submit')}</Text>
+                    )}
+                  </Pressable>
+                ) : null}
               </View>
             ) : (
               <Pressable

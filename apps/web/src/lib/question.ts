@@ -157,10 +157,7 @@ export function parseQuestionResolved(raw: unknown): QuestionResolvedEvent | nul
  * **服务端返回的 answers 是唯一真相**：先到先得意味着第二次提交拿到的是别人
  * 早先存下的那一份，所以客户端不能拿自己刚发出去的那份去渲染。
  */
-export function parseQuestionSubmit(
-  raw: unknown,
-  requestId: string,
-): QuestionResolution | null {
+export function parseQuestionSubmit(raw: unknown, requestId: string): QuestionResolution | null {
   const r = rec(raw);
   // `{ok:false}` is a refusal; an empty body is not a resolution either.
   if (r.ok === false) return null;
@@ -250,9 +247,7 @@ export function mergePendingQuestions(
 
 function pruneQuestions(list_: QuestionEntry[]): QuestionEntry[] {
   const pending = list_.filter((entry) => !entry.resolution);
-  const resolved = list_
-    .filter((entry) => entry.resolution)
-    .slice(-MAX_RESOLVED_QUESTIONS);
+  const resolved = list_.filter((entry) => entry.resolution).slice(-MAX_RESOLVED_QUESTIONS);
   return pending.length + resolved.length === list_.length ? list_ : [...pending, ...resolved];
 }
 
@@ -287,6 +282,11 @@ export function questionPosition(
  * (from `tool.call.call_id` / snapshot `tool.call_id`) first; then against the
  * part id itself for old mocks/producers that used one id for both; then the
  * fallback for a daemon that carries no call ids at all.
+ *
+ * T1294 / OBS-1: call ids are only unique **within a session** (a scripted or
+ * local provider can reuse one across sessions). Every match is limited to the
+ * part's session, so an old session's read-only card never shadows the new
+ * session's pending card.
  */
 export function questionForPart(
   list_: QuestionEntry[],
@@ -294,17 +294,19 @@ export function questionForPart(
   session: string | undefined,
   callId?: string | null,
 ): QuestionEntry | undefined {
+  const sameSession = (entry: QuestionEntry): boolean =>
+    session === undefined || entry.request.session === session;
   if (callId) {
-    const byCallId = list_.find((entry) => entry.request.tool_call_id === callId);
+    const byCallId = list_.find(
+      (entry) => sameSession(entry) && entry.request.tool_call_id === callId,
+    );
     if (byCallId) return byCallId;
   }
-  const exact = list_.find((entry) => entry.request.tool_call_id === partId);
+  const exact = list_.find((entry) => sameSession(entry) && entry.request.tool_call_id === partId);
   if (exact) return exact;
   return list_.find(
     (entry) =>
-      entry.request.tool_call_id === null &&
-      entry.request.session === session &&
-      !entry.resolution,
+      entry.request.tool_call_id === null && entry.request.session === session && !entry.resolution,
   );
 }
 
@@ -368,10 +370,7 @@ export function optionKeyIndex(key: string, optionCount: number): number | null 
  *
  * 返回 `null` 表示「没消费」：换行与普通字符都交给输入框自己处理。
  */
-export function ownInputKeyAction(
-  key: string,
-  shift: boolean,
-): 'submit' | 'close' | null {
+export function ownInputKeyAction(key: string, shift: boolean): 'submit' | 'close' | null {
   if (key === 'Escape') return 'close';
   if (key === 'Enter' && !shift) return 'submit';
   return null;
@@ -425,10 +424,7 @@ export function initialDraftState(request: QuestionRequest): QuestionDraftState 
  * 逐题组装 `answers`（契约 §2）：选中的 label 在前，手打文本原样 append 在后；
  * 空题 = 空数组（服务端据此写 `Unanswered`）。
  */
-export function answersFromDraft(
-  request: QuestionRequest,
-  state: QuestionDraftState,
-): string[][] {
+export function answersFromDraft(request: QuestionRequest, state: QuestionDraftState): string[][] {
   return request.questions.map((_, index) => {
     const chosen = state.chosen[index] ?? [];
     const typed = (state.text[index] ?? '').trim();

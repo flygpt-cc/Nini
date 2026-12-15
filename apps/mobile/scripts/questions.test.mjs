@@ -66,6 +66,7 @@ const {
   parseQuestionSubmit,
   pendingQuestions,
   partCallId,
+  ownSubmitVisible,
   pickSubmits,
   questionCardMode,
   questionDockView,
@@ -371,6 +372,49 @@ test('real daemon ids: the part id and the model call id are separate namespaces
   assert.equal(questionForPart(entries, partId, 'ses_1'), undefined);
   assert.equal(questionForPart(entries, partId, 'ses_1', partCallId(part)).request.id, 'qst_real');
   assert.equal(questionForPart(entries, partId, 'ses_1', 'call_other'), undefined);
+});
+
+test('call id matching is limited to the part session (OBS-1)', () => {
+  // T1294 / T789 r2 OBS-1: same call_id reused in a second session must map to
+  // that session's pending card, not the old session's read-only card.
+  const old = resolveQuestion(
+    insertQuestion([], request({ id: 'qst_old', session: 'ses_1', tool_call_id: 'call_reused' })),
+    'qst_old',
+    { answers: [['Fixed 250 ms']], by: 'mobile', status: 'resolved' },
+  );
+  const entries = insertQuestion(
+    old,
+    request({ id: 'qst_new', session: 'ses_2', tool_call_id: 'call_reused' }),
+  );
+  const matched = questionForPart(entries, 'part_new', 'ses_2', 'call_reused');
+  assert.equal(matched.request.id, 'qst_new', 'new session gets its pending card');
+  assert.equal(matched.resolution, undefined, 'not the old read-only card');
+  assert.equal(
+    questionForPart(entries, 'part_old', 'ses_1', 'call_reused').request.id,
+    'qst_old',
+    'old session still maps to its own card',
+  );
+
+  // Legacy `tool_call_id === partId` compatibility path is session-scoped too.
+  const legacy = insertQuestion(
+    [],
+    request({ id: 'qst_legacy', session: 'ses_1', tool_call_id: 'part_shared' }),
+  );
+  assert.equal(questionForPart(legacy, 'part_shared', 'ses_2'), undefined, 'never cross sessions');
+  assert.equal(questionForPart(legacy, 'part_shared', 'ses_1').request.id, 'qst_legacy');
+});
+
+test('own-input submit button only submits when the card has no other confirm (OBS-2)', () => {
+  // Single-question single-choice: tapping an option submits, so the own-input
+  // text needs its own trigger.
+  assert.equal(ownSubmitVisible(request()), true);
+  // Multi-select and multi-question cards already have Confirm / Submit all;
+  // the own input is a draft and must not prematurely submit the whole card.
+  assert.equal(ownSubmitVisible(multiRequest()), false);
+  assert.equal(ownSubmitVisible(twoQuestions()), false);
+
+  const card = source('components/QuestionCard.tsx');
+  assert.match(card, /ownSubmitVisible\(request\)/, 'the card guards the button with it');
 });
 
 test('dock / input focus resolves the FlatList row of that card', () => {

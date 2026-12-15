@@ -362,6 +362,10 @@ export function partCallId(part: unknown): string | null {
  * 把两个 id 当一个用）；最后兜底老 daemon 不带 call id 的情况 —— 同会话里所有
  * 没有 call id 的卡按到达顺序分配。兜底只认待答卡：已答卡的只读态没有可关联的
  * part 时退回普通工具行更安全。
+ *
+ * T1294 / OBS-1：call id 只在**同一会话内**唯一（脚本 / 本地 provider 可以跨会话
+ * 复用），所以每一档匹配都限定在 part 的会话内 —— 否则旧会话的只读已答卡会顶掉
+ * 新会话的待答卡。
  */
 export function questionForPart(
   entries: QuestionEntry[],
@@ -369,11 +373,17 @@ export function questionForPart(
   session: string | undefined,
   callId?: string | null,
 ): QuestionEntry | undefined {
+  const sameSession = (entry: QuestionEntry): boolean =>
+    session === undefined || entry.request.session === session;
   if (callId) {
-    const byCallId = entries.find((entry) => entry.request.tool_call_id === callId);
+    const byCallId = entries.find(
+      (entry) => sameSession(entry) && entry.request.tool_call_id === callId,
+    );
     if (byCallId) return byCallId;
   }
-  const exact = entries.find((entry) => entry.request.tool_call_id === partId);
+  const exact = entries.find(
+    (entry) => sameSession(entry) && entry.request.tool_call_id === partId,
+  );
   if (exact) return exact;
   return entries.find(
     (entry) =>
@@ -586,6 +596,16 @@ export function hasDraftAnswer(state: QuestionDraftState): boolean {
  */
 export function pickSubmits(request: QuestionRequest): boolean {
   return request.questions.length === 1 && request.questions[0]?.multiple !== true;
+}
+
+/**
+ * T1294 / OBS-2 — 自己输入框的「提交这条回答」按钮只在**没有卡片级确认按钮**
+ * 的卡上出现（单题单选）。多选题 / 多题请求已经有 Confirm / Submit all，自己
+ * 输入只是草稿，随主确认一起提交（与 Web 一致：Web 根本没有这个独立按钮）。
+ * 否则多题卡上点它会把整张卡提前提交。
+ */
+export function ownSubmitVisible(request: QuestionRequest): boolean {
+  return pickSubmits(request);
 }
 
 export interface QuestionDraftResult {
