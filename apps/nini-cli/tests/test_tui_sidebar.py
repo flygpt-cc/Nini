@@ -111,15 +111,25 @@ def test_day_bucket_reuses_the_local_calendar() -> None:
 
 
 def test_sections_are_current_then_pinned_then_timeline() -> None:
-    now = datetime.now(UTC)
+    # Anchor the fixture at local noon: a bare `datetime.now(UTC)` + `minutes_ago=4`
+    # lands on *yesterday* in the first four minutes after local midnight, merging
+    # the 今天 and 昨天 buckets and collapsing the last two groups into one.
+    now = datetime.now(UTC).astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+    now = now.astimezone(UTC)
     rows = [
-        SessionData.from_wire(wire("root_a", cwd=ROOT, minutes_ago=1)),
-        SessionData.from_wire(wire("root_b", cwd=ROOT + "/docs", minutes_ago=3)),
+        SessionData.from_wire(wire("root_a", cwd=ROOT, minutes_ago=1, at=now)),
+        SessionData.from_wire(wire("root_b", cwd=ROOT + "/docs", minutes_ago=3, at=now)),
         SessionData.from_wire(
-            wire("pinned", cwd=OTHER, minutes_ago=9, pinned_at=iso(now - timedelta(minutes=2)))
+            wire(
+                "pinned",
+                cwd=OTHER,
+                minutes_ago=9,
+                pinned_at=iso(now - timedelta(minutes=2)),
+                at=now,
+            )
         ),
-        SessionData.from_wire(wire("today", cwd=OTHER, minutes_ago=4)),
-        SessionData.from_wire(wire("yesterday", cwd=OTHER, days_ago=1)),
+        SessionData.from_wire(wire("today", cwd=OTHER, minutes_ago=4, at=now)),
+        SessionData.from_wire(wire("yesterday", cwd=OTHER, days_ago=1, at=now)),
     ]
     groups = build_sidebar_sections(rows, ROOT, now=now)
     assert [group.section for group in groups] == [
