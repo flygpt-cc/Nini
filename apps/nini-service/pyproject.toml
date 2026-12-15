@@ -1,6 +1,6 @@
 [project]
 name = "nini-service"
-version = "0.6.1"
+version = "0.7.0"
 description = "Nini daemon: the single source of truth for sessions, events and tools"
 readme = "README.pypi.md"
 license = { text = "MIT" }
@@ -16,6 +16,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.32",
     "websockets>=13",
+    "python-socks[asyncio]>=2.5",
     "watchfiles>=1.0",
     "aiosqlite>=0.20",
     "nini-protocol",

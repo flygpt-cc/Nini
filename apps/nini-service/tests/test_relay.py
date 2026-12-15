@@ -912,3 +912,16 @@ def test_a_channel_close_mid_stream_stops_the_rpc_body(workspace, tmp_path, monk
             assert not any(f.get("id") == "raw" for f in socket.frames())
 
     asyncio.run(scenario())
+
+
+def test_python_socks_is_installed_for_system_socks_proxies() -> None:
+    """websockets 17 follows system SOCKS proxies and needs python-socks to do it.
+
+    A fresh `uv tool install nini` used to lack it: the relay failed every
+    reconnect with `ImportError('connecting through a SOCKS proxy requires
+    python-socks')` on a machine with a system proxy. The dependency belongs to
+    the wheels that open websockets, not to one local venv.
+    """
+    import importlib.util
+
+    assert importlib.util.find_spec("python_socks") is not None
